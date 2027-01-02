@@ -189,3 +189,105 @@ class TestEntryPointsRefresh:
             await runner._execute_tasks(run, "hk")
 
         assert sizes == [9]
+
+
+class TestVerificationSettingsAreLive:
+    """``taskrunner.test_command`` and ``require_verification`` follow config at each run entry."""
+
+    def test_taskrunner_test_command_applies_without_restart(self, tmp_path: Path) -> None:
+        from kiro_crew.config.schema import requires_restart
+
+        assert not requires_restart("taskrunner.test_command")
+        runner = _runner(tmp_path)
+        assert runner._test_cmd is None
+        cfg = KiroCrewConfig()
+        cfg.taskrunner.test_command = ["python", "-m", "pytest", "-q"]
+        with _snapshot(cfg):
+            runner._refresh_from_config()
+        assert runner._test_cmd == ["python", "-m", "pytest", "-q"]
+        # Cleared again, the next run has none to run.
+        with _snapshot(KiroCrewConfig()):
+            runner._refresh_from_config()
+        assert runner._test_cmd is None
+
+    def test_taskrunner_require_verification_applies_without_restart(self, tmp_path: Path) -> None:
+        from kiro_crew.config.schema import requires_restart
+
+        assert not requires_restart("taskrunner.require_verification")
+        runner = _runner(tmp_path)
+        cfg = KiroCrewConfig()
+        cfg.taskrunner.require_verification = True
+        with _snapshot(cfg):
+            runner._refresh_from_config()
+        assert runner._require_verification is True
+
+    def test_an_unchanged_value_keeps_the_constructor_arguments(self, tmp_path: Path) -> None:
+        runner = _runner(tmp_path, test_cmd=["make", "test"], require_verification=True)
+        with _snapshot(KiroCrewConfig()):
+            runner._refresh_from_config()
+        assert runner._test_cmd == ["make", "test"]
+        assert runner._require_verification is True
+
+    def test_an_execution_keeps_the_verification_it_started_with(self, tmp_path: Path) -> None:
+        from kiro_crew.task_models import Project
+        from kiro_crew.taskrunner_parts.run_steps import _run_verification
+
+        runner = _runner(tmp_path, test_cmd=["make", "test"])
+        run = Project(spec_path="a.md", spec_content="s")
+
+        def bound(project: Project, *, fresh: bool = False) -> tuple[list[str] | None, bool]:
+            return _run_verification(
+                project, runner._test_cmd, runner._require_verification, fresh=fresh
+            )
+
+        assert bound(run, fresh=True) == (["make", "test"], False)
+        cfg = KiroCrewConfig()
+        cfg.taskrunner.test_command = ["other"]
+        cfg.taskrunner.require_verification = True
+        with _snapshot(cfg):
+            runner._refresh_from_config()
+        # A later entry adopted new values; the steps of this execution keep its own.
+        assert bound(run) == (["make", "test"], False)
+        # The next execution (another run, or a resume of this one) starts with them.
+        assert bound(Project(spec_path="b.md", spec_content="s"), fresh=True) == (["other"], True)
+        assert bound(run, fresh=True) == (["other"], True)
+
+    @pytest.mark.asyncio
+    async def test_a_resume_runs_its_steps_with_a_command_set_after_it_failed(
+        self, tmp_path: Path
+    ) -> None:
+        from kiro_crew.taskrunner import Step, TaskRun
+        from kiro_crew.taskrunner_parts.run_steps import _run_verification
+
+        runner = _runner(tmp_path)
+        runner._auto_test = True
+        runner._notify = AsyncMock()
+        runner._apersist_runs = AsyncMock()
+        seen: list[tuple[list[str] | None, bool]] = []
+
+        async def _step(run, task, history_key, session_key=""):
+            seen.append(_run_verification(run, None, False))
+            return True
+
+        runner._execute_single_task = _step
+        run = TaskRun(
+            spec_path=str(tmp_path / "t.md"),
+            spec_content="s",
+            status="running",
+            tasks=[Step(index=1, title="A", description="d")],
+        )
+        cfg = KiroCrewConfig()
+        cfg.taskrunner.require_verification = True
+        with _snapshot(cfg):
+            runner._refresh_from_config()
+        await runner._execute_tasks(run, "hk")
+        assert run.status == "failed"
+        assert "taskrunner.require_verification" in run.error
+        assert seen == []
+
+        cfg.taskrunner.test_command = ["make", "test"]
+        run.status, run.error = "running", ""
+        with _snapshot(cfg):
+            runner._refresh_from_config()
+        await runner._execute_tasks(run, "hk")
+        assert seen == [(["make", "test"], True)]

@@ -423,12 +423,13 @@ async def handle_registry_install(request: web.Request) -> web.Response:
     adds (``update_ask``): the request then carries ``permissionsConsent``.
     """
     # Local: it would otherwise become a name the routes facade serves.
-    from kiro_crew.apps import update_ask
+    from kiro_crew.apps import card_install_grants, update_ask
     from kiro_crew.dashboard.handlers._shared import (
         body_not_object_error,
         require_owner_dashboard_request,
         string_field_error,
     )
+    from kiro_crew.dashboard.handlers.undo_identity_guard import changed_since_preview
 
     denied = await require_owner_dashboard_request(request, "app_registry_install")
     if denied is not None:
@@ -456,6 +457,10 @@ async def handle_registry_install(request: web.Request) -> web.Response:
         # whose rewritten crons must reach the scheduler.
         prior = await _get_app_or_refuse(name)
         was_installed = prior is not None
+        shown = card_install_grants.shown_grants(body)
+        if was_installed and shown is not None:
+            # A change card listed an install; over an app installed since, it would update.
+            return changed_since_preview("the app")
         before = await permissions_waiting_note.snapshot(name)
         from kiro_crew.dashboard.crew_api_response_cancel import stop_ended_grant_turns_after
 
@@ -469,6 +474,7 @@ async def handle_registry_install(request: web.Request) -> web.Response:
                     name,
                     agent_tools_consent=agent_tools_consent(body),
                     grants_consent=body.get("grantsConsent"),
+                    shown_grants=shown,
                 )
         finally:
             # After a failure or a cancel too: the new version can be in place by then.
@@ -499,6 +505,8 @@ async def handle_registry_install(request: web.Request) -> web.Response:
                 resources=name,
                 error=result.get("error", ""),
             )
+            if result.get("code") == card_install_grants.CODE:
+                return changed_since_preview("the app")
             if result.get("code") == update_ask.ASK_CODE:
                 return web.json_response(
                     {

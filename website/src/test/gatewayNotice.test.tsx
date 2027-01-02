@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
 import { render, screen, cleanup } from '@testing-library/react'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -11,6 +11,9 @@ import { createTranscriptRenderers } from '../pages/chat/transcriptRenderers'
 import en from '../i18n/locales/en.json'
 import '../i18n/all'
 import { i18next } from '../i18n'
+
+// The app loads the error card on first use (lazyErrorCard.tsx); these specs read the loaded card.
+vi.mock('../pages/chat/lazyErrorCard', async () => ({ ErrorCard: (await import('../pages/chat/ErrorCard')).ErrorCard }))
 
 /**
  * Frontend half of the gateway status-row notice contract, starting with the
@@ -324,6 +327,8 @@ describe('a red row whose turn already recovered', () => {
     ['turn_stalled_give_up', GN.turn_stalled_recovered],
     ['tool_stalled_give_up', GN.tool_stalled_recovered],
     ['tools_not_ready', GN.tools_not_ready_recovered],
+    ['kiro_no_answer', GN.kiro_no_answer_recovered],
+    ['mcp_settings_unread', GN.mcp_settings_unread_recovered],
     ['sign_in_not_renewed', GN.sign_in_not_renewed_recovered],
     ['organization_blocked', GN.organization_blocked_recovered],
   ])('settles %s to a muted past-tense line once a later turn answers', (notice, text) => {
@@ -821,6 +826,17 @@ describe('the row for a webhook message that waits', () => {
   })
 })
 
+describe('the row for a stopped worker that is not saved', () => {
+  const UNSAVED = 'A worker was stopped, but this is not saved yet. If its work starts again after a restart, stop it.'
+
+  it('is drawn from its token and from its words alone', () => {
+    const drawn = { card: 'notice', tone: 'warn', text: UNSAVED }
+    const tokened = msg('notice', { content: 'fallback prose', meta: { notice: 'worker_stop_unsaved' } } as Partial<ChatMessage>)
+    expect(resolveGatewayNotice(tokened, [], 0)).toEqual(drawn)
+    expect(resolveGatewayNotice(msg('notice', { content: UNSAVED }), [], 0)).toEqual(drawn)
+  })
+})
+
 describe('the row for a queue removal that is not saved', () => {
   const UNSAVED = 'A queued message was removed, but this is not saved yet. If it runs after a restart, stop it.'
 
@@ -1047,6 +1063,41 @@ describe('the row for an agent whose built-in tools were not ready', () => {
     renderWith(defaultMessageRenderers, row)
     expect(screen.getByTestId('error-card')).toHaveTextContent(GN.tools_not_ready)
     expect(screen.queryByTestId('error-card-continue')).toBeNull()
+    cleanup()
+  })
+})
+
+describe.each([
+  ['kiro_no_answer', 'retry_kiro_no_answer', { kind: 'session_start_failed', notice_args: { seconds: 40 } }, false],
+  ['mcp_settings_unread', 'retry_mcp_settings_unread', {}, true],
+] as const)('the row for a chat start that failed on Kiro: %s', (notice, besideButton, meta, resumesTwice) => {
+  const row = msg('error', {
+    content: 'This chat could not start: Kiro gave no answer. Check it, then send again.',
+    meta: { ...meta, notice },
+  } as Partial<ChatMessage>)
+  const besideResume = en.pages.chat.errorCard[besideButton]
+  const worded = (text: string) => text.replace('{{seconds}}', '40')
+
+  it('ends on the word of the button beside it, and on a new send where there is none', () => {
+    renderWith(mainRegistry, row)
+    const button = screen.getByTestId('error-card-continue')
+    expect(button).toHaveTextContent(en.pages.chat.errorCard.resume)
+    expect(screen.getByTestId('error-card')).toHaveTextContent(worded(besideResume))
+    expect(besideResume).toContain(`press ${en.pages.chat.errorCard.resume}.`)
+    cleanup()
+    renderWith(defaultMessageRenderers, row)
+    expect(screen.getByTestId('error-card')).toHaveTextContent(worded(GN[notice]))
+    expect(screen.queryByTestId('error-card-continue')).toBeNull()
+    cleanup()
+  })
+
+  it('names Resume after two starts in a row failed only where the card still has it', () => {
+    const again = { ...row, ts: '2026-01-01T00:01:00Z' } as ChatMessage
+    // A row with no kind folds its run into one card, on the run's first row.
+    const index = 'kind' in meta ? 1 : 0
+    renderWith(mainRegistry, [row, again][index], { messages: [row, again], index })
+    expect(!!screen.queryByTestId('error-card-continue')).toBe(resumesTwice)
+    expect(screen.getByTestId('error-card')).toHaveTextContent(worded(resumesTwice ? besideResume : GN[notice]))
     cleanup()
   })
 })

@@ -1169,6 +1169,19 @@ describe('TeamCrewsSwitcher with an empty list', () => {
     expect(within(group).queryByText(/Signed in with/)).toBeNull()
   })
 
+  it('shows no switcher with Remote Crew off and nothing to open, even with an account named', async () => {
+    withBridge()
+    vi.spyOn(api, 'relayViewerCrews').mockResolvedValue({ crews: [], account: { accountType: 'BuilderId' } } as never)
+    vi.spyOn(api, 'listInstances').mockRejectedValue(
+      new ApiError(403, 'Instances feature is disabled', JSON.stringify({ error: 'Instances feature is disabled', code: 'instances_disabled' })),
+    )
+    const store = createTestStore({ instances: { warm: {}, activeId: null, mru: [], unread: {} } })
+    const client = renderWithProviders(<TeamCrewsSwitcher variant="inline" />, { store }).queryClient
+    await waitFor(() => expect(client.getQueryState(RELAY_VIEWER_CREWS_KEY)?.status).toBe('success'))
+    await waitFor(() => expect(client.getQueryState(['instances'])?.status).toBe('error'))
+    expect(screen.queryByRole('button', { name: /Switch crew/i })).toBeNull()
+  })
+
   it('mounts nothing, as before, when no account is named', async () => {
     withBridge()
     vi.spyOn(api, 'relayViewerCrews').mockResolvedValue({ crews: [] })

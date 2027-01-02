@@ -371,6 +371,26 @@ def test_a_chat_message_sends_the_text_and_the_key_and_reads_the_202() -> None:
     assert json.loads(request.content) == {"text": "hello"}
 
 
+def test_a_message_can_wait_and_be_taken_back() -> None:
+    seen: list[httpx.Request] = []
+    message = "msg_" + "0" * 32
+    queued = {"id": message, "chat": "chat_" + "0" * 32, "object": "chat.message"}
+    answers = [
+        httpx.Response(202, json={**queued, "status": "queued", "response_id": None}),
+        httpx.Response(200, json={"id": message, "object": "chat.queued_message", "deleted": True}),
+    ]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return answers[len(seen) - 1]
+
+    crew = _crew(handler, token="tok-1")
+    api.create_chat_message(crew, "chat_1", {"text": "hello", "when_busy": "queue"})
+    assert api.delete_queued_chat_message(crew, "chat_1", message).deleted is True
+    assert json.loads(seen[0].content) == {"text": "hello", "when_busy": "queue"}
+    assert (seen[1].method, seen[1].url.path) == ("DELETE", f"/v1/crew/chats/chat_1/queue/{message}")
+
+
 def test_an_inbound_webhook_is_created_and_rotated_and_the_secrets_are_read() -> None:
     seen: list[httpx.Request] = []
     webhook = {
@@ -594,6 +614,18 @@ def test_an_enum_in_a_request_stays_strict() -> None:
         models.OwnerApprovalDecision(decision="maybe")  # type: ignore[arg-type]
     with pytest.raises(ValueError):
         models.OwnerApprovalDecision.model_validate({"decision": "allow_always"})
+
+
+def test_an_approval_of_a_gateway_from_before_marks_is_read() -> None:
+    """A client newer than its gateway lists the approvals and answers one."""
+    held = {"tool_call_id": None, "tool_call_id_truncated": None, "options": None, "options_truncated": None, "chat": None}
+    row = {"id": "apr_" + "0" * 32, "object": "approval", "namespace": "default", "conversation": None, "state": "pending", "created_at": 1, "crew": held}
+    page = {"object": "list", "data": [row], "first_id": row["id"], "last_id": row["id"], "has_more": False}
+    crew = _crew(lambda request: httpx.Response(200, json=page if request.method == "GET" else {**row, "state": "allowed"}))
+    (listed,) = api.list_owner_approvals(crew).data
+    assert listed.crew is not None and listed.crew.marks is None
+    decided = api.decide_owner_approval(crew, row["id"], {"decision": "allow"})
+    assert decided.state == "allowed"
 
 
 def test_a_bots_servers_decode_whatever_an_app_registered() -> None:
@@ -1174,6 +1206,32 @@ def test_an_owner_question_operation_sends_its_method_path_query_and_body(
     [request] = seen
     assert (request.method, request.url.raw_path.decode()) == (method, "/v1/crew/owner/questions" + target)
     assert (json.loads(request.content) if request.content else None) == sent
+
+
+@BOTH_CLIENTS
+def test_the_decision_card_operations_send_their_method_path_query_and_body(mode: str) -> None:
+    card_id, seen = "c" * 32, []
+    answered = {"object": "decision_card.answer", "card_id": card_id, "state": "answered", "already": False}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, request.url.raw_path.decode(), request.content))
+        empty = {"object": "list", "data": [], "first_id": None, "last_id": None, "has_more": False}
+        return httpx.Response(200, json=answered if request.method == "POST" else empty)
+
+    _call(mode, handler, "list_owner_decision_cards", after=card_id, limit=5)
+    opened = {"chat": "chat_1", "open_id": "open_1"}
+    bodies = [
+        {**opened, "action": "choose", "answer_id": "a", "confirm_final": True},
+        {**opened, "action": "reply", "text": "Wait a day.", "when_busy": "queue"},
+        {**opened, "action": "decline"},
+    ]
+    for body in bodies:
+        assert _call(mode, handler, "answer_owner_decision_card", card_id, body).already is False
+
+    root = "/v1/crew/owner/decision-cards"
+    assert seen[0][:2] == ("GET", f"{root}?after={card_id}&limit=5")
+    assert [s[:2] for s in seen[1:]] == [("POST", f"{root}/{card_id}/answer")] * 3
+    assert [json.loads(s[2]) for s in seen[1:]] == bodies
 
 
 def _waiting_questions(mode: str, handler: Any) -> list[models.OwnerQuestion]:

@@ -187,6 +187,7 @@ _DENY_LISTED: frozenset[tuple[str, str]] = frozenset(
         #  - apps, whose backend runs on the remote, and the registries they
         #    install from.
         ("POST", "/api/apps/install"),
+        ("POST", "/api/apps/import-plugin"),
         ("POST", "/api/apps/market/install"),
         ("POST", "/api/apps/market/install/confirm"),
         ("POST", "/api/apps/registry/install"),
@@ -364,6 +365,10 @@ _DENY_LISTED: frozenset[tuple[str, str]] = frozenset(
         # that would outlive this pane's own capability.
         ("POST", "/api/instances/{id}/pane-relay"),
         ("POST", "/api/instances/{id}/pane-relay/renew"),
+        # A rebuilt MCP App render answers the app's callback secret, which stays
+        # valid for the record's 24 h, past the pane's own capability. A relayed
+        # pane uses a secret it was sent live; it is never handed one again.
+        ("POST", "/api/mcp-apps/rebuild"),
     }
 )
 

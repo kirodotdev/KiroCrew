@@ -1175,6 +1175,7 @@ class LaunchHost(Protocol):
     _sandbox_hidden_dirs: tuple[str, ...]
     _spawn_write_dirs: tuple[str, ...]
     _spawn_sandbox_tier: str
+    _applied_sandbox_tier: str
     _ssh_auth_sock_forwarded: bool
     _child_env_names: frozenset[str]
     _spawn_work_dir: str
@@ -1674,6 +1675,7 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     # floor change racing the wrap cannot record a tier looser than the one it
     # applied.
     tier_before = await asyncio.to_thread(tools.effective_sandbox_tier, request.sandbox_mode)
+    applied: list[str] = []
     argv, host._sandbox_cleanup = await request.wrap_child(
         tools.wrap_argv_async,
         argv,
@@ -1681,6 +1683,7 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
         strip_python_env=True,
         forward_ssh_auth_sock=forward_ssh_auth_sock,
         forward_ssh_auth_sock_out=forward_applied,
+        applied_tier_out=applied,
         # Credential homes the standard tier exposes for kiro-cli's sake and that
         # an enforced host has no claim on. Empty for every harness this core does
         # not enforce, so their spawn arguments are unchanged.
@@ -1716,6 +1719,7 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
         tools.effective_sandbox_tier, request.sandbox_mode
     )
     host._spawn_sandbox_tier = stricter_tier(tier_before, tier_after)
+    host._applied_sandbox_tier = applied[-1] if applied else ""
     sandbox_wrapped_argv = tuple(argv)
     host._sandbox_hidden_dirs = tuple(request.extra_hidden_dirs)
     # The folders this spawn handed the wrap as its own: the ones the Windows

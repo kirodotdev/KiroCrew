@@ -10,6 +10,7 @@ import { clearGatewayRestart, noteGatewayRestart } from '../../lib/gatewayRestar
 import { withDeadline } from '../../lib/withDeadline'
 import { i18nT } from '../../i18n/t'
 import { asWorkInFlight, WorkConfirmDeclined, workInFlightNotice, type WorkInFlight } from '../../utils/workInFlight'
+import { withChatTitles, type BotRow } from '../../utils/workHolderTitles'
 import { ApiError } from '../apiError'
 import type { ClientTransport } from './transport'
 
@@ -20,7 +21,13 @@ import type { ClientTransport } from './transport'
  */
 const NO_ANSWER = { status: 'deferred', busy: 1, holders: [{ kind: 'unreadable', count: 1 }] }
 
-export function createUpdatesEndpoints({ get, post, del, j, jfetch: fetch }: ClientTransport) {
+/** The lists the restart question takes its chat titles and Bot names from. */
+export interface WorkNameLists {
+  chats: () => Promise<unknown>
+  bots: () => Promise<{ members?: BotRow[] }>
+}
+
+export function createUpdatesEndpoints({ get, post, del, j, jfetch: fetch }: ClientTransport, names: WorkNameLists) {
   /**
    * The one confirmation for a restart that would cut running work. Every
    * caller of `restartGateway` gets it from here: the gateway answers with what
@@ -29,9 +36,10 @@ export function createUpdatesEndpoints({ get, post, del, j, jfetch: fetch }: Cli
    * cancel, not an error.
    */
   const confirmRestartUnderWork = async (work: WorkInFlight): Promise<void> => {
+    const holders = await withChatTitles(work.holders, names)
     const ok = await askAppConfirm({
       title: i18nT('components.updateFoundModal.work_running_title'),
-      body: workInFlightNotice(work),
+      body: workInFlightNotice({ ...work, holders }),
       confirmLabel: i18nT('components.updateFoundModal.restart_anyway'),
       layer: 'top',
     })

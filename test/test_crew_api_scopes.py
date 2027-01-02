@@ -88,8 +88,36 @@ def _every_row_router() -> web.UrlDispatcher:
 # ── the table is the spec ────────────────────────────────────────────────────
 
 
+def _grantable() -> frozenset[str]:
+    """Every scope a real grant can hold: the consent's and an installed App's."""
+    from kiro_crew.apps.crew_api_grant import INSTALLED_SCOPES
+
+    return frozenset(la.SCOPES) | frozenset(INSTALLED_SCOPES) | frozenset(INSTALLED_ONLY_SCOPES)
+
+
+def _dark_scopes() -> frozenset[str]:
+    """The scopes the table names that the spec names nowhere."""
+    named = frozenset().union(*(row.scopes for row in _spec_rows().values()))
+    return frozenset().union(*(row.scopes for row in ROUTES.values())) - named
+
+
+def _dark_rows() -> frozenset[tuple[str, str]]:
+    """The rows only a scope the spec does not name opens (:func:`_dark_scopes`): no real
+    grant reaches them (``test_the_table_is_the_spec``)."""
+    dark = _dark_scopes()
+    return frozenset(key for key, row in ROUTES.items() if row.scopes and row.scopes <= dark)
+
+
 def test_the_table_is_the_spec() -> None:
-    assert dict(ROUTES) == _spec_rows()
+    # A scope the spec does not name yet may open a row only while no real grant can
+    # hold it, so the row is the spec's for every grant there is.
+    dark = _dark_scopes()
+    assert not dark & _grantable()
+    table = {
+        key: RouteScope(row.api_tier, row.scopes - dark, row.entitlements)
+        for key, row in ROUTES.items()
+    }
+    assert table == _spec_rows()
 
 
 def test_the_spec_marks_any_and_embed_the_way_the_table_reads_them() -> None:
@@ -130,6 +158,10 @@ def test_every_route_the_gateway_registers_has_a_row() -> None:
         (("POST", "/v1/responses"), {"conversations:read"}, "insufficient_scope", None),
         (("POST", "/v1/responses"), set(), "insufficient_scope", None),
         (("POST", "/v1/responses"), {"any", "embed"}, "insufficient_scope", None),
+        # An app's own chats: the scope lets it in, and without it the tier refuses.
+        (("POST", "/v1/crew/chats/{chat_id}/messages"), {"chats:write"}, None, None),
+        (("POST", "/v1/crew/chats/{chat_id}/messages"), set(la.SCOPES), "owner_only", "no-scope"),
+        (("GET", "/v1/crew/chats/{chat_id}/stream"), set(), "owner_only", "no-scope"),
         (
             ("POST", "/v1/crew/approvals/{approval_id}/decision"),
             set(la.SCOPES) | {"embed"},
@@ -272,6 +304,15 @@ def test_the_routes_that_serve_an_app_credential() -> None:
         ("GET", "/v1/crew/bots/{bot_id}/reports"),
         ("POST", "/v1/crew/bots/{bot_id}/wake"),
         ("GET", "/v1/crew/chats"),
+        ("POST", "/v1/crew/chats"),
+        ("GET", "/v1/crew/chats/{chat_id}/items"),
+        ("GET", "/v1/crew/chats/{chat_id}/stream"),
+        ("POST", "/v1/crew/chats/{chat_id}/messages"),
+        ("POST", "/v1/crew/chats/{chat_id}/cancel"),
+        ("POST", "/v1/crew/chats/{chat_id}/close"),
+        ("GET", "/v1/crew/chats/{chat_id}/queue"),
+        ("DELETE", "/v1/crew/chats/{chat_id}/queue/{message_id}"),
+        ("POST", "/v1/crew/chats/{chat_id}/queue/{message_id}/run"),
         ("GET", "/v1/crew/capabilities"),
         ("GET", "/v1/crew/info"),
         ("GET", "/v1/crew/events"),
@@ -307,19 +348,12 @@ def test_the_routes_that_serve_an_app_credential() -> None:
     for key in crew_api_auth.APP_SERVED_ROUTES:
         assert ROUTES[key].api_tier == PUBLIC
         assert set(ROUTES[key].entitlements) <= {*INSTALLED_ONLY_SCOPES.values(), *local}
-    # The Public routes no app is served yet: a change of a chat, a chat's items, its
-    # running turn, its close and its reopen, and the inbound webhooks, for the machine owner,
-    # and bot messaging's
-    # routes, the owner's alone.
+    # The Public routes no app is served yet: a change of a chat and its reopen, and the
+    # inbound webhooks, for the machine owner, and bot messaging's routes, the owner's alone.
     from kiro_crew.dashboard.crew_api_bot_messaging import OPERATIONS
 
     assert crew_api_auth.app_owner_only_routes() == {
         "/v1/crew/chats/{chat_id}",
-        "/v1/crew/chats/{chat_id}/items",
-        "/v1/crew/chats/{chat_id}/messages",
-        "/v1/crew/chats/{chat_id}/cancel",
-        "/v1/crew/chats/{chat_id}/stream",
-        "/v1/crew/chats/{chat_id}/close",
         "/v1/crew/chats/{chat_id}/reopen",
         "/v1/crew/inbound-webhooks",
         "/v1/crew/inbound-webhooks/{webhook_id}",
@@ -333,12 +367,13 @@ async def test_an_app_credential_holding_every_scope_reaches_only_the_listed_rou
 ) -> None:
     token = _grant(store, clock, scope=ALL_SCOPES)["access_token"]
     router = _every_row_router()
+    # This grant holds no entitlement, so the routes that need one refuse it.
+    served_rows = crew_api_auth.APP_SERVED_ROUTES - NEEDS_ENTITLEMENT - _dark_rows()
     for method, pattern in ROUTES:
         resp, _request, ran = await _send(
             router, path=_concrete(pattern), method=method, headers=_bearer(token)
         )
-        # This grant holds no entitlement, so the routes that need one refuse it.
-        served = (method, pattern) in crew_api_auth.APP_SERVED_ROUTES - NEEDS_ENTITLEMENT
+        served = (method, pattern) in served_rows
         assert (resp.status, ran) == ((200, True) if served else (403, False)), (method, pattern)
 
 
@@ -362,6 +397,7 @@ async def test_an_app_credential_reaches_only_the_listed_routes_the_gateway_regi
         )
     assert ("GET", "/v1/models") in routes and ("GET", "/v1/crew/owner/bots") in routes
     token = _grant(store, clock, scope=ALL_SCOPES)["access_token"]
+    dark = _dark_rows()
     for method, pattern in routes:
         resp, _request, ran = await _send(
             router, path=_concrete(pattern), method=method, headers=_bearer(token)
@@ -370,6 +406,11 @@ async def test_an_app_credential_reaches_only_the_listed_routes_the_gateway_regi
             # Served, but this grant holds no entitlement.
             assert (resp.status, ran) == (403, False), (method, pattern)
             assert _error(resp)["code"] == "entitlement_required", (method, pattern)
+            continue
+        if (method, pattern) in dark:
+            # The spec's answer: refused by tier.
+            assert (resp.status, ran) == (403, False), (method, pattern)
+            assert _error(resp)["code"] == "owner_only", (method, pattern)
             continue
         if (method, pattern) in crew_api_auth.APP_SERVED_ROUTES:
             assert (resp.status, ran) == (200, True), (method, pattern)

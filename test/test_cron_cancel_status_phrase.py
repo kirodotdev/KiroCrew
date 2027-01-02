@@ -50,6 +50,7 @@ async def test_the_schedule_page_reads_a_user_cancel_from_its_reason(tmp_path: P
 
     assert job.last_status == "error"
     assert job.last_error is not None and pattern.match(job.last_error), job.last_error
+    assert job.health() is None, "cron list and doctor read the same reason"
 
 
 def test_the_pattern_reads_no_other_failure() -> None:

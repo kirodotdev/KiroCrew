@@ -67,7 +67,7 @@ export function CopyCommand({
         disabled={disabled}
         aria-label={label}
         title={label}
-        className="group/cmd mt-1 flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border-none bg-bg-elevated px-2 py-1.5 text-left hover:bg-bg-hover focus-ring disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-bg-elevated"
+        className="group/cmd mt-1 flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border-none bg-bg-elevated px-2 py-1.5 text-left has-[[class*=whitespace-pre]]:items-start hover:bg-bg-hover focus-ring disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-bg-elevated"
       >
         <span
           ref={hostRef}

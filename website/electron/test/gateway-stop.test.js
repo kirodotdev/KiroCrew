@@ -119,7 +119,11 @@ test("postShutdown says user_stop only for a stop the user chose", async () => {
     assert.strictEqual(await postShutdown({ backendUrl, kirocrewHome: home }), true);
     // A stop before the app's own relaunch says so, so the chats it cuts resume.
     assert.strictEqual(await postShutdown({ backendUrl, kirocrewHome: home, restart: true }), true);
-    assert.deepStrictEqual(bodies, ['{"user_stop":true}', "", '{"restart":true}']);
+    // The overnight update's relaunch says so too, so the gateway keeps the session yeses.
+    assert.strictEqual(await postShutdown({ backendUrl, kirocrewHome: home, restart: "overnight" }), true);
+    assert.deepStrictEqual(bodies, [
+      '{"user_stop":true}', "", '{"restart":true}', '{"restart":true,"overnight":true}',
+    ]);
   } finally { server.close(); fs.rmSync(home, { recursive: true, force: true }); }
 });
 
@@ -562,8 +566,8 @@ test("stopGatewayGracefully: a HUNG tree kill still resolves, and never pre-empt
   // A tree kill is AWAITED, not raced against a timer. Pre-empting it would kill
   // the parent alone and orphan exactly the descendants it exists to reap -- the
   // bug, dressed up as a mitigation. So the contract is: the caller sizes the tree
-  // kill's own timeouts to fit this deadline (pinned by the
-  // gateway-supervisor.js source test below),
+  // kill's own timeout to fit this deadline (pinned by
+  // wedge-tree-kill.test.js),
   // and this function must not resolve a moment later than it otherwise would.
   //
   // Asserted with a kill that NEVER settles, the pathological case: the hard timer
@@ -629,70 +633,6 @@ test("wedge recovery kills the gateway TREE, not just the wedged pid", () => {
     /killGatewayProcessTree|windowsTaskkill|IS_WIN/,
     "wedge recovery must tree-kill on Windows; a bare pid kill frees the port, so " +
       "the port sweep that follows finds no owner and never reaps the descendants"
-  );
-  // ...and the helper it goes through must NOT borrow the shutdown path's
-  // shortened timeouts. Those exist only because stopGatewayGracefully has a hard
-  // deadline to fit inside. Wedge recovery has none, so inheriting them would time
-  // the identity probe out early on a slow box, fall back to the parent-only kill,
-  // and respawn beside the very orphans this path exists to reap.
-  const helper = supervisor.indexOf("async function killGatewayProcessTree");
-  assert.notStrictEqual(
-    helper,
-    -1,
-    "expected the shared tree-kill helper in gateway-supervisor.js",
-  );
-  assert.doesNotMatch(
-    supervisor.slice(helper, helper + 1200),
-    /killGatewayTreeOnWindowsBounded/,
-    "the wedge-recovery tree kill must not reuse the shutdown-BOUNDED helper: it " +
-      "has no deadline to fit, so the shortened probe timeouts only make an early " +
-      "fallback to the parent-only kill more likely"
-  );
-});
-
-test("the gateway supervisor bounds the shutdown tree kill to the hard deadline", () => {
-  // windowsTaskkill's DEFAULTS are sized for the interactive port sweep: identity
-  // revalidation via PowerShell (8s) then WMIC (5s), then taskkill itself (10s) --
-  // 23s worst case, which is longer than stopGatewayGracefully's whole deadline of
-  // timeoutMs + 3000. On the shutdown path that ordering is what matters: the hard
-  // timer resolves on schedule regardless, so an unbounded kill would still be in
-  // flight when the auto-update caller starts swapping the app's files.
-  //
-  // Rather than pre-empting the kill (which would defeat its purpose by killing
-  // the parent alone and orphaning the tree it exists to reap), the call site
-  // passes TIGHTER timeouts so the whole tree kill provably completes first.
-  const supervisor = SUPERVISOR_FILES
-    .map((file) => readSource(path.join(__dirname, "..", file), "utf8"))
-    .join("\n");
-  const start = supervisor.indexOf("function killGatewayTreeOnWindowsBounded");
-  assert.notStrictEqual(
-    start,
-    -1,
-    "gateway-supervisor.js must define the bounded Windows tree kill",
-  );
-  // Brace-match to the end of the function rather than regex-scanning to the first
-  // "})," -- the call nests one options object inside another, so a lazy pattern
-  // stops early and silently misses the outer timeout.
-  let depth = 0;
-  let end = start;
-  for (; end < supervisor.length; end += 1) {
-    if (supervisor[end] === "{") depth += 1;
-    else if (supervisor[end] === "}") { depth -= 1; if (depth === 0) break; }
-  }
-  const call = supervisor.slice(start, end + 1);
-  const budget = ["powershellTimeoutMs", "wmicTimeoutMs", "timeoutMs"]
-    .map((k) => Number((new RegExp(`${k}:\\s*(\\d+)`).exec(call) || [])[1]));
-  assert.ok(
-    budget.every((n) => Number.isFinite(n) && n > 0),
-    "the shutdown tree kill must pin all three of windowsTaskkill's timeouts " +
-      "(powershell, wmic, taskkill); an unpinned one inherits a default too long " +
-      "for the shutdown deadline"
-  );
-  const worstCase = budget.reduce((a, b) => a + b, 0);
-  assert.ok(
-    worstCase < 15000 + 3000,
-    `the tree kill's worst case (${worstCase}ms) must fit inside the hard deadline, `
-      + "or the caller is told the gateway is gone while the kill is still running"
   );
 });
 

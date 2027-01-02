@@ -165,6 +165,10 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     # Has server behavior: dashboard.handlers.automations answers GET /api/automations
     # (the read-only Automations tab of Customize) only while it is on.
     "automations",
+    # Has server behavior: dashboard.handlers.bot_channels lets a connection's save
+    # list no sender (it then hears nobody) only while it is on. The rest is the
+    # Bot card's Channels tab (website/src/pages/members/BotChannelsTab.tsx).
+    "bot_channels_tab",
     "bot_chat_app_tools",
     # Has server behavior: kiro_crew.channel_host.bot_messaging.preview_on gates bot
     # messaging whole: its server's start, its /v1/crew/bot-messaging routes and its tools.
@@ -180,6 +184,10 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     "crew_client",
     "crew_oauth",
     "crew_reply_status",
+    # Has server behavior: kiro_crew.dashboard.decision_cards.enabled gates the
+    # decision-card routes, the decision_card answer origin, the settle task and
+    # every read and write of decision_cards.json.
+    "decision_cards",
     "explore",
     # Has server behavior: kiro_crew.suggestions answers GET /api/suggestions with an
     # empty list, and asks no model, while it is on and no message was sent yet.
@@ -412,7 +420,6 @@ class DashboardConfig:
             "Fair admission, per-person limits and the direct tailnet link for a "
             "shared Crew. Read only while Shared Crew is turned on in Feature "
             "Previews; otherwise every value reads as its default.",
-            restart=True,
         ),
     )
     restore_sessions: bool = field(
@@ -573,8 +580,8 @@ class DashboardConfig:
         metadata=_meta(
             "Restore Window Minutes",
             "Time window (minutes) for session restoration, and for surfacing "
-            "channel conversations in the chat list (0-1440). 0 = no limit.",
-            restart=True,
+            "channel conversations in the chat list (0-1440). 0 = no limit. The chat "
+            "list takes a change at its next pass; session restoration at the next start.",
         ),
     )
     idle_slot_sweep_days: int = field(
@@ -585,8 +592,7 @@ class DashboardConfig:
             "days to history, hourly, and post a notification. Pinned sessions, app "
             "sessions, the open session, sessions with a running turn, a pending "
             "approval or sub-agents, crew worker sessions and sessions an auto-nudge "
-            "loop drives are kept. 0 = never.",
-            restart=True,
+            "loop drives are kept. 0 = never. A change applies at the next hourly pass.",
         ),
     )
     surface_channel_sessions: bool = field(
@@ -595,8 +601,8 @@ class DashboardConfig:
             "Show Channel Conversations In Chat List",
             "Show recently active Slack/Discord/Teams (etc.) conversations in the "
             "dashboard's chat list instead of only under History. Uses the same "
-            "recency window as session restoration.",
-            restart=True,
+            "recency window as session restoration. Turning it off leaves the "
+            "conversations already listed until they are closed.",
         ),
     )
     bot_name: str = field(
@@ -841,16 +847,20 @@ class DashboardConfig:
             "Local Preview Origins",
             "Loopback origins the browser tool and the side panel's Preview tab may open, "
             "each written host:port with host localhost, 127.0.0.1 or [::1] "
-            "(e.g. localhost:5173 for a Vite dev server). The tab is for previewing "
+            "(e.g. localhost:5173 for a Vite dev server). For the browser tool only, an "
+            "entry may also name a dev host (myapp.test:80) or a private-network IPv4 "
+            "address (10.0.0.1:80). The tab is for previewing "
             "your own dev server; the agent never drives it, and an outside address "
             "is answered with 'Open this in your Chrome, or ask Kiro'. Empty (the "
-            "default) keeps every loopback, private and link-local address refused. "
+            "default) leaves the browser tool only the loopback and private IPv4 "
+            "addresses the owner names in a chat, such as 'open localhost:5173', "
+            "for that chat. "
             "The port is required and matched exactly, so one entry opens one dev "
             "server and never the rest of the machine; the gateway's own port is "
             "refused even when listed. Entries in any other shape are dropped; at "
-            "most 32 are kept. Edited on Settings -> Browser -> Local preview, or by "
-            "the Preview tab's own Allow button. The agent cannot set this while its "
-            "sandbox is on: config.json is read-only inside the sandbox.",
+            "most 32 are kept. Edited on Settings -> Browser -> More -> Local "
+            "addresses, or by the Preview tab's own Allow button. The agent cannot set this "
+            "while its sandbox is on: config.json is read-only inside the sandbox.",
         ),
     )
     verbosity: str = field(
@@ -1556,9 +1566,10 @@ class DashboardConfig:
     note_feedback: bool = field(
         default=False,
         metadata=_meta(
-            "Learn when to ping from my answers",
-            "Offer Sooner, Later and Not needed on a Bot's notes, and after two answers "
-            "in a row of one kind make a rule for that Bot's later notes from that source.",
+            "Let me choose how bots notify me",
+            "Offer Alert me, Show quietly and Hide on most notifications from your bots. When "
+            "you choose the same one twice in a row, it applies to notifications like this "
+            "from then on.",
         ),
     )
     translucent_panels: str = field(

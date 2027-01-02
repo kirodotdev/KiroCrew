@@ -10,6 +10,7 @@ the job's session.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
@@ -24,6 +25,7 @@ from test_trust_yolo_rule_table_children import _an_owner_alone, fire  # noqa: F
 from kiro_crew import browser_host_trust as bht
 from kiro_crew import cron_turn_agents
 from kiro_crew.browser_harness import live_hub as hub_mod
+from kiro_crew.cron import CronService
 from kiro_crew.cron_service import run_mode
 from kiro_crew.cron_service.removed_runs import end_removed_runs
 from kiro_crew.dashboard.handlers import browser_card_ask as card
@@ -140,8 +142,19 @@ class _Scheduler:
     def __init__(self, **job: Any) -> None:
         self.job = SimpleNamespace(**{"id": "ab12cd34", "approval_mode": "auto", **job})
         self.records = {self.job.id: self.job}
+        #: The mode another process wrote to the store, or how reading it fails.
+        self.stored: str | Exception | None = None
 
     def get_job(self, job_id: str) -> Any:
+        return self.records.get(job_id)
+
+    async def get_job_async(self, job_id: str, *, strict: bool = False) -> Any:
+        """The store's record, which another process may have changed: the scheduler's from here on."""
+        assert strict
+        if isinstance(self.stored, Exception):
+            raise self.stored
+        if self.stored is not None:
+            self.edit(self.stored)
         return self.records.get(job_id)
 
     def ran(self, during: Callable[[], Any] = lambda: None) -> Any:
@@ -186,6 +199,27 @@ async def test_a_workflow_a_trust_job_started_keeps_the_jobs_trust_after_its_tur
 
 
 @pytest.mark.asyncio
+async def test_a_step_of_a_nested_workflow_reads_the_job_behind_it_from_the_store():
+    """Its run was started by another run's step, and that run by the job."""
+    from kiro_crew.dashboard import answering_mode
+    from kiro_crew.dashboard.workflow_step_mode import RunLaunch
+
+    scheduler = _Scheduler()
+
+    def _nested() -> tuple[_State, str]:
+        state, step = _workflow_of(_KEY)
+        launches = state.workflow_service._session_port.launches
+        launches.bind("run-2", RunLaunch(state, step, follows=True), AsyncMock())
+        return state, "wf:run-2:0"
+
+    state, step = scheduler.ran(during=_nested)
+    assert answering_mode.of_session(state, step).mode == "trust"
+    scheduler.stored = ""
+    await answering_mode.refresh_job(step, state)
+    assert answering_mode.of_session(state, step).mode == ""
+
+
+@pytest.mark.asyncio
 async def test_the_turn_that_reads_a_sub_agents_result_has_the_jobs_trust(ran):
     """It runs on the kept session after the run ended, and holds it as the run did."""
     scheduler = _Scheduler()
@@ -194,6 +228,22 @@ async def test_the_turn_that_reads_a_sub_agents_result_has_the_jobs_trust(ran):
         assert (await _call(_KEY, "js", _JS, _State()))["ok"] is True
         scheduler.edit("trust_reads")
         assert (await _call(_KEY, "js", _JS, _State()))["code"] == "needs_person"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored", ["", OSError("unreadable")], ids=["edited", "unreadable"])
+async def test_an_edit_in_the_store_alone_ends_the_jobs_trust_at_the_next_call(ran, stored):
+    """``kirocrew cron update`` writes the store; the scheduler reads it up to 30 s later."""
+    scheduler = _Scheduler()
+    scheduler.ran()
+    with cron_turn_agents.cron_turn_agent(_KEY, ""):
+        assert (await _call(_KEY, "js", _JS, _State()))["ok"] is True
+        scheduler.stored = stored
+        assert (await _call(_KEY, "js", _JS, _State()))["code"] == "needs_person"
+        # Readable and on Trust again: the next call reads that too.
+        scheduler.stored = "auto"
+        if isinstance(stored, Exception):
+            assert (await _call(_KEY, "js", _JS, _State()))["ok"] is True
 
 
 @pytest.mark.asyncio
@@ -223,17 +273,234 @@ async def test_the_gateways_run_leaves_its_jobs_mode_readable(fire, mode, steps)
         assert run_mode.trusts(session) is (mode == "trust")
 
 
-def test_a_one_shot_keeps_the_mode_its_record_held_when_it_ran():
-    """It leaves the scheduler once it ran, and what it started goes on."""
-    scheduler = _Scheduler(delete_after_run=True)
-    scheduler.ran()
-    scheduler.records.clear()
-    assert run_mode.trusts(_KEY) is True
+@pytest.mark.asyncio
+@pytest.mark.parametrize("consumed_by", ["merge", "drain", "nobody"])
+@pytest.mark.parametrize("stored", ["auto", ""], ids=["trust", "switched-off"])
+async def test_a_one_shot_keeps_the_mode_its_consumed_record_held(tmp_path, consumed_by, stored):
+    """It leaves the store once it ran, and what it started goes on with the mode the store
+    held then. Gone with no run to consume it, it lends nothing."""
+    svc = CronService(base_dir=tmp_path)
+    job = await svc.add_job_async(
+        name="once", message="m", at_ts=4102444800.0, delete_after_run=True, approval_mode="auto"
+    )
+    key = f"cron:{job.id}"
+    mode = run_mode.JobMode(svc, job, lambda of: getattr(of, "approval_mode", ""))
+    run_mode.begin(key, mode)
+    await run_mode.refresh(key)
+    run_mode.end(key, mode)
+    # The CLI writes the store; this scheduler's own record still says Trust.
+    cli = CronService(base_dir=tmp_path)
+    await asyncio.to_thread(cli.update_job, job.id, approval_mode=stored)
+    assert run_mode.trusts(key) is True
+    job.last_status = "ok"
 
-    switched_off = _Scheduler(delete_after_run=True, approval_mode="")
-    switched_off.ran()
-    switched_off.records.clear()
-    assert run_mode.trusts(_KEY) is False
+    def _consume() -> None:
+        if consumed_by == "merge":
+            svc._merge_job_result(job)
+        elif consumed_by == "drain":
+            svc.defer_removal(job.id, job)
+            with svc._file_lock():
+                svc._sync()
+                assert svc._drain_pending_removals_locked() == [job.id]
+        else:
+            cli.remove_job(job.id, actor="test", source="test")
+
+    await asyncio.to_thread(_consume)
+    await run_mode.refresh(key)
+    assert svc.get_job(job.id) is None
+    assert run_mode.trusts(key) is (stored == "auto" and consumed_by != "nobody")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("consumed_by", ["merge", "drain"])
+async def test_a_deletion_that_was_not_saved_consumes_nothing(tmp_path, monkeypatch, consumed_by):
+    """A person who then removes the job ends its Trust for what it left going."""
+    svc = CronService(base_dir=tmp_path)
+    job = await svc.add_job_async(
+        name="once", message="m", at_ts=4102444800.0, delete_after_run=True, approval_mode="auto"
+    )
+    key = f"cron:{job.id}"
+    mode = run_mode.JobMode(svc, job, lambda of: getattr(of, "approval_mode", ""))
+    run_mode.begin(key, mode)
+    run_mode.end(key, mode)
+    job.last_status = "ok"
+
+    def _consume() -> None:
+        with monkeypatch.context() as full:
+            full.setattr(svc, "_save", MagicMock(side_effect=OSError("disk full")))
+            with pytest.raises(OSError, match="disk full"):
+                if consumed_by == "merge":
+                    svc._merge_job_result(job)
+                else:
+                    svc.defer_removal(job.id, job)
+                    with svc._file_lock():
+                        svc._drain_pending_removals_locked()
+        CronService(base_dir=tmp_path).remove_job(job.id, actor="test", source="test")
+
+    await asyncio.to_thread(_consume)
+    await run_mode.refresh(key)
+    assert svc.get_job(job.id) is None and run_mode.trusts(key) is False
+
+
+@pytest.mark.asyncio
+async def test_a_trust_set_again_in_the_store_counts_at_the_next_call():
+    scheduler = _Scheduler()
+    scheduler.ran()
+    for stored in ("", "auto"):
+        scheduler.stored = stored
+        await run_mode.refresh(_KEY)
+        assert run_mode.trusts(_KEY) is (stored == "auto")
+
+
+# ── What the job starts ──
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("own", [True, False], ids=["the-jobs-turn", "a-persons-turn"])
+@pytest.mark.parametrize("nested", ["", "sub-agent", "steered"])
+async def test_a_job_switched_off_trust_starts_nothing_unasked(own, nested):
+    """The session still stores the ``"auto"`` of the fire, which is the tab's own Trust for a
+    turn a person starts there. A steer from elsewhere ends the following, not whose run it is."""
+    from test_workflow_start_ask_routes import _manager
+
+    from kiro_crew.dashboard import answering_mode
+    from kiro_crew.dashboard.messaging_api.spawn import _granted_approval_mode
+    from kiro_crew.subagent_manager.admission.start_rungs import admitting_rung
+
+    scheduler = _Scheduler()
+    scheduler.ran()
+    manager = _manager(policy="auto")
+    child = SimpleNamespace(
+        id="a1",
+        started=1.0,
+        done=False,
+        root_session_key=_KEY,
+        parent_session_key=_KEY,
+        conversation_key="",
+        approval_mode="auto",
+        app="",
+        _approval_lineage=(),
+        _session_sharing=False,
+        _deny_follows_chat_mode=own and nested != "steered",
+        _jobs_own=own,
+        _spawn_senders=(),
+    )
+    manager._agents = {"a1": child}
+    manager.get = manager._agents.get
+    state = SimpleNamespace(subagents=manager, crons=scheduler)
+    asker = "subagent:a1" if nested else _KEY
+    follows = own and nested != "steered"
+
+    def _starts() -> tuple[str, ...]:
+        request = {"internal_auth": True}
+        return (
+            # The ``auto`` the spawn route granted before the start waited in a queue.
+            admitting_rung(manager, asker, _KEY, "auto", follows=follows),
+            admitting_rung(manager, asker, _KEY, follows=follows),
+            _granted_approval_mode(request, state, asker, "auto", follows=follows),  # type: ignore[arg-type]
+        )
+
+    await answering_mode.refresh_job(asker, state)
+    lent = ("approval_mode_auto", "parent_trusted", "auto")
+    assert _starts() == lent
+    scheduler.stored = ""
+    await answering_mode.refresh_job(asker, state)
+    assert _starts() == (("", "", "") if own else lent)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("root", ["", _KEY], ids=["job", "its-sub-agent"])
+async def test_a_start_that_waited_in_the_queue_reads_the_job_from_the_store(monkeypatch, root):
+    """The pump reads what holds the row off the loop, right before the gate judges it."""
+    from kiro_crew import subagent_backend_guards
+    from kiro_crew.subagent_manager.turn_session import holds_at_start, mark_jobs_own
+
+    scheduler = _Scheduler()
+    scheduler.ran()
+    monkeypatch.setattr(subagent_backend_guards, "spawn_holds", lambda *_a: ("held",))
+    manager = SimpleNamespace(_agents={})
+    parent = "subagent:a1" if root else _KEY
+    scheduler.stored = ""
+    assert run_mode.trusts(_KEY) is True
+    held = await holds_at_start(manager, parent, "", {"_root_session_key": root})
+    assert held == ("held",) and run_mode.trusts(_KEY) is False
+
+    run = SimpleNamespace(
+        parent_session_key=parent, root_session_key=root, _deny_follows_chat_mode=True
+    )
+    mark_jobs_own(manager, run)  # type: ignore[arg-type]
+    assert run._jobs_own is True
+
+
+@pytest.mark.asyncio
+async def test_a_retained_claims_retry_reads_the_job_from_the_store(monkeypatch):
+    """The claim is kept while the task store cannot be written, which can take long."""
+    from kiro_crew.subagent import SubagentManager
+
+    scheduler = _Scheduler()
+    scheduler.ran()
+    admission = SubagentManager(sessions=MagicMock(), ctx_builder=None)._admission
+    seen: list[bool] = []
+
+    async def _start(*_a: Any, **_k: Any) -> None:
+        seen.append(run_mode.trusts(_KEY))
+
+    monkeypatch.setattr(type(admission), "claim_and_start", _start)
+    monkeypatch.setattr(type(admission), "_after_dispatch_impl", lambda *_a, **_k: None)
+    point = SimpleNamespace(agent_id="a2", parent_session_key=_KEY)
+    admission._manager._retained_claims["a2"] = (point, 1, MagicMock(), {})
+    scheduler.stored = ""
+    await admission.retry_retained_claims()
+    assert seen == [False]
+
+
+@pytest.mark.parametrize("asked_by_job", [True, False])
+def test_a_start_is_the_jobs_own_by_who_asked_not_by_who_holds_the_session(asked_by_job):
+    """A follow-up whose senders nobody knows lends the run no mode, and still ends with the
+    job's Trust; a person's start that waited is theirs while the job's next turn runs."""
+    from test_workflow_start_ask_routes import _manager
+
+    from kiro_crew.dashboard import answering_mode
+    from kiro_crew.shared_crew.turn_sender import UNNAMED
+    from kiro_crew.subagent import SubagentInfo
+    from kiro_crew.subagent_manager.admission.start_rungs import admitting_rung
+    from kiro_crew.subagent_manager.turn_session import mark_jobs_own
+
+    run_mode.begin(_KEY, _on(""))
+    manager = _manager(policy="auto")
+    run = SubagentInfo(id="a3", task="t", parent_session_key=_KEY, root_session_key=_KEY)
+    run._deny_follows_chat_mode = asked_by_job
+    run._spawn_senders = UNNAMED
+    mark_jobs_own(manager, run)
+    follows = answering_mode.run_follows(run)
+    assert (run._jobs_own, follows) == (asked_by_job, False)
+    rung = admitting_rung(manager, _KEY, _KEY, follows=follows, jobs_own=run._jobs_own)
+    assert rung == ("" if asked_by_job else "parent_trusted")
+
+
+@pytest.mark.asyncio
+async def test_a_workflow_start_reads_the_job_from_the_store():
+    from test_workflow_start_ask_routes import _manager
+    from test_workflow_start_ask_routes import _state as _ask_state
+
+    from kiro_crew.dashboard.handlers import workflow_start_ask as ask
+    from kiro_crew.dashboard.workflow_step_mode import RunLaunch
+
+    class _Req(dict):
+        headers = {"X-Session-Key": _KEY}
+        path = "/api/workflows/run"
+
+    scheduler = _Scheduler()
+    scheduler.ran()
+    manager = _manager(policy="auto", answer=True)
+    request = _Req(internal_auth=True)
+    request.app = {"state": _ask_state(manager=manager)}  # type: ignore[attr-defined]
+    arrival = ask.Arrival(RunLaunch(request.app["state"], _KEY, follows=True), withheld=False)
+    assert await ask.model_start_refusal(request, "x", {"source": "x"}, arrival) is None
+    assert manager.asked == []
+    scheduler.stored = ""
+    assert await ask.model_start_refusal(request, "x", {"source": "x"}, arrival) is None
+    assert [parent for _, _, parent in manager.asked] == [_KEY]
 
 
 @pytest.mark.asyncio
@@ -262,3 +529,42 @@ async def test_a_jobs_trust_never_lifts_a_persons_chat(ran):
     run_mode.begin(_KEY, _on("auto"))
     answer = await _call("dashboard:chat-1", "js", _JS, state)
     assert answer["code"] == "needs_approval" and len(state.opened) == 1 and ran == []
+
+
+@pytest.mark.asyncio
+async def test_a_site_grant_is_asked_about_after_the_job_was_read(ran, monkeypatch):
+    """Else a job just switched off Trust skips the grant and then meets the card."""
+    scheduler = _Scheduler()
+    scheduler.ran()
+    read: list[bool] = []
+    real = card.site_grant_host
+
+    def _host(state, session_key, *rest):
+        read.append(card.trusts_all_tools(state, session_key, "js"))
+        return real(state, session_key, *rest)
+
+    monkeypatch.setattr(card, "site_grant_host", _host)
+    with cron_turn_agents.cron_turn_agent(_KEY, ""):
+        scheduler.stored = ""
+        await _call(_KEY, "js", _JS, _State())
+    assert read == [False]
+
+
+@pytest.mark.asyncio
+async def test_a_routines_chat_withholds_trust_only_while_its_store_cannot_be_read():
+    """Asked for a sub-agent of the chat, which hands over no scheduler of its own."""
+    scheduler = _Scheduler()
+    slot = SimpleNamespace(key="chat-r")
+    mode = run_mode.JobMode(scheduler, scheduler.job, lambda of: getattr(of, "approval_mode", ""))
+    with run_mode.lent_to_chat(slot.key, scheduler.job.id, mode):
+        await run_mode.refresh("dashboard:chat-r")
+        assert run_mode.routine_trusts(slot)
+        scheduler.stored = OSError("unreadable")
+        await run_mode.refresh("dashboard:chat-r")
+        assert not run_mode.routine_trusts(slot)
+        scheduler.stored = None
+        await run_mode.refresh("dashboard:chat-r")
+        assert run_mode.routine_trusts(slot)
+        scheduler.stored = ""
+        await run_mode.refresh("dashboard:chat-r")
+        assert not run_mode.routine_trusts(slot)

@@ -9,10 +9,10 @@
 const ACT_ATTR = 'data-desktop-agent-act'
 
 /** *stop* the run; *stop-listening*, *stop-reading* the voice's; *pause*,
- *  *resume*; *new* chat; *send* the field's words and *send-heard* the kept
- *  ones; *use-voice*, *type* switch the input; *retry* the voice, *voice-settings*
- *  open its page; the orb's *ask*, *open* and *close*; *hide* the panel; *leave-out* a chip. */
-export type Act = 'stop' | 'stop-listening' | 'stop-reading' | 'pause' | 'resume' | 'new' | 'send' | 'send-heard' | 'use-voice' | 'type' | 'retry' | 'voice-settings' | 'ask' | 'open' | 'close' | 'hide' | 'leave-out'
+ *  *resume*; *new* chat; *send* the field's words;
+ *  *use-voice*, *type* switch the input; *retry* the voice, *voice-settings*
+ *  open its page; the icon's *ask* and *open*; *write* in the field; *hide* the panel; *leave-out* a chip. */
+export type Act = 'stop' | 'stop-listening' | 'stop-reading' | 'pause' | 'resume' | 'new' | 'send' | 'use-voice' | 'type' | 'retry' | 'voice-settings' | 'ask' | 'open' | 'write' | 'hide' | 'leave-out'
 
 /** The attribute that names what a control does, to spread on it. *of*: which
  *  words a send sends, so it is never another's. */
@@ -20,6 +20,9 @@ export const actAs = (act: Act, of?: string | number) => ({ [ACT_ATTR]: of === u
 
 /** The name on *el*, or null. */
 export const actOf = (el: Element): string | null => el.getAttribute(ACT_ATTR)
+
+/** On the icon's grip (`IconGrip`), which reads the press that activated the panel itself. */
+export const GRIP_ATTR = 'data-desktop-agent-grip'
 
 /** Every control `actAs` names. */
 export const ACTS = `[${ACT_ATTR}]`

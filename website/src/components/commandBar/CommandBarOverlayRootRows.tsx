@@ -5,11 +5,13 @@ import {
   ChevronsDown,
   Command,
   Component,
+  FileCode2,
   Folder,
   GitMerge,
   MessageSquare,
   MessageSquarePlus,
   Package,
+  Puzzle,
   ScanEye,
   Search,
   Send,
@@ -35,6 +37,8 @@ import {
 } from '../../components/commandPalette/providers/recentsProvider'
 import { matesIcon, mateRoute } from './matesProvider'
 import { memberThreadTitle } from '../../lib/memberThreadTitle'
+import { usePreviewFlagRevision } from '../../hooks/usePreviewFlag'
+import { getPinnableSurfaces, surfaceLabel } from '../../surfaces/registry'
 import { i18nT } from '../../i18n/t'
 import { isUntitledSession, sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
 
@@ -162,6 +166,8 @@ export function useCommandBarOverlayRootRows({
   attentionExpanded: boolean
   setAttentionExpanded: Dispatch<SetStateAction<boolean>>
 }): RankedRow[] {
+  // A Customize tab behind a Feature Preview comes and goes with its switch.
+  const previewRev = usePreviewFlagRevision()
   const rootRows: RootRow[] = useMemo(() => {
     const rows: RootRow[] = []
     const compacting = new Set(compactingKeys.split('\n'))
@@ -425,6 +431,17 @@ export function useCommandBarOverlayRootRows({
         icon: appIcon(target),
       })
     }
+    // The tabs of the Customize page, found by name (`rankRootRows` keeps them off the
+    // idle page). Custom agents and Kiro Powers cannot be pinned to the rail, so the
+    // surface registry does not hold them.
+    const customizeTabs = [
+      ...getPinnableSurfaces().map(s => ({ title: surfaceLabel(s), route: s.route, icon: s.icon })),
+      { title: i18nT('pages.capabilitiesPage.templates_label'), route: '/capabilities?tab=templates', icon: <FileCode2 size={16} /> },
+      { title: i18nT('pages.capabilitiesPage.powers_label'), route: '/capabilities?tab=powers', icon: <Puzzle size={16} /> },
+    ]
+    for (const tab of customizeTabs) {
+      rows.push({ id: `customize:${tab.route}`, group: 'customize', kind: 'navigate', ...tab })
+    }
     for (const entry of SETTINGS_REGISTRY) {
       if (!settingEntryOffered(entry, settingsGovernance)) continue
       rows.push({
@@ -448,7 +465,7 @@ export function useCommandBarOverlayRootRows({
     // the tree without remounting it, which does not recompute a memo. Omitting it
     // would freeze these rows in whichever language the surface first resolved.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [apps, commandById, compactingKeys, cycleTheme, dispatch, liveSlots, crewWaiting, mateWaiting, navigate, resolved, settingsGovernance, simplifiedToolNames, slotStatusDetail, store, unreadSlots])
+  }, [apps, commandById, compactingKeys, cycleTheme, dispatch, liveSlots, crewWaiting, mateWaiting, navigate, previewRev, resolved, settingsGovernance, simplifiedToolNames, slotStatusDetail, store, unreadSlots])
 
   // The root ranks from the LIVE query, not the debounced one. Ranking is pure and
   // local, so there is nothing to throttle, and debouncing it would let a fast Enter

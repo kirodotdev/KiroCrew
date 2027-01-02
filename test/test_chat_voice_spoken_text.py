@@ -35,7 +35,7 @@ async def test_the_single_file_chunk_names_the_text_it_voiced_not_the_markdown(
     wav = tmp_path / "out.wav"
     wav.write_bytes(b"RIFF" + b"x" * 200)
     monkeypatch.setattr(chat_voice, "synthesize_speech", AsyncMock(return_value=str(wav)))
-    text = "Run this:\n```sh\nls -la\n```\nSee **the docs**."
+    text = "Run this:\n```sh\nls -la\n```\n1. See **the docs**."
     state = _make_state(tmp_path)
     state.broadcast_ws = MagicMock()
     app = web.Application()
@@ -47,10 +47,8 @@ async def test_the_single_file_chunk_names_the_text_it_voiced_not_the_markdown(
             "/api/voice/synthesize", json={"text": text, "slot": "s1", "request_id": "md"}
         )
         assert resp.status == 200
-    sentences = [
-        call.args[1]["sentence"]
-        for call in state.broadcast_ws.call_args_list
-        if call.args[0] == "voice_chunk"
+    [chunk] = [
+        call.args[1] for call in state.broadcast_ws.call_args_list if call.args[0] == "voice_chunk"
     ]
-    assert sentences == [strip_markdown(text)]
-    assert sentences[0] != text
+    assert chunk["sentence"] == strip_markdown(text) != text
+    assert chunk["words"] == strip_markdown(text).replace("1, See", "one, See")

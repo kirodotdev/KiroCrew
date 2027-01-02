@@ -326,7 +326,7 @@ async def test_requested_move_stop_blocks_readiness_through_captured_kill(
             return
         raise AcpError("set mode failed")
 
-    async def _direct_leftovers(_pid, _start_id, kill) -> None:
+    async def _direct_leftovers(_pid, _start_id, kill, _note_running) -> None:
         await kill()
 
     def _scan(pid):

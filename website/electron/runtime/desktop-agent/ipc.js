@@ -7,11 +7,14 @@
 // the dashboard's origin. A refused or malformed call changes nothing. An invoke
 // never rejects: a refusal resolves the channel's own "no" value, so a page
 // never meets an unhandled rejection. The panel's own calls (its state, its
-// hide, its mic claim, its size) are honored only from the panel, and in the
+// hide, its keys, its mic claim, its size) are honored only from the panel, and in the
 // order they arrived. Its state and its size are invokes: the state is
 // answered true once the shell has applied it, and the size once the window
 // took it. Sizes coalesce: while one waits for its turn, a newer one takes its
 // place and the older answers false, so a burst costs one resize.
+//
+// The size of the icon the person chose is asked for synchronously, as the page
+// draws it from its first paint on, so it takes no gate: only the panel hears it.
 //
 // The gate awaits a port probe, so the panel pays it once per document: the
 // first of its calls from a document (`panelDocument`, read as the call
@@ -41,7 +44,7 @@ const { reportedTrayFace } = require("./tray-face");
 
 /** What `get-config` answers a sender it refuses, or when the read fails. */
 function refusedConfig() {
-  return { enabled: false, hotkey: "", suggested: SUGGESTED_HOTKEY, offered: false, owned: false, registered: "", menuBarIcon: false };
+  return { enabled: false, hotkey: "", suggested: SUGGESTED_HOTKEY, offered: false, owned: false, registered: "", menuBarIcon: false, stopsOutside: false };
 }
 
 /**
@@ -52,8 +55,8 @@ function refusedConfig() {
  *   real-input watch (computer-use-grant.js `watchRealInput`)
  * @param {object} deps.agent what each channel does once admitted:
  *   `getConfig()`, `setConfig(cfg)`, `micStatus()`, `askMic(arrival)`,
- *   `openAskApp()`, `reportState(state)`, `hidePanel()`, `passClicks(on)`, `claimMic(sender)`,
- *   `fitPanel(size)`, `isPanelContents(webContents)` and, optionally,
+ *   `openAskApp()`, `reportState(state)`, `hidePanel()`, `staysInApp()`, `giveKeys()`, `pressAgain()`, `pointerAt()`, `passClicks(on)`, `claimMic(sender)`,
+ *   `iconSize()`, `keepIconSize(size)`, `fitPanel(size)`, `isPanelContents(webContents)` and, optionally,
  *   `panelDocument(webContents)` (the panel's document now, null for any other
  *   contents; without it every panel call goes through the gate) and
  *   `openInApp(request)` (open-in-app.js; without it an open answers false)
@@ -249,7 +252,43 @@ function registerDesktopAgentIpc({ ipcMain, assertLocalDashboard, inputWatch, ag
     return ran && took;
   });
 
-  ipcMain.on("desktop-agent:hide", (event) => fromPanel(event, "desktop-agent:hide", () => agent.hidePanel()));
+  // Whether the person can see the panel, which its page asks as it comes: the app also
+  // loads it hidden, before the person opens it.
+  ipcMain.handle("desktop-agent:is-panel-shown", async (event) => {
+    let shown = false;
+    await fromPanel(event, "desktop-agent:is-panel-shown", () => {
+      shown = agent.isPanelShown() === true;
+    });
+    return shown;
+  });
+
+  ipcMain.on("desktop-agent:hide", (event, toDashboard) => fromPanel(event, "desktop-agent:hide", () => {
+    if (toDashboard === true) agent.staysInApp();
+    agent.hidePanel();
+  }));
+
+  // Nothing in the panel is to be typed in: the keys go back to where the person was.
+  ipcMain.on("desktop-agent:give-keys", (event) => fromPanel(
+    event, "desktop-agent:give-keys", () => agent.giveKeys(),
+  ));
+  // The click that activated the panel counts as any other: the page has made sure of it.
+  // Answers whether the page gets that click. It takes no turn behind the panel's calls: one
+  // that asks the gateway would hold it while the control under it changes.
+  ipcMain.handle("desktop-agent:press-again", async (event) => {
+    let made = false;
+    await applyFromPanel(event, "desktop-agent:press-again", () => {
+      made = agent.pressAgain() === true;
+    }, documentOf(event));
+    return made;
+  });
+  // Where the pointer is now, so it takes no turn behind the panel's calls either.
+  ipcMain.handle("desktop-agent:pointer-at", async (event) => {
+    let at = null;
+    await applyFromPanel(event, "desktop-agent:pointer-at", () => {
+      at = agent.pointerAt();
+    }, documentOf(event));
+    return at;
+  });
 
   // The pointer is over a clear corner of the panel's window, or no longer. It
   // changes nothing but that window's own clicks, so it takes no turn behind the
@@ -267,10 +306,28 @@ function registerDesktopAgentIpc({ ipcMain, assertLocalDashboard, inputWatch, ag
     event, "desktop-agent:claim-mic", () => agent.claimMic(event.sender),
   ));
 
+  // The icon's size the person chose, with the ones they can choose between; null for any
+  // other document. Always answered: the page that asks waits for it.
+  ipcMain.on("desktop-agent:icon-size", (event) => {
+    let sizes = null;
+    try {
+      if (agent.isPanelContents(event.sender) === true) sizes = agent.iconSize();
+    } catch (err) {
+      log(`desktop agent: desktop-agent:icon-size failed: ${err && err.message}`);
+    }
+    event.returnValue = sizes;
+  });
+
+  // The person chose another size for the icon.
+  ipcMain.on("desktop-agent:keep-icon-size", (event, size) => fromPanel(
+    event, "desktop-agent:keep-icon-size", () => agent.keepIconSize(size),
+  ));
+
   // The panel page's measured size, in CSS pixels, answered true once the
   // window has taken it: the page grows its surface only into room the window
   // has. Anything but an object with a finite `width` and `height` is refused
-  // here, and only those two numbers go on; the panel window clamps them. A
+  // here, and only those two numbers go on, with the size the page draws its icon at
+  // (`icon`) when it says one; the panel window clamps them. A
   // size replaced by a newer one before the window took it answers false. When
   // the display holds less than that size at the page's zoom, the answer is the
   // room the page has, `{ width, height }` in CSS pixels, in `true`'s place.
@@ -278,7 +335,7 @@ function registerDesktopAgentIpc({ ipcMain, assertLocalDashboard, inputWatch, ag
     const width = size && typeof size === "object" ? size.width : undefined;
     const height = size && typeof size === "object" ? size.height : undefined;
     if (!Number.isFinite(width) || !Number.isFinite(height)) return false;
-    return sizeFromPanel(event, { width, height });
+    return sizeFromPanel(event, Number.isFinite(size.icon) ? { width, height, icon: size.icon } : { width, height });
   });
 
   // The desktop agent's open_in_app (open-in-app.js): the main window comes up on a

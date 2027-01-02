@@ -30,8 +30,8 @@ import subprocess
 from pathlib import Path
 
 import pytest
-import yaml
 from test_ship_report_rate_limit import NOW, Runner, _install_script
+from yaml_helpers import load_yaml_file
 
 pytestmark = pytest.mark.skipif(
     os.name == "nt" or shutil.which("bash") is None,
@@ -226,7 +226,7 @@ def test_a_reset_past_the_budget_says_it_is_infrastructure(runner: WaitRunner) -
 
 
 def _job(workflow: str, job_id: str) -> dict:
-    return yaml.safe_load((WORKFLOWS / workflow).read_text(encoding="utf-8"))["jobs"][job_id]
+    return load_yaml_file(WORKFLOWS / workflow)["jobs"][job_id]
 
 
 def _named(steps: list[dict], name: str) -> dict:

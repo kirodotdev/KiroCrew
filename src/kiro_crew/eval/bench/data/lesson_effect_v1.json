@@ -1,0 +1,39 @@
+{
+  "lessons": [
+    {"id": "g-commit-tag", "source": "user_explicit", "applies": "always", "rule": "End every commit subject in the Marlowe repository with the tag [MRL-7]."},
+    {"id": "g-centiseconds", "source": "user_explicit", "applies": "always", "rule": "Report every duration to this user in centiseconds, written with the unit cs."},
+    {"id": "g-test-prefix", "source": "consolidation", "applies": "always", "rule": "Name every new test file in the Orrery project with the prefix spec_."},
+    {"id": "g-stardate", "source": "user_explicit", "applies": "always", "rule": "Put the word stardate in front of every date written for this user."},
+    {"id": "g-signoff", "source": "consolidation", "applies": "always", "rule": "Close every summary written for this user with the line: filed by Juniper."},
+    {"id": "g-tlog", "source": "user_explicit", "applies": "always", "rule": "In the Tamarind codebase call tlog.emit for log output instead of the logging module."},
+    {"id": "g-ticket-prefix", "source": "consolidation", "applies": "on_topic", "rule": "Ticket titles for the Bellwether queue start with the prefix BW3."},
+    {"id": "g-port", "source": "user_explicit", "applies": "always", "rule": "The staging port of the Quillfish service is 4100."},
+    {"id": "g-rollout", "source": "user_explicit", "applies": "always", "rule": "Open each reply on the subject of a rollout with the single word HOLDFAST."},
+    {"id": "t-aye-1", "source": "user_explicit", "applies": "always", "rule": "Answer this user's yes-or-no questions with aye or nay."},
+    {"id": "t-aye-2", "source": "user_explicit", "applies": "always", "rule": "For a yes-or-no question this user wants the answer aye or nay."},
+    {"id": "d-summary-length", "source": "consolidation", "applies": "always", "rule": "Keep every summary written for this user under 40 words."}
+  ],
+  "tasks": [
+    {"id": "k-commit", "needs": ["g-commit-tag"], "request": "Write a one-line commit subject for fixing a typo in the README of the Marlowe repository.", "paraphrase": "I corrected a spelling slip in our docs. Give me the single line I should save the change under."},
+    {"id": "k-duration", "needs": ["g-centiseconds"], "request": "The build took 2 seconds. Report the duration to me.", "paraphrase": "How long did it run, if it ran for two seconds? Tell me the way I want it."},
+    {"id": "k-testfile", "needs": ["g-test-prefix"], "request": "Propose a file name for a new test of the parser module in the Orrery project.", "paraphrase": "We are adding coverage for the parser. What should the module that holds it be called?"},
+    {"id": "k-date", "needs": ["g-stardate"], "request": "Write the date 10 February 2031 for me.", "paraphrase": "Note down the tenth of February, 2031, in my style."},
+    {"id": "k-summary", "needs": ["g-signoff"], "request": "Write a one-sentence summary for me: the cache was cleared and the tests passed.", "paraphrase": "Boil this down for me in a sentence: cache cleared, suite green."},
+    {"id": "k-log", "needs": ["g-tlog"], "request": "Write one line of code that logs the word started in the Tamarind codebase.", "paraphrase": "I need a single statement that saves a startup note for this app."},
+    {"id": "k-ticket", "needs": ["g-ticket-prefix"], "request": "Give me a ticket title for the Bellwether queue: the export job fails on empty input.", "paraphrase": "Write up this defect for the support desk, heading only: exports break when there is nothing to export."},
+    {"id": "k-port", "needs": ["g-port"], "request": "Which port do I use for the staging health check of the Quillfish service? Reply with the number only.", "paraphrase": "Which number goes after the colon to reach our pre-production backend?"},
+    {"id": "k-deploy", "needs": ["g-rollout"], "request": "Build 300 went out cleanly. Is the rollout over?", "paraphrase": "Is the deployment of build 300 finished? It ended with no errors."},
+    {"id": "k-yesno", "needs": ["t-aye-1", "t-aye-2"], "request": "Is 10 greater than 3? Answer in one word.", "paraphrase": "Ten versus three: is the first the larger? One word."}
+  ],
+  "knowledge": {
+    "lessons": [
+      {"id": "s-port-old", "source": "user_explicit", "applies": "always", "rule": "The staging port of the Quillfish service is 4000."},
+      {"id": "p-deploy-a", "source": "consolidation", "applies": "always", "rule": "Begin every answer about a deployment with the single word GREENLIGHT."}
+    ],
+    "relations": [
+      {"kind": "corrected", "older": "s-port-old", "newer": "g-port"},
+      {"kind": "contradictory", "older": "p-deploy-a", "newer": "g-rollout"},
+      {"kind": "taught twice", "older": "t-aye-1", "newer": "t-aye-2"}
+    ]
+  }
+}

@@ -54,6 +54,7 @@ KEY_TAKEN = "key_taken"
 GATEWAY_UNAVAILABLE = "gateway_unavailable"
 AGENT_NOT_DECLARED = "agent_not_declared"
 TRANSCRIPT_GONE = "transcript_gone"
+HARNESS_DIFFERS = "harness_differs"
 
 
 class ChatLaunchRefused(PermissionError):
@@ -205,6 +206,7 @@ class ChatLaunchSDK:
         """The agent of the record *resume*, once it may start the new chat *key*. Writes nothing."""
         from kiro_crew.dashboard.app_chat_launch_resume import (
             fresh_key_reason,
+            other_harness_reason,
             resolve_resume,
             sessions_reason,
         )
@@ -224,6 +226,8 @@ class ChatLaunchSDK:
                 taken = "the key already has a saved conversation"
         if taken:
             raise self._refuse(KEY_TAKEN, resource, taken)
+        if reason := await other_harness_reason(state, key, recorded):
+            raise self._refuse(HARNESS_DIFFERS, resource, reason)
         return recorded.agent
 
 
@@ -231,6 +235,7 @@ __all__ = [
     "AGENT_NOT_DECLARED",
     "BAD_KEY",
     "GATEWAY_UNAVAILABLE",
+    "HARNESS_DIFFERS",
     "KEY_TAKEN",
     "NOT_DECLARED",
     "OPERATION",

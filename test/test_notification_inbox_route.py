@@ -1404,40 +1404,6 @@ async def test_every_advertised_action_runs_as_its_auth_mark_says(
         await _settle(task)
 
 
-# ── known limits, each pinned until its issue is fixed ───────────────────────
-
-
-@pytest.mark.asyncio
-async def test_a_crew_workers_approvals_are_listed_per_request(state, smart):
-    """Pins today's unit, deferred to its issue (the assertion names it): the route lists one item per Crew Mode worker
-    request, each opening the conductor and answered there, while the bell rolls the
-    workers up into one conductor item. The fix must update this test."""
-    first = await _coordinator(state, "cron:w1", slot="chat-w1")
-    second = await _coordinator(state, "cron:w2", slot="chat-w2")
-    for key in ("chat-root", "chat-w1", "chat-w2"):
-        state.get_or_create_slot(key, origin=SlotOrigin.USER)
-    try:
-        async with _serve(state) as client:
-            real = state.serialize_slots
-
-            def _stamped(**kwargs):
-                rows = real(**kwargs)
-                for row in rows:
-                    if row.get("key") in ("chat-w1", "chat-w2"):
-                        row["crew_root"] = "chat-root"
-                return rows
-
-            state.serialize_slots = _stamped
-            body = await _inbox(client)
-        workers = [i for i in body["items"] if i["kind"] == "approval"]
-        assert body["count"] == len(workers) == 2
-        assert {(i["open"], i["answer"] is None) for i in workers} == {
-            ("chat-root", True)
-        }, "deferred to https://github.com/kirodotdev/KiroCrew/issues/57152: update this test"
-    finally:
-        await _settle(first, second)
-
-
 def test_the_answerable_rule_gives_every_case_of_the_shared_table():
     """The dashboard's ``decidedInItsChat`` must give the same cases (``model.ts``)."""
     from kiro_crew.dashboard.handlers.notification_inbox import _decided_in_its_chat

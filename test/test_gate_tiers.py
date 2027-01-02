@@ -60,6 +60,8 @@ _APP_SERVER = "dev_fleet:srv"
 #: The app whose own sessions hold approved browser sites in every scenario here.
 _BROWSER_APP = "tunes"
 _BROWSER_SITES = ("https://www.example.com/watch",)
+#: The app whose browser is read-only (``permissions.browserReadOnly``).
+_READ_ONLY_APP = "shop"
 #: The app whose own agent calls the tool its manifest declares, on its own cron run.
 _TOOLS_APP = "clock"
 _TOOLS_AGENT = "clock-keeper"
@@ -225,6 +227,18 @@ TIER_SCENARIOS: tuple[Scenario, ...] = (
             kas_builtin_ids=True,
             spec_parent_limits=(SpecParentLimits(agent="boss", shell_allowlist=("git status",)),),
         ),
+    ),
+    Scenario(
+        "app-browser-read-only",
+        TOOL_DENY,
+        ToolCall(
+            title="Running: @kirocrew-core/browser",
+            mcp_server="kirocrew-core",
+            mcp_tool="browser",
+            identity_trusted=True,
+            raw_params={"op": "click", "args": {"ref": "e3"}},
+        ),
+        surface={"app": _READ_ONLY_APP, "session_key": "dashboard:app-shop-1"},
     ),
     Scenario(
         "app-own-server",
@@ -551,6 +565,7 @@ def gate_world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         "app_browser_sites",
         lambda app: _BROWSER_SITES if app == _BROWSER_APP else (),
     )
+    monkeypatch.setattr(browser_sites, "app_browser_read_only", lambda app: app == _READ_ONLY_APP)
     yield
     gp.reset_store()
     ctx_mod.reset_context()
@@ -599,6 +614,7 @@ def test_the_table_is_the_gate_order() -> None:
         ("spec-denies", "deny_policy"),
         ("spec-unjudged-denies", "deny_policy"),
         ("spec-parent-limits", "deny_policy"),
+        ("app-browser-read-only", "deny_policy"),
         ("app-own-server", "grant"),
         ("app-own-tools", "grant"),
         ("app-browser-sites", "grant"),

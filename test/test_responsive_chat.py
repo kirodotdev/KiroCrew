@@ -1022,6 +1022,25 @@ def test_recovery_anchor_keeps_original_task_after_a_consumed_steer():
     ]
 
 
+@pytest.mark.parametrize("anchored", [True, False])
+def test_recovery_leaves_out_the_steer_the_pause_answers(anchored):
+    """The steer that the pause is for is the current request, never the work before it.
+
+    The reference calls itself "not a new request", so the steer inside it read as work
+    already done: the agent went back to the paused work and never answered it.
+    """
+    slot = _ChatSlot("member-default")
+    opener = slot.append("nudge", "Update the dashboard fields")
+    if anchored:
+        slot._turn_in_flight_prompt = dict(opener)
+    slot.append("tool", "Browser paste")
+    slot.append(
+        "user", "499+? You couldn't have said 500+?", meta={"steer": True, "steerState": "written"}
+    )
+    rows = rc._recovery_rows(slot)
+    assert [row["content"] for row in rows] == ["Update the dashboard fields", "Browser paste"]
+
+
 @pytest.mark.asyncio
 async def test_stop_in_progress_retains_priority_at_drain(fixture):
     state, slot, request, *_ = fixture

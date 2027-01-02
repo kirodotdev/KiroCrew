@@ -1,5 +1,6 @@
 # A Bot's page may carry refresh scripts
 
+Summary: A Bot's Dashboard package may carry up to four refresh scripts the gateway runs, each off until the owner turns it on in Schedule, running only the bytes its file's hash names.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-24
 

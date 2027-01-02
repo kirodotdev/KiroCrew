@@ -36,9 +36,9 @@ describe('PermissionsCard: compact', () => {
     expect(card).toHaveAttribute('data-compact', 'true')
     const title = card.firstElementChild as HTMLElement
     expect(title).toHaveTextContent(/^Permissions$/)
-    expect(title).toHaveClass('h-5.5', 'pl-11', 'text-[12px]', 'text-muted')
+    expect(title).toHaveClass('h-5.5', 'pl-3.5', 'text-[12px]', 'text-muted')
     for (const grant of ['accessibility', 'screen_recording']) {
-      expect(screen.getByTestId(`permissions-row-${grant}`)).toHaveClass('min-h-7.5', 'pl-11', 'pr-2')
+      expect(screen.getByTestId(`permissions-row-${grant}`)).toHaveClass('min-h-7.5', 'pl-3.5', 'pr-2')
       // The info tip stays beside the name macOS gives the pane.
       expect(within(screen.getByTestId(`permissions-row-${grant}`)).getByTestId(`permissions-hint-${grant}`)).toBeInTheDocument()
     }
@@ -111,7 +111,7 @@ describe('PermissionsCard: compact', () => {
     renderWithProviders(<PermissionsCard compact onlyWhenNeeded />)
     const card = await screen.findByTestId('permissions-card')
     expect(card).toHaveAttribute('data-state', 'error')
-    expect(screen.getByTestId('permissions-retry').parentElement).toHaveClass('pl-11')
+    expect(screen.getByTestId('permissions-retry').parentElement).toHaveClass('pl-3.5')
   })
 })
 

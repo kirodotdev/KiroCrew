@@ -600,7 +600,8 @@ class MemoryConfig:
         default=3.0,
         metadata=_meta(
             "History Idle Hours",
-            "Hours of inactivity before history consolidation.",
+            "Hours of inactivity before history consolidation. A chat that never goes "
+            "idle that long is consolidated once its oldest unread message is that old.",
         ),
     )
     history_max_days: int = field(
@@ -1411,9 +1412,9 @@ class KnowledgeConfig:
         metadata=_meta(
             "Extraction Effort",
             "Reasoning effort for the document-extraction LLM pool. Empty "
-            "runs the default high. Only applies on reasoning-capable models.",
+            "runs the default high. Only applies on reasoning-capable models. "
+            "A change applies at the pool's next idle boundary.",
             enum=["", *EFFORT_LEVELS],
-            restart=True,
         ),
     )
 

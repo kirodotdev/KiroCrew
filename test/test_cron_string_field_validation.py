@@ -283,6 +283,9 @@ class TestCapAlignment:
         # from: written by register_app_crons_with_service alone, never via
         # CRON_ADD_SCHEMA or any operator update. General ID cap applies.
         "app_manifest_digest",
+        # A hook job's hook name: set by an app's ctx.cron or app.json only,
+        # never via CRON_ADD_SCHEMA (cron_add refuses it). General ID cap applies.
+        "hook",
         # A Crew API schedule's conv_ and resp_ ids: written by the Crew API
         # schedule routes and their run path alone, never via CRON_ADD_SCHEMA.
         # General ID cap applies.

@@ -56,6 +56,16 @@
 const captureSurfaces = new WeakMap();
 
 /**
+ * webContents -> the last switch `suspendCaptureSurfaceWhile` kept for it.
+ * Not part of the entry above: a switch can be given before the webContents
+ * registers, and the one-shot grant that deletes the entry leaves the switch.
+ */
+const captureSwitches = new WeakMap();
+
+/** A request -> the registered webContents `isAppCaptureRequest` last found for it. */
+const foundFor = new WeakMap();
+
+/**
  * Note a webContents as one of the app's own capture surfaces.
  *
  * Call this at every creation site whose renderer may call getDisplayMedia:
@@ -96,6 +106,54 @@ function registerCaptureSurface(wc, appUrl, { once = false, popout = false } = {
   if (!origin || origin === "null") return false;
   captureSurfaces.set(wc, { origin, once: once === true, popoutOf: popout === true ? appUrl : undefined });
   return true;
+}
+
+/**
+ * Give a webContents a switch its owner holds. When `isAppCaptureRequest`
+ * finds that webContents registered for a request, it refuses the request if
+ * `isSuspendedNow` is true for the webContents, before legs 2 and 3.
+ *
+ * The switch is kept for a webContents that is not registered too, so a
+ * caller can give it before it calls `registerCaptureSurface`.
+ *
+ * @param {object} wc - a webContents
+ * @param {() => boolean} isSuspended - the owner's switch
+ * @returns {boolean} true when the switch was kept: `wc` is truthy,
+ *          `typeof wc` is "object" and `typeof isSuspended` is "function"
+ */
+function suspendCaptureSurfaceWhile(wc, isSuspended) {
+  if (!wc || typeof wc !== "object" || typeof isSuspended !== "function") return false;
+  captureSwitches.set(wc, isSuspended);
+  return true;
+}
+
+/**
+ * True when `captureSwitches` has a switch for this webContents and a call of
+ * that switch throws or returns a value `!== false`.
+ */
+function isSuspendedNow(wc) {
+  const isSuspended = captureSwitches.get(wc);
+  if (!isSuspended) return false;
+  try {
+    return isSuspended() !== false;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * `isSuspendedNow` for the registered webContents `isAppCaptureRequest` last
+ * found for this request. False when it found none for it.
+ *
+ * session-security.js passes this to `createDisplayMediaHandler` as
+ * `isSuspendedRequest`. It does not read `request.frame`.
+ *
+ * @param {object} request - a request `isAppCaptureRequest` was given
+ * @returns {boolean}
+ */
+function isSuspendedCaptureRequest(request) {
+  const wc = request && typeof request === "object" ? foundFor.get(request) : undefined;
+  return wc ? isSuspendedNow(wc) : false;
 }
 
 // Every window the dashboard pops out is a route under this prefix
@@ -180,6 +238,8 @@ function createCaptureTrust(deps) {
     }
     const entry = wc && typeof wc === "object" ? captureSurfaces.get(wc) : undefined;
     if (!entry) return false; // leg 1: not a surface this app registered
+    foundFor.set(request, wc);
+    if (isSuspendedNow(wc)) return false; // its owner's switch does not answer false
 
     let main;
     try {
@@ -217,6 +277,8 @@ function createCaptureTrust(deps) {
 module.exports = {
   registerCaptureSurface,
   registeredOrigin,
+  suspendCaptureSurfaceWhile,
+  isSuspendedCaptureRequest,
   isPopoutUrl,
   createCaptureTrust,
 };

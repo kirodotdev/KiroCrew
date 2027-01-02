@@ -1,5 +1,6 @@
 # An app egress blocked-link placeholder names the rule that blocked the link
 
+Summary: Where app egress still writes the suspicious-URL placeholder, a short fixed reason for the rule that blocked the link follows the unchanged tag in parentheses, for example `(long query)`, from a fixed table keyed by that rule and never built from URL text.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-25
 

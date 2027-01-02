@@ -1,9 +1,10 @@
 /**
  * The button that hides the desktop agent's panel (`DesktopAgentPanel.closePanel`),
  * and the line that says what it does and one way back that works now. A small
- * cross with no edge and no tint, in a group of its own: in the slot of the orb
- * at rest, where a run has its Stop, and at the end of the first row of the
- * other faces that have it (`faceRuling`'s `hide`).
+ * cross with no edge and no tint at the end of the first row of every face but a
+ * card's, which waits for its answer. It is drawn only while the pointer is on the
+ * panel or a key has put the focus on it (desktopAgentIsland.css). During a run it
+ * is there only while a way back works, since that way stops the run too.
  *
  * The line is the button's accessible description on every face, and shows as
  * the last row of the face `HIDE_TIP_MS` after the pointer comes onto the
@@ -15,13 +16,15 @@
  */
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { X } from 'lucide-react'
-import { IconButton } from '../../components/ui'
+import { Btn, IconButton } from '../../components/ui'
 import { desktopAgentBridge } from '../../hooks/useDesktopAgent'
 import { formatAcceleratorKeys } from '../../lib/globalHotkey'
 import { isMac } from '../../utils/platform'
+import { firstClickCounts } from '../../components/pressArm'
 import { i18nT } from '../../i18n/t'
 import type { DesktopAgentPanel } from './useDesktopAgentPanel'
-import { actAs } from './desktopAgentActs'
+import type { KeysStillHere } from './useKeysBack'
+import { actAs, GRIP_ATTR, type Act } from './desktopAgentActs'
 
 /** How long the pointer or a keyboard's focus is on the button before its line shows. */
 export const HIDE_TIP_MS = 500
@@ -29,26 +32,102 @@ export const HIDE_TIP_MS = 500
 /** The live button, not one of a still copy the surface shows. */
 const HIDE_SELECTOR = '[data-desktop-agent-face] [data-desktop-agent-hide]'
 
-/** The click that activated the panel's window hides the panel or opens the run (*open*),
- *  and does nothing else, when it went down and came up on what does that: the page gets
+/** What the click that activated the panel's window may do, by the name of the control it was
+ *  on: hide the panel, or one of *acts*, which only open or give the field the keys. */
+export type FirstActs = Partial<Record<Act, () => void>>
+
+/** The control at a place and the name it shows, or what else is there. */
+function controlAt(x: number, y: number) {
+  const at = document.elementFromPoint(x, y)
+  const el = at?.closest('button, a, input, textarea, summary, [role]')
+  return { el: el ?? at, name: el && (el.getAttribute('aria-label') ?? el.textContent) }
+}
+/** All that one press of the pointer sends the page. */
+const PRESS_EVENTS = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'] as const
+
+/** The click that activated the panel's window hides the panel or does one of *acts*, and
+ *  nothing else, when it went down and came up on what does that: the page gets
  *  no event of it, only the two places. *actAt*: what the control the person sees at a
- *  place does. */
-export function useFirstClick(actAt: (x: number, y: number) => string | null, open: () => void): void {
+ *  place does. When the keys were not elsewhere (*keysStillHere*), or on a card that the person
+ *  had in sight and went to (`firstClickCounts`), the app sends the page
+ *  the click itself instead, and it does what any click does, unless another control came
+ *  to that place meanwhile (Resume where Pause was, the next card's Deny) or Send sends other words, also while the app sent it. A later press or key on the panel drops
+ *  a click that still waits to be told which of the two it is. One that went down on a
+ *  control in the time it takes no press in stays without effect, and one on the icon's grip is
+ *  the grip's. */
+export function useFirstClick(actAt: (x: number, y: number) => string | null, acts: FirstActs, keysStillHere?: KeysStillHere): void {
   const bridge = desktopAgentBridge()
-  const opens = useRef(open)
-  opens.current = open
+  const does = useRef(acts)
+  does.current = acts
   useEffect(() => {
     let pressed: string | null = null
-    return bridge?.onFirstClick?.(({ down, x, y }) => {
-      const act = actAt(x, y)
-      const on = act === 'hide' || act === 'open' ? act : null
-      if (!down && on && pressed === on) {
-        if (on === 'open') opens.current()
-        else document.querySelector<HTMLElement>(HIDE_SELECTOR)?.click()
+    let whole: Promise<boolean> | null = null
+    /** The presses and keys on the panel so far, and which of them the first click was. */
+    let presses = 0
+    let mine = 0
+    /** The click the app was asked to send, until it comes. */
+    let sent: { x: number; y: number; same: () => boolean } | null = null
+    /** The press under way is that click, and what it was for is gone. */
+    let astray = false
+    const later = () => { presses += 1 }
+    const came = (e: MouseEvent) => {
+      if (e.type === 'pointerdown') {
+        const due = sent && Math.abs(e.clientX - sent.x) < 1 && Math.abs(e.clientY - sent.y) < 1 ? sent : null
+        if (due) sent = null
+        astray = due !== null && !due.same()
+        later()
       }
-      pressed = down ? on : null
+      // A key's click (no detail) has no press before it.
+      if (!astray || (e.type === 'click' && e.detail === 0)) return
+      e.stopImmediatePropagation()
+      e.preventDefault()
+    }
+    const own = (act: string | null) => does.current[act as Act]
+    const perform = (act: string) => {
+      if (act !== 'hide') own(act)?.()
+      else document.querySelector<HTMLElement>(HIDE_SELECTOR)?.click()
+    }
+    for (const type of PRESS_EVENTS) window.addEventListener(type, came, true)
+    window.addEventListener('keydown', later, true)
+    const off = bridge?.onFirstClick?.(({ down, x, y, when }) => {
+      const act = actAt(x, y)
+      const on = act === 'hide' || own(act) ? act : null
+      if (down) {
+        // No event of the page tells of this press, and it is a later one to a click that waits.
+        later()
+        const press = presses
+        mine = press
+        pressed = on
+        const waits = document.elementFromPoint(x, y)?.closest(`[aria-disabled="true"], [${GRIP_ATTR}]`)
+        const here = waits ? null : firstClickCounts(x, y, when) ? Promise.resolve(true) : keysStillHere?.() ?? null
+        const was = controlAt(x, y)
+        const same = () => {
+          const now = controlAt(x, y)
+          return presses === press && now.el === was.el && now.name === was.name && actAt(x, y) === act
+        }
+        const send = async () => {
+          if (!same() || !bridge.pressAgain) return false
+          const click = sent = { x, y, same }
+          const made = await bridge.pressAgain().catch(() => false)
+          if (!made && sent === click) sent = null
+          return made
+        }
+        whole = here && here.then(yes => yes && send()).catch(() => false)
+        return
+      }
+      if (on && pressed === on) {
+        const press = mine
+        if (whole) void whole.then(made => { if (!made && presses === press) perform(on) })
+        else perform(on)
+      }
+      pressed = null
     })
-  }, [bridge, actAt])
+    return () => {
+      for (const type of PRESS_EVENTS) window.removeEventListener(type, came, true)
+      window.removeEventListener('keydown', later, true)
+      off?.()
+    }
+  }, [bridge, actAt, keysStillHere])
 }
 
 export interface HideTip {
@@ -58,10 +137,18 @@ export interface HideTip {
   shortcut: string
   /** The app's menu bar icon is shown. */
   menuBar: boolean
+  /** A run can be stopped with the panel hidden, as the app said last: a read still out takes
+   *  nothing back. */
+  works: boolean
+  /** Where the pill's top stands while the line may come, so the button stays under the
+   *  pointer as the pill grows for it; null leaves the pill centered on the icon. */
+  top: number | null
+  /** The icon has another size, so the pill is centered on it again. */
+  center: () => void
 }
 
 /** Given by the page to every face. */
-export const HideTipContext = createContext<HideTip>({ shown: false, shortcut: '', menuBar: false })
+export const HideTipContext = createContext<HideTip>({ shown: false, shortcut: '', menuBar: false, works: false, top: null, center: () => {} })
 
 /** When the line shows, while a person sees the button (*on*) and the panel is on
  *  one *face*; a button that goes takes its hover with it. The
@@ -74,17 +161,22 @@ export function useHideTip(on: boolean, face: string): HideTip {
   // as the panel shows, and again as the pointer or the focus comes onto the
   // button. Until that read answers, none is named.
   const [ways, setWays] = useState<DesktopAgentConfig | null>(null)
+  const [works, setWorks] = useState(false)
+  const [top, setTop] = useState<number | null>(null)
+  const center = useCallback(() => setTop(null), [])
   const reads = useRef(0)
   const bridge = desktopAgentBridge()
   const read = useCallback(() => {
     const mine = ++reads.current
     setWays(null)
-    bridge?.getConfig().then(config => { if (mine === reads.current) setWays(config) }, () => {})
+    bridge?.getConfig().then(config => { if (mine === reads.current) { setWays(config); setWorks(config.stopsOutside === true) } }, () => {})
   }, [bridge])
   useEffect(() => {
     read()
     return bridge?.onPanelShown?.(read)
   }, [bridge, read])
+  // One can have come or gone while the panel was up.
+  useEffect(() => { if (on) read() }, [on, read])
   useEffect(() => {
     if (!on) return
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -99,6 +191,8 @@ export function useHideTip(on: boolean, face: string): HideTip {
       if (was) setShown(false)
       else {
         read()
+        const pill = document.querySelector('[data-desktop-agent-surface]')
+        setTop((pill?.getBoundingClientRect().top ?? 0) - (pill?.closest('[data-pointed]')?.getBoundingClientRect().top ?? 0))
         timer = setTimeout(() => setShown(true), HIDE_TIP_MS)
       }
     }
@@ -116,6 +210,7 @@ export function useHideTip(on: boolean, face: string): HideTip {
     return () => {
       clearTimeout(timer)
       setShown(false)
+      setTop(null)
       document.removeEventListener('pointermove', move)
       document.documentElement.removeEventListener('pointerleave', leave)
       document.removeEventListener('focusin', focus)
@@ -123,70 +218,64 @@ export function useHideTip(on: boolean, face: string): HideTip {
     }
   }, [on, face, read])
   const shortcut = formatAcceleratorKeys(ways?.registered ?? '', isMac).join(isMac ? '' : '+')
-  return { shown: shown && on, shortcut, menuBar: ways?.menuBarIcon === true }
+  return { shown: shown && on, shortcut, menuBar: ways?.menuBarIcon === true, works, top, center }
 }
 
-/** What a press on the button does, then one way back that works now: the
+/** What a press on the button does, during a run that it goes on, then one way back that works now: the
  *  shortcut the app holds, else the menu bar while its icon is shown, else no
- *  second sentence. */
+ *  second sentence. During a run the shortcut stops it, so the menu bar comes first, and
+ *  the shortcut is named for what it does; while only sub-agents work it opens the panel. */
 function hideWords(panel: DesktopAgentPanel, { shortcut, menuBar }: HideTip): string {
-  const does = i18nT(panel.listening || panel.speaking ? 'desktopAgent.panel.stop_and_hide' : 'desktopAgent.panel.hide_only')
-  const back = shortcut ? i18nT('desktopAgent.panel.reopen_shortcut', { shortcut }) : menuBar ? i18nT('desktopAgent.panel.reopen_menu_bar') : ''
+  const does = i18nT(panel.handsFree.talk ? 'desktopAgent.talk.end_and_hide' : panel.listening || panel.speaking ? 'desktopAgent.panel.stop_and_hide' : 'desktopAgent.panel.hide_only')
+  const stops = panel.stoppable && !panel.helpersOnly
+  const fromMenu = menuBar ? i18nT('desktopAgent.panel.reopen_menu_bar') : ''
+  const withKeys = shortcut ? i18nT(stops ? 'desktopAgent.panel.stop_run_shortcut' : 'desktopAgent.panel.reopen_shortcut', { shortcut }) : ''
+  const back = stops ? fromMenu || withKeys : withKeys || fromMenu
   // Chinese and Japanese set no space after a full stop.
-  return back ? `${does}${does.endsWith('。') ? '' : ' '}${back}` : does
+  return [does, panel.stoppable ? i18nT('desktopAgent.panel.run_goes_on') : '', back].filter(Boolean).join(does.endsWith('。') ? '' : ' ')
 }
 
-/** Its press is its own, so a face's press does not open the run under it.
- *  *unseen*: off the screen, where the keyboard and a screen reader still reach
- *  it. */
-export function HideButton({ panel, unseen = false }: { panel: DesktopAgentPanel; unseen?: boolean }) {
+/** Its press is its own. While a run is live it stands in one row with Stop and Pause, where a
+ *  cross would read as a third way to end the work, so there it is the word. */
+export function HideButton({ panel }: { panel: DesktopAgentPanel }) {
   const tip = useContext(HideTipContext)
   const said = useId()
+  // Words that go by themselves once written down keep the panel (`hidePanel`), and so does
+  // a run, or a request that waits, with no way back that works, which stops it too.
+  if (panel.sendsHeard || (panel.stoppable && !tip.works)) return null
+  const Button = panel.live ? Btn : IconButton
   return (
     <>
-      <IconButton
-        aria-label={i18nT('desktopAgent.panel.hide')}
+      <Button
+        type="button"
+        aria-label={i18nT(panel.handsFree.talk && !panel.live ? 'desktopAgent.talk.end' : 'desktopAgent.panel.hide')}
         aria-describedby={said}
         // No hint of the page or of macOS over the line.
         title=""
         onPointerDown={(e: ReactPointerEvent) => e.stopPropagation()}
-        onClick={e => { e.stopPropagation(); panel.closePanel() }}
-        className={unseen ? 'sr-only' : 'relative inline-flex size-6 shrink-0 items-center justify-center rounded-full p-0 text-muted hover:bg-bg-hover hover:text-text'}
+        onClick={e => { e.stopPropagation(); panel.closePanel(true) }}
+        className={panel.live
+          ? 'ml-2 h-7 shrink-0 justify-center rounded-full px-3 py-0 text-[13px] font-medium whitespace-nowrap *:pointer-events-none'
+          : 'relative inline-flex size-7 shrink-0 items-center justify-center rounded-full p-0 text-muted hover:bg-bg-hover hover:text-text'}
         {...actAs('hide')}
         data-desktop-agent-hide=""
         data-testid="desktop-agent-hide"
       >
-        <X size={14} aria-hidden="true" />
-      </IconButton>
+        {panel.live ? <span aria-hidden="true">{i18nT('desktopAgent.panel.hide_word')}</span> : <X size={14} aria-hidden="true" />}
+      </Button>
       <span id={said} hidden>{hideWords(panel, tip)}</span>
     </>
   )
 }
 
-/** The widest the line gets at rest, in CSS pixels. */
-const LINE_MAX = 240
-
-/** The room from the window's left edge to its display's right one, in CSS
- *  pixels, at most `LINE_MAX`. The app moves a window left that is wider, and the
- *  button would leave the pointer. The window's places are points, the page's CSS
- *  pixels: the page's zoom apart. */
-function roomForLine(): number {
-  const zoom = window.outerWidth / window.innerWidth || 1
-  const { availLeft = 0, availWidth } = window.screen as Screen & { availLeft?: number }
-  const room = Math.floor((availLeft + availWidth - window.screenX) / zoom)
-  return room > 0 ? Math.min(LINE_MAX, room) : LINE_MAX
-}
-
 /** The button's line, the last row of a face that has the button. As wide as
- *  the face it is on, so the button at the face's end does not move; at rest,
- *  where the button stands by the ghost, it widens the face (*widens*) into the
- *  room on its right, and wraps there. A screen
+ *  the face it is on, so the button at the face's end does not move. A screen
  *  reader has the words from the button. */
-export function HideTipLine({ panel, widens = false }: { panel: DesktopAgentPanel; widens?: boolean }) {
+export function HideTipLine({ panel }: { panel: DesktopAgentPanel }) {
   const tip = useContext(HideTipContext)
   if (!tip.shown) return null
   return (
-    <div aria-hidden="true" className={`pointer-events-none shrink-0 px-3.5 pb-2.25 text-[12px] leading-4 text-muted ${widens ? 'w-max' : 'w-0 min-w-full'}`} style={widens ? { maxWidth: roomForLine() } : undefined} data-testid="desktop-agent-hide-tip">
+    <div aria-hidden="true" className="pointer-events-none w-0 min-w-full shrink-0 px-3.5 pb-2.25 text-[12px] leading-4 text-muted" data-testid="desktop-agent-hide-tip">
       {hideWords(panel, tip)}
     </div>
   )

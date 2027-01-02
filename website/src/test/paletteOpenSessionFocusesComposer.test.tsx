@@ -36,7 +36,7 @@
  * the test DOM does not drive.
  */
 import { useCallback, useEffect, useRef, useState, type ComponentType } from 'react'
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, onTestFinished, vi, beforeEach } from 'vitest'
 import { act, screen, fireEvent, waitFor } from '@testing-library/react'
 
 import { renderWithProviders, createTestStore } from './helpers'
@@ -47,9 +47,12 @@ import ChatInput from '../components/ChatInput'
 import CommandPalette from '../components/CommandPalette'
 import CommandBarOverlay from '../components/commandBar/CommandBarOverlay'
 import type { ChatSlot } from '../types'
+import { DRAFTS_KEY } from '../utils/chatDrafts'
 
 vi.mock('../utils/isTouchDevice', () => ({ isTouchDevice: () => false }))
 vi.mock('../hooks/useIsMobile', () => ({ useIsMobile: () => false }))
+const forwardToMain = vi.hoisted(() => vi.fn())
+vi.mock('../utils/filePopout', async (importOriginal) => ({ ...(await importOriginal<typeof import('../utils/filePopout')>()), forwardToMain }))
 
 const apiMock = vi.hoisted(() => ({
   sessions: vi.fn(),
@@ -58,6 +61,7 @@ const apiMock = vi.hoisted(() => ({
   chatSlotDetail: vi.fn(),
   resumeChatSlot: vi.fn(),
   createChatSlot: vi.fn(),
+  discardChatSlot: vi.fn(),
   sessionsSearch: vi.fn(),
   instancesSearchSessions: vi.fn(),
   listInstances: vi.fn(),
@@ -161,6 +165,7 @@ beforeEach(() => {
   apiMock.resumeChatSlot.mockReset().mockImplementation((key: string) =>
     Promise.resolve({ ok: true, key, mode: '', surface: '', messages: [], has_more: false, total: 0, next_before: 0 }))
   apiMock.createChatSlot.mockReset().mockResolvedValue(slot({ key: 'zzq-new', messages: 0 }))
+  apiMock.discardChatSlot.mockReset().mockResolvedValue({ ok: true })
   // The search path answers with the live session the reader already has open.
   apiMock.sessionsSearch.mockReset().mockResolvedValue({ sessions: [{ key: ACTIVE, title: 'Active session' }] })
   apiMock.instancesSearchSessions.mockReset().mockRejectedValue(new Error('instances off'))
@@ -253,6 +258,41 @@ describe('opening a session from the Command Bar focuses the composer (#15732)',
     chooseRow(input, 'Ask the agent')
     await waitFor(() => expect(store.getState().chat.pendingInput).toBe('plan the picnic'))
     await expectClosedAndComposerFocused(composer, FIELD)
+  })
+
+  it('not in a window that shows no chat: Ask the agent hands the words to the main window', async () => {
+    onTestFinished(() => { window.history.replaceState(null, '', '/'); localStorage.clear(); forwardToMain.mockClear() })
+    window.history.replaceState(null, '', '/popout/terminal')
+    const { store, input } = await open()
+    fireEvent.change(input, { target: { value: 'plan the picnic' } })
+    chooseRow(input, 'Ask the agent')
+    // Behind the create request and the switch to the new session.
+    await waitFor(() => expect(forwardToMain).toHaveBeenCalledWith(expect.objectContaining({ path: '/chat', slotKey: 'zzq-new' })), { timeout: 5000 })
+    await closed()
+    expect(store.getState().chat.pendingInput).toBeNull()
+  })
+
+  it.each([false, true])('in such a window, keeps the bar open with the words, and no empty session unless it says so, when the browser stores no draft (discard refused: %s)', async (refused) => {
+    if (refused) apiMock.discardChatSlot.mockRejectedValue(new Error('gateway down'))
+    const setItem = Storage.prototype.setItem
+    const refuse = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key: string, value: string) {
+      if (key === DRAFTS_KEY) throw new DOMException('full', 'QuotaExceededError')
+      setItem.call(this, key, value)
+    })
+    onTestFinished(() => { refuse.mockRestore(); window.history.replaceState(null, '', '/'); localStorage.clear(); forwardToMain.mockClear() })
+    window.history.replaceState(null, '', '/popout/terminal')
+    const { store, input } = await open()
+    fireEvent.change(input, { target: { value: 'plan the picnic' } })
+    chooseRow(input, 'Ask the agent')
+    // Behind the create request and the switch to the new session.
+    await screen.findByText(/Could not complete/, undefined, { timeout: 5000 })
+    expect(input).toHaveValue('plan the picnic')
+    expect(forwardToMain).not.toHaveBeenCalled()
+    // The next Enter makes a session of its own, so the empty one goes.
+    if (refused) await screen.findByText(/Could not complete.*“Untitled session” is still open/)
+    else await waitFor(() => expect(store.getState().dashboard.slots.map(s => s.key)).toEqual([ACTIVE, OTHER]))
+    expect(apiMock.discardChatSlot).toHaveBeenCalledWith('zzq-new')
+    if (!refused) expect(screen.queryByText(/still open/)).toBeNull()
   })
 
   it('focuses only once the switch has landed, never during the gateway round trip', async () => {

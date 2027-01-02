@@ -7,6 +7,7 @@ identity constants, ``_stop`` itself and the bounded ``_wait_for_pids_exit``.
 
 import contextlib
 import json
+import os
 import shlex
 import signal
 import socket
@@ -14,12 +15,13 @@ import subprocess
 import sys
 import urllib.error
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import pytest
 from cli_helpers import (  # noqa: F401 -- the autouse fixture registers by import
     _doctor_reads_the_warm_probe_cache,
 )
+from spawn_test_helpers import plain_sleeper_argv, unblocked_signals
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
@@ -638,6 +640,16 @@ class TestStop:
         ):
             yield
 
+    @pytest.fixture(autouse=True)
+    def pidfd_signal(self):
+        # A made-up pid may be a real process of this host, and a patched ``os.kill`` does not
+        # stop a signal through a pidfd. A test with a child of its own puts the real one back.
+        from kiro_crew import platform_compat
+
+        real = platform_compat.signal_pid_pinned
+        with patch("kiro_crew.platform_compat.signal_pid_pinned", return_value=False):
+            yield real
+
     def _ports(self, pids):
         return patch("kiro_crew.cli_server.platform_compat.find_listening_pids", return_value=pids)
 
@@ -842,6 +854,63 @@ class TestStop:
         out = capsys.readouterr().out
         assert "Sent SIGTERM to gateway (pid 1234)" in out
         assert ("(pid 1234) is still shutting down" in out) is bool(still_alive)
+
+    @pytest.mark.skipif(
+        sys.platform == "win32", reason="POSIX SIGTERM/os.kill semantics; Windows uses taskkill"
+    )
+    @_default_sigchld()
+    def test_stop_ends_a_gateway_suspended_with_ctrl_z(self, tmp_path, pidfd_signal):
+        """A suspended process keeps the SIGTERM pending until something resumes it."""
+        from kiro_crew.cli_server import _stop
+
+        # Starts an interpreter only on a host whose ``sleep`` is missing or a script.
+        with unblocked_signals():
+            child = subprocess.Popen(plain_sleeper_argv(60), cwd=tmp_path)
+        try:
+            os.kill(child.pid, signal.SIGSTOP)
+            seen = []
+
+            def changed_state():
+                seen[:] = os.waitpid(child.pid, os.WNOHANG | os.WUNTRACED)
+                return seen[0] == child.pid
+
+            wait_until(changed_state)
+            assert os.WIFSTOPPED(seen[1]), "the child ended instead of stopping"
+            with (
+                patch("kiro_crew.platform_compat.signal_pid_pinned", pidfd_signal),
+                self._mock_sel(),
+                self._ports([child.pid]),
+                self._cmdline("python3 -m kiro_crew.dashboard"),
+                patch("kiro_crew.cli_server._wait_for_pids_exit", return_value=[]),
+            ):
+                _stop(5476)
+            assert child.wait(timeout=10) == -signal.SIGTERM
+        finally:
+            child.kill()
+            child.wait(timeout=10)
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="Windows ends a gateway with taskkill")
+    @pytest.mark.parametrize(
+        ("answer", "by_number"),
+        [(True, False), (None, False), (False, True)],
+        ids=["sent", "gone", "no-pidfd"],
+    )
+    def test_a_sigcont_goes_by_number_only_without_a_pidfd(self, answer, by_number):
+        """Once the gateway is gone, its number may name another process."""
+        from kiro_crew.cli_server import _stop
+
+        with (
+            self._mock_sel(),
+            self._ports([1234]),
+            self._cmdline("python3 -m kiro_crew.dashboard"),
+            patch("kiro_crew.cli_server._wait_for_pids_exit", return_value=[]),
+            patch("kiro_crew.platform_compat.get_process_start_id", return_value="1"),
+            patch("kiro_crew.platform_compat.signal_pid_pinned", return_value=answer) as pinned,
+            patch("os.kill") as kill,
+        ):
+            _stop(5476)
+        assert (call(1234, signal.SIGCONT) in kill.call_args_list) is by_number
+        pinned.assert_called_once_with(1234, "1", signal.SIGCONT)
 
     @pytest.mark.skipif(
         sys.platform == "win32", reason="POSIX SIGTERM/os.kill semantics; Windows uses taskkill"
@@ -1296,10 +1365,15 @@ class TestStop:
             for ctx in patches:
                 stack.enter_context(ctx)
             stack.enter_context(patch("kiro_crew.cli_server.sel"))
+            stack.enter_context(
+                patch("kiro_crew.platform_compat.get_process_start_id", return_value="1")
+            )
             mock_kill = stack.enter_context(patch("os.kill"))
             _stop(5476)
         assert len(asked) == 1
-        mock_kill.assert_called_once()
+        # A Windows host has no SIGCONT.
+        signals = [signal.SIGTERM, *([] if sys.platform == "win32" else [signal.SIGCONT])]
+        assert mock_kill.call_args_list == [call(1234, sig) for sig in signals]
         assert "Sent SIGTERM to gateway (pid 1234)" in capsys.readouterr().out
 
 

@@ -47,6 +47,7 @@ if TYPE_CHECKING:
         tailnet,
         tailnet_effective_allowed_logins,
         tailnet_identity_unknown,
+        tailnet_live,
         token_auth_middleware,
     )
 
@@ -57,24 +58,28 @@ def _tailnet_origin_enabled() -> bool:
     return bool(KiroCrewConfig.load().dashboard.tailscale.enabled)
 
 
-async def _resolve_tailnet_trust(_cfg: KiroCrewConfig) -> tailnet.TailnetTrust:
+async def _resolve_tailnet_trust(
+    _cfg: KiroCrewConfig, *, sections: frozenset[str] | None = None
+) -> tailnet.TailnetTrust:
     """The identity-trust value both entrypoints build token auth with.
 
     Identity trust (RFC §2–§3.1): validated at config load, governance ceiling
     applied inside the shared helper — ONE code path for both startup surfaces,
-    so they cannot drift.
+    so they cannot drift, and for the live applier (``tailnet_live``), which passes
+    the degraded *sections* that still mean something once a reload is dispatched.
     """
     _ts_cfg = _cfg.dashboard.tailscale
+    _sections = _cfg.degraded_sections if sections is None else sections
     return await tailnet.governed_tailnet_trust(
         _ts_cfg.trust_identity,
-        tailnet_effective_allowed_logins(_cfg.degraded_sections, _ts_cfg.allowed_logins),
+        tailnet_effective_allowed_logins(_sections, _ts_cfg.allowed_logins),
         _ts_cfg.pin_scope,
         bind_refresh_chains=_ts_cfg.bind_refresh_chains,
         # An unreadable tailnet policy resolves allowed_logins to [] and so
         # trust_identity to False, which is "no login restriction". The values
         # alone cannot tell that from "never configured"; degraded_sections can.
-        identity_unknown=tailnet_identity_unknown(_cfg.degraded_sections),
-        unreadable_files=tuple(degraded_config_files(_cfg.degraded_sections)),
+        identity_unknown=tailnet_identity_unknown(_sections),
+        unreadable_files=tuple(degraded_config_files(_sections)),
     )
 
 
@@ -142,7 +147,7 @@ def _install_dashboard_middlewares(
     internal_secret: str,
     port: int,
     local_only: bool,
-    tailnet_trust: tailnet.TailnetTrust,
+    tailnet_trust: tailnet_live.TrustSource,
     tailnet_host: str,
     configured_host: str,
     dashboard_url: str,
@@ -337,8 +342,8 @@ def _install_dashboard_middlewares(
         # as the request arrives (dashboard/shared_turn.py).
         shared_turn_arrival_middleware,
         # Outer to every layer that can refuse, the deny-audit boundary included: on
-        # ``POST /v1/crew/chats`` and on the ``/messages``, ``/cancel``, ``/close``
-        # and ``/reopen`` of one chat alone, a refusal of any of them goes out in the Crew API's error shape
+        # the Crew API's chat routes that change something alone, a refusal of any of
+        # them goes out in the Crew API's error shape
         # (dashboard/crew_api_contract_refusals.py). Every other request passes untouched.
         contract_refusals_middleware,
         # The relay-path header rule (dashboard/kiro_relay): a request the in-process
@@ -470,7 +475,7 @@ def _install_api_middlewares(
     internal_secret: str,
     port: int,
     local_only: bool,
-    tailnet_trust: tailnet.TailnetTrust,
+    tailnet_trust: tailnet_live.TrustSource,
 ) -> None:
     """Install the headless (``--slack-only``) API server's middleware chain on *app*.
 

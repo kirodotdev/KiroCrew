@@ -384,7 +384,6 @@ class TestTheReasonStaysUntilTheOwnerAnswers:
             "nudge_evidence",
             "tool_args",
             "compaction",
-            "desktop_text",
             "desktop_app_text",
         ]
         for marker in (every, True, {"memory_text": True}, "memory_text"):

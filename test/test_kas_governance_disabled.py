@@ -214,7 +214,10 @@ class TestTheChatSaysWhatToCheck:
 
         record = await run_turn(TurnScript(allocation_error=raised.value))
 
-        card = record.rows("error")[-1]["content"]
+        row = record.rows("error")[-1]
+        # The dashboard words it by this token, and ends it on the word of its button.
+        assert row["meta"]["notice"] == "mcp_settings_unread"
+        card = row["content"]
         for internal in ("KAS", "managed MCP", "governance", "api_failure", "host"):
             assert internal not in card
         assert "your Kiro sign-in or API key still works" in card

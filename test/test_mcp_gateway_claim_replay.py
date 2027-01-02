@@ -385,11 +385,11 @@ async def test_a_spawned_daemon_gets_the_claims_before_the_agent_bindings(
 
     replayed: list[tuple[str, str]] = []
 
-    async def _claims(socket_path: str) -> int:
+    async def _claims(socket_path: str, tokens=None, failed=None) -> int:
         replayed.append(("claims", socket_path))
         return 1
 
-    async def _bindings(socket_path: str) -> int:
+    async def _bindings(socket_path: str, tokens=None, failed=None) -> int:
         replayed.append(("bindings", socket_path))
         return 1
 

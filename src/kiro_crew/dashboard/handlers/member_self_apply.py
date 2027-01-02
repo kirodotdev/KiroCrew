@@ -712,6 +712,7 @@ async def propose_and_apply(
     from kiro_crew.dashboard import change_cards as cards
     from kiro_crew.dashboard.handlers import change_cards as card_routes
     from kiro_crew.dashboard.handlers.change_cards_propose import propose_in_slot
+    from kiro_crew.dashboard.handlers.guide_turn_origin import REQ_PERSON_REQUEST
 
     if kind == catalog.KIND_CREWMATE_GOAL and isinstance(params, dict):
         # The card's Heartbeat checkbox starts unticked: turning a Heartbeat on spends
@@ -730,6 +731,7 @@ async def propose_and_apply(
             # Nobody answered that checkbox: a card left to the owner and applied as it
             # stands is no "no" to the Heartbeat.
             heartbeat_untouched=kind == catalog.KIND_CREWMATE_GOAL,
+            raised_on_person_turn=request.get(REQ_PERSON_REQUEST) is True,
         )
     except (card_routes.CardError, catalog.CardCatalogError) as exc:
         return card_routes._refusal(exc)

@@ -230,4 +230,4 @@ async def test_the_inbox_cleanup_deletes_nothing_while_the_subscriptions_cannot_
         raise AssertionError("the inbox store was opened")
 
     wakes._open = never_opened  # type: ignore[method-assign]
-    assert await wakes.reclaim() == 0
+    assert await wakes.reader.reclaim() == 0

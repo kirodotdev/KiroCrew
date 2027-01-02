@@ -737,6 +737,87 @@ class TestCommentIdentityFromRequest:
         assert reply.author == "agent"
 
     @pytest.mark.asyncio
+    async def test_a_shared_crew_names_the_person_the_server_signed_in(self, store, monkeypatch):
+        """The owner and a teammate review one artifact; the body's claim names nobody."""
+        from teammate_caller import TEAMMATE_ALIAS, enable_teammates, publish_teammate
+
+        from kiro_crew.shared_crew import memory_changes, owner
+        from kiro_crew.shared_crew.contracts import ACTOR_REQUEST_KEY, ActorContext, Transport
+        from kiro_crew.shared_crew.identity import local_operator_principal
+
+        enable_teammates(monkeypatch)
+        # Who may comment is the owner gate's own test; this one reads who did.
+        monkeypatch.setattr(h, "_non_owner_refusal", AsyncMock(return_value=None))
+        monkeypatch.setattr(memory_changes, "crew_is_shared", lambda *_a: True)
+        monkeypatch.setattr(owner, "owner_name", lambda **_k: "olive@example.com")
+        me = local_operator_principal(owner.DEFAULT_OWNER_SUBJECT)
+
+        def _signed_in(publish, **kw) -> MagicMock:
+            claims: dict = {}
+            publish(claims)
+            req = _req(**kw)
+            req.get.side_effect = claims.get
+            return req
+
+        def _owner(claims: dict) -> None:
+            claims[ACTOR_REQUEST_KEY] = ActorContext(
+                principal=me, request_id="r", transport=Transport.HTTP
+            )
+
+        doc = {"slug": "doc"}
+        resp = await h.api_artifact_post_comment(
+            _signed_in(_owner, body={"text": "root"}, match=doc)
+        )
+        root = _j(resp)["comment"]["id"]
+        claim = {"text": "re", "author": "olive@example.com", "author_id": me.id}
+        reply = _signed_in(publish_teammate, body=claim, match={**doc, "comment_id": root})
+        assert (await h.api_artifact_reply_comment(reply)).status == 201
+        nobody = _req(body={"text": "who"}, match=doc)
+        assert (await h.api_artifact_post_comment(nobody)).status == 201
+
+        named = {c.body: (c.author, c.author_id) for c in store.list_comments("doc")}
+        assert named["root"] == ("olive@example.com", me.id)
+        assert named["re"][0] == TEAMMATE_ALIAS and named["re"][1] not in ("", me.id)
+        assert named["who"] == ("", "p_unknown")
+
+    @pytest.mark.asyncio
+    async def test_the_person_is_looked_up_off_the_event_loop(self, store, monkeypatch):
+        """The access list's lock can wait on a disk write, which would stall every request."""
+        import threading
+
+        from kiro_crew.dashboard.handlers.artifacts_parts import artifact_comments
+
+        looked_up: list[int] = []
+
+        def _who(_request) -> tuple[str, str]:
+            looked_up.append(threading.get_ident())
+            return "Sam", "prn"
+
+        for module in (h, artifact_comments):
+            monkeypatch.setattr(module, "_person_author", _who)
+        doc = {"slug": "doc"}
+        posted = await h.api_artifact_post_comment(_req(body={"text": "root"}, match=doc))
+        reply = _req(body={"text": "re"}, match={**doc, "comment_id": _j(posted)["comment"]["id"]})
+        assert (await h.api_artifact_reply_comment(reply)).status == 201
+        assert len(looked_up) == 2 and threading.get_ident() not in looked_up
+
+    def test_a_provider_sync_keeps_the_person_the_server_signed_in(self):
+        """Every comment is pushed under one provider account, which is not who wrote it."""
+        from kiro_crew.artifact_store.comments import merge_remote
+        from kiro_crew.artifact_store.model import ArtifactComment
+
+        def _comment(**kw) -> ArtifactComment:
+            return ArtifactComment(id="c", origin="p:1", thread_id="c", body="b", **kw)
+
+        remote = [_comment(author="account")]
+        kept, changed = merge_remote([_comment(author="Sam", author_id="prn")], remote)
+        assert (kept[0].author, changed) == ("Sam", False)
+        unnamed, _ = merge_remote([_comment(author="", author_id="p_unknown")], remote)
+        assert unnamed[0].author == ""
+        taken, _ = merge_remote([_comment(author="login")], remote)
+        assert taken[0].author == "account"
+
+    @pytest.mark.asyncio
     async def test_disagreeing_body_flags_logged_at_debug(self, store, caplog):
         import logging
 

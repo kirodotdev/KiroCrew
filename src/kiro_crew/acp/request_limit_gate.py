@@ -24,8 +24,14 @@ at most one every :data:`SPACING_SECS` while the cap applies, so a recovering li
 sees a ramp and not the whole queue. A turn a person typed waits out the cool-down
 but is never held by the cap: a person waits only while Kiro refuses everyone.
 Each :data:`GROW_SECS` with no throttle, while the cap holds work back, the cap
-rises by one (additive increase). After :data:`OPEN_AFTER_SECS` with no throttle and
-nobody waiting, the gate forgets the cap and counts only.
+rises by half of itself. After :data:`OPEN_AFTER_SECS` with no throttle and nobody
+waiting, the gate forgets the cap and counts only.
+
+The times are short because the limit clears in seconds. The engine retries a refused
+request after 3 s and most of those retries go through, so a prompt fails only when
+its retries run out, some 6 s after the refusal. By then other prompts have ended, and
+the cap can be learned from a handful. A cap that is too low costs every waiter time
+until it grows; one that is too high costs one more cool-down.
 
 The cap is soft: a prompt it alone has held for :data:`MAX_CAP_HOLD_SECS` starts
 over it, because a turn in flight can be waiting on a sub-agent that waits here.
@@ -52,7 +58,7 @@ import logging
 import random
 import threading
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -76,10 +82,11 @@ _PRIORITY_NAMES = {
 
 #: The lowest cap a throttle sets.
 FLOOR = 2
-#: The first cool-down; it doubles for each throttled window in a row.
-COOL_BASE_SECS = 30.0
+#: The first cool-down; it doubles for each throttled window in a row. About the time
+#: the engine itself waits before it retries a refused request.
+COOL_BASE_SECS = 5.0
 #: The longest cool-down drawn.
-COOL_MAX_SECS = 120.0
+COOL_MAX_SECS = 30.0
 #: The longest wait taken from a throttle that states one. A longer figure is read as
 #: this, so one odd frame cannot hold every prompt in the gateway for days.
 STATED_WAIT_MAX_SECS = 3600.0
@@ -93,12 +100,12 @@ _COOL_SCHEDULE = LayerPolicy(
     base_secs=COOL_BASE_SECS,
     max_secs=COOL_MAX_SECS,
 )
-#: A clean interval that grows the cap by one and ends a throttled streak.
-GROW_SECS = 60.0
+#: A clean interval that grows the cap by half and ends a throttled streak.
+GROW_SECS = 10.0
 #: No throttle for this long, and nobody waiting: the cap is dropped.
-OPEN_AFTER_SECS = 900.0
+OPEN_AFTER_SECS = 120.0
 #: While the cap applies, at most one non-interactive start per this many seconds.
-SPACING_SECS = 2.0
+SPACING_SECS = 0.5
 #: A hold this long tells the turn's listener once (a chat appends one notice row).
 NOTICE_AFTER_SECS = 3.0
 #: The cap is soft: a prompt the cap alone has held this long starts over it, in
@@ -134,6 +141,7 @@ class _TaskBinding:
     listener: Callable[[float], None] | None
     watch: tuple[Callable[[], None], Callable[[float], None]] | None
     expiry: tuple[Callable[[], float], Callable[[], None]] | None = None
+    send: tuple[Callable[[], Awaitable[None]], Callable[[], None]] | None = None
 
 
 #: A task copies its parent's context when it starts, so a task that a bound chat
@@ -234,6 +242,7 @@ def bind(
     listener: Callable[[float], None] | None = None,
     watch: tuple[Callable[[], None], Callable[[float], None]] | None = None,
     expiry: tuple[Callable[[], float], Callable[[], None]] | None = None,
+    send: tuple[Callable[[], Awaitable[None]], Callable[[], None]] | None = None,
 ) -> contextvars.Token[_TaskBinding | None]:
     """Set this task's priority, hold listener, wait watch and wait expiry until :func:`unbind`.
 
@@ -243,11 +252,15 @@ def bind(
     reaches the gate and gives the seconds that a wait can last. When none are left
     then, or they pass before the gate lets the prompt go, ``expired()`` is called and
     the admission ends as an aborted :class:`Ticket`, so nothing is sent. A gate that
-    is off reads no expiry. Only the calling task reads
+    is off reads no expiry. *send* is ``(before, going_out)``: what the transport awaits last
+    before it writes a prompt (:func:`before_send`), and what it calls as the frame goes out
+    (:func:`going_out`). Only the calling task reads
     these values. A task it starts gets the values it would get without them, so a
     background call never shows this caller's row.
     """
-    return _task_binding.set(_TaskBinding(_running_task(), int(level), listener, watch, expiry))
+    return _task_binding.set(
+        _TaskBinding(_running_task(), int(level), listener, watch, expiry, send)
+    )
 
 
 def unbind(token: contextvars.Token[_TaskBinding | None]) -> None:
@@ -610,7 +623,7 @@ class RequestLimitGate:
             self._last_grow_at = now
             held = any(w.priority != PRIORITY_INTERACTIVE for w in self._waiters)
             if held or self.in_flight >= self.limit:
-                self.limit += 1
+                self.limit += max(1, self.limit // 2)
             if now - last >= GROW_SECS:
                 self.streak = 0
 
@@ -701,6 +714,29 @@ async def admit(owner: object, backend: str) -> Ticket:
     if current is None:
         return Ticket(None)
     return await current.admit(owner, backend)
+
+
+async def before_send() -> None:
+    """Await what :func:`bind` set for this task's prompt, if anything; the prompt is not
+    sent when it raises.
+
+    Both transports call it as their last wait before the write, on every backend: the
+    prompt is built, and nothing is left that can hold it.
+    """
+    bound = _bound_here()
+    if bound is not None and bound.send is not None:
+        await bound.send[0]()
+
+
+def going_out() -> None:
+    """Tell what :func:`bind` set for this task's prompt that its frame is written now.
+
+    Both transports call it under the write lock, as their last step before the write: a
+    prompt stopped while it waited for that lock never got here, and was not sent.
+    """
+    bound = _bound_here()
+    if bound is not None and bound.send is not None:
+        bound.send[1]()
 
 
 @contextlib.asynccontextmanager

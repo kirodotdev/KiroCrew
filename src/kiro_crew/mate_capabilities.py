@@ -940,7 +940,8 @@ def put(member: str, body: Any, catalog: dict[str, str]) -> dict:
             data = file_bytes(written)
             require_readable_size(written, data)
         revoking = list(dict.fromkeys([*removed, *base_off]))
-        held = set(revocations.revoked(member)) if revoking else set()
+        # Read before the file is written, so an unreadable record refuses the whole save.
+        held = set(revocations.revoked(member)) if revoking or regrants else set()
         fresh = [r for r in revoking if r not in held]
         revocations.record(member, revoking, [])
         if written is None:

@@ -1447,8 +1447,9 @@ class TestComposition:
     def test_every_gatewayd_citation_in_docs_and_source_resolves(self) -> None:
         """A doc or comment naming ``gatewayd.<symbol>`` still names something there.
 
-        ``gatewayd._spawn`` is the spawn closure nested in ``_acquire_backend``; the
-        other tokens the pattern meets are file suffixes and prose placeholders.
+        ``gatewayd._spawn`` is the spawn closure nested in ``_acquire_backend``
+        (``daemon/spawn.py``); the other tokens the pattern meets are file suffixes
+        and prose placeholders.
         """
         import re
 
@@ -1470,7 +1471,7 @@ class TestComposition:
         assert unresolved == {}
         acquire = next(
             node
-            for node in _parse(Path(gw.__file__)).body
+            for node in _parse(_DAEMON_DIR / "spawn.py").body
             if isinstance(node, ast.AsyncFunctionDef) and node.name == "_acquire_backend"
         )
         nested = {n.name for n in ast.walk(acquire) if isinstance(n, ast.AsyncFunctionDef)}

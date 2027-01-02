@@ -1023,11 +1023,10 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         chan_err = _deny_channel_agent_cron("cron_add")
         if chan_err:
             return chan_err
-        # Capability gate FIRST: if the calling surface's policy/profile disables
-        # the cron capability, no job may be authored at all (command, script, or
-        # message). This is the on/off gate, distinct from the per-command body
-        # check below (the ``commands`` scope).
-        cap_err = _gate("_vet_cron_capability_governance")()
+        # Ask the surface and creators before vetting the job body; store those same creators.
+        session_key = _authz_session_key()
+        creators = _gate("_cron_creator_agents")(session_key)
+        cap_err = _gate("_vet_cron_capability_governance")(agents=creators)
         if cap_err:
             _gate("_log_cron_denial")("cron_add", cap_err)
             return cap_err
@@ -1160,7 +1159,6 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         agent = args.get("agent", "")
         silent = args.get("silent", False)
         approval_mode = args.get("approval_mode", "")
-        session_key = _authz_session_key()
         if not session_key:
             # Refuse rather than mint another ownerless row. A job whose owner is
             # unknown is precisely what made the ownership gate unenforceable, and
@@ -1264,8 +1262,8 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
                     alert_after_failures=alert_after_val,
                     person_owner=getattr(current_caller(), "person_tab", False),
                     works_in_apps=in_apps,
-                    # A Bot's job keeps the Profile mode the Bot holds now, across a
-                    # restart; each fire re-checks it against the live Profile.
+                    creator_agents=creators,
+                    # A Bot's job keeps the Profile mode, re-checked at each fire.
                     owner_grant=_creator_grant(owner_key),
                 ),
             )
@@ -1779,11 +1777,11 @@ _LAZY_OWNERS = {
         " _CRON_SECRET_ENV_RE _CRON_SECRET_NAME_RE _CRON_SHELL_KEYWORD_RE _CRON_VAR_REF_ALLOWED"
         " _CRON_VAR_REF_RE _EXTGLOB_MAX_EXPANSIONS _EXTGLOB_OP_RE _EXTGLOB_RE"
         " _MAX_SCRIPT_SCAN_BYTES _SCRIPT_READ_PROBE_BYTES _SENSITIVE_HOME_DIRS"
-        " _SENSITIVE_HOME_DIRS_BY_LOWER _SHELL_STATE_QUOTE _ScanTooComplex _contains_glob_meta"
-        " _extglob_expansions _extglob_group_end _extglob_superset _glob_could_reach_credentials"
-        " _has_bash_brace_expansion _has_unplain_dollar _iter_local_assignments _iter_shell_chars"
-        " _matched_sensitive_name _protected_path_refusal _quote_states _rebinds_home"
-        " _scan_one_level _strip_shell_quotes fnmatch re"
+        " _SENSITIVE_HOME_DIRS_BY_LOWER _SHELL_STATE_QUOTE _ScanTooComplex _WIN_PATH_LEAD"
+        " _contains_glob_meta _extglob_expansions _extglob_group_end _extglob_superset"
+        " _glob_could_reach_credentials _has_bash_brace_expansion _has_unplain_dollar"
+        " _iter_local_assignments _iter_shell_chars _matched_sensitive_name _protected_path_refusal"
+        " _quote_states _rebinds_home _scan_one_level _strip_shell_quotes fnmatch re"
     ).split(),
     "kiro_crew.mcp_cron_vet": (
         "Any Callable CronJob Path _BACKSLASH_ESCAPE_RE _CRON_BRACE_EXPANSION_RE"
@@ -1792,7 +1790,7 @@ _LAZY_OWNERS = {
         " _CRON_SECRET_NAME_RE _CRON_SHELL_KEYWORD_RE _CRON_VAR_REF_ALLOWED _CRON_VAR_REF_RE"
         " _EXTGLOB_OP_RE _MAX_SCRIPT_SCAN_BYTES _SCRIPT_READ_PROBE_BYTES _ScanTooComplex"
         " _audit_fire_time_decision _audit_governance_deny _command_cron_platform_refusal"
-        " _extglob_expansions _extglob_superset _fold_line_continuations"
+        " _cron_creator_agents _extglob_expansions _extglob_superset _fold_line_continuations"
         " _glob_could_reach_credentials _has_bash_brace_expansion _has_unplain_dollar"
         " _iter_local_assignments _log_cron_denial _matched_sensitive_name _post"
         " _protected_path_refusal _rebinds_home _resolve_cron_folder _resolve_cron_folder_via"
@@ -1886,6 +1884,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _SCRIPT_READ_PROBE_BYTES,
         _SENSITIVE_HOME_DIRS_BY_LOWER,
         _SHELL_STATE_QUOTE,
+        _WIN_PATH_LEAD,
         _contains_glob_meta,
         _extglob_expansions,
         _extglob_group_end,
@@ -1917,6 +1916,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _audit_fire_time_decision,
         _audit_governance_deny,
         _command_cron_platform_refusal,
+        _cron_creator_agents,
         _log_cron_denial,
         _resolve_cron_folder,
         _resolve_cron_folder_via,

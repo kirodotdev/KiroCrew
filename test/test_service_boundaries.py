@@ -38,9 +38,6 @@ ALLOWED = {
     ("scheduling/chat_wakes.py", "kiro_crew.dashboard.slot_persistence.metadata_codec"): (
         "a closed chat's session key, for the same check; moves to the Receiver"
     ),
-    ("scheduling/chat_wakes.py", "kiro_crew.dashboard.chat_persistence"): (
-        "whether a chat is gone for good; the Receiver decides that and calls forget"
-    ),
     ("events/mcp_source.py", "kiro_crew.channel_host.deliver"): (
         "the text an MCP event wake reads; pure helpers move into events"
     ),

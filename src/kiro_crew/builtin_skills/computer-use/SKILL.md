@@ -1,7 +1,7 @@
 ---
 name: computer-use
 description: Read and drive desktop apps through the accessibility layer. Snapshot a window as numbered elements, then click/type/scroll/drag by index or coordinates. Use for a desktop app, not a web page. macOS, Windows and Linux (X11, and a Wayland desktop by element only); off unless enabled in Settings.
-triggers: desktop, desktop app, native app, app window, on screen, click button, type into, accessibility, a11y, AXUIElement, computer use, drive the app, =Finder, =Preview, TextEdit, =Excel, =Word, System Events, !browser, !web page, !playwright
+triggers: desktop app, desktop window, my desktop, native app, app window, on my screen, on the screen, what on screen, visible on screen, click app button, click button screen, click button dialog, type into app, type into window, type into notepad, a11y tree, accessibility tree, AXUIElement, computer use, drive the app, =Finder, =Preview, TextEdit, =Excel, =Word, System Events, !browser, !web page, !playwright
 ---
 
 # Computer Use — driving native desktop apps
@@ -83,6 +83,10 @@ It returns the new window's element tree, so act without a `computer_get_state`:
   how you end up with two copies and two unsaved documents.
 - **If the app already has a window it is not launched again.** The refusal names
   that window and carries its tree: act on it.
+- **It stays behind the user's window.** When they asked to OPEN or SEE an app ("open the
+  calculator", "go back to it"), bring it forward (macOS):
+  `computer_perform_action(app, element_index=0, action="AXRaise")` on its window, not a
+  terminal command such as `open -a`. Not for an app you only work in.
 
 **2. Snapshot the window. Do this FIRST, every turn — with a screenshot.**
 
@@ -122,6 +126,9 @@ every action. `[AXPress]` and friends are the actions that element advertises
 `computer_perform_action`; an element without it refuses). The indentation is
 containment, so you can tell a toolbar button from a table cell. Then, in order:
 
+- **`(on)`, `(off)`, `(mixed)`**: a switch, a check box or a radio button now. Read it
+  before you press: a press turns an on one off. On Windows and Linux on and off are `= "1"` and `= "0"`.
+  A box on a web page without any of these has not said it yet: Chrome does after the first press.
 - **`(editable)`, `(selected)`, `(expanded)`, `(disabled)`** — state the role
   cannot carry. `(editable)` is the one to check before typing: a read-only
   field looks identical to a writable one otherwise, and typing into it
@@ -147,7 +154,7 @@ that it exists.
 | Tool | Use it for |
 |---|---|
 | `computer_click(app, element_index)` | press a button, checkbox, menu item or link; select a row (`click_count: 2` opens it) |
-| `computer_type_text(app, element_index, text)` | type text into that element. `element_index` is **required** (see the note below). A newline is the character U+000A, which each app handles its own way; for Enter, use `computer_press_key` with `"return"` |
+| `computer_type_text(app, element_index, text)` | type text into that element. `element_index` is **required** (see the note below). Spaces and newlines at the start and end are typed too. Where a newline could count as Enter (a field of one line, a terminal, any field on Windows) one at the start or end is left out, and the result says so. In a terminal, and in a terminal panel inside another app, a newline inside the text can run the line before it: type one line at a time there. For Enter, use `computer_press_key` with `"return"`; for a new line in a document on macOS type `"\n"`, since an open spelling suggestion can use up that key |
 | `computer_set_value(app, element_index, value)` | replace a field's whole contents in one step. Prefer it to typing whenever you mean the field's whole value: it sends no keys. Type instead into search boxes and autocompletes, which react to each key |
 | `computer_press_key(app, element_index, key)` | a key or chord — `"return"`, `"tab"`, `"escape"`, `"cmd+s"`, `"cmd+shift+a"`. Paste (`cmd+v`) is allowed, but you cannot see the clipboard — when you know the text, prefer `computer_type_text` with the literal text |
 | `computer_scroll(app, element_index, direction, pages?)` | scroll a scrollable area (`up`/`down`/`left`/`right`) |
@@ -199,8 +206,11 @@ Optional on both: `mouse_button` (`left`/`right`/`middle`), `click_count` (1-3 f
 single/double/triple), and `click_method`:
 
 - **`auto`** (the default) — element index → the accessibility press; coordinates →
-  an app-scoped mouse event. Correct almost always; do not override it without a
-  reason. `auto` will **never** pick the pointer-moving path, so leaving it alone is
+  a press of the button, link or other control there when your last state has it (the
+  result names it). Where nothing is to press there, a single left click on macOS is made with
+  `sky_click`, and the result says so; any other is an app-scoped mouse event. Correct almost
+  always; do not
+  override it without a reason. `auto` will **never** pick the pointer-moving path, so leaving it alone is
   always the pointer-safe choice.
 - **`app_post`** — send the click to the target app at that point *without moving the
   user's mouse*. This is what makes clicking a background window safe.
@@ -216,14 +226,17 @@ single/double/triple), and `click_method`:
   it is refused, do not retry: use `app_post` or find another route.
 
 - **`sky_click`** — clicks a window that is **behind other windows**, without
-  raising it and without moving the pointer. Ask for it by name when `app_post`
+  raising it and without moving the pointer. `auto` uses it by itself where nothing is to press
+  at the point. Ask for it by name when `app_post`
   reached the app but nothing happened. That is the signature of an app whose
   renderer does its own hit-testing and so ignores a posted click while another
   window is in front — browser-based and iPad-ported apps behave this way (Chrome,
-  VS Code, Slack, Freeform, Office pages). It is the
+  VS Code, Slack, Freeform, Office pages). Also when an `auto` click says that no single
+  control to press was found at the point, but not when it says that the control there changed:
+  read the window again first. It is the
   one method built on a private Apple API, so it can stop working on a future macOS —
   when it is unavailable the refusal says so and names `app_post`. Do not reach for it
-  first; reach for it when a covered window is the reason a click did nothing.
+  first; reach for it when a click at a point did nothing.
   It is a **left-button recipe only**: pairing it with `mouse_button: right` or
   `middle` is refused, and the refusal names `app_post` as the route for those,
   since that reaches the same application through a public API.
@@ -291,7 +304,7 @@ The ladder, in order. Go down one rung per failure; never repeat a rung:
 4. **Keyboard** — `computer_press_key`. Menus, dropdowns, date pickers and
    scrollbars are frequently keyboard-reachable when they are click-hostile
 5. **Coordinates** — `x`/`y` from the element's own position, not from the screenshot
-6. **`click_method: "sky_click"`** if the window is covered by another window
+6. **`click_method: "sky_click"`** if a click at a point changed nothing and was not made with it
 7. **Stop and tell the user what you tried.** Two sentences, naming the rungs. That
    is a better outcome than a twentieth call
 
@@ -315,7 +328,7 @@ became disabled.
 ### What the Effect line means
 
 Every action that worked returns one `Effect:` line; a launch and a refusal have
-none. It says what the element read back, never more. Find the line, and where it
+none. It says what the element read back, or what is different in the window. Find the line, and where it
 sits in the reply, in `references/effect-line.md` (next to this file) before you act
 on it.
 

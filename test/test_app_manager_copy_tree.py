@@ -368,12 +368,10 @@ class TestCopyAppTree:
         _invalidate_config_cache()
 
         def _bookkeeping_failure(*_args, **_kwargs):
-            raise RuntimeError("secret bookkeeping failed")
+            raise RuntimeError("record bookkeeping failed")
 
-        monkeypatch.setattr(
-            "kiro_crew.dashboard.token_auth.write_app_secret",
-            _bookkeeping_failure,
-        )
+        # The step that runs once the record is in place; the secret goes before it.
+        monkeypatch.setattr("kiro_crew.apps.manager.fsync_dir", _bookkeeping_failure)
 
         with pytest.raises(RuntimeError, match="bookkeeping failed"):
             install_app(

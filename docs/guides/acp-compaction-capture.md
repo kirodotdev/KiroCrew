@@ -51,7 +51,7 @@ fixture is refused for.
 |---|---|---|---|
 | goose | `curl -fsSL https://raw.githubusercontent.com/block/goose/main/download_cli.sh \| GOOSE_VERSION=1.64.0 bash` | A provider. `goose configure` in a terminal names one and stores its key; the key lands in the OS keyring, or in `~/.config/goose/secrets.yaml` when `GOOSE_DISABLE_KEYRING` selects file storage. A locally served model is named as the provider instead and needs no key. `GOOSE_PROVIDER` / `GOOSE_MODEL` in the environment select one without touching the config. | `GOOSE_BIN` points at the binary. `XDG_CONFIG_HOME` relocates the whole config tree, secrets included — useful for a scratch capture. |
 | pi | `npm i -g pi-acp@0.0.36 @earendil-works/pi-coding-agent` (both halves: the adapter Crew spawns and the agent it spawns) | A sign-in or a local model. `pi` in a terminal, then its `/login`, writes `~/.pi/agent/auth.json`; or name a locally served model in `~/.pi/agent/models.json` and skip sign-in entirely. | `PI_ACP_BIN` points at the adapter's entry script, `PI_ACP_PI_COMMAND` at the agent. `PI_CODING_AGENT_DIR` relocates pi's whole agent directory. |
-| opencode | `npm i -g opencode-ai@1` | `opencode auth login`, or a local model in the project's `opencode.json`. | `OPENCODE_BIN` points at the binary. The launch refuses a binary outside the tested major 1. |
+| opencode | `npm i -g --allow-scripts=opencode-ai opencode-ai@1` | `opencode auth login`, or a local model in the project's `opencode.json`. | `OPENCODE_BIN` points at the binary. The launch refuses a binary outside the tested major 1. |
 
 opencode is in that table on purpose: it is already a member, so driving it is the
 control run. If the script reports `COMPACTED` for opencode on your host, the script
@@ -239,7 +239,7 @@ the design:
   and `test_pi_finishes_inside_the_prompt_turn`: one asserts the manual membership, the
   other the inline membership and `capabilities_for(...).compacts_inline`, if step 3 added
   it. If the harness was listed in `TestEveryKnownBackendIsClassified.UNCLASSIFIED`,
-  remove it there (it holds `strands` and `antigravity`); the refusal arm stays
+  remove it there (it holds `antigravity`); the refusal arm stays
   covered by the unknown-id case in `TestTheRefusalTextSaysWhatHappens`;
 - the harness's own backend test, when it has one — `test/test_acp_goose_backend.py`'s
   `test_goose_compacts_inline_on_a_driven_capture` is the shape: it asserts both

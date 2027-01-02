@@ -48,10 +48,12 @@ from kiro_crew.apps.manager_tree import (
     _DEPS_STAGING_SWEEP_RE,
     _check_path_safety,
     _is_generated_deps_artifact_name,
+    _owned_data_dir,
+    _put_back_data,
     _remove_any_shape,
+    _temp_data_name_obstruction,
 )
 from kiro_crew.apps.worker_auto_approve import revoke_app as revoke_worker_auto_approve
-from kiro_crew.atomic_write import rename_with_retry
 from kiro_crew.config.loader import (  # noqa: F401 - read_config_text: served by the apps.manager facade
     ConfigReadError,
     config_local_path,
@@ -133,8 +135,12 @@ def _same_directory_at_path(dest: Path, expected: os.stat_result) -> bool:
     ) == (expected.st_dev, expected.st_ino)
 
 
-def _rmtree_app_dir(dest: Path) -> None:
+def _rmtree_app_dir(dest: Path, *, keep_data: bool = False) -> None:
     """Remove the app tree, read-only entries included, and its ``installed.json`` last.
+
+    With *keep_data* the root ``data`` directory and the folder holding it stay, never
+    renamed, so a running sandbox keeps its mounts on them. A tree with no ``data``
+    directory goes whole either way.
 
     Every entry but the record goes first, then the record with the folder, so an
     uninstall that stops partway leaves the app listed and a retry finds it. A
@@ -155,15 +161,34 @@ def _rmtree_app_dir(dest: Path) -> None:
     route runs the uninstall in an executor, so the retry may sleep.
     """
     record = os.path.normcase(INSTALLED_META_FILENAME)
+    data_stat: os.stat_result | None = None
+    if keep_data and platform_compat.is_link_or_junction(dest) and os.path.lexists(dest / "data"):
+        # Unlinking it would strand the data in the folder the link names.
+        raise OSError(errno.ELOOP, "app path is a link, so its data cannot be kept", str(dest))
     if not _APP_DELETE_USES_DIR_FD:
         rest: list[tuple[str, bool]] = []
+        last: str | None = None  # the record, as the folder spells it
         if not platform_compat.is_link_or_junction(dest):
+            if keep_data and _owned_data_dir(dest / "data"):
+                data_stat = os.lstat(dest / "data")
+            # By name: a Windows volume can report no file id. The exact spelling first: a
+            # case-sensitive folder can hold the app's own ``Data`` beside ours.
+            listed = sorted(os.listdir(dest))
+            spelled = {os.path.normcase(entry): entry for entry in listed}
+            spelled.update({entry: entry for entry in listed if entry in ("data", record)})
+            last = spelled.get(record)
+            later = {last, spelled.get("data") if data_stat else None}
             with os.scandir(dest) as entries:
                 rest = [
                     (entry.path, entry.is_dir(follow_symlinks=False))
                     for entry in entries
-                    if os.path.normcase(entry.name) != record
+                    if entry.name not in later
                 ]
+        if data_stat is not None and last is not None:
+            meta_path = dest / last
+            # A directory at the record's name is a damaged app an install repairs.
+            damaged = meta_path.is_dir() and not platform_compat.is_link_or_junction(meta_path)
+            rest.append((str(meta_path), damaged))
         for path, is_dir in rest:
             if is_dir:
                 platform_compat.rmtree_force(path, failures=[])
@@ -174,7 +199,8 @@ def _rmtree_app_dir(dest: Path) -> None:
                     platform_compat._clear_readonly_and_retry(os.unlink, path, exc, failed=[])
             if os.path.lexists(path):
                 platform_compat.remove_with_retry(path, retry_hint=_UNINSTALL_RETRY_HINT)
-        platform_compat.remove_with_retry(dest, retry_hint=_UNINSTALL_RETRY_HINT)
+        if data_stat is None:
+            platform_compat.remove_with_retry(dest, retry_hint=_UNINSTALL_RETRY_HINT)
         return
 
     chosen = os.lstat(dest)
@@ -193,27 +219,71 @@ def _rmtree_app_dir(dest: Path) -> None:
                 "app directory changed before it could be pinned",
                 str(dest),
             )
+        if keep_data and _app_entry_exists_at(fd, "data"):
+            found = os.stat("data", dir_fd=fd, follow_symlinks=False)
+            data_stat = found if stat.S_ISDIR(found.st_mode) else None
         with os.scandir(fd) as entries:
-            rest_names = [
+            names = [
                 (entry.name, entry.is_dir(follow_symlinks=False))
                 for entry in entries
-                if os.path.normcase(entry.name) != record
+                # By identity, so a case-folded spelling of ``data`` stays too.
+                if not (
+                    data_stat and os.path.samestat(entry.stat(follow_symlinks=False), data_stat)
+                )
             ]
-        for name, is_dir in rest_names:
-            _remove_posix_app_entry(fd, dest, name, is_dir=is_dir)
+        for name, is_dir in names:
+            if os.path.normcase(name) != record:
+                _remove_posix_app_entry(fd, dest, name, is_dir=is_dir)
         if not _same_directory_at_path(dest, opened):
             raise OSError(errno.EBUSY, "app directory was replaced during uninstall", str(dest))
-        _remove_posix_app_entry(fd, dest, INSTALLED_META_FILENAME, is_dir=False)
+        # A directory at the record's name is a damaged app an install repairs.
+        damaged = (INSTALLED_META_FILENAME, True) in names
+        _remove_posix_app_entry(fd, dest, INSTALLED_META_FILENAME, is_dir=damaged)
         if not _same_directory_at_path(dest, opened):
             raise OSError(errno.EBUSY, "app directory was replaced during uninstall", str(dest))
     finally:
         os.close(fd)
-    os.rmdir(dest)
+    if data_stat is None:
+        os.rmdir(dest)
 
 
 # ---------------------------------------------------------------------------
 # Uninstall
 # ---------------------------------------------------------------------------
+
+
+def kept_data_refusal(name: str) -> str:
+    """Why an uninstall of *name* could not keep its data in place, or ``""``.
+
+    Read-only. Both entry points ask it before they remove a job or run a hook, for the
+    reason :func:`trust_grant_removal_blocked` gives.
+    """
+    dest = app_dir(name)
+    data, aside = dest / "data", dest.parent / f".{name}-data-tmp"
+    if platform_compat.is_link_or_junction(dest) and any(map(os.path.lexists, (data, aside))):
+        return f"{dest} is a link, so the data of app {name!r} cannot be kept in it"
+    if platform_compat.is_link_or_junction(data):
+        return f"{data} is a symlink/junction; refusing to operate through it"
+    obstruction = _temp_data_name_obstruction(aside)
+    if obstruction:
+        return obstruction
+    # The uninstall holds this lock. It removes a link there, never a folder's contents.
+    lock = (data if os.path.lexists(data) else aside) / ".kirocrew-deps.lock"
+    if os.path.lexists(lock) and not platform_compat.is_link_or_junction(lock):
+        if not lock.is_file():
+            return f"{lock} is not a file; Kiro Crew keeps a lock at that name, so move it away"
+    if not (_owned_data_dir(aside) and os.path.lexists(data)):
+        return ""
+    try:
+        if not os.listdir(aside):
+            return ""
+    except OSError as exc:
+        return f"{aside} may hold a copy of this app's data and cannot be read: {exc}"
+    return (
+        f"{aside} holds a copy of this app's data left by an earlier interrupted "
+        f"install, update or uninstall; move what you need from it back into {data} "
+        f"and remove it, then uninstall again"
+    )
 
 
 @holds_app_record_locks
@@ -266,6 +336,11 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
     if not dest.is_dir():
         return AppResult(ok=False, name=name, error=f"app {name!r} is not installed")
 
+    # Asked again here, under the record lock and before anything is withdrawn.
+    refusal = kept_data_refusal(name) if keep_data else ""
+    if refusal:
+        return AppResult(ok=False, name=name, error=refusal)
+
     # Withdraw the execution grant FIRST, and abort the whole uninstall if it
     # cannot be withdrawn.
     #
@@ -296,6 +371,9 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
         )
     trust_dropped = False
     try:
+        # A start brings an app without a record back from the tree a killed update left
+        # (``manager_adopt``), so what names that tree goes while the record stands.
+        protected_app_state.write_update_stem(name, None)
         # The approved set goes first, so a removal that fails leaves the execution
         # grant untouched; the disable stays until the uninstall commits.
         protected_app_state.forget_grants(name)
@@ -377,7 +455,7 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
     _deps_lock: contextlib.ExitStack | None = None
     try:
         if keep_data:
-            # The manifest leaves with the app directory and the data stays: its
+            # The manifest leaves and the data stays where it is: its
             # credential masks must stand in the record first (apps.credential_masks),
             # and a record that cannot be written refuses the uninstall. The same holds for
             # its read-only directories (apps.agent_readonly_dirs).
@@ -386,9 +464,9 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
             # ONE string for the pin below and every path-based step after it,
             # or verify() guards a path the renames and deletes do not use.
             dest = _pinned_ancestors(dest)
+            # ``data`` is never renamed: a running sandbox's masks and seals are mounts on
+            # it, and a move would leave them on the old place.
             data = dest / "data"
-            # Move data to temp, remove app dir, move data back
-            tmp_data = dest.parent / f".{name}-data-tmp"
             if platform_compat.is_link_or_junction(data):
                 # A LINKED data dir would make every operation below act on
                 # the link's TARGET - an app pointing data at another app's
@@ -400,6 +478,13 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
                     f"app {name!r} data directory is a symlink/junction; "
                     f"refusing to operate through it"
                 )
+            # An older version's uninstall or install, killed part-way, left the data here.
+            tmp_data = dest.parent / f".{name}-data-tmp"
+            if _owned_data_dir(tmp_data):
+                if os.path.lexists(data):
+                    os.rmdir(tmp_data)  # empty, as checked above; else this refuses
+                else:
+                    _put_back_data(name, tmp_data)
             if data.is_dir():
                 # The check above is a TOCTOU window against a RUNNING
                 # backend (CLI uninstall does not stop it first): pin the
@@ -409,7 +494,7 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
                 # redirect them into another app's tree. Deferred import:
                 # backend imports this module at load, so the reverse import
                 # must not run at module level (same pattern as bridges).
-                from kiro_crew.apps.backend import _PinnedDir
+                from kiro_crew.apps.backend import _pinned_remove_entry, _PinnedDir
 
                 _data_pin = _PinnedDir(data)
             if data.is_dir():
@@ -434,8 +519,15 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
                 # racing this uninstall can create staging (or swap a tree
                 # live) AFTER the enumeration below - the tree then survives
                 # in preserved data and executes on a same-name reinstall.
+                # HELD until the app's files are gone: a provisioner that waited
+                # for it reads requirements.txt under the lock and finds none.
                 # The lock file is opened through the pin (dir_fd), same as
                 # the provisioner's own open.
+                # A link there is the app's: opening it on Windows would lock its target.
+                if platform_compat.is_link_or_junction(data / ".kirocrew-deps.lock"):
+                    _pinned_remove_entry(_data_pin, data, ".kirocrew-deps.lock")
+                    if platform_compat.is_link_or_junction(data / ".kirocrew-deps.lock"):
+                        raise OSError(f"{data / '.kirocrew-deps.lock'} is a link that stays")
                 _lflags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
                 _lock_name = (
                     ".kirocrew-deps.lock"
@@ -453,16 +545,15 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
                 _deps_lock = contextlib.ExitStack()
                 _lf = _deps_lock.enter_context(os.fdopen(_lfd, "r+"))
                 _deps_lock.enter_context(platform_compat.file_lock(_lf.fileno(), exclusive=True))
-                # NOT the lock file here: we HOLD it - on Windows renaming
-                # or deleting an open file fails with WinError 32, which
-                # took every uninstall down. It is handled after release.
+                # NOT the lock file here: we HOLD it, and on Windows renaming
+                # or deleting an open file fails with WinError 32. A regular
+                # lock file is harmless and stays in the kept data.
                 _gen_names = [".kirocrew-deps", ".kirocrew-deps-prior"]
                 # Staging names are suffixed per transaction; purge every one
                 # that matches the STRICT generated pattern. A loose prefix
                 # glob here quarantined app-owned same-prefix entries into
                 # the doomed set, which the success path deletes at commit -
-                # permanent loss of preserved data (same defect the post-move
-                # sweep already guards against with the strict matcher).
+                # permanent loss of preserved data.
                 _gen_names.extend(
                     p.name
                     for p in data.glob(".kirocrew-deps-staging*")
@@ -488,68 +579,22 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
                         # data/ cannot make this quarantine a foreign tree.
                         _data_pin.rename_out(gen, doomed)
                         quarantined.append((doomed, gen_path))
-                _deps_lock.close()
-                # The lock ARTIFACT rides in preserved data only when it is
-                # a regular file (harmless: the next provisioning reopens
-                # it without creation flags). Any OTHER shape - a directory or link an app
-                # planted at the name - would poison the next transaction's
-                # lock open, so purge those now that nothing holds the name.
-                _lock_artifact = data / ".kirocrew-deps.lock"
-                try:
-                    if platform_compat.is_link_or_junction(_lock_artifact):
-                        platform_compat.unlink_link_or_junction(_lock_artifact)
-                    elif _lock_artifact.is_dir():
-                        _data_pin.verify()
-                        shutil.rmtree(str(_lock_artifact), ignore_errors=True)
-                except OSError:
-                    pass
                 _data_pin.verify()
-                # A rename, never a copy: Windows refuses it while a file in data/ is
-                # open, and a copy's delete would stop at that file with the rest gone.
-                try:
-                    rename_with_retry(data, tmp_data)
-                except PermissionError as exc:
-                    if getattr(exc, "winerror", None) is None:
-                        raise
-                    raise PermissionError(
-                        exc.errno,
-                        f"{data} could not be moved aside ({exc.strerror}); a file in it is "
-                        f"likely open in another process. {_UNINSTALL_RETRY_HINT}",
-                    ) from exc
-                # POST-MOVE sweep: the lock cannot be held across the move
-                # (the open lock file lives INSIDE data/ and Windows refuses
-                # to move a tree holding an open file), so a fast concurrent
-                # provisioning could land a tree in the close-to-move
-                # window. The moved tree is PRIVATE now - provisioners
-                # target data/, which does not exist at this point - so purging here has
-                # no race to lose: any deps tree that slipped in dies before
-                # preservation.
-                for _late in list(tmp_data.glob(".kirocrew-deps*")):
-                    if not _is_generated_deps_artifact_name(_late.name):
-                        continue  # app-owned name sharing the prefix: not ours
-                    if _late.name == ".kirocrew-deps.lock" and _late.is_file():
-                        continue  # regular lock file is harmless
-                    try:
-                        if platform_compat.is_link_or_junction(_late):
-                            platform_compat.unlink_link_or_junction(_late)
-                        elif _late.is_dir():
-                            shutil.rmtree(str(_late))
-                        else:
-                            _late.unlink(missing_ok=True)
-                    except OSError:
-                        pass
-                # FAIL LOUD on survivors: a running app still holds open
-                # descriptors into the moved tree and can recreate or wedge
-                # entries after the sweep - letting one ride into preserved
+                # FAIL LOUD on survivors: a running app can recreate an entry
+                # after the quarantine - letting one ride into preserved
                 # data hands a same-name reinstall revoked .pth code, the
                 # exact property this purge exists for. Aborting keeps the
                 # app installed and its trees restorable (the except arm
                 # below restores the quarantined ones).
                 _survivors = [
                     p.name
-                    for p in tmp_data.glob(".kirocrew-deps*")
+                    for p in data.glob(".kirocrew-deps*")
                     if _is_generated_deps_artifact_name(p.name)
-                    and not (p.name == ".kirocrew-deps.lock" and p.is_file())
+                    and not (
+                        p.name == ".kirocrew-deps.lock"
+                        and p.is_file()
+                        and not platform_compat.is_link_or_junction(p)
+                    )
                 ]
                 if _survivors:
                     raise OSError(
@@ -557,12 +602,11 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
                         f"uninstall purge ({', '.join(sorted(_survivors)[:3])}); "
                         f"refusing to preserve them into reinstallable data"
                     )
+            _rmtree_app_dir(dest, keep_data=True)
+            if _deps_lock is not None:
+                _deps_lock.close()
             if _data_pin is not None:
                 _data_pin.close()
-            _rmtree_app_dir(dest)
-            if tmp_data.is_dir():
-                dest.mkdir(parents=True, exist_ok=True)
-                rename_with_retry(tmp_data, data)
         else:
             _rmtree_app_dir(dest)
         # Point of commit: every destructive step succeeded, the app is
@@ -593,38 +637,13 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
                 _data_pin.close()
             except OSError:
                 pass
-        # The delete failed, so the app is STILL INSTALLED. FIRST move the
-        # preserved data back home if the failure struck mid-move: a raise
-        # after ``data`` was renamed to its temp name would otherwise orphan
-        # the user's entire data directory under a hidden dot-name. Restoring
-        # it first also gives the quarantined-tree restore below its original
-        # parent back.
-        if keep_data:
-            try:
-                _tmp_restore = dest.parent / f".{name}-data-tmp"
-                _data_restore = dest / "data"
-                if _tmp_restore.is_dir() and not _data_restore.exists():
-                    dest.mkdir(parents=True, exist_ok=True)
-                    rename_with_retry(_tmp_restore, _data_restore)
-            except OSError as restore_exc:
-                logger.warning(
-                    "Could not restore preserved data for app %s after a " "failed uninstall: %s",
-                    name,
-                    restore_exc,
-                )
-        # ... then put the quarantined deps trees back (best-effort; if data
-        # could not be restored it may still sit at its temp name, in which
-        # case restore beside it there): a failed uninstall must not leave a
-        # working app stripped of its provisioned dependencies.
+        # The delete failed, so the app is STILL INSTALLED, its data where it was.
+        # Put the quarantined deps trees back (best-effort): a failed uninstall must
+        # not leave a working app stripped of its provisioned dependencies.
         for doomed, orig in quarantined:
             try:
-                target = orig
-                if not orig.parent.exists():
-                    alt = dest.parent / f".{name}-data-tmp" / orig.name
-                    if alt.parent.exists():
-                        target = alt
-                if doomed.exists() and not target.exists():
-                    doomed.rename(target)
+                if doomed.exists() and not orig.exists():
+                    doomed.rename(orig)
             except OSError as restore_exc:
                 logger.warning(
                     "Could not restore quarantined deps tree %s for app %s: %s",

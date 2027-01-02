@@ -50,6 +50,7 @@ import { IS_MAC } from '../hooks/useKeyboardShortcuts'
 import type { ComposerEscapeKey } from './chat-input/optimizeEscape'
 import { BACKSPACE_KEY, DELETE_KEY } from './domDeleteKeys'
 import type { ComposerControl, ComposerSelection } from './composerControl'
+import { registerCaretToEnd } from './composerCaretEnd'
 import type { MentionKeyMods } from './chat-input/props'
 import { livePromptHistoryCursor, promptHistoryAtOldest, promptHistoryKeyEngages, replayPromptHistory, stepPromptHistory, type PromptHistoryCursor, type PromptHistoryItem, type PromptHistoryStep } from './composerPromptHistory'
 import type { HeldPromptRecall } from './chat-input/heldPromptRecall'
@@ -87,7 +88,9 @@ const CONTROLLED_SYNC_TAG = 'kirocrew-controlled-composer-sync'
 interface LexicalComposerInputProps {
   value: string
   blocks: PasteBlock[]
-  onChange: (value: string) => void
+  /** `own`: an edit in the editor, so the person's (`ownDraft.ts`). A recalled prompt is not one:
+   *  it can be an option's text. */
+  onChange: (value: string, own?: boolean) => void
   onBlocksChange?: (blocks: PasteBlock[]) => void
   /** Leave a long paste as full editable text instead of collapsing it into a
    *  paste-token chip. Defaults false; Cmd/Ctrl+Shift+V is the per-paste
@@ -407,6 +410,31 @@ function ComposerControlPlugin({
       if (controlRef?.current === control) controlRef.current = null
     }
   }, [controlRef, editor, onReady, onSelectionChange])
+
+  return null
+}
+
+/** Lets the shared focus helpers put the caret at the end in this editor's own
+ *  model (see composerCaretEnd), never through a DOM point it has to map back. */
+function CaretToEndPlugin() {
+  const [editor] = useLexicalComposerContext()
+
+  // A layout effect, so the root is registered within the commit that mounts
+  // it: a mutation observer waiting for the lazy editor (the side chat's seed
+  // nudge) runs after that commit, before passive effects may have.
+  useLayoutEffect(() => {
+    let unregister = () => {}
+    const unlisten = editor.registerRootListener(root => {
+      unregister()
+      unregister = root
+        ? registerCaretToEnd(root, () => editor.update(() => { $getRoot().selectEnd() }, { discrete: true }))
+        : () => {}
+    })
+    return () => {
+      unlisten()
+      unregister()
+    }
+  }, [editor])
 
   return null
 }
@@ -956,7 +984,7 @@ export default function LexicalComposerInput({
     let next = { value: '', blocks: [] as PasteBlock[] }
     editorState.read(() => { next = $composerSnapshot() })
     lastEmittedRef.current = next
-    if (next.value !== value) onChange(next.value)
+    if (next.value !== value) onChange(next.value, true)
     if (onBlocksChange && !sameBlocks(next.blocks, blocks)) onBlocksChange(next.blocks)
   }, [blocks, onBlocksChange, onChange, value])
 
@@ -1000,6 +1028,7 @@ export default function LexicalComposerInput({
           onReady={onReady}
           onSelectionChange={onSelectionChange}
         />
+        <CaretToEndPlugin />
         {editorRef && <EditorRefPlugin editorRef={editorRef} />}
         <OnChangePlugin onChange={handleChange} ignoreSelectionChange />
         <ControlledValuePlugin value={value} blocks={blocks} lastEmittedRef={lastEmittedRef} />

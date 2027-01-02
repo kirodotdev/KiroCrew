@@ -200,11 +200,17 @@ async def _stop_until_ended(
 
 
 def _running(state: Any, store: ResponseStore) -> list[dict[str, Any]]:
-    """Every running Crew API turn: those ``POST /v1/responses`` runs, and those a wake
-    runs (``crew_api_bot_wake``), each with its ``slot``, ``ended`` and ``stream``."""
+    """Every running Crew API turn: those ``POST /v1/responses`` runs, those a wake runs
+    (``crew_api_bot_wake``) and those of an app's own chats (``crew_api_app_chats``),
+    whoever started them, each with its ``slot``, ``ended`` and ``stream``."""
+    from kiro_crew.dashboard import crew_api_app_chats
     from kiro_crew.dashboard.crew_api_bot_wake import running_entries
 
-    return [*store.live.values(), *running_entries(state)]
+    return [
+        *store.live.values(),
+        *running_entries(state),
+        *crew_api_app_chats.running_entries(state),
+    ]
 
 
 async def stop_turns_of_grant(request: web.Request, grant_id: str) -> int:
@@ -230,6 +236,17 @@ async def stop_turns_of_grant(request: web.Request, grant_id: str) -> int:
         stopped += await _stop_turns_of_grant(state, store, grant_id, request)
     await settle(ending)
     return stopped
+
+
+async def end_grant_turns(request: web.Request, grant_id: str) -> int:
+    """Wrap up grant *grant_id*, which ended (a revoke, an uninstall): settle its chats
+    first (``crew_api_app_chats.settle_revoked``: the app's queued messages are taken back,
+    the owner's stay held), so no drain starts one when a stopped turn ends, then stop its
+    turns (:func:`stop_turns_of_grant`). A pause stops the turns alone."""
+    from kiro_crew.dashboard import crew_api_app_chats
+
+    crew_api_app_chats.settle_revoked(request.app.get("state"), grant_id)
+    return await stop_turns_of_grant(request, grant_id)
 
 
 async def stop_turns_if_ended(request: web.Request, grant_id: str) -> None:
@@ -336,6 +353,7 @@ async def stop_ended_grant_turns(state: Any, request: web.Request | None = None)
     grant that is not active or whose App is off runs no Bot. If its App was enabled
     again meanwhile, it runs under the resumed grant and this sweep leaves it alone.
     """
+    from kiro_crew.dashboard import crew_api_app_chats
     from kiro_crew.dashboard.crew_api_workflows import (
         cancel_runs_of_grant,
         running_grants,
@@ -350,11 +368,15 @@ async def stop_ended_grant_turns(state: Any, request: web.Request | None = None)
         return 0
     from kiro_crew.dashboard import local_authorization
 
+    gone: set[str] = set()
+
     def ended() -> list[str]:
         grants = local_authorization.gateway_local_authorization()
         ended_ids = []
         for grant_id in sorted(running):
             grant = grants._working_grant(grant_id)
+            if grant is None:
+                gone.add(grant_id)
             if grant is None or (
                 grant.get("kind") == local_authorization.KIND_INSTALLED
                 and (
@@ -371,6 +393,9 @@ async def stop_ended_grant_turns(state: Any, request: web.Request | None = None)
     ending: set[asyncio.Future[Any]] = set()
     started: list[_Started] = []
     for grant_id in await asyncio.to_thread(ended):
+        if grant_id in gone:
+            # A grant that does not work now settles its chats as the owner's revoke does.
+            crew_api_app_chats.settle_revoked(state, grant_id)
         count, futures = await cancel_runs_of_grant(state, grant_id)
         stopped += count
         ending |= futures

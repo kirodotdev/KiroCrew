@@ -1,4 +1,4 @@
-"""``file_send`` on a shared server, with the stub's child inside the real sandbox.
+"""``file_send`` and a card picture on a shared server, the stub's child in the real sandbox.
 
 The test process plays the server the gateway launched. Each case asserts what that server
 gets for a path when the child that reads it runs in the sandbox of the calling chat. A
@@ -19,7 +19,9 @@ from pathlib import Path
 
 import pytest
 
-from kiro_crew import mcp_caller, mcp_sent_file, sandbox
+from kiro_crew import mcp_caller
+from kiro_crew import mcp_mate_decision_cards as cards
+from kiro_crew import mcp_sent_file, sandbox
 from kiro_crew.browser_harness import upload_copy
 from kiro_crew.hooks import safe_read_file_bytes
 from kiro_crew.install_liveness import POOLED_BACKEND_ENV, POOLED_BACKEND_VALUE
@@ -84,12 +86,18 @@ def _in_sandbox(places: dict[str, Path], tier: str, argv: list[str], stdin: byte
     return done.stdout
 
 
-def _stub_copies(places: dict[str, Path], tier: str, path: Path) -> None:
+def _stub_copies(
+    places: dict[str, Path],
+    tier: str,
+    path: Path,
+    tool: str = "file_send",
+    args: dict | None = None,
+) -> None:
     order = {
         "key": mcp_sent_file.key_for(_NONCE),
         "token": _TOKEN,
-        "tool": "file_send",
-        "args": {"path": str(path)},
+        "tool": tool,
+        "args": args or {"path": str(path)},
     }
     _in_sandbox(places, tier, ["-m", "kiro_crew.mcp_sent_file"], json.dumps(order).encode())
 
@@ -180,3 +188,22 @@ def test_an_upload_lists_what_the_chat_can_open(places, tier, case, sent):
     out = places["crew"] / "staged"
     upload_copy.read_files(_TOKEN, [(out, group["sizes"][0])])
     assert out.read_bytes() == case.encode()
+
+
+@pytest.mark.parametrize("tier", ["standard", "strict"])
+@pytest.mark.parametrize("hidden", ["another chat's temp file", "docker folder"])
+def test_a_shared_server_shows_the_card_pictures_the_chat_can_open(places, tier, hidden):
+    paths = {case: _target(places, case) for case in ("own temp file", "owner's file", hidden)}
+    card = {
+        "title": "Good?",
+        "kind": "go",
+        "answers": [{"id": "a", "label": "Use it"}],
+        "images": [{"path": str(path)} for path in paths.values()],
+    }
+    _stub_copies(places, tier, paths[hidden], cards.OPEN, card)
+    for i, (case, path) in enumerate(paths.items()):
+        if case == hidden:
+            with pytest.raises(cards._PictureError, match="cannot be read"):
+                cards._read_picture(f"images[{i}].path", str(path), 100)
+        else:
+            assert cards._read_picture(f"images[{i}].path", str(path), 100) == case.encode()

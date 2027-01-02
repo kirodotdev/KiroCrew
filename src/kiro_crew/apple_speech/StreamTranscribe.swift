@@ -238,7 +238,7 @@ struct StreamTranscribe {
                 die(
                     "no on-device speech model is installed for locale \(localeID); "
                         + "add the language under System Settings > Keyboard > Dictation, "
-                        + "or record once with voice Streaming turned off, "
+                        + "or record once with 'Show words while I speak' off in Settings > Voice, "
                         + "which downloads the model")
             }
         } else {
@@ -248,7 +248,7 @@ struct StreamTranscribe {
             guard let hit = match(speechInstalled) else {
                 die(
                     "no on-device speech model is installed for locale \(localeID); "
-                        + "record once with voice Streaming turned off, "
+                        + "record once with 'Show words while I speak' off in Settings > Voice, "
                         + "which downloads the model")
             }
             effective = hit

@@ -42,6 +42,11 @@ describe('approvalNotificationBody', () => {
       .toBe(`Source: cron · ${command} · Reason: cleanup`)
   })
 
+  it('says that the safety check flagged the call, above the command', () => {
+    expect(stripMd(approvalNotificationBody('subagent', 'rm -r notes', 'Tidy up', '1')))
+      .toBe("Source: subagent · Kiro's safety check flagged this step. · rm -r notes · Tidy up")
+  })
+
   it.each([undefined, ''])('omits the fence for absent or empty input: %s', command => {
     expect(approvalNotificationBody(undefined, command)).toBe('**Source:** agent')
     expect(approvalNotificationBody('cron', command, 'Review this'))

@@ -664,7 +664,7 @@ async def _engine(home: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[ChatWake
         return "dashboard:tab-1"
 
     monkeypatch.setattr(chat_wakes, "session_key_of", session_key)
-    monkeypatch.setattr(chat_wakes, "governance_refusal", lambda *_a: None)
+    monkeypatch.setattr(chat_wakes, "governance_refusal", lambda *_a, **_k: None)
     monkeypatch.setattr("kiro_crew.cron_service.execution.effective_wake_budget", lambda _job: 36)
     monkeypatch.setattr(idle, "backoff", lambda _n, _every: 1.0)
     made = await wakes.schedule(CHAT, "check", {"every_secs": 20}, follows=True)
@@ -749,7 +749,7 @@ async def test_a_cancel_while_the_fire_checks_policy_starts_no_turn(
     try:
         loop = asyncio.get_running_loop()
 
-        def cancel_meanwhile(*_a: Any) -> None:
+        def cancel_meanwhile(*_a: Any, **_k: Any) -> None:
             asyncio.run_coroutine_threadsafe(wakes.cancel(CHAT, job.id), loop).result()
 
         monkeypatch.setattr(chat_wakes, "governance_refusal", cancel_meanwhile)

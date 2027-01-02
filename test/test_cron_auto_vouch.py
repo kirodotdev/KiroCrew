@@ -17,7 +17,6 @@ import pytest
 
 from kiro_crew.cron import CronService
 from kiro_crew.cron_service import auto_vouch
-from kiro_crew.cron_service.model import ROUTINE_CHANGED_NOTE
 from kiro_crew.cron_service.owner_grant import migrate_owner_grants
 from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
@@ -1125,13 +1124,17 @@ def test_a_routine_counts_only_as_kiro_crew_wrote_it(tmp_path, how: str, raw: bo
         data["jobs"][0]["message"] = "Empty the Trash."
     _write_store(tmp_path, data)
     if raw:
+        if how != "own":
+            next(r for r in data["jobs"] if r["id"] == job_id)["consecutive_failures"] = 3
         auto_vouch.strip_unvouched_records(tmp_path, data)
         record = next(r for r in data["jobs"] if r["id"] == job_id)
         found = (record.get("works_in_apps", False), record["enabled"])
+        assert ("routine_ended" in record) is (how != "own")
+        assert record["consecutive_failures"] == 0
     else:
         job = _job(CronService(base_dir=tmp_path), job_id)
         found = (job.works_in_apps, job.enabled)
-        assert (job.last_error == ROUTINE_CHANGED_NOTE) is (how != "own")
+        assert job.routine_ended is (how != "own")
     assert found == ((True, True) if how == "own" else (False, False))
 
 
@@ -1143,5 +1146,5 @@ def test_the_first_upgrade_of_a_store_signs_no_routine(tmp_path) -> None:
     svc = CronService(base_dir=tmp_path)
     routine, kept = _job(svc, "planted1"), _job(svc, "owner1")
     assert (routine.works_in_apps, routine.enabled) == (False, False)
-    assert routine.last_error == ROUTINE_CHANGED_NOTE
+    assert routine.routine_ended
     assert (kept.approval_mode, kept.enabled) == ("auto", True)

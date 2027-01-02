@@ -3,8 +3,8 @@
  * capture/settings-deeplink harness (real SttSettings + real useSettingHighlight,
  * only the two STT reads seeded). Asserts the Streaming row count in the frame it
  * shoots, so a frame can never quietly show the wrong state:
- *   plain    -> 0 "Streaming" rows (Fine-tuning collapsed), 0 "Shortcut key"
- *   deeplink -> 1 "Streaming" row (Fine-tuning revealed), 0 "Shortcut key"
+ *   plain    -> 0 "Show words while I speak" rows (Fine-tuning collapsed), 0 "Shortcut key"
+ *   deeplink -> 1 "Show words while I speak" row (Fine-tuning revealed), 0 "Shortcut key"
  *               (the nested Push-to-talk group stays closed -- scoped reveal)
  *
  * Usage: node scripts/capture-settings-deeplink.mjs <viteBase> <outDir>
@@ -23,7 +23,7 @@ for (const [scene, streamingRows, shortcutRows] of [['plain', 0, 0], ['deeplink'
   // containment decision + the 100ms parameter strip).
   await p.getByText('Fine-tuning', { exact: false }).first().waitFor({ timeout: 20_000 })
   await p.waitForTimeout(1200)
-  const streaming = await p.locator('[data-setting-label="Streaming"]').count()
+  const streaming = await p.locator('[data-setting-label="Show words while I speak"]').count()
   const shortcut = await p.locator('[data-setting-label="Shortcut key"]').count()
   if (streaming !== streamingRows) {
     throw new Error(`scene=${scene}: expected ${streamingRows} Streaming row(s), saw ${streaming}`)

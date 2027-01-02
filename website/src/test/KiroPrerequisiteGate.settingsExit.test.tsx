@@ -117,10 +117,29 @@ describe('KiroPrerequisiteGate way to Settings', () => {
       vi.useFakeTimers()
       onTestFinished(() => { vi.useRealTimers() })
       render(store())
-      await act(() => vi.advanceTimersByTimeAsync(3_900))
+      await act(() => vi.advanceTimersByTimeAsync(29_900))
       expect(screen.getByTestId('chapter')).toHaveTextContent('false')
       await act(() => vi.advanceTimersByTimeAsync(200))
       expect(screen.getByTestId('chapter')).toHaveTextContent('true')
+    })
+
+    it('a slow answer: the app is painted after 4 s, and still no chapter opens before the setup screen', async () => {
+      vi.useFakeTimers()
+      onTestFinished(() => { vi.useRealTimers() })
+      const chapters: string[] = []
+      vi.mocked(api.kasBundleStatus).mockResolvedValue({ engine_choice: 'engine', chat_needs_sign_in: true } as never)
+      renderWithProviders(<KiroPrerequisiteGate><App seen={open => { chapters.push(`${open}, setup ${!!screen.queryByTestId('harness-setup-later')}`) }} /></KiroPrerequisiteGate>)
+      await act(() => vi.advanceTimersByTimeAsync(3_900))
+      expect(screen.getByTestId('app-at')).not.toBeVisible()
+      await act(() => vi.advanceTimersByTimeAsync(5_100))
+      expect(screen.getByTestId('app-at')).toBeVisible()
+      expect(chapters).toEqual(['false, setup false'])
+
+      vi.useRealTimers()
+      await act(async () => { answer(status({ installed: true, ready: true })) })
+      expect(await screen.findByTestId('harness-setup-later', undefined, WAIT)).toBeVisible()
+      await waitFor(() => expect(screen.getByTestId('chapter')).toHaveTextContent('true'), WAIT)
+      expect(chapters).not.toContain('true, setup false')
     })
 
     it('a new home opens no chapter before the setup screen, and then keeps it behind that screen', async () => {

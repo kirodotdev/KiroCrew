@@ -33,6 +33,9 @@ JOB_WAITS_RESUME = "resume"
 
 #: The note field that names the monitoring loop a note asks the person about, by its slot.
 LOOP_WAITS_FIELD = "loop_waits"
+#: The note field that names the chat whose pull request watch on events is held for an
+#: approval, by its slot (``mcp_watch_turns.held_notice``).
+WATCH_WAITS_FIELD = "watch_waits"
 
 
 def settle_answered(state: Any, slot_key: str, reply: Callable[[], str]) -> None:
@@ -109,6 +112,12 @@ def settle_loop(state: Any, slot_key: str) -> None:
     """Read every unread note asking the person about the monitoring loop of *slot_key*,
     which was held or had stopped (:data:`LOOP_WAITS_FIELD`): it runs again, or is gone."""
     _settle(state, lambda note: note.get(LOOP_WAITS_FIELD) == slot_key)
+
+
+def settle_held_watch(state: Any, slot_key: str) -> None:
+    """Read every unread note saying a pull request watch of *slot_key* is held for an
+    approval (:data:`WATCH_WAITS_FIELD`): none of the chat's watches is held any more."""
+    _settle(state, lambda note: note.get(WATCH_WAITS_FIELD) == slot_key)
 
 
 def settle_refused_rule(state: Any, note_key: str) -> None:

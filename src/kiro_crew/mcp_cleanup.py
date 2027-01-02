@@ -23,7 +23,6 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew import platform_compat
-from kiro_crew.atomic_write import atomic_write, on_event_loop, open_access_control_source
 from kiro_crew.config.paths import kiro_home
 from kiro_crew.mcp_provenance import COPIED_KEY, SOURCE_KEY, WITHHELD_KEY
 from kiro_crew.user_json import loads_user_json
@@ -761,6 +760,8 @@ def _replace_mcp_json(content: str, path: Path | None = None) -> None:
     inherited one is narrowed. kiro-cli runs as the same user.
     """
     target = (path or _kiro_mcp_json()).resolve()
+    # Imported here: every MCP stub imports this module for the server names alone.
+    from kiro_crew.atomic_write import atomic_write, on_event_loop, open_access_control_source
     from kiro_crew.mcp_file_save import save_in_place  # kept out of the MCP servers
 
     if save_in_place(target, content.encode("utf-8"), keep_mode=True):

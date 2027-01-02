@@ -29,7 +29,7 @@ from decision_cards_helpers import (  # noqa: F401 - ``env`` and ``bot_session``
 )
 
 from kiro_crew import dashboard_verify, mcp_mate_decision_cards
-from kiro_crew.dashboard import decision_card_picture, decision_cards
+from kiro_crew.dashboard import decision_card_images, decision_card_picture, decision_cards
 from kiro_crew.dashboard.handlers import agent_panel
 from kiro_crew.dashboard_page_image import PNG_SIGNATURE, PageImage
 from kiro_crew.testing.clock import ManualClock
@@ -235,7 +235,7 @@ def test_the_tool_says_where_the_picture_is_and_what_opens_the_card():
     def post(path, body, session_key):
         sent.append(body)
         draft = {"path": "/h/p.png", "width": 734, "height": 900, "opens_in": 300}
-        drawing = {"phone": 250, "computer": 301, "words": 80}
+        drawing = {"phone": 250, "computer": 301, "words": 80, "phone_card": 612}
         return {"card_id": "a" * 32, "draft": {**draft, "drawing": drawing}}
 
     args = {**OPEN, "draft": "a" * 32}
@@ -244,7 +244,8 @@ def test_the_tool_says_where_the_picture_is_and_what_opens_the_card():
     for part in (
         "Not open yet",
         "/h/p.png",
-        "301px on a computer",
+        "301px in the widest card",
+        "the whole card 612 of the 680px",
         "80 words of the 100",
         "in 5 minutes",
     ):
@@ -276,16 +277,67 @@ def test_the_document_holds_the_card_escaped_and_runs_only_its_own_scripts():
     assert "--accent:#0000aa" in html
 
 
+def _order(html: str) -> str:
+    """The answers in the order the narrow card has them: over its last line, or else on it."""
+    above, foot = html.split("</iframe>")[1].split("</main>")[0].split("<div class=foot>")
+    return "".join(re.findall(r">Say (\d)<", above if "Say" in above else foot))
+
+
 @pytest.mark.parametrize("best", [0, 1, None])
-def test_the_recommended_one_of_two_stands_last_as_on_the_card(best):
-    answers = [{"id": str(i), "label": f"Say {i}", "recommended": i == best} for i in range(3)]
-    for count, shown in ((2, "10" if best == 0 else "01"), (3, "012")):
+def test_the_answers_stand_in_the_order_they_were_sent_as_on_the_card(best):
+    answers = [{"id": str(i), "label": f"Say {i}", "recommended": i == best} for i in range(4)]
+    for count, shown in ((2, "01"), (3, "012"), (4, "0123")):
         html = decision_card_picture.compose("Bot", _card(answers=answers[:count]))
-        assert "".join(re.findall(r">Say (\d)</span>", html)) == shown
+        assert _order(html) == shown
+        # The border that marks the recommended one is the pair's alone.
+        assert ".pair>.on{border-color:var(--accent)}" in html
+        assert ('<div class="pair">' in html) == (count == 2)
+        if count == 2 and best is not None:
+            assert f"<span class=on>Say {best}</span>" in html
+    # One that cannot be taken back is picked, not pressed: both stand in their order.
+    final = [{**answers[0], "final": True}, {**answers[1], "effect": "Gone for good."}]
+    html = decision_card_picture.compose("Bot", _card(answers=final))
+    assert "class=rows" in html and _order(html) == "01"
+    assert html.count("Gone for good.") == 2 and "Recommended" not in html
     # Pictures stand as they were sent.
     tiles = _card(answers=[{**a, "picture": "<svg viewBox='0 0 4 3'/>"} for a in answers[:2]])
     html = decision_card_picture.compose("Bot", tiles)
-    assert re.findall(r">Say (\d)</span>", html) == ["0", "1"]
+    assert _order(html) == "01"
+
+
+def test_an_answers_picture_is_the_one_the_card_holds():
+    drawn = {"id": "a", "label": "Say 1", "picture": "<svg viewBox='0 0 4 3'/>", "effect": "Wide."}
+    card = _card(answers=[drawn, {**drawn, "id": "b", "label": "Say 2"}])
+    html = decision_card_picture.compose("Bot", card)
+    held = card["media"]["pictures"]["a"]
+    assert held.startswith("data:image/svg+xml;base64,") and f'<img src="{held}">' in html
+    # A file is put in the page, which can load nothing.
+    card["media"]["pictures"]["a"] = decision_card_images.REF + "x.webp"
+    shown = decision_card_images.inline(card, {"x.webp": b"abc"})
+    html = decision_card_picture.compose("Bot", shown)
+    assert '<img src="data:image/webp;base64,YWJj">' in html and "file:" not in html
+    # An only answer's name is on its button, not under its picture.
+    html = decision_card_picture.compose("Bot", _card(answers=[drawn]))
+    tile = html.split("class=tiles")[1].split("<div class=foot>")[0]
+    assert "Wide." in tile and "Say 1" not in tile
+
+
+def test_the_drawing_has_the_base_style_the_tray_gives_it():
+    source = Path(__file__).parents[1] / "website/src/decisionCards/cardPaint.ts"
+    paint = source.read_text(encoding="utf-8")
+    # The strings of ``pageCss`` after its first, which holds the card's colours: the same, no more.
+    strings = re.findall(r"^    '(.*)'", paint.split("function pageCss")[1].split("\n}\n")[0], re.M)
+    assert "".join(strings) == decision_card_picture._PAGE_CSS
+    for font in decision_card_picture._FONTS.split(";--"):
+        assert font in paint
+
+
+def test_it_is_measured_at_the_trays_own_narrowest_and_widest():
+    source = Path(__file__).parents[1] / "website/src/decisionCards/tray/constants.ts"
+    sizes = dict(re.findall(r"const (\w+) = ([\d.]+)$", source.read_text(encoding="utf-8"), re.M))
+    # A 360px screen is the narrowest that ``openFit.test.ts`` holds the tray to.
+    assert decision_card_picture.PHONE_WIDTH == round(360 * float(sizes["PHONE_OPEN_SHARE"]))
+    assert decision_card_picture.COMPUTER_WIDTH == int(sizes["OPEN_W"])
 
 
 def test_a_picture_that_cannot_be_taken_says_why(monkeypatch):

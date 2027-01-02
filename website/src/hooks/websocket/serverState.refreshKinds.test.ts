@@ -181,6 +181,29 @@ describe('invalidateRefreshQueries', () => {
     expect(logReads).toBe(1)
   })
 
+  it.each([['at rest', false, false], ['still out', true, false], ['at rest and the frame was missed', false, true]])(
+    'reads the open detail of a run again when its first read is %s', async (_name, out, missed) => {
+      await observeAll()
+      let answer: () => void = () => {}
+      let filed = 'Failed'
+      const detail = new QueryObserver(qc, {
+        queryKey: ['cron-trace', 'job-1', 'run-1'],
+        queryFn: async () => {
+          const read = filed
+          if (out && read === 'Failed') await new Promise<void>(resolve => { answer = resolve })
+          return read
+        },
+      })
+      unsubscribe.push(detail.subscribe(() => {}))
+      await settle()
+      filed = 'Success'
+      if (missed) refreshServerStateAfterReconnect(qc)
+      else invalidateRefreshQueries(qc, ['cron_history'])
+      answer()
+      await settle()
+      expect(detail.getCurrentResult().data).toBe('Success')
+    })
+
   it.each([
     ['a rare kind', ['agents']],
     ['an unknown kind', ['something-new']],

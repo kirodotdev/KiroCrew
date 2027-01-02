@@ -230,15 +230,14 @@ def release_run_runtime_after(
     driver.add_done_callback(_release)
 
 
-async def _bound_history_key(self: TaskRunner, run: Project, legacy_key: str) -> str:
-    runtime_key = f"{_SESSION_PREFIX}:{run.task_id}:runtime"
-    await self._bind_run_execution(run, runtime_key)
-    execution = run.execution_context
-    history_key = (
-        f"taskrunner:run:{run.task_id}"
-        if execution and (execution.member_id or execution.memory_mode != "persistent")
-        else legacy_key
-    )
+async def _bound_history_key(self: TaskRunner, run: Project) -> str:
+    """Bind *run*'s execution to its runtime and history keys; returns the history key.
+
+    The key is the run's own. A key holds one execution, and each chat has its own, so a
+    key shared by every spec of one file name refuses the second chat that uses the name.
+    """
+    await self._bind_run_execution(run, f"{_SESSION_PREFIX}:{run.task_id}:runtime")
+    history_key = f"taskrunner:run:{run.task_id}"
     await self._bind_run_execution(run, history_key)
     return history_key
 

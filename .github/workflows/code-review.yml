@@ -259,15 +259,15 @@ jobs:
           # leaves out only files whose content is binary.
           bash .github/scripts/added-text-lines.sh "$BASE" "$HEAD" \
             ':(exclude)THIRD-PARTY-NOTICES' ':(exclude)CHANGELOG.md' ':(exclude)*.lock' ':(exclude)**/package-lock.json' ':(exclude).woke.yml' ':(exclude)AUTOSDE.yaml' ':(exclude)website/AUTOSDE.yaml' ':(exclude)src/kiro_crew/_vendor/**' ':(exclude)test/fixtures/denied_commands_golden.json' ':(exclude)src/kiro_crew/security/soft_confirm_catalog.json' ':(exclude)test/fixtures/soft_confirm_catalog_examples.json' \
-            > /tmp/diff-added-lines.txt
+            > "$RUNNER_TEMP/diff-added-lines.txt"
 
-          if [ ! -s /tmp/diff-added-lines.txt ]; then
+          if [ ! -s "$RUNNER_TEMP/diff-added-lines.txt" ]; then
             echo "No added lines to scan."
             exit 0
           fi
 
           # Run woke; only fail on error-severity findings (not warnings)
-          WOKE_OUT=$(woke -c .woke.yml --stdin < /tmp/diff-added-lines.txt 2>&1) || true
+          WOKE_OUT=$(woke -c .woke.yml --stdin < "$RUNNER_TEMP/diff-added-lines.txt" 2>&1) || true
           echo "$WOKE_OUT"
           if echo "$WOKE_OUT" | grep -q "(error)"; then
             echo "::error::Inclusive language violations found in added lines"

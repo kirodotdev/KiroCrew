@@ -14,6 +14,7 @@ outside turn that calls it still sets only an untrusted wake-up.
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import sqlite3
 import time
@@ -134,10 +135,13 @@ async def _answer(
     args: dict[str, Any],
     *,
     lends: Callable[[], bool],
+    agents_of: Callable[[str], tuple[str, ...]] | None = None,
 ) -> str:
     """What *op* answers, acting on *args*: the one copy of the call's arguments whose open
     call was checked. *lends* says whether the turn that calls still has the right *follows*."""
+    from kiro_crew.scheduling.api import listed
     from kiro_crew.scheduling.chat_wakes import TEXT_MAX, utc
+    from kiro_crew.scheduling.local_port import LocalScheduling
 
     body = args
     if op == "schedule":
@@ -154,7 +158,9 @@ async def _answer(
         if chat is None:
             return _NOT_SAVED
         try:
-            made = await wakes.schedule(chat, text, when, follows=follows, lends=lends)
+            made = await wakes.schedule(
+                chat, text, when, follows=follows, lends=lends, agents_of=agents_of
+            )
         except ValueError as exc:
             return f"Not set: {exc}"
         nxt = utc(made["next"]) if made["next"] else "never (check the time rule)"
@@ -177,13 +183,14 @@ async def _answer(
                 "it and use in_seconds."
             )
         return f"Set. This chat wakes next at {nxt}. id: {made['id']}.{_after_set(when, made)}"
+    port = LocalScheduling(wakes)
     if op == "list":
-        rows = await wakes.list(chat) if chat is not None else []
+        rows = await listed(port, to=chat.inbox) if chat is not None else []
         return "\n".join(_line(row) for row in rows) or "No schedule wakes this chat."
     if op == "cancel":
         job_id = str(body.get("id") or "")
         quiet = wakes.idle_every(job_id) is not None
-        if chat is not None and await wakes.cancel(chat, job_id):
+        if chat is not None and await port.delete(to=chat.inbox, id=job_id):
             if quiet:
                 return "Cancelled. A wake-up it already sent is dropped."
             return "Cancelled. A wake-up it already sent still comes once."
@@ -225,17 +232,25 @@ async def _is_its_call(
     tool: str,
     args: dict[str, Any],
     alive: Callable[[], bool] = lambda: True,
+    request_id: object = "",
 ) -> bool:
     """Whether the running turn itself made this call: a late one of the turn before it
     comes with the same session. The harness's frame of the call may be read a moment
     after the call is here. *alive* is asked before each look: once it says no, the frame
-    a later look would find is not this turn's."""
+    a later look would find is not this turn's. *request_id* is the harness id the call
+    came under, which a claude call's frame must have (``take_open_call``)."""
     from kiro_crew.agent_sdk.open_calls import take_open_call
 
     for _ in range(_OPEN_CALL_LOOKS):
         if not alive():
             return False
-        if take_open_call(state.sessions.get_provider(session_key), tool, args, exact=True):
+        if take_open_call(
+            state.sessions.get_provider(session_key),
+            tool,
+            args,
+            exact=True,
+            request_id=request_id if isinstance(request_id, str) else "",
+        ):
             return True
         await asyncio.sleep(_OPEN_CALL_LOOK_SECS)
     logger.info("automation: no open call of the running turn matches, so the wake-up will ask")
@@ -245,6 +260,7 @@ async def _is_its_call(
 async def api_automation(request: web.Request) -> web.Response:
     """Answer one call of the schedule tools for the caller's own, attested chat."""
     from kiro_crew.channel_host import wake_rights
+    from kiro_crew.dashboard import webhook_wake_rows
     from kiro_crew.dashboard.chat_utils_slots import effective_session_key
     from kiro_crew.portable_events.api import Fault
 
@@ -277,12 +293,22 @@ async def api_automation(request: web.Request) -> web.Response:
         if follows and not (
             wakes is not None
             and body.get("tool") == "schedule"
-            and await _is_its_call(state, session_key, "schedule", args)
+            and await _is_its_call(
+                state, session_key, "schedule", args, request_id=body.get("tool_call_id")
+            )
         ):
             follows = False
     chat = None
     if slot is not None and wakes is not None:
         chat = await _conversation(state, slot, op)
+    ours = not (
+        slot is None
+        or turn is None
+        or slot.task is not turn
+        or turn.done()
+        or state.get_slot(slot.key) is not slot
+        or effective_session_key(slot) != session_key
+    )
     if wakes is None:
         # No chat inbox on this gateway (``default_store.inbox``): no schedule, no event.
         if _is_event_call({**args, "op": op}):
@@ -291,23 +317,38 @@ async def api_automation(request: web.Request) -> web.Response:
             text = await asyncio.to_thread(events_not_running)
         else:
             text = _OFF
-    elif (
-        slot is None
-        or turn is None
-        or slot.task is not turn
-        or turn.done()
-        or state.get_slot(slot.key) is not slot
-        or effective_session_key(slot) != session_key
-    ):
+    elif not ours:
         text = _NO_CHAT
     else:
         try:
             # The MCP event calls read the same one copy of the arguments.
             call = {**args, "op": op}
             if _is_event_call(call):
+                from kiro_crew.dashboard import owner_turn as _owner
                 from kiro_crew.dashboard.mcp_event_sink import answer, binding_of
 
-                text = await answer(state, session_key, chat, call, binding=binding_of(slot))
+                caller = slot
+
+                # A late call of the turn before comes with the same session: the owner's
+                # rights go only to one of this turn's own open calls.
+                ask = await _owner.call_asker(
+                    slot,
+                    turn,
+                    op,
+                    body.get("tool"),
+                    lambda: _is_its_call(
+                        state,
+                        session_key,
+                        str(op),
+                        args,
+                        alive=lambda: caller.task is turn,
+                        # A claude call's frame counts only under its own harness id.
+                        request_id=body.get("tool_call_id"),
+                    ),
+                )
+                text = await answer(
+                    state, session_key, chat, call, binding=binding_of(slot), owner_turn=ask
+                )
             else:
                 caller = slot
 
@@ -315,9 +356,19 @@ async def api_automation(request: web.Request) -> web.Response:
                     # Text of someone else may enter the turn while the schedule is made.
                     return caller.task is turn and wake_rights.setter_follows(caller) == follows
 
-                text = await _answer(wakes, chat, follows, op, args, lends=lends)
+                from kiro_crew.dashboard.cron_creator_agents import creating_agents
+
+                agents_of = functools.partial(creating_agents, state)
+                text = await _answer(
+                    wakes, chat, follows, op, args, lends=lends, agents_of=agents_of
+                )
         except (Fault, OSError, sqlite3.Error) as exc:
             code = exc.code if isinstance(exc, Fault) else type(exc).__name__
             logger.warning("automation: a call of %s failed: %s", slot.key, code)
             text = _UNCLEAR.format(code)
+    if ours and slot is not None and op == "list" and not _is_event_call({**args, "op": op}):
+        # Webhook connections need no chat inbox and no saved chat: they send to the tab.
+        # Read from the token store, the one record of a connection.
+        hooked = await webhook_wake_rows.listing(state, slot.key, session_key)
+        text = f"{text}\n{hooked}" if hooked else text
     return web.json_response({"ok": True, "text": text})

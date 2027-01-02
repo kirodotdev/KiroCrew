@@ -1176,6 +1176,8 @@ function initAutoUpdate(deps) {
     isOsSessionEnding = () => false,
     // Linux signed-manifest check (runtime/update/linux-manifest.js); tests stub it.
     verifyLinuxUpdate = undefined,
+    // Linux AppImage writes to the disk (runtime/update/appimage-disk.js); tests stub it.
+    appImageDisk = undefined,
     // Feed lane, macOS: see createFeedLane. Optional.
     onInstallStarting = undefined,
     showInstallWindow = undefined,
@@ -1371,6 +1373,7 @@ function initAutoUpdate(deps) {
     linux,
     macDistArch,
     verifyLinuxUpdate,
+    appImageDisk,
     nativeAutoUpdater,
     getAllWindows,
     feedBase,

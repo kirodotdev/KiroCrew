@@ -23,7 +23,7 @@ from kiro_crew.dashboard.chat_persistence import (
     get_reasoning_effort_values,
 )
 from kiro_crew.dashboard.chat_utils import effective_session_key
-from kiro_crew.effort import EFFORT_LEVELS, model_supports_effort
+from kiro_crew.effort import EFFORT_LEVELS, model_effort_known, model_supports_effort
 
 
 def own_models_backend(backend: str, configured: str) -> str | None:
@@ -88,6 +88,7 @@ def harness_effort(
     A harness whose unpinned session serves a pseudo-model (``ACP_BACKENDS_DEFAULT_PSEUDO_MODEL``)
     answers an ``auto`` or empty *model* with ``None`` too: no id the registry can name
     is known yet, and the adapter's own effort option decides once the session reports.
+    So does a concrete *model* nothing in Crew knows (:func:`model_effort_known`).
     """
     if backend in ACP_BACKENDS_EFFORT_FROM_ADVERTISED_OPTION | ACP_BACKENDS_MODEL_EFFORT_PAIR_IDS:
         live = _live_on(state, backend, crew)
@@ -115,7 +116,9 @@ def harness_effort(
             levels = []
     elif not model_answers or model is None:
         return {}
-    elif backend in ACP_BACKENDS_DEFAULT_PSEUDO_MODEL and model in ("", "auto"):
+    elif backend in ACP_BACKENDS_DEFAULT_PSEUDO_MODEL and (
+        model in ("", "auto") or model_effort_known(model) is None
+    ):
         supported, levels = None, []
     else:
         supported = model_supports_effort(model)

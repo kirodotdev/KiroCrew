@@ -59,6 +59,7 @@ function createFeedLane({
   // Linux only: whether downloaded bytes match the signed manifest. Injected so
   // the lane tests can drive both verdicts without a signed fixture.
   verifyLinuxUpdate = defaultVerifyLinuxUpdate,
+  appImageDisk = require("./appimage-disk"),
   nativeAutoUpdater,
   getAllWindows = () => [],
   feedBase,
@@ -651,6 +652,7 @@ function createFeedLane({
     }
     autoUpdater.autoRunAppAfterInstall = runAfter || (returns && (osPlatform !== "win32" || returnsWithoutUpdate()));
     autoUpdater.quitAndInstall(false, runAfter);
+    if (linux.kind === "appimage") appImageDisk.movedToDisk(stagedFile, linux.appImagePath, log);
   }
 
   /**
@@ -1446,6 +1448,8 @@ function createFeedLane({
     const format = linux.kind === "appimage" ? "appimage" : linux.format;
     Promise.resolve()
       .then(() => verifyLinuxUpdate({ info, arch: osArch, format, channel: foundChannel || feedChannel }))
+      // On the disk before the offer: at the restart this file takes the place of the app.
+      .then((verdict) => (verdict && verdict.ok && format === "appimage" ? appImageDisk.downloadToDisk(info.downloadedFile, log).then(() => verdict) : verdict))
       .then(
         (verdict) => (verdict && verdict.ok ? stageDownloaded(info) : refuseDownloaded(info, verdict && verdict.reason)),
         (err) => refuseDownloaded(info, String((err && err.message) || err)),

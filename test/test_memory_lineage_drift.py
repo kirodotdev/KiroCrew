@@ -391,6 +391,8 @@ class TestLineageDrift:
         trees = self._module_trees()
         member_functions = {
             "_member_identity",
+            "_identity_row",
+            "_probe_tables",
             "create_member_database",
             "_write_history",
             "_append_history",

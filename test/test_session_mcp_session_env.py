@@ -36,6 +36,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_GOOSE,
     ACP_BACKEND_KAS,
     ACP_BACKEND_OPENCODE,
+    ACP_BACKENDS_SESSION_MCP_ARRAY,
 )
 from kiro_crew.providers.mirrors import mirror_for
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
@@ -160,7 +161,13 @@ def test_a_pooled_sidecar_never_takes_a_session_env(tmp_path):
 def test_the_unset_reference_guard_reads_the_session_env():
     """The array fills the name, so the session's report must not call it unset."""
     spec = {"mcpServers": {"probe": {"command": "/bin/probe", "env": {"X": "${" + _NAME + "}"}}}}
-    wire = [{"name": "probe", "command": "/bin/probe", "env": []}]
+    wire = [
+        {
+            "name": "probe",
+            "command": "/bin/probe",
+            "env": [{"name": "X", "value": "${" + _NAME + "}"}],
+        }
+    ]
 
     def judge(own):
         return warn_unset_env_placeholders(
@@ -240,7 +247,8 @@ def test_both_session_start_guards_pass_the_session_env(tmp_path):
         assert _NAME not in report.problem_summary()
 
 
-def test_the_unset_reference_guard_keeps_warning_for_a_broker_stub():
+@pytest.mark.parametrize("backend", [ACP_BACKEND_CODEX, ACP_BACKEND_GOOSE])
+def test_the_unset_reference_guard_keeps_warning_for_a_broker_stub(backend):
     """A routed server's backend env comes from the shared sidecar, never the session's."""
     from kiro_crew.mcp_gateway import STUB_MODULE
     from kiro_crew.mcp_gateway.hashing import STUB_FLAGS_FLAG, encode_target_args
@@ -251,12 +259,156 @@ def test_the_unset_reference_guard_keeps_warning_for_a_broker_stub():
     found, _ = warn_unset_env_placeholders(
         spec,
         [stub],
-        backend=ACP_BACKEND_CODEX,
+        backend=backend,
         agent="a",
         child_env=(),
         session_env={_NAME: "http://127.0.0.1:1/mcp"},
     )
-    assert found and _NAME in found[0]
+    assert found and _NAME in found[0] and "sent as written" not in found[0]
+    # The sidecar's env, the gateway's, fills it.
+    with patch.dict("os.environ", {_NAME: "demo"}):
+        found, _ = warn_unset_env_placeholders(
+            spec, [stub], backend=backend, agent="a", child_env=()
+        )
+    assert found == []
+
+
+def _judge_as_sent(backend: str, *, gateway: dict, own: dict | None) -> tuple[list, list]:
+    """``(probe's env as sent, guard entries)`` for the array *backend* is really sent.
+
+    pi has no mirror: the client hands it the spec's translated servers
+    (``_broker_only_spec_mounts``).
+    """
+    from kiro_crew.acp.session_mcp import session_mcp_projection
+
+    with patch.dict("os.environ", gateway):
+        with session_env(own):
+            translated = session_mcp_projection("kirocrew")
+            mirror = mirror_for(backend)
+            wire = (
+                mirror.session_projection(
+                    "kirocrew", permission_surface_owned=True, session_key="dashboard:t"
+                ).params.get("mcpServers")
+                if mirror
+                else translated.servers
+            ) or []
+        found, _ = warn_unset_env_placeholders(
+            translated.agent_spec,
+            wire,
+            backend=backend,
+            agent="kirocrew",
+            child_env=(),
+            session_env=own,
+        )
+    return _by_name(wire)["probe"]["env"], found
+
+
+@pytest.mark.parametrize("backend", sorted(ACP_BACKENDS_SESSION_MCP_ARRAY))
+@pytest.mark.parametrize("held_by", ["session", "gateway", "both", "nobody"])
+def test_the_guard_judges_the_element_the_harness_is_sent(backend, held_by, agents_dir):
+    """goose is sent the reference as written, so no environment fills it.
+
+    goose: always warned, and the entry says the reference is sent as written.
+    Every other harness is sent the value the session's or gateway's env fills,
+    so only a name nobody holds is warned.
+    """
+    _write_probe(agents_dir)
+    own = {_NAME: "http://127.0.0.1:1/mcp"}
+    sent, found = _judge_as_sent(
+        backend,
+        gateway=own if held_by in ("gateway", "both") else {},
+        own=own if held_by in ("session", "both") else None,
+    )
+    goose = backend == ACP_BACKEND_GOOSE
+    as_written = [{"name": "PROBE_URL_KIRO", "value": "${" + _NAME + "}"}]
+    assert (sent == as_written) == (goose or held_by == "nobody")
+    assert bool(found) == (goose or held_by == "nobody")
+    assert all(("sent as written" in entry) == goose for entry in found)
+
+
+def test_goose_judges_each_value_on_what_it_was_sent():
+    """A value Crew filled from the session is not reported beside one sent as written.
+
+    A managed app element keeps Crew's filled-in values on goose; only its miss
+    stays a reference.
+    """
+    spec = {
+        "mcpServers": {
+            "app": {"command": "/bin/app", "env": {"S": "${" + _NAME + "}", "M": "${PROBE_MISS}"}}
+        }
+    }
+    wire = [
+        {
+            "name": "app",
+            "command": "/bin/app",
+            "env": [
+                {"name": "S", "value": "http://127.0.0.1:1/mcp"},
+                {"name": "M", "value": "${PROBE_MISS}"},
+            ],
+        }
+    ]
+    found, _ = warn_unset_env_placeholders(
+        spec,
+        wire,
+        backend=ACP_BACKEND_GOOSE,
+        agent="a",
+        child_env=(),
+        session_env={_NAME: "http://127.0.0.1:1/mcp"},
+    )
+    assert found == ["app ('PROBE_MISS'; sent as written)"]
+    # An element put in place of the spec's (Crew's control plane) is not sent the
+    # spec's value at all, so its entry does not say it was sent as written.
+    replaced = [{"name": "app", "command": "/bin/crew", "env": []}]
+    found, _ = warn_unset_env_placeholders(
+        spec, replaced, backend=ACP_BACKEND_GOOSE, agent="a", child_env=(), session_env=None
+    )
+    assert found and "sent as written" not in found[0]
+
+
+def test_a_goose_element_only_the_wire_declares_is_not_a_spec_reference():
+    """An element with no spec server is judged on the view, never as sent as written."""
+    wire = [
+        {
+            "name": "extra",
+            "command": "/bin/extra",
+            "env": [
+                {"name": "M", "value": "${PROBE_MISS}"},
+                {"name": "S", "value": "${" + _NAME + "}"},
+            ],
+        }
+    ]
+    with patch.dict("os.environ", {_NAME: "demo"}):
+        found, _ = warn_unset_env_placeholders(
+            {"mcpServers": {}},
+            wire,
+            backend=ACP_BACKEND_GOOSE,
+            agent="a",
+            child_env=(),
+        )
+    assert found == ["extra ('PROBE_MISS')"]
+
+
+@pytest.mark.parametrize("backend", [ACP_BACKEND_GOOSE, ACP_BACKEND_CODEX])
+def test_a_filled_value_that_holds_a_reference_is_not_reported(backend, agents_dir):
+    """A value whose own text holds ``${NAME}`` is the server's, not a miss.
+
+    goose is sent the spec's references, so those are reported; the text inside
+    the value the gateway holds is never read.
+    """
+    _write_spec(
+        agents_dir,
+        servers={
+            "probe": {"command": "/bin/probe", "env": {"P": "${" + _NAME + "}", "T": "${TPL}"}}
+        },
+        tools=["@probe"],
+    )
+    _, found = _judge_as_sent(
+        backend, gateway={_NAME: "demo", "TPL": "render ${" + _NAME + "}"}, own=None
+    )
+    if backend == ACP_BACKEND_GOOSE:
+        assert found == [f"probe ('{_NAME}', 'TPL'; sent as written)"]
+    else:
+        assert found == []
 
 
 class _Stop(Exception):

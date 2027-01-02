@@ -96,6 +96,9 @@ class _Log:
     def get_metadata(self, key: str) -> dict[str, Any]:
         return {"app": self.owners[key]} if key in self.owners else {}
 
+    def delete_in_flight(self, key: str) -> bool:
+        return False
+
 
 class _State:
     def __init__(self, *slots: _Slot) -> None:

@@ -35,7 +35,14 @@ PREVIEW: Final = "decision_cards"
 SERVER: Final = "kirocrew-mate"
 
 #: The tools, in the order the paragraph names them (``mcp_mate._DECISION_CARD_TOOLS``).
-TOOLS: Final = ("decision_card", "decision_card_list", "decision_card_withdraw")
+TOOLS: Final = (
+    "decision_card",
+    "decision_card_list",
+    "decision_card_withdraw",
+)
+
+#: The fourth, named only in a chat that lists it (``kiro_crew.command_picture_grant``).
+PICTURE_TOOL: Final = "command_picture"
 
 #: The catalog key of the skill the paragraph names.
 SKILL: Final = "decision-cards"
@@ -55,8 +62,8 @@ GUIDANCE: Final = (
     "and any prompt or skill that has you ask in your reply; still make a "
     "work_ask_record. Only two exceptions: a tool approval, a permission, a sign-in or "
     "a credential (they have their own cards; never have the owner type a password or "
-    "token into a card); a command the owner must run in their own terminal. One "
-    "decision per card; call decision_card_list first and never open a second for an "
+    "token into a card); a command the owner must run in their own terminal. "
+    "One decision per card; call decision_card_list first and never open a second for an "
     "open question. The card stands on its own for someone who has not read this chat: "
     "the story behind the question, a picture of what decides it, and where each answer "
     "leads. A question about a picture carries the picture, by its path, in "
@@ -74,6 +81,13 @@ GUIDANCE: Final = (
     "copy.)"
 )
 
+#: Said before the card's own rules, in a chat that lists :data:`PICTURE_TOOL`.
+PICTURE_GUIDANCE: Final = (
+    "Just before a command that waits for approval and changes something the owner cares "
+    "about, call command_picture with that exact command. "
+)
+_BEFORE: Final = "One decision per card;"
+
 #: Claude Code lists a deferred MCP tool by name only, behind its ``ToolSearch``.
 CLAUDE_LOAD: Final = (
     "\n(The decision card tools are deferred: load them with ToolSearch, query "
@@ -89,7 +103,7 @@ KAS_LOAD: Final = (
 )
 
 
-def _load_line(provider_type: str | None, agent: str | None) -> str:
+def _load_line(provider_type: str | None, agent: str | None, tools: tuple[str, ...]) -> str:
     """How this harness loads the tools when it defers them, else ``""``."""
     from kiro_crew.agent_sdk import backends as b
     from kiro_crew.agent_sdk.kas_tool_names import backend_of_provider_label
@@ -101,33 +115,39 @@ def _load_line(provider_type: str | None, agent: str | None) -> str:
         from kiro_crew.agent_sdk.tool_search import JOB_TOOLS
 
         direct = JOB_TOOLS.get(agent or "kirocrew", ())
-        return "" if all(f"{SERVER}::{t}" in direct for t in TOOLS) else KAS_LOAD
+        return "" if all(f"{SERVER}::{t}" in direct for t in tools) else KAS_LOAD
     return ""
 
 
-def _carries_note(session_key: str | None, agent: str | None, cfg: Any) -> bool:
-    """Whether *session_key*, running *agent*, is a Bot's own chat with the preview on.
+def bot_chat_agent(session_key: str | None, cfg: Any) -> str:
+    """The agent *session_key* runs on when it is a Bot's own chat with the preview on,
+    else ``""``.
 
     *cfg* is a loaded configuration. Blocking file IO (the chat's binding, the Bot's
     file) only once the preview is on.
     """
     from kiro_crew.edition_locks import preview_on
 
-    if not session_key or not agent or not preview_on(PREVIEW, cfg):
-        return False
+    if not session_key or not preview_on(PREVIEW, cfg):
+        return ""
     from kiro_crew.members import member_identity_for_session
 
     identity = member_identity_for_session(session_key)
     if identity is None:
-        return False
+        return ""
     # The Bot's own chat runs on the conductor (or the agent it is bound to), never on
     # an agent named after the Bot: the chat is the Bot's when its agent is that one.
     binding = (getattr(cfg, "agents", None) or {}).get(identity["name"])
     if binding is None:
-        return False
+        return ""
     from kiro_crew.mate_worker import member_chat_agent
 
-    return agent == member_chat_agent(binding.kiro_agent)
+    return member_chat_agent(binding.kiro_agent)
+
+
+def _carries_note(session_key: str | None, agent: str | None, cfg: Any) -> bool:
+    """Whether *session_key*, running *agent*, is a Bot's own chat with the preview on."""
+    return bool(agent) and agent == bot_chat_agent(session_key, cfg)
 
 
 def note_for(
@@ -141,7 +161,22 @@ def note_for(
     """
     if not _carries_note(session_key, agent, cfg):
         return ""
-    return GUIDANCE + _load_line(provider_type, agent)
+    if not _lists_picture(session_key or "", agent or "", provider_type):
+        return GUIDANCE + _load_line(provider_type, agent, TOOLS)
+    before, after = GUIDANCE.split(_BEFORE)
+    return (
+        f"{before}{PICTURE_GUIDANCE}{_BEFORE}{after}"
+        f"{_load_line(provider_type, agent, (*TOOLS, PICTURE_TOOL))}"
+    )
+
+
+def _lists_picture(session_key: str, agent: str, provider_type: str | None) -> bool:
+    """Whether this chat lists :data:`PICTURE_TOOL`, by the rule that lists it."""
+    from kiro_crew.agent_sdk.kas_tool_names import backend_of_provider_label
+    from kiro_crew.command_picture_grant import runs_unasked
+
+    backend = backend_of_provider_label(provider_type)
+    return backend is not None and runs_unasked(session_key, agent, backend)
 
 
 def scope_with_skill(session_key: str, agent: str, globs: list[str]) -> list[str]:

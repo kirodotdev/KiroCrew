@@ -375,7 +375,7 @@ export default function SkillsTab({ checkHours }: { checkHours?: number }) {
   // read-only AIM-package skills.  The text filter is applied to both. It reads the
   // shown name too: `Işık` in small letters is `işık`, not `ışık`.
   const { localSkills, packageSkills } = useMemo(() => {
-    const q = skillFilter.toLowerCase()
+    const q = skillFilter.trim().toLowerCase()
     const match = (s: Skill) => !q || (s.name + ' ' + s.key + ' ' + (s.description || '') + ' ' + displayName(s)).toLowerCase().includes(q)
     return {
       localSkills: sortSkills(skills.filter(s => s.source !== 'package').filter(match), skillSort),

@@ -1,15 +1,15 @@
 /**
- * How the person hides the desktop agent's panel with the pointer: the button
- * on the resting orb, which shows while the pointer is over it or the panel
- * has the keyboard; the one that ends the typing, listening and failed voice's
- * rows and a run's that did not get done; none beside a live run, on a card, on
- * the opened run or on an ending that goes by itself. It does what the Escape
- * that hides does, in a hands-free session at its first press, and a reply being
- * read stops too. Its line says so, and how the panel comes back: the button's
- * description, and a row of the face once the pointer or a keyboard rests on it. The menu
- * bar's way is `desktop-agent-hide.test.js`'s.
+ * How the person hides the desktop agent's panel with the pointer: the button that
+ * ends the first row of the field, of the listening and failed voice's faces, and of a
+ * run, live or over. It is drawn only while the pointer is on the panel or a key has put
+ * the focus on it. During a run it is there only while the shortcut or the menu bar icon
+ * works, and the run goes on. The icon alone and a card have none. In a hands-free session
+ * it ends the listening at its first press, and a reply being read stops too. Its line says
+ * so, and how the panel comes back: the button's description, and a row of the face once the
+ * pointer or a keyboard rests on it. The menu bar's way is `desktop-agent-hide.test.js`'s.
  */
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { bridge, endDesktopAgentPageCase, field, firstClick, fx, mount, panel, panelHidden, panelShown, press, ready, reply, resetDesktopAgentPageCase, shellStop, shortcut, SLOT, state, tool, type, viewIs } from '../../test/desktopAgentPageSetup'
 import { appendSlotMessage, setQuestionCard, setVoicePlaying } from '../../store/chatSlice'
@@ -17,6 +17,7 @@ import { api } from '../../api/client'
 import { DESKTOP_AGENT_STATE_QUERY_KEY } from '../../api/desktopAgentStateQuery'
 import { i18nT } from '../../i18n/t'
 import { HIDE_TIP_MS } from './DesktopAgentHide'
+import { REVEAL_OUT_MS } from './useAttention'
 import { INPUT_MODE_STORAGE_KEY } from './useDesktopAgentPanel'
 
 beforeEach(() => {
@@ -34,7 +35,7 @@ afterEach(() => {
 const hide = () => screen.getByTestId('desktop-agent-hide')
 const noHide = () => expect(screen.queryByTestId('desktop-agent-hide')).toBeNull()
 const frame = () => screen.getByTestId('desktop-agent-frame')
-const revealed = () => screen.getByTestId('desktop-agent-rest').dataset.revealed
+const pointed = () => frame().dataset.pointed
 /** A whole press of the pointer on *el*. */
 const click = (el: Element) => { fireEvent.pointerDown(el, { pointerId: 1, button: 0 }); fireEvent.pointerUp(el, { pointerId: 1, button: 0 }); fireEvent.click(el, { detail: 1 }) }
 
@@ -61,98 +62,92 @@ async function session() {
 /** A run that ends as *how*. */
 async function ended(how: 'done' | 'not-done') {
   const view = mount(state('running'))
-  await viewIs('mark')
-  noHide()
+  await viewIs('island')
   act(() => {
     view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1', { done: true }) }))
     view.store.dispatch(appendSlotMessage({ slot: SLOT, message: how === 'done' ? reply('Milk is on the list.') : { role: 'tool', content: 'Refused: computer_click', cls: 'msg msg-t', meta: { tool_call_id: 'call-1' } } as never }))
     view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, { ...state('idle'), run: { state: 'idle', reason: 'done', target_app: '' } })
   })
-  await waitFor(() => expect(screen.getByTestId('desktop-agent-mark-face')).toHaveAttribute('data-ending', how))
+  await waitFor(() => expect(screen.getByTestId('desktop-agent-slot')).toHaveAttribute('data-desktop-agent-slot', how === 'done' ? 'done' : 'notdone'))
   return view
 }
 
-describe('desktop agent panel: the button that hides the resting orb', () => {
-  it('shows beside the ghost while the pointer is over the panel, goes after it, and moves nothing', async () => {
+describe('desktop agent panel: when the button that hides it shows', () => {
+  const css = readFileSync('src/pages/desktop-agent/desktopAgentIsland.css', 'utf8')
+
+  it('is drawn only for a pointer on the panel or the focus of a key, in a place that is always kept', () => {
+    const rules = css.split('}').filter(rule => rule.includes('[data-desktop-agent-hide]')).map(rule => rule.slice(rule.lastIndexOf('html[')))
+    expect(css).toContain('html[data-desktop-agent-island] [data-desktop-agent-hide] { opacity: 0;')
+    expect(css).toMatch(/\[data-pointed="true"\] \[data-desktop-agent-hide\],\s*html\[data-desktop-agent-island\] \[data-desktop-agent-hide\]:focus-visible \{ opacity: 1; \}/)
+    // Before it shows, a click there is not its.
+    expect(css).toContain('html[data-desktop-agent-island] [data-pointed="false"] [data-desktop-agent-hide]:not(:focus-visible) { pointer-events: none; }')
+    for (const rule of rules) expect(rule).not.toMatch(/display|visibility|width|position/)
+  })
+
+  it('the icon at rest has none; the pointer brings the field and the button, and takes them along', async () => {
     await rest()
-    const orb = screen.getByTestId('desktop-agent-orb')
-    expect(revealed()).toBe('false')
-    // Off the screen, and still there for a screen reader, after the ghost.
-    expect(hide()).toHaveClass('sr-only')
-    expect(hide()).toHaveAccessibleName(i18nT('desktopAgent.panel.hide'))
-    expect(orb.compareDocumentPosition(hide()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    const icon = screen.getByTestId('desktop-agent-orb')
+    noHide()
+    expect(pointed()).toBe('false')
     fireEvent.pointerEnter(frame(), { pointerType: 'mouse' })
-    await waitFor(() => expect(revealed()).toBe('true'))
-    expect(hide()).not.toHaveClass('sr-only')
-    expect(hide()).toHaveClass('size-6')
-    // The slot's column, right of the ghost's 36 pt, whose control stays as it was.
-    expect(screen.getByTestId('desktop-agent-rest-row')).toHaveClass('pl-10', 'h-9')
-    expect(screen.getByTestId('desktop-agent-orb')).toBe(orb)
-    expect(orb).toHaveClass('absolute', 'top-0', 'left-0', 'size-9')
-    expect(orb).not.toContainElement(hide())
+    await viewIs('pill')
+    expect(pointed()).toBe('true')
+    expect(hide()).toHaveAccessibleName(i18nT('desktopAgent.panel.hide'))
+    expect(screen.getByTestId('desktop-agent-orb')).toBe(icon)
     fireEvent.pointerLeave(frame(), { pointerType: 'mouse' })
-    await waitFor(() => expect(revealed()).toBe('false'))
+    await viewIs('orb')
+    expect(pointed()).toBe('false')
     expect(bridge.hidePanel).not.toHaveBeenCalled()
   })
 
-  it('shows while the person has the keyboard in the panel, and not once the window lost it', async () => {
+  it('a summons brings the field with the button not drawn, until the pointer comes', async () => {
     await rest()
-    // The window gives the focus back to what has it: nobody asked for anything.
-    act(() => { screen.getByTestId('desktop-agent-orb').focus(); })
-    fireEvent.pointerDown(document.body)
-    expect(revealed()).toBe('false')
-    press({ key: 'Tab', code: 'Tab' })
-    act(() => { hide().focus() })
+    act(() => shortcut())
     await viewIs('pill')
-    act(() => { fireEvent.blur(window) })
-    await viewIs('orb')
-    expect(revealed()).toBe('false')
+    expect(field()).toHaveFocus()
+    expect(hide()).toBeInTheDocument()
+    expect(pointed()).toBe('false')
+    fireEvent.pointerEnter(frame(), { pointerType: 'mouse' })
+    await waitFor(() => expect(pointed()).toBe('true'))
+    expect(panel()).toHaveAttribute('data-view', 'pill')
   })
 
-  it('a press hides the panel and opens nothing; shown again, the panel rests with no button', async () => {
+  it('a press hides the panel and opens nothing; shown again, the panel is the icon', async () => {
     await rest()
     fireEvent.pointerEnter(frame(), { pointerType: 'mouse' })
-    await waitFor(() => expect(revealed()).toBe('true'))
+    await viewIs('pill')
     click(hide())
     expect(bridge.hidePanel).toHaveBeenCalledTimes(1)
-    expect(panel()).toHaveAttribute('data-view', 'orb')
     expect(fx.startVoice).not.toHaveBeenCalled()
     // The window went under the pointer, which says no leave.
     act(() => panelHidden())
-    expect(revealed()).toBe('false')
+    await viewIs('orb')
     act(() => panelShown())
-    expect(revealed()).toBe('false')
-    // A summons brings the input back.
+    expect([panel().dataset.view, pointed()]).toEqual(['orb', 'false'])
     act(() => shortcut())
     await viewIs('pill')
   })
-})
 
-describe('desktop agent panel: an older app, whose window keeps its center', () => {
-  it('has no button on the resting ghost, which a hover leaves as it is, and keeps the one on the typing row', async () => {
+  it('on an older app, whose window keeps its center, a hover opens nothing, and draws the button of a field that is open', async () => {
     delete (bridge as { pinsPanelOrigin?: boolean }).pinsPanelOrigin
-    fx.attends = false
-    mount(state('idle'))
-    await ready()
+    await rest()
+    fireEvent.pointerEnter(frame(), { pointerType: 'mouse' })
+    await waitFor(() => expect(pointed()).toBe('true'))
+    expect(panel()).toHaveAttribute('data-view', 'orb')
+    // The frame is the icon alone, so the window's center is the icon's.
+    expect(screen.getByTestId('desktop-agent-surface').parentElement).toHaveClass('absolute')
     act(() => shortcut())
     await viewIs('pill')
     expect(hide()).toBeInTheDocument()
-    act(() => { fireEvent.blur(window) })
-    await viewIs('orb')
-    vi.useFakeTimers()
-    fireEvent.pointerEnter(frame(), { pointerType: 'mouse' })
-    act(() => { vi.advanceTimersByTime(1_000) })
-    expect(revealed()).toBe('false')
-    noHide()
+    expect(pointed()).toBe('true')
   })
 })
 
 describe('desktop agent panel: the button that hides the other faces', () => {
-  it('ends the typing row, always in view, and keeps the draft', async () => {
+  it('ends the typing row, and keeps the draft', async () => {
     mount(state('idle'))
     await ready()
     type('open Notes')
-    expect(hide()).not.toHaveClass('sr-only')
     expect([...screen.getByTestId('desktop-agent-field-row').querySelectorAll('button')].at(-1)).toBe(hide())
     click(hide())
     expect(bridge.hidePanel).toHaveBeenCalledTimes(1)
@@ -160,20 +155,15 @@ describe('desktop agent panel: the button that hides the other faces', () => {
     expect(fx.sendTurn).not.toHaveBeenCalled()
   })
 
-  it('after a run the typing row holds New until there are words, then Send in its place: three buttons at most, the way to hide in a group of its own', async () => {
+  it('after a run the typing row holds New until there are words, then Send in its place', async () => {
     const view = await ended('done')
     // Read on its face, so a summons is for the next request.
     act(() => shortcut())
     await viewIs('pill')
     const row = () => [...screen.getByTestId('desktop-agent-field-row').querySelectorAll('button')].map(b => b.dataset.testid)
-    const group = () => hide().closest('[data-desktop-agent-group="panel"]')
-    expect(group()).toHaveClass('border-l')
     expect(row()).toEqual(['desktop-agent-new', 'desktop-agent-mode', 'desktop-agent-hide'])
     type('and eggs')
     expect(row()).toEqual(['desktop-agent-send', 'desktop-agent-mode', 'desktop-agent-hide'])
-    expect(hide().closest('[data-desktop-agent-group="panel"]')?.querySelectorAll('button')).toHaveLength(1)
-    // Behind a hairline from two other buttons, New and the switch or Send and the switch.
-    expect(group()).toHaveClass('border-l')
     type('')
     expect(row()).toEqual(['desktop-agent-new', 'desktop-agent-mode', 'desktop-agent-hide'])
     view.unmount()
@@ -216,29 +206,68 @@ describe('desktop agent panel: the button that hides the other faces', () => {
     view.unmount()
   })
 
-  it('a run that did not get done has it, and its press opens nothing', async () => {
-    await ended('not-done')
+  it.each(['done', 'not-done'] as const)('a run that ended (%s) has it, and its press opens nothing', async how => {
+    await ended(how)
     click(hide())
     expect(bridge.hidePanel).toHaveBeenCalledTimes(1)
-    expect(panel()).toHaveAttribute('data-view', 'mark')
+    expect(panel()).toHaveAttribute('data-view', 'island')
   })
 
-  it('a done run, which goes by itself, and an opened one have none', async () => {
-    await ended('done')
-    noHide()
-    fireEvent.click(screen.getByTestId('desktop-agent-mark'))
-    await viewIs('island')
-    noHide()
+  it('a live run goes on behind a panel that is hidden, and Stop is there when it shows again', async () => {
+    mount(state('running'))
+    await waitFor(() => expect(hide()).toBeInTheDocument())
+    click(hide())
+    expect(bridge.hidePanel).toHaveBeenCalledTimes(1)
+    expect(api.stopDesktopAgent).not.toHaveBeenCalled()
+    act(() => panelHidden())
+    expect(panel()).toHaveAttribute('data-live', 'true')
+    act(() => panelShown())
+    expect(await screen.findByTestId('desktop-agent-stop')).toBeInTheDocument()
   })
 
-  it('a live run has Stop there and no such button, opened or not', async () => {
+  it('comes to a live run as the person looks again, once a shortcut works that did not', async () => {
+    fx.attends = false
+    bridge.getConfig.mockResolvedValue({ enabled: true, hotkey: 'Alt+Space', suggested: 'Alt+Space', offered: true, registered: '', menuBarIcon: false })
     mount(state('running'))
     await viewIs('mark')
-    expect(screen.getByTestId('desktop-agent-stop')).toBeInTheDocument()
-    noHide()
-    press({ key: 'ArrowDown', code: 'ArrowDown' })
+    bridge.getConfig.mockResolvedValue({ enabled: true, hotkey: 'Alt+K', suggested: 'Alt+Space', offered: true, registered: 'Alt+K', menuBarIcon: false, stopsOutside: true })
+    fireEvent.pointerEnter(frame(), { pointerType: 'mouse' })
     await viewIs('island')
+    await waitFor(() => expect(hide()).toBeInTheDocument())
+  })
+
+  it('an app from before that does not say so keeps the panel of a live run', async () => {
+    bridge.getConfig.mockResolvedValue({ enabled: true, hotkey: 'Alt+Space', suggested: 'Alt+Space', offered: true, registered: 'Alt+Space', menuBarIcon: true })
+    mount(state('running'))
+    await viewIs('island')
+    await act(async () => {})
     noHide()
+  })
+
+  it('keeps the keys on the button during a run, while the app is asked again which ways work', async () => {
+    mount(state('running'))
+    await viewIs('island')
+    await waitFor(() => expect(hide()).toBeInTheDocument())
+    let answer: (config: unknown) => void = () => {}
+    bridge.getConfig.mockImplementation(() => new Promise(resolve => { answer = resolve }))
+    const button = hide()
+    vi.spyOn(button, 'matches').mockImplementation(sel => sel === ':focus-visible' || Element.prototype.matches.call(button, sel))
+    press({ key: 'Tab', code: 'Tab' })
+    act(() => { button.focus() })
+    expect(document.activeElement).toBe(button)
+    await act(async () => { answer({ enabled: true, hotkey: 'Alt+Space', suggested: 'Alt+Space', offered: true, registered: '', menuBarIcon: true, stopsOutside: true }) })
+    expect(document.activeElement).toBe(button)
+    expect(button).toHaveAccessibleDescription('Hide. The run goes on. Open it again from the menu bar.')
+  })
+
+  it('a live run keeps its panel while neither the shortcut nor the menu bar icon could stop it', async () => {
+    bridge.getConfig.mockResolvedValue({ enabled: true, hotkey: 'Alt+Space', suggested: 'Alt+Space', offered: true, registered: '', menuBarIcon: false })
+    mount(state('running'))
+    await viewIs('island')
+    await act(async () => {})
+    noHide()
+    press({ key: 'Escape', code: 'Escape' })
+    expect(bridge.hidePanel).not.toHaveBeenCalled()
   })
 
   it('a card that waits for an answer has none, an approval or a question', async () => {
@@ -266,25 +295,26 @@ describe('desktop agent panel: the click that activates its window', () => {
   afterEach(() => { delete (document as { elementFromPoint?: unknown }).elementFromPoint })
 
   it('presses the button that hides the panel, its icon too', async () => {
-    await rest()
+    mount(state('idle'))
+    await ready()
     click1(hide().querySelector('svg') as Element)
     expect(bridge.hidePanel).toHaveBeenCalledTimes(1)
   })
 
-  it.each([['its ghost', 'desktop-agent-mark'], ['its words', 'desktop-agent-chip-word']])('opens a run with its field: %s', async (_where, id) => {
+  it.each([['the icon', 'desktop-agent-orb'], ['its one line', 'desktop-agent-run-label']])('opens a run with its field: %s', async (_where, id) => {
+    fx.attends = false
     mount(state('running'))
     await viewIs('mark')
-    click1(screen.getByTestId('desktop-agent-stop'), screen.getByTestId(id))
-    click1(screen.getByTestId('desktop-agent-stop'))
-    await viewIs('mark')
-    expect(api.stopDesktopAgent).not.toHaveBeenCalled()
+    click1(screen.getByTestId('desktop-agent-panel'), screen.getByTestId(id))
+    expect(panel()).toHaveAttribute('data-view', 'mark')
     click1(screen.getByTestId(id))
     await viewIs('island')
     expect(field()).toBeInTheDocument()
   })
 
   it('only when it went down and came up on it', async () => {
-    await rest()
+    mount(state('idle'))
+    await ready()
     const orb = screen.getByTestId('desktop-agent-orb')
     click1(orb, hide())
     click1(hide(), orb)
@@ -310,23 +340,56 @@ describe('desktop agent panel: the click that activates its window', () => {
     await waitFor(() => expect(layer.childElementCount).toBeGreaterThan(0))
     document.elementFromPoint = () => layer
     act(() => { firstClick({ down: true, x: 60, y: 18 }); firstClick({ down: false, x: 110, y: 18 }) })
+    // The button is on the copy, but the person does not see it before the pointer is on the panel.
+    const onButton = () => act(() => { firstClick({ down: true, x: 110, y: 18 }); firstClick({ down: false, x: 110, y: 18 }) })
+    onButton()
     expect(bridge.hidePanel).not.toHaveBeenCalled()
-    act(() => { firstClick({ down: true, x: 110, y: 18 }); firstClick({ down: false, x: 110, y: 18 }) })
+    fireEvent.pointerEnter(frame(), { pointerType: 'mouse' })
+    await waitFor(() => expect(pointed()).toBe('true'))
+    onButton()
     expect(bridge.hidePanel).toHaveBeenCalledTimes(1)
   })
 
   it('is input on the panel as it goes down, wherever it is, so the run is not paused for it', async () => {
     mount(state('running'))
-    await viewIs('mark')
+    await viewIs('island')
     vi.mocked(api.noteDesktopAgentPanelInput).mockClear()
-    document.elementFromPoint = () => screen.getByTestId('desktop-agent-mark-face')
+    document.elementFromPoint = () => screen.getByTestId('desktop-agent-now')
     act(() => firstClick({ down: true, x: 90, y: 18 }))
     expect(api.noteDesktopAgentPanelInput).toHaveBeenCalledTimes(1)
     act(() => firstClick({ down: false, x: 90, y: 18 }))
     expect(api.noteDesktopAgentPanelInput).toHaveBeenCalledTimes(1)
   })
 
-  it.each(['desktop-agent-send', 'desktop-agent-mode', 'desktop-agent-field'])('presses nothing else on the typing row: %s', async id => {
+  it.each([
+    ['the field a hover brought', 'desktop-agent-field'],
+    ['the icon beside it', 'desktop-agent-orb'],
+  ])('gives the field the keys and reads what goes with the words, on %s', async (_where, id) => {
+    await rest()
+    fireEvent.pointerEnter(frame(), { pointerType: 'mouse' })
+    await viewIs('pill')
+    expect(document.activeElement).not.toBe(field())
+    vi.mocked(api.summonDesktopAgent).mockClear()
+    click1(screen.getByTestId(id))
+    expect(document.activeElement).toBe(field())
+    await waitFor(() => expect(api.summonDesktopAgent).toHaveBeenCalled())
+    // It is held now: the pointer may go.
+    vi.useFakeTimers()
+    fireEvent.pointerLeave(frame(), { pointerType: 'mouse' })
+    act(() => { vi.advanceTimersByTime(REVEAL_OUT_MS * 2) })
+    expect(pointed()).toBe('false')
+    expect(panel()).toHaveAttribute('data-view', 'pill')
+  })
+
+  it('gives the field of a live run the keys too', async () => {
+    mount(state('running'))
+    await viewIs('island')
+    click1(field())
+    expect(document.activeElement).toBe(field())
+    expect(api.stopDesktopAgent).not.toHaveBeenCalled()
+  })
+
+  it.each(['desktop-agent-send', 'desktop-agent-mode'])('presses nothing else on the typing row: %s', async id => {
     mount(state('idle'))
     await ready()
     type('an unfinished draft')
@@ -338,14 +401,9 @@ describe('desktop agent panel: the click that activates its window', () => {
     expect(field()).toHaveValue('an unfinished draft')
   })
 
-  it('neither the ghost nor a run\'s Stop', async () => {
-    const view = await rest()
-    click1(screen.getByTestId('desktop-agent-orb'))
-    expect(panel()).toHaveAttribute('data-view', 'orb')
-    view.unmount()
-    fx.attends = true
+  it('never a run\'s Stop', async () => {
     mount(state('running'))
-    await viewIs('mark')
+    await viewIs('island')
     click1(screen.getByTestId('desktop-agent-stop'))
     expect(api.stopDesktopAgent).not.toHaveBeenCalled()
   })
@@ -514,7 +572,8 @@ describe('desktop agent panel: the line that says what the button does', () => {
     wait(1)
     await act(async () => {})
     expect(line()).toHaveTextContent('Hide. Open it again with Alt+Space.')
-    // As wide as the face, so the button stays where the pointer is.
+    // The pill grows down from where it stood, as wide as it was, so the button stays where the pointer is.
+    expect(screen.getByTestId('desktop-agent-surface').parentElement).toHaveStyle({ alignItems: 'flex-start', paddingTop: '0px' })
     expect(line()).toHaveClass('w-0', 'min-w-full')
     // A move on the button keeps it; one off it takes it away at once.
     pointerAt(120, 20)
@@ -527,37 +586,5 @@ describe('desktop agent panel: the line that says what the button does', () => {
     pointerAt(90, 18)
     wait(HIDE_TIP_MS)
     expect(line()).toBeNull()
-  })
-
-  it('at rest it shows under the ghost and the button, and is gone as the panel hides', async () => {
-    await rest()
-    fireEvent.pointerEnter(frame(), { pointerType: 'mouse' })
-    await waitFor(() => expect(revealed()).toBe('true'))
-    vi.useFakeTimers()
-    pointerAt(110, 18)
-    wait(HIDE_TIP_MS)
-    expect(screen.getByTestId('desktop-agent-rest')).toContainElement(line())
-    act(() => panelHidden())
-    expect(line()).toBeNull()
-  })
-
-  it.each([
-    ['at 100 %, with room', 1, 0, 1440, 700, '240px'],
-    // 504 points right of the orb are 168 CSS pixels at 300 %.
-    ['at 300 % on a display 900 points wide', 3, 0, 900, 396, '168px'],
-    ['on a display right of another', 3, 1440, 900, 1836, '168px'],
-  ])('at rest it is no wider than the room on its right, so the window need not move under the pointer: %s', async (_name, zoom, availLeft, availWidth, screenX, width) => {
-    vi.spyOn(window, 'screenX', 'get').mockReturnValue(screenX)
-    vi.stubGlobal('screen', { availLeft, availWidth })
-    vi.stubGlobal('innerWidth', 70)
-    vi.stubGlobal('outerWidth', 70 * zoom)
-    onTestFinished(() => { vi.unstubAllGlobals() })
-    await rest()
-    fireEvent.pointerEnter(frame(), { pointerType: 'mouse' })
-    await waitFor(() => expect(revealed()).toBe('true'))
-    vi.useFakeTimers()
-    pointerAt(110, 18)
-    wait(HIDE_TIP_MS)
-    expect(line()).toHaveStyle({ maxWidth: width })
   })
 })

@@ -1,5 +1,6 @@
 # A gateway's own name is the `dashboard.instance_label` setting, not an instances-registry entry
 
+Summary: A gateway's own name is the `dashboard.instance_label` setting (empty keeps today's tab and transfer origin); set, it names the tab between the page and the product, tints a generated favicon and names transfers; the instances registry stays remote-only and `__local__` is unchanged.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-06
 

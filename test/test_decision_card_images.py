@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import io
+import json
 import os
 import subprocess
 import sys
@@ -23,14 +24,18 @@ from decision_cards_helpers import (  # noqa: F401 - fixtures
 )
 from PIL import Image
 
+from conftest import requires_symlinks
+from kiro_crew import hooks, mcp_caller
 from kiro_crew import mcp_mate_decision_cards as tool
-from kiro_crew import platform_compat
+from kiro_crew import mcp_sent_file, platform_compat
 from kiro_crew.chat_attachments import attachments_dir
 from kiro_crew.dashboard import decision_card_images as images
 from kiro_crew.dashboard import decision_cards
 from kiro_crew.dashboard.chat_utils_slots import slot_history_key
 from kiro_crew.dashboard.decision_card_face import api_chat_slot_card_picture
 from kiro_crew.dashboard.decision_card_page import PageFault
+from kiro_crew.install_liveness import POOLED_BACKEND_ENV, POOLED_BACKEND_VALUE
+from kiro_crew.mcp_gateway import spill
 from kiro_crew.testing.wait import (
     FALLBACK_TIMEOUT_SECS,
     async_wait_until,
@@ -292,6 +297,137 @@ def test_the_tool_refuses_links_secrets_and_what_is_too_large(tmp_path, monkeypa
         assert "too large" in _call(_args(str(alone)))[0]
     monkeypatch.setattr(tool, "SOURCES_MAX_BYTES", 20)
     assert "one card's together" in _call(_args(str(alone)))[0]
+
+
+_NONCE, _TOKEN = "0" * 32, "a" * 32
+
+
+@pytest.fixture(name="shared")
+def _shared(tmp_path, monkeypatch):
+    """This process as a server many chats share, in a call from ``_NONCE``."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("KIROCREW_HOME", str(home))
+    monkeypatch.setattr(spill, "config_dir", lambda: home)
+    monkeypatch.setenv(POOLED_BACKEND_ENV, POOLED_BACKEND_VALUE)
+    mcp_caller.set_current_tenant_nonce(_NONCE)
+    mcp_caller.CURRENT_CALL_META.set({mcp_sent_file.SENT_FILE_META_KEY: _TOKEN})
+    yield home / "mcp_spill"
+    mcp_caller.CURRENT_CALL_META.set(None)
+    mcp_caller.set_current_tenant_nonce("")
+
+
+def _stub_copies(args):
+    mcp_sent_file._copy(mcp_sent_file.key_for(_NONCE), _TOKEN, tool.OPEN, args)
+
+
+def test_a_shared_server_sends_what_the_chat_read(tmp_path, shared):
+    file = tmp_path / "mock.png"
+    file.write_bytes(_png())
+    read = file.read_bytes()
+    # One file in three places, each with a copy of its own.
+    answers = [{"id": i, "label": i, "picture": f" {file}"} for i in ("a", "b")]
+    args = _args(f" {file}\n", answers=answers)
+    _stub_copies(args)
+    file.write_bytes(_png(colour="red"))
+    said, ((body, _),) = _call(args)
+    assert said.startswith("Opened")
+    sent = [body["images"][0]["data"], *(a["picture_data"] for a in body["answers"])]
+    assert [base64.b64decode(one) for one in sent] == [read] * 3
+    assert list(shared.iterdir()) == []
+
+
+def test_a_shared_server_opens_a_card_whose_images_are_null(tmp_path, shared):
+    file = tmp_path / "mock.png"
+    file.write_bytes(_png())
+    args = _args("", images=None, answers=[{"id": "a", "label": "Use it", "picture": str(file)}])
+    _stub_copies(args)
+    said, ((body, _),) = _call(args)
+    assert said.startswith("Opened")
+    assert base64.b64decode(body["answers"][0]["picture_data"]) == file.read_bytes()
+
+
+def test_nothing_is_copied_past_an_image_with_no_absolute_path(tmp_path, shared):
+    file = tmp_path / "mock.png"
+    file.write_bytes(_png())
+    images = [{"path": "mock.png", "caption": "One"}, {"path": str(file), "caption": "Two"}]
+    _stub_copies(_args("", images=images))
+    assert list(shared.iterdir()) == []
+
+
+def test_a_shared_server_opens_no_picture_the_chat_did_not_read(tmp_path, shared):
+    file = tmp_path / "mock.png"
+    file.write_bytes(_png())
+    said, calls = _call(_args(str(file)))
+    assert "images[0].path: the file could not be copied" in said and not calls
+
+
+@pytest.mark.parametrize(
+    ("name", "says"),
+    [
+        ("none.png", "cannot be read"),
+        ("large.png", "is too large"),
+        pytest.param("link.png", "is a link", marks=requires_symlinks),
+    ],
+)
+def test_a_shared_server_says_why_the_chat_could_not_read_a_picture(
+    tmp_path, shared, monkeypatch, name, says
+):
+    file = tmp_path / "mock.png"
+    file.write_bytes(_png())
+    monkeypatch.setattr(tool, "SOURCE_MAX_BYTES", len(_png()))
+    (tmp_path / "large.png").write_bytes(_png() + b"x")
+    if name == "link.png":
+        (tmp_path / name).symlink_to(file)
+    # The tool stops at the first it cannot have, so nothing after it is copied.
+    images = [{"path": str(tmp_path / name)}, {"path": str(file), "caption": "Second"}]
+    args = _args("", images=images)
+    _stub_copies(args)
+    said, calls = _call(args)
+    assert f"images[0].path {says}" in said and not calls
+    assert list(shared.iterdir()) == []
+
+
+def test_a_refused_picture_path_is_not_resolved(tmp_path, monkeypatch):
+    monkeypatch.setattr(hooks, "safe_read_file_bytes_nolink", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        mcp_sent_file.os.path, "realpath", lambda *_a, **_k: pytest.fail("resolved")
+    )
+    assert mcp_sent_file._read_picture(str(tmp_path / "mock.png")) is None
+
+
+def test_a_shared_server_holds_a_card_to_its_limit(tmp_path, shared, monkeypatch):
+    file = tmp_path / "mock.png"
+    file.write_bytes(_png())
+    monkeypatch.setattr(tool, "SOURCES_MAX_BYTES", 2 * len(_png()) - 1)
+    args = _args("", images=[{"path": str(file), "caption": str(i)} for i in range(4)])
+    _stub_copies(args)
+    assert len(list(shared.iterdir())) == 2
+    said, calls = _call(args)
+    assert "one card's together" in said and not calls and list(shared.iterdir()) == []
+
+
+@pytest.mark.asyncio
+async def test_the_stub_copies_for_a_card_only_when_it_names_a_picture(tmp_path, shared):
+    file = tmp_path / "mock.png"
+    file.write_bytes(_png())
+    key = mcp_sent_file.key_for(_NONCE)
+
+    async def forwarded(args, server="kirocrew-mate"):
+        params = {"name": tool.OPEN, "arguments": args}
+        call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
+        return await mcp_sent_file.copy_for_call(server, key, call)
+
+    plain = {k: v for k, v in _args("").items() if k != "images"}
+    assert await forwarded(plain) is None
+    drawn = [{"id": "a", "label": "Use it", "picture": "<svg viewBox='0 0 9 9'/>"}]
+    assert await forwarded({**plain, "answers": drawn}) is None
+    assert await forwarded(_args(str(file)), "kirocrew-core") is None
+    line = await forwarded(_args(str(file)))
+    mcp_caller.CURRENT_CALL_META.set(json.loads(line)["params"]["_meta"])
+    said, ((body, _),) = await asyncio.to_thread(_call, _args(str(file)))
+    assert said.startswith("Opened")
+    assert base64.b64decode(body["images"][0]["data"]) == file.read_bytes()
 
 
 def test_the_tools_limits_are_the_gateways():

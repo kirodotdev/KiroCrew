@@ -40,7 +40,7 @@ from kiro_crew.apps.execution import (
 )
 from kiro_crew.apps.job_routes import register_job_routes
 from kiro_crew.apps.job_sdk import forget_sdk, get_sdk, register_sdk
-from kiro_crew.apps.lifecycle import LifecycleDispatcher
+from kiro_crew.apps.lifecycle import LifecycleDispatcher, event_run_busy
 from kiro_crew.apps.manager import (
     app_dir,
     app_lifecycle_lock,
@@ -134,6 +134,7 @@ def hook_signature(app_info: dict[str, Any]) -> tuple[Any, ...]:
             "routes",
             "on_browser_media_ended",
             "on_session_title_ready",
+            "on_schedule",
         )
         if (spec := hooks.get(key, ""))
         if spec.split(":", 1)[0]
@@ -380,8 +381,20 @@ def get_lifecycle_dispatcher() -> LifecycleDispatcher | None:
 _EVENT_ADMIT_TIMEOUT_SEC = 10.0
 
 
-async def dispatch_app_event(app_name: str, hook_name: str, event: dict[str, Any]) -> bool:
+async def dispatch_app_event(
+    app_name: str,
+    hook_name: str,
+    event: dict[str, Any],
+    *,
+    timeout: float | None = None,
+    run_key: str = "",
+) -> bool:
     """Hand *event* to *app_name*'s ``backend.hooks.<hook_name>``; ``True`` when it ran.
+
+    *timeout* is a scheduled hook job's ``timeout_secs``: the hook gets that long, a
+    sync one in a worker thread, and is cancelled past it (``finish_event``). Without
+    it the hook runs as every other app event does, waited for 30 seconds. *run_key*
+    names the run for ``lifecycle.event_run_busy``.
 
     Only to an app whose hooks this gateway has loaded, that is still enabled and
     still allowed to execute: a disabled, uninstalled or untrusted app gets nothing.
@@ -410,13 +423,52 @@ async def dispatch_app_event(app_name: str, hook_name: str, event: dict[str, Any
         app_info = await asyncio.to_thread(get_app, app_name)
         if not app_info or not app_info.get("enabled"):
             return False
-        task = await dispatcher.start_event(app_info, hook_name, event)
+        task = await dispatcher.start_event(
+            app_info, hook_name, event, offload_sync=timeout is not None, run_key=run_key
+        )
     finally:
         lock.release()
     if task is None:
         return False
     hook_path = dispatcher._get_hook(app_info, hook_name)
-    return await dispatcher.finish_event(app_name, hook_name, hook_path, task)
+    if timeout is None:
+        return await dispatcher.finish_event(app_name, hook_name, hook_path, task)
+    return await dispatcher.finish_event(app_name, hook_name, hook_path, task, timeout=timeout)
+
+
+#: A hook job's failed run, in its history and its failure alert.
+SCHEDULE_HOOK_FAILED = (
+    "The app's on_schedule hook did not finish: it raised, ran past timeout_secs and was "
+    "cancelled, or the app is not enabled, trusted or loaded. The gateway log says which."
+)
+
+
+SCHEDULE_HOOK_STILL_RUNNING = (
+    "The app's on_schedule hook from this job's last run is still running, so this run "
+    "did not call it."
+)
+
+
+async def run_schedule_hook(app_name: str, job: Any, event: dict[str, Any]) -> str:
+    """Run *app_name*'s ``on_schedule`` hook for hook *job*'s run; ``""`` or why it failed.
+
+    The hook gets ``job.timeout_secs`` (60 by default, 1-600) and is cancelled past it
+    (:func:`dispatch_app_event`). Only the app that owns the job: *app_name* is read
+    from the job's ``created_by``, which the host stamped.
+    """
+    from kiro_crew.cron_service.model import APP_SCHEDULE_HOOK, HOOK_JOB_DEFAULT_TIMEOUT_SECS
+
+    if not app_name or job.hook != APP_SCHEDULE_HOOK:
+        return SCHEDULE_HOOK_FAILED
+    if event_run_busy(app_name, job.id):
+        # A sync hook past its timeout runs on in its thread: never two at once.
+        return SCHEDULE_HOOK_STILL_RUNNING
+    timeout = int(job.timeout_secs or HOOK_JOB_DEFAULT_TIMEOUT_SECS)
+    if await dispatch_app_event(
+        app_name, APP_SCHEDULE_HOOK, event, timeout=timeout, run_key=job.id
+    ):
+        return ""
+    return SCHEDULE_HOOK_FAILED
 
 
 async def stop_retained_startup_hooks(app_name: str, *, bounded: bool) -> bool:

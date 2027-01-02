@@ -314,6 +314,9 @@ def test_the_window_reads_gzip_shards_and_plain_ones_left_by_an_older_build(tmp_
     )
     (tmp_path / f"metrics-{day}-11.jsonl.gz").write_bytes(_member(2))
     (tmp_path / f"metrics-{day}-12-1798000000000000000.jsonl.gz").write_bytes(_member(3))
+    # Lookalikes the glob ``metrics-*.jsonl*`` matches: only the suffix check drops them.
+    (tmp_path / f"metrics-{day}-13.jsonl.bak").write_bytes(b"{}\n")
+    (tmp_path / f"metrics-{day}-14.jsonl.gzip").write_bytes(_member(4))
     shards = sorted(_shards_in_window(tmp_path, 1.0), key=lambda p: p.name)
     assert [p.name.split("-")[4].split(".")[0] for p in shards] == ["10", "11", "12"]
     got = sorted((obj["n"], pid) for obj, _, pid in _iter_export_cycles(shards))

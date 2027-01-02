@@ -39,8 +39,10 @@ from kiro_crew.computer_use import (
     enable_state,
     macos_driver,
     macos_ffi,
+    menu_bar_macos,
     policy,
     render,
+    snapshot_macos,
 )
 from kiro_crew.computer_use.types import (
     CLICK_METHOD_SKY_CLICK,
@@ -532,6 +534,90 @@ def _list_programs(monkeypatch: pytest.MonkeyPatch, *programs: "tuple[int, str]"
     return apps_macos.list_apps()
 
 
+def _make_copy_of_chrome(tmp_path: Path) -> str:
+    """Chrome's program file in ``<Name>.app.bundle``, its copy of itself, one per start."""
+    clone = tmp_path / "com.google.Chrome.code_sign_clone" / "code_sign_clone.AbCdEf"
+    return _make_bundle(clone, "Google Chrome", "com.google.Chrome", "Chrome", ".app.bundle")
+
+
+def test_a_program_named_by_the_copy_of_its_app_keeps_the_apps_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Chrome links its program file into the copy, and the file then has two names.
+
+    ``proc_pidpath`` can give either. Both are the same app: a click that was allowed for its
+    window stays allowed whichever name the kernel gives.
+    """
+    exe = _make_bundle(tmp_path, "Google Chrome", "com.google.Chrome", "Chrome")
+    (app,) = _list_programs(monkeypatch, (_REAL_CHROME_PID, exe))
+    (again,) = _list_programs(monkeypatch, (_REAL_CHROME_PID, _make_copy_of_chrome(tmp_path)))
+    assert again.window_key == "com.google.chrome#637#737"
+    assert again == app
+
+
+@pytest.mark.parametrize(
+    "reads",
+    [
+        pytest.param(lambda app: apps_macos.has_dock_icon(app.pid), id="hidden-windows"),
+        pytest.param(lambda app: menu_bar_macos.keeps_key_route(app.pid), id="cmd-keys"),
+        pytest.param(
+            lambda app: snapshot_macos._needs_chromium_web_content(
+                app, object(), snapshot_macos.WalkStats()
+            ),
+            id="web-page",
+        ),
+        pytest.param(
+            lambda app: not policy.check_app(
+                app,
+                PolicyConfig(allowed_apps=("com.google.Chrome",)),
+                verify_anchor=lambda ref: None,
+            ),
+            id="allow-list",
+        ),
+    ],
+)
+def test_a_reader_of_the_id_takes_the_copy_for_the_app(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reads
+):
+    """Each asks which app this is, and answers for the copy as it does for Chrome."""
+    (app,) = _list_programs(monkeypatch, (_REAL_CHROME_PID, _make_copy_of_chrome(tmp_path)))
+    assert reads(app)
+
+
+@pytest.mark.parametrize(
+    "bundle", ["Plain.bundle", "Snapp.bundle", "Chrome.app.bundle/Contents/PlugIns/Bar.bundle"]
+)
+def test_a_program_in_any_other_bundle_is_no_application(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bundle: str
+):
+    """Only ``<Name>.app.bundle`` is an app's copy, and only for the program right in it.
+
+    The bundle of a plug-in or a helper is none, inside the copy or not: a deny reads its id.
+    """
+    path = tmp_path / bundle
+    exe = _make_bundle(path.parent, path.stem, "org.example.plugin", suffix=".bundle")
+    (app,) = _list_programs(monkeypatch, (82, exe))
+    assert (app.bundle_id, app.program_bundle_id) == ("", "org.example.plugin")
+    assert policy.check_app(app, PolicyConfig(extra_denied_apps=("org.example.plugin",)))
+    assert apps_macos.bundle_of(82) == ""
+    assert not apps_macos.has_dock_icon(82)
+
+
+@pytest.mark.parametrize("plist", [None, {}, {"CFBundleIdentifier": " "}])
+def test_a_copy_that_gives_no_id_is_a_program_with_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, plist
+):
+    """No ``Info.plist``, none that names an id, or an empty one: nothing stands in for it."""
+    copy = _make_copy_of_chrome(tmp_path)
+    info = Path(copy).parents[1] / "Info.plist"
+    if plist is None:
+        info.unlink()
+    else:
+        info.write_bytes(plistlib.dumps(plist))
+    (app,) = _list_programs(monkeypatch, (_REAL_CHROME_PID, copy))
+    assert app == AppRef("Google Chrome", _REAL_CHROME_PID, window_id=737)
+
+
 def test_a_deny_reads_the_id_of_a_program_in_a_bundle_with_no_app_above_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -630,13 +716,14 @@ def test_no_other_reader_sees_the_id_of_a_program_in_a_bundle(
     assert [(a.bundle_id, a.anchor) for a in asked] == [("", "")]
 
 
+@pytest.mark.parametrize("suffix", [".bundle", ".app.bundle"])
 def test_a_program_in_a_bundle_inside_an_app_keeps_the_apps_identity(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, suffix: str
 ):
     """A plug-in program in ``Foo.app/.../Bar.bundle`` is named as ``Foo``, and only so."""
     app_exe = _make_bundle(tmp_path, "Foo", "com.acme.foo", display="Foo")
     plugins = Path(app_exe).parents[1] / "PlugIns"
-    plugin = _make_bundle(plugins, "Bar", "com.acme.foo.bar", suffix=".bundle")
+    plugin = _make_bundle(plugins, "Bar", "com.acme.foo.bar", suffix=suffix)
     (app,) = _list_programs(monkeypatch, (78, plugin))
     assert (app.bundle_id, app.program_bundle_id) == ("com.acme.foo", "")
 
@@ -861,9 +948,10 @@ def test_malformed_info_plist_degrades_to_unknown(tmp_path: Path, monkeypatch: p
     assert apps_macos.resolve_identity(4242).resolved is False
 
 
-def test_identity_is_cached_per_pid(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """A pid's bundle identity cannot change while the process lives."""
-    exe = _make_bundle(tmp_path, "Cached", "com.acme.cached")
+@pytest.mark.parametrize("suffix", [".app", ".app.bundle", ".bundle"])
+def test_identity_is_cached_per_pid(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, suffix: str):
+    """A pid's bundle identity cannot change while the process lives, in an app or in none."""
+    exe = _make_bundle(tmp_path, "Cached", "com.acme.cached", suffix=suffix)
     calls: list[int] = []
 
     def _path(pid: int) -> str:
@@ -875,6 +963,28 @@ def test_identity_is_cached_per_pid(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     second = apps_macos.resolve_identity(1234)
     assert first == second
     assert calls == [1234]
+
+
+@pytest.mark.parametrize(
+    "suffix, failed", [(".app", "plist"), (".app.bundle", "plist"), (".app", "path")]
+)
+def test_an_app_that_could_not_be_read_once_is_read_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, suffix: str, failed: str
+):
+    """An answer with no id is not kept for it, so a deny by id holds again at the next look."""
+    exe = _make_bundle(tmp_path, "Google Chrome", "com.google.Chrome", "Chrome", suffix)
+    (app,) = _list_programs(monkeypatch, (_REAL_CHROME_PID, exe))
+    apps_macos.reset_identity_cache()
+    with monkeypatch.context() as once:
+        if failed == "plist":
+            once.setattr(apps_macos, "read_bundle_plist", lambda bundle: {})
+        else:
+            once.setattr(macos_ffi, "executable_path", lambda pid: "")
+        (unread,) = apps_macos.list_apps()
+    assert (unread.bundle_id, unread.program_bundle_id) == ("", "")
+    (again,) = apps_macos.list_apps()
+    assert again == app
+    assert policy.check_app(again, PolicyConfig(extra_denied_apps=("com.google.Chrome",)))
 
 
 def test_identity_cache_expires_so_a_reused_pid_is_re_resolved(

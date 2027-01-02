@@ -1,5 +1,6 @@
 ---
 title: Dashboard chrome shell — one continuous surface with a fixed desktop rail
+summary: "The decision, accepted 2026-10-02 by maintainer dodgeblaster, not yet the code; the document lands first because the fixed-collapsed desktop rail removes a user-facing capability (expanding the rail) and the First Principles lane reads that decision off the base branch. Verified at `fa37aa54f`: the desktop rail is still expandable and the shell renders as separate floating cards. The implementation is [#16052](https://github.com/kirodotdev/KiroCrew/pull/16052) Re-audited 2026-11-14 against `1d08e941b3`: its implementation [#16052](https://github.com/kirodotdev/KiroCrew/pull/16052) closed unmerged on 2026-11-01."
 status: accepted
 author: krewworker
 created: 2026-10-02

@@ -1392,7 +1392,7 @@ export default function ConductorModeCrewPanel({ root, viewing, active, onAct, o
         <div className="relative flex-1 min-h-0 flex flex-col">
         {showSearch && <CrewWorkerSearch query={query} onChange={setQuery} trailing={<CrewWorkerSortSwitch sort={sort} onChange={setSort} />} />}
         {/* A paused crew can always be resumed, its root's tab closed or not; only Pause all needs a live root. */}
-        {crewModeOn && (pause || !listed.data?.root_closed) && <CrewPauseRow root={root} paused={pause} running={localWorkers.filter(w => crewWorkerGroup(w) === 'working').length} leadRunning={leadTurnRunning(slots, root)} needsYou={localWorkers.filter(w => crewWorkerGroup(w) === 'approval').length} />}
+        {crewModeOn && (pause || !listed.data?.root_closed) && <CrewPauseRow root={root} paused={pause} running={localWorkers.filter(w => crewWorkerGroup(w) === 'working').length} stops={localWorkers.filter(w => w.pause_stops ?? crewWorkerGroup(w) === 'working').length} leadRunning={leadTurnRunning(slots, root)} needsYou={localWorkers.filter(w => crewWorkerGroup(w) === 'approval').length} />}
         <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-1.5" data-testid="conductor-mode-list">
           {reopenFailed && <ErrorNotice variant="inline" message={i18nT('commandCenter.worker_reopen_failed')} askAgent />}
           {searching && shown.length === 0 && <p role="status" className="text-sm text-muted" data-testid="crew-search-empty">{i18nT('commandCenter.workers_search_empty', { query: query.trim() })}</p>}

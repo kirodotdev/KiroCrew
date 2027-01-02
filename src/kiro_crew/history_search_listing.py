@@ -26,9 +26,10 @@ import os
 import threading
 from collections.abc import Callable
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import IO, TYPE_CHECKING, Literal, NamedTuple
 
-from kiro_crew import history_patience
+from kiro_crew import history_patience, history_state_line
 from kiro_crew.history_search_query import logger, tiered_first_hit
 from kiro_crew.mrkdwn_title import (
     is_slack_session_key,
@@ -131,6 +132,9 @@ class ListingRow(NamedTuple):
     its metadata, a head of 21 lines holding only metadata, or a failed read.
     ``tab_id`` is the tab the metadata line names, ``""`` for none, and None when that
     line is empty or was not read: the row's memory mode is then a default, not a fact.
+    ``unsearched`` is True while the row leaves the chat's state out, because its file was
+    not searched for it yet (``history_state_line.Unsearched``). Such a row is not reusable,
+    and whoever keeps it reads it again later and never saves it.
     """
 
     status: str
@@ -140,6 +144,7 @@ class ListingRow(NamedTuple):
     has_messages: bool | None
     reusable: bool
     tab_id: str | None = None
+    unsearched: bool = False
 
 
 def _project_crew_fields(meta: dict, line: dict) -> None:
@@ -227,12 +232,18 @@ def _apply_metadata(meta: dict, line: dict, key: str) -> None:
         meta["other_participants"] = others
 
 
-def _parse_metadata_line(meta: dict, first_line: str, key: str) -> dict | None:
-    """Apply metadata line *first_line* to *meta*; the ``_meta_cache`` value, else None; may raise."""
+def _parse_metadata_line(
+    meta: dict, first_line: str, key: str, handle: IO[str], path: str
+) -> dict | None:
+    """Apply metadata line *first_line* to *meta*; the ``_meta_cache`` value, else None; may raise.
+
+    *handle* is the open transcript *path*, for the state that a later line can hold.
+    """
     if not first_line:
         return None
     d = json.loads(first_line)
     if d.get("_type") == "metadata":
+        d = history_state_line.overlay_later(d, handle, Path(path))
         _apply_metadata(meta, d, key)
         return d
     if isinstance(d, dict):
@@ -365,7 +376,12 @@ def listing_row(
     # The metadata line the title came from, read for its ``title_origin``.
     title_line: dict = {}
     line_read = True
-    if cached_meta and cached_meta[0] == identity and cached_meta[1] == log._cache_gen(key):
+    if (
+        cached_meta
+        and cached_meta[0] == identity
+        and cached_meta[1] == log._cache_gen(key)
+        and not history_state_line.may_find(cached_meta[2], path)
+    ):
         _apply_metadata(meta, cached_meta[2], key)
         title_line = cached_meta[2]
     else:
@@ -373,9 +389,11 @@ def listing_row(
         # cache answers, the head from the same open handle.
         fill: dict | None = None
         try:
-            with history_patience.asked(path), open(path, encoding="utf-8") as f:
+            with history_patience.asked(path) as ask, open(path, encoding="utf-8") as f:
                 try:
-                    fill = _parse_metadata_line(meta, f.readline().strip(), key)
+                    first = f.readline().strip()
+                    ask.heard_from(f)  # the search for a state line may be long
+                    fill = _parse_metadata_line(meta, first, key, f, path)
                     # The metadata line the title came from, read for its ``title_origin``.
                     title_line = fill or {}
                 except Exception as exc:
@@ -464,4 +482,6 @@ def listing_row(
         meta["title"] = key
     tab = title_line.get("tab_id")
     tab_id = (tab if isinstance(tab, str) else "") if line_read else None
-    return ListingRow("row", meta, volatile, stat, has_messages, reusable, tab_id)
+    unsearched = isinstance(title_line, history_state_line.Unsearched)
+    reusable = reusable and not unsearched
+    return ListingRow("row", meta, volatile, stat, has_messages, reusable, tab_id, unsearched)

@@ -1,7 +1,8 @@
 """The dashboard turn's stream of text and thinking chunks: each chunk's live redaction (the
 live-stream and thinking-stream sinks' redactors) and the segment a text chunk extends
-(``_on_text_chunk``, ``_on_thinking_chunk``, ``_release_held_text``), and the hold that keeps the
-backend's alternation placeholder out of the reply (``_settle_echo_hold``)."""
+(``_on_text_chunk``, ``_on_thinking_chunk``, ``_release_held_text``), the hold that keeps the
+backend's alternation placeholder out of the reply (``_settle_echo_hold``), and what the stream
+still holds, settled before each event's arm (``_settle_held_before``)."""
 
 from __future__ import annotations
 
@@ -20,6 +21,12 @@ from kiro_crew.messaging.alternation_echo import (
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import (
+        EVENT_COMPACTION_STATUS,
+        EVENT_COMPLETE,
+        EVENT_STEER_CONSUMED,
+        EVENT_THINKING_CHUNK,
+        EVENT_TODO_UPDATE,
+        EVENT_TOOL_CALL,
         crew_log_emit,
         logger,
     )
@@ -42,6 +49,10 @@ async def _on_text_chunk(
     ``released``: a chunk ``_release_held_text`` replays, past the post-terminal drop.
     ``echo_checked``: a chunk ``_settle_echo_hold`` replays, past the placeholder hold.
     """
+    if turn._notices_held and not event.notice_proven:
+        # Text after the held notices: a reply the adapter replays from a turn's
+        # result is the last text of its turn, so they are the adapter's own.
+        await _settle_held_notices(turn)
     _activity_after_terminal = turn._activity_after_terminal
     _compaction_notice_chunks = turn._compaction_notice_chunks
     _compaction_text_offset = turn._compaction_text_offset
@@ -161,6 +172,7 @@ async def _on_text_chunk(
             turn._steer_break_owed = None
             if _old.strip() and not open_construct_at_end(_old):
                 _notice_segment_cut(turn)
+            turn._answer_before_notice = False
     if not echo_checked and not event.control_notice and not turn.has_assistant_text:
         # A segment that opens like the backend's alternation placeholder
         # (``alternation_echo``) is held off the wire and the window until it
@@ -190,6 +202,33 @@ async def _on_text_chunk(
         for _echo_ev, _echo_rel in _echo_replay:
             await _on_text_chunk(turn, _echo_ev, released=_echo_rel, echo_checked=True)
         return None
+    if event.notice_proven:
+        # The claude adapter's own compaction notice, proven by its frame and
+        # not guessed from its words (``AcpEvent.notice_proven``). The card
+        # ``_on_compaction_status`` draws stands for it, as it does for a native
+        # ``compaction_update``, which sends no text at all. It is held until it
+        # is shown to be the adapter's: dropped at its compaction's end or at
+        # the model's output after it, and shown by ``_settle_held_notices``
+        # only where it could still be a reply the adapter replays from a
+        # turn's result, which names no message id either, or where the turn
+        # ends with no compaction end. The turn counts it as any notice chunk;
+        # the tool group it ends was closed above.
+        _saw_text_chunk = True
+        turn._saw_text_chunk = _saw_text_chunk
+        _turn_emitted = True
+        turn._turn_emitted = _turn_emitted
+        if not event.control_notice:
+            # Claude Code's copy of a failure's reason, which comes after that
+            # failure's end: left out beside its card, but counted as text the
+            # turn wrote, as every other consumer counts it.
+            slot._turn_wrote_text = True
+            turn._refused_segment = None
+            await _report_consumed(turn, irreversible=True)
+        # The hold keeps two: the first, which a settle shows where no card stands
+        # for the notices, and the latest, which may be a reply the adapter replays.
+        if not turn._compaction_end_seen:
+            turn._notices_held[1:] = [event]
+        return None
     # The streamed delta is NOT written to the ledger. Redacting each
     # delta on its own cannot see a credential split across two of
     # them, and token-by-token streaming makes that split the common
@@ -214,6 +253,7 @@ async def _on_text_chunk(
         turn._compaction_text_offset = _compaction_text_offset
     if not event.control_notice and safe_chunk.strip():
         slot._turn_wrote_text = True
+        turn._model_text_streamed = True
         # A model answered after a refusal hop: its dropped text is not put back.
         turn._refused_segment = None
     turn.append_assistant_text(safe_chunk)
@@ -342,12 +382,54 @@ async def _answer_job_notice(turn: _ChatTurn, *, settle: bool = False) -> None:
     return None
 
 
-async def _settle_echo_hold(turn: _ChatTurn) -> None:
-    """End the placeholder hold at a segment's end (a tool call, the turn's end).
+async def _settle_held_notices(turn: _ChatTurn, *, keep: int = 0, next_start: bool = False) -> None:
+    """End the hold on proven compaction notices: show the first *keep*, drop the rest.
+
+    A shown one goes through ``_on_text_chunk`` as an ordinary notice chunk, as
+    every notice chunk did before notices could be proven. A caller keeps one
+    where no card will stand for them: a turn that ends with no compaction end
+    leaves its one line, and the next compaction's start leaves the line of the one
+    before it. At a synthesized end with no model text since the prompt or its last
+    steer, the latest held one stays, as it may be a reply the adapter replayed from
+    its turn's result (``_settle_held_before``). The first one that the model's
+    output after it dropped stays on the turn until a compaction's end
+    (``session_events._on_compaction_status``), so such a caller that holds no
+    notice shows that one, where it is called. ``next_start``: that caller is the
+    next compaction's start, whose own notice ends any tool group open now, so the
+    line goes where that notice goes.
+    """
+    held, turn._notices_held = turn._notices_held, []
+    if not keep:
+        if held and turn._notice_dropped is None:
+            turn._notice_dropped = held[0]
+        return None
+    dropped, turn._notice_dropped = turn._notice_dropped, None
+    for event in held[:keep]:
+        await _on_text_chunk(turn, _event_with_text(event, notice_proven=False))
+    if dropped is None or held:
+        return None
+    if next_start:
+        await _on_text_chunk(turn, _event_with_text(dropped, notice_proven=False))
+        return None
+    # It came before any tool group open now, so showing it closes none.
+    _open_tool_group = turn.in_tool_group
+    in_tool_group = False
+    turn.in_tool_group = in_tool_group
+    await _on_text_chunk(turn, _event_with_text(dropped, notice_proven=False))
+    in_tool_group = _open_tool_group
+    turn.in_tool_group = in_tool_group
+    return None
+
+
+async def _settle_echo_hold(turn: _ChatTurn, *, turn_end: bool = False) -> None:
+    """End the placeholder hold at a segment's end (a tool call, a steer's cut, the turn's end).
 
     A held segment that is the whole placeholder is dropped; any other is replayed
-    in order, so the transcript keeps the model's own words.
+    in order, so the transcript keeps the model's own words. Proven compaction
+    notices still held are settled first (``_settle_held_notices``): the output
+    after them shows they are the adapter's own, and the turn's end keeps one.
     """
+    await _settle_held_notices(turn, keep=1 if turn_end else 0)
     await _answer_job_notice(turn, settle=True)
     _echo_held = turn._echo_held
     if not _echo_held:
@@ -362,6 +444,48 @@ async def _settle_echo_hold(turn: _ChatTurn) -> None:
     for _i, (_echo_ev, _echo_rel) in enumerate(_echo_replay):
         _is_old = _owed is None or _i < _owed
         await _on_text_chunk(turn, _echo_ev, released=_echo_rel, echo_checked=_is_old)
+    return None
+
+
+async def _settle_adapter_turn_end(turn: _ChatTurn) -> None:
+    """Settle held notices where an adapter turn ends: the prompt's end or a steer.
+
+    The adapter replays a turn's result as text when that turn delivered none, after
+    all of its output. So with no model text since the last such end, the latest held
+    notice may be that reply and stays, as it came; otherwise they are the adapter's.
+    """
+    replay = bool(turn._notices_held) and not turn._model_text_streamed
+    if replay:
+        del turn._notices_held[:-1]
+    await _settle_held_notices(turn, keep=1 if replay else 0)
+    turn._model_text_streamed = False
+
+
+async def _settle_held_before(turn: _ChatTurn, event) -> None:
+    """Settle what the stream still holds before ``_run_chat`` runs *event*'s own arm.
+
+    A tool call ends the segment, and so does the turn's end, which keeps one notice
+    (``_settle_echo_hold``). Thinking, a plan update or a compaction's status settles
+    held compaction notices (``_settle_held_notices``): its phase is await-free, so the
+    settle cannot run inside it.
+    """
+    if event.kind == EVENT_TOOL_CALL:
+        await _settle_echo_hold(turn)
+    elif event.kind == EVENT_COMPLETE:
+        await _settle_echo_hold(turn, turn_end=True)
+    elif event.kind in (EVENT_THINKING_CHUNK, EVENT_TODO_UPDATE):
+        await _settle_held_notices(turn)
+    elif event.kind == EVENT_COMPACTION_STATUS and event.synthesized:
+        # The card drawn next stands for the held notices, but for a possible reply.
+        await _settle_adapter_turn_end(turn)
+    elif event.kind == EVENT_STEER_CONSUMED and event.text and not event.runtime_global:
+        # A steer the turn takes in starts the adapter's next turn, so the one
+        # before it has ended, and its output after this cannot show what it was.
+        await _settle_adapter_turn_end(turn)
+    elif event.kind == EVENT_COMPACTION_STATUS and event.text == "started":
+        # The turn's end settles only its last compaction: one before
+        # this with no end keeps its line, as no card stands for it.
+        await _settle_held_notices(turn, keep=1, next_start=True)
     return None
 
 

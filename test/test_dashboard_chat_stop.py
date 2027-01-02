@@ -844,7 +844,7 @@ class TestStopDuringSessionPrep:
 
         state.sessions.get_or_create = AsyncMock(side_effect=_paused_meanwhile)
         owed: list[str] = []
-        monkeypatch.setattr(crew_pause, "owe_turn", lambda key: owed.append(key) or True)
+        monkeypatch.setattr(crew_pause, "owe_turn", lambda key, **_: owed.append(key) or True)
 
         await _run_chat(state, slot, "hello")
 
@@ -870,7 +870,7 @@ class TestStopDuringSessionPrep:
             stored["read"] = True  # the stored pause is now in memory
 
         monkeypatch.setattr(crew_pause, "ensure_loaded", _ensure_loaded)
-        monkeypatch.setattr(crew_pause, "owe_turn", lambda key: True)
+        monkeypatch.setattr(crew_pause, "owe_turn", lambda key, **_: True)
         state.sessions.get_or_create = AsyncMock(return_value=(client, True, False))
 
         await _run_chat(state, slot, "hello")
@@ -891,7 +891,7 @@ class TestStopDuringSessionPrep:
         paused = {"on": True}
         monkeypatch.setattr(crew_pause, "holds_slot", lambda sl: paused["on"])
 
-        def _resumed_meanwhile(key: str) -> bool:
+        def _resumed_meanwhile(key: str, **_: object) -> bool:
             paused["on"] = False  # Resume all popped the record first
             return False
 

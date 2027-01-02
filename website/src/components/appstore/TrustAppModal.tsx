@@ -36,6 +36,7 @@ import { Badge, Btn } from '../ui'
 import SessionApprovalModes from './SessionApprovalModes'
 import { chatLaunchLine, chatLaunchScopeLine, type ChatLaunchDeclaration } from './chatLaunch'
 import AddedPermissions from './AddedPermissions'
+import { permissionTitle } from './permissionTitles'
 import type { UpdateAsk } from './updateAsk'
 import TrustAppDesktopBox from './TrustAppDesktopBox'
 import TrustAppHostDataBox from './TrustAppHostDataBox'
@@ -1021,7 +1022,7 @@ export default function TrustAppModal({
             <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-chat-slots">
               <div className="flex items-center gap-2 font-semibold text-text">
                 <MessagesSquare size={14} className="shrink-0" />
-                <span>{i18nT('components.appstore.trustAppModal.chat_slots_heading')}</span>
+                <span>{permissionTitle('chatSlots', true)}</span>
               </div>
               <p className="text-text leading-relaxed">
                 {i18nT('components.appstore.trustAppModal.chat_slots_desc')}
@@ -1034,7 +1035,7 @@ export default function TrustAppModal({
             <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-sandboxed-children">
               <div className="flex items-center gap-2 font-semibold text-text">
                 <Cpu size={14} className="shrink-0" />
-                <span>{i18nT('components.appstore.trustAppModal.sandboxed_children_heading')}</span>
+                <span>{permissionTitle('sandboxedChildren', true)}</span>
               </div>
               <p className="text-text leading-relaxed">
                 {i18nT('components.appstore.trustAppModal.sandboxed_children_desc')}
@@ -1065,7 +1066,7 @@ export default function TrustAppModal({
             <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-hidden-sessions">
               <div className="flex items-center gap-2 font-semibold text-text">
                 <EyeOff size={14} className="shrink-0" />
-                <span>{i18nT('components.appstore.trustAppModal.hidden_sessions_heading')}</span>
+                <span>{permissionTitle('hiddenSessions', true)}</span>
               </div>
               <p className="text-text leading-relaxed">
                 {i18nT('components.appstore.trustAppModal.hidden_sessions_desc')}
@@ -1078,7 +1079,7 @@ export default function TrustAppModal({
             <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-chat-launch">
               <div className="flex items-center gap-2 font-semibold text-text">
                 <MessagesSquare size={14} className="shrink-0" />
-                <span>{i18nT('components.appstore.trustAppModal.chat_launch_heading')}</span>
+                <span>{permissionTitle('chatLaunch', true)}</span>
               </div>
               <p className="text-text leading-relaxed">
                 {chatLaunchLine(app.chatLaunch, 'trust')}
@@ -1294,7 +1295,7 @@ export default function TrustAppModal({
             <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3">
               <div className="flex items-center gap-2 font-semibold text-text">
                 <Webhook size={14} className="shrink-0" />
-                <span>{i18nT('components.appstore.trustAppModal.webhook_source_heading')}</span>
+                <span>{permissionTitle('webhookSource', true)}</span>
               </div>
               <p className="text-text leading-relaxed">
                 {i18nT('components.appstore.trustAppModal.webhook_source_desc', { source: app.name })}
@@ -1307,7 +1308,7 @@ export default function TrustAppModal({
             <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-mcp-inventory">
               <div className="flex items-center gap-2 font-semibold text-text">
                 <Plug size={14} className="shrink-0" />
-                <span>{i18nT('components.appstore.trustAppModal.mcp_inventory_heading')}</span>
+                <span>{permissionTitle('mcpInventory', true)}</span>
               </div>
               <p className="text-text leading-relaxed">
                 {i18nT('components.appstore.trustAppModal.mcp_inventory_desc')}

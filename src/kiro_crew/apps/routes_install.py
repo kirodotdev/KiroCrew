@@ -544,8 +544,8 @@ async def _update_from_path(
     """Copy a local source directory over the installed app."""
     # Per-app lifecycle lock: the stop → deregister → copy → re-register
     # sequence must not interleave with another update/install/uninstall of
-    # the same app — install and uninstall move user data through a shared
-    # ``.{name}-data-tmp`` path, so an interleaving can destroy it.
+    # the same app — install and uninstall work in the app folder beside the
+    # user's kept ``data/``, so an interleaving can destroy it.
     async with app_lifecycle_lock(name):
         refusal = await _locked_preflight(name, still_idle)
         if refusal is not None:

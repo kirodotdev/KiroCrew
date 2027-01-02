@@ -1,5 +1,6 @@
 ---
 title: Goal loop approval hold -- an unanswered approval pauses a loop, and a work-ledger watch outlives its own bounds while work is open
+summary: "Shipped in [#16993](https://github.com/kirodotdev/KiroCrew/pull/16993) and [#35016](https://github.com/kirodotdev/KiroCrew/pull/35016): `release_approval_hold` and `approval_stalled` handling in `autonudge_service/firing.py`. Re-audited 2026-11-14 against `1d08e941b3`."
 status: implemented
 author: iamwhatever, with kirocrew-worker
 created: 2026-10-05

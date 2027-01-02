@@ -1,5 +1,6 @@
 ---
 title: Sidebar app rows get a full actions menu and status marks
+summary: "Requested by Pearce on #7883. Built by [#31959](https://github.com/kirodotdev/KiroCrew/pull/31959), which iamwhatever approved and merged on 2026-12-06. Verified at `d1fdba77aa`: `AppRailMenu` in `website/src/shell/nav/appRailMenu.tsx` offers Update to vX, Details, Open in Library, Mark notifications as read, Disable, Unpin and Uninstall…, `AppStatusMarks` in `website/src/shell/nav/navRow.tsx` draws the update arrow and the attention triangle, the rail's drag end in `website/src/shell/nav/appRail.tsx` opens the menu when `stillTouchHoldPoint` finds a touch hold that did not move, and the \"N more\" toggle carries the hidden-marks dot"
 status: implemented
 author: Pearcekieser, with kirocrew-contributor
 created: 2026-11-06

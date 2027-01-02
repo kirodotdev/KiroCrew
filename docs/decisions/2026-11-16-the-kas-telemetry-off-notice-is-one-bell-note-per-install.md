@@ -1,5 +1,6 @@
 # The notice that KAS cannot confirm the kiro-cli telemetry opt-out is one bell note per install, not a row in every chat
 
+Summary: The notice that KAS cannot confirm the kiro-cli telemetry opt-out is one bell note per install instead of a row in every chat; the notice that a chat's folder opt-out was not applied stays a row once in that chat.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-16
 

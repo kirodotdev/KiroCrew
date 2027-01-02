@@ -222,6 +222,10 @@ class _AutoNudgeMaintenanceView:
             self._quiescing.discard(loop_id)
             return False
 
+    async def retire_monitor_for_session_close(self, loop_id: str) -> NudgeLoop | None:
+        # An unstarted service accepted no turn, so this arms no completion timer.
+        return await self._service.retire_monitor_for_session_close(loop_id)
+
     async def remove(self, loop_id: str) -> None:
         lock = _maintenance_lock(self._service._base_dir)
         await self._service._remove_unserialized(loop_id, mutation_lock=lock)

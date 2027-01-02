@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from functools import partial
+from dataclasses import dataclass
 from types import SimpleNamespace
-from typing import cast
+from typing import Generic, TypeVar, cast
 
 from aiohttp import web
 
@@ -27,6 +28,8 @@ from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.mcp_gateway.secret_uri import routed_for_secret_reference, secret_reference_keys
 
 logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
 
 _SERVICE = web.AppKey("member_capability_service", CapabilityService)
 
@@ -150,7 +153,61 @@ def routed_entries(servers: dict[str, object]) -> dict[str, object]:
     return {i: entry for i, entry in servers.items() if _routes(i, entry, stubs)}
 
 
-async def save_and_refresh_overlays(save: Callable[[], tuple[dict, dict]]) -> dict:
+def broker_restart_rows(routed: dict[str, object]) -> list[dict[str, str]]:
+    """The preview rows for the broker restart a save giving *routed* would run, if any.
+
+    *routed* as :func:`routed_entries` answers it for the entries the save would
+    write. Only a routed launch the running broker cannot take in place restarts it
+    (``launches_restarting_broker``), and that restart reaches every chat, so the
+    rows say so. Blocking.
+    """
+    from kiro_crew.config.component_restart import part_rows
+    from kiro_crew.mcp_gateway.overlay_refresh import launches_restarting_broker
+
+    if not routed or not launches_restarting_broker(routed):
+        return []
+    return part_rows("mcp_broker", gateway_wide=True)
+
+
+def proposed_routed(name: str, body: object) -> dict[str, object]:
+    """The routed servers a capabilities *body* would set in Bot *name*'s own file.
+
+    Each ``set`` of an ``mcpServers`` entry, as the save writes it: the sent value
+    over the entry the file holds (a kept transport field is not sent again).
+    Blocking.
+    """
+    from kiro_crew.mate_capabilities import _load_spec
+
+    ops = [
+        op
+        for op in (body.get("operations") or [] if isinstance(body, dict) else [])
+        if isinstance(op, dict)
+        and op.get("section") == "mcpServers"
+        and op.get("action") == "set"
+        and isinstance(op.get("id"), str)
+        and isinstance(op.get("value"), dict)
+    ]
+    if not ops:
+        return {}
+    try:
+        stored = _load_spec(name)[1].get("mcpServers") or {}
+    except Exception:  # noqa: BLE001 - the preview already read the file
+        stored = {}
+    return routed_entries(
+        {
+            op["id"]: {**(stored.get(op["id"]) or {}), **op["value"]}
+            for op in ops
+            if isinstance(stored.get(op["id"]) or {}, dict)
+        }
+    )
+
+
+async def save_and_refresh_overlays(
+    save: Callable[[], tuple[dict, dict]],
+    *,
+    before: Callable[[], None] | None = None,
+    may_restart_broker: bool = True,
+) -> dict:
     """Run *save* under the overlay refresh, so the Bot's worker gets its new routed stub.
 
     *save* writes the Bot's file and answers ``(result, routed)``: what the
@@ -160,19 +217,35 @@ async def save_and_refresh_overlays(save: Callable[[], tuple[dict, dict]]) -> di
     publish would publish a stub for a target the daemon does not hold. With no
     broker (or a refresh that failed before registering) it runs here instead.
     A routed server the refresh did not publish as a stub (it asked for a
-    restart, raised, found no broker, or the running broker does not serve that
-    server yet) is surfaced as ``gateway_restart_required`` on the result: the
-    change card and **Add abilities** say so.
+    restart, raised, or the running broker does not serve that server yet) is taken
+    by the running broker in place (``restart_broker_after_agent_change``), so every
+    other server keeps running. Only a launch it cannot take in place restarts the
+    broker, and only when the save's preview named that restart
+    (:func:`broker_restart_rows`, the same rule): the gateway keeps running and every
+    open chat keeps its conversation. With *may_restart_broker* off (a save that
+    showed no preview: an app's ``members.create``) the broker never restarts.
+    A server neither brought up, or one with no broker, is surfaced as
+    ``gateway_restart_required`` on the result: the change card and **Add
+    abilities** say so. *before* is run on the event loop, with the config lock
+    held, right before *save*.
     """
     from kiro_crew.dashboard.handlers.agents import _get_config_lock
-    from kiro_crew.mcp_gateway.overlay_refresh import refresh_after_agent_change
+    from kiro_crew.mcp_gateway.overlay_refresh import (
+        refresh_after_agent_change,
+        restart_broker_after_agent_change,
+    )
 
     box: list = []
 
+    async def _locked_save() -> None:
+        async with _get_config_lock():
+            if before is not None:
+                before()
+            box.append(await drained_to_thread(save))
+
     async def _register() -> bool:
         try:
-            async with _get_config_lock():
-                box.append(await drained_to_thread(save))
+            await _locked_save()
         except Exception as exc:  # noqa: BLE001 - re-raised below, after the refresh
             # A refused save wrote nothing, so there is nothing to rewrite.
             box.append(exc)
@@ -184,16 +257,115 @@ async def save_and_refresh_overlays(save: Callable[[], tuple[dict, dict]]) -> di
 
     refreshed = await refresh_after_agent_change(_register)
     if not box:  # no broker serves, or the refresh failed before registering
-        async with _get_config_lock():
-            box.append(await drained_to_thread(save))
+        await _locked_save()
     if isinstance(box[0], BaseException):
         raise box[0]
     result, routed = box[0]
     applied = isinstance(refreshed, dict) and refreshed.get("applied") is True
     served = refreshed.get("serving_stub_servers", ()) if applied else ()
+    pending = {i: entry for i, entry in routed.items() if not _routes(i, entry, served)}
+    if pending:
+        restart = may_restart_broker and bool(await asyncio.to_thread(broker_restart_rows, pending))
+        restarted = await restart_broker_after_agent_change(pending, in_place_only=not restart)
+        if isinstance(restarted, dict) and restarted.get("applied") is True:
+            served = restarted.get("stub_servers", ())
     if any(not _routes(i, entry, served) for i, entry in routed.items()):
         result["gateway_restart_required"] = True
     return result
+
+
+def capability_service(request: web.Request) -> CapabilityService:
+    """The one service behind the Capabilities page, made on first use."""
+    service = request.app.get(_SERVICE)
+    if service is None:
+        service = CapabilityService(_catalog, _connections)
+        request.app[_SERVICE] = service
+    return service
+
+
+@dataclass
+class SavedCapabilities(Generic[_T]):
+    """What :func:`save_capabilities` did."""
+
+    #: The page's answer.
+    result: dict
+    #: The reload of the Bot's running workers, or ``None`` when none was started.
+    reload: asyncio.Task[dict[str, str]] | None
+    #: What *read_back* read, or ``None`` when it was not given or could not read.
+    seen: _T | None = None
+
+
+async def _record_done(audit: dict[str, str]) -> None:
+    """Record a change that has been made. Its loss must not make the answer a failure.
+
+    A log whose start failed retries it, with file reads, on the first write, so that
+    write goes through a thread.
+    """
+    from kiro_crew.sel import sel, sel_is_warm
+
+    def _write() -> None:
+        sel().log_api_access(
+            caller=audit["caller"],
+            operation=audit["operation"],
+            outcome="success",
+            source=audit["source"],
+            resources=audit["resources"],
+        )
+
+    try:
+        if sel_is_warm():
+            _write()
+        else:
+            await asyncio.to_thread(_write)
+    except (OSError, RuntimeError) as exc:
+        logger.warning("%s was not recorded: %s", audit["operation"], type(exc).__name__)
+
+
+async def save_capabilities(
+    request: web.Request,
+    service: CapabilityService,
+    name: str,
+    body: object,
+    *,
+    audit: dict[str, str],
+    before: Callable[[], None] | None = None,
+    read_back: Callable[[], _T] | None = None,
+) -> SavedCapabilities[_T]:
+    """The page's save of *body* for *name*, with everything that follows it.
+
+    The file is written (with the overlay refresh for a gateway-routed server), the
+    folder watchers are told, a Bot's running workers are reloaded onto the new file
+    (an idle one now, a busy one when its turn ends) and the save is audited with
+    *audit* (``caller``, ``operation``, ``source``, ``resources``). Any other writer of
+    a member's capabilities calls this, so a save means the same thing from everywhere.
+
+    *before* is run on the event loop once the save holds the config lock, right before
+    it writes. *read_back* is run in the save's own hold of the config lock, so no other save here
+    is between the two. A failed one is ``None``: the save has happened either way.
+    """
+    seen: list[_T] = []
+
+    def _save() -> tuple[dict, dict]:
+        saved = _put_routed(service, name, body)
+        if read_back is not None:
+            try:
+                seen.append(read_back())
+            except Exception as exc:  # noqa: BLE001 - the write is done; its text may quote it
+                logger.warning("A Bot save was not read back: %s", type(exc).__name__)
+        return saved
+
+    result = await save_and_refresh_overlays(_save, before=before)
+    await agent_folders.announce_written(request.app["state"])
+    reload = None
+    if result.get("mode") == "mate":
+        # A crewmate that owns its file: its running workers mount
+        # what it approves, so they are reloaded onto the new file
+        # (``crewmate_worker_reload``; a busy one at its turn end).
+        from kiro_crew.dashboard.crewmate_worker_reload import schedule_reload_workers
+
+        reload = schedule_reload_workers(request.app["state"], name)
+    await _record_done(audit)
+    return SavedCapabilities(result, reload, seen[0] if seen else None)
 
 
 async def api_member_capabilities(request: web.Request) -> web.Response:
@@ -201,10 +373,7 @@ async def api_member_capabilities(request: web.Request) -> web.Response:
     denied = await require_owner_dashboard_request(request, operation)
     if denied is not None:
         return denied
-    service = request.app.get(_SERVICE)
-    if service is None:
-        service = CapabilityService(_catalog, _connections)
-        request.app[_SERVICE] = service
+    service = capability_service(request)
     name = agent_route_name(request)
     if name is None:
         return invalid_agent_name_response()
@@ -221,27 +390,25 @@ async def api_member_capabilities(request: web.Request) -> web.Response:
                 raise CapabilityError("invalid_json", 400) from None
             if request.method == "POST":
                 result = await drained_to_thread(service.preview, name, body)
-            else:
-                result = await save_and_refresh_overlays(partial(_put_routed, service, name, body))
-                await agent_folders.announce_written(request.app["state"])
                 if result.get("mode") == "mate":
-                    # A crewmate that owns its file: its running workers mount
-                    # what it approves, so they are reloaded onto the new file
-                    # (``crewmate_worker_reload``; a busy one at its turn end).
-                    from kiro_crew.dashboard.crewmate_worker_reload import (
-                        schedule_reload_workers,
+                    # What pressing Save restarts beyond this Bot, before the press.
+                    result["restarts"] = await drained_to_thread(
+                        lambda: broker_restart_rows(proposed_routed(name, body))
                     )
-
-                    schedule_reload_workers(request.app["state"], name)
-                from kiro_crew.sel import sel
-
-                sel().log_api_access(
-                    caller="owner",
-                    operation=operation,
-                    outcome="success",
-                    source="dashboard",
-                    resources="member_capabilities",
+            else:
+                saved: SavedCapabilities[None] = await save_capabilities(
+                    request,
+                    service,
+                    name,
+                    body,
+                    audit={
+                        "caller": "owner",
+                        "operation": operation,
+                        "source": "dashboard",
+                        "resources": "member_capabilities",
+                    },
                 )
+                result = saved.result
         # A preview is proposed state, not a runtime adoption receipt. Disk
         # validation failures must also survive a still-live older provider.
         manager = getattr(request.app.get("state"), "sessions", None)
@@ -310,10 +477,7 @@ async def api_member_capabilities_detach(request: web.Request) -> web.Response:
     denied = await require_owner_dashboard_request(request, operation)
     if denied is not None:
         return denied
-    service = request.app.get(_SERVICE)
-    if service is None:
-        service = CapabilityService(_catalog, _connections)
-        request.app[_SERVICE] = service
+    service = capability_service(request)
     name = agent_route_name(request)
     if name is None:
         return invalid_agent_name_response()
@@ -327,14 +491,13 @@ async def api_member_capabilities_detach(request: web.Request) -> web.Response:
         async with _get_config_lock():
             result = await drained_to_thread(service.detach, name, body)
         request.app["state"].push_refresh("agents")
-        from kiro_crew.sel import sel
-
-        sel().log_api_access(
-            caller="owner",
-            operation=operation,
-            outcome="success",
-            source="dashboard",
-            resources="member_capabilities",
+        await _record_done(
+            {
+                "caller": "owner",
+                "operation": operation,
+                "source": "dashboard",
+                "resources": "member_capabilities",
+            }
         )
         return web.json_response(result)
     except CapabilityError as exc:
@@ -362,10 +525,7 @@ async def inherited_template_action(
         )
         if inherited is None and publication is None:
             return None
-        service = request.app.get(_SERVICE)
-        if service is None:
-            service = CapabilityService(_catalog, _connections)
-            request.app[_SERVICE] = service
+        service = capability_service(request)
         async with _get_config_lock():
             if action == "reset":
                 await drained_to_thread(service.reset, member, target)

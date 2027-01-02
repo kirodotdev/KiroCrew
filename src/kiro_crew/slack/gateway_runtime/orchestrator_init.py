@@ -12,7 +12,7 @@ Orchestrator fields written: ``_adaptive_controller``, ``_after_ready_steps``,
 ``_batch_progress``, ``_bot_token``, ``_cfg``, ``_channel_handles``, ``_channel_host_task``,
 ``_bot_messaging_task``,
 ``_channel_restart_gen``, ``_channel_restart_lock``, ``_channel_restart_tasks``,
-``_channel_transports_started``, ``_config_subs``, ``_console_script_repair_task``,
+``_channel_servers_started``, ``_channel_transports_started``, ``_config_subs``, ``_console_script_repair_task``,
 ``_cron_armed``, ``_cron_injecting``, ``_cron_reconciled``, ``_cron_runs_holding``,
 ``_dashboard_runner``,
 ``_feature_video_task``, ``_handler_tasks``, ``_headless``, ``_inbound_replay_task``,
@@ -25,7 +25,7 @@ Orchestrator fields written: ``_adaptive_controller``, ``_after_ready_steps``,
 ``_memory_repair_fresh_turn``, ``_memory_repair_stop``, ``_memory_repair_timed``,
 ``_memory_repair_task``, ``_memory_startup``, ``_memory_startup_task``,
 ``_model_download_task``, ``_no_crons``, ``_no_dashboard``, ``_no_open``,
-``_open_channels``, ``_owner_id``, ``_pending_queue``,
+``_open_channels``, ``_owner_id``, ``_part_restarts``, ``_pending_queue``,
 ``_port_override``,
 ``_profile_watch_task``, ``_runner_admission``, ``_runner_admission_adopted``,
 ``_running_script_ids``, ``_session_environments_ready``, ``_session_tasks``, ``_sign_in_refresher_task``,
@@ -150,6 +150,9 @@ def __init__(
     # before that, because the boot loop is about to start every channel
     # from the hoist above and a concurrent start would double it.
     self._channel_transports_started = False
+    # Set once that boot step has started the channel servers, auto events and inboxes;
+    # their applier defers before that (channel_host/live_apply.py).
+    self._channel_servers_started = False
     self._channel_restart_tasks = set()
     # The webhook inbox refuses what it cannot keep from before the dashboard listens
     # until channel start opens it (``channel_servers.webhook_inbox``, off by default).
@@ -160,14 +163,25 @@ def __init__(
             from kiro_crew.dashboard.webhook_inbox import mark_starting
 
             mark_starting()
+    from kiro_crew.dashboard import webhook_wake_inbox_boot
+
+    webhook_wake_inbox_boot.mark_starting(cfg)
     # The Developer page compares its start-only switches against these values.
     from kiro_crew.dashboard import dev_switches_at_start
 
-    dev_switches_at_start.record(cfg)
+    dev_switches_at_start.record(cfg, no_crons=self._no_crons)
     self._channel_restart_gen = {}
     self._session_environments_ready = False
     self._config_subs = []
+    # The restarts of the parts a setting restarts alone (``part_restarters``) and the
+    # MCP subscription switches' starts and stops, one at a time off the watcher.
+    from kiro_crew.config.component_restart import PartRestarts
+
+    self._part_restarts = PartRestarts()
     self._register_config_appliers()
+    from kiro_crew.part_restarters import register_restarters
+
+    self._config_subs.extend(register_restarters(self, self._part_restarts))
 
     # Services (initialized in start())
     self.slack = None

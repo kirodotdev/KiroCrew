@@ -24,7 +24,7 @@ import {
 import NotificationPermissionHint from './NotificationPermissionHint'
 import { useShownNotes } from './useShownNotes'
 import { useSmartNotificationKept } from '../../utils/smartNotification'
-import NotificationCard, { CARD_RADIUS, type NotificationCardAction } from './NotificationCard'
+import NotificationCard, { CARD_RADIUS, showsWhole, type NotificationCardAction } from './NotificationCard'
 import { CrewmateNoteFace, CrewmateNoteLabel, CrewmateNoteName, CrewmateRosterError, noteMember } from './CrewmateNoteFace'
 import { NoteFeedbackReadError, NoteFeedbackRow } from './LazyNoteFeedback'
 import { noteLearnBot, noteLearnedRule } from '../../api/noteFeedback'
@@ -32,6 +32,7 @@ import NotificationClearButton, { NOTIF_CONTROL_HEIGHT } from './NotificationCle
 import { MutedToggle } from './MutedToggle'
 import { keepsOutOfDayClear, stackKeyOf, stackLabelOf } from './notificationStacks'
 import { CREW_API_CHANNEL, crewApiAppOf } from './crewApiNote'
+import { repeatText } from './noteRepeat'
 import { approveLabel } from '../chat-input/sessionAllow'
 import { SessionRiskLine } from '../HighRiskLine'
 import { Trans } from 'react-i18next'
@@ -157,8 +158,8 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
     // Muted-channel rows stay in history but hide behind the "Show muted"
     // disclosure (mute-doesn't-destroy semantics).
     if (!showMuted) list = list.filter(n => !n.silenced)
-    if (filter) {
-      const q = filter.toLowerCase()
+    if (filter.trim()) {
+      const q = filter.trim().toLowerCase()
       list = list.filter(n => {
         const { title, body } = noteText(n)
         return ((title || '') + (body || '')).toLowerCase().includes(q)
@@ -640,7 +641,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
         {showsCrewmate && !detailReportsRoster && <CrewmateRosterError className="mb-2 px-1" />}
         {showsLearnable && !detailReportsLearnable && <NoteFeedbackReadError className="mb-2 px-1" />}
         {filtered.length === 0 ? (
-          <EmptyState testId="notification-feed-empty" icon={<Bell className="lucide-inline" />} title={i18nT('components.notifications.notificationFeed.no_notifications')} subtitle={filter ? i18nT('components.notifications.notificationFeed.try_a_different_search') : undefined} />
+          <EmptyState testId="notification-feed-empty" icon={<Bell className="lucide-inline" />} title={i18nT('components.notifications.notificationFeed.no_notifications')} subtitle={filter.trim() ? i18nT('components.notifications.notificationFeed.try_a_different_search') : undefined} />
         ) : (
           Array.from(stackedGroups.entries()).map(([group, rows]) => {
             // A day's clear skips every approval: reading one does not resolve
@@ -699,6 +700,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                 // not reach the renderer, its raw fallback, or the flattener.
                 const { title, body } = noteText(n)
                 const bodyText = typeof body === 'string' ? body : ''
+                const whole = showsWhole(n)
                 // Defense-in-depth for legacy/corrupted persisted rows: the
                 // actions field must be a real array (a truthy non-array like
                 // `{}` would throw on .filter), and only string fields render
@@ -800,7 +802,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                     />
                   </div>
                 ) : null
-                // A Bot's note that can teach: Sooner / Later / Not needed and
+                // A Bot's note that can teach: Alert me / Show quietly / Hide and
                 // the rule its answer made, under the row's controls and outside
                 // its open control, in both variants (never on the banner).
                 const feedbackRow = noteLearnBot(n)
@@ -815,7 +817,10 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                 // A keyed note that took an earlier note's place says so, so a
                 // reader who saw the old row does not take it for a new note.
                 const edited = !!n.replaced && !silenced
-                const editedLabel = edited ? (
+                const repeats = repeatText(n)
+                const editedLabel = repeats ? (
+                  <span className="text-[10px] text-muted">{repeats}</span>
+                ) : edited ? (
                   <span className="text-[10px] text-muted italic">{i18nT('components.notifications.notificationFeed.edited')}</span>
                 ) : null
                 const openRowLabel = edited
@@ -946,9 +951,9 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                         <div className="flex-1 min-w-0">
                           {member && <CrewmateNoteName member={member} title={title} className="block text-[11px] text-muted truncate leading-tight" />}
                           {!member && crewApiAppOf(n) && <div className="block text-[11px] text-muted truncate leading-tight" title={crewApiAppOf(n)}>{i18nT('components.notifications.notificationCard.from_app', { name: crewApiAppOf(n) })}</div>}
-                          <div className={`text-[13px] font-semibold truncate leading-tight ${silenced ? 'text-muted font-normal' : 'text-text-strong'}`}>{title}</div>
+                          <div className={`text-[13px] font-semibold ${whole ? '[overflow-wrap:anywhere]' : 'truncate'} leading-tight ${silenced ? 'text-muted font-normal' : 'text-text-strong'}`}>{title}</div>
                           {approvalBody ?? (
-                            <div className="text-[12px] text-muted mt-0.5 truncate">{stripMd(bodyText).slice(0, 80)}</div>
+                            <div className={`text-[12px] text-muted mt-0.5 ${whole ? '[overflow-wrap:anywhere]' : 'truncate'}`}>{stripMd(bodyText).slice(0, whole ? undefined : 80)}</div>
                           )}
                         </div>
                         <div className="flex flex-col items-end gap-0.5 shrink-0">

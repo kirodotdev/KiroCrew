@@ -1,5 +1,6 @@
 # Approval prompts fire two notify-only hook events
 
+Summary: A dashboard chat turn's own approval card fires two notify-only Hooks-page events: `ApprovalRequested` when the card starts waiting and `ApprovalDecided` (`approved`, `rejected` or `expired`) when it ends, always in that order; neither can allow, deny or delay the call, and spec hooks still may not use the engine's permission trigger.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-28
 

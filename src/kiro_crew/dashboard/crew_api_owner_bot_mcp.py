@@ -2,7 +2,8 @@
 
 They read the servers in the Bot's own agent file through the service behind the Bot's
 Capabilities page (``GET /api/agents/{name}/capabilities``). Only the servers the file adds
-to the worker's own are listed. Nothing here writes the file.
+to the worker's own are listed. Nothing here writes the file; the writes are in
+``crew_api_owner_bot_mcp_write``.
 
 Who may call: the machine owner alone (``crew_api_owner_bot_config._bot_twin``). A server's
 definition says what program this machine runs, so an app, a teammate, the entry port and
@@ -16,7 +17,8 @@ from __future__ import annotations
 
 import logging
 import stat
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
 from typing import Any, Final
 
 from aiohttp import web
@@ -58,13 +60,13 @@ class _Refused(Exception):
         self.status, self.code, self.message, self.param = status, code, message, param
 
 
-def _read_fields(entry: Any) -> dict[str, Any]:
-    """The fields of *entry* a read shows or masks by; ``invalid_spec`` for a wrong type."""
+def _read_fields(entry: Any) -> dict[str, Any] | None:
+    """The fields of *entry* a read shows or masks by; ``None`` for a wrong type."""
     from kiro_crew.agent_state import capability_launch_fields
 
     fields = capability_launch_fields(entry)
     if fields is None:
-        raise CapabilityError("invalid_spec")
+        return None
     oauth = entry.get("oauth")
     if isinstance(oauth, dict) and isinstance(secret := oauth.get("clientSecret"), str):
         fields["oauth"] = {"clientSecret": secret}  # masked wherever another field repeats it
@@ -117,16 +119,20 @@ def _file_servers(spec: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
     ``autoApprove`` must be a list of names. The shared reader walks a string letter by
     letter, so ``"read"`` would read as four approvals.
     """
+    from kiro_crew.agent_capabilities_fields import FieldRefusal, approval_names, transport_field
+
     # The rest of the file is judged by the Capabilities page's own reader.
     _rows({**spec, "mcpServers": {}}, {})
     servers = spec.get("mcpServers", {})
     if not isinstance(servers, dict):
-        raise CapabilityError("invalid_spec")
-    fields = {name: _read_fields(entry) for name, entry in servers.items()}
-    for entry in servers.values():
-        approved = entry.get("autoApprove", [])
-        if not isinstance(approved, list) or not all(isinstance(t, str) for t in approved):
-            raise CapabilityError("invalid_spec")
+        raise FieldRefusal("mcpServers")
+    fields: dict[str, dict[str, Any]] = {}
+    for name, entry in servers.items():
+        read = _read_fields(entry)
+        if read is None:
+            raise FieldRefusal(transport_field(name, entry))
+        fields[name] = read
+        approval_names(name, entry)
     return fields
 
 
@@ -180,11 +186,17 @@ class _File:
                 raise _Refused(503, "capabilities_unavailable", _UNREAD_BOT_FILE) from None
             raise
         fields = _file_servers(spec)
+        #: The file as it was read, and every server in it, one the merge leaves out included.
+        self.spec: dict[str, Any] = spec
+        self.names = frozenset(fields)
         self.revision = mate_capabilities._revision(spec)
         try:
             base = agent_specs.load_agent_spec(mate_agents_dir(), MATE_WORKER_AGENT)
         except agent_specs.AgentSpecUnreadable:
             raise _Refused(503, "capabilities_unavailable", _UNREAD_WORKER_FILE) from None
+        base_servers = base.get("mcpServers")
+        #: The servers every Bot's workers have: one of these names is never the Bot's own.
+        self.shared_names = frozenset(base_servers if isinstance(base_servers, dict) else ())
         #: The servers the worker merge takes from the Bot's file, decided by the merge itself.
         self.servers: dict[str, dict[str, Any]] = worker_additions(base, {"mcpServers": fields})[
             "mcpServers"
@@ -253,27 +265,57 @@ def _kind(entry: Mapping[str, Any]) -> str:
     return "url" if mcp_entry_is_remote(entry) else "command" if entry.get("command") else ""
 
 
-#: One route's own work, given the request and the read of the Bot's file.
-Step = Callable[[web.Request, _File], web.StreamResponse]
+@dataclass(frozen=True)
+class _Target:
+    """The Bot a request names, and how its file is read."""
+
+    bot: str
+    template: object
+    #: The id its running workers are known by (``members.crewmate_worker_member_id``).
+    member_id: str
+
+    def open(self) -> _File:
+        """One read of the file. Blocking."""
+        return _File(self.bot, self.template)
+
+    async def read(self) -> _File:
+        # The Capabilities page's pool and deadline: a drive that hangs holds neither
+        # the owner's request nor the threads the rest of the gateway shares.
+        return await bounded_read(lambda _name: self.open(), self.bot, what="MCP servers")
 
 
-def _route(step: Step, operation: str) -> Callable[[Handler], Handler]:
-    """The builder of *step*'s Owner route, whose failures are answered without their text."""
+#: One route's own work, given the request and the Bot it names.
+Work = Callable[[web.Request, _Target], Awaitable[web.StreamResponse]]
+
+
+def _invalid_file(exc: Exception) -> _Refused:
+    """The refusal of a file that is not a valid agent, with the field at fault when known.
+
+    ``detail`` is a field's name (``mcpServers.tickets.args``), never its value.
+    """
+    message = "the Bot's agent file is not a valid agent; correct it first"
+    if field := str(getattr(exc, "detail", "") or ""):
+        message += f" (field {redact_via_context(field)})"
+    return _Refused(409, "invalid_spec", message)
+
+
+def owner_route_of(
+    work: Work, operation: str, *, audit_required: bool = True
+) -> Callable[[Handler], Handler]:
+    """The builder of *work*'s Owner route, whose failures are answered without their text."""
 
     async def _run(request: web.Request, _twin: Handler, bot: str, cfg: Any) -> web.StreamResponse:
         refused: _Refused
         try:
-            template = getattr(cfg.agents.get(bot), "kiro_agent", "")
-            # The Capabilities page's pool and deadline: a drive that hangs holds neither
-            # the owner's request nor the threads the rest of the gateway shares.
-            file = await bounded_read(lambda name: _File(name, template), bot, what="MCP servers")
-            return step(request, file)
-        except (CapabilityError, RecursionError):
+            agent = cfg.agents.get(bot)
+            target = _Target(
+                bot, getattr(agent, "kiro_agent", ""), str(getattr(agent, "member_id", "") or "")
+            )
+            return await work(request, target)
+        except (CapabilityError, RecursionError) as exc:
             # The protected read refused the file, or the file is not an agent. JSON nested
             # past what the parser takes is not one either.
-            refused = _Refused(
-                409, "invalid_spec", "the Bot's agent file is not a valid agent; correct it first"
-            )
+            refused = _invalid_file(exc)
         except _Refused as exc:
             refused = exc
         except (OSError, ValueError) as exc:
@@ -282,7 +324,18 @@ def _route(step: Step, operation: str) -> Callable[[Handler], Handler]:
             refused = _Refused(503, "capabilities_unavailable", _UNREAD_OTHER)
         return _error(request, refused.status, refused.code, refused.message, refused.param)
 
-    return lambda twin: _bot_twin(twin, operation, _run)
+    return lambda twin: _bot_twin(twin, operation, _run, audit_required=audit_required)
+
+
+def _read_route(
+    step: Callable[[web.Request, _File], web.StreamResponse], operation: str
+) -> Callable[[Handler], Handler]:
+    async def _work(request: web.Request, target: _Target) -> web.StreamResponse:
+        return step(request, await target.read())
+
+    # Unrecorded like every read here, and served while the log cannot start: a removal
+    # needs the revision a read gives.
+    return owner_route_of(_work, operation, audit_required=False)
 
 
 def _found(file: _File, name: str) -> dict[str, Any]:
@@ -305,5 +358,5 @@ def _read(request: web.Request, file: _File) -> web.Response:
 
 
 #: Each route's builder, given the handler of the Capabilities page's route.
-list_route = _route(_list, LIST_OPERATION)
-read_route = _route(_read, READ_OPERATION)
+list_route = _read_route(_list, LIST_OPERATION)
+read_route = _read_route(_read, READ_OPERATION)

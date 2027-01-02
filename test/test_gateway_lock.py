@@ -438,6 +438,31 @@ def test_release_allows_reacquire(tmp_path):
         lock.release()
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="the WSL half runs on Linux")
+def test_wsl_start_is_refused_while_windows_has_the_guard_file(tmp_path, monkeypatch):
+    """Windows' hold reaches WSL as EACCES on the guard file, and only there."""
+    from kiro_crew import sandbox_probe
+    from kiro_crew.taskq import store as taskq_store
+
+    real_open = os.open
+
+    def held_open(path, *args, **kwargs):
+        if os.path.basename(os.fspath(path)) == "gateway-system.lock":
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return real_open(path, *args, **kwargs)
+
+    (tmp_path / "gateway-system.lock").touch()
+    with monkeypatch.context() as wsl:
+        wsl.setattr(sandbox_probe, "is_wsl", lambda: True)
+        wsl.setattr(taskq_store, "detect_network_filesystem", lambda path: True)
+        wsl.setattr(os, "open", held_open)
+        # Looked for first, so a tree without the guard fails the assertion below.
+        if importlib.util.find_spec("kiro_crew.gateway_system_guard"):
+            wsl.setattr("kiro_crew.gateway_system_guard._WAIT_SECS", 0.0)
+        with pytest.raises(GatewayLockError, match="gateway on Windows"):
+            GatewayLock(tmp_path).acquire()
+
+
 def test_release_is_idempotent(tmp_path):
     lock = GatewayLock(tmp_path).acquire()
     lock.release()
@@ -685,6 +710,65 @@ class TestLockFileIdentity:
         # A race, not an incumbent: the next attempt may well succeed, so this
         # refusal must stay one a supervisor retries.
         assert excinfo.value.live_holder is False
+
+    @pytest.mark.parametrize("handles_agree", [True, False])
+    def test_a_name_lookup_that_reports_another_file_id_is_judged_by_the_handles(
+        self, tmp_path, monkeypatch, handles_agree
+    ):
+        # An FSLogix profile disk: ``lstat`` of the name reports another ``st_ino``
+        # than ``fstat`` of a handle to the same file.
+        path = tmp_path / LOCK_FILENAME
+        path.write_text("", encoding="utf-8")
+        real_lstat = os.lstat
+
+        def other_file_id(target, *args, **kwargs):
+            got = real_lstat(target, *args, **kwargs)
+            if target not in (path, str(path)):
+                return got
+            # Only ``st_ino`` differs; every other field, Windows-only ones included,
+            # is the real lookup's.
+            fields = {k: getattr(got, k) for k in dir(got) if k.startswith("st_")}
+            return SimpleNamespace(**{**fields, "st_ino": got.st_ino ^ (1 << 40)})
+
+        asked: list[object] = []
+
+        def handles(fd, target):
+            asked.append(target)
+            return handles_agree
+
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            monkeypatch.setattr(os, "lstat", other_file_id)
+            monkeypatch.setattr(platform_compat, "opened_path_identity_matches", handles)
+            assert _is_same_file(fd, path) is handles_agree
+            assert asked == [path]
+        finally:
+            os.close(fd)
+
+    def test_a_name_whose_lookup_agrees_is_the_same_file_without_asking_the_handles(
+        self, tmp_path, monkeypatch
+    ):
+        path = tmp_path / LOCK_FILENAME
+        path.write_text("", encoding="utf-8")
+
+        def never(fd, target):
+            raise AssertionError("a matching lookup decides on its own, as on main")
+
+        real_lstat = os.lstat
+        fd = os.open(path, os.O_RDONLY)
+
+        def same_file_id(target, *args, **kwargs):
+            # The lookup agrees with the handle here whatever the volume reports.
+            if target in (path, str(path)):
+                return os.fstat(fd)
+            return real_lstat(target, *args, **kwargs)
+
+        try:
+            monkeypatch.setattr(os, "lstat", same_file_id)
+            monkeypatch.setattr(platform_compat, "opened_path_identity_matches", never)
+            assert _is_same_file(fd, path)
+        finally:
+            os.close(fd)
 
     @pytest.mark.skipif(platform_compat.IS_WINDOWS, reason="no home anchor on Windows")
     def test_a_filesystem_without_directory_locks_still_starts(self, tmp_path, monkeypatch):

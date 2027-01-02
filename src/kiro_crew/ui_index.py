@@ -1202,6 +1202,7 @@ __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("
 
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.ui_index_load import (  # noqa: F401
+        _FORMS_KIND,
         AutoTierUnavailable,
         _attach_auto,
         _cache,
@@ -1210,8 +1211,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _parse,
         _read_auto,
         _stat_key,
+        _stored_forms,
+        _stored_texts,
         _str_list,
         _str_map,
+        forms_material,
+        held_raw,
         parse_index_text,
     )
     from kiro_crew.ui_index_match import (  # noqa: F401

@@ -1,5 +1,6 @@
 ---
 title: An owner-set default model and reasoning effort per kind of sub-agent work
+summary: "Accepted 2026-12-15 by maintainer bolichen97 in [the design sign-off on #46306](https://github.com/kirodotdev/KiroCrew/pull/46306#issuecomment-7752266873), choosing the `subagent_<kind>` role keys. Nothing on main. Describes [#46306](https://github.com/kirodotdev/KiroCrew/pull/46306) for [#46294](https://github.com/kirodotdev/KiroCrew/issues/46294); verified at `c1740eb61f`, where `agent.role_models` has no task-kind role and `spawn_run` no `task_kind`. The implementing PR adds four sub-agent roles, `subagent_coding` / `_research` / `_writing` / `_review`, to `agent.role_models` and `agent.role_efforts`, and a closed `task_kind` on `spawn_run` that picks one the way `light` picks `subagent_light`, below only the call's own pick and above the plain and light sub-agent roles."
 status: accepted
 author: leozhad
 created: 2026-12-13

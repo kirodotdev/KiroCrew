@@ -184,8 +184,9 @@ class TestWaitLoopEarlyEnd:
             f"Wait ended early after {WAIT_PING_SECS:.1f}s of the requested {MIN_WAIT}s: "
             "a message is queued for this session. It reaches you only after this turn "
             "ends, so end the turn instead of waiting again. If the user asked for this at a "
-            "set time and you have `schedule`, first schedule it in the "
-            f"{MIN_WAIT - round(WAIT_PING_SECS)}s left: else it is lost. "
+            f"set time, first call `schedule` for the {MIN_WAIT - round(WAIT_PING_SECS)}s left, "
+            "or it is lost. If `schedule` is missing or refuses, `wait` "
+            f"{MIN_WAIT}s more in the turn that message starts. "
             "Was waiting for: farm build"
         )
 

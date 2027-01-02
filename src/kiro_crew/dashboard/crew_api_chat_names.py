@@ -38,6 +38,11 @@ REOPEN_PATH: Final = "/v1/crew/chats/{chat_id}/reopen"
 CANCEL_PATH: Final = "/v1/crew/chats/{chat_id}/cancel"
 #: The OpenAPI ``operationId`` of that path's ``POST``.
 CANCEL_OPERATION_ID: Final = "post_v1_crew_chats_chat_id_cancel"
+#: The path of one chat's waiting messages (``crew_api_chat_queue``), the machine owner only,
+#: and those of one of them. The last is run with a ``POST``.
+QUEUE_PATH: Final = PATH + "/{chat_id}/queue"
+QUEUED_PATH: Final = QUEUE_PATH + "/{message_id}"
+RUN_QUEUED_PATH: Final = QUEUED_PATH + "/run"
 #: The scope a delegated credential needs to call it.
 SCOPE: Final = "chats:list"
 #: The OpenAPI schema of one row.

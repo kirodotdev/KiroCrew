@@ -10,6 +10,7 @@ Design (full spec in ``docs/system-specs/modules/dashboard-token-auth.md``):
   ``/api/auth/refresh`` — narrower attack surface than the access cookie.
 - Lifetime up to 30 days (``MAX_REFRESH_TTL_SECS``), HMAC-signed with the
   same persistent ``token_signing.key`` secret as the access cookie.
+- Cookie pruning preserves ports issued within the access-session lifetime under either size limit.
 - Rotation-on-use: each ``/api/auth/refresh`` call mints a fresh pair and
   marks the prior ``jti`` consumed.
 - Reuse detection (RFC 6819 §5.2.2.3): a consumed ``jti`` presented again
@@ -51,6 +52,8 @@ from kiro_crew.dashboard.token_secret import _get_secret, auth_store_staging_dir
 from kiro_crew.dashboard.urls import dashboard_path_prefix
 
 if TYPE_CHECKING:
+    from http.cookies import BaseCookie
+
     from aiohttp import web
 
 logger = logging.getLogger(__name__)
@@ -105,15 +108,10 @@ ACCESS_COOKIE_PREFIX = "mc_token_"
 REFRESH_COOKIE_PREFIX = "mc_refresh_"
 ACCESS_COOKIE_PATH = "/"
 
-# Only trim the jar once it is actually approaching the header limit. Below
-# this, per-port cookies coexist untouched — so a developer legitimately
-# running two LIVE gateways in one browser (e.g. the main instance plus an
-# isolated test pod) does not have one session's refresh expire the other's
-# cookie. Pruning kicks in only when accumulation (mostly dead ports whose
-# gateways no longer exist) genuinely threatens overflow. 6 KiB leaves ample
-# headroom under the raised 32 KiB parser limit AND under the stock 8190-byte
-# default any fronting proxy might still enforce.
+# Above 6 KiB of visible per-port Crew cookies, trim idle ports oldest first.
 COOKIE_JAR_PRUNE_THRESHOLD_BYTES = 6 * 1024
+
+COOKIE_JAR_HARD_LIMIT_BYTES = 8190
 
 # Multi-tab grace window: a jti consumed within this many seconds is
 # still accepted from the same chain + same source IP. The handler
@@ -1382,6 +1380,12 @@ def refresh_cookie_path(request: web.Request) -> str:
     return REFRESH_COOKIE_PATH if path.startswith(REFRESH_COOKIE_PATH + "/") else path
 
 
+def _refresh_cookie_path_hidden(request: web.Request, refresh_path: str) -> bool:
+    """Whether the browser omits this mount's refresh cookies on the request."""
+    browser_path = dashboard_path_prefix(request.app.get("dashboard_url", "")) + request.path
+    return browser_path != refresh_path and not browser_path.startswith(refresh_path + "/")
+
+
 def bears_session_cookie_for_host(host_header: str, cookies: Mapping[str, str]) -> bool:
     """True if *cookies* hold an access or refresh cookie for the Host's port.
 
@@ -1394,6 +1398,14 @@ def bears_session_cookie_for_host(host_header: str, cookies: Mapping[str, str]) 
     if not port.isdigit():
         return False
     return f"{ACCESS_COOKIE_PREFIX}{port}" in cookies or refresh_cookie_name(port) in cookies
+
+
+def _cookie_port(name: str) -> str | None:
+    for prefix in (ACCESS_COOKIE_PREFIX, REFRESH_COOKIE_PREFIX):
+        if name.startswith(prefix):
+            port = name[len(prefix) :]
+            return port if port.isdigit() else None
+    return None
 
 
 def foreign_port_cookies(
@@ -1414,82 +1426,123 @@ def foreign_port_cookies(
     be digit-only, so non-port names — including the legacy ``mc_token``
     (no suffix) — are never touched.
 
-    Callers expire the returned cookies on successful auth so the shared
-    127.0.0.1 jar self-trims and can never grow past aiohttp's header limit.
+    Callers expire selected cookies on successful auth.
     """
     current = str(current_port)
     stale: list[tuple[str, str]] = []
     for name in cookie_names:
-        for prefix, path in (
-            (ACCESS_COOKIE_PREFIX, ACCESS_COOKIE_PATH),
-            (REFRESH_COOKIE_PREFIX, refresh_path),
-        ):
-            if not name.startswith(prefix):
-                continue
-            suffix = name[len(prefix) :]
-            if suffix.isdigit() and suffix != current:
-                stale.append((name, path))
-            break
+        port = _cookie_port(name)
+        if port is not None and port != current:
+            path = ACCESS_COOKIE_PATH if name.startswith(ACCESS_COOKIE_PREFIX) else refresh_path
+            stale.append((name, path))
     return stale
 
 
-def cookie_jar_needs_pruning(cookies: Mapping[str, str]) -> bool:
-    """True when the incoming cookie jar is large enough to warrant trimming.
-
-    Approximates the wire size of the ``Cookie`` request header (``name=value``
-    pairs joined by ``"; "``). Kept as a cheap gate so pruning only fires once
-    accumulation approaches the limit — see ``COOKIE_JAR_PRUNE_THRESHOLD_BYTES``
-    for why small jars are deliberately left alone.
-    """
-    return _cookie_jar_bytes(cookies) > COOKIE_JAR_PRUNE_THRESHOLD_BYTES
+def _cookie_bytes(name: str, value: str) -> int:
+    """Bytes for name=value and its separating semicolon and space."""
+    return (
+        len(name.encode("utf-8", "surrogateescape"))
+        + len(value.encode("utf-8", "surrogateescape"))
+        + 3
+    )
 
 
-def _cookie_jar_bytes(cookies: Mapping[str, str]) -> int:
-    return sum(len(name) + len(value) + 2 for name, value in cookies.items())
+def _header_bytes(items: Iterable[tuple[str, str]]) -> int:
+    return max(0, sum(_cookie_bytes(name, value) for name, value in items) - 2)
 
 
-def _cookie_token_issued_at(value: str) -> float:
-    """The ``iat`` a cookie's token payload carries, or 0 when it has none.
+def _crew_cookie_bytes(cookies: Mapping[str, str]) -> int:
+    return _header_bytes((name, value) for name, value in cookies.items() if _cookie_port(name))
+
+
+def _cookie_token_claims(value: str) -> dict:
+    """The payload a cookie's token carries, or ``{}`` when it is unreadable.
 
     Read without the key: another port's token is signed with that gateway's
     key, and this answer only orders cookies for pruning, never trusts one.
     """
     try:
-        return float(json.loads(_b64url_decode(value.split(".", 1)[0]))["iat"])
+        claims = json.loads(_b64url_decode(value.split(".", 1)[0]))
     except Exception:
-        return 0.0
+        return {}
+    return claims if isinstance(claims, dict) else {}
+
+
+def _cookie_timestamp(claims: dict, key: str, default: float) -> float:
+    try:
+        return float(claims[key])
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return default
 
 
 def prunable_foreign_port_cookies(
-    cookies: Mapping[str, str], current_port: str | int, refresh_path: str = REFRESH_COOKIE_PATH
+    cookies: Mapping[str, str],
+    current_port: str | int,
+    refresh_path: str = REFRESH_COOKIE_PATH,
+    *,
+    header_bytes: int | None = None,
+    response_cookies: BaseCookie | None = None,
+    refresh_path_hidden: bool = False,
 ) -> list[tuple[str, str]]:
-    """The :func:`foreign_port_cookies` a successful auth should expire now.
+    """Expire lapsed foreign cookies first, then whole ports by their newest issue time.
 
-    None while the jar is under ``COOKIE_JAR_PRUNE_THRESHOLD_BYTES``. Above it,
-    whole ports are dropped until the jar is back under it, the port whose
-    newest token was issued longest ago first. "Another port" is not "a dead
-    port": a hub page with embedded panes holds its live siblings' cookies in
-    this same jar, and a live gateway keeps re-issuing its tokens while a dead
-    one's only age, so dead ports usually go before live ones (best effort: a
-    sibling idle for hours can sort before a port that died minutes ago). A
-    payload with no readable ``iat`` sorts first. Foreign ports keep going
-    until the jar is under the threshold or none remain, as before.
+    Only visible Crew cookies count toward the soft threshold. Both size limits
+    preserve ports whose newest token was issued within the access-session lifetime.
     """
-    if not cookie_jar_needs_pruning(cookies):
-        return []
-    by_port: dict[str, list[tuple[str, str]]] = {}
-    for name, path in foreign_port_cookies(cookies, current_port, refresh_path):
-        by_port.setdefault(name.rsplit("_", 1)[1], []).append((name, path))
-    newest = {
-        port: max(_cookie_token_issued_at(cookies[name]) for name, _path in pairs)
-        for port, pairs in by_port.items()
-    }
-    size = _cookie_jar_bytes(cookies)
+    current = str(current_port)
+    projected = dict(cookies)
+    if refresh_path_hidden:
+        for name, path in foreign_port_cookies(cookies, current, refresh_path):
+            if path == ACCESS_COOKIE_PATH:
+                projected.setdefault(refresh_cookie_name(name.rsplit("_", 1)[1]), cookies[name])
+    if response_cookies:
+        for name in (f"{ACCESS_COOKIE_PREFIX}{current}", refresh_cookie_name(current), "mc_token"):
+            if name in response_cookies:
+                morsel = response_cookies[name]
+                if morsel.get("max-age") == "0":
+                    projected.pop(name, None)
+                else:
+                    projected[name] = morsel.coded_value
+
+    projected_bytes = _header_bytes(projected.items())
+    if header_bytes is not None:
+        # Preserve bytes the parsed map omits, including repeated names at different paths.
+        projected_bytes += header_bytes - _header_bytes(cookies.items())
+    crew_excess = _crew_cookie_bytes(cookies) - COOKIE_JAR_PRUNE_THRESHOLD_BYTES
+    header_excess = projected_bytes - COOKIE_JAR_HARD_LIMIT_BYTES
+    foreign = foreign_port_cookies(projected, current, refresh_path)
+    from kiro_crew.dashboard.token_auth_tokens import MAX_SESSION_TTL_SECS
+
+    now = time.time()
     stale: list[tuple[str, str]] = []
-    for port in sorted(by_port, key=lambda p: (newest[p], p)):
-        if size <= COOKIE_JAR_PRUNE_THRESHOLD_BYTES:
+    by_port: dict[str, list[tuple[str, str]]] = {}
+    newest: dict[str, float] = {}
+    for name, path in foreign:
+        port = name.rsplit("_", 1)[1]
+        claims = _cookie_token_claims(projected[name])
+        newest[port] = max(newest.get(port, 0.0), _cookie_timestamp(claims, "iat", 0.0))
+        # A page can estimate its hidden partner's size, but only a visible token proves expiry.
+        if name in cookies and _cookie_timestamp(claims, "session_exp", float("inf")) <= now:
+            stale.append((name, path))
+            size = _cookie_bytes(name, projected[name])
+            crew_excess -= size
+            header_excess -= size
+        else:
+            by_port.setdefault(port, []).append((name, path))
+    if max(crew_excess, header_excess) <= 0:
+        return stale
+    idle = [port for port in by_port if now - newest[port] >= MAX_SESSION_TTL_SECS]
+    if header_excess > 0 and header_excess > sum(
+        _cookie_bytes(name, projected[name]) for port in idle for name, _ in by_port[port]
+    ):
+        header_excess = 0
+    for port in sorted(idle, key=lambda p: (newest[p], p)):
+        if header_excess <= 0 and crew_excess <= 0:
             break
         for name, path in by_port[port]:
             stale.append((name, path))
-            size -= len(name) + len(cookies[name]) + 2
+            size = _cookie_bytes(name, projected[name])
+            header_excess -= size
+            if name in cookies:
+                crew_excess -= size
     return stale

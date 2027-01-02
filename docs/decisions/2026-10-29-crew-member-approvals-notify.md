@@ -1,5 +1,6 @@
 # A Crew member's tool approval always alerts the person, pointed at its conductor
 
+Summary: A Crew member's tool approval always alerts the person (chime, unread mark, bell note, banner, OS toast), pointed at its open conductor and named for the crew member; the note offers no Approve or Reject, and the conductor's row shows the wait even while it runs.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-10-29
 

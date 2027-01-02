@@ -24,7 +24,8 @@ NOTE_PREFIX = "[Background jobs cut off]"
 
 _NOTICE = (
     "⚠ Look at how the {count} background job(s) of this chat ended: Kiro Crew stopped without "
-    "warning while they ran. Run again only what did not finish."
+    "warning while they ran. Run again only what did not finish. This chat does not go on by "
+    "itself; send a message to go on."
 )
 
 

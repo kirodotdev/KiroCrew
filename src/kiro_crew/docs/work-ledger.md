@@ -51,8 +51,8 @@ An item is the unit of dispatch. It holds:
 | `fails` | conductor | how many acceptance attempts came back `fail` |
 | `pending_wake_at` | conductor | on a `pending` verdict, when to recheck the acceptance: an ISO-8601 time with a zone, at most 24 hours ahead |
 | `state` | conductor | `open`, or terminal: `accepted` / `rejected` / `abandoned` |
-| `status` | worker | `progress` / `done` / `blocked` / `question`, and `reply` while `work_ledger.remote_dispatch` is on |
-| `reason` | worker | on `blocked` / `question`, when only a person can move it: `approval` / `needs_human` |
+| `status` | worker | `progress` / `done` / `blocked` / `question`, and `reply` while `work_ledger.remote_dispatch` is on. Binding the item to a new worker clears it and `reason`, so once the item has a new worker `accept_eval` does not judge an earlier worker's `done` |
+| `reason` | worker | on `blocked` / `question`, when only a person can move it: `approval` / `needs_human`. A bind to a new worker clears it with `status` |
 | `wake_at` | worker | on `progress`, when the worker will resume: an ISO-8601 time with a zone, at most 24 hours ahead |
 | `summary` | worker | the worker's own account, up to 500 chars |
 | `artifacts` | worker | pointers to what it produced |
@@ -439,7 +439,11 @@ The evaluator is the `accept_eval` tool on `kirocrew-work`. Called with no
 arguments it reads the stored condition of every item whose worker reported
 `done` from the conductor's own ledger, so the conductor reads nothing first and
 copies no document; an item that is not `done` is never evaluated, nor is one whose
-`done` the conductor ruled `fail` until its worker's next `done`. Each answer
+`done` the conductor ruled `fail` until its worker's next `done`. An item bound
+to a crew, or unbound with a last report a crew filed (`received_at`) and a crew
+as its newest retired binding, whose bar is `file` or `git_commit`, is listed
+under `skipped`, with a reason naming that crew, instead of judged: its path may
+be on the crew's machine, not this one. Each answer
 carries what the worker reported (`reported`: its summary and claimed `pr`), the
 `fails` so far and the worker's session key; an item that has read `pending` past
 its budget also carries `pending_overdue`, the conductor's last `decision` and its

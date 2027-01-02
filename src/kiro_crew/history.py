@@ -45,6 +45,8 @@ from kiro_crew import history_derivation as _history_derivation
 from kiro_crew import history_line_writes as _history_line_writes
 from kiro_crew import history_locks as _history_locks
 from kiro_crew import history_marker as _history_marker
+from kiro_crew import history_state_line as _history_state_line
+from kiro_crew import history_state_places as _history_state_places
 from kiro_crew import history_summaries as _history_summaries
 from kiro_crew import history_threads as _history_threads
 from kiro_crew import history_turn_state as _history_turn_state
@@ -653,6 +655,8 @@ class ConversationLog:
                         try:
                             data = json.loads(line)
                         except ValueError:
+                            if _history_state_line.tears(line.encode()):
+                                continue
                             return True
                         if isinstance(data, dict) and data.get("_type") == "metadata":
                             continue
@@ -802,6 +806,21 @@ class ConversationLog:
         reconcile, at most ``history_listing_index.RECONCILE_SECS`` apart.
         """
         return self._listing_index.list_sessions()
+
+    def indexed_rows_for_stems(self, stems: Iterable[str]) -> dict[str, dict]:
+        """The listing rows of the transcripts *stems* name, by canonical key.
+
+        What :meth:`list_sessions_indexed` holds for them, as fresh copies and as
+        current, but the cost follows the number of stems asked for, not the number
+        of sessions: a caller that needs a few rows does not copy them all. A stem is
+        looked up by its canonical key (:meth:`_canonical_key`), as the listing
+        folds stacked ``dashboard_`` copies into one row, so the row that answers is
+        the listing's one for that conversation. A stem with no transcript has no
+        entry.
+        """
+        canons = {self._canonical_key(stem) for stem in stems}
+        rows = self._listing_index.rows_for_canons(canons)
+        return {self._canonical_key(str(row.get("key", ""))): row for row in rows}
 
     def list_sessions_current(self) -> list[dict]:
         """:meth:`list_sessions_indexed`, as current as :meth:`list_sessions`.
@@ -1064,6 +1083,8 @@ class ConversationLog:
             # And its row in the saved heads, which holds its title. After the unlink:
             # a save that took the row before it is then cut, and a later one has none.
             forget_saved_heads(self._dir, (transcript.stem,))
+            if not transcript.exists():
+                _history_state_places.forget(self._dir, (transcript.name,))
         return deleted
 
     def delete_if_metadata_only(self, key: str, guard: Callable[[dict], bool]) -> bool:
@@ -1294,6 +1315,16 @@ class ConversationLog:
         if metadata:
             metadata = _history_turn_state.overlay(metadata, self._path(key))
         return metadata, readable
+
+    def first_line_status(self, key: str) -> tuple[dict, bool]:
+        """:meth:`get_metadata_status` for a pass over every chat at a start: the line can come
+        without the chat's state and its per-turn fields (``history_state_line.Unsearched``)."""
+        metadata, state = self._read_projection._read_metadata_state(key, later=True)
+        return metadata, state == METADATA_LINE_READABLE
+
+    def search_state_lines(self, should_stop: Callable[[], bool]) -> None:
+        """Find the state lines that a start put off. Blocking; long after an update."""
+        self._listing_index.search_state_lines(should_stop)
 
     def _read_metadata_state(self, key: str) -> tuple[dict, str]:
         return self._read_projection._read_metadata_state(key)

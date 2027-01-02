@@ -24,6 +24,8 @@ import contextlib
 import logging
 import re
 import time
+from collections.abc import AsyncIterable, AsyncIterator, Sequence
+from dataclasses import replace
 from typing import Any, Awaitable, Callable
 
 from kiro_crew import name_grant, redaction_seams
@@ -62,8 +64,10 @@ from kiro_crew.constants import (
 )
 from kiro_crew.deny_notice import (
     DENY_CAUSE_BOT_WAKE_NO_ASKER,
+    decider_reject_kwargs,
     host_reject_kwargs,
     steer_refusal_notice,
+    told_cause,
 )
 from kiro_crew.executors import run_in_tool_gate_pool
 from kiro_crew.hooks import approver_present
@@ -116,6 +120,7 @@ from kiro_crew.monitoring.completion import (
     is_monitor_completion_evidence,
 )
 from kiro_crew.permission_floor import OUTCOME_REJECTED_TRANSPORT_FLOOR
+from kiro_crew.prompt_segments import text_only_except
 from kiro_crew.security import StreamRedactor, redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
 from kiro_crew.tool_call_title import derive_tool_call_title
@@ -146,7 +151,7 @@ APPROVAL_INTERACTIVE = "interactive"
 #: the running turn BEFORE it rejects, each with its own reason, so the model is
 #: not left with kiro-cli's generic "User denied tool execution" for a call
 #: nobody answered. A plain callable without the attribute is a denial with no
-#: cause.
+#: cause. One offering ``take_person_reason`` hands over a reason typed with a Deny.
 ApprovalDecider = Callable[[Any], Awaitable[bool]]
 
 #: Strong references to the teardown-time orphan rejects scheduled by
@@ -359,6 +364,12 @@ class _SteeringMarkerFilter:
             return []
         return self._drain(final=True)
 
+    def finish(self) -> str:
+        """What the held text says once nothing follows it, read as a finished text is."""
+        held = "" if self._dropping_oversized else self._buffer
+        self._buffer, self._dropping_oversized = "", False
+        return strip_steering_acks(held)
+
     def _drain(self, *, final: bool) -> list[tuple[str, str]]:
         frames: list[tuple[str, str]] = []
         while self._buffer:
@@ -388,10 +399,6 @@ class _SteeringMarkerFilter:
 
             close = self._buffer.find("]")
             if close < 0:
-                if len(self._buffer) > _MAX_STEER_MARKER_CHARS:
-                    self._buffer = ""
-                    self._dropping_oversized = True
-                    break
                 if _STEER_TAIL_PREFIX_RE.match(self._buffer) is None:
                     # Starting with the sentinel is not the same as being a
                     # marker. This tail cannot become one however the stream
@@ -405,6 +412,10 @@ class _SteeringMarkerFilter:
                     frames.append(("text", self._buffer[0]))
                     self._buffer = self._buffer[1:]
                     continue
+                if len(self._buffer) > _MAX_STEER_MARKER_CHARS:
+                    self._buffer = ""
+                    self._dropping_oversized = True
+                    break
                 # Still a viable prefix: hold it. At `final` it is a marker the
                 # stream was cut in the middle of, and that is dropped rather
                 # than emitted -- leaking half a control frame to a channel is
@@ -447,11 +458,47 @@ class _SteeringMarkerFilter:
         return 0
 
 
-def strip_steering_markers(text: str) -> str:
-    """Remove every complete ``[STEERING steer-…]`` frame from a finished text.
+async def drop_steering_acks(
+    events: AsyncIterable[Any], parser: _SteeringMarkerFilter | None = None
+) -> AsyncIterator[Any]:
+    """Yield one prompt's *events* without the ``[STEERING steer-…]`` frames in its text.
 
-    Unlike the stream filter, the text is whole: an unclosed ``[STEER…`` tail is
-    never a frame cut by a later chunk, so it is the answer's own text and stays.
+    For a turn loop that collects or shows the stream's text itself. Text that
+    could still be a frame waits for the text that settles it, or for an event that
+    ``ends_text``. Every other event passes as it arrives. A loop that keeps the
+    text of a cancelled turn passes its own *parser* and asks it to ``finish``.
+    """
+    from kiro_crew.agent_sdk.drivers.acp_vocab import ends_text
+
+    parser = parser or _SteeringMarkerFilter()
+    last: Any = None
+    failure: Exception | None = None
+    try:
+        async for event in events:
+            text, reply = "", False
+            if ends_text(event):
+                text = parser.finish()
+            elif reply := event.kind == EVENT_TEXT_CHUNK:
+                last = event
+                text = "".join(said for kind, said in parser.feed(event.text) if kind == "text")
+            if text:
+                yield replace(last, text=text)
+            if not reply:
+                yield event
+    except Exception as exc:
+        failure = exc  # the held text arrived before the turn failed
+    if text := parser.finish():
+        yield replace(last, text=text)
+    if failure is not None:
+        raise failure
+
+
+def strip_steering_markers(text: str) -> str:
+    """Remove every ``[STEERING steer-…]`` frame from a finished text.
+
+    Unlike the stream filter, the text is whole: a ``[STEER…`` tail with no
+    ``steer-`` is the answer's own text and stays. One with it is a frame the
+    turn was stopped in, and goes to the end of its line.
     """
     return strip_steering_acks(text)
 
@@ -527,6 +574,10 @@ class TurnDriver:
         approval ladder alone cannot express this, because the PreToolUse hook's
         ``auto_approve`` verdict and the Trust/YOLO predicates both approve ahead
         of it. Defaults False, so every existing caller is unchanged.
+    staged_paths:
+        The paths the channel's own ingest saved for this message. On a ``deny_all_tools``
+        turn the sender's words reach the provider as text only, except a line that is one
+        of them (``prompt_segments.text_only_except``); any other turn does not read it.
     auto_approve_session:
         Optional zero-arg predicate ``() -> bool``. When it returns True, every
         permission request in this turn is auto-approved immediately (no
@@ -599,6 +650,7 @@ class TurnDriver:
         nobody_to_ask: AutoApprovePredicate | None = None,
         owners_turn: bool = True,
         deny_all_tools: bool = False,
+        staged_paths: Sequence[str] = (),
         tool_gate: Callable[[Any], str] | None = None,
         directive_consumer: DirectiveConsumer | None = None,
         audit_session_key: str = "",
@@ -645,6 +697,7 @@ class TurnDriver:
         self.nobody_to_ask = nobody_to_ask
         self.owners_turn = owners_turn
         self.deny_all_tools = deny_all_tools
+        self.staged_paths = tuple(staged_paths) if deny_all_tools else None  # None: all is read
         # Audit identity ONLY — injected by the caller (which owns the session
         # key and agent name) so the driver's security-decision audit rows are
         # attributable without the driver importing any channel module. Never
@@ -1126,7 +1179,7 @@ class TurnDriver:
         def open_prompt(prompt: str) -> Any:
             nonlocal opened
             opened += 1
-            stream = self.provider.stream(prompt, **gated)
+            stream = self.provider.stream(text_only_except(prompt, self.staged_paths), **gated)
             return stream if opened == 1 else drop_echo(stream)
 
         async for event in retry_refused_model(
@@ -1782,10 +1835,9 @@ class TurnDriver:
         :func:`kiro_crew.deny_notice.steer_refusal_notice`; a failure there
         never blocks the reject that follows.
 
-        Returns the ``reject_tool`` keyword arguments for that reject: Crew's own
-        reason (:func:`~kiro_crew.deny_notice.host_reject_kwargs`) for a host
-        cause on a request that takes one, else ``{}``, so a human's Deny stays
-        the bare reject.
+        Returns the ``reject_tool`` keyword arguments for that reject, only on a
+        request that takes a reason: Crew's own for a host cause, else the one a
+        person typed with their Deny (:func:`~kiro_crew.deny_notice.decider_reject_kwargs`).
 
         Cancellation mid-steer (turn teardown) must still answer the wire: a
         stranded ``session/request_permission`` blocks the subprocess forever and
@@ -1806,7 +1858,7 @@ class TurnDriver:
             DENY_CAUSE_BOT_WAKE_NO_ASKER: "no message started this turn (a background job did)",
         }.get(cause)
         if reason is None:
-            return {}
+            return decider_reject_kwargs(event, self.decider)
         reject_kwargs = host_reject_kwargs(event, reason, cause=cause)
         await self._steer_host_deny(
             event,
@@ -1837,9 +1889,8 @@ class TurnDriver:
 
         *reason* may echo agent-authored text (a hook's reason quotes the
         matched path), so it is redacted here; the shared helper redacts the
-        title. Best-effort and bounded through
-        :func:`kiro_crew.deny_notice.steer_refusal_notice`; a failure there
-        never blocks the reject that follows.
+        title. Best-effort and bounded (:func:`kiro_crew.deny_notice.steer_refusal_notice`):
+        a failure there never blocks the reject that follows.
 
         Cancellation mid-steer (turn teardown) must still answer the wire: a
         stranded ``session/request_permission`` blocks the subprocess forever and
@@ -1855,9 +1906,9 @@ class TurnDriver:
         security control. In the first case it must not: the ledger is
         append-only, and a decision already on it would gain a second row
         nothing reconciles. *reason_sent* is True when the caller's reject carries
-        :func:`~kiro_crew.deny_notice.host_reject_kwargs`'s reason (see
-        :func:`~kiro_crew.deny_notice.build_refusal_steer_notice`).
+        :func:`~kiro_crew.deny_notice.host_reject_kwargs`'s reason.
         """
+        cause = told_cause(reason, cause)  # the redactor below drops a HostSaid's
         try:
             await steer_refusal_notice(
                 self.provider,
@@ -1868,7 +1919,8 @@ class TurnDriver:
                 reason_sent=reason_sent,
             )
         except asyncio.CancelledError:
-            reject = asyncio.ensure_future(self.provider.reject_tool(event.request_id))
+            sent = host_reject_kwargs(event, reason, cause=cause) if reason_sent else {}
+            reject = asyncio.ensure_future(self.provider.reject_tool(event.request_id, **sent))
             _orphan_rejects.add(reject)
             reject.add_done_callback(_orphan_rejects.discard)
             rejected = False

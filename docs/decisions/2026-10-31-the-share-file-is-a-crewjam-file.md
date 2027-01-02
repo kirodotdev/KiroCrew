@@ -1,5 +1,6 @@
 # The crewmate share file is a `.crewjam` file; old `.crewmate` files still import
 
+Summary: Export writes the share file as `.crewjam` (`kirocrew.crewjam`, `crewjam.json`); import keeps taking the old `.crewmate` form through the same checks (supersedes the data-file-name part of the 2026-10-15 Mate entry for the share file only).
 Decided by: Joe Guo (maintainer, @iamwhatever)
 Date: 2026-10-31
 Supersedes: 2026-10-15-the-standing-teammate-agent-is-called-a-mate.md

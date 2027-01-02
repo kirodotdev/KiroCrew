@@ -187,6 +187,11 @@ async def api_browser_media(request: web.Request) -> web.Response:
         return _error("not_app_browser", browser_ops.SITES_REVOKED_TEXT, 403)
     if not sites:
         return _error("not_app_browser", "this session is not an app's own browsing session", 403)
+    if action != "state" and await asyncio.to_thread(
+        browser_sites.app_browser_read_only, browser_ops.session_app(request, key)
+    ):
+        # Play, pause, seek and recipes act on the page (an unlock click, a script).
+        return _error(browser_sites.READ_ONLY_CODE, browser_sites.READ_ONLY_TEXT, 403)
     hub = get_live_hub()
     supervisor = _running_supervisor()
     if supervisor is None or not hub.target_of(key):
@@ -202,6 +207,10 @@ async def api_browser_media(request: web.Request) -> web.Response:
         # claim waits for this to leave, and one that landed first is seen here.
         async with hub.op_fence(key):
             if action != "state":
+                if await asyncio.to_thread(
+                    browser_sites.app_browser_read_only, browser_ops.session_app(request, key)
+                ):
+                    return _error(browser_sites.READ_ONLY_CODE, browser_sites.READ_ONLY_TEXT, 403)
                 hub.page_used(key)
             if hub.in_control(key):
                 result = {"ok": False, "code": "user_in_control", "error": "you are using this tab"}
@@ -241,6 +250,8 @@ async def api_browser_media(request: web.Request) -> web.Response:
         logger.warning("browser media %s failed: %s", action, type(exc).__name__)
         result = {"ok": False, "code": "browser_error", "error": "the browser did not answer"}
     finally:
+        if action != "state":
+            hub.note_input(key, getattr(supervisor, "relay", None))
         windows.window_lock(key).release()
     if result.get("ok"):
         # A player page driving or reading its media is the window in use.

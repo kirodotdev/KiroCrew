@@ -62,6 +62,12 @@ MODEL_ID_LITERAL_PATTERN = (
 EVAL_CREW_MODEL = "claude-opus-5.5"
 EVAL_CLAUDE_MODEL = "claude-opus-5-5"
 
+# What a new Ask Kiro Crew chat runs on while ``agent.role_models.ask_panel`` is unset, by
+# the owner's decision: a preference and no fallback. It is used only where the account's
+# own list holds it, in that list's spelling, and the chat starts on the ordinary default
+# everywhere else (docs/system-specs/common/model-selection.md, "The one shipped preference").
+ASK_PANEL_MODEL = "claude-sonnet-5.6"
+
 # Last-resort defaults, used only when model_registry.json did not load, so a
 # corrupt registry cannot brick the claude_code provider. _FALLBACK_PROVIDER_IDS
 # maps every claude_code canonical key and alias to its Bedrock provider id, so

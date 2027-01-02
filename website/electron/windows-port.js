@@ -10,10 +10,21 @@ const { execFile } = require("child_process");
 const fs = require("fs");
 const path = require("path");
 
+const { windowsSystemRoot } = require("./find-bin");
+
 const FALLBACK_WINDOWS_ROOT = "C:\\Windows";
-const CONFIGURED_WINDOWS_ROOT = process.platform === "win32"
-  ? process.env.SystemRoot || process.env.WINDIR || FALLBACK_WINDOWS_ROOT
-  : FALLBACK_WINDOWS_ROOT;
+
+// The Windows directory the tools are named under: the one the kernel names, not
+// `%SystemRoot%`, which `HKCU\Environment` can rewrite (find-bin.js says why). Only
+// when the kernel's answer is not a plain `X:\Windows` does it fall back to the
+// variables, as before, so a Windows off `C:` keeps working; off Windows it is
+// `C:\Windows`.
+function defaultWindowsRoot(platform = process.platform, fsModule = fs, env = process.env) {
+  if (platform !== "win32") return FALLBACK_WINDOWS_ROOT;
+  return windowsSystemRoot(fsModule) || env.SystemRoot || env.WINDIR || FALLBACK_WINDOWS_ROOT;
+}
+
+const CONFIGURED_WINDOWS_ROOT = defaultWindowsRoot();
 
 function windowsSystemToolPaths(
   systemRoot = CONFIGURED_WINDOWS_ROOT
@@ -455,6 +466,7 @@ async function windowsTaskkillTree(
 
 module.exports = {
   canonicalWindowsPath,
+  defaultWindowsRoot,
   parseNetstatListenPids,
   windowsSystemToolPaths,
   windowsGatewayExecutablePaths,

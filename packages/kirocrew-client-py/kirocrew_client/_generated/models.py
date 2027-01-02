@@ -221,7 +221,15 @@ class Features(BaseModel):
     """
     Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62312#issuecomment-8192953529: whether POST /v1/crew/chats/{chat_id}/messages takes files. False to an app credential: only the machine owner sends to a chat.
     """
+    chat_queue: bool | None = None
+    """
+    Amendment, 2026-12-23, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62923#issuecomment-8231503090; the detail here is proposed by this change and reviewed with it: whether when_busy of POST /v1/crew/chats/{chat_id}/messages and the operations of /v1/crew/chats/{chat_id}/queue can be used. False to an app credential.
+    """
     client_tools: bool | None = None
+    decision_cards: bool | None = None
+    """
+    Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change: whether the decision cards of the Bots can be read and answered at /v1/crew/owner/decision-cards. It is true only to the machine owner, and only while the decision_cards Feature Preview is on.
+    """
     file_uploads: bool | None = None
     """
     Whether POST /v1/files can be used (phase 2).
@@ -248,6 +256,10 @@ class Features(BaseModel):
     owner_bot_mcp_servers: bool | None = None
     """
     Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58055#issuecomment-8084295684, and by maintainer bolichen97 on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58055#issuecomment-8197126058: whether /v1/crew/owner/bots/{slug}/mcp-servers is served. False to an app credential: only the machine owner may call it.
+    """
+    owner_bot_mcp_servers_change: bool | None = None
+    """
+    Amendment, 2026-12-29, accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62755#issuecomment-8224953918: whether a server under /v1/crew/owner/bots/{slug}/mcp-servers can be added, changed and removed. False to an app credential: only the machine owner may.
     """
     tool_call_details: bool | None = None
     """
@@ -378,6 +390,10 @@ class ChatMessageRequest(BaseModel):
     text: str
     """
     The message, as typed in the dashboard. Not empty and not only white space, unless files is given.
+    """
+    when_busy: Literal["steer", "queue"] | None = None
+    """
+    What the message does while a turn runs. steer, also when the field is absent, it joins that turn as the dashboard's default does. queue, it waits for a later turn and leaves the running one alone; 409 chat_busy when a scheduled job holds the chat's session as the gateway takes the send.
     """
 
 
@@ -583,7 +599,15 @@ class CreateOwnerRemoteGrantRequest(BaseModel):
     """
     kind: Literal["owner_remote"]
     scopes: Annotated[
-        list[Literal["responses:write", "approvals:answer", "bots:manage", "owner:read"]],
+        list[
+            Literal[
+                "responses:write",
+                "approvals:answer",
+                "bots:manage",
+                "owner:read",
+                "bots:restart",
+            ]
+        ],
         Field(min_length=1),
     ]
 
@@ -987,11 +1011,50 @@ class McpTool(BaseModel):
     type: Literal["mcp"]
 
 
+class AnsweredBy(BaseModel):
+    """
+    The person recorded as the message's author, or null. It does not say which client was used and gives no one a right to answer.
+    """
+
+    id: str | None = None
+    name: str | None = None
+
+
+class DecisionCard(BaseModel):
+    """
+    Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change: only on the message that answered a decision card, and only to the machine owner. Its texts pass the redaction the message's own text passes. It stays while the Feature Preview is off.
+    """
+
+    action: str | None = None
+    """
+    choose, reply or decline.
+    """
+    answer_id: str | None = None
+    """
+    Null for reply and decline.
+    """
+    answered_by: AnsweredBy | None = None
+    """
+    The person recorded as the message's author, or null. It does not say which client was used and gives no one a right to answer.
+    """
+    card_id: str | None = None
+    label: str | None = None
+    """
+    Null for reply and decline.
+    """
+    open_id: str | None = None
+    title: str | None = None
+
+
 class MessageItemCrew(BaseModel):
     """
     Amendment, 2026-12-17, proposed: fields added by Crew, filled only in GET /v1/crew/chats/{chat_id}/items. No other route, the chat stream included, gives them.
     """
 
+    decision_card: DecisionCard | None = None
+    """
+    Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change: only on the message that answered a decision card, and only to the machine owner. Its texts pass the redaction the message's own text passes. It stays while the Feature Preview is off.
+    """
     ts: str | None = None
     """
     Amendment, 2026-12-17, proposed: filled only in GET /v1/crew/chats/{chat_id}/items. The time the dashboard's chat row of this message carries (`ts`, ISO 8601), copied unchanged, so a reader can place the item among the rows it reads elsewhere; null when the row has none.
@@ -1145,6 +1208,25 @@ class DecidedBy2(BaseModel):
     """
 
 
+class Marks(BaseModel):
+    """
+    Amendment, 2026-12-31, proposed: what the approval card warns of beside the tool. Show it before you ask for an answer. Null when the card warns of nothing. A gateway from before this field leaves it out, so read its absence as null.
+    """
+
+    aws_first_use: bool
+    """
+    The first use of an AWS account and role, which `arguments.input` names.
+    """
+    cannot_be_undone: str | None
+    """
+    Why the cloud command cannot be undone. Null for any other call.
+    """
+    safety_flagged: bool
+    """
+    The engine's own safety check found the call unsafe and left it to the person. Why is only on the chat's own card, since those words quote the call.
+    """
+
+
 class OwnerApprovalCrew(BaseModel):
     """
     Amendment, 2026-12-23, proposed: fields added by Crew. Kept in memory only, so each is null on a record from before a gateway restart.
@@ -1153,6 +1235,10 @@ class OwnerApprovalCrew(BaseModel):
     chat: str | None
     """
     The id GET /v1/crew/chats lists the chat of the request under. Null when no chat raised it, and when the list leaves the chat out or the chat was cleared or closed since.
+    """
+    marks: Marks | None = None
+    """
+    Amendment, 2026-12-31, proposed: what the approval card warns of beside the tool. Show it before you ask for an answer. Null when the card warns of nothing. A gateway from before this field leaves it out, so read its absence as null.
     """
     options: list[ApprovalOption] | None
     """
@@ -1404,6 +1490,9 @@ class OwnerBotGoals(BaseModel):
     schedules: dict[str, Any]
     slug: str
     spend: dict[str, Any] | None = None
+    """
+    On the read only: what the Bot's workers used. For the machine owner, and for a remote owner credential with owner:read, it also carries wakes, wakes_omitted and no_wake_credits, as 'What the workers of a wake used' in the RFC says (amendment, 2027-01-01).
+    """
 
 
 class Env(BaseModel):
@@ -1428,6 +1517,57 @@ class Headers(BaseModel):
     """
 
 
+class OwnerBotMcpServerCreate(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    args: list[str] | None = None
+    autoApprove: list[str] | None = None
+    """
+    The tools of this server that run without asking. A change replaces every approval of this server in the file. A pattern that can cover other servers too stays.
+    """
+    command: str | None = None
+    disabled: bool | None = None
+    disabledTools: list[str] | None = None
+    env: dict[str, Any] | None = None
+    """
+    Write only. No answer carries a value.
+    """
+    headers: dict[str, Any] | None = None
+    """
+    Write only. No answer carries a value.
+    """
+    name: Annotated[
+        str,
+        Field(
+            max_length=128,
+            min_length=1,
+            pattern="^(\\.{0,2}[^/@*?\\[\\]{}.]|\\.{3})[^/@*?\\[\\]{}]*$",
+        ),
+    ]
+    """
+    Not . or .., and not a word the engine keeps for itself, such as builtin, mcp or sandbox.
+    """
+    revision: str
+    timeout: float | None = None
+    url: str | None = None
+
+
+class OwnerBotMcpServerDeleted(BaseModel):
+    deleted: Literal[True]
+    name: str
+    object: Literal["crew.bot_mcp_server"]
+    pending_workers: Annotated[int, Field(ge=0)]
+    """
+    The Bot's running workers that are still on the file as it was. Each takes the change when its turn ends.
+    """
+    revision: str
+    stopped: bool
+    """
+    Whether nothing runs the server any more. True exactly when the status is 200.
+    """
+
+
 class OwnerBotMcpServerStatus(BaseModel):
     """
     What is known about the server. No route tries it, so nothing here says that it works or why it does not start.
@@ -1436,6 +1576,77 @@ class OwnerBotMcpServerStatus(BaseModel):
     state: Annotated[str, Field(examples=["not_checked", "disabled"])]
     """
     Open enum: values will be added, and a client must treat one it does not know as not known. disabled: the Bot's file turns the server off. not_checked: nothing has checked the server; it does not mean the server works.
+    """
+
+
+class OwnerBotMcpServerUpdate(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    args: list[str] | None = None
+    autoApprove: list[str] | None = None
+    """
+    The tools of this server that run without asking. A change replaces every approval of this server in the file. A pattern that can cover other servers too stays.
+    """
+    command: str | None = None
+    disabled: bool | None = None
+    disabledTools: list[str] | None = None
+    env: dict[str, Any] | None = None
+    """
+    Write only. No answer carries a value.
+    """
+    headers: dict[str, Any] | None = None
+    """
+    Write only. No answer carries a value.
+    """
+    revision: str
+    timeout: float | None = None
+    url: str | None = None
+
+
+class OwnerBotMcpServerWritten(BaseModel):
+    args: list[str] | None = None
+    """
+    Only on a command server.
+    """
+    command: str | None = None
+    """
+    Only on a command server.
+    """
+    env: dict[str, Env] | None = None
+    """
+    Only on a command server.
+    """
+    gateway_restart_required: bool
+    """
+    Whether a server the MCP gateway shares changes only when the gateway restarts.
+    """
+    headers: dict[str, Headers] | None = None
+    """
+    Only on a URL server.
+    """
+    name: str
+    newly_auto_approved: list[str]
+    """
+    Each approval the server has now and did not have before, as @server, @server/tool or a pattern that covers it.
+    """
+    object: Literal["crew.bot_mcp_server"]
+    pending_workers: Annotated[int, Field(ge=0)]
+    """
+    The Bot's running workers that are still on the file as it was. Each takes the change when its turn ends.
+    """
+    revision: str
+    """
+    The agent file's revision; a write sends it back.
+    """
+    status: OwnerBotMcpServerStatus
+    url: str | None = None
+    """
+    Only on a URL server.
+    """
+    withheld_approvals: list[str]
+    """
+    Each approval the request asked for that the policy did not allow, so the tool still asks. An approval for a server that an app starts is always one.
     """
 
 
@@ -1606,6 +1817,93 @@ class OwnerCardList(BaseModel):
     cards: list[OwnerCard]
 
 
+class Image(BaseModel):
+    caption: str | None = None
+    height: int
+    name: str
+    """
+    Read it at the card's pictures route.
+    """
+    width: int
+
+
+class OwnerDecisionCardAnswer(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    action: Literal["choose", "reply", "decline"]
+    """
+    choose takes answer_id, reply takes text, decline is no answer.
+    """
+    answer_id: str | None = None
+    """
+    choose only.
+    """
+    chat: Annotated[str, Field(pattern="^chat_")]
+    """
+    As the card gave it.
+    """
+    confirm_final: bool | None = False
+    """
+    True only after the person confirmed an answer marked final in a step of its own.
+    """
+    open_id: str
+    """
+    As the card gave it.
+    """
+    text: str | None = None
+    """
+    reply only: the person's own words.
+    """
+    when_busy: Literal["steer", "queue"] | None = "steer"
+    """
+    While the Bot works, steer joins its turn where the dashboard's answer may, and waits in the chat's queue otherwise. queue always waits.
+    """
+
+
+class OwnerDecisionCardAnswered(BaseModel):
+    already: bool
+    """
+    Whether the chat had this answer before the request.
+    """
+    card_id: str
+    object: Literal["decision_card.answer"]
+    state: Literal["answered"]
+
+
+class OwnerDecisionCardChoice(BaseModel):
+    """
+    Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change. One answer the card offers.
+    """
+
+    effect: str | None = None
+    final: bool
+    """
+    It cannot be taken back. Ask the person once more, then send it with confirm_final.
+    """
+    has_picture: bool
+    hint: str | None = None
+    id: str
+    label: str
+    recommended: bool
+
+
+class AnswerPictures(BaseModel):
+    data_url: str | None = None
+    name: str | None = None
+
+
+class Page(BaseModel):
+    drawn: bool
+    """
+    Whether it is a drawing and not only text.
+    """
+    html: str
+    """
+    A whole HTML document made from the page the Bot wrote. Its content policy allows no script, no load from the network and no form, and it holds no link to press. Show it in a frame or a web view that is locked too, or leave it out and say that the card has a page that is not shown.
+    """
+
+
 class OwnerGoalMember(BaseModel):
     """
     The Bot's exact name, as an undo of the Goals tab sends it.
@@ -1744,7 +2042,7 @@ class OwnerSetting(BaseModel):
     """
     restart_pending: bool
     """
-    True when the running gateway still uses the value it started with, until it is restarted. For agent.max_subagents it is false, since the limit on sub-agents moves at once; the MCP gateway's own spawn ceiling, which is raised to this figure, follows at the next restart.
+    True when the running gateway does not use the saved value yet. For cron.max_workers that lasts until the cron worker pool restarts with the new size, which a running gateway does by itself after the save. For agent.max_subagents it is false, since the limit on sub-agents moves at once; the MCP gateway's own spawn ceiling, which is raised to this figure, follows at the next restart.
     """
     saved: Any
     """
@@ -1798,6 +2096,30 @@ class OwnerSettingsUpdate(BaseModel):
     version: Annotated[str, Field(min_length=1)]
     """
     The version of the last read.
+    """
+
+
+class QueuedChatMessage(BaseModel):
+    """
+    One waiting message. Amendment, 2026-12-23, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62923#issuecomment-8231503090; the detail here is proposed by this change and reviewed with it.
+    """
+
+    deletable: bool
+    """
+    Whether it can be taken back. False when the chat already shows it, as far as the gateway holds the chat's messages in memory, and while POST /v1/crew/chats/{chat_id}/queue/{message_id}/run runs it.
+    """
+    held: bool
+    """
+    Whether the message waits for the owner. The gateway restarted while it waited, and no turn takes it now; it runs when the owner runs it. Resume all or Continue also runs the first one, when Pause all had stopped the chat's turn and nothing newer waits. On a Shared Crew gateway with Fair Admission on, a message that waited normally runs by itself after the restart.
+    """
+    id: Annotated[str, Field(pattern="^msg_[0-9a-f]{32}$")]
+    """
+    The id the send answered; crew.message_ids of the turn that takes the message holds it.
+    """
+    object: Literal["chat.queued_message"]
+    text: str
+    """
+    The message as the dashboard's queue shows it, with each attached file given by its name, never by its path. After a restart of the gateway, secrets in it are redacted here; the agent still gets the message as sent.
     """
 
 
@@ -2279,6 +2601,22 @@ class BotWake(BaseModel):
     usage: BotWakeUsage
 
 
+class ChatQueue(BaseModel):
+    """
+    The messages that wait in a chat for a later turn. Amendment, 2026-12-23, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62923#issuecomment-8231503090; the detail here is proposed by this change and reviewed with it.
+    """
+
+    data: list[QueuedChatMessage]
+    """
+    The waiting messages sent with POST /v1/crew/chats/{chat_id}/messages, in the order of the queue.
+    """
+    object: Literal["list"]
+    other_waiting: Annotated[int, Field(ge=0)]
+    """
+    How many other entries wait in the same queue. They are not described.
+    """
+
+
 class ChatSummary(BaseModel):
     """
     One of the user's chats, metadata only: never a message, a preview, an option, a tool's label or input, a path or a file (amendment, 2026-12-06, proposed).
@@ -2295,7 +2633,7 @@ class ChatSummary(BaseModel):
     crew: ChatSummaryCrew | None = None
     id: Annotated[str, Field(pattern="^chat_[0-9a-f]{32}$")]
     """
-    Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. It stays the same when the chat is closed and reopened. Only the chat list, the chat events of the instance stream, the `chat` parameter of GET /v1/crew/events, the machine owner's routes under /v1/crew/chats/{chat_id} and the target of an inbound webhook accept it.
+    Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. It stays the same when the chat is closed and reopened. Only the chat list, the chat events of the instance stream, the `chat` parameter of GET /v1/crew/events, the machine owner's routes under /v1/crew/chats/{chat_id} and the target of an inbound webhook accept it. Those routes also accept, from an app whose grant holds chats:write, the id of a chat that app made (amendment, 2026-12-31, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-31, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63411#issuecomment-8273555400; the detail here is proposed by this change).
     """
     instance: str
     """
@@ -2333,7 +2671,7 @@ class ChatSummary(BaseModel):
     """
     title: Annotated[str | None, Field(max_length=80)]
     """
-    Redacted, then cut to 80 characters. Written from the chat's first messages, so it can repeat a path, a name or an identifier from them. Null while the grant's chat_titles is off, for a chat with no title yet, and to a Shared Crew teammate for a title that may have been cut before it was saved.
+    Redacted, then cut to 80 characters. Written from the chat's first messages, so it can repeat a path, a name or an identifier from them. Null while the grant's chat_titles is off, for a chat with no title yet, and to a Shared Crew teammate for a title that may have been cut before it was saved. A chat an app made with chats:write carries its title, to that app, whatever chat_titles says (amendment, 2026-12-31, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-31, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63411#issuecomment-8273555400; the detail here is proposed by this change).
     """
 
 
@@ -2431,6 +2769,8 @@ class Error1(BaseModel):
                 "response_in_progress",
                 "chat_busy",
                 "chat_read_only",
+                "message_not_waiting",
+                "message_already_in_chat",
                 "approval_already_resolved",
                 "question_already_resolved",
                 "grant_request_already_resolved",
@@ -2559,7 +2899,7 @@ class Event(BaseModel):
     """
     type: str
     """
-    Open enum. Known values: conversation.created, conversation.deleted, conversation.updated, turn.started, message.created, tool.called, tool.completed, plan.updated, approval.requested, approval.decided, turn.completed, grant.revoked, notice, bot.reply, bot.turn.completed, chat.turn.completed, chat.created, chat.updated, chat.closed, chat.turn.started, question.requested, question.resolved, response.completed, response.failed, response.incomplete, response.cancelled. Open set: a later server may send others.
+    Open enum. Known values: conversation.created, conversation.deleted, conversation.updated, turn.started, message.created, tool.called, tool.completed, plan.updated, approval.requested, approval.decided, turn.completed, grant.revoked, notice, bot.reply, bot.turn.completed, chat.turn.completed, chat.created, chat.updated, chat.closed, chat.turn.started, question.requested, question.resolved, decision_card.requested, decision_card.resolved, response.completed, response.failed, response.incomplete, response.cancelled. Open set: a later server may send others.
     """
 
 
@@ -3096,6 +3436,123 @@ class OwnerBotMcpServerList(BaseModel):
     data: list[OwnerBotMcpServer]
     object: Literal["list"]
     revision: str
+
+
+class OwnerDecisionCard(BaseModel):
+    """
+    Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change. A question a Bot asks the owner. A field the card does not have is left out.
+    """
+
+    answers: list[OwnerDecisionCardChoice]
+    big: dict[str, Any] | None = None
+    """
+    One number before and after: name, now and to.
+    """
+    bot: str
+    chart: dict[str, Any] | None = None
+    """
+    type and the rows or values to draw: checks, changes, scale or timeline. Open set.
+    """
+    chat: Annotated[str, Field(pattern="^chat_")]
+    """
+    The Bot's own chat with the owner. GET /v1/crew/chats lists it only while it is open.
+    """
+    created_at: int
+    """
+    Unix seconds.
+    """
+    expires_at: int
+    """
+    Unix seconds.
+    """
+    has_page: bool
+    id: str
+    images: list[Image] | None = None
+    kind: str
+    """
+    Open set.
+    """
+    look: dict[str, Any] | None = None
+    """
+    The card's colours as #rrggbb (surface, ink, muted, accent), and radius and title (sans or serif) when the Bot set them.
+    """
+    object: Literal["decision_card"]
+    open_id: str
+    """
+    Names this open of the card. A Bot that opens the card again gives it another one.
+    """
+    subtitle: str | None = None
+    title: str
+    """
+    The question.
+    """
+
+
+class OwnerDecisionCardDetail(BaseModel):
+    """
+    Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change. The card, with its page and its drawings when it has them.
+    """
+
+    answer_pictures: dict[str, AnswerPictures] | None = None
+    """
+    The pictures of the answers, by answer id. Each has a name for the card's pictures route, or a data_url to show as an image.
+    """
+    answers: list[OwnerDecisionCardChoice]
+    art: str | None = None
+    """
+    An SVG drawn behind the card. Show it as an image, never as markup of the client's own page.
+    """
+    big: dict[str, Any] | None = None
+    """
+    One number before and after: name, now and to.
+    """
+    bot: str
+    chart: dict[str, Any] | None = None
+    """
+    type and the rows or values to draw: checks, changes, scale or timeline. Open set.
+    """
+    chat: Annotated[str, Field(pattern="^chat_")]
+    """
+    The Bot's own chat with the owner. GET /v1/crew/chats lists it only while it is open.
+    """
+    created_at: int
+    """
+    Unix seconds.
+    """
+    expires_at: int
+    """
+    Unix seconds.
+    """
+    has_page: bool
+    id: str
+    images: list[Image] | None = None
+    kind: str
+    """
+    Open set.
+    """
+    look: dict[str, Any] | None = None
+    """
+    The card's colours as #rrggbb (surface, ink, muted, accent), and radius and title (sans or serif) when the Bot set them.
+    """
+    object: Literal["decision_card"]
+    open_id: str
+    """
+    Names this open of the card. A Bot that opens the card again gives it another one.
+    """
+    page: Page | None = None
+    subtitle: str | None = None
+    title: str
+    """
+    The question.
+    """
+
+
+class OwnerDecisionCardList(BaseModel):
+    data: list[OwnerDecisionCard]
+    first_id: str | None = None
+    has_more: bool
+    last_id: str | None = None
+    object: Literal["list"]
 
 
 class OwnerQuestion(BaseModel):

@@ -1,6 +1,6 @@
 /**
  * Which composers hold dictated text, and the note that tells the agent so
- * (`stt.dictation_note`, Settings → Voice → Fine-tuning).
+ * (`stt.dictation_note`, Settings → Voice → Fine-tuning → Advanced).
  *
  * A transcript lands in the composer as ordinary draft text, so by send time the
  * text alone cannot say it was spoken. The Voice atom therefore records the fact

@@ -365,7 +365,9 @@ def _push_background_wait(state: DashboardState) -> None:
         state._log.error("slot list push at a background-turn wait failed", exc_info=True)
 
 
-async def run_background_turn(self: DashboardState, slot: "_ChatSlot", coro: Any) -> Any:
+async def run_background_turn(
+    self: DashboardState, slot: "_ChatSlot", coro: Any, *, app_turn: bool = False
+) -> Any:
     """Await *coro* under the unattended-turn cap.
 
     QUEUES rather than rejects at the cap: a rejected crew turn loses the
@@ -375,9 +377,10 @@ async def run_background_turn(self: DashboardState, slot: "_ChatSlot", coro: Any
     path. While a turn waits, its slot's row reads ``background_queued``. The slot
     list is pushed when the wait begins and when the turn takes its permit; a turn
     that gives up or is cancelled leaves that push to its teardown, which ends
-    ``running`` in the same frame.
+    ``running`` in the same frame. *app_turn* marks a turn an app started in a chat
+    the owner has also typed in: it stays under the cap all the same.
     """
-    if not slot.unattended:
+    if not slot.unattended and not app_turn:
         return await coro
     # Imported here: turn_dispatch loads the ACP client, which test_package_import_ratchet
     # keeps out of a fresh import of the dashboard state.
@@ -526,6 +529,7 @@ async def request_approval(
     soft_confirm: str = "",
     soft_confirm_why: str = "",
     session_allow: str = "",
+    safety_flagged: str = "",
     deny_override: dict[str, str] | None = None,
     requester: str = "",
 ) -> bool:
@@ -535,8 +539,8 @@ async def request_approval(
     record carries them so ``GET /api/approvals`` names the gate's run
     and task. *on_host_decision* is for a caller that records who decided;
     see ``ApprovalCoordinator.request``, which also reads *person_only*, *yolo_answers*,
-    *aws_first_use*, *soft_confirm*, *soft_confirm_why*, *session_allow*, *deny_override*
-    and *requester*.
+    *aws_first_use*, *soft_confirm*, *soft_confirm_why*, *session_allow*, *safety_flagged*,
+    *deny_override* and *requester*.
     """
     return await _approvals_for(self).request(
         self,
@@ -558,6 +562,7 @@ async def request_approval(
         soft_confirm=soft_confirm,
         soft_confirm_why=soft_confirm_why,
         session_allow=session_allow,
+        safety_flagged=safety_flagged,
         deny_override=deny_override,
         requester=requester,
     )

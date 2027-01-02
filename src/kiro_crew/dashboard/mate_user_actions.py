@@ -298,10 +298,15 @@ def note_card(state: Any, rec: Mapping[str, Any], outcome: str | None, *, own_wa
             logger.debug("card %s answer told nobody: not a crewmate thread", rec.get("id"))
             return False
         line = card_line(outcome, rec)
+        from kiro_crew.dashboard.handlers.guide_turn_origin import queue_answered_card
         from kiro_crew.dashboard.mate_thread_wakes import queue_user_action
 
         # One pointer to the block covers every card it lists.
-        return queue_user_action(state, slot.key, line, once=True)
+        if not queue_user_action(state, slot.key, line, once=True):
+            return False
+        # The turn that tells it continues the card, so it may raise the next one.
+        queue_answered_card(state, slot.key, rec.get("id"))
+        return True
     except Exception:
         logger.debug("card %s answer note failed", rec.get("id"), exc_info=True)
         return False

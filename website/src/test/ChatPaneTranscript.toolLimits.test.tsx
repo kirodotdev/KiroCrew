@@ -12,6 +12,9 @@ import { newestErrorOwnsRecovery } from '../pages/chat/transcriptRenderers'
 import type { ChatPaneProps } from '../components/ChatPaneProps'
 import type { ChatMessage } from '../types'
 
+// The app loads the error card on first use (lazyErrorCard.tsx); these specs read the loaded card.
+vi.mock('../pages/chat/lazyErrorCard', async () => ({ ErrorCard: (await import('../pages/chat/ErrorCard')).ErrorCard }))
+
 const toolLimits = {
   role: 'error',
   cls: '',

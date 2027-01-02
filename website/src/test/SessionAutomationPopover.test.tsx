@@ -29,6 +29,7 @@ vi.mock('../api/client', async importOriginal => ({
     monitorStop: vi.fn(),
     monitorClear: vi.fn(),
     monitorRestart: vi.fn(),
+    chatSchedules: vi.fn().mockResolvedValue({ enabled: true, schedules: [] }),
   },
 }))
 
@@ -55,8 +56,16 @@ const activeLegacyLoop: LegacyGoalLoop = {
    slot running a legacy loop renders no offer at all, so both cases must reach
    their view without a click rather than fail looking for one. */
 function enterBoundedView() {
-  const offer = screen.queryByRole('button', { name: 'Watch a pull request instead' })
-  if (offer) fireEvent.click(offer)
+  if (!screen.queryByRole('button', { name: 'Add a wake-up' })) return
+  pickAddWakeup('Pull request watch')
+}
+
+/** Radix opens a dropdown on a primary-button pointerdown. */
+function pickAddWakeup(name: string) {
+  act(() => {
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Add a wake-up' }), { button: 0, ctrlKey: false, pointerType: 'mouse' })
+  })
+  fireEvent.click(screen.getByRole('menuitem', { name }))
 }
 
 function renderPopover(
@@ -573,7 +582,7 @@ describe('SessionAutomationPopover', () => {
     ['Maximum runtime in seconds', '604801', 'Enter a whole number from 1 to 604,800 (7 days).'],
     ['Maximum agent turns', '1001', 'Enter a whole number from 0 to 1,000.'],
     ['Maximum tokens', '1000001', 'Enter a whole number from 1 to 1,000,000.'],
-    ['Maximum provider errors', '21', 'Enter a whole number from 1 to 20.'],
+    ['Failed reads before dropping an extra pull request', '21', 'Enter a whole number from 1 to 20.'],
   ])('shows an inline backend-bound error for %s', async (name, value, message) => {
     renderPopover(null)
     fireEvent.change(screen.getByRole('textbox', { name: 'Pull request URL' }), {
@@ -1752,7 +1761,7 @@ describe('SessionAutomationPopover', () => {
     expect(maxCycles).toHaveValue(0)
     expect(maxCycles.parentElement?.parentElement).toHaveClass('flex-col', 'sm:flex-row')
 
-    fireEvent.click(screen.getByRole('button', { name: 'Watch a pull request instead' }))
+    pickAddWakeup('Pull request watch')
     expect(screen.getByRole('textbox', { name: 'Pull request URL' })).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'Back to goal loop' }))
@@ -1765,7 +1774,7 @@ describe('SessionAutomationPopover', () => {
       null, vi.fn(), true, onOpenChange, '', { enterBounded: false },
     )
 
-    fireEvent.click(screen.getByRole('button', { name: 'Watch a pull request instead' }))
+    pickAddWakeup('Pull request watch')
     expect(screen.getByRole('textbox', { name: 'Pull request URL' })).toBeInTheDocument()
 
     /* Close, then reopen the same unarmed slot. The view is re-derived from the
@@ -1778,13 +1787,15 @@ describe('SessionAutomationPopover', () => {
     expect(screen.queryByRole('textbox', { name: 'Pull request URL' })).not.toBeInTheDocument()
   })
 
-  it('marks the only route to the monitor as a link without needing hover', () => {
+  it('offers only the watch under Add a wake-up in the goal editor, which already is the goal loop', () => {
     renderPopover(null, vi.fn(), true, vi.fn(), '', { enterBounded: false })
 
-    /* A hover-only affordance is invisible on a touch viewport, and this is now
-       the sole path to the bounded form. */
-    expect(screen.getByRole('button', { name: 'Watch a pull request instead' }))
-      .toHaveClass('underline')
+    expect(screen.getByRole('textbox', { name: 'Goal description' })).toBeInTheDocument()
+    act(() => {
+      fireEvent.pointerDown(screen.getByRole('button', { name: 'Add a wake-up' }), { button: 0, ctrlKey: false, pointerType: 'mouse' })
+    })
+    expect(screen.getAllByRole('menuitem')).toHaveLength(1)
+    expect(screen.getByRole('menuitem', { name: 'Pull request watch' })).toBeInTheDocument()
   })
 
   it('shows the goal glyph on the trigger while nothing is armed', () => {
@@ -1817,7 +1828,7 @@ describe('SessionAutomationPopover', () => {
     renderPopover(activeLegacyLoop, vi.fn(), true, vi.fn(), '', { enterBounded: false })
 
     expect(screen.getByRole('textbox', { name: 'Goal description' })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Watch a pull request instead' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Add a wake-up' })).not.toBeInTheDocument()
   })
 
   /* THE JUDGE LINE, mounted the way the dashboard mounts it.

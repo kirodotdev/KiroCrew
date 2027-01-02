@@ -1,5 +1,6 @@
 # A Bot's chat draws the Background tasks bar, without links into the chat page's panel
 
+Summary: With the `kas_background_jobs` preview on, a Bot's chat on the Members page draws the Background tasks bar with each job's Stop, Stop all and Hide, without the links into the chat page's side panel or the wake-pause notice; supersedes the messages-only entry in that part.
 Decided by: Bolin Chen (@bolichen97), maintainer
 Date: 2026-12-21
 Supersedes: 2026-10-09-crewmate-chat-draws-messages-only.md (in part: the Background tasks bar)

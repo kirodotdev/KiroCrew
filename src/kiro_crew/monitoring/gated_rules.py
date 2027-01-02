@@ -32,7 +32,10 @@ LoopFields = Any
 #: ``first_seen_this_tick`` is the delta the core stamps for the judge. A digest
 #: carrying any of them would call every reading a change, and the comparison it
 #: exists for would never hold once.
-_PR_FACTS_TICK_KEYS = ("observed_at", "age_s", "first_seen_this_tick")
+#: ``failed_identities`` repeats ``checks.failed`` with what tells two same-named checks
+#: apart; a workflow GitHub could not name on one tick changes it with no check changing,
+#: and :func:`_newly_blocked` compares it on its own.
+_PR_FACTS_TICK_KEYS = ("observed_at", "age_s", "first_seen_this_tick", "failed_identities")
 
 
 #: Facts GitHub computes in the background, each with the value it reports until it has.
@@ -280,7 +283,8 @@ def _reading_blockers(facts: Any) -> tuple[list[str], bool]:
 
     ``((sorted failed-check identities), is_conflicting)``, read from the same typed
     facts the reading digest and the structured classifier read, so the delivered
-    basis and the live comparison cannot drift apart. A reading with no facts, or one
+    basis and the live comparison cannot drift apart. ``failed_identities``, present
+    when two checks could publish one name, is read in place of the names. A reading with no facts, or one
     whose shape is not the expected mapping, answers the EMPTY basis: an unreadable
     reading is no evidence of a blocker, which resolves toward not inventing a wake.
 
@@ -296,7 +300,7 @@ def _reading_blockers(facts: Any) -> tuple[list[str], bool]:
     failed: list[str] = []
     checks = facts.get("checks")
     if isinstance(checks, Mapping):
-        raw = checks.get("failed")
+        raw = facts.get("failed_identities") or checks.get("failed")
         if isinstance(raw, (list, tuple)):
             failed = sorted(item for item in raw if isinstance(item, str) and item)
     mergeability = str(facts.get("mergeability") or "").upper()
@@ -319,6 +323,40 @@ def _conflict_still_computing(facts: Any) -> bool:
     )
 
 
+#: ``probes.gh_pr._LANE_MARK``, spelled here so this module does not load the probe.
+_LANE_MARK = "|w"
+
+
+def _was_delivered(identity: str, seen: list[str]) -> bool:
+    """Whether *identity*, a failing check of this reading, is one of *seen*.
+
+    An Actions job is the same job when the digests of its name and its workflow are,
+    whatever its published name: that holds the workflow only while another run has the
+    job's name. When one side's workflow is unknown the job's name decides, so a lookup that
+    failed on one tick wakes nobody. A check delivered before jobs carried these digests
+    matches the name and the plain mark this job had then, which its identity still ends on.
+    """
+    if identity in seen:
+        return True
+    name, mark, digests = identity.partition(_LANE_MARK)
+    if not mark:
+        return False
+    digests, bar, plain_mark = digests.partition("|")
+    job, _, workflow = digests.partition("-")
+    before_digests = f"{name}{bar}{plain_mark}"
+    for delivered in seen:
+        _name, other_mark, other_digests = delivered.partition(_LANE_MARK)
+        if other_mark:
+            other_job, _, other_workflow = other_digests.partition("|")[0].partition("-")
+            if job == other_job and (
+                not workflow or not other_workflow or workflow == other_workflow
+            ):
+                return True
+        elif delivered == before_digests:
+            return True
+    return False
+
+
 def _newly_blocked(monitor: MonitorState) -> list[str]:
     """Blockers in the published reading that the last DELIVERED turn did not carry.
 
@@ -334,9 +372,11 @@ def _newly_blocked(monitor: MonitorState) -> list[str]:
     """
     facts = monitor.last_observation
     failed, conflicting = _reading_blockers(facts)
-    seen = set(monitor.delivered_failed_checks)
-    new = [identity for identity in failed if identity not in seen]
-    labels = [f"check failed: {identity}" for identity in new]
+    seen = monitor.delivered_failed_checks
+    new = [identity for identity in failed if not _was_delivered(identity, seen)]
+    if isinstance(facts, Mapping) and facts.get("failed_identities"):
+        new = [identity.partition("|")[0] for identity in new]
+    labels = [f"check failed: {name}" for name in new]
     if conflicting and not monitor.delivered_conflicting:
         labels.append("the branch now conflicts with its target")
     return labels
@@ -444,6 +484,8 @@ def _holds_short_reading(
       and delivers at once;
     * the hold has not reached its ceiling, so the unread half still gets a turn at
       the same bound the quiet floor gives every loop;
+    * it shows no blocker the last delivered turn did not carry: two checks that publish one
+      name can trade places with every digested fact the same;
     * no turn is already owed -- a judge wake an earlier verdict decided is delivered,
       never folded into a hold;
     * every target the loop's judge would read IS the watched pull request
@@ -454,6 +496,8 @@ def _holds_short_reading(
     if monitor.short_reading_held + 1 >= _SHORT_READING_HOLD_CEILING:
         return False
     if loop.judge_wake_pending or monitor.terminal_pending:
+        return False
+    if _newly_blocked(monitor):
         return False
     return (reads_only or _judge_reads_only_the_watched_pr)(loop, monitor)
 
@@ -612,3 +656,195 @@ def _stage_pr_reading(judge_pr_seen: Any, facts: dict[str, Any]) -> tuple[bool, 
     if settled:
         staged_baseline["settled"] = settled
     return unchanged, staged_baseline
+
+
+def _owed_turn(monitor: MonitorState, *, pushed: bool) -> str:
+    """The turn a gated watch owes before it observes again: ``"floor"``, ``"followup"``,
+    or ``""`` for none. Spends the follow-up credit it uses. *pushed* says a worker's
+    push brought this tick forward.
+    """
+    if monitor.floor_fire_pending:
+        # An owed floor delivery fires WITHOUT observing: the streak that earned it
+        # is already reset on disk, so a fresh probe would answer quiet and
+        # suppress the owed turn.
+        #
+        # AHEAD of the follow-up allowance: a refused floor fire leaves the
+        # allowance and this debt standing for ONE owed turn, so the debt consumes
+        # one allowance credit (decremented, not zeroed, to keep credits it did not
+        # create).
+        if monitor.followup_ticks > 0:
+            monitor.followup_ticks -= 1
+        return "floor"
+    # A wake buys the agent one more turn BEFORE any observation: a woken turn that
+    # has not pushed yet leaves the subject unchanged, and observing would starve it.
+    # One tick per wake, because an unbounded allowance disables gating where the
+    # completion signal never arrives. A work-ledger wake is granted none; its only
+    # allowance is the one a refused fire grants to retry its delivery.
+    if (
+        monitor.followup_ticks > 0
+        and not monitor.terminal_pending
+        and not monitor.terminal_delivered
+        and not pushed
+    ):
+        # NOT while a delivered terminal is unsettled: a credit a refused final fire
+        # left standing would fire a second final turn for a terminal that landed.
+        #
+        # NOT while a terminal turn is owed: the subject is finished, so there is no
+        # work to protect, and skipping the poll would jump over the clearing that
+        # drops the debt of a REOPENED pull request.
+        #
+        # NOT on a tick a worker's push brought forward: the allowance is owed on the
+        # loop's cadence, and a push right after a wake (a close after ``done``) would
+        # buy a turn without the ledger being read. It stays for the next tick.
+        monitor.followup_ticks -= 1
+        return "followup"
+    return ""
+
+
+#: Ticks the gate is bypassed for after each wake, so a woken agent gets a
+#: second turn to finish. One, because the cost is paid per wake and a second
+#: free turn buys progress the probe cannot observe; raising it multiplies the
+#: cost of every wake, and lowering it to zero reintroduces the stall.
+#:
+#: A work-ledger wake gets none: its next news is a worker's report, which pulls
+#: the loop forward by itself.
+_WAKE_FOLLOWUP_TICKS = 1
+
+
+def _record_delivered_revision(monitor: MonitorState) -> None:
+    """A turn landed: remember the work-ledger revision it was delivered at."""
+    if monitor.kind == probes.WORK_LEDGER:
+        monitor.ledger_delivered_revision = monitor.ledger_revision
+
+
+def _charge_delivered_turn(loop: LoopFields, now: float) -> None:
+    """A turn this watch fired landed: count it."""
+    loop.cycle_count += 1
+    loop.last_fire_ts = now
+
+
+def _discharge_judge_wake(loop: LoopFields) -> bool:
+    """A delivered turn discharges an owed judge wake. ``True`` when one was owed."""
+    if not loop.judge_wake_pending:
+        return False
+    # The owed judge wake landed, so the doubt it carried across the fire is
+    # discharged -- here and nowhere earlier, because a refused fire settles
+    # nothing and must leave the turn owed.
+    loop.judge_wake_pending = False
+    return True
+
+
+def _mark_terminal_delivered(monitor: MonitorState) -> bool:
+    """A delivered turn was the owed final one: mark it delivered. ``True`` when it was."""
+    if not monitor.terminal_pending:
+        return False
+    # Delivery and settlement are separate durable states, so the owed outcome moves
+    # into ``terminal_delivered`` for its settlement to read.
+    monitor.terminal_delivered = monitor.terminal_pending
+    monitor.terminal_pending = ""
+    return True
+
+
+def _settle_delivered_monitor(
+    loop: LoopFields,
+    monitor: MonitorState,
+    basis: _DeliveryBasis | None,
+    *,
+    claimed_wake: bool,
+    claimed_floor: bool,
+) -> bool:
+    """Charge a delivered turn on its watch: the wake it carried, the floor it paid and
+    the reading it was delivered on. ``True`` when it was a work-ledger watch's wake,
+    whose retry baseline the caller notes.
+    """
+    ledger_wake = False
+    if claimed_wake:
+        # The turn happened, so it is a wake, and only now does the agent own
+        # work the probe cannot see -- which is what the follow-up allowance
+        # protects. A refused fire never reaches here, so it is not charged.
+        monitor.wakes += 1
+        # Not for a work-ledger watch. Its next news is a worker's report, and that
+        # report pulls the loop forward by itself, so a free tick here only buys an
+        # idle turn. The gate re-delivers instead when this woken turn fails.
+        if monitor.kind != probes.WORK_LEDGER:
+            monitor.followup_ticks = _WAKE_FOLLOWUP_TICKS
+        else:
+            ledger_wake = True
+    if claimed_floor:
+        # The floor's turn happened. No follow-up allowance goes with it: the floor
+        # exists to break a silence, not to protect work the agent had already
+        # started, so there is nothing in progress for a bypassed tick to shield.
+        monitor.floor_ticks += 1
+        # And the durable debt is discharged HERE and nowhere earlier, because this
+        # is the one place the turn is known to have landed. A refused fire keeps it
+        # owed, and so does a process that never reaches this line.
+        monitor.floor_fire_pending = False
+    # A work-ledger watch remembers the revision this turn was delivered at, so
+    # a later quiet floor can tell whether the ledger moved since.
+    _record_delivered_revision(monitor)
+    # And a pull-request watch remembers the short reading this turn carried, if
+    # any, so a repeat of it can be held instead of delivering again.
+    _record_delivered_reading(loop, basis)
+    return ledger_wake
+
+
+#: Indeterminate settlement-only re-probes before a delivered terminal's tick goes
+#: back to ordinary observation. Three permits two later cadence retries (ten
+#: minutes at the default five-minute interval). Ordinary observation keeps the
+#: delivered marker, so a terminal it reads under the same classification settles
+#: without a second turn, while the IRQ kernel's six-failure blind backstop and a
+#: reopened subject reach the user as they would on any watch. A smaller bound is
+#: not cheaper: an ordinary tick that cannot read the subject reaches no verdict and
+#: spends a turn, so at one, an outage that outlasts the first re-probe costs a turn
+#: on a watch whose final turn has already landed.
+_DELIVERED_REPROBE_UNKNOWN_LIMIT = 3
+
+
+def _terminal_classification(observation: Any) -> str:
+    """``"success"`` for a merged pull request, ``"blocked"`` for one closed unmerged."""
+    return "success" if observation.merged else "blocked"
+
+
+def _delivered_terminal_reread(expected: str, observation: Any) -> str:
+    """What a fresh pull-request reading says of a delivered terminal *expected*:
+    ``"holds"`` (the same ending, so it settles), ``"gone"`` (reopened, or ended under
+    the other classification, so the marker is dropped) or ``"unknown"`` (nothing read).
+
+    Matching the classification matters as much as matching terminality: a pull request
+    can be closed, reopened and merged inside one turn, and accepting any terminal would
+    settle the merge under the stale ``blocked`` marker.
+    """
+    if observation is None or not observation.reached:
+        return "unknown"
+    if not observation.is_terminal:
+        return "gone"
+    return "holds" if _terminal_classification(observation) == expected else "gone"
+
+
+def _reads_still_open(observation: Any, *, fallback: bool) -> bool:
+    """Whether a tick's reading is a trustworthy still-open one, which alone clears a
+    stale terminal debt or delivered marker.
+
+    Both signals must agree: the reading reached the subject, and the kernel reached a
+    verdict about it (*fallback* says it did not). A reading that did not reach the
+    subject proves nothing, and clearing on it would lose the terminal news for good.
+    The caller has already taken a terminal reading's own branch.
+    """
+    return observation is not None and observation.reached and not fallback
+
+
+#: Why a gated watch on MCP events refuses a session target.
+SESSION_TARGET_REFUSAL = (
+    "a watch on MCP events reads only its pull request, and the message or the judge "
+    "brief names a session too. Call it without deliver to watch both."
+)
+
+
+def names_a_session(message: str, judge: Mapping[str, Any] | None) -> bool:
+    """Whether the judge would read a session for *message* and *judge*. A gated watch on
+    MCP events reads only its pull request, so such a target would count unread, and
+    wake, on every tick."""
+    from kiro_crew import autonudge_judge
+
+    targets = autonudge_judge.parse_targets(judge or {}, message)
+    return any(autonudge_judge.is_session_target(target) for target in targets)

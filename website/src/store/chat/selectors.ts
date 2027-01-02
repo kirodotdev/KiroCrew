@@ -3,7 +3,8 @@
  *  Continue / Resume predicates that mirror the backend's `_is_interrupted` /
  *  `is_turn_interrupted`. */
 import type { RootState } from '../index'
-import type { ChatMessage, ChatSlot, PendingApproval, ToolActivity } from '../../types'
+import type { ApprovalTarget, ChatMessage, ChatSlot, PendingApproval, ToolActivity } from '../../types'
+import { permissionRowTarget, sameApprovalTarget } from '../../types/approvalTarget'
 import { slotIsRemoteBound } from '../dashboardSlice'
 import { isSystemNoticeKind } from '../../lib/systemNotice'
 import { isStopEvent } from '../../lib/stopEvent'
@@ -97,13 +98,20 @@ export const selectSlotToolLog = (state: RootState, slot: string | null): ToolAc
 export const selectSlotPendingApproval = (state: RootState, slot: string | null): ChatMessage | null =>
   openApprovals(state, slot).first
 
+/** The open approval card of `slot` that is *target*'s own, wherever it stands among the open ones. */
+export const selectSlotApprovalOf = (state: RootState, slot: string, target: ApprovalTarget): ChatMessage | null => {
+  const { open } = openApprovals(state, slot)
+  return open.find(m => sameApprovalTarget(permissionRowTarget(m.meta as Record<string, unknown> | undefined, slot), target)) ?? null
+}
+
 /** How many approval cards of `slot` wait, the shown one included. */
 export const selectSlotOpenApprovalCount = (state: RootState, slot: string | null): number =>
   openApprovals(state, slot).total
 
-const NO_OPEN_APPROVALS: { first: ChatMessage | null; total: number } = { first: null, total: 0 }
+interface OpenApprovals { first: ChatMessage | null; total: number; open: readonly ChatMessage[] }
+const NO_OPEN_APPROVALS: OpenApprovals = { first: null, total: 0, open: [] }
 
-function openApprovals(state: RootState, slot: string | null): { first: ChatMessage | null; total: number } {
+function openApprovals(state: RootState, slot: string | null): OpenApprovals {
   const msgs = slot ? selectSlotMessages(state, slot) : state.chat.messages
   // Find the last NON-steer user message — steered messages don't start a new
   // turn, so they must not hide a pending approval bar (#1667). Nor does a send
@@ -129,7 +137,7 @@ function openApprovals(state: RootState, slot: string | null): { first: ChatMess
   // `above` is the oldest of the chat's own cards. Its age against a coordinator
   // card is not known, so a coordinator card already first keeps its place.
   const first = above && !(open[0] && isPendingCoordinatorApproval(open[0])) ? above : open[0]
-  return { first, total }
+  return { first, total, open: above ? [above, ...open] : open }
 }
 
 const NO_ROWS: ChatSlot[] = []
@@ -208,6 +216,7 @@ const TURN_INJECT_DISPATCHED: Readonly<Record<InjectKind, boolean>> = {
   heartbeat: true,
   subagent_health: true,
   terminal_run: true,
+  card_result: true,
   approval_answered: true,
   webhook: true,
 }
@@ -449,6 +458,9 @@ const lastTurnInterrupted = (msgs: readonly ChatMessage[]): boolean => {
     // Stop: Resume would send it to the same refused model again. Mirrors
     // `is_model_unavailable_row` in state_parts/transcript_rows.py.
     if (isModelUnavailable(m) && !sawLaterOpener) return false
+    // A decision card's news is an error row (a Bot's chat draws no
+    // notice row), but no turn ended in it. Mirrors `is_turn_interrupted`.
+    if (m.role === 'error' && m.meta?.notice === 'decision_card_save_failed') continue
     if (m.role === 'error') { sawTrailingError = true; continue }
     // An inject row that DISPATCHED a turn (a queued continuation, a recovery,
     // a synthesis, a cron prompt) opens it exactly as a user row does, so one
@@ -521,13 +533,13 @@ const WAKE_INJECT_KINDS: ReadonlySet<unknown> = new Set<InjectKind>(['cron', 'we
 const RESUME_INJECT_KINDS: ReadonlySet<unknown> = new Set<InjectKind>(['recovery', 'user_replay'])
 
 /** Whether `m` opened a turn no person asked for: a wake-up the chat set for itself
- *  (its inbox ids begin with `sch_` or `schq_`) or a program's message. */
+ *  (its inbox ids begin with `sch_`, `schq_` or `schp_`) or a program's message. */
 const isWakeRow = (m: ChatMessage): boolean => {
   const meta = m.meta as { injectKind?: unknown; inboxDeliveryId?: unknown } | undefined
   if (!m.content) return false
   if (m.role === 'inject') return WAKE_INJECT_KINDS.has(meta?.injectKind)
   const ids = [meta?.inboxDeliveryId].flat()
-  return m.role === 'user' && ids.every(id => typeof id === 'string' && /^schq?_/.test(id))
+  return m.role === 'user' && ids.every(id => typeof id === 'string' && /^sch[qp]?_/.test(id))
 }
 
 /** Whether only wake-ups followed a turn that a restart cut: that turn still waits for

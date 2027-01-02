@@ -66,7 +66,6 @@ import contextvars
 import dataclasses
 import functools
 import logging
-import os
 import subprocess
 import threading
 import time
@@ -87,8 +86,8 @@ logger = logging.getLogger("kiro_crew.vector_memory")
 START_CHILDREN = 2
 #: Most children one store's pool grows to.
 CEILING = recall_pool.MAX_POOL_PROCESSES
-#: Most recall children on the whole machine, across every store: half the cores a
-#: cgroup ``cpu.max`` quota allows, at most 8. ``None`` sizes it from the host
+#: Most recall children on the whole machine, across every store: the cores this
+#: process may use (affinity, capped by a cgroup ``cpu.max`` quota), at most 8. ``None`` sizes it from the host
 #: on each spawn (:func:`_max_children`), so a recall child that imports this module
 #: reads no cgroup. Each spawn also needs :data:`CHILD_MAX_RSS_MB` free.
 MAX_CHILDREN: int | None = None
@@ -135,13 +134,23 @@ _now = time.monotonic
 
 
 def _max_children() -> int:
-    """:data:`MAX_CHILDREN`, or half the quota-capped cores, at most 8, when unset."""
+    """:data:`MAX_CHILDREN`, or the cores this process may use, at most 8, when unset.
+
+    The cores are the affinity count (``taskset``, a cpuset) capped by a cgroup
+    quota. One child per core: a warm child's job is about 110 ms of one core, and
+    on four cores four children cut the p95 at 20 callers by a third against two,
+    while eight gain little more. A warm child holds about 160 MB. An unknown core
+    count answers 1.
+    """
     if MAX_CHILDREN is not None:
         return MAX_CHILDREN
+    from kiro_crew.cpu_affinity import affinity_cpu_count
     from kiro_crew.session_start_sizing import quota_capped_cpus
 
-    cores = quota_capped_cpus(os.cpu_count()) or 2
-    return max(1, min(recall_pool.MAX_POOL_PROCESSES, cores // 2))
+    cores = quota_capped_cpus(affinity_cpu_count())
+    if not cores:
+        return 1
+    return max(1, min(recall_pool.MAX_POOL_PROCESSES, cores))
 
 
 class _Budget:
@@ -685,6 +694,13 @@ def _space_stale(tier: Any) -> bool:
         return True
 
 
+def _managed(tier: Any) -> bool:
+    """The store embeds with the gateway's managed embedder, whose cache keeps a vector."""
+    from kiro_crew import embeddings
+
+    return tier.embed_fn is not None and tier.embed_fn is embeddings.make_sync_embed_fn()
+
+
 def _restate_operating_point(tier: Any, result: dict) -> None:
     """Describe the gateway's embedder in ``retrieval.operating_point``.
 
@@ -737,9 +753,10 @@ def in_child(
     context, which :func:`answer` sets to the attempt's (it computes no deadline of
     its own). A job, once sent, runs to its end however late: the caller stops
     waiting at that deadline, and this thread still reads the child's last frame,
-    so no healthy child is stopped for the caller's lack of time.
+    so no healthy child is stopped for the caller's lack of time. The query embed,
+    made before the wait for a child, spends the same deadline.
     """
-    from kiro_crew.embeddings import embedding_work
+    from kiro_crew.embeddings import PRIORITY_INTERACTIVE, embedding_work
 
     attempt = embedding_work.get()
 
@@ -752,6 +769,16 @@ def in_child(
     pool = pool_for(tier, store_name)
     if pool is None or _space_stale(tier):
         return None
+    live = pool.counts()
+    if query.strip() and cap > 0 and _managed(tier) and live["idle"] + live["busy"]:
+        # Embed before taking a seat, so a child is held for its search only. The
+        # vector stays in the managed embedder's cache, which answers the child's
+        # request for the same query. A pool with no child sends the call to the
+        # gateway, which embeds it there, so none is made here.
+        tier._try_embed(query, PRIORITY_INTERACTIVE, query=True)
+        if left() < MIN_JOB_SECS or (attempt is not None and attempt.expired()):
+            return None  # the embed took the time: no seat is taken
+
     child = pool.acquire(max(0.0, min(WAIT_FOR_CHILD_SECS, left() - MIN_JOB_SECS)))
     if child is None:
         return None

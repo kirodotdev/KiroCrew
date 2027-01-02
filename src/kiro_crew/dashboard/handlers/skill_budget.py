@@ -375,7 +375,7 @@ async def api_skills_budget(request: web.Request) -> web.Response:
 
     Offloads the blocking filesystem work (path resolution for alias folding,
     frontmatter reads, the index render) to the discovery executor, same as
-    GET /api/skills.
+    GET /api/prompts.
     """
     state: DashboardState = request.app["state"]
     skills = _get_skills(state)

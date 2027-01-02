@@ -42,9 +42,8 @@ watchdog kills a tool call silent for 600 s; each slice pings the session
 keepalive. ``/api/browser/handback`` itself waits at most ``HANDBACK_WAIT_S`` on
 the hub's release signal.
 
-The URL gate (public http(s) only, plus the operator's listed loopback origins)
-and the ``capabilities.browse`` governance check run in the shim BEFORE the
-post, and again in :func:`run_browser_op`, the one door every browser op goes
+The URL gate (``url_gate``) and the ``capabilities.browse`` check run in the shim
+BEFORE the post, and again in :func:`run_browser_op`, the one door every browser op goes
 through (this route and an app's ``PagePort``): the requested address is
 refused there before the browser starts, so a caller inside the gateway cannot
 skip it. The route asks ``capabilities.browse`` again itself, fail-closed (403
@@ -126,7 +125,6 @@ from kiro_crew.browser_harness.live_hub import (
     LiveHub,
     get_live_hub,
 )
-from kiro_crew.browser_harness.recording import clean_url_cut
 from kiro_crew.browser_harness.relay import CdpError, RelayClosed
 from kiro_crew.browser_harness.supervisor import (
     IPC_LEAF,
@@ -136,12 +134,24 @@ from kiro_crew.browser_harness.supervisor import (
 )
 from kiro_crew.browser_harness.upload_copy import COPY_ARG
 from kiro_crew.config.paths import config_dir
+from kiro_crew.dashboard import browser_continue
 from kiro_crew.dashboard.handlers import browser_windows
 from kiro_crew.dashboard.handlers.browser_op_pin import other_contexts, pin_to_judged_browser
 from kiro_crew.dashboard.handlers.browser_own_origins import _own_origins
 from kiro_crew.dashboard.handlers.browser_policy import browse_refusal
+from kiro_crew.dashboard.handlers.browser_session_app import child_apps as _child_apps
+from kiro_crew.dashboard.handlers.browser_session_app import prefix_app
 from kiro_crew.dashboard.handlers.browser_session_key import session_key_refusal
+from kiro_crew.dashboard.handlers.browser_tab_move import (  # noqa: F401 -- re-exported
+    _PAGE_TARGETED_OPS,
+    _TAB_MOVE_HINTS,
+    POPUP_TITLE_CAP,
+    POPUP_URL_CAP,
+    _refused_for_tab_move,
+    _with_tab_move,
+)
 from kiro_crew.dashboard.handlers.governance_reads import read_permitted
+from kiro_crew.dashboard.named_addresses import chat_origins, how_to_open
 from kiro_crew.dashboard.state import _normalize_slot_key
 
 logger = logging.getLogger(__name__)
@@ -525,9 +535,8 @@ def committed_url_allowed(url: str, own_origins: Iterable[str] = ()) -> bool:
     The predicate the shim applies to the requested URL (``browser_harness.url_gate``),
     with the operator's loopback allowlist read fresh and the gateway's own port
     refused, plus what only the gateway knows: *own_origins*, the origins it trusts
-    as itself (:func:`_own_origins`), so this dashboard is refused under those names
-    too. Fail-CLOSED: a config read failure admits only public targets, an unknown
-    port admits no local one.
+    as itself, refused too, and the ones the owner named in this chat (``chat_origins``).
+    Fail-CLOSED: a config read failure admits only public targets, an unknown port no local one.
     """
     allowed, port = _local_origins_and_port()
     try:
@@ -644,7 +653,9 @@ async def session_sites(request: web.Request, key: str, *aliases: str) -> tuple[
     return await slot_sites(_request_state(request), key, *aliases)
 
 
-async def slot_sites(state: Any, key: str, *aliases: str) -> tuple[str, ...]:
+async def slot_sites(
+    state: Any, key: str, *aliases: str, app: str | None = None
+) -> tuple[str, ...]:
     """The approved ``browserSites`` of the app that owns slot *key*; empty for any other.
 
     The tool gate approves such a session's ``browser`` calls without a card
@@ -653,9 +664,10 @@ async def slot_sites(state: Any, key: str, *aliases: str) -> tuple[str, ...]:
     next op. A slot the gate approved a call for in this process (*key* or one of
     *aliases*, the caller's own spelling) stays held once its sites are gone:
     :data:`browser_sites.NO_PAGES`, which admits no page, so a call approved before
-    the revoke never runs unconfined.
+    the revoke never runs unconfined. *app* names the owner when the caller resolved
+    it already (a session under the app's prefix that is no slot).
     """
-    app = slot_app(state, key)
+    app = slot_app(state, key) if app is None else app
     sites = await asyncio.to_thread(app_browser_sites, app) if app else ()
     if not sites and browser_sites.session_was_granted(
         key, *(a.removeprefix("dashboard:") for a in aliases)
@@ -751,7 +763,9 @@ def _open_turn(hub: LiveHub, key: str) -> None:
         hub.turn_started(key, uuid.uuid4().hex)
 
 
-async def _bind_target(hub: LiveHub, key: str, supervisor: Any, call: Any = None) -> str:
+async def _bind_target(
+    hub: LiveHub, key: str, supervisor: Any, call: Any = None, *, read_only: bool = False
+) -> str:
     """Make THIS session's own tab its window's current tab before an op runs.
 
     Each chat's window has its own daemon owner (``browser_harness.windows``), so a
@@ -772,6 +786,12 @@ async def _bind_target(hub: LiveHub, key: str, supervisor: Any, call: Any = None
     way the first op opens a new tab rather than keep one from the other side. An
     unreadable setting refuses the op (:class:`session_contexts.IsolationUnknown`).
 
+    A read-only app's session (*read_only*) always binds in a context of its own,
+    whatever the setting says, and that context is bare: marked on the relay before
+    any await, so no seed and no credential refresh fills it, set up once with
+    downloads denied and dialogs dismissed (``session_contexts.prepare_bare``), and its
+    tabs and storage discarded at the start of each new card turn.
+
     The context and its seed live on one relay, and a helper call restarts a dead
     daemon onto a fresh relay (``supervisor.call`` goes through ``ensure()``), on
     which neither exists: the tab would then open in the shared default context with
@@ -782,14 +802,27 @@ async def _bind_target(hub: LiveHub, key: str, supervisor: Any, call: Any = None
     (``BrowserRestarted``).
     """
     call = browser_windows.window_call(supervisor, key, hub) if call is None else call
-    if not session_contexts.per_session():
+    if not read_only and not session_contexts.per_session():
+        relay = getattr(supervisor, "relay", None)
+        if relay is not None and relay.session_context(key) in relay.bare_contexts:
+            await relay.dispose_session_context(key, require_success=True)
         hub.bind_context(key, "")
         return await _bind(hub, key, supervisor, call, context="")
     relay = (await supervisor.ensure()).relay
+    turn = str(getattr(hub.get(key), "turn_id", "") or "") if read_only else ""
+    if old := relay.session_context(key):
+        was_bare = old in relay.bare_contexts
+        if was_bare != read_only or (read_only and turn and relay.bare_contexts[old] != turn):
+            await relay.dispose_session_context(key, require_success=True)
     context, fresh_context = await relay.ensure_session_context(key)
+    if read_only and fresh_context:
+        # No await since the context was named: a refresh cannot fill it first.
+        relay.bare_contexts[context] = turn
     hub.bind_context(key, context, relay)
     try:
         if fresh_context:
+            if read_only:
+                await session_contexts.prepare_bare(relay, context)
             await supervisor.seed_context(relay, context)
         return await _bind(hub, key, supervisor, call, context=context)
     except BaseException:
@@ -885,11 +918,6 @@ def _live_opener(hub: LiveHub, key: str, relay: Any, target: str, ledgered: set[
     return ""
 
 
-#: Longest popup ``url`` and ``title`` an answer carries (the live hub's caps).
-POPUP_URL_CAP = 2048
-POPUP_TITLE_CAP = 300
-
-
 async def follow_popup(
     hub: LiveHub,
     key: str,
@@ -927,7 +955,8 @@ async def follow_popup(
         hub.note_tab_moved(key, {"popup": view})
         return view
     url = str(tab.get("url") or "") if isinstance(tab, dict) else ""
-    if url and url_allowed(url):
+    allowed = await asyncio.to_thread(url_allowed, url)
+    if url and allowed:
         view["url"] = url[:POPUP_URL_CAP]
         view["title"] = str(tab.get("title") or "")[:POPUP_TITLE_CAP]
     hub.note_tab_moved(key, {"popup": view})
@@ -992,96 +1021,6 @@ async def _popup_closed_under_op(
             "finished sign-in); ops now run on the tab that opened it. Snapshot it.",
         },
     }
-
-
-#: Ops that act on an element or a point of the current page. A ref or a coordinate
-#: is per document (``e1`` exists on every page), so after the bind moved the chat
-#: onto a different page such an op would hit an unrelated element.
-_PAGE_TARGETED_OPS = frozenset(
-    {
-        "click",
-        "drag",
-        "scroll",
-        "type",
-        "fill",
-        "paste",
-        "press_key",
-        "dispatch_key",
-        "hover",
-        "select_option",
-        "upload",
-        "dialog",
-        "reflex",
-    }
-)
-
-
-#: What each kind of unreported tab move tells the agent.
-_TAB_MOVE_HINTS = {
-    "popup": "a popup window opened and is now the current tab; snapshot it. "
-    "When it closes, ops return to the tab that opened it.",
-    "popup_closed": "the popup window closed; ops now run on the tab that opened it. "
-    "Snapshot it.",
-}
-
-
-def _refused_for_tab_move(
-    hub: LiveHub, key: str, op: str, args: dict[str, Any], *, app: bool = False
-) -> dict[str, Any] | None:
-    """The refusal for a page-targeted op while a tab move is unreported, or ``None``.
-
-    The ref or point the agent sent was read off the page it was on before a popup
-    moved its tab, so it would land on an unrelated element. Ops that do not point
-    into the page (``navigate``, ``snapshot``, unscoped ``read``, ...) run. The Bot
-    and the slot's *app* each have their own pending move, so each is told once and
-    telling one never lifts the other's refusal.
-    """
-    pending = hub.pending_app_tab_move(key) if app else hub.pending_tab_move(key)
-    page_targeted = op in _PAGE_TARGETED_OPS or (op == "read" and args.get("ref") is not None)
-    if not page_targeted or not pending:
-        return None
-    if "popup" in pending:
-        return harness_ops.refusal(
-            "popup_opened",
-            "a popup window opened and is now the current tab; snapshot it before acting",
-        )
-    return harness_ops.refusal(
-        "popup_closed",
-        "the popup closed and ops now run on the tab that opened it; snapshot it before acting",
-    )
-
-
-def _with_tab_move(
-    hub: LiveHub, key: str, answer: Any, *, take: bool = True, html: bool = False
-) -> Any:
-    """Report the unreported tab move on *answer*, success or refusal alike.
-
-    Taking it clears it, so the agent is told exactly once. A non-answer (the
-    person holds the browser, or a claim cut the op short) leaves it pending. With
-    *take* false (an app's op) the app's own pending move is reported and cleared,
-    and the Bot's stays pending, since its next ref would otherwise land on the page
-    it left; the Bot taking its own leaves the app's in place the same way. With
-    *html* (an html ``read``) a notice drops its ``title``, which is page text, and
-    its ``url`` is cut by :func:`~kiro_crew.browser_harness.recording.clean_url_cut`,
-    or dropped at :data:`POPUP_URL_CAP`, where the cut may end inside its user part.
-    """
-    if not isinstance(answer, dict) or answer.get("code") == DENIED_CODE:
-        # A governance deny is shown as fixed text, so the move waits for the next answer.
-        return answer
-    notice = hub.take_tab_move(key) if take else hub.take_app_tab_move(key)
-    if not notice:
-        return answer
-    out = dict(answer)
-    for kind, view in notice.items():
-        if html:
-            view = {
-                k: clean_url_cut(v) if k == "url" else v
-                for k, v in view.items()
-                if k != "title" and (k != "url" or len(v) < POPUP_URL_CAP)
-            }
-        if kind not in out:
-            out[kind] = {**view, "hint": _TAB_MOVE_HINTS[kind]}
-    return out
 
 
 async def follow_current_tab(
@@ -1260,15 +1199,16 @@ class GatewayCaller:
 
 
 def _request_state(request: web.Request) -> Any:
-    return request.app.get("state") if hasattr(request.app, "get") else None
+    app: Any = getattr(request, "app", None)  # a GatewayCaller has none
+    return app.get("state") if hasattr(app, "get") else None
 
 
 #: Refused before the op reaches the browser: the address it asked to open is not
 #: one the navigate gate admits (:func:`committed_url_allowed`).
 URL_BLOCKED_TEXT = (
     "the browser only opens public http(s) pages other than this dashboard, plus the "
-    "local origins the user listed under Settings -> Browser -> Local preview "
-    "origins (exact host:port, such as localhost:5173 or myapp.test:80); this "
+    "local origins the user listed under Settings -> Browser -> More -> Local "
+    "addresses (exact host:port, such as localhost:5173 or myapp.test:80); this "
     "address is refused"
 )
 
@@ -1333,21 +1273,58 @@ async def run_browser_op(
     if bool(agents) and await asyncio.to_thread(agents_deny_browse, session_key, agents):
         _audit(request, "denied", DENIED_CODE)
         return {"error": DENIED_TEXT, "code": DENIED_CODE}, 403
+    key = live_session_key(session_key)
+    # A read-only app's session runs read ops only, whoever approved the call: before
+    # the card, the hold and the browser start, so no answer and no caller lifts it.
+    owner_app = slot_app(state, key) or await asyncio.to_thread(prefix_app, state, key, session_key)
+    mode = (
+        await asyncio.to_thread(browser_sites.app_browser_mode, owner_app) if owner_app else "act"
+    )
+    if mode == "unknown":
+        _audit(request, "denied", browser_sites.READ_ONLY_CODE)
+        return (
+            harness_ops.refusal(
+                browser_sites.READ_ONLY_CODE, "The app's browser mode could not be read; try again."
+            ),
+            200,
+        )
+    read_only = mode == "read_only"
+    if owner_app:
+        # Before the turn opens, so the card's first event already hides the take-over.
+        get_live_hub().set_read_only(key, read_only)
+    children = _child_apps(state, session_key)
+    for app in children:
+        if await asyncio.to_thread(browser_sites.app_browser_read_only, app):
+            _audit(request, "denied", browser_sites.READ_ONLY_CODE)
+            return (
+                harness_ops.refusal(
+                    browser_sites.READ_ONLY_CODE, "This app's subagents have no browser."
+                ),
+                200,
+            )
+    if read_only and not browser_sites.read_only_op_allowed(
+        op, args, app_op=isinstance(request, GatewayCaller)
+    ):
+        _audit(request, "denied", browser_sites.READ_ONLY_CODE)
+        return harness_ops.refusal(browser_sites.READ_ONLY_CODE, browser_sites.READ_ONLY_TEXT), 200
     # The shim gates the requested address too, and answers sooner; this copy is the
     # one an in-gateway caller cannot skip. Without it a request to an internal
     # address leaves before the landing check (``_refuse_committed_url``) can refuse.
     _readable, wanted = browser_call_url({"op": op, "args": args})
-    own = _own_origins(request)
+    own = chat_origins(_own_origins(request), state, session_key)
     # Off the loop: the gate reads the operator's local-origins setting from disk.
     if isinstance(wanted, str) and (
         not await asyncio.to_thread(committed_url_allowed, wanted.strip(), own)
         or getattr(await check_listed_host(wanted.strip()), "inward", False)
     ):
         _audit(request, "denied", "url_blocked")
-        return harness_ops.refusal("url_blocked", URL_BLOCKED_TEXT), 200
+        port = (await asyncio.to_thread(_local_origins_and_port))[1]
+        how = how_to_open(wanted, own, state, session_key, port)
+        return harness_ops.refusal("url_blocked", URL_BLOCKED_TEXT + how), 200
     hub = get_live_hub()
-    key = live_session_key(session_key)
-    sites = await slot_sites(state, key, session_key)
+    sites = await slot_sites(state, key, session_key, app=owner_app)
+    if read_only and not sites:
+        sites = browser_sites.NO_PAGES
     off_site = _off_site_url(op, args, sites) if sites else None
     if off_site is not None:
         _audit(request, "denied", "site_not_allowed")
@@ -1368,6 +1345,7 @@ async def run_browser_op(
         # turn the Bot has open and never opens one, since nothing would end it,
         # and opening one would wipe what the person said for the Bot.
         _open_turn(hub, key)
+        browser_continue.began(state, key)
     try:
         supervisor = await _supervisor(hub, key)
     except BrowsingDenied:
@@ -1403,6 +1381,7 @@ async def run_browser_op(
             200,
         )
     ctx = build_context(key, supervisor, hub, caller_key=session_key, sites=sites, own_origins=own)
+    ctx.read_only_app = read_only
     # The optional decision-model hooks (``browser.step``), keyed by the caller's own
     # session key -- the identity the gate samples and governance binds on, not the
     # card's slot key. They ask the gate first and run the op exactly as written
@@ -1421,9 +1400,13 @@ async def run_browser_op(
 
     # An upload or js a person's act grant on this host covers runs with no card; the
     # host goes down to the op, which re-reads the bound tab before the op runs.
-    granted_host = (
-        "" if approval else browser_card_ask.site_grant_host(state, session_key, op, args, request)
-    )
+    if op == "upload" and (refused := await harness_ops.aim_upload(ctx, args)) is not None:
+        browser_host_trust.take_host_approval(key, op, args)  # this call ends here
+        _audit(request, "error", str(refused["code"]))
+        return refused, 200
+    await browser_card_ask.refresh_job_mode(state, session_key, op, approval)
+    site = (state, session_key, op, args, request, ctx.upload_frame)
+    granted_host = "" if approval else browser_card_ask.site_grant_host(*site)
     ctx.approved_host = granted_host if op in ("upload", "js") else ""
     ctx.upload_copy = copy if isinstance(copy, str) else ""
     # The caller as the tool gate names it: an agent- or app-bound profile narrows too.
@@ -1451,7 +1434,7 @@ async def run_browser_op(
         # bound tab against it first, an upload again after staging and a script again in
         # the page, so a tab that moved while the card waited or later gets nothing.
         granted_host = allowed_host
-        ctx.approved_host = allowed_host if op in ("upload", "js") else ""
+        ctx.carded_host = allowed_host
     if carded is None and op == "upload" and approval:
         if listed is None:
             carded = harness_ops.refusal("approval_mismatch", "that card listed no files")
@@ -1480,6 +1463,22 @@ async def run_browser_op(
         late = await _denied_after_op(request, session_key)
         if late is not None:
             return late, 200
+        # A retry resolves the site grants and browser context together in the new mode.
+        if owner_app and await asyncio.to_thread(browser_sites.app_browser_mode, owner_app) != mode:
+            _audit(request, "denied", browser_sites.READ_ONLY_CODE)
+            return (
+                harness_ops.refusal(
+                    browser_sites.READ_ONLY_CODE, "The app's browser mode changed; try again."
+                ),
+                200,
+            )
+        for app in children:
+            if await asyncio.to_thread(browser_sites.app_browser_read_only, app):
+                _audit(request, "denied", browser_sites.READ_ONLY_CODE)
+                return (
+                    harness_ops.refusal(browser_sites.READ_ONLY_CODE, browser_sites.READ_ONLY_TEXT),
+                    200,
+                )
         if op in _NAVIGATING_OPS:
             await _refresh_credentials(supervisor)
         # The per-session fence is shared with the person's Take over (LiveHub.claim):
@@ -1655,6 +1654,7 @@ async def api_browser_handback(request: web.Request) -> web.Response:
                 "hold_over": True,
                 "hold_timeout_s": HOLD_TIMEOUT_S,
                 "handed_back": said,
+                "continues": browser_continue.owe(_request_state(request), key),
             }
         )
     answer: dict[str, Any] = {"released": released, "hold_timeout_s": HOLD_TIMEOUT_S}
@@ -1764,7 +1764,7 @@ async def _bound_op(
         # decides the popups it may follow. Then a popup that opened after the last
         # op's answer is followed, so this op runs on it.
         try:
-            await _bind_target(hub, key, supervisor, ctx.helper)
+            await _bind_target(hub, key, supervisor, ctx.helper, read_only=ctx.read_only_app)
         except (BrowsingDenied, BrowserRestarted, session_contexts.IsolationUnknown):
             raise
         except Exception:
@@ -1772,10 +1772,10 @@ async def _bound_op(
             # stale): bind again, now onto its opener, and the op still runs.
             if not await _bound_popup_gone(hub, key, supervisor):
                 raise
-            await _bind_target(hub, key, supervisor, ctx.helper)
+            await _bind_target(hub, key, supervisor, ctx.helper, read_only=ctx.read_only_app)
         return await follow_popup(hub, key, supervisor, ctx.helper, ctx.url_allowed)
 
-    own = _own_origins(request)
+    own = chat_origins(_own_origins(request), _request_state(request), caller_key)
     bound = False
     try:
         await asyncio.wait_for(_bind(), timeout=OP_TIMEOUT_S)
@@ -1785,11 +1785,11 @@ async def _bound_op(
             # A claim landed during the bind; the op has not touched the page yet.
             # Its host-grant note stays for the same call the shim re-posts.
             return _HELD
-        # The call's own host-grant note, taken once whatever this op's answer, so
-        # a later identical call never inherits it.
-        noted_host = browser_host_trust.take_host_approval(key, op, args)
-        # An upload the route let through on an act grant is checked the same way.
-        noted_host = granted_host or noted_host
+        # The call's own host-grant note, taken once whatever this op's answer, so a later
+        # identical call never inherits it: after the answered card, before a site grant.
+        note = browser_host_trust.take_host_approval(key, op, args)
+        noted_host = ctx.carded_host or note or granted_host or None
+        ctx.approved_host = (noted_host or "") if op in ("upload", "js") else ""
         if op == "ask":
             # A quick ask binds to the card's own stream: make sure one runs on the
             # tab just bound, then put the ask on the card (it never runs ``run_op``).
@@ -1819,7 +1819,9 @@ async def _bound_op(
         if moved is not None:
             # The ref or point the agent sent belongs to the page it left.
             result = moved
-        elif off_host := await browser_host_trust.recheck(noted_host, op, args, ctx.helper):
+        elif off_host := await browser_host_trust.recheck(
+            noted_host, op, args, ctx.helper, ctx.upload_frame
+        ):
             # Approved for one host, but the tab is on another now (audited below).
             result = off_host
         else:
@@ -1855,7 +1857,7 @@ async def _bound_op(
                     return _INTERRUPTED
                 raise
             finally:
-                hub.op_finished(key)
+                browser_windows.op_ran(hub, key, op, getattr(supervisor, "relay", None))
             if (
                 counted is not None
                 and (granted_host or ctx.upload_strict)

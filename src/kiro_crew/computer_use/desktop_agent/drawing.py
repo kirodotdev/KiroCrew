@@ -1,25 +1,27 @@
-"""What the desktop agent has drawn on the screen: placing it, watching it, taking it down.
+"""What the desktop agent has drawn on the screen: placing it, keeping it right, ending it.
 
-One :class:`Drawings` per gateway, and one way onto the screen. :meth:`Drawings.draw` asks
-first whether the chat may draw. It has the drawing child (:mod:`..annotation`) measure the
-texts, and finds the app and its elements. Then it takes the turn, reads the screen once, judges
-by that one reading every mark that is there and every new one, and passes one gate straight
-into the send. While anything is shown, a watch reads and judges every :data:`WATCH_SECS`. The
-rule is the same (:func:`..drawing_screen_macos.why_not`), so a mark goes when its reason to be
-there does. What cannot be read, or not in time, is a no: from one read of the screen to the end
-of the next look there are :data:`LATE_SECS`, showing the scene included, or all goes. The child
-is told that end with every scene and every keep, and keeps it when this process is stalled.
+One :class:`Drawings` per gateway holds the marks of every desktop chat. :meth:`Drawings.draw`
+has the drawing child (:mod:`..annotation`) measure the texts, finds the app and its elements,
+reads the screen once, and places and judges each new item by that one reading
+(:func:`..drawing_screen_macos.why_not`).
 
-**What ends a drawing.** All that is shown is one scene with one end: a call that draws sets
-it anew for everything (:data:`..drawing_items.MAX_SECONDS` at most, by the child's own clock
-too). What ends it sooner, and what takes only the marks on a window away, is the table in
-``computer-use.md``, "Writing and drawing on the screen". A turn that ends as it should leaves
-the drawing: "look here" must outlive the reply that says it.
+**What ends a mark** is one of these, each logged with its reason: the time its call gave, if it
+gave one (kept by the child too), :meth:`Drawings.clear` of
+the chat that drew it, the person's Stop, Computer Use or Ask Kiro Crew turned off, its chat
+closed, its display gone, the end of the gateway. Nothing else does: no click, no action, no ask,
+no turn and no slow read.
 
-The ends may be called from any thread. Each raises one counter, which a call notes before its
-first wait (:meth:`Drawings.begin`); a clear is noted on the calls under way, for its own chat.
-The gate sends nothing for a call that is over by then, and a scene on its way is taken down
-again.
+**What hides it for a while.** A watch reads the screen every :data:`WATCH_SECS` while a mark is
+kept, and the child shows just what may be there now, where it belongs now: a mark on a window
+follows that window, and waits while the window is away or covered there. Nothing is shown beside a
+password field or a macOS prompt, nor while the screen cannot be read; the child sees to that
+itself when this process is stalled (:data:`..annotation_proc.STALE_SECS`). A child that ended or does
+not answer is started again. The table is in ``computer-use.md``, "Writing and drawing on the
+screen".
+
+An end is noted on the calls under way (:meth:`Drawings.begin`), and one it is for draws nothing.
+Neither does a call whose run was paused, stopped, over or followed by another one meanwhile: that
+is asked of new marks alone.
 
 :func:`shared` makes the one instance; the hooks below reach it only once it was made.
 """
@@ -28,10 +30,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
+import secrets
 import time
 import weakref
 from concurrent.futures import Future
-from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from functools import cache, partial
 from typing import Any, Callable, Final
@@ -39,27 +42,36 @@ from typing import Any, Callable, Final
 from kiro_crew.computer_use import drawing_items as di
 from kiro_crew.computer_use import drawing_screen_macos as ds
 from kiro_crew.computer_use import floors
-from kiro_crew.computer_use.annotation import DrawingChild
-from kiro_crew.computer_use.annotation_proc import LATE_SECS
+from kiro_crew.computer_use.annotation import DrawingChild, in_time
 from kiro_crew.computer_use.desktop_agent import hold
 from kiro_crew.platform import redact_via_context
 
 logger = logging.getLogger(__name__)
 
 WATCH_SECS: Final = 0.25
-#: How long a call waits for one reading of the screen.
+#: How long the watch waits after a child that could not be made to show the marks.
+RETRY_SECS: Final = 5.0
+#: How long one reading of the screen may take before it counts as unreadable.
 READ_SECS: Final = 2.0
 #: How long the app and its elements may take to find.
 AIM_SECS: Final = 15.0
 MAX_APP_CHARS: Final = 200
 #: What a row of a list, a table or an outline is.
 ROWS: Final = frozenset({"AXRow"})
-#: How long an acting call waits for the drawing to be gone.
-GONE_SECS: Final = 0.3
 
 FAILED: Final = "the drawing could not be shown"
 UNREADABLE: Final = "the screen could not be read, so nothing was drawn"
-OFF: Final = "Computer Use or Ask Kiro Crew is off"
+WHY_UNREADABLE: Final = "the screen cannot be read"
+#: Why one mark, or all, is not in sight, for the log.
+WHY_AWAY: Final = "its window is closed, minimized or on another desktop"
+WHY_LOST: Final = "its window's place cannot be read"
+WHY_OUTSIDE: Final = "its window no longer reaches that place, or lies on no display"
+WHY_CUT: Final = "its text does not fit whole on the display"
+WHY_UNSIGNED: Final = "there is no free place for its ghost"
+WHY_NO_DISPLAY: Final = "its display is not there"
+WHY_PROCESS: Final = "its process did not show it"
+WHY_FAULT: Final = "a look at the screen failed"
+WHY_LATE: Final = "Kiro Crew is very busy, and its last look at the screen is too old"
 NO_APP: Final = "name the app to draw on its window or an element"
 ELEMENT_MOVED: Final = (
     "that element moved, or cannot be told from another; call computer_get_state again, or "
@@ -69,9 +81,8 @@ NOT_IN_VIEW: Final = "that element is not in view; scroll it into view and read 
 UNSIGNED: Final = (
     "there is no free place beside it for the ghost that signs it; draw it larger or elsewhere"
 )
-TOUCHED: Final = "the person scrolled, clicked or typed meanwhile; look at the window again"
 OTHER_DESKTOP: Final = (
-    "that window is on another desktop, and a drawing shows only on the one the person has "
+    "that window is on another desktop, and a new drawing needs it on the one the person has "
     "on the screen. Read the window and tell the person in words, or ask them to switch to it"
 )
 OFF_SCREEN: Final = (
@@ -81,10 +92,15 @@ OFF_SCREEN: Final = (
 OTHER_WINDOW: Final = (
     "the last computer_get_state read another window of that app; call it again for this one"
 )
-STUCK: Final = "the drawing's process was killed but has not ended, so it may still be shown"
-ENDED: Final = (
-    "it was stopped or cleared, an action began, or the request ended, before it was drawn"
+ENDED: Final = "it was cleared, or its run was stopped, paused or replaced, before it was drawn"
+STUCK: Final = "the drawing's process was told to end and has not, so it may still be shown"
+#: What a call's answer says of its items' time. The agent tells the person no more than this.
+STAYS: Final = (
+    "until screen_clear, the person's Stop, Computer Use or Ask Kiro Crew turned off, or this chat "
+    "closed. An item on a display, not on a window, goes with that display, and all go when Kiro "
+    "Crew quits. Nothing else ends it"
 )
+STAYS_FOR: Final = "for {seconds} seconds, or if sooner "
 
 
 class DrawRefused(Exception):
@@ -98,33 +114,40 @@ class Request:
     items: tuple[Any, ...]
     app: str = ""
     display: int = 0
-    seconds: int = di.DEFAULT_SECONDS
+    #: ``None``: until somebody clears it.
+    seconds: "int | None" = None
 
 
 @dataclass(frozen=True)
 class Shown:
-    """One mark on the screen."""
+    """One mark that is kept, where it was placed."""
 
     id: str
     #: The call that drew it: one ghost signs each call's strokes on each display.
     call: int
     mark: di.Mark
+    #: The display it is on, and that display's id.
     display: di.Rect
+    display_id: int
     window: "ds.WindowAt | None"
+    chat: str = ""
+    until: float = 0.0
+    #: When its call began.
+    at: float = 0.0
+    #: Asked on a worker: why its chat may not draw any more, or ``""``.
+    why_off: Callable[[], str] = field(default=lambda: "", compare=False)
     #: The ghost that signs its call's strokes, when it stands by this one.
     sign: "di.Mark | None" = None
 
 
 @dataclass(eq=False)
 class Begun:
-    """A call under way: what it found as it began, and when, its chat once that is known, and
-    the chats that cleared since."""
+    """A call under way: the run it is of, and the chats whose drawings ended since it began
+    (``""``: every chat's)."""
 
-    ends: int
     run: int
-    at: float
-    session_key: str = ""
-    cleared: set[str] = field(default_factory=set)
+    at: float = 0.0
+    ended: set[str] = field(default_factory=set)
 
 
 @dataclass(frozen=True)
@@ -150,19 +173,20 @@ def read_request(body: "dict[str, Any]") -> Request:
     if not isinstance(app, str) or len(app) > MAX_APP_CHARS:
         raise DrawRefused("app is the name of an app")
     display = _whole(body, "display", 0, 0, 16)
-    seconds = _whole(body, "seconds", di.DEFAULT_SECONDS, 1, di.MAX_SECONDS)
+    seconds = _whole(body, "seconds", 1, 1) if "seconds" in body else None
     return Request(tuple(items), app.strip(), display, seconds)
 
 
-def _whole(body: "dict[str, Any]", key: str, default: int, low: int, high: int) -> int:
+def _whole(body: "dict[str, Any]", key: str, default: int, low: int, high: float = math.inf) -> int:
     value = body.get(key, default)
     if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
-        raise DrawRefused(f"{key} is a whole number from {max(low, 1)} to {high}")
+        most = "" if high == math.inf else f" to {high}"
+        raise DrawRefused(f"{key} is a whole number from {max(low, 1)}{most}")
     return value
 
 
 class Drawings:
-    """The marks on the screen, and the watch that takes them down."""
+    """The marks that are kept, and the watch that shows them where they belong."""
 
     def __init__(
         self,
@@ -175,28 +199,29 @@ class Drawings:
         self._read = read
         self._clock = clock
         self._calls = 0
+        #: Begins each item's id, so an id of an earlier gateway names nothing of this one's.
+        self._born = f"{secrets.token_hex(3)}."
         self._loop: "asyncio.AbstractEventLoop | None" = None
-        #: The watch of the scene that is shown, and that scene's own mark: each scene has one.
         self._watch: "asyncio.Task[None] | None" = None
-        self._scene: object = None
         self._ending: "Future[None] | None" = None
-        #: How often what is in the making was called off.
-        self._ends = 0
+        #: The calls under way; one that is over is forgotten with its request.
         self._begun: "weakref.WeakSet[Begun]" = weakref.WeakSet()
-        # Event loop only. One call draws at a time, and one change of what is shown; an end
-        # waits for neither.
+        # Event loop only. One call draws at a time, one change of what is shown, one reading.
         self._drawing = asyncio.Lock()
         self._turn = asyncio.Lock()
-        #: What is on the screen.
+        self._seeing = asyncio.Lock()
+        #: The reading that is under way, also when nobody waits for it any more.
+        self._reading: "asyncio.Future[Any] | None" = None
+        #: The marks that are kept, and the last reading; ``None`` when it failed.
         self.shown: tuple[Shown, ...] = ()
-        self._displays: tuple[Any, ...] = ()
-        #: When the scene ends, and when the screen was last read and allowed what is shown.
-        self._until = 0.0
-        self._read_at = 0.0
-        #: The desktop chat whose drawing is shown, and whether it may stay. Neither is kept
-        #: once nothing is shown.
-        self._owner = ""
-        self._allowed: Callable[[], bool] = lambda: False
+        self._screen: "ds.Screen | None" = None
+        #: What the child has, those of it that are in sight, and the marks it has had once.
+        self._sent: "tuple[Any, tuple[Shown, ...]]" = (None, ())
+        self._in_sight: tuple[Shown, ...] = ()
+        self._late = False
+        self._drawn: set[str] = set()
+        #: Which marks are hidden, and why, as the log last said.
+        self._hiding: dict[str, str] = {}
 
     # ── drawing ──
 
@@ -206,102 +231,91 @@ class Drawings:
         *,
         session_key: str,
         call: Begun,
-        allowed: Callable[[], bool],
+        why_off: Callable[[], str],
         refusal: Callable[[], "str | None"],
         near_pid: int = 0,
     ) -> "dict[str, Any]":
         """Draw *request* for the desktop chat *session_key*. Raises :class:`DrawRefused`.
 
-        *call* is :meth:`begin` from before the call's first wait. *allowed*, asked on a worker
-        thread before anything is read and with every read of the screen, says whether this
-        chat may still draw. *refusal* is the hold's answer to a new act of this run.
-        *near_pid* is the app the person asked about: without a display or an app in the
-        request, its display is drawn on.
+        *call* is :meth:`begin` from before the call's first wait. *why_off*, asked on a worker
+        thread before anything is read and with every read of the screen, says why this chat may
+        not draw. *refusal* is the hold's answer to a new act of this run. *near_pid* is the app
+        the person asked about: without a display or an app in the request, its display is drawn
+        on.
         """
-        call.session_key = session_key
         scrub = cache(redact_via_context)
-        self._loop = asyncio.get_running_loop()
-        if why := await _within(READ_SECS, lambda: refusal() if allowed() else OFF):
+        if why := await _within(READ_SECS, lambda: why_off() or refusal()):
             raise DrawRefused(why)
         texts = await _within(READ_SECS, partial(di.texts, request.items, scrub))
         async with self._drawing:
             try:
-                # Without the turn, so the watch goes on meanwhile.
-                await self._child.start()
+                await self._child_runs()
                 measured = await self._child.measure(texts)
                 if measured is None:
                     raise DrawRefused(FAILED)
                 aim = await _within(AIM_SECS, partial(_aim, request, session_key))
+                screen, off = await self._see({session_key: why_off})
                 async with self._turn:
-                    await self._child.start()
-                    if self.shown and not await self._child.keep(self._late_at()):
-                        self._forget()  # the child is a new one, or cleared itself
-                    try:
-                        screen = await _within(READ_SECS, partial(self._look, allowed))
-                    except DrawRefused:
-                        # Nor is there anything to say that what is shown may stay.
-                        await self._finish()
-                        raise
-                    # The gate: from here to the send nothing waits.
-                    if self._is_over(call):
+                    self._drop_ended(screen, off)
+                    run = hold.get_hold().snapshot()
+                    going = run.state == hold.RUN_RUNNING and run.generation == call.run
+                    if not going or call.ended & {"", session_key}:
                         raise DrawRefused(ENDED)
+                    if session_key in off:
+                        raise DrawRefused(off[session_key])
                     if screen is None:
-                        raise DrawRefused(OFF)
-                    mine = self.shown if session_key == self._owner else ()
-                    stay = self._stay(mine, screen)
+                        raise DrawRefused(UNREADABLE)
                     place = partial(_item, aim=aim, screen=screen, scrub=scrub, measured=measured)
-                    made, answer = self._placed(
-                        request, aim, screen, near_pid, len(stay), call.at, place
-                    )
-                    marks = _signed(stay + made, screen)
+                    made, answer = self._placed(request, aim, screen, near_pid, place)
+                    marks = _signed(made, screen)
                     _unsigned(answer, made, marks)
-                    if marks != mine:
-                        until = self._clock() + request.seconds if answer["drawn"] else self._until
-                        self._scene = object()  # so the watch of the old one has no say in it
-                        await self._put(marks, screen, until, partial(self._is_over, call))
-                        if self._is_over(call):
-                            await self._finish()
+                    ends = request.seconds
+                    # A number no clock can hold is no end either.
+                    until = math.inf if ends is None or ends > 1e15 else self._clock() + ends
+                    new = {s.id for s in marks}
+                    self.shown += tuple(
+                        replace(
+                            s, sign=None, chat=session_key, until=until, at=call.at, why_off=why_off
+                        )
+                        for s in marks
+                    )
+                    if marks:
+                        fine = await self._refresh(screen)
+                        if not new & {s.id for s in self.shown}:
                             raise DrawRefused(ENDED)
-                        if marks and not self.shown:
+                        if not fine:
+                            self._drop(FAILED, lambda s: s.id in new)
                             raise DrawRefused(FAILED)
-                        if marks:
-                            self._owner, self._allowed = session_key, allowed
+                    answer["on_screen"] = sum(s.chat == session_key for s in self._in_sight)
+                    if marks and (why := _hidden(screen, not self._late)):
+                        answer["hidden"] = f"{why}. It shows by itself once that is over"
                     return answer
             finally:
                 if not self.shown:
-                    await self._finish()
+                    await self._child_ends()
+                elif self._watch is None or self._watch.done():
+                    self._start_watch()
 
     def begin(self) -> Begun:
         """Note that a call begins, before its first wait."""
-        call = Begun(self._ends, hold.get_hold().snapshot().generation, self._clock())
+        self._loop = asyncio.get_running_loop()
+        call = Begun(hold.get_hold().snapshot().generation, self._clock())
         self._begun.add(call)
         return call
 
-    def _is_over(self, call: Begun) -> bool:
-        """Whether an end, a newer run or a clear of its own chat came since *call* began."""
-        now = self._ends, hold.get_hold().snapshot().generation
-        return now != (call.ends, call.run) or call.session_key in call.cleared
-
-    async def clear(self, session_key: str) -> int:
-        """Take down what the chat *session_key* has drawn, and what it has in the making: how
-        many items there were. Nothing of another chat's is touched. All of it is off the screen
-        when this returns; raises :class:`DrawRefused` when the child did not end."""
-        calls = list(self._begun)
-        for call in calls:
-            call.cleared.add(session_key)
+    async def clear(self, session_key: str, ids: "frozenset[str] | None" = None) -> int:
+        """End what the chat *session_key* has drawn, or of it only the items *ids*, and without
+        them also what it has in the making: how many items there were. Nothing of another chat's
+        is touched. All of it is off the screen when this returns; raises :class:`DrawRefused`
+        when the process that shows it did not end."""
+        if ids is None:
+            self._note_end(session_key)
+        went = await self._end(
+            "its chat cleared it", lambda s: s.chat == session_key and (ids is None or s.id in ids)
+        )
         if self._child.stuck:
-            await self._child.stop()
-            if self._child.stuck:
-                raise DrawRefused(STUCK)
-        if session_key not in (self._owner, *(call.session_key for call in calls)):
-            return 0
-        count = len(self.shown) if session_key == self._owner else 0
-        if count:
-            await self._finish()
-        async with self._turn:  # a scene on its way is gone when its call gives the turn back
-            if self._child.stuck:
-                raise DrawRefused(STUCK)
-            return count
+            raise DrawRefused(STUCK)
+        return went
 
     def _placed(
         self,
@@ -309,15 +323,13 @@ class Drawings:
         aim: "_Aim | None",
         screen: ds.Screen,
         near_pid: int,
-        there: int,
-        began: float,
         place: Callable[..., "tuple[di.Mark, ds.WindowAt | None, di.Rect]"],
     ) -> "tuple[tuple[Shown, ...], dict[str, Any]]":
         """Each item as a mark on its display, and the answer with what was cut or refused."""
         window = _window(aim, screen)
         display = _display(request, screen, window, near_pid)
         self._calls += 1
-        room = di.MAX_SHOWN - there
+        room = di.MAX_SHOWN - len(self.shown)
         shown: list[Shown] = []
         cut: list[dict[str, Any]] = []
         refused: list[dict[str, Any]] = []
@@ -325,22 +337,28 @@ class Drawings:
         for number, raw in enumerate(request.items, 1):
             try:
                 if len(shown) >= room:
-                    raise di.ItemRefused(f"{di.MAX_SHOWN} items are the most at once; clear first")
+                    raise di.ItemRefused(
+                        f"{di.MAX_SHOWN} items are the most at once, other chats' too; clear "
+                        "yours, or ask the person to press Stop, which clears every chat's"
+                    )
                 mark, on, where = place(raw, window=window, display=display)
-                if on is not None and screen.touched_at > began:
-                    raise di.ItemRefused(TOUCHED)
             except di.ItemRefused as exc:
                 refused.append({"item": number, "why": str(exc)})
                 continue
             if mark.cut:
                 cut.append({"item": number, "what": mark.cut})
+            at = screen.displays.index(where)
             if where != display:
-                elsewhere.append({"item": number, "display": screen.displays.index(where) + 1})
-            name = f"{self._calls}.{number}"
-            shown.append(Shown(name, self._calls, mark, where, on))
+                elsewhere.append({"item": number, "display": at + 1})
+            name = f"{self._born}{self._calls}.{number}"
+            shown.append(Shown(name, self._calls, mark, where, screen.ids[at], on))
         answer: dict[str, Any] = {
             "drawn": len(shown),
-            "seconds": request.seconds,
+            "stays": (
+                STAYS
+                if request.seconds is None
+                else STAYS_FOR.format(seconds=request.seconds) + STAYS
+            ),
             "display": screen.displays.index(display) + 1,
             "displays": [f"{int(d[2])} x {int(d[3])}" for d in screen.displays],
         }
@@ -349,181 +367,306 @@ class Drawings:
 
     # ── the child ──
 
-    async def _put(
-        self,
-        marks: tuple[Shown, ...],
-        screen: ds.Screen,
-        until: float,
-        over: Callable[[], bool] = lambda: False,
-    ) -> None:
-        """Show exactly *marks* until *until*, a scene of its own with its own watch, unless it
-        is *over* by the time it is sent. Nothing is left when not all are shown."""
-        self._read_at, count = screen.at, 0
-        scene = _scene(marks, screen.displays, until - self._clock(), self._late_at())
-        if marks:
-            with suppress(asyncio.TimeoutError, TimeoutError):
-                count = await asyncio.wait_for(self._child.show(scene, over), self._left())
-        if not count or count != len(scene["items"]):
-            await self._finish()
+    async def _child_runs(self) -> None:
+        if await self._child.start():
+            self._sent, self._in_sight = (None, ()), ()  # a new one shows nothing
+
+    async def _child_ends(self) -> None:
+        self._sent, self._in_sight = (None, ()), ()
+        if not await self._child.stop():
+            logger.warning("desktop agent drawing: its process was told to end and has not")
+
+    async def _refresh(self, screen: "ds.Screen | None") -> bool:
+        """Have the child show just what may be on *screen* now; the caller has the turn. A
+        child that does not is started again, once. Whether it is done."""
+        self._screen = screen
+        for _try in range(2):
+            if not self.shown and not self._drawing.locked():
+                await self._child_ends()
+                return True
+            if self._judged(screen)[0]:
+                await self._child_runs()
+            elif not self._child.running:
+                self._tell(self._judged(screen)[1])
+                return True  # with nothing to show, none is started
+            marks, hidden = self._judged(screen)
+            sent = (screen.displays if screen and marks else None, marks)
+            if sent == self._sent:
+                # Nothing changed, and the process must know that somebody looked.
+                if screen is None or not marks:
+                    self._tell(hidden)
+                    return True
+                if kept := await self._child.keep(screen.at):
+                    self._note(marks, hidden, kept[1])
+                    return True
+                await self._child_ends()
+                continue
+            displays, at = (screen.displays, screen.at) if screen else ((), 0.0)
+            scene = _scene(marks, displays, self._drawn, at)
+            has = await self._child.show(scene)
+            if has and has[0] == len(scene["items"]):
+                self._sent = sent
+                self._note(marks, hidden, has[1])
+                self._drawn = {s.id for s in self.shown} & (self._drawn | {s.id for s in marks})
+                return True
+            await self._child_ends()
+        self._tell(dict.fromkeys((s.id for s in self.shown), WHY_PROCESS))
+        return False
+
+    def _note(self, marks: tuple[Shown, ...], hidden: "dict[str, str]", seen: bool) -> None:
+        """Note which *marks* are in sight, and say which are *hidden* when that changed. With
+        *seen* false the process hides them all, on a reading that is too old."""
+        now = self._clock()
+        # One whose time ran out since the process took it down by itself.
+        self._in_sight = tuple(s for s in marks if seen and s.until > now)
+        self._late = not seen
+        self._tell(hidden if seen else {**hidden, **dict.fromkeys((s.id for s in marks), WHY_LATE)})
+
+    def _tell(self, hidden: "dict[str, str]", *, fault: bool = False) -> None:
+        """Log which marks are *hidden* and why, once for each change of that and not for each
+        look. At WARNING, so that the default log says why a drawing is not there."""
+        kept = {s.id for s in self.shown}
+        was = {name: why for name, why in self._hiding.items() if name in kept}
+        self._hiding = {name: why for name, why in hidden.items() if name in kept}
+        if self._hiding == was:
             return
-        self.shown, self._displays = marks, (screen.displays, screen.ids)
-        self._until, self._scene = until, object()
-        self._start_watch()
+        if self._hiding:
+            whys = sorted(set(self._hiding.values()))
+            logger.warning(
+                "desktop agent drawing: %d of %d items hidden: %s",
+                len(self._hiding),
+                len(kept),
+                "; ".join(whys),
+                exc_info=fault,
+            )
+        else:
+            logger.warning("desktop agent drawing: %d items in sight again", len(was))
 
-    def _late_at(self) -> float:
-        """Until when what is shown may stand on the last read of the screen."""
-        return self._read_at + LATE_SECS
-
-    def _left(self) -> float:
-        return max(0.0, self._late_at() - self._clock())
-
-    def _forget(self) -> None:
-        self.shown, self._owner, self._allowed, self._scene = (), "", lambda: False, None
-
-    async def _finish(self) -> None:
-        self._forget()
-        await self._child.stop()
+    def _judged(self, screen: "ds.Screen | None") -> "tuple[tuple[Shown, ...], dict[str, str]]":
+        """The kept marks that may be on *screen* now, each where it belongs now, and why each
+        other one may not, by its id."""
+        now = self._clock()
+        kept = [s for s in self.shown if s.until > now]
+        why = ds.hides_all(screen) if screen else WHY_UNREADABLE
+        if screen is None or why:
+            by = f" ({', '.join(screen.asking)})" if screen and why == ds.WHY_PROMPT else ""
+            return (), {s.id: f"{why}{by}" for s in kept}
+        hidden: dict[str, str] = {}
+        there: list[Shown] = []
+        for s in kept:
+            at = _there(s, screen)
+            if isinstance(at, str):
+                hidden[s.id] = at
+            elif ds.why_not(at.mark, at.window, screen):
+                hidden[s.id] = _why_hidden(at, screen)
+            else:
+                there.append(at)
+        marks = _signed(tuple(there), screen)
+        signed = {s.id for s in marks}
+        hidden |= {s.id: WHY_UNSIGNED for s in there if s.id not in signed}
+        return marks, hidden
 
     # ── the watch ──
 
     def _start_watch(self) -> None:
-        self._watch = asyncio.ensure_future(self._run_watch(self._scene))
+        self._watch = asyncio.ensure_future(self._run_watch())
 
-    async def _run_watch(self, scene: object) -> None:
-        while self._scene is scene:
-            # From one read to the next, however long the child took to answer.
-            await asyncio.sleep(max(0.0, self._read_at + WATCH_SECS - self._clock()))
-            if self._scene is scene:
-                await self.look_again()
-
-    async def look_again(self) -> None:
-        """One look of the watch. When it is not over in time (:meth:`_late_at`), for a slow read,
-        a call that has the turn or a child that does not answer, everything goes, unless
-        another scene is shown by then."""
-        scene = self._scene
-        try:
-            await asyncio.wait_for(self._look_once(scene), self._left())
-        except (asyncio.TimeoutError, TimeoutError):
-            logger.debug("a look at the screen took too long")
-            if self._scene is scene:
-                await self._finish()
-
-    async def _look_once(self, scene: object) -> None:
-        """Drop what may not be there now, and say so to the child."""
-        async with self._turn:
-            before = self.shown
-            left: tuple[Shown, ...] = ()
-            if self._scene is not scene or not before:
-                return
+    async def _run_watch(self) -> None:
+        wait = WATCH_SECS
+        while self.shown:
+            await asyncio.sleep(wait)
             try:
-                screen = await _within(READ_SECS, partial(self._look, self._allowed))
-                left = _signed(self._stay(before, screen), screen) if screen else ()
-            except DrawRefused:
-                logger.debug("the drawing may not stay", exc_info=True)
-            if self._scene is not scene:
-                return  # ended meanwhile
-            if not left:
-                await self._finish()
-            elif left != before:
-                await self._put(left, screen, self._until)
-            else:
-                self._read_at = screen.at
-                if not await self._child.keep(self._late_at()):
-                    await self._finish()
+                wait = WATCH_SECS if await self.look_again() else RETRY_SECS
+            except Exception:
+                # Nobody can say that it may be there, so it is hidden until the next look.
+                self._tell(dict.fromkeys((s.id for s in self.shown), WHY_FAULT), fault=True)
+                await self._child_ends()
 
-    def _look(self, allowed: Callable[[], bool]) -> "ds.Screen | None":
-        """BLOCKING. The screen now, or ``None`` when the chat may not draw any more."""
-        screen = self._read() if allowed() else None
-        return screen if allowed() else None
+    async def look_again(self) -> bool:
+        """One look of the watch. Whether the child shows what it should."""
+        screen, off = await self._see({})
+        async with self._turn:
+            self._drop_ended(screen, off)
+            return await self._refresh(screen)
 
-    def _stay(self, marks: tuple[Shown, ...], screen: ds.Screen) -> tuple[Shown, ...]:
-        """Which of the shown *marks* may stay on *screen*."""
-        if (screen.displays, screen.ids) != self._displays or self._clock() >= self._until:
-            return ()
-        return tuple(
-            s
-            for s in marks
-            if not ds.why_not(s.mark, s.window, screen)
-            and (s.sign is None or not ds.why_not(s.sign, s.window, screen))
-            and (s.window is None or screen.touched_at <= self._read_at)
-        )
+    def _drop_ended(self, screen: "ds.Screen | None", off: "dict[str, str]") -> None:
+        """Drop the marks whose end one reading (:meth:`_see`) or the clock tells of."""
+        now = self._clock()
+        self._drop("its time is over", lambda s: s.until <= now)
+        self._drop_off(off)
+        if screen is not None:
+            ids = screen.ids
+            self._drop(
+                "its display is gone", lambda s: s.window is None and s.display_id not in ids
+            )
 
-    # ── the ends, from any thread ──
+    def _drop_off(self, off: "dict[str, str]") -> None:
+        for chat, why in off.items():
+            self._drop(why, lambda s: s.chat == chat)
 
-    def end(self, reason: str) -> "Future[None] | None":
-        """Take everything down, and let nothing in the making be shown. What is done when
-        all of it is gone, or ``None`` when nothing was ever drawn. Never raises."""
-        logger.debug("the drawing ends: %s", reason)
-        self._ends += 1
-        loop, finish = self._loop, self._finish()
+    async def _see(
+        self, asking: "dict[str, Callable[[], str]]"
+    ) -> "tuple[ds.Screen | None, dict[str, str]]":
+        """The screen now, or ``None`` when it cannot be read in time, and why a chat may not
+        draw any more: those with a mark, and *asking*. One reading at a time, so one that hangs
+        holds one worker. Of one that came too late the screen is old, and what it says of the
+        chats that had a mark then still ends those."""
+        async with self._seeing:
+            if self._reading is not None:
+                if not await in_time(self._reading, READ_SECS):
+                    return None, {}
+                self._drop_off(_told(self._reading)[1])
+            chats = {**{s.chat: s.why_off for s in self.shown}, **asking}
+            self._reading = asyncio.ensure_future(_on_worker(partial(self._look, chats)))
+            if not await in_time(self._reading, READ_SECS):
+                return None, {}
+            done, self._reading = self._reading, None
+            return _told(done)
+
+    def _look(
+        self, chats: "dict[str, Callable[[], str]]"
+    ) -> "tuple[ds.Screen | None, dict[str, str]]":
+        """BLOCKING. :meth:`_see` on a worker."""
+        off = {chat: why for chat, why_off in chats.items() if (why := why_off())}
         try:
-            if loop is not None:
-                self._ending = asyncio.run_coroutine_threadsafe(finish, loop)
-                return self._ending
+            return self._read(), off
+        except Exception:
+            logger.debug("the screen could not be read", exc_info=True)
+            return None, off
+
+    # ── the ends ──
+
+    def end(self, reason: str, session_key: str = "", *, ago: float = 0.0) -> None:
+        """The person ended what *session_key* has drawn and has in the making, or for ``""``
+        what every chat has, *ago* seconds before: what was asked for since then stays. From any
+        thread. Never raises."""
+        if self._loop is None:
+            return
+
+        async def finish() -> None:
+            then = self._clock() - ago
+            self._note_end(session_key, then)
+            await self._end(reason, lambda s: session_key in ("", s.chat) and s.at <= then)
+
+        going = finish()
+        try:
+            self._ending = asyncio.run_coroutine_threadsafe(going, self._loop)  # type: ignore[assignment]
         except RuntimeError:
             logger.debug("the drawing's loop is closed", exc_info=True)
-        finish.close()
-        return None
-
-    def acted(self) -> None:
-        """BLOCKING, for a moment: the run is about to act on an app, so the drawing goes
-        first. Its child is killed from this thread, whatever the gateway's loop does. Returns
-        when it has exited, or after :data:`GONE_SECS`; at once when no child runs. Never
-        raises."""
-        running, ending = self._child.running, self.end("the run acts")
-        if running and ending is not None:
-            self._child.kill()
-            try:
-                ending.result(GONE_SECS)
-            except Exception:
-                logger.debug("the drawing did not go in time", exc_info=True)
-
-    def run_changed(self, run: hold.RunState) -> None:
-        """The hold moved. A Pause, a Stop and another chat's run end the drawing. A run that
-        is over calls off only what is in the making."""
-        if run.state in (hold.RUN_PAUSED, hold.RUN_STOPPED):
-            self.end(f"run {run.state}")
-        elif self._owner and run.session_key != self._owner:
-            self.end("another chat's run")
-        elif run.state == hold.RUN_IDLE:
-            self._ends += 1
-
-    def turn_failed(self, session_key: str) -> None:
-        """The turn of the chat *session_key*, of whatever kind, was stopped or failed. What it
-        has in the making went with its run (:meth:`run_changed`)."""
-        if session_key == self._owner:
-            self.end("turn stopped")
+            going.close()
 
     async def shutdown(self) -> None:
         """The gateway ends."""
-        self._ends += 1
-        await self._finish()
+        self._note_end("")
+        self._drop("the gateway ends", lambda s: True)
         if self._watch is not None:
             self._watch.cancel()
+        await self._child_ends()
+
+    def _note_end(self, session_key: str, then: float = math.inf) -> None:
+        for call in self._begun:
+            if call.at <= then:
+                call.ended.add(session_key)
+
+    async def _end(self, why: str, over: Callable[[Shown], bool]) -> int:
+        went = self._drop(why, over)
+        if not self.shown and not self._drawing.locked():
+            await self._child_ends()  # at once, whoever has the turn
+        async with self._turn:
+            await self._refresh(self._screen)
+        return went
+
+    def _drop(self, why: str, over: Callable[[Shown], bool]) -> int:
+        """Keep no mark that is *over*, and log why: how many there were."""
+        left = tuple(s for s in self.shown if not over(s))
+        went = len(self.shown) - len(left)
+        if went:
+            # At WARNING, as each stop of an auto-nudge: the default log must say why it went.
+            logger.warning("desktop agent drawing: %d items end: %s", went, why)
+        self.shown = left
+        return went
+
+
+def _told(reading: "asyncio.Future[Any]") -> "tuple[ds.Screen | None, dict[str, str]]":
+    """What *reading*, which is over, says; nothing for a fault."""
+    return (None, {}) if reading.exception() is not None else reading.result()
+
+
+def _hidden(screen: "ds.Screen | None", seen: bool) -> str:
+    """Why nothing at all is in sight, or ``""``."""
+    why = ds.hides_all(screen) if screen else WHY_UNREADABLE
+    return why or ("" if seen else WHY_LATE)
+
+
+def _why_hidden(shown: Shown, screen: ds.Screen) -> str:
+    """Why *shown* may not be where it is on *screen*, for the log: what covers it is named by
+    its program, never by a title."""
+    over = ds.covering(shown.mark, shown.window, screen)
+    if over is None:
+        return "System Settings lies under its text"
+    lost = ", its place cannot be read" if over.bounds == ds.EVERYWHERE else ""
+    return f"{ds.WHY_COVERED} ({over.program or 'unknown program'}, layer {over.layer}{lost})"
+
+
+def _there(shown: Shown, screen: ds.Screen) -> "Shown | str":
+    """*shown* where its display or its window is on *screen*, or why that is not there to be
+    drawn on. Its place in the window stays, however large the window is now."""
+    if shown.window is None:
+        if shown.display_id not in screen.ids:
+            return WHY_NO_DISPLAY
+        display = screen.displays[screen.ids.index(shown.display_id)]
+        mark = di.refit(shown.mark, shown.display, display)
+        return _fits(replace(shown, mark=mark, display=display))
+    was = shown.window
+    now = next(
+        (w for w in screen.windows if (w.window_id, w.pid) == (was.window_id, was.pid)), None
+    )
+    if now is None:
+        return WHY_AWAY
+    if now.bounds == ds.EVERYWHERE:
+        return WHY_LOST
+    mark = di.shifted(shown.mark, now.bounds[0] - was.bounds[0], now.bounds[1] - was.bounds[1])
+    on = ds.display_of((mark.near or (mark.rect,))[0], screen.displays)
+    # What it marks lies in the window: the elements it names, or else what is drawn itself.
+    if mark.near:
+        inside = all(di.overlap(rect, now.bounds) for rect in mark.near)
+    else:
+        inside = di.covers(now.bounds, mark)
+    if on is None or not (inside and di.points_into(mark, now.bounds)):
+        return WHY_OUTSIDE
+    return _fits(replace(shown, mark=mark, display=on, window=now))
+
+
+def _fits(shown: Shown) -> "Shown | str":
+    """*shown*, or :data:`WHY_CUT` for a text that is not whole on its display, with its ghost."""
+    whole = not shown.mark.lines or di.within(shown.mark, shown.display)
+    return shown if whole else WHY_CUT
 
 
 def _scene(
-    shown_marks: tuple[Shown, ...], displays: tuple[di.Rect, ...], seconds: float, late: float
+    marks: tuple[Shown, ...], displays: tuple[di.Rect, ...], drawn: "set[str]", at: float
 ) -> "dict[str, Any]":
-    """What is shown, as the child reads it: the marks, and a ghost for each call's strokes."""
-    items: list[dict[str, Any]] = []
+    """What is shown, as the child reads it: the marks, and a ghost for each call's strokes.
+    One that is not among the *drawn* appears as a hand draws it."""
     # The ghosts first, so no stroke is there before what says whose it is.
-    marks = [(f"g{s.id}", s.display, s.sign) for s in shown_marks if s.sign is not None]
-    for name, display, mark in [*marks, *((s.id, s.display, s.mark) for s in shown_marks)]:
+    items: list[dict[str, Any]] = []
+    signs = [(f"g{s.id}", s, s.sign) for s in marks if s.sign is not None]
+    for name, s, mark in [*signs, *((s.id, s, s.mark) for s in marks)]:
         items.append(
             {
                 "id": name,
-                "display": displays.index(display),
+                "display": displays.index(s.display),
                 # A tenth of a point: all that may be shown then fits one command.
-                "strokes": [[[round(x, 1), round(y, 1)] for x, y in s] for s in mark.strokes],
+                "strokes": [[[round(x, 1), round(y, 1)] for x, y in line] for line in mark.strokes],
                 "lines": [[line.text, list(line.rect)] for line in mark.lines],
                 "color": mark.color,
                 "width": mark.width,
                 "size": mark.size,
+                "until": None if s.until == math.inf else s.until,
+                "fresh": s.id not in drawn,
             }
         )
-    places = [list(d) for d in displays]
-    return {"displays": places, "items": items, "seconds": seconds, "late": late}
+    return {"displays": [list(d) for d in displays], "items": items, "at": at}
 
 
 def _signed(marks: tuple[Shown, ...], screen: ds.Screen) -> tuple[Shown, ...]:
@@ -539,7 +682,7 @@ def _signed(marks: tuple[Shown, ...], screen: ds.Screen) -> tuple[Shown, ...]:
     signs: dict[str, di.Mark] = {}
     out: set[str] = set()
     for (_call, display), group in groups.items():
-        while group and not any(s.sign for s in group):
+        while group:
             off = [(*s.window.bounds[:2], *di.WINDOW_BUTTONS) for s in group if s.window]
             off += [b for s in group for b in ds.above(s.window, screen)]
             index, sign = di.glyph_mark([s.mark for s in group], display, off)
@@ -549,20 +692,18 @@ def _signed(marks: tuple[Shown, ...], screen: ds.Screen) -> tuple[Shown, ...]:
                 break
             out.add(by.id)
             group.remove(by)
-    return tuple(
-        replace(s, sign=signs[s.id]) if s.id in signs else s for s in marks if s.id not in out
-    )
+    return tuple(replace(s, sign=signs.get(s.id)) for s in marks if s.id not in out)
 
 
 def _unsigned(answer: "dict[str, Any]", made: tuple[Shown, ...], marks: tuple[Shown, ...]) -> None:
-    """Say in *answer* which of the new marks were left out for want of a place to sign, and
-    how many are shown."""
-    answer["on_screen"] = len(marks)
-    kept = {s.id for s in marks}
+    """Say in *answer* which of the new marks are kept, and which were left out for want of a
+    place to sign."""
+    kept = [s.id for s in marks]
+    answer["ids"] = kept
     if left_out := [s for s in made if s.id not in kept]:
         answer["drawn"] -= len(left_out)
         answer.setdefault("refused", []).extend(
-            {"item": int(s.id.split(".")[1]), "why": UNSIGNED} for s in left_out
+            {"item": int(s.id.split(".")[-1]), "why": UNSIGNED} for s in left_out
         )
 
 
@@ -657,17 +798,23 @@ def _display(
     return found or displays[0]
 
 
-async def _within(seconds: float, step: Callable[[], Any]) -> Any:
-    """*step*'s answer from a worker of computer use, or :class:`DrawRefused` for none in
-    time, or once the gateway stops."""
+async def _on_worker(step: Callable[[], Any]) -> Any:
+    """*step*'s answer from a worker of computer use. Raises :class:`DrawRefused` once the
+    gateway stops."""
     from kiro_crew.computer_use.dispatch_pool import run_dispatch
-    from kiro_crew.computer_use.types import ComputerUseError
 
     def stopping() -> Any:
         raise DrawRefused(ENDED)
 
+    return await run_dispatch(step, stopping)
+
+
+async def _within(seconds: float, step: Callable[[], Any]) -> Any:
+    """:func:`_on_worker`, or :class:`DrawRefused` for no answer in time."""
+    from kiro_crew.computer_use.types import ComputerUseError
+
     try:
-        return await asyncio.wait_for(run_dispatch(step, stopping), seconds)
+        return await asyncio.wait_for(_on_worker(step), seconds)
     except DrawRefused:
         raise
     except ComputerUseError as exc:

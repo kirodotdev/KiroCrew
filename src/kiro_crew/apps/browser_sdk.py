@@ -57,10 +57,19 @@ def declared_verbs(value: Any) -> list[str]:
 
 
 def _declared(permissions: Any) -> list[str]:
-    """The verbs a manifest's ``permissions`` (parsed or a raw dict) declare."""
+    """The verbs a manifest's ``permissions`` (parsed or a raw dict) declare.
+
+    ``act`` is not one while the manifest says ``browserReadOnly``: it could do nothing
+    then, so it is neither offered nor kept for approval, and a live edit that drops the
+    flag stages it for the owner instead of turning on an approval given while moot.
+    """
     if isinstance(permissions, dict):
-        return declared_verbs(permissions.get(GRANT_FAMILY))
-    return declared_verbs(getattr(permissions, GRANT_FAMILY, None))
+        verbs = declared_verbs(permissions.get(GRANT_FAMILY))
+    else:
+        verbs = declared_verbs(getattr(permissions, GRANT_FAMILY, None))
+    from kiro_crew.apps.browser_sites import read_only_declared  # noqa: PLC0415
+
+    return [v for v in verbs if v != "act"] if read_only_declared(permissions) else verbs
 
 
 def browser_grant_entries(permissions: Any) -> dict[str, list[str]]:

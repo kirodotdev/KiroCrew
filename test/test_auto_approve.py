@@ -658,6 +658,7 @@ class TestInlineSpecCleanup:
 
         runner = MagicMock()
         runner._work_dir = str(tmp_path)
+        runner._runs = {}
         runner._capture_execution.return_value = execution_for_store("")
         if raising:
             runner.start_background = AsyncMock(side_effect=RuntimeError("boom: rejected"))

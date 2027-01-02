@@ -115,6 +115,12 @@ def read_binding(worker_slot_key: str, *, strict: bool = False) -> tuple[str, st
     a malformed item id: a worker cannot repair its own binding. With ``strict``, a
     present but unreadable file raises instead, so the bind guard fails closed.
     """
+    bound = read_bound_wake(worker_slot_key, strict=strict)
+    return bound[:2] if bound is not None else None
+
+
+def read_bound_wake(worker_slot_key: str, *, strict: bool = False) -> tuple[str, str, str] | None:
+    """:func:`read_binding` and the item's wake ref (or ``""``), of one read of the file."""
     raw = _read_json_record(binding_path(worker_slot_key), strict=strict)
     if not isinstance(raw, dict):
         return None
@@ -122,7 +128,13 @@ def read_binding(worker_slot_key: str, *, strict: bool = False) -> tuple[str, st
     item_id = _as_str(raw.get("item_id"))
     if not conductor or not _ITEM_ID_RE.fullmatch(item_id):
         return None
-    return conductor, item_id
+    return conductor, item_id, _as_str(raw.get("wake_ref"))
+
+
+def read_binding_wake(worker_slot_key: str, *, strict: bool = False) -> str:
+    """The wake ref of the item *worker_slot_key* is bound to, or ``""``."""
+    raw = _read_json_record(binding_path(worker_slot_key), strict=strict)
+    return _as_str(raw.get("wake_ref")) if isinstance(raw, dict) else ""
 
 
 def _refuse_if_worker_holds_open_item(worker_slot_key: str) -> None:
@@ -202,7 +214,9 @@ def _restore_binding_text(worker_slot_key: str, snapshot: str | None) -> None:
     _restore_text(binding_path(worker_slot_key), snapshot)
 
 
-def _write_binding(worker_slot_key: str, conductor_slot_key: str, item_id: str) -> None:
+def _write_binding(
+    worker_slot_key: str, conductor_slot_key: str, item_id: str, wake_ref: str | None = None
+) -> None:
     _write_record(
         binding_path(worker_slot_key),
         {
@@ -211,6 +225,7 @@ def _write_binding(worker_slot_key: str, conductor_slot_key: str, item_id: str) 
             "item_id": item_id,
             "worker_slot_key": worker_slot_key,
             "created_at": _now_iso(),
+            **({"wake_ref": wake_ref} if wake_ref else {}),
         },
     )
 
@@ -290,6 +305,7 @@ def apply_conductor_action(
     new_goal: Any = None,
     pending_wake_at: Any = None,
     guidance: dict[str, str] | None = None,
+    wake_ref: str = "",
 ) -> dict[str, Any]:
     """Write the fields the CONDUCTOR owns, and append the one event that explains it.
 
@@ -301,7 +317,8 @@ def apply_conductor_action(
 
     ``create``  ``title``, ``acceptance``, optional ``round_number`` — mints an id;
                 ``guidance`` is the server's own ``{name, path, hash}`` record of a
-                ``work_dispatch``'s worker guidance, never a model's value.
+                ``work_dispatch``'s worker guidance, never a model's value, and
+                ``wake_ref`` the gateway's own ref of the wake the item is for.
     ``bind``    ``item_id``, ``worker_session_key`` — writes the binding file.
     ``decide``  ``item_id``, ``decision``, optional ``round_number``.
     ``verdict`` ``item_id``, ``verdict``, optional ``fails`` and, on ``pending``,
@@ -340,7 +357,7 @@ def apply_conductor_action(
             "event": None,
         }
     if action == "create":
-        return _create_item(slot_key, record, title, acceptance, round_number, guidance)
+        return _create_item(slot_key, record, title, acceptance, round_number, guidance, wake_ref)
     return _write_item_action(
         slot_key,
         record,
@@ -464,8 +481,12 @@ def _create_item(
     acceptance: Any,
     round_number: Any,
     guidance: dict[str, str] | None = None,
+    wake_ref: str = "",
 ) -> dict[str, Any]:
     """Mint one item under the conductor lock.
+
+    Without a *wake_ref* the item takes the one of the item its board's own session is
+    bound to: what a worker hands on is for the wake the worker works for.
 
     The caps are checked by :func:`_admit_create_locked`. Nothing bounds a
     board's lifetime creates, since the ``work`` fold forgets old closed items.
@@ -507,6 +528,7 @@ def _create_item(
             round=checked_round,
             created_at=_now_iso(),
             guidance=coerce_guidance(guidance),
+            wake_ref=wake_ref or read_binding_wake(slot_key) or None,
         )
         # The last refusal, before the first write: ``_commit_item_locked`` measures
         # the item again, but by then the header below is on disk.
@@ -750,12 +772,14 @@ def _write_item_action(
                 # Binding FIRST: an item naming a worker with no binding would
                 # refuse every retry with ``already_bound``, while a stale binding
                 # is replaced by the next bind. A failed item write restores it.
-                _write_binding(checked_worker, slot_key, checked_id)
+                _write_binding(checked_worker, slot_key, checked_id, item.wake_ref)
                 try:
                     item.worker_session_key = checked_worker
                     # The new worker has not reported; a wake_at here was left by a
                     # released worker (apply_local_release keeps it).
                     item.wake_at = None
+                    item.status = None
+                    item.reason = None
                     event = _commit_item_locked(slot_key, item, "bind", _store_name(checked_worker))
                 except BaseException:
                     _restore_binding_text(checked_worker, prior_binding)
@@ -938,6 +962,7 @@ def apply_worker_report(
         if checked_pr is not None:
             item.pr = checked_pr
         item.last_report_at = _now_iso()
+        item.last_report_status = checked_status
         item.deliverables = merge_deliverables(
             item.deliverables, checked_deliverables, item.last_report_at
         )
@@ -980,6 +1005,7 @@ def apply_guard_report(slot_key: str, item_id: str, *, summary: Any) -> dict[str
         item.wake_at = None
         item.summary = checked_summary
         item.last_report_at = _now_iso()
+        item.last_report_status = "question"
         item.received_at = None
         event = _commit_item_locked(slot_key, item, "report", checked_summary, status="question")
         return {"item": item, "event": event}

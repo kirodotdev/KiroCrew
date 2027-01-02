@@ -1006,7 +1006,9 @@ in `mcpServers`, so it starts in the engine's first connect batch. Where it is m
 own entry, unless that entry declares only a restriction, `disabled` /
 `disabledTools`, which then narrows the approved entry), with its `@server` mount added to `tools` and nothing added to
 `allowedTools`; a managed server launches with its current invocation, not the stored one, which names an
-installed version's runtime (`with_managed_launch`):
+installed version's runtime (`with_managed_launch`), and any other command inside the
+desktop app's runtime follows a renamed runtime directory
+(`platform_compat.current_bundle_command`):
 
 | Template | Merged by | Reaches |
 |---|---|---|
@@ -1724,7 +1726,11 @@ take back and list the Bot's own decision cards, listed only while the
 `decision_cards` Feature Preview is on: a card asks the person nothing by itself and
 spends nothing, and its answer arrives later as a message in the Bot's chat). An existing spec gains
 the ref and those grants once
-(`mate_platform_granted.json`). Every tool acts on the calling Bot alone
+(`mate_platform_granted.json`). A spec that took them before `command_picture`
+shipped gains that one grant once, only where `decision_card` is still granted
+(`command_picture_granted.json`); the tool stores one picture beside a waiting
+command, runs nothing and answers nothing. Without the grant, and on a harness that
+does not read `allowedTools`, the tool is not listed and the card has no picture. Every tool acts on the calling Bot alone
 and refuses outside its own dashboard turn. A Bot created on a template
 that lacks the server still has it: its conductor and its worker are built by
 the gateway with it, so nothing is written into the Bot's own file
@@ -1812,7 +1818,7 @@ fence requirement, the JSON-twin precedence, and which backends run the form.
 | Field | Reader |
 |---|---|
 | both on-disk forms, the parser | `src/kiro_crew/agent_spec_format.py` |
-| reading a spec file at all: the agents directory, the fenced read, project-scope discovery, the caches and the directory revision | `src/kiro_crew/agent_discovery.py`, the facade the discovery readers in the next two rows are reached through too, over the owners in `src/kiro_crew/agent_discovery_parts/`: `spec_reads.py`, `project_agents.py`, `spec_snapshot.py`, `dir_revision.py`; new discovery code goes to the owner whose responsibility it is, listed in `agent_discovery_parts/__init__.py` |
+| reading a spec file at all: the agents directory, the fenced read, project-scope discovery, the caches and the directory revision | `src/kiro_crew/agent_discovery.py`, the facade the discovery readers in the next two rows are reached through too, over the owners in `src/kiro_crew/agent_discovery_parts/`: `spec_reads.py`, `project_agents.py`, `spec_snapshot.py`, `dir_revision.py`; new discovery code goes to the owner whose responsibility it is, listed in `agent_discovery_parts/__init__.py`. Inside a Bot turn's essentials build, a `build_reuse.one_build(opt_in=True)` block keeps `build_reuse.AGENT_SPEC`; an unfenced regular spec with exactly one link is read once while its identity stays equal (`src/kiro_crew/build_reuse.py`) |
 | `name`, `description`, `model`, `welcomeMessage`, the roster | `src/kiro_crew/agent_discovery_parts/spec_fields.py` (`AgentInfo`, `spec_str`, `spec_model`, `spec_welcome_message`), `src/kiro_crew/agent_discovery_parts/agent_roster.py` (`list_agents`, `agent_model_map`, `agent_welcome_message`) |
 | `resources` `skill://` | `src/kiro_crew/agent_discovery_parts/spec_fields.py` (`skill_resource_uris`, `expand_skill_uri`, `skill_uri_for_path`), `src/kiro_crew/agent_discovery_parts/skill_scope.py` (`agent_skill_globs`); a generated spec's own mapping: `src/kiro_crew/agent_materialization/skill_resources.py` |
 | `resources` `file://`, the injection decision | `src/kiro_crew/context_assembly/agent_spec.py` (`_load_steering_resources`), `src/kiro_crew/context.py` (`_skills_injection_plan`) |
@@ -1825,6 +1831,7 @@ fence requirement, the JSON-twin precedence, and which backends run the form.
 | the default spec's locked write | `src/kiro_crew/agent_materialization/default_spec_commit.py` |
 | derived specs — lite, guest, knowledge, research; the conductors; the worker | `src/kiro_crew/agent_materialization/service_agents.py`, `conductor_agents.py`, `worker_agent.py`; their prompts and grant tuples live in `src/kiro_crew/agent_parts/spec_prompts.py` and `spec_grants.py` (the knowledge and research prompts stay in `src/kiro_crew/agent.py`), and the heartbeat installer in `src/kiro_crew/agent_parts/spec_rebuild.py` |
 | the one-time guide grant, and the one-time ref for a newly supplied edition server, on an existing default spec | `src/kiro_crew/agent_materialization/guide_platform.py` |
+| the one-time `command_picture` grant on an existing default spec | `src/kiro_crew/command_picture_grant.py` |
 | the first Bot, created once | `src/kiro_crew/agent_materialization/first_crewmate.py` |
 | the fork refresh | `src/kiro_crew/agent_materialization/fork_refresh.py` |
 | writing a spec file: the atomic write, the spec lock, the agents directory and the specs it must hold | `src/kiro_crew/agent_parts/spec_files.py` |

@@ -286,7 +286,7 @@ def router_delta(frm: str) -> tuple[int, int]:
     difference reports as zero change while both of the map's affected rows are
     wrong.
     """
-    patch = git(["diff", "--unified=0", frm, "--", ROUTER_PATH])
+    patch = git(["diff", "--no-ext-diff", "--no-color", "--unified=0", frm, "--", ROUTER_PATH])
     routes_added = routes_removed = 0
     for line in patch.splitlines():
         if line.startswith("+++") or line.startswith("---"):

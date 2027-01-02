@@ -207,6 +207,7 @@ class TestCatalog:
                 "channel_type": "slack",
                 "managed": True,
                 "valid": True,
+                "real": True,
                 "allow_senders": [OWNER],
                 "allow_conversations": [],
                 "owner_id": "",
@@ -811,7 +812,32 @@ class _Patched:
             p.stop()
 
 
+@pytest.mark.parametrize(
+    ("env", "real"), [({"CHANNEL_REAL": "1"}, True), ({"CHANNEL_REAL": "0"}, False), ({}, False)]
+)
+def test_a_row_says_whether_its_entry_talks_to_the_chat_app_itself(tmp_path, env, real):
+    """``boot`` gives no Trust to an entry without ``CHANNEL_REAL=1``, so the page must know."""
+    entry = {**_entry(), "channel_type": "wecom", "env": env}
+    (row,) = bot_channels.connections_for({"wecom-hand": entry}, MOMO, MOMO, tmp_path, {})
+    assert (row["valid"], row["real"]) == (True, real)
+
+
 class TestRoute:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("system", "proves_live"),
+        [("linux", True), ("darwin", True), ("win32", True), ("freebsd14", False)],
+    )
+    async def test_read_reports_whether_the_host_proves_messages_live(self, system, proves_live):
+        """The answer both Trust notes on screen wait for: yes on each system whose
+        servers get a channel to prove a message on, with no list of its own."""
+        named = SimpleNamespace(platform=system)
+        with _Patched(), patch("kiro_crew.channel_host.proof_channel.sys", named):
+            async with TestClient(TestServer(_app())) as client:
+                response = await client.get(f"/api/members/{MOMO}/channels?member={MOMO}")
+                assert response.status == 200
+                assert (await response.json())["proves_live"] is proves_live
+
     @pytest.mark.asyncio
     @pytest.mark.parametrize("server", ["slack-momo", "slack-shared-old"])
     @pytest.mark.parametrize(

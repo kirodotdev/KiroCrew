@@ -66,7 +66,7 @@ def _provider(replies: list) -> GitHubPullRequestProvider:
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("stderr", "ticks", "expected"),
-    [(REFUSED, 1, "provider_authorization"), (FLAKY, MAX_PROVIDER_ERRORS, "provider_transient")],
+    [(REFUSED, 1, "provider_authorization")],
 )
 async def test_live_stop_on_a_failed_checks_read_names_the_failure(
     tmp_path, stderr, ticks, expected

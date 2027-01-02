@@ -268,6 +268,23 @@ async def test_a_loops_note_goes_when_that_loop_runs_again(state, key):
 
 
 @pytest.mark.asyncio
+async def test_a_held_watchs_note_goes_without_the_held_loops_note(state):
+    from kiro_crew.dashboard import mcp_watch_turns
+
+    loop_note = _waits(state, channel="system.monitor", meta={"loop_waits": _CHAT})
+    told = mcp_watch_turns.held_notice(SimpleNamespace(dashboard_state=state))
+    told(_CHAT, {"id": "evs_1"}, True)
+    watch_note = state._notification_log[-1]
+    assert watch_note["watch_waits"] == _CHAT and watch_note["inbox"] == "waiting"
+    inbox_settle.settle_loop(state, _CHAT)  # The held loop runs again.
+    await _settled()
+    assert loop_note["acked"] is True and not watch_note.get("acked"), "the watch is still held"
+    told(_CHAT, None, False)
+    await _settled()
+    assert watch_note["acked"] is True
+
+
+@pytest.mark.asyncio
 async def test_an_allowed_rule_takes_its_own_refusal_off(state):
     from kiro_crew.dashboard import cron_deny_allow
 

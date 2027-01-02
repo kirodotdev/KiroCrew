@@ -394,6 +394,7 @@ async def test_the_turns_steer_consumed_handler_settles_a_completion_steer(
         _wake_cycle=None,
         _echo_held=[],
         _held_after_terminal=[],
+        _steer_break_owed=None,
         # A turn that already ended quietly (`nothing_to_do`) answers nothing more.
         _terminal_directive_applied=quiet_end,
     )

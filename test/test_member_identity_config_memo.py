@@ -24,7 +24,12 @@ from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.config import load_memo, paths
 from kiro_crew.config.loader import KiroCrewConfig, _invalidate_config_cache, workspace_dir_for
 
-_SITE = str(Path("kiro_crew", "member_essential_context.py"))
+#: The files whose config rebuilds these tests count: the facade, and the screen owner that
+#: builds the managed-root table.
+_SITES = tuple(
+    str(Path("kiro_crew", name))
+    for name in ("member_essential_context.py", "member_essential_roots.py")
+)
 _MEMBERS = {
     "alice": {"member_id": "id-alice", "kiro_agent": "alice-template"},
     "bob": {"member_id": "id-bob"},
@@ -75,7 +80,7 @@ class _Rebuilds:
 
     @property
     def from_module(self) -> list[str]:
-        return [caller for caller in self.callers if caller.endswith(_SITE)]
+        return [caller for caller in self.callers if caller.endswith(_SITES)]
 
 
 @pytest.fixture

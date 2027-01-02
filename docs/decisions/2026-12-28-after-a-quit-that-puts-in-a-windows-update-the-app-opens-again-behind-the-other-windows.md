@@ -1,5 +1,6 @@
 # After a quit that puts in a Windows update the app opens again, behind the other windows
 
+Summary: After every quit that puts in an update the Windows app opens again: in front after a restart, behind the other windows and without the keyboard after a plain quit. Not when Windows ends the session, and only once in a row when the update could not go in.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-28
 

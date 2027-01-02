@@ -1,5 +1,6 @@
 ---
 title: Theme Studio — browse, preview, tune and remix theme packs, with the trust boundary kept in core
+summary: "Nothing built; it changes no code. Answers [#46293](https://github.com/kirodotdev/KiroCrew/issues/46293) (`tier:T4`, parked); design sign-off requested from a maintainer. Verified at `6d72f306d2`: install records no origin or version, assets are served only for installed slugs so there is no preview, and the theme editor saves color-only themes. Proposes keeping validation, install, preview staging and a tune overlay in core behind a new `ctx.theme_packs` seam modeled on `ctx.appearance_packs`, a `theme-index` source format with an official source under `KiroCrewCaptain`, and the Theme Studio gallery, preview bar, tune panel and remix dialog as an app."
 status: draft
 author: robsable
 created: 2026-12-02

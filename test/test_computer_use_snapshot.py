@@ -613,16 +613,19 @@ class TestSnapshotIndex:
         assert "time.monotonic()" in source
         assert "time.time()" not in source
 
-    def test_expired_entry_is_dropped_not_left_to_rot(self):
-        # A resurrectable dead entry would also consume the cap.
-        idx = SnapshotIndex()
-        idx.put(self._stub("app.one", at=1000.0), session_key=self.SESSION)
-        assert (
-            idx.get(
-                self._key("app.one"), session_key=self.SESSION, now=1000.0 + SNAPSHOT_TTL_SECS + 1
-            )
-            is None
-        )
+    def test_expired_entry_is_emptied_not_left_to_rot(self):
+        # No later call can act on it. Its walk stays: that it expired is no other reading.
+        idx, key = SnapshotIndex(), self._key("app.one")
+        stub = dataclasses.replace(self._stub("app.one", at=1000.0), image_jpeg=b"pixels")
+        idx.put(stub, session_key=self.SESSION)
+        late = 1000.0 + SNAPSHOT_TTL_SECS + 1
+        for _again in range(2):
+            assert idx.get(key, session_key=self.SESSION, now=late) is None
+        held = idx.held(key, session_key=self.SESSION)
+        assert held is not None and (held.walk, held.captured_at) == (stub.walk, stub.captured_at)
+        assert (held.elements, held.image_jpeg) == ((), b"")
+        later = 1000.0 + SNAPSHOT_TTL_SECS + index_mod.EXPIRED_KEEP_SECS + 1
+        assert idx.get(key, session_key=self.SESSION, now=later) is None
         assert idx.keys == ()
 
     def test_held_reports_none_when_absent(self):
@@ -979,7 +982,10 @@ class TestTheCeilingRoundTripIsLossless:
             traits=("editable", "selected"),
             focused=True,
             on=True,
+            mixed=True,
             described=True,
+            beside_sign=True,
+            unread=True,
             walk_position=7,
             walk_place=(0, 7),
             containers=(3, 1),

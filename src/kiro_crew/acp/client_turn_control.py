@@ -210,7 +210,7 @@ def steer_version_issue(backend: str, agent_version: str) -> str:
 #: ``test/test_real_adapter_fixture_pins.py`` holds every live capture's kiro-cli
 #: inside it, and the Docker pin (``packaging/kiro-cli-version``) too. The floor is
 #: the captures' floor, the highest of the gates that test names; the top is the major after
-#: the newest capture (3.1.0), as codex-acp's range is its major. A capture on 4.x
+#: the newest capture (3.1.0), as codex-acp's range ends at its major's. A capture on 4.x
 #: reds that test until this moves with it.
 KIRO_CLI_TESTED_RANGE = ((2, 27, 0), (4, 0, 0))
 
@@ -251,6 +251,15 @@ TESTED_VERSION_READ_AT_SPAWN: frozenset[str] = frozenset({ACP_BACKEND_DEEPSEEK})
 #: harness whose installer cannot go back to a tested release.
 _NEWER_THAN_TESTED_ADVICE: dict[str, str] = {
     ACP_BACKEND_KIRO: "A Kiro Crew update moves the tested range.",
+}
+
+#: What the install command's advice adds for a harness whose resolver can pick a copy
+#: other than the global one the command installs, so following the notice updates
+#: the copy that runs.
+_OTHER_COPY_ADVICE: dict[str, str] = {
+    ACP_BACKEND_CODEX: (
+        "If CODEX_ACP_BIN or a project's own install supplies the adapter, update that copy."
+    ),
 }
 
 #: The name a notice gives a backend whose id is not its name.
@@ -310,9 +319,10 @@ def untested_version_issue(
     if outside is None:
         return ""
     tested, fix, newer = outside
-    advice = (newer and _NEWER_THAN_TESTED_ADVICE.get(backend)) or (
-        update_step or f"To install the tested release, run '{fix}', then start a new chat."
-    )
+    install = f"To install the tested release, run '{fix}', then start a new chat."
+    if backend in _OTHER_COPY_ADVICE:
+        install = f"{install} {_OTHER_COPY_ADVICE[backend]}"
+    advice = (newer and _NEWER_THAN_TESTED_ADVICE.get(backend)) or update_step or install
     name = _NOTICE_NAMES.get(backend, backend)
     if binary:
         return f"{name} {agent_version} at {binary} is outside the tested range {tested}. {advice}"

@@ -36,8 +36,10 @@ BUILTIN_DIRNAME = "builtin"
 #: It runs only while ``mcp_events`` is on too (``FEATURE_PREVIEW_REQUIRES``).
 PREVIEW_NAME = "slack_v2"
 #: The chat apps, by the host's own ``channel_type``, whose listed senders' live
-#: messages follow a Bot chat's Trust: the recorded rule is Slack's alone.
-TRUSTED_LIVE_MEMBERS = frozenset({"slack"})
+#: messages follow a Bot chat's Trust, each by a recorded decision (``docs/decisions``).
+#: Another app joins with a decision of its own, once its server proves who wrote a
+#: message and that it is live.
+TRUSTED_LIVE_MEMBERS = frozenset({"slack", "wecom"})
 #: The host's name among :mod:`kiro_crew.pre_exec_stops`.
 PRE_EXEC_NAME = "channel-host"
 
@@ -74,6 +76,8 @@ host_shared: dict[str, dict[str, Any]] = {}
 _apply: Callable[[Collection[str]], Awaitable[list[str]]] | None = None
 #: Set while a host runs: whether its server of that name listens now.
 _listens: Callable[[str], bool] | None = None
+#: Set while a host runs: its :meth:`~kiro_crew.channel_host.host.ChannelHost.ui_call`.
+_ui_call: Callable[[str, str, dict[str, Any]], Awaitable[dict[str, Any]]] | None = None
 #: How long :func:`apply_config` waits for a server it touched to listen: a little
 #: over one start's own wait (``host.START_WAIT_SECS``). A start that fails ends it sooner.
 APPLY_WAIT_SECS = 35.0
@@ -330,6 +334,15 @@ def server_listening(name: str) -> bool:
     return _listens is not None and _listens(name)
 
 
+async def ui_call(server: str, tool: str, args: dict[str, Any]) -> dict[str, Any]:
+    """Call UI tool *tool* of the running host's server *server* with the host's UI
+    key. ``RuntimeError`` while no host runs, ``OSError`` while that server does not."""
+    call = _ui_call
+    if call is None:
+        raise RuntimeError("no channel host runs")
+    return await call(server, tool, args)
+
+
 def granted_servers_listen(bot: str) -> bool:
     """Whether a host runs and each server granted to the Bot named *bot* listens now.
 
@@ -370,6 +383,24 @@ async def apply_config(restart: Collection[str] = ()) -> list[str] | None:
     anything then.
     """
     return None if _apply is None else await _apply(restart)
+
+
+async def apply_saved_servers(orch: Any) -> list[str] | None:
+    """The gateway's applier for ``channel_servers.servers``: :func:`apply_config`.
+
+    A save on the Bots page applies its own entry and this finds it already running.
+    With Slack over the relay a running host applies nothing live, so a changed entry
+    waits for a restart there and the log says so; with no host (the ``slack_v2``
+    switch was off at start) no entry runs either way.
+    """
+    applied = await apply_config()
+    task = getattr(orch, "_channel_host_task", None)
+    if applied is None and task is not None and not task.done():
+        logger.warning(
+            "channel host: channel_servers.servers changed while Slack runs over the "
+            "relay; restart Kiro Crew to apply it"
+        )
+    return applied
 
 
 async def _reload_chat(orch: Any, session_key: str) -> None:
@@ -570,7 +601,7 @@ async def _start_channel_host(
     from kiro_crew.mcp_gateway.secret_uri import resolve_secret_uris
     from kiro_crew.slack.events_inbound import TrustedBotTurnLedger
 
-    global _apply, _listens
+    global _apply, _listens, _ui_call
     home = data_home()
     from kiro_crew.channel_host.slack_relay import relay_entry
     from kiro_crew.config.sections_slack import SLACK_TRANSPORT_RELAY
@@ -888,7 +919,7 @@ async def _start_channel_host(
         direct message, and nobody while that list is empty.
         """
         if members.get(server) not in TRUSTED_LIVE_MEMBERS:
-            # Another chat app's listed senders get no Trust, so their tool calls ask.
+            # Any other chat app's listed senders get no Trust, so their tool calls ask.
             return False
         return server in real and listed_message(event, admits(server, bot, event))
 
@@ -1256,6 +1287,11 @@ async def _start_channel_host(
         )
 
     _listens = listens
+
+    async def ui(server: str, tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        return await host.ui_call(server, tool, args)
+
+    _ui_call = ui
     applying = asyncio.Lock()
     #: Bots whose chat is owed a reload once their servers listen.
     owed: set[str] = set()
@@ -1481,7 +1517,7 @@ async def _start_channel_host(
         _apply = apply
 
     async def _run() -> None:
-        global _apply, _listens
+        global _apply, _listens, _ui_call
         try:
             await host.run()
         except asyncio.CancelledError:
@@ -1493,6 +1529,8 @@ async def _start_channel_host(
                 _apply = None
             if _listens is listens:
                 _listens = None
+            if _ui_call is ui:
+                _ui_call = None
             if regroup is not None:
                 regroup.cancel()
                 await asyncio.gather(regroup, return_exceptions=True)
@@ -1521,9 +1559,10 @@ async def stop_channel_host(orch: Any) -> None:
     from kiro_crew.channel_host.bot_messaging_boot import stop_bot_messaging
 
     global host_entries, host_denied, host_grants, host_shared, host_held, host_held_by
-    global _apply, _listens
+    global _apply, _listens, _ui_call
     _apply = None
     _listens = None
+    _ui_call = None
     await stop_bot_messaging(orch)
     task = getattr(orch, "_channel_host_task", None)
     if task is not None and not task.done():

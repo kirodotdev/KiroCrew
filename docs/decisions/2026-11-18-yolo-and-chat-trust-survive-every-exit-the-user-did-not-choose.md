@@ -1,5 +1,6 @@
 # YOLO and chat trust survive every gateway exit the user did not choose
 
+Summary: An ad-hoc YOLO grant and an owner's chat Trust or Trust reads stay on across every gateway exit the user did not choose (any restart, an update, a crash or kill, a host reboot) and end only on a stop the user chose (`kirocrew stop`, the desktop Quit, Ctrl+C); a timed grant keeps its original expiry and `until_shutdown` lasts until the user stops Kiro Crew.
 Decided by: @bolichen97 (maintainer)
 Date: 2026-11-18
 

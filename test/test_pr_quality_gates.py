@@ -839,37 +839,13 @@ class TestScreenshotEvidencePathspecs:
 
 
 class TestCrossPlatform:
-    """Findings must be confined to lines the PR actually adds."""
+    """The step runs one script, the default branch's copy; ``test_portability_scan.py``
+    tests what that script finds."""
 
-    def test_scans_added_lines_only(self):
-        wf = _read(POLICY_WORKFLOW)
-        assert "grep -E '^\\+'" in wf
-        assert "grep -vE '^\\+\\+\\+'" in wf
-
-    def test_filters_prose_before_matching(self):
-        # A docstring quoting ``shell=True`` to explain why it is avoided must
-        # not fail the gate.
-        wf = _read(POLICY_WORKFLOW)
-        assert "grep -vE '^\\+[[:space:]]*#'" in wf
-        assert "grep -vF '``'" in wf
-
-    def test_no_encoding_rule(self):
-        # A line regex cannot decide this: nested calls truncate the lookahead
-        # and multi-line calls split `encoding=` onto another line. Both give
-        # FALSE failures on correct code,
-        # so the rule is deliberately absent and its absence is documented.
-        wf = _read(POLICY_WORKFLOW)
-        assert "deliberately NO" in wf, "the absence must stay documented"
-        # No rule may actually grep for the encoding kwarg.
-        rule_lines = [ln for ln in wf.splitlines() if ln.lstrip().startswith("hits=")]
-        assert rule_lines, "expected at least one scan rule"
-        for ln in rule_lines:
-            assert "encoding" not in ln, f"encoding rule reintroduced: {ln.strip()[:80]}"
-
-    def test_excludes_vendor_and_compat_module(self):
-        wf = _read(POLICY_WORKFLOW)
-        assert ":(exclude)src/kiro_crew/_vendor/**" in wf
-        assert ":(exclude)src/kiro_crew/platform_compat.py" in wf
+    def test_the_step_runs_the_default_branchs_script(self):
+        run = _policy_step("Scan added lines for non-portable patterns")["run"]
+        assert "script=base/.github/scripts/portability_scan.py" in run
+        assert 'python3 "$script" HEAD^1 HEAD' in run
 
     def test_has_escape_hatch_label(self):
         assert "posix-only-approved" in _read(POLICY_WORKFLOW)
@@ -882,8 +858,17 @@ class TestCrossPlatform:
 class TestCrossPlatformPathspecs:
     """Run the real scan step over a real repo whose head adds one ``/opt/`` literal."""
 
+    @staticmethod
+    def _checkout(tmp_path: Path, changed: str, text: str) -> tuple[Path, dict[str, str]]:
+        """The step's two checkouts: the change, and the default branch's under ``base/``."""
+        repo, env = _repo_adding(tmp_path, changed, text)
+        scripts = repo / "base" / ".github" / "scripts"
+        scripts.mkdir(parents=True)
+        shutil.copy(WORKFLOWS.parent / "scripts" / "portability_scan.py", scripts)
+        return repo, env
+
     def _scan(self, tmp_path: Path, changed: str) -> subprocess.CompletedProcess[str]:
-        repo, env = _repo_adding(tmp_path, changed, 'PROBE = "/opt/probe"\n')
+        repo, env = self._checkout(tmp_path, changed, 'PROBE = "/opt/probe"\n')
         return subprocess.run(
             ["bash", "-c", _policy_step("Scan added lines for non-portable patterns")["run"]],
             cwd=repo,
@@ -929,7 +914,7 @@ class TestCrossPlatformPathspecs:
         ],
     )
     def test_module_level_posix_only_import(self, tmp_path, text, flagged):
-        repo, env = _repo_adding(tmp_path, "src/kiro_crew/probe.py", text)
+        repo, env = self._checkout(tmp_path, "src/kiro_crew/probe.py", text)
         result = subprocess.run(
             ["bash", "-c", _policy_step("Scan added lines for non-portable patterns")["run"]],
             cwd=repo,

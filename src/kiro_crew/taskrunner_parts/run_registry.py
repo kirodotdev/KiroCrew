@@ -8,19 +8,22 @@ registry. A new persisted run field is written and read back here.
 Instance fields written: ``_persist_failed``, ``_persist_seq``, ``_persist_written``,
 ``_recovery_pending``, ``_runs``, ``_runs_file``, ``_snapshot_recovery_incomplete``.
 
-Instance fields read: ``_persist_lock``, ``_run_session_keys``, ``_tasks``, ``_work_dir``.
+Instance fields read: ``_persist_lock``, ``_registry_dir``, ``_run_session_keys``, ``_tasks``,
+``_workspace_dir``.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import math
+import os
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew.atomic_write import atomic_write, replace_with_retry
 from kiro_crew.config import paths as _paths
-from kiro_crew.config.loader_locations import _resolve_workspace_root
+from kiro_crew.config.loader_locations import _resolve_workspace_root, workspace_root
 from kiro_crew.execution_context import capture_session_execution, execution_from_record
 from kiro_crew.safety_override import safety_override
 from kiro_crew.session_work_dir import data_home_id
@@ -64,6 +67,46 @@ def _home_runs_file(work_dir: Path, default: str) -> str:
     return default
 
 
+def _own_runs_file(folder: Path, default: str) -> str:
+    """The registry's name in the Task Runner's own *folder*, which every data home on one
+    workspace root shares: a ``KIROCREW_HOME`` override names it by home under a custom root
+    too. An earlier version did so in the default root only (:func:`_home_runs_file`)."""
+    override = _paths._valid_override_home()
+    if override is not None and override != _paths._default_home().resolve():
+        try:
+            if folder.is_relative_to(workspace_root(create=False)):
+                return f"runs-{data_home_id()}.json"
+        except OSError:
+            pass  # a root that cannot be probed is not where *folder* is
+    return _home_runs_file(folder, default)
+
+
+def _rows_of_this_home(rows: list[dict]) -> list[dict] | None:
+    """The *rows* whose run's session record is in this data home's own history; None when
+    a record could not be read, so a later start has to try again."""
+    from kiro_crew.history import METADATA_LINE_CORRUPT, ConversationLog
+
+    history = ConversationLog()
+    mine = []
+    for row in rows:
+        task_id = row.get("task_id")
+        if not isinstance(task_id, str) or not task_id:
+            continue
+        key = f"{_SESSION_PREFIX}:{task_id}:runtime"
+        try:
+            metadata, readable = history.get_metadata_status(key)
+            corrupt = not readable and history.metadata_line_state(key) == METADATA_LINE_CORRUPT
+        except OSError:
+            return None
+        if corrupt:
+            continue  # never readable: the row stays shared and is counted below
+        if not readable:
+            return None
+        if isinstance(metadata, dict) and metadata:
+            mine.append(row)
+    return mine
+
+
 def _adopt_home_rows(shared: Path, own: Path) -> bool:
     """Copy this data home's rows out of the shared registry into its own new one.
 
@@ -76,8 +119,6 @@ def _adopt_home_rows(shared: Path, own: Path) -> bool:
     row's record could not be read), so the caller fences writes and the next
     start tries again; a shared file that is not a registry at all returns ``True``.
     """
-    from kiro_crew.history import METADATA_LINE_CORRUPT, ConversationLog
-
     try:
         rows = json.loads(shared.read_text(encoding="utf-8"))
     except OSError:
@@ -91,29 +132,17 @@ def _adopt_home_rows(shared: Path, own: Path) -> bool:
             shared,
         )
         return True
-    history = ConversationLog()
-    mine = []
-    for row in rows:
-        task_id = row.get("task_id")
-        if not isinstance(task_id, str) or not task_id:
-            continue
-        key = f"{_SESSION_PREFIX}:{task_id}:runtime"
-        try:
-            metadata, readable = history.get_metadata_status(key)
-            corrupt = not readable and history.metadata_line_state(key) == METADATA_LINE_CORRUPT
-        except OSError:
-            return False
-        if corrupt:
-            continue  # never readable: the row stays shared and is counted below
-        if not readable:
-            return False
-        if isinstance(metadata, dict) and metadata:
-            mine.append(row)
+    mine = _rows_of_this_home(rows)
+    if mine is None:
+        return False
     if mine:
         from kiro_crew.workflow_memory import write_task_snapshot
 
         try:
             write_task_snapshot(own, json.dumps(mine), writer=atomic_write)
+            # As old as before: the copy out of a workspace orders the files by time.
+            stat = shared.stat()
+            os.utime(own, ns=(stat.st_atime_ns, stat.st_mtime_ns))
         except (OSError, ValueError, TaskSnapshotError):
             return False
     if len(rows) > len(mine):
@@ -126,16 +155,134 @@ def _adopt_home_rows(shared: Path, own: Path) -> bool:
     return True
 
 
-def _runs_path(self: TaskRunner) -> Path:
-    """The registry: named by this data home and the work dir only.
+def _adopt_workspace_rows(workspace: Path, own: Path, default: str) -> bool:
+    """Copy the rows an earlier version kept in the configured *workspace* into *own*, once.
 
-    While the work dir is the folder ``_load_runs`` read, the write goes to that same
-    file, even if the default base moved since. A live ``taskrunner.workspace_dir``
-    change to another folder writes the name a start there reads.
+    Of a run in both files the row with the later time stays, in the place *own* had for it;
+    on a tie ours does, and the log names each such run. The times of the steps count too,
+    as a run that died has no end time. A full plan edit drops them and leaves the run
+    ``planned``, so for such a row of ours only the run's own times count. Only a row the
+    restore can read is taken, so none can block a later save. Only *own* and its
+    ``.adopted`` file are written; the workspace can be the person's repository and is left
+    as it is. ``.adopted`` maps each folder to ``true`` when every row was read. Until then
+    (a row can need a session record that cannot be read now) it maps to the ids listed here
+    so far: the next start tries again and leaves out those that were deleted meanwhile.
+
+    Returns ``False`` when something in our own folder could not be read or written, so the
+    caller fences writes: a run deleted meanwhile would come back with the next copy.
     """
-    if self._runs_file.parent.resolve() == self._work_dir.resolve():
-        return self._runs_file
-    return self._work_dir / _home_runs_file(self._work_dir, self._RUNS_FILE)
+    from kiro_crew.workflow_memory import write_task_snapshot
+
+    marker, folder = own.with_name(own.name + ".adopted"), str(workspace)
+    try:
+        own_bytes = own.read_bytes() if own.exists() else b"[]"
+        marks_bytes = marker.read_bytes() if marker.exists() else b"{}"
+    except OSError as exc:
+        logger.warning("Could not read our own task-run files in %s (%s)", own.parent, exc)
+        return False
+    try:
+        rows = json.loads(own_bytes)
+    except (ValueError, RecursionError):
+        return True  # ``_load_runs`` reports it
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        return True
+    try:
+        marks = json.loads(marks_bytes)
+    except (ValueError, RecursionError):
+        marks = {}
+    marks = marks if isinstance(marks, dict) else {}
+    if marks.get(folder) is True:
+        return True
+    known = {str(task_id) for task_id in marks.get(folder) or []}
+
+    old = workspace / _home_runs_file(workspace, default)
+    readable: list[dict] = []
+    times: dict[str, list[float]] = {}
+    added: list[dict] = []
+    kept: list[str] = []
+    taken: list[str] = []
+    waiting = 0
+    try:
+        if old.name != default and not old.exists():
+            old = workspace / default  # from before the per-home names: other homes' rows too
+        found = json.loads(old.read_text(encoding="utf-8"))
+        old_is_newer = not own.exists() or old.stat().st_mtime_ns > own.stat().st_mtime_ns
+        found = found if isinstance(found, list) else []
+        for row in found:
+            row_times = _row_times(row)
+            if row_times:
+                readable.append(row)
+                times[row["task_id"]] = row_times
+        waiting = len(found) - len(readable)
+        if old.name != _home_runs_file(workspace, default):
+            mine = _rows_of_this_home(readable)
+            if mine is None:
+                raise OSError("a run's session record cannot be read")
+            readable = mine
+    except (OSError, ValueError, RecursionError) as exc:
+        # The folder can be on a volume that is not there yet, so a missing file counts too.
+        if not isinstance(exc, FileNotFoundError):
+            logger.warning("Could not read the earlier task-run registry %s (%s)", old, exc)
+        waiting = 1
+    else:
+        place = {str(row.get("task_id")): n for n, row in enumerate(rows)}
+        for row in readable:
+            task_id = row["task_id"]
+            if task_id not in place:
+                # In *known*: deleted here before the old file could be read.
+                if task_id not in known:
+                    added.append(row)
+                continue
+            ours = rows[place[task_id]]
+            if ours == row:
+                continue
+            our_times = _row_times(ours)
+            if our_times is None:
+                waiting += 1
+                continue
+            count = 2 if ours.get("status") == "planned" else None
+            if max(times[task_id][:count]) > max(our_times[:count]):
+                rows[place[task_id]] = row
+                taken.append(task_id)
+            else:
+                kept.append(task_id)
+        # Each file is in the order its runs were made, and the last row is the latest run.
+        rows = [*rows, *added] if old_is_newer else [*added, *rows]
+    done = known.union(str(row.get("task_id")) for row in rows)
+    try:
+        if added or taken:
+            write_task_snapshot(own, json.dumps(rows), writer=atomic_write)
+        if not waiting or done != known or folder not in marks:
+            mark = sorted(done) if waiting else True
+            atomic_write(marker, json.dumps({**marks, folder: mark}))
+    except (OSError, ValueError, TaskSnapshotError) as exc:
+        logger.warning("Could not copy the task runs out of %s (%s)", old, exc)
+        return False
+    for task_ids, listed in ((taken, old), (kept, own)):
+        if task_ids:
+            logger.warning(
+                "Task run(s) %s were in %s and in %s with different content. The list has the "
+                "version of %s",
+                ", ".join(task_ids),
+                own,
+                old,
+                listed,
+            )
+    if added:
+        logger.warning(
+            "Task runs are now kept in %s: %d copied from %s, %d row(s) there could not be "
+            "read. That file is not used any more",
+            own,
+            len(added),
+            old,
+            waiting,
+        )
+    return True
+
+
+def _runs_path(self: TaskRunner) -> Path:
+    """The registry ``_load_runs`` chose; ``taskrunner.workspace_dir`` never moves it."""
+    return self._runs_file
 
 
 def _persist_runs(self: TaskRunner) -> None:
@@ -202,6 +349,7 @@ def _serialize_runs(self: TaskRunner) -> str:
                     "repo_root": run.repo_root,
                     "git_enabled": run.git_enabled,
                     **({"keep_worktree": True} if run.keep_worktree else {}),
+                    **({"progress_kept": True} if run.progress_kept else {}),
                     "commit_hashes": run.commit_hashes,
                     # Produced once by `_extract_lesson` during the run and
                     # NOT recomputable: the lesson text is separately
@@ -337,12 +485,136 @@ async def _apersist_runs(self: TaskRunner) -> None:
     worker.result()
 
 
+def _run_from_row(item: dict) -> Project:
+    """The run a registry row holds, as it was saved. Raises on a row that holds none."""
+    execution_context = execution_from_record(item, required=False)
+    if execution_context is None and any(
+        key in item for key in ("member_id", "memory_store", "memory_mode")
+    ):
+        # Legacy task snapshots may predate canonical execution
+        # records. Recover named V1 routing from this run's own
+        # runtime metadata, never from the current gateway session
+        # (which would silently select Global after a restart).
+        task_id = item.get("task_id")
+        if not isinstance(task_id, str) or not task_id:
+            raise TaskSnapshotError("Task run has no stable identity")
+        runtime_key = f"{_SESSION_PREFIX}:{task_id}:runtime"
+        from kiro_crew.history import ConversationLog
+
+        metadata, readable = ConversationLog().get_metadata_status(runtime_key)
+        if not readable or not isinstance(metadata, dict):
+            raise TaskSnapshotError(
+                "Task run execution identity is unreadable; Global was not used"
+            )
+        if not metadata or not any(
+            key in metadata for key in ("execution_context", "memory_store")
+        ):
+            raise TaskSnapshotError(
+                "Task run execution identity is unavailable; Global was not used"
+            )
+        execution_context = capture_session_execution(runtime_key)
+    tasks = [
+        Task(
+            index=t["index"],
+            title=t["title"],
+            description=t.get("description", ""),
+            status=TaskStatus(t["status"]),
+            error=t.get("error", ""),
+            result=t.get("result", ""),
+            resume_hint=t.get("resume_hint", ""),
+            superseded=t.get("superseded", False) is True,
+            uncommitted_work=t.get("uncommitted_work") is True,
+            verification=str(t.get("verification", "")),
+            attempts=t.get("attempts", 1),
+            depends_on=t.get("depends_on", []),
+            requires_approval=t.get("requires_approval", False),
+            force_approval=t.get("force_approval", False),
+            status_file=str(t.get("status_file") or ""),
+            # A row written before the step times loads as never stamped.
+            created_at=t.get("created_at", 0.0),
+            started_at=t.get("started_at", 0.0),
+            finished_at=t.get("finished_at", 0.0),
+        )
+        for t in item.get("task_details", item.get("tasks", []))
+    ]
+    _worktree_path = item.get("worktree_path", "")
+    return Project(
+        spec_path=item["spec_path"],
+        spec_content=item.get("spec_content", ""),
+        execution_context=execution_context,
+        task_id=item["task_id"],
+        name=item.get("name", ""),
+        status=item["status"],
+        started_at=item.get("started_at", 0),
+        finished_at=item.get("finished_at", 0),
+        error=item.get("error", ""),
+        tokens_used=item.get("tokens_used", 0),
+        replan_count=item.get("replan_count", 0),
+        work_dir=item.get("work_dir", ""),
+        branch_name=item.get("branch_name", ""),
+        base_branch=item.get("base_branch", ""),
+        worktree_path=_worktree_path,
+        repo_root=item.get("repo_root", ""),
+        # An entry written before the git identity was persisted
+        # carries none of these, and `git_enabled` defaults to True
+        # -- the one combination that must not survive: git ops
+        # enabled while nothing records WHICH worktree they target.
+        # Absent an explicit value, enable git coordination only
+        # when the worktree location is actually known; otherwise
+        # fall back to the documented "task continues without git
+        # coordination" behaviour instead of committing into a path
+        # that is not identified.
+        git_enabled=bool(item.get("git_enabled", bool(_worktree_path))),
+        keep_worktree=item.get("keep_worktree") is True,
+        progress_kept=item.get("progress_kept") is True,
+        commit_hashes=list(item.get("commit_hashes", [])),
+        lessons_learned=list(item.get("lessons_learned", [])),
+        original_input=item.get("original_input", ""),
+        source=item.get("source", ""),
+        tasks=tasks,
+        auto_approve=item.get("auto_approve", False),
+        owner_grants_withheld=item.get("owner_grants_withheld") is True,
+        agent=item.get("agent", ""),
+        # A run persisted before the flag existed keeps memory.
+        include_memory=item.get("include_memory") is not False,
+        memory_default=item.get("memory_default") is True,
+        workflow_run_id=item.get("workflow_run_id", ""),
+        workflow_id=item.get("workflow_id", ""),
+        workflow_slug=item.get("workflow_slug", ""),
+        workflow_revision=int(item.get("workflow_revision") or 0),
+        derived_from_workflow_id=item.get("derived_from_workflow_id", ""),
+        derived_from_revision=int(item.get("derived_from_revision") or 0),
+    )
+
+
+def _row_times(row: Any) -> list[float] | None:
+    """The start and end time of the run in *row*, then those of its steps; None when the
+    restore cannot read *row*, which can come from a file that is no registry."""
+    if not isinstance(row, dict) or row.get("private_payload"):
+        return None
+    try:
+        run = _run_from_row(row)
+        times = [run.started_at, run.finished_at]
+        for task in run.tasks:
+            times += [task.started_at, task.finished_at]
+        times = [float(value) for value in times]
+        usable = (
+            all(math.isfinite(value) for value in times)
+            and all(isinstance(task.attempts, int) for task in run.tasks)
+            and bool(isinstance(run.task_id, str) and run.task_id and isinstance(run.status, str))
+        )
+        return times if usable else None
+    except Exception:
+        return None
+
+
 def _load_runs(self: TaskRunner) -> None:
     # Chosen once, so every snapshot lands in the file this load read even when the
     # default workspace base moves later (macOS: a volume mounting /Volumes/workplace).
-    self._runs_file = self._work_dir / _home_runs_file(self._work_dir, self._RUNS_FILE)
+    folder = self._registry_dir
+    self._runs_file = folder / _own_runs_file(folder, self._RUNS_FILE)
     path = self._runs_path()
-    shared = self._work_dir / self._RUNS_FILE
+    shared = folder / self._RUNS_FILE
     if path != shared and not path.exists() and shared.exists():
         # First start under a per-home name: take this home's rows with it.
         if not _adopt_home_rows(shared, path):
@@ -354,6 +626,12 @@ def _load_runs(self: TaskRunner) -> None:
                 shared,
             )
             return
+    if self._workspace_dir and Path(self._workspace_dir) != folder.resolve():
+        if not _adopt_workspace_rows(Path(self._workspace_dir), path, self._RUNS_FILE):
+            self._snapshot_recovery_incomplete = True
+            logger.error(
+                "The copy of the earlier task runs is not finished; writes require a restart"
+            )
     try:
         from kiro_crew.workflow_memory import read_task_registry
 
@@ -437,103 +715,7 @@ def _load_runs(self: TaskRunner) -> None:
         )
     for item in items:
         try:
-            execution_context = execution_from_record(item, required=False)
-            if execution_context is None and any(
-                key in item for key in ("member_id", "memory_store", "memory_mode")
-            ):
-                # Legacy task snapshots may predate canonical execution
-                # records. Recover named V1 routing from this run's own
-                # runtime metadata, never from the current gateway session
-                # (which would silently select Global after a restart).
-                task_id = item.get("task_id")
-                if not isinstance(task_id, str) or not task_id:
-                    raise TaskSnapshotError("Task run has no stable identity")
-                runtime_key = f"{_SESSION_PREFIX}:{task_id}:runtime"
-                from kiro_crew.history import ConversationLog
-
-                metadata, readable = ConversationLog().get_metadata_status(runtime_key)
-                if not readable or not isinstance(metadata, dict):
-                    raise TaskSnapshotError(
-                        "Task run execution identity is unreadable; Global was not used"
-                    )
-                if not metadata or not any(
-                    key in metadata for key in ("execution_context", "memory_store")
-                ):
-                    raise TaskSnapshotError(
-                        "Task run execution identity is unavailable; Global was not used"
-                    )
-                execution_context = capture_session_execution(runtime_key)
-            tasks = [
-                Task(
-                    index=t["index"],
-                    title=t["title"],
-                    description=t.get("description", ""),
-                    status=TaskStatus(t["status"]),
-                    error=t.get("error", ""),
-                    result=t.get("result", ""),
-                    resume_hint=t.get("resume_hint", ""),
-                    superseded=t.get("superseded", False) is True,
-                    uncommitted_work=t.get("uncommitted_work") is True,
-                    verification=str(t.get("verification", "")),
-                    attempts=t.get("attempts", 1),
-                    depends_on=t.get("depends_on", []),
-                    requires_approval=t.get("requires_approval", False),
-                    force_approval=t.get("force_approval", False),
-                    status_file=str(t.get("status_file") or ""),
-                    # A row written before the step times loads as never stamped.
-                    created_at=t.get("created_at", 0.0),
-                    started_at=t.get("started_at", 0.0),
-                    finished_at=t.get("finished_at", 0.0),
-                )
-                for t in item.get("task_details", item.get("tasks", []))
-            ]
-            _worktree_path = item.get("worktree_path", "")
-            run = Project(
-                spec_path=item["spec_path"],
-                spec_content=item.get("spec_content", ""),
-                execution_context=execution_context,
-                task_id=item["task_id"],
-                name=item.get("name", ""),
-                status=item["status"],
-                started_at=item.get("started_at", 0),
-                finished_at=item.get("finished_at", 0),
-                error=item.get("error", ""),
-                tokens_used=item.get("tokens_used", 0),
-                replan_count=item.get("replan_count", 0),
-                work_dir=item.get("work_dir", ""),
-                branch_name=item.get("branch_name", ""),
-                base_branch=item.get("base_branch", ""),
-                worktree_path=_worktree_path,
-                repo_root=item.get("repo_root", ""),
-                # An entry written before the git identity was persisted
-                # carries none of these, and `git_enabled` defaults to True
-                # -- the one combination that must not survive: git ops
-                # enabled while nothing records WHICH worktree they target.
-                # Absent an explicit value, enable git coordination only
-                # when the worktree location is actually known; otherwise
-                # fall back to the documented "task continues without git
-                # coordination" behaviour instead of committing into a path
-                # that is not identified.
-                git_enabled=bool(item.get("git_enabled", bool(_worktree_path))),
-                keep_worktree=item.get("keep_worktree") is True,
-                commit_hashes=list(item.get("commit_hashes", [])),
-                lessons_learned=list(item.get("lessons_learned", [])),
-                original_input=item.get("original_input", ""),
-                source=item.get("source", ""),
-                tasks=tasks,
-                auto_approve=item.get("auto_approve", False),
-                owner_grants_withheld=item.get("owner_grants_withheld") is True,
-                agent=item.get("agent", ""),
-                # A run persisted before the flag existed keeps memory.
-                include_memory=item.get("include_memory") is not False,
-                memory_default=item.get("memory_default") is True,
-                workflow_run_id=item.get("workflow_run_id", ""),
-                workflow_id=item.get("workflow_id", ""),
-                workflow_slug=item.get("workflow_slug", ""),
-                workflow_revision=int(item.get("workflow_revision") or 0),
-                derived_from_workflow_id=item.get("derived_from_workflow_id", ""),
-                derived_from_revision=int(item.get("derived_from_revision") or 0),
-            )
+            run = _run_from_row(item)
             # Compensating control: never let per-run trust silently survive a
             # gateway restart. A run recovered from an active state had its
             # auto-approve granted for a live, attended launch; after a crash the

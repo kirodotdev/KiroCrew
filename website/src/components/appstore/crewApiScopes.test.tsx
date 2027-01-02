@@ -96,6 +96,18 @@ describe('Crew API scope lines', () => {
     expect(crewApiScopeLine('future:scope')).toBe('future:scope')
   })
 
+  it('shows a scope or tool named like an object property as written, not as the property', () => {
+    // A publisher writes these; none is a scope or built-in this build knows.
+    for (const name of ['__proto__', 'constructor', 'toString', 'hasOwnProperty']) {
+      expect(crewApiScopeLine(name)).toBe(name)
+      expect(crewApiScopeLine(`turns.unattended:${name}`)).toBe(
+        i18nT('components.appstore.trustAppModal.crew_api_unattended_line', {
+          action: i18nT('components.appstore.trustAppModal.crew_api_unattended_other', { tool: name }),
+        }),
+      )
+    }
+  })
+
   it('lists each scope as its line with the id beside it', () => {
     render(<CrewApiScopeList scopes={['bots:read', 'future:scope']} label="Waiting" testId="scopes" />)
     const rows = within(screen.getByTestId('scopes')).getAllByRole('listitem')

@@ -79,7 +79,7 @@ _STEP_DOC_NAMES = {
     "scripts/check_cwd_relative_repo_reads.py": "cwd-relative-repo-reads",
     "scripts/check_harness_parity.py": "harness-parity",
     "scripts/check_memory_store_seam.py": "memory-store-seam",
-    "scripts/docs-lint.sh": "docs-lint",
+    "scripts/docs_lint.py": "docs-lint",
 }
 
 

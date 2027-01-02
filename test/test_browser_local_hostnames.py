@@ -175,7 +175,7 @@ async def test_the_started_browser_records_the_names_it_was_launched_with(
         def session_context_ids(self) -> list[str]:
             return []
 
-        async def start(self, upstream: Any) -> str:
+        async def start(self, upstream: Any, check: Any = None) -> str:
             return "http://127.0.0.1:1/s"
 
     relay = FakeRelay()

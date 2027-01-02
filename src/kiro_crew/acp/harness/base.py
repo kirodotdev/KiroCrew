@@ -194,6 +194,7 @@ class ProcessSession(Protocol):
     """
 
     _spawn_work_dir: str
+    memory_mode: str
     _extra_env: dict[str, str]
     _session_key: str | None
     _model: str
@@ -1008,6 +1009,7 @@ class HarnessAdapter(LaunchAdapter):
 
         *options* are the caller's per-session choices this host reads (a permission
         mode, for one), or None when the caller made none. The runtime adds
+        ``agent_version``, what the process reported at its handshake, and
         ``restored`` for a ``session/load``.
 
         Returns the session's state, handed back to every seam below, or None.

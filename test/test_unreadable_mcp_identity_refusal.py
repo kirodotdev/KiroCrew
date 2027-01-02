@@ -206,7 +206,11 @@ async def test_a_cancel_inside_the_steer_still_answers_the_request() -> None:
         await await_until(refusal, what="the cancelled refusal")
     await async_wait_until(lambda: len(trace) == 2, describe=lambda: trace)
     assert trace[0][1] == "_session/steer"
-    assert trace[1] == ("response", 61, _REJECT)
+    # The reject sent in its place carries the reason the refusal would have sent.
+    kind, rid, body = trace[1]
+    body = dict(body)
+    assert body.pop("_meta")["kiro"]["rejectionReason"].startswith("Not the user:")
+    assert (kind, rid, body) == ("response", 61, _REJECT)
 
 
 def test_a_strands_request_that_is_not_the_envelope_names_that_check() -> None:

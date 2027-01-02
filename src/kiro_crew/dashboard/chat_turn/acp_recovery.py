@@ -42,7 +42,7 @@ from kiro_crew.dashboard.chat_utils import (
 )
 from kiro_crew.dashboard.recovery_replays import SHARED_DEATH, replays_of
 from kiro_crew.dashboard.state import retry_wait
-from kiro_crew.dashboard.steer_wire_origin import person_pending_steers
+from kiro_crew.dashboard.steer_wire_origin import person_pending_steers, person_took_over_cut_turn
 from kiro_crew.llm_helpers import (
     acp_error_is_connection_failure,
     acp_error_is_pipe_death,
@@ -202,7 +202,8 @@ async def _recover_posttoken_transient(
         # have it resume the abandoned turn on a LATER drain, when the
         # intervention signal is gone. Dropping costs nothing: the partial
         # stands and the give-up row's Continue affordance is the way on.
-        _posttoken_took_over = bool(_has_user_queued_followup(slot) or person_pending_steers(slot))
+        # A work-ledger wake is nobody's answer: it goes behind the continuation.
+        _posttoken_took_over = person_took_over_cut_turn(slot)
         if _should_suppress_requeue(slot) or _stop_pressed() or _posttoken_took_over:
             # nosemgrep: python.lang.security.audit.logging.logger-credential-leak.python-logger-credential-disclosure -- the rule matches the word "token" in "Post-token" (this arm runs on `_turn_emitted`, i.e. after the turn streamed its first token); the format string holds no secret and every interpolated value is non-sensitive: a session slot key, a float delay and a bool  # noqa: E501
             logger.info(
@@ -415,6 +416,7 @@ async def _binding_rebuild_allowed(turn) -> bool:
 async def _on_process_died(turn: _ChatTurn, exc) -> None:
     """The session's process died under the turn."""
     from kiro_crew.dashboard import gateway_notice as gn
+    from kiro_crew.dashboard.failed_job_turns import cut_by_engine_death
 
     _prompt_depth = turn._prompt_depth
     slot = turn.slot
@@ -540,6 +542,16 @@ async def _on_process_died(turn: _ChatTurn, exc) -> None:
                 meta=gn.gateway_notice_meta(gn.GATEWAY_NOTICE_SHARED_RUNTIME_RESTARTING),
             )
             turn.died_notice = "chat_stopped_agent_restarting"
+    elif cut_by_engine_death(turn):
+        slot.append(
+            "error",
+            gn.GATEWAY_CONNECTION_LOST_RETRYING_TEXT,
+            "msg msg-err",
+            meta={
+                "kind": TRANSIENT_RETRY_KIND,
+                **gn.gateway_notice_meta(gn.GATEWAY_NOTICE_CONNECTION_LOST_RETRYING),
+            },
+        )
     else:
         slot.append(
             "error",
@@ -1582,6 +1594,13 @@ async def _on_acp_posttoken_transient(turn: _ChatTurn, exc, _fb_candidate: str =
     # continues) instead of double-running a side-effecting tool. We allow
     # EXACTLY ONE such retry per turn and model (_posttoken_retry_used one-shot; a
     # fallback swap after a capacity or throttle error re-arms it for the candidate).
+    # Kiro's per-user limit is the one exception while the gate paces it
+    # (request_limit_gate.paces): each throttle after output continues again. A long
+    # turn makes many model calls and Kiro can refuse any of them, so one continue
+    # does not carry it to its end. Kiro refuses a call before that call answers, so
+    # the output since the last continue came from calls it accepted: every continue
+    # moved the turn forward. The gate holds each one until the cool-down ends, and
+    # Stop and the turn credit cap still end the turn.
     #
     # PARITY NOTE: the subagent path carries a hand-maintained copy of
     # this ladder (subagent.py `_stream_with_transient_retry`) with
@@ -1651,12 +1670,17 @@ async def _on_acp_posttoken_transient(turn: _ChatTurn, exc, _fb_candidate: str =
         # by the enqueue.
         _announce_fallback_swap(turn, exc, _fb_candidate)
         slot._posttoken_retry_used = False
+    if request_limit_gate.paces(exc) or slot._transient_ladder_paced:
+        # The output ended the ladder of any refusal before it, whatever error came next,
+        # so a continue that is refused before its own output waits on a full window, not
+        # on what is left of one that opened earlier in the turn.
+        slot._transient_5xx_retries = 0
     _throttled = acp_error_is_throttle(exc)
     # A throttle waits out the provider's window before the same model hears the
     # continue; a move to a fallback candidate keeps the short wait, as the
     # pre-token swap does.
     if _throttled and not _fb_candidate:
-        _retry_delay = throttle_retry_delay(1)
+        _retry_delay = _throttle_retry_base_delay(exc, 1)
     else:
         _retry_delay = transient_retry_delay(1)
     await _recover_posttoken_transient(

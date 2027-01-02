@@ -453,6 +453,34 @@ def test_find_setting_finds_a_renamed_setting_by_its_whole_former_name(monkeypat
     assert {query: found[query] for query in others} == {query: plain[query] for query in others}
 
 
+@pytest.mark.parametrize(
+    "query, setting_id",
+    [
+        ("Polly", "voice.provider-2"),
+        ("amazon transcribe", "voice.provider"),
+        ("speech rate", "voice.speed"),
+        ("Attach screenshots", "computer-use.automatic-screenshots-in-chats"),
+        ("Max tree nodes", "computer-use.controls-read-per-window"),
+        ("Dictation panel", "voice.animation-while-recording"),
+        ("Slide up and right to send", "voice.slide-to-send-on-the-phone"),
+    ],
+)
+def test_find_setting_finds_a_row_by_what_people_call_it(monkeypatch, query, setting_id):
+    """A Settings row shows its name and little else, so the search reads the words the
+    dashboard's own search has for it, and an earlier name. No answer carries them."""
+    monkeypatch.setattr(cards, "read_setting_value", lambda target: None)
+    rows = cards.find_settings(query)
+    assert setting_id in [row["setting_id"] for row in rows]
+    assert all("searchWords" not in row for row in rows)
+
+
+def test_a_diagnosis_topic_meets_a_row_by_what_people_call_it():
+    from kiro_crew.dashboard import change_cards_settings
+
+    row = {"key": "browser.choice", "setting_id": "browser.which-browser", "label": "Which browser"}
+    assert change_cards_settings._row_hits(["chrome"], row) == 1
+
+
 def test_a_former_name_is_a_search_term_of_its_setting_in_the_location_index():
     """The command palette and ``find_ui`` take a setting's search terms from the
     dashboard's location index; ``find_settings`` takes its former names from

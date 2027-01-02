@@ -1,4 +1,4 @@
-"""Builtin-skill sync: a failed copy costs only that skill.
+"""Builtin-skill sync: a failed copy costs only that skill, and a copy is on disk first.
 
 The copy is staged in a private sibling and published with one rename, so a
 failure leaves no half tree at the skill's name, keeps an installed copy it was
@@ -8,12 +8,14 @@ sync's stage.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
 import test_builtin_skill_sync_safety as _sync_safety
 
 from kiro_crew import skills as skills_mod
+from kiro_crew.apps import tree_sync
 from kiro_crew.skills import _ensure_builtin_skills
 
 # The packaged-root and skills-base fixtures are shared with the main suite.
@@ -230,3 +232,72 @@ class TestFailedCopy:
         assert racer.is_dir() and racer.stat().st_ino == seen[0]
         assert not (racer / "SKILL.md").exists()
         assert not list(base.glob(".helper.sync-stage*"))
+
+
+class TestOnDiskBeforeItsName:
+    def test_every_file_is_synced_before_the_skill_gets_its_name(
+        self, builtin_root: Path, base: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A rename keeps a file's identity, so a synced file is known by it afterwards.
+        src = _make_skill(builtin_root, "helper", "v1", {"scripts/run.py": "x", "a/b.md": "y"})
+        synced: set[tuple[int, int]] = set()
+        named_early: list[str] = []
+        real_sync = tree_sync._sync_file
+
+        def _spy(path: str) -> None:
+            real_sync(path)
+            st = os.stat(path)
+            synced.add((st.st_dev, st.st_ino))
+            if Path(path).is_relative_to(base / "helper"):
+                named_early.append(path)
+
+        monkeypatch.setattr(tree_sync, "_sync_file", _spy)
+
+        for body in ("v1", "v2"):
+            if body == "v2":
+                _ship_version(src, body)
+            synced.clear()
+            _ensure_builtin_skills(base)
+
+            assert body in (base / "helper" / "SKILL.md").read_text(encoding="utf-8")
+            for rel in ("SKILL.md", "scripts/run.py", "a/b.md"):
+                st = os.stat(base / "helper" / rel)
+                assert (st.st_dev, st.st_ino) in synced, f"{body}: {rel}"
+        assert named_early == []
+
+    def test_a_start_with_nothing_to_copy_syncs_nothing(
+        self, builtin_root: Path, base: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _make_skill(builtin_root, "helper", "v1", {"scripts/run.py": "x"})
+        _ensure_builtin_skills(base)
+        synced: list[str] = []
+        monkeypatch.setattr(tree_sync, "_sync_file", synced.append)
+
+        _ensure_builtin_skills(base)
+
+        assert synced == []
+
+    def test_a_disk_that_refuses_the_write_keeps_the_installed_copy(
+        self, builtin_root: Path, base: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import errno
+
+        src = _make_skill(builtin_root, "helper", "v1", {"scripts/run.py": "x"})
+        _ensure_builtin_skills(base)
+        _ship_version(src, "v2")
+        real_sync = tree_sync._sync_file
+
+        def _refuse(path: str) -> None:
+            if Path(path).name == "run.py":
+                raise OSError(errno.EIO, "disk refused the write")
+            real_sync(path)
+
+        monkeypatch.setattr(tree_sync, "_sync_file", _refuse)
+        assert _ensure_builtin_skills(base) == []
+
+        assert "v1" in (base / "helper" / "SKILL.md").read_text(encoding="utf-8")
+        assert not list(base.glob(".helper.sync-stage*"))
+
+        monkeypatch.setattr(tree_sync, "_sync_file", real_sync)
+        assert _ensure_builtin_skills(base) == []
+        assert "v2 body" in (base / "helper" / "SKILL.md").read_text(encoding="utf-8")

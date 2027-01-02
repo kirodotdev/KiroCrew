@@ -41,7 +41,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github" / "workflows" / "ci-red-census.yml"
@@ -64,7 +64,7 @@ CALL_SECONDS = 300
 
 
 def _document() -> dict[str, Any]:
-    loaded: dict[str, Any] = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    loaded: dict[str, Any] = load_yaml_file(WORKFLOW)
     return loaded
 
 

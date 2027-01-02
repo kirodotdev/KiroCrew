@@ -1,5 +1,6 @@
 ---
 title: Question Card Pager — one question on screen, and answers that carry their question
+summary: "The pager and the blocking tool are on main; [#15250](https://github.com/kirodotdev/KiroCrew/pull/15250) added `_ask_question_blocking` in `mcp_tools/control.py`. §7.1 stays deferred. Re-audited 2026-11-14 against `1d08e941b3`."
 status: implemented
 author: tilakputta
 created: 2026-09-24

@@ -113,6 +113,7 @@ GATEWAY_NOTICE_DEFERRED_FOLLOWUP = "deferred_followup"
 # Queue, agent-switch and admission rows.
 GATEWAY_NOTICE_MEMORY_PREPARING = "memory_preparing"
 GATEWAY_NOTICE_WEBHOOK_MESSAGE_WAITING = "webhook_message_waiting"
+GATEWAY_NOTICE_WORKER_STOP_UNSAVED = "worker_stop_unsaved"
 GATEWAY_NOTICE_QUEUE_REMOVAL_UNSAVED = "queue_removal_unsaved"
 GATEWAY_NOTICE_AGENT_SWITCH_BLOCKED_PINNED = "agent_switch_blocked_pinned"
 GATEWAY_NOTICE_AGENT_SWITCH_BLOCKED_CREW_MODE = "agent_switch_blocked_crew_mode"
@@ -203,6 +204,14 @@ GATEWAY_NOTICE_SIGNED_IN_REFUSED = "signed_in_refused"
 # The same end when the chosen Kiro profile was deleted: the dashboard opens the profile
 # chooser of Settings > Kiro account over the row. Fixed text; no args.
 GATEWAY_NOTICE_KIRO_PROFILE_GONE = "kiro_profile_gone"
+
+# A session start that got no answer from Kiro (``KasStartHung``), beside
+# ``kind = session_start_failed``. ``notice_args["seconds"]``: how long it waited.
+GATEWAY_NOTICE_KIRO_NO_ANSWER = "kiro_no_answer"
+
+# A session start Kiro turned the tools off for, because it could not read the
+# organization's MCP settings (``KasGovernanceOffError``). Fixed text; no args.
+GATEWAY_NOTICE_MCP_SETTINGS_UNREAD = "mcp_settings_unread"
 
 # A Kiro sign-in that could not be renewed now and was not refused. Its English is
 # ``host_auth.KAS_SIGN_IN_NOT_RENEWED``. Fixed text; no args.
@@ -338,6 +347,7 @@ GATEWAY_TERMINAL_OUTPUT_WAITING_TEXT = (
     "The agent gets this command's output with your next message."
 )
 GATEWAY_WEBHOOK_MESSAGE_WAITING_TEXT = "A webhook message is waiting because the webhook settings can't be read. It runs when they can be read again."
+GATEWAY_WORKER_STOP_UNSAVED_TEXT = "A worker was stopped, but this is not saved yet. If its work starts again after a restart, stop it."
 GATEWAY_QUEUE_REMOVAL_UNSAVED_TEXT = (
     "A queued message was removed, but this is not saved yet. If it runs after a restart, stop it."
 )

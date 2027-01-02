@@ -1,5 +1,6 @@
 ---
 title: Adaptive warm session pool -- hold one pre-started session while the user is active, return it when idle, and check fit at claim
+summary: "Nothing yet. Verified at `24d4604c45`: `session.pool_size` is a fixed count, 0 by default (`DEFAULT_POOL_SIZE` in `config/sections_defaults.py`), and a claim is refused on an agent mismatch (`_claim_from_pool`) after the bypass chain in the `pool_decision` chain in `_get_or_create_impl` (`session_allocation_parts/get_or_create.py`); no caller drains the pool when an agent file is edited outside the dashboard or kiro-cli is upgraded in place. This document proposes a fit check at claim, then an opt-in adaptive size (0 while away, 1 while the user is active). Tracking issue [#23822](https://github.com/kirodotdev/KiroCrew/issues/23822)."
 status: draft
 author: iamwhatever, with kirocrew-worker
 created: 2026-10-24

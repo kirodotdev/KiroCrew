@@ -623,6 +623,12 @@ class DefaultPackageManager:
 class DefaultTunnelProvider:
     """Disabled tunnel — the ``tunnel/manager.py`` stub is a no-op."""
 
+    #: True only on the public composition's own choice while the Kiro relay is off at
+    #: boot (``bootstrap._public_tunnel_provider``): after ``remote-control on`` a
+    #: restart composes the relay there. An edition's own no-op tunnel leaves it unset,
+    #: so ``remote_control.setting.edition_tunnel`` can tell the two apart.
+    kiro_relay_off_at_boot = False
+
     async def start(self) -> None:
         return None
 

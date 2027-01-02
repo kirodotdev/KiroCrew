@@ -73,8 +73,9 @@ from typing import Any, Final
 
 from aiohttp import web
 
+from kiro_crew.dashboard import crew_api_decision_card_events
 from kiro_crew.dashboard import crew_api_event_sse as event_sse
-from kiro_crew.dashboard import crew_api_question_index, tab_waits
+from kiro_crew.dashboard import crew_api_question_index, decision_cards_gate, tab_waits
 from kiro_crew.dashboard.crew_api_auth import (
     OWNER_ONLY_PUBLIC_ROUTES,
     app_credential_refusal_for,
@@ -91,7 +92,12 @@ from kiro_crew.dashboard.crew_api_conversations import (
     unavailable,
 )
 from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
-from kiro_crew.dashboard.crew_api_event_records import EventLog, Resync
+from kiro_crew.dashboard.crew_api_event_records import (
+    DECISION_CARD_REQUESTED,
+    DECISION_CARD_RESOLVED,
+    EventLog,
+    Resync,
+)
 from kiro_crew.dashboard.crew_api_instance_events import (
     BOT_TURN_COMPLETED,
     CHAT_CLOSED,
@@ -101,6 +107,7 @@ from kiro_crew.dashboard.crew_api_instance_events import (
     CHAT_UPDATED,
     OWNER_STREAM,
     RESPONSE_ENDS,
+    TYPES,
     is_stream_key,
 )
 from kiro_crew.dashboard.crew_api_owner import owner_route
@@ -151,6 +158,8 @@ INSTANCE_EVENT_SCOPES: Final = MappingProxyType(
 )
 #: The scopes of which a grant's instance stream needs one.
 INSTANCE_SCOPES: Final = tuple(dict.fromkeys(INSTANCE_EVENT_SCOPES.values()))
+#: The event types the owner is not sent while the ``decision_cards`` preview is off.
+_CARD_TYPES: Final = frozenset({DECISION_CARD_REQUESTED, DECISION_CARD_RESOLVED})
 #: The header a browser's ``EventSource`` sends on reconnect: the last ``id:`` it read.
 LAST_EVENT_ID: Final = "Last-Event-ID"
 SSE: Final = "text/event-stream"
@@ -227,7 +236,8 @@ def _instance_stream(store: ConversationStore, key: str, scopes: Collection[str]
     """The instance stream of *key*: the owner's, or a grant's own. Blocks.
 
     *scopes* are those of the app credential that reads a grant's stream, ``None`` for
-    the owner: such a reader is sent only the types its scopes name now.
+    the owner: such a reader is sent only the types its scopes name now. The owner is
+    sent every type, but no decision card's event while that preview is off.
     """
     from kiro_crew.dashboard.crew_api_chat_turn_events import lose_missed_grant_lines
 
@@ -244,7 +254,12 @@ def _instance_stream(store: ConversationStore, key: str, scopes: Collection[str]
         if types is None or since is None or not limit:
             page = log.events_after(stream_key, since, limit)
             if types is None:
-                return page
+                # A page with no cursor holds no event. The preview is read at each page
+                # with a card's event, so a switch holds for an open stream too.
+                held = any(e["type"] in _CARD_TYPES for e in page["events"])
+                if since is None or not held or decision_cards_gate.enabled():
+                    return page
+                return _sent(log, stream_key, since, limit, frozenset(TYPES) - _CARD_TYPES)
             return {**page, "events": [e for e in page["events"] if e["type"] in types]}
         return _sent(log, stream_key, since, limit, types)
 
@@ -624,7 +639,8 @@ async def close_event_waits(app: web.Application) -> None:
     go unseen. They stay too while a grant that missed a turn during a grant-record
     outage cannot yet be marked (``lose_missed_grant_lines``), and when the chat
     list's book cannot be kept (``crew_api_chat_list_events.save_book``). The owner's
-    stream keeps its marker while a question its readers may know has no written end.
+    stream keeps its marker while a question its readers may know has no written end, or a
+    decision card's change was not told.
     """
     from kiro_crew.dashboard import crew_api_chat_event_records as chat_records
     from kiro_crew.dashboard.crew_api_chat_events import close_streams, unfinished_chats
@@ -666,8 +682,11 @@ async def close_event_waits(app: web.Application) -> None:
         logger.warning("Crew API instance stream markers kept: the chat list book is unwritten")
         return
     # A question still waiting, or one whose end the stop dropped, keeps the marker when
-    # a reader may know it.
-    if crew_api_question_index.unfinished(app.get("state")):
+    # a reader may know it. So does a decision card's change the stop dropped.
+    dashboard = app.get("state")
+    if crew_api_question_index.unfinished(dashboard) or crew_api_decision_card_events.unfinished(
+        dashboard
+    ):
         await stream_write(instance.closed_cleanly, frozenset({OWNER_STREAM}))
     else:
         await stream_write(instance.closed_cleanly)

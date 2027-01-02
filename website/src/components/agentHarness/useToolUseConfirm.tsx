@@ -51,6 +51,7 @@ export function useToolUseConfirm(): {
       ].join('\n\n'),
       confirmLabel: i18nT('components.toolUseConfirm.accept'),
       primary: true,
+      layer: 'top', // above the first-run setup screen (`SCRIM_CLASS`, z-[120]), which asks too
       returnFocusTo,
     })
   }

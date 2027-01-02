@@ -297,6 +297,15 @@ describe('RemoteCrewPanel sandbox refusal copy', () => {
     await userEvent.setup().click(within(alert).getByRole('button', { name: 'Copy command' }))
     expect(copyToClipboard).toHaveBeenCalledWith(command)
   })
+
+  it('gives the steps for the Docker host when the gateway runs in a container', async () => {
+    await openRefused('no_backend', 'container_apparmor_userns')
+
+    const alert = (await screen.findByText(/the Docker host blocks the sandbox/)).closest('[role="alert"]') as HTMLElement
+    expect(within(alert).getByText(/apparmor_parser -r/, { selector: 'code' })).toBeInTheDocument()
+    expect(within(alert).getByText(/--security-opt apparmor=kirocrew-docker/, { selector: 'code' })).toBeInTheDocument()
+    expect(alert).not.toHaveTextContent(/has no sandbox/)
+  })
 })
 
 describe('credentialHelperMissingSentence', () => {

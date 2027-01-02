@@ -19,6 +19,7 @@ from kiro_crew.slack.agent_sessions.status import (
     set_session_status,
 )
 from kiro_crew.slack.reply_pieces import _append_pieces
+from kiro_crew.slack.retry import post_card
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +29,7 @@ _STATUS_WAITING = "is waiting for your approval"
 
 class _DecisionNotifier(Protocol):
     def on_decided(self, request_id: str | int, callback: Callable[[], None]) -> bool: ...
+    def resolve(self, request_id: str | int, approved: bool) -> bool: ...
 
 
 class ApprovalSessionStatus:
@@ -36,6 +38,9 @@ class ApprovalSessionStatus:
     slack: Any
     channel: str
     thread_ts: str | None
+    decider: Any
+    #: Whether a Stop ended this turn; the dispatcher sets it once it knows the count.
+    turn_stopped: Callable[[], bool] | None = None
     _suspended: bool
     _accumulated: str
     _last_segment: str
@@ -138,6 +143,22 @@ class ApprovalSessionStatus:
         from the narration at the end, as the steps' own are."""
         self._accumulated, self._last_segment = left, ""
         self._narration_raw += raw
+
+    async def _post_approval_card(
+        self, request_id: str | int, blocks: list[dict[str, Any]], text: str
+    ) -> None:
+        """Post the card of *request_id*, waiting out Slack's 429s; raises when it fails.
+
+        A Stop during that wait refuses the call: no card goes up in a stopped turn.
+        """
+        sent = await post_card(
+            lambda: self.slack.post_blocks(self.channel, blocks, text, self.thread_ts),
+            unwanted=self.turn_stopped,
+        )
+        if sent is None and self.turn_stopped is not None and self.turn_stopped():
+            decider: _DecisionNotifier | None = self.decider
+            if decider is not None:
+                decider.resolve(request_id, False)
 
     async def _suspend_for_approval(
         self, request_id: str | int, decider: _DecisionNotifier | None

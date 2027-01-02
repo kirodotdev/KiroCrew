@@ -41,6 +41,7 @@ KINDS = ("choose", "go", "value", "confirm")
 CHART_TYPES = ("checks", "changes")
 READING_MAX = 100
 EVIDENCE_MAX = 300
+CARD_MAX = 680
 #: Real pictures (``decision_card_images``).
 IMAGES_MAX = 4
 CAPTION_MAX_CHARS = 24
@@ -53,7 +54,11 @@ PICTURES_TIMEOUT = 90
 OPEN = "decision_card"
 WITHDRAW = "decision_card_withdraw"
 LIST = "decision_card_list"
-NAMES = frozenset({OPEN, WITHDRAW, LIST})
+PICTURE = "command_picture"
+NAMES = frozenset({OPEN, WITHDRAW, LIST, PICTURE})
+#: The gateway's limits for a command's picture (``command_pictures``).
+COMMAND_MAX_CHARS = 16_000
+COMMAND_PICTURE_MAX_BYTES = 16 * 1024
 
 _SKILL = (
     "Read the decision-cards skill (skill_search, action=read, key decision-cards) before "
@@ -63,7 +68,7 @@ _SKILL = (
 
 
 def definitions() -> list[dict[str, Any]]:
-    """The three tool descriptors."""
+    """The four tool descriptors."""
     answer = {
         "type": "object",
         "properties": {
@@ -79,19 +84,21 @@ def definitions() -> list[dict[str, Any]]:
             },
             "effect": {
                 "type": "string",
-                "description": "What happens if it is picked: one sentence, at most "
-                f"{EFFECT_MAX_CHARS} units wide. Give every answer one, or none.",
+                "description": 'What happens if it is picked, with no "I" or "you": one sentence, '
+                f"at most {EFFECT_MAX_CHARS} units wide. Give every answer one, or none.",
             },
             "hint": {
                 "type": "string",
-                "description": 'What the answer means beside its name, such as "9 GB": at most '
-                f"{HINT_MAX_CHARS} units wide, on every answer or none. Not with effect.",
+                "description": 'What the answer means beside its name, such as "9 GB", with no "I" '
+                f'or "you": at most {HINT_MAX_CHARS} units wide, on every answer or none. '
+                "Not with effect.",
             },
             "picture": {
                 "type": "string",
                 "description": "What the answer looks like, 4:3, on every answer or none: the "
                 "absolute path of a PNG, JPEG, WebP or GIF file, or an <svg> as text, at most "
-                f"{PICTURE_MAX_BYTES // 1024} KiB. Never type out a data: URL.",
+                f"{PICTURE_MAX_BYTES // 1024} KiB. Write its colours out as #rrggbb: the card's "
+                "var() colours do not reach it and turn black. Never type out a data: URL.",
             },
             "recommended": {
                 "type": "boolean",
@@ -155,8 +162,12 @@ def definitions() -> list[dict[str, Any]]:
                     },
                     "look": {
                         "type": "object",
-                        "description": "The card's colours, as #rrggbb, and its backdrop. Taken "
-                        "from your Dashboard page; without a page of your own leave it out. "
+                        "description": "The card's colours, as #rrggbb, and its backdrop. With a "
+                        "Dashboard page of your own leave it out: the card takes that page's "
+                        "colours. Only if its theme tokens do not set --bg, --text and --accent, "
+                        "and --muted if there is one, as #rgb or #rrggbb with the contrast below, "
+                        "give the page's colours here, made to read. Without a page, give it "
+                        "the question's own world. "
                         "surface is the ground; ink, muted (small text) and accent must read on "
                         "it: contrast 7, 4.5 and 3 to 1. art is one <svg> behind the card: "
                         "full in its outer 6px, held to opacity 0.2 behind the words. Shapes with "
@@ -174,8 +185,12 @@ def definitions() -> list[dict[str, Any]]:
                         "type": "string",
                         "maxLength": BODY_MAX_BYTES,
                         "description": "Your drawing between the title and the answers: HTML "
-                        "with a <style> and inline SVG, a still picture 350px wide on a phone, "
-                        f"420px on a computer, and at most {EVIDENCE_MAX}px tall on both: a "
+                        "with a <style> and inline SVG, a still picture as wide as the card. "
+                        "Never fix its width: give an <svg> a viewBox and width 100%, so it "
+                        "scales (without a viewBox a narrow card cuts it off), and no text "
+                        "smaller than 1/28 of the viewBox's width. It is at most "
+                        f"{EVIDENCE_MAX}px high, and the whole card with its title and answers "
+                        f"{CARD_MAX}px, in the narrowest card and in the widest: a "
                         "taller one is refused. Your colours are "
                         "var(--surface), var(--ink), var(--muted) and var(--accent).",
                     },
@@ -205,7 +220,8 @@ def definitions() -> list[dict[str, Any]]:
                     },
                     "chart": {
                         "type": "object",
-                        "description": "Rows the dashboard draws. checks: 1 to 4 of {name, "
+                        "description": "Plain rows the dashboard draws, when they are the whole "
+                        "story; else draw your own. checks: 1 to 4 of {name, "
                         'state: "ok" or "bad", note}, for what passed and failed. changes: 1 to '
                         "4 of {name, now, to}, for what is set now and after.",
                         "properties": {
@@ -250,6 +266,38 @@ def definitions() -> list[dict[str, Any]]:
             ),
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
         },
+        {
+            "name": PICTURE,
+            "description": (
+                "Draw what a shell command does, for the card on which the person allows it. "
+                "Call it just before a command that waits for the person and changes something "
+                "they care about (a deploy, a delete). Not for a small or read-only command: "
+                "its card is good without. Then run exactly the same command in this turn. The "
+                "card shows the real command under your picture; if the command differs by one "
+                "character, or comes in a later turn, the card has no picture."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "command": {
+                        "type": "string",
+                        "maxLength": COMMAND_MAX_CHARS,
+                        "description": "The command, exactly as you will run it.",
+                    },
+                    "picture": {
+                        "type": "string",
+                        "maxLength": COMMAND_PICTURE_MAX_BYTES,
+                        "description": 'One <svg viewBox="0 0 384 H"> as text, H from 40 to 160, '
+                        "that shows at a glance what changes and what stays: before and after, "
+                        "or the steps. Few words, font-size 14 or more, no font-family, style or "
+                        "class; put fill and stroke on each shape. It stands on your card's own "
+                        "ground. Draw no button, lock or command line.",
+                    },
+                },
+                "required": ["command", "picture"],
+                "additionalProperties": False,
+            },
+        },
     ]
 
 
@@ -282,6 +330,10 @@ _NEXT_KEEPS_CARDS = {
         "store_unavailable": "Your cards cannot be read right now; that does not mean "
         "you have none. Call decision_card_list again later before you open a card.",
     },
+    PICTURE: {
+        "invalid_picture": "Fix this and call command_picture again, or go on: the command's "
+        "card is good without a picture.",
+    },
 }
 
 
@@ -291,6 +343,7 @@ _UNCONFIRMED = {
     "the same card_id is safe.",
     LIST: "Your cards cannot be read right now; that does not mean you have none. Call "
     "decision_card_list again later before you open a card.",
+    PICTURE: "The picture may be missing. Go on with the command: its card is good without one.",
 }
 
 
@@ -312,11 +365,13 @@ def _look_first(d: dict[str, Any], args: dict[str, Any]) -> str:
     draft = d["draft"]
     drawing = draft.get("drawing") or {}
     phone, computer, words = (int(drawing.get(k) or 0) for k in ("phone", "computer", "words"))
+    tall = max(int(drawing.get(k) or 0) for k in ("phone_card", "computer_card"))
     return (
         f'Not open yet: the person has not been asked "{title}". This is your card as they '
-        f"will see it on a phone: {draft.get('path')}\n"
+        f"will see it on a narrow phone: {draft.get('path')}\n"
         f"({draft.get('width')}x{draft.get('height')} png. Your drawing is "
-        f"{phone}px tall on a phone and {computer}px on a computer"
+        f"{phone}px high there and {computer}px in the widest card, the whole card "
+        f"{tall} of the {CARD_MAX}px it may be"
         f", and counts {words} words of the {READING_MAX} it may hold.)\n"
         "Open the file with your file-read tool now and look at it as someone who has not read "
         "this chat. Make it better until you are pleased with it, then call decision_card "
@@ -344,30 +399,29 @@ class _PictureError(Exception):
 
 
 def _read_picture(where: str, path: object, room: int) -> bytes:
-    """The bytes of the file at *path*, through the gate a chat's own pictures are read by
-    (``chat_attachments``): a regular file, no link, no second name, nothing sensitive."""
-    from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink
+    """The bytes of the file at *path* as this chat reads it (``mcp_sent_file``), through the
+    gate a chat's own pictures are read by (``chat_attachments``): a regular file, no link, no
+    second name, nothing sensitive."""
+    from kiro_crew.hooks import FileTooLargeError
+    from kiro_crew.mcp_sent_file import LinkedFileError, NotCopiedError, read_chat_file
 
     path = path.strip() if isinstance(path, str) else ""
     if not os.path.isabs(path):
         raise _PictureError(f"{where} must be the absolute path of a picture file")
     big = f"{where} is too large: {{}} MB is the limit{{}}. Save a smaller copy and send that"
     try:
-        data = safe_read_file_bytes_nolink(path, max_bytes=SOURCE_MAX_BYTES)
+        data = read_chat_file(path, OPEN, where)
     except FileTooLargeError:
         raise _PictureError(big.format(SOURCE_MAX_BYTES // 1024**2, "")) from None
-    except (OSError, ValueError):
-        data = None
+    except LinkedFileError:
+        raise _PictureError(f"{where} is a link. Send the path of the file itself") from None
+    except NotCopiedError as exc:
+        raise _PictureError(f"{where}: {exc}") from None
     if data is None:
         raise _PictureError(
             f"{where} cannot be read: no such file, or not one you may read. Save a copy in your "
             "working folder and send that path"
         )
-    # The gate follows a link to a file it allows. A folder above may be a link; the file itself may not.
-    folder, name = os.path.split(path)
-    itself = os.path.join(os.path.realpath(folder), name)
-    if os.path.normcase(os.path.realpath(path)) != os.path.normcase(itself):
-        raise _PictureError(f"{where} is a link. Send the path of the file itself")
     if len(data) > room:
         raise _PictureError(big.format(SOURCES_MAX_BYTES // 1024**2, " for one card's together"))
     return data
@@ -408,7 +462,7 @@ def call(
     post: Callable[..., dict[str, Any]],
     off_dashboard: Callable[[str, str], str],
 ) -> str:
-    """Run one of the three tools for the verified *session_key*."""
+    """Run one of the four tools for the verified *session_key*."""
     if name == OPEN:
         try:
             body, pictured = _with_pictures(args)
@@ -426,6 +480,9 @@ def call(
     elif name == WITHDRAW:
         card_id = str(args.get("card_id") or "")
         d = post(f"/api/agent-decision/{card_id}/withdraw", {}, session_key=session_key)
+    elif name == PICTURE:
+        body = {k: args.get(k) for k in ("command", "picture")}
+        d = post("/api/agent-decision/command-picture", body, session_key=session_key)
     else:
         d = post("/api/agent-decision/list", {}, session_key=session_key)
     if d.get("code") in ("not_a_bot_thread", "session_unattested"):
@@ -444,6 +501,8 @@ def call(
             "answer arrives in this chat as a message that starts with "
             f"{answer_tag_for(str(args.get('title', '')))}."
         )
+    if name == PICTURE:
+        return "The picture is ready. Now run exactly that command, in this turn."
     if name == WITHDRAW:
         if d.get("withdrawn"):
             return f"Withdrew decision card {args.get('card_id')}."

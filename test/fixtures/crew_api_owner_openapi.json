@@ -514,6 +514,158 @@
         }
       }
     },
+    "/v1/crew/owner/decision-cards": {
+      "get": {
+        "operationId": "get_v1_crew_owner_decision_cards",
+        "summary": "List the decision cards that wait for an answer",
+        "x-crew-tier": "owner",
+        "parameters": [
+          {"$ref": "#/components/parameters/CrewApiVersion"},
+          {"$ref": "#/components/parameters/RequestId"},
+          {"name": "after", "in": "query", "required": false, "schema": {"type": "string"}},
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {"type": "integer", "minimum": 1, "maximum": 100, "default": 20}
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The open cards",
+            "headers": {
+              "X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"},
+              "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}
+            },
+            "content": {
+              "application/json": {"schema": {"$ref": "#/components/schemas/OwnerDecisionCardList"}}
+            }
+          },
+          "400": {"$ref": "#/components/responses/Error"},
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"},
+          "422": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"},
+          "503": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/v1/crew/owner/decision-cards/{card_id}": {
+      "get": {
+        "operationId": "get_v1_crew_owner_decision_cards_card_id",
+        "summary": "Read one decision card, with its page and its drawings",
+        "x-crew-tier": "owner",
+        "parameters": [
+          {"$ref": "#/components/parameters/CrewApiVersion"},
+          {"$ref": "#/components/parameters/RequestId"},
+          {
+            "name": "card_id",
+            "in": "path",
+            "required": true,
+            "schema": {"type": "string", "pattern": "^[0-9a-f]{32}$"}
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The card",
+            "headers": {
+              "X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"},
+              "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}
+            },
+            "content": {
+              "application/json": {"schema": {"$ref": "#/components/schemas/OwnerDecisionCardDetail"}}
+            }
+          },
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"},
+          "404": {"$ref": "#/components/responses/Error"},
+          "409": {"$ref": "#/components/responses/Error"},
+          "422": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"},
+          "503": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/v1/crew/owner/decision-cards/{card_id}/pictures/{name}": {
+      "get": {
+        "operationId": "get_v1_crew_owner_decision_cards_card_id_pictures_name",
+        "summary": "Read one picture of a decision card",
+        "x-crew-tier": "owner",
+        "parameters": [
+          {"$ref": "#/components/parameters/CrewApiVersion"},
+          {"$ref": "#/components/parameters/RequestId"},
+          {
+            "name": "card_id",
+            "in": "path",
+            "required": true,
+            "schema": {"type": "string", "pattern": "^[0-9a-f]{32}$"}
+          },
+          {"name": "name", "in": "path", "required": true, "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "The picture",
+            "headers": {
+              "X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"},
+              "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}
+            },
+            "content": {"image/webp": {"schema": {"type": "string", "format": "binary"}}}
+          },
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"},
+          "404": {"$ref": "#/components/responses/Error"},
+          "409": {"$ref": "#/components/responses/Error"},
+          "422": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"},
+          "503": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/v1/crew/owner/decision-cards/{card_id}/answer": {
+      "post": {
+        "operationId": "post_v1_crew_owner_decision_cards_card_id_answer",
+        "summary": "Answer a decision card",
+        "x-crew-tier": "owner",
+        "parameters": [
+          {"$ref": "#/components/parameters/CrewApiVersion"},
+          {"$ref": "#/components/parameters/RequestId"},
+          {
+            "name": "card_id",
+            "in": "path",
+            "required": true,
+            "schema": {"type": "string", "pattern": "^[0-9a-f]{32}$"}
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {"schema": {"$ref": "#/components/schemas/OwnerDecisionCardAnswer"}}
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The answer is saved. It says nothing of what the Bot does with it.",
+            "headers": {
+              "X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"},
+              "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}
+            },
+            "content": {
+              "application/json": {"schema": {"$ref": "#/components/schemas/OwnerDecisionCardAnswered"}}
+            }
+          },
+          "400": {"$ref": "#/components/responses/Error"},
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"},
+          "404": {"$ref": "#/components/responses/Error"},
+          "409": {"$ref": "#/components/responses/Error"},
+          "413": {"$ref": "#/components/responses/Error"},
+          "415": {"$ref": "#/components/responses/Error"},
+          "422": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"},
+          "503": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
     "/v1/crew/owner/cards": {
       "get": {
         "operationId": "get_v1_crew_owner_cards",
@@ -1073,6 +1225,104 @@
         },
         "x-crew-tier": "owner",
         "x-crew-wraps": "GET /api/agents/{name}/capabilities"
+      },
+      "post": {
+        "operationId": "post_v1_crew_owner_bots_slug_mcp_servers",
+        "summary": "Add an MCP server to a Bot (Owner view)",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "description": "The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "member",
+            "in": "query",
+            "required": false,
+            "description": "The Bot's exact name. Needed only when several Bots share the slug.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OwnerBotMcpServerCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The server as written",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              },
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnerBotMcpServerWritten"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error"
+          },
+          "415": {
+            "$ref": "#/components/responses/Error"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-crew-tier": "owner",
+        "x-crew-wraps": "PUT /api/agents/{name}/capabilities"
       }
     },
     "/v1/crew/owner/bots/{slug}/mcp-servers/{server}": {
@@ -1154,6 +1404,216 @@
         },
         "x-crew-tier": "owner",
         "x-crew-wraps": "GET /api/agents/{name}/capabilities"
+      },
+      "patch": {
+        "operationId": "patch_v1_crew_owner_bots_slug_mcp_servers_server",
+        "summary": "Change one of a Bot's MCP servers (Owner view)",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "description": "The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "server",
+            "in": "path",
+            "required": true,
+            "description": "The MCP server's name, the name field of its row in GET /v1/crew/owner/bots/{slug}/mcp-servers.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "member",
+            "in": "query",
+            "required": false,
+            "description": "The Bot's exact name. Needed only when several Bots share the slug.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OwnerBotMcpServerUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The server as written",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              },
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnerBotMcpServerWritten"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error"
+          },
+          "415": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-crew-tier": "owner",
+        "x-crew-wraps": "PUT /api/agents/{name}/capabilities"
+      },
+      "delete": {
+        "operationId": "delete_v1_crew_owner_bots_slug_mcp_servers_server",
+        "summary": "Remove one of a Bot's MCP servers (Owner view)",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "description": "The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "server",
+            "in": "path",
+            "required": true,
+            "description": "The MCP server's name, the name field of its row in GET /v1/crew/owner/bots/{slug}/mcp-servers.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "member",
+            "in": "query",
+            "required": false,
+            "description": "The Bot's exact name. Needed only when several Bots share the slug.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "revision",
+            "in": "query",
+            "required": true,
+            "description": "The revision the last read gave.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The server was removed",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              },
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnerBotMcpServerDeleted"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "The server has left the file and may still be running",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              },
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnerBotMcpServerDeleted"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-crew-tier": "owner",
+        "x-crew-wraps": "PUT /api/agents/{name}/capabilities"
       }
     },
     "/v1/crew/owner/bots/{slug}/goals": {
@@ -1659,7 +2119,7 @@
           "crew": {
             "type": "object",
             "description": "Fields added by Crew. Kept in memory only, so each is null on a record from before a gateway restart. Proposed, not accepted.",
-            "required": ["tool_call_id", "tool_call_id_truncated", "options", "options_truncated", "chat"],
+            "required": ["tool_call_id", "tool_call_id_truncated", "options", "options_truncated", "marks", "chat"],
             "additionalProperties": false,
             "properties": {
               "tool_call_id": {"type": ["string", "null"], "description": "The engine's id of the tool call that waits on this approval"},
@@ -1679,6 +2139,17 @@
                 }
               },
               "options_truncated": {"type": ["boolean", "null"], "description": "Whether an option, an id or a label was left out of options for its size"},
+              "marks": {
+                "type": ["object", "null"],
+                "description": "What the approval card warns of beside the tool. Null when it warns of nothing",
+                "required": ["safety_flagged", "aws_first_use", "cannot_be_undone"],
+                "additionalProperties": false,
+                "properties": {
+                  "safety_flagged": {"type": "boolean", "description": "The engine's own safety check left the call to the person"},
+                  "aws_first_use": {"type": "boolean", "description": "The first use of an AWS account and role, which arguments.input names"},
+                  "cannot_be_undone": {"type": ["string", "null"], "description": "Why the cloud command cannot be undone"}
+                }
+              },
               "chat": {"type": ["string", "null"], "description": "The id GET /v1/crew/chats lists the chat of the request under"}
             }
           },
@@ -1815,6 +2286,227 @@
           "last_message": {"type": "string"},
           "has_dm_message": {"type": "boolean"},
           "projections": {"type": "object"}
+        }
+      },
+      "OwnerDecisionCard": {
+        "type": "object",
+        "required": [
+          "id",
+          "object",
+          "open_id",
+          "chat",
+          "bot",
+          "kind",
+          "title",
+          "answers",
+          "has_page",
+          "created_at",
+          "expires_at"
+        ],
+        "description": "Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change. A question a Bot asks the owner. A field the card does not have is left out.",
+        "properties": {
+          "id": {"type": "string"},
+          "object": {"const": "decision_card"},
+          "open_id": {
+            "type": "string",
+            "description": "Names this open of the card. A Bot that opens the card again gives it another one."
+          },
+          "chat": {
+            "type": "string",
+            "pattern": "^chat_",
+            "description": "The Bot's own chat with the owner. GET /v1/crew/chats lists it only while it is open."
+          },
+          "bot": {"type": "string"},
+          "kind": {"type": "string", "description": "Open set."},
+          "title": {"type": "string", "description": "The question."},
+          "subtitle": {"type": "string"},
+          "answers": {"type": "array", "items": {"$ref": "#/components/schemas/OwnerDecisionCardChoice"}},
+          "chart": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "type and the rows or values to draw: checks, changes, scale or timeline. Open set."
+          },
+          "big": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "One number before and after: name, now and to."
+          },
+          "images": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["name", "width", "height"],
+              "properties": {
+                "name": {"type": "string", "description": "Read it at the card's pictures route."},
+                "width": {"type": "integer"},
+                "height": {"type": "integer"},
+                "caption": {"type": "string"}
+              }
+            }
+          },
+          "look": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "The card's colours as #rrggbb (surface, ink, muted, accent), and radius and title (sans or serif) when the Bot set them."
+          },
+          "has_page": {"type": "boolean"},
+          "created_at": {"type": "integer", "description": "Unix seconds."},
+          "expires_at": {"type": "integer", "description": "Unix seconds."}
+        }
+      },
+      "OwnerDecisionCardDetail": {
+        "type": "object",
+        "required": [
+          "id",
+          "object",
+          "open_id",
+          "chat",
+          "bot",
+          "kind",
+          "title",
+          "answers",
+          "has_page",
+          "created_at",
+          "expires_at"
+        ],
+        "description": "Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change. The card, with its page and its drawings when it has them.",
+        "properties": {
+          "id": {"type": "string"},
+          "object": {"const": "decision_card"},
+          "open_id": {
+            "type": "string",
+            "description": "Names this open of the card. A Bot that opens the card again gives it another one."
+          },
+          "chat": {
+            "type": "string",
+            "pattern": "^chat_",
+            "description": "The Bot's own chat with the owner. GET /v1/crew/chats lists it only while it is open."
+          },
+          "bot": {"type": "string"},
+          "kind": {"type": "string", "description": "Open set."},
+          "title": {"type": "string", "description": "The question."},
+          "subtitle": {"type": "string"},
+          "answers": {"type": "array", "items": {"$ref": "#/components/schemas/OwnerDecisionCardChoice"}},
+          "chart": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "type and the rows or values to draw: checks, changes, scale or timeline. Open set."
+          },
+          "big": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "One number before and after: name, now and to."
+          },
+          "images": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["name", "width", "height"],
+              "properties": {
+                "name": {"type": "string", "description": "Read it at the card's pictures route."},
+                "width": {"type": "integer"},
+                "height": {"type": "integer"},
+                "caption": {"type": "string"}
+              }
+            }
+          },
+          "look": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "The card's colours as #rrggbb (surface, ink, muted, accent), and radius and title (sans or serif) when the Bot set them."
+          },
+          "has_page": {"type": "boolean"},
+          "created_at": {"type": "integer", "description": "Unix seconds."},
+          "expires_at": {"type": "integer", "description": "Unix seconds."},
+          "page": {
+            "type": "object",
+            "required": ["html", "drawn"],
+            "properties": {
+              "html": {
+                "type": "string",
+                "description": "A whole HTML document made from the page the Bot wrote. Its content policy allows no script, no load from the network and no form, and it holds no link to press. Show it in a frame or a web view that is locked too, or leave it out and say that the card has a page that is not shown."
+              },
+              "drawn": {"type": "boolean", "description": "Whether it is a drawing and not only text."}
+            }
+          },
+          "art": {
+            "type": "string",
+            "description": "An SVG drawn behind the card. Show it as an image, never as markup of the client's own page."
+          },
+          "answer_pictures": {
+            "type": "object",
+            "description": "The pictures of the answers, by answer id. Each has a name for the card's pictures route, or a data_url to show as an image.",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {"name": {"type": "string"}, "data_url": {"type": "string"}}
+            }
+          }
+        }
+      },
+      "OwnerDecisionCardChoice": {
+        "type": "object",
+        "required": ["id", "label", "recommended", "final", "has_picture"],
+        "description": "Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change. One answer the card offers.",
+        "properties": {
+          "id": {"type": "string"},
+          "label": {"type": "string"},
+          "recommended": {"type": "boolean"},
+          "final": {
+            "type": "boolean",
+            "description": "It cannot be taken back. Ask the person once more, then send it with confirm_final."
+          },
+          "has_picture": {"type": "boolean"},
+          "effect": {"type": "string"},
+          "hint": {"type": "string"}
+        }
+      },
+      "OwnerDecisionCardList": {
+        "type": "object",
+        "required": ["object", "data", "has_more"],
+        "properties": {
+          "object": {"const": "list"},
+          "data": {"type": "array", "items": {"$ref": "#/components/schemas/OwnerDecisionCard"}},
+          "first_id": {"type": ["string", "null"]},
+          "last_id": {"type": ["string", "null"]},
+          "has_more": {"type": "boolean"}
+        }
+      },
+      "OwnerDecisionCardAnswer": {
+        "type": "object",
+        "required": ["chat", "open_id", "action"],
+        "additionalProperties": false,
+        "properties": {
+          "chat": {"type": "string", "pattern": "^chat_", "description": "As the card gave it."},
+          "open_id": {"type": "string", "description": "As the card gave it."},
+          "action": {
+            "enum": ["choose", "reply", "decline"],
+            "description": "choose takes answer_id, reply takes text, decline is no answer."
+          },
+          "answer_id": {"type": "string", "description": "choose only."},
+          "text": {"type": "string", "description": "reply only: the person's own words."},
+          "confirm_final": {
+            "type": "boolean",
+            "default": false,
+            "description": "True only after the person confirmed an answer marked final in a step of its own."
+          },
+          "when_busy": {
+            "enum": ["steer", "queue"],
+            "default": "steer",
+            "description": "While the Bot works, steer joins its turn where the dashboard's answer may, and waits in the chat's queue otherwise. queue always waits."
+          }
+        }
+      },
+      "OwnerDecisionCardAnswered": {
+        "type": "object",
+        "required": ["object", "card_id", "state", "already"],
+        "properties": {
+          "object": {"const": "decision_card.answer"},
+          "card_id": {"type": "string"},
+          "state": {"const": "answered"},
+          "already": {
+            "type": "boolean",
+            "description": "Whether the chat had this answer before the request."
+          }
         }
       },
       "OwnerQuestionState": {
@@ -2335,6 +3027,270 @@
           }
         }
       },
+      "OwnerBotMcpServerCreate": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "revision"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Not . or .., and not a word the engine keeps for itself, such as builtin, mcp or sandbox.",
+            "pattern": "^(\\.{0,2}[^/@*?\\[\\]{}.]|\\.{3})[^/@*?\\[\\]{}]*$"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "command": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "args": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "env": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Write only. No answer carries a value.",
+            "additionalProperties": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "headers": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Write only. No answer carries a value.",
+            "additionalProperties": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "disabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "disabledTools": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "timeout": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "autoApprove": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "description": "The tools of this server that run without asking. A change replaces every approval of this server in the file. A pattern that can cover other servers too stays.",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "OwnerBotMcpServerUpdate": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "revision"
+        ],
+        "properties": {
+          "revision": {
+            "type": "string"
+          },
+          "command": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "args": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "env": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Write only. No answer carries a value.",
+            "additionalProperties": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "headers": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Write only. No answer carries a value.",
+            "additionalProperties": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "disabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "disabledTools": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "timeout": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "autoApprove": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "description": "The tools of this server that run without asking. A change replaces every approval of this server in the file. A pattern that can cover other servers too stays.",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "OwnerBotMcpServerWritten": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/OwnerBotMcpServer"
+          },
+          {
+            "type": "object",
+            "required": [
+              "newly_auto_approved",
+              "withheld_approvals",
+              "pending_workers",
+              "gateway_restart_required"
+            ],
+            "properties": {
+              "newly_auto_approved": {
+                "type": "array",
+                "description": "Each approval the server has now and did not have before, as @server, @server/tool or a pattern that covers it.",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "withheld_approvals": {
+                "type": "array",
+                "description": "Each approval the request asked for that the policy did not allow, so the tool still asks. An approval for a server that an app starts is always one.",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "pending_workers": {
+                "$ref": "#/components/schemas/OwnerBotMcpPendingWorkers"
+              },
+              "gateway_restart_required": {
+                "type": "boolean",
+                "description": "Whether a server the MCP gateway shares changes only when the gateway restarts."
+              }
+            }
+          }
+        ]
+      },
+      "OwnerBotMcpPendingWorkers": {
+        "type": "integer",
+        "minimum": 0,
+        "description": "The Bot's running workers that are still on the file as it was. Each takes the change when its turn ends."
+      },
+      "OwnerBotMcpServerDeleted": {
+        "type": "object",
+        "required": [
+          "object",
+          "name",
+          "deleted",
+          "revision",
+          "stopped",
+          "pending_workers"
+        ],
+        "properties": {
+          "object": {
+            "const": "crew.bot_mcp_server"
+          },
+          "name": {
+            "type": "string"
+          },
+          "deleted": {
+            "const": true
+          },
+          "revision": {
+            "type": "string"
+          },
+          "stopped": {
+            "type": "boolean",
+            "description": "Whether nothing runs the server any more. True exactly when the status is 200."
+          },
+          "pending_workers": {
+            "$ref": "#/components/schemas/OwnerBotMcpPendingWorkers"
+          }
+        }
+      },
       "OwnerBotGoals": {
         "type": "object",
         "required": ["slug", "member", "goals", "key_results", "schedules", "reports", "removed_key_result", "removed_goal", "limits"],
@@ -2373,7 +3329,18 @@
     },
     "parameters": {
       "CrewApiVersion": {"name": "Crew-API-Version", "in": "header", "required": false, "schema": {"type": "string"}},
-      "RequestId": {"name": "X-Request-Id", "in": "header", "required": false, "schema": {"type": "string"}}
+      "RequestId": {"name": "X-Request-Id", "in": "header", "required": false, "schema": {"type": "string"}},
+      "IdempotencyKey": {
+        "name": "Idempotency-Key",
+        "in": "header",
+        "required": false,
+        "description": "Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key.",
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        }
+      }
     }
   }
 }

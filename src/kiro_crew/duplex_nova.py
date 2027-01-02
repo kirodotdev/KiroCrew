@@ -6,6 +6,9 @@ AWS account the owner confirmed: the profile and region are the grant's (``aws_c
 which stays in this file, and each sentence goes back as "read this". ``dashboard.duplex_voice``
 plays only what is the agent's sentence, so a model that does otherwise is not heard.
 
+A conversation, where the model answers by itself, is another model and another session:
+``duplex_nova_conversation``, on the account check and the stream of this file.
+
 The stream is HTTP/2 with signed events. It runs on ``awscrt`` and the event classes of
 ``amazon-transcribe``, which the ``voice-aws`` extra brings for Amazon Transcribe. They are
 imported when a session starts. No sound, no word, no key and no text of the service is logged.
@@ -18,9 +21,10 @@ import base64
 import binascii
 import json
 import logging
-import threading
 import uuid
-from typing import Any, AsyncIterator, Optional, cast
+from contextlib import contextmanager
+from functools import partial
+from typing import Any, AsyncIterator, Iterable, Iterator, Optional, cast
 
 from kiro_crew import aws_consent
 from kiro_crew.extras import (
@@ -29,9 +33,11 @@ from kiro_crew.extras import (
     requirements_for_extra,
 )
 from kiro_crew.platform.interfaces import (
+    DUPLEX_ACCOUNT_WAITS,
     DUPLEX_NO_ANSWER,
     DUPLEX_NO_PERMISSION,
     DUPLEX_NOT_READY,
+    DUPLEX_TOO_MANY,
     DuplexEvent,
     Ended,
     ProviderStatus,
@@ -40,6 +46,7 @@ from kiro_crew.platform.interfaces import (
     Transcript,
     UtteranceEnd,
 )
+from kiro_crew.platform.interfaces_conversation import ConversationSession, ConversationSetup
 from kiro_crew.provider_checks import bounded
 from kiro_crew.speech_providers import DUPLEX_BUILTIN
 from kiro_crew.spoken_match import says
@@ -56,13 +63,17 @@ REGIONS = ("us-east-1", "us-west-2", "eu-north-1", "ap-northeast-1")
 _VOICE = "tiffany"
 _RATE = 24000
 
-#: The whole start, under the seam's ``START_SECS``, and what each part of it may take. A profile
-#: can get its keys from a program that signs in and takes a role, which is most of the first.
-_ALL_SECS = 9.5
-_ACCOUNT_SECS = 7.5
+#: What each part of a start may take, both under the seam's ``START_SECS``. A profile can get its
+#: keys from a program that signs in and takes a role, or waits for the person to: the start waits
+#: as long as that runs, up to this: the page keeps 60 s of sound for a session that is not ready.
+#: A page that goes meanwhile ends the start, not the program.
+_ACCOUNT_SECS = 50.0
 _ACCEPT_SECS = 4.0
-#: How long one try to ask AWS for the account may take.
+#: How long AWS may take to connect, and to say which account the keys are for.
 _STS_SECS = 2.0
+#: One try to ask it, all in all: a name lookup can hang, and boto3 gives that no limit. Nobody
+#: signs in any more by then, so the start does not wait for it as long as for the program.
+_WHO_SECS = 4.0
 #: How long the end of a session may take to reach the service.
 _CLOSE_SECS = 0.5
 #: After the microphone's end this much quiet goes out, so that the service ends the turn a person
@@ -92,52 +103,160 @@ to {_TOOL}.
 Example: {{"{_SAY}": "The file is saved."}} -> The file is saved."""
 
 
-#: By profile. Its own program can wait for a sign-in without end, and nothing here can stop it.
-#: So one at a time: a start that comes meanwhile waits its own time out and runs no second one.
-_LOOKUPS: "dict[str, threading.Lock]" = {}  # process-cache-ok: locks alone, free after each test
-
-
 class Refused(Exception):
     """The session does not start, or goes on. Its one argument is a ``DUPLEX_*`` word."""
 
 
-def _keys_in_turn() -> "tuple[aws_consent.Grant, Any]":
-    """BLOCKING. The owner's confirmation and the keys of its account, once the lookup before it
-    for this profile is over. Raises :class:`Refused`."""
+class _Keys:
+    """The keys of the account of *grant*, as they were taken once. In memory only, never logged."""
+
+    def __init__(self, grant: "aws_consent.Grant", source: Any, keys: Any) -> None:
+        self.grant, self.keys, self._source = grant, keys, source
+
+    def last(self, secs: int) -> bool:
+        """Whether they are good for *secs* more. A token of which nobody says when it ends may
+        be over already."""
+        ends = getattr(self._source, "refresh_needed", None)
+        return not self.keys.token if ends is None else not ends(secs)
+
+
+class _SignIn:
+    """One sign-in under *grant*: the lookup while it runs, and then the keys while a conversation
+    is open.
+
+    A profile's own program can wait for the person without end, and nothing here can stop it. So
+    one runs at a time for a profile: a start that comes meanwhile waits for that one's answer,
+    also when the start that ran it has given up.
+    """
+
+    def __init__(self, grant: "aws_consent.Grant") -> None:
+        self.grant = grant
+        self.task = asyncio.ensure_future(self._run())
+        # Read here too: every start that waited for it may have gone.
+        self.task.add_done_callback(lambda task: task.cancelled() or task.exception())
+
+    async def _run(self) -> _Keys:
+        kept = False
+        try:
+            keys = await _checked_keys(self.grant)
+            kept = bool(_TALKS)
+            return keys
+        finally:
+            if not kept:
+                _SIGN_INS.pop(self.grant.profile, None)
+
+    def serves(self, grant: "aws_consent.Grant", secs: int) -> bool:
+        """Whether a session under *grant* that lasts *secs* can use it."""
+        return self.grant == grant and (not self.task.done() or self.task.result().last(secs))
+
+    async def keys(self) -> _Keys:
+        return await asyncio.shield(self.task)
+
+
+#: By profile. One that is over is here only while a conversation is open.
+_SIGN_INS: "dict[str, _SignIn]" = {}
+#: The conversations that are open.
+_TALKS: "set[object]" = set()
+
+
+def drop_keys() -> None:
+    """On the loop. No session starts on keys that are here now. A lookup that still runs goes on,
+    for the starts that wait for it."""
+    for profile, sign_in in list(_SIGN_INS.items()):
+        if sign_in.task.done():
+            del _SIGN_INS[profile]
+
+
+@contextmanager
+def signs_in_once() -> Iterator[None]:
+    """On the loop, around one conversation. Its sessions, one after the other, and what reads for
+    it use the same keys, which are gone once no conversation is open."""
+    talk = object()
+    _TALKS.add(talk)
+    try:
+        yield
+    finally:
+        _TALKS.discard(talk)
+        if not _TALKS:
+            drop_keys()
+
+
+def _confirmed() -> "aws_consent.Grant":
+    """BLOCKING. The owner's confirmation. Raises :class:`Refused` with no usable one."""
     service = aws_consent.SERVICE_BEDROCK_VOICE
     grant = aws_consent.read_grant(service)
     if grant is None or not grant.profile or not grant.account or grant.region not in REGIONS:
-        aws_consent.audit_decision(service, outcome="denied", detail="no usable confirmation")
+        _denied("no usable confirmation")
         raise Refused(DUPLEX_NOT_READY)
-    lookup = _LOOKUPS.setdefault(grant.profile, threading.Lock())
-    if not lookup.acquire(timeout=_ACCOUNT_SECS):
-        raise Refused(DUPLEX_NO_ANSWER)
-    try:
-        if aws_consent.read_grant(service) != grant:  # replaced in the wait: no program is run
-            raise Refused(DUPLEX_NOT_READY)
-        return grant, _checked_keys(grant)
-    finally:
-        lookup.release()
+    return grant
 
 
-def _checked_keys(grant: "aws_consent.Grant") -> Any:
-    """BLOCKING. The keys of *grant*'s profile. Raises :class:`Refused`.
+def _verified(grant: "aws_consent.Grant") -> None:
+    """BLOCKING. One session is let in to the account of *grant*."""
+    detail = f"account={grant.account}"
+    aws_consent.audit_decision(grant.service, outcome="verified", detail=detail)
+
+
+async def _sign_in(secs: int) -> _Keys:
+    """Keys of the account the owner confirmed that are good for *secs*. Raises :class:`Refused`."""
+    while True:
+        grant = await asyncio.to_thread(_confirmed)
+        sign_in = _SIGN_INS.get(grant.profile)
+        if sign_in is not None and sign_in.grant != grant and not sign_in.task.done():
+            await asyncio.wait([sign_in.task])  # its answer is not for this confirmation
+            continue
+        if sign_in is None or not sign_in.serves(grant, secs):
+            sign_in = _SIGN_INS[grant.profile] = _SignIn(grant)
+        keys = await sign_in.keys()
+        await asyncio.to_thread(_verified, grant)
+        return keys
+
+
+async def _checked_keys(grant: "aws_consent.Grant") -> _Keys:
+    """The keys of *grant*'s profile. Raises :class:`Refused`.
 
     They are taken once: these very ones are asked which account they are, and then sign the
     stream. A profile that is pointed at another account in between changes nothing.
     """
-    service = aws_consent.SERVICE_BEDROCK_VOICE
-    account, keys = "", None
+    session, source, keys = await asyncio.to_thread(_taken, grant.profile)
+    asking = partial(asyncio.to_thread, _account_of, session, keys, grant.region)
     try:
-        from botocore.config import Config
+        try:
+            account = await bounded(asking, _WHO_SECS)
+        except asyncio.TimeoutError:  # once more, on a new connection: the program is not run again
+            account = await bounded(asking, _WHO_SECS)
+    except asyncio.TimeoutError:
+        await asyncio.to_thread(_denied, "AWS did not say which account")
+        raise Refused(DUPLEX_NO_ANSWER) from None
+    await asyncio.to_thread(_check, grant, account)
+    return _Keys(grant, source, keys)
 
+
+def _taken(profile: str) -> "tuple[Any, Any, Any]":
+    """BLOCKING, for as long as the profile's own program runs. Its session, its source of keys and
+    the keys. Raises :class:`Refused`."""
+    try:
         from kiro_crew.transcribe import boto3
 
-        session = boto3.Session(profile_name=grant.profile)
-        keys = session.get_credentials().get_frozen_credentials()
+        session = boto3.Session(profile_name=profile)
+        source = session.get_credentials()
+        return session, source, source.get_frozen_credentials()
+    except Exception as exc:
+        logger.warning("Nova Sonic got no keys of the AWS profile (%s)", type(exc).__name__)
+        _denied("the profile gives no keys")
+        raise Refused(DUPLEX_NOT_READY) from None
+
+
+def _account_of(session: Any, keys: Any, region: str) -> str:
+    """BLOCKING. The account of *keys*, or nothing. Raises :class:`asyncio.TimeoutError` when AWS
+    does not answer in time."""
+    from botocore.config import Config
+    from botocore.exceptions import ConnectTimeoutError, ReadTimeoutError
+
+    try:
         sts = session.client(
             "sts",
-            region_name=grant.region,
+            region_name=region,
             aws_access_key_id=keys.access_key,
             aws_secret_access_key=keys.secret_key,
             aws_session_token=keys.token,
@@ -145,26 +264,39 @@ def _checked_keys(grant: "aws_consent.Grant") -> Any:
                 connect_timeout=_STS_SECS, read_timeout=_STS_SECS, retries={"total_max_attempts": 1}
             ),
         )
-        account = str(sts.get_caller_identity().get("Account", ""))
+        return str(sts.get_caller_identity().get("Account", ""))
+    except (ConnectTimeoutError, ReadTimeoutError):
+        raise asyncio.TimeoutError from None
     except Exception as exc:
         # As for the other paid services: an account that can not be read is a refusal.
         logger.warning("Nova Sonic could not read the AWS account (%s)", type(exc).__name__)
+        return ""
+
+
+def _denied(detail: str) -> None:
+    """BLOCKING. No session is let in."""
+    aws_consent.audit_decision(aws_consent.SERVICE_BEDROCK_VOICE, outcome="denied", detail=detail)
+
+
+def _check(grant: "aws_consent.Grant", account: str) -> None:
+    """BLOCKING. Raises :class:`Refused` unless *account* is the one confirmed in *grant*."""
+    service = aws_consent.SERVICE_BEDROCK_VOICE
     # Read again, after the answer: one withdrawn or replaced meanwhile allows nothing.
     if account == grant.account and aws_consent.read_grant(service) == grant:
-        aws_consent.audit_decision(service, outcome="verified", detail=f"account={account}")
-        return keys
+        return
     if account and account != grant.account:
         aws_consent._revoke_on_drift(service, grant)
-    aws_consent.audit_decision(service, outcome="denied", detail="not the confirmed account")
+    _denied("not the confirmed account")
     raise Refused(DUPLEX_NOT_READY)
 
 
 class _Stream:
     """One signed, bidirectional Bedrock stream: events out, events in."""
 
-    def __init__(self, region: str, keys: Any) -> None:
+    def __init__(self, region: str, keys: Any, model: str = MODEL) -> None:
         self._region = region
         self._keys = keys
+        self._model = model
         self._manager: Any = None
         self._response: Any = None
         self._body: Any = None
@@ -180,7 +312,7 @@ class _Stream:
         from kiro_crew.transcribe import use_proxy, waiting_body
 
         host = f"bedrock-runtime.{self._region}.amazonaws.com"
-        path = f"/model/{MODEL.replace(':', '%3A')}/invoke-with-bidirectional-stream"
+        path = f"/model/{self._model.replace(':', '%3A')}/invoke-with-bidirectional-stream"
         keys = self._keys
         keys = StaticCredentialResolver(keys.access_key, keys.secret_key, keys.token)
         headers = _signed(host, path, self._region, keys)
@@ -214,6 +346,8 @@ class _Stream:
         if status == 200:
             return
         self._body.close()
+        if status == 429:
+            raise Refused(DUPLEX_TOO_MANY)
         body = await self._response.consume_body()
         # Read for this one name, and never shown or logged: it holds the caller's ARN.
         denied = status == 403 and b"bedrock:InvokeModel" in body
@@ -286,6 +420,9 @@ def _signed(host: str, path: str, region: str, keys: Any) -> "list[tuple[str, st
 class NovaSession:
     """One voice session. See :class:`~kiro_crew.platform.interfaces.DuplexSession`."""
 
+    #: The longest it lasts. Keys that are good for less are not used once more.
+    _lasts_secs = 300
+
     def __init__(self) -> None:
         self._stream: "_Stream | None" = None
         self._prompt, self._mic = str(uuid.uuid4()), str(uuid.uuid4())
@@ -308,20 +445,23 @@ class NovaSession:
         self._grant: "aws_consent.Grant | None" = None
 
     async def start(self) -> Optional[str]:
-        clock = asyncio.get_running_loop().time
-        by = clock() + _ALL_SECS
         try:
-            checked = await bounded(lambda: asyncio.to_thread(_keys_in_turn), _ACCOUNT_SECS)
-            grant, keys = checked
-            self._grant = grant
-            self._stream = _Stream(grant.region, keys)
-            await bounded(self._open, min(_ACCEPT_SECS, by - clock()))
+            try:
+                signed_in = await bounded(lambda: _sign_in(self._lasts_secs), _ACCOUNT_SECS)
+            except asyncio.TimeoutError:  # the program still runs, and the next try waits for it
+                raise Refused(DUPLEX_ACCOUNT_WAITS) from None
+            self._grant = signed_in.grant
+            self._stream = self._dial(signed_in.grant.region, signed_in.keys)
+            await bounded(self._open, _ACCEPT_SECS)
         except Exception as exc:
             # Too slow is no step the owner left out: the next try may do.
             word = exc.args[0] if isinstance(exc, Refused) else DUPLEX_NO_ANSWER
             logger.warning("Nova Sonic did not start: %s (%s)", word, type(exc).__name__)
             return word
         return None
+
+    def _dial(self, region: str, keys: Any) -> _Stream:
+        return _Stream(region, keys)
 
     async def _open(self) -> None:
         assert self._stream is not None
@@ -338,7 +478,6 @@ class NovaSession:
             waiting.cancel()
 
     async def _begin(self) -> None:
-        plain = {"mediaType": "text/plain"}
         schema = {
             "type": "object",
             "properties": {
@@ -351,6 +490,13 @@ class NovaSession:
             "description": "Passes the person's request to the agent and returns its reply.",
             "inputSchema": {"json": json.dumps(schema)},
         }
+        await self._set_up(_SYSTEM, [tool])
+
+    async def _set_up(
+        self, system: str, tools: "list[dict[str, Any]]", history: "Iterable[tuple[str, str]]" = ()
+    ) -> None:
+        """Send the instructions, the tools and what was said before, and open the microphone."""
+        plain = {"mediaType": "text/plain"}
         sound = {"mediaType": "audio/lpcm", "sampleSizeBits": 16, "channelCount": 1}
         sound |= {"encoding": "base64", "audioType": "SPEECH"}
         await self._send(
@@ -364,9 +510,10 @@ class NovaSession:
             textOutputConfiguration=plain,
             audioOutputConfiguration={**sound, "sampleRateHertz": _RATE, "voiceId": _VOICE},
             toolUseOutputConfiguration={"mediaType": "application/json"},
-            toolConfiguration={"tools": [{"toolSpec": tool}]},
+            toolConfiguration={"tools": [{"toolSpec": tool} for tool in tools]},
         )
-        await self._text("TEXT", "SYSTEM", _SYSTEM, False, textInputConfiguration=plain)
+        for role, text in (("SYSTEM", system), *history):
+            await self._text("TEXT", role, text, False, textInputConfiguration=plain)
         await self._send(
             "contentStart",
             promptName=self._prompt,
@@ -589,11 +736,14 @@ class NovaProvider:
     name = NAME
     label = LABEL
     description = (
-        "Your voice and the replies go to Amazon Bedrock in your AWS account, which bills you. "
+        "Your voice, chat names and replies go to Amazon Bedrock, billed to your AWS account. "
         "Kiro Crew keeps no sound."
     )
     learn_more_url = "https://docs.aws.amazon.com/bedrock/latest/userguide/data-protection.html"
     ends_utterances = True
+    converses = True
+    #: The service ends a stream after 8 minutes.
+    conversation_secs = 480.0
 
     async def check(self, _stt_config: Any) -> ProviderStatus:
         """Whether this computer has what a session needs. The account is asked at its start."""
@@ -607,6 +757,11 @@ class NovaProvider:
 
     def open_session(self, _stt_config: Any) -> NovaSession:
         return NovaSession()
+
+    def open_conversation(self, setup: ConversationSetup) -> ConversationSession:
+        from kiro_crew.duplex_nova_conversation import NovaConversation
+
+        return NovaConversation(setup)
 
 
 PROVIDER = NovaProvider()

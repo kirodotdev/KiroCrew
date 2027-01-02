@@ -18,6 +18,7 @@ def _crewmate_worker_spec(
     *,
     tool_limits_honoured: bool = False,
     spec_policy_honoured: bool = False,
+    spec_policy_backend: str = "",
     mcp_tool_limits_honoured: bool = False,
     native_tool_limits_honoured: bool = False,
     mounted: bool | None = None,
@@ -40,11 +41,13 @@ def _crewmate_worker_spec(
     honours native-tool excludes (*native_tool_limits_honoured*) refuses only a native
     entry its built-in table does not cover.
     On a host that applies no ``hooks``, ``permissions`` or ``toolsSettings``
-    (*spec_policy_honoured* False, the default), a crewmate file that sets any
-    refuses the worker, naming them.
+    (*spec_policy_honoured* False, the default, and *spec_policy_backend* not one
+    that applies them), a crewmate file that sets any refuses the worker, naming
+    them, less what the base holds and *spec_policy_backend* runs.
     *mounted* is whether this session's start mounts session control, handed down
     to the seam so the conducting kit follows that start; ``None`` reads the switch.
     """
+    from kiro_crew.mate_spec_policy import applies_spec_policy
     from kiro_crew.mate_worker import MATE_WORKER_AGENT, WorkerKitUnreadable, worker_session_spec
 
     if agent != MATE_WORKER_AGENT or not session_key:
@@ -58,7 +61,8 @@ def _crewmate_worker_spec(
         dict(spec),
         session_key,
         refuse_tool_limits=not tool_limits_honoured,
-        refuse_spec_policy=not spec_policy_honoured,
+        refuse_spec_policy=not (spec_policy_honoured or applies_spec_policy(spec_policy_backend)),
+        spec_policy_backend=spec_policy_backend,
         mcp_tool_limits_carried=mcp_tool_limits_honoured,
         native_tool_limits_carried=native_tool_limits_honoured,
         mounted=mounted,
@@ -155,6 +159,7 @@ def crewmate_worker_deny_rules(
         agent,
         work_dir=work_dir,
         session_key=session_key,
+        spec_policy_backend=backend,
         worker_tool_limits_honoured=backend in ACP_BACKENDS_MATE_WORKER_TOOL_LIMITS,
         worker_mcp_tool_limits_honoured=backend in ACP_BACKENDS_MATE_WORKER_MCP_TOOL_LIMITS,
         worker_native_tool_limits_honoured=backend in ACP_BACKENDS_MATE_WORKER_NATIVE_TOOL_LIMITS,

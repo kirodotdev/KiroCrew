@@ -289,8 +289,8 @@ ACP_BACKENDS_STEER_RETRACT = frozenset({ACP_BACKEND_KIRO})
 # sends. They do not all answer it the same way, and that split is
 # ``ACP_BACKENDS_INLINE_COMPACTION``: kiro-cli ACKs the prompt then emits
 # ``_kiro.dev/compaction/status``, which ``wait_for_compaction()`` picks up, while
-# claude-agent-acp, codex-acp, opencode, mimocode, goose and pi finish the whole compaction
-# inside the ``session/prompt`` turn.
+# claude-agent-acp, codex-acp, opencode, mimocode, goose, pi and strands finish the whole
+# compaction inside the ``session/prompt`` turn.
 #
 # opencode is a member on a LIVE capture although its ``available_commands_update``
 # lists no ``compact``: it serves ``/compact`` from its PROMPT handler, so the command
@@ -378,9 +378,26 @@ ACP_BACKENDS_STEER_RETRACT = frozenset({ACP_BACKEND_KIRO})
 # drive with one-word turns added ~23 tokens each, so its summary was longer than the
 # history it replaced and ``used`` rose.
 #
-# deepseek is the one non-member:
+# strands is a member through Crew's own gate module, not through the Strands CLI:
+# the CLI's project-mode ACP parses no slash command, so ``/compact`` would reach the
+# model as text. The gate module is the project the CLI runs, and its stream wrapper
+# serves the command for the agent the CLI serves: the model is sent the summary
+# request only (the SDK's ``SummarizingConversationManager``, the call the CLI's own
+# worker makes for its terminal UI), the session snapshot is saved, and the turn
+# answers its own line and ends ``end_turn``. Driven over stdio on Strands CLI 0.7.1
+# with a scripted model that reports the size of each request
+# (``scripts/capture_strands_frames.py``):
+# ``test/fixtures/acp_frames/strands/compact-live.jsonl``. Four ordinary turns read
+# ``used`` 72 -> 549 -> 1027 -> 1504, the ``/compact`` turn read 150 and ended
+# ``end_turn`` with no status frame after it, and the next ordinary turn read 568.
+# A second process that loads the session replays the summary and the two messages
+# kept after it (``compact-reload-live.jsonl``). A summary call that fails, or a
+# cancel during it, leaves the history as it was.
+#
+# deepseek and antigravity are not members. For deepseek
 # :data:`ACP_BACKENDS_CONTEXT_RECYCLE` carries the consequence, because deepseek
 # reports no compaction at all, so a decline leaves its context unbounded.
+# antigravity is in no compaction set: no drive of one has been taken for it.
 ACP_BACKENDS_COMPACT = frozenset(
     {
         ACP_BACKEND_KIRO,
@@ -392,6 +409,7 @@ ACP_BACKENDS_COMPACT = frozenset(
         ACP_BACKEND_PI,
         ACP_BACKEND_COPILOT,
         ACP_BACKEND_MIMOCODE,
+        ACP_BACKEND_STRANDS,
     }
 )
 
@@ -478,7 +496,9 @@ ACP_BACKENDS_CONTEXT_RECYCLE = frozenset({ACP_BACKEND_DEEPSEEK})
 # opencode, which sends no status frame at all; goose (``Compaction complete``
 # chunk); pi (``Compaction completed`` chunk); copilot, whose chunk and
 # ``usage_update`` land before its ``end_turn``; mimocode, whose turn streams the
-# summary and ends ``end_turn`` (``test/fixtures/acp_frames/mimocode/compact-live.jsonl``).
+# summary and ends ``end_turn`` (``test/fixtures/acp_frames/mimocode/compact-live.jsonl``);
+# strands, whose gate module answers ``Conversation compacted`` and a ``usage_update``
+# before its ``end_turn`` (``test/fixtures/acp_frames/strands/compact-live.jsonl``).
 ACP_BACKENDS_INLINE_COMPACTION = frozenset(
     {
         ACP_BACKEND_CLAUDE,
@@ -488,8 +508,69 @@ ACP_BACKENDS_INLINE_COMPACTION = frozenset(
         ACP_BACKEND_PI,
         ACP_BACKEND_COPILOT,
         ACP_BACKEND_MIMOCODE,
+        ACP_BACKEND_STRANDS,
     }
 )
+
+# Members of ``ACP_BACKENDS_COMPACT`` whose automatic ``/compact`` never costs them the
+# session when it does not help. Two cases, one answer (the failure cooldown, then
+# another try at the first threshold reading after it):
+#
+#   * the ``/compact`` FAILS (an error, a timeout, a turn that ends with no result);
+#   * the ``/compact`` completes but frees too little while the reading stays
+#     critical (``_judge_compact_effect``: under 5 points, at 95% or more).
+#
+# Every other member that does not compact on its own answers the first with a
+# restart (``CompactionCoordinator._restart_after_failure``: the agent goes on from
+# a recent excerpt of the conversation) and the second with a reset
+# (``_reset_still_critical``: the successor starts with nothing). Both drop the
+# agent's own history, so, like the recycle ``ACP_BACKENDS_CONTEXT_RECYCLE`` grants,
+# neither is something a harness takes on by joining another set.
+#
+# strands is the member. Its ``/compact`` is Crew's gate module asking the session's
+# own model for a summary, so it fails whenever that one model call does (a
+# throttle, an outage, a key refused at that moment), which says nothing about the
+# session; and it frees little whenever most of the context sits in the last
+# exchange, which the summarizer keeps. Until it joined ``ACP_BACKENDS_COMPACT`` Crew
+# never ended a Strands session at the threshold: it declined, and the context was
+# left to the project's own Strands context manager (strands-harness's
+# ``context_manager`` defaults to ``"auto"``), which shortens an oversized block
+# inside the next turn and keeps every message. An unhelpful compaction keeps that
+# answer, so the change that gave Strands ``/compact`` cannot cost a Strands
+# conversation its history.
+#
+# This is NOT a claim that Strands compacts on its own
+# (``ACP_BACKENDS_HARNESS_MANAGED_COMPACTION``): an operator's project may switch
+# its context manager off, and at the threshold a compaction that works is still
+# Crew's to run. And it does not reach a rotation: with
+# ``session.compaction_method`` set to ``soft`` the operator has asked for a restart
+# at the threshold, and a Strands chat is rotated there like every other chat.
+#
+# Measured through Crew's own ``SessionManager`` and ``AcpProvider`` on Strands CLI
+# 0.7.1 with a scripted model. A summary call that fails at the threshold: the
+# session id and the process stayed, and the next two turns were sent 5 and 7
+# messages, as on a build that never sent the ``/compact``. A summary that works
+# and frees 0.2 points at 99%: the same session and process; the next turn was
+# sent 4 messages where that build sends 5, because the compaction had replaced the
+# first exchange with its summary, and the turn after it was shortened by the
+# project's own context manager on both (``test/test_strands_compact.py``).
+#
+# A kept session keeps its process, and the CLI's worker runs one prompt at a
+# time: while a turn runs it answers the next prompt "The Python agent is busy".
+# So when Crew's wait for its own ``/compact`` runs out, it cancels that turn and
+# waits for its end before it keeps the session
+# (``session_compaction_kept_session``). Measured the same way with a
+# summary call of 100 s under a 60 s budget: Crew gave up after 65 s, the two
+# prompts sent at once were answered and sent 5 and 7 messages, and the summary
+# that returned later changed nothing. A cancel that does not end the turn within
+# its bound is the one case that restarts a member's session.
+#
+# The channels, the Task Runner and the CLI chat send their ``/compact`` through
+# ``messaging.commands.start_compaction``, which has a wait of its own (120 s) and
+# takes the same cancel for a member. Slack, Discord and Telegram discard the
+# native conversation after a failed ``/compact`` on every other backend; for a
+# member they reply that it failed and keep the conversation.
+ACP_BACKENDS_UNHELPFUL_COMPACT_KEEPS_SESSION = frozenset({ACP_BACKEND_STRANDS})
 
 # Inline-compaction members whose compaction pair may arrive UNMARKED, and so are
 # read by ``_dispatch.CODEX_COMPACTION_TITLE`` on a ``think`` call plus the start's
@@ -952,7 +1033,8 @@ ACP_BACKENDS_LOCAL_CLEAR = frozenset(
 #   session/load, authenticate, session/prompt and session/cancel, and nothing
 #   else. It sends no ``available_commands_update`` and its prompt handler parses
 #   no slash at all, so every command (``/clear``, ``/help``, ``/context``) reaches
-#   the model as text (Strands CLI 0.7.0, ``cli/acp-python.js``).
+#   the model as text (Strands CLI 0.7.1, ``cli/acp-python.js``). ``/compact`` alone
+#   is served, by Crew's gate module (``ACP_BACKENDS_COMPACT``).
 #
 # kiro is not a member: it runs its commands over ``_kiro.dev/commands/execute``.
 # claude is not a member: its harness owns its own command set. codex, opencode,

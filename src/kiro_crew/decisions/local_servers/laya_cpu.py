@@ -11,6 +11,7 @@ import gc
 import os
 import sys
 import threading
+import time
 from typing import Any
 
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
@@ -45,6 +46,8 @@ CHOICE_11_PLUS_TEMPERATURE = 1.0
 # The gateway counts this server ready only once it echoes this secret, so a
 # program that took the port while the weights loaded is never mistaken for it.
 ATTEST = os.environ.pop("KIROCREW_LOCAL_ATTEST", "")
+# Recent decisions the attest route's typical run time is the median of.
+_HOLDS_KEPT = 32
 
 
 def _wait_for_end_of_input() -> None:
@@ -100,6 +103,37 @@ if _cpu_has_amx_bf16():
 print(f"laya cpu_amp={os.environ.get('LAYA_CPU_AMP') or 'off'}", file=sys.stderr, flush=True)
 
 
+class _SlotClock:
+    """How long the decision holding the slot has run, and how long recent ones took.
+
+    The attest route reports both and answers while a decision runs, so the gateway
+    can tell a wedged decision from a slow one without sending a decision itself.
+    """
+
+    def __init__(self) -> None:
+        self.since: "float | None" = None
+        self.holds: "list[float]" = []
+
+    def start(self) -> None:
+        self.since = time.monotonic()
+
+    def stop(self) -> None:
+        # Cleared first: the attest route reads both fields from another thread.
+        since, self.since = self.since, None
+        if since is not None:
+            self.holds = [*self.holds[-(_HOLDS_KEPT - 1) :], time.monotonic() - since]
+
+    def headers(self) -> "dict[str, str]":
+        since, holds = self.since, sorted(self.holds)
+        busy = 0.0 if since is None else time.monotonic() - since
+        out = {"X-KiroCrew-Busy-Ms": str(int(busy * 1000))}
+        if holds:
+            mid = len(holds) // 2
+            typical = holds[mid] if len(holds) % 2 else (holds[mid - 1] + holds[mid]) / 2
+            out["X-KiroCrew-Typical-Ms"] = str(int(typical * 1000))
+        return out
+
+
 class _OneAtATime:
     """ASGI wrapper running one decision request at a time.
 
@@ -116,6 +150,7 @@ class _OneAtATime:
         self.wait_secs = wait_secs
         self.lock = asyncio.Lock()
         self.slots = asyncio.Semaphore(_READ_AHEAD_SLOTS)
+        self.clock = _SlotClock()
 
     async def __call__(self, scope, receive, send):  # type: ignore[no-untyped-def]
         if scope["type"] != "http" or scope.get("path") != "/v1/systemone":
@@ -148,9 +183,11 @@ class _OneAtATime:
         except asyncio.TimeoutError:
             await _reply(send, 503, b'{"detail": "busy: another decision is running"}')
             return
+        self.clock.start()
         try:
             await self.inner(scope, replay, send)
         finally:
+            self.clock.stop()
             self.lock.release()
 
 
@@ -259,13 +296,13 @@ app = create_app(router)
 _set_choice_11_plus_temperature(router.load("english"))
 served = router.load("english").temperature_by_options["choice:11+"]
 print(f"laya choice:11+ temperature={served}", file=sys.stderr, flush=True)
+gate = _OneAtATime(app, QUEUE_WAIT_SECS)
 
 
 @app.get("/kirocrew-attest", include_in_schema=False)
 def _attest() -> PlainTextResponse:
-    return PlainTextResponse(ATTEST, status_code=200 if ATTEST else 404)
+    status = 200 if ATTEST else 404
+    return PlainTextResponse(ATTEST, status_code=status, headers=gate.clock.headers())
 
 
-uvicorn.run(
-    _OneAtATime(app, QUEUE_WAIT_SECS), host="127.0.0.1", port=args.port, log_level="warning"
-)
+uvicorn.run(gate, host="127.0.0.1", port=args.port, log_level="warning")

@@ -1420,6 +1420,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _validate_steering_dirs,
         _with_hint,
         _wsl_interop,
+        _wsl_share_without_drive,
         resolve_folder_project_dir_off_loop,
         slot_steering_principal,
         wsl_spelling_hint,

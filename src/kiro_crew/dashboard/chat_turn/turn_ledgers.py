@@ -220,6 +220,7 @@ def _queue_recovery(
         # announced nothing, such as a Stop hook's block.
         logger.info("No recovery queued for agent-started turn on slot %s", turn.slot.key)
         return ""
+    turn._app_turn_replayed = True
     reopen_turn_end(turn)
     _commands_off = turn._commands_off
     _crew_log_actor = turn._crew_log_actor
@@ -537,7 +538,17 @@ def _queue_recovery(
     # run on this same slot. Retract any dead-turn bell a terminal arm set
     # earlier this turn (a refusal arm whose Stop-hook continuation is queued
     # afterward, a transient give-up that is then re-queued), so the finally
-    # choke point does not ring "a chat stopped" while the chat continues.
+    # choke point does not ring "a chat stopped" while the chat continues. The
+    # turn's tail rings it if the queue drops this entry (``_notify_turn_tail``). A
+    # turn that landed has none to ring: only its follow-up is lost, and the chat says so.
+    _earlier = turn._queued_recovery
+    _note = turn.died_notice or (_earlier[1] if _earlier else None)
+    if _note is None and not turn._turn_lands:
+        _note = "chat_stopped_error"
+    for _entry in slot._queue:
+        if _entry.get("id") == _recovery_qid:
+            turn._queued_recovery = (_entry, _note)
+            break
     turn.died_notice = None
     return _recovery_qid
 

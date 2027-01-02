@@ -1566,15 +1566,15 @@ class TestContextBudgetSwitchSurvivesUpdate:
         _switch_off(base / "web-verify")
         _ship_version(src, "v2")
 
-        real_repair = skills_mod.ensure_owner_rwx_dirs
+        real_record = skills_mod._write_provenance_marker
 
-        def repair_then_race(dest_dir: Path) -> None:
-            real_repair(dest_dir)
+        def race_then_record(dest_dir: Path, fingerprint: str) -> None:
             (dest_dir / "late.txt").write_text("user bytes", encoding="utf-8")
+            real_record(dest_dir, fingerprint)
 
-        monkeypatch.setattr(skills_mod, "ensure_owner_rwx_dirs", repair_then_race)
+        monkeypatch.setattr(skills_mod, "_write_provenance_marker", race_then_record)
         _ensure_builtin_skills(base)
-        monkeypatch.setattr(skills_mod, "ensure_owner_rwx_dirs", real_repair)
+        monkeypatch.setattr(skills_mod, "_write_provenance_marker", real_record)
 
         dest = base / "web-verify"
         assert _recorded(dest) == _packaged(src)
@@ -1688,18 +1688,18 @@ class TestContextBudgetSwitchSurvivesUpdate:
         _ship_version(src, "v2")
 
         saved = "---\nname: web-verify\ndescription: mine\n---\nuser save\n"
-        real_repair = skills_mod.ensure_owner_rwx_dirs
+        real_record = skills_mod._write_provenance_marker
 
-        def repair_then_save(dest_dir: Path) -> None:
+        def save_then_record(dest_dir: Path, fingerprint: str) -> None:
             # The published file already holds the carried opt-out here.
             assert _inject_on_trigger_off(dest_dir)
             assert "v2 body" in (dest_dir / "SKILL.md").read_text(encoding="utf-8")
             (dest_dir / "SKILL.md").write_text(saved, encoding="utf-8")
-            real_repair(dest_dir)
+            real_record(dest_dir, fingerprint)
 
-        monkeypatch.setattr(skills_mod, "ensure_owner_rwx_dirs", repair_then_save)
+        monkeypatch.setattr(skills_mod, "_write_provenance_marker", save_then_record)
         _ensure_builtin_skills(base)
-        monkeypatch.setattr(skills_mod, "ensure_owner_rwx_dirs", real_repair)
+        monkeypatch.setattr(skills_mod, "_write_provenance_marker", real_record)
 
         dest = base / "web-verify"
         assert (dest / "SKILL.md").read_text(encoding="utf-8") == saved
@@ -1719,19 +1719,19 @@ class TestContextBudgetSwitchSurvivesUpdate:
         published = {"done": False}
         late_reads: list[str] = []
         real_read = skills_mod.safe_read_file_bytes_nolink
-        real_repair = skills_mod.ensure_owner_rwx_dirs
+        real_record = skills_mod._write_provenance_marker
 
         def tracking_read(path: str, *args: object, **kwargs: object) -> bytes | None:
             if published["done"] and os.path.normcase(str(path)) == dest_skill_md:
                 late_reads.append(str(path))
             return real_read(path, *args, **kwargs)  # type: ignore[arg-type]
 
-        def mark_published(dest_dir: Path) -> None:
+        def mark_published(dest_dir: Path, fingerprint: str) -> None:
             published["done"] = True
-            real_repair(dest_dir)
+            real_record(dest_dir, fingerprint)
 
         monkeypatch.setattr(skills_mod, "safe_read_file_bytes_nolink", tracking_read)
-        monkeypatch.setattr(skills_mod, "ensure_owner_rwx_dirs", mark_published)
+        monkeypatch.setattr(skills_mod, "_write_provenance_marker", mark_published)
         _ensure_builtin_skills(base)
 
         assert published["done"]

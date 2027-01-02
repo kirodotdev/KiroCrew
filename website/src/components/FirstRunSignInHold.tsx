@@ -14,6 +14,8 @@ const KAS_BUNDLE_QUERY_KEY = ['kas-bundle'] as const
 const EARLY_BUNDLE_QUERY_KEY = ['kas-bundle', 'first-run-paint'] as const
 /** The longest the app stays hidden while the hold decides (about twice the status read measured on a dev host). */
 const PAINT_WAIT_MS = 4000
+/** The longest first run's chapters wait for the hold. A slow computer answers after 5 to 9 s on its first start, and a chapter opened before that vanishes under the setup step. */
+const CHAPTER_WAIT_MS = 30_000
 const HeldContext = createContext(false)
 
 /** Whether the first-run sign-in hides the app behind it, for the app's layers outside its own tree. */
@@ -69,6 +71,17 @@ export function builtInEngineOn(bundle: KasBundleStatus): boolean {
   return (bundle.engine_choice ?? (bundle.enabled ? 'engine' : 'kiro_cli')) === 'engine'
 }
 
+/** Whether `waiting` has lasted for `ms`. Stays true from then on. */
+function useWaitedOut(waiting: boolean, ms: number): boolean {
+  const [waitedOut, setWaitedOut] = useState(false)
+  useEffect(() => {
+    if (!waiting || waitedOut) return
+    const timer = setTimeout(() => setWaitedOut(true), ms)
+    return () => clearTimeout(timer)
+  }, [waiting, waitedOut, ms])
+  return waitedOut
+}
+
 /**
  * The app, hidden on a first run behind one of two screens.
  *
@@ -95,9 +108,10 @@ export function builtInEngineOn(bundle: KasBundleStatus): boolean {
  * is hidden too, once an early read of the same field says the built-in engine
  * is on, for at most `PAINT_WAIT_MS`. The early read only decides that paint,
  * under its own key, never the hold; with the engine off, or before it answers,
- * the app paints as on main. For the whole wait, from the page's first render,
- * no chapter of first run opens (`SetupUndecidedContext`): the settings import
- * would paint before that answer and then vanish under the setup step.
+ * the app paints as on main. For the whole wait, from the page's first render
+ * and for at most `CHAPTER_WAIT_MS`, no chapter of first run opens
+ * (`SetupUndecidedContext`): the settings import would paint before that answer
+ * and then vanish under the setup step.
  * A home with a chat in it (`useHomeInUse`) is not hidden for that wait: its
  * chat is on screen by then and would vanish and come back, for a setup such a
  * home has behind it. Should the gateway still ask for a step, it shows then.
@@ -166,23 +180,18 @@ export default function FirstRunSignInHold({ hold, status, resolved, undecided =
   // Only a "the built-in engine is on" answer hides the app; off, unreadable or
   // not answered yet paints it as main always has.
   const engineOff = !(early.isSuccess && builtInEngineOn(early.data))
-  // The wait is bounded: a status or bundle read that never answers paints the
-  // app, as main does while they are pending, instead of a blank page.
-  // shortcut: one fixed bound for every host; make it adaptive if a slow host
-  // shows the import flash again past it.
-  const [waitedOut, setWaitedOut] = useState(false)
-  useEffect(() => {
-    if (!waiting || waitedOut) return
-    const timer = setTimeout(() => setWaitedOut(true), PAINT_WAIT_MS)
-    return () => clearTimeout(timer)
-  }, [waiting, waitedOut])
+  // Both waits are bounded: a status or bundle read that never answers paints the
+  // app, as main does while they are pending, instead of a blank page, and still
+  // opens first run in the end.
+  const paintWaitedOut = useWaitedOut(waiting, PAINT_WAIT_MS)
+  const chapterWaitedOut = useWaitedOut(waiting, CHAPTER_WAIT_MS)
   const homeInUse = useHomeInUse()
-  const shown = through && !(waiting && !homeInUse && !engineOff && !waitedOut)
+  const shown = through && !(waiting && !homeInUse && !engineOff && !paintWaitedOut)
   return (
     <>
       <HeldContext.Provider value={!shown}>
         <StartContext.Provider value={skipped.current ? 'skipped' : asking || !resolved ? 'open' : 'passed'}>
-          <SetupUndecidedContext.Provider value={waiting && !waitedOut}>
+          <SetupUndecidedContext.Provider value={waiting && !chapterWaitedOut}>
             <div style={{ display: shown ? 'contents' : 'none' }}>{children}</div>
           </SetupUndecidedContext.Provider>
         </StartContext.Provider>

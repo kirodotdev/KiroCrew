@@ -1,5 +1,6 @@
 # A bot's chat draws one line when memories are sent to it
 
+Summary: A bot's chat also draws the one line a `memory.send` copy writes into it, like the pinned-memory line, with nothing to press; every other rule of the 2026-10-17 crewmate-chat entry and its 2026-11-03 and 2026-11-24 amendments stands (supersedes, in part, the 2026-10-17 entry's "draws no tool row at all" for that one row).
 Decided by: Ray Xu (maintainer, @buluoray)
 Date: 2026-12-07
 Supersedes: 2026-10-17-crewmate-chat-hands-off-to-worker-sessions.md (in part, for the `card` row with surface `received` only: "the chat draws no tool row at all" no longer holds for that one row; every other rule of that entry stands)

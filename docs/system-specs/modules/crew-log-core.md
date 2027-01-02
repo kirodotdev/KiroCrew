@@ -832,7 +832,7 @@ reader lists it under any slot, `omit_disproved`) stops no carry:
    carried fold over the units its reader folds for that slot (the tree fold over the units of the
    tree the slot roots), in the reader's own order, which must end with the new unit, and writes the
    state of each fold that is not its empty start into the new unit as one
-   `session/carried {fold, slot, version, state}` entry. That order is never the header clock's: each
+   `session/carried {fold, slot, version, state, state_added?}` entry. That order is never the header clock's: each
    fold reads its owner's recorded order, which places a unit it does not name by the slot's
    `previous_sid` succession, or that succession itself (crew-log-projection.md, "Unit selection
    belongs to the fold"), so a carrying unit folds after every unit its carry holds in every read

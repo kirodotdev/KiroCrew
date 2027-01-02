@@ -1,7 +1,7 @@
 """Ask a person before a workflow the model starts runs, in the modes that ask.
 
 Under the gateway's ``interactive`` and ``reads`` approval modes (``--approval``, else
-``agent.approval_mode``), a sub-agent the model spawns starts only on a rung of the
+the live ``agent.approval_mode``), a sub-agent the model spawns starts only on a rung of the
 spawn ladder or on a person's answer. A dynamic workflow the model starts is held to
 the same ladder: its ``workflow_run`` call (``source``, ``intent`` or ``workflow``) and
 its ``workflow_rerun_subtree`` call reach the launch routes with the internal secret,
@@ -352,7 +352,14 @@ async def model_start_refusal(
         fingerprint = _fingerprint(request, body)
         return await _collect(body.get("approval"), session_key, tool, fingerprint, body)
     state = request.app["state"]
-    if getattr(state, "gateway_approval_mode", "") not in ASKING_MODES:
+    from kiro_crew.approval_mode_live import configured_approval_mode
+
+    # The boot copy is the fallback, as for every reader: while the ``agent`` section
+    # is degraded the live document holds the default ``auto``, which never asks.
+    mode = configured_approval_mode(
+        getattr(state, "boot_config", None), getattr(state, "gateway_approval_mode", "")
+    )
+    if mode not in ASKING_MODES:
         return None
     from kiro_crew.subagent_manager.admission.spawn_preview import (
         openable_text,
@@ -361,6 +368,9 @@ async def model_start_refusal(
 
     fingerprint = _fingerprint(request, body)
     manager = getattr(state, "subagents", None)
+    from kiro_crew.dashboard import answering_mode
+
+    await answering_mode.refresh_job(arrival.launch.lender or "", state)
     rung = _rung(manager, session_key, arrival) if manager is not None else ""
     if rung:
         await _audit(session_key, tool, "auto_approved_workflow_start", rung)

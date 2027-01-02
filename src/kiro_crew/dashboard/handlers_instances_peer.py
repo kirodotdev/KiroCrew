@@ -178,7 +178,8 @@ _PROXY_APPROVAL_ROUTES: tuple[tuple[str, tuple[str, ...]], ...] = (
 #
 # The rest is the crew's Smart notification inbox, gathered in the hub's own
 # (`dashboard.smart_notification_remote_crews`): its read, and the routes that
-# read names as the answer to an item or that take one off the list. A native
+# read names as the answer to an item, that take one off the list, or that mute the
+# kind of a listed note (the crew reads the kind from its own note). A native
 # tool approval and a chat's choice are answered under the `api/chat` prefix.
 # Listing, approving for a session or changing anything else of the crew's
 # approvals, questions, notifications and jobs stays on its own dashboard.
@@ -189,6 +190,7 @@ _PROXY_ALLOWED_ROUTES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("GET", ("api", "notifications", "inbox")),
     ("POST", ("api", "notifications", "inbox", "dismiss")),
     ("POST", ("api", "notifications", "ack")),
+    ("POST", ("api", "notifications", "mute")),
     ("DELETE", ("api", "notifications")),
     ("POST", ("api", "ask-question", _PROXY_ROUTE_ANY_SEGMENT, "answer")),
     *_PROXY_APPROVAL_ROUTES,

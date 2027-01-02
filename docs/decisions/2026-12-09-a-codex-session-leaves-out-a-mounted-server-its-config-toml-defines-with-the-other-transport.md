@@ -1,5 +1,6 @@
 # A Codex session leaves out a mounted MCP server that its config.toml defines with the other transport
 
+Summary: On the Codex harness a server Kiro Crew mounts for a session is left out of it, with a gateway log warning naming it and both transports, when the user's own codex `config.toml` defines the same name with the other transport; Kiro Crew's own servers are never left out and a project's `.codex/config.toml` is not read.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-09
 

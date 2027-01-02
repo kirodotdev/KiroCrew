@@ -265,9 +265,12 @@ def test_prune_ignores_files_outside_exact_generated_shard_grammar(tmp_path):
         "metrics-2026-01-01-123.gz",
     ]
     unrelated = [_shard(tmp_path, name, 10, age_days=999) for name in names]
+    canonical = _shard(tmp_path, "metrics-2026-01-01-123.jsonl.gz", 10, age_days=999)
 
+    exp._prune()  # the first destructive sweep is deferred
     exp._prune()
 
+    assert not canonical.exists(), "the second sweep must enforce the age cap"
     assert all(path.exists() for path in unrelated)
 
 

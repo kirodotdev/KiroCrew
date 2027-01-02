@@ -1308,7 +1308,9 @@ free-text `triggers` through the same
 `trigger_match.py` primitive the skill matcher uses (`rank_triggered`), so the two
 cannot disagree. A bind records a routing-*intent* pointer via
 `members.record_activity` (`via="select_crew"`), keyed under `decided_in` because
-the decision is made in the parent session while the crew runs elsewhere.
+the decision is made in the parent session while the crew runs elsewhere. The
+sandboxed tool cannot reach the crew log, so the gateway writes the pointer on
+`POST /api/member-routing/decision`.
 
 A member dispatches real work instead of running it inline. Its DM thread mounts
 the dashboard session-control server per session
@@ -1371,7 +1373,7 @@ per-member permission control; both exist today, in the forms above.
 | Sub-agent prompt assembly, shared vs dedicated | `src/kiro_crew/subagent_manager/run_turn.py` (`_run_inner_impl`), `src/kiro_crew/subagent_manager/run_start.py` (`_should_use_session_sharing_impl`, `_sharing_plan_impl`) |
 | Scratch directories | `src/kiro_crew/agent_scratch.py` (`allocate_scratch`, `scratch_env`) |
 | The worker agent spec | `src/kiro_crew/agent_materialization/worker_agent.py` (`_write_worker_spec`) |
-| Member identity, rules, briefing, activity, V2 essentials | `src/kiro_crew/members.py` (the facade of the owners in `src/kiro_crew/members_parts/`), `src/kiro_crew/context_assembly/member.py` (`build_member_section`, `build_v2_essentials`), `src/kiro_crew/member_essential_context.py` |
+| Member identity, rules, briefing, activity, V2 essentials | `src/kiro_crew/members.py` (the facade of the owners in `src/kiro_crew/members_parts/`), `src/kiro_crew/context_assembly/member.py` (`build_member_section`, `build_v2_essentials`), `src/kiro_crew/member_essential_context.py` (the facade of `member_essential_limits.py`, `member_essential_roots.py` and `member_essential_notes.py`) |
 | Crew records, routing, binding | `src/kiro_crew/config/loader_pipeline.py`, `src/kiro_crew/config/loader_agents.py`, `src/kiro_crew/mcp_core_parts/crew.py` |
 | Per-member permissions | `src/kiro_crew/agent_capabilities.py`, `src/kiro_crew/agent_state.py` |
 | Session creation and agent inheritance | `src/kiro_crew/dashboard/session_control_parts/session_create.py` |

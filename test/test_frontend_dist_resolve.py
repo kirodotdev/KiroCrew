@@ -281,7 +281,6 @@ def test_a_gateway_started_before_the_first_build_serves_it_once_it_lands(
     Start still answers ``None`` (nothing to serve yet, so the caller warns), but
     the link is in place, so the first build is served without a restart. An
     empty real ``static/dist`` left by an earlier run is replaced the same way.
-    Listed in ``test/requires-real-symlinks.txt``: a junction needs its target.
     """
     website = _unbuilt_checkout(fake_pkg, monkeypatch)
     served = fake_pkg / "static" / "dist"
@@ -296,17 +295,126 @@ def test_a_gateway_started_before_the_first_build_serves_it_once_it_lands(
     assert frontend.ensure_dev_dist_symlink() == (website / "dist").resolve()
 
 
+def _junctions_only(monkeypatch, before=lambda target: None) -> list[str]:
+    """An ordinary Windows account: every link is a junction. Returns the targets asked for.
+
+    On Windows the junction is real. Elsewhere a symlink stands in, with the junction's one
+    extra demand: an existing target. *before* runs ahead of each attempt.
+    """
+    on_windows = os.name == "nt"
+    asked: list[str] = []
+
+    def _junction(target, link):
+        asked.append(target)
+        before(Path(target))
+        if on_windows:
+            import _winapi
+
+            _winapi.CreateJunction(target, link)
+            return
+        if not os.path.isdir(target):
+            raise FileNotFoundError(errno.ENOENT, "a junction needs an existing target")
+        os.symlink(target, link)
+
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setattr(platform_compat, "symlink_or_junction", _junction)
+    return asked
+
+
+def test_an_unbuilt_checkout_is_linked_without_symlink_privilege(fake_pkg, monkeypatch):
+    """The junction dangles until the first build, as a POSIX symlink does."""
+    website = _unbuilt_checkout(fake_pkg, monkeypatch)
+    served = fake_pkg / "static" / "dist"
+    _junctions_only(monkeypatch)
+
+    assert frontend.ensure_dev_dist_symlink() is None
+
+    assert frontend._links_to_website_dist(served, website.parent), "no link to website/dist"
+    assert not (website / "dist").exists(), "the stand-in directory stayed"
+    assert frontend.ensure_dev_dist_symlink() is None, "the next start keeps the link"
+    _make_dist(website / "dist")
+    assert frontend._incomplete_bundle_reason(served) == ""
+
+
+def test_a_symlink_is_made_without_touching_the_website_folder(fake_pkg, monkeypatch):
+    """With the privilege no stand-in is needed, so that folder may be read-only."""
+    website = _unbuilt_checkout(fake_pkg, monkeypatch)
+    seen: list[bool] = []
+
+    def _symlink(target, _link):
+        seen.append(os.path.lexists(target))
+
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setattr(platform_compat, "symlink_or_junction", _symlink)
+
+    assert frontend.ensure_dev_dist_symlink() is None
+    assert seen == [False]
+    assert not (website / "dist").exists()
+
+
+def test_a_build_that_takes_the_stand_in_away_does_not_cost_the_link(
+    fake_pkg, monkeypatch, manual_clock
+):
+    website = _unbuilt_checkout(fake_pkg, monkeypatch)
+    taken: list[Path] = []
+
+    def _publisher_takes_it(target: Path) -> None:
+        # Before each try of its rename, while a scanner holds the new tree.
+        if target.exists() and len(taken) < 3:
+            target.rmdir()
+            taken.append(target)
+
+    asked = _junctions_only(monkeypatch, before=_publisher_takes_it)
+    manual_clock.install(monkeypatch, frontend)
+
+    assert frontend.ensure_dev_dist_symlink() is None
+
+    assert len(asked) == 5, "the direct try, three that lost their target, and the last"
+    assert frontend._links_to_website_dist(fake_pkg / "static" / "dist", website.parent)
+    assert not (website / "dist").exists()
+
+
+@pytest.mark.parametrize("when", ["before", "during"])
+def test_a_website_dist_the_start_did_not_make_is_kept(fake_pkg, monkeypatch, when):
+    """An index-less one that was there, or a build landing while the link is made."""
+    website = _unbuilt_checkout(fake_pkg, monkeypatch)
+    dist = website / "dist"
+    if when == "before":
+        dist.mkdir()
+
+    def _publish(target: Path) -> None:
+        if target.exists():
+            target.rmdir()
+            _make_dist(target)
+
+    _junctions_only(monkeypatch, before=_publish if when == "during" else lambda _t: None)
+
+    assert frontend.ensure_dev_dist_symlink() is None
+
+    assert dist.is_dir()
+    assert frontend._links_to_website_dist(fake_pkg / "static" / "dist", website.parent)
+
+
 def test_an_unbuilt_checkout_that_cannot_be_linked_starts_as_before(fake_pkg, monkeypatch):
     """A platform that cannot link a missing directory leaves static/dist absent."""
-    _unbuilt_checkout(fake_pkg, monkeypatch)
+    website = _unbuilt_checkout(fake_pkg, monkeypatch)
 
     def _refuse(_target, _link):
         raise OSError(errno.ENOENT, "a junction needs an existing target")
 
     monkeypatch.setattr(platform_compat, "symlink_or_junction", _refuse)
+    monkeypatch.setattr(frontend, "_UNBUILT_LINK_BUDGET", 0.0)
 
     assert frontend.ensure_dev_dist_symlink() is None
     assert not os.path.lexists(fake_pkg / "static" / "dist")
+    assert not (website / "dist").exists()
+
+
+def test_a_start_outlasts_a_build_that_keeps_taking_the_stand_in_away():
+    """The wait covers the time a rebuild has for its rename (publish-dist.mjs)."""
+    script = Path(frontend.__file__).resolve().parents[2] / "website/scripts/publish-dist.mjs"
+    budget = re.search(r"IN_GAP_BUDGET_MS = ([\d_]+)", script.read_text(encoding="utf-8"))
+    assert budget and int(budget.group(1)) / 1000 < frontend._UNBUILT_LINK_BUDGET
 
 
 def test_an_edition_does_not_link_an_unbuilt_website_dist(fake_pkg, monkeypatch):

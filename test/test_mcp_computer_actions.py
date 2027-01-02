@@ -164,12 +164,9 @@ class TestClickEnums:
         )
         assert clean["click_method"] == method
 
-    def test_sky_click_IS_a_shipped_method_but_must_be_named(self):
-        """``sky_click`` ships, but uses private SkyLight ABI, so it is reachable only by NAME.
-
-        It covers a canvas behind another app's overlay, which no public method can click.
-        ``auto`` never resolves onto it (see ``TestAutoNeverResolvesToAPrivateOrPointerPath``).
-        """
+    def test_sky_click_IS_a_shipped_method(self):
+        """``sky_click`` covers a canvas behind another app's overlay, which no public method
+        can click. A caller can name it, and ``point_click`` goes on to it by itself."""
         assert CLICK_METHOD_SKY_CLICK in CLICK_METHODS
         clean = mcp_computer._validate_args(
             TOOL_CLICK,
@@ -591,14 +588,14 @@ class TestEveryMutationCarriesOneEffectLine:
         assert _effect_rows(out) == [last], "exactly one Effect line"
 
     @pytest.mark.parametrize("name", sorted(set(_MUTATIONS) - {"set-value"}))
-    def test_a_verb_that_reads_nothing_back_says_so(
+    def test_a_verb_that_reads_nothing_back_says_what_the_window_shows(
         self, keystone: Path, fake_backend: FakeComputerUseBackend, name: str
     ):
         _enable(keystone)
         _get_state()
         tool, args = _MUTATIONS[name]
         out = _dispatch(tool, app=FAKE_FILES_APP.name, **args())
-        assert _effect_rows(out) == [effect.line(None)]
+        assert _effect_rows(out) == [effect.seen(effect.line(None), False, "", whole=True)]
 
     def test_the_fake_set_value_reads_its_own_element_back(
         self, keystone: Path, fake_backend: FakeComputerUseBackend
@@ -657,7 +654,7 @@ class TestEveryMutationCarriesOneEffectLine:
         """The header is redacted as one piece, Effect line included, and loses nothing."""
         out = TestTheActionHeaderIsRedacted()._dispatch_click(keystone, fake_backend)
         assert FAKE_CREDENTIAL_FIXTURE not in out
-        assert _effect_rows(out) == [effect.line(None)]
+        assert _effect_rows(out) == [effect.seen(effect.line(None), False, "", whole=True)]
 
 
 class TestTheActionHeaderIsRedacted:

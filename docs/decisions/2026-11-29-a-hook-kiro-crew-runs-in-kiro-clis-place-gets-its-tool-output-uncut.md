@@ -1,5 +1,6 @@
 # A hook Kiro Crew runs in kiro-cli's place gets its tool output uncut
 
+Summary: Where Kiro Crew runs a `postToolUse` hook in kiro-cli's place (an agent spec's own, a `~/.kiro/hooks` file), `tool_response.output` is the redacted output uncut, up to the about 8,000 characters it keeps of a tool result, with `truncated` true when that hold cut it; Hooks-page hooks keep the 2,000 cut (supersedes, in part, 2026-11-22-a-posttooluse-hook-is-told-when-its-tool-output-was-cut.md).
 Decided by: Bolin Chen (bolichen97), Kiro Crew maintainer
 Date: 2026-11-29
 Supersedes: 2026-11-22-a-posttooluse-hook-is-told-when-its-tool-output-was-cut.md (in part: the 2,000-character bound, for the hooks Kiro Crew runs in kiro-cli's place)

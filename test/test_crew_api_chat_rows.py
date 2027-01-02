@@ -13,8 +13,8 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-import yaml
 from jsonschema import Draft202012Validator
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.dashboard import crew_api_chat_names as names
 from kiro_crew.dashboard import crew_api_chat_rows as rows_mod
@@ -28,7 +28,7 @@ from kiro_crew.shared_crew.contracts import (
 from kiro_crew.testing.synthetic_credentials import github_classic
 
 _SPEC = Path(__file__).resolve().parents[1] / "docs/request-for-change/assets/crew-api"
-_COMPONENTS = yaml.safe_load((_SPEC / "components.yaml").read_text(encoding="utf-8"))["components"]
+_COMPONENTS = load_yaml_file(_SPEC / "components.yaml")["components"]
 KEY = b"k" * 32
 OWNER = Principal(id="p_" + "a" * 32, kind=PrincipalKind.HUMAN)
 TEAMMATE = Principal(id="p_" + "b" * 32, kind=PrincipalKind.HUMAN)

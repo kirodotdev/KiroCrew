@@ -710,6 +710,13 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "reports whether /compact works, which is what a reader choosing a harness "
         "acts on"
     ),
+    "ACP_BACKENDS_UNHELPFUL_COMPACT_KEEPS_SESSION": (
+        "what an automatic /compact that fails or frees too little is answered with: "
+        "the cooldown and a retry, or a restart or reset of the session. /compact works "
+        "either way, which is the manual_compact line; a wrong membership ends a "
+        "conversation that could have been kept, or keeps one whose context nothing "
+        "else bounds"
+    ),
     "ACP_BACKENDS_UNMARKED_COMPACTION_PAIR": (
         "which frame shape the compaction parser reads; the compaction itself is "
         "the manual_compact line"

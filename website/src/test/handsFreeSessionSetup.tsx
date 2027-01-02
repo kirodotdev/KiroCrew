@@ -1,7 +1,7 @@
 /**
  * The fake voice input, the field and the helpers that the hands-free session's
  * own tests share (`useHandsFreeSession.test.tsx`,
- * `useHandsFreeSession.decisions.test.tsx`). Each imports this module first,
+ * `useHandsFreeSession.sendsAtOnce.test.tsx`). Each imports this module first,
  * ahead of the session: vitest hoists the vi.mock factory below, so it is
  * registered before the module it stubs loads. A case fakes its own clock
  * and restores it in its own `afterEach`, around `resetHandsFreeSessionCase`
@@ -14,7 +14,6 @@ import { useState } from 'react'
 const fx = vi.hoisted(() => ({ stopSpeaking: vi.fn() }))
 vi.mock('../pages/chat/speakReply', () => ({ stopSpeaking: () => fx.stopSpeaking() }))
 
-import { api } from '../api/client'
 import type { ComposerVoice, DictationWriteRun } from '../chat-core/composer/useComposerVoice'
 import { setVoicePlaying } from '../store/chatSlice'
 import { createTestStore, renderHookWithProviders } from './helpers'
@@ -33,8 +32,6 @@ export let voice: {
   setError: (v: string | null) => void
   setEdited: (v: boolean) => void
   setStreaming: (v: boolean) => void
-  /** The speech model is still loading. */
-  setLoading: (v: boolean) => void
   /** The panel's send ending the capture, as `disarmForSend` does. */
   send: () => void
 }
@@ -106,12 +103,11 @@ function useFakeVoice(): ComposerVoice {
   const [error, setError] = useState<string | null>(null)
   const [edited, setEdited] = useState(false)
   const [streaming, setStreaming] = useState(true)
-  const [loading, setLoading] = useState(false)
   const send = () => { disarmForSend(); field.run = null; setRecording(false) }
-  voice = { setRecording, setTranscribing, setLevel, setPartial, setError, setEdited, setStreaming, setLoading, send }
+  voice = { setRecording, setTranscribing, setLevel, setPartial, setError, setEdited, setStreaming, send }
   shownError = error
   return {
-    voice: { recording, transcribing, level, partial, error, streamEnabled: streaming, download: loading ? { done: 0, total: 0, stage: 'preparing' } : null },
+    voice: { recording, transcribing, level, partial, error, streamEnabled: streaming },
     voiceOwned: true,
     editedDuringCapture: edited,
     lastWrite: () => field.run,
@@ -158,7 +154,6 @@ export function mount(available = { current: true }) {
       textRef,
       setText: value => { textRef.others(value) },
       deliver,
-      lastLine: () => 'Written last line',
       available: available.current,
       onLost,
     })
@@ -191,18 +186,15 @@ export function replyPlayed(view: ReturnType<typeof mount>, ...lines: string[]) 
   act(() => noteVoiceIdle())
 }
 
-/** The voice starts reading *line*, handed to synthesis earlier, aloud. */
-export const startsPlaying = (view: ReturnType<typeof mount>, line: string) => { noteAudible(line); act(() => { view.store.dispatch(setVoicePlaying(true)) }) }
-/** The voice stops: nothing plays. */
-export const stopsPlaying = (view: ReturnType<typeof mount>) => { noteAudible(null); act(() => { view.store.dispatch(setVoicePlaying(false)) }) }
+/** The voice starts reading *line*, handed to synthesis earlier, aloud. The loudspeaker plays it *late* ms after. */
+export const startsPlaying = (view: ReturnType<typeof mount>, line: string, late: number | null = 0) => { noteAudible(line, undefined, late); act(() => { view.store.dispatch(setVoicePlaying(true)) }) }
+/** The voice stops: nothing plays, *late* ms from now, or now where its player may have *waited*. */
+export const stopsPlaying = (view: ReturnType<typeof mount>, late: number | null = 0, waited = false) => { noteAudible(null, undefined, late, waited); act(() => { view.store.dispatch(setVoicePlaying(false)) }) }
 
 export async function openSession(view: ReturnType<typeof mount>) {
   act(() => view.result.current.openSession())
   await flush()
 }
-
-/** The addressee check, answering none unless a case says otherwise. */
-export let addressed: ReturnType<typeof vi.spyOn>
 
 export function resetHandsFreeSessionCase() {
   fake.startOutcome = 'record'
@@ -216,7 +208,6 @@ export function resetHandsFreeSessionCase() {
   cutUtterance.mockReset()
   deliver.mockReset()
   onLost.mockReset()
-  addressed = vi.spyOn(api, 'desktopAgentAddressed').mockResolvedValue('none')
 }
 
 export function endHandsFreeSessionCase() {

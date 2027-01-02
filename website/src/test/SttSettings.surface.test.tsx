@@ -13,7 +13,7 @@
  * diff review waves through.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { act, render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react'
+import { act, render, screen, fireEvent, waitFor, cleanup, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 
@@ -101,7 +101,7 @@ function mountPanel(over: Record<string, unknown> = {}) {
  *
  * The Voice tab is the surface that makes ownership testable, because it holds TWO
  * collapsible groups and one is NESTED inside the other -- `PushToTalkConfig`'s
- * "Start dictation with a key" renders as the last child of "Fine-tuning". A reveal
+ * "Dictation key" renders as the last child of "Fine-tuning". A reveal
  * that is not scoped to the group actually holding the target opens both.
  */
 async function mountPanelAt(entry: string, over: Record<string, unknown> = {}) {
@@ -152,9 +152,9 @@ describe('SettingsSection disclosure', () => {
   }
 
   /** The row the deep links below name, with the `data-setting-key` that makes it
-   *  findable. `Streaming` is `stt.streaming` in the registry. */
+   *  findable. `Show words while I speak` is `stt.streaming` in the registry. */
   function TargetRow() {
-    return <SettingsToggle label="Streaming" checked onChange={() => {}} configKey="stt.streaming" />
+    return <SettingsToggle label="Show words while I speak" checked onChange={() => {}} configKey="stt.streaming" />
   }
 
   it('reveals the group holding the target, and only that group', async () => {
@@ -164,7 +164,7 @@ describe('SettingsSection disclosure', () => {
     // In act(), as in mountPanelAt: the bystander's close is queued in a microtask from this render.
     await act(async () => {
       render(
-        <MemoryRouter initialEntries={['/settings/voice?highlight=voice.streaming']}>
+        <MemoryRouter initialEntries={['/settings/voice?highlight=voice.show-words-while-i-speak']}>
           <Probe>
             <SettingsSection title="Owner" collapsible><TargetRow /></SettingsSection>
             <SettingsSection title="Bystander" collapsible><p>elsewhere</p></SettingsSection>
@@ -173,7 +173,7 @@ describe('SettingsSection disclosure', () => {
       )
     })
 
-    await waitFor(() => expect(screen.getByText('Streaming')).toBeTruthy())
+    await waitFor(() => expect(screen.getByText('Show words while I speak')).toBeTruthy())
     expect(screen.getByRole('button', { name: 'Owner' }).getAttribute('aria-expanded')).toBe('true')
     expect(screen.queryByText('elsewhere')).toBeNull()
     expect(screen.getByRole('button', { name: 'Bystander' }).getAttribute('aria-expanded')).toBe('false')
@@ -185,7 +185,7 @@ describe('SettingsSection disclosure', () => {
     // otherwise -- and the inner must answer for itself. In act() for the inner group's queued close, as above.
     await act(async () => {
       render(
-        <MemoryRouter initialEntries={['/settings/voice?highlight=voice.streaming']}>
+        <MemoryRouter initialEntries={['/settings/voice?highlight=voice.show-words-while-i-speak']}>
           <Probe>
             <SettingsSection title="Outer" collapsible>
               <TargetRow />
@@ -196,7 +196,7 @@ describe('SettingsSection disclosure', () => {
       )
     })
 
-    await waitFor(() => expect(screen.getByText('Streaming')).toBeTruthy())
+    await waitFor(() => expect(screen.getByText('Show words while I speak')).toBeTruthy())
     expect(screen.queryByText('nested')).toBeNull()
   })
 
@@ -206,14 +206,14 @@ describe('SettingsSection disclosure', () => {
     // take the ringed row off screen. Latched for the owner; a group mounted after
     // the withdrawal gets nothing.
     render(
-      <MemoryRouter initialEntries={['/settings/voice?highlight=voice.streaming']}>
+      <MemoryRouter initialEntries={['/settings/voice?highlight=voice.show-words-while-i-speak']}>
         <Probe>
           <SettingsSection title="Owner" collapsible><TargetRow /></SettingsSection>
           <PendingLink />
         </Probe>
       </MemoryRouter>,
     )
-    await waitFor(() => expect(screen.getByText('Streaming')).toBeTruthy())
+    await waitFor(() => expect(screen.getByText('Show words while I speak')).toBeTruthy())
 
     // Once the probe has rung the row, wait for it to withdraw the signal. The first tree stays MOUNTED on purpose, so its
     // unmount cleanup cannot be what clears the signal: only the withdrawal can.
@@ -221,7 +221,7 @@ describe('SettingsSection disclosure', () => {
     render(<SettingsSection title="Later" collapsible><p>later</p></SettingsSection>)
 
     expect(screen.queryByText('later')).toBeNull()
-    expect(screen.getByText('Streaming')).toBeTruthy()
+    expect(screen.getByText('Show words while I speak')).toBeTruthy()
   })
 
   it('leaves a group the USER opened alone when the link points elsewhere', async () => {
@@ -271,7 +271,7 @@ describe('SettingsSection disclosure', () => {
 
     // First use: the group reveals and the row is on the page.
     setSettingsDeepLinkTarget(sel)
-    await waitFor(() => expect(screen.getByText('Streaming')).toBeTruthy())
+    await waitFor(() => expect(screen.getByText('Show words while I speak')).toBeTruthy())
 
     // The signal is withdrawn (the probe strips its parameter), which clears the
     // group's `answered` stamp so the identical selector is not seen as stale.
@@ -281,13 +281,13 @@ describe('SettingsSection disclosure', () => {
     // The user collapses the group again, the way leaving and returning to the tab
     // would. The row is back out of the DOM.
     fireEvent.click(screen.getByRole('button', { name: 'Owner' }))
-    expect(screen.queryByText('Streaming')).toBeNull()
+    expect(screen.queryByText('Show words while I speak')).toBeNull()
 
     // Second use of the identical link: the row must be revealed again. Without
     // clearing `answered` on withdrawal, the stale stamp makes the effect return
     // before `setOpen(true)` and the row never comes back.
     setSettingsDeepLinkTarget(sel)
-    await waitFor(() => expect(screen.getByText('Streaming')).toBeTruthy())
+    await waitFor(() => expect(screen.getByText('Show words while I speak')).toBeTruthy())
     expect(
       screen.getByRole('button', { name: 'Owner' }).getAttribute('aria-expanded'),
     ).toBe('true')
@@ -311,23 +311,23 @@ describe('SettingsSection disclosure', () => {
 
     // First link reveals the group (probe-owned) and the row is on the page.
     setSettingsDeepLinkTarget(sel)
-    await waitFor(() => expect(screen.getByText('Streaming')).toBeTruthy())
+    await waitFor(() => expect(screen.getByText('Show words while I speak')).toBeTruthy())
 
     // Link withdrawn, then the user collapses and re-opens the group by hand. From
     // here the group is the reader's, not the probe's.
     setSettingsDeepLinkTarget(null)
     await new Promise(r => setTimeout(r, 0))
     fireEvent.click(screen.getByRole('button', { name: 'Owner' })) // collapse
-    expect(screen.queryByText('Streaming')).toBeNull()
+    expect(screen.queryByText('Show words while I speak')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Owner' })) // re-open by hand
-    expect(screen.getByText('Streaming')).toBeTruthy()
+    expect(screen.getByText('Show words while I speak')).toBeTruthy()
 
     // A later deep link rings a row that is NOT in this group.
     setSettingsDeepLinkTarget('[data-setting-key="stt.some-other-row"]')
     await new Promise(r => setTimeout(r, 0))
 
     // The group the user re-opened must stay open.
-    expect(screen.getByText('Streaming')).toBeTruthy()
+    expect(screen.getByText('Show words while I speak')).toBeTruthy()
     expect(
       screen.getByRole('button', { name: 'Owner' }).getAttribute('aria-expanded'),
     ).toBe('true')
@@ -348,13 +348,13 @@ describe('SettingsSection disclosure', () => {
     )
     await new Promise(r => setTimeout(r, 250))
 
-    expect(screen.queryByText('Streaming')).toBeNull()
+    expect(screen.queryByText('Show words while I speak')).toBeNull()
     render(<SettingsSection title="Later" collapsible><p>later</p></SettingsSection>)
     expect(screen.queryByText('later')).toBeNull()
   })
 
   it.each([
-    ['a registry id', '/settings/voice?highlight=voice.streaming'],
+    ['a registry id', '/settings/voice?highlight=voice.show-words-while-i-speak'],
     ['a config key', '/settings/voice?highlight=key:stt.streaming'],
   ])('withdraws when the page is torn down mid-probe (%s)', async (_name, entry) => {
     // Leaving Settings before the probe finishes is the ordinary way out of it,
@@ -366,7 +366,7 @@ describe('SettingsSection disclosure', () => {
         </Probe>
       </MemoryRouter>,
     )
-    await waitFor(() => expect(screen.getByText('Streaming')).toBeTruthy())
+    await waitFor(() => expect(screen.getByText('Show words while I speak')).toBeTruthy())
     view.unmount()
 
     render(<SettingsSection title="Later" collapsible><p>later</p></SettingsSection>)
@@ -430,16 +430,16 @@ describe('a settings deep link reveals the group that OWNS its target', () => {
   // After-hooks run last-defined first: let the probe strip its parameter and withdraw the signal before cleanup.
   afterEach(() => waitFor(() => expect(screen.getByTestId('pending-link')).toBeEmptyDOMElement()))
 
-  it('opens Fine-tuning for Streaming and leaves Push-to-talk closed', async () => {
-    // The real Voice tab, reached the way the command palette reaches it. `Streaming`
-    // lives directly in "Fine-tuning"; "Start dictation with a key" is a SEPARATE
+  it('opens Fine-tuning for Show words while I speak and leaves Push-to-talk closed', async () => {
+    // The real Voice tab, reached the way the command palette reaches it. `Show words while I speak`
+    // lives directly in "Fine-tuning"; "Dictation key" is a SEPARATE
     // collapsible group nested inside it and owns none of this. Revealing it too
     // trades "the target stays hidden" for "unrelated groups open and stay open",
     // which is a different wrong answer rather than a fix.
-    await mountPanelAt('/settings/voice?highlight=voice.streaming')
+    await mountPanelAt('/settings/voice?highlight=voice.show-words-while-i-speak')
 
     // The owner opened and the target is on the page.
-    await waitFor(() => expect(screen.getByText('Streaming')).toBeTruthy())
+    await waitFor(() => expect(screen.getByText('Show words while I speak')).toBeTruthy())
 
     // The unrelated group did not. Asserted by the LABEL of a row only it holds,
     // which is what a reader actually pays for, and on a row the registry lists
@@ -447,18 +447,18 @@ describe('a settings deep link reveals the group that OWNS its target', () => {
     expect(screen.queryByText('Shortcut key')).toBeNull()
     expect(screen.queryByText('How the key works')).toBeNull()
     expect(
-      screen.getByRole('button', { name: /start dictation with a key/i }).getAttribute('aria-expanded'),
+      screen.getByRole('button', { name: /dictation key/i }).getAttribute('aria-expanded'),
     ).toBe('false')
   })
 
   it('opens Push-to-talk when the target is the one IT owns', async () => {
     // The mirror image, so the first case cannot be satisfied by never revealing a
-    // nested group: `Shortcut key` is inside "Start dictation with a key", which is
+    // nested group: `Shortcut key` is inside "Dictation key", which is
     // inside "Fine-tuning", and a deep link to it has to open BOTH.
     await mountPanelAt('/settings/voice?highlight=voice.shortcut-key')
 
     await waitFor(() => expect(screen.getByText('Shortcut key')).toBeTruthy())
-    expect(screen.getByText('Streaming')).toBeTruthy()
+    expect(screen.getByText('Show words while I speak')).toBeTruthy()
   })
 })
 
@@ -487,8 +487,8 @@ describe('Voice panel keeps only the necessary decisions on its surface', () => 
     // Behind the disclosure: real, adjustable, and defaulted. Asserted absent by
     // LABEL, because that is what a row costs a reader even when its explanation
     // has already moved into a tip.
-    expect(screen.queryByText('Streaming')).toBeNull()
-    expect(screen.queryByText('Dictation panel')).toBeNull()
+    expect(screen.queryByText('Show words while I speak')).toBeNull()
+    expect(screen.queryByText('Animation while recording')).toBeNull()
     expect(screen.queryByText('Shortcut key')).toBeNull()
   })
 
@@ -518,27 +518,46 @@ describe('Voice panel keeps only the necessary decisions on its surface', () => 
     expect(screen.queryByText(/live transcript refresh/i)).toBeNull()
   })
 
-  it('states the acceleration beside Status rather than in a section of its own', async () => {
+  it('keeps Status to one word and says what the engine runs on under Fine-tuning > Advanced', async () => {
     mountPanel()
-    // The one engine reading that changes a decision. The threads and the last
-    // decode's cost answer "why is it slow", a question you go looking for, so they
-    // are in the tip rather than on three labelled rows.
+    const more = await screen.findByRole('button', { name: /fine-tuning/i })
+    await waitFor(() => expect(screen.getByText('ready')).toBeTruthy())
+    fireEvent.click(more)
+    const advanced = await screen.findByRole('button', { name: 'Advanced' })
+    expect(screen.queryByText(/no GPU in this build/)).toBeNull()
+    fireEvent.click(advanced)
     // The MEANING, not the old label. A blind reader on "CPU only" said "I don't
     // really know what it means for me, whether it's good or bad", so the badge now
     // carries the explanation instead of deferring it to a hover target.
     await waitFor(() =>
       expect(screen.getByText('Runs on CPU — no GPU in this build')).toBeTruthy()
     )
-    expect(screen.queryByText(/^Acceleration$/)).toBeNull()
-    expect(screen.queryByText(/^Decode threads$/)).toBeNull()
+    expect(screen.getByText('Engine')).toBeTruthy()
   })
 
-  it('keeps "Tell the agent this was dictated" under Fine-tuning, off by default, and saves it on toggle', async () => {
+  it.each([[32, '8 decode threads'], [8, '']])('with %i threads stored and 8 in use, reads "%s" beside the engine', async (threads, reading) => {
+    mountPanel({ threads, thread_options: [0, 8, 32], threads_auto: 4 })
+    fireEvent.click(await screen.findByRole('button', { name: /fine-tuning/i }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Advanced' }))
+    await screen.findByText(/no GPU in this build/)
+    expect(screen.queryByText(/decode threads$/)?.textContent ?? '').toBe(reading)
+  })
+
+  it('says at the Auto-submit switch that the text goes to the AI model', async () => {
+    mountPanel()
+    fireEvent.click(await screen.findByRole('button', { name: /fine-tuning/i }))
+    expect(await screen.findByRole('switch', { name: 'Auto-submit when I finish speaking' })).toBeTruthy()
+    expect(screen.getByText('Sends the text to AI as you speak.')).toBeTruthy()
+  })
+
+  it('keeps "Tell the agent this was dictated" under Fine-tuning > Advanced, off by default, and saves it on toggle', async () => {
     mountPanel()
     await waitFor(() => expect(screen.getByRole('button', { name: /fine-tuning/i })).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: /fine-tuning/i }))
+    const advanced = await screen.findByRole('button', { name: 'Advanced' })
     expect(screen.queryByText('Tell the agent this was dictated')).toBeNull()
 
-    fireEvent.click(screen.getByRole('button', { name: /fine-tuning/i }))
+    fireEvent.click(advanced)
     const toggle = await screen.findByRole('switch', { name: /tell the agent this was dictated/i })
     expect(toggle.getAttribute('aria-checked')).toBe('false')
 
@@ -547,13 +566,32 @@ describe('Voice panel keeps only the necessary decisions on its surface', () => 
     await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('true'))
   })
 
+  it('says under Fine-tuning only where text goes: every other row is its name and its control', async () => {
+    mountPanel()
+    fireEvent.click(await screen.findByRole('button', { name: /fine-tuning/i }))
+    await screen.findByRole('switch', { name: 'Show words while I speak' })
+    const words = (label: string) => document.querySelector(`[data-setting-label="${label}"]`)?.textContent
+    for (const label of ['Show words while I speak', 'Send when I stop recording', 'Slide to send on the phone', 'Animation while recording']) {
+      expect(words(label)).toBe(label)
+    }
+    expect(words('Auto-submit when I finish speaking')).toBe('Auto-submit when I finish speakingSends the text to AI as you speak.')
+  })
+
+  it('has the microphone test and where the audio goes in the row they belong to', async () => {
+    mountPanel()
+    const row = (label: string) => within(document.querySelector<HTMLElement>(`[data-setting-label="${label}"]`)!)
+    await screen.findByRole('combobox', { name: 'Microphone' })
+    expect(row('Microphone').getByRole('button', { name: 'Test microphone' })).toHaveTextContent(/^\s*Test$/)
+    expect(row('Provider').getByText('Audio goes only to the Crew’s computer and is not kept there.')).toBeTruthy()
+  })
+
   it('reaches the key binding through its own group, two levels down', async () => {
     mountPanel()
     await waitFor(() => expect(screen.getByRole('button', { name: /fine-tuning/i })).toBeTruthy())
-    expect(screen.queryByRole('button', { name: /start dictation with a key/i })).toBeNull()
+    expect(screen.queryByRole('button', { name: /dictation key/i })).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: /fine-tuning/i }))
-    const ptt = await screen.findByRole('button', { name: /start dictation with a key/i })
+    const ptt = await screen.findByRole('button', { name: /dictation key/i })
     expect(screen.queryByText('Shortcut key')).toBeNull()
 
     fireEvent.click(ptt)

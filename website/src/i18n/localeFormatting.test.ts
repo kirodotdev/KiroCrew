@@ -15,11 +15,12 @@
  *
  * ## The rule
  *
- * A `toLocale*` / `localeCompare` call is a finding when it does **not** say
- * which locale it means:
+ * A `toLocale*` / `localeCompare` / `new Intl.X` call is a finding when it does
+ * **not** say which locale it means:
  *
  *   - `x.toLocaleString()` / `(([]))` / `(undefined, opts)`  → finding
  *   - `a.localeCompare(b)`                                   → finding
+ *   - `new Intl.DateTimeFormat(undefined, opts)`             → finding
  *   - `x.toLocaleDateString('en-US', opts)`                  → allowed
  *   - `a.localeCompare(b, 'en-US')`                          → allowed
  *
@@ -30,22 +31,11 @@
  * go and look up. Byte-order comparison (`a < b ? -1 : 1`) is the other correct
  * answer for those, and is not matched by this gate at all.
  *
- * ## Why an upward-only ceiling plus two diff-scoped gates
+ * ## Why none at all, with two diff-scoped gates beside it
  *
- * There were ~100 such calls when this gate landed. The seam and the shared
- * helpers migrated first, because a helper fixes every consumer at once; the
- * long tail migrates in later batches.
+ * The tree holds no such call, so the tree-wide test asserts `[]`. Two gates
+ * name what the branch itself wrote:
  *
- * The ceiling is upward-only rather than failing in both directions: a
- * downward half does not keep a budget shrinking. A stored count is regenerated
- * by one command, so the downward half only ever costs a ledger hunk that reads
- * like routine churn, while every parallel i18n branch has to edit the same line
- * and conflict. The upward-only model, which is strictly stronger:
- *
- *   - `BASELINE` is a CEILING (`toBeLessThanOrEqual`). Going up fails. Going
- *     down is free and needs no commit, so a branch that migrates twenty call
- *     sites does not also have to touch a number three other branches are
- *     editing.
  *   - `[added-lines]` — a host-locale call on a line THIS BRANCH WROTE fails,
  *     with no exemption and no number to regenerate.
  *   - `[vs-base]` — a file this branch TOUCHED holding more host-locale calls
@@ -57,10 +47,6 @@
  * `I18N_BASE_REF` is unset — a bare local run. CI always supplies it: the base
  * branch on a PR, and the commit the push replaced on a push to `main`.
  *
- * When the ceiling reaches 0, delete it and assert `[]` directly, which is the
- * phase's stated acceptance gate ("zero bare `toLocale*`/`localeCompare` outside
- * `format.ts`").
- *
  * ## Known false negatives, stated explicitly
  *
  *  1. **Indirection.** `const f = d.toLocaleDateString; f()` is not matched. No
@@ -71,7 +57,8 @@
  *     and the render-time gate in Phase 5 are for.
  *  3. **`Intl.*` constructed directly** with a hardcoded locale outside
  *     `format.ts` is not matched. `utils/tz.ts` legitimately does this to derive
- *     cron day-of-week numbers, and the pin there is load-bearing.
+ *     cron day-of-week numbers, and the pin there is load-bearing. Nor is a call
+ *     without `new`: `Intl.DateTimeFormat()` there reads the host's time zone.
  *  4. **`toFixed` / `String(n)` / `join(', ')`** are outside this gate's scope.
  *     They are not locale-aware APIs at all, so there is nothing syntactic to
  *     detect; they are tracked by the phase plan, not by a matcher.
@@ -80,9 +67,10 @@
  *     them. `unitLiterals.test.ts` is the gate for that shape.
  */
 
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, onTestFinished } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { readdirSync, readFileSync, statSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import ts from 'typescript'
 import { ALL_LINES, parseAddedLines } from '../../scripts/check-i18n-strings.mjs'
@@ -90,23 +78,6 @@ import { ALL_LINES, parseAddedLines } from '../../scripts/check-i18n-strings.mjs
 const SRC = join(__dirname, '..')
 const REPO = join(__dirname, '..', '..', '..')
 const PREFIX = 'website/src/'
-
-/**
- * Remaining un-migrated host-locale calls — a CEILING, never an equality.
- *
- * Kept TIGHT against the live count on purpose. Upward-only means an improving
- * branch never has to edit this line, so the only cost of tightening it is paid
- * once, here. It is no longer the last line of defence on a push to `main` — CI
- * supplies a base commit there too, so the two diff-scoped gates below run — but
- * slack in a ceiling is still slack a merge-conflict resolution can spend, and a
- * ceiling well above live is not a ceiling, it is an unread constant.
- *
- * `AGENTS.md` § "A ratchet may only be upward-only if a DIFF-SCOPED gate covers
- * the same defect" is the governing rule, and zero is the goal: at 0 this gets
- * deleted and the assertion becomes `[]`, which is the phase's stated acceptance
- * gate ("zero bare `toLocale*`/`localeCompare` outside `format.ts`").
- */
-const BASELINE = 2
 
 /** The seam itself. It is where a locale is legitimately resolved. */
 const SEAM = new Set(['i18n/format.ts'])
@@ -159,6 +130,14 @@ function hostLocaleCalls(file: string, source: string): number[] {
         hits.push(sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1)
       }
     }
+    // `new Intl.X(…)`: the locale is argument 0. A `Segmenter` splits text and prints none.
+    if (
+      ts.isNewExpression(node) && ts.isPropertyAccessExpression(node.expression)
+      && node.expression.expression.getText(sf) === 'Intl' && node.expression.name.text !== 'Segmenter'
+      && !namesALocale(node.arguments?.[0])
+    ) {
+      hits.push(sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1)
+    }
     ts.forEachChild(node, visit)
   }
 
@@ -172,7 +151,7 @@ function scanTree(files: string[]): Map<string, number[]> {
   for (const file of files) {
     const rel = relative(SRC, file).split('\\').join('/')
     const source = readFileSync(file, 'utf-8')
-    if (!source.includes('toLocale') && !source.includes('localeCompare')) continue
+    if (!/toLocale|localeCompare|Intl/.test(source)) continue
     const hits = hostLocaleCalls(rel, source)
     if (hits.length) out.set(rel, hits)
   }
@@ -209,7 +188,7 @@ function diffScope(): { added: Record<string, Set<number> | typeof ALL_LINES>; b
   // commits, which would exempt exactly the moment a developer runs this locally to
   // check what they just wrote.
   const added: Record<string, Set<number> | typeof ALL_LINES> =
-    parseAddedLines(git(['diff', '-U0', '--no-color', from, '--', 'website/src']))
+    parseAddedLines(git(['diff', '--no-ext-diff', '-U0', '--no-color', from, '--', 'website/src']))
   for (const rel of git(['ls-files', '--others', '--exclude-standard', '--', 'website/src'])
     .split('\n').filter(Boolean)) {
     added[rel] = ALL_LINES
@@ -252,15 +231,24 @@ describe('formatting follows the app language', () => {
   })
 
   it('detects a host-locale call, so the matcher is known to work', () => {
-    // A gate nobody has watched go red is not known to work. These four shapes
+    // A gate nobody has watched go red is not known to work. These shapes
     // are exactly the ones found in the codebase.
     const sample = [
       'const a = d.toLocaleDateString()',
       'const b = d.toLocaleTimeString([], { hour: "2-digit" })',
       'const c = n.toLocaleString(undefined, { maximumFractionDigits: 1 })',
       'const e = x.name.localeCompare(y.name)',
+      'const f = new Intl.DateTimeFormat(undefined, { hour: "2-digit" })',
     ].join('\n')
-    expect(hostLocaleCalls('sample.ts', sample)).toEqual([1, 2, 3, 4])
+    expect(hostLocaleCalls('sample.ts', sample)).toEqual([1, 2, 3, 4, 5])
+  })
+
+  it('scans a file whose only finding splits `new` and `Intl` over two lines', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'locale-scan-'))
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
+    const file = join(dir, 'split.ts')
+    writeFileSync(file, 'const a = new\n  Intl.DateTimeFormat(undefined, opts)\n')
+    expect([...scanTree([file]).values()]).toEqual([[1]])
   })
 
   it('accepts a call that names its locale', () => {
@@ -268,11 +256,14 @@ describe('formatting follows the app language', () => {
       'const a = d.toLocaleDateString("en-US", { weekday: "short" })',
       'const b = a.localeCompare(b, "en-US")',
       'const c = d.toLocaleString(activeLocale())',
+      'const e = new Intl.NumberFormat("en-US")',
+      'const f = new Intl.Segmenter(undefined, { granularity: "grapheme" })',
+      'const g = new three.Color()',
     ].join('\n')
     expect(hostLocaleCalls('pinned.ts', pinned)).toEqual([])
   })
 
-  it(`holds at most ${BASELINE} un-migrated host-locale call(s)`, () => {
+  it('holds no host-locale call outside the seam', () => {
     const offenders: string[] = []
     for (const [rel, lines] of scanTree(files)) {
       const source = readFileSync(join(SRC, rel), 'utf-8').split('\n')
@@ -281,23 +272,7 @@ describe('formatting follows the app language', () => {
       }
     }
 
-    // "A decrease is reported and tolerated" is the relaxed-ratchet contract in
-    // `AGENTS.md`. Tolerated is the assertion; REPORTED has to be this line, or a
-    // batch that migrates twenty call sites leaves no trace in CI output and the
-    // ceiling silently drifts away from the live count until it measures nothing.
-    if (offenders.length < BASELINE) {
-      // eslint-disable-next-line no-console -- stdout IS this ratchet's report channel: the assertion only tolerates a decrease, so swallowing this leaves a lowered count with no trace and the ceiling drifts until it measures nothing
-      console.log(
-        `[host-locale] ${offenders.length} call(s) remain, under the ceiling of ${BASELINE}. `
-        + `Lower BASELINE to ${offenders.length} in src/i18n/localeFormatting.test.ts to keep it `
-        + 'measuring something.',
-      )
-    }
-
-    expect(
-      offenders.length,
-      `${FIX}\n\n${offenders.slice(0, 12).join('\n')}`,
-    ).toBeLessThanOrEqual(BASELINE)
+    expect(offenders, FIX).toEqual([])
   })
 
   it('[vs-base] counts, rather than positions, so a shifted line is still caught', () => {

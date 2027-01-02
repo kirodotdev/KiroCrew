@@ -61,6 +61,10 @@ per-loop rate must not be taken as ``ticks`` over ``loops.started`` for
 ``kind=monitor``; the quiet-to-delivered RATIO inside ``ticks`` is read against
 its own population and is unaffected.
 
+A gated pull request watch on the Event service is that probe-gated prompt loop run as a
+watch row, and calls :func:`record_tick` with the same outcomes once each of its steps is
+stored (``events/mcp_watch_rows.py``), so it reads as ``kind=monitor`` too.
+
 **No free text leaves here.** A stored stop reason is model-authored or
 user-authored on some paths and is composed at the call site on others
 (``campaign_<status>``), so :data:`STOP_REASONS` maps the stored string to a

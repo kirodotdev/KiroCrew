@@ -27,7 +27,10 @@
 // - The top-left corner is the spot of the orb the panel rests as
 //   (panel-placement.js `placeOrigin`): the orb is centered on the display,
 //   under the menu bar, and every face grows right and down from it, so the
-//   orb never moves when the size changes. Its first size is the orb.
+//   orb never moves when the size changes. Its first size is the orb, as large
+//   as the person chose it (`orb`). The page tells how large it draws the orb with
+//   each size, and the window is placed for that one: a page that says nothing
+//   draws PANEL_ORB_SIZE.
 //
 // - `type: "panel"` on macOS gives it the non-activating panel style: showing
 //   it (`showInactive()`) or making it the key window does not activate the
@@ -69,24 +72,27 @@
 
 const { createTokenRetryHandler, dashboardUrlFor, loadDashboardWithToken } = require("../../token-retry");
 const { EXTERNAL_URLS } = require("../../external-scheme");
-const { placeOrigin, rememberInset, PANEL_ORB_SIZE } = require("./panel-placement");
+const { orbSize, placeOrigin, rememberInset, PANEL_ORB_MOST, PANEL_ORB_SIZE } = require("./panel-placement");
 
-/** The widest the panel gets, main's cap. The page holds its own faces to
- *  340 pt; an older page's pill is 480 pt wide. */
-const PANEL_MAX_WIDTH = 480;
-/** The narrowest the panel gets: the orb. */
-const PANEL_MIN_WIDTH = PANEL_ORB_SIZE;
-/** The shortest the panel gets: the orb, as tall as every face's first row. */
-const PANEL_MIN_HEIGHT = PANEL_ORB_SIZE;
-/** The most the island grows to; past it, its step list and reply scroll. */
+/** The widest the panel gets, main's cap: the largest orb and the widest pill, 8 and 352 pt,
+ *  beside it. */
+const PANEL_MAX_WIDTH = PANEL_ORB_MOST + 360;
+/** The narrowest and the shortest the panel gets: the orb of a page from before
+ *  it grew, whose window would else take clicks beside it. */
+const PANEL_MIN_WIDTH = 36;
+const PANEL_MIN_HEIGHT = 36;
+/** The most the panel grows to; past it, a card's body scrolls. */
 const PANEL_MAX_HEIGHT = 360;
-/** The panel's first size: the orb. */
+/** The orb alone, at its usual size. */
 const PANEL_FIRST_SIZE = Object.freeze({ width: PANEL_ORB_SIZE, height: PANEL_ORB_SIZE });
 const PANEL_TITLE = "Kiro Crew";
 const PANEL_PATH = "/desktop-agent";
 /** A press this soon, in ms, after the window got its keys is the one that gave
  *  it them. */
 const FIRST_CLICK_MS = 200;
+/** How long after it went down that press may still go on (`pressAgain`), in ms: as long as the
+ *  page waits for the count it asks for, which a busy computer answers late. */
+const PRESS_AGAIN_MS = 800;
 /** A load that the next one replaced (Chromium). */
 const ERR_ABORTED = -3;
 /** A page that is loaded this long, in ms, and did not report is no working panel. */
@@ -168,8 +174,9 @@ function originOf(url) {
  *   reloading, its renderer died)
  * @param {() => void} [deps.onHidden] the panel's window hid, whatever hid it
  * @param {() => void} [deps.onShown] the panel's window shows, whatever showed it, or was placed again
- * @param {{ pressed: () => void, keysLeft: () => void, shown: () => void, hiding: (hasKeys: boolean) => unknown }} [deps.front]
+ * @param {{ looked: () => void, tookKeys: () => void, pressed: () => void, typed: () => void, keysLeft: () => void, shown: () => void, hiding: (hasKeys: boolean) => unknown, giving: () => boolean }} [deps.front]
  *   gives the front back to the app a click on the panel took it from (front-return.js)
+ * @param {number} [deps.orb] the orb's size the person chose, in CSS pixels
  * @param {(line: string) => void} [deps.log]
  */
 function createPanelWindow({
@@ -185,7 +192,8 @@ function createPanelWindow({
   onGone = () => {},
   onHidden = () => {},
   onShown = () => {},
-  front = { pressed: () => {}, keysLeft: () => {}, shown: () => {}, hiding: () => {} },
+  front = { looked: () => {}, tookKeys: () => {}, pressed: () => {}, typed: () => {}, keysLeft: () => {}, shown: () => {}, hiding: () => {}, giving: () => false },
+  orb = PANEL_ORB_SIZE,
   log = () => {},
 }) {
   const dashboardOrigin = originOf(backendUrl);
@@ -197,11 +205,12 @@ function createPanelWindow({
   let loadedAt = 0;
   /** The document that last reported (`heard`). */
   let reported = -1;
-  /** The page's size in CSS pixels, kept across a hide, a reload and a new window. */
-  let size = PANEL_FIRST_SIZE;
+  /** The page's size in CSS pixels, and that of the orb in it, kept across a hide, a reload
+   *  and a new window. */
+  let size = { width: orb, height: orb, orb };
   /** Where the panel was last placed: the display's id, its work area, the
-   *  orb's spot on it, and the page's zoom then. A fit at that zoom keeps the
-   *  spot. */
+   *  orb's spot on it, and the page's zoom and the orb's size then. A fit at both
+   *  keeps the spot. */
   let spot = null;
   /** Menu bar heights by display id, from each display placed on while its
    *  menu bar showed (`rememberInset`). */
@@ -218,6 +227,9 @@ function createPanelWindow({
   let documents = 0;
   /** When `show` asked for keys that have not come yet. */
   let focusedAt = -Infinity;
+  /** The left press that activated the panel last, its release once that came, and when it
+   *  went down, until the page wants them (`pressAgain`). */
+  let activating = null;
 
   const alive = () => Boolean(win) && !win.isDestroyed();
 
@@ -325,7 +337,8 @@ function createPanelWindow({
     let stopped = false;
     /** The activating press is held. */
     let first = false;
-    const tell = (down, { x, y }) => notify("desktop-agent:first-click", { down, x: x / zoomNow(), y: y / zoomNow() });
+    activating = null;
+    const tell = (down, { x, y }) => notify("desktop-agent:first-click", { down, x: x / zoomNow(), y: y / zoomNow(), when: Date.now() });
     const recent = (at) => performance.now() - at < FIRST_CLICK_MS;
     const keysCame = () => {
       if (hasKeys) return;
@@ -343,19 +356,31 @@ function createPanelWindow({
       from.on("focus", keysCame);
       from.on("blur", keysWent);
     }
+    wc.on("before-input-event", (_event, input) => {
+      if (input.type !== "keyDown") return;
+      activating = null;
+      front.typed();
+    });
     wc.on("before-mouse-event", (event, mouse) => {
       if (mouse.type === "mouseUp" && mouse.button === "left" && first) {
         first = false;
+        if (activating) activating.up = mouse;
         tell(false, mouse);
       }
-      if (mouse.type !== "mouseDown") return;
+      if (mouse.type !== "mouseDown") {
+        if (!hasKeys) front.looked();
+        return;
+      }
       front.pressed();
+      // The person went on: the press before does not come after this one.
+      activating = null;
       const activates = !stopped && (!hasKeys || (owedSince !== null && recent(owedSince)));
       owedSince = null;
       first = activates && mouse.button === "left";
       if (!activates) return;
       stopped = true;
       event.preventDefault();
+      if (first) activating = { down: mouse, up: null, at: performance.now() };
       tell(true, mouse);
     });
     unadmit = admitLocalSurface(wc, panel);
@@ -458,8 +483,8 @@ function createPanelWindow({
   function placeOn(display) {
     rememberInset(insets, display);
     const zoom = zoomNow();
-    const origin = placeOrigin(display, insets, inPoints(PANEL_FIRST_SIZE, zoom).width);
-    spot = { id: display.id, area: display.workArea, origin, zoom };
+    const origin = placeOrigin(display, insets, Math.ceil(size.orb * zoom));
+    spot = { id: display.id, area: display.workArea, origin, zoom, orb: size.orb };
     return panelBounds(spot.area, spot.origin, inPoints(size, zoom));
   }
 
@@ -569,7 +594,11 @@ function createPanelWindow({
       }
       if (focus === true) {
         focusedAt = performance.now();
+        const had = panel.isFocused();
         panel.focus();
+        if (!had) front.tookKeys();
+      } else if (!panel.isFocused()) {
+        front.looked();
       }
       return panel;
     },
@@ -586,20 +615,48 @@ function createPanelWindow({
       void front.hiding(win.isFocused());
       win.hide();
     },
+    /** The page has no use for the keys: they go back to where the person was, and the
+     *  panel stays in view (front-return.js). */
+    giveKeys() {
+      if (alive() && win.isVisible() && win.isFocused() && front.giving()) win.blur();
+    },
+    /** The page found that the keys count as here still, so the press that activated the
+     *  panel goes on to it after all, and with it its release when that came already: a
+     *  later one goes on by itself. The panel has the keys now, so neither is stopped
+     *  again. Once a click is over for the person, or they pressed something else here, it is
+     *  not made. Answers whether it was. */
+    pressAgain() {
+      const press = activating;
+      activating = null;
+      if (!press || !alive() || !win.isVisible() || !win.isFocused() || performance.now() - press.at >= PRESS_AGAIN_MS) return false;
+      for (const one of [press.down, press.up]) {
+        if (one) win.webContents.sendInputEvent({ type: one.type, button: "left", x: one.x, y: one.y, clickCount: one.clickCount ?? 1 });
+      }
+      return true;
+    },
+    /** Where the pointer is, in the page's CSS pixels from its corner, also outside the window.
+     *  Null while the panel does not show. */
+    pointerAt() {
+      if (!alive() || !win.isVisible()) return null;
+      const { x, y } = screen.getCursorScreenPoint();
+      const at = win.getBounds();
+      return { x: (x - at.x) / zoomNow(), y: (y - at.y) / zoomNow() };
+    },
     /**
      * Take the size the page reported, in CSS pixels. Not two finite numbers: ignored.
      * Otherwise clamped (`clampPanelSize`), at the orb's spot the panel was
      * placed at, so its top-left corner stays where it is
-     * while the page's zoom does; at a new zoom the orb is centered again.
+     * while the page's zoom and the orb's size (`value.icon`) do; at a new one of
+     * either the orb is centered again.
      * The shadow is drawn again even when the size is the window's already.
      * Returns whether the window changed.
      */
     fitSize(value) {
       const next = clampPanelSize(value);
       if (next === null) return false;
-      size = next;
+      size = { ...next, orb: orbSize(value.icon) };
       if (!alive() || !spot) return false;
-      const target = spot.zoom === zoomNow() ? panelBounds(spot.area, spot.origin, inPoints(next, spot.zoom)) : boundsAgain();
+      const target = spot.zoom === zoomNow() && spot.orb === size.orb ? panelBounds(spot.area, spot.origin, inPoints(next, spot.zoom)) : boundsAgain();
       const now = win.getBounds();
       if (now.x === target.x && now.y === target.y && now.width === target.width && now.height === target.height) {
         redrawShadow();

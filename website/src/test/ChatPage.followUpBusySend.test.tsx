@@ -22,6 +22,7 @@ import { ThemeProvider } from '../hooks/useTheme'
 import chatReducer from '../store/chatSlice'
 import dashboardReducer from '../store/dashboardSlice'
 import notificationsReducer from '../store/notificationsSlice'
+import { editField } from './editField'
 
 vi.mock('react-virtuoso', () => ({
   Virtuoso: ({ data, itemContent }: { data?: unknown[]; itemContent: (index: number, item: unknown) => ReactNode }) => (
@@ -30,7 +31,7 @@ vi.mock('react-virtuoso', () => ({
 }))
 
 /** The marker has to close its own line for OPTION_MARKER_RE to match. */
-const ASSISTANT = { role: 'assistant', content: 'Ready to proceed.\n\n[OPTIONS: Deploy | Roll back]', cls: '' }
+const ASSISTANT = { role: 'assistant', content: 'Ready to proceed.\n\n[OPTIONS: Deploy | Roll back | Open localhost:1]', cls: '' }
 
 const sendChat = vi.fn()
 const cfg = { quickSend: false, decisions: false }
@@ -191,6 +192,19 @@ describe('chip sends while only sub-agents run', { timeout: 20_000 }, () => {
   })
 })
 
+describe('a typed send while only sub-agents run', { timeout: 20_000 }, () => {
+  // No turn runs, so the message gets its own. The gateway decides what its address names.
+  it('carries the person\'s own text beside the steer flag', async () => {
+    const { input } = await renderChat({ subagentsRunning: true, turnRunning: false })
+    editField(input, 'open localhost:5173')
+    await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }) })
+
+    await waitFor(() => expect(sendChat).toHaveBeenCalledTimes(1))
+    expect(steerArgOf(sendChat.mock.calls[0])).toBe(true)
+    expect(sendChat.mock.calls[0][10]).toBe('open localhost:5173')
+  })
+})
+
 describe('chip sends while a turn runs', { timeout: 20_000 }, () => {
   it('the ↑ segment steers the chip text into the turn, leaving the draft alone', async () => {
     sendChat.mockResolvedValue({ ok: true, json: () => Promise.resolve({ ok: true, steered: true }) })
@@ -241,6 +255,22 @@ describe('chip sends while a turn runs', { timeout: 20_000 }, () => {
 
     await waitFor(() => expect(input.value).toContain('Deploy'))
     expect(sendChat).not.toHaveBeenCalled()
+  })
+
+  // `typed` (the last argument) lets the agent's browser open a local address in it, so it is
+  // never the agent's own option, not even beside what the person wrote.
+  it.each(['sent at once', 'picked into their draft'])('an option is not sent as the person\'s own text: %s', async how => {
+    const { input } = await renderChat({ subagentsRunning: false, turnRunning: false })
+    editField(input, 'open localhost:5173')
+    if (how === 'sent at once') await sendNowClick('Open localhost:1')
+    else {
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Open localhost:1' })) })
+      await waitFor(() => expect(input.value.endsWith('localhost:1')).toBe(true))
+      await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }) })
+    }
+    await waitFor(() => expect(sendChat).toHaveBeenCalledTimes(1))
+    expect(sendChat.mock.calls[0][0]).toContain('localhost:1')
+    expect(sendChat.mock.calls[0][10]).toBeUndefined()
   })
 })
 

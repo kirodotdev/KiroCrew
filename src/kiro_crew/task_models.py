@@ -202,6 +202,9 @@ class Project:
     # there (git_coord.commit_step) and by a new worktree. Persisted: a retry ends with
     # finalize, also after a restart.
     keep_worktree: bool = False
+    # The Windows path-length check stopped the run before it wrote TASK_PROGRESS.md, which
+    # still holds an earlier run's record: nothing that ends this run writes it. Persisted.
+    progress_kept: bool = False
     git_enabled: bool = (
         True  # False when the workspace is not a git repo (run in place, no git ops)
     )

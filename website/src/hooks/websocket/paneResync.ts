@@ -60,7 +60,7 @@ export function relayLandedRead(slot: string): void {
  *  active slot takes the plain refresh the reconnect catch-up takes: an
  *  `onlyIfUnchanged` read would also be dropped when older history pages in
  *  meanwhile, which says nothing about whether the socket delivers. */
-async function reRead(dispatch: AppDispatch, slot: string): Promise<boolean> {
+export async function reReadPane(dispatch: AppDispatch, slot: string): Promise<boolean> {
   // Land chunks held while hidden before a finished page can replace them.
   drainPendingChunks()
   if (slot === store.getState().chat.activeSlot) {
@@ -78,7 +78,7 @@ export function resyncOnScreenPanes(dispatch: AppDispatch, queryClient: QueryCli
   const active = store.getState().chat.activeSlot
   const slots = new Set<string>(observedPaneSlots(queryClient))
   if (active) slots.add(active)
-  for (const slot of slots) void reRead(dispatch, slot)
+  for (const slot of slots) void reReadPane(dispatch, slot)
 }
 
 /** Listen for the page coming back and re-read what is on screen then.
@@ -152,7 +152,7 @@ export function reReadPanesBehindServer(
     behindReads.set(slot, reading)
     // A read that failed or was declined applied nothing: drop its record so
     // the next frame naming the same row tries again.
-    void reRead(dispatch, slot).then((applied) => {
+    void reReadPane(dispatch, slot).then((applied) => {
       if (!applied && behindReads.get(slot) === reading) behindReads.delete(slot)
     })
     sent.push(slot)

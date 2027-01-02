@@ -1955,3 +1955,15 @@ class TestSandboxEscapeSshSelf:
         top_cmd = "git commit -m '`ssh -p 22 localhost id`'"
         top = [s for s, _ in security._shell_payload_walk(top_cmd)]
         assert "ssh -p 22 localhost id" not in top
+
+    def test_an_ssh_option_command_is_judged_for_its_destination_only(self):
+        """Pins a stated gap, not a goal: security.md, "Stated residuals".
+
+        The value of an ssh option that names a local command is read for one question,
+        whether it connects to this host. The self-protection floors do not read it. A
+        maintainer refused a fix that did, because it would refuse commands that run today.
+        """
+        far = "far.example.com"
+        assert is_denied(f"ssh -o ProxyCommand='ssh localhost id' {far}") is not None
+        assert is_denied(f"ssh -o ProxyCommand='kirocrew restart' {far}") is None
+        assert is_denied(f"ssh -o ProxyCommand='nc -X 5 -x proxy:1080 %h %p' {far}") is None

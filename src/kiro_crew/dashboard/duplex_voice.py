@@ -25,9 +25,11 @@ from aiohttp import WSMsgType, web
 from kiro_crew.dashboard.stt_stream_endpointer import _VadEndpointer
 from kiro_crew.platform.context import redact_via_context
 from kiro_crew.platform.interfaces import (
+    DUPLEX_ACCOUNT_WAITS,
     DUPLEX_NO_ANSWER,
     DUPLEX_NO_PERMISSION,
     DUPLEX_NOT_READY,
+    DUPLEX_TOO_MANY,
     DuplexSession,
     Ended,
     Speech,
@@ -47,12 +49,15 @@ FIRST_AUDIO_SECS = 1.5
 #: Silence this long inside a sentence means the provider stopped working.
 STALL_SECS = 5.0
 CALL_SECS = 3.0
-START_SECS = 10.0
+#: A start can wait for the person to sign in. It ends before that with the page or a grant.
+START_SECS = 60.0
 MAX_SESSION_SECS = 300.0
 #: How long the last transcripts may take once the microphone ended. The slowest measured came
 #: after 2.2 s, and a provider listens on for a while after it.
 DRAIN_SECS = 5.0
 
+#: The typographic ones alone: plain quotes can be the answer, as code.
+CLOSING_QUOTES = "\u201d\u2019\u300d\u300f"
 MAX_SAY_CHARS = 2000
 MAX_QUEUED = 64
 MAX_ID_CHARS = 64
@@ -66,7 +71,15 @@ CODE_REVOKED = "duplex_provider_changed"
 #: What listening itself needs is off.
 CODE_OFF = "duplex_off"
 #: Why a provider did not start, where the page has words for it.
-START_CODES = frozenset({DUPLEX_NOT_READY, DUPLEX_NO_PERMISSION, DUPLEX_NO_ANSWER})
+START_CODES = frozenset(
+    {
+        DUPLEX_NOT_READY,
+        DUPLEX_NO_PERMISSION,
+        DUPLEX_NO_ANSWER,
+        DUPLEX_ACCOUNT_WAITS,
+        DUPLEX_TOO_MANY,
+    }
+)
 
 SAID_DONE = "done"
 SAID_INTERRUPTED = "interrupted"
@@ -82,6 +95,12 @@ class ProviderFailed(Exception):
 def longest_secs(text: str) -> float:
     """More time than reading *text* takes: past it, the provider says something else."""
     return 10.0 + 0.5 * len(text)
+
+
+def as_read(text: str) -> str:
+    """*text* as the read-only session speaks it: with no Markdown, and redacted before and after,
+    since a word can take its marked shape only once the Markdown is gone."""
+    return redact_via_context(strip_markdown(redact_via_context(text)))
 
 
 def _wav(pcm: bytes, rate: int) -> bytes:
@@ -120,7 +139,8 @@ class Speaker:
     async def say(self, say_id: str, text: str) -> None:
         # What is really read: the page plays it, and gives it to text-to-speech, as this.
         await self._send({"type": "sentence", "id": say_id, "text": text})
-        if not text.strip():  # markup alone: nothing to read
+        # Markup alone, or the quote that closes a sentence split at its full stop: nothing to read.
+        if not text.strip().strip(CLOSING_QUOTES):
             await self._said(say_id, SAID_DONE)
             return
         # One no reading can pass is never asked for: nobody waits for what would not play.
@@ -405,7 +425,7 @@ async def _read_page(
                 return False
             if not isinstance(text, str) or not 0 < len(text) <= MAX_SAY_CHARS:
                 return False
-            await speaker.say(say_id, redact_via_context(strip_markdown(redact_via_context(text))))
+            await speaker.say(say_id, as_read(text))
         else:
             return kind == "stop"
     return False

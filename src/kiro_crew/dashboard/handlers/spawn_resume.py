@@ -231,6 +231,9 @@ async def api_spawn_adaptive(request: web.Request) -> web.Response:
     ``request_limit`` is the Kiro request limit gate's snapshot
     (``acp.request_limit_gate``), present only when a gate is installed: counts
     and timers only, no session names.
+
+    ``pressure_recycle`` is the idle session pressure recycle's count, present
+    while that layer is on or has recycled a session: a count, no session names.
     """
     from kiro_crew.agent_sdk import request_limit as request_limit_gate
 
@@ -243,7 +246,20 @@ async def api_spawn_adaptive(request: web.Request) -> web.Response:
     limit = request_limit_gate.snapshot()
     if limit is not None:
         body["request_limit"] = limit
+    recycle = _pressure_recycle_view(request)
+    if recycle is not None:
+        body["pressure_recycle"] = recycle
     return web.json_response(body)
+
+
+def _pressure_recycle_view(request: web.Request) -> dict | None:
+    """The idle session pressure recycle's count (``session_pressure_recycle.snapshot``)."""
+    from kiro_crew import session_pressure_recycle
+
+    try:
+        return session_pressure_recycle.snapshot(request.app["state"].sessions)
+    except Exception:
+        return None
 
 
 def _count(value: object) -> int | None:

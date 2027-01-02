@@ -45,6 +45,23 @@ def _no_full_chat_lapse_timers():
 
 
 @per_test_guard
+def _no_live_voice_memory():
+    """No conversation of an earlier test: ``desktop_agent_voice`` keeps what was said and who
+    talks, by gateway, for some minutes after a socket closed."""
+
+    def clear():
+        module = sys.modules.get("kiro_crew.dashboard.handlers.desktop_agent_voice")
+        for name in ("_memories", "_conversing"):
+            getattr(module, name, {}).clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _forget_open_mcp_questions():
     """Clear ``full_chat_waits._OPEN_QUESTIONS`` before and after each test.
 
@@ -125,8 +142,9 @@ def _forget_chat_list_event_books():
 
 @per_test_guard
 def _forget_pr_watch_turns():
-    """Start and end each test with no watch turn, kept turn fact, stalled slot or bound
-    source (``dashboard.mcp_watch_turns``), and no awake-time anchor
+    """Start and end each test with no watch turn, kept turn fact, landed mark or their file,
+    ended turn waiting for its facts, stalled or held slot or bound source
+    (``dashboard.mcp_watch_turns``), and no awake-time anchor or hold start
     (``events.pr_watch``). Read from ``sys.modules``, so the floor does not import them.
     """
 
@@ -134,9 +152,24 @@ def _forget_pr_watch_turns():
         for name, attribute in (
             ("kiro_crew.dashboard.mcp_watch_turns", "_RUNNING"),
             ("kiro_crew.dashboard.mcp_watch_turns", "_KEPT"),
+            ("kiro_crew.dashboard.mcp_watch_turns", "_ENDED"),
             ("kiro_crew.dashboard.mcp_watch_turns", "_STALLED"),
             ("kiro_crew.dashboard.mcp_watch_turns", "_SOURCE"),
+            ("kiro_crew.dashboard.mcp_watch_turns", "_HELD"),
+            ("kiro_crew.dashboard.mcp_watch_turns", "_HELD_READ"),
+            ("kiro_crew.dashboard.mcp_watch_turns", "_WANTED"),
+            ("kiro_crew.dashboard.mcp_watch_turns", "_HOLDING"),
+            ("kiro_crew.dashboard.mcp_watch_turns", "_HELD_NOTICE"),
+            ("kiro_crew.dashboard.mcp_watch_turns", "_ENDS"),
+            ("kiro_crew.dashboard.mcp_watch_turns", "_ENDS_READ"),
+            ("kiro_crew.dashboard.mcp_watch_turns", "_ENDS_WRITER"),
+            ("kiro_crew.dashboard.mcp_watch_turns", "_FACTS"),
+            ("kiro_crew.dashboard.mcp_watch_turns", "_EVENTS_ON"),
             ("kiro_crew.events.pr_watch", "_ANCHORS"),
+            ("kiro_crew.events.pr_watch_gated", "_ANCHORS"),
+            ("kiro_crew.events.pr_watch_gated", "_REREADS"),
+            ("kiro_crew.events.pr_watch_gated", "_HOLD_STARTS"),
+            ("kiro_crew.events.pr_watch_gated", "_COMPOSING"),
         ):
             module = _if_loaded(name)
             if module is not None:
@@ -335,7 +368,7 @@ _REBOUND_EMPTY: dict[str, dict[str, Any]] = {
     "kiro_crew.usage_rows": {"_SCAN_CACHE": None, "_SCAN_CACHE_KEY": None},
     _DASH + "handlers.usage_sessions": {"_SESSIONS_CACHE": None},
     _DASH + "handlers.usage_spend": {"_SLOT_SPEND_CACHE": dict, "_SLOT_SPEND_CACHE_SIG": ()},
-    _DASH + "handlers.telemetry": {"_CACHE": None, "_CACHE_KEY": None},
+    _DASH + "handlers.telemetry": {"_CACHE": None, "_CACHE_KEY": None, "_CLOSED": None},
     _DASH + "handlers_system": _SYSTEM_MEMOS,
     _DASH + "handlers.updates_channel": {"_changelog_cache": None},
     _DASH + "handlers_channel": {"_presets_cache": None},
@@ -456,6 +489,10 @@ def _forget_workers_a_person_ended():
     """
     if mod := sys.modules.get("kiro_crew.worker_ended"):
         mod._ended.clear()
+        # ``getattr``: prove.py runs these tests against the base's module too.
+        getattr(mod, "_ran", set()).clear()
+        mod._loaded_from = None
+        mod._unsaved = False
 
 
 @per_test_guard

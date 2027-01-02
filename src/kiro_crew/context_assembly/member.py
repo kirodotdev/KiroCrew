@@ -851,6 +851,7 @@ def build_v2_essentials(
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
     from kiro_crew.member_essential_context import (
         MemberEssentialContextError,
+        _readable_project,
         documents_for_member,
         member_context_identity,
         render_essentials,
@@ -913,12 +914,14 @@ def build_v2_essentials(
         and include_project
         and harness_loads_global_steering(provider_type)
     )
+    # ``None`` for a WSL folder whose files the essentials leave out, so none is opened here.
+    readable_project = _readable_project(project)
     # A validation pass keeps the file, as it keeps inheritance.
     reads_agents_md = (
         profile_overrides is None
         and include_project
         and _agent_spec.harness_reads_agents_md(
-            provider_type, project, loads_project_memory=loads_project_memory
+            provider_type, readable_project, loads_project_memory=loads_project_memory
         )
     )
     # The member's CORE (persona prompt, SOUL.md, context settings, the
@@ -986,7 +989,7 @@ def build_v2_essentials(
         from kiro_crew.platform_compat_links import strip_extended_length_prefix
 
         harness_loaded = _agent_spec.claude_loaded_user_files(
-            provider_type, project, user_memory_loaded=user_memory_loaded
+            provider_type, readable_project, user_memory_loaded=user_memory_loaded
         )
         documents = [
             (source, body)
@@ -1142,7 +1145,7 @@ def build_v2_essentials(
     return envelope
 
 
-def operating_mode_block(agent_label: str, *, ledger: bool = False) -> str:
+def operating_mode_block(agent_label: str, *, ledger: bool = False, one_call: bool = True) -> str:
     """The ``[CREW MEMBER OPERATING MODE]`` block for a member's pinned DM session.
 
     The member is a CONTROLLER: its DM thread stays the identity/management loop
@@ -1157,7 +1160,8 @@ def operating_mode_block(agent_label: str, *, ledger: bool = False) -> str:
     the crewmate: only then is ``conductor.patrol`` appended, which teaches the
     record-create-bind-seed dispatch for tracked work and the gated
     ``watch="work-ledger"`` patrol with its renewal. Without it the worker report
-    is the patrol and no loop is armed.
+    is the patrol and no loop is armed. *one_call* is :func:`dispatches_in_one_call`
+    (:func:`ledger_rules_block`).
     """
     # The label is the crewmate's config key, a user-written payload: scrub it the
     # way build_member_section scrubs it for [MEMBER IDENTITY], so both blocks
@@ -1166,8 +1170,29 @@ def operating_mode_block(agent_label: str, *, ledger: bool = False) -> str:
         "conductor.operating_mode", agent_label=_markers._scrub_member_payload(agent_label)
     )
     if ledger:
-        block += ledger_rules_block("conductor.patrol")
+        block += ledger_rules_block("conductor.patrol", one_call=one_call)
     return block
+
+
+def dispatches_in_one_call(record: Any) -> bool:
+    """Whether Bot *record*'s chats are taught one ``work_dispatch`` call per item.
+
+    Only while its approval mode is ``trust`` (an unset mode opens in trust) after
+    the approval-modes policy's clamp, as the thread's seed applies it:
+    ``work_dispatch`` is in no Bot grant, so in any other mode each call waits for
+    an approval, while the four calls it replaces are pre-approved. Read when the
+    prompt renders, so a later change takes effect at the next session start or
+    compaction. shortcut: the Profile mode, not a chat's own later mode or one
+    turn's grant; a per-turn choice needs a per-turn prompt part.
+    """
+    from kiro_crew.approval_mode_policy import clamp_session_mode
+    from kiro_crew.config.sections_agent_fields import (
+        MEMBER_APPROVAL_MODE_UNSET_EFFECTIVE,
+        coerce_member_approval_mode,
+    )
+
+    mode = coerce_member_approval_mode(getattr(record, "approval_mode", ""))
+    return clamp_session_mode(mode or MEMBER_APPROVAL_MODE_UNSET_EFFECTIVE) == "trust"
 
 
 def operating_mode_part(
@@ -1199,11 +1224,16 @@ def operating_mode_part(
     crewmate = crewmate_for_session(cfg, session_key)
     if not ctx._member_dispatch_held(dispatch_mounted, cfg, crewmate):
         return ""
-    ledger = binding_has_ledger_tools(cfg.agents.get(crewmate))
-    return operating_mode_block(crewmate or agent_label, ledger=ledger)
+    record = cfg.agents.get(crewmate)
+    ledger = binding_has_ledger_tools(record)
+    return operating_mode_block(
+        crewmate or agent_label,
+        ledger=ledger,
+        one_call=ledger and dispatches_in_one_call(record),
+    )
 
 
-def ledger_rules_block(key: str) -> str:
+def ledger_rules_block(key: str, *, one_call: bool = True) -> str:
     """Crewmate piece *key* with each placeholder filled by the ledger-conductor rule
     of that name (``agent_parts/spec_prompts.py`` ``_LEDGER_CONDUCTOR_RULES``).
 
@@ -1211,13 +1241,16 @@ def ledger_rules_block(key: str) -> str:
     well, so a rule both conductors carry cannot drift between them. A placeholder
     that names no rule raises ``KeyError``, so a renamed rule fails at the first
     render rather than reaching a crewmate as a hole. The charter's own outer
-    spacing is stripped; the piece lays its rules out itself.
+    spacing is stripped; the piece lays its rules out itself. Without *one_call*
+    the ``dispatch_in_one_call`` rule gives way to ``conductor.four_calls``.
     """
     from kiro_crew import agent as agent_mod
     from kiro_crew import crewmate_prompts
 
-    rules = agent_mod._LEDGER_CONDUCTOR_RULES
-    return _fill(key, **{name: rules[name].strip() for name in crewmate_prompts.placeholders(key)})
+    rules = {name: text.strip() for name, text in agent_mod._LEDGER_CONDUCTOR_RULES.items()}
+    if not one_call:
+        rules["dispatch_in_one_call"] = _prompt("conductor.four_calls")
+    return _fill(key, **{name: rules[name] for name in crewmate_prompts.placeholders(key)})
 
 
 def resolve_turn_owner(

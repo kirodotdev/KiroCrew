@@ -52,7 +52,7 @@ class FakeRelay:
             raise supervisor.CdpError(method, {"message": "Invalid cookie fields"})
         return {}
 
-    async def start(self, upstream: Any) -> str:
+    async def start(self, upstream: Any, check: Any = None) -> str:
         return "http://127.0.0.1:1/secret"
 
     async def close(self) -> None:
@@ -643,6 +643,33 @@ async def test_a_chat_s_own_context_is_seeded_and_kept_current_with_the_source(
     # and the status keeps each context's landed count for the audit row.
     assert len(provider.targets) == pulls + 1
     assert sup._credentials.applied_per_context == (sup._credentials.applied,) * 2
+
+
+@pytest.mark.asyncio
+async def test_a_read_only_apps_context_is_never_filled_by_a_seed_or_a_refresh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A bare bind applies the local-network grant without seeding credentials. The refresh that fills every open context
+    # after a source change writes no cookie into it; the other chat's still gets its own.
+    provider = FakeProvider()
+    provider.fp = "v1"
+    sup, _events, relays, _argvs = _supervisor_with_fakes(tmp_path, monkeypatch, provider)
+    await sup.ensure()
+    relay = relays[-1]
+    relay.sent.clear()
+    relay.contexts += ["CTX-a", "CTX-ro"]
+    relay.bare_contexts = {"CTX-ro": "turn"}
+    await sup.seed_context(relay, "CTX-ro")
+    assert [(m, p.get("browserContextId")) for m, p in relay.sent] == [
+        ("Browser.setPermission", "CTX-ro")
+    ]
+    relay.sent.clear()
+    provider.fp = "v2"
+    assert await sup.refresh_credentials_if_source_changed() is True
+    assert [(m, p.get("browserContextId")) for m, p in relay.sent] == [
+        ("Storage.setCookies", None),
+        ("Storage.setCookies", "CTX-a"),
+    ]
 
 
 @pytest.mark.asyncio

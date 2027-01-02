@@ -1,5 +1,6 @@
 # A fired one-shot reminder's notification offers Done instead of Acknowledge
 
+Summary: A fired one-shot's dashboard notification (an agent job, a script or command, or a reminder only) shows **Done** in place of Acknowledge, which dismisses it without starting anything; recurring schedules, the chat and channels are unchanged, and Snooze is not part of it.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-13
 

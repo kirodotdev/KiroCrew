@@ -29,6 +29,7 @@ share the harness in ``acp_runtime_helpers.py``.
 import asyncio
 import dataclasses
 import json
+import logging
 import time
 from unittest.mock import ANY, AsyncMock, patch
 
@@ -1287,6 +1288,38 @@ async def test_null_session_notification_broadcasts_to_all():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("recording_allowed", [True, False])
+@pytest.mark.parametrize("status", [{"type": "failed"}, "failed"])
+async def test_a_failed_compaction_naming_no_session_is_logged_once(
+    caplog, status, recording_allowed
+):
+    """No copy has an owner to log it, and the chat row does not show the payload."""
+    rt, reader, _ = _make_runtime()
+    rt.recording_allowed = recording_allowed
+    q = _register(rt, "sA", "sB")
+    task = await _start_reader(rt)
+    try:
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.acp"):
+            _feed(
+                reader,
+                {"method": "_kiro.dev/compaction/status", "params": {"status": status}},
+            )
+            await _next(q["sA"])
+            await _next(q["sB"])
+    finally:
+        await _stop_reader(task)
+    logged = [r.getMessage() for r in caplog.records if "Compaction failed" in r.getMessage()]
+    assert logged == (
+        [
+            "Compaction failed on an unnamed session: no reason reported by the agent "
+            f"(raw: {{'status': {status!r}}})"
+        ]
+        if recording_allowed
+        else []
+    )
+
+
+@pytest.mark.asyncio
 async def test_ownerless_request_answered_once_not_broadcast():
     """A server→client REQUEST with no sessionId gets exactly ONE -32601 reply.
 
@@ -1380,11 +1413,11 @@ async def test_permission_answer_waits_for_shared_answer_capacity_then_answers()
 
 @pytest.mark.asyncio
 async def test_ownerless_response_with_null_result_is_not_answered():
-    """An id-carrying frame with NO method is a response, not a request.
+    """A frame with an id, a result member and NO method is a response, not a request.
 
-    A response whose result is null slips past the result/error routing check;
-    it must not be mistaken for an ownerless request and answered -32601 —
-    that would inject a spurious error reply for an id the backend owns.
+    A response whose result is null must not be mistaken for an ownerless
+    request and answered -32601 — that would inject a spurious error reply for
+    an id the backend owns.
     """
     rt, reader, proc = _make_runtime()
     _register(rt, "sA")

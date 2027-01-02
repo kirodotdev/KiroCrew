@@ -7,7 +7,13 @@ skill file in scope holds. Inside :func:`one_build` the first answer is kept and
 handed to every later asker of the same key, so a start with eight targets reads
 each file once instead of eight times. A KAS process spawn opens a block of its
 own around its handshake's spec read (``acp.runtime_spawn_launch``), which asks
-twice which installed app owns the agent.
+twice which installed app owns the agent. A Bot turn's essentials build opens one
+too (``context_assembly.member_gates._build_v2_essentials``), the one block that
+opts in to :data:`AGENT_SPEC` and :data:`MEMBER_SOUL`: there an unfenced agent
+spec read (``agent_discovery._read_agent_spec``) and a Bot's Soul record
+(``members.read_member_soul``) are read once while each entry's identity stays
+equal. A replaced file, or one whose size, link count or timestamps move, is read
+again. Every other block reads them each time.
 
 Nothing outlives the ``with`` block: the next session start reads everything again,
 so a file changed between two starts is always read fresh. Outside a block
@@ -37,12 +43,25 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar
 
 if TYPE_CHECKING:
     from kiro_crew.config.loader import KiroCrewConfig
 
 _T = TypeVar("_T")
+
+
+class FileIdentity(NamedTuple):
+    """Metadata that distinguishes one filesystem entry version from another."""
+
+    device: int
+    inode: int
+    size: int
+    mtime_ns: int
+    ctime_ns: int
+    link_count: int
+    mode: int
+
 
 #: The most answers one block keeps.
 MAX_KEPT = 8192
@@ -62,6 +81,12 @@ AGENTS_LISTING = "apps.agents_listing"
 SHARED_MCP_NAMES = "apps.shared_mcp_names"
 #: Where the built-in apps this Kiro Crew ships lie, links followed (``apps.execution``).
 BUILTIN_SOURCES = "apps.builtin_sources"
+#: The bytes of an unfenced agent spec read (``agent_discovery._read_agent_spec``) and
+#: of a Bot's Soul record (``members.read_member_soul``): kept only by a block that
+#: opts in to them, such as through ``one_build(opt_in=True)``.
+AGENT_SPEC = "agent_spec"
+MEMBER_SOUL = "member.soul_record"
+_OPT_IN_ONLY = frozenset({AGENT_SPEC, MEMBER_SOUL})
 #: What one kept config weighs against :data:`MAX_KEPT_WEIGHT`.
 _CONFIG_WEIGHT = 256 * 1024
 
@@ -72,6 +97,8 @@ class _Kept:
     weight: int = 0
     #: The first items of the keys this block keeps; ``None`` keeps every key.
     questions: frozenset[str] | None = None
+    #: Whether this block keeps every question in :data:`_OPT_IN_ONLY`.
+    opt_in: bool = False
     #: What the kept answers depend on, as :func:`one_rebuild` was given it, and its
     #: value when the block began or last dropped its answers.
     inputs: Callable[[], object] | None = None
@@ -83,15 +110,16 @@ _KEPT: ContextVar[_Kept | None] = ContextVar("build_reuse_kept", default=None)
 
 
 @contextmanager
-def one_build() -> Iterator[None]:
+def one_build(*, opt_in: bool = False) -> Iterator[None]:
     """Keep the answers :func:`reuse` computes until the block ends.
 
-    A nested block keeps using the outer block's answers.
+    *opt_in* keeps every question in :data:`_OPT_IN_ONLY`. A nested block keeps using
+    the outer block's answers, and keeps only what that block keeps.
     """
     if _KEPT.get() is not None:
         yield
         return
-    token = _KEPT.set(_Kept())
+    token = _KEPT.set(_Kept(opt_in=opt_in))
     try:
         yield
     finally:
@@ -135,9 +163,12 @@ def drop_if_moved() -> None:
         held.seen = now
 
 
-def _keeps(questions: frozenset[str], key: Hashable) -> bool:
-    """Whether a block limited to *questions* keeps the answer of *key*."""
-    return isinstance(key, tuple) and bool(key) and key[0] in questions
+def _keeps(held: _Kept, key: Hashable) -> bool:
+    """Whether *held* keeps the answer of *key*, whose first item names its question."""
+    question = key[0] if isinstance(key, tuple) and key else None
+    if held.questions is not None:
+        return question in held.questions
+    return question not in _OPT_IN_ONLY or held.opt_in
 
 
 def reuse(key: Hashable, compute: Callable[[], _T], *, weight: Callable[[_T], int]) -> _T:
@@ -149,7 +180,7 @@ def reuse(key: Hashable, compute: Callable[[], _T], *, weight: Callable[[_T], in
     not kept.
     """
     kept = _KEPT.get()
-    if kept is None or (kept.questions is not None and not _keeps(kept.questions, key)):
+    if kept is None or not _keeps(kept, key):
         return compute()
     if key in kept.answers:
         return kept.answers[key]  # type: ignore[no-any-return]
@@ -161,17 +192,29 @@ def reuse(key: Hashable, compute: Callable[[], _T], *, weight: Callable[[_T], in
     return value
 
 
-def file_identity(path: Path | str) -> tuple[int, ...] | None:
+def keeps(question: str) -> bool:
+    """Whether the block in progress keeps the answers of *question*; ``False`` outside one.
+
+    For a reader that looks at its file before it knows its key: outside such a block it
+    does not look.
+    """
+    held = _KEPT.get()
+    return held is not None and _keeps(held, (question,))
+
+
+def file_identity(path: Path | str) -> FileIdentity | None:
     """What tells one written version of *path* from the next, or ``None`` unread.
 
-    Device, inode, size, modification and change times of the entry itself, never of
-    a link's target.
+    Device, inode, size, modification and change times, link count and mode of the
+    entry itself, never of a link's target.
     """
     try:
         st = os.lstat(path)
     except OSError:
         return None
-    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_mode)
+    return FileIdentity(
+        st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_nlink, st.st_mode
+    )
 
 
 def reuse_file(
@@ -186,8 +229,7 @@ def reuse_file(
     about its target. Computes every time outside a block, and in a block that does
     not keep *question*. The answer must not be changed by whoever receives it.
     """
-    held = _KEPT.get()
-    if held is None or (held.questions is not None and question not in held.questions):
+    if not keeps(question):
         return read()
     identity = file_identity(path)
     if identity is None or not (stat.S_ISREG(identity[-1]) or stat.S_ISDIR(identity[-1])):

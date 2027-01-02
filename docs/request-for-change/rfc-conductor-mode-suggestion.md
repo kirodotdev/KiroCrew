@@ -1,5 +1,6 @@
 ---
 title: "Conductor mode suggestion: the agent offers the mid-chat switch once, and the person presses it"
+summary: "Nothing built; it changes no code. Answers [#33753](https://github.com/kirodotdev/KiroCrew/issues/33753), parked `tier:T3` pending a design sign-off. Verified at `b3aa5fbb24`: a plain root chat with a message is offered the one-way mid-chat switch only as a chip (`crewModeMidChat` in `crewModeSwitch.ts`), and nothing lets the agent point at it. Proposes one `suggest_crew_mode` session directive, modeled on `suggest_followup`, that shows a fixed-copy card whose button is the chip itself. It is sent at most once per chat (a persisted `crew_mode_offered` flag saved before delivery), only on a turn a person sent (`USER_ORIGIN_DIRECTIVES`), and only shown where the chip is offered."
 status: draft
 author: neilieva
 created: 2026-11-19

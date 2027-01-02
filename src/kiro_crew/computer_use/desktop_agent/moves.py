@@ -218,7 +218,10 @@ def text_in(request: str, app: str) -> str:
     what was meant, so a wrong cut here costs the person speed and nothing else.
     """
     text = request[slice(*_typed(request, app))]
-    return text if _quotes(request) else text.strip(" \t\n:：,，、")
+    if not _quotes(request):
+        text = text.strip(" \t\n:：,，、")
+    # What a field does with a break is in the answer, which only the agent reads.
+    return "" if any(ch in text for ch in "\r\n\t") else text
 
 
 def _typed(request: str, app: str) -> "tuple[int, int]":

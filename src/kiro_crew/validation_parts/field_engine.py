@@ -16,7 +16,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from kiro_crew.validation_parts.text_sanitizer import sanitize_string
+from kiro_crew.validation_parts.text_sanitizer import sanitize_keeping_edges, sanitize_string
 
 # ── Exceptions ──
 
@@ -119,6 +119,9 @@ class FieldSpec:
     # ``normalize_tag`` NFC-normalizes and refuses hidden characters itself, so
     # that work lives in the one shared rule rather than in this field pass.
     item_no_sanitize: bool = False
+    # For a text that goes on as it is, such as one typed into an app: a space or a line
+    # break at its start or end is part of it. It is cleaned like any other, but not trimmed.
+    keep_edges: bool = False
     # False for a field kept only so an old caller is not refused: the tool list
     # does not serve it, so an unknown-field refusal does not list it either.
     advertised: bool = True
@@ -364,7 +367,7 @@ def validate_field(value: Any, spec: FieldSpec) -> Any:
     # String validation
     if isinstance(value, str):
         if not spec.item_no_sanitize:
-            value = sanitize_string(value)
+            value = (sanitize_keeping_edges if spec.keep_edges else sanitize_string)(value)
         if not value and spec.required:
             raise ValidationError(spec.name, "required (empty after sanitization)")
         if spec.max_len and len(value) > spec.max_len:
