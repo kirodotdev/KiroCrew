@@ -28,7 +28,9 @@ The properties pinned here are the ones whose violation is irreversible:
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from dataclasses import replace
+from typing import Any
 
 import pytest
 from computer_use_identity_helpers import SYSTEM32, stage_program_files
@@ -39,6 +41,7 @@ from kiro_crew.computer_use import (
     keymap,
     lookup_drift,
     policy,
+    served_call,
     snapshot_windows,
     tools,
 )
@@ -59,12 +62,15 @@ from kiro_crew.computer_use.types import (
     CLICK_METHOD_SKY_CLICK,
     AppRef,
     ClickRequest,
+    ComputerUseError,
     DragRequest,
     ElementRec,
     PolicyConfig,
+    Snapshot,
     SnapshotRequest,
 )
 from kiro_crew.computer_use.windows_driver import WindowsBackend
+from kiro_crew.testing.clock import ManualClock
 
 _APP = AppRef(
     name="target", pid=99, bundle_id="target.exe", window_id=0x2222, window_title="Target"
@@ -87,6 +93,14 @@ def input_desktop_unread(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
+def clock(monkeypatch) -> ManualClock:
+    """The time of the reads that are made again for what an app does after it said yes."""
+    clock = ManualClock()
+    clock.install(monkeypatch, effect)
+    return clock
+
+
+@pytest.fixture
 def element(monkeypatch):
     """Make ``addressed`` yield a sentinel element, and record ``for_write``.
 
@@ -103,6 +117,7 @@ def element(monkeypatch):
         yield sentinel
 
     monkeypatch.setattr(snapshot_windows, "addressed", fake)
+    monkeypatch.setattr(snapshot_windows, "_secure_for_role", lambda e, role: False)
     calls["sentinel"] = sentinel
     return calls
 
@@ -206,6 +221,41 @@ class TestThePatternLadder:
         result = driver.click(_APP, _REC, ClickRequest(method=CLICK_METHOD_ACCESSIBILITY))
         assert result.ok is True
         assert named in result.text
+
+    _ROW = ElementRec(index=3, role="ListItem", title="a.txt", actions=("press", "select"))
+
+    @pytest.mark.parametrize("role", ["ListItem", "TreeItem"])
+    def test_a_row_that_was_invoked_says_it_can_be_open_now(
+        self, driver: WindowsBackend, element, monkeypatch, role: str
+    ) -> None:
+        """Explorer opens the file, where a click at the row's place only selects it."""
+        self._rungs(monkeypatch, invoke_element=ffi.S_OK)
+        row = replace(self._ROW, role=role)
+        result = driver.click(_APP, row, ClickRequest(method=CLICK_METHOD_ACCESSIBILITY))
+        assert result.ok is True
+        assert result.text == (
+            "pressed element 3 via Invoke, which can open a row of a list. To only select it, "
+            "use computer_perform_action with the action select"
+        )
+
+    @pytest.mark.parametrize(
+        ("rec", "count", "rung"),
+        [
+            (_REC, 1, "invoke_element"),
+            (replace(_ROW, actions=("press",)), 1, "invoke_element"),
+            (_ROW, 2, "invoke_element"),
+            (_ROW, 1, "select_element"),
+        ],
+        ids=["a button", "a row that cannot be selected", "a double click", "a row selected"],
+    )
+    def test_any_other_press_ends_with_its_rung(
+        self, driver: WindowsBackend, element, monkeypatch, rec: ElementRec, count: int, rung: str
+    ) -> None:
+        self._rungs(monkeypatch, **{rung: ffi.S_OK})
+        req = ClickRequest(method=CLICK_METHOD_ACCESSIBILITY, count=count)
+        result = driver.click(_APP, rec, req)
+        assert result.ok is True
+        assert result.text.endswith((" via Invoke", " via SelectionItem.Select"))
 
     def test_a_press_does_NOT_ask_for_the_write_check(
         self, driver: WindowsBackend, element, monkeypatch
@@ -606,6 +656,30 @@ class TestPointerConfinement:
         assert result.ok is False
         assert posted == [], "a partly-confined drag still moved the mouse"
 
+    @pytest.mark.parametrize("stops", [False, True])
+    def test_a_stop_during_the_look_at_its_start_sends_no_drag(
+        self, driver: WindowsBackend, monkeypatch, stops: bool
+    ) -> None:
+        """A drag that asked nobody looks at the control there, which waits for the app."""
+        looks: list = []
+        sent: list = []
+        monkeypatch.setattr(driver, "point_target", lambda *a, **k: looks.append(a) or "no answer")
+        monkeypatch.setattr(windows_driver.apps_windows, "hwnd_owns_point", lambda app, x, y: True)
+        monkeypatch.setattr(ffi, "_send", lambda keys: sent.append(keys) or (len(keys), 0))
+        monkeypatch.setattr(ffi, "_virtual_screen", lambda: (0, 0, 1920, 1080))
+        monkeypatch.setattr(ffi, "dpi_awareness_scope", _null_scope)
+        call = served_call.ServedCall(refusal=lambda: "stopped" if stops and looks else None)
+        refused = pytest.raises(ComputerUseError, match="^stopped$") if stops else nullcontext()
+        with served_call.serving(call), refused:
+            ComputerUseService(backend=driver, idx=SnapshotIndex()).drag(
+                _APP,
+                DragRequest(start=(1.0, 2.0), end=(3.0, 4.0), method=CLICK_METHOD_GLOBAL),
+                session_key=None,
+                snap=Snapshot(app=_APP, window_bounds=(0.0, 0.0, 90.0, 90.0)),
+            )
+        assert len(looks) == 1
+        assert bool(sent) is not stops
+
 
 class TestKeyboardTakesFocusAndSaysSo:
     def test_type_text_refuses_when_focus_FAILS(
@@ -701,8 +775,97 @@ class TestKeyboardTakesFocusAndSaysSo:
 class TestFocusIsVERIFIEDNotAssumed:
     """``SetFocus`` returning ``S_OK`` means the REQUEST was accepted."""
 
+    @pytest.mark.parametrize("verb", ["type_text", "press_key"])
+    def test_a_focus_that_comes_a_moment_later_is_waited_for(
+        self, driver: WindowsBackend, element, monkeypatch, clock: ManualClock, verb: str
+    ) -> None:
+        """A web page takes the focus after ``SetFocus`` answered ``S_OK``. Nothing is sent
+        before the element says that it has it, and it is asked once more right before."""
+        log: list = []
+        answers = iter([False, False, True, True])
+
+        def has_focus(elem: object) -> bool:
+            log.append(next(answers))
+            return log[-1]
+
+        monkeypatch.setattr(ffi, "set_element_focus", lambda e: ffi.S_OK)
+        monkeypatch.setattr(ffi, "element_has_focus", has_focus)
+        monkeypatch.setattr(ffi, "send_text", lambda t: log.append(t) or len(t))
+        monkeypatch.setattr(ffi, "send_key_chord", lambda k, m: log.append(k))
+        monkeypatch.setattr(ffi, "dpi_awareness_scope", _null_scope)
+        result = getattr(driver, verb)(_APP, _REC, "a")
+        assert (result.ok, result.took_focus) == (True, True)
+        assert log == [False, False, True, True, "a"]
+
+    @pytest.mark.parametrize("verb", ["type_text", "press_key"])
+    def test_a_stop_during_the_last_read_of_the_focus_sends_nothing(
+        self, driver: WindowsBackend, element, monkeypatch, clock: ManualClock, verb: str
+    ) -> None:
+        """That read waits for the app as the ones before it do, and the keys follow it."""
+        reads: list = []
+        sent: list = []
+
+        def has_focus(elem: object) -> bool:
+            reads.append(elem)
+            return len(reads) > 1
+
+        monkeypatch.setattr(ffi, "set_element_focus", lambda e: ffi.S_OK)
+        monkeypatch.setattr(ffi, "element_has_focus", has_focus)
+        monkeypatch.setattr(ffi, "_send", lambda keys: sent.append(keys) or (len(keys), 0))
+        monkeypatch.setattr(ffi, "dpi_awareness_scope", _null_scope)
+        call = served_call.ServedCall(refusal=lambda: "stopped" if len(reads) == 3 else None)
+        with served_call.serving(call):
+            result = getattr(driver, verb)(_APP, _REC, "a")
+        assert (result.ok, result.text, result.took_focus) == (False, "stopped", True)
+        assert sent == [], "keys went out after the stop"
+
+    @pytest.mark.parametrize("verb", ["type_text", "press_key"])
+    @pytest.mark.parametrize(
+        ("answer", "says"),
+        [(True, "that masks its value"), (ffi.UiaTimedOut("no answer"), "is not responding")],
+        ids=["it masks its value now", "it does not answer"],
+    )
+    def test_a_field_that_masks_its_value_after_that_wait_gets_nothing(
+        self, driver: WindowsBackend, element, monkeypatch, clock: ManualClock, answer, says, verb
+    ) -> None:
+        """It was read as plain before the wait, and a field can change on the app's own timer."""
+        sent: list = []
+
+        def secure(elem: object, role: str) -> bool:
+            assert elem is element["sentinel"]
+            if isinstance(answer, Exception):
+                raise answer
+            return answer and bool(clock.sleeps)
+
+        monkeypatch.setattr(ffi, "set_element_focus", lambda e: ffi.S_OK)
+        monkeypatch.setattr(ffi, "element_has_focus", lambda e: bool(clock.sleeps))
+        monkeypatch.setattr(ffi, "send_text", lambda t: sent.append(t) or len(t))
+        monkeypatch.setattr(ffi, "send_key_chord", lambda k, m: sent.append(k))
+        monkeypatch.setattr(snapshot_windows, "_secure_for_role", secure)
+        result = getattr(driver, verb)(_APP, _REC, "a")
+        assert (result.ok, result.took_focus) == (False, True)
+        assert says in result.text
+        assert sent == []
+
+    @pytest.mark.parametrize("verb", ["type_text", "press_key"])
+    def test_a_focus_that_is_gone_after_that_check_sends_nothing(
+        self, driver: WindowsBackend, element, monkeypatch, clock: ManualClock, verb: str
+    ) -> None:
+        """The field answers in the app's own time, and the person can click elsewhere then."""
+        sent: list = []
+        asked: list = []
+        monkeypatch.setattr(ffi, "set_element_focus", lambda e: ffi.S_OK)
+        monkeypatch.setattr(ffi, "element_has_focus", lambda e: not asked)
+        monkeypatch.setattr(ffi, "send_text", lambda t: sent.append(t) or len(t))
+        monkeypatch.setattr(ffi, "send_key_chord", lambda k, m: sent.append(k))
+        monkeypatch.setattr(snapshot_windows, "_secure_for_role", lambda e, role: asked.append(e))
+        result = getattr(driver, verb)(_APP, _REC, "a")
+        assert (result.ok, result.took_focus) == (False, None)
+        assert "did not take keyboard focus" in result.text
+        assert (len(asked), sent) == (1, [])
+
     def test_an_accepted_request_that_did_not_MOVE_focus_refuses(
-        self, driver: WindowsBackend, element, monkeypatch
+        self, driver: WindowsBackend, element, monkeypatch, clock: ManualClock
     ) -> None:
         """**The defect this test exists for.**
 
@@ -721,6 +884,7 @@ class TestFocusIsVERIFIEDNotAssumed:
         assert result.ok is False
         assert sent == [], "keystrokes were sent to an element that lacked focus"
         assert "computer_set_value" in result.text, "name the focus-free alternative"
+        assert sum(clock.sleeps) == pytest.approx(effect.LATE_SECS), "the wait has an end"
 
     def test_it_fails_CLOSED_on_an_unreadable_focus_flag(self, monkeypatch) -> None:
         """Only an explicit supported True counts.
@@ -817,6 +981,92 @@ class TestSetValue:
         result = driver.set_value(_APP, _REC, "x")
         assert result.ok is False
         assert "read-only" in result.text
+
+
+class TestADropDownThatKeepsItsChoice:
+    """The ``<select>`` of a web page answers a written value with success and keeps its own."""
+
+    _DISH = ElementRec(index=3, role="ComboBox", title="Dish", value="Soup")
+    _GONE = (_E_FAIL, 0, None)
+
+    @staticmethod
+    def _shows(monkeypatch, *answers: Any, hr: int = ffi.S_OK) -> "list[Any]":
+        """*answers* are what it shows at each read, the last one from then on."""
+        reads: list[Any] = []
+
+        def prop_value_ex(elem: object, prop_id: int) -> Any:
+            if prop_id == ffi.UIA_IsEnabledPropertyId:
+                return ffi.S_OK, ffi.VT_BOOL, True
+            assert prop_id == ffi.UIA_ValueValuePropertyId
+            answer = answers[min(len(reads), len(answers) - 1)]
+            reads.append(answer)
+            if isinstance(answer, Exception):
+                raise answer
+            return (ffi.S_OK, ffi.VT_BSTR, answer) if isinstance(answer, str) else answer
+
+        monkeypatch.setattr(ffi, "prop_value_ex", prop_value_ex)
+        monkeypatch.setattr(ffi, "set_element_value", lambda e, v: hr)
+        return reads
+
+    def test_it_is_refused_with_the_way_that_works(
+        self, driver: WindowsBackend, element, monkeypatch, clock: ManualClock
+    ) -> None:
+        self._shows(monkeypatch, "Soup")
+        result = driver.set_value(_APP, self._DISH, "Rice")
+        assert result.ok is False
+        assert "still shows its old value" in result.text
+        assert "action expand, then press the choice" in result.text
+        assert "Soup" not in result.text and "Rice" not in result.text
+        assert sum(clock.sleeps) == pytest.approx(effect.LATE_SECS)
+
+    def test_one_that_shows_it_a_moment_later_is_set(
+        self, driver: WindowsBackend, element, monkeypatch, clock: ManualClock
+    ) -> None:
+        reads = self._shows(monkeypatch, "Soup", "Soup", "Rice")
+        result = driver.set_value(_APP, self._DISH, "Rice")
+        assert (result.ok, result.text) == (True, "set element 3")
+        assert reads == ["Soup", "Soup", "Rice"]
+
+    def test_one_that_takes_another_choice_says_so(
+        self, driver: WindowsBackend, element, monkeypatch, clock: ManualClock
+    ) -> None:
+        self._shows(monkeypatch, "Soup", "Salad")
+        result = driver.set_value(_APP, self._DISH, "Rice")
+        assert result.ok is True
+        assert result.text == "set element 3, and it shows another value than the one sent"
+        assert sum(clock.sleeps) == pytest.approx(effect.LATE_SECS)
+
+    @pytest.mark.parametrize(
+        "answers",
+        [
+            ("Rice",),
+            (_GONE,),
+            (OSError("a native fault"),),
+            ("Soup", _GONE),
+            ("Soup", ffi.UiaTimedOut("no answer")),
+        ],
+        ids=["the choice already", "unread", "a fault", "unread after", "no answer after"],
+    )
+    def test_what_is_not_known_to_be_kept_is_no_refusal(
+        self, driver: WindowsBackend, element, monkeypatch, clock: ManualClock, answers
+    ) -> None:
+        self._shows(monkeypatch, *answers)
+        result = driver.set_value(_APP, self._DISH, "Rice")
+        assert (result.ok, result.text) == (True, "set element 3")
+        assert clock.sleeps == ()
+
+    def test_a_write_that_failed_is_not_waited_for(
+        self, driver: WindowsBackend, element, monkeypatch, clock: ManualClock
+    ) -> None:
+        self._shows(monkeypatch, "Soup", hr=ffi.E_ACCESSDENIED)
+        assert "read-only" in driver.set_value(_APP, self._DISH, "Rice").text
+        assert clock.sleeps == ()
+
+    def test_only_a_drop_down_is_read(self, driver: WindowsBackend, element, monkeypatch) -> None:
+        """What a field holds is a person's text, and the Effect line says if it changed."""
+        reads = self._shows(monkeypatch, "old")
+        assert driver.set_value(_APP, replace(self._DISH, role="Edit"), "new").ok is True
+        assert reads == []
 
 
 class TestSetValueMarshalsARealBstr:
