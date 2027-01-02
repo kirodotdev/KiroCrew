@@ -120,7 +120,9 @@ def _collect_skills_under(
     this walk reads -- *directory* itself and each skill directory whose
     ``SKILL.md`` it checks -- taken BEFORE the read, so a change that lands
     between the stat and the read still shows as a change afterwards. It is
-    what :meth:`SkillCatalogSnapshot.changed` compares against.
+    what :meth:`SkillCatalogSnapshot.changed` compares against. A path the
+    walk skipped because it could not list, resolve or clear it is recorded as
+    :data:`_UNVERIFIED` instead (:func:`_skip_unverified`).
     """
     if depth <= 0:
         return
@@ -129,6 +131,7 @@ def _collect_skills_under(
     try:
         entries = sorted(directory.iterdir())
     except OSError:
+        _skip_unverified(mtimes, directory)
         return
     for entry in entries:
         if entry.name.startswith(".") or not entry.is_dir():
@@ -136,6 +139,7 @@ def _collect_skills_under(
         listed = str(entry)
         judged_as_listed = is_link_or_junction(entry) or gate_expands_spelling(listed)
         if judged_as_listed and is_sensitive_path(listed):
+            _skip_unverified(mtimes, entry)
             continue
         try:
             parent_resolved = entry.parent.resolve(strict=True)
@@ -145,8 +149,10 @@ def _collect_skills_under(
             # others, and this walk answers a request: an entry whose identity
             # cannot be established is skipped like any other uncontainable one,
             # never propagated as a 500 (matching :func:`_resolved_set`).
+            _skip_unverified(mtimes, entry)
             continue
         if _resolved_path_is_sensitive(entry_resolved):
+            _skip_unverified(mtimes, entry)
             continue
         if not _path_at_or_under(parent_resolved, root_resolved):
             continue
@@ -159,8 +165,10 @@ def _collect_skills_under(
             try:
                 target = skill_md.resolve(strict=True)
             except (OSError, RuntimeError):
+                _skip_unverified(mtimes, entry)
                 continue
             if _resolved_path_is_sensitive(target):
+                _skip_unverified(mtimes, entry)
                 continue
             # First root wins, matching _skill_key_roots precedence.
             out.setdefault(prefix + entry.relative_to(root).as_posix(), skill_md)
@@ -182,6 +190,20 @@ def _resolved_path_is_sensitive(resolved: Path) -> bool:
     if gate_expands_spelling(spelled):
         return is_sensitive_path(spelled)
     return is_sensitive_canonical_path(spelled)
+
+
+#: What a walk records, in place of an mtime, for a path it skipped because it
+#: could not list or resolve it or the sensitive-path gate refused it. The gate
+#: refuses while path resolution is stalled or cooling down, and a listing or
+#: resolution can fail for a moment, so the same walk a second later may keep
+#: that path. No ``stat`` answers a negative mtime here, so
+#: :meth:`SkillCatalogSnapshot.changed` always reports such a walk as changed.
+_UNVERIFIED = -1
+
+
+def _skip_unverified(mtimes: dict[Path, int | None] | None, path: Path) -> None:
+    if mtimes is not None:
+        mtimes[path] = _UNVERIFIED
 
 
 def _dir_mtime_ns(path: Path) -> int | None:
@@ -206,12 +228,23 @@ class SkillCatalogSnapshot(NamedTuple):
     ``dir_mtimes`` is the modification time of every directory the walk read
     (each root, absent ones as ``None``; each category directory it descended
     into; each skill directory whose ``SKILL.md`` it checked), and
-    ``walked_at_ns`` the wall clock when the walk began.
+    ``walked_at_ns`` the wall clock when the walk began. A path the walk
+    skipped without verifying it is recorded as :data:`_UNVERIFIED`.
     """
 
     entries: dict[str, Path]
     dir_mtimes: dict[Path, int | None]
     walked_at_ns: int
+
+    @property
+    def complete(self) -> bool:
+        """Whether the walk verified every path it met (none is :data:`_UNVERIFIED`).
+
+        An incomplete walk may lack skills a later walk finds, and
+        :meth:`changed` reports it as changed on every call, so a cache must
+        not keep it.
+        """
+        return _UNVERIFIED not in self.dir_mtimes.values()
 
     def changed(self) -> bool:
         """Whether the skill roots may hold a different catalog now.
@@ -223,6 +256,8 @@ class SkillCatalogSnapshot(NamedTuple):
         equal mtime cannot prove nothing landed. ``False`` means the snapshot's
         ``entries`` are still what a walk would return.
         """
+        if not self.complete:
+            return True
         settled_before = self.walked_at_ns - _CATALOG_SETTLE_NS
         for path, recorded in self.dir_mtimes.items():
             current = _dir_mtime_ns(path)
@@ -263,6 +298,7 @@ def _walk_skill_root(
     prefix: str, root: Path, out: dict[str, Path], mtimes: dict[Path, int | None]
 ) -> None:
     if is_sensitive_path(str(root)):
+        _skip_unverified(mtimes, root)
         return
     if not root.is_dir():
         # Recorded as absent so a root created later reads as a change.

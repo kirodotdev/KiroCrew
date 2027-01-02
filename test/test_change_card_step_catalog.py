@@ -30,6 +30,19 @@ from kiro_crew.dashboard.handlers import change_cards as routes
 PROJECT = "/projects/scout"
 
 
+class _MovedSnapshot:
+    """A walk whose skill roots moved right after it, so no later read may reuse it:
+    these tests pin what a step shares, apart from the Abilities catalog cache."""
+
+    complete = True
+
+    def __init__(self, entries: dict[str, Path]) -> None:
+        self.entries = entries
+
+    def changed(self) -> bool:
+        return True
+
+
 @pytest.fixture
 def walks(monkeypatch) -> list[str]:
     """The project of each skill-catalog walk; walk ``n`` finds the one skill ``skill-<n>``."""
@@ -37,9 +50,9 @@ def walks(monkeypatch) -> list[str]:
 
     def walk(view, session_key):
         seen.append(view._slots[session_key].project)
-        return {f"skill-{len(seen)}": Path(f"/skills/{len(seen)}/SKILL.md")}
+        return _MovedSnapshot({f"skill-{len(seen)}": Path(f"/skills/{len(seen)}/SKILL.md")})
 
-    monkeypatch.setattr(handler, "enumerate_skill_catalog", walk)
+    monkeypatch.setattr(handler, "walk_skill_catalog", walk)
     monkeypatch.setattr(handler, "skill_uri_for_key", lambda key, view, found: f"skill://{key}")
     return seen
 
