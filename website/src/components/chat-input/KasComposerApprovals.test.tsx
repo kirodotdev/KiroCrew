@@ -5,8 +5,12 @@ import { api } from '../../api/client'
 import { DOCK_CARD_ATTR, DOCK_CARD_MAX_H } from '../../pages/chat/composerDockMetrics'
 import { renderWithProviders } from '../../test/helpers'
 import { kasApproval, kasRow } from '../../test/kasFixtures'
+import { namedCeiling } from '../../test/namedCeiling'
 import { runStartClock, runTitle, stepName } from '../workflows/kas/kasModel'
 import { KasComposerApprovals } from './KasComposerApprovals'
+
+/** The engine probe, then the live state, then the chat's own run list: the reads these waits follow. */
+const stateRead = () => namedCeiling('KAS_STATE_READ', 5000)
 
 /** Render the composer's approvals for chat-abc, whose run holds one step approval with Allow once and Reject. */
 async function renderHeldApproval() {
@@ -15,7 +19,7 @@ async function renderHeldApproval() {
   vi.spyOn(api, 'kasState').mockResolvedValue({ runs: [kasRow()], approvals: [approval], questions: [], revision: 1 })
   const answer = vi.spyOn(api, 'kasAnswerApproval').mockResolvedValue({ answered: true })
   renderWithProviders(<KasComposerApprovals slotId="chat-abc" />)
-  expect(await screen.findByRole('region', { name: /Run shell command/ })).toHaveTextContent('npm test -- --run')
+  expect(await screen.findByRole('region', { name: /Run shell command/ }, stateRead())).toHaveTextContent('npm test -- --run')
   return answer
 }
 
@@ -50,7 +54,7 @@ describe('KasComposerApprovals', () => {
     // Then: each title names its run, the time that run began and the step
     const step = stepName(first.nodes, 'review')
     for (const row of [first, second]) {
-      expect(await screen.findByText(`Needs your approval: ${runTitle(row)} · ${runStartClock(row)} · ${step}`)).toBeInTheDocument()
+      expect(await screen.findByText(`Needs your approval: ${runTitle(row)} · ${runStartClock(row)} · ${step}`, undefined, stateRead())).toBeInTheDocument()
     }
     expect(screen.getAllByTestId('kas-approval-detail').map(e => e.textContent)).toEqual(['Shell command', 'Shell command'])
   })
@@ -63,7 +67,7 @@ describe('KasComposerApprovals', () => {
     // When: it waits above the composer
     renderWithProviders(<KasComposerApprovals slotId="chat-abc" />)
     // Then: the card names the file beside the title
-    const card = await screen.findByRole('region', { name: /Read File/ })
+    const card = await screen.findByRole('region', { name: /Read File/ }, stateRead())
     expect(within(card).getByTestId('kas-approval-subject')).toHaveTextContent('docs/note.txt')
   })
 

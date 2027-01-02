@@ -15,6 +15,9 @@ import { KasInlineRunCard, KasRunCardCompact, planMetaLine, runFooterLine } from
 import { extractKasWorkflowId, isKasRunWorkflowTool, KasInlineRunCard as RunCardPart } from './kasChatParts'
 import { getKasSelection, resetKasSelections } from './kasSelection'
 
+/** The engine probe, then the live state, then the chat's own run list: the reads these waits follow. */
+const stateRead = () => namedCeiling('KAS_STATE_READ', 5000)
+
 // On, the chat's lazy card fails to load its code.
 const cardLoad = vi.hoisted(() => ({ fails: false }))
 vi.mock('./KasInlineRunCard', async load => {
@@ -296,7 +299,7 @@ describe('KasInlineRunCard', () => {
       revision: 1,
     })
     renderWithProviders(<KasInlineRunCard workflowId={STARTED.workflowId} fallback={<p>generic</p>} />)
-    const card = await screen.findByTestId('kas-inline-card')
+    const card = await screen.findByTestId('kas-inline-card', undefined, stateRead())
     expect(card).toHaveAttribute('data-workflow-id', STARTED.workflowId)
     expect(screen.getByTestId('kas-approval')).toBeInTheDocument()
     expect(screen.queryByText('generic')).toBeNull()
@@ -353,7 +356,7 @@ describe('KasInlineRunCard', () => {
     )
     // Then: once the history has answered, the call reads as the generic tool line, with no button to the panel
     await waitFor(() => expect(listed).toHaveBeenCalledWith('chat-6'))
-    await waitFor(() => expect(screen.getByText('generic')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText('generic')).toBeInTheDocument(), stateRead())
     expect(screen.queryByTestId('kas-inline-run-placeholder')).toBeNull()
     expect(screen.queryByRole('button', { name: /open workflows panel/i })).toBeNull()
   })
@@ -371,7 +374,7 @@ describe('KasInlineRunCard', () => {
         <KasInlineRunCard workflowId={STARTED.workflowId} fallback={<p>generic</p>} />
       </SlotProvider>,
     )
-    expect(await screen.findByTestId('kas-inline-card')).toHaveAttribute('data-workflow-id', STARTED.workflowId)
+    expect(await screen.findByTestId('kas-inline-card', undefined, stateRead())).toHaveAttribute('data-workflow-id', STARTED.workflowId)
     expect(listed).toHaveBeenCalledWith('chat-6')
   })
 
@@ -400,7 +403,7 @@ describe('KasInlineRunCard', () => {
     // When: a run_workflow call draws its card
     renderWithProviders(<KasInlineRunCard workflowId={STARTED.workflowId} fallback={<p>generic</p>} />)
     // Then: the card is a notice naming the failure, not the placeholder
-    const notice = await screen.findByTestId('kas-inline-run-error')
+    const notice = await screen.findByTestId('kas-inline-run-error', undefined, stateRead())
     expect(notice).toHaveTextContent("Couldn't load the workflow runs")
     expect(notice).toHaveTextContent('Kiro Workflows request failed')
     expect(screen.queryByTestId('kas-inline-run-placeholder')).toBeNull()
@@ -418,7 +421,7 @@ describe('KasInlineRunCard', () => {
       </SlotProvider>,
     )
     // Then: the card is a notice naming the failure, not the placeholder
-    const notice = await screen.findByTestId('kas-inline-run-error')
+    const notice = await screen.findByTestId('kas-inline-run-error', undefined, stateRead())
     expect(notice).toHaveTextContent("Couldn't load the workflow runs")
     expect(notice).toHaveTextContent('Kiro Agent is not running')
     expect(screen.queryByTestId('kas-inline-run-placeholder')).toBeNull()
@@ -440,7 +443,7 @@ describe('KasInlineRunCard', () => {
       revision: 1,
     })
     renderWithProviders(<KasInlineRunCard workflowId={STARTED.workflowId} fallback={<p>generic</p>} />)
-    const card = await screen.findByTestId('kas-inline-card')
+    const card = await screen.findByTestId('kas-inline-card', undefined, stateRead())
     expect(card).toHaveAttribute('data-workflow-id', STARTED.workflowId)
     expect(screen.getByTestId('kas-inline-off-note')).toBeInTheDocument()
     expect(screen.getByTestId('kas-inline-off-settings')).toBeInTheDocument()
@@ -534,7 +537,7 @@ describe('a step approval the composer also draws', () => {
     )
     const { rerender } = renderWithProviders(page(true))
     // When / Then: the request and its Allow once are on screen once, above the composer
-    expect(within(await screen.findByTestId('kas-composer-approvals')).getByTestId('kas-approval')).toBeInTheDocument()
+    expect(within(await screen.findByTestId('kas-composer-approvals', undefined, stateRead())).getByTestId('kas-approval')).toBeInTheDocument()
     expect(approvalsOnCard()).toHaveLength(0)
     expect(screen.getAllByRole('button', { name: 'Allow once' })).toHaveLength(1)
     // When the composer no longer draws them (terminal mode), Then: the card does
@@ -558,7 +561,7 @@ describe('a step approval the composer also draws', () => {
         <KasComposerApprovals slotId="chat-xyz" />
       </>,
     )
-    await screen.findByTestId('kas-composer-approvals')
+    await screen.findByTestId('kas-composer-approvals', undefined, stateRead())
     // Then: the card keeps its own request
     expect(approvalsOnCard()).toHaveLength(1)
   })

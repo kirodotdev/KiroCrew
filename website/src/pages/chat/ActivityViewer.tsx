@@ -1481,7 +1481,7 @@ export default function ActivityViewer({ subagents, toolLog, open, onToggle, slo
                   <div className="flex flex-col items-center justify-center h-full text-muted/30 gap-2">
                     <span className="text-[24px]"><Workflow className="lucide-inline" /></span>
                     <span className="text-[13px]">{i18nT('pages.chat.activityViewer.no_workflow_runs')}</span>
-                    <span className="text-[11px] text-center px-4">
+                    <span className="text-[11px] text-center text-muted px-4">
                       {kasEnabled
                         ? i18nT('apps.workflows.kas.empty_hint')
                         : i18nT('pages.chat.activityViewer.ask_me_to_use_a_dynamic_workflow_to_runs_from_th')}

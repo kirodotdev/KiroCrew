@@ -3,7 +3,7 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
 
 import { api } from '../../../api/client'
-import type { KasRunNode } from '../../../api/client'
+import type { KasApproval, KasQuestion, KasRunNode, KasRunRow } from '../../../api/client'
 import { ApiError } from '../../../api/apiError'
 import { createTestStore, renderWithProviders } from '../../../test/helpers'
 import { kasApproval, kasControls, kasIncludeRow, kasLoopRow, kasRow, kasTranscript, mapKasNodes } from '../../../test/kasFixtures'
@@ -513,9 +513,9 @@ describe('KasRunDetail: a reply the person has begun', () => {
       ],
     })
   }
-  const Detail = ({ row }: { row: ReturnType<typeof kasRow> }) => {
+  const Detail = ({ row, approvals = [], questions = [] }: { row: KasRunRow; approvals?: KasApproval[]; questions?: KasQuestion[] }) => {
     const [selected, setSelected] = useState<{ id: string; path: string }>()
-    return <KasRunDetail row={row} approvals={[]} slotKey="chat-abc" selectedNodeId={selected?.id} selectedPath={selected?.path} onSelectStep={(id, path) => setSelected({ id, path })} onBack={() => {}} />
+    return <KasRunDetail row={row} approvals={approvals} questions={questions} slotKey="chat-abc" selectedNodeId={selected?.id} selectedPath={selected?.path} onSelectStep={(id, path) => setSelected({ id, path })} onBack={() => {}} />
   }
   const box = () => screen.findByLabelText<HTMLTextAreaElement>('Reply to this step')
   beforeEach(() => {
@@ -546,6 +546,17 @@ describe('KasRunDetail: a reply the person has begun', () => {
     renderWithProviders(<Detail row={twoSteps('second', { status: 'running', waitingFor: 'approval' })} />)
     expect(await screen.findByTestId('kas-step-footer')).toHaveTextContent(/Needs approval$/)
     expect(screen.getByTestId('kas-step-reply-hint')).toHaveTextContent("Allow or deny this step's request first.")
+  })
+
+  it.each([
+    ['a request', { approvals: [kasApproval({ nodeId: 'second' })] }, 'Needs approval', "Allow or deny this step's request first."],
+    ['a question', { questions: [{ key: 'q', workflowId: twoSteps('second').workflowId, nodeId: 'second', questions: [] }] }, 'Needs you', "Answer this step's question first."],
+  ])('%s on screen marks its running step before Kiro Agent does', async (_name, asks, word, hint) => {
+    vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript({ status: 'running' }))
+    renderWithProviders(<Detail row={twoSteps('second', { status: 'running' })} {...asks} />)
+    expect(await screen.findByTestId('kas-step-footer')).toHaveTextContent(new RegExp(`${word}$`))
+    expect(screen.getByTestId('kas-step-reply-hint')).toHaveTextContent(hint)
+    expect(screen.getByTestId('kas-step-wait')).toHaveTextContent(word)
   })
 
   it('names the step it answers, also while text is typed: parallel steps can share an agent', async () => {

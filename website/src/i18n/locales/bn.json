@@ -1386,6 +1386,7 @@
         "composer_placeholder": "একটি বার্তা পাঠান…",
         "composer_running_hint": "এই ধাপটি তোমার ইনপুট চাইলে তুমি উত্তর দিতে পারবে।",
         "composer_request_hint": "আগে এই ধাপের অনুরোধে অনুমতি দাও বা অস্বীকার করো।",
+        "composer_question_hint": "আগে এই ধাপের প্রশ্নের উত্তর দাও।",
         "composer_idle_hint": "এই ধাপটি কোনো উত্তরের জন্য অপেক্ষা করছে না।",
         "reply_open": "উত্তর দিন"
       }

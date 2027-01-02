@@ -1546,8 +1546,8 @@ leads to shows no run then.
   name or path with spaces goes in double quotes (`/workflow-run "<name>"
   key=value…`) and is read whole up to the closing quote; without quotes the
   name is the first word, which is also how an unclosed quote is read. A
-  `/workflow-resume` or `/workflow-cancel` takes a run's shown name or its id after the
-  command (`resolveRunTarget`), and needs neither with one live run. One that cannot
+  `/workflow-resume` or `/workflow-cancel` takes a run's shown name, in double quotes or
+  without, or its id after the command (`resolveRunTarget`), and needs neither with one live run. One that cannot
   control a run (no chat,
   no live run or several, a failed read of the runs, a control Kiro Agent
   refuses) stays in the composer under "Workflow request failed" with the
@@ -1638,7 +1638,10 @@ all use it. A step that is only paused, because the person paused the run or Kir
 Agent parked it for another reason, reads Paused on its row and on that last line;
 its reply box stays open (`stepAwaitsReply`), since a reply still drives it on.
 A step whose request waits (`waitingFor: 'approval'`) reads Needs approval on both, and
-the line under its closed reply box asks for that request's answer first.
+the line under its closed reply box asks for that request's answer first; under an open
+question form that line asks for the question's answer. Kiro Agent's mark can come after
+the request or question is on screen, so the run view marks the running step from those
+as well (`withHeldAsks`).
 
 The dock sits on the composer and opens and closes as one element. The card
 that holds its toggle (the stacked dock's front card with its "+2 more" line,

@@ -1425,6 +1425,7 @@
         "composer_placeholder": "Enviar un mensaje…",
         "composer_running_hint": "Podrás responder cuando este paso solicite tu información.",
         "composer_request_hint": "Permite o deniega primero la solicitud de este paso.",
+        "composer_question_hint": "Responde primero la pregunta de este paso.",
         "composer_idle_hint": "Este paso no está esperando una respuesta.",
         "reply_open": "Responder"
       }

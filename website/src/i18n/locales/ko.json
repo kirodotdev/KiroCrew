@@ -1429,6 +1429,7 @@
         "composer_placeholder": "메시지 보내기…",
         "composer_running_hint": "이 단계가 입력을 요청하면 답장할 수 있습니다.",
         "composer_request_hint": "먼저 이 단계의 요청을 허용하거나 거부하세요.",
+        "composer_question_hint": "먼저 이 단계의 질문에 답하세요.",
         "composer_idle_hint": "이 단계는 답장을 기다리고 있지 않습니다.",
         "reply_open": "답장"
       }

@@ -978,6 +978,33 @@ export function stepName(nodes: readonly KasRunNode[], nodeId: string): string {
   return stepDisplayLabel(nodes, nodeId, findNode(nodes, nodeId)?.label || nodeId)
 }
 
+/**
+ * The run's nodes with what the person is asked marked on the step that asks. Kiro Agent's
+ * own wait mark (`waitingFor`) can come after the request or question is on screen, and until
+ * then the step would read as in progress right under it. A request names its step by id
+ * alone, so it marks the instance that runs.
+ */
+export function withHeldAsks(
+  nodes: KasRunNode[],
+  approvals: readonly Pick<KasApproval, 'isPlan' | 'nodeId'>[],
+  questions: readonly Pick<KasQuestion, 'nodeId' | 'path'>[],
+): KasRunNode[] {
+  const requests = new Set(approvals.filter(a => !a.isPlan).map(a => a.nodeId))
+  if (requests.size === 0 && questions.length === 0) return nodes
+  const mark = (node: KasRunNode): KasRunNode => {
+    const live = node.type === 'step' && node.status === 'running' && !node.waitingFor
+    const asked = live && questions.some(q => (q.path ? q.path === node.path : q.nodeId === node.id))
+    const waitingFor = live && requests.has(node.id) ? 'approval' : asked ? 'input' : node.waitingFor
+    return {
+      ...node,
+      waitingFor,
+      children: node.children.map(mark),
+      iterations: node.iterations?.map(pass => ({ ...pass, children: pass.children.map(mark) })),
+    }
+  }
+  return nodes.map(mark)
+}
+
 /** The open question-tool asks of one run. */
 export function questionsFor(questions: readonly KasQuestion[] | undefined, workflowId: string): KasQuestion[] {
   return (questions ?? []).filter(q => q.workflowId === workflowId)

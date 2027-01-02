@@ -1101,6 +1101,7 @@
         "composer_placeholder": "Bir ileti gönderin…",
         "composer_running_hint": "Bu adım girdinizi istediğinde yanıt verebilirsiniz.",
         "composer_request_hint": "Önce bu adımın isteğine izin verin veya isteği reddedin.",
+        "composer_question_hint": "Önce bu adımın sorusunu yanıtlayın.",
         "composer_idle_hint": "Bu adım bir yanıt beklemiyor.",
         "reply_open": "Yanıtla",
         "needs_approval": "Onay gerekiyor",

@@ -1469,6 +1469,7 @@
         "composer_placeholder": "Nachricht senden…",
         "composer_running_hint": "Du kannst antworten, sobald dieser Schritt deine Eingabe anfordert.",
         "composer_request_hint": "Erlaube zuerst die Anfrage dieses Schritts oder lehne sie ab.",
+        "composer_question_hint": "Beantworte zuerst die Frage dieses Schritts.",
         "composer_idle_hint": "Dieser Schritt wartet nicht auf eine Antwort.",
         "reply_open": "Antworten"
       }

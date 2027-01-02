@@ -1347,6 +1347,7 @@
         "composer_placeholder": "发送消息…",
         "composer_running_hint": "当此步骤请求你输入时即可回复。",
         "composer_request_hint": "请先允许或拒绝此步骤的请求。",
+        "composer_question_hint": "请先回答此步骤的问题。",
         "composer_idle_hint": "此步骤未在等待回复。",
         "reply_open": "回复"
       }

@@ -312,13 +312,13 @@ function Footer({
   parts.push(
     needsApproval
       ? i18nT('apps.workflows.kas.needs_approval')
-      : waiting
-        ? needsYou
-          ? i18nT('apps.workflows.kas.state_needs_you')
-          : i18nT('apps.workflows.kas.state_paused')
-        : running
-          ? i18nT('apps.workflows.kas.in_progress')
-          : endedAs ?? i18nT('apps.workflows.kas.done'),
+      : needsYou
+        ? i18nT('apps.workflows.kas.state_needs_you')
+        : waiting
+          ? i18nT('apps.workflows.kas.state_paused')
+          : running
+            ? i18nT('apps.workflows.kas.in_progress')
+            : endedAs ?? i18nT('apps.workflows.kas.done'),
   )
   return (
     <p className="m-0 pt-2 border-t border-border text-[11px] text-muted tabular-nums" data-testid="kas-step-footer">
@@ -342,6 +342,7 @@ function StepComposer({
   path,
   canReply,
   stepRunning,
+  needsYou,
   needsApproval,
   onDraft,
   opened,
@@ -356,6 +357,7 @@ function StepComposer({
   path: string | null
   canReply: boolean
   stepRunning: boolean
+  needsYou: boolean
   needsApproval: boolean
   onDraft?: () => void
   opened: boolean
@@ -476,9 +478,11 @@ function StepComposer({
         <p className="m-0 mt-1 text-[11px] text-muted" data-testid="kas-step-reply-hint">
           {needsApproval
             ? i18nT('apps.workflows.kas.composer_request_hint')
-            : stepRunning
-              ? i18nT('apps.workflows.kas.composer_running_hint')
-              : i18nT('apps.workflows.kas.composer_idle_hint')}
+            : needsYou
+              ? i18nT('apps.workflows.kas.composer_question_hint')
+              : stepRunning
+                ? i18nT('apps.workflows.kas.composer_running_hint')
+                : i18nT('apps.workflows.kas.composer_idle_hint')}
         </p>
       ) : null}
     </form>
@@ -619,6 +623,7 @@ export function KasStepChat({
             path={path}
             canReply={canReply}
             stepRunning={!!running}
+            needsYou={needsYou}
             needsApproval={needsApproval}
             onDraft={onDraft}
             opened={opened}

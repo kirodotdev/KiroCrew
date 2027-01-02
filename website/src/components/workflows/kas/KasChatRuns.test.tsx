@@ -12,6 +12,9 @@ import { useNoteComposerApprovals } from './kasComposerCopy'
 import { getKasSelection, resetKasSelections, setKasSelection } from './kasSelection'
 import { useKasChatHasRuns } from './useKasWorkflows'
 
+/** The engine probe, then the live state, then the chat's own run list: the reads these waits follow. */
+const stateRead = () => namedCeiling('KAS_STATE_READ', 5000)
+
 beforeEach(() => {
   resetKasSelections()
   // The chat's listed runs are none unless a test says otherwise.
@@ -62,7 +65,7 @@ describe('KasChatRuns — list', () => {
       revision: 1,
     })
     renderWithProviders(<KasChatRuns slotKey="chat-1">{crew}</KasChatRuns>)
-    expect(await screen.findByTestId('kas-step-meta')).toHaveTextContent('wf-planner')
+    expect(await screen.findByTestId('kas-step-meta', undefined, stateRead())).toHaveTextContent('wf-planner')
     expect(screen.getByTestId('kas-step-meta')).toHaveTextContent('claude-opus-5 · high')
     const toggle = async () => within(await openRowMenu()).getByTestId('kas-panel-row-toggle')
     const hide = await toggle()
@@ -80,7 +83,7 @@ describe('KasChatRuns — list', () => {
     vi.spyOn(api, 'kasState').mockResolvedValue({ runs: [], approvals: [], revision: 3 })
     const listed = vi.spyOn(api, 'kasChatRuns').mockResolvedValue({ runs: [finished(1)], approvals: [], revision: 3 })
     renderWithProviders(<KasChatRuns slotKey="chat-1">{crew}</KasChatRuns>)
-    expect(await screen.findByTestId('kas-panel-row')).toHaveTextContent('Done 1')
+    expect(await screen.findByTestId('kas-panel-row', undefined, stateRead())).toHaveTextContent('Done 1')
     expect(listed).toHaveBeenCalledWith('chat-1')
   })
   it("shows the chat's KAS runs as compact rows above the Crew content", async () => {
@@ -91,7 +94,7 @@ describe('KasChatRuns — list', () => {
       revision: 1,
     })
     renderWithProviders(<KasChatRuns slotKey="chat-1">{crew}</KasChatRuns>)
-    await waitFor(() => expect(screen.getByTestId('kas-chat-runs')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByTestId('kas-chat-runs')).toBeInTheDocument(), stateRead())
     const row = screen.getByTestId('kas-panel-row')
     expect(row).toHaveTextContent('Mine')
     expect(screen.queryByText('Other')).toBeNull()
@@ -117,7 +120,7 @@ describe('KasChatRuns — list', () => {
       revision: 1,
     })
     renderWithProviders(<KasChatRuns slotKey="chat-1">{crew}</KasChatRuns>)
-    await waitFor(() => expect(screen.getAllByTestId('kas-panel-row')).toHaveLength(11))
+    await waitFor(() => expect(screen.getAllByTestId('kas-panel-row')).toHaveLength(11), stateRead())
     const ids = screen.getAllByTestId('kas-panel-row').map(r => r.getAttribute('data-workflow-id'))
     expect(ids[0]).toBe('blocked')
     expect(ids.slice(1)).toEqual(['done-11', 'done-10', 'done-9', 'done-8', 'done-7', 'done-6', 'done-5', 'done-4', 'done-3', 'done-2'])
@@ -133,7 +136,7 @@ describe('KasChatRuns — list', () => {
     vi.spyOn(api, 'kasState').mockResolvedValue({ runs: [kasRow({ slotKey: 'chat-1' })], approvals: [], revision: 1 })
     vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript())
     renderWithProviders(<KasChatRuns slotKey="chat-1">{crew}</KasChatRuns>)
-    fireEvent.click(await screen.findByRole('button', { name: /open review and fix/i }))
+    fireEvent.click(await screen.findByRole('button', { name: /open review and fix/i }, stateRead()))
     expect(await screen.findByTestId('kas-run-detail')).toHaveAttribute('data-workflow-id', 'wf-1')
     expect(getKasSelection('chat-1')).toEqual({ workflowId: 'wf-1' })
     expect(screen.queryByTestId('crew')).toBeNull()
@@ -148,7 +151,7 @@ describe('KasChatRuns — list', () => {
     vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript())
     setKasSelection('chat-1', { workflowId: 'wf-1' })
     renderWithProviders(<KasChatRuns slotKey="chat-1">{crew}</KasChatRuns>)
-    expect(await screen.findByTestId('kas-run-detail')).toBeInTheDocument()
+    expect(await screen.findByTestId('kas-run-detail', undefined, stateRead())).toBeInTheDocument()
   })
 
   it("closes the open run's menu when another run takes the view, so no control acts on the other one", async () => {
@@ -178,7 +181,7 @@ describe('KasChatRuns — list', () => {
     // When: the chat's Workflows tab draws
     renderWithProviders(<KasChatRuns slotKey="chat-1">{crew}</KasChatRuns>)
     // Then: the notice names the failure above the Crew content
-    expect(await screen.findByText("Couldn't load the workflow runs")).toBeInTheDocument()
+    expect(await screen.findByText("Couldn't load the workflow runs", undefined, stateRead())).toBeInTheDocument()
     expect(screen.getByText('Kiro Agent is not running')).toBeInTheDocument()
     expect(screen.getByTestId('crew')).toHaveTextContent('crew-alone')
   })
@@ -222,7 +225,7 @@ describe('KasChatRuns: a refused control', () => {
     vi.spyOn(api, 'kasState').mockResolvedValue({ runs: [kasRow({ slotKey: 'chat-1' })], approvals: [], revision: 1 })
     vi.spyOn(api, 'kasRunControl').mockRejectedValue(new Error('The run is not running.'))
     renderWithProviders(<KasChatRuns slotKey="chat-1">{crew}</KasChatRuns>)
-    await screen.findByTestId('kas-panel-row')
+    await screen.findByTestId('kas-panel-row', undefined, stateRead())
     // When: the person picks Pause from the row's "..." menu
     fireEvent.click(within(await openRowMenu()).getByRole('menuitem', { name: 'Pause' }))
     // Then: the notice under the row carries the title and the refusal
@@ -272,7 +275,7 @@ describe('a request of the open run', () => {
       </>,
     )
     // Then: its buttons are on screen once
-    await screen.findByTestId('kas-run-detail')
+    await screen.findByTestId('kas-run-detail', undefined, stateRead())
     expect(screen.queryAllByTestId('kas-approval')).toHaveLength(here)
   })
 })

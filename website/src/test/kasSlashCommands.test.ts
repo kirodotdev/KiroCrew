@@ -30,6 +30,7 @@ describe('parseKasWorkflowCommand (gap 15)', () => {
     expect(parseKasWorkflowCommand('/workflow-resume')).toEqual({ verb: 'resume', runId: null })
     expect(parseKasWorkflowCommand('/workflow-resume wf_42')).toEqual({ verb: 'resume', runId: 'wf_42' })
     expect(parseKasWorkflowCommand('/workflow-cancel wf_9')).toEqual({ verb: 'cancel', runId: 'wf_9' })
+    expect(parseKasWorkflowCommand('/workflow-cancel "Docs pass"')).toEqual({ verb: 'cancel', runId: 'Docs pass' })
     // Not KAS commands — must fall through so Crew's own runner still gets them.
     expect(parseKasWorkflowCommand('/workflow')).toBeNull()
     expect(parseKasWorkflowCommand('/workflows')).toBeNull()

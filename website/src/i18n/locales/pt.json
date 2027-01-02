@@ -1425,6 +1425,7 @@
         "composer_placeholder": "Enviar uma mensagem…",
         "composer_running_hint": "Você poderá responder quando esta etapa solicitar sua entrada.",
         "composer_request_hint": "Permita ou recuse primeiro a solicitação desta etapa.",
+        "composer_question_hint": "Responda primeiro à pergunta desta etapa.",
         "composer_idle_hint": "Esta etapa não está aguardando uma resposta.",
         "reply_open": "Responder"
       }

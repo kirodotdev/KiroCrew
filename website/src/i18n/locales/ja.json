@@ -1429,6 +1429,7 @@
         "composer_placeholder": "メッセージを送信…",
         "composer_running_hint": "このステップが入力を求めたら返信できます。",
         "composer_request_hint": "先にこのステップのリクエストを許可または拒否してください。",
+        "composer_question_hint": "先にこのステップの質問に回答してください。",
         "composer_idle_hint": "このステップは返信を待っていません。",
         "reply_open": "返信"
       }

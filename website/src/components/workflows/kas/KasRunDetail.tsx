@@ -30,6 +30,7 @@ import {
   showNeedsYouPill,
   stepAwaitsReply,
   stepNeedsYou,
+  withHeldAsks,
 } from './kasModel'
 import { KasLoopExhaustedControls, KasPauseReasonLine, KasPlanUpdateLine, KasStepDecisionButtons } from './KasParityControls'
 import { useApprovalsAboveComposer } from './kasComposerCopy'
@@ -46,7 +47,7 @@ export { KasStepsTree }
 // ── Run detail ──
 
 export function KasRunDetail({
-  row,
+  row: given,
   approvals,
   questions = [],
   slotKey,
@@ -71,6 +72,8 @@ export function KasRunDetail({
   onBack: () => void
 }) {
   const dispatch = useAppDispatch()
+  const asked = questionsFor(questions, given.workflowId)
+  const row: KasRunRow = { ...given, nodes: withHeldAsks(given.nodes, approvals, asked) }
   const { controls, failure: controlFailure } = useKasRunControls(row, { withDelete: true })
   const parentSlot = row.slotKey || slotKey
   // A request on screen above the chat's composer is answered there, as the in-chat card has it,
@@ -173,7 +176,7 @@ export function KasRunDetail({
 
       <KasLoopExhaustedControls row={row} />
 
-      {questionsFor(questions, row.workflowId).map(q => (
+      {asked.map(q => (
         <KasQuestionCard key={q.key} question={q} stepLabel={findNode(row.nodes, q.nodeId)?.label ?? null} />
       ))}
 

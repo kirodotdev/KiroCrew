@@ -1464,6 +1464,7 @@
         "composer_placeholder": "Отправить сообщение…",
         "composer_running_hint": "Ты сможешь ответить, когда этот шаг запросит твой ввод.",
         "composer_request_hint": "Сначала разреши или запрети запрос этого шага.",
+        "composer_question_hint": "Сначала ответь на вопрос этого шага.",
         "composer_idle_hint": "Этот шаг не ждёт ответа.",
         "reply_open": "Ответить"
       }

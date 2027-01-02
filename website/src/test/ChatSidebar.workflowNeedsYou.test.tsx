@@ -17,6 +17,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
 import { createTestStore } from './helpers'
+import { namedCeiling } from './namedCeiling'
 import { ThemeProvider } from '../hooks/useTheme'
 
 vi.mock('framer-motion', async () => {
@@ -93,6 +94,9 @@ import ChatSidebar from '../pages/ChatSidebar'
 import type { RootState } from '../store'
 import type { ChatSlot } from '../types'
 
+/** The engine probe, then the live state, then the chat's own run list: the reads these waits follow. */
+const stateRead = () => namedCeiling('KAS_STATE_READ', 5000)
+
 function renderSidebar(slots: ChatSlot[], unread: string[] = []) {
   const store = createTestStore({
     dashboard: {
@@ -132,7 +136,7 @@ describe('chat sidebar — a workflow needs you (gap 8)', () => {
   it('shows the workflow needs-you line when the run has attention', async () => {
     const slots: ChatSlot[] = [{ key: 'k-wf', title: 'has-a-workflow', running: true, messages: 2 }]
     const { findByTestId } = renderSidebar(slots)
-    expect(await findByTestId('row-workflow-needs-you')).toBeTruthy()
+    expect(await findByTestId('row-workflow-needs-you', undefined, stateRead())).toBeTruthy()
     // Let the shared KAS reads settle so no update lands after the test ends.
     await act(async () => { await new Promise(r => setTimeout(r, 0)) })
   })
@@ -144,7 +148,7 @@ describe('chat sidebar — a workflow needs you (gap 8)', () => {
     // When the chat's run waits for the person
     const { findByTestId, queryByTestId } = renderSidebar(slots)
     // Then the title line carries the mark, named as the full card's line is
-    const mark = await findByTestId('session-compact-attention')
+    const mark = await findByTestId('session-compact-attention', undefined, stateRead())
     expect(mark.getAttribute('data-state')).toBe('workflow_needs_you')
     expect(mark.getAttribute('aria-label')).toContain('My Run')
     expect(queryByTestId('row-workflow-needs-you')).toBeNull()

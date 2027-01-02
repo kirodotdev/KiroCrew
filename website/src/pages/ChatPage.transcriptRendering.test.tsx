@@ -40,6 +40,10 @@ import ForkPointMarker from './chat/ForkPointMarker'
 import { slotEnvironmentQueryKey } from '../components/sessionEnvironmentHooks'
 import { i18nT } from '../i18n/t'
 import { kasRow } from '../test/kasFixtures'
+import { namedCeiling } from '../test/namedCeiling'
+
+/** The engine probe, then the live state, then the chat's own run list: the reads these waits follow. */
+const stateRead = () => namedCeiling('KAS_STATE_READ', 5000)
 
 type Props = Parameters<typeof useTranscriptRendering>[0]
 
@@ -158,7 +162,7 @@ describe('editing a message while a Kiro Workflows run it started goes on', () =
     // When: the page draws the message
     const { result } = render()
     // Then: its edit is refused with the reason, and only the live state was read
-    await waitFor(() => expect(guardOf(result)).toBe(i18nT('pages.chat.userMessage.edit_blocked_workflow')))
+    await waitFor(() => expect(guardOf(result)).toBe(i18nT('pages.chat.userMessage.edit_blocked_workflow')), stateRead())
     expect(api.kasChatRuns).not.toHaveBeenCalled()
   })
 })

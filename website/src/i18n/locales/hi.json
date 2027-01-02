@@ -1386,6 +1386,7 @@
         "composer_placeholder": "संदेश भेजें…",
         "composer_running_hint": "जब यह चरण तुम्हारा इनपुट मांगे, तब तुम उत्तर दे सकते हो।",
         "composer_request_hint": "पहले इस चरण के अनुरोध को अनुमति दो या अस्वीकार करो।",
+        "composer_question_hint": "पहले इस चरण के सवाल का उत्तर दो।",
         "composer_idle_hint": "यह चरण उत्तर की प्रतीक्षा नहीं कर रहा है।",
         "reply_open": "उत्तर दो"
       }
