@@ -120,7 +120,7 @@ def _reread_settings_bytes(path: Path) -> bytes | None:
         raise OSError(f"Cannot re-read Kiro settings at {path}") from exc
     try:
         raw = safe_read_file_bytes(str(path))
-    except OSError as exc:
+    except (OSError, FileTooLargeError) as exc:
         raise OSError(f"Cannot re-read Kiro settings at {path}") from exc
     if isinstance(raw, bytes):
         return raw

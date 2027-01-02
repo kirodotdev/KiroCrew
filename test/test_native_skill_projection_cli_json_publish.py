@@ -17,6 +17,7 @@ import native_skill_projection_helpers
 import pytest
 
 from kiro_crew import atomic_write as aw
+from kiro_crew import hooks
 from kiro_crew.acp import skill_projection as projection
 
 _no_eager_prune = native_skill_projection_helpers._no_eager_prune
@@ -67,8 +68,19 @@ def _author_agent(agents: Path) -> None:
     (agents / "custom.json").write_text('{"name":"custom"}', encoding="utf-8")
 
 
+@pytest.fixture(params=["ordinary", "oversized"])
+def concurrent_save(request, monkeypatch):
+    """Exercise the real bounded reader without writing a 50 MiB settings file."""
+    if request.param == "oversized":
+        monkeypatch.setattr(hooks, "MAX_FILE_BYTES", 1024)
+        return _USER_SAVE + b" " * 1024
+    return _USER_SAVE
+
+
 @pytest.mark.parametrize("existing", [True, False], ids=["updated", "created"])
-def test_overlay_retry_keeps_a_cli_json_saved_during_backoff(native_tree, monkeypatch, existing):
+def test_overlay_retry_keeps_a_cli_json_saved_during_backoff(
+    native_tree, monkeypatch, existing, concurrent_save
+):
     """A save that lands after the first refused overlay rename stays on disk."""
     _home, agents, project = native_tree
     _author_agent(agents)
@@ -77,17 +89,19 @@ def test_overlay_retry_keeps_a_cli_json_saved_during_backoff(native_tree, monkey
     if existing:
         settings.write_text('{"toolSearch.enabled": true}', encoding="utf-8")
     _force_rename_retry(monkeypatch)
-    calls = _hold_cli_json_once(monkeypatch, settings, rewrite=_USER_SAVE)
+    calls = _hold_cli_json_once(monkeypatch, settings, rewrite=concurrent_save)
 
     prepared = projection.prepare_native_skill_projection(project)
 
     assert prepared is None
-    assert settings.read_bytes() == _USER_SAVE
+    assert settings.read_bytes() == concurrent_save
     assert len(calls) == 1
     assert list(settings.parent.glob("*.tmp")) == []
 
 
-def test_rollback_retry_keeps_a_cli_json_saved_during_backoff(native_tree, monkeypatch):
+def test_rollback_retry_keeps_a_cli_json_saved_during_backoff(
+    native_tree, monkeypatch, concurrent_save
+):
     """A save that lands after the first refused rollback rename stays on disk."""
     _home, agents, project = native_tree
     _author_agent(agents)
@@ -99,10 +113,10 @@ def test_rollback_retry_keeps_a_cli_json_saved_during_backoff(native_tree, monke
     )
     monkeypatch.setenv("KIROCREW_NATIVE_SKILL_PROJECTION", "0")
     _force_rename_retry(monkeypatch)
-    calls = _hold_cli_json_once(monkeypatch, settings, rewrite=_USER_SAVE)
+    calls = _hold_cli_json_once(monkeypatch, settings, rewrite=concurrent_save)
 
     assert projection.prepare_native_skill_projection(project) is None
-    assert settings.read_bytes() == _USER_SAVE
+    assert settings.read_bytes() == concurrent_save
     assert len(calls) == 1
     assert list(settings.parent.glob("*.tmp")) == []
 
