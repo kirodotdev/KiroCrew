@@ -1199,7 +1199,7 @@ async def api_crew_worker_approve(request: web.Request) -> web.Response:
         # Never a bare-id decide from the card: it names the request it means.
         return _bad("approval_target_required", "request_mid is required for this request")
     decided: dict[str, Any] = {"action": action, "request_id": request_id}
-    if action != "trust" and isinstance(request_mid, str) and request_mid:
+    if isinstance(request_mid, str) and request_mid:
         # Pinned to the exact request the card showed: a stale card cannot pick a
         # same-id request that replaced it.
         decided.update(origin="native", request_mid=request_mid)
