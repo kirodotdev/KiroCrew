@@ -133,6 +133,7 @@ OPEN = (
     # A tool grant: a teammate writes it for the whole machine (a maintainer's ruling).
     ("POST", "/api/security/tool-grants"),
     ("POST", "/api/security/tool-grants/remove"),
+    ("POST", "/api/security/tool-grants/later"),
     # A steer stays open; only the steered run's chat mode is the owner's (its row).
     ("POST", "/api/spawn/run-1/steer"),
     # Web Push: storing a subscription is the owner's (its row); these two are not.

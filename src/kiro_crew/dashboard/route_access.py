@@ -138,6 +138,11 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("PATCH", "/api/security/soft-confirm-allows"): RouteAccess(
         "security.soft_confirm.allow", UNSTABLE
     ),
+    # Owner dashboard only, a Shared Crew teammate included (handlers/tool_grants.py).
+    # Saves on the server's own MCP entry whether a tool it gains later asks first.
+    ("POST", "/api/security/tool-grants/later"): RouteAccess(
+        "security.tool_grants.later", UNSTABLE
+    ),
     # Owner dashboard only, a Shared Crew teammate included; app tokens refused
     # (handlers/decision_cards.py). The answer itself goes through POST /api/chat.
     ("GET", "/api/decision-cards"): RouteAccess("decision_cards.read", UNSTABLE),
