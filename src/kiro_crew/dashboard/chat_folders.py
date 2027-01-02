@@ -1403,7 +1403,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         icon_preview_avoid,
     )
     from kiro_crew.dashboard.chat_folders_paths import (  # noqa: F401
+        _DEFAULT_WSL_AUTOMOUNT_ROOT,
         _DRIVE,
+        _WSL_CONF,
         _WSL_SHARE,
         MAX_FOLDER_STEERING_DIR_LEN,
         MAX_FOLDER_STEERING_DIRS,
@@ -1420,6 +1422,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _validate_project_dir,
         _validate_steering_dirs,
         _with_hint,
+        _wsl_automount_root,
         _wsl_interop,
         _wsl_share_without_drive,
         resolve_folder_project_dir_off_loop,

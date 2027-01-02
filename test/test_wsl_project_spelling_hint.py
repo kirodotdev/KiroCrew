@@ -30,10 +30,11 @@ def wsl_spelling_hint(raw: str) -> str:
 
 
 @pytest.fixture
-def wsl(monkeypatch: pytest.MonkeyPatch) -> None:
+def wsl(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     monkeypatch.setattr(chat_folders_paths, "is_wsl", lambda: True, raising=False)
     monkeypatch.setattr(chat_folders_paths, "is_docker_container", lambda: False)
     monkeypatch.setenv("WSL_DISTRO_NAME", "Ubuntu")
+    monkeypatch.setattr(chat_folders_paths, "_WSL_CONF", tmp_path / "missing.conf")
 
 
 @pytest.mark.parametrize(
@@ -155,3 +156,31 @@ async def test_the_chat_project_pick_names_the_spelling(wsl: None) -> None:
     assert error.startswith("Not a directory. ")
     assert error.endswith(f"Linux spelling: {_PROJ}")
     assert not slot.project
+
+
+@pytest.mark.parametrize(
+    ("content", "raw", "linux"),
+    [
+        ("[automount]\nroot = /windir/\n", "C:\\work\\proj", "/windir/c/work/proj"),
+        ("[automount]\nroot = /windir\n", "D:\\", "/windir/d"),
+        ("[automount]\nroot = /\n", "C:\\Users\\me", "/c/Users/me"),
+        ("[automount]\nroot = /mnt/win/\n", "c:/Users/me", "/mnt/win/c/Users/me"),
+        ("[automount]\nroot = relative\n", "D:\\work\\proj", "/mnt/d/work/proj"),
+        ("[automount]\nenabled = true\n", "D:\\work\\proj", "/mnt/d/work/proj"),
+        ("not valid ini", "D:\\work\\proj", "/mnt/d/work/proj"),
+    ],
+)
+def test_drive_hint_uses_wsl_conf_automount_root(
+    wsl: None, monkeypatch: pytest.MonkeyPatch, tmp_path, content: str, raw: str, linux: str
+) -> None:
+    wsl_conf = tmp_path / "wsl.conf"
+    wsl_conf.write_text(content, encoding="utf-8")
+    monkeypatch.setattr(chat_folders_paths, "_WSL_CONF", wsl_conf)
+    assert wsl_spelling_hint(raw).endswith(f"Linux spelling: {linux}")
+
+
+def test_drive_hint_defaults_to_mnt_when_wsl_conf_missing(
+    wsl: None, monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    monkeypatch.setattr(chat_folders_paths, "_WSL_CONF", tmp_path / "missing.conf")
+    assert wsl_spelling_hint("D:\\work\\proj").endswith("Linux spelling: /mnt/d/work/proj")
