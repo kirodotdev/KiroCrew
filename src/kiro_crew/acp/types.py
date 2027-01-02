@@ -884,6 +884,7 @@ class AcpEvent:
     #: none, and when ``stop_reason`` is the gateway's own word (a timeout, a stall, a
     #: completion it made).
     engine_stop_reason: str = field(default="", compare=False)
+    engine_cancelled: bool | None = field(default=None, compare=False)  # see types_stop
     #: Set on ``EVENT_COMPLETE`` when the turn ended in a model-side refusal.
     #: ``stop_reason`` is then always ``STOP_REASON_REFUSAL`` -- the Kiro
     #: service's ``CONTENT_FILTERED`` metadata is folded onto it here so the

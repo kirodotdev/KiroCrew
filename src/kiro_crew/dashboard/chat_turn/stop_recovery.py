@@ -429,7 +429,7 @@ async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
                 },
             )
         else:
-            if _single_attempt:
+            if getattr(turn, "_counts_to_cap", False):
                 slot._request_error = "Compaction failed before the turn finished."
             if not (_should_suppress_requeue(slot) or _stop_pressed(turn)):
                 # No retry is queued, so the turn ends here. The compaction row was
@@ -858,9 +858,9 @@ async def _turn_persist_and_settle(turn: _ChatTurn) -> None:
     if _stop_reason == STOP_REASON_CANCELLED and _refusal_reasons and not _stop_pressed(turn):
         # Not a user stop: the backend aborted the turn on the rejected tool
         # (codex answers its only reject option, `cancel`, this way). Logged
-        # apart from the user case so an operator reading "cancelled by user"
-        # is not sent looking for a Stop press that never happened. A refusal
-        # the transport made counts even past its recovery cap.
+        # apart from the other cancels so an operator is not sent looking for a
+        # Stop press that never happened. A refusal the transport made counts even
+        # past its recovery cap.
         logger.info(
             "Turn for slot %s aborted by the backend after a refused tool call "
             "(stopReason=cancelled, no Stop pressed) -- %s",
@@ -869,7 +869,12 @@ async def _turn_persist_and_settle(turn: _ChatTurn) -> None:
         )
     elif _stop_reason == STOP_REASON_CANCELLED:
         if not turn._quiet_repeat:
-            logger.info("Turn cancelled by user for slot %s", slot.key)
+            logger.info(
+                "Turn cancelled for slot %s (stopped or taken over: %s, by the engine itself: %s)",
+                slot.key,
+                _stop_pressed(turn),
+                turn._engine_cancelled,
+            )
     elif (
         not _retrying_empty
         and not _recovering_promise

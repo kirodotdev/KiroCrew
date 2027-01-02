@@ -1852,6 +1852,11 @@ async def _run_chat(
         await _on_error(turn, exc)
     finally:
         running_bot_turns.end(turn)  # first, so nothing below can skip it; never raises
+        if turn_credit_cap.cancel_continued(turn):
+            # Errors skip normal settlement. Do not charge the next turn for this episode.
+            slot._empty_response_retries = 0
+            slot._empty_episode_productive = False
+            slot._empty_episode_refused = False
         if _agent_started:
             # Before the queue hand-off below, which can skip chat_done; never raises.
             _wake_turn_ended(state, slot.key)

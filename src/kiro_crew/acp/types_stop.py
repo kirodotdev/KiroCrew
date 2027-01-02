@@ -6,6 +6,7 @@ Every name here stays importable from ``kiro_crew.acp.types``, where callers rea
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 from kiro_crew.recovery.ladder import SESSION_RECOVERY_MAX_ATTEMPTS
 
@@ -66,6 +67,32 @@ def engine_stop_reason(stated: object, *, refused: bool) -> str:
     if refused:
         return STOP_REASON_REFUSAL
     return stated if isinstance(stated, str) else ""
+
+
+def engine_cancelled(reader: Any, stated: object) -> bool | None:
+    """Whether the engine ended *reader*'s turn as ``cancelled`` with nobody asking it to.
+
+    *reader* is the session handle or client that read *stated*, the engine's own stop
+    reason. False: Kiro Crew asked, with a ``session/cancel`` for this turn or by ending
+    the process. None: the turn was not cancelled, or something else Kiro Crew sent can
+    have cancelled it: a refused permission or a declined form of this turn
+    (``_cancel_doubt``), or a cancel aimed at an earlier turn (``_stray_cancel``).
+    """
+    doubt = getattr(reader, "_cancel_doubt", False) or getattr(reader, "_stray_cancel", False)
+    reader._stray_cancel = False
+    if stated != STOP_REASON_CANCELLED:
+        return None
+    runtime = getattr(reader, "_runtime", None)
+    killed = getattr(runtime, "_killed", False) is True
+    if reader._cancelled or killed or getattr(reader, "_kill_sent", None):
+        return False
+    return None if doubt else True
+
+
+def open_cancel_doubt(reader: Any) -> None:
+    """Start a turn's doubt: none of the last turn's, only a stray cancel sent since."""
+    reader._cancel_doubt = getattr(reader, "_stray_cancel", False)
+    reader._stray_cancel = False
 
 
 # ── Stop-reason classes ──
