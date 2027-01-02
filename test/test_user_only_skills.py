@@ -628,6 +628,9 @@ def _deny(*match: str, **extra: list[str]) -> dict:
     return {"rules": [{"capability": "mcp", "effect": "deny", "match": [*match], **extra}]}
 
 
+_SEARCH_DENY = {"capability": "mcp", "effect": "deny", "match": ["*/skill_search"]}
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("limits", "hidden"),
@@ -649,8 +652,18 @@ def _deny(*match: str, **extra: list[str]) -> dict:
         ({"excludedTools": ["mcp_other_*", "shell"]}, True),
         ({"mcpServers": {"kirocrew-core": {"command": "x", "disabled": True}}}, False),
         ({"permissions": _deny("kirocrew-core/skill_*")}, False),
+        ({"permissions": _deny("*skill_search")}, False),
+        # A deny that is not read may mean any tool.
+        ({"permissions": _deny("docs/{lookup,search}")}, False),
         ({"permissions": _deny("kirocrew-core/spawn_run")}, True),
         ({"permissions": _deny()}, False),
+        ({"permissions": {"rules": [{**_SEARCH_DENY, "capability": "all"}]}}, False),
+        ({"permissions": {"rules": [_SEARCH_DENY], "policies": ["dev-shell"]}}, False),
+        ({"permissions": {"rules": [{**_SEARCH_DENY, "effect": "ask"}]}}, True),
+        # The projection refuses this block whole, so its deny does not reach KAS.
+        ({"permissions": {"rules": [_SEARCH_DENY], "policies": "dev-shell"}}, True),
+        # A deny for the whole server keeps it out of the session all the same.
+        ({"permissions": {**_deny(), "policies": "dev-shell"}}, False),
         ({"permissions": _deny("*/*", exclude=["kirocrew-core/*"])}, True),
     ],
 )

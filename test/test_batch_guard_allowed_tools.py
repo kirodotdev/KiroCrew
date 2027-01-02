@@ -68,8 +68,9 @@ def _project(spec: dict[str, Any]) -> dict[str, Any]:
 
 
 def _glob(pattern: str) -> re.Pattern[str]:
-    # KAS resource globs: ``*`` stays inside one path segment.
-    return re.compile("".join("[^/]*" if c == "*" else re.escape(c) for c in pattern) + r"\Z")
+    # KAS compiles a pattern to Cedar ``like``: ``*`` is any run of characters, a slash
+    # included, and every other character is itself.
+    return re.compile("".join(".*" if c == "*" else re.escape(c) for c in pattern) + r"\Z")
 
 
 def _effect(entry: dict[str, Any], server: str, tool: str) -> str:
@@ -248,19 +249,52 @@ def test_an_authored_ask_on_the_write_is_not_answered_by_crew(guard_on):
     "rule",
     [
         {"capability": "mcp", "match": [], "effect": "ask"},
+        {"capability": "mcp", "match": ["*"], "effect": "ask"},
         {"capability": "mcp", "match": ["**"], "effect": "ask"},
+        {"capability": "mcp", "match": ["kirocrew-*"], "effect": "deny"},
         {"capability": "mcp", "match": ["kirocrew-*/session_*"], "effect": "deny"},
         {"capability": "mcp", "match": ["kirocrew-dashboard/[s]ession_send"], "effect": "ask"},
         {"capability": "all", "effect": "ask"},
     ],
-    ids=["empty-match", "recursive-glob", "wildcards", "unread-glob", "meta-all"],
+    ids=[
+        "empty-match",
+        "star",
+        "recursive-glob",
+        "server-star",
+        "wildcards",
+        "unread-glob",
+        "meta-all",
+    ],
 )
 def test_an_authored_catch_all_hold_is_never_answered_by_crew(guard_on, rule):
-    # KAS reads an empty match and ``**`` as every resource; a glob this code
+    # KAS reads an empty match and a star as every resource; a glob this code
     # cannot read counts as covering, so the author's hold keeps prompting.
     entry = _project(_spec(permissions={"rules": [rule]}))
     granted = kas_agents.projected_crew_answered([entry], "lead")
     assert "@kirocrew-dashboard/session_send" not in granted
+
+
+_TWO_SERVERS = {"match": ["kirocrew-core/*", "kirocrew-dashboard/*"], "effect": "allow"}
+
+
+@pytest.mark.parametrize(
+    "rules",
+    [
+        [{**_TWO_SERVERS, "exclude": ["*send_message"]}],
+        [_TWO_SERVERS, {"match": ["*send_message"], "effect": "ask"}],
+    ],
+    ids=["excluded", "asked"],
+)
+def test_a_write_the_author_held_back_with_a_star_asks_a_person(guard_on, rules):
+    rules = [{"capability": "mcp", **rule} for rule in rules]
+    entry = _project(_spec(allowedTools=None, permissions={"rules": rules}))
+    granted = kas_agents.projected_crew_answered([entry], "lead")
+
+    assert _effect(entry, "kirocrew-core", "send_message") == "ask"
+    verdict = _judge(_permission(54, "tc-send", "kirocrew-core", "send_message", granted))
+    assert verdict.action == TOOL_ALLOW  # no tier answers it, so a person is asked
+    # The write of the other server, which the same rules allow, is still Crew's to answer.
+    assert _judge(_permission(55, "tc-note", *_SEND, granted)).tier == "batch-guard-grant"
 
 
 # ── (c) guard off: the projection is unchanged ────────────────────────────────

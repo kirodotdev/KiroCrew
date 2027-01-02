@@ -397,9 +397,20 @@ def test_the_session_stamps_the_held_grants_on_its_own_request(mcp_tools):
                 "rules": [{"capability": "mcp", "match": ["docs/lookup"], "effect": "ask"}]
             },
         },
+        {
+            "allowedTools": ["@docs/lookup"],
+            "permissions": {"rules": [{"capability": "mcp", "match": ["*"], "effect": "ask"}]},
+        },
+        # A hold that the guard cannot read may mean any tool.
+        {
+            "allowedTools": ["@docs/lookup"],
+            "permissions": {
+                "rules": [{"capability": "mcp", "match": ["git/{add,log}"], "effect": "ask"}]
+            },
+        },
         {"allowedTools": ["@docs/search"]},
     ],
-    ids=["authored-ask", "never-granted"],
+    ids=["authored-ask", "authored-ask-for-everything", "authored-brace", "never-granted"],
 )
 def test_a_tool_the_policy_did_not_auto_approve_is_not_answered(mcp_tools, spec):
     mcp_tools["docs"] = ["lookup", "search"]
