@@ -224,6 +224,7 @@
   "pages.membersPage.member_count",
   "pages.membersPage.member_count_filtered",
   "pages.membersPage.patrol_tasks_open",
+  "pages.membersPage.pill_tasks_running",
   "pages.membersPage.schedule_state_auto_paused",
   "pages.membersPage.schedule_failed_notice_more",
   "pages.membersPage.patrol_tasks_still_open",
