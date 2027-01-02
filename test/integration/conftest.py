@@ -968,6 +968,14 @@ def _reset_home_bound_globals() -> None:
     config_loader._MATERIALIZED_COMPLETE = False
     config_loader._MATERIALIZED_MEMO = None
     config_loader._MATERIALIZED_AGENTS_READY = False
+    # The record decoder's roster snapshot, published by every config load.
+    config_loader._DEFAULT_TEMPLATE_MEMBER_RECORD_SNAPSHOT = (
+        frozenset(),
+        frozenset(),
+        "",
+        False,
+        0,
+    )
     governance._CONFIRM_PATTERNS_MEMO = None
     recall_pool._settings_cache = None
     resource_pressure._current_posture = None

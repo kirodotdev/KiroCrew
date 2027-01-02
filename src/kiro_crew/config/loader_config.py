@@ -84,6 +84,7 @@ from kiro_crew.config.loader_snapshots import (
     publish_agent_alias_snapshot,
     publish_autocompact_pct,
     publish_config_timezone,
+    publish_default_template_member_record_snapshot,
 )
 from kiro_crew.config.paths import config_package_dir, kiro_agents_dir
 from kiro_crew.config.resolution import (
@@ -818,6 +819,10 @@ class KiroCrewConfig:
             # A publish failure must never make the config unloadable; the
             # resolver simply keeps reporting no divergence.
             logger.warning("Publishing agent alias snapshot failed: %s", e)
+        try:
+            publish_default_template_member_record_snapshot(cfg, _autocompact_ticket)
+        except Exception as e:  # pragma: no cover - defensive, as above
+            logger.warning("Publishing default-template member snapshot failed: %s", e)
         # Same placement and same reason again: the compaction gate reads this
         # after every turn on the event loop, and publishing on EVERY return path
         # is what lets a CLI write reach a gateway that is already running.

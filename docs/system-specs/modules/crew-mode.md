@@ -5217,8 +5217,15 @@ So the record DECODER answers once for every reader:
 installed template on the same `default` store when a prune marker or the
 removal journal lists its name as removed and the name is absent from
 `config.agents`. A name that is
-merely absent, never recorded as removed, keeps refusing. That is the binding the removed row carried, so no other store
-becomes reachable. A member with an identity, its own store, or a name that
+merely absent, never recorded as removed, keeps refusing, with one exception: a
+name that is the default template is re-read the same way
+(`is_default_template_member_record`). The decoder uses the in-memory config
+snapshot when no config was supplied, and refuses this exception when that
+snapshot is not ready or a config layer was unreadable. A plain chat runs that
+template on the `default` store with no identity, and a legacy record of one can
+still say `member`; an identity-less row of that name bound to that template
+carried the same binding. That is the binding the removed row carried, so no
+other store becomes reachable. A member with an identity, its own store, or a name that
 differs from its template keeps refusing, and so does a record whose config
 cannot be read. A template that is no longer installed still fails at the
 resolver. The spawn gate applies the same rule to the one input that is not a

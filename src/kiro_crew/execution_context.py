@@ -464,6 +464,39 @@ def is_removed_synced_crewmate(
     )
 
 
+def is_default_template_member_record(config: Any | None, execution: ExecutionContext) -> bool:
+    """Whether *execution* is a plain chat's legacy record of the default template.
+
+    ``member``, no identity, the ``default`` store, named after its template, which
+    is the default one, and no member answers to the name. With no *config* (the
+    decoder on the event loop) it reads the snapshot ``KiroCrewConfig.load``
+    publishes; a load that missed a layer or a roster section never matches.
+    """
+    name = execution.selection_name
+    if (
+        execution.selection_kind != "member"
+        or execution.member_id is not None
+        or execution.store.store_id != "default"
+        or not name
+        or name != execution.template_id
+    ):
+        return False
+    if config is None:
+        from kiro_crew.config.loader_snapshots import default_template_member_record_snapshot
+
+        names, ids, template, ready = default_template_member_record_snapshot()
+        return ready and name not in names and name not in ids and name == template
+    from kiro_crew.config.loader_snapshots import default_template, default_template_roster_unread
+
+    agents = config.agents
+    if default_template_roster_unread(config) or name in agents:
+        return False
+    # Any row claiming the name as its id, an ambiguous one included, may be the member.
+    if any(getattr(member, "member_id", None) == name for member in agents.values()):
+        return False
+    return name == default_template(config)
+
+
 def adopt_removed_synced_crewmate(
     execution: ExecutionContext, config: Any = None
 ) -> ExecutionContext:
@@ -474,8 +507,9 @@ def adopt_removed_synced_crewmate(
     binding the row carried. :func:`execution_from_record` applies this to every
     record it decodes, so a resumed or forked chat, a continued subagent, a cron
     job and the prompt builder all see one answer instead of each one refusing a
-    member whose row the prune deleted. Any other record is returned unchanged,
-    including when the marker or the config cannot be read.
+    member whose row the prune deleted. A plain chat's legacy record
+    (:func:`is_default_template_member_record`) is re-read too. Any other record
+    is returned unchanged, including when the marker or the config cannot be read.
     """
     if (
         execution.selection_kind != "member"
@@ -485,6 +519,9 @@ def adopt_removed_synced_crewmate(
     ):
         return execution
     try:
+        # First: with no config it reads no file, unlike the prune marker.
+        if is_default_template_member_record(config, execution):
+            return replace(execution, selection_kind="template")
         from kiro_crew.crewmate_prune_migration import removed_crewmate_names
 
         removed = removed_crewmate_names()
