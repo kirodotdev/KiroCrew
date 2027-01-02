@@ -83,17 +83,18 @@ def payloads(monkeypatch, tmp_path):
     )
     store = ScriptHookStore(tmp_path, load=False)
 
-    def fire(doc: dict, tool_id: str, params: dict) -> list[dict]:
+    def fire(doc: dict, tool_id: str, params: dict, *, named: bool = True) -> list[dict]:
+        # *named* False: a load the agent ran without asking, whose frame names no tool.
         hooks = _user_file_hooks(tmp_path, monkeypatch, doc)
         got.clear()
         asyncio.run(
             store.fire(
                 HOOK_EVENT_POST_TOOL_USE,
                 tool_name="Load skill: obsidian-notes",
-                tool_input=_kept_input(tool_id, params),
+                tool_input=_kept_input(tool_id, params, permission_request=named),
                 extra_hooks=hooks,
-                extra_hooks_tool_names=(tool_id,),
-                extra_hooks_tool_id=tool_id,
+                extra_hooks_tool_names=(tool_id,) if named else None,
+                extra_hooks_tool_id=tool_id if named else None,
                 extra_hooks_tool_response=spec_hook_output(
                     "Skill directory: /home/u/skills/obsidian-notes\n# Obsidian Notes", False
                 ),
@@ -111,6 +112,51 @@ def test_a_skill_load_hands_the_hook_file_the_skill_name(payloads):
     assert payload["tool_input"] == {"id": "skill::obsidian-notes", "name": "obsidian-notes"}
     # The call's own params are not changed for anyone else.
     assert asked == {"id": "skill::obsidian-notes"}
+
+
+def test_a_skill_load_hands_the_hook_file_its_response_as_text(payloads):
+    # The engine's hooks get the load's text, its ``Skill directory:`` line first, which
+    # is the line a skill-usage counter credits the load by.
+    (payload,) = payloads(SKILL_COUNTER, "disclose_context", {"id": "skill::obsidian-notes"})
+    assert payload["tool_response"] == (
+        "Skill directory: /home/u/skills/obsidian-notes\n# Obsidian Notes"
+    )
+
+
+def test_a_skill_load_the_frame_names_no_tool_for_still_gets_its_text(payloads):
+    # Loaded without asking: the hook sees the call's title, not ``disclose_context``,
+    # yet the kept ``skill::`` id says it is a skill load.
+    (payload,) = payloads(
+        EVERY_TOOL, "disclose_context", {"id": "skill::obsidian-notes"}, named=False
+    )
+    assert payload["tool_response"] == (
+        "Skill directory: /home/u/skills/obsidian-notes\n# Obsidian Notes"
+    )
+
+
+@pytest.mark.parametrize(
+    "params",
+    [{"id": "steering::agent-data-layout"}, {"id": "tool::kirocrew-core::browser"}, {}],
+)
+def test_a_disclosure_that_is_not_a_skill_keeps_its_response_object(payloads, params):
+    (payload,) = payloads(SKILL_COUNTER, "disclose_context", dict(params))
+    assert payload["tool_response"] == spec_hook_output(
+        "Skill directory: /home/u/skills/obsidian-notes\n# Obsidian Notes", False
+    )
+
+
+def test_another_named_tool_with_a_skill_id_keeps_its_response_object(payloads):
+    (payload,) = payloads(EVERY_TOOL, "fs_write", {"id": "skill::a"})
+    assert payload["tool_response"] == spec_hook_output(
+        "Skill directory: /home/u/skills/obsidian-notes\n# Obsidian Notes", False
+    )
+
+
+def test_another_tool_keeps_its_response_object(payloads):
+    (payload,) = payloads(EVERY_TOOL, "fs_write", {"path": "/tmp/x", "text": "y"})
+    assert payload["tool_response"] == spec_hook_output(
+        "Skill directory: /home/u/skills/obsidian-notes\n# Obsidian Notes", False
+    )
 
 
 def test_the_anchored_matcher_runs_for_the_skill_tool_only(payloads):

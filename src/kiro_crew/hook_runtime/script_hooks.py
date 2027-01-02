@@ -1282,6 +1282,7 @@ class ScriptHookStore:
         ``extra_hooks_tool_response`` is the ``tool_response`` the ``extra_hooks`` get
         in place of the cut one (:func:`kiro_crew.hook_output.spec_hook_output`), since
         kiro-cli hands the hooks it runs the whole result; the stored hooks keep the cut.
+        A KAS skill load's is its text (:func:`kiro_crew.hook_output.skill_load_response`).
 
         For the Stop event, the full ``context`` (the final assistant segment) is
         used for matcher evaluation and echoed to stdin as ``assistant_text``;
@@ -1345,7 +1346,13 @@ class ScriptHookStore:
         if extra_hooks_tool_names:
             extra_event["tool_name"] = extra_hooks_tool_names[0]
         if extra_hooks_tool_response is not None:
-            extra_event["tool_response"] = extra_hooks_tool_response
+            from kiro_crew.hook_output import skill_load_response
+
+            extra_event["tool_response"] = skill_load_response(
+                extra_hooks_tool_names[0] if extra_hooks_tool_names else None,
+                extra_event.get("tool_input"),
+                extra_hooks_tool_response,
+            )
         stored_run: dict[str, str] = {}
         if session_model:
             stored_run["session_model"] = session_model

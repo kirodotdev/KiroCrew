@@ -551,6 +551,13 @@ also gets `tool_input.name`, the skill's name, beside the call's own `id`
 for `kiro-cli chat --agent-engine v3` reads it here too. A load the agent ran without
 asking keeps only its `id`: its `tool_call` frame does not name the tool.
 
+A hook Kiro Crew runs in kiro-cli's place (a `~/.kiro/hooks` file, an agent spec's own
+hook) gets a skill load's `tool_response` as the load's text, its `Skill directory: <dir>`
+line first, as that engine hands it, so a skill-usage hook that credits a load by that line
+counts it. A skill load is a call whose input names a plain `skill::<name>` id, a load the
+agent ran without asking included; a `steering::` or `tool::` disclosure is not one. Every
+other call's `tool_response` stays the object with `output`, `output_length` and `truncated`.
+
 In a dashboard chat, Kiro Crew can send a prompt again, unchanged, when an
 attempt the prompt hooks already ran for did not finish the turn: it failed, was
 refused, or stopped early. The hooks fire again for the re-send, and that

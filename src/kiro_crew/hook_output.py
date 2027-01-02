@@ -53,6 +53,37 @@ def spec_hook_output(text: str, cut: bool) -> dict[str, object]:
     return {"output": text, "truncated": cut, "output_length": len(text)}
 
 
+def skill_load_response(tool: str | None, tool_input: object, response: dict) -> object:
+    """*response* (:func:`spec_hook_output`) as a hook Kiro Crew runs gets it for a call
+    of the KAS tool *tool* (None: the call's frame named none) whose kept input is
+    *tool_input*.
+
+    ``kiro-cli chat --agent-engine v3`` hands a ``disclose_context`` PostToolUse hook
+    its ``tool_response`` as the load's text, its ``Skill directory: <dir>`` line
+    first, and a skill-usage counter credits the load by that line (AIM's Kiro hook
+    reads only a string). So a KAS skill load gets the text. The call is a skill load
+    when its input names a plain ``skill::<name>`` id and no other tool is named: a
+    load the agent ran without asking names no tool, and a ``steering::`` or ``tool::``
+    disclosure uses the same tool. Every other call keeps the object.
+    """
+    if tool not in (None, KAS_SKILL_TOOL) or not _plain_skill_name(tool_input):
+        return response
+    if isinstance(response.get("output"), str):
+        return response["output"]
+    return response
+
+
+def _plain_skill_name(tool_input: object) -> str:
+    """The ``<name>`` of *tool_input*'s plain ``skill::<name>`` id, else ``""``."""
+    if not isinstance(tool_input, dict):
+        return ""
+    resource = tool_input.get("id")
+    if not isinstance(resource, str) or not resource.startswith(_SKILL_RESOURCE_PREFIX):
+        return ""
+    name = resource[len(_SKILL_RESOURCE_PREFIX) :]
+    return "" if not name or "::" in name else name
+
+
 def keep_post_tool_input(
     inputs: dict[str, dict | None], event: object, *, permission_request: bool = False
 ) -> None:
@@ -104,10 +135,7 @@ def skill_load_input(tool_input: dict | None) -> dict | None:
     """
     if not isinstance(tool_input, dict) or "name" in tool_input:
         return tool_input
-    resource = tool_input.get("id")
-    if not isinstance(resource, str) or not resource.startswith(_SKILL_RESOURCE_PREFIX):
-        return tool_input
-    name = resource[len(_SKILL_RESOURCE_PREFIX) :]
-    if not name or "::" in name:
+    name = _plain_skill_name(tool_input)
+    if not name:
         return tool_input
     return {**tool_input, "name": name}
