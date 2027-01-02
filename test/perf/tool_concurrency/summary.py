@@ -3,7 +3,8 @@
 Usage: ``python summary.py result-1.json [result-2.json ...] [--gate]``
 
 Per tool, over the runs given: p50 and p95 at 1, 5 and 20 callers (the median of the
-runs), the spread of p95 at 20 (lowest to highest run), timeouts, and the ratio
+runs), the spread of p95 at 20 (lowest to highest run), the slowest first call of the
+tool (the bench's warm round, which no line judges), timeouts, and the ratio
 p95(20) / p95(1). At 20 callers it also counts calls, none of which moves the line: the
 no-vector notices (searches and recalls whose answer said it had no vector), the
 estimate from rows (recalls that returned rows and none with a cosine, the only count
@@ -67,8 +68,12 @@ def table(results: list[dict[str, Any]], listed: set[str]) -> tuple[str, list[st
     #: Per run, each tool's p95 at 20 callers.
     runs: list[dict[str, float]] = []
     errors: list[str] = []
+    #: Per tool, each run's slowest first call (the warm round: 20 sessions at once).
+    first: dict[str, list[float]] = {}
     for result in results:
         runs.append({})
+        for tool, calls in result.get("first_calls", {}).items():
+            first.setdefault(tool, []).append(calls["max_ms"])
         for row in result.get("rows", []):
             if "harness_error" in row:
                 errors.append(f"{row['tool']}: {row['harness_error']}")
@@ -108,6 +113,7 @@ def table(results: list[dict[str, Any]], listed: set[str]) -> tuple[str, list[st
             _cell(_median(p95.get(5, []))),
             _cell(twenty),
             spread,
+            _cell(_median(first.get(tool, []))),
             "-" if ratio is None else f"{ratio:.1f}x",
             str(timeouts),
             str(failures - timeouts),
@@ -141,12 +147,15 @@ def table(results: list[dict[str, Any]], listed: set[str]) -> tuple[str, list[st
         "misses answers with no rows and also counts a recall that had the vector but "
         "found only keyword rows, so it can be off either way. Saves without vector "
         "count the learn_add saves still without a vector after the level's last round, "
-        "a lowest count. These three count calls (all the x20 calls of a run), not ms.",
+        "a lowest count. These three count calls (all the x20 calls of a run), not ms. "
+        "First call: the slowest of 20 sessions' first call of the tool, all at once; "
+        "no line judges it.",
         "",
-        "| tool | p50 x1 | p50 x20 | p95 x1 | p95 x5 | p95 x20 | x20 spread | ratio "
-        "| timeouts | refused | no-vector notices x20 | no-vector estimate (from rows) x20 "
-        "| saves without vector x20 | max load | over | listed |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+        "| tool | p50 x1 | p50 x20 | p95 x1 | p95 x5 | p95 x20 | x20 spread | first call "
+        "| ratio | timeouts | refused | no-vector notices x20 "
+        "| no-vector estimate (from rows) x20 | saves without vector x20 | max load | over "
+        "| listed |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
         *(line for _, _, line in ranked),
     ]
     if red:

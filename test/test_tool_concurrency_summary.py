@@ -126,6 +126,22 @@ def test_a_recall_row_from_an_old_bench_prints_dashes(summary):
     assert line.endswith("| 0 | 0 | - | - | - | 0 | no |  |")
 
 
+def test_the_table_prints_the_slowest_first_call_and_never_judges_it(summary):
+    # A first call 30 s long, far past the line, in the median of three runs.
+    runs = [_result(_rows("search_chat_history", 100, 200)) for _ in range(3)]
+    for run, slowest in zip(runs, (30000, 900, 1200), strict=True):
+        calls = {"calls": 20, "p50_ms": 800, "max_ms": slowest}
+        run["first_calls"] = {"search_chat_history": calls}
+    text, red, _ = summary.table(runs, set())
+    assert red == []
+    assert "| x20 spread | first call | ratio |" in text
+    line = next(line for line in text.splitlines() if line.startswith("| search_chat_history |"))
+    assert "| 200-200 | 1200 | 2.0x |" in line
+    # An older result with no first calls prints a dash.
+    text, _, _ = summary.table([_result(_rows("search_chat_history", 100, 200))], set())
+    assert "| 200-200 | - | 2.0x |" in text
+
+
 def test_the_repo_list_names_real_bench_tools(summary):
     listed = summary.known_slow()
     assert listed and all(name.isidentifier() for name in listed)
