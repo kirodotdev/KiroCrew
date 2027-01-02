@@ -52,7 +52,7 @@ def _ended(store: Any, card_id: str) -> str:
     """Why *card_id* is not open any more."""
     if card_id in store.answered or store.is_sending(card_id):
         return ANSWERED
-    return EXPIRED if card_id in store.expired else WITHDRAWN
+    return EXPIRED if card_id in store.expired or store.ran_out(card_id) else WITHDRAWN
 
 
 def changed(state: Any, store: Any) -> None:

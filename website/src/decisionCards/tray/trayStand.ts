@@ -10,7 +10,7 @@
  * `leave` says it at the press, so what opens goes to the place it will have, in one way.
  */
 import { at, pathTo, speed, type Path } from './motionFrame'
-import type { Pace } from './pace'
+import { drawsFrame, type Pace } from './pace'
 
 const now = () => performance.now()
 /** A keyboard shorter than this is a browser's own bar. */
@@ -90,6 +90,16 @@ export class TrayStand {
     return true
   }
 
+  /** How much of the window's height the keyboard takes now: what it covers (*lift*) and what the window lost to it. */
+  taken(lift: number): number { return lift + Math.max(0, this.full.h - window.innerHeight) }
+
+  /** The field was left, with a keyboard up over *lift* px: it goes, and the page is told so later. True when one was up. */
+  left(lift: number): boolean {
+    if (this.going || this.taken(lift) < KEYBOARD_PX) return false
+    this.going = true
+    return true
+  }
+
   /** Whether the keyboard put away has gone by now: nothing covers the window (*lift*), and it is as tall as it was. */
   gone(lift: number): boolean { return lift < 1 && window.innerHeight >= this.full.h - 1 }
 
@@ -101,7 +111,7 @@ export class TrayStand {
     this.laid = el.getBoundingClientRect().bottom - this.shift
     const to = this.laid + this.height - window.innerHeight
     if (first || !pace) this.y = pathTo(T, 0, to, to)
-    else if (Math.abs(to - (this.y as Path).to) > 0.5) this.y = pathTo(T, pace.ms, seen, to, v, pace.curve)
+    else if (Math.abs(to - (this.y as Path).to) > 0.5) this.y = pathTo(T + (pace.wait ?? 0), pace.ms, seen, to, v, pace.curve)
     this.draw()
   }
 
@@ -123,6 +133,6 @@ export class TrayStand {
     this.shift = at(y, T) - this.laid
     if (Math.abs(this.shift) < 0.05) this.shift = 0
     el.style.translate = this.shift ? `0px ${this.shift.toFixed(2)}px` : ''
-    if (T < y.t0 + y.ms) this.raf = requestAnimationFrame(() => this.draw())
+    if (T < y.t0 + y.ms) this.raf = requestAnimationFrame(frame => { drawsFrame(frame); this.draw() })
   }
 }

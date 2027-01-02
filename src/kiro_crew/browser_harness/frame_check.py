@@ -217,3 +217,16 @@ async def chooser_address_refusal(ctx: _ops.OpContext, address: Any) -> dict[str
         "the click opened a file picker of a frame of a site this session may not use, so no "
         "file was given to it",
     )
+
+
+async def closed_secrets(ctx: _ops.OpContext, active: Any) -> int | None:
+    """``ops._closed_secrets`` of the tab and of the frame that holds focus (*active*), where it
+    is in another process: the tab's own document ends at that frame."""
+    count, frames = await _ops._closed_secrets(ctx), ctx.frames()
+    at = active.get("at") if isinstance(active, dict) else None
+    if count != 0 or not at or frames is None:
+        return count
+    try:
+        return int(await frames.closed_secrets(at))
+    except Exception:  # noqa: BLE001 - no count: the caller fails closed
+        return None

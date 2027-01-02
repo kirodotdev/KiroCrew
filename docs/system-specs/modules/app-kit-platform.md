@@ -7092,8 +7092,8 @@ no host to reload, so it listens too, through `useAppInstalledElsewhere`: an
 announcement naming its app fires `mc:apps-changed`, so the shell re-reads the
 installed-apps list, and `AppPage` also re-reads the app's record. An install made
 from the CLI or another tab then shows there without a reload or a focus change.
-Apart from those views, an announcement for an app the document never imported
-changes nothing.
+Apart from those views and the cached skill lists, which turn stale, an announcement
+for an app the document never imported changes nothing.
 The boot-time adoption swap (§33) sends no frame: it runs
 before any route is registered, so no dashboard socket is open to hear one.
 

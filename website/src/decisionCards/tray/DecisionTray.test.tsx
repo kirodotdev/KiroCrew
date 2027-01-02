@@ -64,10 +64,41 @@ import { sseSlots } from '../../store/dashboardSlice'
 import type { ChatSlot } from '../../types'
 import { ASK_AGAIN_MS, DECLINE_OUT_MS, FLIGHT_MS, HOLD_MS, TRAY_LEAVES_AFTER_LANDING_MS, WITHDRAW_MS } from './constants'
 import { DockReserve, LAST_WITHDRAW } from './dockReserve'
+import { phonePace } from './pace'
+import { RowMotion } from './rowMotion'
 import { TRAY_SETTINGS_KEY } from './traySettings'
-import { SLOT, body, card, second } from '../../test/decisionCardFixtures'
 import { rowStands, sendIn } from '../../test/decisionSend'
 import { BUSY_SEND_MODE_LS_KEY } from '../../components/BusySendButton'
+
+const SLOT = 'member-ada'
+
+function card(over: Partial<DecisionCard> = {}): DecisionCard {
+  return {
+    card_id: 'a'.repeat(32),
+    open_id: 'open-1',
+    slot: SLOT,
+    owner_kind: 'bot',
+    owner_name: 'ada',
+    kind: 'choose',
+    title: 'Which page?',
+    subtitle: 'Both pass the tests.',
+    answers: [
+      { id: 'a', label: 'Use A', send: 'Go with A' },
+      { id: 'b', label: 'Use B', send: 'Go with B', recommended: true },
+      // Three answers: they are picked first, then sent (`CardActions.test.tsx` has a card with two).
+      { id: 'c', label: 'Use C', send: 'Go with C' },
+    ],
+    ...over,
+  }
+}
+
+const second = (over: Partial<DecisionCard> = {}) =>
+  card({ card_id: 'c'.repeat(32), title: 'Second card', answers: [{ id: 'x', label: 'Go', send: 'Go' }], ...over })
+
+/** A list body as the gateway sends it, at version *seq* of run 1. */
+function body(cards: DecisionCard[], seq: number) {
+  return { epoch: 1, seq, cards }
+}
 
 function listing(cards: DecisionCard[], seq = 1) {
   get.mockImplementation(() => Promise.resolve(new Response(JSON.stringify(body(cards, seq)))))
@@ -1228,6 +1259,29 @@ describe('DecisionTray', () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
       return r
     }
+
+    it('makes room for the line about a refused answer at the pace it opened with, as no keyboard is on its way', async () => {
+      motion.reduced = false
+      const stretch = vi.spyOn(RowMotion.prototype, 'stretch')
+      vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.dataset.testid === 'decision-card-open' ? 500 : 0 })
+      vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+        return DOMRect.fromRect({ width: 390, height: this.dataset.testid === 'decision-tray-notices' ? 330 : 700 })
+      })
+      onTestFinished(() => { vi.restoreAllMocks() })
+      let refuse = () => {}
+      post.mockImplementation(() => new Promise<Response>(ok => { refuse = () => ok(new Response('{}', { status: 409 })) }))
+      j.mockImplementation(async (r: Response) => { if (r.status >= 400) throw new ApiError(r.status, 'refused', '{"code":"card_send_slot_busy"}'); return r.json() })
+      await fromPill([card(), second(), third])
+      await sendOpen()
+      await tick(HOLD_MS + FLIGHT_MS)
+      expect(opened()).toBe('Second card')
+      await rowStands()
+      stretch.mockClear()
+      await act(async () => refuse())
+      await settle()
+      expect(screen.getByTestId('decision-tray-notices')).toBeInTheDocument()
+      expect(stretch.mock.calls.map(c => c[3])).toEqual([phonePace(true)])
+    })
 
     it('goes on to the next card as the answered one takes off for the pill, which counts it as it lands', async () => {
       motion.reduced = false
