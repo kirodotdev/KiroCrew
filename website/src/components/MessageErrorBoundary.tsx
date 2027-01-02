@@ -1,7 +1,7 @@
 import { Component, Fragment, type ReactNode } from 'react'
 import { AlertTriangle, Code } from 'lucide-react'
 import AskAgentButton from './AskAgentButton'
-import { recordError } from '../utils/errorReport'
+import { recordError, reportForError } from '../utils/errorReport'
 
 import { i18nT } from '../i18n/t'
 interface Props {
@@ -115,6 +115,7 @@ export default class MessageErrorBoundary extends Component<Props, State> {
           <span className="font-medium">{i18nT('components.messageErrorBoundary.message_failed_to_render')}</span>
           <AskAgentButton
             message={this.state.error.message}
+            report={reportForError(this.state.error)}
             className="ml-auto"
           />
           {this.props.rawContent && (

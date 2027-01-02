@@ -20,6 +20,7 @@ import { managedEnvApi } from '../../api/managedEnvApi'
 import { MANAGED_ENV_LIST_KEY, STATE_LABEL_KEY, rowState } from './SandboxCrewRowActions'
 import { i18nT } from '../../i18n/t'
 import { registerModuleStateReset } from '../../lib/moduleStateReset'
+import { reportForError } from '../../utils/errorReport'
 
 const SSH_CONFIG_KEY = ['managed-env-ssh-config'] as const
 
@@ -123,6 +124,7 @@ function OtherEnvironments({ name, nameOk, sshReady, disabled, onAdded }: {
       askAgent
       title={i18nT('managedEnv.row.list_failed')}
       message={(list.error as Error).message || i18nT('managedEnv.row.list_failed')}
+      report={reportForError(list.error)}
       onDismiss={() => void list.refetch()}
     />
   ) : null
@@ -163,6 +165,7 @@ function OtherEnvironments({ name, nameOk, sshReady, disabled, onAdded }: {
           askAgent
           title={i18nT('managedEnv.form.add_failed')}
           message={(add.error as Error).message}
+          report={reportForError(add.error)}
           onDismiss={() => add.reset()}
         />
       )}

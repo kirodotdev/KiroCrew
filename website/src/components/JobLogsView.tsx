@@ -4,6 +4,7 @@ import { api } from '../api/client'
 import { JobApprovalLink, JobApprovalsError, useJobApproval } from './JobApproval'
 import { Badge, Btn, Checkbox } from './ui'
 import ErrorNotice from './ErrorNotice'
+import { reportForError } from '../utils/errorReport'
 import LogEntry, { type LogEntryData } from './LogEntry'
 import { usePagerFocus } from '../hooks/usePagerFocus'
 import { usePersistedBool } from '../hooks/usePersistedBool'
@@ -86,7 +87,7 @@ export default function JobLogsView({ jobId, jobName, isRunning, runningSince, w
         </div>
       )}
       {error ? (
-        <div className="px-3"><ErrorNotice message={error instanceof Error ? error.message : i18nT('components.jobLogsView.failed_to_load_history')} askAgent /></div>
+        <div className="px-3"><ErrorNotice message={error instanceof Error ? error.message : i18nT('components.jobLogsView.failed_to_load_history')} report={reportForError(error)} askAgent /></div>
       ) : isLoading ? (
         <div className="text-muted text-sm px-3 animate-pulse">{i18nT('components.jobLogsView.loading_logs')}</div>
       ) : entries.length === 0 ? (

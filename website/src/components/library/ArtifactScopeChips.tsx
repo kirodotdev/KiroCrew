@@ -8,6 +8,7 @@ import type { ChatFolder } from '../../types'
 import { i18nT } from '../../i18n/t'
 import type { ReactNode } from 'react'
 import { slotRowByKey } from '../../store/slotIndex'
+import { reportForError } from '../../utils/errorReport'
 
 /** The query parameters that narrow the library to a chat's involvement. */
 export type ArtifactChatScopeParam = 'touched_by' | 'chat_folder'
@@ -51,6 +52,7 @@ export default function ArtifactScopeChips({ touchedBy, chatFolder, onClear, ask
           className="mb-3"
           title={i18nT('pages.artifactsPage.scope_chat_folder_load_failed')}
           message={chatFoldersError instanceof Error ? chatFoldersError.message : String(chatFoldersError)}
+          report={reportForError(chatFoldersError)}
           askAgent={askAgent}
         />
       )}

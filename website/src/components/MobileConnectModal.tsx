@@ -135,6 +135,7 @@ export function MobileConnectBody({ kinds, onClose }: { kinds: string[]; onClose
       <div className="mb-4">
         <ErrorNotice
           message={caps.error instanceof Error ? caps.error.message : t('sharedCrew.session_state_failed')}
+          report={reportForError(caps.error)}
           askAgent
           onHandoff={onClose}
           testId="mobile-connect-capabilities-error"

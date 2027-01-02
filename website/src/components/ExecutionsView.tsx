@@ -4,6 +4,7 @@ import { ChevronRight, X } from 'lucide-react'
 import { api } from '../api/client'
 import { Badge, Btn, Skeleton } from './ui'
 import ErrorNotice from './ErrorNotice'
+import { reportForError } from '../utils/errorReport'
 import { buildCronRunReport, isFailedRunStatus } from '../utils/cronRunReport.prompt'
 import { errMessage } from '../utils/thunkError'
 import { isRunPartlyBlocked } from '../utils/cronPartlyBlocked'
@@ -87,7 +88,7 @@ function ExecutionsList({ selectedJobId }: { selectedJobId?: string }) {
   }
 
   if (isLoading) return <div className="flex justify-center py-12"><Skeleton className="h-6 w-32 rounded" /></div>
-  if (error) return <div className="py-8 flex justify-center"><ErrorNotice message={error instanceof Error ? error.message : i18nT('components.executionsView.failed_to_load')} askAgent /></div>
+  if (error) return <div className="py-8 flex justify-center"><ErrorNotice message={error instanceof Error ? error.message : i18nT('components.executionsView.failed_to_load')} report={reportForError(error)} askAgent /></div>
   // The job list only annotates deleted jobs, but a failed read must still
   // say so — otherwise a broken /crons quietly un-marks every deleted row.
   // Hoisted above the empty-history return so the notice is not bypassed
@@ -198,6 +199,7 @@ function TraceRow({ entry }: { entry: HistoryEntry }) {
             askAgent
             testId="executions-trace-error"
             message={errMessage(error) || i18nT('components.executionsView.failed_to_load')}
+            report={reportForError(error)}
           />
         ) : !output && run?.error && isFailedRunStatus(entry.status) ? (
           // Only a failed run's text is an error; a held or cancelled run's is status text, shown below.

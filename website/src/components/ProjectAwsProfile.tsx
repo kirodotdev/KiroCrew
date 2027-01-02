@@ -11,6 +11,7 @@ import { i18nT } from '../i18n/t'
 import { uiLocation } from '../uiLocations/uiLocation'
 import { queryReadFailed } from '../utils/queryReadFailed'
 import ErrorNotice from './ErrorNotice'
+import { reportForError } from '../utils/errorReport'
 import TruncatedText from './TruncatedText'
 
 /** The AWS profile-name charset the server enforces (`AWS_PROFILE_NAME_RE`). A UX hint only:
@@ -172,6 +173,7 @@ export function ProjectAwsProfileSection({ project, errorHandoff = false, onHand
           onHandoff={onHandoff}
           title={readFailureText(error)}
           message={error.message}
+          report={reportForError(error)}
         />
       </div>
     )

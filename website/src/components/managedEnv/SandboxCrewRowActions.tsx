@@ -22,6 +22,7 @@ import type { ManagedEnvAction, ManagedEnvItem } from '../../api/managedEnvApi'
 import { usePreviewFlag } from '../../hooks/usePreviewFlag'
 import { PREVIEW_CREW_CLIENT, readPreviewFlag } from '../../utils/previewFlags'
 import { i18nT } from '../../i18n/t'
+import { reportForError } from '../../utils/errorReport'
 
 export const SANDBOX_PROVISIONER_ID = 'kiro_managed_env'
 export const MANAGED_ENV_LIST_KEY = ['managed-env-list'] as const
@@ -135,6 +136,7 @@ export function SandboxCrewRowDetail({ inst, disabled }: CrewRowActionProps) {
         askAgent
         title={i18nT('managedEnv.row.list_failed')}
         message={(error as Error).message || i18nT('managedEnv.row.list_failed')}
+        report={reportForError(error)}
         onDismiss={() => setDismissedAt(errorAt)}
       />
     )
@@ -198,6 +200,7 @@ export function SandboxCrewRowDetail({ inst, disabled }: CrewRowActionProps) {
           askAgent
           title={i18nT(ACTION_FAILED_KEY[act.variables?.action ?? 'stop'], { name: inst.name })}
           message={(act.error as Error).message}
+          report={reportForError(act.error)}
           onDismiss={() => act.reset()}
         />
       )}

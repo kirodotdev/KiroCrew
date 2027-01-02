@@ -1401,6 +1401,7 @@ function KasLoginFlow({
           className="mt-3 max-w-lg"
           askAgent={chrome.card}
           message={statusQuery.error?.message || null}
+          report={reportForError(statusQuery.error)}
           testId="kas-login-status-error"
         />
         <div className={chrome.card ? 'mt-3' : 'mt-6'}>

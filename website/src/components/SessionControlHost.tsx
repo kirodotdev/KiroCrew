@@ -25,6 +25,7 @@ import { OverlayPortal, useLocalCrewHidden } from './overlayRoot'
 import { useNavigate } from 'react-router-dom'
 import { RefreshCw } from 'lucide-react'
 import ErrorNotice from './ErrorNotice'
+import { reportForError } from '../utils/errorReport'
 import { useDocumentImeLatch } from '../hooks/useImeGuard'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { escapeFromAnotherDialog, escapeFromOpenMenu } from './chat-input/escapeOwners'
@@ -102,6 +103,7 @@ class ControlErrorBoundary extends React.Component<EBProps, EBState> {
         <ErrorNotice
           title={i18nT('components.sessionControlHost.failed', { label: this.props.label })}
           message={this.state.error.message}
+          report={reportForError(this.state.error)}
           askAgent
           className="mb-2"
         />
@@ -165,6 +167,7 @@ export default function SessionControlHost({
                 <ErrorNotice
                   title={i18nT('components.sessionControlHost.could_not_load', { label: control.label })}
                   message={refusal || String(err?.message || err)}
+                  report={reportForError(err)}
                   askAgent
                   messageClassName="break-all"
                 />
