@@ -2530,6 +2530,7 @@
       "zoom_percent": "%{{percent}}"
     },
     "changeCards": {
+      "card_load_failed": "Bu kart yüklenemedi. Ağ geçidi bağlantısını kontrol edip yeniden deneyin.",
       "added": "Eklendi",
       "addition_from_card": "Bu kartta yalnızca {{name}} için kurulur.",
       "addition_from_gateway": "Bu ağ geçidi bunu zaten çalıştırıyor. Yeni kod gelmez.",
@@ -5645,7 +5646,12 @@
       "table_width_not_saved": "Tablo genişliği bu tarayıcıda kaydedilemedi",
       "unclosed_diff_warning": "Biçimlendirme burada bozuldu. Yanıtın geri kalanı bu diff içinde görünebilir.",
       "zoom_in": "Yakınlaştır (+)",
-      "zoom_out": "Uzaklaştır (-)"
+      "zoom_out": "Uzaklaştır (-)",
+      "callout_note": "Not",
+      "callout_tip": "İpucu",
+      "callout_important": "Önemli",
+      "callout_warning": "Uyarı",
+      "callout_caution": "Dikkat"
     },
     "markdownToc": {
       "contents": "İçindekiler",
@@ -6038,6 +6044,8 @@
         "trust_turned_off_by_restart_title": "Güven modu yeniden başlatma nedeniyle kapatıldı",
         "turn_limit_body": "Bir {{surface}} konuşması tur üst sınırına ulaştı ve duraklatıldı. Devam etmek için panodan sıfırlayın.",
         "turn_limit_title": "Konuşma duraklatıldı: tur sınırı",
+        "unattended_tasks_on_kas_body": "{{app}} ve diğer uygulamaların gözetimsiz görevleri, Ayarlar → Ajan Altyapısı bölümünde seçilen ajanı değil, Kiro Agent'ı kullanır. Sohbetleriniz seçtiğiniz ajanda kalır.",
+        "unattended_tasks_on_kas_title": "Gözetimsiz uygulama görevleri artık Kiro Agent kullanıyor",
         "cron_deny_refused_title": "{{job}} zamanlanmış görevi reddedildi",
         "cron_deny_refused_offer_body": "{{rule}} kuralı reddetti: {{command}}. İzin vermek için görevde inceleyin.",
         "cron_deny_refused_offer_body_about": "{{rule}} kuralı reddetti: {{command}}. Bu kural hakkında: {{about}}. İzin vermek için görevde inceleyin.",
@@ -12099,6 +12107,8 @@
         "fallback_model_continuing": "yedek modele geçildi · devam iletisi otomatik gönderildi",
         "hook_asked_for_another_turn": "Kanca bir tur daha istedi",
         "hook_fault_told_in_turn": "çağrıdan önce bir kanca hata verdi · ajana nedeni bu turda bildirildi",
+        "gateway_refused_continuing": "çağrıyı güvenlik ilkesi değil, ağ geçidi reddetti · devam iletisi otomatik gönderildi",
+        "gateway_refused_told_in_turn": "çağrıyı güvenlik ilkesi değil, ağ geçidi reddetti · ajana nedeni bu turda bildirildi",
         "hook_loop_halted": "Kanca döngüsü durduruldu",
         "injected_by_the_gateway": "ağ geçidi tarafından eklendi",
         "invalid_name_told_in_turn": "araç adı doğrulaması çağrıyı engelledi · ajana nedeni bu turda bildirildi",
@@ -14524,7 +14534,6 @@
         "installed_app_crew_api_desc": "Yalnızca uygulamanın sayfasında işaretlediğiniz Bot'lar ve kendi Bot'ları.",
         "kas_subagents": "Kiro Agent alt ajanları",
         "kas_subagents_permissions": "Onaysız olarak yalnızca sohbetin yapabildiğini çalıştırırlar.",
-        "kas_background_jobs_cost": "Biten her iş bir tur başlatır ve kredi harcar.",
         "kas_auto_background": "Uzun komutları otomatik olarak arka plana taşı",
         "kas_auto_background_load_failed": "Bu anahtar yüklenemedi.",
         "kas_auto_background_save_failed": "Anahtar kaydedilemedi. Yeniden dene.",
@@ -19281,6 +19290,7 @@
         "widget_density": "Pencere öğesi yoğunluğu",
         "your_role": "Rolünüz",
         "background_compaction": "Uzun sohbetleri arka planda sıkıştır",
+        "auto_background_cost": "Taşınan bir komut bittiğinde veya uzun sürdüğünde ajan yeniden yanıt verebilir. Her seferinde yaklaşık bir yanıt kadar tutar.",
         "background_compaction_cost": "Her özet kredi kullanır.",
         "failed_to_save_background_compaction": "Arka plan sıkıştırması kaydedilemedi",
         "optimize_before_sending_note": "Optimize edilen her mesaj fazladan bir model çağrısı kullanır.",
@@ -21214,10 +21224,15 @@
         "needs_webhook_inbox": "“Diğer programlardan gelen mesajlar meşgul bir sohbeti güvenle bekler” açık olmalı: bu, o anahtarın altındaki bir seçimdir.",
         "needs_webhook_inbox_saved_on": "Açık olarak kaydedildi, ancak “Diğer programlardan gelen mesajlar meşgul bir sohbeti güvenle bekler” açılana kadar kapalı.",
         "webhook_wake_inbox_not_local": "Bu sohbet gelen kutusuyla olmaz: yalnızca bu bilgisayardaki bir kutuyla çalışır.",
-        "loops_on_schedule": "Bir sohbetin Loop kontrollerini yeniden başlatmadan sonra da çalışır tut",
-        "loops_on_schedule_effect": "Kapatmak yalnızca yenilerini değiştirir.",
+        "loops_on_schedule": "Bir sohbetin döngülerini yeniden başlatmadan sonra da çalışır tut",
+        "loops_on_schedule_effect": "Kapalıyken yeniden başlatma yeni bir döngüyü, Döngüyü sürdür'e basana kadar duraklatabilir.",
+        "loops_on_schedule_owner_only": "Aşağıdaki döngü anahtarını yalnızca bu Crew'un sahibi değiştirebilir.",
         "wake_policy_at_claim": "Bekleyen zamanlanmış mesajları yeniden denetle",
         "wake_policy_at_claim_effect": "Açıkken, artık izin verilmeyen bir ileti asla çalışmaz.",
+        "missed_minute_at_start": "{{productName}} durdurulmuşken kaçırılan tekrarlanan mesajı gönder",
+        "missed_minute_at_start_effect": "Açıkken, {{productName}} başlamadan önceki 10 dakikada zamanı gelen bir kez, geç gelir. Kapalıyken atlanır.",
+        "patrol_wake_outbox": "{{productName}} yeniden başlatmasının kestiği iş raporlarını tekrar gönder",
+        "patrol_wake_outbox_effect": "Açıkken, iş dağıtan pano sohbetleri yeniden başlatmada raporlarını korur. Slack ve Discord sohbetleri korumaz.",
         "failed_to_confirm": "“{{name}}” kaydının yapılıp yapılmadığı doğrulanamadı.",
         "lts_unavailable": "Bu sürümde yok: bu sürüm bunu çalıştırmaz.",
         "lts_saved_on": "Bu sürümde yok: bu sürüm bunu çalıştırmaz. Yine de açık olarak kaydedilmiş durumda; Kapat bu kayıtlı değeri siler.",
@@ -23486,7 +23501,8 @@
       "dictation_panel": "Dikte paneli",
       "max_tree_nodes": "En fazla ağaç düğümü",
       "slide_to_send": "Göndermek için yukarı ve sağa kaydır",
-      "streaming": "Akış"
+      "streaming": "Akış",
+      "loop_check_ins": "Bir sohbetin Loop kontrollerini yeniden başlatmadan sonra da çalışır tut"
     }
   },
   "sharedCrew": {

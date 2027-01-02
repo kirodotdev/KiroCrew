@@ -53,9 +53,10 @@ Invariants (``test/test_tool_permission.py`` pins each through this interface):
 * the deny notice is steered exactly when the host refused (a refusal with a
   cause), and always before the reject: while the request is unanswered the turn
   is provably in flight, which is what gets the notice queued rather than
-  dropped (see ``kiro_crew.deny_notice``). A person's no and a teardown stay
-  bare, because kiro-cli's "User denied tool execution" is then the truth, or
-  there is no continuing turn for a notice to correct.
+  dropped (see ``kiro_crew.deny_notice``). A person's no and a teardown steer
+  nothing, because kiro-cli's "User denied tool execution" is then the truth, or
+  there is no continuing turn for a notice to correct. Where the reject takes a
+  reason (KAS), a teardown's says the run was ending.
 
 Each surface's SEL vocabulary is a row codec here (:class:`SubagentRows`,
 :class:`TaskrunnerRows`), so a surface's rows are kept byte for byte while the
@@ -80,10 +81,17 @@ from typing import Any, ClassVar, Literal, Protocol, TypeVar
 from kiro_crew import name_grant
 from kiro_crew.constants import (
     DENY_CAUSE_APPROVAL_TIMEOUT,
+    DENY_CAUSE_APPROVAL_UNDELIVERABLE,
     DENY_CAUSE_BATCH_READ_WRITE,
     DENY_CAUSE_POLICY,
+    DENY_CAUSE_SURFACE_POLICY,
 )
-from kiro_crew.deny_notice import DENY_CAUSE_APPROVAL_DEFERRED
+from kiro_crew.deny_notice import (
+    DENY_CAUSE_APPROVAL_DEFERRED,
+    DENY_CAUSE_TURN_ENDED,
+    host_decline_why,
+    host_reject_kwargs,
+)
 from kiro_crew.executors import run_in_tool_gate_pool
 from kiro_crew.hooks import (
     TOOL_AUTO_APPROVE,
@@ -167,7 +175,7 @@ class Refusal:
     reports every rejection as "User denied tool execution". ``by="person"`` (an
     approver said no, or raised where the surface counts that as a no) and
     ``by="teardown"`` (the run is abandoning the request)
-    carry none and stay bare: kiro-cli's wording is then the truth, or moot.
+    carry none and steer no notice: kiro-cli's wording is then the truth, or moot.
     *rung* names the stage that refused, for the row codec; *reason* is the
     host's wording for the notice; *meta* is stage data a codec records.
     """
@@ -219,6 +227,10 @@ class Answer:
     expired: bool = False
     #: The approver answered alone, with nobody asked.
     by_host: bool = False
+    #: Why, for a *by_host* no: a ``DENY_CAUSE_*``, or "" when it named none.
+    cause: str = ""
+    #: The approver's own reason line for it, or "" for the cause's.
+    why: str = ""
     #: A person was asked and said yes; False too when the approver did not say.
     by_person: bool = False
 
@@ -280,6 +292,9 @@ class Ask:
         #: Whether a person allowed that pass on an override card, set by the
         #: pass; False when no person answered.
         self.deny_waived_by_person = False
+        #: Whether a person rejected that override card: the rule still refuses, but the
+        #: wire's reject then carries no "not the user" reason.
+        self.deny_card_rejected = False
         #: What passed a rule with no person (``"yolo"``, or ``"session"`` for an earlier
         #: yes to its kind), for the audit row.
         self.deny_answered_by: set[str] = set()
@@ -294,6 +309,9 @@ class Ask:
         #: allowed the call: run then, with no await before the allow, it re-checks
         #: what the grant rests on and keeps a session scope; False refuses the call.
         self.deny_commit: Callable[[], bool] | None = None
+        #: The teardown rung that refused the call (:meth:`Refusal.teardown`), for the
+        #: reason on the wire's reject; "" while the run goes on.
+        self.ended_by = ""
 
     @property
     def request_id(self) -> Any:
@@ -650,8 +668,13 @@ async def _ask_person(ask: Ask, policy: Policy, responder: Responder, held: list
         )
     if answer.approved:
         return await _allow(ask, policy, responder.name, "approved", "person")
-    if answer.expired:
+    if answer.expired or answer.cause == DENY_CAUSE_APPROVAL_TIMEOUT:
         return await _refuse(ask, policy, _APPROVAL_EXPIRED)
+    if answer.by_host:
+        # Nobody said no, so the row is not the one of a person's answer.
+        cause = answer.cause or DENY_CAUSE_SURFACE_POLICY
+        refusal = Refusal.host("host_declined", host_decline_why(cause), cause, {"cause": cause})
+        return await _refuse(ask, policy, refusal)
     return await _refuse(ask, policy, Refusal.person(responder.name))
 
 
@@ -702,14 +725,14 @@ async def _pass_rule(ask: Ask, policy: Policy, refusal: Refusal) -> frozenset[st
 
     async def _asked() -> _RulePass:
         others = set(ask.deny_answered_by)
-        with approval_expiry_watch() as expired:
+        with approval_expiry_watch() as causes:
             keys = await deny_pass(ask, refusal)
         by_person = ask.deny_waived_by_person and ask.deny_answered_by == others
         own.append(
             _RulePass(
                 keys,
                 by_person,
-                not keys and bool(expired),
+                not keys and DENY_CAUSE_APPROVAL_TIMEOUT in causes,
                 ask.deny_waiver_scope,
                 ask.deny_kinds,
                 ask.deny_commit,
@@ -804,8 +827,8 @@ async def bail(ask: Ask, policy: Policy, why: BailReason) -> Settled:
     """Answer *ask* for a run that abandons it: at a limit, or because the run is
     being stopped (*why* names which).
 
-    Audited and rejected bare: the run's turn ends here, so there is no continuing
-    turn for a deny notice to correct.
+    Audited and rejected with no notice: the run's turn ends here, so there is no
+    continuing turn for one to correct.
     """
     return await _refuse(ask, policy, Refusal.teardown(why))
 
@@ -904,6 +927,8 @@ async def _refuse(ask: Ask, policy: Policy, refusal: Refusal) -> Settled:
     policy.narrator.refusing(ask, refusal)
     policy.audit.refused(ask, refusal)
     notice = Notice(refusal.cause, refusal.reason) if refusal.cause is not None else None
+    if refusal.by == "teardown":
+        ask.ended_by = refusal.rung
     await ask.wire.refuse(ask, notice)
     return Settled(
         _OUTCOME_OF[refusal.by],
@@ -992,9 +1017,25 @@ class AcpWire:
         return agent_sdk.take_batch_guard_refusal(self.client, ask.request_id)
 
     async def refuse(self, ask: Ask, notice: Notice | None) -> None:
+        reject_kwargs: dict[str, str] = {}
         if notice is not None:
-            await _steer_host_deny(self.client, ask.event, notice.reason, cause=notice.cause)
-        await self.client.reject_tool(ask.request_id)
+            if not ask.deny_card_rejected:
+                reject_kwargs = host_reject_kwargs(ask.event, notice.reason, cause=notice.cause)
+            await _steer_host_deny(
+                self.client,
+                ask.event,
+                notice.reason,
+                cause=notice.cause,
+                reason_sent=bool(reject_kwargs),
+            )
+        elif ask.ended_by:
+            # No turn goes on to read a notice, but a continued session reads this result.
+            reject_kwargs = host_reject_kwargs(
+                ask.event,
+                f"the run was ending: {ask.ended_by.replace('_', ' ')}",
+                cause=DENY_CAUSE_TURN_ENDED,
+            )
+        await self.client.reject_tool(ask.request_id, **reject_kwargs)
 
 
 class HookGate:
@@ -1195,9 +1236,9 @@ class CallbackResponder:
     the callable to await with the event; the truthiness of what it returns is
     the decision, and a :class:`HostSpawnDecision` is one the host made with
     nobody asked. *attended* says whether anyone is attached. When the callable
-    raises, *on_error* (when given) is called and the request is the person's
-    rejection; without it the exception propagates, as a cancellation does, and
-    the request is left to the caller's teardown.
+    raises, *on_error* (when given) is called and the request is refused as one
+    nobody could be asked about; without it the exception propagates, as a
+    cancellation does, and the request is left to the caller's teardown.
     """
 
     def __init__(
@@ -1225,23 +1266,26 @@ class CallbackResponder:
         decision, by, cause = "rejected", "host", ""
         try:
             try:
-                with approval_expiry_watch() as expired:
+                with approval_expiry_watch() as causes:
                     answer = await approve(ask.event)
             except Exception:
                 if self._on_error is None:
                     raise
                 self._on_error()
-                return Answer(approved=False)
+                cause = DENY_CAUSE_APPROVAL_UNDELIVERABLE
+                return Answer(approved=False, by_host=True, cause=cause)
             approved = bool(answer)
-            if not approved and expired:
+            if not approved and DENY_CAUSE_APPROVAL_TIMEOUT in causes:
                 cause = DENY_CAUSE_APPROVAL_TIMEOUT
                 return Answer(approved=False, expired=True, by_host=True)
             decision = "approved" if approved else "rejected"
             if isinstance(answer, HostSpawnDecision):
                 cause = answer.cause
-            else:
+            elif approved or not causes:
                 by = ""
-            return Answer(approved=approved, by_host=by == "host")
+            else:
+                cause = causes[0]
+            return Answer(approved=approved, by_host=by == "host", cause="" if approved else cause)
         finally:
             if self._watch is not None:
                 self._watch.closed(token, decision, by, cause)
@@ -1318,6 +1362,7 @@ _SUBAGENT_REFUSALS: Mapping[str, tuple[str, str]] = MappingProxyType(
         "factory": ("", "factory_rejected"),
         "callback": ("", ""),
         "approval_expired": ("", "approval_expired"),
+        "host_declined": ("", "host_declined"),
         "approval_deferred": ("", "approval_deferred"),
         "headless": ("", "no_policy_deny_default"),
         "turn_limit": ("turn_limit", ""),
@@ -1425,6 +1470,7 @@ _TASKRUNNER_REFUSALS: Mapping[str, tuple[str, str, str]] = MappingProxyType(
         "context_overflow": ("rejected", "", "context_overflow"),
         "responder": ("rejected", "", ""),
         "approval_expired": ("rejected", "", "approval_expired"),
+        "host_declined": ("rejected", "", "host_declined"),
         "approval_deferred": ("rejected", "", "approval_deferred"),
         "headless": ("rejected", "", "headless_no_authorization"),
     }

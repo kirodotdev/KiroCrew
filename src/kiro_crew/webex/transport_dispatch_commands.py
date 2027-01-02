@@ -21,11 +21,11 @@ here; its dispatch stays in ``handle_message``.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from typing import TYPE_CHECKING
 
 from kiro_crew.history import transcript_stem
+from kiro_crew.history_listing_async import list_sessions_indexed
 from kiro_crew.llm_helpers import provider_fallback_active, provider_model_pin_refused
 from kiro_crew.messaging.commands import YOLO_PHRASING_MARKDOWN, run_yolo_command
 from kiro_crew.messaging.link import build_dm_session_key
@@ -280,7 +280,7 @@ async def _handle_sessions(self: WebexDispatcher, inbound: "WebexInbound") -> No
     try:
         rows = [
             row
-            for row in await asyncio.to_thread(self.conv_log.list_sessions_indexed)
+            for row in await list_sessions_indexed(self.conv_log)
             # The bucket itself (generation 0) or one of its generations. The
             # separator is required so a bucket cannot match a longer route
             # that merely starts with the same characters.

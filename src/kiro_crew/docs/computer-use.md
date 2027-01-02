@@ -566,6 +566,12 @@ On an X11 desktop:
 - A text field Kiro Crew cannot prove is not a password field (GTK 4 and Qt
   apps, among others) is treated as one: it is not typed into, a click on it
   by its element is refused, and the window is not captured.
+- Some controls that are on the screen can be missing from the outline: on a
+  page of a GTK 3 app that is scrolled or holds a long list, and in a browser
+  in a dialog or a bar that stays in its place while the page scrolls. The
+  outline says so, and the agent finds them in a screenshot. A password field
+  anywhere on a page that scrolls in a GTK 3 app means that the window is not
+  captured, also when the field is out of view.
 - A Flatpak app's controls cannot be read, because it reaches the
   accessibility bus through a proxy. Clicks at a point still work.
 - A scaled desktop (a scale factor above 1) is not supported yet.

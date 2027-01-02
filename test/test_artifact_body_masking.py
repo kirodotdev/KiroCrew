@@ -142,7 +142,9 @@ def test_a_failed_pass_raises_and_never_returns_the_raw_body() -> None:
 
     with pytest.raises(ValueError):
         body_masking.masked_body(text, failing)
-    # Nothing was kept, so the next call tries again.
+    # The pass settled before it raised: nothing kept, nothing left in flight.
+    assert not body_masking._CACHE and not body_masking._IN_FLIGHT
+    # So the very next read starts a new pass.
     with pytest.raises(ValueError):
         body_masking.masked_body(text, failing)
     assert len(calls) == 2

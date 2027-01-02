@@ -511,6 +511,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _ssh_to_self_union,
         _ssh_verb_basename,
         _unsubstituted,
+        _verbs_of_words,
     )
     from kiro_crew.security.argv_floor_ssh_assign import (  # noqa: F401
         _FLAT_ARG_RE,

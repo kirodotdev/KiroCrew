@@ -407,6 +407,7 @@ from conftest_resets_apps import (  # noqa: E402,F401 -- bound for pytest and im
 from conftest_resets_artifacts import _forget_artifact_creation_marks  # noqa: E402,F401
 from conftest_resets_artifacts import _forget_masked_artifact_bodies  # noqa: E402,F401
 from conftest_resets_aws_vend import _fresh_aws_vend_state  # noqa: E402,F401
+from conftest_resets_background_pools import _reset_background_pools  # noqa: E402,F401
 from conftest_resets_bot_chat import _fresh_bot_chat_app_tools_state  # noqa: E402,F401
 from conftest_resets_bot_messaging import _forget_running_bot_messaging  # noqa: E402,F401
 from conftest_resets_bot_wake import _reset_grant_wake_slots  # noqa: E402,F401
@@ -961,6 +962,9 @@ def _empty_spawned_child_attribution(_floor_monkeypatch):
         _floor_monkeypatch.setattr(module, "_retiring_adopted", {})
         _floor_monkeypatch.setattr(module, "_verified_adopted", {})
         _floor_monkeypatch.setattr(module, "_spawned_job_roots", {})
+    shared = sys.modules.get("kiro_crew.dashboard.app_backend_pass")
+    if shared is not None:
+        _floor_monkeypatch.setattr(shared, "_last", None)
 
 
 @per_test_guard

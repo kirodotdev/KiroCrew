@@ -141,8 +141,9 @@ export function OpeningSessionCover({ session, gutter = 0 }: { session: OpeningS
   return (
     <div className="absolute inset-0 z-[4] cursor-progress" data-testid="session-opening">
       <div aria-busy="true"><ChatTranscriptSkeleton /></div>
-      {/* The composer's own column, box and context row, so the box stays where it is as the session opens. */}
-      <div className="absolute left-0 bottom-0 z-[3]" style={{ right: gutter }}>
+      {/* The composer's own column, box and context row, so the box stays where it is as the session opens.
+          A phone's keyboard moves it with the composer (useKeyboardChatViewport). */}
+      <div className="absolute left-0 bottom-0 z-[3]" style={{ right: gutter }} data-keyboard-cover="">
         <div className="mx-auto w-full px-4 pb-9" style={{ maxWidth: 'var(--mc-input-width, 900px)' }}>
           <Glass radius={COMPOSER_RADIUS} className="glass-shadow">
             <OpeningMessageBox session={session} />

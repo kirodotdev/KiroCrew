@@ -258,6 +258,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/api/file-office-deck"): RouteAccess("files.office_deck.read", UNSTABLE),
     # Owner or the session itself.
     ("PUT", "/api/lessons/trigger"): RouteAccess("lessons.trigger", UNSTABLE),
+    # Strict internal path: the ``select_crew`` tool's gateway leg, called with the
+    # internal secret for an attested session (handlers/member_routing.py). It only
+    # records that session's routing decision in the member's activity log.
+    ("POST", "/api/member-routing/decision"): RouteAccess("member.routing.decision", UNSTABLE),
     # App token, owner dashboard or internal caller may read (apps/browser_sites_routes.py).
     ("GET", "/api/apps/{name}/browser-sites"): RouteAccess("apps.browser_sites.read", UNSTABLE),
     # Owner dashboard only: 403 for an app token and an internal caller.
@@ -530,6 +534,19 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ),
     ("POST", "/v1/crew/owner/questions/{question_id}/answer"): RouteAccess(
         "crew_api.questions.answer", PREVIEW
+    ),
+    # Owner gate, then the machine owner alone (crew_api_decision_cards): the cards the
+    # owner's Bots ask with, and the owner's answer to one, sent as POST /api/chat sends it.
+    # Contract test: test_crew_api_decision_cards.py.
+    ("GET", "/v1/crew/owner/decision-cards"): RouteAccess("crew_api.decision_cards.list", PREVIEW),
+    ("GET", "/v1/crew/owner/decision-cards/{card_id}"): RouteAccess(
+        "crew_api.decision_cards.read", PREVIEW
+    ),
+    ("GET", "/v1/crew/owner/decision-cards/{card_id}/pictures/{name}"): RouteAccess(
+        "crew_api.decision_cards.picture", PREVIEW
+    ),
+    ("POST", "/v1/crew/owner/decision-cards/{card_id}/answer"): RouteAccess(
+        "crew_api.decision_cards.answer", PREVIEW
     ),
     # Owner gate, then the machine owner alone (crew_api_owner_settings): a closed list of
     # gateway-wide settings, checked and saved as PATCH /api/config/kirocrew does.

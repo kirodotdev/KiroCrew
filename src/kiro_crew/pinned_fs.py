@@ -150,13 +150,15 @@ def open_in_pinned_parent(
     mode: int,
     what: str,
     refusal: type[Exception] = PinnedPathRefusal,
+    traverse_only: bool = False,
 ) -> int:
     """Open *name* under *resolved_parent* with the parent chain pinned.
 
     *name* is opened as given, so a link at the final name is refused by
-    ``O_NOFOLLOW`` in *flags*. See :func:`pin_parent` for what pinning buys.
+    ``O_NOFOLLOW`` in *flags*. See :func:`pin_parent` for what pinning buys, and for
+    *traverse_only*.
     """
-    dir_fd = pin_parent(resolved_parent, what=what, refusal=refusal)
+    dir_fd = pin_parent(resolved_parent, what=what, refusal=refusal, traverse_only=traverse_only)
     try:
         return os.open(name, flags, mode, dir_fd=dir_fd)
     finally:
@@ -168,6 +170,7 @@ def open_dir_pinned(
     *,
     what: str,
     refusal: type[Exception] = PinnedPathRefusal,
+    traverse_only: bool = False,
 ) -> int:
     """Open a DIRECTORY with its whole ancestor chain pinned, final component included.
 
@@ -180,7 +183,8 @@ def open_dir_pinned(
 
     Here the parent chain is resolved once and pinned component by component, and
     the root's own name is then opened relative to the pinned parent. Nothing in the
-    subtree is ever addressed by a path again.
+    subtree is ever addressed by a path again. *traverse_only* is :func:`pin_parent`'s,
+    for the ancestors only: the directory itself is still opened for reading.
     """
     as_given = Path(path)
     resolved_parent = os.path.realpath(as_given.parent or Path("."))
@@ -192,6 +196,7 @@ def open_dir_pinned(
             mode=0o700,
             what=what,
             refusal=refusal,
+            traverse_only=traverse_only,
         )
     except OSError as exc:
         # Same translation as `create_and_open_dir_pinned`. Without it the raw errno

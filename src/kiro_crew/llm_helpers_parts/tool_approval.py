@@ -29,8 +29,11 @@ from kiro_crew.constants import (
 )
 from kiro_crew.deny_notice import (
     DENY_CAUSE_APPROVAL_DEFERRED,
+    DENY_CAUSE_TURN_ENDED,
+    host_decline_why,
     host_reject_kwargs,
     steer_refusal_notice,
+    told_cause,
     unreadable_identity_clause,
 )
 from kiro_crew.executors import run_in_tool_gate_pool
@@ -141,23 +144,34 @@ class ToolApprovalPolicy(Enum):
 #: referenced so the event loop cannot drop them before they answer the wire.
 _orphan_rejects: set[asyncio.Task[Any]] = set()
 
+
+class _HostCauses(list[str]):
+    """The host's causes for one approver's no; *why* is the first one's own reason line."""
+
+    why = ""
+
+
 #: Open while an interactive approver is awaited (``approval_expiry_watch``). The
 #: approver answers a bare ``bool``, so its ``False`` cannot say whether a person
 #: refused or the prompt's window closed with nobody answering; the code where a
-#: window closes says so here, through ``note_approval_expired``. A list rather
+#: window closes says so here, through ``note_approval_expired``, and the code that
+#: declines with nobody asked through ``note_host_declined``. A list rather
 #: than a flag, so a wait the approver runs in a task of its own (which holds a
 #: copy of this context) still marks the same holder.
-_approval_expired: ContextVar[list[bool] | None] = ContextVar("tool_approval_expired", default=None)
+_approval_expired: ContextVar[_HostCauses | None] = ContextVar(
+    "tool_approval_expired", default=None
+)
 
 
 @contextmanager
-def approval_expiry_watch() -> Iterator[list[bool]]:
-    """Watch one approver wait: the list it yields is non-empty once the wait expired.
+def approval_expiry_watch() -> Iterator[_HostCauses]:
+    """Watch one approver wait: the list it yields holds the host's cause once the host
+    answered (``DENY_CAUSE_APPROVAL_TIMEOUT`` when the wait expired).
 
     Opened by the permission resolvers (``_resolve_permission``, and
     ``tool_permission.CallbackResponder``) around the approver they await.
     """
-    holder: list[bool] = []
+    holder = _HostCauses()
     token = _approval_expired.set(holder)
     try:
         yield holder
@@ -175,7 +189,23 @@ def note_approval_expired() -> None:
     """
     holder = _approval_expired.get()
     if holder is not None:
-        holder.append(True)
+        holder.append(DENY_CAUSE_APPROVAL_TIMEOUT)
+
+
+def note_host_declined(cause: str = "", why: str = "") -> None:
+    """Mark the approval being waited on as declined by the host for *cause*, not by a person.
+
+    No *cause* means the surface has nobody to ask. *why* is the reason line the model
+    reads, where the approver knows more than the cause says.
+
+    The counterpart of ``note_approval_expired`` for an approver that answers ``False``
+    on its own. Outside an ``approval_expiry_watch`` it does nothing.
+    """
+    holder = _approval_expired.get()
+    if holder is not None:
+        if not holder:
+            holder.why = why
+        holder.append(cause or DENY_CAUSE_SURFACE_POLICY)
 
 
 async def _steer_host_deny(
@@ -254,6 +284,9 @@ async def _steer_host_deny(
     now visible in the log. The SEL row for the decision is already written --
     every caller audits before this await.
     """
+    if cause == DENY_CAUSE_TURN_ENDED:
+        return ""  # no turn goes on to read it, and the reject must not wait for a steer
+    cause = told_cause(reason, cause)  # the redactor below drops a HostSaid's
     safe_reason, _ = redact_exfiltration_urls(reason or "")
     safe_reason, _ = redact_credentials(safe_reason)
     title = title or str(getattr(event, "title", "") or "") or "unnamed tool call"
@@ -262,7 +295,9 @@ async def _steer_host_deny(
             provider, title, safe_reason, cause=cause, reason_sent=reason_sent
         )
     except asyncio.CancelledError:
-        reject = asyncio.ensure_future(provider.reject_tool(event.request_id))
+        # No reason where the caller sends none: a person's Reject stays theirs.
+        reject_kwargs = host_reject_kwargs(event, reason, cause=cause) if reason_sent else {}
+        reject = asyncio.ensure_future(provider.reject_tool(event.request_id, **reject_kwargs))
         _orphan_rejects.add(reject)
         reject.add_done_callback(_orphan_reject_done)
         raise
@@ -770,14 +805,17 @@ async def _ask_person(
 
     async def _asked() -> Answer:
         with (
-            approval_expiry_watch() as expired,
+            approval_expiry_watch() as host_causes,
             persons_yes_watch() as by_person,
             mate_held_rules.held_call(held) if held else nullcontext(),
         ):
             approved = bool(await on_tool_approval(event))
         return Answer(
             approved=approved,
-            expired=not approved and bool(expired),
+            expired=not approved and DENY_CAUSE_APPROVAL_TIMEOUT in host_causes,
+            by_host=not approved and bool(host_causes),
+            cause=host_causes[0] if host_causes and not approved else "",
+            why=host_causes.why,
             by_person=approved and by_person(),
         )
 
@@ -1175,18 +1213,19 @@ async def _resolve_permission(
             return unconditional
         return "policy_deny"
 
-    _hit = await asyncio.to_thread(
-        tool_input_screen, event, hooks, normalized, judged_title, _denied_regexes, _waived
-    )
+    def _screen() -> tuple[str, str] | None:
+        """The screen's refusal and its mechanism. One worker reads both: each judges the
+        whole command, which takes long for a long one, and the loop serves every chat."""
+        hit = tool_input_screen(event, hooks, normalized, judged_title, _denied_regexes, _waived)
+        if hit is None:
+            return None
+        kind, reason, matched, tier = hit
+        return reason, _regex_deny_mechanism(matched, tier) if kind == "regex" else tier
+
+    _hit = await asyncio.to_thread(_screen)
     if _hit is not None:
-        _kind, _reason, _matched, _tier = _hit
-        _log(
-            "denied",
-            error=_reason,
-            metadata={
-                "mechanism": (_regex_deny_mechanism(_matched, _tier) if _kind == "regex" else _tier)
-            },
-        )
+        _reason, _mechanism = _hit
+        _log("denied", error=_reason, metadata={"mechanism": _mechanism})
         reject_kwargs = host_reject_kwargs(event, _reason, cause=DENY_CAUSE_POLICY)
         await _steer_host_deny(
             provider, event, _reason, cause=DENY_CAUSE_POLICY, reason_sent=bool(reject_kwargs)
@@ -1563,6 +1602,22 @@ async def _resolve_permission(
                 event,
                 _why,
                 cause=DENY_CAUSE_APPROVAL_TIMEOUT,
+                reason_sent=bool(reject_kwargs),
+            )
+            await provider.reject_tool(event.request_id, **reject_kwargs)
+            return False
+
+        if answer.by_host:
+            # The approver declined for the host: nobody said no.
+            _cause = answer.cause or DENY_CAUSE_SURFACE_POLICY
+            _log("rejected", metadata={"reason": "host_declined", "cause": _cause})
+            _why = answer.why or host_decline_why(_cause)
+            reject_kwargs = host_reject_kwargs(event, _why, cause=_cause)
+            await _steer_host_deny(
+                provider,
+                event,
+                _why,
+                cause=DENY_CAUSE_SURFACE_POLICY if not answer.cause else answer.cause,
                 reason_sent=bool(reject_kwargs),
             )
             await provider.reject_tool(event.request_id, **reject_kwargs)

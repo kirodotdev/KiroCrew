@@ -339,10 +339,26 @@ def test_concurrent_identical_listings_scan_once(tmp_path: Path, monkeypatch, fa
                 gate["timed_out"] = True
         return counting_scandir(path)
 
-    monkeypatch.setattr(ConversationLog, join_point, entering_list_sessions)
-    monkeypatch.setattr(os, "scandir", holding_scandir)
-
+    from kiro_crew.dashboard.handlers.sessions_parts import history_reads
     from kiro_crew.dashboard.handlers.sessions_parts.history_reads import api_sessions
+
+    async_entry = getattr(history_reads, "list_sessions_indexed", None)
+    if async_entry is None:
+        monkeypatch.setattr(ConversationLog, join_point, entering_list_sessions)
+    else:
+        # The handler awaits one single-flight entry (``history_listing_async``) that
+        # runs the method on its own pool, so only the first request and one the rest
+        # joined reach the method. The requests are counted where they enter the entry.
+        async def entering_async_entry(log: Any) -> Any:
+            with lock:
+                gate["entered"] += 1
+                if gate["entered"] >= requests:
+                    all_entered.set()
+            return await async_entry(log)
+
+        join_point = "history_listing_async.list_sessions_indexed"
+        monkeypatch.setattr(history_reads, "list_sessions_indexed", entering_async_entry)
+    monkeypatch.setattr(os, "scandir", holding_scandir)
 
     app = _app(log)
 

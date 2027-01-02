@@ -90,11 +90,19 @@ def _keep(key: _Key, masked: str) -> None:
         _CACHED_CHARS -= len(old)
 
 
-def _settle(key: _Key, fut: Future[str]) -> None:
+def _mask_and_settle(key: _Key, text: str, mask_here: Passes) -> str:
+    """The pass itself. It settles the cache before its future wakes a waiter, so a
+    caller that reads next finds the kept text, or, after a failure, starts a new pass."""
+    try:
+        masked = mask_here(text, token_param_prefixes=key[1])
+    except BaseException:
+        with _LOCK:
+            _IN_FLIGHT.pop(key, None)
+        raise
     with _LOCK:
         _IN_FLIGHT.pop(key, None)
-        if fut.exception() is None:
-            _keep(key, fut.result())
+        _keep(key, masked)
+    return masked
 
 
 def masked_body(text: str, mask_here: Passes) -> str:
@@ -115,9 +123,8 @@ def masked_body(text: str, mask_here: Passes) -> str:
             return hit
         fut = _IN_FLIGHT.get(key)
         if fut is None:
-            fut = _POOL.submit(mask_here, text, token_param_prefixes=prefixes)
+            fut = _POOL.submit(_mask_and_settle, key, text, mask_here)
             _IN_FLIGHT[key] = fut
-            fut.add_done_callback(lambda done: _settle(key, done))
     return fut.result()
 
 
