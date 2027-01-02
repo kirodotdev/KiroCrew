@@ -17,7 +17,13 @@ import pytest
 from chat_runner_coverage_helpers import _async_iter, _complete, _drive, _runner_state, _slot
 from kas_workflow_helpers import driven
 
-from kiro_crew.acp.types import EVENT_COMPACTION_STATUS, EVENT_TEXT_CHUNK
+from kiro_crew.acp.types import (
+    EVENT_COMPACTION_STATUS,
+    EVENT_COMPLETE,
+    EVENT_TEXT_CHUNK,
+    EVENT_TOOL_CALL,
+    STOP_REASON_CANCELLED,
+)
 from kiro_crew.hooks import HOOK_EVENT_USER_PROMPT_SUBMIT
 from kiro_crew.kas_workflows import router as router_mod
 from kiro_crew.kas_workflows.router import KasWorkflowRouter
@@ -82,6 +88,25 @@ async def test_an_observe_turn_streams_the_engines_turn_and_sends_no_prompt(tmp_
     # Not a prompt the person submitted: no UserPromptSubmit hook ran for it.
     fired = [c.args[0] for c in state._hook_store.fire.await_args_list if c.args]
     assert HOOK_EVENT_USER_PROMPT_SUBMIT not in fired
+
+
+@pytest.mark.asyncio
+async def test_an_observe_turn_the_engine_cancels_is_not_continued(tmp_path, router):
+    """It sent no prompt, so a continuation would be a request nobody made."""
+    state, client = _runner_state(tmp_path)
+    state.sessions.get_or_create.return_value = (client, False, False)
+    state.sessions.get_provider = MagicMock(return_value=client)
+    _kas_client(client)
+    observed = [
+        LLMEvent(kind=EVENT_TOOL_CALL, tool_call_id="t1", title="read"),
+        LLMEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_CANCELLED, engine_cancelled=True),
+    ]
+    calls = _scripted(client, observed)
+    slot = _slot()
+    message = router.prepare_observe(slot.key, "investigate", "completed", "acp-parent")
+    await _drive(state, slot, message)
+    assert calls == {"observe": 1, "stream": 0}
+    assert _texts(slot, "notice") == []
 
 
 _ENDED = {"status": "completed", "workflowName": "investigate", "parentSessionId": "acp-parent"}

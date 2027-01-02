@@ -10,8 +10,8 @@ Each function here whose first parameter is ``self`` is an ``AcpSessionHandle`` 
 class binds it by name, so it reads and writes the session's own state on the instance,
 and a patch of the method on the class or on an instance reaches every caller.
 
-Instance fields written: ``_audit_tasks``, ``_host_refusals_dropped``, ``_permission_gate_events``,
-``_permission_options``, ``_permission_state_issue``.
+Instance fields written: ``_audit_tasks``, ``_cancel_doubt``, ``_host_refusals_dropped``,
+``_permission_gate_events``, ``_permission_options``, ``_permission_state_issue``.
 
 Instance fields read: ``_bound_cwd``, ``_config_options``, ``_runtime``,
 ``_session_id``, ``_session_key``,
@@ -352,6 +352,7 @@ async def reject_tool(self: AcpSessionHandle, request_id: str | int, reason: str
     # Answered (see approve_tool) — a rejection ends the human wait too.
     self._end_human_wait()
     self._note_steering_denial()
+    self._cancel_doubt = True  # codex and kiro-cli can end the turn on a refusal
     reject_id = recorded.get("reject") if recorded else None
     if reject_id:
         response: dict[str, Any] = {"outcome": {"outcome": OUTCOME_SELECTED, "optionId": reject_id}}

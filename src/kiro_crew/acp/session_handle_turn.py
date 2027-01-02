@@ -8,23 +8,24 @@ class binds it by name, so it reads and writes the session's own state on the in
 and a patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_abandoned_prompt_id``, ``_announced_subagent_roster``,
-``_approved_shell_calls``,
-``_awaiting_permission``, ``_between_turn_credits``, ``_cancel_ts``, ``_cancel_unacked``,
-``_cancelled``, ``_codex_bare_failure``, ``_compaction_terminal_seen``, ``_counted_tool_call_ids``, ``_first_event_due_since``, ``_goose_active_run_id``,
-``_goose_steers``, ``_held_steers_unanswered``, ``_host_refusals_dropped``, ``_input_wait_emitted``,
-``_kas_compact_turn``, ``_kas_prompt_row``, ``_kas_subagent_roster``, ``_last_stop_reason``,
-``_legacy_subagent_tool_ids``, ``_mcp_sign_in_ask``, ``_mcp_sign_in_asked``,
-``_native_child_finished``, ``_native_child_overflow``, ``_native_child_sids``,
-``_native_child_subjects``, ``_native_child_titles``, ``_native_child_tool_call_ids``, ``_parked_since``, ``_parked_total``, ``_pending_reject_notices``,
-``_permission_gate_events``, ``_permission_options``, ``_prompt_starts``,
-``_prompt_written``, ``_skill_reads``, ``_stale_eligible``, ``_stale_probe``,
-``_status_rejected``, ``_steers_accepted``, ``_steers_proven``,
-``_tool_call_cache_overflow``, ``_tool_call_diff_path``,
+``_approved_shell_calls``, ``_awaiting_permission``, ``_between_turn_credits``, ``_cancel_ts``,
+``_cancel_unacked``, ``_cancelled``, ``_codex_bare_failure``, ``_compaction_terminal_seen``,
+``_counted_tool_call_ids``, ``_first_event_due_since``, ``_goose_active_run_id``,
+``_goose_steers``, ``_held_steers_unanswered``, ``_host_refusals_dropped``,
+``_input_wait_emitted``, ``_kas_compact_turn``, ``_kas_prompt_row``, ``_kas_subagent_roster``,
+``_last_stop_reason``, ``_legacy_subagent_tool_ids``, ``_mcp_sign_in_ask``,
+``_mcp_sign_in_asked``, ``_native_child_finished``, ``_native_child_overflow``,
+``_native_child_sids``, ``_native_child_subjects``, ``_native_child_titles``,
+``_native_child_tool_call_ids``, ``_parked_since``, ``_parked_total``,
+``_pending_reject_notices``, ``_permission_gate_events``, ``_permission_options``,
+``_prompt_starts``, ``_prompt_written``, ``_skill_reads``, ``_stale_eligible``,
+``_stale_probe``, ``_status_rejected``, ``_steers_accepted``, ``_steers_proven``,
+``_stray_cancel``, ``_tool_call_cache_overflow``, ``_tool_call_diff_path``,
 ``_tool_call_harness_tool_name``, ``_tool_call_identity_unreadable``,
 ``_tool_call_input_redacted``, ``_tool_call_inputs``, ``_tool_call_is_shell``,
 ``_tool_call_kind``, ``_tool_call_mcp_server``, ``_tool_call_raw_params``,
-``_tool_call_tool_name``, ``_tool_dispatched``, ``_tool_output_seen``,
-``_tool_tracker``, ``_turn_done``, ``_turn_steering_denied``, ``_working_logged_ts``, ``_working_seen_ts``,
+``_tool_call_tool_name``, ``_tool_dispatched``, ``_tool_output_seen``, ``_tool_tracker``,
+``_turn_done``, ``_turn_steering_denied``, ``_working_logged_ts``, ``_working_seen_ts``,
 ``holds_engine_state``, ``last_compaction_transient``, ``last_infra_error``,
 ``last_prompt_stats``, ``prompts_written``, ``undelivered_host_refusals``.
 
@@ -136,6 +137,7 @@ from kiro_crew.acp.types import (
     JsonRpcMessage,
     claude_steer_runs,
 )
+from kiro_crew.acp.types_stop import open_cancel_doubt
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR
 from kiro_crew.computer_use.live_source import PromptStart
 from kiro_crew.context_assembly.mcp_servers import sign_in_started_block
@@ -1072,6 +1074,8 @@ async def _run_turn(
                 elif stale.error is not None:
                     _stale_terminals += 1
 
+    # After the drain: what it just answered was asked before this turn.
+    open_cancel_doubt(self)
     # The held cloud replays now go to the dispatch loop, which answers them on
     # the normal approval path; the next drain must not keep them again.
     if _cloud_kept:
@@ -1603,6 +1607,7 @@ async def _close_abandoned_turn(self: AcpSessionHandle, *, bill: bool = False) -
             if kiro is not None and kiro.get(kas_wire.FIELD_KIND) == kas_wire.KIND_TURN_COMPLETION:
                 self._apply_kas_turn_completion(kiro)
 
+    self._stray_cancel = True  # it can still reach the next turn
     await self._runtime.send_notification(METHOD_CANCEL, {"sessionId": self._session_id})
     try:
         answer = await self._wait_for_response(

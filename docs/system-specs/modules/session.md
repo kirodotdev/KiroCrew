@@ -2351,6 +2351,24 @@ the account the newest caller read.
   boundaries: steer cut, compaction, clear, agent switch) is load-bearing for the
   promise-only guard.
 
+  **A turn the engine cancelled by itself is one of these.** A turn that did work
+  and came back `cancelled` takes this branch only when nothing stopped it
+  (`turn_settle._cancelled_unasked`): no Stop on any surface, no message that took
+  the turn over, no close, restart or replaced session, and no cancel or process end
+  Kiro Crew sent (`AcpEvent.engine_cancelled` False, see "stopReason Parsing" in
+  acp-client.md). It shows the same notice and continues once, never more, whatever
+  `session.empty_response_max_continues` allows: that one continuation spends the
+  whole episode and is marked on its queue entry. No other automatic prompt follows
+  it: the recoveries of a turn that ended by itself ask `cancel_continued`, those of an
+  error or a refusal ask `ends_on_error`. Only a Stop hook the person set up can still
+  ask for more, within its own cap. An edited entry or a different turn does not inherit the mark.
+  It continues only when the transport
+  knows the engine ended it (`engine_cancelled` True) and the harness keeps a cancelled
+  turn in its conversation (`keeps_history_on_cancel`). Otherwise it shows the give-up
+  notice and sends nothing. A cancelled turn that did no work, or whose last segment is
+  a reply, stays silent, and so does an observe turn, which sent no prompt
+  (`test_engine_cancelled_turn.py`).
+
   **A terminal directive is not an empty turn.** One directive is a turn's
   intended last act (`session_directive_apply.TERMINAL_DIRECTIVES`): a
   `nothing_to_do` quiet end, the sanctioned way for a turn that ran tools

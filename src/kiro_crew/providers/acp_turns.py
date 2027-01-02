@@ -65,6 +65,7 @@ def _to_llm_event(e: Any) -> LLMEvent:
         stop_reason=e.stop_reason,
         # What the engine itself said and offered, for the owner's Crew API.
         engine_stop_reason=e.engine_stop_reason,
+        engine_cancelled=e.engine_cancelled,
         engine_options=e.engine_options,
         tool_facts=e.tool_facts,
         refusal=e.refusal,

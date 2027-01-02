@@ -9,8 +9,9 @@ binds it by name, so it reads and writes the runtime's own state on the instance
 of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_bound_workspace_fd``, ``_child_pids``, ``_descendant_rescan_task``,
-``_private_state_dir``, ``_process``, ``_process_instance``, ``_process_tree_confirmed_dead``,
-``_scope_unit``, ``_start_tree_scans``, ``_spawn_work_dir``, ``_unreaped_pids``, ``_windows_cleanup_receipt``.
+``_killed``, ``_private_state_dir``, ``_process``, ``_process_instance``,
+``_process_tree_confirmed_dead``, ``_scope_unit``, ``_spawn_work_dir``, ``_start_tree_scans``,
+``_unreaped_pids``, ``_windows_cleanup_receipt``.
 
 Instance fields read: ``_KILL_TREE_WAIT_SECS``, ``_close_remote_workspace``, ``_descendant_scan_lock``,
 ``_exit_watch_task``, ``_held_logs``, ``_native_skill_projection``, ``_pid``, ``_reader_task``,
@@ -818,6 +819,7 @@ async def kill(self: AcpRuntime, *, expected: bool = False, reason: str = "") ->
     """
     if not authorize_runtime_kill(self, reason=reason or "runtime kill", caller="AcpRuntime.kill"):
         return
+    self._killed = True
     # A kill with no process left keeps the verdict the kill that reaped it wrote:
     # resetting it here would read a tree confirmed dead earlier as unconfirmed.
     if self._process is not None:

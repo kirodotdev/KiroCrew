@@ -793,6 +793,8 @@ class AcpRuntime:
         self._entitlement_probe_attempt_at = 0.0
         self._entitlement_probe_result: list[dict[str, str]] = []
         self._dead = False
+        # ``kill`` was admitted: what the engine still answers, it answers to that.
+        self._killed = False
         # Set only after kill confirms the root exited and no tracked
         # descendant survived. Consumers use it to decide whether a work
         # directory is safe to reclaim.

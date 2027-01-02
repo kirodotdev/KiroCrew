@@ -12,7 +12,7 @@ of the method on the class or on an instance reaches every caller.
 Instance fields written: ``_dead``, ``_death_expected``, ``_death_label``,
 ``_death_reason``, ``_death_summary``, ``_death_tail``, ``_private_state_dir``,
 ``_process_tree_confirmed_dead``, ``_kas_extract_broken_message``, ``_kas_extract_server_path``,
-``_launcher_transient_refusal``, ``_saw_auth_failure``, ``_saw_delegate_launch_failure``,
+``_killed``, ``_launcher_transient_refusal``, ``_saw_auth_failure``, ``_saw_delegate_launch_failure``,
 ``_saw_kas_engine_refusal``, ``_saw_sandbox_init_failure``, ``_scratch_dir``, ``_spawn_steps``,
 ``_stall_turn_sessions``, ``_stderr_lines``, ``_stdin_stall_death``, ``chat_joinable``.
 
@@ -435,6 +435,7 @@ async def _revive_after_failed_start(self: AcpRuntime) -> bool:
     self._scratch_dir = None
     self._private_state_dir = None
     self._dead = False
+    self._killed = False
     self._process_tree_confirmed_dead = False
     self._death_summary = None
     self._death_reason = ""

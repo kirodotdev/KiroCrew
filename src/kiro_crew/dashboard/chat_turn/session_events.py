@@ -46,6 +46,7 @@ if TYPE_CHECKING:
         _drop_background_summary,
     )
     from kiro_crew.dashboard.chat_turn.deny_chokepoints import _steer_repeat_loop_notice
+    from kiro_crew.dashboard.chat_turn.recovery import _answer_text_only
     from kiro_crew.dashboard.chat_turn.segment_flush import (
         _TOOL_GROUP_ROLES,
         _cleared_segment_text,
@@ -146,6 +147,8 @@ async def _on_compaction_status(turn: _ChatTurn, event) -> None:
         _flush_text_stream(turn)
         answered = turn._answer_before_notice
         turn._answer_before_notice = False
+        if _answer_text_only(turn.assistant_text, turn._compaction_notice_chunks).strip():
+            turn._compaction_flushed_reply = True
         _flush_segment(state, slot, turn.assistant_text, broadcast=False, answered=answered)
         turn.assistant_text = ""
         turn._deferred_cut_text = ""

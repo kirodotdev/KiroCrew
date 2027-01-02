@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.dashboard import turn_credit_cap
 from kiro_crew.dashboard.chat_utils import (
     _ACTIVITY_NO_REPLY_CONTINUE_MSG,
     _COMPACTION_CONTINUE_MSG,
@@ -54,6 +55,7 @@ if TYPE_CHECKING:
         SYNTHETIC_RECOVERY_KIND,
         ReplayFamily,
         _ChatSlot,
+        capabilities_of,
         effective_session_key,
         logger,
         read_context_tokens,
@@ -90,6 +92,7 @@ if TYPE_CHECKING:
         _report_consumed,
     )
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
+    from kiro_crew.dashboard.chat_turn.turn_marker import _gateway_shutdown_requested
     from kiro_crew.dashboard.chat_turn.turn_reply_seams import _flush_text_stream
 
 
@@ -397,6 +400,61 @@ def _mark_quiet_end_settled(turn: _ChatTurn) -> None:
     slot._dirty = True
 
 
+def _cancelled_unasked(turn: _ChatTurn) -> bool:
+    """Whether a turn that did work came back ``cancelled`` with no stop behind it.
+
+    A Stop on any surface, a close, a restart and every other end Kiro Crew makes answer
+    False, and the turn stays silent: each moves the Stop count, fences the chat, takes
+    the session from the turn, or sends the cancel itself (``engine_cancelled`` False).
+    True says only that a reply is owed. The empty-response ladder continues the turn when
+    the engine is known to have ended it, and only shows the notice when it is not.
+    """
+    slot = turn.slot
+    state = turn.state
+    return (
+        turn._stop_reason == STOP_REASON_CANCELLED
+        and turn._engine_cancelled is not False
+        and not turn._terminal_synthetic
+        # An observe turn sent no prompt, so there is no request to continue.
+        and not turn._kas_observe
+        # A continuation that did nothing still follows work: its notice said "continuing".
+        and (
+            turn._turn_flushed_visible_text
+            or turn._turn_tool_calls > 0
+            or turn._turn_thought
+            or slot._empty_episode_productive
+            or turn_credit_cap.cancel_continued(turn)
+        )
+        and not _stop_pressed(turn)
+        and not slot.is_closing
+        and state._slots.get(slot.key) is slot
+        and not _gateway_shutdown_requested(state)
+        and state.sessions.get_provider(turn.session_key) is turn.client
+    )
+
+
+def _cancel_answered(turn: _ChatTurn, answer_text: str) -> bool:
+    """Whether a cancelled turn, or its one continuation, replied around a compaction: the
+    reply was saved as the compaction ended, or is still in the segment it began in."""
+    return (
+        turn._stop_reason == STOP_REASON_CANCELLED or turn_credit_cap.cancel_continued(turn)
+    ) and (turn._compaction_flushed_reply or bool(answer_text.strip()))
+
+
+def _may_continue_cancelled(turn: _ChatTurn) -> bool:
+    """Whether a cancelled turn may be continued: the engine ended it, and its harness
+    keeps a cancelled turn, so the next prompt still knows the request and the work."""
+    return turn._engine_cancelled is True and capabilities_of(turn.client).keeps_history_on_cancel
+
+
+def _continue_limit(turn: _ChatTurn) -> int:
+    """How many continuations the episode may have: one after a cancel, because the engine
+    can cancel again."""
+    if turn_credit_cap.cancel_continued(turn):
+        return 0
+    return 1 if turn._stop_reason == STOP_REASON_CANCELLED else _empty_max_auto_continues()
+
+
 def _settle_provider_budget_banner(turn: _ChatTurn) -> None:
     """The banner-only turn's recovery: one continuation, then a notice.
 
@@ -433,6 +491,7 @@ def _settle_provider_budget_banner(turn: _ChatTurn) -> None:
         and not _has_user_queued_followup(slot)
         and not person_pending_steers(slot)
         and not slot._posttoken_retry_used
+        and not turn_credit_cap.cancel_continued(turn)
     )
     if _can_recover_budget_banner:
         slot._last_stop_reason = _STOP_REASON_PROVIDER_BUDGET_ARTIFACT
@@ -782,7 +841,10 @@ async def _turn_settle_answer(turn: _ChatTurn) -> None:
         stop_reason=_stop_reason,
         end_turn_reason=STOP_REASON_END_TURN,
         prompt_depth=_prompt_depth,
-        taken=turn._kas_observe or _capacity_retry_owed(turn) or not _keeps_its_conversation(turn),
+        taken=turn._kas_observe
+        or _capacity_retry_owed(turn)
+        or not _keeps_its_conversation(turn)
+        or turn_credit_cap.cancel_continued(turn),
         compaction_continue_retries=slot._compaction_continue_retries,
         is_cancelled=(_stop_reason == STOP_REASON_CANCELLED),
         refusal_reasons=_open_refusals,
@@ -864,11 +926,22 @@ async def _turn_settle_answer(turn: _ChatTurn) -> None:
                 },
             )
     elif (
-        _stop_reason != STOP_REASON_CANCELLED
+        (_stop_reason != STOP_REASON_CANCELLED or _cancelled_unasked(turn))
+        and not _cancel_answered(turn, _answer_text)
         # A turn cut at the request cap gets its own card in
         # _turn_ending_chain; an automatic continue would spend another cap.
         and _stop_reason != STOP_REASON_MAX_TURN_REQUESTS
-        and not turn._produced_visible_output
+        and (
+            not turn._produced_visible_output
+            # A compaction's card is not a reply. The continuation above takes an
+            # ``end_turn`` only, and not the one turn a cancelled turn is owed.
+            or (
+                (_stop_reason == STOP_REASON_CANCELLED or turn_credit_cap.cancel_continued(turn))
+                and turn.saw_compaction
+                and first_word != "/compact"
+                and not _continuation_answer_text.strip()
+            )
+        )
         and not turn._terminal_directive_applied
         and not _open_refusals
     ):
@@ -918,7 +991,9 @@ async def _turn_settle_answer(turn: _ChatTurn) -> None:
         # PR) and re-derives an answer the user has already read. A productive
         # turn skips to the continuation rung, which tells the model the work
         # above already happened.
-        _may_replay_verbatim = not _empty_activity.productive
+        _may_replay_verbatim = (
+            not _empty_activity.productive and not turn_credit_cap.cancel_continued(turn)
+        )
         if _prompt_depth == 0 and slot._empty_response_retries < 1 and _may_replay_verbatim:
             _empty_rung = EMPTY_RUNG_REPLAY
             # Seamless self-heal: silently re-queue on the first empty
@@ -951,7 +1026,8 @@ async def _turn_settle_answer(turn: _ChatTurn) -> None:
             _empty_rung = EMPTY_RUNG_CAPACITY_RETRY
         elif (
             _prompt_depth == 0
-            and slot._empty_response_retries < 1 + _empty_max_auto_continues()
+            and max(slot._empty_response_retries - 1, 0) < _continue_limit(turn)
+            and (_stop_reason != STOP_REASON_CANCELLED or _may_continue_cancelled(turn))
             # The user-intent gates of every continuation: a Stop on any surface, or
             # words the user already sent, win over a prompt the runner writes.
             and not _should_suppress_requeue(slot)
@@ -982,7 +1058,7 @@ async def _turn_settle_answer(turn: _ChatTurn) -> None:
             # left at 1 would run `_EMPTY_AUTO_CONTINUE_MSG` next,
             # contradicting both the notice ("continuing once") and the
             # side-effect boundary this branch protects.
-            _max_continues = _empty_max_auto_continues()
+            _max_continues = _continue_limit(turn)
             if _empty_activity.productive:
                 slot._empty_response_retries = max(slot._empty_response_retries + 1, 2)
                 # This turn's tools landed; later turns of the episode must know.
@@ -1061,6 +1137,8 @@ async def _turn_settle_answer(turn: _ChatTurn) -> None:
                 kind=SYNTHETIC_RECOVERY_KIND,
                 payload=RecoveryPayload.CONTINUATION,
             )
+            if _stop_reason == STOP_REASON_CANCELLED:
+                turn_credit_cap.mark_cancel_continuation(turn, _continue_qid)
             _arm_no_reply_continuation(turn, _continue_qid)
             _retrying_empty = True
             turn._retrying_empty = _retrying_empty
@@ -1086,7 +1164,11 @@ async def _turn_settle_answer(turn: _ChatTurn) -> None:
             # recovery was attempted. The sentences are the channel driver's
             # empty-turn verdict too (``messaging.empty_turn_copy``), so a
             # channel thread mirrored into this transcript reads one story.
-            if _empty_activity.productive or slot._empty_episode_productive:
+            if (
+                _empty_activity.productive
+                or slot._empty_episode_productive
+                or turn_credit_cap.cancel_continued(turn)
+            ):
                 _empty_msg = EMPTY_TURN_NOTICE_AFTER_WORK
                 _empty_notice = gn.GATEWAY_NOTICE_EMPTY_TURN_AFTER_WORK
             elif slot._empty_response_retries > 0:
