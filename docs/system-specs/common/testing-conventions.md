@@ -5259,6 +5259,10 @@ More shapes this class hides, all Windows-only and all green on every Linux run:
   turns and is not about durability stubs the sync
   (`monkeypatch.setattr(os, "fsync", lambda _fd: None)`, as `desk` in
   `test/webhook_connection_helpers.py` does). A longer timeout only moves the ceiling.
+  A test or module asks for the same stub with `usefixtures("no_disk_sync")`
+  (`test/conftest_opt_in.py`). To find such waits, price every fsync at 1 s: on 8 cores,
+  22 of 39 tests with a wait of at most 1 s per fsync it spans failed that way and all 39
+  passed unpriced; with their syncs stubbed, 39 of 39 passed priced.
 - **With Defender on, repeated opens of a growing file can dominate test setup, so set
   up big files in one write.** `test_crew_api_chat_list_events.py::test_a_first_start_with_many_chats_keeps_a_recent_cursor_and_happens_once`
   filled an event stream to near 8 MiB with some 35,000 announces; each one opens the
