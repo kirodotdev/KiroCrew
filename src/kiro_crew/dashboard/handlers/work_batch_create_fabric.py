@@ -220,11 +220,11 @@ async def _create_under_board(
     note = board / batch.BATCH_DIR / f"{batch_id}{NOTE_SUFFIX}"
     rows = [row for row, _spec in asked]
     held: dict[str, Any] = {}
-    others: list[str] = []
+    others: list[bool] = []
     wake_ref = await wake_lineage.turn_wake(state, routes._worker_slot(state, key), key)
 
     def begin(live: Any) -> dict[str, Any]:
-        others.extend(_end_others(key, board, live))
+        others.append(_end_others(key, board, live))
         for row, item_id in zip(rows, _mint(key, len(rows))):
             row.item_id = item_id
         # The plan first: a note without one would create items that have no seed.
@@ -248,7 +248,8 @@ async def _create_under_board(
             if not row.wrote and row.refused is None:
                 row.refuse(failed)
     await asyncio.to_thread(_end, key, note, held, rows)
-    await work_unrecorded_fabric.record(state, key, OPERATION, others, ("create",))
+    if any(others):
+        await work_unrecorded_fabric.finish_settle(state, key)
 
 
 async def resume(state: DashboardState) -> None:
@@ -295,10 +296,10 @@ async def _finish_under_board(state: DashboardState, key: str, note: Path) -> li
     if read is None:
         return []
     held, rows = read
-    # First, as they were made first. One that is not recorded now goes into the log whole
-    # with its next entry.
-    there = _there(held, rows)
-    await work_unrecorded_fabric.record(state, key, OPERATION, there, ("create",))
+    # First, as they were made first. They are named on their own: the batch's note goes,
+    # whether or not the log takes them now.
+    await asyncio.to_thread(_name_there, key, held, rows)
+    await work_unrecorded_fabric.finish_settle(state, key)
 
     def begin(_live: Any) -> dict[str, Any]:
         # Read again under the file lock: a second gateway on this store may have made them.
@@ -462,28 +463,30 @@ def _write_header(key: str, live: Any) -> None:
     work_ledger._write_record(path, live.to_stored_dict())
 
 
-def _there(held: dict[str, Any], rows: list[WriteRow]) -> list[str]:
-    """The items of note *held* the board holds, *rows* being those it lacks, in the order
-    they were made."""
-    return sorted(held["items"].keys() - {row.item_id for row in rows})
+def _name_there(key: str, held: dict[str, Any], rows: list[WriteRow]) -> bool:
+    """Name the items of note *held* the board holds, *rows* being those it lacks, as ones
+    the log may lack; whether there are any. BLOCKING. In the order they were made."""
+    there = sorted(held["items"].keys() - {row.item_id for row in rows})
+    board_notes_fabric.add(key, board_notes_fabric.SETTLES, there)
+    return bool(there)
 
 
-def _end_others(key: str, board: Path, live: Any) -> list[str]:
-    """End every batch a stop cut short that no start pass has finished. BLOCKING. Returns
-    the items of theirs that are there, which the log may lack.
+def _end_others(key: str, board: Path, live: Any) -> bool:
+    """End every batch a stop cut short that no start pass has finished. BLOCKING. Whether
+    any item of theirs is there, which the log may lack.
 
     The conductor makes this call from its board as it is: what such a batch lacks it sends
     again itself, if at all, so creating it later as well would have the work done twice.
     The items that are none come off the count of header *live*, which the caller writes.
     """
-    there: list[str] = []
+    there = False
     for note in _notes(board):
         read = _read_note(key, note)
         if read is not None:
             held, rows = read
             if _counted(live, held):
                 live.created_total -= len(rows)
-            there += _there(held, rows)
+            there |= _name_there(key, held, rows)
             _drop(note)
     return there
 

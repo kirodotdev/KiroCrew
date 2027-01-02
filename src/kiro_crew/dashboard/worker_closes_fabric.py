@@ -199,7 +199,7 @@ async def _run(state: Any, closes: _Closes, key: str, item: Any) -> None:
     if not board:
         del closes.owed[key]
     # Named no more: a person may open it again from History, and a start would close it.
-    await asyncio.to_thread(board_notes_fabric.strike, key, CLOSES, item.item_id)
+    await asyncio.to_thread(board_notes_fabric.strike, key, CLOSES, (item.item_id,))
 
 
 def _ended(key: str, item: Any, code: str) -> None:

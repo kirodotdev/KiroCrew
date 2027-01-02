@@ -397,6 +397,16 @@ async def test_a_row_the_route_would_refuse_alone_is_refused_alone(groups):
 
 
 @pytest.mark.asyncio
+async def test_a_settle_that_names_an_item_twice_is_refused_whole(groups):
+    """Taking back what the log refused would put the first of its verdicts on the board."""
+    ids = await _done_board(2)
+    before = [(_item(i).to_dict(), _events(i)) for i in ids]
+    status, body = await _settle([_row(ids[0], "pending"), _row(ids[1]), _row(ids[0], "fail")])
+    assert (status, body["code"], body["field"]) == (400, "invalid_value", "item_id")
+    assert [(_item(i).to_dict(), _events(i)) for i in ids] == before and groups == []
+
+
+@pytest.mark.asyncio
 async def test_a_close_refused_after_its_verdict_leaves_the_verdict(groups, monkeypatch):
     """What came between the two writes of one row is the worker's word, so the item stays
     open, and the log holds the one write that landed."""

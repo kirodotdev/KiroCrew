@@ -436,8 +436,9 @@ async def _settle_under_board(
     await wake_lineage.turn_wake(state, routes._worker_slot(state, key), key)
     await asyncio.to_thread(_settle_store, key, rulings, close_workers)
     await record_rows(state, key, unit, _SETTLE, rulings)
-    if whole:  # else the file still names what an earlier one left out
-        await asyncio.to_thread(board_notes_fabric.keep, key, board_notes_fabric.SETTLES, ())
+    if whole:  # else an item of this one may be one that an earlier one left out
+        named = [ruling.item_id for ruling in rulings]
+        await asyncio.to_thread(board_notes_fabric.strike, key, board_notes_fabric.SETTLES, named)
     payload: dict[str, Any] = {
         "ok": True,
         "action": "settle",
@@ -471,6 +472,11 @@ async def record_settle(request: web.Request, key: str, body: dict[str, Any]) ->
     if not isinstance(rows, list) or not rows or not all(isinstance(r, dict) for r in rows):
         return routes._refuse_400(
             work_ledger.CODE_INVALID_VALUE, "settle needs a list of items", "items"
+        )
+    named = [row["item_id"] for row in rows if isinstance(row.get("item_id"), str)]
+    if len(set(named)) < len(named):  # an undo would put its first verdict back
+        return routes._refuse_400(
+            work_ledger.CODE_INVALID_VALUE, "settle names an item twice", "item_id"
         )
     state: DashboardState = request.app["state"]
     unit, refusal = routes._acting_unit(state, key, _SETTLE, "settle")

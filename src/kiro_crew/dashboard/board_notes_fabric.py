@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 
 work_ledger = routes.work_ledger
 
-#: The items a settle is writing.
+#: The items a settle is writing, and those a batch a stop cut short had written.
 SETTLES = "settles.log"
 
 #: The accepted items whose workers' chats are not closed yet.
@@ -82,10 +82,11 @@ def keep(key: str, name: str, item_ids: Container[str]) -> None:
     _leave(key, name, item_ids.__contains__)
 
 
-def strike(key: str, name: str, item_id: str) -> None:
-    """Take *item_id* out of file *name* of *key*'s board. BLOCKING. For a caller without
-    the board's lock: hundreds of workers' reports may be waiting for it."""
-    _leave(key, name, lambda named: named != item_id)
+def strike(key: str, name: str, item_ids: Container[str]) -> None:
+    """Take *item_ids* out of file *name* of *key*'s board, and no other's: a second gateway
+    on this store may have named those. BLOCKING. Needs no board's lock: hundreds of
+    workers' reports may be waiting for it."""
+    _leave(key, name, lambda named: named not in item_ids)
 
 
 def _leave(key: str, name: str, stays: Callable[[str], bool]) -> None:

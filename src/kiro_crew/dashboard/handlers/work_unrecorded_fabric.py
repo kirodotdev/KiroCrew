@@ -5,8 +5,9 @@ between leaves a store that holds more than the log. The board then cannot be re
 a write sent alone leaves one item that way. A settle
 (:func:`~kiro_crew.dashboard.handlers.fabric_work_ledger_conductor.record_settle`) and a
 batch (:mod:`~kiro_crew.dashboard.handlers.work_batch_create_fabric`) write hundreds before
-their one append, so what they left out is recorded afterwards (:func:`record`): by the
-next start, and by the board's next settle where the conductor's chat was not open then.
+their one append, so the board's file names their items and what they left out is recorded
+afterwards (:func:`finish_settle`): by the next start, and by the board's next settle where
+that start could not.
 
 What the store says stands, as its conductor may have read it since. Each entry carries the
 store's own event id and the item as it stands, so one that is recorded twice, as by two
@@ -32,6 +33,9 @@ WorkLedgerError = routes.WorkLedgerError
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.work_ledger")
 
+#: The audit name of what is recorded here.
+_OPERATION = "work_ledger_record"
+
 
 async def resume(state: DashboardState) -> None:
     """At gateway start: record what a settle the stop cut short left out, for each
@@ -43,46 +47,36 @@ async def resume(state: DashboardState) -> None:
 
 
 async def finish_settle(state: DashboardState, key: str) -> bool:
-    """Record what a settle a stop cut short left out of the log of *key*'s board; whether
-    nothing is left. The caller holds the board's lock. What cannot be recorded now stays
-    named in the board's file."""
+    """Record what the log of *key*'s board lacks of the items its file names; whether it
+    lacks nothing then. The caller holds the board's lock. What cannot be recorded now stays
+    named, for the board's next settle or the next start."""
     try:
         ids = await asyncio.to_thread(board_notes_fabric.read, key, SETTLES)
     except OSError:
         logger.warning("work ledger: %s's cut settle could not be read", key, exc_info=True)
         return False
-    if not await record(state, key, "work_ledger_record", ids, ("verdict", "close")):
+    if not ids:
+        return True
+    if not await _record(state, key, ids):
         return False
-    if ids:
-        await asyncio.to_thread(board_notes_fabric.keep, key, SETTLES, ())
+    await asyncio.to_thread(board_notes_fabric.strike, key, SETTLES, ids)
     return True
 
 
-async def record(
-    state: DashboardState,
-    key: str,
-    operation: str,
-    item_ids: list[str],
-    actions: tuple[str, ...],
-) -> bool:
-    """Append the last write of each of *actions* on each of *item_ids* that the store of
-    *key*'s board holds and its log does not; whether the log then holds them all.
-
-    The caller holds the board's lock. *operation* is the audit name of the cut write.
-    """
-    if not item_ids:
-        return True
+async def _record(state: DashboardState, key: str, item_ids: list[str]) -> bool:
+    """Append what the store of *key*'s board holds of *item_ids* and its log does not;
+    whether the log then holds it all."""
     try:
         unit, refusal = await asyncio.to_thread(
-            routes._acting_unit, state, key, operation, " ".join(actions), key
+            routes._acting_unit, state, key, _OPERATION, "settle", key
         )
         if refusal is None:
-            refusal = await routes._refuse_if_dirty(key, key, operation)
+            refusal = await routes._refuse_if_dirty(key, key, _OPERATION)
         if refusal is not None:
             return False
         assert unit is not None
-        rows = await asyncio.to_thread(_left_out, key, item_ids, actions)
-        await record_rows(state, key, unit, operation, rows)
+        rows = await asyncio.to_thread(_left_out, key, item_ids)
+        await record_rows(state, key, unit, _OPERATION, rows)
     except Exception:  # noqa: BLE001 - the store stands, and the write that asks goes on
         logger.warning("work ledger: %s's log still lacks a cut write", key, exc_info=True)
         return False
@@ -106,43 +100,72 @@ def _logged(key: str) -> dict[str, Any]:
     return read_slot_projection(key, WORK_FOLD_NAME, cold=False).value
 
 
-def _left_out(key: str, item_ids: list[str], actions: tuple[str, ...]) -> list[WriteRow]:
-    """:func:`record`'s rows: what the store holds and the log lacks, as written. BLOCKING."""
+def _left_out(key: str, item_ids: list[str]) -> list[WriteRow]:
+    """:func:`_record`'s rows: what the store holds and the log lacks, as written. BLOCKING.
+
+    Every such write of an item and not its newest alone: an item may be judged again
+    before the log took the verdict a stop left out.
+    """
     board = _logged(key)
-    logged = {item["item_id"]: {ev["id"] for ev in item["events"]} for item in board["items"]}
+    logged = {item["item_id"]: item for item in board["items"]}
     let_go = board["forgotten"]["baseline_ids"]
     header = work_ledger.read_conductor(key, strict=True)
     rows: list[WriteRow] = []
     for item_id in item_ids:
+        held = logged.get(item_id)
         try:
-            item = work_ledger.read_work_item(key, item_id, strict=True)
+            item, events = _stands(key, item_id, held)
         except WorkLedgerError:  # a line a stop tore names none
             continue
         if item is None:
             continue
-        if item_id not in logged and (item.recorded_at or item_id in let_go):
+        if held is None and (item.recorded_at or item_id in let_go):
             continue  # closed in the log as well, whose fold keeps only the newest of those
-        events = work_ledger.read_events(key, item_id)
+        # An item the log never held goes there whole with its first verdict, so its create
+        # is owed only while nothing else happened to it.
+        owed = ("create",) if held is None and len(events) == 1 else ("verdict", "close")
         row = WriteRow(item_id, [], stored=True)
-        for action in actions:
-            event = next((ev for ev in reversed(events) if ev.kind == action), None)
-            if event is None or event.id in logged.get(item_id, ()):
-                continue
-            if action == "close" and not item.is_terminal:
-                _take_back(key, item_id, event.id)
-                continue
-            row.asked.append((action, {}))
-            row.took(key, {"conductor": header, "item": item, "event": event})
+        for event in events:
+            if event.kind in owed and not _holds(held, event):
+                row.asked.append((event.kind, {}))
+                row.took(key, {"conductor": header, "item": item, "event": event})
         if row.wrote:
             rows.append(row)
     return rows
 
 
-def _take_back(key: str, item_id: str, event_id: str) -> None:
-    """Remove the line of a close the stop cut between the store's two files: the item is
-    still open, and a commit that fails there takes its line back too. BLOCKING."""
+def _holds(held: dict[str, Any] | None, event: Any) -> bool:
+    """Whether the log's item *held* has *event*."""
+    return held is not None and any(logged["id"] == event.id for logged in held["events"])
+
+
+def _stands(key: str, item_id: str, held: dict[str, Any] | None) -> tuple[Any, list[Any]]:
+    """*item_id* of *key*'s board and its events, both read under its lock. BLOCKING. An I/O
+    fault raises.
+
+    The store writes the event line first and the item second. Where a stop came between
+    the two, the item does not say what its last line says: that line is taken out, as a
+    commit that fails there takes its own out, and nobody was told of that write.
+    """
     with work_ledger.item_lock(key, item_id, create=False):
+        item = work_ledger.read_work_item(key, item_id, strict=True)
         path = work_ledger.item_events_path(key, item_id)
         events = work_ledger._read_events_unlocked(path, strict=True)
-        kept = [json.dumps(ev.to_dict(), ensure_ascii=False) for ev in events if ev.id != event_id]
-        work_ledger._restore_text(path, "".join(f"{line}\n" for line in kept))
+        if item is not None and events and _cut(item, events[-1], held):
+            events.pop()
+            lines = [json.dumps(event.to_dict(), ensure_ascii=False) for event in events]
+            work_ledger._restore_text(path, "".join(f"{line}\n" for line in lines))
+    return item, events
+
+
+def _cut(item: Any, event: Any, held: dict[str, Any] | None) -> bool:
+    """Whether *item*, whose log's copy is *held*, lacks what its last line *event* says."""
+    if _holds(held, event):
+        return False
+    if event.kind == "close":
+        return not item.is_terminal
+    if event.kind != "verdict":
+        return False
+    # One more fail of a failed item changes nothing but the count.
+    same_count = held is not None and item.fails == held["fails"]
+    return item.verdict != event.text or (event.text == "fail" and same_count)

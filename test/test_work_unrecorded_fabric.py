@@ -11,9 +11,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import itertools
 import json
 import logging
 from collections.abc import Iterator
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -105,6 +107,16 @@ def board(monkeypatch: pytest.MonkeyPatch, _live_crew_log: None) -> _Settling:  
     return made
 
 
+@pytest.fixture
+def ticking(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each look at the store's clock is a second later: two events of one second that say
+    the same are one event."""
+    base, seconds = datetime(2031, 1, 1, tzinfo=timezone.utc), itertools.count()
+    monkeypatch.setattr(
+        wl, "_now_iso", lambda: (base + timedelta(seconds=next(seconds))).isoformat()
+    )
+
+
 def _state() -> dict[str, Any]:
     """Every item of the board as its store holds it, events included."""
     return {
@@ -181,6 +193,45 @@ def test_a_settle_a_stop_cut_short_is_in_the_log_after_the_next_start(board, sto
     assert _noted() == []
     left = _state()
     assert _rebuilt(board) == left
+
+
+@pytest.mark.usefixtures("ticking")
+@pytest.mark.parametrize("ruled, now", [("pending", "fail"), ("fail", "fail"), ("fail", "pass")])
+def test_a_verdict_whose_item_was_not_written_is_in_neither(board, ruled, now):
+    """Nobody was told of it. The log would name the new verdict in the event and keep the old
+    one, or the old count of fails, on the item."""
+    ids = board.done(1)
+    assert board.settle({ids[0]: ruled})["refused"] == []
+    before = _state()
+    with _stop_before(wl, "_write_record"):
+        board.settle({ids[0]: now})
+    assert [event["text"] for event in _state()[ids[0]][1]][-2:] == [ruled, now]
+    board.start()
+    assert _state() == before and _noted() == []
+    assert _rebuilt(board) == before
+
+
+@pytest.mark.usefixtures("ticking")
+def test_a_verdict_left_out_is_recorded_once_its_item_was_judged_again(board, monkeypatch):
+    """A settle goes on where an earlier one cannot be recorded yet, for the same item too."""
+    ids = board.done(1)
+    with _stop_in_the_append():
+        board.settle({ids[0]: "fail"})
+    status, _body = board.post(
+        routes.api_work_report, str(_items()[0].worker_session_key), dict(DONE)
+    )
+    assert status == 200
+    with monkeypatch.context() as patch:
+        patch.setattr(unrecorded, "_left_out", lambda *_a: 1 / 0)
+        assert board.settle({ids[0]: "pass"})["refused"] == []
+    assert _noted() == ids
+    board.start()
+    record, events = _state()[ids[0]]
+    assert [event["text"] for event in events][-4:] == ["fail", "built", "pass", "accepted"]
+    assert record["verdict"] == "pass" and record["fails"] == 1 and _noted() == []
+    # The log keeps the order its entries came in, and each event its own time.
+    rebuilt, late = _rebuilt(board)[ids[0]]
+    assert rebuilt == record and sorted(late, key=lambda event: event["ts"]) == events
 
 
 def test_what_is_recorded_afterwards_is_what_the_settle_would_have_recorded(board, monkeypatch):
@@ -306,6 +357,20 @@ def test_a_settle_is_noted_before_its_first_write_and_no_longer_after_its_append
     assert seen == [ids] * 5 and synced == [True] and _noted() == []
 
 
+def test_a_settle_strikes_its_own_names_alone(board, monkeypatch):
+    """A second gateway on this store may be in the middle of its own."""
+    ids = board.done(2)
+    append = fabric.on_work_recorded_together
+
+    def meanwhile(unit: str, entries: list[dict[str, Any]]) -> bool:
+        notes.add(CONDUCTOR, notes.SETTLES, ids[1:])
+        return append(unit, entries)
+
+    monkeypatch.setattr(fabric, "on_work_recorded_together", meanwhile)
+    assert board.settle({ids[0]: "pass"})["refused"] == []
+    assert _noted() == ids[1:]
+
+
 # -- where it cannot be recorded yet --
 
 
@@ -336,6 +401,17 @@ def _append_is_refused(_board: _Settling, patch: pytest.MonkeyPatch) -> None:
     patch.setattr(fabric, "on_work_recorded_together", lambda unit, entries: False)
 
 
+def _events_are_unreadable(_board: _Settling, patch: pytest.MonkeyPatch) -> None:
+    read = wl._read_events_unlocked
+
+    def unreadable(path: Any, *, strict: bool = False, **kw: Any) -> Any:
+        if strict:
+            raise OSError("eio")
+        return read(path, **kw)
+
+    patch.setattr(wl, "_read_events_unlocked", unreadable)
+
+
 def _file_is_unreadable(_board: _Settling, patch: pytest.MonkeyPatch) -> None:
     def unreadable(*_a: Any) -> None:
         raise OSError("eio")
@@ -351,6 +427,7 @@ def _file_is_unreadable(_board: _Settling, patch: pytest.MonkeyPatch) -> None:
         _log_is_unreadable,
         _log_is_not_folded_in_time,
         _append_is_refused,
+        _events_are_unreadable,
         _file_is_unreadable,
     ],
 )
@@ -450,18 +527,40 @@ def test_a_step_of_the_start_that_fails_keeps_nothing_else_back(board, monkeypat
     assert "memory preparation failed" in caplog.text  # the step after them was reached
 
 
-def test_a_batchs_item_the_log_refuses_at_the_start_stays_on_the_board(board, monkeypatch):
-    """It goes into the log whole with its next write, which its start makes."""
+@pytest.mark.parametrize("ended_by", ["the start", "a batch dispatched after it"])
+def test_a_batchs_items_the_log_refuses_stay_named_and_are_recorded_later(
+    board, monkeypatch, ended_by
+):
+    """The note of the batch goes all the same: what it lacked is not created a second time."""
     with _stop_before(fabric, "on_work_recorded_together"):
         board.dispatch(3)
+    ids = [item.item_id for item in _items()]
+    with monkeypatch.context() as patch:
+        if ended_by == "the start":
+            _append_is_refused(board, patch)
+            board.start()
+        else:
+            patch.setattr(unrecorded, "_left_out", lambda *_a: 1 / 0)
+            assert board.dispatch(1, first=3)["not_created"] == []
+    assert _noted() == ids and not creates._notes(wl.conductor_dir(CONDUCTOR))
+    board.start()
     left = _state()
+    assert _noted() == [] and set(ids) <= set(left)
+    assert _rebuilt(board) == left
+
+
+def test_a_batchs_item_that_was_written_again_goes_into_the_log_whole_with_that(board, monkeypatch):
+    """Its start comes before the log could take its create, which is then not owed."""
+    with _stop_before(fabric, "on_work_recorded_together"):
+        board.dispatch(3)
     with monkeypatch.context() as patch:
         _append_is_refused(board, patch)
         board.start()
-    assert len(left) == 3 and _state() == left
-    assert _restart(board) == 3
+    assert _restart(board) == 3 and len(_noted()) == 3
+    board.start()
     left = _state()
-    assert all(item["worker_session_key"] for item, _events in left.values())
+    assert _noted() == [] and all(item["worker_session_key"] for item, _events in left.values())
+    assert read_slot_projection(CONDUCTOR, "work").value["omitted"] == 0
     assert {key: item for key, (item, _events) in _rebuilt(board).items()} == {
         key: item for key, (item, _events) in left.items()
     }
