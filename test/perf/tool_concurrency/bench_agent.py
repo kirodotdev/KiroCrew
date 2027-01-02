@@ -316,6 +316,21 @@ def keyword_only(answer: dict[str, Any] | None) -> bool:
 WORDS_ONLY_NOTICE = "Vector path unavailable; keyword results only."
 
 
+def recall_ids(answer: dict[str, Any] | None) -> list[str]:
+    """Throwaway probe: the fact and episode ids of a memory_recall answer, in order."""
+    result = (answer or {}).get("result")
+    content = result.get("content") if isinstance(result, dict) else None
+    if not isinstance(content, list) or not content or not isinstance(content[0], dict):
+        return []
+    try:
+        decoded, _ = json.JSONDecoder().raw_decode(str(content[0].get("text", "")))
+    except ValueError:
+        return []
+    retrieval = (decoded.get("retrieval") or {}) if isinstance(decoded, dict) else {}
+    rows = list(retrieval.get("facts") or []) + list(retrieval.get("episodes") or [])
+    return [str(row.get("id")) for row in rows if isinstance(row, dict) and row.get("id")]
+
+
 def recall_words_only(answer: dict[str, Any] | None) -> dict[str, bool]:
     """A memory_recall answer's flags, empty for any other reply.
 
@@ -413,7 +428,7 @@ def run(spec_path: str, session_id: str, servers: list[dict[str, Any]], cwd: str
             (begun, late, server.send("tools/call", {"name": spec["tool"], "arguments": arguments}))
         )
     rows = []
-    for begun, late, waiter in sent:
+    for number, (begun, late, waiter) in enumerate(sent):
         remaining = max(0.0, begun + CALL_LIMIT_SECS - time.perf_counter())
         try:
             arrived, answer = waiter.get(timeout=remaining)  # flake-ok: bounds a real answer
@@ -430,8 +445,14 @@ def run(spec_path: str, session_id: str, servers: list[dict[str, Any]], cwd: str
                 "ok": ok,
                 "reason": reason,
                 "late_ms": late,
+                # Throwaway probe: wall-clock start, to match the gateway log's lines.
+                "started": time.time() - (time.perf_counter() - begun),
                 "keyword_only": keyword_only(answer),
                 **recall_words_only(answer),
+                # Throwaway probe: the question and the ids it returned, to compare a
+                # words-only answer with the full one.
+                "question": asks[number] if asks else None,
+                "ids": recall_ids(answer),
             }
         )
     temp = out.with_suffix(".tmp")
