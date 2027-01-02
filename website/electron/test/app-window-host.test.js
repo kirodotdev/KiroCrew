@@ -987,6 +987,51 @@ test("gatewayChoice: a chosen crew where the app is on gets the app's windows, a
   ], "each gateway signs its own window in with its own token");
 });
 
+test("gatewayChoice: a crew's window whose sign-in failed signs in again on the next tick", async (t) => {
+  const crew = { instances: [CONNECTED], token: "remote-tok", enabled: true };
+  const store = new Map([["appWindowGatewayChoices", { pets: "crew" }]]);
+  const { fake, state } = makeHost([capRow("pets", ["gatewayChoice"], ["gatewayChoice"])]);
+  const host = createAppWindowHost({
+    electron: fake.electron,
+    backendUrl: BACKEND,
+    preloadPath: "/shell/app-window-preload.js",
+    gatewayStore: { get: (k) => store.get(k), set: (k, v) => store.set(k, v) },
+    fetchGatewayAuth: async () => ({ value: "tok", viaCookie: false }),
+    fetchImpl: crewNetwork(state, crew),
+    log: () => {},
+    platform: "darwin",
+  });
+  await host.start();
+  t.after(() => host.stop());
+  const [win] = fake.created;
+  const page = "http://127.0.0.1:7778/popout/desktop/pets/panel";
+  assert.deepStrictEqual(win.loaded, [page]);
+  const redirect = (url, isMainFrame = true) => {
+    let held = false;
+    win.webContents.events["will-redirect"]({ preventDefault: () => { held = true; } }, url, false, isMainFrame);
+    return held;
+  };
+
+  // A page inside the window that is sent elsewhere is held back and changes nothing else.
+  assert.strictEqual(redirect("http://localhost:7778/inner", false), true);
+  await host.reconcileOnce();
+  assert.deepStrictEqual(win.loaded, [page]);
+
+  // The signed-out page: the crew sends it from its address to `localhost`.
+  assert.strictEqual(redirect("http://localhost:7778/popout/desktop/pets/panel"), true);
+  await host.reconcileOnce();
+  assert.deepStrictEqual(win.loaded, [page, page], "loaded again");
+  assert.deepStrictEqual(fake.exchanges, [`${page}?token=remote-tok`, `${page}?token=remote-tok`], "signed in again");
+  win.webContents.events["did-navigate"]({}, page, 200);
+  win.webContents.url = page;
+  fake.ipc[CHANNELS.ready](fromWindow(win));
+  assert.strictEqual(win.isVisible(), true);
+
+  // A page that is on screen stays there: only its own redirect is refused.
+  assert.strictEqual(redirect("http://localhost:7778/popout/desktop/pets/panel"), true);
+  assert.strictEqual(win.isVisible(), true);
+});
+
 test("gatewayChoice: a crew's window is served only what the app holds on BOTH gateways", async (t) => {
   const ALL = ["localFiles", "screenCapture", "gatewayChoice"];
   // The crew's copy declares all three but its owner approved only gatewayChoice.

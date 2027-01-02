@@ -10,6 +10,7 @@ const {
   showPetWindow,
   POLL_MS,
 } = require("../petOverlays");
+const { isAppOrigin } = require("../../permission-handler");
 
 // The pet overlay covers an ENTIRE display and is click-through by default.
 // Whether a click reaches the desktop below or the pet is decided purely by
@@ -286,6 +287,18 @@ test("the pet overlay is a non-activating panel on macOS only", () => {
       // "panel" is not a legal `type` off macOS; the option must be omitted.
       assert.strictEqual(type, undefined);
     }
+  } finally {
+    mod.closePetWindow();
+  }
+});
+
+test("a remote crew's pet keeps its permissions on the crew's address, and on no other", () => {
+  const { mod, created } = loadPetOverlays();
+  try {
+    mod.openPetWindow("http://127.0.0.1:7778", "tok");
+    const wc = created[0].webContents;
+    assert.strictEqual(isAppOrigin(wc, "http://127.0.0.1:7778"), true);
+    assert.strictEqual(isAppOrigin(wc, "http://127.0.0.1:7779"), false);
   } finally {
     mod.closePetWindow();
   }

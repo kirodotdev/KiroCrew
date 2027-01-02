@@ -40,6 +40,15 @@ function createAppWindowErrorLatch({ onBlank = () => {} } = {}) {
     markBlanked(win);
   }
 
+  /**
+   * The host held back a redirect of the page it was loading. Nothing commits after
+   * that: Chromium reports only an abort, which `handleLoadFailure` takes for a newer
+   * navigation, so the window would count as loading for good.
+   */
+  function handleHeldRedirect(win, isMainFrame) {
+    if (isMainFrame !== false) markBlanked(win);
+  }
+
   function isBlanked(win) {
     return isLive(win) && blanked.has(win);
   }
@@ -64,6 +73,7 @@ function createAppWindowErrorLatch({ onBlank = () => {} } = {}) {
   return {
     handleNavigation,
     handleLoadFailure,
+    handleHeldRedirect,
     isBlanked,
     hasBlanked,
     rearm,
