@@ -912,7 +912,7 @@ def _fold_batch(
         from kiro_crew.crew_log import unwatched_folds_fabric  # noqa: PLC0415 -- on only
 
         # While no open tab watches a board, some of the cells skipped above are folded all
-        # the same, so that no reader finds one more than a read's budget behind.
+        # the same: a first fold, and one whose next savepoint is due.
         for slot, name in unwatched_folds_fabric.owed(work, newest, closed):
             _advance(slot, name)
     # Every woken unit, once: its session folds share one pass over its one file, and

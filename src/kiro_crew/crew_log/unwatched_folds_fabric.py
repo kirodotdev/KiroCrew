@@ -2,13 +2,18 @@
 
 While no open dashboard tab watches a board, the tab's exporter subscribes to none and the
 folder skips every cell no other subscriber wants. Somebody reads the cell later, or the
-next process does, so such a skip may leave neither of them a long read:
+next process does, so some of those cells are folded all the same:
 
-* A cell with nothing to go on from is folded at the first entry that moves it. Its first
-  fold reads the whole log, and a gateway starts a child process for that once the log has
-  a savepoint's worth of records (:mod:`~kiro_crew.crew_log.slot_backfill_child`).
-* A held cell is folded when its next savepoint is due, so whoever goes on from it reads
-  less than one read's budget (:data:`~kiro_crew.crew_log.read_budget.K`) of records.
+* One with nothing to go on from, at the first entry that moves it. Its first fold reads
+  the whole log, and a gateway starts a child process for that once the log has a
+  savepoint's worth of records (:mod:`~kiro_crew.crew_log.slot_backfill_child`). What every
+  session's opener moves waits in a session that another one created (:data:`_SHORT`).
+* A held one, at an entry that moves it once its next savepoint is due. Such entries then
+  leave less than one read's budget (:data:`~kiro_crew.crew_log.read_budget.K`) of records
+  to whoever goes on from it.
+
+An entry that does not move a held cell is left to the cell's next reader, as with a tab
+open.
 """
 
 from __future__ import annotations
@@ -72,7 +77,8 @@ def owed(
         slot = eager._slot_of(unit)
         woken.setdefault(slot, []).append((unit, seq))
         # Any entry asks for the first fold of what the opener moved, not only one that
-        # moves it again: that can be a whole turn away, and the log long by then.
+        # moves it again: that can be a whole turn away, and the log long by then. From K
+        # records on only such a one does.
         due = _SHORT <= seq < K
         # A closer with nothing after it has just had the slot's boards dropped.
         if slot and due and closed.get(unit, 0) < seq:

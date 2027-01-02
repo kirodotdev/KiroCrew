@@ -1538,21 +1538,26 @@ folder then skips each slot cell nobody subscribes to, as it does beside tabs th
 watch set. A tab that opens is subscribed as above and reads each fold from where it
 stands.
 
-While no open tab watches a board, a skip leaves neither that reader nor the next process
-`read_budget.K` records or more of one log (`crew_log/unwatched_folds_fabric.py`; beside a
-tab that watches one, a cell nobody subscribes to is left to its reader). The folder folds a
-cell nobody subscribes to:
+While no open tab watches a board, the folder folds some of the cells nobody subscribes to
+all the same, for a later reader and for the next process
+(`crew_log/unwatched_folds_fabric.py`; beside a tab that watches one, such a cell is left to
+its reader):
 
 - with nothing to go on from, at the first entry that moves it. A first fold reads the
   whole log, and a gateway starts a child process for it once the log has
   `checkpoint.MIN_ADVANCE_ENTRIES` records. `workstreams` and a worker's own cell, which
-  every session's opener moves, wait in a session that another one created until the slot's
-  one log has K/2 records, so a shorter one costs neither, and then any entry folds them. A
+  every session's opener moves, wait in a session that another one created, so a short one
+  costs neither: no entry folds them before the slot's one log has K/2 records
+  (`read_budget.K`), any entry does from there to K, and one that moves them after that. A
   closer, which drops the slot's boards, does not ask for `workstreams`. A chat nobody
   created does not wait. A Bot's own chat is one, and its Credits used line and its Usage
   card answer `pending` when nothing is held;
-- held, when its next savepoint is due, and at the first entry of every later log of the
-  slot, so what a reader decodes does not grow with the logs the slot has had.
+- held, at an entry that moves it once its next savepoint is due, so such entries leave
+  fewer than K records of one log to go through, and at the first one in every later log of
+  the slot, so what a reader decodes does not grow with the logs the slot has had.
+
+Entries that do not move a held cell are its next reader's to go through, as with a tab
+open.
 
 A worker's own cell is folded for itself, never through its creator's `workers` board. One
 cold part makes that whole board cold, and a cold `workers` goes to a child process by the

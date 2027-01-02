@@ -1,8 +1,9 @@
 """The boards nobody looks at, with the fabric on.
 
 The dashboard subscribes to boards only while a tab is open. The eager folder skips a
-fold nobody subscribes to, but folds it often enough that neither a later reader nor the
-next process has more than one read's budget (``read_budget.K``) of records to go through.
+fold nobody subscribes to, but folds it often enough that the entries that move a board
+leave less than one read's budget (``read_budget.K``) of records to a later reader, and to
+the next process.
 """
 
 from __future__ import annotations
