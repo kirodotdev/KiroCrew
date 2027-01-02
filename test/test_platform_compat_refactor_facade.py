@@ -244,6 +244,8 @@ _MOVED: dict[str, tuple[str, ...]] = {
         chmod_safe
         claude_code_managed_settings_dir
         _clear_readonly_and_retry _retry_within_root _open_root rmtree_force
+        _WIN_FILE_DISPOSITION_INFO_EX _WIN_DISPOSITION_DELETE_POSIX_IGNORING_READONLY
+        _win_unlink_ignoring_readonly
         _WIN_FILE_SHARE_READ_WRITE_DELETE
         _SHARING_VIOLATION_WINERRORS _RMTREE_MAX_ATTEMPTS _RMTREE_BACKOFF_SECONDS
         remove_with_retry
@@ -256,7 +258,8 @@ _MOVED: dict[str, tuple[str, ...]] = {
         """.split()),
     "kiro_crew.platform_compat_trust": tuple("""
         _folded_env_allowlist env_key_allowed _TRUSTED_SYSTEM_BIN_DIRS _WINDOWS_BIN_SUFFIXES
-        _windows_system_dirs _FOLDERID_DOCUMENTS _FOLDERID_DESKTOP _FOLDERID_DOWNLOADS _KF_FLAG_DONT_VERIFY
+        _windows_system_dirs _FOLDERID_DOCUMENTS _FOLDERID_DESKTOP _FOLDERID_DOWNLOADS _FOLDERID_ROAMING_APP_DATA
+        _KF_FLAG_DONT_VERIFY
         _POWERSHELL_USER_PROFILES
         windows_documents_dir windows_known_folder
         windows_powershell_profile_paths windows_powershell_env _UNPINNED_TOOL_PROBED _log_tool_outside_trusted_dirs

@@ -100,7 +100,7 @@ class TestUnlinkWithin:
         target = tmp_path / "entry"
         target.write_text("x")
         monkeypatch.setattr(
-            pcl, "_win_open_without_following", lambda path, access: os.open(target, os.O_RDONLY)
+            pc, "_win_open_without_following", lambda path, access: os.open(target, os.O_RDONLY)
         )
         monkeypatch.setattr(pcl, "_win_check_within", lambda directory_fd, fd, path: None)
         monkeypatch.setattr(pcl, "win_fd_is_link", lambda fd: False)

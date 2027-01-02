@@ -15,6 +15,7 @@ in ``VOCABULARY_PATHS``, which is what lets its ``ACP_BACKEND*`` names be define
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from typing import FrozenSet, Mapping
 
@@ -247,6 +248,21 @@ STRANDS_NODE_FLOOR = (22, 12, 0)
 #: tested-range notice (``acp/client_turn_control.py``) names that command.
 GOOSE_TESTED_VERSION = "1.64.0"
 GOOSE_TESTED_RANGE = ((1, 64, 0), (1, 65, 0))
+GOOSE_WINDOWS_INSTALL_COMMAND = (
+    "$gooseVersion = $env:GOOSE_VERSION; "
+    "$gooseInstall = Join-Path $env:TEMP ([guid]::NewGuid()); "
+    "New-Item -ItemType Directory -Path $gooseInstall -ErrorAction Stop | Out-Null; "
+    f'try {{ $env:GOOSE_VERSION="{GOOSE_TESTED_VERSION}"; '
+    "Push-Location -LiteralPath $gooseInstall -ErrorAction Stop; "
+    "try { Invoke-WebRequest -Uri "
+    "https://raw.githubusercontent.com/block/goose/main/download_cli.ps1 "
+    "-OutFile download_cli.ps1 -ErrorAction Stop; "
+    "powershell -NoProfile -ExecutionPolicy Bypass -File .\\download_cli.ps1; "
+    'if ($LASTEXITCODE -ne 0) { throw "the goose installer exited $LASTEXITCODE" } } '
+    "finally { Pop-Location } } "
+    "finally { $env:GOOSE_VERSION = $gooseVersion; "
+    "Remove-Item -Recurse -Force -LiteralPath $gooseInstall }"
+)
 
 #: The pi-acp release the Real Adapter Contract lane pins (spawning pi 1.11.0), which the
 #: live pi captures report. It is 0.0.x, where each patch can break, so the range is that
@@ -316,9 +332,13 @@ ACP_BACKEND_LAUNCH: Mapping[str, SelfServedLaunch] = {
         acp_args=("acp",),
         bin_env_var="GOOSE_BIN",
         # Pinned to the tested release: the installer's default is the latest
-        # stable release, which the tested-range notice would then warn about.
+        # stable release, which the tested-range notice would then warn about. On
+        # Windows the hint is goose's own PowerShell installer, which puts goose in
+        # ``%USERPROFILE%\.local\bin``, a folder the binary search already covers.
         install_command=(
-            "curl -fsSL https://raw.githubusercontent.com/block/goose/main/"
+            GOOSE_WINDOWS_INSTALL_COMMAND
+            if os.name == "nt"
+            else "curl -fsSL https://raw.githubusercontent.com/block/goose/main/"
             f"download_cli.sh | GOOSE_VERSION={GOOSE_TESTED_VERSION} bash"
         ),
         protocol_version=1,

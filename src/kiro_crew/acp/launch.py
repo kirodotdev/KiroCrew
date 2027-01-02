@@ -818,7 +818,10 @@ def _windows_mask_argv(
     return sandbox_windows.mask_argv(
         argv,
         mode=mode,
-        hidden=tool_gate.windows_mask_hidden(hidden),
+        hidden=(
+            *tool_gate.windows_mask_hidden(hidden),
+            *tool_gate.windows_mask_own_hidden(backend, leaves=False),
+        ),
         expose=tool_gate.windows_mask_expose_files(backend, hidden, expose),
         state=state,
         other_state=tool_gate.windows_mask_other_state(backend),

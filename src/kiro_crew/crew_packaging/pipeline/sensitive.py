@@ -67,6 +67,7 @@ _SENSITIVE_RELATIVE_DIRS = (
     ".pi/agent/auth.json",
     ".pypirc",
     ".ssh",
+    "AppData/Roaming/Block/goose/config/secrets.yaml",
     "Library/Application Support/kirocrew-desktop/Cookies",
     "Library/Application Support/kirocrew-desktop/Cookies-journal",
     "Library/Application Support/kirocrew-desktop/Network",

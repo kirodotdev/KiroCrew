@@ -67,6 +67,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_CODEX,
     ACP_BACKEND_COPILOT,
     ACP_BACKEND_DEEPSEEK,
+    ACP_BACKEND_GOOSE,
     ACP_BACKEND_LAUNCH,
     ACP_BACKEND_OPENCODE,
     ACP_BACKEND_PI,
@@ -615,6 +616,14 @@ WINDOWS_MASK_STATE_FOLDERS: dict = {
     # ~/.strands/cli.toml. Kiro Crew's KIROCREW_STRANDS_STATE_DIR sits under the
     # same root. A Low-integrity Strands CLI has to write there to start.
     ACP_BACKEND_STRANDS: ({"env": "USERPROFILE", "home": None, "leaf": ".strands"},),
+    # Every goose session runs on a home Crew builds in its scratch window
+    # (``acp.harness.goose.build_session_goose_root``), named by GOOSE_PATH_ROOT. Its
+    # ``data`` and ``state`` are junctions to %APPDATA%\Block\goose\kirocrew-data,
+    # Crew's own session store for goose. KIROCREW_GOOSE_STATE_DIR names that folder
+    # itself: the junctions sit in scratch, where a Low process could point one
+    # elsewhere before the launcher reads it. goose's own data folder is never
+    # labelled.
+    ACP_BACKEND_GOOSE: ({"env": "KIROCREW_GOOSE_STATE_DIR", "home": None, "leaf": ""},),
 }
 
 
@@ -636,6 +645,9 @@ WINDOWS_MASK_STATE_FOLDERS: dict = {
 WINDOWS_MASK_UNHIDDEN_LEAVES = ("browser-harness", "pi-gate")
 
 
+WINDOWS_MASK_HIDDEN_OWN_LEAVES = frozenset({ACP_BACKEND_GOOSE})
+
+
 def windows_mask_hidden(hidden: tuple) -> tuple:
     """*hidden* without the program folders of :data:`WINDOWS_MASK_UNHIDDEN_LEAVES`."""
     return tuple(
@@ -643,6 +655,25 @@ def windows_mask_hidden(hidden: tuple) -> tuple:
         for path in hidden
         if os.path.basename(os.path.normpath(path)) not in WINDOWS_MASK_UNHIDDEN_LEAVES
     )
+
+
+def windows_mask_own_hidden(backend: str, *, leaves: bool = True) -> tuple:
+    """*backend*'s own leaves if listed and *leaves*.
+
+    And ``$GOOSE_PATH_ROOT/config/secrets.yaml`` if absolute.
+    """
+    own_spellings: tuple = ()
+    if leaves and backend in WINDOWS_MASK_HIDDEN_OWN_LEAVES:
+        from kiro_crew.security import sandbox_credential_targets
+
+        own = ADAPTER_OWN_CREDENTIAL_LEAVES.get(backend, ())
+        floor = set(sandbox_credential_targets())
+        own_spellings = tuple(sorted(floor - set(sandbox_credential_targets(own))))
+    goose_root = os.environ.get("GOOSE_PATH_ROOT", "")
+    goose_key = (
+        (os.path.join(goose_root, "config", "secrets.yaml"),) if os.path.isabs(goose_root) else ()
+    )
+    return (*own_spellings, *goose_key)
 
 
 def windows_mask_state(backend: str, mode: str) -> tuple | None:
@@ -1446,6 +1477,7 @@ __all__ = [
     "ENFORCED_ROUTINGS",
     "HARNESS_SANDBOX_FLOORS",
     "UNENFORCED_CONTROLS",
+    "WINDOWS_MASK_HIDDEN_OWN_LEAVES",
     "WINDOWS_MASK_STATE_FOLDERS",
     "WINDOWS_MASK_UNHIDDEN_LEAVES",
     "ToolGateUnroutable",
@@ -1469,5 +1501,6 @@ __all__ = [
     "windows_mask_expose_files",
     "windows_mask_hidden",
     "windows_mask_other_state",
+    "windows_mask_own_hidden",
     "windows_mask_state",
 ]
