@@ -44,11 +44,13 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import composition_contract_checks
+import file_facts
 import numpy as np
 import pytest
 import test_memory_lineage_drift as drift
 import test_memory_v2_schema as v2_schema
-from source_corpus import repo_files_named, repo_root
+from facade_mirror_scan import words_naming
+from source_corpus import TEST_TREES, texts_with
 from test_core_path_redact_before_bound import _find_slice_inside_redact_call
 from test_security_posture import _REDACTOR_CALL_RE
 
@@ -100,12 +102,8 @@ OUT_OWNER_MODULES = frozenset(
     }
 )
 
-#: A test module that rebinds a facade name names the facade in one of these spellings.
-_MENTIONS_THE_FACADE = re.compile(
-    r"kiro_crew\.vector_memory\b|from kiro_crew import [^\n]*\bvector_memory\b"
-)
 
-
+@file_facts.per_text
 def _facade_patch_targets(source: str) -> set[str]:
     """Names one test module rebinds on ``kiro_crew.vector_memory`` itself.
 
@@ -174,18 +172,10 @@ _BASE_FACADE_SEAMS = frozenset(
 
 @functools.lru_cache(maxsize=1)
 def _corpus_facade_patches() -> frozenset[str]:
-    """Every name a ``test_*.py`` under ``test/`` or ``src/**/tests`` rebinds on the facade."""
-    root = repo_root()
-    tests, src = root / "test", root / "src"
+    """Every name a ``test_*.py`` of the test trees rebinds on the facade."""
     found: set[str] = set()
-    for path in repo_files_named(".py"):
-        in_tests = path.is_relative_to(tests) or (
-            path.is_relative_to(src) and "tests" in path.relative_to(src).parts
-        )
-        if not (in_tests and path.name.startswith("test_")):
-            continue
-        text = path.read_text(encoding="utf-8", errors="replace")
-        if _MENTIONS_THE_FACADE.search(text):
+    for path, text in texts_with(*words_naming("kiro_crew.vector_memory"), under=TEST_TREES):
+        if path.name.startswith("test_"):
             found |= _facade_patch_targets(text)
     return frozenset(found)
 

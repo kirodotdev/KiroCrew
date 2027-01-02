@@ -24,6 +24,7 @@ import pytest
 import yaml
 from git_maintenance_helpers import git_maintenance_off_entries
 from skill_script_helpers import load_skill_script
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
@@ -723,7 +724,7 @@ def test_quote_path_spells_a_path_as_git_does(mod, name: bytes, printed: bytes) 
 
 
 def _steps(workflow: str) -> list[dict]:
-    doc = yaml.safe_load((WORKFLOWS / workflow).read_text(encoding="utf-8"))
+    doc = load_yaml_file(WORKFLOWS / workflow)
     return [step for job in doc["jobs"].values() for step in job.get("steps") or []]
 
 
@@ -832,7 +833,7 @@ def test_the_gpt_reviewer_reads_the_prefetched_file() -> None:
 
 
 def _jobs(workflow: str) -> dict:
-    return yaml.safe_load((WORKFLOWS / workflow).read_text(encoding="utf-8"))["jobs"]
+    return load_yaml_file(WORKFLOWS / workflow)["jobs"]
 
 
 def _pins(action: str, besides: str) -> set[str]:

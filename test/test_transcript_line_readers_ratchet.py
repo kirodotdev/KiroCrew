@@ -13,6 +13,8 @@ import ast
 import re
 from pathlib import Path
 
+import file_facts
+
 import kiro_crew
 
 ROOT = Path(kiro_crew.__file__).parent
@@ -110,6 +112,7 @@ def _walks_a_file(node: ast.AST) -> bool:
     return any(names & {n.id for n in ast.walk(it) if isinstance(n, ast.Name)} for it in loops)
 
 
+@file_facts.per_text
 def readers(source: str, name: str) -> set[str]:
     if not _CHAT.search(source) or not any(word in source for word in _ROWS):
         return set()  # most files, without parsing them

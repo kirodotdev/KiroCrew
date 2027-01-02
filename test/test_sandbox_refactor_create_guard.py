@@ -28,28 +28,30 @@ import ast
 import copy
 import importlib
 import importlib.util
-import re
 from contextlib import nullcontext
 from pathlib import Path
 from unittest import mock
 
+import file_facts
 import pytest
+import source_corpus
+from facade_mirror_scan import MOCK_PATCH, words_reaching
 from source_corpus import iter_statements as _statements
 from source_corpus import untraced
 from stale_package_attribute import package_attribute_replaced
 
 from kiro_crew import platform_compat, sandbox
+from scripts.ci_test_deps_words import question
 
-# The scan parses every test file once per module; keep it on one worker.
+# The scan reads every test file once per module; keep it on one worker.
 pytestmark = pytest.mark.xdist_group(name="tree_scan_sandbox_refactor_create_guard")
 
-#: Each forwarding facade, by the dotted name a patch target spells.
-_FACADES = {module.__name__: module for module in (sandbox, platform_compat)}
+#: The names each forwarding facade forwards, by the dotted name a patch target spells.
+_FACADES = {module.__name__: frozenset(module._EXPORTS) for module in (sandbox, platform_compat)}
 #: The last dotted component of each facade, for an attribute spelling of it.
 _FACADE_LEAVES = {name.rpartition(".")[2]: name for name in _FACADES}
 _DYNAMIC = "<dynamic>"
 _REPO = Path(__file__).resolve().parents[1]
-_SRC = _REPO / "src" / "kiro_crew"
 
 #: What a ``mock.patch`` callable resolves to, per module that provides one: the
 #: standard library, its PyPI backport, and pytest-mock's ``mocker`` fixture.
@@ -327,7 +329,7 @@ def _patched_names(call: ast.Call, form: str, scope: _Scope) -> list[tuple[str, 
 
 
 def _forwarded(facade: str, name: str) -> bool:
-    return facade == _DYNAMIC or name == _DYNAMIC or name in _FACADES[facade]._EXPORTS
+    return facade == _DYNAMIC or name == _DYNAMIC or name in _FACADES[facade]
 
 
 def _parameters(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda) -> frozenset[str]:
@@ -372,14 +374,20 @@ def _create_patches(tree: ast.Module, *, source: str | None = None) -> list[tupl
     return found
 
 
-#: Either facade's bare module name, as a word: ``sandbox_doc`` is another module.
-_FACADE_WORD = re.compile(r"\b(?:sandbox|platform_compat)\b")
+@file_facts.per_text
+def _create_patches_in(text: str) -> list[tuple[int, str, str]]:
+    """:func:`_create_patches` of one test file."""
+    return _create_patches(ast.parse(text), source=text)
+
+
+#: What a test file that could hold a patch of a facade names: a patch, and either
+#: facade's module name however it is imported or spelled.
+_WORDS = (*words_reaching(*_FACADES), [MOCK_PATCH])
 
 
 def _worth_parsing(text: str) -> bool:
-    """Whether a test file could hold a patch of a facade at all: it mentions a patch,
-    the package, and either facade's module name however it is imported or spelled."""
-    return "patch" in text and "kiro_crew" in text and _FACADE_WORD.search(text) is not None
+    """Whether the scan reads a test file."""
+    return question(source_corpus.TEST_TREES, [".py"], _WORDS).holds(text)
 
 
 _IMPORT_SB = "from kiro_crew import sandbox\n"
@@ -748,20 +756,10 @@ def test_every_must_flag_case_passes_the_prefilter() -> None:
 
 
 def test_no_test_patches_a_forwarded_name_that_it_may_create() -> None:
-    roots = [_REPO / "test", *sorted(_SRC.rglob("tests"))]
-    paths = [_REPO / "conftest.py", *(p for root in roots for p in sorted(root.rglob("*.py")))]
-    scanned = parsed = 0
     hits: dict[tuple[str, str], list[str]] = {}
-    for path in paths:
-        text = path.read_text(encoding="utf-8")
-        scanned += 1
-        if not _worth_parsing(text):
-            continue
-        parsed += 1
+    for path, text in source_corpus.texts_with(*_WORDS, under=source_corpus.TEST_TREES):
         relative = path.relative_to(_REPO).as_posix()
-        for line, function, name in _create_patches(ast.parse(text), source=text):
+        for line, function, name in _create_patches_in(text):
             hits.setdefault((relative, function), []).append(f"line {line}: {name}")
-    assert scanned > 100, f"the scan read only {scanned} test files, so it measured nothing"
-    assert parsed > 50, f"the scan parsed only {parsed} files, so its prefilter is too tight"
     assert set(hits) == _ALLOWED, hits
     assert [len(hits[key]) for key in sorted(_ALLOWED)] == [1] * len(_ALLOWED), hits

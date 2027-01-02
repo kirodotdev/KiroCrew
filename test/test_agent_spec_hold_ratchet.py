@@ -16,6 +16,7 @@ import ast
 import functools
 from pathlib import Path
 
+import file_facts
 import pytest
 import source_corpus
 
@@ -35,6 +36,7 @@ HOLD_READERS = frozenset(
 pytestmark = pytest.mark.xdist_group("tree_scan_agent_spec_hold_ratchet")
 
 
+@file_facts.per_text
 def hold_flag_readers(source: str, module: str) -> set[str]:
     """``{"<module>::<function>"}`` for every function in *source* that reads the hold flag."""
     tree = ast.parse(source)

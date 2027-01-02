@@ -320,7 +320,6 @@ test/test_learn.py
 test/test_lesson_contradiction.py
 test/test_lesson_ranking.py
 test/test_lifecycle_hooks.py
-test/test_local_gate.py
 test/test_manifest_hooks.py
 test/test_mark_permission_resolved.py
 test/test_mcp_api_port_resolution.py

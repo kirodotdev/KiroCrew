@@ -51,6 +51,7 @@ from importlib import import_module
 from pathlib import Path
 
 import pytest
+from conftest_floor_git import load_helper
 from conftest_floor_guards import floor_guard
 
 #: ``src`` under the repo root: this file is ``<repo>/test/conftest_floor_facades.py``.
@@ -61,6 +62,12 @@ _SRC_ROOT = Path(__file__).resolve().parents[1] / "src"
 _INSTALL_MARKER = "_facade_mirror.install("
 
 _DISCOVERED: tuple[str, ...] | None = None
+
+
+def _sources_with(*words: str) -> Iterator[tuple[Path, str]]:
+    """Each file of ``src`` that holds one of *words*, as a question: a test that starts a
+    pytest of its own runs this floor, and a walk here would tie it to every file."""
+    return load_helper("source_corpus").texts_with(words, under="src")
 
 
 def mirrored_facade_module_names() -> tuple[str, ...]:
@@ -74,13 +81,7 @@ def mirrored_facade_module_names() -> tuple[str, ...]:
     if _DISCOVERED is not None:
         return _DISCOVERED
     names: list[str] = []
-    for path in _SRC_ROOT.rglob("*.py"):
-        try:
-            text = path.read_text(encoding="utf-8")
-        except OSError:
-            continue
-        if _INSTALL_MARKER not in text:
-            continue
+    for path, _ in _sources_with(_INSTALL_MARKER):
         parts = path.relative_to(_SRC_ROOT).with_suffix("").parts
         if parts[-1] == "__init__":
             parts = parts[:-1]
@@ -145,13 +146,7 @@ def owner_gate_binding_module_names() -> tuple[str, ...]:
     if _GATE_BINDERS is not None:
         return _GATE_BINDERS
     names: list[str] = []
-    for path in _SRC_ROOT.rglob("*.py"):
-        try:
-            text = path.read_text(encoding="utf-8")
-        except OSError:
-            continue
-        if not any(gate in text for gate in OWNER_GATE_NAMES):
-            continue
+    for path, text in _sources_with(*sorted(OWNER_GATE_NAMES)):
         try:
             body = ast.parse(text).body
         except SyntaxError:
@@ -238,10 +233,21 @@ def _import_unloaded(names: tuple[str, ...]) -> None:
             pass
 
 
-@pytest.fixture(autouse=True, scope="session")
-def _preimport_mirrored_facades() -> Iterator[None]:
-    """Load every mirrored facade and owner-gate binder once per worker, before any patch."""
+def preimport_facades_and_gates() -> None:
+    """Load every mirrored facade and owner-gate binder this process has not loaded yet."""
     import_every_mirrored_facade()
     _snapshot_real_owner_gates()
     _import_unloaded(owner_gate_binding_module_names())
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _preimport_mirrored_facades() -> Iterator[None]:
+    """Load them once per worker, before any patch."""
+    preimport_facades_and_gates()
     yield
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_fork_parent_ready() -> None:
+    """Load them once before ``scripts/ci_fork_runner.py`` forks, for all its children."""
+    preimport_facades_and_gates()

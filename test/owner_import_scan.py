@@ -11,6 +11,7 @@ import ast
 from collections.abc import Callable, Iterable
 from pathlib import Path
 
+import file_facts
 import source_corpus
 
 
@@ -25,6 +26,19 @@ def imported_modules(node: ast.Import | ast.ImportFrom, module: str) -> list[str
     return [base, *(f"{base}.{alias.name}" for alias in node.names)]
 
 
+@file_facts.per_text
+def _imports(text: str, module: str) -> str:
+    """Every dotted name *text*, the source of *module*, imports. On one line: one string is
+    read back faster than thousands of short ones."""
+    names = (
+        name
+        for node in ast.walk(ast.parse(text))
+        if isinstance(node, (ast.Import, ast.ImportFrom))
+        for name in imported_modules(node, module)
+    )
+    return " ".join(dict.fromkeys(names))
+
+
 @source_corpus.untraced()
 def owner_importers(
     sources: Iterable[tuple[Path, str]], root: Path, is_owner: Callable[[str], bool]
@@ -34,9 +48,6 @@ def owner_importers(
     for path, text in sources:
         rel = path.relative_to(root)
         module = ".".join([root.name, *rel.with_suffix("").parts])
-        for node in ast.walk(ast.parse(text)):
-            if isinstance(node, (ast.Import, ast.ImportFrom)) and any(
-                is_owner(name) for name in imported_modules(node, module)
-            ):
-                found.add(rel.as_posix())
+        if any(map(is_owner, _imports(text, module).split())):
+            found.add(rel.as_posix())
     return found

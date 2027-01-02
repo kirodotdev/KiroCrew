@@ -25,8 +25,6 @@ from skill_script_helpers import load_skill_script
 from kiro_crew.platform.update_governance import _GIT_LOCATION_VARS
 from kiro_crew.testing.wait import default_timeout
 
-# guard-tier: not a member -- it loads named prepare-pr scripts and builds a scratch clone
-
 REPO = Path(__file__).resolve().parents[1]
 SKILL = REPO / "src" / "kiro_crew" / "builtin_skills" / "kirocrew-dev" / "kirocrew-prepare-pr"
 SCRIPTS = SKILL / "scripts"
@@ -313,7 +311,7 @@ def test_local_gate_runs_the_change_against_origins_main(
     selected = []
 
     class OnePassingGate:
-        def __init__(self, surface, paths, _tree_scans):
+        def __init__(self, surface, paths, _tree_scans, _answer=None):
             self.surface, self.paths = surface, paths
 
         def seconds(self, workers):
@@ -322,7 +320,7 @@ def test_local_gate_runs_the_change_against_origins_main(
         def fit(self, _minutes, workers):
             pass
 
-    def add(plan, chosen, surface_changed):
+    def add(plan, chosen, surface_changed, _workers):
         if surface_changed:
             selected.append(sorted(chosen.paths))
             plan.add(chosen.surface, [sys.executable, "-c", "pass"], shadowed_clone)
@@ -332,7 +330,7 @@ def test_local_gate_runs_the_change_against_origins_main(
     # The real count reads this host's free memory and puts the patched REPO_ROOT on sys.path.
     monkeypatch.setattr(gate, "gate_workers", lambda: 1)
 
-    code = gate.main(["--no-reuse", *(["--base", spelling] if spelling else [])])
+    code = gate.main(["--no-reuse", "--no-record", *(["--base", spelling] if spelling else [])])
 
     assert (code, selected) == (0, [["src/feature.py"]])
     assert "local-gate: running [backend]" in capsys.readouterr().err

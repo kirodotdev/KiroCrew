@@ -97,8 +97,8 @@ Moved verbatim from the writing-tests `SKILL.md` core (Checklist).
 - [ ] A module that `rglob`+`ast.parse`s `src/` once per module also carries
       `pytestmark = pytest.mark.xdist_group(name="tree_scan_<module>")`, or every xdist
       worker it touches re-runs the scan
-- [ ] A scan of the WHOLE repo goes through `source_corpus.repo_files()` /
-      `repo_files_named(...)`, never `rglob`/`os.walk` from the root — a walk descends
+- [ ] A scan of the WHOLE repo goes through `source_corpus.texts_with(..., under=".")`,
+      or `repo_files()` / `repo_files_named(...)` when it is about names, never `rglob`/`os.walk` from the root — a walk descends
       gitignored trees and any nested worktree, so the gate reports that copy as the
       offender, or (with an `any(...)` assertion) keeps passing on it; the gate keeps its
       own scope filter, because `_vendor` is tracked

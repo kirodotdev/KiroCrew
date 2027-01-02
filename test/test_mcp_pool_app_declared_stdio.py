@@ -21,9 +21,9 @@ import json
 import re
 import shlex
 import sys
-from pathlib import Path
 
 import pytest
+import source_corpus
 from app_bridges_helpers import _stub_venv_probe  # noqa: F401
 from app_bridges_helpers import app_env_fixture  # noqa: F401
 from app_bridges_helpers import _make_app_source
@@ -114,10 +114,10 @@ def test_gatewayd_refuses_an_app_server_in_the_target_map_without_approval(
 
 
 def test_spawn_backend_has_one_caller_and_it_is_the_daemons_spawn_transaction():
-    root = Path(__file__).resolve().parents[1] / "src" / "kiro_crew"
-    callers = sorted(
-        path.relative_to(root).as_posix()
-        for path in root.rglob("*.py")
-        if re.search(r"\bawait (?:facade\.)?spawn_backend\(", path.read_text(encoding="utf-8"))
-    )
+    call = re.compile(r"await (?:facade\.)?spawn_backend\(")
+    callers = [
+        path.relative_to(source_corpus.src_root()).as_posix()
+        for path, text in source_corpus.texts_with(call)
+        if call.search(text)
+    ]
     assert callers == ["mcp_gateway/daemon/spawn.py"]

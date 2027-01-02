@@ -20,6 +20,7 @@ import functools
 import re
 from pathlib import PurePath
 
+import file_facts
 import pytest
 import source_corpus
 
@@ -65,9 +66,14 @@ def _query_name(text_before_value: str) -> str | None:
     return None
 
 
-def _gateway_query_values(tree: ast.AST) -> list[tuple[str, bool]]:
+@file_facts.per_text
+def _gateway_query_values(source: str) -> list[tuple[str, bool]]:
     """``(query name, encoded)`` for each value spliced into a gateway URL's query."""
     found = []
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return []
     for node in ast.walk(tree):
         if isinstance(node, ast.JoinedStr):
             text = ""
@@ -101,11 +107,11 @@ def _scan() -> tuple[frozenset[tuple[str, str]], int]:
     raw: set[tuple[str, str]] = set()
     encoded = 0
     with source_corpus.untraced():
-        for path, _text, tree in source_corpus.parsed_candidates():
+        for path, text in source_corpus.iter_source_texts():
             relative = path.relative_to(root)
             if not _is_product_code(relative):
                 continue
-            for name, is_encoded in _gateway_query_values(tree):
+            for name, is_encoded in _gateway_query_values(text):
                 if is_encoded:
                     encoded += 1
                 else:
@@ -124,7 +130,7 @@ def test_every_raw_value_in_a_gateway_url_query_is_listed() -> None:
 def test_the_scan_reads_gateway_query_values() -> None:
     _, encoded = _scan()
     assert encoded > 0, "the scan found no encoded value either, so it read no query"
-    planted = ast.parse(
+    planted = (
         'u = f"{base}/api/apps/blob?repo={repo}&path={quote(p)}"\n'
         'v = "/api/artifacts?tag=" + tag\n'
         'w = f"repos/{repo}/pulls?state={state}"\n'

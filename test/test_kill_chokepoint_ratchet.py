@@ -39,6 +39,7 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+import file_facts
 import pytest
 import source_corpus
 
@@ -168,16 +169,24 @@ def _parse(path: Path) -> ast.Module | None:
         return None
 
 
+@file_facts.per_text
+def _primitive_calls_in(source: str) -> list[tuple[int, str]]:
+    try:
+        return _primitive_calls(ast.parse(source))
+    except SyntaxError:
+        return []
+
+
 def _bypass_sites() -> dict[str, list[tuple[int, str]]]:
     sites: dict[str, list[tuple[int, str]]] = {}
     with source_corpus.untraced():
         for path in sorted(SRC.rglob("*.py")):
             if path.name == PRIMITIVE_HOME:
                 continue
-            tree = _parse(path)
-            if tree is None:
+            try:
+                found = _primitive_calls_in(path.read_text(encoding="utf-8"))
+            except UnicodeDecodeError:
                 continue
-            found = _primitive_calls(tree)
             if found:
                 sites[path.relative_to(SRC).as_posix()] = found
     return sites

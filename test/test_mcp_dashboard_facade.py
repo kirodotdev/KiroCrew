@@ -60,49 +60,20 @@ def _owner_source(owner: str) -> str:
     return Path(sys.modules[owner].__file__ or "").read_text(encoding="utf-8")
 
 
-def _test_tree_files() -> list[Path]:
-    root = source_corpus.repo_root()
-    found = []
-    for path in source_corpus.repo_files_named(".py"):
-        rel = path.relative_to(root).as_posix()
-        if rel == "conftest.py" or rel.startswith("test/"):
-            found.append(path)
-        elif rel.startswith(("src/kiro_crew/apps/builtins/", "src/kiro_crew/crew_image/")) and (
-            "/tests/" in rel or path.name.startswith("test_") or path.name == "conftest.py"
-        ):
-            found.append(path)
-    return found
-
-
 def _spellings() -> dict[str, str]:
     """The facade's own name and every src module's module-level binding of it."""
     spellings = {FACADE: FACADE}
-    for path, _text, tree in source_corpus.parsed_candidates(require_any=("mcp_dashboard",)):
+    for path, text in source_corpus.iter_candidate_sources(require_any=("mcp_dashboard",)):
         rel = path.relative_to(source_corpus.src_root()).with_suffix("")
         module = ".".join(("kiro_crew", *rel.parts)).removesuffix(".__init__")
-        for node in tree.body:
-            if isinstance(node, ast.ImportFrom) and node.module == "kiro_crew":
-                for alias in node.names:
-                    if alias.name == "mcp_dashboard" and module != FACADE:
-                        spellings[f"{module}.{alias.asname or alias.name}"] = FACADE
+        for name in facade_mirror_scan.names_bound_to(text, FACADE):
+            if module != FACADE:
+                spellings[f"{module}.{name}"] = FACADE
     return spellings
 
 
 def _corpus_patched_names() -> set[str]:
-    spellings = _spellings()
-    names: set[str] = set()
-    for path in _test_tree_files():
-        text = path.read_text(encoding="utf-8", errors="replace")
-        if not facade_mirror_scan._mentions(text, spellings):
-            continue
-        names |= facade_mirror_scan.text_patched_names(text, spellings).get(FACADE, set())
-        if facade_mirror_scan.needs_syntax_tree(text, spellings):
-            try:
-                events = facade_mirror_scan.patch_events(text, spellings)
-            except SyntaxError:
-                continue
-            names |= facade_mirror_scan.names_by_target(events, {FACADE}).get(FACADE, set())
-    return names
+    return facade_mirror_scan.names_patched_in_tests(FACADE, _spellings())
 
 
 def test_a_facade_patch_of_every_scanned_name_reaches_every_module_holding_it() -> None:

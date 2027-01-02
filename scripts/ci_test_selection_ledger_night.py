@@ -7,12 +7,11 @@ It restores the ledger the last pass kept, reads a bounded part of the
 pull-request runs since `SINCE` with `scripts/ci_test_selection_ledger.py`, then
 reports on the whole ledger, then reads the backend shard retry's new records
 with `scripts/ci_shard_retry_ledger.py`. `DIR` ends holding `ledger.jsonl`,
-`summary.md`, `retries.jsonl` and, unless the rates are withheld, `rates.json`,
-with `notes.jsonl` once a pass has read: the one artifact the workflow uploads,
-and only when this script wrote `upload=true` to `GITHUB_OUTPUT`. It
-reads `GH_TOKEN`, `GITHUB_REPOSITORY`, `DEFAULT_BRANCH`, `SINCE`, `RESTORE_RUN`,
-`START_EMPTY`, `GITHUB_OUTPUT` and `GITHUB_STEP_SUMMARY`. It posts nothing and
-changes nothing on GitHub.
+`summary.md` and `retries.jsonl`, with `notes.jsonl` once a pass has read: the one
+artifact the workflow uploads, and only when this script wrote `upload=true` to
+`GITHUB_OUTPUT`. It reads `GH_TOKEN`, `GITHUB_REPOSITORY`, `DEFAULT_BRANCH`,
+`SINCE`, `RESTORE_RUN`, `START_EMPTY`, `GITHUB_OUTPUT` and `GITHUB_STEP_SUMMARY`.
+It posts nothing and changes nothing on GitHub.
 
 Where the history lives
 -----------------------
@@ -23,7 +22,7 @@ restores the newest one and uploads it again with what it read.
 The ledger is restored only from a run GitHub reports as a successful
 `schedule` or `workflow_dispatch` run of this workflow file on the default
 branch of this repository (`ci_test_selection_step.trusted_run`, the check the
-`changes` job's shadow step uses for the bundle): any run can upload an
+`changes` job's shadow step uses for its record): any run can upload an
 artifact of the same name. A pass that did not start uploads nothing and still
 ends green, so the newest such run THAT HOLDS the artifact is taken, looking
 back through at most `WALK_RUNS` of them.
@@ -72,8 +71,8 @@ ledger file alone. The shard retry records are read after it, with at most
 Trust
 -----
 A verdict is uploaded by the pull request's own run, so ledger numbers are
-evidence for a person. Nothing may turn selection on, make a tier skippable or
-pass the gate on them alone; turning selection off on them is safe.
+evidence for a person. Nothing may turn selection on or pass the gate on them
+alone; turning selection off on them is safe.
 """
 
 from __future__ import annotations
@@ -83,7 +82,6 @@ import functools
 import os
 import re
 import sys
-import tempfile
 from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -101,7 +99,6 @@ WORKFLOW = "test-selection-ledger.yml"
 ARTIFACT = "test-selection-ledger"
 LEDGER_NAME = "ledger.jsonl"
 NOTES_NAME = "notes.jsonl"
-RATES_NAME = "rates.json"
 SUMMARY_NAME = "summary.md"
 # What one pass may spend and what the hour's pool must keep beyond it: a pass
 # starts only with more than half the pool left, and spends under a twentieth.
@@ -316,34 +313,27 @@ def night(
     # An empty ledger is still a file: the next pass restores what this one uploads.
     path.touch()
     fold_retries(out, today, env["GITHUB_REPOSITORY"])
-    with tempfile.TemporaryDirectory() as scratch:
-        common = ["--ledger", str(path), "--root", str(root), "--notes", str(out / NOTES_NAME)]
-        read = run_ledger(
-            [*common, "--since", since, "--limit", str(LIMIT)]
-            + ["--max-calls", str(MAX_CALLS - counted.calls), "--reserve", str(RESERVE)]
-            + ["--rates-out", f"{scratch}/rates.json"]
-        )
-        if read == ledger.EXIT_REFUSED:
-            raise NotStarted(
-                kept_out(
-                    f"the hour's REST pool fell under the {RESERVE} requests it keeps plus "
-                    f"the {MAX_CALLS} it may spend"
-                )
+    common = ["--ledger", str(path), "--root", str(root), "--notes", str(out / NOTES_NAME)]
+    read = run_ledger(
+        [*common, "--since", since, "--limit", str(LIMIT)]
+        + ["--max-calls", str(MAX_CALLS - counted.calls), "--reserve", str(RESERVE)]
+    )
+    if read == ledger.EXIT_REFUSED:
+        raise NotStarted(
+            kept_out(
+                f"the hour's REST pool fell under the {RESERVE} requests it keeps plus "
+                f"the {MAX_CALLS} it may spend"
             )
-        if read == ledger.EXIT_NOT_RECORDED:
-            lines.append(
-                "Tonight's pass ended early on a failed read; the rows read before it are kept."
-            )
-        elif read not in (0, ledger.EXIT_WITHHELD):
-            raise Refused(f"the ledger pass ended with exit {read}")
-        # The whole ledger, from the file alone: `--limit 0` makes no request.
-        report = run_ledger(
-            [*common, "--limit", "0", "--rates-out", str(out / RATES_NAME)]
-            + ["--summary-out", str(out / SUMMARY_NAME)]
         )
-    if report == ledger.EXIT_WITHHELD:
-        lines.append("No rates were proposed: a failing file has no tier.")
-    elif report != 0:
+    if read == ledger.EXIT_NOT_RECORDED:
+        lines.append(
+            "Tonight's pass ended early on a failed read; the rows read before it are kept."
+        )
+    elif read != 0:
+        raise Refused(f"the ledger pass ended with exit {read}")
+    # The whole ledger, from the file alone: `--limit 0` makes no request.
+    report = run_ledger([*common, "--limit", "0", "--summary-out", str(out / SUMMARY_NAME)])
+    if report != 0:
         raise Refused(f"the ledger report ended with exit {report}")
     lines.append(f"Runs listed from {since} (UTC).")
     summary = out / SUMMARY_NAME

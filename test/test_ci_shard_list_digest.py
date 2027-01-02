@@ -30,6 +30,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from ci_shards_helpers import full_run_shards
 
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 from kiro_crew.testing.wait import default_timeout
@@ -100,9 +101,11 @@ class Run:
 
     def _resolve(self, value: str, steps: dict[str, dict[str, str]], temp: Path, shard: int) -> str:
         def one(match: re.Match[str]) -> str:
-            head, _, name = match.group(1).rpartition(".")
+            # `<output> || <default>`: the shard count of a run that selects no tests.
+            operand, _, default = match.group(1).partition(" || ")
+            head, _, name = operand.rpartition(".")
             if head == "needs.changes.outputs":
-                return self.changes.get(name, "")
+                return self.changes.get(name, "") or default
             if head.startswith("steps.") and head.endswith(".outputs"):
                 return steps.get(head.split(".")[1], {}).get(name, "")
             if head == "matrix":
@@ -214,7 +217,7 @@ class Run:
         return 0, calls, log
 
     def shard_count(self, job: str) -> int:
-        return int(self.jobs[job]["env"]["SHARD_COUNT"])
+        return int(self._resolve(self.jobs[job]["env"]["SHARD_COUNT"], {}, self.tmp, 1))
 
 
 @pytest.fixture(scope="module")
@@ -234,7 +237,7 @@ def _corpus(workflow: dict, names) -> list[str]:
     pinned files runs the full suite instead, so a sample holding pinned files
     would pass or fail by which files sort first in ``test/``.
     """
-    count = int(workflow["jobs"]["backend-test-windows"]["env"]["SHARD_COUNT"])
+    count = len(full_run_shards(workflow["jobs"]["backend-test-windows"]))
     pinned = ci_file_shards.read_pins(ROOT / "scripts/ci_file_shard_pins_windows.txt", count)
     return sorted(name for name in names if name not in pinned)[:400]
 

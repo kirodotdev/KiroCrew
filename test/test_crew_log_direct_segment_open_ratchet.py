@@ -36,6 +36,7 @@ from types import FrameType
 from typing import Any
 
 import pytest
+import source_corpus
 
 from kiro_crew import crew_log as lg
 from kiro_crew.crew_log import CrewLog
@@ -165,6 +166,8 @@ _SEGMENT_HELPERS = frozenset(
 )
 _FRAMERS = frozenset({"_iter_entries_located", "_iter_entries"})
 _RAW_ATTRS = frozenset({"open", "read_bytes", "read_text", "FileIO", "mmap"})
+#: How a raw open or a call of the framer is written.
+_OPENS = source_corpus.called(*_RAW_ATTRS, *_FRAMERS)
 
 
 def _is_raw_open(call: ast.Call) -> bool:
@@ -212,24 +215,28 @@ def _sites(rel: str, source: str, wanted: Any) -> "set[str]":
     return found
 
 
+def _sources() -> "dict[str, str]":
+    """The modules that open a file or call the framer, by each way :func:`_in_scope` has."""
+    texts_with = source_corpus.texts_with
+    found = [
+        *texts_with(_OPENS, under="src/kiro_crew/crew_log"),
+        *texts_with("crew-log", "log.jsonl", _OPENS),
+        *texts_with("crew_log", sorted(_SEGMENT_HELPERS), _OPENS),
+    ]
+    sources = {path.relative_to(SRC).as_posix(): source for path, source in found}
+    return {
+        rel: source
+        for rel, source in sorted(sources.items())
+        if "/_vendor/" not in f"/{rel}" and "/tests/" not in f"/{rel}"
+    }
+
+
 @functools.cache
 def _scan() -> "tuple[dict[str, set[str]], dict[str, set[str]]]":
     opens: "dict[str, set[str]]" = {}
     framers: "dict[str, set[str]]" = {}
-    for path in sorted(SRC.rglob("*.py")):
-        rel = path.relative_to(SRC).as_posix()
-        if "/_vendor/" in f"/{rel}" or "/tests/" in f"/{rel}":
-            continue
-        source = path.read_text(encoding="utf-8")
-        # A cheap text test first, so only a module that could be in scope is parsed.
-        if not (
-            rel.startswith("crew_log/")
-            or "kiro_crew.crew_log" in source
-            or ("crew-log" in source and "log.jsonl" in source)
-        ):
-            continue
-        tree = ast.parse(source)
-        if not _in_scope(rel, source, tree):
+    for rel, source in _sources().items():
+        if not _in_scope(rel, source, ast.parse(source)):
             continue
         if sites := _sites(rel, source, _is_raw_open):
             opens[rel] = sites

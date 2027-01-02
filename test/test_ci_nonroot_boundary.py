@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from ci_shards_helpers import full_run_shards
 from test_ci_fleet_routing_expression_parity import (
     _CANONICAL_CONSUMER_EXPR,
     _CANONICAL_CONSUMER_EXPR_LARGE,
@@ -124,9 +125,12 @@ def test_all_linux_shards_and_memory_heavy_jobs_use_large(jobs):
     assert backend["strategy"] == {
         "max-parallel": "${{ startsWith(needs.changes.outputs.linux_runner_large, 'codebuild-') && 8 || 4 }}",
         "fail-fast": False,
-        "matrix": {"python-version": ["3.12"], "group": list(range(1, 9))},
+        "matrix": {
+            "python-version": ["3.12"],
+            "group": backend["strategy"]["matrix"]["group"],
+        },
     }
-    assert backend["env"]["SHARD_COUNT"] == 8
+    assert full_run_shards(backend) == list(range(1, 9))
     # 65 on CodeBuild (admitted eight-shard runs finish in ~20 min; 5 of the 65
     # are for shard 1's measure step, which runs on the fleet only); 70 on any
     # non-fleet runner, where a run shards four-wide and a single shard needs

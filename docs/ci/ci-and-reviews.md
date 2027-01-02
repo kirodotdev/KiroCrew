@@ -891,53 +891,109 @@ budget against the bucket, each deadline against the wait inside it and each
 step's handling of every exit code; `test/test_ci_red_census_week.py` holds the
 sum to what one census of all seven days gives.
 
-### Diff-based test selection on the Linux shards
+### Running only the tests a pull request can affect
 
 Off unless the repository variable `TEST_SELECTION` is `enforce` (Settings,
-Secrets and variables, Actions, Variables); unset, or any other value, runs
-every shard as it would without it. With it on, the `changes` job's "Decide
-test selection" step (`scripts/ci_test_selection_enforce.py decide`) reads the
-run's verdict, and the eight Linux `backend-test` shards run only the files it
-selects: one list placed by measured time, as a reduced list is, checked
-against the digest the step publishes, with coverage off. It selects only on a
-pull request into `main` whose scope would otherwise be the whole Linux backend suite,
-whose verdict was uploaded and says `select`, adds no module under `src/`,
-skips at least one file, selects no file whose name holds a line break, starts
-or ends in whitespace or is not in normal POSIX form (the shards read the list
-one name per line), and carries neither the `ci-full-run` nor the
-`main-red-fix` label. The list leaves out a file the verdict names that the
-checkout does not have (the guard tier comes from the nightly bundle). A push to `main` or a release branch, a merge group and a
-scheduled run never select, and a push keeps its own scope. Each shard's job
-summary says the verdict and how many test files were skipped. A selected run
-is coverage-free: Coverage Combine is skipped and Coverage Gate asserts no
-backend coverage for it, so a coverage drop a selected pull request brings
-shows on the next push run to `main` that measures backend coverage. The
-Windows shards, the IPv6 lane and the kernel lock owner lane keep their own
-scope. Undo: set the variable to anything but `enforce`; the next push runs as
-before.
+Secrets and variables, Actions, Variables) or the pull request carries the label
+`ci-affected-tests`; otherwise every shard runs as it would without it. With it
+on, the `backend-test` and `backend-test-windows` shards run only the tests the
+diff can affect, of most test files only a few. Every other job keeps its scope.
+
+- **A record says what each test uses.** `test-map.yml` runs the whole suite on
+  `main` once a day and writes down, for each test, the functions it ran,
+  the files it read or asked for, and the directories it listed
+  (`scripts/ci_test_deps_record.py`). Each test has a process of its own there,
+  so none hides what the next one needs. The run publishes the record as the
+  artifact `test-selection`, about four hours after its start. A test file that is
+  newer than the record runs on every pull request: with a record a day old those
+  files are 1.2% of the suite's time, with one of five hours 0.1% (median of 400
+  merges). Half of all changes reach less than 1%, so once every pull request
+  selects, record every four hours.
+- **The `changes` job looks the diff up in it.** It compares the merge commit
+  with its first parent and follows what changed through the record: from a
+  function to the tests that ran it, from a constant to the functions that use it,
+  from a file to the tests that read it. `scripts/ci_test_deps_select.py` has the
+  rules, and `python3 scripts/ci_test_map.py select RECORD --why TEST` prints the way
+  from the diff to one test. A test the record does not know always runs, and so does
+  a whole file one of whose tests failed when it was recorded by itself. What a program
+  other than Python and git reads is not seen, so a test that starts one runs when
+  anything in the same top-level directory changes.
+- **What `main` changed since the record is not taken from the record.** A test that
+  was written or changed since runs. Code that was changed since and names a function
+  or a path of the diff counts as using it. A test that ran a function which names a
+  changed one, and went past it, runs when `main` changed something else it used: it
+  may take the other way now. Only this one step is followed.
+- **A test that looks at what a module is made of** (`vars`, `dir`,
+  `inspect.signature`, `__all__` and the like) also runs when a name, its value or a
+  signature comes, goes or changes in a module it imports, or in one that such a module
+  names as a part of itself. Only this is not followed: a test that reaches into a third
+  module through one that merely imports it.
+- **A guard over a whole tree names the words it looks for**, and the record keeps
+  that question in place of every file the guard went through. It runs when a changed
+  file holds the words, before the change or after it
+  ([testing-conventions](../system-specs/common/testing-conventions.md#a-guard-names-the-words-it-looks-for)).
+- **When a run selects.** Only on a pull request into `main` whose scope would
+  otherwise be the whole backend suite, that adds no module under `src/` and
+  carries neither the `ci-full-run` nor the `main-red-fix` label. A push to `main`
+  or a release branch, a merge group and a scheduled run never select, and a push
+  keeps its own scope.
+- **Anything doubtful runs everything.** No record, one built more than three days
+  before the head commit, one that is not of a trusted run, a diff that changes how
+  tests run (`HARNESS` in the search: the root `conftest.py`, `setup.cfg`,
+  `pyproject.toml`, this workflow), a search that fails or takes over a minute: each
+  keeps the whole suite, and the job summary says why. Windows also runs everything
+  when the diff touches a path of the `windows` filter.
+- **What a selected run does.** It starts only as many shards as the tests are
+  worth and spreads them by measured time. Every shard derives its list from the
+  same two files and passes their digest (`--file-shard-targets`,
+  `--file-shard-skips` and `--file-shard-targets-sha256` of
+  `scripts/ci_file_shards.py`), so a shard that read others stops before it
+  collects. The guards that scan the whole tree answer from what
+  `test-map.yml` found out about each unchanged file
+  ([testing-conventions](../system-specs/common/testing-conventions.md#ask-an-unchanged-file-nothing-twice)).
+- **A selected run is coverage-free.** Coverage Combine is skipped and Coverage
+  Gate asserts no backend coverage for it, so a coverage drop a selected pull
+  request brings shows on the next push run to `main` that measures it.
+- **What bounds a miss.** The push to `main` runs the whole suite. The miss ledger
+  (below) compares the verdict of every run that did not follow it with what that run
+  really failed. A run that followed its verdict cannot show a miss, so it is left out:
+  a test it missed fails on the push to `main`, and nothing traces that back to the pull
+  request ([#39688](https://github.com/kirodotdev/KiroCrew/issues/39688)).
+
+**Before the variable is set for everyone**
+([#39690](https://github.com/kirodotdev/KiroCrew/issues/39690)): 14 days of the miss
+ledger in which each miss that the diff caused was explained and its rule mended, on
+Linux and on Windows, and ten pull requests that ran with the label. A person reads
+them and sets it. The ledger's summary says what it would save (`share.linux` and
+`share.windows`).
+
+Undo: set the variable to anything but `enforce`, or take the label off; the next
+push runs as before. One switch is for both systems. A miss on `main`'s full run is
+the reason to use it.
 
 ### Scheduled workflows: the test-selection miss ledger
 
 `test-selection-ledger.yml` keeps the miss ledger of diff-based test selection:
-what each pull request's shadow verdict (`test-selection-verdict`, from the
-`changes` job) would have skipped, joined with what its run really failed. It is
+what each pull request's shadow verdict (`test-selection-verdict` and
+`test-selection-parts`, from the `changes` job) would have left out, joined with what
+its run really failed. It is
 shadow only. One job on a standard hosted runner, `read` permissions only
 (`contents`, `actions`, `checks`, `issues`), in this repository only; it opens
 no issue and posts no comment. A verdict is uploaded by the pull request's own
 run, so the ledger's numbers are evidence for a person: nothing may turn
-selection on, make a tier skippable or pass the enforcement gate on them alone.
-Turning selection off on them is safe.
+selection on or pass the enforcement gate on them alone. Turning selection off on
+them is safe.
 
 - **Five passes a night, 05:11 to 08:11 UTC.** Each runs
   `scripts/ci_test_selection_ledger_night.py`: restore the ledger, read at most
   700 REST requests' worth of the last two days' pull-request runs with
   `scripts/ci_test_selection_ledger.py`, report on the whole ledger, read the
   new shard retry records, and upload `ledger.jsonl`, `notes.jsonl`,
-  `unread.jsonl`, `retries.jsonl`, `rates.json` and `summary.md` as the
+  `unread.jsonl`, `retries.jsonl` and `summary.md` as the
   artifact `test-selection-ledger`, kept 90 days. The summary goes to
-  the job summary. Beside the tier rates it gives the total, the nearest-rank
+  the job summary. Beside the misses it gives the total, the nearest-rank
   p50 and p90, and the maximum of each `unknown` count and `timings` entry the
-  verdicts of the fitted runs (same-repository `select` runs) carried: each
+  verdicts of the counted runs (same-repository `select` runs) carried: each
   run row keeps both from the verdict the pass already reads.
 - **A failure is not counted against the diff for one of six reasons.** Its
   shard went green on a rerun (`rerun_green`); one setup error poisoned its
@@ -966,13 +1022,13 @@ Turning selection off on them is safe.
   the Windows miss table: it changes no count, and a person reads those rows.
 - **The Linux misses are also counted by run.** The summary's line of misses
   caused by the diff also gives the runs they fall in, so a reader sees whether
-  selection would have turned a red run green. A run stayed red when a file
+  selection would have turned a red run green. A run stayed red when a test
   selection would have run failed too and did not pass on a rerun; otherwise it
   would have gone green, and the line names it. A rerun run's rows hold the
   failures of every attempt under its newest one, so they cannot say whether
-  that selected file failed in the last attempt: the line names such a run apart,
+  that selected test failed in the last attempt: the line names such a run apart,
   to be read by hand.
-- **The Windows auto-off line says whether the pass settled.** A pass reads the
+- **The Windows status line says whether the pass settled.** A pass reads the
   newest runs first and stops at its budget, so what clears a failure may sit
   in a run it has not reached. A pass that left a listed run unread is not
   `settled`: its line holds the answer of the newest settled pass of the last
@@ -981,7 +1037,7 @@ Turning selection off on them is safe.
 - **A run GitHub will not let a pass read does not hold every pass open.** The
   pass prints what `gh` said of each run it could not read. A job listing GitHub
   answers HTTP 502 is first read once more at 50 jobs a page
-  (`scripts/ci_test_map_shadow.py`, `attempt_jobs`): on a re-run's newest attempt a
+  (`scripts/ci_gh_runs.py`, `attempt_jobs`): on a re-run's newest attempt a
   100-job page can outlast GitHub's gateway every time while a 50-job page returns,
   and only that listing pays the second call. When the newest
   attempt of a run that ended in success answers a server error to its job
@@ -1395,15 +1451,15 @@ yet decided: install from a committed constraints file, or set
 
 | Job | What it enforces |
 |---|---|
-| `changes` | "Detect changed surface". Resolves the path filters every other job reads, so a diff that cannot affect a surface does not pay for it. The path filter diffs a pull request from the merge commit's first parent, not `pull_request.base.sha`, which can be older and would charge main's own commits to the PR. On a pull request `scripts/ci_test_selection_step.py` scores the diff for test selection and the verdict is uploaded as `test-selection-verdict` for `scripts/ci_test_selection_ledger.py`. Nothing reads the verdict to skip a test unless the repository variable `TEST_SELECTION` is `enforce` ([Diff-based test selection on the Linux shards](#diff-based-test-selection-on-the-linux-shards)); the scoring steps set no output and cannot fail the job, and every failure is verdict `full` with its reason. The bundle is taken only from a successful `schedule` or `workflow_dispatch` run of `test-map.yml` on `main` of this repository, in three API reads with the job's token (`actions: read`); a refused read, a rate limit included, is never retried or waited for. The job's outputs are published when the job ends, so the steps add their own time to every job that waits on it: seconds as a rule, the script's 60 s at most, and the step's 2-minute timeout if the interpreter hangs |
+| `changes` | "Detect changed surface". Resolves the path filters every other job reads, so a diff that cannot affect a surface does not pay for it. The path filter diffs a pull request from the merge commit's first parent, not `pull_request.base.sha`, which can be older and would charge main's own commits to the PR. On a pull request `scripts/ci_test_selection_step.py` finds the tests the diff can affect and uploads the verdict as `test-selection-verdict`, the tests to leave out of partly run files as `test-selection-parts` and what the whole-tree guards know of each file as `test-selection-facts`. A run follows the verdict only with the repository variable `TEST_SELECTION` at `enforce` or the label `ci-affected-tests` ([Running only the tests a pull request can affect](#running-only-the-tests-a-pull-request-can-affect)); the scoring steps set no output and cannot fail the job, and every failure is verdict `full` with its reason. The record is taken only from a successful `schedule` or `workflow_dispatch` run of `test-map.yml` on `main` of this repository, in three API reads with the job's token (`actions: read`); a refused read, a rate limit included, is never retried or waited for. The job's outputs are published when the job ends, so the steps add their own time to every job that waits on it: seconds as a rule, the script's 60 s at most, and the step's 2-minute timeout if the interpreter hangs |
 | `await-fast-gate` | Polls the `Fast Gate` run for this exact head commit and **fails closed** in all three ways it can go wrong: a run that never appears (180s budget), one that never completes, and one whose conclusion is a decided non-success. It has two wait budgets. A wait it can see moving gets 2100s (`TOTAL_BUDGET`): a listed gate run that is `pending`, `queued` or `in_progress`, and a spent rate limit whose reset falls inside that time. On a push to `main` a gate run often sits `pending` behind the previous one in its concurrency group and then passes, or is evicted by the next push and ends `cancelled` (below), so a shorter ceiling reported green commits red. A wait with no news gets 720s (`STALL_BUDGET`): failed listing reads in a row, retried after 10s and doubling to 60s, and a fork run awaiting approval. `action_required` is not a decided conclusion: GitHub reports a fork run still awaiting maintainer approval as `completed`/`action_required`, so the barrier polls it as pending under the 720s budget rather than letting approval order decide whether the matrix runs. A listing read that errors is not a run that never appeared: the error is logged, it never spends the appear budget, and the barrier fails closed at the 720s budget with a message saying the code was never judged. Every budget that runs out says `CI infrastructure, not a test failure` in its error, so a reader knows to re-run rather than to fix code. While a gate run is listed and undecided, the barrier reads the listing every 60s (`POLL_INTERVAL`), one call on the shared REST quota each time, so a finished gate is seen up to 60s after it concludes; the wait is cut short so that the reads at 720s and at 2100s happen on time. Run as the probe in `cancel-superseded-run` the same script reads every 30s (`PROBE_POLL_INTERVAL`), because the cancel it sends has to land inside the barrier's 150s wait. The job's `timeout-minutes` (40) covers the long budget plus that 60s re-listing and the cancel wait, and is the longest chain into `lint-gate` (`changes` plus `frontend-lint` is 15 + 20, `backend-lint`, which needs no job, 25), so `ci.yml`'s longest `needs` chain, which `merge-queue-readiness.yml` budgets for, stays within its budget. A run still reading `in_progress` at 720s, and again at 2100s, on its first attempt is checked against its own jobs first (a rerun's job list leaves out the jobs it did not rerun, so a later attempt fails closed): GitHub can lag minutes behind finished jobs when it rolls them up into the run, so when every job of the attempt is `completed` with `success` or `skipped`, at least one is `success`, and the newest finished at least 60s ago, the barrier releases the matrix with a warning naming the lag; anything else, including an unreadable jobs list, still fails closed. A barrier that passed when it could not read its subject would be worse than none, because the matrix would run anyway and the log would claim it was cleared to. One exception concludes `cancelled` rather than `failure`: on a push to `main`, a Fast Gate run evicted from its concurrency group before it started judged nothing, so when the barrier proves that (the run's attempt has no jobs, and another Fast Gate push run on the branch started between its creation and its cancellation; the listing is read again every 10s for up to 60s, because the run that evicted it can show up there only seconds after the cancel, so the probe and the barrier reach the same verdict whenever each reads) it waits up to 150s while `cancel-superseded-run` cancels the CI run, the outcome a CI run evicted from its own group gets. It never releases the matrix on that path, and a failed read, an unproven eviction or a cancel that does not land still fails closed. From the 180s budget on, an empty listing is read through the commit's check-runs before it is called missing, and a check-runs or named-run read that fails counts as a failed listing read (see "An empty runs listing is not "no runs"" below). It holds only `actions: read`, `checks: read` and the checkout's `contents: read`. One extra ~1-minute job buys the whole matrix the right to not start |
 | `lint-gate` | "Lint Gate". Aggregates `backend-lint` and `frontend-lint` for the heavy jobs (see [Lint first](#lint-first)). Runs when both ended `success` or `skipped`; SKIPPED when either failed or was cancelled, so the lint job is the one red and the heavy jobs skip behind it, and on a [docs-only pull request](#docs-only-pull-requests). Its steps also carry the [AI review hold](#ai-review-hold), off unless the repository variable `CI_AI_BLOCK_HOLD` is `shadow` or `enforce`, and only on a same-repository pull request: it reads, once, the `Opus 5.5 Review` and `GPT 6.2 Review` check-runs already published for the head, and in `enforce` it fails in its last step, with the `hold` output set, when one of them is a BLOCK, so every heavy job skips. It holds `checks: read` and `contents: read` |
 | `held-head-tests` | "Related tests of a held head". Runs only when the [AI review hold](#ai-review-hold) held the heavy jobs: `scripts/local-gate.py --tree-scans` against the merge commit's first parent, with a budget of 40 CPU minutes, on one runner as the unprivileged user. It releases nothing and no job needs it |
 | `docs-contract-tests` | "Docs Contract Tests", a 3-shard matrix. Runs only on a [docs-only pull request](#docs-only-pull-requests): the tests that read the changed docs, in place of the matrix |
 | `cancel-superseded-run` | "Cancel Superseded Run". Runs only on a push to `main` (and not on a queue-landed push, like the barrier), beside `await-fast-gate` rather than behind it. It runs the barrier's script as a probe and, only when that proves this commit's Fast Gate run was evicted before it started, makes the workflow's one write: `POST /actions/runs/{run_id}/cancel` on its own run, so the run concludes `cancelled` instead of `failure`. Any other outcome cancels nothing and exits 0, leaving the verdict to the barrier. It is the only job in `ci.yml` with `actions: write`; pull requests and merge groups never start it. Nothing needs it, so it cannot release the matrix, and a cancelled run is never a green one |
 | `backend-lint` | Needs no job: its runner and its scope are its own (see [Lint first](#lint-first)). `isort --check-only`, `flake8`, `mypy` on Python 3.12, plus `scripts/check_black_formatting.py` — black enforced on every file outside `.github/black-baseline.txt`, which can only shrink; on a PR it runs only on the changed `src/` and `test/` Python files (a baseline edit that only deletes entries adds those paths), and an edit to `pyproject.toml` or an added baseline entry forces the whole tree, as does `main-ratchet-audit.yml`. Black here and the four scope-resolving gates in `backend-ratchets` read their diff scope from the one shared resolver in `scripts/ratchet_scope.py`, so they cannot disagree about which lines a change added; the env-base gates (`check_brand_name.py`, `check_harness_parity.py`, `check_focus_cue.py`) share the same diff parsing through its explicit-base entry points while keeping their `*_BASE_REF` base semantics. `flake8` and `mypy` run side by side in one step, "Lint and type check (flake8 and mypy, side by side)", after the mypy cache restore: both are started together, each exit status is read from its own PID, and the step fails when either is non-zero, a tool killed by a signal included. Each tool writes to its own file under `$RUNNER_TEMP/backend-lint`, printed after both finish as a `flake8` log group then a `mypy` one, each titled with how many seconds into the step that tool finished (the step lasts only as long as the slower one), followed by an error line titled `Lint (flake8)` or `Type check (mypy)` for each tool that failed; a step interrupted by the job timeout or a cancellation prints what each had written so far. The main-only mypy cache save is the next step, so it runs only when both passed |
-| `backend-test` | 8 whole-file shards on Python 3.12, assigned before import, an explicit xdist worker count within each (`-n "$WORKERS"`: one per 3 GiB after 2 GiB for the host, capped at the core count, so 4 on the 15 GiB fleet runner (at 5 the heaviest shard peaked within 600 MiB of the host total and stalled); the memory budget behind `-n auto` reserves 5 GiB a worker for a full-suite collection (it granted a file shard 4 when it reserved 3); the job logs its peak memory); 65-minute job budget on CodeBuild (5 of them for shard 1's measure step, in the main-red skip bullet above), 70 off the fleet where the shards run four-wide, both including coverage upload, with the 120-second per-test timeout retained. The full-suite run passes `--cov-report=`, so a shard writes its coverage data file and prints no terminal coverage table (the table cost 227-326 s a shard after the last test); the report is `coverage-combine`'s. On a pull-request run the shard measures with coverage.py's `sysmon` core and records lines only (`scripts/ci/coverage_core.py` exports `COVERAGE_CORE=sysmon` and `KC_COV_BRANCH=false`, which `[coverage:run] branch` in `setup.cfg` reads); a merge-queue run and a push to `main` or a release branch keep the C tracer and branch arcs. The repository variable `CI_COVERAGE_SYSMON` set to `off` (Settings, Secrets and variables, Actions, Variables) turns the switch off without a pull request: every run then measures as a push does; unset, or any other value, leaves it on. The step fails when coverage.py reports `no-sysmon` (another core measured) or when the pytest log it checks is missing or empty. Under `sysmon` it deselects the `at_recursion_limit` marker: a test that fills the stack to the recursion limit leaves a `sys.monitoring` callback no frame to run in, and a `with` block can then end without its exit, so shard 1 runs exactly those tests in a second step on the C tracer and appends their data to its own; on the C tracer (a push, or the variable `off`) nothing is deselected and that step has no work (`test/test_at_recursion_limit_marker.py` fails on a test with that shape and no marker). A test still running 30 seconds past its own pytest-timeout has every thread's stack dumped to the log (`scripts/ci_faulthandler_budget.py`, `--faulthandler-grace=30`), so a hang that timeout's `SIGALRM` could not end names its frame. The dump never fires inside a test's budget: faulthandler walks threads without the GIL, and a walk of a thread still running Python can segfault the worker. Large CodeBuild compute with the non-root boundary for eligible actors; hosted fallback. Installs the `voice`, `desktop` and `otlp` extras, as `backend-test-windows` and `platform-tests.yml` do, so the `requires_otlp` wire tests run instead of skipping |
-| `backend-test-windows` | All 8 whole-file shards use large CodeBuild compute for eligible actors, windows-latest otherwise; an explicit xdist worker count within each (`-n "$WORKERS"`: one per 1.75 GiB after 2 GiB for the host, capped at the core count, so 7 on the 16 GiB fleet runner and 4 on a 4-core hosted runner; the shards are CPU-bound: on an 8 vCPU / 16 GiB host, shard 7 took a median 846 s at 8 workers against 921 s at 6, peaking at 12,109 MiB, but at 8 every shard later peaked at 14,112-15,543 of 16,095 MiB, where git and thread starts failed (#58482); the job logs its peak memory); `--no-cov`, 180s per-test timeout; 60-minute job budget on CodeBuild, 70 off the fleet, where a fork pull request's shards run on `kirocrew-windows-4-core` with four workers and take 45-60 minutes (#60202). On a fork pull request it runs only when the `changes` job finds a Windows path (including `.github/actions/setup-windows-tests/**`, `**/*.ps1`, `**/conftest.py` and the platform shims), an added or removed `*.py` line that branches on Windows, the `ci:windows` label or `ci-full-run` (the label takes effect on the next push); main's own CI always runs it. See the migration contract below |
+| `backend-test` | 8 whole-file shards on Python 3.12, assigned before import, each test file in a process of its own, as many at once as the runner has CPUs (`-p scripts.ci_fork_runner -n0 --fork-workers=auto`, [One process per test file](#one-process-per-test-file)); the job logs its peak memory. A pull request can run only [the tests it can affect](#running-only-the-tests-a-pull-request-can-affect). 65-minute job budget on CodeBuild (5 of them for shard 1's measure step, in the main-red skip bullet above), 70 off the fleet where the shards run four-wide, both including coverage upload, with the 120-second per-test timeout retained. The full-suite run passes `--cov-report=`, so a shard writes its coverage data file and prints no terminal coverage table (the table cost 227-326 s a shard after the last test); the report is `coverage-combine`'s. On a pull-request run the shard measures with coverage.py's `sysmon` core and records lines only (`scripts/ci/coverage_core.py` exports `COVERAGE_CORE=sysmon` and `KC_COV_BRANCH=false`, which `[coverage:run] branch` in `setup.cfg` reads); a merge-queue run and a push to `main` or a release branch keep the C tracer and branch arcs. The repository variable `CI_COVERAGE_SYSMON` set to `off` (Settings, Secrets and variables, Actions, Variables) turns the switch off without a pull request: every run then measures as a push does; unset, or any other value, leaves it on. The step fails when coverage.py reports `no-sysmon` (another core measured) or when the pytest log it checks is missing or empty. Under `sysmon` it deselects the `at_recursion_limit` marker: a test that fills the stack to the recursion limit leaves a `sys.monitoring` callback no frame to run in, and a `with` block can then end without its exit, so shard 1 runs exactly those tests in a second step on the C tracer and appends their data to its own; on the C tracer (a push, or the variable `off`) nothing is deselected and that step has no work (`test/test_at_recursion_limit_marker.py` fails on a test with that shape and no marker). A test still running 30 seconds past its own pytest-timeout has every thread's stack dumped to the log (`scripts/ci_faulthandler_budget.py`, `--faulthandler-grace=30`), so a hang that timeout's `SIGALRM` could not end names its frame. The dump never fires inside a test's budget: faulthandler walks threads without the GIL, and a walk of a thread still running Python can segfault the worker. Large CodeBuild compute with the non-root boundary for eligible actors; hosted fallback. Installs the `voice`, `desktop` and `otlp` extras, as `backend-test-windows` and `platform-tests.yml` do, so the `requires_otlp` wire tests run instead of skipping |
+| `backend-test-windows` | All 8 whole-file shards (fewer when the run is [selected](#running-only-the-tests-a-pull-request-can-affect)) use large CodeBuild compute for eligible actors, windows-latest otherwise; an explicit xdist worker count within each (`-n "$WORKERS"`: one per 1.75 GiB after 2 GiB for the host, capped at the core count, so 7 on the 16 GiB fleet runner and 4 on a 4-core hosted runner; the shards are CPU-bound: on an 8 vCPU / 16 GiB host, shard 7 took a median 846 s at 8 workers against 921 s at 6, peaking at 12,109 MiB, but at 8 every shard later peaked at 14,112-15,543 of 16,095 MiB, where git and thread starts failed (#58482); the job logs its peak memory); `--no-cov`, 180s per-test timeout; 60-minute job budget on CodeBuild, 70 off the fleet, where a fork pull request's shards run on `kirocrew-windows-4-core` with four workers and take 45-60 minutes (#60202). On a fork pull request it runs only when the `changes` job finds a Windows path (including `.github/actions/setup-windows-tests/**`, `**/*.ps1`, `**/conftest.py` and the platform shims), an added or removed `*.py` line that branches on Windows, the `ci:windows` label or `ci-full-run` (the label takes effect on the next push); main's own CI always runs it. See the migration contract below |
 | `backend-test-ipv6` | The native IPv6 cases on Linux, off the fleet; fail-closed report check, full-run coverage merged with the ordinary shards. On Windows the ordinary shards run these cases |
 | `backend-test-kernel-lock-owner` | Runs the two strict live-holder/orphan flock cases on an uncontainerized hosted VM (the `kirocrew-runners` group here, `ubuntu-latest` in a fork) with `KIROCREW_LOCK_OWNER_STRICT=1`; full-scope coverage is merged with the shard and IPv6 artifacts. **Skipped on a frontend-only diff** (`only_frontend`); Coverage Gate accepts `skipped` in that case |
 | `backend-test-browser` | "Backend Tests (real Chromium)". Runs only on a diff that touches the browser tool, the desktop overlay that shares its secret rule, their tests or `ci.yml` (`changes.outputs.browser_harness`). Downloads the Chromium the product ships with the product's own installer, by its pinned digest, sets `KIROCREW_TEST_CHROMIUM` and runs every `test/test_*.py` that reads it. In the ordinary shards those tests skip; here one that skips for want of a browser fails the job. On the `kirocrew-linux-4-core` runner here, `ubuntu-latest` in a fork |
@@ -1417,7 +1473,7 @@ yet decided: install from a committed constraints file, or set
 | `coverage-combine` then `coverage-gate` | Combines the 3.12 shard data, then enforces the project line-rate floors, plus a per-file floor with a shrink-only baseline (all floors live in the job's `env:` block). **CodeBuild-hosted runner** (pilot, below) except for forks. The combine analyses the coverage data once, with `scripts/ci/coverage_chunked_report.py`: it deals the measured files into one contiguous range per CPU (at most 8) of about equal source size, runs `coverage xml` on every range side by side, merges the XML into the file the gate reads, and derives the per-file table in the log from that merged XML, in the layout `coverage report` prints; `coverage report` itself does not run. The log also names the CPU count and each range's time. The script exits non-zero when a command does, when a range's XML does not parse or disagrees with its own lines, when the merged XML does not hold every measured file exactly once, and when the table's totals differ from the XML's (`test/test_ci_coverage_chunked_report.py`). Each uses a sparse checkout of only what it reads: `src/`, `setup.cfg`, `pyproject.toml` and that script for the combine; the gate script, `.github/coverage-baselines/` and `pyproject.toml` for the gate. A measured file outside the combine list fails the script's `coverage xml` with "No source for code"; `test/test_ci_coverage_sparse_checkout.py` holds both lists against what the jobs read |
 | `frontend-lint` | `tsc -p tsconfig.app.json` and `eslint` under a hard-zero warning ceiling. These two are the whole job: a type error or a lint failure makes a test result meaningless, so they are what `lint-gate` waits on. The frontend ratchets run in `frontend-ratchets` |
 | `frontend-ratchets` | "Frontend Ratchets & i18n". `jscpd`, `npm run i18n:check`, the find_ui index freshness check and the find_ui goldens that need the real generator, the phantom-classes and `ui/` restyle ratchets, and `scripts/check_file_line_cap.py` on a full-history checkout (its only home on a frontend-only diff, where `backend-ratchets` is skipped). Carries `frontend-lint`'s surface condition verbatim and is NOT in `lint-gate`'s `needs:` — a failure here reds the pull request alongside the heavy matrix rather than skipping it |
-| `backend-ratchets` | "Backend Ratchets & Boundaries". The baselined ratchets that judge a CHANGE rather than a build: `scripts/check_subprocess_encoding.py` (self-test first) — no text-mode subprocess call without an explicit `encoding=`, `**UTF8_TEXT`, or a `# subprocess-encoding: locale` marker, outside `.github/subprocess-encoding-baseline.txt`, which can only shrink — and `scripts/check_sync_io_in_async.py` (self-test first) — no blocking db / subprocess / http / `time.sleep` call inside an `async def` under `src/`, outside `.github/sync-io-in-async-baseline.txt`, and no blocking fs call there (`os.stat` / `listdir` / `walk` / `access` / `open`, `os.path.realpath` / `exists` / `getsize`, bare `open()`, zero-argument `.resolve()` / `.stat()` / `.exists()` and kin, zero-argument `.read_text()` / `.read_bytes()` / `.open()`, one-argument `.write_text()` / `.write_bytes()`, and `.read_text()` / `.open()` / `.write_text()` with more positionals when the first extra one is a literal codec name or open mode, `p.read_text("utf-8")`) outside `.github/sync-io-in-async-fs-baseline.txt`; each ledger can only shrink. A stall past `dashboard.loop_stall_exit_after_secs` (25s) makes the watchdog kill the gateway and drop every in-flight turn (#3057, #1572); the escape is an offload (`await asyncio.to_thread(...)`, or a named lane from `src/kiro_crew/executors.py`) or a `# on-loop-io-ok: <why it cannot block>` marker whose reason is mandatory — and `scripts/check_file_line_cap.py` (self-test first) — no tracked code file over 2,000 lines outside `.github/file-line-cap-baseline.txt`, which can only shrink; a file the change does not touch is reported as main drift, not failed; plus `scripts/check_acp_frame_host_data.py`, `scripts/check_agent_sdk_boundary.py` and `scripts/check_lockdown_before_publish.py`. On a pull request it also runs `scripts/ci_guard_tier_membership.py`: the guard tier (`scripts/ci_test_map.py guard-tier`) of the merge commit against the tier of its first parent. A file that joins is listed in the job summary; a file that leaves while it still exists fails unless it carries a `# guard-tier: not a member -- <reason>` line of its own, and a tier member carrying that line fails too. Both sides come from the pull request and its own base, so no other change can alter the verdict. Full-history checkout, because four of them scope themselves by ancestry through `scripts/ratchet_scope.py`. Stdlib only, so no dependency install. Carries the surface condition `backend-lint` decides in its first step (`only_frontend` and `docs_only` false) as its `if:`, and is likewise NOT in `lint-gate`'s `needs:` |
+| `backend-ratchets` | "Backend Ratchets & Boundaries". The baselined ratchets that judge a CHANGE rather than a build: `scripts/check_subprocess_encoding.py` (self-test first) — no text-mode subprocess call without an explicit `encoding=`, `**UTF8_TEXT`, or a `# subprocess-encoding: locale` marker, outside `.github/subprocess-encoding-baseline.txt`, which can only shrink — and `scripts/check_sync_io_in_async.py` (self-test first) — no blocking db / subprocess / http / `time.sleep` call inside an `async def` under `src/`, outside `.github/sync-io-in-async-baseline.txt`, and no blocking fs call there (`os.stat` / `listdir` / `walk` / `access` / `open`, `os.path.realpath` / `exists` / `getsize`, bare `open()`, zero-argument `.resolve()` / `.stat()` / `.exists()` and kin, zero-argument `.read_text()` / `.read_bytes()` / `.open()`, one-argument `.write_text()` / `.write_bytes()`, and `.read_text()` / `.open()` / `.write_text()` with more positionals when the first extra one is a literal codec name or open mode, `p.read_text("utf-8")`) outside `.github/sync-io-in-async-fs-baseline.txt`; each ledger can only shrink. A stall past `dashboard.loop_stall_exit_after_secs` (25s) makes the watchdog kill the gateway and drop every in-flight turn (#3057, #1572); the escape is an offload (`await asyncio.to_thread(...)`, or a named lane from `src/kiro_crew/executors.py`) or a `# on-loop-io-ok: <why it cannot block>` marker whose reason is mandatory — and `scripts/check_file_line_cap.py` (self-test first) — no tracked code file over 2,000 lines outside `.github/file-line-cap-baseline.txt`, which can only shrink; a file the change does not touch is reported as main drift, not failed; plus `scripts/check_acp_frame_host_data.py`, `scripts/check_agent_sdk_boundary.py` and `scripts/check_lockdown_before_publish.py`. Full-history checkout, because four of them scope themselves by ancestry through `scripts/ratchet_scope.py`. Stdlib only, so no dependency install. Carries the surface condition `backend-lint` decides in its first step (`only_frontend` and `docs_only` false) as its `if:`, and is likewise NOT in `lint-gate`'s `needs:` |
 | `electron-test` | The Electron shell's own node:test suite (`website/electron`). NOT diff-gated: the test suite reads `packaging/` paths and `src/kiro_crew/` files classified as backend by the catch-all filter, so any `only_backend` gate would skip it on exactly the backend-only diffs that can break it |
 | `electron-test-windows` | Runs the native Windows port-owner identity tests against real NTFS junction and `Win32_Process` behavior, and `find-bin-real-ssh.test.js`, which resolves the in-box OpenSSH client through the kernel's real `\SystemRoot` link, `managed-exec-real-tree.test.js`, which proves a managed update timeout ends a real `cmd.exe` tree, and `gateway-stop.test.js`, whose Windows-only case checks that a SIGTERM-ignoring gateway child is gone once the graceful stop resolves, `wedge-tree-kill.test.js`, whose Windows-only case ends a real gateway and its child through the quit stop, and `pyspy-dump.test.js`, which pins the Windows `PATH`-only py-spy lookup; no npm install is needed because the tested modules use Node's standard library only. NOT diff-gated for the same reason as `electron-test` |
 | `frontend-test` | `vitest run --coverage`. **CodeBuild-hosted runner, `instance-size:large`** (pilot, below) except for forks. A test file a dead fork never started is run once on its own and must pass; its blob joins the merge, and only then are the worker-exit errors dropped from the shard blob. Any other failure, or a failing re-run, stays red (procedure and limits: [website/docs/testing.md, CI gates](../../website/docs/testing.md#ci-gates)). A failed or recovered shard also prints `free -m` and any kernel OOM-kill line ("Kernel log on a failed or recovered shard"), because Vitest 4's "Worker exited unexpectedly" names no signal (#23640). A clean kernel log does not rule out a native crash: Node re-raises SIGSEGV from its own handler, so the kernel logs no `segfault at` line for it |
@@ -1557,7 +1613,7 @@ the RC is tagged.
 The Linux, Windows and macOS matrices assign whole files before pytest imports
 their items. `scripts/ci_file_shards.py` is an opt-in pytest plugin, loaded only by
 those matrix commands. It uses SHA-256 of the root-relative POSIX path to choose
-one of `SHARD_COUNT` owners. Each xdist worker reaches the same assignment.
+one of `SHARD_COUNT` owners. Each worker process reaches the same assignment.
 Adding a file does not move existing files between shards, except within a
 `--file-shard-targets` list (below).
 
@@ -1588,40 +1644,71 @@ Both Linux and Windows backend commands, and both `new-test-stability` legs, opt
 into the existing payload-free `scripts.ci_pytest_progress` recorder. Linux
 supplies it to full, reduced and leaf invocations through a shell argument array,
 not inherited `PYTEST_ADDOPTS`.
-A crashed worker is not restarted (`--max-worker-restart=0`): the shard stays
-failed and may end before all selected tests finish, rather than losing its
+On Windows a crashed worker is not restarted (`--max-worker-restart=0`): the shard
+stays failed and may end before all selected tests finish, rather than losing its
 failure report during replacement. This is fail-fast diagnosis, not successful
 coverage or a repair of the crashing test. Periodic console records and best-effort
 JSONL artifacts preserve evidence; job-level cancellation can prevent uploads.
 Healthy selection, per-test timeouts and coverage selectors are unchanged.
 
-On the full suite, the step before `Run tests` in both jobs runs
+#### One process per test file
+
+The Linux shards run on `scripts/ci_fork_runner.py` in place of pytest-xdist. An
+xdist worker imports every test file of its shard before its first test and keeps
+all of them, and what their tests left behind, until the end. Here one parent
+imports what the files share, once, and forks a child per test file. The child
+imports that one file, runs it and exits. On the eight shards of one commit, on
+machines with 8 vCPU, the mean shard took 959 s instead of 1,433 s and used at most
+6.6 GB of memory instead of 10.8 GB. 477,954 tests ran on both sides, and one of them
+had another outcome: a memory measurement that skips itself in a forked child.
+
+- Discovery, hooks, fixtures, markers and reports are the same, and a child looks
+  to a test like an xdist worker. Files that share an `xdist_group` never run at
+  the same time.
+- A test file sees nothing another file left in the process. A file of more than 15
+  measured seconds (`SPLIT_SECONDS`) is cut into slices, which run as files do.
+- A child that dies fails the test it was running, and the file's other tests run
+  in a new child. A file without a result for every test it collected fails the
+  run.
+- A test that hangs is killed with the processes it started, and what a dead child
+  left behind is killed before the file's other tests run. When the run stops early,
+  each child has five seconds to end its fixtures.
+- On a developer's machine its children claim the same host slots as xdist workers
+  (`xdist_budget.py`).
+- It needs a Linux that lets it open a file descriptor for a process
+  (`os.pidfd_open`), so Windows and macOS keep xdist.
+- Undo: set the repository variable `LINUX_TEST_RUNNER` to `xdist`. From the next run
+  on, the Linux shards use four xdist workers, as they did before.
+
+`test/test_ci_fork_runner.py` pins each of these.
+
+#### Caching test bytecode on Windows
+
+On the full suite, the step before `Run tests` in `backend-test-windows` runs
 `scripts/ci_rewrite_prewarm.py` (an experiment, #39368). Every xdist worker
 collects the whole shard and, on a fresh runner, rewrites the asserts of each
 test file because no cached pyc exists. The step writes those pycs once, one
-process per core (61 at most on Windows, where one wait holds no more), with pytest's own rewrite functions, under the cache root the
+process per core (61 at most, where one wait holds no more), with pytest's own rewrite functions, under the cache root the
 rootdir conftest sets (`sys.pycache_prefix`), for the test files the shard owns
 and every `conftest.py` (the two loaded before the conftest redirects
 bytecode, the rootdir one and `test/conftest.py`, are still read from the
 in-tree `__pycache__` by a process that starts without the redirect). It parses and compiles source and imports no test
 module, conftest or `kiro_crew`, which is what separates it from the serial
-`--collect-only` prewarm that measured slower. On Windows the step passes
+`--collect-only` prewarm that measured slower. The step passes
 `--compile-product` and then also compiles every `*.py` under the ini's
 `pythonpath` (`src`) with `py_compile`, to the ordinary import cache under that
 root. The redirected root is empty on a fresh runner, so without this each
 worker compiles every product module it imports while it collects (about 3,900
-for one shard), and all workers compile the same ones at the same time. The
-Linux step does not pass it: on CI a Windows worker's collection got about 16%
-shorter (65 s against 77 s) and a Linux worker's did not change (129 s both),
-because the Linux shards run under the coverage tracer, which costs far more
-than compiling does. Third-party and standard-library modules are left to the
-workers on both: a shard imports about a sixth of the installed ones, so
+for one shard), and all workers compile the same ones at the same time: on CI a
+worker's collection got about 16% shorter (65 s against 77 s). Third-party and
+standard-library modules are left to the
+workers: a shard imports about a sixth of the installed ones, so
 compiling them all costs about what it saves. It does not choose what a shard
 collects: pytest's discovery and the plugin still do. It is best effort: it
 exits 0 whatever happens, a file it did not cache is rewritten by pytest, and
-the reduced and leaf scopes skip it. Bytecode is never restored from
+the reduced, leaf and selected scopes skip it. Bytecode is never restored from
 `actions/cache` or committed. The step prints its file count and elapsed
-seconds, and on Windows a second line for the product modules.
+seconds, and a second line for the product modules.
 `test/test_ci_rewrite_prewarm.py` proves pytest reads the prewarmed pyc, that an
 import reads a compiled product module without compiling it again, and pins
 the cache root against the conftest's.
@@ -2675,6 +2762,7 @@ what starts them:
   `memory-benchmark.yml`'s `accept`, `pr-readiness-sweep.yml`'s `sweep`,
   `publish-helm.yml`'s `publish-helm` (also a published release),
   `ship-report.yml`'s `report`, `test-durations.yml`'s `refresh`,
+  `test-map.yml`'s `shard`, `facts` and `record`,
   `gui-user-test.yml`'s one job,
   `build-ffmpeg-decoder.yml`'s `publish`, and `nightly.yml`'s `version`,
   `process-leak-invariant` and the Linux leg of `pod-scenarios`
@@ -2732,7 +2820,9 @@ on a stale figure here can be wrong by a factor of two.
 **Measure this definition's own peak from the jobs API filtered on
 `runner_group_name` before putting more load on it**, rather than extrapolating
 from the shared pool's peak-to-mean ratio, which is an aggregate a subset's
-burst pattern need not match. Exceeding the cap is not a failure state, just a
+burst pattern need not match. `test-map.yml` is a standing part of it: once a
+day its sixteen recording shards hold four slots for about four
+hours. Exceeding the cap is not a failure state, just a
 worse one than headroom: jobs queue against our own 200 slots instead of the
 shared pool, and because these lanes feed `PR Readiness` the cost of being
 wrong shows up as slower merges rather than as a broken check.

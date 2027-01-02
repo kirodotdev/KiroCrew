@@ -22,6 +22,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import file_facts
 import pytest
 import source_corpus
 import test_app_agent_turn_sdk as app_turns
@@ -880,6 +881,87 @@ def _last_name(node: ast.expr) -> str:
     return node.id if isinstance(node, ast.Name) else ""
 
 
+@file_facts.per_text
+def _classes_and_constants(text: str) -> tuple[list[tuple[str, set[str]]], dict[str, str]]:
+    """A module's classes, each with its bases, and its module-level string constants."""
+    tree = ast.parse(text)
+    classes: list[tuple[str, set[str]]] = []
+    constants: dict[str, str] = {}
+    for node in source_corpus.iter_statements(tree):
+        if isinstance(node, ast.ClassDef):
+            classes.append((node.name, {_last_name(base) for base in node.bases}))
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant):
+            if isinstance(node.value.value, str):
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        constants[target.id] = node.value.value
+    return classes, constants
+
+
+@file_facts.per_text
+def _names_set_on_an_error(text: str, errors: frozenset[str]) -> list[tuple[str, bool, int]]:
+    """``(name, whether it is a constant's name, line)`` for each attribute set on an error."""
+    found: list[tuple[str, bool, int]] = []
+    for node in ast.walk(ast.parse(text)):
+        if isinstance(node, ast.ClassDef) and node.name in errors:
+            for inner in ast.walk(node):
+                targets = inner.targets if isinstance(inner, ast.Assign) else []
+                if isinstance(inner, (ast.AnnAssign, ast.AugAssign)):
+                    targets = [inner.target]
+                for target in targets:
+                    if isinstance(target, ast.Attribute) and _last_name(target.value) == "self":
+                        found.append((target.attr, False, inner.lineno))
+            for inner in node.body:
+                if isinstance(inner, ast.AnnAssign) and isinstance(inner.target, ast.Name):
+                    found.append((inner.target.id, False, inner.lineno))
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        held = set()
+        arguments = node.args.posonlyargs + node.args.args + node.args.kwonlyargs
+        for arg in arguments:
+            named = arg.annotation is not None and bool(
+                {_last_name(n) for n in ast.walk(arg.annotation) if isinstance(n, ast.expr)}
+                & errors
+            )
+            if named or arg.arg in _ERROR_NAMES:
+                held.add(arg.arg)
+        for inner in ast.walk(node):
+            if isinstance(inner, ast.ExceptHandler) and inner.name:
+                held.add(inner.name)
+            if isinstance(inner, ast.Assign) and isinstance(inner.value, ast.Call):
+                call = inner.value
+                made = _last_name(call.func) in errors
+                # ``copy(exc)``, ``copy.copy(exc)`` and ``exc.with_traceback(...)``.
+                copied = _last_name(call.func) in {"copy", "deepcopy"} and any(
+                    _last_name(a) in held for a in call.args
+                )
+                rethrown = (
+                    isinstance(call.func, ast.Attribute)
+                    and call.func.attr == "with_traceback"
+                    and _last_name(call.func.value) in held
+                )
+                if made or copied or rethrown:
+                    held |= {t.id for t in inner.targets if isinstance(t, ast.Name)}
+        for inner in ast.walk(node):
+            targets = inner.targets if isinstance(inner, ast.Assign) else []
+            for target in targets:
+                if isinstance(target, ast.Attribute) and _last_name(target.value) in held:
+                    found.append((target.attr, False, inner.lineno))
+            if (
+                isinstance(inner, ast.Call)
+                and _last_name(inner.func) == "setattr"
+                and len(inner.args) >= 2
+                and _last_name(inner.args[0]) in held
+            ):
+                name = inner.args[1]
+                if isinstance(name, ast.Constant) and isinstance(name.value, str):
+                    found.append((name.value, False, inner.lineno))
+                elif _last_name(name):
+                    found.append((_last_name(name), True, inner.lineno))
+    return found
+
+
 @source_corpus.untraced()
 def _error_attributes() -> dict[str, str]:
     """Each public name an error of ``acp`` or ``apps`` sets, with one place that sets it.
@@ -890,22 +972,13 @@ def _error_attributes() -> dict[str, str]:
     ``setattr(<x>, "<name>" or a module constant, ...)`` where ``<x>`` was caught or built
     as an error, or is a parameter typed as one or named as one (:data:`_ERROR_NAMES`).
     """
-    # One file's tree at a time: the first pass keeps only class names, bases and constants.
     classes: list[tuple[str, set[str]]] = []
     constants: dict[str, str] = {}
     writers: list[Path] = []
     for path in sorted(_PACKAGE.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in source_corpus.iter_statements(tree):
-            if isinstance(node, ast.ClassDef):
-                classes.append((node.name, {_last_name(base) for base in node.bases}))
-        for node in tree.body:
-            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant):
-                if isinstance(node.value.value, str):
-                    for target in node.targets:
-                        if isinstance(target, ast.Name):
-                            constants[target.id] = node.value.value
-        del tree
+        own_classes, own_constants = _classes_and_constants(path.read_text(encoding="utf-8"))
+        classes += own_classes
+        constants.update(own_constants)
         parts = path.relative_to(_PACKAGE).parts
         if parts[0] == "acp" or (parts[0] == "apps" and parts[1] != "builtins"):
             writers.append(path)
@@ -920,69 +993,15 @@ def _error_attributes() -> dict[str, str]:
                 errors.add(name)
                 grew = True
     found: dict[str, str] = {}
+    known = frozenset(errors)
     for path in writers:
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-
-        def _found(name: str, node: ast.AST, path: Path = path) -> None:
+        for name, is_constant, line in _names_set_on_an_error(
+            path.read_text(encoding="utf-8"), known
+        ):
+            if is_constant:
+                name = constants.get(name, "_")  # an unknown one is skipped as a private name is
             if not name.startswith("_") and not hasattr(BaseException, name):
-                found.setdefault(name, f"{path.relative_to(_PACKAGE)}:{node.lineno}")
-
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ClassDef) and node.name in errors:
-                for inner in ast.walk(node):
-                    targets = inner.targets if isinstance(inner, ast.Assign) else []
-                    if isinstance(inner, (ast.AnnAssign, ast.AugAssign)):
-                        targets = [inner.target]
-                    for target in targets:
-                        if isinstance(target, ast.Attribute) and _last_name(target.value) == "self":
-                            _found(target.attr, inner)
-                for inner in node.body:
-                    if isinstance(inner, ast.AnnAssign) and isinstance(inner.target, ast.Name):
-                        _found(inner.target.id, inner)
-            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                continue
-            held = set()
-            arguments = node.args.posonlyargs + node.args.args + node.args.kwonlyargs
-            for arg in arguments:
-                named = arg.annotation is not None and bool(
-                    {_last_name(n) for n in ast.walk(arg.annotation) if isinstance(n, ast.expr)}
-                    & errors
-                )
-                if named or arg.arg in _ERROR_NAMES:
-                    held.add(arg.arg)
-            for inner in ast.walk(node):
-                if isinstance(inner, ast.ExceptHandler) and inner.name:
-                    held.add(inner.name)
-                if isinstance(inner, ast.Assign) and isinstance(inner.value, ast.Call):
-                    call = inner.value
-                    made = _last_name(call.func) in errors
-                    # ``copy(exc)``, ``copy.copy(exc)`` and ``exc.with_traceback(...)``.
-                    copied = _last_name(call.func) in {"copy", "deepcopy"} and any(
-                        _last_name(a) in held for a in call.args
-                    )
-                    rethrown = (
-                        isinstance(call.func, ast.Attribute)
-                        and call.func.attr == "with_traceback"
-                        and _last_name(call.func.value) in held
-                    )
-                    if made or copied or rethrown:
-                        held |= {t.id for t in inner.targets if isinstance(t, ast.Name)}
-            for inner in ast.walk(node):
-                targets = inner.targets if isinstance(inner, ast.Assign) else []
-                for target in targets:
-                    if isinstance(target, ast.Attribute) and _last_name(target.value) in held:
-                        _found(target.attr, inner)
-                if (
-                    isinstance(inner, ast.Call)
-                    and _last_name(inner.func) == "setattr"
-                    and len(inner.args) >= 2
-                    and _last_name(inner.args[0]) in held
-                ):
-                    name = inner.args[1]
-                    if isinstance(name, ast.Constant) and isinstance(name.value, str):
-                        _found(name.value, inner)
-                    elif _last_name(name) in constants:
-                        _found(constants[_last_name(name)], inner)
+                found.setdefault(name, f"{path.relative_to(_PACKAGE)}:{line}")
     return found
 
 

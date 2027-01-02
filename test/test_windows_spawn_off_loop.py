@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import source_corpus
 
 from kiro_crew import platform_compat_offloop_spawn as offloop
 from kiro_crew.platform_compat_native import IS_WINDOWS
@@ -452,20 +453,13 @@ _PROACTOR_NAMES = {"ProactorEventLoop", "WindowsProactorEventLoopPolicy"}
 
 @functools.cache
 def _parsed_sources() -> tuple[tuple[str, ast.Module], ...]:
-    """Product modules that mention a seam name, parsed once for both scans.
-
-    A module whose text names none of them cannot reference one in its AST, so
-    only the few that do are parsed; parsing every module costs most of a minute.
-    """
-    needles = _TRANSPORT_SEAM_NAMES | _PROACTOR_NAMES
-    parsed = []
-    for path in sorted(_SRC.rglob("*.py")):
-        if "/tests/" in path.as_posix():
-            continue
-        text = path.read_text(encoding="utf-8")
-        if any(needle in text for needle in needles):
-            parsed.append((path.name, ast.parse(text)))
-    return tuple(parsed)
+    """Product modules that mention a seam name, parsed once for both scans."""
+    names = sorted(_TRANSPORT_SEAM_NAMES | _PROACTOR_NAMES)
+    return tuple(
+        (path.name, ast.parse(text))
+        for path, text in source_corpus.texts_with(names)
+        if "/tests/" not in path.as_posix()
+    )
 
 
 def _named(node: ast.AST) -> str | None:

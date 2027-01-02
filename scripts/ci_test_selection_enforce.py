@@ -1,38 +1,40 @@
 #!/usr/bin/env python3
-"""Decide whether this run's Linux backend shards run only what its test-selection verdict selects.
+"""Decide whether this run's backend shards run only the tests its verdict selects.
 
-ci.yml runs this only while the repository variable `TEST_SELECTION` is
-`enforce`; with the variable unset or anything else the steps that call it do
-not run and every shard runs as it would without it. Two commands:
+ci.yml runs this while the repository variable `TEST_SELECTION` is `enforce`, or on a
+pull request with the label `ci-affected-tests`. Without either, the steps that call it
+do not run and every shard runs as it would without it. Two commands:
 
     python3 scripts/ci_test_selection_enforce.py decide VERDICT
-    python3 scripts/ci_test_selection_enforce.py list VERDICT
+    python3 scripts/ci_test_selection_enforce.py list VERDICT --system linux --skips FILE
 
-`decide` runs once, in the `changes` job, after the verdict that
-`scripts/ci_test_selection_step.py` wrote is uploaded as `test-selection-verdict`.
-It writes three step outputs: `test_selection` (`select`, or empty for today's
-scope), `selected_sha256` (the digest of the selected files, or empty) and
-`selection_summary` (one line each shard writes to its job summary). It exits 0
-whatever happens, and an output it never wrote reads as empty, which is today's
-scope.
+`decide` runs once, in the `changes` job, after the verdict and the parts that
+`scripts/ci_test_selection_step.py` wrote are uploaded. It writes step outputs, for
+Linux and, beginning with `windows_`, for Windows:
 
-`list` runs on each `backend-test` shard of a selected run: it prints the files
-to run, one per line, for `--file-shard-targets`. Every shard derives the list
-from the same verdict file and passes the run's digest with it, so a shard that
-read another list stops before collecting (`scripts/ci_file_shards.py`).
+    test_selection      `select`, or empty for the scope the run has without it
+    selected_sha256     digest of the selected files and of the tests left out
+    shard_groups        JSON list of the shards to start: [1, 2] for a small selection
+    shard_count         their number
+
+and `selection_summary`, one line each Linux shard writes to its job summary. It exits 0
+whatever happens, and an output it never wrote reads as empty.
+
+`list` runs on each shard of a selected run: it prints the files to run, one per line,
+for `--file-shard-targets`, and writes the tests to leave out of them to `--skips`, for
+`--file-shard-skips`. Every shard derives both from the same two files and passes the
+run's digest with them, so a shard that read others stops before collecting
+(`scripts/ci_file_shards.py`).
 
 Selection applies only to a pull request into `main` whose scope would otherwise be the
-whole Linux backend suite (not docs-only, not frontend-only, not leaf tests),
-without the `ci-full-run` or `main-red-fix` label, whose verdict was uploaded
-and says `select`, adds no module under `src/` (`covered.added_source`; such a
-module's coverage is measured only on a full run), skips at least one file and
-selects only files whose names its targets file can carry (`listable`).
-Anything else, an unreadable verdict included, keeps today's scope. A push,
-a merge group and a scheduled run never select
+whole backend suite (not docs-only, not frontend-only, not leaf tests), without the
+`ci-full-run` or `main-red-fix` label, whose verdict was uploaded and says `select`,
+adds no module under `src/` (`covered.added_source`; such a module's coverage is
+measured only on a full run), leaves something out, and selects only files whose names
+its targets file can carry (`listable`). Anything else, an unreadable verdict included,
+keeps the whole suite. A push, a merge group and a scheduled run never select
 (docs/decisions/2026-11-23-diff-based-test-selection-never-narrows-a-push-to-main.md).
-The files run are every file of the verdict's tiers that this checkout has and
-that is not in its `would_skip` list; the selected files carry the whole guard
-tier.
+Windows selects only when Linux does.
 """
 
 from __future__ import annotations
@@ -40,54 +42,91 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
+import statistics
 import sys
-from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ENFORCE = "enforce"
+OPT_IN_LABEL = "ci-affected-tests"
 FULL_RUN_LABELS = ("ci-full-run", "main-red-fix")
+#: The shards of a full run, and so the most a selected one starts.
+SHARDS = 8
+#: Seconds of tests for one shard, as measured in `WEIGHTS`. Its workers need about an eighth
+#: of that; more shards would each spend longer on their set-up.
+SHARD_SECONDS = 600.0
+#: What starting a test file costs beside its tests.
+FILE_SECONDS = 0.6
+WEIGHTS = {
+    "linux": "scripts/ci_file_shard_weights.txt",
+    "windows": "scripts/ci_file_shard_weights_windows.txt",
+}
+
+
+@dataclass(frozen=True)
+class Scope:
+    """What the shards of one system run: files, and of some of them only a part."""
+
+    files: tuple[str, ...] = ()
+    #: Test file -> `{"share": float, "skip": [test, ...]}`.
+    parts: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+    shards: int = SHARDS
+
+    @property
+    def outputs(self) -> dict[str, str]:
+        if not self.files:
+            return dict.fromkeys(OUTPUTS, "")
+        groups = json.dumps(list(range(1, self.shards + 1)))
+        digest = targets_digest(self.files, self.parts)
+        return dict(zip(OUTPUTS, ("select", digest, groups, str(self.shards))))
+
+
+OUTPUTS = ("test_selection", "selected_sha256", "shard_groups", "shard_count")
 
 
 @dataclass(frozen=True)
 class Decision:
-    """What `decide` found: the files to run when `selected`, else why not."""
+    """What `decide` found: what to run when `selected`, else why not."""
 
     selected: bool
     summary: str
-    files: tuple[str, ...] = ()
+    linux: Scope = Scope()
+    windows: Scope = Scope()
 
     @property
-    def digest(self) -> str:
-        return targets_digest(self.files) if self.selected else ""
+    def outputs(self) -> dict[str, str]:
+        return {
+            **self.linux.outputs,
+            **{f"windows_{name}": value for name, value in self.windows.outputs.items()},
+            "selection_summary": self.summary,
+        }
 
 
-def targets_digest(names: Iterable[str]) -> str:
-    """The digest `scripts/ci_file_shards.py` computes for a `--file-shard-targets` set."""
-    text = "".join(f"{name}\n" for name in sorted(set(names)))
-    return hashlib.sha256(text.encode("utf-8", errors="surrogatepass")).hexdigest()
+def targets_digest(names: Iterable[str], parts: Mapping[str, Mapping[str, Any]]) -> str:
+    """The digest `scripts/ci_file_shards.py` computes for its targets and skips files."""
+    lines = []
+    for name in sorted(set(names)):
+        lines.append(f"{name}\n")
+        if name in parts:
+            skip = json.dumps(sorted(set(parts[name]["skip"])))
+            lines.append(f"  {parts[name]['share']} {skip}\n")
+    return hashlib.sha256("".join(lines).encode("utf-8", errors="surrogatepass")).hexdigest()
 
 
-def split_files(verdict: Mapping[str, Any], root: Path) -> tuple[tuple[str, ...], int]:
-    """The verdict's files to run, sorted, and how many it skips, of those this checkout has.
-
-    The guard tier comes from the bundle, which can be days older than the
-    checkout, so it can name a file this commit deleted or renamed; pytest
-    refuses a targets list naming a file that does not exist.
-    """
-    tiers = verdict.get("tiers")
-    skip = verdict.get("would_skip")
-    if not isinstance(tiers, dict) or not isinstance(skip, list):
-        raise ValueError("the verdict has no tiers or no would_skip list")
-    files: set[str] = set()
-    for tier in tiers.values():
-        if not isinstance(tier, list) or not all(isinstance(name, str) for name in tier):
-            raise ValueError("a tier of the verdict is not a list of files")
-        files.update(name for name in tier if (root / name).is_file())
-    return tuple(sorted(files - set(skip))), len(files & set(skip))
+def files_to_run(verdict: Mapping[str, Any], system: str, root: Path) -> tuple[str, ...]:
+    """The files *system* runs, sorted, of those this checkout has."""
+    if system == "windows":
+        listed = verdict["windows"]["run"]
+    else:
+        listed = [name for tier, names in verdict["tiers"].items() if tier != "G" for name in names]
+    if not isinstance(listed, list) or not all(isinstance(name, str) for name in listed):
+        raise ValueError("the verdict's files are not a list of names")
+    return tuple(sorted(name for name in set(listed) if (root / name).is_file()))
 
 
 def listable(names: Iterable[str]) -> bool:
@@ -109,11 +148,39 @@ def listable(names: Iterable[str]) -> bool:
     )
 
 
-def read_verdict(path: Path) -> dict[str, Any]:
-    verdict = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(verdict, dict):
-        raise ValueError("the verdict is not a JSON object")
-    return verdict
+def shard_count(files: Sequence[str], parts: Mapping[str, Any], weights: Path) -> int:
+    """How many shards the files are worth, by their measured seconds. Each gets a file."""
+    seconds = {}
+    for line in weights.read_text(encoding="utf-8").splitlines():
+        value, _, name = line.strip().partition(" ")
+        if name and not line.startswith("#"):
+            seconds[name] = float(value)
+    usual = statistics.median(seconds.values()) if seconds else 1.0
+    total = sum(
+        FILE_SECONDS + seconds.get(name, usual) * (parts[name]["share"] if name in parts else 1)
+        for name in files
+    )
+    return max(1, min(SHARDS, len(files), math.ceil(total / SHARD_SECONDS)))
+
+
+def scope(verdict: Mapping[str, Any], parts: Mapping[str, Any], system: str, root: Path) -> Scope:
+    """What the shards of *system* run under a verdict that selects."""
+    files = files_to_run(verdict, system, root)
+    if not listable(files):
+        raise ValueError("a selected test file's name cannot be listed")
+    wanted = set(files)
+    own = {name: part for name, part in parts[system].items() if name in wanted}
+    missing = wanted.intersection((verdict if system == "linux" else verdict[system])["partly"])
+    if missing - own.keys():
+        raise ValueError("the parts do not belong to this verdict")
+    return Scope(files, own, shard_count(files, own, root / WEIGHTS[system]))
+
+
+def read_json(path: Path) -> dict[str, Any]:
+    found = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(found, dict):
+        raise ValueError(f"{path.name} is not a JSON object")
+    return found
 
 
 def _labels(raw: str) -> list[str]:
@@ -124,78 +191,92 @@ def _labels(raw: str) -> list[str]:
     return [label for label in labels if isinstance(label, str)] if isinstance(labels, list) else []
 
 
-def decide(env: Mapping[str, str], verdict_path: Path, root: Path = REPO_ROOT) -> Decision:
-    """Whether the shards run only the verdict's selected files, from the step's environment."""
-    if env.get("TEST_SELECTION") != ENFORCE:
-        return Decision(False, "not applied: the TEST_SELECTION variable is not enforce")
+def not_applicable(env: Mapping[str, str]) -> str | None:
+    """Why this run keeps the scope it has, whatever its verdict says; None when it may select."""
+    labels = _labels(env.get("LABELS", ""))
+    if env.get("TEST_SELECTION") != ENFORCE and OPT_IN_LABEL not in labels:
+        return f"the TEST_SELECTION variable is not enforce and there is no {OPT_IN_LABEL} label"
     event = env.get("EVENT_NAME", "")
     if event != "pull_request":
-        return Decision(False, f"not applied: a {event or 'unnamed'} run never selects")
+        return f"a {event or 'unnamed'} run never selects"
     if env.get("BASE_BRANCH") != "main":
-        return Decision(
-            False, "not applied: the map is main's, and this pull request is not into main"
-        )
+        return "the record is main's, and this pull request is not into main"
     for label in FULL_RUN_LABELS:
-        if label in _labels(env.get("LABELS", "")):
-            return Decision(False, f"not applied: the {label} label runs the full suite")
-    for flag, scope in (
+        if label in labels:
+            return f"the {label} label runs the full suite"
+    for flag, name in (
         ("DOCS_ONLY", "docs-only"),
         ("ONLY_FRONTEND", "frontend-only"),
         ("LEAF_TESTS", "leaf-test"),
     ):
         if env.get(flag) == "true":
-            return Decision(False, f"not applied: this run takes the {scope} scope")
+            return f"this run takes the {name} scope"
     if env.get("VERDICT_UPLOAD") != "success":
-        return Decision(
-            False, "not applied: the verdict was not uploaded, so the shards cannot read it"
-        )
+        return "the verdict was not uploaded, so the shards cannot read it"
+    return None
+
+
+def decide(
+    env: Mapping[str, str], verdict_path: Path, parts_path: Path, root: Path = REPO_ROOT
+) -> Decision:
+    """Whether the shards run only what the verdict selects, from the step's environment."""
+    why = not_applicable(env)
+    if why:
+        return Decision(False, f"not applied: {why}")
     try:
-        verdict = read_verdict(verdict_path)
+        verdict = read_json(verdict_path)
         if verdict.get("verdict") != "select":
             return Decision(False, "not applied: verdict full")
-        covered = verdict.get("covered")
-        if isinstance(covered, dict) and covered.get("added_source"):
+        if verdict["covered"].get("added_source"):
             return Decision(False, "not applied: the diff adds a module under src/")
-        files, skipped = split_files(verdict, root)
-    except (OSError, ValueError) as exc:
-        return Decision(False, f"not applied: the verdict cannot be read ({type(exc).__name__})")
-    if not files or not skipped:
-        return Decision(False, "not applied: the verdict skips no test file")
-    if not listable(files):
-        return Decision(False, "not applied: a selected test file's name cannot be listed")
+        parts = read_json(parts_path)
+        linux = scope(verdict, parts, "linux", root)
+        skipped = len(verdict["would_skip"])
+        if not linux.files or not (skipped or linux.parts):
+            return Decision(False, "not applied: the verdict leaves no test out")
+        selects = verdict["windows"]["verdict"] == "select"
+        windows = scope(verdict, parts, "windows", root) if selects else Scope()
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        return Decision(False, f"not applied: the verdict cannot be used ({exc!r})")
     return Decision(
-        True, f"verdict select, {skipped} of {skipped + len(files)} test files skipped", files
+        True,
+        f"verdict select, {len(linux.files)} of {skipped + len(linux.files)} test files run, "
+        f"{len(linux.parts)} of them in part, on {linux.shards} Linux shard(s); Windows: "
+        + (
+            f"{len(windows.files)} files on {windows.shards}" if windows.files else "the full suite"
+        ),
+        linux,
+        windows,
     )
 
 
 def main(
     argv: list[str] | None = None, env: Mapping[str, str] | None = None, root: Path = REPO_ROOT
 ) -> int:
-    parser = argparse.ArgumentParser(description=__doc__ and __doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("command", choices=("decide", "list"))
     parser.add_argument("verdict", type=Path)
+    parser.add_argument("--parts", type=Path, help="default: parts.json beside the verdict")
+    parser.add_argument("--system", choices=tuple(WEIGHTS), default="linux")
+    parser.add_argument("--skips", type=Path, help="where `list` writes the tests to leave out")
     args = parser.parse_args(argv)
     env = os.environ if env is None else env
+    parts_path = args.parts or args.verdict.with_name("parts.json")
     if args.command == "list":
         try:
-            files = split_files(read_verdict(args.verdict), root)[0]
-            if not listable(files):
-                raise ValueError("a selected test file's name cannot be listed")
-        except (OSError, ValueError) as exc:
-            print(f"::error::cannot list the selected test files: {exc}", file=sys.stderr)
+            found = scope(read_json(args.verdict), read_json(parts_path), args.system, root)
+            args.skips.write_text(json.dumps(found.parts, sort_keys=True) + "\n", encoding="utf-8")
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            print(f"::error::cannot list the selected tests: {exc!r}", file=sys.stderr)
             return 1
-        sys.stdout.write("".join(f"{name}\n" for name in files))
+        sys.stdout.write("".join(f"{name}\n" for name in found.files))
         return 0
-    decision = decide(env, args.verdict, root)
+    decision = decide(env, args.verdict, parts_path, root)
     print(f"Test selection: {decision.summary}.")
     output = env.get("GITHUB_OUTPUT")
     if output:
         with open(output, "a", encoding="utf-8") as handle:
-            handle.write(
-                f"test_selection={'select' if decision.selected else ''}\n"
-                f"selected_sha256={decision.digest}\n"
-                f"selection_summary={decision.summary}\n"
-            )
+            handle.write("".join(f"{name}={value}\n" for name, value in decision.outputs.items()))
     return 0
 
 

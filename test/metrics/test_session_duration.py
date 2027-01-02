@@ -9,14 +9,16 @@ production code -- a change there fails these tests instead of passing green.
 import asyncio
 import json
 import os
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import file_facts
 import pytest
+import source_corpus
 from pid_lifecycle_helpers import reaped_pid
 
 from kiro_crew.metrics import sessions as sess
@@ -1273,6 +1275,7 @@ class TestEveryRegistryRemovalRecordsAnEnd:
         return inspect.getsource(importlib.import_module(f"kiro_crew.{module_name}"))
 
     @staticmethod
+    @file_facts.per_text
     def _names_the_registry(source):
         """Whether *source* reads a ``._sessions`` attribute, the only spelling
         ``_removal_functions`` recognises. Every removal reads it, so a module that
@@ -1303,14 +1306,16 @@ class TestEveryRegistryRemovalRecordsAnEnd:
         lifecycle grows.
         """
         if root is None:
-            import kiro_crew
-
-            root = Path(kiro_crew.__file__).resolve().parent
+            root = source_corpus.repo_root() / "src" / "kiro_crew"
+        # A removal pops it, clears it or deletes what an index names.
+        # A parenthesis may close between the registry and what is done with it.
+        touched = re.compile(
+            rf"{source_corpus.attribute('_sessions').pattern}(?:[\s\\)]|#.*\n)*"
+            rf"(?:{source_corpus.attribute('pop', 'clear').pattern}|\[)"
+        )
         found = []
-        for path in sorted(root.rglob("*.py")):
-            if "__pycache__" in path.parts:
-                continue
-            rel_parts = path.relative_to(root).parts
+        for path, source in source_corpus.texts_with(touched, under=root):
+            rel = path.relative_to(root).with_suffix("")
             # A container image's build context, under ``crew_image/runtime/**``.
             # This walk hands each hit to ``importlib.import_module``, and that tree is the
             # one place under ``src/kiro_crew`` that must never be imported from here:
@@ -1323,16 +1328,10 @@ class TestEveryRegistryRemovalRecordsAnEnd:
             # This does not weaken the discovered-not-listed property the docstring
             # defends. That property is about GATEWAY removal paths, and nothing in an
             # image that runs on Fargate participates in this process's session registry.
-            if rel_parts[:2] == ("crew_image", "runtime"):
+            if rel.parts[:2] == ("crew_image", "runtime"):
                 continue
-            try:
-                source = path.read_text(encoding="utf-8")
-            except OSError:
-                continue
-            if "_sessions" not in source or not cls._names_the_registry(source):
-                continue
-            rel = path.relative_to(root).with_suffix("")
-            found.append(".".join(rel.parts))
+            if cls._names_the_registry(source):
+                found.append(".".join(rel.parts))
         return found
 
     @staticmethod

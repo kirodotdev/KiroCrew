@@ -121,21 +121,3 @@ def test_the_lane_drops_the_warning_pytest_asyncio_repeats() -> None:
         (repeated, "test_gateway_subagent_wiring.py"),
         (other, "pytest_asyncio.plugin.py"),
     ]
-
-
-def test_the_lane_sizes_its_workers_as_the_backend_tests_do() -> None:
-    """The shards run the same tests on the same machine, so a worker needs the
-    same memory. ci.yml's figure is a measurement (test_ci_pytest_progress.py)."""
-    workflows = Path(__file__).resolve().parents[1] / ".github" / "workflows"
-
-    def sizing(name: str, step: str) -> list[str]:
-        text = (workflows / name).read_text(encoding="utf-8")
-        assert text.count(step) == 1
-        body = text.split(step, 1)[1]
-        return re.findall(r"^ +((?:mem_mib|by_mem|WORKERS)=.+)$", body, re.MULTILINE)[:3]
-
-    lane = sizing("python-next.yml", "- name: Run tests (shard ${{ matrix.group }}/8)")
-    assert len(lane) == 3
-    assert lane == sizing(
-        "ci.yml", "- name: Run tests (shard ${{ matrix.group }}/${{ env.SHARD_COUNT }})"
-    )

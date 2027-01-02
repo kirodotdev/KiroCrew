@@ -44,7 +44,6 @@ SHARED_FACADE_CHECKS = ("known_seams", "corpus_gate")
 FACADE = "kiro_crew.change_card_catalog"
 OWNER_PREFIX = "kiro_crew.change_card_catalog_"
 PACKAGE_DIR = Path(catalog.__file__).resolve().parent
-_THIS_FILE = Path(__file__).resolve()
 
 #: Names the test trees are known to patch through the facade, one of each seam it has:
 #: the list-setting wording ``build_preview`` reads (plans). The scan below must find all
@@ -87,25 +86,11 @@ def _family() -> list[ModuleType]:
     return [catalog, *(sys.modules[name] for name in _index().owners)]
 
 
-def _test_tree_files() -> list[Path]:
-    root = source_corpus.repo_root()
-    tests = root / "test"
-    out = []
-    for path in source_corpus.repo_files_named(".py"):
-        rel = path.relative_to(root).as_posix()
-        if rel == "conftest.py" or path.is_relative_to(tests) or "/tests/" in rel:
-            out.append(path)
-    return out
-
-
 @functools.lru_cache(maxsize=1)
 def _corpus_patched_names() -> frozenset[str]:
     """Every name the test trees patch through the facade, scanned once per worker."""
     found: set[str] = set()
-    for path in _test_tree_files():
-        text = path.read_text(encoding="utf-8", errors="replace")
-        if "change_card_catalog" not in text:
-            continue
+    for _, text in source_corpus.texts_with("change_card_catalog", under=source_corpus.TEST_TREES):
         names = facade_mirror_scan.patched_names(text, {FACADE: FACADE})
         found |= names.get(FACADE, set())
     return frozenset(found)
@@ -262,9 +247,3 @@ def test_the_facade_runs_as_a_module(tmp_path: Path) -> None:
         **UTF8_TEXT,
     )
     assert out.returncode == 0, out.stdout + out.stderr
-
-
-def test_the_test_tree_walk_reaches_this_file() -> None:
-    walked = {path.resolve() for path in _test_tree_files()}
-    assert _THIS_FILE in walked
-    assert source_corpus.repo_root() / "test" / "test_change_cards_settings.py" in walked

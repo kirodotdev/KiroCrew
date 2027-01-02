@@ -12,8 +12,7 @@ import each other lowest layer first (``_CARVED_IMPORTS``) and never the facade.
 read one namespace before the carve, so the facade MIRRORS a write through it
 (``kiro_crew._facade_mirror``): it lands on every carved owner that binds the same object,
 and on the facade when the facade binds the name too. The checks shared with the sandbox
-facade, and the one census of facade patches both run on, live in
-``test_sandbox_refactor_facade``.
+facade, and the census of facade patches, live in ``test_sandbox_refactor_facade``.
 """
 
 from __future__ import annotations
@@ -51,7 +50,7 @@ from kiro_crew import (
     platform_owner_compat,
 )
 
-# The patch census parses every test file once; keep it on the sandbox file's worker.
+# The patch census parses many test files; keep its parts on one worker.
 pytestmark = pytest.mark.xdist_group(name="tree_scan_sandbox_refactor_facade")
 
 #: The owners carved out of platform_compat.py, lowest layer first, as the facade imports

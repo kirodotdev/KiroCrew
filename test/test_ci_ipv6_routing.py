@@ -17,6 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 import yaml
+from ci_shards_helpers import full_run_shards
 from coverage import CoverageData
 
 from conftest import _find_posix_test_shell
@@ -282,7 +283,7 @@ def test_workflow_routes_every_scope_without_changing_local_defaults(jobs):
             assert ("ipv6_required" in expr) == ipv6_excluded, f"{name}: {expr}"
             assert not ipv6_excluded or "not ipv6_required" in expr, f"{name}: {expr}"
             assert "not real_venv" in expr, f"{name}: {expr}"
-        assert jobs[name]["strategy"]["matrix"]["group"] == list(range(1, 9))
+        assert full_run_shards(jobs[name]) == list(range(1, 9))
     hosted = jobs["backend-test-ipv6"]
     assert hosted["needs"] == ["changes", "await-fast-gate", "lint-gate"]
     # Off the fleet, whose Linux containers are not relied on for `::1`. A fork cannot

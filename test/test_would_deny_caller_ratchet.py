@@ -20,14 +20,11 @@ from __future__ import annotations
 
 import ast
 import functools
-import unicodedata
-from pathlib import Path
 
 import pytest
 import source_corpus
 
 _NAME = "would_deny"
-_SRC = Path("src") / "kiro_crew"
 
 #: Functions allowed to read ``would_deny``, by file. Each labels a deny the
 #: enforcing ``is_denied`` call already audited, and must not decide one itself.
@@ -88,9 +85,6 @@ class _References(ast.NodeVisitor):
 
 def references(text: str) -> list[tuple[str, int]]:
     """Every use of ``would_deny`` in *text*, as ``(enclosing qualname, line)``."""
-    # CPython NFKC-folds identifiers, so a homoglyph spelling is the name in the AST.
-    if _NAME not in unicodedata.normalize("NFKC", text):
-        return []
     visitor = _References()
     visitor.visit(ast.parse(text))
     return visitor.found
@@ -110,13 +104,9 @@ def offenders(rel: str, text: str) -> list[str]:
 def _tree_references() -> dict[str, frozenset[str]]:
     """Each ``src/kiro_crew`` file that reads ``would_deny``, with the functions that do."""
     root = source_corpus.repo_root()
-    src = root / _SRC
     found: dict[str, frozenset[str]] = {}
     with source_corpus.untraced():
-        for path in source_corpus.repo_files_named(".py"):
-            if not path.is_relative_to(src):
-                continue
-            text = path.read_text(encoding="utf-8", errors="replace")
+        for path, text in source_corpus.texts_with(_NAME):
             refs = references(text)
             if refs:
                 found[path.relative_to(root).as_posix()] = frozenset(q for q, _ in refs)

@@ -31,9 +31,9 @@ stores such a ``str`` at four bytes per code point, and the two copies measured
 at +212 MiB of resident memory before a single file was parsed. Every ratchet
 that touched the corpus -- including ones that parse a dozen files in a second
 -- therefore carried a +200 MiB high-water mark that was the cache, not the
-gate. The read itself is 0.1 s and the NFKC pass 0.5 s, so both are repeated
-per call instead; the only thing memoised is the sorted file list (a megabyte),
-dropped by :func:`_clear_caches` at module teardown.
+gate. So the read is repeated per call. What is memoised is small: the sorted
+file list (a megabyte), dropped by :func:`_clear_caches` at module teardown, and
+the few lines NFKC changes (half a megabyte, `changed_by_nfkc` in `scripts/ci_test_deps_words.py`).
 
 And it never narrows a gate. A literal is only accepted as a filter when the
 gate's AST pattern cannot match without that literal appearing in the source
@@ -54,13 +54,19 @@ import ast
 import contextlib
 import functools
 import os
+import re
 import subprocess
 import sys
 import tempfile
-import unicodedata
 from collections import deque
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from pathlib import Path
+from typing import TypeVar
+
+if (_checkout := str(Path(__file__).resolve().parent.parent)) not in sys.path:
+    sys.path.append(_checkout)  # a gate run as a script starts with its own folder alone
+
+from scripts.ci_test_deps_words import Question, Word, question  # noqa: E402
 
 
 def src_root() -> Path:
@@ -85,6 +91,13 @@ def _paths() -> tuple[Path, ...]:
     ~1,700 ``Path`` objects, about a megabyte; the TEXT behind them is read per
     call by :func:`iter_source_texts`, never memoised (see the module docstring).
     """
+    return tuple(sorted(src_root().rglob("*.py")))
+
+
+@functools.lru_cache(maxsize=1)
+def _paths_unseen() -> tuple[Path, ...]:
+    """:func:`_paths` for a question. Kept apart, or the walk of a question would hide from
+    the recorder that a later caller asks for the whole list."""
     return tuple(sorted(src_root().rglob("*.py")))
 
 
@@ -124,57 +137,157 @@ def unreadable_files() -> tuple[Path, ...]:
     return tuple(path for path in _paths() if _read(path) is None)
 
 
-def _nfkc(text: str) -> str:
-    """NFKC-normalise, matching how CPython folds identifiers at parse time.
+#: Where pytest collects tests and fixtures from, for ``texts_with(..., under=TEST_TREES)``:
+#: the root conftest, ``test/`` and the folders of tests beside the code they test.
+TEST_TREES = ("conftest.py", "test", "**/tests", "**/container_tests")
 
-    A gate matches on a bare identifier, and CPython NFKC-folds identifiers at
-    parse time -- so a call written with a Unicode compatibility homoglyph of a
-    guarded name (``delete_items_b\uff41tch``) is that ASCII name in the AST but
-    NOT in the raw bytes. Filtering on raw text would skip the file and let the
-    offender through green. Normalising the haystack and the needle the same way
-    (both in :func:`iter_candidate_sources`) closes that hole while keeping the
-    narrowing: NFKC is a fixpoint on ASCII, so every raw ASCII match is
-    preserved and only homoglyph spellings are newly caught.
+#: The recorder's events (``scripts/ci_test_deps_trace.py``); without one they cost nothing.
+_ASKED = "kirocrew.asked"
+_UNSEEN = "kirocrew.unseen"
 
-    Computed per file per pass and never cached. A cached copy is not small: 351
-    files change under NFKC (an ``…`` in a docstring becomes ``...``), and they
-    are the largest files in the tree, so their normalised forms alone measured
-    at +92 MiB. The whole pass is ~0.5 s, paid once per gate call. ``isascii``
-    is O(1) (CPython records the widest code point in the header) and NFKC is
-    the identity on ASCII, so a quarter of the files skip the normalisation.
+_Result = TypeVar("_Result")
+
+
+def _unseen(look: Callable[..., _Result], *args: object) -> _Result:
+    """Call *look* without the recorder noting what it opens: the question stands for it."""
+    sys.audit(_UNSEEN, True)
+    try:
+        return look(*args)
+    finally:
+        sys.audit(_UNSEEN, False)
+
+
+def _answers(
+    asked: Question,
+    root: Path,
+    files: Callable[[], Iterable[Path]],
+    read: Callable[[Path], str | None],
+) -> Iterator[tuple[Path, str]]:
+    sys.audit(_ASKED, str(root), asked.written())
+    for path in _unseen(files):
+        text = _unseen(read, path)
+        if text is not None and asked.holds(text):
+            yield path, text
+
+
+def texts_with(
+    *words: Word | Iterable[Word],
+    under: str | Path | Iterable[str] = "src/kiro_crew",
+    suffix: str | Iterable[str] = ".py",
+) -> Iterator[tuple[Path, str]]:
+    """Stream the checkout's files below *under* that hold every one of *words*.
+
+    A list among *words* stands for any one of its members, and a compiled pattern for a
+    match: ``texts_with("create=True", ["setattr(", "patch("], under="test")``.
+
+    This is how a guard reads a tree. Name the words without which a file cannot interest
+    the guard. It then never sees a file without them, so a pull request that changes only
+    such files does not run it (``scripts/ci_test_deps_words.py``); a guard that reads every
+    file runs for nearly all of them. So the guard must not ask anything else about the
+    files left out, such as how many there are: what it learns with :func:`repo_files` or a
+    walk of its own ties it to every file again.
+
+    *under* is one or several folders and files (``"."`` is the checkout, ``"**/tests"`` every
+    folder of that name, :data:`TEST_TREES` all tests), and *suffix* what their paths end
+    with. A byte that is not UTF-8 arrives as a surrogate.
+
+    A guard that takes its tree as an argument passes that :class:`Path`. A folder outside the
+    checkout, which a test planted, is walked instead of asked about.
     """
-    if text.isascii():
-        return text
-    return unicodedata.normalize("NFKC", text)
+    root = repo_root()
+    planted = None
+    if isinstance(under, Path):
+        folder = under.resolve()
+        if folder.is_relative_to(root):
+            under = folder.relative_to(root).as_posix()
+        else:
+            planted, under = under, "."
+    places = (under,) if isinstance(under, str) else tuple(under)
+    endings = (suffix,) if isinstance(suffix, str) else tuple(suffix)
+    asked = question(
+        places, endings, [(w,) if isinstance(w, (str, re.Pattern)) else tuple(w) for w in words]
+    )
+    if planted:
+        found = (
+            p for p in sorted(planted.rglob("*")) if p.as_posix().endswith(endings) and p.is_file()
+        )
+        return ((p, text) for p in found if asked.holds(text := p.read_text(encoding="utf-8")))
+    return _answers(asked, root, lambda: _files_for(root, asked), _read_any)
+
+
+def _files_for(root: Path, asked: Question) -> list[Path]:
+    return [root / name for name in _repo_names_unseen(root) if asked.about(name)]
+
+
+#: What may stand between two tokens of one expression: blanks, a line continuation and,
+#: inside brackets, line breaks and comments.
+TOKEN_GAP = r"(?:[\s\\]|#.*\n)*"
+
+
+def whole(*names: str) -> re.Pattern[str]:
+    """One of *names*, not as a part of a longer one (:func:`texts_with`): for a guard that
+    looks for a name many longer words hold, such as ``open``."""
+    return re.compile("|".join(rf"{name}(?<!\w{name})\b" for name in sorted(names)))
+
+
+def attribute(*names: str) -> re.Pattern[str]:
+    """One of *names* taken off something, however the dot is spaced (:func:`texts_with`):
+    for a guard that reads an attribute whose name is a common word, such as ``.home``."""
+    return re.compile(rf"\.{TOKEN_GAP}(?:{'|'.join(sorted(names))})\b")
+
+
+def called(*names: str) -> re.Pattern[str]:
+    """A call of one of *names* (:func:`texts_with`): ``open(p)``, ``io.open(p)``,
+    ``(io.open)(p)``. For a guard that reads the calls of a name common elsewhere; one that
+    follows a name through an alias or an argument asks for the name alone."""
+    after = r"(?:[\s\\)]|#.*\n)*\("
+    return re.compile("|".join(rf"{name}(?<!\w{name}){after}" for name in sorted(names)))
+
+
+def _read_any(path: Path) -> str | None:
+    """The text of *path*, or ``None`` for a file deleted since it was listed.
+
+    Any other failure is raised: a guard that is not shown a file it asked about would
+    pass without having read it.
+    """
+    try:
+        return path.read_text(encoding="utf-8", errors="surrogateescape")
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError as why:
+        raise OSError(why.errno, f"{why.strerror}, so no guard can judge it", str(path)) from why
 
 
 def iter_candidate_sources(
-    require_all: Sequence[str] = (),
-    require_any: Sequence[str] = (),
+    require_all: Sequence[Word] = (),
+    require_any: Sequence[Word] = (),
 ) -> Iterator[tuple[Path, str]]:
     """Stream the files whose text holds every ``require_all`` and one of ``require_any``.
 
     An empty ``require_any`` imposes no alternation, so passing neither argument
     streams the whole corpus. One file is resident at a time; a gate over the
-    whole tree therefore costs one read and no lasting heap.
+    whole tree therefore costs one read and no lasting heap. Like :func:`texts_with`
+    for the package, and the same holds for it.
     """
-    # Match on the NFKC-normalised text with NFKC-normalised needles, so a call
+    # Match on the NFKC-normalised text too, with NFKC-normalised needles, so a call
     # whose identifier is a Unicode compatibility homoglyph of a literal (which
     # CPython folds to that literal at parse time, making it a real AST match) is
     # not skipped by a raw-byte pre-filter. The yielded ``text`` stays RAW, which
     # gates that scan comments or string literals (a ``# render-ok`` marker, an
     # import alias) depend on.
-    all_n = tuple(_nfkc(lit) for lit in require_all)
-    any_n = tuple(_nfkc(lit) for lit in require_any)
-    for path, text in iter_source_texts():
-        ntext = _nfkc(text)
-        if all(lit in ntext for lit in all_n) and (not any_n or any(lit in ntext for lit in any_n)):
-            yield path, text
+    words = [(word,) for word in require_all] + ([tuple(require_any)] if require_any else [])
+    if not words:
+        return iter_source_texts()
+    package, root = src_root(), repo_root()
+    inside = package.is_relative_to(root)
+    folder = package.relative_to(root).as_posix() if inside else "."
+    asked = question((folder,), (".py",), words)
+    return _answers(asked, root if inside else package, _paths_unseen, _read)
 
 
 def candidate_sources(
-    require_all: Sequence[str] = (),
-    require_any: Sequence[str] = (),
+    require_all: Sequence[Word] = (),
+    require_any: Sequence[Word] = (),
 ) -> tuple[tuple[Path, str], ...]:
     """:func:`iter_candidate_sources`, materialised.
 
@@ -218,8 +331,8 @@ def iter_statements(tree: ast.AST) -> Iterator[ast.stmt]:
 
 
 def parsed_candidates(
-    require_all: Sequence[str] = (),
-    require_any: Sequence[str] = (),
+    require_all: Sequence[Word] = (),
+    require_any: Sequence[Word] = (),
     *,
     skip_syntax_errors: bool = True,
 ) -> Iterator[tuple[Path, str, ast.Module]]:
@@ -331,7 +444,19 @@ def _repo_files_under(root: Path) -> tuple[Path, ...]:
     Keyed on the root, so a test that points :func:`repo_root` at a temporary
     checkout is answered for that checkout, never from the memo of the real one.
     """
-    scratch = _run_scratch_roots(root)
+    return tuple(root / name for name in _repo_names(root))
+
+
+@functools.lru_cache(maxsize=1)
+@untraced()
+def _repo_names_unseen(root: Path) -> tuple[str, ...]:
+    """The names of :func:`repo_files` for a question, kept apart as :func:`_paths_unseen` is."""
+    return tuple(_repo_names(root))
+
+
+def _repo_names(root: Path) -> list[str]:
+    """The names of :func:`repo_files` relative to *root*, in the order of their paths."""
+    scratch = [candidate.relative_to(root) for candidate in _run_scratch_roots(root)]
     # What ``_is_run_scratch`` drops below is also handed to git as exclusions, so
     # ``--others`` does not WALK it first: a sweep's ``TMPDIR`` under the checkout
     # held ~126k files under pytest's ``pytest-of-<user>`` marker -- 20 s of git
@@ -351,13 +476,13 @@ def _repo_files_under(root: Path) -> tuple[Path, ...]:
         "--others",
         "--exclude-standard",
         f"--exclude={_PYTEST_TEMP_ROOT_PREFIX}*/",
-        *(f"--exclude={_gitignore_literal(candidate.relative_to(root))}" for candidate in scratch),
+        *(f"--exclude={_gitignore_literal(folder)}" for folder in scratch),
     ]
     try:
         out = subprocess.run(argv, capture_output=True, check=True, timeout=60, cwd=str(root))
     except OSError:
         # No git binary to ask. The walk is the only enumeration left.
-        paths = _fallback_walk()
+        names = _names_walked(root)
     except subprocess.SubprocessError as exc:
         # git ran and refused. With no ``.git`` that is an sdist and the walk is
         # right; WITH one it is an anomaly -- a leaked ``GIT_DIR``, an unreadable
@@ -373,22 +498,27 @@ def _repo_files_under(root: Path) -> tuple[Path, ...]:
                 "gate reads this; walking instead would silently hand them the "
                 "gitignored trees git excludes."
             ) from exc
-        paths = _fallback_walk()
+        names = _names_walked(root)
     else:
         # Bytes and an explicit decode rather than ``text=True``: a filename that
         # is not valid UTF-8 must not take every gate down with it. ``-z``
         # because git otherwise QUOTES such a path instead of emitting it.
         names = out.stdout.decode("utf-8", "surrogateescape").split("\0")
-        paths = [root / name for name in names if name]
     # ``--cached`` also lists what cannot be read -- a file deleted in the working
     # tree but not yet staged (the index entry survives, so git still names it),
     # and a submodule gitlink, which arrives as a DIRECTORY path -- and ``--others``
-    # lists a nested repository as its bare directory. ``is_file`` drops all three.
-    return tuple(
-        sorted(
-            path for path in paths if not _is_run_scratch(path, root, scratch) and path.is_file()
-        )
-    )
+    # lists a nested repository as its bare directory. ``isfile`` drops all three.
+    # Judged and sorted as strings: the same done on 37,000 ``Path``s took 2 s. The key
+    # is the one ``Path`` compares by.
+    own = tuple(f"{folder.as_posix()}/" for folder in scratch)
+    kept = [n for n in names if n and not _is_run_scratch(n, own) and os.path.isfile(root / n)]
+    kept.sort(key=lambda name: os.path.normcase(name).split(os.sep))
+    return kept
+
+
+def _names_walked(root: Path) -> list[str]:
+    """:func:`_fallback_walk`, as names under *root* spelled the way git spells them."""
+    return [path.relative_to(root).as_posix() for path in _fallback_walk()]
 
 
 def _gitignore_literal(rel: Path) -> str:
@@ -449,22 +579,18 @@ def _run_scratch_roots(root: Path) -> tuple[Path, ...]:
     return tuple(roots)
 
 
-def _is_run_scratch(path: Path, root: Path, scratch: tuple[Path, ...]) -> bool:
-    """Whether *path* is one of this run's temporary files rather than the checkout's.
+def _is_run_scratch(name: str, scratch: tuple[str, ...]) -> bool:
+    """Whether the file *name*, relative to the checkout root, is one of this run's
+    temporary files rather than the checkout's.
 
-    True under a root from :func:`_run_scratch_roots`, or under a directory pytest
-    names as its temp root (:data:`_PYTEST_TEMP_ROOT_PREFIX`) anywhere strictly
-    below the checkout root. A shipped directory carrying that name would be
-    hidden from every gate, which is why the marker is pytest's own and not a
-    generic ``tmp``.
+    True under one of *scratch*, the roots from :func:`_run_scratch_roots` written as
+    ``folder/``, or under a directory pytest names as its temp root
+    (:data:`_PYTEST_TEMP_ROOT_PREFIX`) anywhere strictly below the checkout root. A
+    shipped directory carrying that name would be hidden from every gate, which is why
+    the marker is pytest's own and not a generic ``tmp``.
     """
-    if any(path.is_relative_to(candidate) for candidate in scratch):
-        return True
-    try:
-        parents = path.relative_to(root).parts[:-1]
-    except ValueError:
-        return False
-    return any(part.startswith(_PYTEST_TEMP_ROOT_PREFIX) for part in parents)
+    folder = f"/{name}".rpartition("/")[0]
+    return name.startswith(scratch) or f"/{_PYTEST_TEMP_ROOT_PREFIX}" in folder
 
 
 def repo_files_named(*suffixes: str) -> tuple[Path, ...]:
@@ -483,3 +609,4 @@ def _clear_caches() -> None:
     nothing larger to release -- see the module docstring for why.
     """
     _paths.cache_clear()
+    _paths_unseen.cache_clear()

@@ -19,6 +19,7 @@ import base64
 import functools
 import re
 
+import file_facts
 import pytest
 from redaction_structured_cases import ALNUM, B64URL, HEX, aws_key_id, github_classic, synth
 
@@ -38,7 +39,7 @@ def _drop_source_corpus_after_module():
     """Release the whole-tree corpus this module's census pulls in.
 
     ``_package_baseline_log_census`` below is its own ``lru_cache(maxsize=1)``
-    wrapping a ``source_corpus.parsed_candidates`` walk, so it holds two
+    wrapping a ``source_corpus.iter_candidate_sources`` walk, so it holds two
     references on the corpus: its own cached census AND (via
     ``source_corpus``) the ~160 MB raw+NFKC text cache. ``test/conftest.py``
     releases the corpus itself at every module's teardown; this releases the
@@ -67,6 +68,11 @@ _REDACTOR_CALL_RE = re.compile(
     r"|\.redact\("  # qualified: security.redact(...), credentials.redact(...)
     r"|\brefuses\("  # a refusal gate: security.refuses runs the redactor it is handed
 )
+
+
+@file_facts.per_text
+def _uses_a_redactor(source: str) -> bool:
+    return bool(_REDACTOR_CALL_RE.search(source))
 
 
 #: The baseline (companion-blind) redactor entry points defined in ``security.py``.
@@ -149,9 +155,8 @@ def _scope_body(scope: ast.AST):
         stack.extend(ast.iter_child_nodes(node))
 
 
-def _gate_side_baseline_log_sites(
-    source: str, *, tree: ast.AST | None = None
-) -> set[tuple[int, str]]:
+@file_facts.per_text
+def _gate_side_baseline_log_sites(source: str) -> set[tuple[int, str]]:
     """Find log/audit writes in *source* whose text came from a BASELINE redactor.
 
     The property, not a name: a baseline redactor's result reaches a log write —
@@ -169,8 +174,7 @@ def _gate_side_baseline_log_sites(
     Returns ``{(lineno, "<log call>")}`` — the count is what the ratchet pins;
     the rendering is for the failure message.
     """
-    if tree is None:
-        tree = ast.parse(source)
+    tree = ast.parse(source)
     scopes: list[ast.AST] = [tree]
     scopes += [
         node
@@ -325,26 +329,25 @@ _BASELINE_LOG_SITE_CENSUS: dict[str, int] = {
 def _package_baseline_log_census() -> "tuple[tuple[str, int], ...]":
     """Live per-module count of gate-side log writes reading a baseline redactor.
 
-    Cached because two tests read it and the walk parses every package module;
+    Cached because two tests read it and the walk reads every package module;
     returned as a tuple of pairs so the cached value cannot be mutated by a
     caller. A ``SyntaxError`` is deliberately NOT swallowed: a module the scanner
     cannot parse is a module it cannot see, and skipping one quietly is how a
     scan-based gate goes blind.
     """
-    from source_corpus import parsed_candidates, src_root  # noqa: PLC0415
+    from source_corpus import iter_candidate_sources, src_root  # noqa: PLC0415
 
     pkg = src_root()
     found: list[tuple[str, int]] = []
     # Every name in `_BASELINE_REDACTORS` starts with "redact", so a module
-    # without that text cannot hold a site and is not worth parsing. The
-    # SyntaxError is still not swallowed (`skip_syntax_errors=False`).
-    for path, source, tree in parsed_candidates(("redact",), skip_syntax_errors=False):
+    # without that text cannot hold a site and is not worth parsing.
+    for path, source in iter_candidate_sources(("redact",)):
         rel = path.relative_to(pkg).as_posix()
         if rel.startswith(("_vendor/", "testing/")):
             continue
         if "/tests/" in rel or rel.endswith("_test.py"):
             continue
-        sites = _gate_side_baseline_log_sites(source, tree=tree)
+        sites = _gate_side_baseline_log_sites(source)
         if sites:
             found.append((rel, len(sites)))
     return tuple(found)
@@ -780,7 +783,6 @@ class TestOmissionDetection:
         from pathlib import Path
 
         pkg = Path(security_posture.__file__).resolve().parent
-        call = _REDACTOR_CALL_RE
 
         registered = {module for _label, module, _detail in security_posture._REDACTION_SINKS}
         allowlisted = security_posture.NON_EGRESS_REDACTION_MODULES
@@ -801,7 +803,7 @@ class TestOmissionDetection:
                 continue
             if "/tests/" in rel or rel.endswith("_test.py"):
                 continue
-            if not call.search(path.read_text(encoding="utf-8", errors="replace")):
+            if not _uses_a_redactor(path.read_text(encoding="utf-8", errors="replace")):
                 continue
             if rel in registered or rel in allowlisted:
                 continue
@@ -823,12 +825,11 @@ class TestOmissionDetection:
         from pathlib import Path
 
         pkg = Path(security_posture.__file__).resolve().parent
-        call = _REDACTOR_CALL_RE
         stale = [
             rel
             for rel in sorted(security_posture.NON_EGRESS_REDACTION_MODULES)
             if not (pkg / rel).is_file()
-            or not call.search((pkg / rel).read_text(encoding="utf-8", errors="replace"))
+            or not _uses_a_redactor((pkg / rel).read_text(encoding="utf-8", errors="replace"))
         ]
         assert not stale, f"allowlisted but no longer calls a redactor: {stale}"
 
@@ -1056,14 +1057,20 @@ def _declared_owner_modules(tree: ast.Module) -> list[str]:
     return owners
 
 
+@file_facts.per_text
+def _redactor_use(source: str) -> tuple[bool, list[str]]:
+    """Whether a module calls a redactor, and the owner modules it declares."""
+    tree = ast.parse(source)
+    return any(_is_redactor_call(n) for n in _called_names(tree)), _declared_owner_modules(tree)
+
+
 def _sink_module_calls_a_redactor(pkg, module: str) -> bool:
     """True when ``module`` (relative to the ``kiro_crew`` package dir ``pkg``) calls
     a redactor, or, as a split module's facade, one of its declared owners does."""
-    path = pkg / module
-    tree = ast.parse(path.read_text(encoding="utf-8"))
-    if any(_is_redactor_call(n) for n in _called_names(tree)):
+    calls_one, owners = _redactor_use((pkg / module).read_text(encoding="utf-8"))
+    if calls_one:
         return True
-    for dotted in _declared_owner_modules(tree):
+    for dotted in owners:
         parts = dotted.split(".")
         if parts[0] != "kiro_crew":
             continue
@@ -1071,8 +1078,7 @@ def _sink_module_calls_a_redactor(pkg, module: str) -> bool:
         candidates = (owner.with_suffix(".py"), owner / "__init__.py")
         for candidate in candidates:
             if candidate.is_file():
-                owner_tree = ast.parse(candidate.read_text(encoding="utf-8"))
-                if any(_is_redactor_call(n) for n in _called_names(owner_tree)):
+                if _redactor_use(candidate.read_text(encoding="utf-8"))[0]:
                     return True
     return False
 

@@ -941,7 +941,8 @@ def test_only_the_kas_projection_imports_the_lift() -> None:
         path.relative_to(root).as_posix()
         for path in root.rglob("*.py")
         if path.name != "kas_shell_grant_lift.py"
-        and imports.search(path.read_text(encoding="utf-8"))
+        and "kas_shell_grant_lift" in (source := path.read_text(encoding="utf-8"))
+        and imports.search(source)
     )
     assert importers == ["acp/kas_agents.py"]
 

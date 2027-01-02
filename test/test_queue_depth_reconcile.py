@@ -28,11 +28,11 @@ import asyncio
 import logging
 import re
 import threading
-from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+import source_corpus
 from overload_fakes import mock_ctx, mock_sessions, wait_taskq_open
 from queue_depth_reconcile_helpers import (
     _ADMISSION_LOGGER,
@@ -148,15 +148,14 @@ def test_every_store_open_wait_in_the_suite_uses_the_shared_ceiling() -> None:
     ``overload_fakes.wait_taskq_open``, whose ceiling sits above the hosted
     Windows runner's stalls. A raw ``wait_for`` with a smaller deadline times
     out on an open that would have attached; an unbounded await is fine."""
-    here = Path(__file__).parent
-    offenders = [
-        f"{path.name}:{number}"
-        for path in sorted(here.glob("*.py"))
-        if path.name != "overload_fakes.py"
-        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
-        if _RAW_OPEN_WAIT.search(line)
+    waits = [
+        (path.name, text.count("\n", 0, wait.start()) + 1)
+        for path, text in source_corpus.texts_with(_RAW_OPEN_WAIT, under="test")
+        for wait in _RAW_OPEN_WAIT.finditer(text)
     ]
+    offenders = [f"{name}:{line}" for name, line in waits if name != "overload_fakes.py"]
     assert offenders == [], offenders
+    assert waits, "the scan no longer sees the shared wait itself"
 
 
 # ── every settle point answers ───────────────────────────────────────────────

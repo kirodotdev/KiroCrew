@@ -24,7 +24,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from source_corpus import parsed_candidates, src_root
+from source_corpus import parsed_candidates, src_root, whole
 
 from kiro_crew.acp.types import (
     EVENT_PERMISSION_REQUEST,
@@ -1051,7 +1051,7 @@ _TRANSPORT_ADAPTER_APPROVAL_CALLERS = Counter(
 
 
 # What a file that allows a call holds in its text, so only those are parsed.
-_ALLOW_SPELLINGS = ("approve_tool", "computer_card.approve")
+_ALLOW_SPELLINGS = ("approve_tool", "computer_card", whole("_approve"))
 
 
 def _sends_an_allow(relative: Path, func: ast.expr) -> bool:

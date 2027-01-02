@@ -8,12 +8,16 @@ bind the DM dispatchers share.
 
 from __future__ import annotations
 
+import ast
 import time
+import unicodedata
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
+import file_facts
 import pytest
+from source_corpus import iter_source_texts, src_root
 
 from kiro_crew.messaging.link import (
     CHAT_TYPE_DIRECT,
@@ -540,6 +544,33 @@ class TestRebindConversationLocation:
         assert coded == plain.replace("/unlink", "`!unlink`")
 
 
+#: The session-map methods that carry an unbind reason.
+_BINDING_CALLS = frozenset(
+    {"clear_mirror_link", "clear_mirror_links_at", "set_mirror_link", "delete"}
+)
+
+
+@file_facts.per_text
+def _bare_reasons(source: str) -> list[int]:
+    """Lines where a binding call of *source* passes ``reason=`` as a literal."""
+    # CPython reads names NFKC-normalised, so look for them in that form.
+    named = unicodedata.normalize("NFKC", source)
+    if "reason" not in named or not any(call in named for call in _BINDING_CALLS):
+        return []
+    hits = []
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+        if name not in _BINDING_CALLS:
+            continue
+        for kw in node.keywords:
+            if kw.arg == "reason" and isinstance(kw.value, ast.Constant):
+                hits.append(kw.value.lineno)
+    return hits
+
+
 class TestUnbindReasonVocabulary:
     """The audited reason strings are a closed set with one home.
 
@@ -569,45 +600,15 @@ class TestUnbindReasonVocabulary:
         stop reasons, history archive reasons), and a text scan would flag those.
         The planted sample proves the scanner fires at all.
         """
-        import ast
-
-        from source_corpus import parsed_candidates, src_root
-
-        binding_calls = {
-            "clear_mirror_link",
-            "clear_mirror_links_at",
-            "set_mirror_link",
-            "delete",
-        }
-
-        def _bare_reasons(tree: ast.AST) -> list[int]:
-            hits = []
-            for node in ast.walk(tree):
-                if not isinstance(node, ast.Call):
-                    continue
-                func = node.func
-                name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
-                if name not in binding_calls:
-                    continue
-                for kw in node.keywords:
-                    if kw.arg == "reason" and isinstance(kw.value, ast.Constant):
-                        hits.append(kw.value.lineno)
-            return hits
-
-        planted = ast.parse('s.clear_mirror_link(key, reason="made_up")\n')
+        planted = 's.clear_mirror_link(key, reason="made_up")\n'
         assert len(_bare_reasons(planted)) == 1, "the scanner does not fire"
 
         pkg = src_root()
-        # A flagged call names a binding method and passes ``reason=``, so only the
-        # files whose text holds both are parsed.
-        candidates = parsed_candidates(
-            require_all=("reason",), require_any=sorted(binding_calls), skip_syntax_errors=False
-        )
         offenders = [
             f"{path.relative_to(pkg)}:{line}"
-            for path, _text, tree in candidates
+            for path, text in iter_source_texts()
             if "_vendor" not in path.parts
-            for line in _bare_reasons(tree)
+            for line in _bare_reasons(text)
         ]
         assert not offenders, (
             "unbind reasons must come from messaging.link's UNBIND_REASON_* "

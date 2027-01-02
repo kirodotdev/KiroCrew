@@ -18,19 +18,24 @@ from __future__ import annotations
 
 import ast
 import functools
-from pathlib import Path
+import re
 from typing import Iterator
 
 import pytest
+import source_corpus
 
 #: One worker for the module, so the cached ``_scan`` of ``src/`` runs once per run
 #: rather than once on every worker a test of this file lands on.
 pytestmark = pytest.mark.xdist_group(name="tree_scan_taskq_starting_claim_readers")
 
-SRC = Path(__file__).resolve().parent.parent / "src" / "kiro_crew"
+SRC = source_corpus.repo_root() / "src" / "kiro_crew"
 
 #: Attributes that read whether a run is live in this process.
 LIVENESS = frozenset({"_agents", "_live_agent_ids", "_live_run_ids", "_registered_run"})
+
+#: A module that spells none of these holds no reader and no helper. Whole names:
+#: ``list_agents`` and its kin are everywhere.
+_SPELLED = re.compile(rf"\b(?:{'|'.join(sorted(LIVENESS))})\b|_starting_claim")
 
 #: Calls that stop a run, a waiting row, or a run's tasks.
 STOPS = frozenset(
@@ -177,10 +182,7 @@ def _scan() -> tuple[dict[tuple[str, str], set[str]], dict[tuple[str, str], set[
     Read once per process: the tree does not change under the test."""
     readers: dict[tuple[str, str], set[str]] = {}
     everything: dict[tuple[str, str], set[str]] = {}
-    for path in sorted(SRC.rglob("*.py")):
-        text = path.read_text(encoding="utf-8")
-        if not any(name in text for name in (*LIVENESS, "_starting_claim")):
-            continue
+    for path, text in source_corpus.texts_with(_SPELLED):
         tree = ast.parse(text, filename=str(path))
         rel = path.relative_to(SRC).as_posix()
         for qualname, func in _functions(tree):

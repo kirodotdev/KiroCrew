@@ -44,6 +44,7 @@ from kiro_crew.atomic_write import rename_with_retry
 from kiro_crew.context import ContextBuilder
 from kiro_crew.dashboard.handlers import chat_steering
 from kiro_crew.dashboard.state import _ChatSlot
+from kiro_crew.history import ConversationLog
 from kiro_crew.memory import MemoryStore
 from kiro_crew.providers.acp import AcpProvider
 from kiro_crew.skills import SkillsLoader
@@ -1331,6 +1332,7 @@ def test_a_wait_for_another_read_counts_in_the_time_of_ones_own(monkeypatch):
 def test_no_thread_for_the_read_keeps_crews_copy(home, tmp_path, monkeypatch):
     _linked_rule(home)
     provider = _provider(tmp_path / "project")
+    ConversationLog()  # the first in a process starts the thread that empties idle caches
 
     def refuse(_thread):
         raise RuntimeError("can't start new thread")

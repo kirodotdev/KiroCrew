@@ -25,10 +25,10 @@ from __future__ import annotations
 import ast
 import tempfile
 import textwrap
-import unicodedata
 from functools import lru_cache
 from pathlib import Path
 
+import file_facts
 import hook_root_helpers
 import pytest
 import source_corpus
@@ -122,23 +122,23 @@ def _imports_the_fixtures(tree: ast.Module) -> bool:
     return FIXTURES <= imported
 
 
-def _can_plant(source: str) -> bool:
-    return "chmod" in unicodedata.normalize("NFKC", source)
-
-
 def _hook_plant(tree: ast.Module) -> int | None:
     """The first plant's line when *tree* plants a hook for the merge, else ``None``."""
     plant = _first_plant(tree)
     return plant if plant is not None and _feeds_the_hook_merge(tree) else None
 
 
+@file_facts.per_text
+def _plant(source: str) -> tuple[int | None, bool]:
+    """The first hook plant's line, if any, and whether the module imports the fixtures."""
+    tree = ast.parse(source)
+    return _hook_plant(tree), _imports_the_fixtures(tree)
+
+
 def uncovered_plant(source: str) -> int | None:
     """The first plant's line when *source* plants a hook without the fixtures, else ``None``."""
-    if not _can_plant(source):
-        return None
-    tree = ast.parse(source)
-    plant = _hook_plant(tree)
-    return None if plant is None or _imports_the_fixtures(tree) else plant
+    plant, covered = _plant(source)
+    return None if covered else plant
 
 
 def _is_test_module(rel: str) -> bool:
@@ -154,26 +154,21 @@ def tree_scan() -> tuple[tuple[tuple[str, int], ...], int]:
     found: list[tuple[str, int]] = []
     readers = 0
     with source_corpus.untraced():
-        for path in source_corpus.repo_files_named(".py"):
+        for path, source in source_corpus.texts_with(
+            "chmod", under=("test", "src/kiro_crew/apps/builtins")
+        ):
             rel = path.relative_to(root).as_posix()
             # This module's planted sources are violations on purpose.
             if not _is_test_module(rel) or path.name == THIS_FILE:
                 continue
             try:
-                source = path.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
+                plant, covered = _plant(source)
+            except (SyntaxError, ValueError):
                 continue
-            if not _can_plant(source):
-                continue
-            try:
-                tree = ast.parse(source)
-            except SyntaxError:
-                continue
-            plant = _hook_plant(tree)
             if plant is None:
                 continue
             readers += 1
-            if not _imports_the_fixtures(tree):
+            if not covered:
                 found.append((rel, plant))
     return tuple(found), readers
 

@@ -28,6 +28,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import conftest_floor_tmp
+import file_facts
 import pytest
 import source_corpus
 from git_maintenance_helpers import git_maintenance_off_entries
@@ -133,6 +134,29 @@ def _docstring_nodes(tree: ast.AST) -> set[int]:
     return out
 
 
+@file_facts.per_text
+def _service_tools_in(source: str) -> list[tuple[str, int]]:
+    """``(program name, line)`` of each literal in *source* that names a vocabulary program."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return []
+    skip = _docstring_nodes(tree)
+    found = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
+            continue
+        if id(node) in skip:
+            continue
+        token = node.value
+        if not token or any(c.isspace() for c in token):
+            continue
+        name = pathlib.PurePath(token.replace("\\", "/")).name
+        if name in _SERVICE_TOOL_VOCABULARY:
+            found.append((name, node.lineno))
+    return found
+
+
 @functools.lru_cache(maxsize=1)
 def _service_tools_referenced_in_src() -> dict[str, tuple[str, ...]]:
     """Map each vocabulary program name -> where ``src/`` names it as a literal.
@@ -145,32 +169,16 @@ def _service_tools_referenced_in_src() -> dict[str, tuple[str, ...]]:
     anchored on stdlib call sites alone would miss most of them.
 
     No single literal narrows this gate (any vocabulary word could appear
-    without any other), so it walks the whole tree via
-    ``source_corpus.parsed_candidates()`` -- one shared read of the source text
-    and one parse per module, instead of this file re-reading and re-parsing
-    ``src/`` on its own. The RESULT (file:line strings) is tiny and safe to
-    keep memoized for the rest of this module; the corpus's own ~160 MB text
-    cache is what ``test/conftest.py``'s module-scoped
-    ``_release_source_corpus_after_module`` drops at teardown.
+    without any other), so it reads every module. The RESULT (file:line strings)
+    is tiny and safe to keep memoized for the rest of this module.
     """
     found: dict[str, list[str]] = {}
     with source_corpus.untraced():
-        for path, _text, tree in source_corpus.parsed_candidates():
+        for path, text in source_corpus.iter_source_texts():
             if "_vendor" in path.parts:
                 continue
-            skip = _docstring_nodes(tree)
-            for node in ast.walk(tree):
-                if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
-                    continue
-                if id(node) in skip:
-                    continue
-                token = node.value
-                if not token or any(c.isspace() for c in token):
-                    continue
-                name = pathlib.PurePath(token.replace("\\", "/")).name
-                if name in _SERVICE_TOOL_VOCABULARY:
-                    site = f"{path.relative_to(_REPO_ROOT)}:{node.lineno}"
-                    found.setdefault(name, []).append(site)
+            for name, line in _service_tools_in(text):
+                found.setdefault(name, []).append(f"{path.relative_to(_REPO_ROOT)}:{line}")
     # Frozen on the way out: the result is cached and shared by every caller.
     return {name: tuple(sites) for name, sites in found.items()}
 

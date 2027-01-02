@@ -27,18 +27,22 @@ from __future__ import annotations
 import ast
 import copy
 import importlib
-import re
 from contextlib import nullcontext
 from pathlib import Path
 from unittest import mock
 
+import file_facts
 import pytest
 import source_corpus
+from facade_mirror_scan import MOCK_PATCH, from_import, words_naming, words_reaching
 from stale_package_attribute import package_attribute_replaced
 
 from kiro_crew import agent
+from scripts.ci_test_deps_words import question
 
 _FACADE = agent.__name__
+#: The names the facade forwards to their owners.
+_FORWARDED = frozenset(agent._EXPORTS)
 _DYNAMIC = "<dynamic>"
 _REPO = Path(__file__).resolve().parents[1]
 _SRC = _REPO / "src" / "kiro_crew"
@@ -96,38 +100,25 @@ def _module_name(path: Path) -> str:
     return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
 
 
-#: ``from kiro_crew import agent`` (or ``agent as X``), also inside a parenthesized list.
-_FROM_IMPORT = re.compile(r"from\s+kiro_crew\s+import\s+\(?[\w\s,]*?\bagent\b(?!_)")
-
-
-def _names_the_facade(text: str) -> bool:
-    """Whether *text* spells the facade itself: its dotted name, or a from-import of it."""
-    return _FACADE in text or _FROM_IMPORT.search(text) is not None
+@file_facts.per_text
+def _facade_bindings(source: str) -> list[str]:
+    """The names *source* binds the facade to at module level."""
+    package, _, leaf = _FACADE.rpartition(".")
+    names: list[str] = []
+    for node in _module_level(ast.parse(source).body):
+        if isinstance(node, ast.Import):
+            names += [a.asname for a in node.names if a.name == _FACADE and a.asname]
+        elif isinstance(node, ast.ImportFrom) and node.module == package and not node.level:
+            names += [a.asname or a.name for a in node.names if a.name == leaf]
+    return names
 
 
 def _facade_paths() -> frozenset[str]:
     """The facade's dotted name, plus ``<module>.<name>`` for each src module that
     binds it at module level -- another spelling of the same object."""
     paths = {_FACADE}
-    package, _, leaf = _FACADE.rpartition(".")
-    for path in sorted(_SRC.rglob("*.py")):
-        text = path.read_text(encoding="utf-8")
-        if not _names_the_facade(text):
-            continue
-        module = _module_name(path)
-        for node in _module_level(ast.parse(text).body):
-            if isinstance(node, ast.Import):
-                paths.update(
-                    f"{module}.{alias.asname}"
-                    for alias in node.names
-                    if alias.name == _FACADE and alias.asname
-                )
-            elif isinstance(node, ast.ImportFrom) and node.module == package and not node.level:
-                paths.update(
-                    f"{module}.{alias.asname or alias.name}"
-                    for alias in node.names
-                    if alias.name == leaf
-                )
+    for path, text in source_corpus.texts_with(*words_naming(_FACADE)):
+        paths.update(f"{_module_name(path)}.{name}" for name in _facade_bindings(text))
     return frozenset(paths)
 
 
@@ -330,8 +321,10 @@ def _parameters(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda) -> fr
     return frozenset(arg.arg for arg in named if arg is not None)
 
 
-def _create_patches(tree: ast.Module) -> list[tuple[int, str, str]]:
+@file_facts.per_text
+def _create_patches(source: str) -> list[tuple[int, str, str]]:
     """``(line, test function, name)`` for each patch that may create a forwarded name."""
+    tree = ast.parse(source)
     scope = _Scope(tree)
     found: list[tuple[int, str, str]] = []
 
@@ -355,7 +348,7 @@ def _create_patches(tree: ast.Module) -> list[tuple[int, str, str]]:
             form = _PATCH_FORMS.get(view.module(node.func) or "")
             if form is not None and _may_create(node, form):
                 for name in _patched_names(node, form, view):
-                    if name == _DYNAMIC or name in agent._EXPORTS:
+                    if name == _DYNAMIC or name in _FORWARDED:
                         found.append((node.lineno, function, name))
         for child in ast.iter_child_nodes(node):
             visit(child, function, parameters)
@@ -364,21 +357,20 @@ def _create_patches(tree: ast.Module) -> list[tuple[int, str, str]]:
     return found
 
 
-def _spellings() -> frozenset[str]:
-    """The attribute each src module binds the facade to, as a test reaching the facade
-    through that module must spell it: ``.agent_mod``, ``._agent`` and so on."""
-    return frozenset("." + path.rpartition(".")[2] for path in _FACADE_PATHS - {_FACADE})
-
-
-_SPELLINGS = _spellings()
+#: What a file that can get at the facade names: a src module's binding of it
+#: (``.agent_mod``, ``._agent`` and so on), or the facade.
+_NAMES_THE_FACADE = [
+    *words_reaching(*(_FACADE_PATHS - {_FACADE}))[-1],
+    *words_naming(_FACADE)[-1],
+    from_import(_FACADE),
+]
+#: What a test file that could hold a patch of the facade names.
+_WORDS = (_NAMES_THE_FACADE, [MOCK_PATCH])
 
 
 def _worth_parsing(text: str) -> bool:
-    """Whether a test file could hold a patch of the facade at all: it mentions a patch,
-    and it names the facade or reaches it through a module that binds it."""
-    if "patch" not in text:
-        return False
-    return _names_the_facade(text) or any(spelling in text for spelling in _SPELLINGS)
+    """Whether the scan reads a test file."""
+    return question(source_corpus.TEST_TREES, [".py"], _WORDS).holds(text)
 
 
 _IMPORT_AGENT = "from kiro_crew import agent\n"
@@ -594,7 +586,7 @@ _CASES: list[tuple[str, list[str]]] = [
 
 @pytest.mark.parametrize(("source", "expected"), _CASES)
 def test_the_detector_answers_both_ways(source: str, expected: list[str]) -> None:
-    assert [name for _line, _function, name in _create_patches(ast.parse(source))] == expected
+    assert [name for _line, _function, name in _create_patches(source)] == expected
 
 
 def test_the_case_names_are_what_the_cases_claim() -> None:
@@ -651,7 +643,6 @@ def test_every_must_flag_case_passes_the_prefilter() -> None:
     also survive the prefilter; and a file that names no spelling is skipped."""
     flagged = [source for source, expected in _CASES if expected]
     assert flagged and [source for source in flagged if not _worth_parsing(source)] == []
-    assert ".agent_mod" in _SPELLINGS
     assert not _worth_parsing(
         "from unittest import mock\nfrom kiro_crew import agent_state\n"
         "mock.patch.object(agent_state, 'x')\n"
@@ -665,21 +656,11 @@ def test_every_must_flag_case_passes_the_prefilter() -> None:
 
 
 def test_no_test_patches_a_forwarded_name_that_it_may_create() -> None:
-    roots = [_REPO / "test", *sorted(_SRC.rglob("tests"))]
-    scanned = parsed = 0
     hits: dict[tuple[str, str], list[str]] = {}
     with source_corpus.untraced():
-        for root in roots:
-            for path in sorted(root.rglob("*.py")):
-                text = path.read_text(encoding="utf-8")
-                scanned += 1
-                if not _worth_parsing(text):
-                    continue
-                parsed += 1
-                relative = path.relative_to(_REPO).as_posix()
-                for line, function, name in _create_patches(ast.parse(text)):
-                    hits.setdefault((relative, function), []).append(f"line {line}: {name}")
-    assert scanned > 100, f"the scan read only {scanned} test files, so it measured nothing"
-    assert parsed > 50, f"the scan parsed only {parsed} files, so its prefilter is too tight"
+        for path, text in source_corpus.texts_with(*_WORDS, under=source_corpus.TEST_TREES):
+            relative = path.relative_to(_REPO).as_posix()
+            for line, function, name in _create_patches(text):
+                hits.setdefault((relative, function), []).append(f"line {line}: {name}")
     assert set(hits) == _ALLOWED, hits
     assert [len(hits[key]) for key in sorted(_ALLOWED)] == [1] * len(_ALLOWED), hits

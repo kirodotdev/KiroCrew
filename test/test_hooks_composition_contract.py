@@ -26,6 +26,7 @@ from __future__ import annotations
 import ast
 import builtins
 import dis
+import functools
 import hashlib
 import importlib
 import importlib.util
@@ -39,10 +40,12 @@ import types
 import typing
 from pathlib import Path
 
+import file_facts
 import pytest
 import source_corpus
 import yaml
-from source_corpus import repo_root
+from facade_mirror_scan import from_import, words_naming, words_reaching
+from source_corpus import TEST_TREES, repo_root, texts_with
 
 from kiro_crew import hook_runtime
 from kiro_crew import hooks as hooks_mod
@@ -464,20 +467,25 @@ def test_every_collaborator_is_still_the_source_object() -> None:
         assert getattr(hooks_mod, name) is source, f"hooks.{name} is not {module}.{attribute}"
 
 
+@file_facts.per_text
+def _imported_from_the_facade(text: str) -> set[str]:
+    """The names one source file imports from the facade."""
+    return {
+        alias.name
+        for node in ast.walk(ast.parse(text))
+        if isinstance(node, ast.ImportFrom) and node.module == _FACADE
+        for alias in node.names
+    }
+
+
 def _facade_importers() -> dict[str, set[str]]:
     """``{module path: names}`` every source file imports from the facade by name."""
     found: dict[str, set[str]] = {}
-    for path in sorted((_SRC / "kiro_crew").rglob("*.py")):
-        if path.resolve() == _FACADE_PATH or "_vendor" in path.parts:
+    for path, text in texts_with(from_import(_FACADE), under=_SRC / "kiro_crew"):
+        if path == _FACADE_PATH or "_vendor" in path.parts:
             continue
-        text = path.read_text(encoding="utf-8")
-        if _FACADE not in text:
-            continue
-        for node in ast.walk(ast.parse(text)):
-            if isinstance(node, ast.ImportFrom) and node.module == _FACADE:
-                found.setdefault(path.relative_to(_SRC).as_posix(), set()).update(
-                    alias.name for alias in node.names
-                )
+        if names := _imported_from_the_facade(text):
+            found[path.relative_to(_SRC).as_posix()] = names
     return found
 
 
@@ -937,12 +945,8 @@ def test_the_owner_edge_check_sees_every_spelling(source: str, flagged: bool) ->
 def test_nothing_but_the_facade_imports_an_owner() -> None:
     """The facade is the one import path and the one patch surface."""
     importers = []
-    for path in sorted((_SRC / "kiro_crew").rglob("*.py")):
-        resolved = path.resolve()
-        if _OWNER_DIR in resolved.parents or resolved == _FACADE_PATH or "_vendor" in path.parts:
-            continue
-        text = path.read_text(encoding="utf-8")
-        if "hook_runtime" not in text:
+    for path, text in texts_with(*words_reaching(_OWNER_PACKAGE), under=_SRC / "kiro_crew"):
+        if _OWNER_DIR in path.parents or path == _FACADE_PATH or "_vendor" in path.parts:
             continue
         importers.extend(
             f"{path.relative_to(_SRC)}:{node.lineno}"
@@ -965,10 +969,11 @@ def test_an_owner_imports_project_modules_only_for_type_checking() -> None:
     assert offenders == {}
     for source in _owner_sources().values():
         tree = ast.parse(source)
+        type_checking = _type_checking_nodes(tree)
         guarded = [
             node
             for node in ast.walk(tree)
-            if id(node) in _type_checking_nodes(tree) and isinstance(node, ast.ImportFrom)
+            if id(node) in type_checking and isinstance(node, ast.ImportFrom)
         ]
         assert [node.module for node in guarded] in ([], [_FACADE])
 
@@ -1183,6 +1188,7 @@ def _dotted_text(expr: ast.AST, consts: dict[str, str]) -> str | None:
     return None
 
 
+@file_facts.per_text
 def _facade_writes(source: str) -> set[str]:
     """Every facade attribute *source* patches, rebinds, deletes or asserts identity on.
 
@@ -1239,24 +1245,6 @@ def _facade_writes(source: str) -> set[str]:
     return found
 
 
-def _test_sources() -> list[tuple[str, str]]:
-    """``(label, text)`` for every test module that may write the facade."""
-    paths = sorted((_ROOT / "test").rglob("*.py"))
-    paths += [
-        path
-        for path in sorted((_SRC / "kiro_crew").rglob("*.py"))
-        if any(part.endswith("tests") for part in path.relative_to(_SRC).parts[:-1])
-    ]
-    out = []
-    for path in paths:
-        if path.resolve() == Path(__file__).resolve():
-            continue
-        text = path.read_text(encoding="utf-8", errors="replace")
-        if "kiro_crew.hooks" in text or "kiro_crew import hooks" in text:
-            out.append((path.relative_to(_ROOT).as_posix(), text))
-    return out
-
-
 @pytest.mark.parametrize(
     ("source", "expected"),
     [
@@ -1304,9 +1292,12 @@ def test_the_patch_target_reader_sees_every_spelling(source: str, expected: set[
     assert _facade_writes(source) == expected
 
 
+@functools.lru_cache(maxsize=1)
 @source_corpus.untraced()
-def _patched_facade_names() -> set[str]:
-    return {name for _, text in _test_sources() for name in _facade_writes(text)}
+def _patched_facade_names() -> frozenset[str]:
+    here = Path(__file__).resolve()
+    naming = texts_with(*words_naming(_FACADE), under=TEST_TREES)
+    return frozenset(name for path, text in naming if path != here for name in _facade_writes(text))
 
 
 @pytest.mark.xdist_group(name="tree_scan_test_hooks_composition_contract")

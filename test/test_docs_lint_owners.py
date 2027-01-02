@@ -1034,4 +1034,4 @@ def test_leaf_test_scope_derives_this_file_as_a_corpus_gate(
     monkeypatch.syspath_prepend(str(_REPO_ROOT / "scripts"))
     leaf_test_scope = importlib.import_module("leaf_test_scope")
     this_file = (_REPO_ROOT / "test" / Path(__file__).name).relative_to(_REPO_ROOT).as_posix()
-    assert this_file in leaf_test_scope.corpus_gates(_REPO_ROOT)
+    assert leaf_test_scope.is_corpus_gate(this_file, _REPO_ROOT)

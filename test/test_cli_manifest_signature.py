@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+import source_corpus
 import yaml
 from git_maintenance_helpers import git_maintenance_off_entries
 from installer_test_helpers import run_bounded
@@ -802,8 +803,10 @@ def test_no_documented_cli_pin_is_below_the_declared_cutoff() -> None:
 
     scanned = 0
     offenders: list[str] = []
-    for doc in sorted(ROOT.glob("*.md")) + sorted((ROOT / "docs").rglob("*.md")):
-        for number, line in enumerate(doc.read_text(encoding="utf-8").splitlines(), 1):
+    for doc, text in source_corpus.texts_with("cli.sh", pin, under=".", suffix=".md"):
+        if doc.parent != ROOT and not doc.is_relative_to(ROOT / "docs"):
+            continue
+        for number, line in enumerate(text.splitlines(), 1):
             if not invocation.search(line):
                 continue
             for found in pin.findall(line):

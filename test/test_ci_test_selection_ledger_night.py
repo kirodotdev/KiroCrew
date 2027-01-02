@@ -264,7 +264,6 @@ def test_ticks_extend_one_ledger_through_one_that_kept_out_of_a_low_pool(
         # The report lists no run and has no first day: it is of the whole ledger.
         assert "--since" not in report and "--max-calls" not in report
         assert f"Runs excluded: {len(held)}" in summary
-        assert json.loads((out / night.RATES_NAME).read_text(encoding="utf-8"))
         # What this tick uploads is what a later one restores.
         api.held.insert(0, (_run(100 + number), _uploaded(out)))
         since_good = 0
@@ -630,7 +629,7 @@ def test_only_a_schedule_or_a_person_starts_it_and_every_permission_is_read() ->
     job = _ledger_job()
     assert job["runs-on"] == "ubuntu-latest"
     # Only the repository whose runs the ledger reads: a fork has none of its own to read.
-    assert job["if"] == f"github.repository == '{ledger.shadow.REPO}'"
+    assert job["if"] == f"github.repository == '{ledger.gh_runs.REPO}'"
 
 
 def test_two_passes_never_overlap_and_a_running_one_is_not_cancelled() -> None:

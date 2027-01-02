@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import ast
 import dataclasses
-import functools
 import importlib
 import inspect
 import logging
@@ -52,7 +51,6 @@ KNOWN_CHECKS = frozenset(
         "known_seams_by_target",
         "spelling_cases",
         "corpus_gate",
-        "test_tree_walk",
         "reach_routing",
         "reach_scan_can_fail",
         "reach_problems",
@@ -235,13 +233,6 @@ def test_the_patch_scan_reads_every_spelling_and_nothing_else(stem: str) -> None
     assert wrong == {}
 
 
-@functools.lru_cache(maxsize=1)
-def _corpus_gates() -> frozenset[str]:
-    root = source_corpus.repo_root()
-    with source_corpus.untraced():
-        return frozenset(importlib.import_module("leaf_test_scope").corpus_gates(root))
-
-
 @pytest.mark.xdist_group(name="tree_scan_facade_shared_checks")
 @pytest.mark.parametrize("stem", [*_params("corpus_gate"), _THIS_STEM])
 def test_leaf_test_scope_derives_the_file_as_a_corpus_gate(
@@ -250,16 +241,9 @@ def test_leaf_test_scope_derives_the_file_as_a_corpus_gate(
     """The file reads the whole test tree, so a leaf-only diff must still run it."""
     root = source_corpus.repo_root()
     monkeypatch.syspath_prepend(str(root / "scripts"))
-    assert (TEST_DIR / f"{stem}.py").relative_to(root).as_posix() in _corpus_gates()
-
-
-@_each("test_tree_walk")
-def test_the_test_tree_walk_reaches_every_collected_tree(stem: str) -> None:
-    walked = _load(stem)._test_tree_files()
-    assert TEST_DIR / f"{stem}.py" in walked
-    assert source_corpus.repo_root() / "conftest.py" in walked
-    assert any("/container_tests/" in path.as_posix() for path in walked)
-    assert len(walked) > 1000
+    leaf_test_scope = importlib.import_module("leaf_test_scope")
+    rel = (TEST_DIR / f"{stem}.py").relative_to(root).as_posix()
+    assert leaf_test_scope.is_corpus_gate(rel, root)
 
 
 # Reach: a patch through the facade lands on every module holding the name

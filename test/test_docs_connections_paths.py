@@ -13,11 +13,12 @@ from __future__ import annotations
 
 import json
 import re
-from pathlib import Path
 
-ROOT = Path(__file__).parent.parent
+import source_corpus
+
+ROOT = source_corpus.repo_root()
 CATALOG = ROOT / "website" / "src" / "i18n" / "locales" / "en.manual.json"
-DOC_ROOTS = (ROOT / "src" / "kiro_crew" / "docs", ROOT / "docs")
+DOC_ROOTS = ("src/kiro_crew/docs", "docs")
 # Design records describe the layout of their own time.
 SKIP = (ROOT / "docs" / "request-for-change",)
 
@@ -36,23 +37,19 @@ def _labels() -> tuple[str, str, str]:
 
 
 def _wrong_parent_hits(section: str, old_section: str) -> list[str]:
-    # Any word or two, an arrow (→, -> or >), then the tab name. `\s` spans a
-    # line wrap, and bold markers around either part are ignored.
-    pattern = re.compile(rf"\b(\w+(?: \w+)?)\**\s*(?:→|->|>)\s*\**\s*{PAGE_NAME}\b")
+    # A wrong parent, perhaps with a word before it, an arrow (→, -> or >), then the tab
+    # name. `\s` spans a line wrap, and bold markers around either part are ignored.
+    wrong = rf"(?:Capabilities|{re.escape(old_section)})"
+    pattern = re.compile(rf"\b((?:\w+ )?{wrong})\**\s*(?:→|->|>)\s*\**\s*{PAGE_NAME}\b")
     hits = []
-    for doc_root in DOC_ROOTS:
-        for path in sorted(doc_root.rglob("*.md")):
-            if any(path.is_relative_to(skip) for skip in SKIP):
+    for path, text in source_corpus.texts_with(pattern, under=DOC_ROOTS, suffix=".md"):
+        if any(path.is_relative_to(skip) for skip in SKIP):
+            continue
+        for match in pattern.finditer(text):
+            if match.group(1) == section:
                 continue
-            text = path.read_text(encoding="utf-8")
-            for match in pattern.finditer(text):
-                parent = match.group(1)
-                if parent.split()[-1] not in ("Capabilities", old_section):
-                    continue
-                if parent == section:
-                    continue
-                line = text.count("\n", 0, match.start()) + 1
-                hits.append(f"{path.relative_to(ROOT)}:{line}: {match.group(0)!r}")
+            line = text.count("\n", 0, match.start()) + 1
+            hits.append(f"{path.relative_to(ROOT)}:{line}: {match.group(0)!r}")
     return hits
 
 

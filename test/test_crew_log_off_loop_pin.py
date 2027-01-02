@@ -21,6 +21,8 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+import source_corpus
+
 #: Calls that take a crew log's unit lock. A bare name is unique to the crew log; a
 #: dotted name is matched only through that spelling, since ``read_state`` alone is
 #: also the name of unrelated readers.
@@ -39,18 +41,6 @@ _CREW_LOG_CALLS = frozenset(
         "store.sweep_expired",
         "store.remove_unit",
     }
-)
-
-#: Substrings that make a module worth parsing.
-_SCAN_IF = (
-    "commit_work_progress",
-    "record_crew_checkpoint",
-    "open_session_log",
-    "CrewLog.open",
-    "iter_from",
-    "read_state",
-    "sweep_expired",
-    "remove_unit",
 )
 
 #: ``(file name, async function)`` pairs that make the on-loop call on purpose.
@@ -124,10 +114,8 @@ def on_loop_crew_log_calls(source: str) -> list[tuple[str, int]]:
 def test_no_async_test_touches_a_crew_log_on_the_loop() -> None:
     offenders = []
     scanned = 0
-    for path in sorted(_TEST_DIR.rglob("*.py")):
-        source = path.read_text(encoding="utf-8")
-        if not any(name in source for name in _SCAN_IF):
-            continue
+    calls = sorted(_CREW_LOG_CALLS)
+    for path, source in source_corpus.texts_with("async", calls, under="test"):
         scanned += 1
         for name, line in on_loop_crew_log_calls(source):
             if (path.name, name) not in _ON_LOOP_ON_PURPOSE:

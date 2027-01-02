@@ -132,9 +132,10 @@ def test_sources(root: Path = ROOT) -> Iterator[tuple[str, str]]:
     parser = configparser.ConfigParser(interpolation=None)
     parser.read(root / "setup.cfg", encoding="utf-8")
     seen: set[str] = set()
+    above = root.as_posix() + "/"
     for testpath in parser.get("tool:pytest", "testpaths").split():
         for path in sorted((root / testpath).rglob("*.py")):
-            name = path.relative_to(root).as_posix()
+            name = path.as_posix().removeprefix(above)
             if name in seen:
                 continue
             seen.add(name)

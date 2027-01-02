@@ -22,6 +22,7 @@ import functools
 import re
 from pathlib import PurePath
 
+import file_facts
 import pytest
 import source_corpus
 
@@ -132,9 +133,14 @@ def _is_product_code(relative: PurePath) -> bool:
     )
 
 
-def _raw_command_paths(tree: ast.AST, source: str) -> set[str]:
+@file_facts.per_text
+def _raw_command_paths(source: str) -> set[str]:
     """Path-looking raw values in command text, each read against its own function."""
     found: set[str] = set()
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return found
     pending: list[tuple[ast.AST, frozenset[str]]] = [(tree, frozenset())]
     while pending:
         node, quoted_names = pending.pop()
@@ -153,10 +159,10 @@ def _scan() -> frozenset[tuple[str, str]]:
     root = source_corpus.src_root()
     raw: set[tuple[str, str]] = set()
     with source_corpus.untraced():
-        for path, text, tree in source_corpus.parsed_candidates():
+        for path, text in source_corpus.iter_source_texts():
             relative = path.relative_to(root)
             if _is_product_code(relative):
-                raw |= {(relative.as_posix(), e) for e in _raw_command_paths(tree, text)}
+                raw |= {(relative.as_posix(), e) for e in _raw_command_paths(text)}
     return frozenset(raw)
 
 
@@ -178,5 +184,5 @@ def test_the_scan_flags_a_raw_path_and_passes_a_quoted_one() -> None:
         '    d = f"cd {root} && make"\n'
         "    e = f'run `bash \"{dest}\"`'\n"
     )
-    assert _raw_command_paths(ast.parse(source), source) == {"dest", "root"}
+    assert _raw_command_paths(source) == {"dest", "root"}
     assert ("dashboard/source_providers/runner.py", "executable") in _scan()

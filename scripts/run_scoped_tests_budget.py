@@ -128,13 +128,22 @@ def past_failures(surface: str) -> dict[str, float]:
     return {rel: n for rel, n in rows if not rel.startswith(prefix)}
 
 
-def seconds_of(surface: str, targets: Collection[str], workers: int) -> dict[str, float]:
-    """What each target costs on *workers*. A backend file with no record gets the median."""
+def seconds_of(
+    surface: str, targets: Collection[str], workers: int, shares: Mapping[str, float] | None = None
+) -> dict[str, float]:
+    """What each target costs on *workers*. A backend file with no record gets the median.
+
+    *shares* holds the part of its seconds that the chosen tests of a file take.
+    """
     if surface == "frontend":
         return dict.fromkeys(targets, FRONTEND_SPEC_SECONDS)
     measured = _numbers(WEIGHTS_FILE)
     usual = statistics.median(measured.values()) if measured else 1.0
-    return {rel: measured.get(rel, usual) + COLLECT_SECONDS * workers for rel in targets}
+    part = shares or {}
+    return {
+        rel: measured.get(rel, usual) * part.get(rel, 1.0) + COLLECT_SECONDS * workers
+        for rel in targets
+    }
 
 
 def link_strengths(links: Mapping[tuple[str, str], Collection[str]]) -> dict[str, float]:
@@ -156,14 +165,15 @@ def choose(
     workers: int = 1,
     edited: Collection[str] = (),
     guards: Collection[str] = (),
+    shares: Mapping[str, float] | None = None,
 ) -> Choice:
     """The part of *targets* that fits *minutes*, most likely to fail first. No limit keeps
     them all, in the order given.
 
     *links* ties tests to changed files, *edited* are the test files the diff itself
-    changes and *guards* the whole-tree guards.
+    changes, *guards* the whole-tree guards and *shares* as in :func:`seconds_of`.
     """
-    cost = seconds_of(surface, targets, workers)
+    cost = seconds_of(surface, targets, workers, shares)
     strength = link_strengths(links)
     failures = past_failures(surface)
     worst = max(failures.values(), default=1.0)

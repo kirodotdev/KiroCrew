@@ -16,6 +16,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+import file_facts
 import pytest
 import tmpdir_helpers
 from tmpdir_helpers import _SHORT_TMP_ROOT_ENV as SHORT_TMP_ROOT_ENV
@@ -231,6 +232,15 @@ def _in_dev_shm(call: ast.Call) -> bool:
     return any(kw.arg == "dir" and _names_dev_shm(kw.value) for kw in call.keywords)
 
 
+@file_facts.per_text
+def _short_rooted_sites(source: str) -> list[tuple[int, bool, bool]]:
+    """The line of each shared-root call, whether it is prefixed, whether it is in `/dev/shm`."""
+    return [
+        (call.lineno, _carries_shared_prefix(call), _in_dev_shm(call))
+        for call in _short_rooted_calls(ast.parse(source))
+    ]
+
+
 # The spellings `_short_rooted_calls` matches on, as they appear in source text. A
 # file whose text has none cannot hold a short-rooted call, so it is read but never
 # parsed. The identifier is matched on the NFKC-normalised text because CPython folds
@@ -277,11 +287,7 @@ def _scan_tree(root: Path) -> _Scan:
         if not _can_hold_short_rooted_call(source):
             continue
         parsed += 1
-        tree = ast.parse(source, filename=str(path))
-        for call in _short_rooted_calls(tree):
-            findings.append(
-                _Finding(path.name, call.lineno, _carries_shared_prefix(call), _in_dev_shm(call))
-            )
+        findings.extend(_Finding(path.name, *site) for site in _short_rooted_sites(source))
     return _Scan(files, parsed, tuple(findings))
 
 

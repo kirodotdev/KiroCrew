@@ -6,6 +6,7 @@ import ast
 from pathlib import Path
 
 import pytest
+import source_corpus
 import yaml
 from yaml_helpers import load_yaml_file, load_yaml_text
 
@@ -151,12 +152,7 @@ def test_a_parse_two_helpers_deep_is_caught() -> None:
 @pytest.mark.xdist_group(name="tree_scan_test_yaml_helpers_cached_load")
 def test_no_test_module_parses_yaml_at_import_with_safe_load() -> None:
     offenders = []
-    for path in sorted((_REPO / "test").rglob("*.py")):
-        if "__pycache__" in path.parts:
-            continue
-        text = path.read_text(encoding="utf-8", errors="ignore")
-        if "safe_load(" not in text:
-            continue
+    for path, text in source_corpus.texts_with("safe_load", under="test"):
         for lineno in _import_time_parses(ast.parse(text)):
             offenders.append(f"{path.relative_to(_REPO).as_posix()}:{lineno}")
 

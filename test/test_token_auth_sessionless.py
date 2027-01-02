@@ -20,7 +20,7 @@ import os
 import socket
 import sys
 import threading
-from collections.abc import Coroutine
+from collections.abc import Callable, Coroutine
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -650,12 +650,13 @@ async def test_enforce_asks_the_host_check_about_a_backend_on_a_unix_socket(
         ((PID_A, PID_B), {PID_B: "probe-app"}, True, "probe-app"),
         ((PID_A, PID_B), {PID_A: "probe-app", PID_B: "probe-app"}, True, "probe-app"),
         ((PID_A, PID_B), {PID_A: "one", PID_B: "two"}, True, None),
-        ((os.getpid(), PID_B), {PID_B: "probe-app"}, True, True),
+        # Called by the test: the process that collects it need not be the one that runs it.
+        ((os.getpid, PID_B), {PID_B: "probe-app"}, True, True),
     ],
 )
 def test_the_placement_of_every_owner_of_the_connection(
     monkeypatch: pytest.MonkeyPatch,
-    owners: tuple[int, ...],
+    owners: tuple[int | Callable[[], int], ...],
     apps: dict[int, str],
     on_host: bool,
     expected: bool | str | None,
@@ -664,7 +665,8 @@ def test_the_placement_of_every_owner_of_the_connection(
     from kiro_crew.apps import backend
     from kiro_crew.dashboard import token_auth_sessionless
 
-    monkeypatch.setattr(member_memory_auth, "_request_peer_pids", lambda *_a: frozenset(owners))
+    pids = frozenset(owner() if callable(owner) else owner for owner in owners)
+    monkeypatch.setattr(member_memory_auth, "_request_peer_pids", lambda *_a: pids)
     monkeypatch.setattr(member_memory_auth, "_verified_host_process", lambda _pid: on_host)
     monkeypatch.setattr(backend, "spawned_child_app", apps.get)
     monkeypatch.setattr(token_auth_sessionless, "_still_running", lambda _pid, _start: True)

@@ -13,6 +13,7 @@ from __future__ import annotations
 import configparser
 import fnmatch
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -307,45 +308,46 @@ def test_the_import_search_and_the_pattern_agree_on_every_shape_of_an_import(mod
     assert yes > 100 and no > 100
 
 
-def test_the_import_search_and_the_pattern_agree_on_every_test_file_of_the_tree(module):
-    root = str(ROOT)
-    tests = [
-        rel
-        for top in module._backend_roots(root)
-        for rel in module._walk(root, top, lambda n: n.startswith("test_") and n.endswith(".py"))
-    ]
-    assert len(tests) > 1000
-    # Helper modules of this tree's own tests, so some files import one and most do not.
+def _test_files_naming(*helpers: str) -> dict[str, str]:
+    """The test files of this tree that hold the name of one of *helpers*, with their texts."""
+    found = source_corpus.texts_with(helpers, under=source_corpus.TEST_TREES)
+    return {
+        path.relative_to(ROOT).as_posix(): text
+        for path, text in found
+        if path.name.startswith("test_")
+    }
+
+
+def test_the_import_search_and_the_pattern_agree_on_the_test_files_of_the_tree(module):
+    """A file that holds no helper's name has no match for either of them."""
     helpers = ["skill_script_helpers", "ci_test_selection_ledger_fake", "conftest_resets"]
     imports = module._helper_imports(helpers)
-    hits = 0
-    for rel in tests:
-        text = module._read(root, rel)
-        want = bool(imports.search(text))
-        hits += want
+    seen = set()
+    for rel, text in _test_files_naming(*helpers).items():
+        want = imports.search(text) is not None
         assert module._imports_one(imports, text) == want, rel
-    assert 0 < hits < len(tests)
+        seen.add(want)
+    assert seen == {True, False}, "a name in a comment must be among them"
 
 
-@source_corpus.untraced()
-@pytest.mark.xdist_group(name="tree_scan_test_docs_only_scope")
-def test_readers_lists_what_the_whole_text_search_lists_for_docs_of_the_tree(module, monkeypatch):
-    root = str(ROOT)
-    docs = sorted(
+def test_readers_lists_every_test_file_that_imports_a_helper_reading_the_doc(module, tmp_path):
+    """On this tree's own test files, in a checkout whose helper names a doc no other file does."""
+    texts = _test_files_naming("skill_script_helpers")
+    for rel, text in texts.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text, encoding="utf-8")
+    helper = tmp_path / "test" / "skill_script_helpers.py"
+    helper.write_text('DOC = "read-by-the-helper.md"\n', encoding="utf-8")
+    shutil.copy(ROOT / "setup.cfg", tmp_path)
+    imports = module._helper_imports([helper.stem])
+    want = {
         rel
-        for top in ("docs", "website/docs")
-        for rel in module._walk(root, top, lambda n: n.endswith(".md"))
-        if module.is_prose_doc(rel)
-    )
-    assert len(docs) > 100
-    # A few docs spread over the tree, one at a time and together, as a pull request names them.
-    picked = docs[:: len(docs) // 3][:3]
-    fast = [module.readers([doc], root) for doc in picked] + [module.readers(picked, root)]
-    # The reference: the same function, with the pattern searched over each whole text.
-    monkeypatch.setattr(module, "_imports_one", lambda imports, text: bool(imports.search(text)))
-    whole = [module.readers([doc], root) for doc in picked] + [module.readers(picked, root)]
-    assert fast == whole
-    assert all(len(listed) > 100 for listed in fast)
+        for rel, text in texts.items()
+        # A file that reads every doc, or hands the corpus one to look for, is listed as it is.
+        if imports.search(text) or module._MD_LITERAL.search(text) or module._CORPUS in text
+    }
+    assert len(want) > 50
+    assert set(module.readers(["docs/read-by-the-helper.md"], str(tmp_path))) == want
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="names Windows refuses")

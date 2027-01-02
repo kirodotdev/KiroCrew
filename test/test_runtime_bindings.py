@@ -39,6 +39,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+import file_facts
 import pytest
 from facade_mirror_scan import needs_syntax_tree, patched_names, text_patched_names
 
@@ -816,22 +817,26 @@ _CORPUS_ROOTS = (_TEST_TREE, _TEST_TREE.parent / "src" / "kiro_crew" / "apps")
 _HAND_PATCHED = frozenset({"emit_counter"})
 
 
-def _patched_through_the_facade() -> set[str]:
-    """Every name a test file patches through ``kiro_crew.acp.runtime``: the regular
-    expressions read every file, and the syntax tree the files holding a patch shape the
-    expressions cannot read."""
-    names: set[str] = set()
-    for path in sorted(p for root in _CORPUS_ROOTS for p in root.rglob("*.py")):
-        text = path.read_text(encoding="utf-8", errors="replace")
-        if "runtime" not in text:
-            continue
-        names |= text_patched_names(text, _SPELLINGS).get(_FACADE, set())
-        if not needs_syntax_tree(text, _SPELLINGS):
-            continue
+@file_facts.per_text
+def _patched_in(text: str) -> set[str]:
+    """The names *text* patches through the facade: the regular expressions read every file,
+    and the syntax tree the files holding a patch shape the expressions cannot read."""
+    names = text_patched_names(text, _SPELLINGS).get(_FACADE, set())
+    if needs_syntax_tree(text, _SPELLINGS):
         try:
             names |= patched_names(text, _SPELLINGS).get(_FACADE, set())
         except SyntaxError:
-            continue
+            pass
+    return names
+
+
+def _patched_through_the_facade() -> set[str]:
+    """Every name a test file patches through ``kiro_crew.acp.runtime``."""
+    names: set[str] = set()
+    for path in sorted(p for root in _CORPUS_ROOTS for p in root.rglob("*.py")):
+        text = path.read_text(encoding="utf-8", errors="replace")
+        if "runtime" in text:
+            names |= _patched_in(text)
     return names | _HAND_PATCHED
 
 

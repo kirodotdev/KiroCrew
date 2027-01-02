@@ -319,27 +319,12 @@ def _imports_module(source: str, stem: str) -> bool:
     return False
 
 
-def _helper_and_test_files() -> tuple[list[Path], list[Path]]:
-    test_dir = source_corpus.repo_root() / "test"
-    helpers, tests = [], []
-    for path in source_corpus.repo_files_named(".py"):
-        if not path.is_relative_to(test_dir):
-            continue
-        if path.name.startswith("test_"):
-            tests.append(path)
-        elif not path.name.startswith("conftest"):
-            helpers.append(path)
-    return helpers, tests
-
-
-def _importers_outside_tree_scan(stem: str, tests: list[Path]) -> list[str]:
+def _importers_outside_tree_scan(stem: str) -> list[str]:
     """Why nothing releases helper *stem*'s memos: each test module importing it that
     carries no ``tree_scan`` group, or that no test module imports it at all."""
     importers, outside = 0, []
-    pattern = re.compile(rf"\b{re.escape(stem)}\b")
-    for path in tests:
-        text = path.read_text(encoding="utf-8")
-        if not pattern.search(text) or not _imports_module(text, stem):
+    for path, text in source_corpus.texts_with(stem, under="test"):
+        if not path.name.startswith("test_") or not _imports_module(text, stem):
             continue
         importers += 1
         if not _TREE_SCAN_MARK.search(text):
@@ -349,15 +334,13 @@ def _importers_outside_tree_scan(stem: str, tests: list[Path]) -> list[str]:
 
 
 def test_no_helper_keeps_parsed_trees_past_its_tests() -> None:
-    helpers, tests = _helper_and_test_files()
-    assert helpers, "found no helper module under test/, so this guard checked nothing"
     root = source_corpus.repo_root()
-    problems, seen = [], set()
-    for path in helpers:
-        text = path.read_text(encoding="utf-8")
-        if "ast" not in text:
+    problems, seen, helpers = [], set(), []
+    for path, text in source_corpus.texts_with(source_corpus.whole("ast"), under="test"):
+        if path.name.startswith(("test_", "conftest")):
             continue
         rel = path.relative_to(root).as_posix()
+        helpers.append(rel)
         for name in tree_holders(text):
             seen.add((rel, name))
             if (rel, name) not in RELEASED_ANOTHER_WAY:
@@ -368,11 +351,12 @@ def test_no_helper_keeps_parsed_trees_past_its_tests() -> None:
         memos = tree_memos(text)
         if not memos:
             continue
-        outside = _importers_outside_tree_scan(path.stem, tests)
+        outside = _importers_outside_tree_scan(path.stem)
         for name in memos:
             seen.add((rel, name))
             if outside and (rel, name) not in RELEASED_ANOTHER_WAY:
                 problems.append(f"{rel}:{name} memoises parsed trees; {'; '.join(outside)}")
+    assert "test/source_corpus.py" in helpers, "the scan missed a helper that parses files"
     stale = sorted(set(RELEASED_ANOTHER_WAY) - seen)
     assert not stale, f"rows with no such memo or holder any more, delete them: {stale}"
     assert not problems, (

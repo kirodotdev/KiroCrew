@@ -20,8 +20,10 @@ import subprocess
 import sys
 import tomllib
 from pathlib import Path
+from types import ModuleType
 
 import pytest
+from gate_checkout_helpers import GATE_FILES, gate_checkout
 from git_maintenance_helpers import git_maintenance_off_entries
 from skill_script_helpers import load_skill_script, prepare_pr_floor
 
@@ -475,10 +477,10 @@ def test_ci_blocking_scans_are_covered_by_the_floor():
         # exists only once CI runs on a pushed head.
         "scripts/ci_main_red_skip.py",
         # Shadow only (`continue-on-error`, pull requests only): fetches the
-        # nightly selection bundle over the GitHub API and records what test
-        # selection WOULD run, as an artifact for the miss ledger. It judges no
+        # nightly test record over the GitHub API and writes down what test
+        # selection WOULD run, as artifacts for the miss ledger. It judges no
         # code and can fail no build, so by this floor's own rule it is not a
-        # gate; its inputs (a run's token and the published bundle) exist only
+        # gate; its inputs (a run's token and the published record) exist only
         # in Actions.
         "scripts/ci_test_selection_step.py",
         # Runs only while the repository variable TEST_SELECTION is `enforce`:
@@ -771,11 +773,35 @@ def test_the_website_install_is_checked_before_every_website_gate():
     } == set()
 
 
-# A whole-tree scan: CI's surface selector and the related-set checks read every
-# test file, about 37 s of CPU alone and 86-90 s on a loaded shard, so the
-# suite-wide 120 s is no margin. The tree_scan group gives it that group's 300 s.
-@pytest.mark.xdist_group(name="tree_scan_scoped_runner_self_test")
-def test_scoped_runner_self_test_passes():
+#: What the self-test looks for in its checkout, beside the gate and the filler tests.
+SELF_TEST_FILES = {
+    "src/kiro_crew/session.py": "",
+    "src/kiro_crew/apps/builtins/__init__.py": "",
+    "src/kiro_crew/crew_image/__init__.py": "",
+    "test/test_session.py": "from kiro_crew import session\n",
+    "test/test_resume.py": "from kiro_crew.session import resume\n",
+    "test/test_prepare_pr_profiles.py": "",
+    "website/src/App.tsx": "",
+    "website/src/test/App.test.tsx": "import App from '../App'\n",
+    "website/src/test/AcpAdapter.defaults.test.ts": "",
+    "website/src/test/i18nGateTable.test.ts": "",
+    # Tests of one surface that read the other.
+    "test/test_palette.py": "PALETTE = 'website/src/palette.ts'\n",
+    "website/src/test/palette.test.ts": "read('../../../src/kiro_crew/palette.json')\n",
+    "website/electron/test/palette.test.js": "read('../../../src/kiro_crew/palette.json')\n",
+    # A name that two files have.
+    "skills/one/SKILL.md": "",
+    "skills/two/SKILL.md": "",
+}
+
+
+@pytest.fixture
+def scoped_runner(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    monkeypatch.setattr(sys, "path", [*sys.path])  # the runner puts its folder first in it
+    return load_skill_script("_scoped_runner", REPO_ROOT / "scripts" / "run_scoped_tests.py")
+
+
+def test_scoped_runner_self_test_passes(scoped_runner: ModuleType, tmp_path: Path) -> None:
     """The runner's escalations are its whole contract, so CI runs its self-test.
 
     Its `--test` mode asserts that an unresolvable base fails closed, that every
@@ -783,13 +809,21 @@ def test_scoped_runner_self_test_passes():
     documentation as backend-owned rather than inert, that the cross-surface list
     arrives in each runner's own path space, and that a hostile target cannot
     reach argv as an option. A green suite that never exercises those is not
-    evidence.
+    evidence. A change to one of the scripts runs it on the whole checkout as well,
+    which takes a minute of CPU (`gate_map.json`).
     """
-    script = REPO_ROOT / "scripts" / "run_scoped_tests.py"
-    assert script.is_file(), "scripts/run_scoped_tests.py is missing"
+    planted = {
+        f"{path}README" if path.endswith("/") else path: ""
+        for path in scoped_runner.BROAD_IMPACT_PATH_PREFIXES
+        if path not in GATE_FILES
+    }
+    listed = (REPO_ROOT / "test" / "windows-collect-ignore.txt").read_text(encoding="utf-8")
+    first = min(filter(None, (line.partition("#")[0].strip() for line in listed.splitlines())))
+    planted[f"test/{first}"] = ""
+    root = gate_checkout(tmp_path / "checkout", planted | SELF_TEST_FILES)
     proc = subprocess.run(
-        [sys.executable, "-X", "utf8", str(script), "--test"],
-        cwd=str(REPO_ROOT),
+        [sys.executable, "-X", "utf8", str(root / "scripts" / "run_scoped_tests.py"), "--test"],
+        cwd=str(root),
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -799,6 +833,23 @@ def test_scoped_runner_self_test_passes():
         f"run_scoped_tests.py --test failed (rc={proc.returncode}):\n"
         f"{proc.stdout}\n{proc.stderr}"
     )
+
+
+def test_this_checkout_has_what_the_scoped_runner_names_and_names_it_can_pass_on(
+    scoped_runner: ModuleType,
+) -> None:
+    """A dead broad-impact path or test root looks exactly like a working one, and a test
+    file whose name the runner refuses stops every gate that selects it."""
+    runner = scoped_runner
+    roots = (*runner._BACKEND_TEST_ROOTS, *runner._FRONTEND_SPEC_ROOTS)
+    named = [*runner.BROAD_IMPACT_PATH_PREFIXES, *roots]
+    assert [path for path in named if not (REPO_ROOT / path).exists()] == []
+    tests = [
+        *runner._tree_files(REPO_ROOT, runner._BACKEND_TEST_ROOTS, runner._BACKEND_TEST_NAME),
+        *runner._tree_files(REPO_ROOT, runner._FRONTEND_SPEC_ROOTS, runner._FRONTEND_SPEC_NAME),
+    ]
+    assert len(tests) > 1000
+    assert [name for name in tests if not runner._SAFE_TARGET.match(name)] == []
 
 
 def test_floor_typechecks_the_way_ci_does():

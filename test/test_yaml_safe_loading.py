@@ -12,9 +12,11 @@ path and needs no per-line suppression comment to stay quiet.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+import source_corpus
 import yaml
 from yaml_helpers import load_with
 
@@ -45,25 +47,18 @@ _SKIP_DIRS = ("_vendor", "__pycache__", "node_modules")
 _ALLOWLIST: frozenset[str] = frozenset()
 
 
-def _candidate_files() -> list[Path]:
-    files: list[Path] = []
-    for root in (_REPO / "src", _REPO / "test"):
-        for path in root.rglob("*.py"):
-            if any(part in _SKIP_DIRS for part in path.parts):
-                continue
-            if path.relative_to(_REPO).as_posix() in _ALLOWLIST:
-                continue
-            files.append(path)
-    return files
+def _call_sites() -> Iterator[str]:
+    for path, source in source_corpus.texts_with(_NEEDLES, under=("src", "test")):
+        rel = path.relative_to(_REPO)
+        if any(part in _SKIP_DIRS for part in rel.parts) or rel.as_posix() in _ALLOWLIST:
+            continue
+        for lineno, line in enumerate(source.splitlines(), start=1):
+            if any(needle in line for needle in _NEEDLES):
+                yield f"{rel.as_posix()}:{lineno}"
 
 
 def test_no_yaml_load_call_sites() -> None:
-    offenders: list[str] = []
-    for path in _candidate_files():
-        source = path.read_text(encoding="utf-8", errors="ignore")
-        for lineno, line in enumerate(source.splitlines(), start=1):
-            if any(needle in line for needle in _NEEDLES):
-                offenders.append(f"{path.relative_to(_REPO).as_posix()}:{lineno}")
+    offenders = list(_call_sites())
     assert not offenders, (
         "parse YAML with yaml.safe_load, or drive a yaml.SafeLoader subclass "
         f"directly (see test/yaml_helpers.py load_with): {offenders}"

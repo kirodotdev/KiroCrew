@@ -18,6 +18,8 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+import source_corpus
+
 SRC = Path(__file__).resolve().parent.parent / "src" / "kiro_crew"
 
 #: ``(path under src/kiro_crew, enclosing qualname)`` -> why it is safe.
@@ -77,10 +79,10 @@ class _Finder(ast.NodeVisitor):
 
 def _callers() -> dict[tuple[str, str], list[int]]:
     out: dict[tuple[str, str], list[int]] = {}
-    for path in sorted(SRC.rglob("*.py")):
-        text = path.read_text(encoding="utf-8")
-        if "taskq" not in text and "TaskStore" not in text:
-            continue
+    # Other stores have a ``cancel`` as well: only a module that names the task store counts.
+    for path, text in source_corpus.texts_with(
+        ["taskq", "TaskStore"], source_corpus.attribute("cancel", "cancel_tree")
+    ):
         finder = _Finder()
         finder.visit(ast.parse(text, filename=str(path)))
         rel = path.relative_to(SRC).as_posix()

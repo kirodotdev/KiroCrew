@@ -60,7 +60,6 @@ OWNER_PREFIX = "kiro_crew.crew_log.session_tree_projection_"
 CLS = facade.SessionTreeProjection
 _SRC = Path(kiro_crew.__file__).resolve().parent
 _CREW_LOG = Path(facade.__file__).resolve().parent
-_THIS_FILE = Path(__file__).resolve()
 
 #: Owner modules, lowest layer first: an owner imports only owners listed before it.
 OWNERS = (
@@ -343,35 +342,18 @@ def test_no_bound_method_is_served_as_a_module_name() -> None:
     assert sorted(name for name in bound if name in dir(facade)) == []
 
 
-def _test_tree_files() -> list[Path]:
-    root = source_corpus.repo_root()
-    out = []
-    for path in source_corpus.repo_files_named(".py"):
-        rel = path.relative_to(root).as_posix()
-        if rel == "conftest.py" or rel.startswith("test/") or "/tests/" in rel:
-            out.append(path)
-    return out
-
-
 @functools.lru_cache(maxsize=1)
 def _corpus_patched_names() -> frozenset[str]:
     """Every name the test trees patch through the facade, scanned once per worker."""
     found: set[str] = set()
-    for path in _test_tree_files():
-        text = path.read_text(encoding="utf-8", errors="replace")
-        if "session_tree_projection" not in text:
-            continue
+    for _, text in source_corpus.texts_with(
+        "session_tree_projection", under=source_corpus.TEST_TREES
+    ):
         try:
             found |= facade_mirror_scan.patched_names(text, {FACADE: FACADE}).get(FACADE, set())
         except SyntaxError:
             continue
     return frozenset(found)
-
-
-def test_the_test_tree_walk_reaches_this_file() -> None:
-    walked = {path.resolve() for path in _test_tree_files()}
-    assert _THIS_FILE in walked
-    assert source_corpus.repo_root() / "test" / "test_session_tree_push.py" in walked
 
 
 def test_a_facade_patch_of_every_scanned_name_reaches_every_module_holding_it() -> None:

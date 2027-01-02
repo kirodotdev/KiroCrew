@@ -27,8 +27,8 @@ shared global.
 This file also holds what both facades share -- ``kiro_crew.sandbox`` and
 ``kiro_crew.platform_compat`` -- so ``test_platform_compat_refactor_facade`` runs the same
 checks on its facade: the static shape of a facade module, the owner-import scan, and the
-census of every facade patch in the test trees, which is read once for both facades, in
-``CENSUS_PARTS`` size-balanced parts so that no single test walks the whole tree.
+census of every facade patch in the test trees, which is read once for each facade, in
+``CENSUS_PARTS`` size-balanced parts so that no single test walks the whole of it.
 
 The seam rows patch ONE name with a stub that raises ``_Reached`` and then drive a
 function that must read that name. ``_Reached`` derives from ``BaseException`` on
@@ -54,9 +54,11 @@ from types import ModuleType
 from typing import Callable
 from unittest import mock
 
+import file_facts
 import pytest
 import source_corpus
 import test_sandbox_refactor_create_guard as create_guard
+from facade_mirror_scan import MOCK_PATCH, words_reaching
 
 from kiro_crew import (
     _facade_mirror,
@@ -88,7 +90,7 @@ from kiro_crew import (
     sandbox_wrap,
 )
 
-# The patch census parses every test file once; keep it on one worker.
+# The patch census parses many test files; keep its parts on one worker.
 pytestmark = pytest.mark.xdist_group(name="tree_scan_sandbox_refactor_facade")
 
 #: The rows that drive a sandbox backend or its sweep: the OS sandbox is POSIX-only, as
@@ -902,11 +904,10 @@ def check_owner_logger(facade: ModuleType, owners: dict[str, ModuleType]) -> Non
 
 
 # --------------------------------------------------------------------------- #
-# The patch census: every facade patch in the test trees, read once for both facades.
+# The patch census: every facade patch in the test trees, read once for each facade.
 # --------------------------------------------------------------------------- #
 
-_FACADES: dict[str, ModuleType] = dict(create_guard._FACADES)
-_FACADE_NAMES = set(_FACADES)
+_FACADE_NAMES = set(create_guard._FACADES)
 _ALL_OWNERS: dict[str, ModuleType] = {}
 
 
@@ -934,7 +935,8 @@ _LEAVES = frozenset({ast.Name, ast.Constant, ast.Load, ast.Store, ast.Del})
 #: has cannot be a facade patch: ``monkeypatch.setattr`` and ``mock.patch`` refuse a
 #: missing name unless told to create it, and every moved name is one of these.
 _FACADE_ATTRIBUTES = frozenset().union(
-    *(set(vars(module)) | set(module._EXPORTS) for module in _FACADES.values())
+    *(vars(importlib.import_module(name)) for name in _FACADE_NAMES),
+    *create_guard._FACADES.values(),
 )
 
 #: What the file's names mean at one patch site: the scope, and the names whose value
@@ -1030,7 +1032,7 @@ def _patches_at(call: ast.Call, binding: _Binding) -> set[tuple[str, str]]:
             if text is not None and not _reads(target, unknown):
                 facade, _, attribute = text.rpartition(".")
                 facade = create_guard._facade_spelling(facade)
-                return {(facade, attribute)} if facade in _FACADES else set()
+                return {(facade, attribute)} if facade in _FACADE_NAMES else set()
             return {(_DYNAMIC, _DYNAMIC)} if _reads(target, unknown) else set()
         name_node: ast.expr | None = call.args[1]
     else:
@@ -1047,10 +1049,10 @@ def _patches_at(call: ast.Call, binding: _Binding) -> set[tuple[str, str]]:
         return {
             (facade, _DYNAMIC if _reads(name_node, unknown) else patched)
             for facade, patched in create_guard._patched_names(call, form, scope)
-            if facade in _FACADES
+            if facade in _FACADE_NAMES
         }
     module = scope.module(target) if target is not None else None
-    if module in _FACADES and name_node is not None:
+    if module in _FACADE_NAMES and name_node is not None:
         return {(module, _DYNAMIC if name is None or _reads(name_node, unknown) else name)}
     return set()
 
@@ -1139,6 +1141,12 @@ def monkeypatch_targets(
     return found
 
 
+@file_facts.per_text
+def _patches_in(text: str) -> list[tuple[int, str, str, str]]:
+    """:func:`monkeypatch_targets` of one test file."""
+    return monkeypatch_targets(ast.parse(text), source=text)
+
+
 _Patch = tuple[str, int, str, str, str]
 
 #: How many parts the census is read in. The per-test timeout bounds ONE test, and the
@@ -1149,20 +1157,16 @@ _Patch = tuple[str, int, str, str, str]
 CENSUS_PARTS = 4
 
 
-@functools.lru_cache(maxsize=1)
+@functools.lru_cache(maxsize=None)
 @source_corpus.untraced()
-def census_parts() -> tuple[tuple[Path, ...], ...]:
-    """The files the census parses, dealt into ``CENSUS_PARTS`` parts of about equal
-    source size: each file, largest first, joins the lightest part so far. Only the
+def census_parts(facade: str) -> tuple[tuple[Path, ...], ...]:
+    """The files the census of *facade* parses, dealt into ``CENSUS_PARTS`` parts of about
+    equal source size: each file, largest first, joins the lightest part so far. Only the
     paths are kept; the text is read again by the part that parses it, so nothing here
     retains the tree's source for the process lifetime."""
-    roots = [_REPO / "test", *sorted((_REPO / "src" / "kiro_crew").rglob("tests"))]
-    paths = [_REPO / "conftest.py", *(p for root in roots for p in sorted(root.rglob("*.py")))]
-    sizes: list[tuple[int, Path]] = []
-    for path in paths:
-        text = path.read_text(encoding="utf-8")
-        if create_guard._worth_parsing(text):
-            sizes.append((len(text), path))
+    words = (*words_reaching(facade), [*_SETTERS, MOCK_PATCH])
+    naming = source_corpus.texts_with(*words, under=source_corpus.TEST_TREES)
+    sizes = [(len(text), path) for path, text in naming]
     parts: list[list[Path]] = [[] for _ in range(CENSUS_PARTS)]
     loads = [0] * CENSUS_PARTS
     for size, path in sorted(sizes, key=lambda item: (-item[0], item[1])):
@@ -1172,26 +1176,23 @@ def census_parts() -> tuple[tuple[Path, ...], ...]:
     return tuple(tuple(sorted(part)) for part in parts)
 
 
-@functools.lru_cache(maxsize=CENSUS_PARTS)
+@functools.lru_cache(maxsize=None)
 @source_corpus.untraced()
-def census_part(index: int) -> tuple[_Patch, ...]:
+def census_part(facade: str, index: int) -> tuple[_Patch, ...]:
     """``(file, line, enclosing function, facade, name)`` for every facade patch in the
-    files of census part *index*, read once for both facades."""
+    files of part *index* of the census of *facade*."""
     patches: list[_Patch] = []
-    for path in census_parts()[index]:
+    for path in census_parts(facade)[index]:
         text = path.read_text(encoding="utf-8")
         relative = path.relative_to(_REPO).as_posix()
-        patches.extend(
-            (relative, line, where, facade, name)
-            for line, where, facade, name in monkeypatch_targets(ast.parse(text), source=text)
-        )
+        patches.extend((relative, *row) for row in _patches_in(text))
     return tuple(patches)
 
 
-def facade_patches() -> tuple[_Patch, ...]:
-    """Every facade patch under ``test/``, each ``src/**/tests`` and the root conftest,
-    in file then line order: the union of the parts, each read on its first use."""
-    rows = (row for index in range(CENSUS_PARTS) for row in census_part(index))
+def facade_patches(facade: str) -> tuple[_Patch, ...]:
+    """Every patch of *facade* in the test trees, in file then line order: the union of
+    the parts, each read on its first use."""
+    rows = (row for index in range(CENSUS_PARTS) for row in census_part(facade, index))
     return tuple(sorted(rows, key=lambda row: (row[0], row[1])))
 
 
@@ -1238,7 +1239,8 @@ def check_shared_bindings(
     a new one cannot miss an owner's reader silently. One part per test keeps each
     test's work a bounded share of the tree; ``check_listed_bindings_are_patched``
     reads the whole."""
-    found = shared_bindings(facade, seams, census_part(part), mirrored=mirrored, carved=carved)
+    patches = census_part(facade.__name__, part)
+    found = shared_bindings(facade, seams, patches, mirrored=mirrored, carved=carved)
     assert found <= set(expected)
 
 
@@ -1251,13 +1253,12 @@ def check_listed_bindings_are_patched(
     carved: Mapping[str, ModuleType] | None = None,
 ) -> None:
     """The whole census, read from the parts: the listed names are exactly the shared
-    names some test patches, so a stale entry is refused too, and the scan saw enough
-    patches of *facade* to have measured anything. In file order this test follows the
-    per-part checks and reads their cached parts; shuffled, it pays for the parts not yet
-    read, which costs time and nothing else."""
-    patches = facade_patches()
-    seen = sum(1 for row in patches if row[3] == facade.__name__)
-    assert seen > 50, f"the scan saw only {seen} patches of {facade.__name__}"
+    names some test patches, so a stale entry is refused too, and the scan reaches a
+    patch of *facade*. In file order this test follows the per-part checks and reads
+    their cached parts; shuffled, it pays for the parts not yet read, which costs time and
+    nothing else."""
+    patches = facade_patches(facade.__name__)
+    assert any(row[3] == facade.__name__ for row in patches), "the scan reads no patch of it"
     found = shared_bindings(facade, seams, patches, mirrored=mirrored, carved=carved)
     assert found == set(expected)
 

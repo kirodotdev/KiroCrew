@@ -37,6 +37,7 @@ import re
 import sys
 from pathlib import Path
 
+import file_facts
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -340,6 +341,13 @@ def dict_fills_in(source: str) -> list[tuple[int, str]]:
     return sorted((dicts[name], name) for name in filled)
 
 
+@file_facts.per_text
+def _memos_in(source: str) -> list[str]:
+    """The names the three scanners count in one module."""
+    found = (*caches_in(source), *scalar_memos_in(source), *dict_fills_in(source))
+    return [name for _, name in found]
+
+
 def _floor_text() -> str:
     return "\n".join(p.read_text(encoding="utf-8") for p in FLOOR_FILES)
 
@@ -367,9 +375,7 @@ def unreset() -> frozenset[str]:
         except UnicodeDecodeError:
             continue
         found.update(
-            f"{rel}::{name}"
-            for _, name in (*caches_in(source), *scalar_memos_in(source), *dict_fills_in(source))
-            if not _is_reset(rel, name, floor)
+            f"{rel}::{name}" for name in _memos_in(source) if not _is_reset(rel, name, floor)
         )
     return frozenset(found)
 

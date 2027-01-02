@@ -20,6 +20,7 @@ import ast
 import functools
 import re
 
+import file_facts
 import pytest
 import source_corpus
 
@@ -98,6 +99,7 @@ def _docstring_constants(tree: ast.AST) -> set[int]:
     return docstrings
 
 
+@file_facts.per_text
 def boundaries_in(source: str) -> list[tuple[int, str]]:
     """``(line, class)`` for each ASCII-only sentence boundary in *source*'s literals."""
     tree = ast.parse(source)

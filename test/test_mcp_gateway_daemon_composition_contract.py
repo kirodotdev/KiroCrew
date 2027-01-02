@@ -39,6 +39,8 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from facade_mirror_scan import words_naming
+from source_corpus import TEST_TREES, texts_with
 
 from kiro_crew.mcp_caller import CallerContext
 from kiro_crew.mcp_gateway import gatewayd as gw
@@ -1355,19 +1357,13 @@ def _patched_facade_names(source: str) -> tuple[set[str], list[tuple[int, str]]]
 @functools.lru_cache(maxsize=1)
 def _patched_names_in_the_suite() -> tuple[frozenset[str], tuple[str, ...]]:
     """Names the whole suite patches on the facade, and any patch site it cannot read."""
-    roots = [_REPO_ROOT / "test", _SRC_ROOT / "kiro_crew"]
     found: set[str] = set()
     unreadable: list[str] = []
-    for root in roots:
-        for path in root.rglob("*.py"):
-            if root.name == "kiro_crew" and "tests" not in path.parts:
-                continue
-            text = path.read_text(encoding="utf-8")
-            if "gatewayd" in text:
-                names, unresolved = _patched_facade_names(text)
-                found |= names
-                rel = path.relative_to(_REPO_ROOT)
-                unreadable.extend(f"{rel}:{line} in {fn}" for line, fn in unresolved)
+    for path, text in texts_with(*words_naming(_FACADE_MODULE), under=TEST_TREES):
+        names, unresolved = _patched_facade_names(text)
+        found |= names
+        rel = path.relative_to(_REPO_ROOT)
+        unreadable.extend(f"{rel}:{line} in {fn}" for line, fn in unresolved)
     return frozenset(found), tuple(unreadable)
 
 
@@ -1456,11 +1452,10 @@ class TestComposition:
         pattern = re.compile(r"gatewayd\.(_?[A-Za-z][A-Za-z0-9_]*)")
         not_symbols = {"py", "log", "stdout", "X"}
         cited: dict[str, str] = {}
-        for root, suffix in ((_REPO_ROOT / "docs", "*.md"), (_SRC_ROOT / "kiro_crew", "*.py")):
-            for path in root.rglob(suffix):
+        for root, suffix in ((_REPO_ROOT / "docs", ".md"), (_SRC_ROOT / "kiro_crew", ".py")):
+            for path, text in texts_with("gatewayd", pattern, under=root, suffix=suffix):
                 if "_vendor" in path.parts:
                     continue
-                text = path.read_text(encoding="utf-8")
                 for match in pattern.finditer(text):
                     cited.setdefault(match.group(1), str(path.relative_to(_REPO_ROOT)))
         unresolved = {
@@ -1694,10 +1689,8 @@ class TestComposition:
         pattern = re.compile(r"mcp_gateway\.daemon\b|from kiro_crew\.mcp_gateway import daemon\b")
         importers = sorted(
             str(path.relative_to(_SRC_ROOT))
-            for path in (_SRC_ROOT / "kiro_crew").rglob("*.py")
-            if _DAEMON_DIR not in path.parents
-            and path != Path(gw.__file__)
-            and pattern.search(path.read_text(encoding="utf-8"))
+            for path, _ in texts_with("mcp_gateway", pattern, under=_SRC_ROOT / "kiro_crew")
+            if _DAEMON_DIR not in path.parents and path != Path(gw.__file__)
         )
         assert importers == []
 

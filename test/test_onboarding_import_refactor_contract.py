@@ -707,7 +707,7 @@ class TestTheMirroredNamesStayVisibleToTypeCheckers:
         imported = {
             alias.name
             for _path, _text, parsed in source_corpus.parsed_candidates(
-                require_any=(onboarding_import.__name__,)
+                [onboarding_import.__name__.rpartition(".")[2]]
             )
             for node in ast.walk(parsed)
             if isinstance(node, ast.ImportFrom) and node.module == onboarding_import.__name__

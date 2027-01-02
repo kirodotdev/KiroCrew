@@ -31,6 +31,7 @@ import json
 from pathlib import Path
 
 import pytest
+from source_corpus import texts_with
 
 from kiro_crew.dashboard.handlers import _shared as shared
 from kiro_crew.dashboard.handlers import agents as agents_mod
@@ -772,10 +773,7 @@ _CAP_PENDING_CEILING = 13
 def _call_sites() -> dict[str, str]:
     """``module::handler`` -> the ``max_bytes`` expression actually passed."""
     found: dict[str, str] = {}
-    for path in sorted(_DASHBOARD_DIR.rglob("*.py")):
-        src = path.read_text(encoding="utf-8")
-        if "read_bounded_json(" not in src:
-            continue
+    for path, src in texts_with("read_bounded_json(", under=_DASHBOARD_DIR):
         tree = ast.parse(src)
         funcs = [
             n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))

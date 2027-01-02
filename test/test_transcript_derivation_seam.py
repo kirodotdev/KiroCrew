@@ -25,11 +25,13 @@ seeing that choice in the diff.
 from __future__ import annotations
 
 import ast
+import functools
 import pathlib
 from collections import Counter
 
+import file_facts
 import pytest
-from source_corpus import parsed_candidates
+from source_corpus import iter_candidate_sources
 
 from kiro_crew import history as history_mod
 from kiro_crew.history import (
@@ -209,17 +211,23 @@ PLUMBING: frozenset[tuple[str, str]] = frozenset(
 )
 
 
+@file_facts.per_text
+def _plain_reads(source: str) -> set[str]:
+    return {
+        node.attr
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.Attribute) and node.attr in PLAIN_READS
+    }
+
+
+@functools.lru_cache(maxsize=1)
 def _plain_read_sites() -> set[tuple[str, str]]:
     found: set[tuple[str, str]] = set()
     # A site is an attribute spelled as one of the read names, so only the files whose
     # text holds one are parsed.
-    for path, _text, tree in parsed_candidates(
-        require_any=sorted(PLAIN_READS), skip_syntax_errors=False
-    ):
+    for path, source in iter_candidate_sources(require_any=sorted(PLAIN_READS)):
         rel = path.relative_to(SRC).as_posix()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Attribute) and node.attr in PLAIN_READS:
-                found.add((rel, node.attr))
+        found.update((rel, name) for name in _plain_reads(source))
     return found
 
 

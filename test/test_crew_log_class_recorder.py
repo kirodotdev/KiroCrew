@@ -20,6 +20,8 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+import source_corpus
+
 SRC = Path(__file__).resolve().parent.parent / "src" / "kiro_crew"
 
 #: The recorder every link-commit site must reach.
@@ -153,12 +155,9 @@ def _calls_here(stmt: ast.stmt) -> set[str]:
 def _link_assigning_functions() -> dict[str, ast.FunctionDef | ast.AsyncFunctionDef]:
     """``<relative path>:<function>`` for every function that SETS a session's link."""
     found: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
-    for path in sorted(SRC.rglob("*.py")):
-        text = path.read_text(encoding="utf-8")
-        if "linked_session_key" not in text:
-            continue
+    for path, text in source_corpus.texts_with("linked_session_key"):
         rel = path.relative_to(SRC).as_posix()
-        for func in _functions(_tree(path)):
+        for func in _functions(ast.parse(text)):
             if _assigns_attribute(func, "linked_session_key"):
                 found[f"{rel}:{func.name}"] = func
     return found
@@ -257,8 +256,7 @@ def test_the_recorder_is_wired_wherever_its_sibling_is():
     than a count is what catches a new startup path that registers the notice and forgets
     the record.
     """
-    for path in sorted(SRC.rglob("*.py")):
-        text = path.read_text(encoding="utf-8")
+    for path, text in source_corpus.texts_with("wire_session_unbind_listener()"):
         unbind = text.count("wire_session_unbind_listener()")
         bind = text.count("wire_session_bind_listener()")
         assert bind >= unbind, (

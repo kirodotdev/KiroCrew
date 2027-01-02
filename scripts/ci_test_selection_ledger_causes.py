@@ -36,7 +36,7 @@ evidence that clears a failure may sit in a run it has not reached. A pass is
 settled when GitHub listed its runs whole and it left none that still needed
 reading unread; a run the ledger already holds leaves nothing. The answer a
 pass keeps is of the whole ledger, whatever days it listed. On an unsettled pass the Windows
-auto-off line holds what the newest settled pass said, when that pass is no
+status line holds what the newest settled pass said, when that pass is no
 older than `SETTLED_WITHIN`; with none that recent it is judged on the rows as
 they stand, so a ledger that never settles cannot keep selection on.
 
@@ -53,11 +53,10 @@ text once numbers and addresses are masked, and another shard of its OS in the
 same attempt ended green or failed without that text: a break that shows in
 every shard stays the diff's. A file that only poisoned jobs failed carries the
 id of one such job in its row. The row stays in the ledger, is not caused by the
-diff and is no evidence that its file fails elsewhere, and the summary's miss
-tables and Windows-only failure count show the job as one event. It is decided
-when the run is read, from the messages the pass already holds: a job whose
-messages `gh` did not give whole leaves its run unread or excluded, so it labels
-nothing, and an empty message is no text.
+diff and is no evidence that its file fails elsewhere, and the summary shows
+the job as one event. It is decided when the run is read, from the messages the
+pass already holds: a job whose messages `gh` did not give whole leaves its run
+unread or excluded, so it labels nothing, and an empty message is no text.
 
 The notes file is JSONL beside the ledger, one object per line:
 
@@ -89,7 +88,7 @@ doing that for as long as it is listed:
 * a run that answered a server error on passes of `BACKSTOP_NIGHTS` different
   nights is given up on: it stops keeping a pass from being settled, it is
   tried once a night instead of on every pass, and the summary lists it by id
-  and status. It is fitted as usual the night it reads.
+  and status. It is counted as usual the night it reads.
 
 They are kept in `unread.jsonl` beside the ledger, a file of its own so that
 nothing that reads the notes file meets a line it does not know:
@@ -435,10 +434,10 @@ def miss_line(title: str, misses: list[Row], failures: list[Row], by_run: bool) 
 def run_outcomes(misses: list[Row], failures: list[Row]) -> str:
     """The runs `misses` fall in, and what selection would have left each of them, as one sentence.
 
-    A run counts once however many files it missed. A run stays red when a file selection
+    A run counts once however many files it missed. A run stays red when a test selection
     would have run failed too and did not pass on a rerun; otherwise it would have gone green,
     and the sentence names it. A rerun run's rows hold the failures of every attempt under its
-    newest one, so they cannot say whether that selected file failed in the last attempt: such
+    newest one, so they cannot say whether that selected test failed in the last attempt: such
     a run is named apart, to be read by hand. Empty when there is no miss.
     """
     runs = sorted(
@@ -450,14 +449,14 @@ def run_outcomes(misses: list[Row], failures: list[Row]) -> str:
     held = {
         (str(row["run"]), str(row["attempt"]))
         for row in failures
-        if not row.get("miss") and not row.get("rerun_green")
+        if row.get("caught") and not row.get("rerun_green")
     }
     green = [key for key in runs if key not in held]
     by_hand = [key for key in runs if key in held and key[1] != "1"]
     red = len(runs) - len(green) - len(by_hand)
     noun = "run" if len(runs) == 1 else "runs"
     text = (
-        f" In {len(runs)} {noun}: {red} stayed red (a selected file failed too),"
+        f" In {len(runs)} {noun}: {red} stayed red (a selected test failed too),"
         f" {len(green)} would have gone green{_named(green)}"
     )
     if by_hand:

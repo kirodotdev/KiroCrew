@@ -25,6 +25,7 @@ import re
 from pathlib import Path
 
 import pytest
+import source_corpus
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -40,8 +41,8 @@ _STALE_RATIONALE = re.compile(r"""(?ix)
     | [`'"]{0,2} icacls [`'"]{0,2} \s+ via \b
     """)
 
-#: Every :data:`_STALE_RATIONALE` match holds this word, under the same case folding,
-#: so a file it does not find is skipped before its lines are matched one by one.
+#: Every :data:`_STALE_RATIONALE` match holds this word, under the same case folding. It is
+#: the cheaper search, so it goes first.
 _MENTION = re.compile("icacls", re.IGNORECASE)
 
 #: Files whose icacls mentions are deliberate, with the reason each stays.
@@ -69,19 +70,15 @@ _KEEP = {
 
 def _scan() -> list[str]:
     hits: list[str] = []
-    for tree in ("test", "docs"):
-        for path in sorted((_REPO_ROOT / tree).rglob("*")):
-            if not path.is_file() or path.suffix not in {".py", ".md"}:
-                continue
-            rel = path.relative_to(_REPO_ROOT).as_posix()
-            if rel in _KEEP:
-                continue
-            text = path.read_text(encoding="utf-8", errors="replace")
-            if not _MENTION.search(text):
-                continue
-            for lineno, line in enumerate(text.splitlines(), start=1):
-                if _STALE_RATIONALE.search(line):
-                    hits.append(f"{rel}:{lineno}: {line.strip()}")
+    for path, text in source_corpus.texts_with(
+        _MENTION, _STALE_RATIONALE, under=("test", "docs"), suffix=(".py", ".md")
+    ):
+        rel = path.relative_to(_REPO_ROOT).as_posix()
+        if rel in _KEEP:
+            continue
+        for lineno, line in enumerate(text.splitlines(), start=1):
+            if _STALE_RATIONALE.search(line):
+                hits.append(f"{rel}:{lineno}: {line.strip()}")
     return hits
 
 

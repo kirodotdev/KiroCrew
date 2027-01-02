@@ -17,6 +17,7 @@ import ast
 from pathlib import Path
 
 import pytest
+import source_corpus
 
 _TEST_DIR = Path(__file__).resolve().parent
 
@@ -142,8 +143,6 @@ def _consumers_are_grouped(tree: ast.Module, fixture: str) -> bool:
 
 def violates(text: str) -> bool:
     """A shared-scope fixture starts a Python child and its cases are not grouped."""
-    if "sys.executable" not in text:
-        return False
     tree = ast.parse(text)
     if _module_is_grouped(tree):
         return False
@@ -163,13 +162,16 @@ def violates(text: str) -> bool:
 def violating_modules() -> set[str]:
     """The top-level ``test_*.py`` modules that break the rule.
 
-    shortcut: subdirectories and ``conftest.py`` files are not scanned; widen the glob
+    shortcut: subdirectories and ``conftest.py`` files are not scanned; widen the filter
     when a shared child fixture lands in one of them.
     """
+    scopes = [f"{quote}{scope}{quote}" for scope in sorted(_SHARED_SCOPES) for quote in "\"'"]
+    interpreter = source_corpus.attribute("executable")
+    words = (interpreter, "subprocess", "fixture", "scope", scopes)
     return {
         path.name
-        for path in _TEST_DIR.glob("test_*.py")
-        if violates(path.read_text(encoding="utf-8", errors="replace"))
+        for path, text in source_corpus.texts_with(*words, under="test")
+        if path.parent == _TEST_DIR and path.name.startswith("test_") and violates(text)
     }
 
 

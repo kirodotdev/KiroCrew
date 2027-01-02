@@ -30,6 +30,7 @@ from pathlib import Path
 from types import ModuleType
 
 import facade_mirror_scan
+import file_facts
 import pytest
 import source_corpus
 
@@ -45,7 +46,6 @@ SHARED_FACADE_CHECKS = (
     "known_seams_by_target",
     "spelling_cases",
     "corpus_gate",
-    "test_tree_walk",
     "reach_problems",
     "reach_rule_can_fail",
 )
@@ -117,28 +117,6 @@ def _family_sources() -> dict[str, str]:
 # The patch scan
 
 
-def _test_tree_files() -> list[Path]:
-    """Every file pytest collects tests or fixtures from: the root conftest, ``test/``,
-    and the test modules and conftests under ``src/kiro_crew/apps/builtins`` -- the same
-    walk as ``test_facade_mirror_guards._test_tree_files``."""
-    root = source_corpus.repo_root()
-    test_root = source_corpus.repo_root() / "test"
-    out = []
-    for path in source_corpus.repo_files_named(".py"):
-        rel = path.relative_to(root).as_posix()
-        name = path.name
-        if rel == "conftest.py" or path.is_relative_to(test_root):
-            out.append(path)
-        elif rel.startswith(("src/kiro_crew/apps/builtins/", "src/kiro_crew/crew_image/")) and (
-            "/tests/" in rel
-            or name.startswith("test_")
-            or name.endswith("_test.py")
-            or name == "conftest.py"
-        ):
-            out.append(path)
-    return out
-
-
 def _module_aliases(tree: ast.Module) -> dict[str, str]:
     """Spelling -> the target module it names in one test file's syntax tree."""
     aliases = {FACADE: FACADE, PACKAGE: PACKAGE}
@@ -202,6 +180,19 @@ def patched_names(source: str | ast.Module) -> dict[str, set[str]]:
     return {target: names for target, names in found.items() if names}
 
 
+@file_facts.per_text
+def _patched_in(text: str, defined: re.Pattern[str]) -> dict[str, set[str]]:
+    """:func:`patched_names` of one test file that names the package. Only one that spells
+    the facade, or a name the family defines, can patch one of them through either
+    spelling; the rest are never parsed."""
+    if not (_SPELLS_THE_FACADE.search(text) or defined.search(text)):
+        return {}
+    try:
+        return patched_names(text)
+    except SyntaxError:
+        return {}
+
+
 @functools.lru_cache(maxsize=1)
 def _family_defined_names() -> frozenset[str]:
     """Every name a module of the family defines (``_facade_mirror``'s own notion of it):
@@ -218,21 +209,10 @@ def _corpus_patched_names() -> dict[str, frozenset[str]]:
     found: dict[str, set[str]] = {FACADE: set(), PACKAGE: set()}
     defined = _family_defined_names()
     names_defined = re.compile(r"\b(?:" + "|".join(map(re.escape, sorted(defined))) + r")\b")
-    for path in _test_tree_files():
-        if path.resolve() == _THIS_FILE:
+    for path, text in source_corpus.texts_with("security", under=source_corpus.TEST_TREES):
+        if path == _THIS_FILE:
             continue
-        text = path.read_text(encoding="utf-8", errors="replace")
-        # Only a file that spells the facade, or the package and a name the family defines,
-        # can patch one of them through either spelling; the rest are never parsed.
-        if not (
-            _SPELLS_THE_FACADE.search(text) or ("security" in text and names_defined.search(text))
-        ):
-            continue
-        try:
-            tree = ast.parse(text)
-        except SyntaxError:
-            continue
-        for target, names in patched_names(tree).items():
+        for target, names in _patched_in(text, names_defined).items():
             found[target] |= names
     # A package write of a name the family only imports lands in that name's own module;
     # the names the family defines are the ones it must route.

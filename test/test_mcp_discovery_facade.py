@@ -46,7 +46,6 @@ OWNERS = (
     "kiro_crew.mcp_discovery_remote",
     "kiro_crew.mcp_discovery_probe",
 )
-_THIS_FILE = Path(__file__).resolve()
 
 #: Names the test trees are known to patch through the facade, one of each seam the
 #: family has: the config sources and their loaders, the cached-verdict lookup, the
@@ -84,24 +83,11 @@ def _family() -> list[ModuleType]:
     return [mcp_discovery, *(sys.modules[name] for name in _index().owners)]
 
 
-def _test_tree_files() -> list[Path]:
-    root = source_corpus.repo_root()
-    out = []
-    for path in source_corpus.repo_files_named(".py"):
-        rel = path.relative_to(root).as_posix()
-        if rel == "conftest.py" or rel.startswith("test/") or "/tests/" in rel:
-            out.append(path)
-    return out
-
-
 @functools.lru_cache(maxsize=1)
 def _corpus_patched_names() -> frozenset[str]:
     """Every name the test trees patch through the facade, scanned once per worker."""
     found: set[str] = set()
-    for path in _test_tree_files():
-        text = path.read_text(encoding="utf-8", errors="replace")
-        if "mcp_discovery" not in text:
-            continue
+    for _, text in source_corpus.texts_with("mcp_discovery", under=source_corpus.TEST_TREES):
         names = facade_mirror_scan.patched_names(text, {FACADE: FACADE})
         found |= names.get(FACADE, set())
     return frozenset(found)
@@ -253,9 +239,3 @@ def test_the_family_logs_under_the_facade_name() -> None:
     assert {FACADE, "kiro_crew.mcp_discovery_probe"} <= set(loggers)
     others = sorted(name for name, value in loggers.items() if value is not mcp_discovery.logger)
     assert others == []
-
-
-def test_the_test_tree_walk_reaches_this_file() -> None:
-    walked = {path.resolve() for path in _test_tree_files()}
-    assert _THIS_FILE in walked
-    assert source_corpus.repo_root() / "test" / "test_mcp_discovery.py" in walked

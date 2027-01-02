@@ -687,4 +687,4 @@ def test_leaf_test_scope_derives_this_file_as_a_corpus_gate(
     # corpus_gates() keeps this file because it joins the test directory, here and in
     # guarded_names(); this assertion pins that.
     this_file = (ROOT / "test" / Path(__file__).name).relative_to(ROOT).as_posix()
-    assert this_file in leaf_test_scope.corpus_gates(ROOT)
+    assert leaf_test_scope.is_corpus_gate(this_file, ROOT)

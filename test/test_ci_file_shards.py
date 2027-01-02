@@ -14,7 +14,8 @@ import unittest
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import pytest
-import yaml
+from ci_shards_helpers import full_run_shards
+from yaml_helpers import load_yaml_file
 
 from scripts import ci_file_shard_pins
 from scripts.ci import coverage_core
@@ -25,6 +26,7 @@ from scripts.ci_file_shards import (
     default_weights_path,
     file_shard,
     hash_shard,
+    parse_skips,
     read_pins,
     read_weights,
     targets_digest,
@@ -304,12 +306,12 @@ class TestFileShards(unittest.TestCase):
         self.assertEqual(result.returncode, 4, result.stdout + result.stderr)
 
     def test_committed_pin_file_matches_the_workflow_shard_count(self):
-        workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+        workflow = load_yaml_file(ROOT / ".github/workflows/ci.yml")
         for job, name in (
             ("backend-test", "ci_file_shard_pins.txt"),
             ("backend-test-windows", "ci_file_shard_pins_windows.txt"),
         ):
-            count = workflow["jobs"][job]["env"]["SHARD_COUNT"]
+            count = len(full_run_shards(workflow["jobs"][job]))
             pins = read_pins(ROOT / "scripts" / name, count)
             # The pins balance the shards only if every shard holds some of them.
             self.assertEqual(set(pins.values()), set(range(1, count + 1)), name)
@@ -619,6 +621,36 @@ class TestFileShards(unittest.TestCase):
             targets_digest(["test/b.py", "test/a.py"]), hashlib.sha256(text).hexdigest()
         )
 
+    def test_a_file_wanted_in_part_weighs_its_share_and_leaves_out_the_listed_tests(self):
+        names = ["test/test_a.py", "test/test_b.py", "test/test_c.py"]
+        weights = {"test/test_a.py": 1000, "test/test_b.py": 600, "test/test_c.py": 300}
+        entry = {"share": 0.1, "skip": ["test_x", "test_y[one]"]}
+        parts = parse_skips(json.dumps({"test/test_a.py": entry}))
+        # Whole, the first file has a shard to itself; a tenth of it goes with the third.
+        self.assertEqual(balance(names, weights, 2), dict(zip(names, (1, 2, 2))))
+        self.assertEqual(balance(names, weights, 2, parts), dict(zip(names, (2, 1, 2))))
+        self.assertEqual(parts["test/test_a.py"].skip, {"test_x", "test_y[one]"})
+        # The digest names what is left out too, in any order.
+        digest = targets_digest(names, parts)
+        self.assertNotEqual(digest, targets_digest(names))
+        other = {**entry, "skip": entry["skip"][::-1]}
+        again = parse_skips(json.dumps({"test/test_a.py": other}))
+        self.assertEqual(targets_digest(names[::-1], again), digest)
+        for changed in ({**entry, "skip": entry["skip"][1:]}, {**entry, "share": 0.2}):
+            differs = parse_skips(json.dumps({"test/test_a.py": changed}))
+            self.assertNotEqual(targets_digest(names, differs), digest)
+        for bad in (
+            [],
+            {"test/test_a.py": []},
+            {"test/test_a.py": {"share": 0.5}},
+            {"test/test_a.py": {"share": 0.5, "skip": "test_x"}},
+            {"test/test_a.py": {"share": 0.5, "skip": [1]}},
+            {"test/test_a.py": {"share": 2, "skip": []}},
+            {"test/test_a.py": {"share": "all", "skip": []}},
+        ):
+            with self.assertRaises((ValueError, TypeError, KeyError, AttributeError)):
+                parse_skips(json.dumps(bad))
+
     # One interpreter child runs every scenario below in-process, and the group
     # keeps it on one worker beside no other child of this test.
     @pytest.mark.xdist_group(name="ci_file_shards_targets_child")
@@ -664,6 +696,40 @@ class TestFileShards(unittest.TestCase):
                 f"--file-shard-weights={weights}",
                 unlisted,
             ]
+        # Of one target only some tests are wanted; the digest then covers that too.
+        heavy = "test/test_heavy_a.py"
+        wanted = {heavy: {"share": 0.01, "skip": ["test_b"]}}
+        skips = self.write("skips.json", json.dumps(wanted))
+        parts = parse_skips(json.dumps(wanted))
+        in_part = balance(names, measured, 3, parts)
+        self.assertNotEqual(in_part, expected)
+        for index in (1, 2, 3):
+            scenarios[f"in part {index}"] = [
+                *scenarios[f"weights {index}"],
+                f"--file-shard-skips={skips}",
+                f"--file-shard-targets-sha256={targets_digest(names, parts)}",
+            ]
+        scenarios["refused: whole files, a digest of parts"] = [
+            *scenarios["weights 1"],
+            f"--file-shard-targets-sha256={targets_digest(names, parts)}",
+        ]
+        scenarios["refused: parts, a digest of whole files"] = [
+            *scenarios["digest 1"],
+            f"--file-shard-skips={skips}",
+        ]
+        scenarios["refused: parts, no targets"] = [
+            *scenarios["no targets 1"],
+            f"--file-shard-skips={skips}",
+        ]
+        for label, text in (
+            ("of no target", '{"test/test_ok.py": {"share": 1, "skip": []}}'),
+            ("not JSON", "test_b"),
+        ):
+            path = self.write(f"{label}.json", text)
+            scenarios[f"refused: parts {label}"] = [
+                *scenarios["weights 1"],
+                f"--file-shard-skips={path}",
+            ]
         # Weights alone already decide every measured owner; a pin file as well is ambiguous.
         scenarios["refused: weights and pins"] = [
             *scenarios["no targets 1"],
@@ -701,7 +767,12 @@ class TestFileShards(unittest.TestCase):
 
         seen = []
         spread = []
+        partly = []
         for index in (1, 2, 3):
+            self.assertEqual(
+                files(f"in part {index}"), {n for n, owner in in_part.items() if owner == index}
+            )
+            partly.extend(got[f"in part {index}"]["items"])
             owned = {name for name, owner in expected.items() if owner == index}
             self.assertEqual(files(f"weights {index}"), owned)
             self.assertEqual(got[f"pinned {index}"], got[f"weights {index}"])
@@ -714,6 +785,7 @@ class TestFileShards(unittest.TestCase):
             self.assertEqual(files(f"no targets {index}"), owned)
             spread.extend(got[f"no targets {index}"]["items"])
         self.assertCountEqual(seen, [f"{name}::test_{t}" for name in names for t in "ab"])
+        self.assertCountEqual(partly, set(seen) - {f"{heavy}::test_b"})
         self.assertEqual(got["unsharded"]["rc"], 0)
         self.assertCountEqual(spread, got["unsharded"]["items"])
         self.assertEqual(len(spread), 2 * len(names) + 1)
@@ -791,8 +863,8 @@ class TestFileShards(unittest.TestCase):
         files = result.stdout.splitlines()
         self.assertTrue(files)
         self.assertEqual(len(files), len(set(files)))
-        workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
-        count = workflow["jobs"]["backend-test"]["env"]["SHARD_COUNT"]
+        workflow = load_yaml_file(ROOT / ".github/workflows/ci.yml")
+        count = len(full_run_shards(workflow["jobs"]["backend-test"]))
         buckets = {shard: [] for shard in range(1, count + 1)}
         # The list reaches pytest as --file-shard-targets, placed by measured time.
         owners = balance(files, read_weights(default_weights_path()), count)
@@ -928,10 +1000,19 @@ class TestFileShards(unittest.TestCase):
         self.write("apps/demo/conftest.py", "raise RuntimeError('untargeted directory walked')\n")
         targets = self.write("targets.txt", "\ntest/test_listed.py\ntest/nested/test_deep.py\n")
         args = ("--file-shards=1", "--file-shard=1", f"--file-shard-targets={targets}")
-        self.assert_ok(self.run_pytest(*args))
+        result = self.run_pytest(*args)
+        self.assert_ok(result)
         self.assertCountEqual(
             self.items(), ["test/test_listed.py::test_ok", "test/nested/test_deep.py::test_ok"]
         )
+        self.assertNotIn("not collected here", result.stdout)
+        # One that discovery passes over runs nowhere, and the summary says so.
+        self.write("test/nested/conftest.py", "collect_ignore = ['test_deep.py']\n")
+        result = self.run_pytest(*args)
+        self.assert_ok(result)
+        self.assertEqual(self.items(), ["test/test_listed.py::test_ok"])
+        said = "file-shard targets not collected here: test/nested/test_deep.py"
+        self.assertIn(said, result.stdout.splitlines())
         # A listed path that is not a file fails, as it did as an argument.
         missing = self.write("missing.txt", "test/test_listed.py\ntest/test_gone.py\n")
         result = self.run_pytest(*args[:2], f"--file-shard-targets={missing}")
@@ -1073,7 +1154,7 @@ class TestFileShards(unittest.TestCase):
         from coverage import CoverageData
 
         # Read CI's selectors so reverting the workflow fails on missing exec lines.
-        workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+        workflow = load_yaml_file(ROOT / ".github/workflows/ci.yml")
         command = next(
             step["run"]
             for step in workflow["jobs"]["backend-test"]["steps"]
@@ -1183,12 +1264,13 @@ class TestFileShards(unittest.TestCase):
             )
 
     def test_workflow_only_changes_linux_and_windows_non_leaf_partitioning(self):
-        workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+        workflow = load_yaml_file(ROOT / ".github/workflows/ci.yml")
         for name in ("backend-test", "backend-test-windows"):
             job = workflow["jobs"][name]
-            count = job["env"]["SHARD_COUNT"]
-            self.assertEqual(count, 8)
-            self.assertEqual(job["strategy"]["matrix"]["group"], list(range(1, count + 1)))
+            # Eight, unless a selected run says how many its tests are worth
+            # (test_ci_test_selection_enforce.py).
+            self.assertEqual(full_run_shards(job), list(range(1, 9)))
+            self.assertIn("|| '[1, 2, 3, 4, 5, 6, 7, 8]')", job["strategy"]["matrix"]["group"])
             command = next(
                 s["run"] for s in job["steps"] if s.get("name", "").startswith("Run tests")
             )
@@ -1257,7 +1339,7 @@ class TestFileShards(unittest.TestCase):
         **env,
     ):
         """Execute backend-test-windows' "Select test scope" step; return (reduced, leaf)."""
-        workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+        workflow = load_yaml_file(ROOT / ".github/workflows/ci.yml")
         step = next(
             s for s in workflow["jobs"]["backend-test-windows"]["steps"] if s.get("id") == "scope"
         )
@@ -1370,7 +1452,7 @@ class TestFileShards(unittest.TestCase):
         )
 
     def test_full_run_and_push_leave_the_windows_scope_inputs_false(self):
-        workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+        workflow = load_yaml_file(ROOT / ".github/workflows/ci.yml")
         changes = workflow["jobs"]["changes"]
         self.assertEqual(changes["outputs"]["windows_paths"], "${{ steps.filter.outputs.windows }}")
         steps = {s.get("id"): s for s in changes["steps"]}

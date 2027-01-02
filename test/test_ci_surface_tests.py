@@ -17,6 +17,7 @@ import sys
 from pathlib import Path, PureWindowsPath
 from unittest import mock
 
+import file_facts
 import pytest
 
 from scripts.ci_file_shards import FileShards, read_targets
@@ -44,6 +45,20 @@ def _load_selector():
     return module
 
 
+#: For the two functions below, which read nothing a test replaces.
+_SELECTOR = _load_selector()
+
+
+@file_facts.per_text
+def _kept_answer(text: str) -> bool:
+    return _SELECTOR._mentions_backend_foreign(text)
+
+
+@file_facts.per_text
+def _kept_reference(text: str) -> bool:
+    return bool(_SELECTOR._BACKEND_FOREIGN.search(text))
+
+
 @pytest.fixture(scope="module")
 def selector():
     """The selector module, with ``collect`` memoized for the module's lifetime.
@@ -61,7 +76,8 @@ def selector():
     def collect(surface: str, for_windows: bool = False) -> list[str]:
         key = (surface, module._is_windows(), for_windows)
         if key not in memo:
-            memo[key] = uncached(surface, for_windows=for_windows)
+            with mock.patch.object(module, "_mentions_backend_foreign", _kept_answer):
+                memo[key] = uncached(surface, for_windows=for_windows)
         # A copy, so a caller that sorts or filters in place cannot poison the memo.
         return list(memo[key])
 
@@ -1230,11 +1246,11 @@ def test_the_fast_path_and_the_pattern_agree_on_every_test_file_of_the_tree(sele
     for rel_dir in selector._BACKEND_ROOTS:
         for path in selector._iter_files(root, rel_dir, selector._BACKEND_GLOBS):
             text = path.read_text(encoding="utf-8", errors="replace")
-            want = _reference(selector, text)
+            want = _kept_reference(text)
             seen += 1
             if want:
                 must.add(path.relative_to(root).as_posix())
-            if selector._mentions_backend_foreign(text) != want:
+            if _kept_answer(text) != want:
                 disagree.append(path.name)
     assert seen > 1000 and 0 < len(must) < seen
     assert not disagree, disagree[:5]

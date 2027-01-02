@@ -36,6 +36,7 @@ import symtable
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 
+import file_facts
 import pytest
 import source_corpus
 
@@ -879,19 +880,15 @@ def moved_readers(root: Path, sites: Iterable[PatchSite]) -> dict[PatchSite, set
     return found
 
 
-def _test_tree_files(root: Path) -> Iterator[Path]:
-    """The files pytest collects tests or fixtures from, other than the conftest families."""
-    test_root = root / "test"
-    for path in source_corpus.repo_files_named(".py") if root == _REPO else root.rglob("*.py"):
-        rel = path.relative_to(root).as_posix()
-        if not (
-            path.is_relative_to(test_root)
-            or (rel.startswith("src/kiro_crew/apps/builtins/") and "/tests/" in rel)
-        ):
-            continue
-        if rel in _CONFTESTS or path.name.startswith("conftest_"):
-            continue
-        yield path
+def _test_texts(
+    root: Path, *words: str | re.Pattern[str] | list[str]
+) -> Iterator[tuple[Path, str]]:
+    """The files pytest collects tests or fixtures from that hold *words*, other than the
+    conftest families."""
+    tree = source_corpus.TEST_TREES if root == _REPO else root
+    for path, text in source_corpus.texts_with(*words, under=tree):
+        if _rel(root, path) not in _CONFTESTS and not path.name.startswith("conftest_"):
+            yield path, text
 
 
 def _exports_a_handle(module: _Module) -> bool:
@@ -919,16 +916,14 @@ def scan(root: Path) -> Scan:
     :func:`unresolved_loaders` reports every loader the path evaluator cannot follow.
     """
     corpus = _Corpus(root)
-    files = list(_test_tree_files(root))
-    candidates = [path for path in files if _CONFTEST_LITERAL.search(_text(path))]
+    candidates = [path for path, _ in _test_texts(root, "conftest", _CONFTEST_LITERAL)]
     stems = set()
     for path in candidates:
         module = corpus.module(path)
         if not path.name.startswith("test_") and module is not None and _exports_a_handle(module):
             stems.add(path.stem)
-    chosen = set(candidates)
-    importers = [p for p in files if p not in chosen and any(s in _text(p) for s in stems)]
-    return patch_sites(root, [*candidates, *importers], corpus)
+    importers = [path for path, _ in _test_texts(root, sorted(stems))] if stems else []
+    return patch_sites(root, [*dict.fromkeys([*candidates, *importers])], corpus)
 
 
 def corpus_sites(root: Path) -> list[PatchSite]:
@@ -943,12 +938,7 @@ def unresolved_loaders(root: Path) -> list[str]:
     """
     corpus = _Corpus(root)
     unresolved = []
-    for path in _test_tree_files(root):
-        text = _text(path)
-        if "conftest" not in text or not (
-            "spec_from_file_location" in text or "get_plugin" in text
-        ):
-            continue
+    for path, _ in _test_texts(root, "conftest", ["spec_from_file_location", "get_plugin"]):
         module = corpus.module(path)
         if module is None:
             continue
@@ -977,25 +967,33 @@ def _names_conftest(module: _Module, node: ast.expr) -> bool:
     return False
 
 
+@file_facts.per_text
+def _string_plugins_in(text: str) -> dict[str, str]:
+    """Module-level name -> text of each string plugin one file holds."""
+    found: dict[str, str] = {}
+    if not _STRING_PLUGIN.search(text):
+        return found
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return found
+    for node in tree.body:
+        if not (isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)):
+            continue
+        for sub in ast.walk(node.value):
+            if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+                if _STRING_PLUGIN.search(sub.value) and "setattr(" in sub.value:
+                    found[node.targets[0].id] = sub.value
+    return found
+
+
 def string_plugins(root: Path) -> dict[tuple[str, str], str]:
     """(file, module-level name) -> text of each string plugin that imports a conftest
     and calls ``setattr``: code the scan does not parse, so it is listed instead."""
     found: dict[tuple[str, str], str] = {}
-    corpus = _Corpus(root)
-    for path in _test_tree_files(root):
-        text = _text(path)
-        if not (_STRING_PLUGIN.search(text) and "setattr(" in text):
-            continue
-        module = corpus.module(path)
-        if module is None:
-            continue
-        for node in module.tree.body:
-            if not (isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)):
-                continue
-            for sub in ast.walk(node.value):
-                if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
-                    if _STRING_PLUGIN.search(sub.value) and "setattr(" in sub.value:
-                        found[(_rel(root, path), node.targets[0].id)] = sub.value
+    for path, text in _test_texts(root, "conftest", "setattr("):
+        for name, plugin in _string_plugins_in(text).items():
+            found[(_rel(root, path), name)] = plugin
     return found
 
 
@@ -1149,7 +1147,7 @@ def test_leaf_test_scope_derives_this_file_as_a_corpus_gate(
     """It reads the test trees, so a leaf-only diff must still run it."""
     monkeypatch.syspath_prepend(str(_REPO / "scripts"))
     leaf_test_scope = importlib.import_module("leaf_test_scope")
-    assert _THIS_FILE.relative_to(_REPO).as_posix() in leaf_test_scope.corpus_gates(_REPO)
+    assert leaf_test_scope.is_corpus_gate(_THIS_FILE.relative_to(_REPO).as_posix(), _REPO)
 
 
 # -- the detector on a synthetic tree ---------------------------------------------------

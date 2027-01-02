@@ -36,11 +36,13 @@ from __future__ import annotations
 
 import ast
 import functools
+import re
 from collections.abc import Iterable
 from pathlib import Path
 
+import file_facts
 import pytest
-from source_corpus import repo_files_named, repo_root
+from source_corpus import called, repo_root, texts_with, whole
 
 pytestmark = pytest.mark.xdist_group(name="tree_scan_source_pin_budget")
 
@@ -50,6 +52,11 @@ _TURN_MODULES = ("kiro_crew.dashboard.chat_runner", "kiro_crew.dashboard.chat_tu
 _TURN_FILES = ("dashboard/chat_runner.py", "dashboard/chat_turn/")
 _READERS = frozenset({"getsource", "getsourcelines", "getsourcefile", "getfile", "findsource"})
 _TEXT_READERS = frozenset({"read_text", "read_bytes"})
+#: What a module that reads the turn's source spells: a turn module, and a reader.
+_SPELLED = (
+    re.compile(r"\bchat_(?:runner|turn)\b"),
+    re.compile(rf"{whole(*_READERS, *_TEXT_READERS).pattern}|{called('open').pattern}"),
+)
 
 #: Reads of the turn's source, per test module, at the last change that touched
 #: this table. A module not listed may read none.
@@ -71,7 +78,7 @@ BUDGET: dict[str, int] = {
     "test/test_autonudge_banner.py": 1,
     "test/test_channel_connect_row.py": 2,
     "test/test_chat_hooks.py": 1,
-    "test/test_chat_runner_composition_contract.py": 5,
+    "test/test_chat_runner_composition_contract.py": 4,
     "test/test_chat_runner_early_recovery_actor.py": 1,
     "test/test_chat_turn_timeout_consistency.py": 1,
     "test/test_credential_redaction_switch.py": 1,
@@ -424,6 +431,7 @@ def _scan_scope(scope: ast.AST, scan: _Scan, reads: list[tuple[int, str]]) -> No
             reads.append((node.lineno, "source_text"))
 
 
+@file_facts.per_text
 def turn_source_reads(source: str) -> list[tuple[int, str]]:
     """``(line, kind)`` of each read of the turn's source in a module's *source*.
 
@@ -453,20 +461,13 @@ def _measured() -> dict[str, int]:
     """Reads per test module, over every test module the checkout holds."""
     root = repo_root()
     counts: dict[str, int] = {}
-    for path in repo_files_named(".py"):
+    for path, text in texts_with(*_SPELLED, under=("test", "src/kiro_crew/apps/builtins")):
         rel = path.relative_to(root)
         if not _is_a_test_module(rel) or rel.name == Path(__file__).name:
             continue
         try:
-            text = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
-            continue
-        # A module that never names the runner or its owners cannot reach them.
-        if "chat_runner" not in text and "chat_turn" not in text:
-            continue
-        try:
             reads = turn_source_reads(text)
-        except SyntaxError:
+        except (SyntaxError, ValueError):
             continue
         if reads:
             counts[rel.as_posix()] = len(reads)
@@ -679,6 +680,7 @@ _NOT_COUNTED = [
 @pytest.mark.parametrize(("source", "reads"), _COUNTED, ids=range(len(_COUNTED)))
 def test_the_scanner_counts_a_read_of_the_turns_source(source: str, reads: int) -> None:
     assert len(turn_source_reads(source)) == reads
+    assert all(word.search(source) for word in _SPELLED)
 
 
 @pytest.mark.parametrize("source", _NOT_COUNTED, ids=range(len(_NOT_COUNTED)))

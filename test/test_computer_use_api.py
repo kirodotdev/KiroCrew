@@ -916,7 +916,9 @@ class TestErrorCodes:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import test_error_code_contract as gate
 
-        return [f for f in gate.scan() if f.path == "dashboard/handlers/computer_use.py"]
+        rel = "dashboard/handlers/computer_use.py"
+        rows = gate._findings_in((gate._SRC / rel).read_text(encoding="utf-8"))
+        return [gate._Finding(rel, *row) for row in rows]
 
     def test_no_refusal_in_this_module_is_prose_only(self) -> None:
         missing = sorted(f.lineno for f in self._findings() if f.bucket == "missing_code")

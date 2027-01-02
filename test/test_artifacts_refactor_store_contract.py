@@ -25,6 +25,7 @@ import threading
 import uuid
 from pathlib import Path
 
+import file_facts
 import pytest
 from source_corpus import repo_files_named, repo_root
 
@@ -924,13 +925,14 @@ class TestSeamReach:
         patched = _corpus_patched_names()
         # Non-vacuous: the scan sees the seams the store's own tests rebind.
         assert {"MAX_VERSIONS", "_now_iso", "config_dir", "MAX_TAGS", "_validate_slug"} <= patched
+        reads = {leaf: _bare_reads(source) for leaf, source in _owner_sources()}
         split: dict[str, list[str]] = {}
         for name in sorted(patched):
             if name in art_mod._EXPORTS:
                 assert name not in vars(art_mod), name
                 continue
             assert name in vars(art_mod), name
-            readers = [leaf for leaf, source in _owner_sources() if name in _bare_reads(source)]
+            readers = [leaf for leaf, names in reads.items() if name in names]
             if readers:
                 split[name] = readers
         assert split == _DOCUMENTED_SPLITS
@@ -982,6 +984,7 @@ _MENTIONS_THE_FACADE = re.compile(
 )
 
 
+@file_facts.per_text
 def _facade_patched_names(text: str) -> set[str]:
     """Names one test file rebinds on ``kiro_crew.artifacts`` itself."""
     tree = ast.parse(text)
@@ -1011,15 +1014,15 @@ def _facade_patched_names(text: str) -> set[str]:
 
 def _corpus_patched_names() -> set[str]:
     """Names any test rebinds on the facade, the parametrized seam cases above included."""
-    root = repo_root()
+    start = len(repo_root().as_posix()) + 1
     found = {case.values[1] for case in SEAM_CASES if case.values[0] == "kiro_crew.artifacts"}
     for path in repo_files_named(".py"):
-        relative = path.relative_to(root).parts
-        in_tests = relative[0] == "test" or (relative[0] == "src" and "tests" in relative)
+        rel = path.as_posix()[start:]  # ``relative_to`` takes a second over the tree
+        in_tests = rel.startswith("test/") or (rel.startswith("src/") and "/tests/" in rel)
         if not in_tests or not path.name.startswith("test_"):
             continue
         text = path.read_text(encoding="utf-8", errors="replace")
-        if _MENTIONS_THE_FACADE.search(text):
+        if "artifacts" in text and _MENTIONS_THE_FACADE.search(text):
             found |= _facade_patched_names(text)
     return found
 

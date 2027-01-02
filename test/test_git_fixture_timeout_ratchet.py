@@ -34,6 +34,7 @@ import ast
 import unicodedata
 from pathlib import Path
 
+import file_facts
 import pytest
 from source_corpus import untraced
 
@@ -137,6 +138,7 @@ def _git_names(scope: _Scope) -> set[str]:
     return names
 
 
+@file_facts.per_text
 def unbounded_git_sites(source: str) -> list[int]:
     """Line numbers where *source* starts a git child with no ``timeout=``."""
     tree = ast.parse(source)
@@ -181,7 +183,9 @@ def _offenders(root: Path) -> list[str]:
             # looked for in the folded text.
             if "'git" not in source and '"git' not in source:
                 continue
-            if "subprocess" not in unicodedata.normalize("NFKC", source):
+            if "subprocess" not in source and "subprocess" not in unicodedata.normalize(
+                "NFKC", source
+            ):
                 continue
             rel = path.relative_to(root).as_posix()
             offenders.extend(f"{rel}:{line}" for line in unbounded_git_sites(source))

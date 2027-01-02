@@ -1,13 +1,13 @@
 name: Test Selection Ledger
 
 # SHADOW ONLY. Reads, every night, the shadow verdicts pull requests uploaded
-# (`test-selection-verdict`, from ci.yml's `changes` job) and what their runs
-# really failed, and keeps the miss ledger the enforcement gate counts days of:
-# scripts/ci_test_selection_ledger.py. It reads; it posts nothing, changes
-# nothing, and nothing reads its numbers to decide anything. A verdict is
-# uploaded by the pull request's own run, so these numbers are evidence for a
-# person: nothing may turn selection on, make a tier skippable or pass the gate
-# on them alone.
+# (`test-selection-verdict` and `test-selection-parts`, from ci.yml's `changes`
+# job) and what their runs really failed, and keeps the miss ledger the
+# enforcement gate counts days of: scripts/ci_test_selection_ledger.py. It
+# reads; it posts nothing, changes nothing, and nothing reads its numbers to
+# decide anything. A verdict is uploaded by the pull request's own run, so these
+# numbers are evidence for a person: nothing may turn selection on or pass the
+# gate on them alone.
 #
 # The history lives only in this workflow's own artifacts (verdicts are kept a
 # week). Each pass restores the ledger the last pass kept, adds what it read,

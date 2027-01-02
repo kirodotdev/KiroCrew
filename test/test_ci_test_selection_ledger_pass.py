@@ -34,6 +34,7 @@ from ci_test_selection_ledger_fake import (
     REFUSED,
     ROOT,
     VERDICT,
+    WIN_FULL,
     WIN_SELECT,
     FakeGh,
     failed_run,
@@ -48,8 +49,8 @@ from ci_test_selection_ledger_fake import (
 
 from scripts import ci_test_selection_ledger as ledger
 
-# The script's own binding of the shadow module: the one its calls go through.
-shadow = ledger.shadow
+# The script's own binding of the module: the one its calls go through.
+gh_runs = ledger.gh_runs
 
 
 @pytest.fixture
@@ -139,7 +140,7 @@ def test_annotations_that_may_not_be_the_whole_answer_need_the_log(
         ("windows_skip", f"Linux: {ledger.UNREAD_FAILURES}"),
     ]
     assert f"Runs excluded: 1; {ledger.UNREAD_FAILURES}: 1." in summary(again)
-    assert "Runs fitted: 0 with a `select` verdict; 0 more" in summary(again)
+    assert "Runs counted: 0 with a `select` verdict; 0 more" in summary(again)
     before = len(gh.calls)
     assert run_main(again) == 0
     assert not [call for call in gh.calls[before:] if "/runs/1/" in call or "check-runs" in call]
@@ -346,11 +347,11 @@ def test_a_call_one_reader_makes_through_another_is_counted_once(
 
     def json_through_text(args: list[str], root: Path) -> Any:
         # As the real reader does: the JSON call is one text call, parsed.
-        shadow._run(["gh", "api", "rate_limit-shaped"], root)
+        gh_runs._run(["gh", "api", "rate_limit-shaped"], root)
         return answer(args, root)
 
-    monkeypatch.setattr(shadow, "_run", lambda argv, root: "")
-    monkeypatch.setattr(shadow, "_gh_json", json_through_text)
+    monkeypatch.setattr(gh_runs, "_run", lambda argv, root: "")
+    monkeypatch.setattr(gh_runs, "_gh_json", json_through_text)
 
     assert run_main(tmp_path, "--no-windows") == 0
 
@@ -371,7 +372,7 @@ def test_a_pass_stops_when_the_pool_falls_under_the_reserve(
             gh.pool -= 400
         return drained(args, root)
 
-    monkeypatch.setattr(shadow, "_gh_json", other_jobs_spend_the_pool)
+    monkeypatch.setattr(gh_runs, "_gh_json", other_jobs_spend_the_pool)
 
     assert run_main(tmp_path, "--reserve", "1000", "--no-windows") == 0
 
@@ -393,12 +394,12 @@ def test_a_pass_that_fails_midway_keeps_the_rows_it_read(
             raise subprocess.CalledProcessError(1, args)
         return listing(args, root)
 
-    monkeypatch.setattr(shadow, "_gh_json", second_page_fails)
+    monkeypatch.setattr(gh_runs, "_gh_json", second_page_fails)
 
     assert run_main(tmp_path, "--no-windows") == ledger.EXIT_NOT_RECORDED
 
     assert [r["run"] for r in rows(tmp_path, "run")] == [6, 5, 4]
-    monkeypatch.setattr(shadow, "_gh_json", listing)
+    monkeypatch.setattr(gh_runs, "_gh_json", listing)
     assert run_main(tmp_path, "--no-windows") == 0
     assert [r["run"] for r in rows(tmp_path, "run")] == [6, 5, 4, 3, 2, 1]
 
@@ -406,7 +407,7 @@ def test_a_pass_that_fails_midway_keeps_the_rows_it_read(
 def test_a_green_run_under_full_verdicts_is_excluded_without_reading_a_job(
     gh: FakeGh, tmp_path: Path
 ) -> None:
-    full_both = {**FULL, "windows": {"verdict": "full", "reason": "linux_full: no bundle"}}
+    full_both = {**FULL, "windows": WIN_FULL}
     gh.add(1, 7, [[job(11, 1)]], verdict=full_both)["conclusion"] = "success"
     gh.add(2, 8, [[job(21, 1)]], verdict=FULL)["conclusion"] = "success"
     # Red under the same verdict: read, for the files it says failed elsewhere.
@@ -467,17 +468,17 @@ def _archive(text: str) -> bytes:
 
 
 def test_an_archive_damaged_anywhere_is_never_read_as_another_verdict() -> None:
-    text = json.dumps(VERDICT)
+    text, most = json.dumps(VERDICT), ledger.MAX_VERDICT_BYTES
     sound = _archive(text)
-    assert ledger._only_json(sound) == text
+    assert ledger._only_json(sound, most) == text
     answers = set()
     for at in range(len(sound)):
         damaged = sound[:at] + bytes([sound[at] ^ 0xFF]) + sound[at + 1 :]
         # Whatever one changed byte does, the answer is the verdict as uploaded,
         # "not an archive" or "not a verdict"; it never raises and never differs.
-        answers.add(ledger._only_json(damaged))
+        answers.add(ledger._only_json(damaged, most))
     for size in range(len(sound)):
-        answers.add(ledger._only_json(sound[:size]))
+        answers.add(ledger._only_json(sound[:size], most))
     assert answers == {text, None, ""}
 
 
@@ -608,7 +609,7 @@ def test_a_download_that_is_no_archive_is_a_failed_read_not_a_bad_verdict(
 def test_what_a_conclusion_decides_is_decided_on_a_first_attempt_only(
     gh: FakeGh, tmp_path: Path, conclusion: str
 ) -> None:
-    full_both = {**FULL, "windows": {"verdict": "full", "reason": "linux_full: no bundle"}}
+    full_both = {**FULL, "windows": WIN_FULL}
     # Attempt 1 failed a shard; attempt 2 reran that shard to green. Whatever the
     # run's conclusion says of the second attempt, the first is read.
     first = [job(11, 1), job(12, 2, "failure")]
@@ -686,25 +687,23 @@ def test_a_member_is_read_to_the_limit_whatever_size_the_archive_declares(
     with zipfile.ZipFile(held, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("verdict.json", "x" * 5000)
     asked: list[int] = []
-    real = shadow.capped
+    real = gh_runs.capped
 
     def watched(stream: Any, most: int) -> bytes | None:
         asked.append(most)
         return real(stream, most)
 
-    monkeypatch.setattr(shadow, "capped", watched)
-    monkeypatch.setattr(ledger, "MAX_VERDICT_BYTES", 5000)
-    assert ledger._only_json(held.getvalue()) == "x" * 5000 and asked == [5000]
+    monkeypatch.setattr(gh_runs, "capped", watched)
+    assert ledger._only_json(held.getvalue(), 5000) == "x" * 5000 and asked == [5000]
     # A declared size over the limit is refused before a byte is unpacked.
-    monkeypatch.setattr(ledger, "MAX_VERDICT_BYTES", 4999)
-    assert ledger._only_json(held.getvalue()) == "" and asked == [5000]
+    assert ledger._only_json(held.getvalue(), 4999) == "" and asked == [5000]
 
 
 def test_a_log_larger_than_is_ever_held_leaves_the_failing_tests_unknown_for_good(
     gh: FakeGh, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _annotated_run(gh, [], ["test/test_a.py"])
-    monkeypatch.setattr(shadow, "MAX_LOG_BYTES", 16)
+    monkeypatch.setattr(gh_runs, "MAX_LOG_BYTES", 16)
 
     assert run_main(tmp_path, "--no-windows") == 0
 

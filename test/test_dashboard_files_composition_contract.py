@@ -33,9 +33,11 @@ import types
 from pathlib import Path
 from typing import Any
 
+import file_facts
 import pytest
 from aiohttp import web
-from source_corpus import repo_files_named, repo_root
+from facade_mirror_scan import words_naming, words_reaching
+from source_corpus import TEST_TREES, repo_root, texts_with
 
 import kiro_crew.dashboard.handlers as handlers_pkg
 import kiro_crew.dashboard.handlers.files as files
@@ -43,10 +45,8 @@ from kiro_crew._facade_compose import compose as facade_compose
 from kiro_crew.dashboard import file_api
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
-# Kept in a tree_scan group (300 s, test/conftest.py): the tree-route check runs the
-# link-screen gate, whose resolver names come from a call graph over every module, so
-# no literal can narrow which files it parses.
-pytestmark = pytest.mark.xdist_group(name="tree_scan_dashboard_files_composition_contract")
+# One worker per file, so the shared checks run beside the tests that load this module.
+pytestmark = pytest.mark.xdist_group(name="dashboard_files_composition_contract")
 
 SHARED_FACADE_CHECKS = ("the_globstar_matcher_reads_patterns_as_the_reviewers_do",)
 
@@ -779,17 +779,12 @@ def test_the_owner_edge_check_sees_every_spelling(source: str, flagged: bool) ->
 def test_nothing_but_the_facade_imports_an_owner() -> None:
     """The facade is the one import path and the one patch surface."""
     importers = []
-    for path in sorted((_SRC / "kiro_crew").rglob("*.py")):
-        resolved = path.resolve()
-        if _OWNER_DIR in resolved.parents or resolved == _FACADE_PATH or "_vendor" in path.parts:
+    for path, text in texts_with(*words_reaching(_OWNER_PACKAGE), under=_SRC / "kiro_crew"):
+        if _OWNER_DIR in path.parents or path == _FACADE_PATH or "_vendor" in path.parts:
             continue
-        text = path.read_text(encoding="utf-8")
-        if "file_api" not in text:
-            continue
-        tree = ast.parse(text)
         importers.extend(
             f"{path.relative_to(_SRC)}:{node.lineno}"
-            for node, target in _import_targets(tree, _package_of(path))
+            for node, target in _import_targets(ast.parse(text), _package_of(path))
             if _within(target, _OWNER_PACKAGE)
         )
     assert importers == []
@@ -1012,16 +1007,11 @@ def _resolve_target(
     return None
 
 
+@file_facts.per_text
 def _patched_names_in(text: str) -> tuple[set[str], set[str]]:
     """``(names, dynamic)``: first-level names one test source rebinds on the
     facade, and the enclosing functions of each patch whose name the scan cannot
     resolve -- which fails the reach test closed unless it is a resolved one."""
-    # Every spelling below names the facade's dotted path or imports ``files`` from
-    # the handlers package, so a source with neither holds no facade patch.
-    if "handlers.files" not in text and not (
-        "kiro_crew.dashboard.handlers import" in text and re.search(r"\bfiles\b", text)
-    ):
-        return set(), set()
     tree = ast.parse(text)
     aliases = _facade_aliases(tree)
     strings = _facade_strings(tree, aliases)
@@ -1077,15 +1067,12 @@ def _patched_names_in(text: str) -> tuple[set[str], set[str]]:
 
 
 def _facade_patched_names() -> set[str]:
-    root = repo_root()
     here = Path(__file__).resolve()
     found: set[str] = set()
     unresolved = []
-    for path in repo_files_named(".py"):
-        parts = path.relative_to(root).parts
-        in_tests = parts[0] == "test" or (parts[0] == "src" and "tests" in parts)
-        if in_tests and path.resolve() != here:
-            names, dynamic = _patched_names_in(path.read_text(encoding="utf-8", errors="replace"))
+    for path, text in texts_with(*words_naming(_FACADE), under=TEST_TREES):
+        if path != here:
+            names, dynamic = _patched_names_in(text)
             found |= names
             for label in dynamic:
                 key = (path.name, label)
@@ -1439,20 +1426,24 @@ def test_the_resolved_gate_dicts_name_the_owners() -> None:
     assert "kiro_crew/dashboard/handlers/files.py" not in containment
 
 
-#: In the link-screen gate's own group, so the gate's cached whole-tree scan is reused
-#: rather than run a second time on another worker.
-@pytest.mark.xdist_group(name="tree_scan_test_link_screen_hold_pin")
 def test_the_tree_route_holds_no_link_screen_in_either_file() -> None:
     """The bounded tree walk tells a link from the ``lstat`` its listing already
-    holds, so the route's ``_run`` calls no link screen at its owner or in the
-    facade, and the gate's baseline declares neither key -- a declared key with no
-    site would be a stale one."""
+    holds, so the route's ``_run`` names no link screen at its owner and the facade
+    defines no such function, and the gate's baseline declares neither key -- a
+    declared key with no site would be a stale one."""
     import test_link_screen_hold_pin as gate
 
     site = ("dashboard/file_api/project_tree.py", "api_project_tree._run")
     old = ("dashboard/handlers/files.py", "api_project_tree._run")
-    found = gate.discovered_sites()
-    assert site not in found and old not in found
+    run, left = (
+        gate._function_named(
+            ast.parse((_SRC / "kiro_crew" / module).read_text(encoding="utf-8")), func
+        )
+        for module, func in (site, old)
+    )
+    assert run is not None and left is None
+    named = {getattr(node, "attr", getattr(node, "id", None)) for node in ast.walk(run)}
+    assert named.isdisjoint(gate.SCREENS)
     assert site not in gate.DECLARED_SITES and old not in gate.DECLARED_SITES
 
 
@@ -1491,13 +1482,12 @@ def test_the_error_code_rows_match_each_owner(tmp_path: Path) -> None:
         for path, counts in baseline["files"].items()
         if path == "dashboard/handlers/files.py" or path.startswith("dashboard/file_api/")
     }
-    live = guard.tally(guard.scan())
-    assert rows == {path: live[path] for path in rows}
-    assert {path for path in live if path.startswith("dashboard/file_api/")} <= set(rows)
     root = _mirror(tmp_path) / "src/kiro_crew"
     owner = root / "dashboard/file_api/search.py"
     scan = guard._scan_uncached.__wrapped__
     before = guard.tally(scan(root))
+    assert rows == {path: before[path] for path in rows}
+    assert {path for path in before if path.startswith("dashboard/file_api/")} <= set(rows)
     owner.write_text(
         owner.read_text(encoding="utf-8")
         + '\n\nasync def _planted():\n    return web.json_response({"error": "x"}, status=400)\n',

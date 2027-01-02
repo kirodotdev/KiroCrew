@@ -19,6 +19,7 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 
+import file_facts
 import pytest
 import source_corpus
 
@@ -40,15 +41,24 @@ def _gate():
     return module
 
 
+_GATE = _gate()
+
+
+@file_facts.per_text
+def _violations(source: str, rel: str) -> dict[int, str]:
+    return _GATE._violations_in_source(rel, source)
+
+
 @pytest.fixture(scope="module")
 def gate():
     """The gate module, with ``_scan`` memoized for the module's lifetime.
 
-    ``_scan(("src",))`` parses every module under ``src/`` (~9s), so one scan is shared.
+    ``_scan(("src",))`` reads every module under ``src/``, so one scan is shared.
     Patched on the module object so ``seed_baseline``'s bare-name call uses the memo
     too; keyed on ``targets`` so another target set gets a real scan.
     """
     module = _gate()
+    module._violations_in_source = lambda rel, source: _violations(source, rel)
     memo: dict[tuple[str, ...], dict[str, dict[int, str]]] = {}
     uncached = module._scan
 

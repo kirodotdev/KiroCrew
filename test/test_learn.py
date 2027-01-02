@@ -1,6 +1,5 @@
 """Tests for the lesson store module."""
 
-# guard-tier: not a member -- its only module-path read was a copy's source; rglob walks tmp_path
 from __future__ import annotations
 
 import codecs

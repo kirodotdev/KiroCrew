@@ -33,11 +33,13 @@ calls the helpers once passes even if a second helper forgets them.
 from __future__ import annotations
 
 import ast
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+import source_corpus
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = source_corpus.repo_root()
 
 pytestmark = pytest.mark.xdist_group(name="tree_scan_test_git_maintenance_ratchet")
 
@@ -126,18 +128,19 @@ def calls_a_remedy(source: str) -> bool:
     return False
 
 
-def _scanned_files(root: Path) -> list[Path]:
-    files = set((root / "test").rglob("*.py"))
-    files.update(root.glob("src/**/tests/**/*.py"))
-    return sorted(files)
+def _scanned_files(root: Path) -> Iterator[tuple[str, str]]:
+    """``(path, text)`` of each file under both trees that spells what an env builder does."""
+    words = ("'GIT_'", '"GIT_"', *sorted(_CONFIG_NAMES))
+    for path, source in source_corpus.texts_with(words, under=root):
+        rel = path.relative_to(root).as_posix()
+        if rel.startswith("test/") or (rel.startswith("src/") and "/tests/" in rel):
+            yield rel, source
 
 
 def _offenders(root: Path) -> list[str]:
     offenders = []
-    for path in _scanned_files(root):
-        rel = path.relative_to(root).as_posix()
-        source = path.read_text(encoding="utf-8")
-        if rel in _NOT_A_GIT_ENV or "GIT_" not in source:
+    for rel, source in _scanned_files(root):
+        if rel in _NOT_A_GIT_ENV:
             continue
         sites = env_rebuild_sites(source)
         if sites and not calls_a_remedy(source):
@@ -161,12 +164,11 @@ def test_every_exempt_file_still_matches(rel: str) -> None:
     assert not calls_a_remedy(source), f"{rel} calls a helper; drop its exemption"
 
 
-def test_the_scan_reads_both_testpaths() -> None:
-    files = _scanned_files(ROOT)
-    assert ROOT / "test" / "test_ai_review_shallow_fetch.py" in files
-    assert ROOT / "test" / "ai_review_workflows_helpers.py" in files
-    assert ROOT / "test" / "conftest.py" in files
-    assert any("src" in path.relative_to(ROOT).parts[:1] for path in files)
+def test_the_scan_reads_helpers_and_conftests_too() -> None:
+    files = dict(_scanned_files(ROOT))
+    assert "test/test_ai_review_shallow_fetch.py" in files
+    assert "test/ai_review_workflows_helpers.py" in files
+    assert "test/conftest.py" in files
 
 
 @pytest.mark.parametrize(

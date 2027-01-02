@@ -3359,9 +3359,9 @@ Two things the survey CANNOT tell you, both of which misled the first pass:
   a passing test's `tmp_path` and hands that path to a later test whose name shares its
   first 30 characters, which then reads the earlier tree's entry
   (`test/test_tmp_path_memo_guard.py` fails on such a memo). Bound the retention — the corpus helper
-  streams file text and caches only the tree's path list, and exposes `_clear_caches()`
-  for a module-scoped teardown; it used to memoise ~160 MB of source text for the life of
-  the worker, paid by every later test on it (see the [tenth pass](testing-sweep-findings.md#what-a-tenth-five-run-pass-found-linux-16-workers-126905-tests-per-run)).
+  streams file text, caches only the tree's path list and the few lines NFKC changes, and
+  exposes `_clear_caches()` for a module-scoped teardown; it used to memoise ~160 MB of source
+  text for the life of the worker, paid by every later test on it (see the [tenth pass](testing-sweep-findings.md#what-a-tenth-five-run-pass-found-linux-16-workers-126905-tests-per-run)).
   Keep no table of parsed trees, not even inside one test: about 1,300 trees at once are over
   1 GiB, and Python keeps most of it after they are gone, so the worker carries it to the end of
   the run. Take the facts from each tree and drop it, or, when a scan needs the trees together,
@@ -4101,6 +4101,21 @@ command runs them alone:
 python3 scripts/local-gate.py
 ```
 
+**Which backend tests.** Several times a day CI records what each backend test uses
+(`.github/workflows/test-map.yml`), and the gate asks that record which tests the
+working tree can reach: of most test files only a few
+([a test passes by itself](#a-test-passes-by-itself)). `scripts/local_gate_record.py`
+keeps the newest record in `<git common dir>/test-selection/`, where every worktree of
+the clone finds it. It fetches the record with `gh` and looks for a newer one after
+eight hours. Without a record (no `gh`, no network, one older than three days), on macOS,
+where a test can take other branches than it took on CI's Linux, and for a diff that
+changes how tests run, the gate says so and runs the related set instead: the tests that
+name what changed. So it does on Windows for a path of the `windows` filter in `ci.yml`,
+for which CI runs everything there. `--no-record` asks for that set. The record knows
+nothing of a test that was skipped on CI's Linux: one in the related set runs as well. The
+frontend always runs its related set. A whole-tree guard the diff reaches runs with
+`--tree-scans`.
+
 **The budget.** A widely used module is related to most of the suite, which is hours
 of CPU. So the set is put in order, the tests most likely to fail first, and cut at 20
 CPU minutes over both surfaces (`--budget-minutes N` or `LOCAL_GATE_BUDGET_MINUTES`;
@@ -4446,7 +4461,7 @@ lives for the rest of the worker.
 # Wrong: the test tree's text, held by the module for the whole run
 @functools.lru_cache(maxsize=1)
 def _family_test_texts():
-    return tuple((p, p.read_text()) for p in _test_tree_files())
+    return tuple((p, p.read_text()) for p in sorted(TEST.rglob("*.py")))
 
 # Right: the same memo, in a module whose tests carry a tree_scan xdist group
 pytestmark = pytest.mark.xdist_group(name="tree_scan_<module>")
@@ -4459,9 +4474,9 @@ group (`test/conftest_tree_scan.py`). Measured: 361 -> 51 MiB retained after
 `tree_scan` group, stream the read or clear the memo from a module-scoped fixture.
 It leaves filled the memos its `KEPT_ACROSS_GROUPS` names, which hold no text and no
 tree and give every group the same answer: `source_corpus._repo_files_under`, the
-checkout's file list behind `repo_files`, is one, and refilling it runs a `git ls-files`
-of 1.2-1.5 s. It is keyed on the checkout root, so a test that points `repo_root` at a
-temporary checkout gets that checkout's files.
+checkout's file list behind `repo_files`, is one, and refilling it takes 0.6 s of CPU. It
+is keyed on the checkout root, so a test that points `repo_root` at a temporary checkout
+gets that checkout's files.
 
 A helper module stays in `sys.modules` for the whole worker, so a memo of parsed `ast`
 trees in one is never released unless every test module that imports it is in a
@@ -7218,8 +7233,8 @@ Two more, from a 5x full-suite run whose per-test probe recorded wall time and R
   single worker while the others sit idle at the tail.
 - **A whole-tree walk inside one test is one test's timeout budget.** The per-test
   timeout bounds a test, not a walk, and a census that parses every test file that
-  could patch a facade (`test_sandbox_refactor_facade.py`: ~870 files, ~50 MB) is
-  more than one test's budget under coverage on a shared runner: 27 s idle and bare,
+  could patch a facade (`test_sandbox_refactor_facade.py`: ~870 files, ~50 MB when this
+  was measured) is more than one test's budget under coverage on a shared runner: 27 s idle and bare,
   50 s idle under `--cov` (the pure-Python visitor doubles, `ast.parse` does not), past
   120 s on an eight-vCPU shard beside four workers. Two fixes, neither touching an
   assertion. Read bindings from statements only: `ast.walk` visits every node, but an
@@ -7348,6 +7363,74 @@ each to under 3 s. The other cannot filter: reading statements only took it from
 After filtering, plant one violation per assertion in a scratch module under
 `src/kiro_crew/`, see every test go red, and delete the module.
 
+### A guard names the words it looks for
+
+CI notes what each test reads, and runs on a pull request the tests whose files it
+changes ([ci-and-reviews](../../ci/ci-and-reviews.md#running-only-the-tests-a-pull-request-can-affect)).
+A guard that reads every file of a tree is thereby tied to every change. Name the words
+without which a file cannot interest it, and let `texts_with` of `test/source_corpus.py`
+find the files:
+
+```python
+# Wrong: every edit of any test file runs this guard
+for path in sorted(TEST.rglob("*.py")):
+    offenders += unguarded_patches(path, path.read_text(encoding="utf-8"))
+
+# Right: an edit runs it when the file holds the words, before or after
+for path, text in texts_with("create=True", ["setattr(", "patch("], under=TEST_TREES):
+    offenders += unguarded_patches(path, text)
+```
+
+Every word must be there, and a list among them stands for any one of its members. A
+compiled pattern counts as a word, `under` takes folders and files, and `suffix` what the
+file names end with. `parsed_candidates` and `iter_candidate_sources` ask the same way.
+
+- **The words come from the guard's own pattern, never from a guess.** A file it would
+  report and that lacks a word is a hole nothing shows. Compare the findings with those of
+  the walk before you drop it, and plant one violation in a spelling the pattern allows.
+- **Ask nothing else about the files left out.** A count of all files, or a second walk to
+  check the first, ties the guard to every file again. A floor belongs on the files that
+  hold the words.
+- **A name found in one file and looked for in the next** is a second question: ask for the
+  files that hold the first kind, then for those that hold the names.
+- **A script that a test starts reads the tree it stands in.** Give it a small checkout with
+  the files the test is about (`test/gate_checkout_helpers.py`), and let the script's own CI
+  step run it on the real one.
+
+### Ask an unchanged file nothing twice
+
+A guard that reads the whole tree asks one question of each of some 20,000 files. A pull
+request changes a handful of them, so nearly all of its time goes into answers that were
+known before. Put the question about one file into a function of its text and decorate it
+with `per_text` of `test/file_facts.py`:
+
+```python
+# Wrong: parses 20,000 files to find out what was known yesterday
+offenders = [path for path in files if unguarded_kills(ast.parse(read(path)))]
+
+# Right: the same walk and the same judgement; a text seen before is not read again
+@file_facts.per_text
+def unguarded_kills(text: str) -> list[tuple[int, str]]:
+    tree = ast.parse(text)
+    ...
+
+offenders = [path for path in files if unguarded_kills(read(path))]
+```
+
+The guard still visits every file and judges every answer, so what is allowed, a baseline
+or a file's place in the tree stays outside the function. An answer is kept by the text,
+the other arguments and the code that gives it: an edited file and an edited guard are
+asked again. A function that reads anything else (the product, a path, a module global
+that is not plain data) is refused when it first runs; pass such a thing as an argument.
+
+Answers outlive a run only where `KIROCREW_FILE_FACTS` names a directory. A pull
+request's selected shards get one that `test-map.yml` filled, and `scripts/local-gate.py`
+keeps one in the clone. A push to `main` has none and computes everything.
+
+Measured on a 16-vCPU Linux host over the 189 test files that were converted first: their
+tests took 4,085 s before, 3,080 s with no answer kept and 1,128 s with all of them, with
+the same outcomes.
+
 ### Ask an expensive source once per test, not once per item
 
 A helper that looks like a lookup can rebuild everything on each call. A managed
@@ -7424,6 +7507,41 @@ pytest test/test_foo.py -n0 -q           # expect RED; if it passes, the test is
 mv "$f.premutation" "$f"                 # exact pre-mutation bytes, unrelated edits kept
 git diff --stat "$f"                     # should show only what you had before
 ```
+
+### A test passes by itself
+
+A pull request can run only [the tests it can affect](../../ci/ci-and-reviews.md#running-only-the-tests-a-pull-request-can-affect),
+of a file often one or two. So each test must pass when it is the only one of its file
+that runs. What commonly stands in the way is something an earlier test warmed: a route
+table built on first use, an import that takes a lock, a counter that the first call
+moves.
+
+```python
+# WRONG: the first request builds the route table, so this passes only after another test
+def test_an_unknown_owner_is_refused(client):
+    with no_disk_writes():
+        assert client.get("/api/owner/nobody").status == 404
+
+# RIGHT: what must be warm is warmed by a fixture of the file
+@pytest.fixture(autouse=True, scope="module")
+def routes():
+    _routes()
+```
+
+The recording run starts every test in a process of its own and marks a file in which one
+failed. All of such a file then runs on every pull request that selects tests, so one
+order-dependent test costs everybody its whole file. The summary of `test-map.yml`'s last
+job lists these files, slowest first. To check one test:
+
+```bash
+python -m pytest -n0 "test/test_foo.py::test_bar"
+```
+
+On Linux CI each test file has a process of its own
+([one process per test file](../../ci/ci-and-reviews.md#one-process-per-test-file)), so a
+test there never sees what another file left. Windows, macOS and a local `pytest` run many
+files in one process, and the rules of [flake class 4](#4-order-dependence-and-shared-state)
+hold.
 
 ### Shard balance
 
@@ -7534,16 +7652,17 @@ Windows leaf budget in "Select test scope", which each Windows shard decides
 from the run's leaf outputs and the checkout, and which sends the shard to the
 full suite with no list.
 
-Before the Linux and Windows full-suite test step, `scripts/ci_rewrite_prewarm.py`
+Before the Windows full-suite test step, `scripts/ci_rewrite_prewarm.py`
 writes pytest's assertion-rewrite pyc for the shard's test files (same hash and
 pin file) and every `conftest.py` loaded during collection, in parallel and without importing them, under
-the `sys.pycache_prefix` the rootdir conftest sets. On Windows it also compiles every
+the `sys.pycache_prefix` the rootdir conftest sets. It also compiles every
 module under `src/` to the import cache under the same root (`--compile-product`), so a
 worker reads a product module's bytecode instead of compiling it. It changes where a worker's
 collection time goes, not which files the shard collects, and never fails the
 job. `test/test_ci_rewrite_prewarm.py` owns the proof that pytest reads those
 pycs; a change to the cache root in `test/conftest_floor_configure.py` must keep
-`ci_rewrite_prewarm.pycache_prefix` equal to it.
+`ci_rewrite_prewarm.pycache_prefix` equal to it. Linux needs no such step: there each test
+file is imported once, by the process that runs it.
 
 macOS assigns whole files like the other platforms, in sixteen shards placed from
 the Linux weights (above). The shard

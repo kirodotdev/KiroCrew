@@ -55,6 +55,7 @@ import ast
 from pathlib import Path
 
 import pytest
+import source_corpus
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "kiro_crew"
 
@@ -206,7 +207,8 @@ COMMAND_SITES: frozenset[Site] = frozenset(
     }
 )
 
-_NEEDLES = (FORK, FRESH, SHADOW, COMMANDS, RUNTIME_COMMANDS, AGENT_FLAG)
+#: A file with none of these holds no site: a flag literal starts with the flag.
+_NEEDLES = (*sorted(SCANNED), f'"{AGENT_FLAG}', f"'{AGENT_FLAG}")
 
 
 def _is_agent_flag(value: object) -> bool:
@@ -241,10 +243,7 @@ def _scan(root: Path) -> tuple[dict[Site, set[str]], set[Site]]:
     """Every gate reference and every ``--agent`` literal, keyed by enclosing function."""
     gate_refs: dict[Site, set[str]] = {}
     argv_sites: set[Site] = set()
-    for path in sorted(root.rglob("*.py")):
-        text = path.read_text(encoding="utf-8")
-        if not any(needle in text for needle in _NEEDLES):
-            continue
+    for path, text in source_corpus.texts_with(_NEEDLES, under=root):
         rel = path.relative_to(root).as_posix()
         tree = ast.parse(text, filename=str(path))
         names = {gate: gate for gate in SCANNED} | _gate_aliases(tree)

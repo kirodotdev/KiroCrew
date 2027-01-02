@@ -88,6 +88,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
+import file_facts
 import pytest
 from source_corpus import untraced
 from test_ratchet_scope import _drop_ambient_git_location, _fixture_git_env
@@ -241,13 +242,23 @@ def _numeric_constants(tree: ast.Module) -> dict[str, float]:
     return constants
 
 
+@file_facts.per_text
+def _constants_in(source: str) -> dict[str, float]:
+    """:func:`_numeric_constants` of a helper module's *source*."""
+    try:
+        return _numeric_constants(ast.parse(source))
+    except SyntaxError:
+        return {}
+
+
+#: What bounds a wait: a number, or the ``(module, name)`` of an imported constant.
+Bound = float | tuple[str, str]
+
+
 class _Module:
     """One parsed file: parents, module-level numeric constants, import aliases."""
 
-    def __init__(self, tree: ast.Module, rel: str = "", read: Reader | None = None) -> None:
-        self.tree = tree
-        self.rel = rel
-        self.read = read or _tree_reader(TEST_ROOT)
+    def __init__(self, tree: ast.Module) -> None:
         self.parents: dict[ast.AST, ast.AST] = {}
         self.calls: list[ast.Call] = []
         self.constants = _numeric_constants(tree)
@@ -257,7 +268,6 @@ class _Module:
         self.from_imports: dict[str, str] = {}
         #: local name -> ``(module, name)``, for ``from <helpers> import NAME``.
         self.imported: dict[str, tuple[str, str]] = {}
-        self._helpers: dict[str, dict[str, float]] = {}
         stack: list[ast.AST] = [tree]
         while stack:
             node = stack.pop()
@@ -289,34 +299,16 @@ class _Module:
             return f"<obj>.{func.attr}"
         return ""
 
-    def seconds(self, node: ast.AST | None) -> float | None:
-        """A numeric literal, or a module-level name bound to one here or in a helper."""
+    def bound(self, node: ast.AST | None) -> Bound | None:
+        """A numeric literal, or a module-level name bound to one here or imported."""
         number = _literal(node)
         if number is not None:
             return number
         if isinstance(node, ast.Name):
             if node.id in self.constants:
                 return self.constants[node.id]
-            if node.id in self.imported:
-                module, name = self.imported[node.id]
-                return self.helper_constants(module).get(name)
+            return self.imported.get(node.id)
         return None
-
-    def helper_constants(self, module: str) -> dict[str, float]:
-        """*module*'s numeric constants, read from beside this file, else the test root."""
-        if module not in self._helpers:
-            self._helpers[module] = {}
-            path = module.replace(".", "/") + ".py"
-            for rel in dict.fromkeys((posixpath.join(posixpath.dirname(self.rel), path), path)):
-                source = self.read(rel)
-                if source is None:
-                    continue
-                try:
-                    self._helpers[module] = _numeric_constants(ast.parse(source))
-                except SyntaxError:
-                    pass
-                break
-        return self._helpers[module]
 
     def inside_loop(self, node: ast.AST) -> bool:
         """A loop between *node* and its enclosing function, class or lambda."""
@@ -344,39 +336,31 @@ class _Module:
         return False
 
 
-def _argument(module: _Module, call: ast.Call, keyword: str, position: int) -> float | None:
+def _argument(module: _Module, call: ast.Call, keyword: str, position: int) -> Bound | None:
     for kw in call.keywords:
         if kw.arg == keyword:
-            return module.seconds(kw.value)
+            return module.bound(kw.value)
     if len(call.args) > position:
-        return module.seconds(call.args[position])
+        return module.bound(call.args[position])
     return None
 
 
-def _short_waits(module: _Module) -> Iterable[tuple[ast.Call, str, float]]:
-    """``(call, kind, seconds)`` for every short fixed wait in *module*."""
+def _waits(module: _Module) -> Iterable[tuple[ast.Call, str, Bound | None]]:
+    """``(call, kind, bound)`` for every wait in *module*, short or not."""
     for call in module.calls:
         callee = module.callee(call)
         if callee == "asyncio.wait_for":
-            seconds = _argument(module, call, "timeout", 1)
-            if seconds is not None and seconds < LOST_RUN_FLOOR_SECS:
-                if not module.inside_raises_timeout(call):
-                    yield call, "wait_for", seconds
+            if not module.inside_raises_timeout(call):
+                yield call, "wait_for", _argument(module, call, "timeout", 1)
         elif callee == "asyncio.timeout":
-            seconds = _argument(module, call, "delay", 0)
-            if seconds is not None and seconds < LOST_RUN_FLOOR_SECS:
-                if not module.inside_raises_timeout(call):
-                    yield call, "asyncio.timeout", seconds
+            if not module.inside_raises_timeout(call):
+                yield call, "asyncio.timeout", _argument(module, call, "delay", 0)
         elif callee == "<obj>.result":
-            seconds = _argument(module, call, "timeout", 0)
-            if seconds is not None and seconds < LOST_RUN_FLOOR_SECS:
-                if not module.inside_raises_timeout(call):
-                    yield call, "result", seconds
+            if not module.inside_raises_timeout(call):
+                yield call, "result", _argument(module, call, "timeout", 0)
         elif callee in ("time.sleep", "asyncio.sleep"):
-            seconds = _argument(module, call, "delay", 0)
-            if seconds is not None and 0 < seconds < SHORT_POLL_SLEEP_SECS:
-                if module.inside_loop(call):
-                    yield call, "sleep-in-loop", seconds
+            if module.inside_loop(call):
+                yield call, "sleep-in-loop", _argument(module, call, "delay", 0)
 
 
 def _flake_ok(line: str) -> bool:
@@ -387,28 +371,55 @@ def _flake_ok(line: str) -> bool:
     return len(reason) >= MIN_REASON_CHARS and bool(re.search(r"[A-Za-z]{3,}", reason))
 
 
+@file_facts.per_text
+def _fixed_waits(source: str) -> list[tuple[int, str, Bound]]:
+    """``(line, kind, bound)`` of each fixed wait in *source*; ``flake-ok`` lines are excused."""
+    try:
+        module = _Module(ast.parse(source))
+    except SyntaxError:
+        return []
+    lines = source.splitlines()
+    found: list[tuple[int, str, Bound]] = []
+    for call, kind, bound in _waits(module):
+        start = call.lineno
+        end = call.end_lineno or start
+        span = range(start, min(end, len(lines)) + 1)
+        if bound is None or any(_flake_ok(lines[n - 1]) for n in span):
+            continue
+        found.append((start, kind, bound))
+    return found
+
+
+def _imported_constant(module: str, name: str, rel: str, read: Reader) -> float | None:
+    """*module*'s number *name*, read from beside the file *rel*, else the test root."""
+    path = module.replace(".", "/") + ".py"
+    for at in dict.fromkeys((posixpath.join(posixpath.dirname(rel), path), path)):
+        source = read(at)
+        if source is not None:
+            return _constants_in(source).get(name)
+    return None
+
+
+def _is_short(kind: str, seconds: float) -> bool:
+    if kind == "sleep-in-loop":
+        return 0 < seconds < SHORT_POLL_SLEEP_SECS
+    return seconds < LOST_RUN_FLOOR_SECS
+
+
 def sites_in(source: str, rel: str, read: Reader | None = None) -> list[Site]:
-    """Every counted site in one file's source; ``flake-ok`` lines are excused.
+    """Every counted site in one file's source.
 
     *read* supplies the helper modules an imported constant comes from; by default
     the files under :data:`TEST_ROOT` as they are on disk.
     """
     if not any(word in source for word in _TRIGGERS):
         return []
-    try:
-        tree = ast.parse(source)
-    except SyntaxError:
-        return []
-    module = _Module(tree, rel, read)
-    lines = source.splitlines()
+    read = read or _tree_reader(TEST_ROOT)
     found: list[Site] = []
-    for call, kind, seconds in _short_waits(module):
-        start = call.lineno
-        end = call.end_lineno or start
-        span = range(start, min(end, len(lines)) + 1)
-        if any(_flake_ok(lines[n - 1]) for n in span):
-            continue
-        found.append(Site(rel, start, kind, seconds))
+    for line, kind, bound in _fixed_waits(source):
+        seconds = _imported_constant(*bound, rel, read) if isinstance(bound, tuple) else bound
+        if seconds is not None and _is_short(kind, seconds):
+            found.append(Site(rel, line, kind, seconds))
     return sorted(found, key=lambda s: (s.line, s.kind))
 
 
@@ -421,8 +432,9 @@ def scanned_files(root: Path = TEST_ROOT) -> list[Path]:
 def scan(root: Path = TEST_ROOT) -> dict[str, list[Site]]:
     """rel path -> its sites, for every scanned file that has any."""
     out: dict[str, list[Site]] = {}
+    base = f"{root.as_posix()}/"
     for path in scanned_files(root):
-        rel = path.relative_to(root).as_posix()
+        rel = path.as_posix().removeprefix(base)
         try:
             source = path.read_text(encoding="utf-8")
         except UnicodeDecodeError:

@@ -29,6 +29,7 @@ import traceback
 from pathlib import Path
 from types import ModuleType
 
+import file_facts
 import pytest
 import source_corpus
 from facade_mirror_scan import global_reads, patched_names
@@ -191,7 +192,9 @@ def _src_files(src: Path) -> list[Path]:
     self-test's tree under ``tmp_path``."""
     root = source_corpus.repo_root().resolve()
     if src.resolve().is_relative_to(root):
-        return sorted(p for p in source_corpus.repo_files_named(".py") if p.is_relative_to(src))
+        under = f"{src.as_posix()}/"
+        files = source_corpus.repo_files_named(".py")
+        return sorted(p for p in files if p.as_posix().startswith(under))
     return sorted(src.rglob("*.py"))
 
 
@@ -199,10 +202,7 @@ def _src_files(src: Path) -> list[Path]:
 def _owner_importers(src: Path, owners: frozenset[str]) -> list[str]:
     """Files under *src* that import one of *owners* at all, the owners and facade aside."""
     found = []
-    for path in _src_files(src):
-        text = path.read_text(encoding="utf-8", errors="replace")
-        if "runner_" not in text:
-            continue
+    for path, text in source_corpus.texts_with("runner_", under=src):
         module, package = _module_and_package(src, path)
         if module in owners or module == _FACADE:
             continue
@@ -336,36 +336,13 @@ def test_the_star_export_is_the_one_module_files() -> None:
 # No name a test patches through the facade is read by an owner.
 
 
-def _test_tree_files() -> list[Path]:
-    """Every file pytest collects tests or fixtures from, as git sees the checkout: the
-    root conftest, ``test/``, and the test modules and conftests under the builtin apps.
-    """
-    root = source_corpus.repo_root()
-    test_root = root / "test"
-    files = []
-    for path in source_corpus.repo_files_named(".py"):
-        rel = path.relative_to(root).as_posix()
-        name = path.name
-        if rel == "conftest.py" or path.is_relative_to(test_root):
-            files.append(path)
-        elif rel.startswith(("src/kiro_crew/apps/builtins/", "src/kiro_crew/crew_image/")) and (
-            "/tests/" in rel
-            or name.startswith("test_")
-            or name.endswith("_test.py")
-            or name == "conftest.py"
-        ):
-            files.append(path)
-    return sorted(files)
-
-
 def _facade_spellings(src: Path) -> dict[str, str]:
     """The facade's own name, and every src module's module-level binding of it: a patch
     through either reaches the facade."""
     spellings = {_FACADE: _FACADE}
-    for path in _src_files(src):
-        text = path.read_text(encoding="utf-8", errors="replace")
+    for path, text in source_corpus.texts_with("runner", under=src):
         # A binding of the facade names ``adapters``, or sits in the package as ``. runner``.
-        if "adapters" not in text and not ("runner" in text and path.parent.name == "adapters"):
+        if "adapters" not in text and path.parent.name != "adapters":
             continue
         module, package = _module_and_package(src, path)
         for node in ast.parse(text).body:
@@ -400,21 +377,26 @@ def test_the_spelling_scan_sees_an_aliased_binding(tmp_path: Path) -> None:
     }
 
 
-def _patched_through_the_facade(files: list[Path], spellings: dict[str, str]) -> set[str]:
+@file_facts.per_text
+def _patched_in(text: str, spellings: tuple[tuple[str, str], ...]) -> set[str]:
+    """The names one test file patches through any of *spellings* of the facade."""
+    try:
+        return patched_names(text, dict(spellings)).get(_FACADE, set())
+    except SyntaxError:
+        return set()
+
+
+def _patched_through_the_facade(
+    tree: Path | tuple[str, ...], spellings: dict[str, str]
+) -> set[str]:
     names: set[str] = set()
     # A test that imports the facade itself names ``adapters``, and a patch through another
     # module's binding of it names that binding (``tasks_mod.taskq_runner``) whichever way
     # the test imported the module that holds it.
     needles = {"adapters"} | {s.rpartition(".")[2] for s in spellings if s != _FACADE}
-    for path in files:
-        text = path.read_text(encoding="utf-8", errors="replace")
-        if not any(needle in text for needle in needles):
-            continue
-        try:
-            found = patched_names(text, spellings)
-        except SyntaxError:
-            continue
-        names |= found.get(_FACADE, set())
+    table = tuple(sorted(spellings.items()))
+    for _, text in source_corpus.texts_with(sorted(needles), under=tree):
+        names |= _patched_in(text, table)
     return names
 
 
@@ -423,7 +405,7 @@ def _patched_through_the_facade(files: list[Path], spellings: dict[str, str]) ->
 def _corpus_patched_names() -> frozenset[str]:
     """Every name the test trees patch through any spelling of the facade, read once."""
     spellings = _facade_spellings(_REPO_ROOT / "src")
-    return frozenset(_patched_through_the_facade(_test_tree_files(), spellings))
+    return frozenset(_patched_through_the_facade(source_corpus.TEST_TREES, spellings))
 
 
 def _owner_reads() -> dict[str, set[str]]:
@@ -437,14 +419,6 @@ def _owner_reads() -> dict[str, set[str]]:
 
 def _reach_gaps(patched: set[str], reads: dict[str, set[str]]) -> list[str]:
     return sorted(f"{owner}.{name}" for owner, names in reads.items() for name in patched & names)
-
-
-def test_the_test_tree_walk_reaches_every_collected_tree() -> None:
-    files = _test_tree_files()
-    assert Path(__file__).resolve() in files
-    assert _REPO_ROOT / "conftest.py" in files
-    assert any("/apps/builtins/" in path.as_posix() for path in files)
-    assert len(files) > 1000
 
 
 def test_the_patch_scan_sees_the_facade_patches_it_must() -> None:
@@ -478,7 +452,7 @@ def test_the_reach_scan_can_fail(tmp_path: Path) -> None:
     )
     spellings = _facade_spellings(_REPO_ROOT / "src")
     assert "kiro_crew.dashboard.handlers.tasks.taskq_runner" in spellings
-    patched = _patched_through_the_facade([probe, via_handler], spellings)
+    patched = _patched_through_the_facade(tmp_path, spellings)
     assert patched == {"MODE_FIXED", "TaskStoreUnavailable", "deque"}
     gaps = _reach_gaps(patched, _owner_reads())
     assert f"{_PACKAGE}.runner_lane.MODE_FIXED" in gaps
@@ -493,4 +467,4 @@ def test_leaf_test_scope_derives_this_file_as_a_corpus_gate(
     monkeypatch.syspath_prepend(str(_REPO_ROOT / "scripts"))
     leaf_test_scope = importlib.import_module("leaf_test_scope")
     rel = Path(__file__).resolve().relative_to(_REPO_ROOT).as_posix()
-    assert rel in leaf_test_scope.corpus_gates(_REPO_ROOT)
+    assert leaf_test_scope.is_corpus_gate(rel, _REPO_ROOT)

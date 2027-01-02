@@ -332,6 +332,13 @@ def test_a_gate_that_reads_the_tree_through_a_helper_is_derived(
     assert gate in all_corpus_gates
 
 
+def test_a_module_asked_about_alone_gets_the_answer_of_the_full_list(
+    clean_leaf: str, all_corpus_gates: list[str]
+) -> None:
+    for rel in ("test/test_workflows_presence.py", *_HELPER_GATES, clean_leaf):
+        assert mod.is_corpus_gate(rel, REPO_ROOT) == (rel in all_corpus_gates), rel
+
+
 def test_an_edit_to_one_suite_file_runs_the_scans_over_the_suite() -> None:
     """The case that went green: `_argv_row` is read by both self-scans as data.
 
@@ -483,6 +490,54 @@ def test_a_reader_runs_only_for_a_diff_that_touches_a_file_it_names(tmp_path: Pa
         "test/test_rooted.py",
     ]
     assert gates_for("test/test_other.py") == ["test/test_gate.py"]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "import test_target",
+        "    import test_target as target",
+        "from test_target import X",
+        "from test_target.part import X",
+        "import  test_target",
+        "import\ttest_target",
+        "from \t test_target\timport X",
+    ],
+)
+def test_an_import_is_found_however_it_is_spaced(tmp_path: Path, line: str) -> None:
+    """The import pattern runs only on a text that holds one of ``_IMPORT_HINTS``, so a
+    spelling without a hint would pass an imported module for a leaf."""
+    test_dir = tmp_path / "test"
+    test_dir.mkdir()
+    test_dir.joinpath("test_importer.py").write_text(f"X = 1\n{line}\n", encoding="utf-8")
+    found = mod.importers_of({"test_target"}, tmp_path)
+    assert found == {"test_target": "test/test_importer.py"}
+
+
+@pytest.mark.parametrize("call", ["glob", "rglob", "iterdir", "scandir", "listdir", "walk"])
+def test_every_directory_call_has_a_hint(call: str) -> None:
+    assert mod._scans_a_dir(f"names = os.{call}(folder)")
+
+
+@pytest.mark.parametrize(
+    "under,gate",
+    [
+        ("", False),
+        (", under='scripts'", False),
+        (", under='test'", True),
+        (", under=('src', 'test')", True),
+        (", under='.'", True),
+        (", under=source_corpus.TEST_TREES", True),
+    ],
+)
+def test_a_question_about_the_test_files_makes_a_gate(
+    tmp_path: Path, under: str, gate: bool
+) -> None:
+    """A guard that has ``source_corpus`` find the tests with its words joins no path."""
+    (tmp_path / "test").mkdir()
+    text = f"import source_corpus\nFOUND = source_corpus.texts_with('patch('{under})\n"
+    (tmp_path / "test" / "test_asks.py").write_text(text, encoding="utf-8")
+    assert mod._find_gates(tmp_path) == (["test/test_asks.py"] if gate else [])
 
 
 def test_a_second_tree_at_the_same_path_is_indexed_afresh(tmp_path: Path) -> None:

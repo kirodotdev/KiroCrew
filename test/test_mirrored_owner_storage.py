@@ -62,6 +62,7 @@ import sys
 from pathlib import Path
 from types import ModuleType
 
+import file_facts
 import pytest
 import source_corpus
 from mirrored_owner_probe import SENTINEL, one_reexported_pair
@@ -167,19 +168,26 @@ def _module_name(path: Path) -> str:
     return ".".join(parts)
 
 
+@file_facts.per_text
+def _text_mirrors_a_surface(text: str) -> bool:
+    try:
+        return mirrors_a_surface(ast.parse(text))
+    except SyntaxError:
+        return False
+
+
 def _mirroring_modules() -> list[tuple[str, str]]:
     """Return ``(dotted name, source text)`` for every module that mirrors a surface.
 
-    Read through ``source_corpus``, which holds one cached read of the package and
-    hands out one parsed tree at a time, so this costs no second walk of the tree and
-    retains no trees. Its ``src_root`` is also the importable package, which is what
-    keeps these names in step with the runtime half below.
+    Read through ``source_corpus``, which holds one cached read of the package, so this
+    costs no second walk of the tree. Its ``src_root`` is also the importable package,
+    which is what keeps these names in step with the runtime half below.
     """
-    rows: list[tuple[str, str]] = []
-    for path, text, tree in source_corpus.parsed_candidates(require_any=_SHAPE_NEEDLES):
-        if mirrors_a_surface(tree):
-            rows.append((_module_name(path), text))
-    return rows
+    return [
+        (_module_name(path), text)
+        for path, text in source_corpus.iter_candidate_sources(require_any=_SHAPE_NEEDLES)
+        if _text_mirrors_a_surface(text)
+    ]
 
 
 MIRRORING = _mirroring_modules()

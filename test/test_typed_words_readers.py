@@ -33,10 +33,9 @@ from __future__ import annotations
 
 import ast
 from collections import Counter
-from pathlib import Path
 from typing import NamedTuple
 
-SRC = Path(__file__).resolve().parent.parent / "src"
+import source_corpus
 
 SIGNALS = frozenset(
     {
@@ -432,11 +431,9 @@ def readers_in(source: str, label: str) -> dict[str, tuple[dict[str, int], int]]
 
 def _src_readers() -> dict[str, tuple[dict[str, int], int]]:
     found: dict[str, tuple[dict[str, int], int]] = {}
-    root = SRC.parent
-    for path in sorted(SRC.rglob("*.py")):
-        source = path.read_text(encoding="utf-8")
-        if not any(name in source for name in (*SIGNALS, SEGMENT_SIGNAL)):
-            continue
+    root = source_corpus.repo_root()
+    words = [*sorted(SIGNALS), SEGMENT_SIGNAL]
+    for path, source in source_corpus.texts_with(words, under="src"):
         found.update(readers_in(source, path.relative_to(root).as_posix()))
     return found
 

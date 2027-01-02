@@ -35,6 +35,7 @@ import typing
 from pathlib import Path
 from types import ModuleType
 
+import file_facts
 import pytest
 from redaction_structured_cases import github_classic
 
@@ -1540,6 +1541,7 @@ _FACADE_PATCHES_FOR_CONSUMERS = {
 }
 
 
+@file_facts.per_text
 def _facade_patch_targets(source: str) -> set[str]:
     """Names a test patches on ``kiro_crew.autonudge`` (setattr, mock.patch, patch.object)."""
     try:

@@ -48,7 +48,6 @@ SHARED_FACADE_CHECKS = ("known_seams", "corpus_gate")
 FACADE = "kiro_crew.acp.transport_errors"
 #: The owners, lowest layer first: the classification reads the model patterns.
 OWNERS = ("kiro_crew.acp.transport_errors_model", "kiro_crew.acp.transport_errors_classification")
-_THIS_FILE = Path(__file__).resolve()
 
 #: Names the test trees are known to patch through the facade, one from each kind of seam
 #: it has: the retry verdict the raise path reads, the probe the formatter and the
@@ -78,24 +77,11 @@ def _family() -> list[ModuleType]:
     return [transport_errors, transport_errors_model, transport_errors_classification]
 
 
-def _test_tree_files() -> list[Path]:
-    root = source_corpus.repo_root()
-    out = []
-    for path in source_corpus.repo_files_named(".py"):
-        rel = path.relative_to(root).as_posix()
-        if rel == "conftest.py" or rel.startswith("test/") or "/tests/" in rel:
-            out.append(path)
-    return out
-
-
 @functools.lru_cache(maxsize=1)
 def _corpus_patched_names() -> frozenset[str]:
     """Every name the test trees patch through the facade, scanned once per worker."""
     found: set[str] = set()
-    for path in _test_tree_files():
-        text = path.read_text(encoding="utf-8", errors="replace")
-        if "transport_errors" not in text:
-            continue
+    for _, text in source_corpus.texts_with("transport_errors", under=source_corpus.TEST_TREES):
         try:
             found |= facade_mirror_scan.patched_names(text, {FACADE: FACADE}).get(FACADE, set())
         except SyntaxError:
@@ -112,12 +98,6 @@ def _raiser(label: str) -> Callable[..., object]:
         raise _Reached(label)
 
     return _stub
-
-
-def test_the_test_tree_walk_reaches_this_file() -> None:
-    walked = {path.resolve() for path in _test_tree_files()}
-    assert _THIS_FILE in walked
-    assert source_corpus.repo_root() / "test" / "test_acp_client_transient_errors.py" in walked
 
 
 def test_a_facade_patch_of_every_scanned_name_reaches_every_module_holding_it() -> None:

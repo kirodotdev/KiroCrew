@@ -38,7 +38,9 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+import file_facts
 import pytest
+import source_corpus
 from facade_mirror_scan import global_reads, patched_names
 
 from kiro_crew.knowledge import store as store_module
@@ -52,7 +54,6 @@ SHARED_BINDINGS_CHECKS = (
     "each_owner_imports_only_owners_listed_before_it",
     "the_class_only_scan_sees_each_shape",
     "each_class_an_owner_defines_carries_its_frozen_module",
-    "the_test_tree_walk_reaches_every_collected_tree",
     "leaf_test_scope_derives_this_file_as_a_corpus_gate",
 )
 
@@ -393,10 +394,7 @@ def test_no_owner_imports_the_facade_at_run_time(owner: str) -> None:
 def _owner_importers(src: Path, owners: frozenset[str]) -> list[str]:
     """Files under *src* that import one of *owners* at all, the owners and facade aside."""
     found = []
-    for path in sorted(src.rglob("*.py")):
-        text = path.read_text(encoding="utf-8", errors="replace")
-        if "store_parts" not in text:
-            continue
+    for path, text in source_corpus.texts_with("store_parts", under=src):
         module = ".".join(path.relative_to(src).with_suffix("").parts)
         if module in owners or module == _FACADE:
             continue
@@ -565,59 +563,50 @@ def test_a_module_name_an_owner_binds_is_the_same_object_on_the_facade(owner: st
 # No name a test patches through the facade is read by an owner.
 
 
-def _test_tree_files() -> list[Path]:
-    """The root conftest, ``test/``, and the test modules and conftests of the builtin apps
-    and the crew image."""
-    files = [_REPO_ROOT / "conftest.py", *sorted(_TEST_ROOT.rglob("*.py"))]
-    for tree in (("apps", "builtins"), ("crew_image",)):
-        tree_root = _REPO_ROOT.joinpath("src", "kiro_crew", *tree)
-        for path in sorted(tree_root.rglob("*.py")):
-            rel = path.relative_to(tree_root).as_posix()
-            if "/tests/" in rel or path.name.startswith("test_") or path.name == "conftest.py":
-                files.append(path)
-    return files
+@file_facts.per_text
+def _spellings_in(text: str, module: str) -> list[str]:
+    """Every module-level binding of the facade in *text*, the source of *module*. A
+    module-level ``if TYPE_CHECKING:`` import counts too, since a mirrored facade serves
+    the names it declares there at run time through a lazy owner."""
+    spellings: list[str] = []
+    nodes: list[ast.stmt] = []
+    for top in ast.parse(text).body:
+        if (
+            isinstance(top, ast.If)
+            and isinstance(top.test, ast.Name)
+            and top.test.id == "TYPE_CHECKING"
+        ):
+            nodes.extend(top.body)
+        else:
+            nodes.append(top)
+    for node in nodes:
+        if isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            for alias in node.names:
+                if f"{node.module}.{alias.name}" == _FACADE and module != _FACADE:
+                    spellings.append(f"{module}.{alias.asname or alias.name}")
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == _FACADE and alias.asname:
+                    spellings.append(f"{module}.{alias.asname}")
+    return spellings
 
 
 def _facade_spellings(src: Path) -> dict[str, str]:
     """The facade's own name, and every src module's module-level binding of it
-    (``kiro_crew.cli.knowledge_store``): a patch through either reaches the facade. A
-    module-level ``if TYPE_CHECKING:`` import counts too, since a mirrored facade serves
-    the names it declares there at run time through a lazy owner."""
+    (``kiro_crew.cli.knowledge_store``): a patch through either reaches the facade."""
     spellings = {_FACADE: _FACADE}
-    for path in sorted(src.rglob("*.py")):
-        text = path.read_text(encoding="utf-8", errors="replace")
-        if "knowledge" not in text or "store" not in text:
-            continue
+    for path, text in source_corpus.texts_with("knowledge", "store", under=src):
         module = ".".join(path.relative_to(src).with_suffix("").parts)
-        nodes: list[ast.stmt] = []
-        for top in ast.parse(text).body:
-            if (
-                isinstance(top, ast.If)
-                and isinstance(top.test, ast.Name)
-                and top.test.id == "TYPE_CHECKING"
-            ):
-                nodes.extend(top.body)
-            else:
-                nodes.append(top)
-        for node in nodes:
-            if isinstance(node, ast.ImportFrom) and node.module and not node.level:
-                for alias in node.names:
-                    if f"{node.module}.{alias.name}" == _FACADE and module != _FACADE:
-                        spellings[f"{module}.{alias.asname or alias.name}"] = _FACADE
-            elif isinstance(node, ast.Import):
-                for alias in node.names:
-                    if alias.name == _FACADE and alias.asname:
-                        spellings[f"{module}.{alias.asname}"] = _FACADE
+        spellings.update(dict.fromkeys(_spellings_in(text, module), _FACADE))
     return spellings
 
 
-def _patched_through_the_facade(files: list[Path], spellings: dict[str, str]) -> set[str]:
+def _patched_through_the_facade(
+    tree: Path | tuple[str, ...], spellings: dict[str, str]
+) -> set[str]:
     names: set[str] = set()
-    for path in files:
-        text = path.read_text(encoding="utf-8", errors="replace")
-        # Every spelling of the facade, and every alias a test binds to one, says "knowledge".
-        if "knowledge" not in text:
-            continue
+    # Every spelling of the facade, and every alias a test binds to one, says "knowledge".
+    for _, text in source_corpus.texts_with("knowledge", under=tree):
         try:
             found = patched_names(text, spellings)
         except SyntaxError:
@@ -630,7 +619,7 @@ def _patched_through_the_facade(files: list[Path], spellings: dict[str, str]) ->
 def _corpus_patched_names() -> frozenset[str]:
     """Every name the test trees patch through any spelling of the facade, read once."""
     spellings = _facade_spellings(_REPO_ROOT / "src")
-    return frozenset(_patched_through_the_facade(_test_tree_files(), spellings))
+    return frozenset(_patched_through_the_facade(source_corpus.TEST_TREES, spellings))
 
 
 def _owner_reads() -> dict[str, set[str]]:
@@ -698,7 +687,7 @@ def test_the_reach_scan_can_fail(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     spellings = {_FACADE: _FACADE, "kiro_crew.cli.knowledge_store": _FACADE}
-    patched = _patched_through_the_facade([probe], spellings)
+    patched = _patched_through_the_facade(tmp_path, spellings)
     assert patched == {"_RECLAIM_CHUNK", "_MAX_SQL_PARAMS"}
     assert _reach_gaps(patched, _owner_reads()) == [
         f"{_PACKAGE}.bundle_ownership._MAX_SQL_PARAMS",

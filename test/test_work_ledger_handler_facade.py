@@ -53,7 +53,6 @@ FACADE = "kiro_crew.dashboard.handlers.work_ledger"
 PACKAGE = "kiro_crew.dashboard.handlers"
 HANDLERS_DIR = Path(work_ledger.__file__).resolve().parent
 _SRC = Path(kiro_crew.__file__).resolve().parent
-_THIS_FILE = Path(__file__).resolve()
 
 #: The ``work_ledger_*.py`` sibling that is NOT an owner: the Crew page's masked read of
 #: the same store, which imports the facade's gates and liveness helpers by name.
@@ -108,24 +107,13 @@ def _family() -> list[ModuleType]:
     return [work_ledger, *(sys.modules[name] for name in _index().owners)]
 
 
-def _test_tree_files() -> list[Path]:
-    root = source_corpus.repo_root()
-    out = []
-    for path in source_corpus.repo_files_named(".py"):
-        rel = path.relative_to(root).as_posix()
-        if rel == "conftest.py" or rel.startswith("test/") or "/tests/" in rel:
-            out.append(path)
-    return out
-
-
 @functools.lru_cache(maxsize=1)
 def _corpus_patched_names() -> frozenset[str]:
     """Every name the test trees patch through the facade, scanned once per worker."""
     found: set[str] = set()
-    for path in _test_tree_files():
-        text = path.read_text(encoding="utf-8", errors="replace")
-        if "handlers" not in text or "work_ledger" not in text:
-            continue
+    for _, text in source_corpus.texts_with(
+        "handlers", "work_ledger", under=source_corpus.TEST_TREES
+    ):
         names = facade_mirror_scan.patched_names(text, {FACADE: FACADE})
         found |= names.get(FACADE, set())
     return frozenset(found)
@@ -401,9 +389,3 @@ def test_the_facade_runs_as_a_module(tmp_path: Path) -> None:
         **UTF8_TEXT,
     )
     assert out.returncode == 0, out.stdout + out.stderr
-
-
-def test_the_test_tree_walk_reaches_this_file() -> None:
-    walked = {path.resolve() for path in _test_tree_files()}
-    assert _THIS_FILE in walked
-    assert source_corpus.repo_root() / "test" / "test_work_ledger_tools.py" in walked

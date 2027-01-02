@@ -26,11 +26,13 @@ import os
 import re
 import sys
 import tarfile
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from types import ModuleType
 from unittest import mock
 
+import file_facts
 import pytest
 from test_snapshot import _make_snapshot, _setup_fake_kirocrew, unpinnable_argv
 
@@ -569,11 +571,13 @@ class _FacadePatches(ast.NodeVisitor):
     constants, f-strings over them and ``<alias>.__name__``. A local-name attribute resolves
     to every constant it is assigned. Covers ``unittest.mock.patch`` (``.object``,
     ``.multiple``, any alias, call or decorator) and ``monkeypatch.setattr``/``delattr``,
-    keyword forms included.
+    keyword forms included. *resolve* gives the module a dotted name stands for, if it is
+    the facade or an owner.
     """
 
-    def __init__(self, tree: ast.Module) -> None:
+    def __init__(self, tree: ast.Module, resolve: Callable[[str], str | None]) -> None:
         self.hits: list[tuple[str, int, str, str]] = []
+        self._resolve = resolve
         self._scope: list[str] = []
         self._functions: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
         self._constants = {
@@ -604,7 +608,7 @@ class _FacadePatches(ast.NodeVisitor):
                 for name, dotted in self._binds(node):
                     current = self._aliases.get(name)
                     if current is None or (
-                        _patched_module(current) is None and _patched_module(dotted) is not None
+                        self._resolve(current) is None and self._resolve(dotted) is not None
                     ):
                         if current != dotted:
                             self._aliases[name] = dotted
@@ -645,7 +649,7 @@ class _FacadePatches(ast.NodeVisitor):
 
     def _module_of(self, node: ast.AST | None) -> str | None:
         dotted = self._dotted(node) if node is not None else None
-        return _patched_module(dotted) if dotted is not None else None
+        return self._resolve(dotted) if dotted is not None else None
 
     def _text(self, node: ast.AST) -> str | None:
         """The full constant string *node* evaluates to, or ``None``."""
@@ -715,7 +719,7 @@ class _FacadePatches(ast.NodeVisitor):
         inner = value.value
         if isinstance(inner, ast.Attribute) and inner.attr == "__name__":
             dotted = self._dotted(inner.value)
-            return (_patched_module(dotted) or dotted) if dotted else None
+            return (self._resolve(dotted) or dotted) if dotted else None
         return self._text(inner)
 
     def _prefix(self, node: ast.AST) -> str:
@@ -756,12 +760,12 @@ class _FacadePatches(ast.NodeVisitor):
         full = self._text(target)
         if full is not None:
             owner, _, name = full.rpartition(".")
-            module = _patched_module(owner) if owner else None
+            module = self._resolve(owner) if owner else None
             if module is not None:
                 self._record(node, module, name)
             return
         lead = self._prefix(target)
-        for module in _PATCHABLE:
+        for module in _STEMS.values():
             if lead.startswith(module + ".") and "." not in lead[len(module) + 1 :]:
                 self._record(node, module, _DYNAMIC)
 
@@ -792,7 +796,7 @@ class _FacadePatches(ast.NodeVisitor):
         elif func in {f"{p}.multiple" for p in _PATCHERS}:
             target = args[0] if args else kw.get("target")
             text = self._text(target) if target is not None else None
-            module = self._module_of(target) or (text if text in _PATCHABLE else None)
+            module = self._module_of(target) or (text if text in _STEMS.values() else None)
             if module is not None:
                 for keyword in node.keywords:
                     if keyword.arg is None:
@@ -827,6 +831,32 @@ def _wrong_target(hits: list[tuple[str, int, str, str]]) -> list[tuple[str, int,
         for hit in hits
         if hit[3] == _DYNAMIC or hit[3] in (direct if hit[2] == _FACADE else LATE_BOUND)
     ]
+
+
+_WORD = r"snapshot(?:_(?:archive|build|components|merge|merge_driver|restore))?\b"
+_MENTIONS = re.compile(
+    rf"kiro_crew\.{_WORD}|\.{_WORD}|\bimport\s+[^\n(]*\b{_WORD}|\bimport\s*\([^)]*\b{_WORD}"
+)
+
+
+@file_facts.per_text
+def _patches_by_name(text: str) -> tuple[list[tuple[str, int, str, str]], set[str]]:
+    """The patches in *text* if each dotted name that ends like the facade or an owner is
+    that module, and the names for which only :func:`_patched_module` can tell."""
+    assumed: set[str] = set()
+
+    def resolve(dotted: str) -> str | None:
+        module = _STEMS.get(dotted.rpartition(".")[2])
+        if module not in (None, dotted):
+            assumed.add(dotted)
+        return module
+
+    if not _MENTIONS.search(text):
+        return [], assumed
+    try:
+        return _FacadePatches(ast.parse(text), resolve).hits, assumed
+    except SyntaxError:  # pragma: no cover - a fixture that is not Python source
+        return [], assumed
 
 
 def _scanned_files() -> list[Path]:
@@ -867,24 +897,15 @@ def test_no_patch_targets_a_module_whose_call_sites_do_not_read_it() -> None:
     patch of a ``LATE_BOUND`` name. Unresolvable names are allowed only at the sites in
     ``_DYNAMIC_FACADE_PATCHES`` and ``_PREMISE_PATCHES``, which must match the scan exactly.
     """
-    word = r"snapshot(?:_(?:archive|build|components|merge|merge_driver|restore))?\b"
-    mentions = re.compile(
-        rf"kiro_crew\.{word}|\.{word}|\bimport\s+[^\n(]*\b{word}|\bimport\s*\([^)]*\b{word}"
-    )
     found: list[tuple[str, str, int, str, str]] = []
     for path in _scanned_files():
         text = path.read_text(encoding="utf-8", errors="replace")
-        if not mentions.search(text):
+        if "snapshot" not in text:
             continue
-        try:
-            tree = ast.parse(text, filename=str(path))
-        except SyntaxError:  # pragma: no cover - a fixture that is not Python source
-            continue
-        rel = path.relative_to(_REPO_ROOT).as_posix()
-        found += [
-            (rel, fn, line, module, name)
-            for fn, line, module, name in _wrong_target(_FacadePatches(tree).hits)
-        ]
+        hits, assumed = _patches_by_name(text)
+        if any(_patched_module(dotted) is None for dotted in assumed):
+            hits = _FacadePatches(ast.parse(text), _patched_module).hits
+        found += [(path.relative_to(_REPO_ROOT).as_posix(), *hit) for hit in _wrong_target(hits)]
     assert {(rel, fn, module, name) for rel, fn, _line, module, name in found} == {
         (rel, fn, _FACADE, _DYNAMIC) for rel, fn in _DYNAMIC_FACADE_PATCHES
     } | _PREMISE_PATCHES, found
@@ -992,7 +1013,7 @@ _ALIAS = "from kiro_crew import snapshot as snap\nfrom unittest import mock\n"
     ],
 )
 def test_the_patch_scan_flags_a_patch_no_call_site_sees(source: str, flagged: list[str]) -> None:
-    hits = _wrong_target(_FacadePatches(ast.parse(source)).hits)
+    hits = _wrong_target(_FacadePatches(ast.parse(source), _patched_module).hits)
     assert [name for _fn, _line, _module, name in hits] == flagged
 
 
@@ -1005,7 +1026,7 @@ def test_the_patch_scan_follows_the_facade_as_another_modules_attribute(monkeypa
         "import snapshot_holder_stand_in as bk\n"
         'monkeypatch.setattr(bk.snapshot, "safe_tree_root", None)\n'
     )
-    hits = _wrong_target(_FacadePatches(ast.parse(source)).hits)
+    hits = _wrong_target(_FacadePatches(ast.parse(source), _patched_module).hits)
     assert [name for _fn, _line, _module, name in hits] == ["safe_tree_root"]
 
 
@@ -1028,4 +1049,4 @@ def test_the_patch_scan_follows_the_facade_as_another_modules_attribute(monkeypa
     ],
 )
 def test_the_patch_scan_leaves_a_patch_that_reaches_its_call_site(source: str) -> None:
-    assert _wrong_target(_FacadePatches(ast.parse(source)).hits) == []
+    assert _wrong_target(_FacadePatches(ast.parse(source), _patched_module).hits) == []

@@ -9,7 +9,6 @@ hop's refusals live in ``test_session_transfer.py``; the receiving side's body l
 ``test_session_transfer_import_body.py``.
 """
 
-# guard-tier: not a member -- its only module-path read was a copy's source; iterdir walks a temp dir
 from __future__ import annotations
 
 import asyncio

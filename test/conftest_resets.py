@@ -222,15 +222,13 @@ def _release_source_corpus_after_module():
     for the rest of the xdist worker, and a module that plants a file under
     ``src/`` to prove its ratchet still fails needs the next module to re-walk.
     Module scope keeps the sharing the ratchets rely on while bounding the
-    retention to the module that needed it. Import is deferred and tolerant so a
-    module that never touches the corpus pays nothing.
+    retention to the module that needed it. A module that never touches the corpus
+    pays nothing. ``test/file_facts.py`` writes and drops its answers at the same point.
     """
     yield
-    try:
-        from source_corpus import _clear_caches
-    except ImportError:  # pragma: no cover - a partial checkout without the helper
-        return
-    _clear_caches()
+    for name, release in (("file_facts", "save"), ("source_corpus", "_clear_caches")):
+        if name in sys.modules:
+            getattr(sys.modules[name], release)()
 
 
 @pytest.fixture(autouse=True)

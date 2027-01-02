@@ -17,6 +17,7 @@ import re
 from pathlib import Path
 
 import pytest
+import source_corpus
 from chat_test_helpers import _make_state
 
 from kiro_crew.dashboard.chat_tags import validate_folder_tag_ids
@@ -119,7 +120,7 @@ def test_no_prune_site_reads_the_vocabulary_authority_flag_itself():
     allowed = {"dashboard/tag_vocabulary_read.py", "dashboard/chat_tags_policy.py"}
     readers = sorted(
         path.relative_to(src).as_posix()
-        for path in src.rglob("*.py")
-        if read.search(path.read_text(encoding="utf-8"))
+        for path, text in source_corpus.texts_with("_tags_authoritative")
+        if read.search(text)
     )
     assert [p for p in readers if p not in allowed] == []

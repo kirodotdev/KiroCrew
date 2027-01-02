@@ -24,13 +24,15 @@ import types
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import file_facts
 import pytest
 import source_corpus
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_state
 from facade_borrow_helpers import borrowed_owners, imported_owners
-from source_corpus import repo_files_named, repo_root
+from facade_mirror_scan import words_naming, words_reaching
+from source_corpus import TEST_TREES, texts_with
 
 import kiro_crew.dashboard.chat_handlers as ch
 from kiro_crew._facade_compose import compose as facade_compose
@@ -1043,12 +1045,8 @@ def test_nothing_but_the_facade_imports_an_owner() -> None:
     production module reaches past it. The one second namespace runs copies of owner
     functions before the facade is loaded, and imports the owners it borrows and no other."""
     importers = {}
-    for path in sorted((_SRC / "kiro_crew").rglob("*.py")):
-        resolved = path.resolve()
-        if _OWNER_DIR in resolved.parents or resolved == _FACADE_PATH or "_vendor" in path.parts:
-            continue
-        text = path.read_text(encoding="utf-8")
-        if "chat_api" not in text:
+    for path, text in texts_with(*words_reaching(_OWNER_PACKAGE), under=_SRC / "kiro_crew"):
+        if _OWNER_DIR in path.parents or path == _FACADE_PATH or "_vendor" in path.parts:
             continue
         targets = _import_targets(ast.parse(text), _package_of(path))
         if owners := imported_owners(targets, _OWNER_PACKAGE):
@@ -1228,11 +1226,10 @@ def _resolve_target(node: ast.AST, params: dict[str, set[str]]) -> set[str] | No
     return set()
 
 
+@file_facts.per_text
 def _patched_names_in(text: str) -> set[str]:
     """First-level names one test source rebinds on the facade; ``<dynamic>`` for
     a spelling the scan cannot resolve, which fails the reach test closed."""
-    if "chat_handlers" not in text:
-        return set()
     tree = ast.parse(text)
     aliases = _facade_aliases(tree)
     found: set[str] = set()
@@ -1278,14 +1275,11 @@ def _patched_names_in(text: str) -> set[str]:
 
 @source_corpus.untraced()
 def _facade_patched_names() -> set[str]:
-    root = repo_root()
     here = Path(__file__).resolve()
     found: set[str] = set()
-    for path in repo_files_named(".py"):
-        parts = path.relative_to(root).parts
-        in_tests = parts[0] == "test" or (parts[0] == "src" and "tests" in parts)
-        if in_tests and path.resolve() != here:
-            found |= _patched_names_in(path.read_text(encoding="utf-8", errors="replace"))
+    for path, text in texts_with(*words_naming(_FACADE), under=TEST_TREES):
+        if path != here:
+            found |= _patched_names_in(text)
     return found
 
 

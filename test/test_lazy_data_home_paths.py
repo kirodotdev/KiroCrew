@@ -41,6 +41,7 @@ from functools import lru_cache
 from pathlib import Path
 from unittest.mock import patch
 
+import file_facts
 import pytest
 import source_corpus
 
@@ -146,6 +147,27 @@ def _iter_source(src: Path, require_substring: str | None = None) -> Iterator[tu
         yield py, text
 
 
+@file_facts.per_text
+def _path_function_calls(text: str) -> dict[str, set[str]]:
+    """What each Path-returning function of a module calls."""
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return {}
+    calls: dict[str, set[str]] = {}
+    for node in source_corpus.iter_statements(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if node.name.startswith("__") or node.returns is None:
+            continue
+        if "Path" not in ast.unparse(node.returns):
+            continue
+        called = _called_names(node)
+        if called:
+            calls.setdefault(node.name, set()).update(called)
+    return calls
+
+
 @lru_cache(maxsize=None)
 def _transitive_path_factories_for(src: Path, paths_module: Path) -> frozenset[str]:
     """Cached by the actual (src, paths_module) pair, for the same monkeypatch
@@ -161,24 +183,9 @@ def _transitive_path_factories_for(src: Path, paths_module: Path) -> frozenset[s
     # raw text, so a file without it is never a Path-returning-function source.
     candidates: dict[str, set[str]] = {}  # name -> called names
     for _py, text in _iter_source(src, require_substring="Path"):
-        try:
-            tree = ast.parse(text)
-        except SyntaxError:
-            continue
-        for node in source_corpus.iter_statements(tree):
-            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                continue
-            if node.name.startswith("__") or node.returns is None:
-                continue
-            if "Path" not in ast.unparse(node.returns):
-                continue
-            called = _called_names(node)
-            if called:
-                # Merge: same-named functions across files union their callees.
-                if node.name in candidates:
-                    candidates[node.name] |= called
-                else:
-                    candidates[node.name] = called
+        # Merge: same-named functions across files union their callees.
+        for name, called in _path_function_calls(text).items():
+            candidates.setdefault(name, set()).update(called)
 
     # Fixed-point: expand the set until stable.
     forbidden = set(roots)
@@ -203,6 +210,35 @@ def _called_names(node: ast.AST) -> set[str]:
             if name:
                 out.add(name)
     return out
+
+
+@file_facts.per_text
+def _import_time_calls(text: str) -> list[tuple[int, str, str, set[str]]]:
+    """``(line, kind, target, called names)`` of each value a module computes at import."""
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:  # pragma: no cover - syntax is enforced elsewhere
+        return []
+    found: list[tuple[int, str, str, set[str]]] = []
+    # The module, its classes and its functions are the only nodes read below.
+    for node in (tree, *source_corpus.iter_statements(tree)):
+        # module-level and class-body assignments
+        if isinstance(node, (ast.Module, ast.ClassDef)):
+            kind = "module" if isinstance(node, ast.Module) else "class-body"
+            for stmt in node.body:
+                if not isinstance(stmt, (ast.Assign, ast.AnnAssign)) or stmt.value is None:
+                    continue
+                targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+                names = ",".join(getattr(t, "id", "?") for t in targets)
+                found.append((stmt.lineno, kind, names, _called_names(stmt.value)))
+        # function default arguments (evaluated once, at def time)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for d in (*node.args.defaults, *node.args.kw_defaults):
+                if d is not None:
+                    found.append(
+                        (d.lineno, "def-default", f"{node.name}() default", _called_names(d))
+                    )
+    return [row for row in found if row[3]]
 
 
 def _frozen_path_constants() -> tuple[str, ...]:
@@ -237,43 +273,12 @@ def _frozen_path_constants_for(src: Path, paths_module: Path) -> tuple[str, ...]
         # path before monkeypatching.
         if "tests" in py.parts:
             continue
-        try:
-            tree = ast.parse(text)
-        except SyntaxError:  # pragma: no cover - syntax is enforced elsewhere
-            continue
-        rel = py.relative_to(src)
-
-        def _record(node: ast.AST, targets: list[str], used: set[str], kind: str) -> None:
-            offenders.append(
-                f"{rel}:{node.lineno}  [{kind}] {','.join(targets)} " f"= ...{sorted(used)[0]}()"
-            )
-
-        # The module, its classes and its functions are the only nodes read below.
-        for node in (tree, *source_corpus.iter_statements(tree)):
-            # module-level and class-body assignments
-            if isinstance(node, (ast.Module, ast.ClassDef)):
-                kind = "module" if isinstance(node, ast.Module) else "class-body"
-                for stmt in node.body:
-                    if not isinstance(stmt, (ast.Assign, ast.AnnAssign)):
-                        continue
-                    if stmt.value is None:
-                        continue
-                    used = _called_names(stmt.value) & factories
-                    if not used:
-                        continue
-                    if isinstance(stmt, ast.Assign):
-                        targets = [getattr(t, "id", "?") for t in stmt.targets]
-                    else:
-                        targets = [getattr(stmt.target, "id", "?")]
-                    _record(stmt, targets, used, kind)
-            # function default arguments (evaluated once, at def time)
-            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                defaults = [d for d in node.args.defaults if d is not None]
-                defaults += [d for d in node.args.kw_defaults if d is not None]
-                for d in defaults:
-                    used = _called_names(d) & factories
-                    if used:
-                        _record(d, [f"{node.name}() default"], used, "def-default")
+        for line, kind, target, called in _import_time_calls(text):
+            used = called & factories
+            if used:
+                offenders.append(
+                    f"{py.relative_to(src)}:{line}  [{kind}] {target} = ...{sorted(used)[0]}()"
+                )
     return tuple(offenders)
 
 

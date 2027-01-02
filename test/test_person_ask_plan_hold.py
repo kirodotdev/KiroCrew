@@ -15,19 +15,17 @@ from __future__ import annotations
 
 import ast
 import functools
-import re
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import source_corpus
 
-import kiro_crew
 from kiro_crew import person_ask, web_ask_rule
 from kiro_crew.acp.types import EVENT_PERMISSION_REQUEST, AcpEvent
 from kiro_crew.aws_vend import hold as aws_hold
 from kiro_crew.security import soft_confirm
 
-_SRC = Path(kiro_crew.__file__).parent
 _TESTS = Path(__file__).parent
 
 #: Every approval ladder that asks ``person_ask`` for all its sources, with the tests
@@ -114,10 +112,6 @@ def _plan() -> AcpEvent:
     )
 
 
-#: A file that names none of these reads no hold, so only the rest are parsed.
-_CANDIDATE = re.compile(r"\b(" + "|".join(sorted(set().union(*_HOLD_NAMES.values()))) + r")\b")
-
-
 def _reads(source: str) -> set[tuple[str, str]]:
     """The (defining module, name) pairs of every hold *source* reads."""
     found: set[tuple[str, str]] = set()
@@ -138,12 +132,9 @@ def _reads(source: str) -> set[tuple[str, str]]:
 @functools.cache
 def _ladder_reads() -> dict[str, set[tuple[str, str]]]:
     out: dict[str, set[tuple[str, str]]] = {}
-    for path in sorted(_SRC.rglob("*.py")):
-        rel = path.relative_to(_SRC).as_posix()
+    for path, source in source_corpus.texts_with(sorted(set().union(*_HOLD_NAMES.values()))):
+        rel = path.relative_to(source_corpus.src_root()).as_posix()
         if rel in _DEFINERS:
-            continue
-        source = path.read_text(encoding="utf-8")
-        if not _CANDIDATE.search(source):
             continue
         reads = _reads(source)
         if reads:

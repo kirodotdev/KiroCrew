@@ -44,6 +44,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
+import file_facts
 import pytest
 import source_corpus
 from slot_ownership_checkpoint_helpers import (  # noqa: F401 -- fixtures are requested by name
@@ -775,6 +776,33 @@ def _echoes(slack: _SlackRecorder) -> list[str]:
     return [text for _, text in slack.posts() if text.startswith("> *Sent from Kiro Crew:*")]
 
 
+@file_facts.per_text
+def _system_origins(source: str) -> list[tuple[int, dict[str, Any]]]:
+    """``(line, origin)`` of each ``_run_chat(...)`` call that stamps a system origin."""
+    sites: list[tuple[int, dict[str, Any]]] = []
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.Call):
+            continue
+        fn = node.func
+        name = fn.id if isinstance(fn, ast.Name) else getattr(fn, "attr", "")
+        if name != "_run_chat":
+            continue
+        origin = {
+            kw.arg: kw.value.value
+            for kw in node.keywords
+            if kw.arg in _ORIGIN_KWARGS and isinstance(kw.value, ast.Constant)
+        }
+        system = (
+            origin.get("_directive_user_origin") is False
+            or origin.get("_directive_channel_origin") is True
+            or origin.get("_directive_self_wake") is True
+            or origin.get("_turn_actor") not in (None, "", "user")
+        )
+        if system:
+            sites.append((node.lineno, origin))
+    return sites
+
+
 def _system_dispatch_sites() -> list[tuple[str, dict[str, Any]]]:
     """Every ``_run_chat(...)`` call in the product that stamps a system origin.
 
@@ -787,32 +815,10 @@ def _system_dispatch_sites() -> list[tuple[str, dict[str, Any]]]:
     root = source_corpus.src_root()
     # This runs at collection on every worker, so it parses only the files that
     # spell ``_run_chat``: a call to it cannot exist anywhere else.
-    for path, _text, tree in source_corpus.parsed_candidates(
-        require_all=("_run_chat",), skip_syntax_errors=False
-    ):
-        if "/tests/" in path.as_posix():
-            continue
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            fn = node.func
-            name = fn.id if isinstance(fn, ast.Name) else getattr(fn, "attr", "")
-            if name != "_run_chat":
-                continue
-            origin = {
-                kw.arg: kw.value.value
-                for kw in node.keywords
-                if kw.arg in _ORIGIN_KWARGS and isinstance(kw.value, ast.Constant)
-            }
-            system = (
-                origin.get("_directive_user_origin") is False
-                or origin.get("_directive_channel_origin") is True
-                or origin.get("_directive_self_wake") is True
-                or origin.get("_turn_actor") not in (None, "", "user")
-            )
-            if system:
-                rel = path.relative_to(root).as_posix()
-                sites.append((f"{rel}:{node.lineno}", origin))
+    for path, source in source_corpus.iter_candidate_sources(require_all=("_run_chat",)):
+        if "/tests/" not in path.as_posix():
+            rel = path.relative_to(root).as_posix()
+            sites.extend((f"{rel}:{line}", origin) for line, origin in _system_origins(source))
     return sites
 
 

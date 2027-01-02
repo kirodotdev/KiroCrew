@@ -12,10 +12,10 @@ or a call to a one-line helper that returns such a test.
 from __future__ import annotations
 
 import ast
-from pathlib import Path
-from typing import Dict, FrozenSet, Iterator, Mapping, Optional, Tuple
+from typing import Dict, FrozenSet, Iterable, Iterator, Mapping, Optional, Tuple
 
 import pytest
+import source_corpus
 
 from kiro_crew.agent_sdk.backend_cards import (
     ADVERTISED_FIELD_BY_LINE,
@@ -23,7 +23,6 @@ from kiro_crew.agent_sdk.backend_cards import (
     USER_FACING_LINES,
 )
 
-SRC = Path(__file__).resolve().parents[1] / "src" / "kiro_crew"
 SPECS = {spec.id: spec for spec in USER_FACING_LINES + DETAIL_LINES}
 
 #: Handshake fields with no card line, and the sets that decide them in their place.
@@ -229,12 +228,19 @@ def _is_set_home(rel: str) -> bool:
     return rel.startswith("agent_sdk/backends") or rel == "agent_sdk/backend_cards.py"
 
 
+def _naming(names: Iterable[str]) -> Dict[str, str]:
+    """``{file: text}`` of the package's files that hold one of *names*."""
+    package = source_corpus.src_root()
+    found = source_corpus.texts_with(sorted(names))
+    return {path.relative_to(package).as_posix(): text for path, text in found}
+
+
 def _set_gates() -> Dict[Tuple[str, str], int]:
-    sources = {
-        p.relative_to(SRC).as_posix(): p.read_text(encoding="utf-8")
-        for p in sorted(SRC.rglob("*.py"))
-    }
-    return _count(sources, skip=_is_set_home)
+    # A helper stands in a file that names a set; its callers need not.
+    watched = _watched_sets()
+    sources = _naming(watched)
+    helpers = _helpers({rel: ast.parse(text) for rel, text in sources.items()}, watched)
+    return _count({**sources, **_naming(helpers)}, skip=_is_set_home)
 
 
 def test_every_registered_line_is_a_card_line_with_a_field() -> None:

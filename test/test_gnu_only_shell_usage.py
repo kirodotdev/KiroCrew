@@ -34,9 +34,10 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import file_facts
 import pytest
 import source_corpus
-import yaml
+from yaml_helpers import FAST_SAFE_LOADER, load_with
 
 ROOT = source_corpus.repo_root()
 SELF = Path(__file__).resolve()
@@ -114,25 +115,42 @@ def _rel(path: Path) -> str:
     return path.resolve().relative_to(ROOT).as_posix()
 
 
-def _workflow_steps() -> dict[str, list[tuple[str, set[str]]]]:
-    """workflow file name -> [(step name, rules its `run:` matches)], GNU steps only."""
-    out: dict[str, list[tuple[str, set[str]]]] = {}
-    for path in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
-        doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+#: (workflow file name, step name, rules the step's `run:` matches)
+_Steps = tuple[tuple[str, str, frozenset[str]], ...]
+#: (script file name, rules it matches)
+_Scripts = tuple[tuple[str, frozenset[str]], ...]
+
+
+#: :data:`RULES` for a whole text instead of one line.
+_IN_A_FILE = [re.compile(rx.pattern, re.M) for rx in RULES.values()]
+
+#: The tools of :data:`RULES`. ``run: >-`` may break a command over lines anywhere, so a
+#: workflow is asked for by the tool alone.
+_TOOLS = source_corpus.whole(*(rule.rpartition("-")[0] for rule in RULES))
+
+#: The tools of :data:`ARGV` as the first item of a list. Found far sooner than the lists.
+_ARGV_TOOLS = [f"{quote}{rule.rpartition('-')[0]}{quote}" for rule in ARGV for quote in "\"'"]
+
+
+def _workflow_steps(under: str | Path = ".github/workflows") -> _Steps:
+    """The steps that use a GNU form."""
+    out = []
+    for path, text in source_corpus.texts_with(_TOOLS, under=under, suffix=".yml"):
+        doc = load_with(FAST_SAFE_LOADER, text) or {}
         for job in (doc.get("jobs") or {}).values():
             for step in (job or {}).get("steps") or []:
                 name, run = step.get("name"), step.get("run")
                 if isinstance(name, str) and isinstance(run, str):
                     rules = rules_in(run)
                     if rules:
-                        out.setdefault(path.name, []).append((name, rules))
-    return out
+                        out.append((path.name, name, frozenset(rules)))
+    return tuple(out)
 
 
-def _runner_scripts() -> dict[str, set[str]]:
-    scripts = sorted((ROOT / ".github" / "scripts").glob("*.sh"))
-    found = {p.name: rules_in(p.read_text(encoding="utf-8")) for p in scripts}
-    return {name: rules for name, rules in found.items() if rules}
+def _runner_scripts() -> _Scripts:
+    scripts = source_corpus.texts_with(_IN_A_FILE, under=".github/scripts", suffix=".sh")
+    found = [(path.name, frozenset(rules_in(text))) for path, text in scripts]
+    return tuple((name, rules) for name, rules in found if rules)
 
 
 # shortcut: a test that reaches bash only through a helper (`_bash()`) is not seen;
@@ -141,22 +159,16 @@ def _runner_scripts() -> dict[str, set[str]]:
 _RUNS_BASH = re.compile(r"""["']bash["']|which\(\s*["']bash["']""")
 
 
-def unprobed_in_test(
-    text: str,
-    steps: dict[str, list[tuple[str, set[str]]]],
-    scripts: dict[str, set[str]],
-) -> dict[str, set[str]]:
+@file_facts.per_text
+def unprobed_in_test(text: str, steps: _Steps, scripts: _Scripts) -> dict[str, set[str]]:
     """rule -> where the test reaches it, for each rule the test has no shim for."""
     needed: dict[str, set[str]] = {}
     if "subprocess" in text and _RUNS_BASH.search(text):
-        for workflow, named in steps.items():
-            if workflow not in text:
-                continue
-            for step, rules in named:
-                if f'"{step}"' in text or f"'{step}'" in text:
-                    for rule in rules:
-                        needed.setdefault(rule, set()).add(f"{workflow}: {step}")
-        for script, rules in scripts.items():
+        for workflow, step, rules in steps:
+            if workflow in text and (f'"{step}"' in text or f"'{step}'" in text):
+                for rule in rules:
+                    needed.setdefault(rule, set()).add(f"{workflow}: {step}")
+        for script, rules in scripts:
             if script in text:
                 for rule in rules:
                     needed.setdefault(rule, set()).add(script)
@@ -170,11 +182,11 @@ def unprobed_in_test(
 
 def _shell_script_hits() -> dict[tuple[str, str], str]:
     hits: dict[tuple[str, str], str] = {}
-    for path in source_corpus.repo_files_named(".sh"):
+    for path, text in source_corpus.texts_with(_IN_A_FILE, under=".", suffix=".sh"):
         rel = _rel(path)
         if rel.startswith(".github/"):
             continue
-        for rule in rules_in(path.read_text(encoding="utf-8", errors="replace")):
+        for rule in rules_in(text):
             hits[(rel, rule)] = "a shell script that runs on macOS"
     return hits
 
@@ -182,13 +194,18 @@ def _shell_script_hits() -> dict[tuple[str, str], str]:
 def _test_hits() -> dict[tuple[str, str], str]:
     steps, scripts = _workflow_steps(), _runner_scripts()
     hits: dict[tuple[str, str], str] = {}
-    for path in source_corpus.repo_files_named(".py"):
-        rel = _rel(path)
-        if not rel.startswith("test/") or path.resolve() == SELF:
+    named = sorted({name for name, *_ in (*steps, *scripts)})
+    tests = {
+        **dict(
+            source_corpus.texts_with("subprocess", _RUNS_BASH, named + _IN_A_FILE, under="test")
+        ),
+        **dict(source_corpus.texts_with(_ARGV_TOOLS, list(ARGV.values()), under="test")),
+    }
+    for path, text in tests.items():
+        if path == SELF:
             continue
-        text = path.read_text(encoding="utf-8", errors="replace")
         for rule, where in unprobed_in_test(text, steps, scripts).items():
-            hits[(rel, rule)] = ", ".join(sorted(where))
+            hits[(_rel(path), rule)] = ", ".join(sorted(where))
     return hits
 
 
@@ -264,11 +281,18 @@ def test_portable_forms_are_not_flagged(line: str) -> None:
     assert rules_in(line) == set()
 
 
+def test_a_command_a_workflow_breaks_over_lines_is_seen(tmp_path: Path) -> None:
+    folded = "jobs:\n  a:\n    steps:\n      - name: Report\n        run: >-\n"
+    folded += "          find . -type f\n          -printf %p\n"
+    (tmp_path / "w.yml").write_text(folded, encoding="utf-8")
+    assert _workflow_steps(tmp_path) == (("w.yml", "Report", frozenset({"find-printf"})),)
+
+
 def test_a_test_that_runs_a_named_gnu_step_needs_its_probe() -> None:
-    steps = {"w.yml": [("Deliver report", {"date-d"})]}
+    steps = (("w.yml", "Deliver report", frozenset({"date-d"})),)
     runs = 'import subprocess\nWF = "w.yml"\nstep = steps["Deliver report"]\nsubprocess.run(["bash", "-c", step])\n'
-    assert unprobed_in_test(runs, steps, {}) == {"date-d": {"w.yml: Deliver report"}}
+    assert unprobed_in_test(runs, steps, ()) == {"date-d": {"w.yml: Deliver report"}}
     probed = runs + "if not _has_gnu_date(): pass\n"
-    assert unprobed_in_test(probed, steps, {}) == {}
+    assert unprobed_in_test(probed, steps, ()) == {}
     reads_only = 'WF = "w.yml"\nstep = steps["Deliver report"]\n'
-    assert unprobed_in_test(reads_only, steps, {}) == {}
+    assert unprobed_in_test(reads_only, steps, ()) == {}

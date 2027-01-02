@@ -37,7 +37,10 @@ import functools
 import re
 import sys
 from collections import Counter
+from collections.abc import Iterator
 from pathlib import Path
+
+import source_corpus
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_ROOT = REPO_ROOT / "src" / "kiro_crew"
@@ -56,7 +59,16 @@ _OK = re.compile(r"#\s*owner-only-ok:\s*(?P<reason>\S.*?)\s*$")
 MIN_REASON_CHARS = 10
 _APPEND_OR_WRITE = re.compile(r"^[aw]\+?b?$|^[aw]b\+$")
 _LOCKISH = re.compile(r"lock", re.IGNORECASE)
-_TRIGGERS = (".touch(", "open(", "mkdir(", "open_create_or_existing(")
+#: What a file must spell to hold one of the shapes above, as ``texts_with`` takes it.
+_SPELLED = (
+    (source_corpus.called("touch"),),
+    ("mkdir", "parents", "mode"),
+    (
+        source_corpus.called("open", "open_create_or_existing"),
+        _LOCKISH,
+        re.compile(r"[\"'](?:[aw]\+?b?|[aw]b\+)[\"']|0[oO]_?0*644|420|0[xX]_?0*1[aA]4"),
+    ),
+)
 
 
 def _kw(call: ast.Call, name: str) -> ast.expr | None:
@@ -131,8 +143,6 @@ def _excused(lines: list[str], call: ast.Call) -> bool:
 
 def sites_in(source: str) -> list[tuple[int, str]]:
     """``(line, kind)`` for every counted site in one file's source."""
-    if not any(t in source for t in _TRIGGERS):
-        return []
     try:
         tree = ast.parse(source)
     except SyntaxError:
@@ -147,22 +157,19 @@ def sites_in(source: str) -> list[tuple[int, str]]:
     return sorted(out)
 
 
-def _scanned(root: Path) -> list[Path]:
-    return sorted(
-        p for p in root.rglob("*.py") if "tests" not in p.relative_to(root).parts and p.is_file()
-    )
+def _candidates(root: Path) -> Iterator[tuple[str, str]]:
+    """``(path under *root*, text)`` of each file outside ``tests`` that can hold a site."""
+    seen: set[Path] = set()
+    for words in _SPELLED:
+        for path, text in source_corpus.texts_with(*words, under=root):
+            rel = path.relative_to(root)
+            if rel not in seen and "tests" not in rel.parts:
+                seen.add(rel)
+                yield rel.as_posix(), text
 
 
 def scan(root: Path = SRC_ROOT) -> dict[str, list[tuple[int, str]]]:
-    out: dict[str, list[tuple[int, str]]] = {}
-    for path in _scanned(root):
-        try:
-            found = sites_in(path.read_text(encoding="utf-8"))
-        except UnicodeDecodeError:
-            continue
-        if found:
-            out[path.relative_to(root).as_posix()] = found
-    return out
+    return {rel: found for rel, text in _candidates(root) if (found := sites_in(text))}
 
 
 @functools.lru_cache(maxsize=1)

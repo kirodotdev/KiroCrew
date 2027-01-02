@@ -166,9 +166,10 @@ jobs:
         shell: /usr/local/bin/ci-shell {0}
         env:
           PYTHONPATH: ${{ github.workspace }}
-        # Same selection and worker sizing as ci.yml's Backend Tests, without
-        # coverage: one worker per 3 GiB after 2 GiB for the host, capped at
-        # the core count.
+        # Same selection as ci.yml's Backend Tests, without coverage, on
+        # pytest-xdist: one worker per 3 GiB after 2 GiB for the host, capped at
+        # the core count. That is 4 on the 15,738 MiB fleet runner; with 5 one
+        # shard peaked at 15,219 MiB and the host stalled or killed a worker.
         #
         # The ignored warning is the one pytest-asyncio 0.21.2 itself raises
         # while it collects; the same warning from any other module stays

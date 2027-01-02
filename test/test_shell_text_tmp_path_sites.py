@@ -29,8 +29,8 @@ A temp path is an expression built from ``tmp_path``, ``tmpdir``, ``tmp_path_fac
 ``tempfile``, or from a name, ``self`` attribute or parameter bound to one in the same
 module: a parameter counts when a call in the module passes it a temp path, or when it
 names a fixture of the module that returns one. A quoting call ends the trail. Only
-modules that spell one of those names are read: a module that names none cannot hold a
-temp path this scan could trace.
+modules that spell one of those names and one of the shell texts are read: no other can
+hold a site.
 
 The scan cannot see shell text a test loads from a file and edits with ``.replace()``,
 text joined with ``+``, a command line handed to a product parser that never runs it, or
@@ -45,13 +45,14 @@ import re
 from collections.abc import Iterator
 from pathlib import Path
 
+import file_facts
 import pytest
 import source_corpus
 
 pytestmark = pytest.mark.xdist_group(name="tree_scan_test_shell_text_tmp_path_sites")
 
-#: The tree scan parses every test module that names a temp path, about 45 s of CPU
-#: alone on a loaded host, so it gets more than eight times that (testing-conventions.md).
+#: The tree scan searches every test module and parses each that can hold a site, about
+#: 22 s of CPU alone, so it gets more than eight times that (testing-conventions.md).
 _SCAN_TIMEOUT_SECS = 400
 
 #: A module must spell one of these to hold a temp path. They are names, never values.
@@ -90,6 +91,28 @@ _GIT_SHELL_KEYS = frozenset(
     }
 )
 _CONFIG_LINE = re.compile(r"(?:^|\n)[ \t]*([A-Za-z]+)[ \t]*=[ \t]*$")
+
+_KEY = f"(?i:{'|'.join(sorted(_GIT_SHELL_KEYS))})"
+#: How a module's source spells each shell text above. The lookbehinds stand in for a
+#: ``\b`` in front: a pattern that starts with a literal is searched ten times as fast.
+_SHELL_TEXTS = (
+    re.compile("#!"),
+    re.compile(r"""['"/](?:sh|bash|dash)['"][\s\S]*?['"]-[^'"\n]*c['"]"""),
+    # A call with an argument: ``system(line)``, ``(os.system)(line)``.
+    *(
+        re.compile(rf"{source_corpus.called(call).pattern}(?!{source_corpus.TOKEN_GAP}\))")
+        for call in sorted(_SHELL_CALLS)
+    ),
+    re.compile(
+        rf"shell(?<!\wshell){source_corpus.TOKEN_GAP}=(?:[\s\\(]|#.*\n)*True\b",
+    ),
+    # ``"config", "<key>"``, then ``"-c", f"<key>=``, then a line ``<key> = {`` of a file.
+    re.compile(rf"""config(?<=['"]config)['"][\s\S]*?[.'"}}]{_KEY}['"]"""),
+    re.compile(rf"""-c['"][\s\S]*?[.'"]{_KEY}="""),
+    re.compile(
+        rf"""[\\'"\n][nt]?[ \t]*(?=[A-Za-z]+[ \t]*=[ \t]*(?:\{{|['"]+\s*[rRfF]+['"])){_KEY}"""
+    ),
+)
 
 _Function = ast.FunctionDef | ast.AsyncFunctionDef
 #: The nodes through which a temp path flows into a name, an attribute or a parameter.
@@ -539,6 +562,7 @@ class _Scan:
         self._sequence(node.args)
 
 
+@file_facts.per_text
 def scan_source(source: str) -> list[tuple[int, str]]:
     """``(line, expression)`` for each raw temp path in an unquoted word of shell text."""
     tree = ast.parse(source)
@@ -559,19 +583,15 @@ def _scan_tree() -> tuple[int, tuple[str, ...]]:
     read = 0
     found: list[str] = []
     with source_corpus.untraced():
-        for path in source_corpus.repo_files_named(".py"):
+        for path, source in source_corpus.texts_with(
+            _TMP_NAMES, _SHELL_TEXTS, under=("test", "src/kiro_crew/apps/builtins")
+        ):
             relative = path.relative_to(root).as_posix()
             if not _is_test_module(relative):
                 continue
             try:
-                source = path.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
-                continue
-            if not any(name in source for name in _TMP_NAMES):
-                continue
-            try:
                 sites = scan_source(source)
-            except SyntaxError:
+            except (SyntaxError, ValueError):
                 continue
             read += 1
             found += [f"{relative}:{line}: {{{expression}}}" for line, expression in sites]
@@ -650,6 +670,7 @@ def test_the_scan_flags_each_raw_shape_and_passes_each_quoted_one(
     source: str, expected: list[tuple[int, str]]
 ) -> None:
     assert scan_source(source) == expected
+    assert not expected or any(word.search(source) for word in _SHELL_TEXTS)
 
 
 def test_the_scan_reads_this_module() -> None:

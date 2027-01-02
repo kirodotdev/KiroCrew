@@ -21,8 +21,10 @@ import importlib.util
 import re
 import sys
 from collections.abc import Iterable, Iterator, Mapping
+from pathlib import Path
 from types import CodeType
 
+import file_facts
 import source_corpus
 
 #: The callables that are ``mock.patch`` and its variants, by the dotted name an import
@@ -292,8 +294,10 @@ def _enclosing_function(line: int, spans: list[tuple[int, int, str]]) -> str:
     return "<module>"
 
 
-#: Each node type's fields :func:`_nodes` reads: all but the ``ctx`` marker.
-_CHILD_FIELDS: dict[type, tuple[str, ...]] = {}
+@functools.lru_cache(maxsize=None)
+def _child_fields(kind: type[ast.AST]) -> tuple[str, ...]:
+    """The fields of a node type :func:`_nodes` reads: all but the ``ctx`` marker."""
+    return tuple(field for field in kind._fields if field != "ctx")
 
 
 def _nodes(tree: ast.AST) -> list[ast.AST]:
@@ -302,11 +306,7 @@ def _nodes(tree: ast.AST) -> list[ast.AST]:
     nodes = [tree]
     append, extend, node_type = nodes.append, nodes.extend, ast.AST
     for node in nodes:  # the list grows while it is read: a breadth-first walk
-        kind = type(node)
-        fields = _CHILD_FIELDS.get(kind)
-        if fields is None:
-            fields = _CHILD_FIELDS[kind] = tuple(f for f in kind._fields if f != "ctx")
-        for field in fields:
+        for field in _child_fields(type(node)):
             value = getattr(node, field, None)
             if isinstance(value, node_type):
                 append(value)
@@ -1049,7 +1049,14 @@ def may_create(text: str) -> bool:
 
 def patched_names(source: str | ast.Module, facades: Mapping[str, str]) -> dict[str, set[str]]:
     """Facade -> every name *source* patches through it (:func:`patch_events`)."""
-    return names_by_target(patch_events(source, facades), set(facades.values()))
+    if isinstance(source, str):
+        return _patched_names_in(source, dict(facades))
+    return names_by_target(patch_events(source, facades), facades.values())
+
+
+@file_facts.per_text
+def _patched_names_in(text: str, facades: Mapping[str, str]) -> dict[str, set[str]]:
+    return names_by_target(patch_events(text, facades), facades.values())
 
 
 def names_by_target(events: Iterable[PatchSite], targets: Iterable[str]) -> dict[str, set[str]]:
@@ -1059,6 +1066,129 @@ def names_by_target(events: Iterable[PatchSite], targets: Iterable[str]) -> dict
         if event.module in wanted and event.name not in (_DYNAMIC, _LOCAL, ""):
             found.setdefault(event.module, set()).add(event.name)
     return found
+
+
+@file_facts.per_text
+def names_patched_in(text: str, facade: str, spellings: tuple[str, ...] = ()) -> set[str]:
+    """The names one test file patches through *facade*, spelled by its own name or by one of
+    *spellings*. The syntax tree is read only where the regular expressions fall short."""
+    table = dict.fromkeys((facade, *spellings), facade)
+    if not _mentions(text, table):
+        return set()
+    names = text_patched_names(text, table).get(facade, set())
+    if needs_syntax_tree(text, table):
+        try:
+            events = patch_events(text, table)
+        except SyntaxError:
+            return names
+        names |= names_by_target(events, {facade}).get(facade, set())
+    return names
+
+
+#: Where one string literal ends and the next begins, in a name written in parts.
+_STRING_GAP = r"""(?:["'](?:[\s+\\]|#.*\n)*[rfuRFU]{0,2}["'])?"""
+#: What an import statement holds between ``import`` and a name it lists.
+_IMPORT_LIST = r"(?:[\s\\]*\((?:[^)#]|#.*\n)*?|(?:[^(\\\n]|\\\n)*?)"
+#: A dot of a name in code, which may have blanks or a line break around it.
+_DOT = rf"{source_corpus.TOKEN_GAP}\.{source_corpus.TOKEN_GAP}"
+#: Not ``from <module> import``, which takes names out of a module and never holds it.
+_NOT_TAKEN_FROM = r"(?!(?:[ \t]|\\\n)+import\b)"
+#: ``mock.patch`` in any form; ``monkeypatch`` is another word. No pattern a guard asks with
+#: starts with ``\b``: one that starts with a letter is found many times faster.
+MOCK_PATCH = re.compile(r"patch(?<!\wpatch)\b")
+
+
+def from_import(module: str) -> re.Pattern[str]:
+    """``from <module> import``: what a file holds that takes names out of *module*."""
+    return re.compile(rf"{module.replace('.', _DOT)}[\s\\]+import\b")
+
+
+def _listed(leaf: str) -> re.Pattern[str]:
+    return re.compile(rf"import\b{_IMPORT_LIST}\b{leaf}\b")
+
+
+def words_reaching(*modules: str) -> tuple[list[str | re.Pattern[str]], ...]:
+    """The words (``source_corpus.texts_with``) of every file that can get at one of
+    *modules*, or at a name in it: by an import, a relative one included, by
+    ``import_module`` or ``getattr``, or in a patch target. The module's own name stands
+    after a dot, at the start of a string, in an import list or somewhere after an
+    ``import *``."""
+    leaves = sorted({module.rpartition(".")[2] for module in modules})
+    leaf = f"(?:{'|'.join(leaves)})"
+    named = re.compile(rf"(?:\.{source_corpus.TOKEN_GAP}|[\"']){leaf}\b")
+    after_a_star = re.compile(rf"import[\s\\]*\*(?s:.*)\b{leaf}\b")
+    return [*leaves], [named, _listed(leaf), after_a_star]
+
+
+def words_naming(
+    module: str, *, package_aliases: bool = False
+) -> tuple[list[str | re.Pattern[str]], ...]:
+    """The words (``source_corpus.texts_with``) of every file that can hold *module* itself:
+    its dotted name, in code or in a string, or ``from <package> import <module>``.
+
+    *package_aliases* adds the files that reach it through another name of its package
+    (``import pkg as p``, then ``p.mod``), relative to their own, or by a name put together
+    (``f"pkg.{name}"``): for a guard whose reader follows those.
+    """
+    package, _, leaf = module.rpartition(".")
+    above = package.rpartition(".")[2]
+    gap = source_corpus.TOKEN_GAP
+    after_a_dot = rf"\.{gap}{_STRING_GAP}{leaf}\b{_NOT_TAKEN_FROM}"
+    if package_aliases:
+        relative = re.compile(r"from[\s\\.]+import\b")
+        put_together = re.compile(rf"{above}\.[\"'{{]")
+        return [above, relative], [leaf], [re.compile(after_a_dot), _listed(leaf), put_together]
+    listed = re.compile(rf"{from_import(package).pattern}{_IMPORT_LIST}\b{leaf}\b")
+    return [above], [leaf], [re.compile(rf"{above}{gap}{_STRING_GAP}{after_a_dot}"), listed]
+
+
+def words_mentioning(*modules: str) -> tuple[list[str | re.Pattern[str]], ...]:
+    """The words (``source_corpus.texts_with``) of every file :func:`_mentions` finds one of
+    *modules* in: by its dotted name, an import from its package, an attribute of an alias
+    of its package, or a relative ``import_module``."""
+    leaves, reaching = words_reaching(*modules)
+    leaf = f"(?:{'|'.join(leaves)})"
+    package = f"(?:{'|'.join(sorted({module.split('.')[-2] for module in modules}))})"
+    gap = source_corpus.TOKEN_GAP + _STRING_GAP
+    dotted = rf"{gap}\.{gap}{leaf}\b"
+    imported = rf"[\s\\]+import\b{_IMPORT_LIST}\b{leaf}\b"
+    naming = [
+        re.compile(rf"{package}(?:{dotted}|{imported}|\s+as\b)"),
+        re.compile(rf"import_module\(\s*[\"'][\w.]*{package}[\"']"),
+        re.compile(rf"[\"']\.{leaf}[\"']"),
+    ]
+    return leaves, reaching, naming
+
+
+def tests_naming(spellings: Iterable[str]) -> Iterator[tuple[Path, str]]:
+    """The test files that can name a module by one of *spellings*."""
+    return source_corpus.texts_with(*words_mentioning(*spellings), under=source_corpus.TEST_TREES)
+
+
+def names_patched_in_tests(facade: str, spellings: Iterable[str] = ()) -> set[str]:
+    """:func:`names_patched_in` of every test file, together."""
+    table = tuple(sorted({facade, *spellings}))
+    names: set[str] = set()
+    for _, text in tests_naming(table):
+        names |= names_patched_in(text, facade, table)
+    return names
+
+
+@file_facts.per_text
+def names_bound_to(text: str, module: str) -> list[str]:
+    """The names a source binds to *module* at its top level (``from <package> import``)."""
+    package, _, leaf = module.rpartition(".")
+    try:
+        statements = ast.parse(text).body
+    except SyntaxError:
+        return []
+    return [
+        alias.asname or alias.name
+        for node in statements
+        if isinstance(node, ast.ImportFrom) and node.module == package
+        for alias in node.names
+        if alias.name == leaf
+    ]
 
 
 @source_corpus.untraced()
@@ -1305,12 +1435,22 @@ def _needs_syntax_tree_in(text: str, spellings: tuple[str, ...]) -> bool:
 
 def global_reads(source: str, filename: str) -> set[str]:
     """Every name *source*'s compiled code reads or rebinds as a module global."""
+    try:
+        return set(_global_reads_in(source).split())
+    except SyntaxError as error:
+        error.filename = filename
+        raise
+
+
+@file_facts.per_text
+def _global_reads_in(source: str) -> str:
+    """The names on one line: one string is read back faster than hundreds of names."""
     found: set[str] = set()
-    stack = [compile(source, filename, "exec")]
+    stack = [compile(source, "<source>", "exec")]
     while stack:
         code = stack.pop()
         for instruction in dis.get_instructions(code):
             if instruction.opname in {"LOAD_GLOBAL", "LOAD_NAME", "STORE_GLOBAL", "DELETE_GLOBAL"}:
                 found.add(instruction.argval)
         stack += [const for const in code.co_consts if isinstance(const, CodeType)]
-    return found
+    return " ".join(sorted(found))

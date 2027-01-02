@@ -19,7 +19,7 @@ import ast
 import dataclasses
 import importlib
 from collections import Counter
-from collections.abc import Collection
+from collections.abc import Collection, Iterator
 from pathlib import Path
 
 import pytest
@@ -696,44 +696,32 @@ def test_the_allowlist_must_equal_the_scan() -> None:
     assert _allowlist_mismatch({hit}, frozenset({hit})) == (set(), set())
 
 
-def _patching_test_sources() -> list[tuple[Path, str]]:
-    """Every test file whose text contains ``onboarding_import``, from the files git sees.
+def _patching_test_sources() -> Iterator[tuple[Path, str]]:
+    """Every test file that names ``onboarding_import`` and a patch.
 
-    ``test/`` and every ``tests/`` package under ``src/``. Read through
-    ``source_corpus.repo_files`` rather than a walk, so another checkout under the
-    repository is never mistaken for this one. The text filter keeps the scan off
-    the thousands of files that never mention the facade (parsing all of them takes
-    about a minute). Every import, alias, ``__name__`` and dotted-string spelling
-    the guard resolves contains that text, so the one spelling it skips is the
-    module name split across separate string literals.
+    Every import, alias, ``__name__`` and dotted-string spelling the guards resolve
+    contains that name, so the one spelling they skip is the module name split across
+    separate string literals.
     """
-    root = source_corpus.repo_root()
-    rows: list[tuple[Path, str]] = []
-    for path in source_corpus.repo_files():
-        if path.suffix != ".py":
-            continue
-        parts = path.relative_to(root).parts
-        if not (parts[0] == "test" or (parts[0] == "src" and "tests" in parts[:-1])):
-            continue
-        text = path.read_text(encoding="utf-8", errors="replace")
-        if "onboarding_import" in text:
-            rows.append((path, text))
-    return rows
+    return source_corpus.texts_with(
+        "onboarding_import", ["patch", "setattr", "delattr"], under=source_corpus.TEST_TREES
+    )
 
 
 def test_no_test_patches_a_mirrored_name_with_create() -> None:
     """The raw scan of every test file equals the allowlist, which is empty."""
     root = source_corpus.repo_root()
-    sources = _patching_test_sources()
-    assert Path(__file__).resolve() in {path.resolve() for path, _text in sources}, (
-        "the scan did not reach this file, which names the facade, so it reads "
-        "nothing and its empty result means nothing"
-    )
+    scanned = set()
     found: dict[tuple[str, str], list[_Hit]] = {}
-    for path, text in sources:
+    for path, text in _patching_test_sources():
+        scanned.add(path)
         relative = path.relative_to(root).as_posix()
         for hit in mirrored_create_patches(ast.parse(text), onboarding_import._EXPORTS):
             found.setdefault((relative, hit.scope), []).append(hit)
+    assert Path(__file__).resolve() in scanned, (
+        "the scan did not reach this file, which names the facade, so it reads "
+        "nothing and its empty result means nothing"
+    )
     unexpected, stale = _allowlist_mismatch(set(found), _CREATE_PATCH_ALLOWLIST)
     assert set(found) == _CREATE_PATCH_ALLOWLIST, (
         "mock.patch with a create other than the literal False on a mirrored "
@@ -889,4 +877,4 @@ def test_leaf_test_scope_derives_this_file_as_a_corpus_gate(
     # text in this file that corpus_gates() reads as reaching the test tree, so spelling
     # this path any other way drops the file from the gates and fails this test.
     this_file = (root / "test" / Path(__file__).name).relative_to(root).as_posix()
-    assert this_file in leaf_test_scope.corpus_gates(root)
+    assert leaf_test_scope.is_corpus_gate(this_file, root)

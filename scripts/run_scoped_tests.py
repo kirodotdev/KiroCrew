@@ -122,6 +122,7 @@ import shutil
 import subprocess
 import sys
 from collections import Counter
+from collections.abc import Mapping
 from pathlib import Path, PurePosixPath
 from types import ModuleType
 
@@ -385,14 +386,14 @@ def _walk_tree_files(
 ) -> tuple[str, ...]:
     out: list[str] = []
     for base in rel_roots:
-        start = root / base
-        if not start.is_dir():
-            continue
-        for path in start.rglob("*"):
-            if any(part in _SCAN_EXCLUDE for part in path.parts):
-                continue
-            if name_re.search(path.name) and path.is_file():
-                out.append(_rel_posix(path, root))
+        for folder, folders, names in os.walk(root / base):
+            folders[:] = [name for name in folders if name not in _SCAN_EXCLUDE]
+            here = _rel_posix(Path(folder), root)
+            out += [
+                f"{here}/{name}"
+                for name in names
+                if name_re.search(name) and os.path.isfile(os.path.join(folder, name))
+            ]
     return tuple(sorted(out))
 
 
@@ -462,7 +463,10 @@ def reference_tokens(path: str) -> set[str]:
 
 @functools.lru_cache(maxsize=None)
 def _word_bounded(token: str) -> re.Pattern[str]:
-    return re.compile(rf"\b{re.escape(token)}\b")
+    """*token* between word boundaries, written to start with it: ``re`` looks for a leading
+    literal directly, and tries a leading ``\\b`` at every character."""
+    literal = re.escape(token)
+    return re.compile(rf"{literal}(?<=\b{literal})\b")
 
 
 class _ReferenceMatcher:
@@ -994,15 +998,19 @@ def _facade_tests(surface: str, paths: list[str], tree: tuple[str, ...], root: P
 def _facade_ties(paths: list[str], tree: tuple[str, ...], root: Path) -> dict[str, set[str]]:
     """``{facade: test files of *tree* that use a changed module's name through it}``."""
     ties: dict[str, set[str]] = {}
+    # The shorter list of words first: most texts hold none of them.
     matchers = [
-        (ties.setdefault(facade, set()), _ReferenceMatcher(names), _ReferenceMatcher(_facade_tokens(facade)))
+        (
+            ties.setdefault(facade, set()),
+            *map(_ReferenceMatcher, sorted((names, _facade_tokens(facade)), key=len)),
+        )
         for facade, names in sorted(facade_reexports(paths, root).items())
     ]
     # The files are the outer loop: a text is read again for each pass over the tree.
     for rel in tree if matchers else ():
         text = _read_text(root, rel)
-        for using, named, holds in matchers:
-            if named.search(text) and holds.search(text):
+        for using, first, second in matchers:
+            if first.search(text) and second.search(text):
                 using.add(rel)
     return ties
 
@@ -1254,13 +1262,21 @@ def frontend_tree_scan_tier(paths: list[str], related: list[str]) -> tuple[list[
 
 
 def fit(
-    surface: str, paths: list[str], related: list[str], tier: list[str], minutes: float, workers: int
+    surface: str,
+    paths: list[str],
+    related: list[str],
+    tier: list[str],
+    minutes: float,
+    workers: int,
+    shares: Mapping[str, float] | None = None,
 ) -> Choice:
     """The part of *related* and *tier* that fits *minutes* of CPU, most likely to fail first."""
     targets = [*related, *tier]
     links = {} if minutes == float("inf") else links_to(surface, paths, targets)
     edited = set(_diff_tests(surface, paths))
-    return choose(surface, targets, links, minutes, workers=workers, edited=edited, guards=tier)
+    return choose(
+        surface, targets, links, minutes, workers=workers, edited=edited, guards=tier, shares=shares
+    )
 
 
 def gate_workers() -> int:

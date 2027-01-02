@@ -32,6 +32,7 @@ from pathlib import Path
 from types import ModuleType
 
 import facade_mirror_scan
+import file_facts
 import pytest
 import source_corpus
 
@@ -117,16 +118,6 @@ def _package_modules() -> dict[str, Path]:
     }
 
 
-def _test_tree_files() -> list[Path]:
-    root = source_corpus.repo_root()
-    out = []
-    for path in source_corpus.repo_files_named(".py"):
-        rel = path.relative_to(root).as_posix()
-        if rel == "conftest.py" or rel.startswith("test/") or "/tests/" in rel:
-            out.append(path)
-    return out
-
-
 def _module_aliases(tree: ast.Module) -> dict[str, str]:
     """Spelling -> the target module it names in a test file's syntax tree."""
     aliases = {PACKAGE: PACKAGE, READER: READER}
@@ -180,21 +171,26 @@ def loop_patched_names(source: str | ast.Module) -> dict[str, set[str]]:
     return found
 
 
+@file_facts.per_text
+def _patched_in(text: str) -> dict[str, set[str]]:
+    """Target -> the names one test file patches through it."""
+    if not _BINDS_THE_PACKAGE.search(text):
+        return {}
+    tree = ast.parse(text)
+    found = facade_mirror_scan.patched_names(tree, {PACKAGE: PACKAGE, READER: READER})
+    for target, names in loop_patched_names(tree).items():
+        found.setdefault(target, set()).update(names)
+    return found
+
+
 @functools.lru_cache(maxsize=1)
 @source_corpus.untraced()
 def _corpus_patched_names() -> dict[str, frozenset[str]]:
     """Target -> every name the test trees patch through it, scanned once per worker."""
     found: dict[str, set[str]] = {PACKAGE: set(), READER: set()}
-    for path in _test_tree_files():
-        text = path.read_text(encoding="utf-8", errors="replace")
-        if not _BINDS_THE_PACKAGE.search(text):
-            continue
-        tree = ast.parse(text)
-        names = facade_mirror_scan.patched_names(tree, {PACKAGE: PACKAGE, READER: READER})
-        for target, patched in names.items():
-            found[target] |= patched
-        for target, patched in loop_patched_names(tree).items():
-            found[target] |= patched
+    for _, text in source_corpus.texts_with(_BINDS_THE_PACKAGE, under=source_corpus.TEST_TREES):
+        for target, names in _patched_in(text).items():
+            found[target] |= names
     return {target: frozenset(names) for target, names in found.items()}
 
 
@@ -478,12 +474,6 @@ def test_the_family_logs_under_the_facade_name() -> None:
     assert others == []
 
 
-def test_the_test_tree_walk_reaches_this_file() -> None:
-    walked = {path.resolve() for path in _test_tree_files()}
-    assert _THIS_FILE in walked
-    assert source_corpus.repo_root() / "test" / "test_security.py" in walked
-
-
 def test_leaf_test_scope_derives_this_file_as_a_corpus_gate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -491,4 +481,4 @@ def test_leaf_test_scope_derives_this_file_as_a_corpus_gate(
     root = source_corpus.repo_root()
     monkeypatch.syspath_prepend(str(root / "scripts"))
     leaf_test_scope = importlib.import_module("leaf_test_scope")
-    assert _THIS_FILE.relative_to(root).as_posix() in leaf_test_scope.corpus_gates(root)
+    assert leaf_test_scope.is_corpus_gate(_THIS_FILE.relative_to(root).as_posix(), root)

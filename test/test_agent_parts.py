@@ -41,6 +41,7 @@ from typing import Callable
 from unittest import mock
 
 import facade_mirror_scan
+import file_facts
 import pytest
 import source_corpus
 
@@ -298,13 +299,25 @@ def test_the_rewrapped_spec_lock_reads_the_facade_logger(
 # ── 2. a patch of the facade reaches every owner reader ─────────────────────
 
 
+@file_facts.per_text
+def _facade_bindings(source: str) -> list[str]:
+    """The names *source* binds the facade to at module level."""
+    names: list[str] = []
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.ImportFrom) and node.module == "kiro_crew" and not node.level:
+            names += [a.asname or a.name for a in node.names if a.name == "agent"]
+        elif isinstance(node, ast.Import):
+            names += [a.asname for a in node.names if a.name == FACADE and a.asname]
+    return names
+
+
 @functools.lru_cache(maxsize=1)
 def _spellings() -> dict[str, str]:
     """The facade's dotted name, plus ``<module>.<alias>`` for each src module that binds it
     at module level -- another spelling of the same object a test can patch through.
 
-    Built once per worker: ``"agent"`` matches most of the tree, so each build parses
-    it. Callers only read the result.
+    Built once per worker: ``"agent"`` matches most of the tree. Callers only read the
+    result.
     """
     spellings = {FACADE: FACADE}
     with source_corpus.untraced():
@@ -312,31 +325,23 @@ def _spellings() -> dict[str, str]:
             if not path.is_relative_to(_SRC):
                 continue
             module = ".".join(path.relative_to(_SRC.parent).with_suffix("").parts)
-            for node in ast.parse(text).body:
-                if (
-                    isinstance(node, ast.ImportFrom)
-                    and node.module == "kiro_crew"
-                    and not node.level
-                ):
-                    for alias in node.names:
-                        if alias.name == "agent":
-                            spellings[f"{module}.{alias.asname or alias.name}"] = FACADE
-                elif isinstance(node, ast.Import):
-                    for alias in node.names:
-                        if alias.name == FACADE and alias.asname:
-                            spellings[f"{module}.{alias.asname}"] = FACADE
+            spellings.update({f"{module}.{name}": FACADE for name in _facade_bindings(text)})
     return spellings
 
 
-def _test_tree_files() -> list[Path]:
-    root = source_corpus.repo_root()
-    test_root = root / "test"
-    out = []
-    for path in source_corpus.repo_files_named(".py"):
-        rel = path.relative_to(root).as_posix()
-        if rel == "conftest.py" or path.is_relative_to(test_root) or "/tests/" in rel:
-            out.append(path)
-    return out
+@file_facts.per_text
+def _patched_in(text: str, facade_spellings: tuple[str, ...]) -> set[str]:
+    """The names one test file patches on the facade through any of *facade_spellings*."""
+    spellings = dict.fromkeys(facade_spellings, FACADE)
+    if not facade_mirror_scan._mentions(text, spellings):
+        return set()
+    found = facade_mirror_scan.text_patched_names(text, spellings).get(FACADE, set())
+    if facade_mirror_scan.needs_syntax_tree(text, spellings):
+        try:
+            found |= facade_mirror_scan.patched_names(text, spellings).get(FACADE, set())
+        except SyntaxError:
+            pass
+    return found
 
 
 @functools.lru_cache(maxsize=1)
@@ -345,19 +350,11 @@ def _corpus_patched_names() -> frozenset[str]:
 
     The scan is test-side code that coverage does not report, so it runs untraced.
     """
-    spellings = _spellings()
+    spellings = tuple(_spellings())
     found: set[str] = set()
     with source_corpus.untraced():
-        for path in _test_tree_files():
-            text = path.read_text(encoding="utf-8", errors="replace")
-            if not facade_mirror_scan._mentions(text, spellings):
-                continue
-            found |= facade_mirror_scan.text_patched_names(text, spellings).get(FACADE, set())
-            if facade_mirror_scan.needs_syntax_tree(text, spellings):
-                try:
-                    found |= facade_mirror_scan.patched_names(text, spellings).get(FACADE, set())
-                except SyntaxError:
-                    continue
+        for _, text in facade_mirror_scan.tests_naming(spellings):
+            found |= _patched_in(text, spellings)
     return frozenset(found)
 
 
@@ -369,9 +366,7 @@ def test_leaf_test_scope_derives_this_file_as_a_corpus_gate(
     monkeypatch.syspath_prepend(str(root / "scripts"))
     leaf_test_scope = importlib.import_module("leaf_test_scope")
     this_file = Path(__file__).resolve().relative_to(root).as_posix()
-    with source_corpus.untraced():
-        gates = leaf_test_scope.corpus_gates(root)
-    assert this_file in gates
+    assert leaf_test_scope.is_corpus_gate(this_file, root)
 
 
 def test_the_spellings_include_a_materialization_owner_binding_of_the_facade() -> None:
@@ -640,10 +635,9 @@ def _owner_importers(src: Path) -> list[str]:
     with source_corpus.untraced():
         return sorted(
             path.relative_to(src.parent).as_posix()
-            for path in sorted(src.rglob("*.py"))
+            for path, text in source_corpus.texts_with("agent_parts", under=src)
             if path.parent.name != "agent_parts"
             and path != src / "agent.py"
-            and "agent_parts" in (text := path.read_text(encoding="utf-8"))
             and _imports_an_owner(text)
         )
 

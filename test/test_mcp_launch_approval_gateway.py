@@ -38,6 +38,7 @@ from mcp_launch_approval_helpers import (  # noqa: F401 -- the fixture is reques
     _write_agent,
     toggle_home_fixture,
 )
+from source_corpus import repo_root, texts_with
 
 from kiro_crew.mcp_gateway import rewriter
 
@@ -65,12 +66,14 @@ def test_gateway_spawn_and_env_tests_choose_launch_approval_fixture():
     def sensitive(name: str) -> bool:
         return "spawn" in name or name == "env_target_resolver" or name.startswith("_declared_env")
 
+    words = (
+        "mcp_gateway",
+        "gatewayd",
+        ["spawn", "declared_env", "env_target_resolver"],
+    )
     offenders = []
-    for path in Path(__file__).parent.glob("test_*.py"):
-        text = path.read_text(encoding="utf-8")
-        if "gatewayd" not in text or not any(
-            token in text for token in ("spawn", "declared_env", "env_target_resolver")
-        ):
+    for path, text in texts_with(*words, under="test"):
+        if path.parent != repo_root() / "test" or not path.name.startswith("test_"):
             continue
         tree = ast.parse(text)
         module_aliases = set()

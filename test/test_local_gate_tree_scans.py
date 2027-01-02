@@ -60,6 +60,8 @@ def _args(**overrides):
         "dry_run": True,
         "full": False,
         "tree_scans": False,
+        # The tier by name and reference, which a clone without CI's record runs.
+        "no_record": True,
         "budget_minutes": "0",
     }
     defaults.update(overrides)
@@ -81,6 +83,7 @@ def test_the_tree_scan_set_is_read_from_how_a_test_reads_the_tree(
     root = tmp_path / "repo"
     tests = {
         "test/test_corpus_guard.py": "from source_corpus import iter_source_texts\n",
+        "test/test_words_guard.py": "files = source_corpus.texts_with('create=True')\n",
         "test/test_walk_guard.py": "SRC = ROOT / 'src'\nfiles = sorted(SRC.rglob('*.py'))\n",
         "test/test_one_file.py": "TEXT = (ROOT / 'src' / 'kiro_crew' / 'a.py').read_text()\n",
         "test/test_module_root_guard.py": (
@@ -100,6 +103,7 @@ def test_the_tree_scan_set_is_read_from_how_a_test_reads_the_tree(
         "test/test_marked_guard.py",
         "test/test_module_root_guard.py",
         "test/test_walk_guard.py",
+        "test/test_words_guard.py",
     ]
 
 

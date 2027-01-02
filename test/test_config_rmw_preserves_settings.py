@@ -10,16 +10,31 @@ from __future__ import annotations
 import ast
 import asyncio
 import inspect
+import itertools
 import json
 import threading
+from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import source_corpus
 
 from conftest import requires_symlinks
 from kiro_crew import platform_compat
 from kiro_crew.config.loader import ConfigReadError, read_config_for_update
+
+
+def _modules_with(*words, under: str = "src/kiro_crew") -> Iterator[tuple[Path, str, ast.Module]]:
+    """Path, text and tree of the product's modules with *words* (``source_corpus.texts_with``)."""
+    for path, text in source_corpus.texts_with(*words, under=under):
+        if "_vendor" in path.parts:
+            continue
+        try:
+            tree = ast.parse(text)
+        except SyntaxError:
+            continue
+        yield path, text, tree
 
 
 def _config_path_names(func: ast.AST, is_config_path_call) -> set[str]:
@@ -154,9 +169,7 @@ class TestNoFailOpenConfigWriters:
 
     def test_no_except_handler_defaults_config_to_empty_dict(self):
         import ast
-        import pathlib
 
-        root = pathlib.Path(__file__).resolve().parents[1] / "src" / "kiro_crew"
         # The one documented exception: interactive `config set --local`
         # deliberately overwrites a corrupt overlay (see config.md).
         allowed = {("cli_config.py", "d")}
@@ -173,22 +186,15 @@ class TestNoFailOpenConfigWriters:
                     names.add(node.id)
             return bool(names) and names <= {"FileNotFoundError", "OSError"}
 
-        # config/loader.py is a facade over its config/loader_*.py owners, so the
-        # prefilter reads that family as one module.
-        loader_family = set((root / "config").glob("loader*.py"))
-        loader_text = "\n".join(
-            p.read_text(encoding="utf-8", errors="replace") for p in sorted(loader_family)
-        )
         offenders: list[str] = []
-        for path in root.rglob("*.py"):
-            if "_vendor" in path.parts:
-                continue
-            src = path.read_text(encoding="utf-8", errors="replace")
-            if "config_path()" not in (loader_text if path in loader_family else src):
-                continue
-            try:
-                tree = ast.parse(src)
-            except SyntaxError:
+        for path, text, tree in itertools.chain(
+            _modules_with("config_path()", writers, "except"),
+            _modules_with(writers, "except", under="src/kiro_crew/config"),
+        ):
+            # config/loader.py is a facade over its config/loader_*.py owners, so that
+            # family counts as one module, which names config_path().
+            in_loader_family = path.parent.name == "config" and path.name.startswith("loader")
+            if "config_path()" not in text and not in_loader_family:
                 continue
             # Scope per function: the same local name (`data`) is reused across
             # unrelated handlers, so a file-wide match reports false positives.
@@ -243,23 +249,16 @@ class TestNoModeWideningConfigWriters:
 
     def test_config_writes_go_through_the_mode_preserving_helper(self):
         import ast
-        import pathlib
 
-        root = pathlib.Path(__file__).resolve().parents[1] / "src" / "kiro_crew"
         # loader_document.py IS the implementation.
         allowed_files = {"loader_document.py"}
         raw_writers = {"write_text", "atomic_write"}
 
         offenders: list[str] = []
-        for path in root.rglob("*.py"):
-            if "_vendor" in path.parts or path.name in allowed_files:
-                continue
-            src = path.read_text(encoding="utf-8", errors="replace")
-            if "config_path()" not in src and "config_local_path()" not in src:
-                continue
-            try:
-                tree = ast.parse(src)
-            except SyntaxError:
+        for path, _text, tree in _modules_with(
+            ["config_path", "config_local_path"], sorted(raw_writers)
+        ):
+            if path.name in allowed_files:
                 continue
             for func in [
                 n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
@@ -363,20 +362,10 @@ class TestNoRawOpenWriteOfConfig:
         return offenders
 
     def test_no_module_opens_a_config_file_for_writing(self):
-        import pathlib
-
-        root = pathlib.Path(__file__).resolve().parents[1] / "src" / "kiro_crew"
         offenders: list[str] = []
-        for path in root.rglob("*.py"):
-            if "_vendor" in path.parts:
-                continue
-            src = path.read_text(encoding="utf-8", errors="replace")
-            if "config_path(" not in src and "config_local_path(" not in src:
-                continue
-            try:
-                tree = ast.parse(src)
-            except SyntaxError:
-                continue
+        for path, _text, tree in _modules_with(
+            sorted(self._PATH_FNS), source_corpus.called("open")
+        ):
             offenders.extend(self._offenders_in(tree, path.name))
         assert not offenders, (
             "config.json must never be opened for writing: open(..., 'w') truncates "
@@ -796,9 +785,7 @@ class TestEveryConfigWriterIsLocked:
 
     def test_no_unlocked_config_write_outside_the_primitive(self):
         import ast
-        import pathlib
 
-        root = pathlib.Path(__file__).resolve().parents[1] / "src" / "kiro_crew"
         offenders: list[str] = []
 
         def _is_config_path_call(node: ast.AST) -> bool:
@@ -807,15 +794,10 @@ class TestEveryConfigWriterIsLocked:
             name = getattr(node.func, "attr", None) or getattr(node.func, "id", None)
             return name in self._CONFIG_PATH_FUNCS
 
-        for path in root.rglob("*.py"):
-            if "_vendor" in path.parts or path.name in self._ALLOWED_FILES:
-                continue
-            src = path.read_text(encoding="utf-8", errors="replace")
-            if "write_config_atomically" not in src:
-                continue
-            try:
-                tree = ast.parse(src)
-            except SyntaxError:
+        for path, _text, tree in _modules_with(
+            "write_config_atomically", sorted(self._CONFIG_PATH_FUNCS)
+        ):
+            if path.name in self._ALLOWED_FILES:
                 continue
             # Scope per function: the same local name (``path``, ``cfg_file``) is
             # reused across unrelated functions, so a file-wide binding map
@@ -965,19 +947,10 @@ class TestTheAtomicJsonWriteConfigFamilyIsRatcheted:
     @classmethod
     def _offenders(cls) -> set[str]:
         import ast
-        import pathlib
 
-        root = pathlib.Path(__file__).resolve().parents[1] / "src" / "kiro_crew"
         found: set[str] = set()
-        for path in root.rglob("*.py"):
-            if "_vendor" in path.parts or path.name in cls._ALLOWED_FILES:
-                continue
-            src = path.read_text(encoding="utf-8", errors="replace")
-            if cls._WRITER not in src:
-                continue
-            try:
-                tree = ast.parse(src)
-            except SyntaxError:
+        for path, _text, tree in _modules_with(cls._WRITER, sorted(cls._CONFIG_PATH_FUNCS)):
+            if path.name in cls._ALLOWED_FILES:
                 continue
             # Scope per function: the same local name (``path``) is reused across
             # unrelated functions, so a file-wide binding map both reports false

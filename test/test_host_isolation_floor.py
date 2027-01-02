@@ -44,8 +44,11 @@ import subprocess
 import sys
 import tempfile
 import threading
+from collections.abc import Iterator
 
+import file_facts
 import pytest
+import source_corpus
 from git_maintenance_helpers import auto_maintenance_starts, trace_git_spawns
 from host_isolation_floor_helpers import (
     _REPO_ROOT,
@@ -55,9 +58,6 @@ from host_isolation_floor_helpers import (
 
 from kiro_crew import platform_compat
 from kiro_crew.testing.wait import wait_until
-
-_SRC = _REPO_ROOT / "src" / "kiro_crew"
-
 
 #: The real directories the isolation floor exists to keep tests out of.
 #:
@@ -85,6 +85,61 @@ _GUARDED_ROOTS: tuple[pathlib.Path, ...] = (
 #: guarded ``~/.kiro`` tree while touching nothing of the operator's. The guard asks
 #: whether a pin ESCAPED to the real tree, and a path under our own basetemp did not.
 _OWN_BASETEMP: pathlib.Path | None = None
+
+
+def _import_time_assignments(source: str) -> Iterator[tuple[list[ast.expr], ast.expr, int]]:
+    """``(targets, value, line)`` of each assignment that runs when *source* is imported.
+
+    Module SCOPE, not just ``tree.body``. The real cut is a FUNCTION or CLASS body, which is
+    re-evaluated per call and so is not a value frozen at import. Note that is NOT the same as
+    "already isolated": the floor pins neither ``Path.home()`` nor ``$HOME``, so a LAZY resolver
+    (``config.paths.kiro_home()`` and its callers) still names the operator's real ``~/.kiro``
+    and the ratchets below do not cover it. What they guard is precisely the import-time shape.
+    Every other nested statement -- a module-level ``try:`` or a platform ``if:``, which is the
+    normal shape for cross-platform code here -- still runs exactly once at import, so the
+    "re-evaluated per call" reason for skipping it does not apply. Excluding the two
+    scope-opening node kinds rather than enumerating control-flow kinds means ``match``,
+    ``with`` and anything a later Python adds are covered without another edit.
+    """
+    pending: list[ast.stmt] = list(ast.parse(source).body)
+    while pending:
+        node = pending.pop(0)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        pending.extend(child for child in ast.iter_child_nodes(node) if isinstance(child, ast.stmt))
+        # A bare ``x: Path`` annotation binds nothing.
+        if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            yield targets, node.value, node.lineno
+
+
+@file_facts.per_text
+def _frozen_agents_dirs(source: str) -> list[tuple[str, int]]:
+    """``(name, line)`` of each import-time ``*KIRO_AGENTS_DIR`` that is neither None nor a string."""
+    return [
+        (target.id, line)
+        for targets, value, line in _import_time_assignments(source)
+        for target in targets
+        if isinstance(target, ast.Name) and target.id.endswith("KIRO_AGENTS_DIR")
+        if not isinstance(value, ast.Constant) or not isinstance(value.value, (str, type(None)))
+    ]
+
+
+@file_facts.per_text
+def _home_bindings_in(source: str) -> list[tuple[str, int]]:
+    """``(name, line)`` of each import-time binding whose value calls ``<anything>.home()``."""
+    return [
+        (target.id, line)
+        for targets, value, line in _import_time_assignments(source)
+        if any(
+            isinstance(inner, ast.Call)
+            and isinstance(inner.func, ast.Attribute)
+            and inner.func.attr == "home"
+            for inner in ast.walk(value)
+        )
+        for target in targets
+        if isinstance(target, ast.Name)
+    ]
 
 
 @pytest.fixture(autouse=True, scope="module")
@@ -756,19 +811,11 @@ class TestTheAgentSpecHomeIsPinnedForEveryTestpath:
             "kiro_crew/agent.py",
             "kiro_crew/agent_parts/shared_home.py",
         }
-        callers = set()
-        for path in sorted(_SRC.rglob("*.py")):
-            if "_vendor" in path.parts:
-                continue
-            rel = path.relative_to(_REPO_ROOT / "src").as_posix()
-            if rel in allowed:
-                continue
-            try:
-                source = path.read_text(encoding="utf-8")
-            except OSError:  # pragma: no cover - unreadable source
-                continue
-            if "ambient_agents_dir" in source:
-                callers.add(rel)
+        callers = {
+            path.relative_to(_REPO_ROOT / "src").as_posix()
+            for path, source in source_corpus.texts_with("ambient_agents_dir")
+            if "ambient_agents_dir" in source and "_vendor" not in path.parts
+        } - allowed
 
         assert not callers, (
             "ambient_agents_dir is override-blind and gained new readers, each of "
@@ -787,38 +834,16 @@ class TestTheAgentSpecHomeIsPinnedForEveryTestpath:
         (``security``'s ``.kiro/agents`` matcher) are the two legitimate shapes.
         """
         frozen: dict[str, int] = {}
-        for path in sorted(_SRC.rglob("*.py")):
+        for path, source in source_corpus.texts_with("KIRO_AGENTS_DIR"):
             if "_vendor" in path.parts or "/tests/" in path.as_posix():
                 continue
             try:
-                tree = ast.parse(path.read_text(encoding="utf-8"))
-            except (OSError, SyntaxError):  # pragma: no cover - unreadable source
+                hooks = _frozen_agents_dirs(source)
+            except SyntaxError:  # pragma: no cover - unreadable source
                 continue
-            rel = path.relative_to(_REPO_ROOT / "src").as_posix()
-            pending: list[ast.stmt] = list(tree.body)
-            while pending:
-                node = pending.pop(0)
-                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                    continue
-                pending.extend(
-                    child for child in ast.iter_child_nodes(node) if isinstance(child, ast.stmt)
-                )
-                if not isinstance(node, (ast.Assign, ast.AnnAssign)) or node.value is None:
-                    continue
-                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-                named = [
-                    t
-                    for t in targets
-                    if isinstance(t, ast.Name) and t.id.endswith("KIRO_AGENTS_DIR")
-                ]
-                if not named:
-                    continue
-                if isinstance(node.value, ast.Constant) and (
-                    node.value.value is None or isinstance(node.value.value, str)
-                ):
-                    continue
-                for target in named:
-                    frozen[f"{rel} {target.id}"] = node.lineno
+            for name, line in hooks:
+                rel = path.relative_to(_REPO_ROOT / "src").as_posix()
+                frozen[f"{rel} {name}"] = line
 
         assert not frozen, (
             "these module-level agents-dir hooks are initialized to something other "
@@ -1070,52 +1095,16 @@ class TestTheSharedKiroPathRatchet:
         ``_isolate_launchd_paths`` enumerates its whole set by hand.
         """
         found: dict[tuple[str, str], int] = {}
-        for path in sorted(_SRC.rglob("*.py")):
+        for path, source in source_corpus.texts_with(source_corpus.attribute("home")):
             if "_vendor" in path.parts:
                 continue
             try:
-                tree = ast.parse(path.read_text(encoding="utf-8"))
-            except (OSError, SyntaxError):  # pragma: no cover - unreadable source
+                bindings = _home_bindings_in(source)
+            except SyntaxError:  # pragma: no cover - unreadable source
                 continue
-            # Module SCOPE, not just ``tree.body``. The real cut is a FUNCTION or CLASS
-            # body, which is re-evaluated per call and so is not a value frozen at
-            # import. Note that is NOT the same as "already isolated": the floor pins
-            # neither ``Path.home()`` nor ``$HOME``, so a LAZY resolver
-            # (``config.paths.kiro_home()`` and its callers) still names the operator's
-            # real ``~/.kiro`` and this ratchet does not cover it. What this guards is
-            # precisely the import-time shape. Every other nested statement -- a
-            # module-level ``try:`` or a platform ``if:``, which is the normal shape for
-            # cross-platform code here -- still runs exactly once at import, so the
-            # "re-evaluated per call" reason for skipping it does not apply. Excluding
-            # the two scope-opening node kinds rather than enumerating control-flow
-            # kinds means ``match``, ``with`` and anything a later Python adds are
-            # covered without another edit.
-            pending: list[ast.stmt] = list(tree.body)
-            while pending:
-                node = pending.pop(0)
-                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                    continue
-                pending.extend(
-                    child for child in ast.iter_child_nodes(node) if isinstance(child, ast.stmt)
-                )
-                if not isinstance(node, (ast.Assign, ast.AnnAssign)):
-                    continue
-                # A bare ``x: Path`` annotation binds nothing, and walking None raises.
-                if node.value is None:
-                    continue
-                calls_home = any(
-                    isinstance(inner, ast.Call)
-                    and isinstance(inner.func, ast.Attribute)
-                    and inner.func.attr == "home"
-                    for inner in ast.walk(node.value)
-                )
-                if not calls_home:
-                    continue
-                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-                for target in targets:
-                    if isinstance(target, ast.Name):
-                        rel = path.relative_to(_REPO_ROOT / "src").as_posix()
-                        found[(rel, target.id)] = node.lineno
+            for name, line in bindings:
+                rel = path.relative_to(_REPO_ROOT / "src").as_posix()
+                found[(rel, name)] = line
         return found
 
     def test_every_import_time_home_binding_is_pinned_or_excluded(self) -> None:

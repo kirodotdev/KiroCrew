@@ -30,10 +30,13 @@ caller resolves the sample against the live router to get the canonical route.
 from __future__ import annotations
 
 import bisect
+import functools
 import posixpath
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
+
+import file_facts
 
 #: One sample value for a dynamic path piece. Lowercase alphanumerics match any
 #: ``{token}`` the router declares without a regex, and most that declare one.
@@ -246,20 +249,35 @@ def _in_comment(text: str, pos: int) -> bool:
     return "//" in line or line.lstrip().startswith(("*", "/*"))
 
 
+@file_facts.per_text
+def _starts(text: str, pattern: re.Pattern[str]) -> list[int]:
+    return [m.start() for m in pattern.finditer(text) if not _in_comment(text, m.start())]
+
+
+def _matches(pattern: re.Pattern[str], text: str) -> Iterator[re.Match[str]]:
+    """Each match of *pattern* in *text* outside a comment."""
+    for start in _starts(text, pattern):
+        match = pattern.match(text, start)
+        assert match is not None
+        yield match
+
+
 def _sources(root: Path) -> list[tuple[str, str]]:
     """``(relative path, text)`` of every non-test source. The built-in apps under
     ``apps/`` are skipped: they are moving out of core, their routes stay
     deny-other at the relay, and core's generated data must not name an app."""
     texts = []
     for path in sorted(root.rglob("*.ts*")):
-        name = path.name
-        parts = path.relative_to(root).parts
-        if ".test." in name or name.endswith(".d.ts") or "test" in parts[:-1] or parts[0] == "apps":
+        if ".test." in path.name or path.name.endswith(".d.ts"):
             continue
-        texts.append((path.relative_to(root).as_posix(), path.read_text(encoding="utf-8")))
+        rel = path.relative_to(root)
+        if "test" in rel.parts[:-1] or rel.parts[0] == "apps":
+            continue
+        texts.append((rel.as_posix(), path.read_text(encoding="utf-8")))
     return texts
 
 
+@file_facts.per_text
 def _top_level_constants(text: str) -> dict[str, str]:
     """API path constants declared at module scope in *text*."""
     out: dict[str, str] = {}
@@ -391,6 +409,42 @@ class _Builder:
         self.home = home
 
 
+@file_facts.per_text
+def _definitions(text: str) -> dict[str, list[tuple[int, bool]]]:
+    """``(position before its parameters, is an arrow)`` of each definition, by name."""
+    defs: dict[str, list[tuple[int, bool]]] = {}
+    for m in _FUNCTION_DEF_RE.finditer(text):
+        defs.setdefault(m.group(1), []).append((m.end(), False))
+    for m in _METHOD_DEF_RE.finditer(text):
+        if m.group(1) not in _KEYWORDS:
+            defs.setdefault(m.group(1), []).append((m.end(), False))
+    for m in _ARROW_DEF_RE.finditer(text):
+        defs.setdefault(m.group(1) or m.group(2), []).append((m.end(), True))
+    return defs
+
+
+@file_facts.per_text
+def _definition_spans(text: str) -> list[tuple[int, int, str]]:
+    """``(start, end, name)`` of each definition's body."""
+    spans: list[tuple[int, int, str]] = []
+    for name, definitions in _definitions(text).items():
+        for open_paren, _arrow in definitions:
+            if text[open_paren] == "(":
+                close = _matching(text, open_paren)
+            else:
+                parameter = re.match(_IDENT, text[open_paren:])
+                if parameter is None:
+                    continue
+                close = open_paren + parameter.end() - 1
+            body = _body_after_params(text, close)
+            if body is None:
+                continue
+            start, block = body
+            end = _matching(text, start) if block else _expr_end(text, start)
+            spans.append((start, end, name))
+    return spans
+
+
 class _SourceFile:
     """One source's text, constants and function definitions found by name. A
     definition's body is parsed only when a request names it, which keeps the
@@ -399,14 +453,7 @@ class _SourceFile:
     def __init__(self, text: str, constants: dict[str, str]) -> None:
         self.text = text
         self.constants = constants
-        self._defs: dict[str, list[tuple[int, bool]]] = {}
-        for m in _FUNCTION_DEF_RE.finditer(text):
-            self._defs.setdefault(m.group(1), []).append((m.end(), False))
-        for m in _METHOD_DEF_RE.finditer(text):
-            if m.group(1) not in _KEYWORDS:
-                self._defs.setdefault(m.group(1), []).append((m.end(), False))
-        for m in _ARROW_DEF_RE.finditer(text):
-            self._defs.setdefault(m.group(1) or m.group(2), []).append((m.end(), True))
+        self._defs = _definitions(text)
         self._builders: dict[str, list[_Builder]] = {}
         self._locals: dict[str, list[tuple[int, str]]] | None = None
         self._aliases: dict[str, set[str]] | None = None
@@ -426,23 +473,7 @@ class _SourceFile:
     def enclosing_definition_name(self, pos: int) -> str | None:
         """The function or arrow definition whose body contains *pos*."""
         if self._definition_spans is None:
-            spans: list[tuple[int, int, str]] = []
-            for name, definitions in self._defs.items():
-                for open_paren, _arrow in definitions:
-                    if self.text[open_paren] == "(":
-                        close = _matching(self.text, open_paren)
-                    else:
-                        parameter = re.match(_IDENT, self.text[open_paren:])
-                        if parameter is None:
-                            continue
-                        close = open_paren + parameter.end() - 1
-                    body = _body_after_params(self.text, close)
-                    if body is None:
-                        continue
-                    start, block = body
-                    end = _matching(self.text, start) if block else _expr_end(self.text, start)
-                    spans.append((start, end, name))
-            self._definition_spans = spans
+            self._definition_spans = _definition_spans(self.text)
         enclosing = [span for span in self._definition_spans if span[0] <= pos <= span[1]]
         return min(enclosing, key=lambda span: span[1] - span[0])[2] if enclosing else None
 
@@ -570,6 +601,7 @@ def _call_open_paren(text: str, after_name: int) -> int | None:
     return j if j < len(text) and text[j] == "(" else None
 
 
+@functools.lru_cache(maxsize=4096)
 def _split_top(text: str, sep: str) -> list[str]:
     """*text* split on each top-level *sep* (one character), strings skipped. A
     ``+`` of ``++`` or ``+=`` is not a separator."""
@@ -599,6 +631,7 @@ def _split_top(text: str, sep: str) -> list[str]:
     return parts
 
 
+@functools.lru_cache(maxsize=4096)
 def _split_top_operator(text: str, operator: str) -> list[str]:
     """*text* split on a top-level multi-character *operator*."""
     parts: list[str] = []
@@ -625,6 +658,7 @@ def _split_top_operator(text: str, operator: str) -> list[str]:
     return parts
 
 
+@functools.lru_cache(maxsize=4096)
 def _ternary(text: str) -> tuple[str, str] | None:
     """The two branches of a top-level ``cond ? a : b``, or ``None``."""
     depth, j, question = 0, 0, -1
@@ -727,6 +761,7 @@ def _params(
     return out
 
 
+@file_facts.per_text
 def _literal_call_values(text: str) -> dict[tuple[str, int], set[str]]:
     """Literal and template arguments passed to named calls in *text*."""
     values: dict[tuple[str, int], set[str]] = {}
@@ -1035,6 +1070,7 @@ _WORD_RE = re.compile(r"\w+")
 _OUTER_CALL_RE = re.compile(r"(?<![\w$.])(" + _IDENT + r")")
 
 
+@file_facts.per_text
 def _import_clauses(text: str) -> list[tuple[int, int]]:
     """Each ``import ... from`` clause as the span between the end of ``import``
     and the start of the last ``from`` before the next ``;``. A name is imported
@@ -1052,6 +1088,7 @@ def _import_clauses(text: str) -> list[tuple[int, int]]:
     return clauses
 
 
+@file_facts.per_text
 def _call_argument_starts(text: str) -> list[int]:
     """Where the first argument of each non-transport call in *text* begins."""
     starts: list[int] = []
@@ -1157,9 +1194,9 @@ def spa_call_site_lines(root: Path = _SPA_ROOT) -> dict[tuple[str, str], str]:
     # Binding one invocation at a time preserves the path/method pairing.
     for home_rel, home in files.items():
         home_text = home.text
-        for transport in _CALLEE_RE.finditer(home_text):
+        for transport in _matches(_CALLEE_RE, home_text):
             owner = home.enclosing_definition_name(transport.start())
-            if owner is None or _in_comment(home_text, transport.start()):
+            if owner is None:
                 continue
             open_paren = _call_open_paren(home_text, transport.end())
             if open_paren is None:
@@ -1236,11 +1273,8 @@ def spa_call_site_lines(root: Path = _SPA_ROOT) -> dict[tuple[str, str], str]:
     # shadowed by a less informed literal sample.
     for rel, text in inlined:
         scope = _Scope(files[rel], index, {})
-        for match in _CALLEE_RE.finditer(text):
-            if (
-                _in_comment(text, match.start())
-                or (rel, match.start()) in expanded_transport_positions
-            ):
+        for match in _matches(_CALLEE_RE, text):
+            if (rel, match.start()) in expanded_transport_positions:
                 continue
             open_paren = _call_open_paren(text, match.end())
             if open_paren is None:
@@ -1279,9 +1313,7 @@ def spa_call_site_lines(root: Path = _SPA_ROOT) -> dict[tuple[str, str], str]:
     browser_expression_paths: set[str] = set()
     for rel, text in inlined:
         scope = _Scope(files[rel], index, {})
-        for match in _BROWSER_LOAD_RE.finditer(text):
-            if _in_comment(text, match.start()):
-                continue
+        for match in _matches(_BROWSER_LOAD_RE, text):
             if match.group("attribute") is not None and text.rfind(
                 "<", 0, match.start()
             ) <= text.rfind(">", 0, match.start()):
@@ -1307,9 +1339,9 @@ def spa_call_site_lines(root: Path = _SPA_ROOT) -> dict[tuple[str, str], str]:
 
     url_literals: list[tuple[str, str, int, str | None]] = []
     for rel, text in inlined:
-        for match in _LITERAL_RE.finditer(text):
+        for match in _matches(_LITERAL_RE, text):
             pos = match.start()
-            if _in_comment(text, pos) or not is_url_builder(text, pos):
+            if not is_url_builder(text, pos):
                 continue
             sample, _ = _read_call(text, pos)
             url_literals.append((rel, sample, pos, files[rel].enclosing_definition_name(pos)))

@@ -37,6 +37,7 @@ from types import ModuleType
 from typing import Any
 
 import pytest
+import source_corpus
 from facade_mirror_scan import needs_syntax_tree, patched_names, text_patched_names
 
 from kiro_crew.acp import session_handle
@@ -1138,8 +1139,10 @@ def test_only_the_facade_imports_the_class_home() -> None:
     root = Path(session_handle.__file__ or "").resolve().parents[1]
     importers = sorted(
         path.relative_to(root).as_posix()
-        for path in root.rglob("*.py")
-        if _imports_the_class_home(ast.parse(path.read_text(encoding="utf-8")))
+        for path, _text, tree in source_corpus.parsed_candidates(
+            (_CLASS_HOME,), skip_syntax_errors=False
+        )
+        if _imports_the_class_home(tree)
     )
     assert importers == ["acp/session_handle.py"]
 

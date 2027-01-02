@@ -13,6 +13,7 @@ fixtures and helpers live in ``sel_helpers.py``.
 from __future__ import annotations
 
 import argparse
+import ast
 import errno
 import importlib
 import json
@@ -25,6 +26,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import file_facts
 import pytest
 from sel_helpers import (  # noqa: F401 -- fixtures are requested by name
     _fill,
@@ -1335,11 +1337,22 @@ _SEL_FAMILY = (
 )
 
 
-def _sel_family_source() -> str:
-    """The text of every module in ``_SEL_FAMILY``, joined, so one AST walk reads them all."""
-    return "\n".join(
-        Path(__file__).with_name(name).read_text(encoding="utf-8") for name in _SEL_FAMILY
-    )
+@file_facts.per_text
+def _async_writers_on_a_named_dir(source: str) -> list[str]:
+    """The functions of *source* that write through a ``sync=False`` log they gave a ``base_dir``."""
+    found: list[str] = []
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        body = ast.get_source_segment(source, node) or ""
+        constructs_async = "sync=False" in body and "base_dir=" in body
+        starts_writer = "_fill(" in body or ".log(" in body
+        if constructs_async and starts_writer:
+            # A test may keep base_dir if it proves no writer was started.
+            if "_writer is None" in body:
+                continue
+            found.append(node.name)
+    return found
 
 
 def test_leaf_test_scope_derives_this_file_as_a_corpus_gate(
@@ -1353,7 +1366,7 @@ def test_leaf_test_scope_derives_this_file_as_a_corpus_gate(
     # counts this file as a gate because of it, so spelling this path any other way drops
     # the file from the gates and fails this test.
     this_file = (root / "test" / Path(__file__).name).relative_to(root).as_posix()
-    assert this_file in leaf_test_scope.corpus_gates(root)
+    assert leaf_test_scope.is_corpus_gate(this_file, root)
 
 
 class TestAsyncTestsUseTheSessionScopedDirectory:
@@ -1370,22 +1383,13 @@ class TestAsyncTestsUseTheSessionScopedDirectory:
     """
 
     def test_no_writer_starting_test_pins_a_per_test_dir(self):
-        import ast
-
-        source = _sel_family_source()
-        tree = ast.parse(source)
-        offenders: list[str] = []
-        for node in ast.walk(tree):
-            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                continue
-            body = ast.get_source_segment(source, node) or ""
-            constructs_async = "sync=False" in body and "base_dir=" in body
-            starts_writer = "_fill(" in body or ".log(" in body
-            if constructs_async and starts_writer:
-                # A test may keep base_dir if it proves no writer was started.
-                if "_writer is None" in body:
-                    continue
-                offenders.append(node.name)
+        offenders = [
+            function
+            for name in _SEL_FAMILY
+            for function in _async_writers_on_a_named_dir(
+                Path(__file__).with_name(name).read_text(encoding="utf-8")
+            )
+        ]
         assert offenders == [], (
             "these tests build an async SecurityEventLog on a per-test dir AND write "
             f"through it, leaking a daemon writer bound to that dir: {offenders}. "

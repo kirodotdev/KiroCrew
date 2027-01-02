@@ -36,6 +36,7 @@ import ast
 from pathlib import Path
 
 import pytest
+import source_corpus
 
 _SRC = Path(__file__).resolve().parent.parent / "src" / "kiro_crew"
 _RUNNER = _SRC / "dashboard" / "chat_runner.py"
@@ -144,30 +145,32 @@ def _violation(source: str) -> str | None:
     return "; ".join(missing) if missing else None
 
 
+#: What the checks below look for. A module of the runner's turn loop with none of these
+#: adds nothing to them.
+_PARTS = sorted(_TRIGGERS | _CONSUMERS | _REARMS | {_DELEGATE, _PIPELINE}) + [
+    "needs_reinjection",
+    source_corpus.attribute("answer"),
+]
+
+
+def _runner_source() -> str:
+    """The runner's turn loop, composed from the modules of ``chat_turn``, as one source."""
+    places = ("src/kiro_crew/dashboard/chat_turn", "src/kiro_crew/dashboard/chat_runner.py")
+    found = source_corpus.texts_with(_PARTS, under=places)
+    return "\n".join(source for path, source in found if path.name != "__init__.py")
+
+
 def _compacting_modules() -> dict[str, ast.Module]:
-    found: dict[str, ast.Module] = {}
-    for path in sorted(_SRC.rglob("*.py")):
-        if path.parent == _RUNNER.with_name("chat_turn"):
-            continue  # read with the runner, whose turn loop is composed from them
-        source = path.read_text(encoding="utf-8")
-        if path == _RUNNER:
-            source = "\n".join(
-                [
-                    *(
-                        owner.read_text(encoding="utf-8")
-                        for owner in sorted(path.with_name("chat_turn").glob("*.py"))
-                        if owner.name != "__init__.py"
-                    ),
-                    source,
-                ]
-            )
-        # Cheap text prefilter: parsing the whole tree costs seconds.
-        if not any(trigger in source for trigger in _TRIGGERS):
-            continue
-        tree = ast.parse(source)
-        if _compacts(tree):
-            found[path.relative_to(_SRC).as_posix()] = tree
-    return found
+    sources = {
+        path: source
+        for path, source in source_corpus.texts_with(sorted(_TRIGGERS))
+        if path != _RUNNER and path.parent != _RUNNER.with_name("chat_turn")
+    }
+    sources[_RUNNER] = _runner_source()
+    trees = {path: ast.parse(source) for path, source in sorted(sources.items())}
+    return {
+        path.relative_to(_SRC).as_posix(): tree for path, tree in trees.items() if _compacts(tree)
+    }
 
 
 def test_every_compacting_turn_loop_consumes_needs_reinjection():

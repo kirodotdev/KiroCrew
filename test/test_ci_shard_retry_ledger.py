@@ -33,6 +33,7 @@ from typing import Any
 
 import pytest
 import yaml
+from ci_shards_helpers import full_run_shards
 
 from scripts import ci_shard_retry as RETRY
 from scripts import ci_shard_retry_ledger as retries
@@ -981,5 +982,5 @@ def test_the_groups_and_the_window_are_the_backend_shards_upload(prefix: str) ->
         assert upload["name"] == prefix + "${{ matrix.group }}"
         assert upload["path"].endswith("/" + record.NAME)
         assert upload["retention-days"] == retries.WINDOW_DAYS
-        groups += job["strategy"]["matrix"]["group"]
+        groups += full_run_shards(job)
     assert sorted(groups) == sorted(set(groups)) == sorted(retries.GROUPS)

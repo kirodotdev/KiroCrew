@@ -39,6 +39,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+import file_facts
 import pytest
 import source_corpus
 from facade_mirror_scan import global_reads, patched_names
@@ -54,7 +55,6 @@ SHARED_BINDINGS_CHECKS = (
     "each_owner_imports_only_owners_listed_before_it",
     "the_class_only_scan_sees_each_shape",
     "each_class_an_owner_defines_carries_its_frozen_module",
-    "the_test_tree_walk_reaches_every_collected_tree",
     "leaf_test_scope_derives_this_file_as_a_corpus_gate",
 )
 
@@ -456,34 +456,39 @@ def _src_files(src: Path) -> list[Path]:
     self-test's tree under ``tmp_path``."""
     root = source_corpus.repo_root().resolve()
     if src.resolve().is_relative_to(root):
-        return sorted(p for p in source_corpus.repo_files_named(".py") if p.is_relative_to(src))
+        inside = f"{src.as_posix()}/"
+        files = source_corpus.repo_files_named(".py")
+        return sorted(p for p in files if p.as_posix().startswith(inside))
     return sorted(src.rglob("*.py"))
+
+
+@file_facts.per_text
+def _imports_one_of(text: str, package: str, owners: frozenset[str]) -> bool:
+    """Whether *text*, a module of *package*, imports one of *owners*."""
+    for node in ast.walk(ast.parse(text)):
+        names: set[str] = set()
+        if isinstance(node, ast.ImportFrom):
+            base = node.module or ""
+            if node.level:
+                parent = package.rsplit(".", node.level - 1)[0] if node.level > 1 else package
+                base = f"{parent}.{base}" if base else parent
+            names = {base, *(f"{base}.{alias.name}" for alias in node.names)}
+        elif isinstance(node, ast.Import):
+            names = {alias.name for alias in node.names}
+        if names & owners:
+            return True
+    return False
 
 
 def _owner_importers(src: Path, owners: frozenset[str]) -> list[str]:
     """Files under *src* that import one of *owners* at all, the owners and facade aside."""
     found = []
-    for path in _src_files(src):
-        text = path.read_text(encoding="utf-8", errors="replace")
-        if "store_" not in text:
-            continue
+    for path, text in source_corpus.texts_with("store_", under=src):
         module, package = _module_and_package(src, path)
         if module in owners or module == _FACADE:
             continue
-        tree = ast.parse(text)
-        for node in ast.walk(tree):
-            names: set[str] = set()
-            if isinstance(node, ast.ImportFrom):
-                base = node.module or ""
-                if node.level:
-                    parent = package.rsplit(".", node.level - 1)[0] if node.level > 1 else package
-                    base = f"{parent}.{base}" if base else parent
-                names = {base, *(f"{base}.{alias.name}" for alias in node.names)}
-            elif isinstance(node, ast.Import):
-                names = {alias.name for alias in node.names}
-            if names & owners:
-                found.append(path.relative_to(src).as_posix())
-                break
+        if _imports_one_of(text, package, owners):
+            found.append(path.relative_to(src).as_posix())
     return found
 
 
@@ -672,36 +677,13 @@ def test_a_typed_read_binding_carries_the_type_its_decorator_gives() -> None:
 # No name a test patches through the facade is read by an owner.
 
 
-def _test_tree_files() -> list[Path]:
-    """Every file pytest collects tests or fixtures from, as git sees the checkout: the
-    root conftest, ``test/``, and the test modules and conftests under the builtin apps.
-    """
-    root = source_corpus.repo_root()
-    test_root = root / "test"
-    files = []
-    for path in source_corpus.repo_files_named(".py"):
-        rel = path.relative_to(root).as_posix()
-        name = path.name
-        if rel == "conftest.py" or path.is_relative_to(test_root):
-            files.append(path)
-        elif rel.startswith(("src/kiro_crew/apps/builtins/", "src/kiro_crew/crew_image/")) and (
-            "/tests/" in rel
-            or name.startswith("test_")
-            or name.endswith("_test.py")
-            or name == "conftest.py"
-        ):
-            files.append(path)
-    return sorted(files)
-
-
 def _facade_spellings(src: Path) -> dict[str, str]:
     """The facade's own name, and every src module's module-level binding of it: a patch
     through either reaches the facade."""
     spellings = {_FACADE: _FACADE}
-    for path in _src_files(src):
-        text = path.read_text(encoding="utf-8", errors="replace")
+    for path, text in source_corpus.texts_with("store", under=src):
         # A binding of the facade names ``taskq``, or sits in the package as ``. store``.
-        if "taskq" not in text and not ("store" in text and path.parent.name == "taskq"):
+        if "taskq" not in text and path.parent.name != "taskq":
             continue
         module, package = _module_and_package(src, path)
         for node in ast.parse(text).body:
@@ -736,20 +718,24 @@ def test_the_spelling_scan_sees_an_aliased_binding(tmp_path: Path) -> None:
     }
 
 
-def _patched_through_the_facade(files: list[Path], spellings: dict[str, str]) -> set[str]:
+@file_facts.per_text
+def _patched_in(text: str, spellings: tuple[str, ...]) -> set[str]:
+    """The names one test file patches on the facade through any of *spellings*."""
+    try:
+        return patched_names(text, dict.fromkeys(spellings, _FACADE)).get(_FACADE, set())
+    except SyntaxError:
+        return set()
+
+
+def _patched_through_the_facade(
+    tree: Path | tuple[str, ...], spellings: dict[str, str]
+) -> set[str]:
     names: set[str] = set()
-    # A patch through a spelling names the module that spelling lives in, and a test that
-    # imports the facade itself names ``taskq``.
-    needles = {"taskq", *(spelling.rpartition(".")[0] for spelling in spellings)}
-    for path in files:
-        text = path.read_text(encoding="utf-8", errors="replace")
-        if not any(needle in text for needle in needles):
-            continue
-        try:
-            found = patched_names(text, spellings)
-        except SyntaxError:
-            continue
-        names |= found.get(_FACADE, set())
+    # A patch through a spelling names the module that spelling lives in, by its own name at
+    # least, and a test that imports the facade itself names ``taskq``.
+    needles = {"taskq", *(spelling.split(".")[-2] for spelling in spellings)}
+    for _, text in source_corpus.texts_with(sorted(needles), under=tree):
+        names |= _patched_in(text, tuple(spellings))
     return names
 
 
@@ -757,7 +743,7 @@ def _patched_through_the_facade(files: list[Path], spellings: dict[str, str]) ->
 def _corpus_patched_names() -> frozenset[str]:
     """Every name the test trees patch through any spelling of the facade, read once."""
     spellings = _facade_spellings(_REPO_ROOT / "src")
-    return frozenset(_patched_through_the_facade(_test_tree_files(), spellings))
+    return frozenset(_patched_through_the_facade(source_corpus.TEST_TREES, spellings))
 
 
 def _owner_reads() -> dict[str, set[str]]:
@@ -794,7 +780,7 @@ def test_the_reach_scan_can_fail(tmp_path: Path) -> None:
         "        pass\n",
         encoding="utf-8",
     )
-    patched = _patched_through_the_facade([probe], {_FACADE: _FACADE})
+    patched = _patched_through_the_facade(tmp_path, {_FACADE: _FACADE})
     assert patched == {"_SQL_CLAIMABLE", "TaskStoreUnavailable"}
     gaps = _reach_gaps(patched, _owner_reads())
     assert f"{_PACKAGE}.store_reads._SQL_CLAIMABLE" in gaps

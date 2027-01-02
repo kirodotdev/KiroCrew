@@ -14,12 +14,12 @@ from __future__ import annotations
 
 import ast
 import functools
-import pathlib
+from collections.abc import Iterator
 
 import pytest
 import source_corpus
 
-_TEST_DIR = pathlib.Path(__file__).resolve().parent
+_TEST_DIR = source_corpus.repo_root() / "test"
 
 #: One worker owns the ``test/`` scan that ``_spawning_modules`` caches.
 pytestmark = pytest.mark.xdist_group(name="tree_scan_subagent_spawn_host_pin")
@@ -29,6 +29,20 @@ pytestmark = pytest.mark.xdist_group(name="tree_scan_subagent_spawn_host_pin")
 #: ratchet goes red rather than quietly stopping.
 _FIXTURE = "healthy_host_memory"
 
+_SPAWN_CALL = source_corpus.attribute("spawn")
+
+
+def _modules(*words: str) -> Iterator[tuple[str, ast.Module]]:
+    """The modules in ``test/`` itself that can reach ``spawn`` and hold *words*, by name."""
+    words = ("SubagentManager", _SPAWN_CALL, *words)
+    for path, text in source_corpus.texts_with(*words, under="test"):
+        if path.parent != _TEST_DIR:
+            continue
+        try:
+            yield path.name, ast.parse(text)
+        except (SyntaxError, ValueError):
+            continue
+
 
 @functools.lru_cache(maxsize=1)
 @source_corpus.untraced()
@@ -36,25 +50,10 @@ def _spawning_modules() -> tuple[tuple[str, bool], ...]:
     """Every ``test/`` module that reaches ``spawn``, paired with whether it is pinned.
 
     Pinned means the fixture appears in a ``usefixtures(...)`` call at any scope. Cached:
-    parsing ``test/``'s ~1,500 modules costs ~5s and both tests below need it.
+    every test of the two ratchets below needs it.
     """
     found: list[tuple[str, bool]] = []
-    for path in sorted(_TEST_DIR.glob("*.py")):
-        try:
-            text = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
-            continue
-        # A qualifying module must spell both names textually -- an AST node
-        # named `SubagentManager` or a `.spawn(` call cannot be parsed from
-        # source that lacks those characters -- so this is a necessary, not
-        # sufficient, precondition and skips straight past every file that
-        # cannot possibly match before paying for its parse.
-        if "SubagentManager" not in text or "spawn" not in text:
-            continue
-        try:
-            tree = ast.parse(text)
-        except SyntaxError:
-            continue
+    for name, tree in _modules():
         names = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
         names |= {a.attr for a in ast.walk(tree) if isinstance(a, ast.Attribute)}
         if "SubagentManager" not in names:
@@ -71,7 +70,7 @@ def _spawning_modules() -> tuple[tuple[str, bool], ...]:
             and any(isinstance(arg, ast.Constant) and arg.value == _FIXTURE for arg in node.args)
             for node in calls
         )
-        found.append((path.name, pinned))
+        found.append((name, pinned))
     return tuple(found)
 
 
@@ -143,26 +142,14 @@ class TestTheSpawnHostMemoryPinRatchet:
 def _pinned_modules_that_undo() -> tuple[str, ...]:
     """Pinned spawning modules that also call a bare ``monkeypatch.undo()``.
 
-    Textual precheck first, then an AST walk for a ``.undo()`` call taking no
-    arguments, so a helper of the same name on some other object still counts --
-    the hazard is the call shape, not which object it is spelled on.
+    A ``.undo()`` call taking no arguments counts on any object, so a helper of the same
+    name on some other object still does -- the hazard is the call shape, not which
+    object it is spelled on.
     """
     pinned = {name for name, is_pinned in _spawning_modules() if is_pinned}
     offenders: list[str] = []
-    for path in sorted(_TEST_DIR.glob("*.py")):
-        if path.name not in pinned:
-            continue
-        try:
-            text = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
-            continue
-        if ".undo()" not in text:
-            continue
-        try:
-            tree = ast.parse(text)
-        except SyntaxError:
-            continue
-        if any(
+    for name, tree in _modules("undo"):
+        if name in pinned and any(
             isinstance(node, ast.Call)
             and isinstance(node.func, ast.Attribute)
             and node.func.attr == "undo"
@@ -170,7 +157,7 @@ def _pinned_modules_that_undo() -> tuple[str, ...]:
             and not node.keywords
             for node in ast.walk(tree)
         ):
-            offenders.append(path.name)
+            offenders.append(name)
     return tuple(offenders)
 
 

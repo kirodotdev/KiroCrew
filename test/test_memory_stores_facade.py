@@ -74,22 +74,14 @@ def _family() -> list[ModuleType]:
 
 
 def _corpus_patched_names() -> set[str]:
-    spellings = {FACADE: FACADE}
     names: set[str] = set()
+    below_root = len(f"{source_corpus.repo_root().as_posix()}/")
     for path in source_corpus.repo_files_named(".py"):
-        rel = path.relative_to(source_corpus.repo_root()).as_posix()
+        rel = path.as_posix()[below_root:]
         if not (rel == "conftest.py" or rel.startswith("test/")):
             continue
         text = path.read_text(encoding="utf-8", errors="replace")
-        if not facade_mirror_scan._mentions(text, spellings):
-            continue
-        names |= facade_mirror_scan.text_patched_names(text, spellings).get(FACADE, set())
-        if facade_mirror_scan.needs_syntax_tree(text, spellings):
-            try:
-                events = facade_mirror_scan.patch_events(text, spellings)
-            except SyntaxError:
-                continue
-            names |= facade_mirror_scan.names_by_target(events, {FACADE}).get(FACADE, set())
+        names |= facade_mirror_scan.names_patched_in(text, FACADE)
     return names
 
 

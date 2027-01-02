@@ -19,14 +19,8 @@ from pathlib import Path
 
 import gate_script_checks
 import pytest
-import source_corpus
 import yaml
 
-# One xdist worker for the whole module: every test here derives from ONE module-cached
-# scan of src/ (rglob + ast.parse, ~30s). Under `--dist loadgroup` an unmarked module is
-# spread across workers and each worker re-pays that scan -- measured at 5 workers x 40-75s
-# per full run for this file alone. Grouping keeps the cache single-copy per run.
-pytestmark = pytest.mark.xdist_group(name="tree_scan_test_sync_io_in_async_gate")
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "check_sync_io_in_async.py"
 BASELINE = ROOT / ".github" / "sync-io-in-async-baseline.txt"
@@ -504,13 +498,22 @@ class TestBaselineRatchet:
 
 
 class TestReportMode:
-    def test_report_runs_and_covers_the_baselined_files(self, capsys) -> None:
-        with source_corpus.untraced():
-            assert gate.report() == 0
+    def test_report_runs_and_covers_the_baselined_files(
+        self, capsys, monkeypatch, tmp_path
+    ) -> None:
+        # A tree of its own: no file outside the ledgers can hold a violation, or the gate is red.
+        listed = {**gate._read_baseline(BASELINE), **gate._read_baseline(gate.FS_BASELINE)}
+        sources = {rel: (ROOT / rel).read_text(encoding="utf-8") for rel in listed}
+        sources[f"{gate.SCAN_ROOT}/planted.py"] = gate._FLAGGED["subprocess.run"]
+        for rel, source in sources.items():
+            (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / rel).write_text(source, encoding="utf-8")
+        monkeypatch.setattr(gate, "ROOT", tmp_path)
+        assert gate.report() == 0
         out = capsys.readouterr().out
-        assert "on-loop blocking call(s)" in out
-        for rel in gate._read_baseline(BASELINE):
-            assert rel in out, f"--report omits the baselined file {rel}"
+        assert f"on-loop blocking call(s) in {len(sources)} file(s)" in out
+        for rel in sources:
+            assert rel in out, f"--report omits {rel}"
 
 
 class TestExemplarStaysClean:

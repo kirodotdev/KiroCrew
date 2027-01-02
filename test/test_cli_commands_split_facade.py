@@ -27,6 +27,7 @@ from pathlib import Path
 from types import ModuleType
 
 import facade_mirror_scan
+import file_facts
 import pytest
 import source_corpus
 import test_campaign_facades_base_public_names as base_names
@@ -201,25 +202,18 @@ _SPELLING_CASES = {
 }
 
 
-def _test_tree_files() -> list[Path]:
-    root = source_corpus.repo_root()
-    test_root = root / "test"
-    out = []
-    for path in source_corpus.repo_files_named(".py"):
-        rel = path.relative_to(root).as_posix()
-        if rel == "conftest.py" or path.is_relative_to(test_root) or "/tests/" in rel:
-            out.append(path)
-    return out
+@file_facts.per_text
+def _patched_in(text: str) -> set[str]:
+    """:func:`patched_names` of one test file; one that never spells the facade is not parsed."""
+    return patched_names(text) if _SPELLS_THE_FACADE.search(text) else set()
 
 
 @functools.lru_cache(maxsize=1)
 def _corpus_patched_names() -> frozenset[str]:
     """Every name the test trees patch through the facade, scanned once per worker."""
     found: set[str] = set()
-    for path in _test_tree_files():
-        text = path.read_text(encoding="utf-8", errors="replace")
-        if _SPELLS_THE_FACADE.search(text):
-            found |= patched_names(text)
+    for _, text in source_corpus.texts_with(_SPELLS_THE_FACADE, under=source_corpus.TEST_TREES):
+        found |= _patched_in(text)
     return frozenset(found)
 
 

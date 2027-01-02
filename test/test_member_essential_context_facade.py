@@ -45,7 +45,6 @@ OWNERS = (
     "kiro_crew.member_essential_roots",
     "kiro_crew.member_essential_notes",
 )
-_THIS_FILE = Path(__file__).resolve()
 
 #: Names the test trees are known to patch through the facade, one from each kind of seam
 #: it has: the root table the screen owner builds and this module's fence reads, a root
@@ -72,24 +71,13 @@ def _family() -> list[ModuleType]:
     return [mec, member_essential_limits, member_essential_roots, member_essential_notes]
 
 
-def _test_tree_files() -> list[Path]:
-    root = source_corpus.repo_root()
-    out = []
-    for path in source_corpus.repo_files_named(".py"):
-        rel = path.relative_to(root).as_posix()
-        if rel == "conftest.py" or rel.startswith("test/") or "/tests/" in rel:
-            out.append(path)
-    return out
-
-
 @functools.lru_cache(maxsize=1)
 def _corpus_patched_names() -> frozenset[str]:
     """Every name the test trees patch through the facade, scanned once per worker."""
     found: set[str] = set()
-    for path in _test_tree_files():
-        text = path.read_text(encoding="utf-8", errors="replace")
-        if "member_essential_context" not in text:
-            continue
+    for _, text in source_corpus.texts_with(
+        "member_essential_context", under=source_corpus.TEST_TREES
+    ):
         try:
             found |= facade_mirror_scan.patched_names(text, {FACADE: FACADE}).get(FACADE, set())
         except SyntaxError:
@@ -112,14 +100,6 @@ def _imported(module: ModuleType) -> set[str]:
     assert module.__file__ is not None
     tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
     return {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
-
-
-def test_the_test_tree_walk_reaches_this_file() -> None:
-    walked = {path.resolve() for path in _test_tree_files()}
-    assert _THIS_FILE in walked
-    assert source_corpus.repo_root() / "test" / "test_member_essential_context_root_table.py" in (
-        walked
-    )
 
 
 def test_a_facade_patch_of_every_scanned_name_reaches_every_module_holding_it() -> None:

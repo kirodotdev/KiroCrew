@@ -26,6 +26,7 @@ from typing import Any
 
 import connections_warm_helpers
 import facade_mirror_scan
+import file_facts
 import pytest
 import source_corpus
 
@@ -61,15 +62,10 @@ _KNOWN_SEAMS = frozenset(
 )
 
 
-def _test_tree_files() -> list[Path]:
-    root = source_corpus.repo_root()
-    tests = root / "test"
-    out = []
-    for path in source_corpus.repo_files_named(".py"):
-        rel = path.relative_to(root)
-        if rel.name == "conftest.py" or tests in path.parents or "tests" in rel.parts:
-            out.append(path)
-    return out
+@file_facts.per_text
+def _patched_in(text: str) -> set[str]:
+    """The names one test file patches on the facade."""
+    return facade_mirror_scan.patched_names(text, {FACADE: FACADE}).get(FACADE, set())
 
 
 @functools.lru_cache(maxsize=1)
@@ -80,11 +76,11 @@ def _corpus_patched_names() -> frozenset[str]:
     let the non-vacuity check below satisfy itself.
     """
     found: set[str] = set()
-    for path in _test_tree_files():
-        text = path.read_text(encoding="utf-8", errors="replace")
-        if "warm" not in text or "connections" not in text or path.resolve() == _THIS_FILE:
-            continue
-        found |= facade_mirror_scan.patched_names(text, {FACADE: FACADE}).get(FACADE, set())
+    for path, text in source_corpus.texts_with(
+        "warm", "connections", under=source_corpus.TEST_TREES
+    ):
+        if path != _THIS_FILE:
+            found |= _patched_in(text)
     return frozenset(found)
 
 
@@ -609,12 +605,6 @@ async def test_a_facade_patch_reaches_a_coroutine_scheduled_as_a_task(
     assert started == ["vercel"]
 
 
-def test_the_test_tree_walk_reaches_this_file() -> None:
-    walked = {path.resolve() for path in _test_tree_files()}
-    assert _THIS_FILE in walked
-    assert (source_corpus.repo_root() / "test" / "test_connections_warm.py").resolve() in walked
-
-
 def test_leaf_test_scope_derives_this_file_as_a_corpus_gate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -622,4 +612,4 @@ def test_leaf_test_scope_derives_this_file_as_a_corpus_gate(
     root = source_corpus.repo_root()
     monkeypatch.syspath_prepend(str(root / "scripts"))
     leaf_test_scope = importlib.import_module("leaf_test_scope")
-    assert _THIS_FILE.relative_to(root).as_posix() in leaf_test_scope.corpus_gates(root)
+    assert leaf_test_scope.is_corpus_gate(_THIS_FILE.relative_to(root).as_posix(), root)

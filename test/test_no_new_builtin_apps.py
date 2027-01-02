@@ -46,9 +46,11 @@ _MANIFEST_EXEMPT_PREFIXES = ("docs/app-kit/examples/",)
 _FIXTURE_DIR_NAMES = frozenset({"fixtures", "tests_fixtures"})
 
 
-def _repo_relative_files() -> list[PurePosixPath]:
+def _files(under: str, suffix: str = "") -> list[PurePosixPath]:
+    """The checkout's files below *under* whose name ends with *suffix*, by their path in it."""
     root = source_corpus.repo_root()
-    return [PurePosixPath(path.relative_to(root).as_posix()) for path in source_corpus.repo_files()]
+    found = source_corpus.texts_with(under=under, suffix=suffix)
+    return [PurePosixPath(path.relative_to(root).as_posix()) for path, _text in found]
 
 
 def _child_dirs(files: list[PurePosixPath], parent: str) -> set[str]:
@@ -86,20 +88,15 @@ def _diff_message(kind: str, actual: set[str], pinned: frozenset[str]) -> str:
     return "\n".join(lines)
 
 
-@pytest.fixture(scope="module")
-def repo_files() -> list[PurePosixPath]:
-    return _repo_relative_files()
-
-
 @pytest.mark.parametrize("parent", sorted(SHIPPED_APP_DIRS))
-def test_per_app_directories_are_the_closed_set(parent, repo_files):
-    actual = _child_dirs(repo_files, parent)
+def test_per_app_directories_are_the_closed_set(parent):
+    actual = _child_dirs(_files(parent), parent)
     pinned = SHIPPED_APP_DIRS[parent]
     assert actual == pinned, _diff_message(f"app directory under {parent}", actual, pinned)
 
 
-def test_app_manifests_are_the_closed_set(repo_files):
-    actual = _manifests(repo_files)
+def test_app_manifests_are_the_closed_set():
+    actual = _manifests(_files(".", "app.json"))
     assert actual == SHIPPED_MANIFESTS, _diff_message("app.json", actual, SHIPPED_MANIFESTS)
 
 

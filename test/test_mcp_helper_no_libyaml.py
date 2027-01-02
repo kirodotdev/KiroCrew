@@ -12,9 +12,9 @@ import json
 import re
 import subprocess
 import sys
-from pathlib import Path
 
 import pytest
+import source_corpus
 from test_mcp_slim_entry import SRC, _child_env
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
@@ -30,10 +30,11 @@ _C_YAML = re.compile(
 
 def test_no_source_uses_the_c_yaml_classes() -> None:
     hits = []
-    for path in sorted(Path(SRC).rglob("*.py")):
+    part = ["Loader", "Dumper", "CParser", "CEmitter", "yaml"]  # looked for faster than the names
+    for path, text in source_corpus.texts_with(part, _C_YAML, under="src"):
         if path.name == "__init__.py" and path.parent.name == "kiro_crew":
             continue  # the block itself names the module it keeps out
-        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        for number, line in enumerate(text.splitlines(), 1):
             if _C_YAML.search(line):
                 hits.append(f"{path.relative_to(SRC)}:{number}: {line.strip()}")
     assert not hits, "\n".join(hits)

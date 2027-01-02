@@ -36,7 +36,8 @@ from pathlib import Path
 
 import composition_contract_checks
 import pytest
-from source_corpus import repo_files_named, repo_root
+from facade_mirror_scan import words_naming
+from source_corpus import TEST_TREES, texts_with
 from test_link_screen_hold_pin import SCREENS
 from test_security_posture import _REDACTOR_CALL_RE
 
@@ -507,11 +508,6 @@ class TestSurface(composition_contract_checks.ThePackageShipsWithTheWheel):
         assert [name for name in public if not hasattr(probe, name)] == []
 
 
-#: Every spelling a test uses to reach the facade module: ``import kiro_crew.skills``
-#: (aliased or not) and ``from kiro_crew import ..., skills, ...``.
-_MENTIONS_THE_FACADE = re.compile(r"kiro_crew\.skills\b|from kiro_crew import [^\n]*\bskills\b")
-
-
 class TestPlacement(
     composition_contract_checks.NoRuntimeModuleReadsASeamAsABareGlobal,
     composition_contract_checks.NoRuntimeModuleDefinesAnAsyncFunction,
@@ -709,13 +705,9 @@ class TestPlacement(
     @staticmethod
     def _facade_patched_names() -> set[str]:
         """Names any test rebinds on ``kiro_crew.skills`` itself."""
-        tests = repo_root() / "test"
         found: set[str] = set()
-        for path in repo_files_named(".py"):
-            if not path.is_relative_to(tests) or not path.name.startswith("test_"):
-                continue
-            text = path.read_text(encoding="utf-8", errors="replace")
-            if not _MENTIONS_THE_FACADE.search(text):
+        for path, text in texts_with(*words_naming("kiro_crew.skills"), under=TEST_TREES):
+            if not path.name.startswith("test_"):
                 continue
             tree = ast.parse(text)
             aliases = {"kiro_crew.skills"}

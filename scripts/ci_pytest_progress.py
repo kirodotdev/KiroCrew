@@ -73,6 +73,10 @@ def _usable_cpus():
         return os.cpu_count() or 0
 
 
+def _machine():
+    return {"cpu_model": _cpu_model(), "cpus": _usable_cpus()}
+
+
 def pytest_addoption(parser):
     parser.addoption("--ci-progress-dir", default=None, help="Opt in to CI timing JSONL files")
 
@@ -85,6 +89,22 @@ def pytest_configure(config):
         config.pluginmanager.register(recorder, "ci-progress-recorder")
 
 
+@pytest.hookimpl(optionalhook=True)
+def pytest_fork_child_started(session, worker, run):
+    """In a child of ``scripts/ci_fork_runner.py``: record as that worker, into the slot's one file."""
+    config = session.config
+    recorder = config.stash.get(_KEY, None)
+    if recorder is not None:
+        config.pluginmanager.unregister(recorder)
+        config.stash[_KEY] = recorder = Progress(
+            config, Path(config.getoption("ci_progress_dir")), run
+        )
+        config.pluginmanager.register(recorder, "ci-progress-recorder")
+        if recorder.stream is not None and recorder.stream.tell() == 0:
+            recorder.emit("machine", **_machine())
+        recorder.pytest_collection(session)
+
+
 def pytest_unconfigure(config):
     recorder = config.stash.get(_KEY, None)
     if recorder is not None:
@@ -92,14 +112,14 @@ def pytest_unconfigure(config):
 
 
 class Progress:
-    def __init__(self, config, directory):
+    def __init__(self, config, directory, run=None):
         self.config = config
         self.root = Path(config.rootpath).resolve()
         self.worker = getattr(config, "workerinput", {}).get("workerid", "controller")
         if not re.fullmatch(r"gw[0-9]+|controller", self.worker):
             self.worker = "worker"
         self.controller = not hasattr(config, "workerinput") and bool(
-            getattr(config.option, "numprocesses", 0)
+            getattr(config.option, "numprocesses", 0) or getattr(config.option, "fork_workers", 0)
         )
         self.sources = {}
         self.identities = {}
@@ -112,12 +132,15 @@ class Progress:
         self.collection_started = self.started
         self.stream = None
         self.console = config.pluginmanager.getplugin("terminalreporter")
-        # A UUID per recorder also separates repeated pytest.main calls in one PID.
-        self.run = f"{self.worker}-{os.getpid()}-{uuid.uuid4().hex}"
+        # A UUID per recorder also separates repeated pytest.main calls in one PID. A given
+        # run is a forked worker slot's: its children, one after another, append to one file.
+        self.run = run or f"{self.worker}-{os.getpid()}-{uuid.uuid4().hex}"
         if not self.controller:
             try:
                 directory.mkdir(parents=True, exist_ok=True)
-                self.stream = (directory / f"{self.run}.jsonl").open("x", encoding="utf-8")
+                self.stream = (directory / f"{self.run}.jsonl").open(
+                    "a" if run else "x", encoding="utf-8"
+                )
             except OSError:
                 self.notice({"event": "unavailable"})
 
@@ -194,7 +217,7 @@ class Progress:
 
     def pytest_sessionstart(self, session):
         # Before collection, so a run killed at its time limit still names its machine.
-        machine = {"cpu_model": _cpu_model(), "cpus": _usable_cpus()}
+        machine = _machine()
         self.emit("machine", **machine)
         if not hasattr(self.config, "workerinput"):
             self.notice({"event": "machine", **machine})

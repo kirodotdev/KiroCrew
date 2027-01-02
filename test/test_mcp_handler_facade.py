@@ -61,7 +61,6 @@ SHARED_FACADE_CHECKS = ("known_seams", "corpus_gate")
 FACADE = "kiro_crew.dashboard.handlers.mcp"
 HANDLERS_DIR = Path(mcp.__file__).resolve().parent
 _SRC = Path(kiro_crew.__file__).resolve().parent
-_THIS_FILE = Path(__file__).resolve()
 
 #: The ``mcp_*.py`` handler modules that are route modules of their own, not owners.
 _NOT_OWNERS = frozenset(
@@ -188,24 +187,11 @@ def _family() -> list[ModuleType]:
 # Patch reach
 
 
-def _test_tree_files() -> list[Path]:
-    root = source_corpus.repo_root()
-    out = []
-    for path in source_corpus.repo_files_named(".py"):
-        rel = path.relative_to(root).as_posix()
-        if rel == "conftest.py" or rel.startswith("test/") or "/tests/" in rel:
-            out.append(path)
-    return out
-
-
 @functools.lru_cache(maxsize=1)
 def _corpus_patched_names() -> frozenset[str]:
     """Every name the test trees patch through the facade, scanned once per worker."""
     found: set[str] = set()
-    for path in _test_tree_files():
-        text = path.read_text(encoding="utf-8", errors="replace")
-        if "handlers" not in text or "mcp" not in text:
-            continue
+    for _, text in source_corpus.texts_with("handlers", "mcp", under=source_corpus.TEST_TREES):
         names = facade_mirror_scan.patched_names(text, {FACADE: FACADE})
         found |= names.get(FACADE, set())
     return frozenset(found)
@@ -462,9 +448,3 @@ def test_the_owner_import_scan_finds_an_outside_importer(tmp_path: Path) -> None
 
 
 # The tree walk
-
-
-def test_the_test_tree_walk_reaches_this_file() -> None:
-    walked = {path.resolve() for path in _test_tree_files()}
-    assert _THIS_FILE in walked
-    assert source_corpus.repo_root() / "test" / "test_mcp_apply.py" in walked

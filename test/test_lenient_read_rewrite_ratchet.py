@@ -57,13 +57,14 @@ import functools
 import re
 from pathlib import Path
 
+import file_facts
 import pytest
 import source_corpus
 
 # The tree-wide tests share one cached scan, so they run on one worker per run.
 pytestmark = pytest.mark.xdist_group(name="tree_scan_lenient_read_rewrite_ratchet")
 
-_SRC = Path(__file__).resolve().parent.parent / "src"
+_SRC = source_corpus.repo_root() / "src"
 
 #: Caught by a handler, these mean "a read error other than a missing file".
 _READ_ERRORS = frozenset({"OSError", "IOError", "EnvironmentError", "PermissionError"})
@@ -191,6 +192,10 @@ def _module_name(rel: Path) -> str:
     return ".".join(parts)
 
 
+#: ``(level, module, name, asname)`` of one imported name; the module of ``import name`` is None.
+_Import = tuple[int, str | None, str, str | None]
+
+
 class _Module:
     def __init__(self, rel: str, text: str | None) -> None:
         path = Path(rel)
@@ -198,55 +203,47 @@ class _Module:
         self.rel = rel
         self.text = text
         self.package = self.name if path.name == "__init__.py" else self.name.rpartition(".")[0]
-        self.tree: ast.Module | None = None
-        self.functions: list[_Function] = []
-        #: Qualified names of the lenient readers, and their bare names.
-        self.lenient: set[str] = set()
+        #: Bare names of the lenient readers.
         self.readers: set[str] = set()
 
-    def parse(self) -> None:
-        if self.tree is None and self.text is not None:
-            self.tree = ast.parse(self.text, filename=self.rel)
-            self.functions = _index(self.tree)
-            self.lenient = {fn.qual for fn in self.functions if is_lenient_reader(fn)}
-            self.readers = {qual.rpartition(".")[2] for qual in self.lenient}
 
-    def release(self) -> None:
-        """Drop the parsed tree and keep the readers, the one result other modules read."""
-        self.tree = None
-        self.functions = []
-
-
-def _imports(module: _Module, modules: dict[str, _Module]) -> tuple[dict[str, str], set[str]]:
-    """``(alias -> imported project module, names bound to an imported lenient reader)``."""
-    aliases: dict[str, str] = {}
-    readers: set[str] = set()
-    assert module.tree is not None
-    for node in ast.walk(module.tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                # ``import a.b`` binds ``a``, whose calls are ``a.b.f()``: not resolved.
-                if alias.name in modules and (alias.asname or "." not in alias.name):
-                    aliases[alias.asname or alias.name] = alias.name
-        elif isinstance(node, ast.ImportFrom):
-            base = node.module or ""
-            if node.level:
-                parts = module.package.split(".")
-                parts = parts[: len(parts) - node.level + 1]
-                base = ".".join([*parts, base] if base else parts)
-            for alias in node.names:
-                local = alias.asname or alias.name
-                full = f"{base}.{alias.name}"
-                if full in modules:
-                    aliases[local] = full
-                elif base in modules and alias.name in modules[base].readers:
-                    readers.add(local)
-    return aliases, readers
+def _readers_reached(
+    module: _Module, imports: list[_Import], modules: dict[str, _Module]
+) -> tuple[dict[str, set[str]], set[str]]:
+    """``(alias -> readers of the project module it names, names bound to an imported reader)``."""
+    by_alias: dict[str, set[str]] = {}
+    imported: set[str] = set()
+    for level, base, name, asname in imports:
+        if base is None:
+            # ``import a.b`` binds ``a``, whose calls are ``a.b.f()``: not resolved.
+            if name in modules and (asname or "." not in name):
+                by_alias[asname or name] = modules[name].readers
+            continue
+        if level:
+            parts = module.package.split(".")
+            parts = parts[: len(parts) - level + 1]
+            base = ".".join([*parts, base] if base else parts)
+        local = asname or name
+        full = f"{base}.{name}"
+        if full in modules:
+            by_alias[local] = modules[full].readers
+        elif base in modules and name in modules[base].readers:
+            imported.add(local)
+    return {alias: readers for alias, readers in by_alias.items() if readers}, imported
 
 
-def _scan_module(module: _Module, modules: dict[str, _Module]) -> dict[str, list[int]]:
-    aliases, imported = _imports(module, modules)
-    defined = {fn.qual for fn in module.functions}
+@file_facts.per_text
+def _rewrites(
+    source: str, by_alias: dict[str, set[str]], imported: set[str]
+) -> dict[str, list[int]]:
+    """``function -> lines`` of each write of one module that a lenient read feeds.
+
+    *by_alias* and *imported* are the readers it imports, see :func:`_readers_reached`.
+    """
+    functions = _index(ast.parse(source))
+    defined = {fn.qual for fn in functions}
+    lenient = {fn.qual for fn in functions if is_lenient_reader(fn)}
+    readers = {qual.rpartition(".")[2] for qual in lenient}
 
     def is_reader(call: ast.Call, cls: str) -> bool:
         if any(
@@ -256,23 +253,22 @@ def _scan_module(module: _Module, modules: dict[str, _Module]) -> dict[str, list
             return False
         func = call.func
         if isinstance(func, ast.Name):
-            return func.id in module.readers or func.id in imported
+            return func.id in readers or func.id in imported
         if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
             owner = func.value.id
             if owner in {"self", "cls"}:
                 method = f"{cls}.{func.attr}"
                 if method in defined:
-                    return method in module.lenient
-                return func.attr in module.readers
-            if owner in aliases:
-                return func.attr in modules[aliases[owner]].readers
+                    return method in lenient
+                return func.attr in readers
+            return func.attr in by_alias.get(owner, ())
         return False
 
     found: dict[str, list[int]] = {}
     bound_by: dict[int, set[str]] = {}
     # Parents are indexed before their nested functions, so a closure sees what its
     # enclosing function bound (``state = load(); def persist(): save(state)``).
-    for fn in module.functions:
+    for fn in functions:
         bound = set(bound_by.get(id(fn.parent), ())) if fn.parent is not None else set()
         for node in fn.nodes:
             if isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(node.value, ast.Call):
@@ -292,66 +288,78 @@ def _scan_module(module: _Module, modules: dict[str, _Module]) -> dict[str, list
                 for arg in args
                 for sub in ast.walk(arg)
             ):
-                found.setdefault(f"{module.rel}::{fn.qual}", []).append(node.lineno)
+                found.setdefault(fn.qual, []).append(node.lineno)
     return found
 
 
-#: A lenient reader needs a handler naming a read error and an empty return, so a
+#: A lenient reader needs a handler naming a read error and an empty return after it, so a
 #: module whose text lacks either is not parsed for readers.
-_HANDLER_GATE = re.compile(
-    r"except\b[^:\n]*\b(?:OSError|IOError|EnvironmentError|PermissionError)\b"
+_READER_GATE = re.compile(
+    r"except\b[^:\n]*\b(?:OSError|IOError|EnvironmentError|PermissionError)\b[\s\S]*?"
+    r"return\s*(?:\{\s*\}|\[\s*\]|\(\s*\)|(?:dict|list|set|tuple)\(\s*\))"
 )
-_EMPTY_GATE = re.compile(r"return\s*(?:\{\s*\}|\[\s*\]|\(\s*\)|(?:dict|list|set|tuple)\(\s*\))")
-#: A module whose text holds no writer call cannot rewrite anything.
-_WRITER_GATE = re.compile(r"\b_?(?:atomic_)?(?:write|save|persist|dump)\w*\(")
+#: A module whose text holds no call that :data:`_WRITER` matches cannot rewrite anything.
+_WRITER_GATE = re.compile(r"(?<!def )\b_?(?:atomic_)?(?:write|save|persist|dump)(?!s\()\w*\(")
+
+
+@file_facts.per_text
+def _readers_and_imports(source: str) -> tuple[set[str], list[_Import] | None]:
+    """The bare names of a module's lenient readers, and its imports if it calls a writer."""
+    reads = _READER_GATE.search(source)
+    writes = _WRITER_GATE.search(source)
+    if not reads and not writes:
+        return set(), None
+    tree = ast.parse(source)
+    lenient = [fn.qual for fn in _index(tree) if is_lenient_reader(fn)] if reads else []
+    imports: list[_Import] = []
+    for node in ast.walk(tree) if writes else ():
+        if isinstance(node, ast.Import):
+            imports += [(0, None, alias.name, alias.asname) for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            base = node.module or ""
+            imports += [(node.level, base, alias.name, alias.asname) for alias in node.names]
+    return {qual.rpartition(".")[2] for qual in lenient}, imports if writes else None
 
 
 def rewrites_from_lenient_reads(modules: dict[str, _Module]) -> dict[str, list[int]]:
     """``<rel path>::<function>`` -> lines of each write fed by a lenient read.
 
-    Two passes: modules that can define a reader are parsed first, then only the
-    modules that both call a writer and name one of the readers found. Each tree is
-    released once it is read: about a thousand parsed modules held at once cost a
-    worker over a GiB that the allocator keeps after they are freed.
+    Two passes: the readers of every module first, then the writes of each module
+    that calls a writer and can reach one of the readers found.
     """
+    writers: list[tuple[_Module, list[_Import]]] = []
     for module in modules.values():
-        text = module.text
-        if text is not None and _HANDLER_GATE.search(text) and _EMPTY_GATE.search(text):
-            module.parse()
-            module.release()
-    names = sorted({name for module in modules.values() for name in module.readers})
-    if not names:
-        return {}
-    mentions = re.compile(r"\b(?:" + "|".join(map(re.escape, names)) + r")\b")
+        module.readers, imports = _readers_and_imports(module.text)
+        if imports is not None:
+            writers.append((module, imports))
     found: dict[str, list[int]] = {}
-    for module in modules.values():
-        text = module.text
-        if text is None or not _WRITER_GATE.search(text) or not mentions.search(text):
-            continue
-        module.parse()
-        found.update(_scan_module(module, modules))
-        module.release()
-    return {key: sorted(lines) for key, lines in found.items()}
+    for module, imports in writers:
+        by_alias, imported = _readers_reached(module, imports, modules)
+        if module.readers or by_alias or imported:
+            for function, lines in _rewrites(module.text, by_alias, imported).items():
+                found[f"{module.rel}::{function}"] = sorted(lines)
+    return found
 
 
-def load_modules(root: Path, sources: dict[str, str] | None = None) -> dict[str, _Module]:
-    """``root``'s project modules, or the planted ``{rel path: source}`` map. Parsed lazily."""
-    if sources is None:
-        sources = {}
-        for path in sorted(root.rglob("*.py")):
-            rel = path.relative_to(root)
-            if "__pycache__" in rel.parts or "tests" in rel.parts:
-                continue
-            sources[rel.as_posix()] = path.read_text(encoding="utf-8")
+def load_modules(sources: dict[str, str]) -> dict[str, _Module]:
+    """The modules of a ``{rel path: source}`` map, by name. Parsed lazily."""
     modules = [_Module(rel, text) for rel, text in sources.items()]
     return {module.name: module for module in modules}
 
 
 @functools.cache
 def _src_scan() -> tuple[dict[str, _Module], dict[str, list[int]]]:
-    """``src/`` is read once per worker for every tree-wide test."""
+    """``src/`` is read once per worker for every tree-wide test.
+
+    A module with no lenient reader and no writer call has no part in a rewrite.
+    """
     with source_corpus.untraced():
-        modules = load_modules(_SRC)
+        sources = {}
+        for path, text in source_corpus.texts_with((_WRITER_GATE, _READER_GATE), under="src"):
+            rel = path.relative_to(_SRC)
+            if "tests" not in rel.parts:
+                sources[rel.as_posix()] = text
+        modules = load_modules(sources)
         found = rewrites_from_lenient_reads(modules)
     # The cache outlives this module's tests on the worker; keep the readers, not the text.
     for module in modules.values():
@@ -390,7 +398,11 @@ def test_the_scan_still_sees_the_real_lenient_readers() -> None:
 
 def test_the_scan_keeps_no_parsed_tree() -> None:
     """The cached scan outlives this module's tests, so it must release every tree it parsed."""
-    held = [m.rel for m in _src_scan()[0].values() if m.tree is not None or m.functions]
+    held = [
+        m.rel
+        for m in _src_scan()[0].values()
+        if any(isinstance(value, ast.AST) for value in vars(m).values())
+    ]
     assert not held
 
 
@@ -423,7 +435,7 @@ def _read_for_update():
 
 def _planted(body: str, extra: dict[str, str] | None = None) -> dict[str, list[int]]:
     sources = {"pkg/__init__.py": "", "pkg/store.py": _LENIENT + _STRICT + body, **(extra or {})}
-    return rewrites_from_lenient_reads(load_modules(_SRC, sources))
+    return rewrites_from_lenient_reads(load_modules(sources))
 
 
 def test_a_bound_result_passed_to_a_writer_is_flagged() -> None:

@@ -1,24 +1,27 @@
 #!/usr/bin/env python3
-"""SHADOW step of ci.yml's `changes` job: score this pull request, write its verdict.
+"""Step of ci.yml's `changes` job: find the tests this pull request can affect.
 
-The step sets no job output, and nothing reads the verdict to skip a test unless
-the repository variable `TEST_SELECTION` is `enforce`
-(`scripts/ci_test_selection_enforce.py`). It fetches the newest selection bundle
-a nightly `test-map.yml` run published, scores the checked-out merge commit
-against its first parent with `scripts/ci_test_selection.py`, and writes the
-verdict JSON that the workflow uploads as `test-selection-verdict` for
-`scripts/ci_test_selection_ledger.py`.
+It fetches the newest record of what each test uses, which a run of `test-map.yml` on
+main published, has `scripts/ci_test_selection.py` score the checked-out merge commit
+against its first parent, and writes what the workflow uploads:
+
+    test-selection-verdict/verdict.json   the verdict, which also feeds the miss ledger
+                                          (`scripts/ci_test_selection_ledger.py`)
+    test-selection-parts/parts.json       the tests to leave out of partly run files
+    test-selection-facts/file-facts.zip   what the whole-tree guards know of each file's
+                                          text (`test/file_facts.py`), from the same run
 
     python3 scripts/ci_test_selection_step.py
 
 It reads `GH_TOKEN`, `GITHUB_REPOSITORY`, `RUNNER_TEMP` and `GITHUB_STEP_SUMMARY`,
-and takes no argument.
+and takes no argument. It sets no job output: whether a run follows the verdict is
+decided by `scripts/ci_test_selection_enforce.py`.
 
-Which bundle is trusted
+Which record is trusted
 -----------------------
 An artifact's name proves nothing: a dispatch on any branch, or a pull request
 that adds a trigger to its own copy of `test-map.yml`, uploads one of the same
-name. The bundle is taken only from a run for which GitHub itself reports every
+name. The record is taken only from a run for which GitHub itself reports every
 one of (`trusted_run`): the workflow file `test-map.yml`, the branch `main`,
 completed with success, the event `schedule` or `workflow_dispatch`, and this
 repository as both the run's repository and its head repository. The file
@@ -28,10 +31,13 @@ Failing closed, and never failing the job
 -----------------------------------------
 No trusted run, no artifact or an expired one, a refused or failed request (a
 rate limit is never waited for: the `changes` job gates every other job), an
-archive that is not the one expected file, a bundle built more than
+archive without the two expected files, a record built more than
 `MAX_BUNDLE_AGE_DAYS` days before the head commit or one that does not say when
 it was built: each gives verdict `full` with the reason. So does anything the
 scorer cannot do inside what is left of `BUDGET_SECS`. Exit 0 always.
+
+The age is taken at the head commit, not at the time of the run: what matters is how
+much `main` changed between the two, and a rerun tests the merge its first run did.
 
 Requests: three GETs per run (the workflow's runs, the run's artifacts, the
 archive), none repeated.
@@ -39,11 +45,11 @@ archive), none repeated.
 
 from __future__ import annotations
 
-import argparse
 import io
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 import urllib.error
@@ -58,18 +64,23 @@ from typing import Any
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 import ci_main_red_skip as red  # noqa: E402  (path set immediately above)
+import ci_test_deps_bundle as deps  # noqa: E402
 import ci_test_selection as selection  # noqa: E402
-import ci_test_selection_windows as windows  # noqa: E402
+import git_names  # noqa: E402
 
 API_URL = "https://api.github.com"
 WORKFLOW = "test-map.yml"
 BRANCH = "main"
 EVENTS = ("schedule", "workflow_dispatch")
 ARTIFACT = "test-selection"
-MEMBER = "test-selection.json.gz"
+MEMBER = "test-deps.zip"
+FACTS = "file-facts.zip"
 VERDICT_DIR = "test-selection-verdict"
 VERDICT_NAME = "verdict.json"
-# Newest successful runs looked at. A night that could not build a whole bundle
+PARTS_DIR = "test-selection-parts"
+PARTS_NAME = "parts.json"
+FACTS_DIR = "test-selection-facts"
+# Newest successful runs looked at. A run that could not build a whole record
 # uploads nothing and is not successful, so the first one normally serves.
 RUNS_READ = 5
 MAX_BUNDLE_AGE_DAYS = 3
@@ -82,11 +93,12 @@ MIN_SCORE_SECS = 5.0
 # Characters of the reason the summary line shows; the verdict file holds all of it.
 SUMMARY_REASON_CHARS = 200
 # The timings of the verdict, in the order the summary line prints them: `fetch` is the
-# step's own (finding, downloading and checking the bundle), the rest the scorer's.
-TIMED = ("fetch", "load", "readers", "score")
-# Ten times the bundle of the day this was written (2.4 MB): an archive past it
-# is not the bundle.
-MAX_ARCHIVE_BYTES = 32 * 1024 * 1024
+# step's own (finding, downloading and checking the record), the rest the scorer's.
+TIMED = ("fetch", "load", "score")
+# Three times the archive of the day this was written (about 130 MB): one past it is
+# not ours.
+MAX_ARCHIVE_BYTES = 384 * 1024 * 1024
+GIT_TIMEOUT_SECS = 30.0
 _REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 
 # One GET: `(status, lower-cased headers, body)` for a URL and a token ("" sends none).
@@ -94,7 +106,7 @@ Get = Callable[[str, str], tuple[int, dict[str, str], bytes]]
 
 
 class NoBundle(Exception):
-    """No trusted bundle could be read; the message is the verdict's reason."""
+    """No trusted record could be read; the message is the verdict's reason."""
 
 
 class RateLimited(NoBundle):
@@ -137,7 +149,7 @@ def _lowered(headers: Any) -> dict[str, str]:
 
 def trusted_run(run: object, repo: str, workflow: str = WORKFLOW, branch: str = BRANCH) -> bool:
     """Whether GitHub reports `run` as a successful scheduled or dispatched run of `workflow`
-    on `branch` of `repo` (by default the nightly `test-map.yml` on main)."""
+    on `branch` of `repo` (by default `test-map.yml` on main)."""
     if not isinstance(run, dict):
         return False
     names = [
@@ -241,7 +253,7 @@ def member(
 ) -> bytes:
     """The file `name` read out of an artifact's zip, at most `most` bytes of it.
 
-    With `alone`, the archive must hold nothing else: the bundle's publisher uploads one file.
+    With `alone`, the archive must hold nothing else.
     An archive that does not unzip (a bad header, corrupt or cut-short compressed data)
     raises `NoBundle`, as `ci_test_selection_ledger`'s own verdict reader treats one.
     """
@@ -265,7 +277,7 @@ def member(
 
 
 def bundle_age(built_at: object, at: datetime) -> timedelta | None:
-    """How long before `at` the bundle was built; None when it does not say, with a UTC offset."""
+    """How long before `at` the record was built; None when it does not say, with a UTC offset."""
     if not isinstance(built_at, str):
         return None
     try:
@@ -274,26 +286,45 @@ def bundle_age(built_at: object, at: datetime) -> timedelta | None:
         return None
 
 
-def fetch_bundle(get: Get, repo: str, token: str, path: Path, at: datetime) -> timedelta:
-    """Write the trusted bundle to `path` and return its age at `at`; else raise `NoBundle`."""
+def commit_time(ref: str, root: Path) -> datetime:
+    """The commit date of `ref`, with its UTC offset."""
+    shown = subprocess.run(
+        git_names.git_argv("show", "-s", "--format=%cI", f"{ref}^{{commit}}"),
+        cwd=root,
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=GIT_TIMEOUT_SECS,
+        env=git_names.git_env(),
+    )
+    return datetime.fromisoformat(shown.stdout.strip())
+
+
+def fetch_bundle(
+    get: Get, repo: str, token: str, path: Path, facts: Path, at: datetime
+) -> timedelta:
+    """Write the trusted record to `path` and the file facts to `facts`; the record's age at `at`.
+
+    Raises `NoBundle` when there is none to trust.
+    """
     if not _REPO.fullmatch(repo):
         raise NoBundle("GITHUB_REPOSITORY is not an owner/name pair")
     try:
         run, artifact = find_artifact(get, repo, token)
-        path.write_bytes(member(download(get, repo, artifact, token)))
-        doc = selection.ctm.load_map(path)
+        archive = download(get, repo, artifact, token)
+        path.write_bytes(member(archive, alone=False))
+        facts.write_bytes(member(archive, FACTS, alone=False))
+        meta = deps.Record(path).meta
     except NoBundle:
         raise
-    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, zipfile.BadZipFile) as exc:
         raise NoBundle(f"{type(exc).__name__}: {exc}") from exc
-    if doc.get("commit") != run.get("head_sha"):
-        raise NoBundle(f"the bundle is not of run {run['id']}'s commit")
-    missing = [table for table in selection.ctm.BUNDLE_TABLES if not doc.get(table)]
-    if missing:
-        raise NoBundle(f"the bundle has no {', '.join(missing)} table")
-    age = bundle_age(doc.get("built_at"), at)
+    if meta.get("commit") != run.get("head_sha"):
+        raise NoBundle(f"the record is not of run {run['id']}'s commit")
+    age = bundle_age(meta.get("built_at"), at)
     if age is None:
-        raise NoBundle("the bundle does not say when it was built")
+        raise NoBundle("the record does not say when it was built")
     if age > timedelta(days=MAX_BUNDLE_AGE_DAYS):
         raise NoBundle(f"bundle_stale: built {age.days} days before the head commit")
     return age
@@ -301,72 +332,66 @@ def fetch_bundle(get: Get, repo: str, token: str, path: Path, at: datetime) -> t
 
 def summary_line(verdict: Mapping[str, Any], age: timedelta | None) -> str:
     """The step's one line: verdict, reason, would-run share, bundle age, and its timings."""
-    built = "no bundle" if age is None else f"bundle {age.total_seconds() / 3600:.1f} h old"
+    built = "no record" if age is None else f"record {age.total_seconds() / 3600:.1f} h old"
     timings = verdict.get("timings") or {}
     took = ", ".join(f"{name} {timings[name]:.1f} s" for name in TIMED if name in timings)
     if "modified_py" in timings:
         took += f"; {timings['modified_py']} modified .py files"
     return (
-        f"Test selection (shadow): verdict `{verdict['verdict']}`, "
-        f"reason: {str(verdict['reason'])[:SUMMARY_REASON_CHARS]}, "
-        f"would run {verdict['would_run_share']:.1%} of the Linux "
-        f"test node ids, {built}. Took: {took}."
+        f"Test selection: verdict `{verdict['verdict']}`, "
+        f"reason: {str(verdict['reason'])[:SUMMARY_REASON_CHARS]}, affected tests take "
+        f"{verdict['would_run_share']:.1%} of the suite's recorded seconds on Linux and "
+        f"{verdict['windows']['would_run_share']:.1%} on Windows, {built}. Took: {took}."
     )
 
 
 def score(
     root: Path,
-    out: Path,
+    temp: Path,
     env: Mapping[str, str],
     get: Get = http_get,
     clock: Callable[[], float] = time.monotonic,
-) -> tuple[dict[str, Any], timedelta | None]:
-    """The verdict for the checked-out merge commit against its first parent, and the bundle's age."""
+) -> tuple[dict[str, Any], dict[str, selection.Chosen], timedelta | None]:
+    """The verdict for the checked-out merge commit against its first parent, its parts, and
+    the record's age. The record and the file facts are kept under *temp*."""
     started = clock()
-    meta = {"base": "HEAD^1", "head": "HEAD"}
-    bundle = out.parent / MEMBER
-    age: timedelta | None = None
+    base, head = "HEAD^1", "HEAD"
+    record = temp / MEMBER
     try:
-        at = windows.commit_time(meta["head"], root)
-        age = fetch_bundle(
-            get, env.get("GITHUB_REPOSITORY", ""), env.get("GH_TOKEN", ""), bundle, at
-        )
+        at = commit_time(head, root)
+        repo, token = env.get("GITHUB_REPOSITORY", ""), env.get("GH_TOKEN", "")
+        age = fetch_bundle(get, repo, token, record, temp / FACTS_DIR / FACTS, at)
         left = BUDGET_SECS - (clock() - started)
         if left < MIN_SCORE_SECS:
             raise NoBundle(f"{left:.0f}s of the step's {BUDGET_SECS:g}s were left to score in")
     except Exception as exc:  # noqa: BLE001  (the step never fails the job)
         reason = str(exc) if isinstance(exc, NoBundle) else f"{type(exc).__name__}: {exc}"
-        verdict = selection.unscored(meta, f"no_bundle: {reason}")
+        verdict = selection.unscored({"base": base, "head": head}, f"no_bundle: {reason}")
         verdict["timings"] = {"fetch": round(clock() - started, 2)}
-        return verdict, None
-    args = argparse.Namespace(
-        root=str(root),
-        bundle=str(bundle),
-        rates=str(selection.RATES),
-        name_status=None,
-        timeout=left,
-        **meta,
-    )
+        return verdict, {}, None
     fetched = round(clock() - started, 2)
-    verdict = selection.run(args)
+    verdict, parts = selection.run(record, root, base, head, left, env)
     verdict["timings"] = {"fetch": fetched, **verdict.get("timings", {})}
-    return verdict, age
+    return verdict, parts, age
 
 
 def main(env: Mapping[str, str] | None = None, root: Path = REPO_ROOT, get: Get = http_get) -> int:
     env = os.environ if env is None else env
     try:
-        out = Path(env["RUNNER_TEMP"]) / VERDICT_DIR / VERDICT_NAME
-        out.parent.mkdir(parents=True, exist_ok=True)
-        verdict, age = score(root, out, env, get)
-        out.write_text(json.dumps(verdict, sort_keys=True) + "\n", encoding="utf-8")
+        temp = Path(env["RUNNER_TEMP"])
+        for name in (VERDICT_DIR, PARTS_DIR, FACTS_DIR):
+            (temp / name).mkdir(parents=True, exist_ok=True)
+        verdict, parts, age = score(root, temp, env, get)
+        selection.write(
+            verdict, parts, temp / VERDICT_DIR / VERDICT_NAME, temp / PARTS_DIR / PARTS_NAME
+        )
         line = summary_line(verdict, age)
         print(line)
         if env.get("GITHUB_STEP_SUMMARY"):
             with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
                 summary.write(line + "\n")
     except Exception as exc:  # noqa: BLE001  (the step never fails the job)
-        print(f"::notice::Test selection (shadow): no verdict written: {type(exc).__name__}: {exc}")
+        print(f"::notice::Test selection: no verdict written: {type(exc).__name__}: {exc}")
     return 0
 
 

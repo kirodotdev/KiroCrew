@@ -16,11 +16,11 @@ from __future__ import annotations
 import ast
 import importlib
 import sys
-from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType
 
 import facade_mirror_scan
+import file_facts
 import pytest
 import source_corpus
 
@@ -61,25 +61,7 @@ def _owner_sources() -> dict[str, str]:
     }
 
 
-def _test_tree_files() -> Iterator[Path]:
-    """Every file pytest collects tests or fixtures from: the root conftest, ``test/``,
-    and the test modules and conftests under ``src/kiro_crew/apps/builtins``."""
-    root = source_corpus.repo_root()
-    test_root = source_corpus.repo_root() / "test"
-    for path in source_corpus.repo_files_named(".py"):
-        rel = path.relative_to(root).as_posix()
-        name = path.name
-        if rel == "conftest.py" or path.is_relative_to(test_root):
-            yield path
-        elif rel.startswith(("src/kiro_crew/apps/builtins/", "src/kiro_crew/crew_image/")) and (
-            "/tests/" in rel
-            or name.startswith("test_")
-            or name.endswith("_test.py")
-            or name == "conftest.py"
-        ):
-            yield path
-
-
+@file_facts.per_text
 def _patched_names(text: str) -> set[str]:
     """The names *text* patches through the facade, by every spelling the scanner reads."""
     spellings = {FACADE: FACADE}
@@ -96,10 +78,9 @@ def _patched_names(text: str) -> set[str]:
 def _corpus_patched_names() -> set[str]:
     """Every name the test trees patch through the facade, less this file's planted ones."""
     names: set[str] = set()
-    for path in _test_tree_files():
-        if path.resolve() == _THIS_FILE:
-            continue
-        names |= _patched_names(path.read_text(encoding="utf-8", errors="replace"))
+    for path, text in facade_mirror_scan.tests_naming([FACADE]):
+        if path != _THIS_FILE:
+            names |= _patched_names(text)
     return names
 
 
@@ -130,13 +111,6 @@ def _top_level_definitions(source: str) -> set[str]:
         elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
             names.add(node.target.id)
     return names
-
-
-def test_the_test_tree_walk_reaches_every_collected_tree() -> None:
-    walked = {path.resolve() for path in _test_tree_files()}
-    assert _THIS_FILE in walked
-    assert source_corpus.repo_root() / "conftest.py" in walked
-    assert len(walked) > 1000
 
 
 def test_the_scan_and_the_read_detector_catch_a_planted_seam() -> None:

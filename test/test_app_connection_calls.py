@@ -149,6 +149,12 @@ def test_the_catalog_discloses_the_entries_before_install() -> None:
 # --- the grant family -----------------------------------------------------------------
 
 
+@pytest.fixture(autouse=True)
+def warm_log(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    # A warm log takes each row at once, so the row is there when the call ends.
+    _floor_monkeypatch.setattr("kiro_crew.sel.sel_is_warm", lambda: True)
+
+
 @pytest.fixture
 def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     home = tmp_path / "kirocrew-home"
