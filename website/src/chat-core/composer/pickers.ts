@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { QueryClient } from '@tanstack/react-query'
 import { skillsCacheStaleTime } from '../../lib/skillsCache'
-import { matchFileToken, matchPathToken, matchSkillToken, replaceTokenAtCaret } from '../../components/composerTokens'
+import { matchFileToken, matchPathToken, matchSkillToken, replaceTokenAtCaret, rowsHaveQuery } from '../../components/composerTokens'
 import type { ComposerControl, PlaceCaret } from '../../components/composerControl'
 import type { FileKind } from '../../components/FilePickerMenu'
 import { terminalCommand } from '../../hooks/useTerminalCommand'
@@ -56,6 +56,13 @@ export function useComposerPickers({ source, project, onFileSelect, typedCommand
     [project, pathOn],
   )
   const [fileQuery, setFileQuery] = useState('')
+  // The file rows the `@` menu lists now (project-relative), reported by the
+  // menu itself. A space keeps the query only while one of them has it at the
+  // start of a path segment, so the check costs no search of its own; a closed
+  // menu lists nothing. Folders are left out: a folder token ends at a space
+  // (`DIR_TOKEN_RE`), so a spaced folder pick would make no chip.
+  const fileRowsRef = useRef<readonly string[]>([])
+  const keepSpacedFile = useCallback((q: string) => rowsHaveQuery(fileRowsRef.current, q), [])
   const [skillPickerOpen, setSkillPickerOpen] = useState(false)
   const [skillQuery, setSkillQuery] = useState('')
   // Project skill awaiting consent, together with the exact chat/project/request
@@ -101,7 +108,7 @@ export function useComposerPickers({ source, project, onFileSelect, typedCommand
     // "the token ends where my cursor is" — which makes both pickers fire
     // mid-sentence and when trailing text/newlines follow the token.
     // Matchers live in composerTokens.ts (unit-tested there).
-    const fileQ = fileOn ? matchFileToken(before) : null
+    const fileQ = fileOn ? matchFileToken(before, keepSpacedFile) : null
     if (fileQ !== null) { setFilePickerOpen(true); setFileQuery(fileQ) }
     else { setFilePickerOpen(false); setFileQuery('') }
     // $ and @ are mutually exclusive (a token starts with one sigil); @ wins.
@@ -111,7 +118,7 @@ export function useComposerPickers({ source, project, onFileSelect, typedCommand
     const pathQ = pathTokenAt(before)
     if (pathQ !== null) { setPathPickerOpen(true); setPathQuery(pathQ) }
     else { setPathPickerOpen(false); setPathQuery('') }
-  }, [slashOn, fileOn, skillOn, workflowsOn, pathTokenAt, terminalCommands, closePickers])
+  }, [slashOn, fileOn, skillOn, workflowsOn, pathTokenAt, terminalCommands, closePickers, keepSpacedFile])
   // Warm the per-slot-and-project skills cache when the input gains focus so the first
   // `$` trigger renders the picker instantly (the fetch is the only latency).
   // prefetchQuery is a no-op if the cache is already fresh (staleTime), so it's
@@ -137,16 +144,23 @@ export function useComposerPickers({ source, project, onFileSelect, typedCommand
   // Shared caret-relative token insertion for the @/$ pickers: replace the
   // sigil-token ending at the caret with `token`, commit, and restore the caret
   // just after it. One copy keeps the two onSelect handlers duplication-free.
-  const applyPickedToken = useCallback((tokenRe: RegExp, token: string) => {
+  // False, and the draft untouched, when the caret no longer ends the token
+  // (a Left press after `@my fi`): the caller must not stage what it did not insert.
+  const applyPickedToken = useCallback((tokenRe: RegExp, token: string): boolean => {
     const selection = composerControl()?.getSelection()
-    const next = replaceTokenAtCaret(value, selection?.start ?? value.length, tokenRe, token)
+    const caret = selection?.start ?? value.length
+    // Nothing to replace: still hand focus back, as every pick did before.
+    // (Only the focus: the old no-op `onChange` of the same text is gone.)
+    if (!tokenRe.test(value.slice(0, caret))) { placeCaret(caret, caret, { focus: true }); return false }
+    const next = replaceTokenAtCaret(value, caret, tokenRe, token)
     onChange(next.value)
     placeCaret(next.caret, next.caret, { focus: true })
+    return true
   }, [value, onChange, composerControl, placeCaret])
 
   return {
     source, slashOn, fileOn, skillOn, pathOn,
-    slashMenuOpen, setSlashMenuOpen, filePickerOpen, setFilePickerOpen, fileQuery, setFileQuery,
+    slashMenuOpen, setSlashMenuOpen, filePickerOpen, setFilePickerOpen, fileQuery, setFileQuery, fileRowsRef,
     pathPickerOpen, setPathPickerOpen, pathQuery, setPathQuery, skillPickerOpen, setSkillPickerOpen, skillQuery, setSkillQuery,
     nextTrustRequestIdRef, activeTrustRequestIdRef, trustPrompt, setTrustPrompt, skillSlotKey, skillSlotKeyRef, skillProjectRef,
     anyPickerOpenRef, closePickers, openPickersForText, prefetchSkills, applyPickedToken, slotId,
