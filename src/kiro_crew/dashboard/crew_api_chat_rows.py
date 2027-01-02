@@ -168,7 +168,9 @@ def listed(
     *shared* says whether Shared Crew runs on this gateway. *any_creator* lists a chat
     whoever started it, for a Shared Crew teammate; every other rule holds.
     """
-    if slot is None or not isinstance(row.get("key"), str) or not row["key"]:
+    from kiro_crew.dashboard.background_slots import is_background
+
+    if slot is None or is_background(slot) or not isinstance(row.get("key"), str) or not row["key"]:
         return False
     if not isinstance(row.get("history_key"), str) or not row["history_key"]:
         return False

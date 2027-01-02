@@ -145,7 +145,7 @@ export function useChatStream({ dispatch, queryClient, buffers, voice, reconnect
         // half of the two automatic markSlotUnread sites; turnCompletion.ts has
         // the other. A terminal error row is exempt: the worker has stopped, and a
         // silenced failure stalls it unseen just as a silenced approval would.
-        if (marks && (!isSlotMuted(slots, slot, appsMutingSessions(queryClient.getQueryData(['kirocrewConfig']))) || isTerminalErrorRow(data))) {
+        if (data.background !== true && marks && (!isSlotMuted(slots, slot, appsMutingSessions(queryClient.getQueryData(['kirocrewConfig']))) || isTerminalErrorRow(data))) {
           dispatch(batchedUnlessOpen(slot, markSlotUnread({ slot, ts: unreadWatermarkTs(data.role, data.ts), localTs: data.ts || undefined })))
         }
       })
@@ -160,7 +160,7 @@ export function useChatStream({ dispatch, queryClient, buffers, voice, reconnect
       // Theme audio: an agent reply arriving is the `message-received`
       // trigger (no-op unless an L2 theme with that manifest sound is
       // active + unmuted). User/tool messages don't chime.
-      if (data.role === 'assistant') emitThemeSound('message-received')
+      if (data.background !== true && data.role === 'assistant') emitThemeSound('message-received')
       // A note breadcrumb starts no turn, so no chat_done arrives to undo either
       // effect: cutting speech would strand it and a thinking status would never clear.
       const isPassiveNote = data.role === 'inject' && isReconcileNote(data.cls)

@@ -125,6 +125,7 @@ PANE_ALLOW_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/automations"),
         ("GET", "/api/autonudge"),
         ("GET", "/api/autonudge/slot/{slot_key}"),
+        ("GET", "/api/background-sessions"),
         ("GET", "/api/aws/consent"),
         ("GET", "/api/aws/project-profile"),
         ("GET", "/api/browse-dirs"),

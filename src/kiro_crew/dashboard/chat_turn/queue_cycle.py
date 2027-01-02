@@ -591,6 +591,10 @@ async def _send_chat_done(
     broadcast, so a coroutine never reaches the serializer."""
     if payload is None:
         payload = await chat_done_payload(state, slot, continuing=continuing, ends_turn=ends_turn)
+    from kiro_crew.dashboard.background_slots import is_background
+
+    if is_background(slot):
+        payload["background"] = True
     _report_run_seconds(slot, payload)
     _report_run_automation(slot, payload)
     state.broadcast_ws("chat_done", payload)

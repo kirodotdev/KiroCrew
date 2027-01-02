@@ -237,7 +237,11 @@ def _is_user_listed_row(
     ``cron_run="tab"``; the row carries that tag.
     """
     key = row.get("key", "")
-    if row.get("mode") in hidden:
+    from kiro_crew.background_session_birth import recorded
+
+    if row.get("mode") in hidden or (
+        row.get("background") is True and recorded(key, row.get("created"))
+    ):
         return False
     if is_stateless_cron_run_key(key) and row.get("cron_run") != "tab":
         return False

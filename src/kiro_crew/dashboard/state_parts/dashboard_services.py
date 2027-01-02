@@ -893,10 +893,10 @@ async def open_agent_ask(
     A Bot's turn that asks nobody (``background_tasks.slot_asks_nobody``) opens no
     card: ``0``, as when no client is there to answer it.
     """
-    from kiro_crew.dashboard.background_tasks import slot_asks_nobody, wake_waits
+    from kiro_crew.dashboard.background_tasks import question_has_no_asker
 
     slot = (getattr(self, "_slots", None) or {}).get(slot_key)
-    if slot is not None and (slot_asks_nobody(slot) or wake_waits(self, slot)):
+    if question_has_no_asker(self, slot):
         return 0
     return await _questions_for(self).open_agent_ask(
         self, ask_id, slot_key, session_key, questions, brief

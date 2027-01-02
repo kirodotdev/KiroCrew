@@ -597,12 +597,16 @@ async def _on_permission_prompt(
     await deferred_approvals.drop_lapsed_answer(slot, _defer_key)
     _desktop_declined = approval_declined(session_key)
     # Imported here: this body runs on the chat runner module's globals.
+    from kiro_crew.dashboard import background_slots
     from kiro_crew.dashboard import background_tasks as _bg_tasks
     from kiro_crew.deny_notice import DENY_CAUSE_BOT_WAKE_NO_ASKER
 
     # A job's wake turn in a Bot's chat asks nobody: its card is born declined, so it
-    # is not mirrored, relayed or waited on, and the decline is named below.
-    _wake_unasked = _bg_tasks.wake_asks_nobody(turn, slot)
+    # is not mirrored, relayed or waited on, and the decline is named below. So does a
+    # background session a cron opened, which no person can see; Trust and YOLO have
+    # already answered whatever they answer before a card is drawn.
+    _background_unasked = background_slots.is_background(slot)
+    _wake_unasked = _background_unasked or _bg_tasks.wake_asks_nobody(turn, slot)
     if _defer_key and not deferred_approvals.outlives_wait(slot, turn, event, _defer_key):
         # Another's message joined the turn while the card was prepared: the yes kept for
         # the call stays for a turn of its opener's, and this card keeps the plain window.
@@ -1025,10 +1029,16 @@ async def _on_permission_prompt(
         if _wake_unasked:
             # Declined with no await, so no answer can land while the approval is
             # registered; the linked thread is told after the rejection is sent.
-            logger.warning("Declining approval for %r: a Bot's job wake turn", _log_title)
-            _approval_card = _bg_tasks.WAKE_DECLINE_NOTICE
-            _host_deny_cause = DENY_CAUSE_BOT_WAKE_NO_ASKER
-            _host_deny_reason = _bg_tasks.WAKE_DECLINE_REASON
+            if _background_unasked:
+                logger.warning("Declining approval for %r: a background session", _log_title)
+                _approval_card = background_slots.DECLINE_NOTICE
+                _host_deny_cause = background_slots.DENY_CAUSE_BACKGROUND_NO_ASKER
+                _host_deny_reason = background_slots.DECLINE_REASON
+            else:
+                logger.warning("Declining approval for %r: a Bot's job wake turn", _log_title)
+                _approval_card = _bg_tasks.WAKE_DECLINE_NOTICE
+                _host_deny_cause = DENY_CAUSE_BOT_WAKE_NO_ASKER
+                _host_deny_reason = _bg_tasks.WAKE_DECLINE_REASON
             if _override_offer is not None:
                 # A deny-rule override card: the host decline names the rule's refusal too.
                 _host_deny_reason += f" (a rule also refused it: {_override_offer.reason})"
@@ -1638,7 +1648,8 @@ async def _on_permission_prompt(
         slot.append("tool", _reject_label, "msg msg-tool")
         if _wake_unasked:
             # After the rejection is on the wire: the Bot's linked thread hears it too.
-            await _bg_tasks.tell_linked_thread(state, slot, session_key)
+            if not _background_unasked:
+                await _bg_tasks.tell_linked_thread(state, slot, session_key)
             # No batch cascade: each later card of the batch is born declined too,
             # with its own decline and notice, an override card's included.
             return _Flow.CONTINUE

@@ -192,6 +192,9 @@ def init_sidebar_fields(self: _ChatSlot) -> None:
     # on the client. Tool-approval prompts stay exempt. Durable like ``pinned``; never toggled by an
     # agent. A cron job may ask for it once, on a tab it mints (``muted`` on slot create).
     self.muted = False
+    # A background session (``dashboard.background_slots``): set once, at birth, by
+    # the attested cron job that mints it, and never toggled.
+    self.background = False
     self.tags = []  # assigned tag ids (see DashboardState._tags)
     # Persisted ids the vocabulary does not list: hidden, written back on save
     # (`tag_vocabulary_read.split_tag_ids`).

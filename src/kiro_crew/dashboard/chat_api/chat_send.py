@@ -508,6 +508,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             # origin conjunct in state_parts/slot_directory.py still excludes app-token callers. A
             # slot an attested cron opens is not a person's and is not counted.
             count_user_session=_person_send,
+            background=bool(cron_creator and reopen and reopen.get("background") is True),
         )
     except ValueError as exc:
         sel().log_api_access(

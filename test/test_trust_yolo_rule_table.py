@@ -13,7 +13,8 @@ Each kind of session is opened with the arguments its production caller passes t
 ``_run_chat``, and the turn is the real one with a scripted provider. The gate is the
 shipped deny rules alone, every one turned on, so a rule's key, family and scope stop are
 the real ones. Sub-agents and cron runs are in ``test_trust_yolo_rule_table_children.py``,
-and a native Slack thread's job-end turn in ``test_slack_kas_wake_trust.py``.
+and a native Slack thread's job-end turn in ``test_slack_kas_wake_trust.py``. A background
+session a script cron opened has its own rows: what no mode answers is declined unasked.
 """
 
 from __future__ import annotations
@@ -132,6 +133,8 @@ class Kind:
     slack_mirrored: bool = False
     #: A desktop routine's run: its Trust is the job's, lent for the run, never the chat's own.
     routine: bool = False
+    #: A background session a script cron opened (``background_slots``): nobody sees it.
+    background: bool = False
 
     @property
     def job_wake(self) -> bool:
@@ -417,6 +420,8 @@ def chat_of(tmp_path, monkeypatch):
             lent.enter_context(run_mode.lent_to_chat(kind.key, "job1", lambda: job))
         slot._others_wrote = slot._wake_foreign_wrote = kind.restored
         slot._slack_linked = kind.slack_mirrored
+        slot.background = kind.background
+        slot.muted = slot.muted or kind.background
         state._slots[slot.key] = slot
         if mode == "yolo":
             state.enable_yolo()
@@ -1176,6 +1181,96 @@ async def test_a_bots_job_wake_still_asks_nobody_for_a_held_rule(chat_of, kind, 
     await chat.turn(shell(1, MKFS))
     assert chat.cards["req-1"]["resolved"] == "rejected"
     assert chat.approved == []
+
+
+# ── A background session a cron opened: a card no mode answered has nobody to see it ──
+
+#: A script cron's ``send_to_session`` into the session its ``open_session`` minted.
+BACKGROUND = Kind("background_session", {"_turn_actor": "cron"}, key="chat-bg", background=True)
+
+
+def _background_declines(chat: Chat) -> int:
+    """How many cards the background session declined unasked, by their transcript notice."""
+    from kiro_crew.dashboard import background_slots
+    from kiro_crew.dashboard.chat_utils import HOST_DECLINE_CAUSE_META_KEY
+
+    return sum(
+        message.get("content") == background_slots.DECLINE_NOTICE
+        and (message.get("meta") or {}).get(HOST_DECLINE_CAUSE_META_KEY)
+        == background_slots.DENY_CAUSE_BACKGROUND_NO_ASKER
+        for message in chat.slot.messages
+    )
+
+
+@both_modes
+@pytest.mark.asyncio
+async def test_a_background_session_declines_unasked_only_what_no_mode_answered(chat_of, mode):
+    chat = chat_of(BACKGROUND, mode)
+    await chat.turn(_edit(1), shell(2, CHMOD))
+    if mode == "yolo":
+        assert (chat.cards, chat.approved, _background_declines(chat)) == (
+            {},
+            ["req-1", "req-2"],
+            0,
+        )
+        return
+    assert chat.approved == ["req-1"]
+    assert (chat.cards["req-2"]["resolved"], _background_declines(chat)) == ("rejected", 1)
+
+
+@both_modes
+@pytest.mark.asyncio
+async def test_a_background_session_still_asks_nobody_for_a_held_rule(chat_of, mode):
+    chat = chat_of(BACKGROUND, mode)
+    await chat.turn(shell(1, MKFS))
+    assert (chat.cards["req-1"]["resolved"], chat.approved) == ("rejected", [])
+    assert _background_declines(chat) == 1
+
+
+@both_modes
+@pytest.mark.asyncio
+async def test_a_background_sessions_dangerous_cloud_command_runs_only_under_yolo(
+    chat_of, monkeypatch, mode
+):
+    """Trust's once-a-service card has nobody to answer it, so the call is declined."""
+    log = MagicMock()
+    monkeypatch.setattr("kiro_crew.sel.sel", lambda: log)
+    chat = chat_of(BACKGROUND, mode, deny_rules=False)
+    await chat.turn(shell(1, EC2_ONE))
+    unattended_rows = [
+        call
+        for call in log.log_tool_invocation.call_args_list
+        if call.kwargs.get("outcome") == soft_confirm.UNATTENDED_OUTCOME
+    ]
+    if mode == "yolo":
+        assert (chat.cards, chat.approved, _background_declines(chat)) == ({}, ["req-1"], 0)
+        return
+    assert (chat.cards["req-1"]["resolved"], chat.approved) == ("rejected", [])
+    assert (_background_declines(chat), kinds_of(chat.slot), unattended_rows) == (
+        1,
+        frozenset(),
+        [],
+    )
+
+
+@pytest.mark.parametrize("mode", [NORMAL, "trust", "yolo"])
+@pytest.mark.asyncio
+async def test_a_background_sessions_confirm_only_ask_follows_its_calls_approval(chat_of, mode):
+    """Accepted for a call the mode approved; on neither mode both are declined unasked."""
+    chat = chat_of(BACKGROUND, mode)
+    await chat.turn(shell(1, "ls", sub_session_id="child-1", **_ROUTED), _confirm_ask("call-1"))
+    if mode == NORMAL:
+        assert (chat.approved, _elicitations(chat), _background_declines(chat)) == (
+            [],
+            ["decline"],
+            2,
+        )
+        return
+    assert (chat.approved, _elicitations(chat), _background_declines(chat)) == (
+        ["req-1"],
+        ["accept"],
+        0,
+    )
 
 
 # ── Row 7: the turns no mode answers for ──

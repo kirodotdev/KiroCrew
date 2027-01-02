@@ -22,7 +22,7 @@ from collections.abc import Mapping
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew import model_registry
+from kiro_crew import background_session_birth, model_registry
 from kiro_crew.config.loader import (
     AUTOCOMPACT_PCT_MAX,
     AUTOCOMPACT_PCT_MIN,
@@ -394,6 +394,13 @@ def first_row_created_at(r: Any) -> str:
         or slot_transcript_key(r.slot.key)
     )
     return first_row_time(getattr(r.state, "conversation_log", None), key, r.meta)
+
+
+def read_session_birth(log: Any, key: str, meta: Mapping[str, Any]) -> tuple[str, bool]:
+    """Return the legacy first-row time and whether the gateway recorded this background birth."""
+    return first_row_time(log, key, meta), background_session_birth.recorded(
+        key, meta.get("created_at")
+    )
 
 
 def first_row_time(log: Any, key: str, meta: Mapping[str, Any]) -> str:

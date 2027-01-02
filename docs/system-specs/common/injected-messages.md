@@ -696,6 +696,16 @@ and name the step that needs an approval, and that a new message runs it. The ch
 `meta.host_decline_cause`. See [acp-client](../modules/acp-client.md) (*KAS background
 jobs*).
 
+**A card in a background session a cron job opened takes the same path**, with the
+cause `background_no_asker` (`deny_notice.DENY_CAUSE_BACKGROUND_NO_ASKER`): a session
+opened with `ctx.open_session(..., background=True)` is in no list a person browses,
+so nobody can see its cards (`dashboard/background_slots`). Each card that Trust or
+YOLO did not answer, and each MCP elicitation, is declined at once and never waited
+on. The agent is told nobody judged or refused the call, not to reissue it in that
+turn, and to name the step that needs an approval in its reply. The chat's row
+(`background_slots.DECLINE_NOTICE`) carries the cause in `meta.host_decline_cause`.
+See [learn-cron-dashboard](../modules/learn-cron-dashboard.md).
+
 **The headless funnel steers the same notice.** `llm_helpers._resolve_permission`
 answers permissions for every surface without a dashboard slot — cron, Slack and
 channel turns driven through `stream_and_collect`, workflows, heartbeat, Meetings

@@ -534,6 +534,9 @@ class SessionMetadataProjection:
                             archive_staged += stage_archive_removal(adir, stem, path, created_at)
                             archive_stems.append(stem)
                     path.unlink(missing_ok=True)
+                    from kiro_crew.background_session_birth import forget_birth
+
+                    forget_birth(path.stem)
                     # Only now: a refused delete must keep what the record says of a
                     # segment that retention removed. A stop in between leaves a record
                     # that can only make a later chat of this key stricter.

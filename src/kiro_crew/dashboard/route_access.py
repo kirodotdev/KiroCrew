@@ -453,6 +453,8 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/api/chat/slots/{slot}/background-tasks/{task_id}/output"): RouteAccess(
         "chat.background_tasks.output", UNSTABLE
     ),
+    # The owner's list of the sessions cron jobs opened in the background.
+    ("GET", "/api/background-sessions"): RouteAccess("background_sessions.list", UNSTABLE),
     # A cron run's and a sub-agent run's jobs (handlers/run_background_jobs.py): behind
     # the gates of the run's own stop (``POST /api/crons/{id}/cancel``,
     # ``DELETE /api/spawn/{id}``); the list writes nothing, a stop asks the engine.

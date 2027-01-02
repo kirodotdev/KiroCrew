@@ -113,6 +113,8 @@ SLOT_OWNED_META_KEYS: frozenset[str] = frozenset(
         "mutes_opened",
         # Same reason: an unmute of the per-row mute writes no key.
         "muted",
+        # Birth-only (``dashboard.background_slots``); slot-owned like the mute.
+        "background",
         # Same reason: turning a session's chips back on writes no key.
         "source_links_off",
         "color_index",

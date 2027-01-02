@@ -199,7 +199,7 @@ async def test_a_muted_tab_whose_line_cannot_be_written_is_not_created(tmp_path,
 
     from kiro_crew.dashboard import chat_handlers
 
-    async def _no_write(_state, _slot):
+    async def _no_write(_state, _slot, **_job):
         return False
 
     monkeypatch.setattr(chat_handlers, "_persist_birth_line", _no_write)
@@ -224,13 +224,13 @@ async def test_no_lookup_reaches_a_muted_tab_before_its_birth_line_commits(
     real_write = chat_handlers._persist_birth_line
     listed_during_write: list[bool] = []
 
-    async def _watched_write(state, slot):
+    async def _watched_write(state, slot, **job):
         listed_during_write.append(
             any(s["key"] == slot.key for s in state.serialize_slots())
             or state._slots.get(slot.key) is not None
             or state.get_slot(slot.key) is not None
         )
-        return await real_write(state, slot) if written else False
+        return await real_write(state, slot, **job) if written else False
 
     monkeypatch.setattr(chat_handlers, "_persist_birth_line", _watched_write)
     state, app = _make_route(tmp_path, monkeypatch)
@@ -273,7 +273,7 @@ async def test_each_muted_create_decision_is_audited(
     )
     if not write_ok:
 
-        async def _no_write(_state, _slot):
+        async def _no_write(_state, _slot, **_job):
             return False
 
         monkeypatch.setattr(chat_handlers, "_persist_birth_line", _no_write)

@@ -239,6 +239,11 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "muted must be a boolean", "code": "invalid_muted"}, status=400
         )
+    from kiro_crew.dashboard import slot_create_background
+
+    open_background = body.get("background", False)
+    if not isinstance(open_background, bool):
+        return slot_create_background.invalid_background()
     nest_parent, nest_refusal = _requested_nest_parent(request, body)  # display-only parent
     if nest_refusal is not None:
         return nest_refusal
@@ -698,6 +703,8 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
         if refusal is not None:
             return refusal
     # The person mutes every other tab from its menu; a cron's new tab rings before they can.
+    if open_background and not cron_creator:
+        return slot_create_background.background_create_refusal(request, str(name or ""))
     if open_muted and not cron_creator:
         return slot_create_mute.muted_create_refusal(request, str(name or ""))
 
@@ -832,6 +839,11 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
                 # A slot an attested cron opens is not a person's and is not
                 # counted.
                 count_user_session=not cron_creator,
+                background=(
+                    persisted_cron_meta.get("background") is True
+                    if persisted_cron_slot
+                    else bool(cron_creator and open_background)
+                ),
             )
         except ValueError as exc:
             if request_app:
@@ -887,20 +899,30 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
 
                 slot._cron_opener = script_run_creator(request, cron_creator)
             # A reopen takes the mute its saved line holds, so a person's unmute stays.
-            if open_muted and not reopening_persisted_cron:
+            # Background is birth-only too, and implies muted: nobody sees the tab.
+            if (open_muted or open_background) and not reopening_persisted_cron:
                 slot.muted = True
                 # The person's unmute saves through the metadata line, which a newborn lacks.
                 state.begin_slot_construction(slot.key)
                 creation_stack.callback(state.end_slot_construction, slot.key)
                 if not await slot_create_mute.write_birth_line_unlisted(
-                    state, slot, _persist_birth_line
+                    state, slot, lambda st, sl: _persist_birth_line(st, sl, job=cron_creator)
                 ):
                     _retract_failed_newborn(state, slot)
+                    if open_background:
+                        return slot_create_background.background_create_unpersisted(
+                            request, slot.key, cron_creator
+                        )
                     return slot_create_mute.muted_create_unpersisted(
                         request, slot.key, cron_creator
                     )
                 state.end_slot_construction(slot.key)
-                slot_create_mute.muted_create_recorded(request, slot.key, cron_creator)
+                if open_background:
+                    slot_create_background.background_create_recorded(
+                        request, slot.key, cron_creator
+                    )
+                else:
+                    slot_create_mute.muted_create_recorded(request, slot.key, cron_creator)
         if nest_parent and is_new_slot:  # before the coalesced broadcast, so it nests at once
             slot._nest_parent, slot._nest_minted = nest_parent, True
         if is_new_slot:
@@ -1425,7 +1447,15 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
             # browser) claims it, so an agent's chat_folder_delete refuses it
             # from then on. A folder deleted since the read above declines the
             # move, as it would have at that read.
-            if not await _unhide_folder(state, folder_id, claim_for_person=claim_folder):
+            if slot.background:
+                folder_exists = await state.read_folders(
+                    lambda folders: any(f["id"] == folder_id for f in folders)
+                )
+            else:
+                folder_exists = await _unhide_folder(
+                    state, folder_id, claim_for_person=claim_folder
+                )
+            if not folder_exists:
                 # Same rule as the read above: never back into a deleted folder.
                 slot.folder_id = (
                     previous_folder
@@ -1579,13 +1609,14 @@ async def _persist_app_agent_owner(state: DashboardState, slot: _ChatSlot) -> bo
     return await _persist_birth_line(state, slot)
 
 
-async def _persist_birth_line(state: DashboardState, slot: _ChatSlot) -> bool:
+async def _persist_birth_line(state: DashboardState, slot: _ChatSlot, job: str = "") -> bool:
     """Durably record *slot* before its create is answered, so a restart keeps it.
 
     A message-less newborn otherwise has no metadata line, and a restart does not
     bring it back. A line-less newborn gets the full metadata line a first save
     would write; a slot that already has a line takes the force save. False when
-    neither write committed.
+    neither write committed. A background slot's birth record names *job*, the cron
+    that opened it.
     """
     log = state.conversation_log
     if log is None:
@@ -1605,6 +1636,10 @@ async def _persist_birth_line(state: DashboardState, slot: _ChatSlot) -> bool:
         ),
     }
     try:
+        if slot.background:
+            from kiro_crew.background_session_birth import persist_birth
+
+            return await drained_to_thread(persist_birth, log, history_key, line, job)
         if await drained_to_thread(
             log.update_metadata_if, history_key, line, lambda meta: not meta
         ):

@@ -88,6 +88,7 @@ _POPULATED: dict = {
     "pinned": True,
     "mutes_opened": True,
     "muted": True,
+    "background": True,
     "source_links_off": True,
     "color_index": 3,
     "color_hex": "#abcdef",
@@ -330,6 +331,9 @@ def _value(slot, applied, row):
 
 
 def _expected(source, row):
+    if row.key == "background":
+        # A codec round trip has no gateway-recorded birth for the destination.
+        return False
     if row.key in _BESIDE:
         return _BESIDE[row.key]
     if row.key == "queued_prompts":

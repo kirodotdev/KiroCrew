@@ -54,6 +54,7 @@ import CronBatchActionsMenu from '../components/CronBatchActionsMenu'
 import { useScheduleBatchActions, BatchRunConfirmDialog, TelegramResultNotice } from './SchedulePageBatchActions'
 import ScheduleCrewmateRosterNotice from './ScheduleCrewmateRosterNotice'
 import ScheduleHostSignInHeld from './ScheduleHostSignInHeld'
+import ScheduleBackgroundSessions from './ScheduleBackgroundSessions'
 import { useIsMobile } from '../hooks/useIsMobile'
 import ScheduleBotSections, { crewmateForJob, crewmateLabel } from './ScheduleBotSections'
 import { JobRunText } from './SchedulePageJobRunText'
@@ -1307,6 +1308,7 @@ export default function SchedulePage() {
             )}
             </div>
             </Card>
+            <ScheduleBackgroundSessions />
             </>)}
           </>)}
         </div>

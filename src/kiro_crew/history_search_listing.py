@@ -219,6 +219,10 @@ def _apply_metadata(meta: dict, line: dict, key: str) -> None:
         meta["folder_id"] = line["folder_id"]
     if line.get("pinned"):
         meta["pinned"] = True
+    from kiro_crew.background_session_birth import recorded
+
+    if recorded(key, line.get("created_at")):
+        meta["background"] = True
     if line.get("closed"):
         closed_at = _epoch_seconds(line.get("closed_at"))
         if closed_at is not None:
