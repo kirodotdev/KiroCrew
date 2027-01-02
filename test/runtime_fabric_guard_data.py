@@ -1088,6 +1088,12 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.dashboard.remote_ended", "_drop_queued"),
         ("kiro_crew.cron_service.service.wake_timer", "_arm_timer"),
         ("kiro_crew.dashboard.session_control_parts.caller_access", "_sel_off_loop"),
+        ("kiro_crew.mcp_gateway.daemon.control", "_apply_replace_targets"),
+        ("kiro_crew.mcp_gateway.daemon.launch", "_resolve_target_off_loop"),
+        ("kiro_crew.mcp_gateway.manager", "GatewayManager._start_locked"),
+        ("kiro_crew.mcp_gateway.manager_http_regrant", "spawn_and_confirm"),
+        ("kiro_crew.slack.gateway_runtime.mcp_broker", "_auto_share_mcp_servers"),
+        ("kiro_crew.slack.gateway_runtime.mcp_broker", "_init_mcp_gateway"),
     }
 )
 
