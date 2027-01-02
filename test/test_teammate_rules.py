@@ -256,6 +256,27 @@ def test_the_questions_of_a_chat_have_a_row_their_handler_holds(method: str, pat
     assert rule.action in owner_only_actions()
 
 
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("GET", "/v1/crew/owner/decision-cards"),
+        ("HEAD", "/v1/crew/owner/decision-cards"),
+        ("GET", "/v1/crew/owner/decision-cards/c1"),
+        ("HEAD", "/v1/crew/owner/decision-cards/c1"),
+        ("GET", "/v1/crew/owner/decision-cards/c1/pictures/p.webp"),
+        ("POST", "/v1/crew/owner/decision-cards/c1/answer"),
+    ],
+)
+def test_the_decision_cards_of_the_crew_api_have_a_row_their_handler_holds(
+    method: str, path: str
+) -> None:
+    """The refusal itself: ``test_crew_api_decision_cards.py``."""
+    rule = owner_rule_for(method, path)
+    assert rule is not None and rule.action == "decision_cards_api.answer"
+    assert rule.held_in == "kiro_crew.dashboard.crew_api_decision_cards"
+    assert rule.action in owner_only_actions()
+
+
 @pytest.mark.parametrize("method", ["GET", "PATCH"])
 def test_the_gateway_settings_have_a_row_their_handler_holds(method: str) -> None:
     """The refusal itself: ``test_crew_api_owner_settings.py``, for every kind of teammate."""

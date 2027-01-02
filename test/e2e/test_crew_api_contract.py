@@ -30,6 +30,8 @@ import pytest
 from e2e import crew_api_contract_gated_engine as gated_engine
 from e2e import crew_api_contract_spec as spec
 from e2e.crew_api_contract_bot_messaging_on import ON_CASES, booted_with_the_preview_on
+from e2e.crew_api_contract_decision_cards_on import ON_CASES as CARD_CASES
+from e2e.crew_api_contract_decision_cards_on import booted_with_decision_cards_on
 from e2e.crew_api_contract_differences import DIFFERENCES
 from e2e.crew_api_contract_gateway import REDIRECT, Asking, Gateway, redirect_query
 from e2e.crew_api_contract_spec import Case, Reply
@@ -251,4 +253,33 @@ def test_bot_messaging_answers_as_the_spec_says_with_the_preview_on(
         f"{operation.method} {operation.path}:\n  "
         + "\n  ".join(problems)
         + f"\n{gateway_on.diagnostics()}"
+    )
+
+
+@pytest.fixture(scope="module")
+def gateway_with_cards() -> Iterator[Gateway]:
+    """A gateway with the ``decision_cards`` preview on."""
+    with booted_with_decision_cards_on() as served:
+        yield served
+
+
+def test_every_decision_card_route_has_an_on_case() -> None:
+    routes = {op for op in spec.operations() if "_decision_cards" in op}
+    assert routes == {op for op, _ in CARD_CASES if "_decision_cards" in op}
+
+
+@pytest.mark.parametrize(
+    ("operation_id", "case"),
+    [pytest.param(op, case, id=f"{op}:{case.name}") for op, case in CARD_CASES],
+)
+def test_decision_cards_answer_as_the_spec_says_with_the_preview_on(
+    gateway_with_cards: Gateway, operation_id: str, case: Case
+) -> None:
+    operation = spec.operations()[operation_id]
+    reply, request_id = gateway_with_cards.send(operation, case)
+    problems = spec.reply_problems(operation, case, reply, request_id)
+    assert not problems, (
+        f"{operation.method} {operation.path}:\n  "
+        + "\n  ".join(problems)
+        + f"\n{gateway_with_cards.diagnostics()}"
     )
