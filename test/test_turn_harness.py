@@ -692,3 +692,45 @@ class TestNothingOutlivesTheRun:
         path.unlink(missing_ok=True)
         await run_turn(TurnScript(events=[_REPLY, _DONE]), config={"agent": {}})
         assert not path.exists()
+
+
+class TestVirtualClockHold:
+    def test_clock_holds_when_job_is_done_before_wrapped_future_resolves(self) -> None:
+        """Regression for #64072: a pool thread preempted after marking its
+        concurrent.futures.Future done but before delivering the result to the
+        loop must not let virtual time jump to a later timer.
+        """
+        import concurrent.futures
+        import threading
+        import time
+
+        from turn_harness import _VirtualTimeLoop
+
+        clock = VirtualClock()
+
+        async def scenario() -> tuple[str, float]:
+            loop = asyncio.get_running_loop()
+            assert isinstance(loop, _VirtualTimeLoop)
+            job: concurrent.futures.Future[str] = concurrent.futures.Future()
+            job.set_result("ok")
+            wrapped: asyncio.Future[str] = loop.create_future()
+
+            def delayed_deliver() -> None:
+                time.sleep(0.05)
+                loop.call_soon_threadsafe(wrapped.set_result, "ok")
+
+            worker = threading.Thread(target=delayed_deliver)
+            worker.start()
+            try:
+                loop._hold_for(job, wrapped)
+                start = loop.time()
+                result = await asyncio.wait_for(wrapped, timeout=14400.0)
+                return result, loop.time() - start
+            finally:
+                worker.join()
+
+        with asyncio.Runner(loop_factory=lambda: _VirtualTimeLoop(clock)) as runner:
+            result, elapsed = runner.run(scenario())
+
+        assert result == "ok"
+        assert elapsed == 0.0
