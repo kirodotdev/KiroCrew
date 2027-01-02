@@ -473,3 +473,101 @@ class TestPathComplete:
         status, data = await _get(str(root), path=str(root), dir="./")
         assert status == 200
         assert len(data["results"]) == files_mod._PATH_COMPLETE_MAX_ENTRIES
+
+    @pytest.mark.asyncio
+    async def test_nfc_and_nfd_prefixes_match_and_preserve_on_disk_names(
+        self, project, mock_sel, monkeypatch
+    ):
+        """Canonical NFC comparison finds NFD macOS names from NFC queries and
+        vice versa, without stripping diacritics or altering returned paths.
+
+        Intercepts both POSIX (``dir_fd``) and Windows (path string) ``scandir``
+        calls, and exercises the Windows branch of ``_scan_completion_dir`` on
+        POSIX hosts too."""
+        from kiro_crew.dashboard.handlers import files as files_mod
+
+        nfd_umlaut = "U\u0308bersicht.md"
+        nfc_umlaut = "\u00dcber.md"
+        nfd_hangul = "\u1112\u1161\u11ab\u1100\u1173\u11af.md"
+        nfc_hangul = "\ud55c\uae00.txt"
+        nfd_kana = "\u304b\u3099\u3075\u309a.md"
+        nfc_kana = "\u304c.txt"
+        disk_names = [nfd_umlaut, nfc_umlaut, nfd_hangul, nfc_hangul, nfd_kana, nfc_kana]
+
+        class _Stat:
+            st_size = 1
+            st_mtime = 0
+
+        class _Entry:
+            def __init__(self, name: str) -> None:
+                self.name = name
+
+            def is_symlink(self) -> bool:
+                return False
+
+            def is_dir(self, follow_symlinks: bool = False) -> bool:
+                return False
+
+            def stat(self, follow_symlinks: bool = False) -> _Stat:
+                return _Stat()
+
+        class _Scandir:
+            def __enter__(self):
+                return iter([_Entry(n) for n in disk_names])
+
+            def __exit__(self, *exc):
+                return False
+
+        real_project = os.path.normcase(os.path.normpath(os.path.realpath(str(project))))
+        real_scandir = files_mod.os.scandir
+
+        def _fake_scandir(target=".", *args, **kwargs):
+            if isinstance(target, int) or (
+                isinstance(target, str)
+                and os.path.normcase(os.path.normpath(target)) == real_project
+            ):
+                return _Scandir()
+            return real_scandir(target, *args, **kwargs)
+
+        monkeypatch.setattr(files_mod.platform_compat, "is_link_or_junction", lambda _path: False)
+        monkeypatch.setattr(files_mod.os, "scandir", _fake_scandir)
+
+        # NFD on disk matched by NFC query (and exact NFD spelling preserved).
+        status, data = await _get(str(project), path=str(project), dir="./", q="\u00fcbersicht")
+        assert status == 200
+        assert _names(data) == [nfd_umlaut]
+        assert data["results"][0]["path"].endswith(nfd_umlaut)
+
+        # NFC on disk matched by NFD query (and exact NFC spelling preserved).
+        status, data = await _get(str(project), path=str(project), dir="./", q="u\u0308ber")
+        assert status == 200
+        assert _names(data) == [nfd_umlaut, nfc_umlaut]
+
+        # Korean Hangul (both directions).
+        _, data = await _get(str(project), path=str(project), dir="./", q="\ud55c\uae00")
+        assert _names(data) == [nfd_hangul, nfc_hangul]
+        _, data = await _get(str(project), path=str(project), dir="./", q="\u1112\u1161\u11ab")
+        assert _names(data) == [nfd_hangul, nfc_hangul]
+
+        # Japanese dakuten / handakuten (both directions).
+        _, data = await _get(str(project), path=str(project), dir="./", q="\u304c")
+        assert _names(data) == [nfd_kana, nfc_kana]
+        _, data = await _get(str(project), path=str(project), dir="./", q="\u304b\u3099")
+        assert _names(data) == [nfd_kana, nfc_kana]
+
+        # Diacritics and voicing marks are NOT stripped.
+        _, data = await _get(str(project), path=str(project), dir="./", q="ubersicht")
+        assert _names(data) == []
+        _, data = await _get(str(project), path=str(project), dir="./", q="\u304b")
+        assert _names(data) == []
+
+        # Exercise the Windows path-string branch of _scan_completion_dir directly.
+        target = os.path.realpath(str(project))
+        monkeypatch.setattr(files_mod.platform_compat, "IS_POSIX", False)
+        monkeypatch.setattr(files_mod.platform_compat, "IS_WINDOWS", True)
+        rows = files_mod._scan_completion_dir(-1, target, target, "\u00fcbersicht")
+        assert [r["name"] for r in rows] == [nfd_umlaut]
+        rows = files_mod._scan_completion_dir(-1, target, target, "u\u0308ber")
+        assert [r["name"] for r in rows] == [nfd_umlaut, nfc_umlaut]
+        rows = files_mod._scan_completion_dir(-1, target, target, "ubersicht")
+        assert rows == []

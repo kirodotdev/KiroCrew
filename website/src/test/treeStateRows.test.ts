@@ -7,7 +7,7 @@
  * reach through a payload are pinned here.
  */
 import { describe, it, expect } from 'vitest'
-import { planTreeStateRows, stateRowsMatchingFilter, STATE_ROW_DECORATION, STATE_ROW_ICON, STATE_ROW_MARKER } from '../pierre/treeStateRows'
+import { filterTreePathsNfc, planTreeStateRows, stateRowsMatchingFilter, STATE_ROW_DECORATION, STATE_ROW_ICON, STATE_ROW_MARKER } from '../pierre/treeStateRows'
 import { PIERRE_TREE_STATE_ROW_CSS } from '../pierre/config'
 
 const LABELS = {
@@ -199,6 +199,72 @@ describe('stateRowsMatchingFilter', () => {
   it('treats a blank query as no filter and hands the whole plan back', () => {
     expect(stateRowsMatchingFilter(plan, '')).toBe(plan)
     expect(stateRowsMatchingFilter(plan, '   ')).toBe(plan)
+  })
+
+  it('matches NFC and NFD folder names without stripping diacritics', () => {
+    const nfdDir = 'U\u0308bersicht'
+    const nfcDir = '\u00dcber'
+    const nfdHangul = '\u1112\u1161\u11ab\u1100\u1173\u11af'
+    const unicodePlan = planTreeStateRows(
+      { paths: [], directories: [nfdDir, nfcDir, nfdHangul] },
+      LABELS,
+    )
+    expect(stateRowsMatchingFilter(unicodePlan, '\u00fcbersicht')).toEqual({
+      paths: new Set([`${nfdDir}/${LABELS.empty}${M}`]),
+      folders: new Set([nfdDir]),
+    })
+    expect(stateRowsMatchingFilter(unicodePlan, 'u\u0308ber').folders).toEqual(new Set([nfdDir, nfcDir]))
+    expect(stateRowsMatchingFilter(unicodePlan, '\ud55c\uae00').folders).toEqual(new Set([nfdHangul]))
+    expect(stateRowsMatchingFilter(unicodePlan, 'ubersicht').folders).toEqual(new Set())
+  })
+})
+
+describe('filterTreePathsNfc', () => {
+  const nfdFile = 'notes/U\u0308bersicht.md'
+  const nfcFile = 'notes/\u00dcbersicht.md'
+  const nfdHangul = 'ko/\u1112\u1161\u11ab\u1100\u1173\u11af.md'
+  const nfcHangul = 'ko/\ud55c\uae00.txt'
+  const nfdKana = 'ja/\u304b\u3099\u3075\u309a.md'
+  const nfcKana = 'ja/\u304c.txt'
+  const nfdCafe = 'src/Cafe\u0301/app.ts'
+  const listed = [nfdFile, nfcFile, nfdHangul, nfcHangul, nfdKana, nfcKana, nfdCafe, 'README.md']
+
+  it('stays inactive when Pierre already agrees on every path', () => {
+    expect(filterTreePathsNfc(listed, '')).toEqual({ active: false, paths: [] })
+    expect(filterTreePathsNfc(listed, 'readme')).toEqual({ active: false, paths: [] })
+    expect(filterTreePathsNfc(listed, 'ubersicht')).toEqual({ active: false, paths: [] })
+  })
+
+  it('activates on NFC/NFD mismatch and preserves exact on-disk paths', () => {
+    expect(filterTreePathsNfc(listed, '\u00fcbersicht')).toEqual({
+      active: true,
+      paths: [nfdFile, nfcFile],
+    })
+    expect(filterTreePathsNfc(listed, 'u\u0308bersicht')).toEqual({
+      active: true,
+      paths: [nfdFile, nfcFile],
+    })
+    expect(filterTreePathsNfc(listed, '\ud55c\uae00')).toEqual({
+      active: true,
+      paths: [nfdHangul, nfcHangul],
+    })
+    expect(filterTreePathsNfc(listed, '\u1112\u1161\u11ab')).toEqual({
+      active: true,
+      paths: [nfdHangul, nfcHangul],
+    })
+    expect(filterTreePathsNfc(listed, '\u304c')).toEqual({
+      active: true,
+      paths: [nfdKana, nfcKana],
+    })
+    expect(filterTreePathsNfc(listed, '\u304b\u3099')).toEqual({
+      active: true,
+      paths: [nfdKana, nfcKana],
+    })
+  })
+
+  it('prevents base letters from matching NFD voiced or accented spellings', () => {
+    expect(filterTreePathsNfc(listed, 'cafe')).toEqual({ active: true, paths: [] })
+    expect(filterTreePathsNfc(listed, '\u304b')).toEqual({ active: true, paths: [] })
   })
 })
 

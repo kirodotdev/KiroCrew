@@ -171,8 +171,8 @@ export default function WorkspacePicker({ open, onOpenChange, anchorRef, onCreat
 
   if (!open || !btnRef.current) return null
 
-  const q = input.toLowerCase()
-  const filteredBrowse = q && q !== browsePath.toLowerCase() ? browseDirs.filter(d => d.name.toLowerCase().includes(q.split('/').pop() || '') || d.path.toLowerCase().includes(q)) : browseDirs
+  const q = input.normalize('NFC').toLowerCase()
+  const filteredBrowse = q && q !== browsePath.normalize('NFC').toLowerCase() ? browseDirs.filter(d => d.name.normalize('NFC').toLowerCase().includes(q.split('/').pop() || '') || d.path.normalize('NFC').toLowerCase().includes(q)) : browseDirs
   const canRetryBrowse = requestErrorCause === 'timed_out' || requestErrorCause === 'failed'
   // The "No subdirectories" empty-state and the notice for a failed read of the listing ON
   // SCREEN describe the same list, so those two never share the screen. Only that failure

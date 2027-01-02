@@ -196,6 +196,36 @@ export function planTreeStateRows(tree: TreeStateRowPayload, labels: TreeStateRo
   return { paths, folders }
 }
 
+/** Normalize text to NFC and lower-case it for canonical matching (keeps diacritics). */
+export function nfcLower(value: string): string {
+  return value.normalize('NFC').toLowerCase()
+}
+
+/**
+ * Filter *listed* paths against *query* using NFC normalization + lower-casing
+ * (preserving diacritics). Returns `active: true` whenever NFC matching
+ * disagrees with Pierre's un-normalized `toLowerCase().includes(...)`, so the
+ * wrapper only bypasses `model.setSearch` when needed. Returned entries are the
+ * exact original strings from *listed*.
+ */
+export function filterTreePathsNfc(
+  listed: readonly string[],
+  query: string,
+): { active: boolean; paths: string[] } {
+  const rawNeedle = query.trim().replace(/\\/g, '/').toLowerCase()
+  if (rawNeedle.length === 0) return { active: false, paths: [] }
+  const nfcNeedle = rawNeedle.normalize('NFC')
+  let active = false
+  const matched: string[] = []
+  for (const path of listed) {
+    const rawMatch = path.toLowerCase().includes(rawNeedle)
+    const nfcMatch = nfcLower(path).includes(nfcNeedle)
+    if (rawMatch !== nfcMatch) active = true
+    if (nfcMatch) matched.push(path)
+  }
+  return { active, paths: active ? matched : [] }
+}
+
 /**
  * The rows of `plan` to feed while the panel's filter holds `query`.
  *
@@ -207,14 +237,14 @@ export function planTreeStateRows(tree: TreeStateRowPayload, labels: TreeStateRo
  * line as a result. And it MUST be fed when the folder itself matches: Pierre
  * opens the matched folder, and open over nothing it is a down-chevron with no
  * row beneath it -- the shape the row exists to prevent. So the row is fed
- * exactly when Pierre will match its folder: the folder's own listed path
- * (`dir/`, lower-cased) contains the query as Pierre normalizes it (trimmed,
- * backslashes to slashes, lower-cased -- `searchHelpers.normalizeSearchQuery`).
- * The row then matches too, through the same prefix, and sits visible under
- * its open folder. A blank query is no filter: the whole plan is fed.
+ * exactly when the folder's own listed path (`dir/`, NFC-normalized and
+ * lower-cased) contains the query normalized the same way (trimmed,
+ * backslashes to slashes, NFC-normalized, lower-cased). The row then matches
+ * too, through the same prefix, and sits visible under its open folder. A blank
+ * query is no filter: the whole plan is fed.
  */
 export function stateRowsMatchingFilter(plan: TreeStateRowPlan, query: string): TreeStateRowPlan {
-  const needle = query.trim().replace(/\\/g, '/').toLowerCase()
+  const needle = nfcLower(query.trim().replace(/\\/g, '/'))
   if (needle.length === 0) return plan
   const paths = new Set<string>()
   const folders = new Set<string>()
@@ -222,7 +252,7 @@ export function stateRowsMatchingFilter(plan: TreeStateRowPlan, query: string): 
     // A label never contains `/` (see `stateRowSegment`), so the row's parent
     // is exactly the folder it sits under.
     const dir = parentOf(row)
-    if (!`${dir}/`.toLowerCase().includes(needle)) continue
+    if (!nfcLower(`${dir}/`).includes(needle)) continue
     paths.add(row)
     folders.add(dir)
   }

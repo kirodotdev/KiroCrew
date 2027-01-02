@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import ntpath
 import os
+import unicodedata
 from typing import TYPE_CHECKING
 
 from aiohttp import web
@@ -132,7 +133,7 @@ def _scan_completion_dir(dir_fd: int, target: str, root: str, prefix: str) -> li
     """
     # A shell hides dot entries until the user types the dot; so does this.
     want_hidden = prefix.startswith(".")
-    lowered = prefix.lower()
+    lowered = unicodedata.normalize("NFC", prefix).lower()
     rows: list[dict] = []
     scanned = 0
     with os.scandir(dir_fd if platform_compat.IS_POSIX else target) as entries:
@@ -142,7 +143,7 @@ def _scan_completion_dir(dir_fd: int, target: str, root: str, prefix: str) -> li
             scanned += 1
             if entry.name.startswith(".") and not want_hidden:
                 continue
-            if lowered and not entry.name.lower().startswith(lowered):
+            if lowered and not unicodedata.normalize("NFC", entry.name).lower().startswith(lowered):
                 continue
             # Built from the pinned directory's path rather than read off the
             # entry, because a descriptor-based scan reports each entry's path

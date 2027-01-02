@@ -747,8 +747,8 @@ export default function ProjectPicker({ open, onOpenChange, anchorRef, anchorRec
   const anchorR = getAnchorRect()
   if (!open || !anchorR) return null
 
-  const q = input.toLowerCase()
-  const filteredBrowse = q && q !== browsePath.toLowerCase() ? browseDirs.filter(d => d.name.toLowerCase().includes(lastSegment(q)) || d.path.toLowerCase().includes(q)) : browseDirs
+  const q = input.normalize('NFC').toLowerCase()
+  const filteredBrowse = q && q !== browsePath.normalize('NFC').toLowerCase() ? browseDirs.filter(d => d.name.normalize('NFC').toLowerCase().includes(lastSegment(q)) || d.path.normalize('NFC').toLowerCase().includes(q)) : browseDirs
 
   // Browse carries one notice. The listing failure is about the list on THIS pane, so it is
   // told first; the recents failure is told here only while no listing failure is, because the
