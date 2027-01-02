@@ -8275,7 +8275,28 @@ uses is Pillow, for the JPEG).
   `test` as one on no bus, and Firefox reads `0` as accessibility off, so any
   other value is left out and the app keeps its own default. Residual: a gateway
   started with the switch set, from a shell or from the desktop app, is a proof
-  row no host has run yet. **What the app loads from the home directory.** On the
+  row no host has run yet. **What makes an app publish.** A desktop says
+  that accessibility is off (`org.a11y.Status.IsEnabled`, false by default on GNOME) until
+  someone turns it on. GTK publishes all the same. Qt, Firefox, Chromium and Electron
+  publish nothing, so a window of theirs can be neither read nor captured. Each reads its
+  environment before it asks the desktop, so `spawn_env(base, target)` sets
+  `QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1` for every app (any value turns it on, so one that the
+  session set stays), and `GNOME_ACCESSIBILITY=1` for a target whose `launch_key` is in
+  `launch_linux.FIREFOX_APPS` or that carries `LIST_PAGES`
+  (`--force-renderer-accessibility`). `resolve_target` puts that switch, the one argument
+  that a launch adds, right behind the name of one of `CHROMIUM_BROWSERS`, since behind a
+  `--` it would be an address. With the variable alone such a browser tells of its window
+  alone, as it does with accessibility and a screen reader on (Chromium 145, Google Chrome
+  159). A name that follows an option of `env` or `snap run` gets neither, since it can be
+  that option's value (`env -C /opt/chromium ./chromium`). The switch has a value `basic`
+  that makes long pages cheaper (3,000 rows load in 0.4 s and not 2.0 s), but then no
+  control of a page names an action and a checked box reads as off. All of it
+  holds on the user's desktop and on the private one. An Electron app gets neither, since
+  its entry does not tell that it is one, and with the variable alone its picture could
+  show a password field that no look knows of. Residual: an app that a browser starts
+  inherits the variable. A browser that runs already opens the window itself and reads
+  neither, so one that a person started stays as it is, and a Flatpak browser is not read
+  at all. **What the app loads from the home directory.** On the
   user's own desktop session the app runs outside the agent's sandbox with the
   gateway's home directory as its working directory (`spawn_detached`), and the
   allowlist passes the gateway's `HOME`, `TMPDIR` and `XDG_DATA_DIRS` but not
@@ -8569,8 +8590,10 @@ uses is Pillow, for the JPEG).
   second probe and the input still gets the input. An app's own open menu holds the grab, so keys refuse while it is open
   (pick the item by `element_index`), and its screenshot is withheld.
   WebKitGTK publishes its tree only to a client that registered for events.
-  Chromium and Electron publish nothing until desktop accessibility is on. An
-  app's tree is not read while another call holds the AT-SPI lock.
+  On a desktop with accessibility off Qt apps, Firefox, Chromium and Electron publish
+  nothing, and with it on the last two publish their window alone. `computer_launch_app`
+  starts Qt apps and browsers so that they publish all of it (see Launching). An app's
+  tree is not read while another call holds the AT-SPI lock.
 
 ### The D-Bus client
 
@@ -8750,9 +8773,8 @@ and the apps' cookie copy `Xauthority`.
     `WAYLAND_DISPLAY`, `XAUTHORITY`, both bus addresses, the compositor sockets and
     every `XDG_*` name), then the overlay (`DISPLAY`, `XAUTHORITY` naming the apps'
     copy, `DBUS_SESSION_BUS_ADDRESS`, the checked `AT_SPI_BUS_ADDRESS`,
-    `XDG_RUNTIME_DIR`, `XDG_SESSION_TYPE=x11`, `GSK_RENDERER=cairo`,
-    `QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1`), the pinned paths and
-    `GSETTINGS_BACKEND=memory`.
+    `XDG_RUNTIME_DIR`, `XDG_SESSION_TYPE=x11`, `GSK_RENDERER=cairo`), the pinned paths
+    and `GSETTINGS_BACKEND=memory`.
 - **Readers.** `read_line` waits with `poll`, so neither the pipe nor a watched pidfd
   is limited to descriptors below 1024 (the gateway raises its own limit far past
   that). A watched pidfd turning readable first, end of file, an answer longer than

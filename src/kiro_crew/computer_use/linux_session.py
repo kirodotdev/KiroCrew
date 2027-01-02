@@ -231,8 +231,9 @@ LIMIT_X_SEARCH_CUT = (
     "computer is less busy"
 )
 LIMIT_ATSPI_OFF = (
-    "desktop accessibility is turned off in this session, so some apps (Chromium and "
-    "Electron among them) publish no controls until it is turned on"
+    "desktop accessibility is turned off in this session, so apps that rely on it may publish "
+    "nothing until it is turned on; most browsers and Qt apps do not rely on it when Kiro Crew "
+    "opens them"
 )
 #: Routes ``wa`` and ``wx`` when no compositor name was read for the session: its
 #: ``check_identity`` is empty, so no recorded desktop check counts for it.

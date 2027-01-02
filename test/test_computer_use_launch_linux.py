@@ -271,6 +271,61 @@ def test_a_symlinked_program_runs_under_the_name_the_entry_gave(
     assert seen == {"argv": ["gvim", "-f"], "executable": "/usr/bin/vim.gtk3"}
 
 
+def _target(monkeypatch: pytest.MonkeyPatch, argv: tuple[str, ...]) -> str:
+    monkeypatch.setattr(launch_linux, "resolve_program", lambda _program: "/opt/app/program")
+    return launch_linux.resolve_target("web", catalog=(_entry("Web", argv),))[0]
+
+
+@pytest.mark.parametrize(
+    ("name", "rest"),
+    [
+        (("/usr/bin/google-chrome-stable",), ()),
+        (("/opt/google/chrome/google-chrome",), ("--profile-directory=Default", "--")),
+        (("chromium",), ("--",)),
+        (("env", "BAMF_DESKTOP_FILE_HINT=x", "/snap/bin/chromium"), ()),
+        (("env", "CHROME_WRAPPER=/usr/bin/chromium", "/usr/bin/chromium"), ("--", "chromium")),
+        (("/usr/bin/snap", "run", "brave"), ("--",)),
+        (("brave-browser-nightly",), ()),
+        (("/usr/bin/microsoft-edge-stable",), ()),
+        (("vivaldi-stable",), ()),
+        (("opera",), ()),
+    ],
+)
+def test_a_browser_built_on_chromium_is_told_to_list_its_pages(
+    monkeypatch: pytest.MonkeyPatch, name: tuple[str, ...], rest: tuple[str, ...]
+) -> None:
+    """Right behind its own name, and its window is known by the same names as without."""
+    target = _target(monkeypatch, (*name, *rest))
+    switch = "--force-renderer-accessibility"
+    assert target.split("\0") == ["/opt/app/program", *name, switch, *rest]
+    plain = "\0".join(("/opt/app/program", *name, *rest))
+    for known_by in (
+        launch_linux.executed_name,
+        launch_linux.runs_own_sandbox,
+        launch_linux.launched_script,
+        lambda name: launch_linux.target_identity(name, "Web"),
+    ):
+        assert known_by(target) == known_by(plain)
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ("firefox",),
+        ("chromium-bsu",),
+        ("/usr/share/code/code", "--unity-launch"),
+        ("/usr/bin/flatpak", "run", "com.google.Chrome"),
+        ("gedit", "/usr/share/doc/chromium"),
+        ("sh", "-c", "chromium"),
+        ("env", "-C", "/opt/chromium", "./chromium"),
+    ],
+)
+def test_no_other_app_gets_an_argument(
+    monkeypatch: pytest.MonkeyPatch, argv: tuple[str, ...]
+) -> None:
+    assert _target(monkeypatch, argv).split("\0") == ["/opt/app/program", *argv]
+
+
 # The gateway's environment as a host built on Chromium starts it: that host sets
 # NO_AT_BRIDGE=1 for itself, so its children inherit it.
 GATEWAY_ENV = {
@@ -282,6 +337,7 @@ GATEWAY_ENV = {
     "NO_AT_BRIDGE": "1",
     "GATEWAY_TOKEN": "not-for-apps",
 }
+GEDIT = "/usr/bin/gedit\0gedit"
 
 
 @pytest.mark.parametrize("case_insensitive", [False, True])
@@ -321,7 +377,7 @@ def test_a_toolkit_switch_reaches_an_app_only_with_the_value_that_keeps_its_brid
     )
     assert spelled not in env
     assert env["DISPLAY"] == ":1"
-    assert name not in launch_linux.spawn_env({**GATEWAY_ENV, name: value})
+    assert name not in launch_linux.spawn_env({**GATEWAY_ENV, name: value}, GEDIT)
 
 
 @pytest.mark.parametrize(
@@ -336,24 +392,25 @@ def test_a_toolkit_switch_reaches_an_app_only_with_the_value_that_keeps_its_brid
 def test_a_toolkit_switch_that_keeps_the_bridge_on_is_copied(name: str, value: str) -> None:
     base = {**GATEWAY_ENV, name: value}
     assert desktop_env.desktop_env(base, case_insensitive=False)[name] == value
-    assert launch_linux.spawn_env(base)[name] == value
+    assert launch_linux.spawn_env(base, GEDIT)[name] == value
 
 
 def test_a_launched_app_on_plasma_gets_the_version_its_link_opener_needs() -> None:
     # With KDE and no version, xdg-open runs Konqueror's kfmclient, which Plasma lacks.
     plasma = {**GATEWAY_ENV, "XDG_CURRENT_DESKTOP": "KDE", "KDE_SESSION_VERSION": "6"}
-    env = launch_linux.spawn_env(plasma)
+    env = launch_linux.spawn_env(plasma, GEDIT)
     assert (env["XDG_CURRENT_DESKTOP"], env["KDE_SESSION_VERSION"]) == ("KDE", "6")
 
 
 def test_a_launched_app_gets_the_system_path_and_never_the_bridge_off_switch() -> None:
-    env = launch_linux.spawn_env(GATEWAY_ENV)
+    env = launch_linux.spawn_env(GATEWAY_ENV, GEDIT)
     assert env == {
         "PATH": launch_linux.SYSTEM_PATH,
         "HOME": "/home/u",
         "DISPLAY": ":1",
         "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus",
         "GTK_A11Y": "atspi",
+        "QT_LINUX_ACCESSIBILITY_ALWAYS_ON": "1",
     }
 
 
@@ -366,7 +423,7 @@ def test_the_spawn_hands_the_app_its_launch_environment_and_nothing_inherited(
         seen.update(kwargs)
 
     monkeypatch.setattr(launch_linux.subprocess, "Popen", fake_popen)
-    env = launch_linux.spawn_env(GATEWAY_ENV)
+    env = launch_linux.spawn_env(GATEWAY_ENV, GEDIT)
     launch_linux.spawn_detached("/usr/bin/gedit\0gedit", env)
     assert seen["env"] == env
     assert "NO_AT_BRIDGE" not in seen["env"]
@@ -394,7 +451,7 @@ def test_a_launched_app_starts_in_the_home_folder_with_no_variable_that_loads_co
 
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(launch_linux.subprocess, "Popen", fake_popen)
-    env = launch_linux.spawn_env({**GATEWAY_ENV, **loaders})
+    env = launch_linux.spawn_env({**GATEWAY_ENV, **loaders}, GEDIT)
     launch_linux.spawn_detached("/usr/bin/gedit\0gedit", env)
     assert seen["cwd"] == os.path.expanduser("~")
     assert not loaders.keys() & seen["env"].keys()

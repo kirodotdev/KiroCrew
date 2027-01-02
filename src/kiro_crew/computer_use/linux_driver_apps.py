@@ -275,7 +275,6 @@ def launch_app(
         from kiro_crew.computer_use import launch_linux, private_desktop
 
         env = self._environ()
-        spawn_env = launch_linux.spawn_env(env)
         owner = private_desktop.peek_shared() if self._env is None else None
         # While the key is on, or on an environment of the private desktop, its owner
         # starts the app, under a supervisor, and names the cell its first window goes
@@ -297,7 +296,7 @@ def launch_app(
             if private and owner is not None:
                 cells.append(owner.spawn_app(target, env))
             else:
-                launch_linux.spawn_detached(target, spawn_env)
+                launch_linux.spawn_detached(target, launch_linux.spawn_env(env, target))
 
         def identity(target: str, display: str) -> LaunchIdentity:
             vetted.append(target)

@@ -94,6 +94,38 @@ def test_launch_finds_the_launched_program_and_not_a_window_that_copies_its_name
     desk.assert_x_closed()
 
 
+@pytest.mark.parametrize(
+    ("target", "browser"),
+    [
+        ("/opt/google/chrome/google-chrome\0google-chrome\0--force-renderer-accessibility", True),
+        ("/usr/bin/env\0env\0-C\0/opt/chromium\0./chromium", False),
+        ("/usr/lib/firefox/firefox\0firefox", True),
+        ("/usr/lib/firefox-esr/firefox-esr\0/usr/lib/firefox-esr/firefox-esr", True),
+        ("/usr/bin/env\0env\0BAMF_DESKTOP_FILE_HINT=/x\0/snap/bin/firefox", True),
+        ("/opt/thunderbird/thunderbird\0thunderbird", True),
+        ("/usr/share/code/code\0/usr/share/code/code", False),
+        ("/usr/bin/flatpak\0flatpak\0run\0org.mozilla.firefox", False),
+        ("/usr/bin/gedit\0gedit", False),
+    ],
+    ids="chrome unclear firefox esr env thunderbird electron flatpak gedit".split(),
+)
+def test_a_launched_app_is_told_to_publish_on_a_desktop_with_accessibility_off(
+    target: str, browser: bool, desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spawned: list[dict[str, str]] = []
+
+    def spawn(t: str, env: dict[str, str]) -> None:
+        spawned.append(env)
+        raise OSError("nothing starts, so there is no window to wait for")
+
+    monkeypatch.setattr(launch_linux, "resolve_target", lambda query: (target, "App"))
+    monkeypatch.setattr(launch_linux, "spawn_detached", spawn)
+    desk.backend.launch_app("app")
+    (env,) = spawned
+    assert env.get("QT_LINUX_ACCESSIBILITY_ALWAYS_ON") == "1"
+    assert env.get("GNOME_ACCESSIBILITY") == ("1" if browser else None)
+
+
 DECOY_PID = 3303
 DECOY = 0x00A00002
 

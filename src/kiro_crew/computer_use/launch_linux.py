@@ -15,7 +15,8 @@ What makes a desktop entry launchable:
   floor every ``bash`` call passes);
 * its ``Exec`` program resolves, on a fixed system ``PATH``, to a root-owned file
   that no group or other user can replace. Field codes (``%f``, ``%U`` ...) are
-  removed, so no document, URL or argument from the caller is ever passed.
+  removed, so no document, URL or argument from the caller is ever passed. A browser
+  built on Chromium gets one switch of ours (:data:`LIST_PAGES`).
 """
 
 from __future__ import annotations
@@ -69,6 +70,26 @@ NIXOS_PROFILE_APPLICATIONS = "/run/current-system/sw/share/applications"
 SYSTEM_PATH = "/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin:/usr/games"
 
 MAX_SUGGESTIONS = 5
+#: Browsers built on Chromium, by their :func:`launch_key`. One tells the accessibility bus of its
+#: window alone, and of what its pages hold once it was started with :data:`LIST_PAGES`. A browser
+#: that runs already opens the window itself and reads neither that nor :func:`spawn_env`.
+CHROMIUM_BROWSERS = frozenset(
+    (
+        "brave brave-browser brave-browser-stable brave-browser-beta brave-browser-nightly "
+        "chromium chromium-browser google-chrome google-chrome-stable google-chrome-beta "
+        "google-chrome-unstable microsoft-edge microsoft-edge-stable microsoft-edge-beta "
+        "microsoft-edge-dev opera opera-stable opera-beta opera-developer vivaldi vivaldi-stable "
+        "vivaldi-snapshot"
+    ).split()
+)
+LIST_PAGES = "--force-renderer-accessibility"
+#: Firefox under each name it is packaged by, and Thunderbird, which has the same engine.
+FIREFOX_APPS = frozenset(
+    (
+        "firefox firefox-esr firefox-beta firefox-devedition firefox-developer-edition "
+        "firefox-nightly thunderbird"
+    ).split()
+)
 #: Programs that start an app in a sandbox of their own (:func:`runs_own_sandbox`).
 _OWN_SANDBOX_RUNNERS = frozenset({"flatpak", "snap"})
 #: Interpreters an entry may start an app through, by name without the version, each
@@ -267,7 +288,9 @@ def resolve_target(
     what the ownership check judged), then the entry's own ``argv`` with its
     original ``argv[0]``. Some programs pick their mode from ``argv[0]`` (gvim
     is vim.gtk3 through an alternatives link, and starts its GUI only when
-    called gvim), so the real path never replaces the name the entry gave.
+    called gvim), so the real path never replaces the name the entry gave. One of
+    :data:`CHROMIUM_BROWSERS` gets :data:`LIST_PAGES` right behind its own name, where the
+    entry leaves no doubt which word that is.
     """
     entries = installed_apps() if catalog is None else catalog
     wanted = query.strip().casefold()
@@ -301,7 +324,14 @@ def resolve_target(
         program = resolve_program(entry.argv[0])
     except ValueError as exc:
         raise ComputerUseError(ERR_UNSAFE_PROGRAM.format(name=entry.name, detail=exc)) from exc
-    return "\0".join((program, *entry.argv)), entry.name
+    argv = list(entry.argv)
+    if (browser := launch_key(argv)) in CHROMIUM_BROWSERS:
+        # Behind a "--" of the entry it would be an address to open. Behind an option of a
+        # wrapper the name can be that option's value: env -C /opt/chromium ./chromium.
+        own = next(n for n in range(1, len(argv) + 1) if launch_key(argv[:n]) == browser)
+        if not any(word.startswith("-") for word in argv[:own]):
+            argv.insert(own, LIST_PAGES)
+    return "\0".join((program, *argv)), entry.name
 
 
 def _wrapped(argv: "list[str]", start: int) -> "str | None":
@@ -532,8 +562,8 @@ def flatpak_app_id(pid: int, *, proc_root: str = "/proc") -> str:
     return ""
 
 
-def spawn_env(base: Mapping[str, str]) -> dict[str, str]:
-    """The environment a launched app starts with, from the gateway's *base*.
+def spawn_env(base: Mapping[str, str], target: str) -> dict[str, str]:
+    """The environment the app of *target* starts with, from the gateway's *base*.
 
     The desktop allowlist of :func:`desktop_env.desktop_env` alone, so the app never
     inherits ``NO_AT_BRIDGE`` or another switch's bridge-off value and starts with
@@ -541,8 +571,19 @@ def spawn_env(base: Mapping[str, str]) -> dict[str, str]:
     ``PATH`` is :data:`SYSTEM_PATH`, never the gateway's: a bare name inside a
     root-owned launcher must not resolve to a file the agent wrote. Both Linux
     launch paths, the desktop session's and the private desktop's, build it here.
+
+    A desktop says that accessibility is off until someone turns it on, and Qt, Firefox and
+    Chromium then publish nothing. Each reads a switch in its environment first. Qt's is set for
+    every app, since nothing else reads it. The browsers' is set for Firefox and for a target
+    with :data:`LIST_PAGES`: without that, an app built on Chromium, as an Electron app is,
+    publishes its window and not what it holds, so a picture could show a password field that
+    no look knows of.
     """
-    return {**desktop_env.desktop_env(base), "PATH": SYSTEM_PATH}
+    env = {"QT_LINUX_ACCESSIBILITY_ALWAYS_ON": "1", **desktop_env.desktop_env(base)}
+    argv = target.split("\0")[1:]
+    if LIST_PAGES in argv or launch_key(argv) in FIREFOX_APPS:
+        env["GNOME_ACCESSIBILITY"] = "1"
+    return {**env, "PATH": SYSTEM_PATH}
 
 
 def _listener(address: str) -> "tuple[int, int] | None":
@@ -603,7 +644,7 @@ def _flatpak_display_refusal(target: str, env: Mapping[str, str]) -> str:
 
 
 def spawn_detached(target: str, env: Mapping[str, str]) -> None:
-    """Start *target* (from :func:`resolve_target`) detached, with no extra arguments.
+    """Start *target* (from :func:`resolve_target`) detached, with the arguments it names alone.
 
     *env* is the whole environment the app gets (:func:`spawn_env`); nothing of the
     gateway's own environment is inherited. A Flatpak app whose X11 display socket
