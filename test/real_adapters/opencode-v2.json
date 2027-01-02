@@ -1,0 +1,18 @@
+{
+  "description": "The opencode 2.x release the Real Adapter Contract Tests lane downloads beside the 1.x npm pin. The 2.x line ships as release archives, not on npm, so it cannot ride the lockfile; this file is its one pin. ci.yml downloads the linux-x64 url, refuses it unless its sha256 matches, and test/real_adapter_gate.py reads the same file. Bump by editing every field from the release's own asset digests.",
+  "version": "2.6.5",
+  "assets": {
+    "linux-x64": {
+      "url": "https://github.com/anomalyco/opencode/releases/download/v2.6.5/opencode-linux-x64.tar.gz",
+      "sha256": "cf5c94301005eb2691aa526a1fb5f2295ad87cea960b8c10af1efa3e0857c668"
+    },
+    "linux-arm64": {
+      "url": "https://github.com/anomalyco/opencode/releases/download/v2.6.5/opencode-linux-arm64.tar.gz",
+      "sha256": "4e0eff937a94ea45a354ad91b8de361893e339b6dd8ee75551f2f4ced71bcb00"
+    },
+    "darwin-arm64": {
+      "url": "https://github.com/anomalyco/opencode/releases/download/v2.6.5/opencode-darwin-arm64.zip",
+      "sha256": "a382e36fb99b01ef514c3320f570344c0ab40afbea54489eee70b8387e485081"
+    }
+  }
+}

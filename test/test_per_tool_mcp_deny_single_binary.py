@@ -20,6 +20,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any
@@ -39,6 +40,7 @@ from kiro_crew.acp.harness import process_adapter_for
 from kiro_crew.acp_backends import ACP_BACKEND_OPENCODE
 from kiro_crew.providers.mirrors import opencode as opencode_mod
 from kiro_crew.providers.mirrors.goose import goose_projection
+from kiro_crew.testing.wait import default_timeout
 
 _CORE = {"command": "/opt/kirocrew", "args": ["mcp-core"]}
 _CRON = {"command": "/opt/kirocrew", "args": ["mcp-cron"]}
@@ -846,6 +848,7 @@ def _drive_acp(
     frames: list[dict] = []
     calls: dict[str, dict] = {}
     waiting: dict[int, list] = {}
+    closed = threading.Event()
     lock = threading.Lock()
 
     def write(msg: dict) -> None:
@@ -854,53 +857,68 @@ def _drive_acp(
             proc.stdin.flush()  # type: ignore[union-attr]
 
     def reader() -> None:
-        for line in proc.stdout:  # type: ignore[union-attr]
-            try:
-                msg = json.loads(line)
-            except ValueError:
-                continue
-            frames.append(msg)
-            if msg.get("method") == "session/update":
-                update = msg["params"]["update"]
-                if update.get("sessionUpdate") == "tool_call":
-                    calls[update.get("toolCallId")] = update
-            elif msg.get("method") == "session/request_permission":
-                tool_call = msg["params"].get("toolCall") or {}
-                want = decide(calls.get(tool_call.get("toolCallId")), tool_call)
-                options = msg["params"]["options"]
-                pick = next((o for o in options if o["kind"] == want), None)
-                assert pick is not None, options
-                write(
-                    {
-                        "jsonrpc": "2.0",
-                        "id": msg["id"],
-                        "result": {
-                            "outcome": {"outcome": "selected", "optionId": pick["optionId"]}
-                        },
-                    }
-                )
-            elif "id" in msg and "method" in msg:
-                write(
-                    {"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32601, "message": "no"}}
-                )
-            elif msg.get("id") in waiting:
-                waiting[msg["id"]][1] = msg
-                waiting[msg["id"]][0].set()
+        try:
+            for line in proc.stdout:  # type: ignore[union-attr]
+                try:
+                    msg = json.loads(line)
+                except ValueError:
+                    continue
+                frames.append(msg)
+                if msg.get("method") == "session/update":
+                    update = msg["params"]["update"]
+                    if update.get("sessionUpdate") == "tool_call":
+                        calls[update.get("toolCallId")] = update
+                elif msg.get("method") == "session/request_permission":
+                    tool_call = msg["params"].get("toolCall") or {}
+                    want = decide(calls.get(tool_call.get("toolCallId")), tool_call)
+                    options = msg["params"]["options"]
+                    pick = next((o for o in options if o["kind"] == want), None)
+                    assert pick is not None, options
+                    write(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": msg["id"],
+                            "result": {
+                                "outcome": {"outcome": "selected", "optionId": pick["optionId"]}
+                            },
+                        }
+                    )
+                elif "id" in msg and "method" in msg:
+                    write(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": msg["id"],
+                            "error": {"code": -32601, "message": "no"},
+                        }
+                    )
+                elif msg.get("id") in waiting:
+                    waiting[msg["id"]][1] = msg
+                    waiting[msg["id"]][0].set()
+        finally:
+            closed.set()
+            for entry in list(waiting.values()):
+                entry[0].set()
 
-    def call(rid: int, method: str, params: dict, timeout: float) -> dict:
+    deadline = time.monotonic() + default_timeout()
+
+    def call(rid: int, method: str, params: dict) -> dict:
         waiting[rid] = [threading.Event(), None]
-        write({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
-        assert waiting[rid][0].wait(timeout), f"{method} timed out"
+        if closed.is_set():
+            waiting[rid][0].set()
+        else:
+            write({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
+        assert waiting[rid][0].wait(max(0.0, deadline - time.monotonic())), f"{method} timed out"
+        assert waiting[rid][1] is not None, f"the adapter exited before answering {method}"
         return waiting[rid][1]
 
     threading.Thread(target=reader, daemon=True).start()
     try:
-        call(1, "initialize", {"protocolVersion": 1, "clientCapabilities": {}}, 120)
-        new = call(2, "session/new", {"cwd": str(cwd), "mcpServers": servers}, 120)
+        call(1, "initialize", {"protocolVersion": 1, "clientCapabilities": {}})
+        new = call(2, "session/new", {"cwd": str(cwd), "mcpServers": servers})
         assert "result" in new, new
         prompt = [{"type": "text", "text": "Call the probe tools, then say done."}]
         done = call(
-            3, "session/prompt", {"sessionId": new["result"]["sessionId"], "prompt": prompt}, 300
+            3, "session/prompt", {"sessionId": new["result"]["sessionId"], "prompt": prompt}
         )
         assert "result" in done, done
     finally:
@@ -1139,6 +1157,17 @@ def test_real_opencode_the_seeded_deny_covers_a_native_mount(agents_dir, tmp_pat
     assert "probe_public" in offered, model.offered
     assert "probe_secret" not in offered, model.offered
     assert log.read_text(encoding="utf-8").split() == ["public"]
+
+
+def test_an_adapter_that_exits_before_answering_fails_at_once(tmp_path):
+    with pytest.raises(AssertionError, match="exited before answering initialize"):
+        _drive_acp(
+            [sys.executable, "-c", "import sys; sys.stdin.readline()"],
+            dict(os.environ),
+            tmp_path,
+            [],
+            lambda _u, _t: "allow_once",
+        )
 
 
 def test_the_live_probe_is_valid_python():
