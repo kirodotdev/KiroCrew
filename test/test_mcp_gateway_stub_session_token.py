@@ -29,6 +29,7 @@ The token is the per-SESSION name that tree cannot supply. These tests pin:
 from __future__ import annotations
 
 import asyncio
+import base64
 import importlib.machinery
 import json
 import logging
@@ -61,6 +62,7 @@ from kiro_crew.mcp_caller import CallerContext
 from kiro_crew.mcp_gateway import gatewayd as gw
 from kiro_crew.mcp_gateway import prewarm as prewarm_mod
 from kiro_crew.mcp_gateway import stub as stub_mod
+from kiro_crew.mcp_gateway import stub_fallback as stub_fallback_mod
 from kiro_crew.mcp_gateway.pool import PoolKey
 from kiro_crew.mcp_gateway.session_servers import (
     STUB_SESSION_TOKEN_ENV,
@@ -319,12 +321,81 @@ def test_an_inherited_pythonunbuffered_does_not_cost_a_control_plane_its_token(
     assert verdict_env["SOME_OTHER_VAR"] == env["SOME_OTHER_VAR"] == "x"
 
 
-def test_an_inherited_loader_or_import_root_key_still_costs_the_token(
+@pytest.mark.asyncio
+async def test_a_control_plane_started_before_gatewayd_keeps_its_session_identity(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Only that one inert key is left out. A loader variable or a relocated import
-    root is an overlay the fence must see, and a target that loses the token keeps
-    every inherited key: it may be what lets the server start or import itself."""
+    """A session's stubs can start while gatewayd is not serving yet: after a
+    gateway restart the socket is absent until the daemon comes up. Each stub then
+    execs its server directly, for the life of that process. On a runtime whose
+    interpreter is relocated, every stub inherits ``LD_LIBRARY_PATH`` from the
+    runtime. A control plane started that way must keep the session token, as the
+    pooled resolver starts one without that key, or on a runtime hosting several
+    sessions every call that reads the session's policy is refused until the
+    session is reloaded: the token is the only per-session name there."""
+    judged: list[dict[str, str]] = []
+    for key in list(os.environ):
+        if key.upper().startswith(("LD_", "DYLD_", "PYTHON")):
+            monkeypatch.delenv(key)
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/opt/python/lib")
+    monkeypatch.setenv(STUB_SESSION_TOKEN_ENV, TOKEN_A)
+    monkeypatch.setattr(gw, "_spawns_own_control_plane", _refuse_launcher_injection_env(judged))
+    monkeypatch.setattr(gw, "_user_site_holds_our_package", lambda: False)
+    monkeypatch.setattr(stub_mod, "_fallback_log_path", lambda: tmp_path / "stub_fallback.jsonl")
+    seen: dict[str, dict[str, str]] = {}
+
+    def _capture(*args: Any) -> None:
+        # POSIX execs the server in place; Windows runs it as a child. Each
+        # platform keeps its own transport, so the absent endpoint is native.
+        seen["env"] = dict(args[-1])
+        raise SystemExit(0)
+
+    monkeypatch.setattr(stub_mod.os, "execvpe", _capture)
+    monkeypatch.setattr(stub_fallback_mod, "_fallback_spawn_child", _capture)
+    absent_socket = tmp_path / "mcp-gateway" / "gateway.sock"
+    argv = [
+        "--server",
+        "kirocrew-core",
+        "--agent",
+        "cp-agent",
+        "--target-command",
+        "/opt/kc/bin/kirocrew",
+        "--target-args-b64=" + base64.b64encode(json.dumps(["mcp-core"]).encode()).decode(),
+        "--work-dir",
+        str(tmp_path),
+        "--socket",
+        str(absent_socket),
+    ]
+    with pytest.raises(SystemExit):
+        await asyncio.wait_for(stub_mod._amain(argv), timeout=30)
+
+    journal = (tmp_path / "stub_fallback.jsonl").read_text(encoding="utf-8")
+    assert "connect failed" in journal
+    child_env = seen["env"]
+    assert child_env.get(STUB_SESSION_TOKEN_ENV) == TOKEN_A
+    assert "LD_LIBRARY_PATH" not in child_env
+    assert "LD_LIBRARY_PATH" not in judged[0]
+
+    from kiro_crew import session_token_sig
+
+    monkeypatch.setattr(
+        session_token_sig, "verify_session_token", lambda tok: PARENT_KEY if tok == TOKEN_A else ""
+    )
+    for key in list(os.environ):
+        monkeypatch.delenv(key)
+    for key, value in child_env.items():
+        monkeypatch.setenv(key, value)
+    identity = mcp_caller.resolve_own_identity(consult_protected_binding=False)
+    assert (identity.session_key, identity.source) == (PARENT_KEY, mcp_caller.SOURCE_TOKEN)
+
+
+def test_an_inherited_import_root_key_still_costs_the_token(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Only the keys the pooled resolver also starts a control plane without are
+    left out: that inert key and the loader namespaces. A relocated import root is
+    an overlay the fence must see, and a target that loses the token keeps every
+    inherited key: it may be what lets the server start or import itself."""
     judged: list[dict[str, str]] = []
     userbase = str(tmp_path / "userbase")
     env = _kirocrew_core_fallback_env(
@@ -340,26 +411,27 @@ def test_an_inherited_loader_or_import_root_key_still_costs_the_token(
 
     assert STUB_SESSION_TOKEN_ENV not in env
     assert judged[0]["PYTHONUSERBASE"] == userbase
-    assert judged[0]["LD_LIBRARY_PATH"] == "/opt/python/lib"
+    assert "LD_LIBRARY_PATH" not in judged[0]
     assert env["PYTHONUSERBASE"] == userbase
     assert env["LD_LIBRARY_PATH"] == "/opt/python/lib"
     assert env["PYTHONUNBUFFERED"] == "1"
 
 
-def test_a_declared_pythonunbuffered_still_trips_the_fence(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+@pytest.mark.parametrize(
+    ("key", "value"), [("PYTHONUNBUFFERED", "1"), ("LD_LIBRARY_PATH", "/opt/python/lib")]
+)
+def test_a_declared_dropped_key_still_trips_the_fence(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, key: str, value: str
 ) -> None:
-    """A ``PYTHONUNBUFFERED`` the server's own config declares is an overlay on the
-    control plane's interpreter and reaches the fence, even when the runtime
-    exports the same value."""
+    """A key the server's own config declares is an overlay on the control plane's
+    interpreter and reaches the fence, even when the runtime exports the same
+    value and the inherited one would have been left out."""
     judged: list[dict[str, str]] = []
-    env = _kirocrew_core_fallback_env(
-        monkeypatch, tmp_path, judged, {"PYTHONUNBUFFERED": "1"}, {"PYTHONUNBUFFERED": "1"}
-    )
+    env = _kirocrew_core_fallback_env(monkeypatch, tmp_path, judged, {key: value}, {key: value})
 
-    assert judged[0]["PYTHONUNBUFFERED"] == "1"
+    assert judged[0][key] == value
     assert STUB_SESSION_TOKEN_ENV not in env
-    assert env["PYTHONUNBUFFERED"] == "1"
+    assert env[key] == value
 
 
 def test_a_reserved_name_on_a_foreign_binary_does_not_get_the_token(
