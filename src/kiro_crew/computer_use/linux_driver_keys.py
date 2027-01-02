@@ -37,6 +37,7 @@ from kiro_crew.computer_use.types import (
     ERR_CLICKS_SENT,
     ERR_PARTLY_SENT,
     READBACK_MATCHED,
+    READBACK_TIMED_OUT,
     TOOL_PRESS_KEY,
     TOOL_TYPE_TEXT,
     AppRef,
@@ -145,6 +146,7 @@ def _focus_for_keys(
         clock=self._clock,
         sleep=self._sleep,
         refuse_secure=True,
+        late=atspi_actions.shows_late(refs.toolkit, refs.surfaces[index]),
     )
     if not held:
         return False
@@ -212,6 +214,7 @@ def _type(
                     return _fail(
                         _ERR_UNITS_UNKNOWN.format(app=label, toolkit=_toolkit_label(refs.toolkit))
                     )
+                surface = refs.surfaces[rec.index]
                 # One insert, never retyped and never sent again by XTest: a
                 # partial insert is reported, not repaired, and a removed
                 # selection is named in the refusal.
@@ -224,15 +227,16 @@ def _type(
                     index=rec.index,
                     app_label=label,
                     deadline=deadline,
+                    late=atspi_actions.shows_late(refs.toolkit, surface),
+                    sleep=self._sleep,
                 )
-                if result.inserted == result.expected:
+                if result.inserted == result.expected or result.unseen:
                     # The character count read back through the field is the readback.
+                    readback = READBACK_TIMED_OUT if result.unseen else READBACK_MATCHED
                     return DriverResult(
                         ok=True,
                         text=_RESULT_TYPED.format(n=len(text), index=rec.index) + left_out,
-                        effect=EffectFact(
-                            READBACK_MATCHED, same_handle=True, surface=refs.surfaces[rec.index]
-                        ),
+                        effect=EffectFact(readback, same_handle=True, surface=surface),
                     )
                 short = atspi_actions.short_insert_refusal(result, index=rec.index, app_label=label)
                 counted = line_breaks.counted(given, text)
