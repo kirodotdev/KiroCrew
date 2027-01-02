@@ -10,6 +10,8 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import LIMIT_STOP_REASONS
 from kiro_crew.llm_helpers import (
     ROUTE_BASELINE_ATTR,
     TURN_FALLBACK_ATTR,
+    acp_error_is_connection_failure,
+    acp_error_is_server_error,
     latch_route_baseline,
     pick_epoch_host,
     provider_advertised_ids,
@@ -22,6 +24,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import (
         DashboardState,
         _ChatSlot,
+        _should_suppress_requeue,
         effective_session_key,
         logger,
         slot_switch_session_lock,
@@ -29,6 +32,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.crew_log_attribution import _crew_log_model
     from kiro_crew.dashboard.chat_turn.model_fallback import _sync_served_model
     from kiro_crew.dashboard.chat_turn.tool_approval import _slot_is_trusted
+    from kiro_crew.dashboard.chat_turn.turn_entry import _stop_pressed
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
     from kiro_crew.dashboard.chat_turn.turn_marker import turn_rows_on_disk
     from kiro_crew.dashboard.chat_turn.turn_stats import _turn_outcome
@@ -540,6 +544,7 @@ async def _route_model_for_turn(
         # Nothing to switch: the tier keeps the model the turn already runs on,
         # the one exit beside a taken switch where the answer shapes the turn.
         model_route.note_applied(session_key, routed)
+        slot._route_answer = dict(routed, model_used=_live_model, **{_ROUTE_PICK_EPOCH: _epoch})
         await asyncio.to_thread(model_route.record_outcome, session_key, routed)
         return
 
@@ -738,8 +743,291 @@ async def _route_model_for_turn(
     # log describe the model the turn actually ran on. Off the loop: the row is a
     # filesystem append.
     model_route.note_applied(session_key, routed)
+    if routed.get("applied", True):
+        slot._route_answer = dict(routed, **{_ROUTE_PICK_EPOCH: _epoch})
     await asyncio.to_thread(model_route.record_outcome, session_key, routed)
     return
+
+
+_STEP_FAILED_MODEL = "_step_failed_model"
+_ROUTE_PICK_EPOCH = "_route_pick_epoch"
+_STEP_REPLAY = "_step_replay"
+_STEP_WRITE = "_step_write"
+
+
+def _route_pick_moved(client: Any, routed: dict[str, Any]) -> bool:
+    epoch = routed.get(_ROUTE_PICK_EPOCH)
+    epoch_now = getattr(pick_epoch_host(client), "_explicit_pick_epoch", 0)
+    epoch_now = epoch_now if isinstance(epoch_now, int) else 0
+    return not isinstance(epoch, int) or epoch_now != epoch
+
+
+def _route_step_up_failure(exc: BaseException) -> str:
+    from kiro_crew.decisions.points import model_route
+
+    if getattr(exc, "unentitled", False) is True:
+        return model_route.FAILURE_UNENTITLED
+    if getattr(exc, "model_unavailable", False) is True:
+        return model_route.FAILURE_MODEL_UNAVAILABLE
+    if acp_error_is_connection_failure(exc):
+        return model_route.FAILURE_CONNECTION
+    if acp_error_is_server_error(exc):
+        return model_route.FAILURE_HTTP_5XX
+    return ""
+
+
+async def _route_step_up_switch(turn: _ChatTurn, exc: BaseException) -> dict[str, Any] | None:
+    from kiro_crew.decisions.points import model_route
+
+    slot = turn.slot
+    client = turn.client
+    routed = getattr(slot, "_route_answer", None)
+    if (
+        not routed
+        or turn._turn_emitted
+        or turn._turn_thought
+        or turn._is_synthetic
+        or turn._prompt_depth != 0
+        or client is None
+        or _should_suppress_requeue(slot)
+        or _stop_pressed(turn)
+    ):
+        return None
+    failure = _route_step_up_failure(exc)
+    if not failure or not model_route.step_up_enabled():
+        return None
+    expected = str(routed.get("model_used") or routed.get("model_chosen") or "")
+    failed_model = _crew_log_model(slot)
+    if not expected or not failed_model or not model_route._same_model(failed_model, expected):
+        return None
+    advertised = provider_advertised_ids(client)
+    mapping, derived = model_route.effective_tier_models(
+        model_route.tier_models(),
+        advertised=advertised,
+        baseline_model=str(routed.get("baseline_model") or ""),
+        derive=model_route.derive_enabled(),
+        rate_of=model_route.rate_lookup(client),
+    )
+    step = model_route.next_tier_step(
+        str(routed.get("tier") or ""), failed_model, mapping, advertised
+    )
+    set_model_fn = resolve_substitute_set_model(client)
+    if step is None or set_model_fn is None:
+        return None
+    tier, model = step
+    current_window = _jev_current_window(client, model_route, failed_model)
+    if model_route.is_smaller_window(
+        current=current_window, target=model_route.known_window(model)
+    ):
+        return None
+    _pick_lock = getattr(slot, "_model_pick_lock", None)
+    if _pick_lock is None:  # pragma: no cover - minimal slot doubles
+        _pick_lock = asyncio.Lock()
+    async with slot_switch_session_lock(effective_session_key(slot)), _pick_lock:
+        if not model_route._same_model(_crew_log_model(slot), failed_model) or _route_pick_moved(
+            client, routed
+        ):
+            return None
+        try:
+            await set_model_fn(model)
+        except asyncio.CancelledError:
+            _sync_served_model(slot, client)
+            await _restore_failed_model_quietly(slot, client, set_model_fn, failed_model)
+            raise
+        except Exception as switch_exc:
+            logger.warning(
+                "model.route: stepping slot %s up to %s (%r) failed (%s)",
+                slot.key,
+                tier,
+                model,
+                type(switch_exc).__name__,
+            )
+            switched = False
+        else:
+            switched = True
+        _sync_served_model(slot, client)
+        used = _crew_log_model(slot)
+        landed = bool(switched and used and model_route._same_model(used, model))
+        if landed and model_route.is_smaller_window(
+            current=current_window, target=_jev_current_window(client, model_route, model)
+        ):
+            logger.warning(
+                "model.route: stepping slot %s up to %r landed on a smaller window; not stepping",
+                slot.key,
+                model,
+            )
+        elif landed:
+            source = model_route.SOURCE_DERIVED if tier in derived else ""
+            return _stepped_answer(slot, routed, tier, model, used, failure, failed_model, source)
+        elif switched:
+            logger.warning(
+                "model.route: stepping slot %s from %r to %r left it on %r; not stepping",
+                slot.key,
+                failed_model,
+                model,
+                used,
+            )
+        if not (used and model_route._same_model(used, failed_model)):
+            await _restore_failed_model(slot, client, set_model_fn, failed_model)
+        return None
+
+
+async def _restore_failed_model(
+    slot: _ChatSlot, client: Any, set_model_fn: Callable[[str], Any], failed_model: str
+) -> None:
+    from kiro_crew.decisions.points import model_route
+
+    try:
+        await set_model_fn(failed_model)
+    except asyncio.CancelledError:
+        _sync_served_model(slot, client)
+        raise
+    except Exception:
+        logger.warning(
+            "model.route: restoring slot %s to %r failed", slot.key, failed_model, exc_info=True
+        )
+    _sync_served_model(slot, client)
+    restored = _crew_log_model(slot)
+    if not restored or not model_route._same_model(restored, failed_model):
+        logger.warning(
+            "model.route: restoring slot %s to %r left it on %r", slot.key, failed_model, restored
+        )
+
+
+async def _restore_failed_model_quietly(
+    slot: _ChatSlot, client: Any, set_model_fn: Callable[[str], Any], failed_model: str
+) -> None:
+    try:
+        await _restore_failed_model(slot, client, set_model_fn, failed_model)
+    except asyncio.CancelledError:
+        logger.warning("model.route: restoring slot %s to %r was cancelled", slot.key, failed_model)
+
+
+async def _undo_route_step(turn: _ChatTurn, stepped: dict[str, Any]) -> None:
+    from kiro_crew.decisions.points import model_route
+
+    slot = turn.slot
+    client = turn.client
+    failed_model = str(stepped.get(_STEP_FAILED_MODEL) or "")
+    set_model_fn = resolve_substitute_set_model(client) if client is not None else None
+    if not failed_model or set_model_fn is None:
+        return
+    _pick_lock = getattr(slot, "_model_pick_lock", None)
+    if _pick_lock is None:  # pragma: no cover - minimal slot doubles
+        _pick_lock = asyncio.Lock()
+    async with slot_switch_session_lock(effective_session_key(slot)), _pick_lock:
+        served = _crew_log_model(slot)
+        if (
+            served
+            and model_route._same_model(served, str(stepped.get("model_used") or ""))
+            and not _route_pick_moved(client, stepped)
+        ):
+            await _restore_failed_model(slot, client, set_model_fn, failed_model)
+
+
+def _stepped_answer(
+    slot: _ChatSlot,
+    routed: dict[str, Any],
+    tier: str,
+    model: str,
+    used: str,
+    failure: str,
+    failed_model: str,
+    source: str,
+) -> dict[str, Any]:
+    from kiro_crew.decisions.points import model_route
+
+    stepped = dict(routed)
+    stepped.pop(_STEP_WRITE, None)
+    stepped.pop(_STEP_REPLAY, None)
+    stepped.pop("source", None)
+    if source:
+        stepped["source"] = source
+    stepped.update(
+        tier=tier,
+        model_chosen=model,
+        stepped_from=str(routed.get("stepped_from") or routed.get("tier") or ""),
+        step_failure=failure,
+        model_used=used,
+        applied=True,
+    )
+    stepped[_STEP_FAILED_MODEL] = failed_model
+    stepped.pop(model_route.TRACKED, None)
+    slot._route_answer = stepped
+    return stepped
+
+
+async def _record_route_step(turn: _ChatTurn, stepped: dict[str, Any]) -> None:
+    from kiro_crew.decisions.points import model_route
+
+    served = _crew_log_model(turn.slot)
+    if not served or not model_route._same_model(served, str(stepped.get("model_used") or "")):
+        logger.warning(
+            "model.route: slot %s moved to %r before the step row; not recording it",
+            turn.slot.key,
+            served,
+        )
+        return
+    logger.info(
+        "model.route: retrying the turn on slot %s on the %s tier (%s), from %s after %s",
+        turn.slot.key,
+        stepped.get("tier"),
+        stepped.get("model_used"),
+        stepped.get("stepped_from"),
+        stepped.get("step_failure"),
+    )
+    stepped[_STEP_REPLAY] = True
+    write = asyncio.ensure_future(
+        asyncio.to_thread(model_route.write_outcome, turn.session_key, dict(stepped))
+    )
+    stepped[_STEP_WRITE] = write
+
+    def _log_failed_write(done: asyncio.Future) -> None:
+        if not done.cancelled() and done.exception() is not None:
+            logger.warning(
+                "model.route: could not record the step row for slot %s",
+                turn.slot.key,
+                exc_info=done.exception(),
+            )
+
+    write.add_done_callback(_log_failed_write)
+    try:
+        await asyncio.shield(write)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        return
+
+
+async def _take_route_step_replay(slot: _ChatSlot) -> tuple[bool, dict[str, Any] | None]:
+    from kiro_crew.decisions.points import model_route
+
+    stepped = getattr(slot, "_route_answer", None)
+    if not isinstance(stepped, dict) or not stepped.get(_STEP_REPLAY):
+        return False, None
+    write = stepped.get(_STEP_WRITE)
+    receipt = None
+    if write is not None:
+        try:
+            receipt = await asyncio.shield(write)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            receipt = None
+    if getattr(slot, "_route_answer", None) is not stepped:
+        return False, None
+    stepped.pop(_STEP_REPLAY, None)
+    stepped.pop(_STEP_WRITE, None)
+    served = _crew_log_model(slot)
+    if not served or not model_route._same_model(served, str(stepped.get("model_used") or "")):
+        return False, None
+    return True, receipt
+
+
+def _publish_route_step_receipt(session_key: str, receipt: dict[str, Any]) -> None:
+    from kiro_crew.decisions.points import model_route
+
+    model_route.publish_outcome(session_key, receipt)
 
 
 def _session_auto_approves(state: DashboardState, slot: _ChatSlot) -> bool:

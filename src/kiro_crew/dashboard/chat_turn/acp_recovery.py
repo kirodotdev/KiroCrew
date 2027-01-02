@@ -85,6 +85,11 @@ if TYPE_CHECKING:
         throttle_retry_delay,
         transient_retry_delay,
     )
+    from kiro_crew.dashboard.chat_turn.decisions_hooks import (
+        _record_route_step,
+        _route_step_up_switch,
+        _undo_route_step,
+    )
     from kiro_crew.dashboard.chat_turn.recovery import (
         _count_turn_retry,
         _discard_unanswered_attempt,
@@ -1488,15 +1493,70 @@ async def _on_acp_transient_exhausted(turn: _ChatTurn, exc, _fb_candidate) -> No
         )
 
 
-async def _pre_token_transient_step(turn: _ChatTurn, exc: BaseException) -> bool:
-    """Take the pre-token transient ladder's next step: a retry, or a fallback-model swap.
+def _settle_stopped_route_step(slot: Any) -> None:
+    slot._transient_5xx_retries = 0
+    slot._transient_ladder_started = 0.0
+    slot._turn_retries = {}
+    slot._infra_retries = 0
+    slot._fallback_candidate_idx = 0
+    slot._fallback_walked = []
 
-    False when neither applies: output streamed, the error is not transient, or the
-    same-model budget is spent and no fallback takes the turn.
+
+async def _route_step_up(turn: _ChatTurn, exc: BaseException) -> bool:
+    slot = turn.slot
+    stopped_before_switch = _stop_pressed(turn)
+    stepped = await _route_step_up_switch(turn, exc)
+    if stepped is None:
+        if stopped_before_switch or not _stop_pressed(turn):
+            return False
+        _settle_stopped_route_step(slot)
+        return True
+    slot._transient_5xx_retries = TRANSIENT_RETRIES
+    slot._transient_ladder_started = 0.0
+    slot.purge_chunks()
+    try:
+        if not (_should_suppress_requeue(slot) or _stop_pressed(turn)):
+            await _discard_unanswered_attempt(turn)
+        stopped = _should_suppress_requeue(slot) or _stop_pressed(turn)
+    except asyncio.CancelledError:
+        try:
+            await _undo_route_step(turn, stepped)
+        except Exception:
+            logger.warning(
+                "model.route: undoing the step on slot %s failed", slot.key, exc_info=True
+            )
+        raise
+    if stopped:
+        _settle_stopped_route_step(slot)
+        await _undo_route_step(turn, stepped)
+        return True
+    if acp_error_is_transient(exc):
+        _count_turn_retry(slot, exc)
+    _queue_recovery(
+        turn,
+        0,
+        turn._message_without_merge_cards,
+        kind=SYNTHETIC_RECOVERY_KIND,
+        payload=payload_for_replay(turn._is_synthetic),
+        provenance=turn._current_recovery_provenance,
+    )
+    await _record_route_step(turn, stepped)
+    return True
+
+
+async def _pre_token_transient_step(turn: _ChatTurn, exc: BaseException) -> bool:
+    """Take the pre-token transient ladder's next step: a retry, a routed tier step, or a
+    fallback-model swap.
+
+    False when none applies: output streamed, the error is not transient and no tier
+    step takes it, or the same-model budget is spent and no tier step or fallback
+    takes the turn.
     """
     slot = turn.slot
-    if turn._turn_emitted or not acp_error_is_transient(exc):
+    if turn._turn_emitted:
         return False
+    if not acp_error_is_transient(exc):
+        return await _route_step_up(turn, exc)
     if request_limit_gate.paces(exc):
         # Kiro's per-user limit with the request limit gate active: the wait is the
         # turn's one budget. The turn re-sends only when the gate's hold ends before it.
@@ -1508,6 +1568,9 @@ async def _pre_token_transient_step(turn: _ChatTurn, exc: BaseException) -> bool
     if retry:
         await _on_acp_transient_retry(turn, exc)
         return True
+    stopped_before_step = _stop_pressed(turn)
+    if await _route_step_up(turn, exc):
+        return True
     if (
         turn._prompt_depth == 0
         # A failed claim has no session to swap and still holds the dispatch lock,
@@ -1517,6 +1580,7 @@ async def _pre_token_transient_step(turn: _ChatTurn, exc: BaseException) -> bool
         # clear it, so the turn ends on its own error row instead.
         and getattr(exc, "user_rate_limit", False) is not True
         and not _should_suppress_requeue(slot)
+        and (stopped_before_step or not _stop_pressed(turn))
         and (candidate := await _fallback_swap_for_turn(slot, turn.client)) is not None
     ):
         await _on_acp_transient_exhausted(turn, exc, candidate)
