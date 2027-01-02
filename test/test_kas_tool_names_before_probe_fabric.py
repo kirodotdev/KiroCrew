@@ -5,26 +5,33 @@ answered, and the start's own round lets a person's first word go first. What a 
 of them as it starts holds for its life, so with the fabric on two of those reads go on to
 the list each server's last probe gave: the grants Crew's gate answers for a hook, and the
 tools the engine keeps loaded. The agent's file tools can write that list, so no name in it
-narrows what a hook holds or grants what the owner did not.
+narrows what a hook holds or grants what the owner did not. A start with a hook that holds
+back less once the servers answered waits for them.
 """
 
 from __future__ import annotations
 
 import asyncio
 import itertools
+import json
+from pathlib import Path
 
 import pytest
 from test_kas_hook_reach import _answered, _hooked, _judge, _mcp_request
+from test_kas_user_hook_files import _point_hooks_dir, _write_user_hook
 
+from kiro_crew import agent_discovery
+from kiro_crew import hooks as hooks_mod
 from kiro_crew import mcp_tool_names_store
 from kiro_crew.acp import kas_permissions, kas_secret_storage, runtime_spawn_launch
 from kiro_crew.acp.batch_guard import _auto_approved
+from kiro_crew.acp.fabric_kas_hook_coverage import a_hook_reads_tool_lists
 from kiro_crew.acp.harness._common import MANDATORY_MCPS_ENV
 from kiro_crew.acp.kas_hook_coverage import hook_held_grants, withhold_hook_gated_auto_approval
 from kiro_crew.acp.runtime import AcpRuntime
 from kiro_crew.acp.types import ACP_BACKEND_KAS
 from kiro_crew.agent_sdk.tool_search import ToolSearchSettings
-from kiro_crew.hooks import TOOL_ALLOW, TOOL_AUTO_APPROVE
+from kiro_crew.hooks import TOOL_ALLOW, TOOL_AUTO_APPROVE, ScriptHookStore
 
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
@@ -162,6 +169,88 @@ def test_an_agents_own_server_stays_loaded_before_it_has_answered(names, monkeyp
     capabilities = asyncio.run(runtime_spawn_launch._handshake_client_capabilities(runtime))
     loaded = capabilities["_meta"]["kiro"]["settings"]["toolSearch"]["neverDefer"]
     assert {"srv::one", "srv::two"} <= set(loaded)
+
+
+class _Hooks:
+    """A hook in each place a person writes one."""
+
+    def __init__(self, home: Path, agents: Path) -> None:
+        self._home, self._agents = home, agents
+
+    def on_the_hooks_page(self, matcher: str, **fields: object) -> None:
+        hook = {"name": "guard", "event": "PreToolUse", "matcher": matcher, "command": "true"}
+        store = hooks_mod.get_global_hook_store()
+        assert store is not None
+        store.create({**hook, **fields})
+
+    def in_a_hook_file(self, matcher: str) -> None:
+        _write_user_hook(self._home, "guard.json", [self._document(matcher)])
+
+    def in_an_agent_file(self, matcher: str, event: str = "preToolUse") -> None:
+        self._agent({event: [{"matcher": matcher, "command": "true"}]})
+
+    def in_an_agent_file_as_a_document(self, matcher: str) -> None:
+        self._agent([self._document(matcher)])
+
+    def _document(self, matcher: str) -> dict:
+        action = {"type": "command", "command": "true"}
+        return {"name": "guard", "trigger": "PreToolUse", "matcher": matcher, "action": action}
+
+    def _agent(self, hooks: object) -> None:
+        text = json.dumps({"name": "guarded", "prompt": "p", "hooks": hooks})
+        (self._agents / "guarded.json").write_text(text, encoding="utf-8")
+
+
+@pytest.fixture
+def hooks(tmp_path, monkeypatch) -> _Hooks:
+    agents = tmp_path / "agents"
+    agents.mkdir()
+    monkeypatch.setattr(agent_discovery, "_KIRO_AGENTS_DIR", agents)
+    # The page's own store, as the dashboard registers it: one a test before this left
+    # would be read instead.
+    monkeypatch.setattr(hooks_mod, "_global_script_hook_store", ScriptHookStore())
+    _point_hooks_dir(monkeypatch, tmp_path)
+    return _Hooks(tmp_path, agents)
+
+
+@every_matcher
+def test_a_start_waits_for_the_answers_exactly_where_they_change_what_a_hook_holds(
+    names, hooks, matcher
+):
+    """An ask on a whole server stays for the life of a chat begun before it answered."""
+    before = [_held(policy, matcher)[0] for policy in POLICIES]
+    names.answered = dict(TOOLS)
+    after = [_held(policy, matcher)[0] for policy in POLICIES]
+    names.stored(TOOLS)
+    hooks.on_the_hooks_page(matcher)
+    assert a_hook_reads_tool_lists() is (before != after)
+
+
+@pytest.mark.parametrize(
+    "where",
+    ["on_the_hooks_page", "in_a_hook_file", "in_an_agent_file", "in_an_agent_file_as_a_document"],
+)
+def test_a_start_waits_wherever_such_a_hook_is_written(names, hooks, where):
+    names.stored(TOOLS)
+    assert not a_hook_reads_tool_lists()
+    getattr(hooks, where)("@git/push")
+    assert a_hook_reads_tool_lists()
+
+
+def test_a_hook_that_holds_no_call_back_keeps_no_start_waiting(names, hooks):
+    names.stored(TOOLS)
+    hooks.on_the_hooks_page("@git/push", event="PostToolUse")
+    hooks.on_the_hooks_page("@git/commit", enabled=False)
+    hooks.in_an_agent_file("@git/push", event="postToolUse")
+    assert not a_hook_reads_tool_lists()
+
+
+def test_a_start_that_cannot_read_the_hooks_waits(names, hooks, monkeypatch):
+    def _fails(*_a: object, **_k: object) -> None:
+        raise OSError("no such device")
+
+    monkeypatch.setattr(agent_discovery, "parsed_agent_specs", _fails)
+    assert a_hook_reads_tool_lists()
 
 
 @pytest.mark.usefixtures("runtime_fabric_off")

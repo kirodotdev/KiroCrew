@@ -16,9 +16,11 @@ from runtime_fabric_fakes import Clock
 
 import kiro_crew
 from kiro_crew import cpu_lane, mcp_discovery, mcp_tool_names_store
+from kiro_crew.acp import fabric_kas_hook_coverage
 from kiro_crew.dashboard import cautious_boot_fabric as fabric
 from kiro_crew.dashboard import server
 from kiro_crew.dashboard.handlers import mcp as mcp_mod
+from kiro_crew.hooks import ScriptHookStore
 from kiro_crew.mcp_discovery import PROBE_MAX_CONCURRENCY, McpServerInfo
 from kiro_crew.mcp_tool_names_store import record_tool_names
 from kiro_crew.testing.wait import async_wait_until, await_until, finished
@@ -195,6 +197,8 @@ async def test_every_server_is_asked_at_once_when_nobody_waits(start: _Start, mo
 
 @pytest.mark.asyncio
 async def test_a_held_round_reads_the_stored_names_once(start: _Start, monkeypatch) -> None:
+    # The hooks are read beside the round, once a start, and read the store for themselves.
+    monkeypatch.setattr(fabric_kas_hook_coverage, "a_hook_reads_tool_lists", lambda: False)
     reads: list[str] = []
     load = mcp_tool_names_store._load
     with _person_waits():
@@ -281,6 +285,21 @@ async def test_a_window_change_is_waited_for_only_so_long() -> None:
     with _person_waits():
         await finished(cpu_lane.window_change(0), "a wait with no time left")
         assert not cpu_lane._background_gate()._waiters
+
+
+@pytest.mark.asyncio
+async def test_a_start_with_a_hook_that_needs_the_answers_holds_nothing(
+    start: _Start, monkeypatch
+) -> None:
+    store = ScriptHookStore()
+    monkeypatch.setattr(kiro_crew.hooks, "_global_script_hook_store", store)
+    store.create(
+        {"name": "guard", "event": "PreToolUse", "matcher": "@alpha/a_tool", "command": "true"}
+    )
+    with _person_waits():
+        start.run("alpha", "beta")
+        await start.over()
+    assert sorted(start.asked) == ["alpha", "beta"]
 
 
 @pytest.mark.asyncio

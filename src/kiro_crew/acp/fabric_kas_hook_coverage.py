@@ -4,7 +4,8 @@ What a PreToolUse hook covers follows from the tools each MCP server lists, and 
 it out once, as it begins. A start of the gateway knows no server's tools until it has asked
 each one, and it lets a person's first word go first (``dashboard.cautious_boot_fabric``). So
 a chat begun before that reads the stored lists where a wrong name does no harm
-(:func:`known_tool_names`).
+(:func:`known_tool_names`), and a start whose hooks need the live ones waits for them
+(:func:`a_hook_reads_tool_lists`).
 
 With the switch off nothing here is read: every call matches afresh, over the live lists alone.
 """
@@ -13,10 +14,19 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
+from collections.abc import Iterator
+from itertools import chain
 from typing import Any
 
 from kiro_crew import mcp_tool_names_store
-from kiro_crew.acp.kas_hook_coverage import _MCP_PREFIX, _cached_tool_names
+from kiro_crew.acp.kas_hook_coverage import (
+    _MCP_PREFIX,
+    _cached_tool_names,
+    hook_gated_capabilities,
+)
+
+logger = logging.getLogger(__name__)
 
 
 def known_tool_names(server: str) -> list[str] | None:
@@ -27,6 +37,47 @@ def known_tool_names(server: str) -> list[str] | None:
     it: ``withhold_hook_gated_auto_approval`` reads the live list alone.
     """
     return _cached_tool_names(server) or mcp_tool_names_store.remembered_tool_names(server) or None
+
+
+def a_hook_reads_tool_lists() -> bool:
+    """Whether a hook holds back more than it names until its server lists its tools. BLOCKING.
+
+    A hook on one MCP tool (``@server/tool``, or the tool's bare name) asks on that tool alone
+    once the server listed it, and before that on the whole server, or on everything. A chat
+    keeps the ask it began with, and on a channel each such call is a card.
+
+    The matchers are the Hooks page's, the user's hook files' and every agent file's; the
+    stored lists only tell whether one of them names a tool. ``True`` too when they cannot be
+    read: such a start waits.
+    """
+    from kiro_crew.acp.kas_agents import pre_tool_hook_matchers
+    from kiro_crew.agent import declares_pre_tool_use_hook
+    from kiro_crew.agent_discovery import parsed_agent_specs
+
+    try:
+        stored = mcp_tool_names_store._load()
+        matchers = {*pre_tool_hook_matchers("", {})}
+        for spec, _path in parsed_agent_specs(operation="hook_tool_lists", source="unknown"):
+            if declares_pre_tool_use_hook(spec.get("hooks")):
+                matchers.update(_written_matchers(spec["hooks"]))
+        return any(
+            hook_gated_capabilities([m], mcp_servers=stored, mcp_tool_names=stored.get)
+            != hook_gated_capabilities([m], mcp_servers=stored)
+            for m in matchers
+        )
+    except Exception:  # noqa: BLE001 - waiting is what every start does with the switch off
+        logger.warning(
+            "the hooks could not be read; the start waits for the MCP handshake", exc_info=True
+        )
+        return True
+
+
+def _written_matchers(hooks: Any) -> Iterator[str]:
+    """The matchers a spec's *hooks* field writes, in either of its two forms."""
+    lists = hooks.values() if isinstance(hooks, dict) else [hooks]
+    for entry in chain.from_iterable(entries for entries in lists if isinstance(entries, list)):
+        if isinstance(entry, dict) and isinstance(entry.get("matcher"), str):
+            yield entry["matcher"]
 
 
 #: :func:`held_grants` answers by the digest of (allow rules, held rules, candidates).

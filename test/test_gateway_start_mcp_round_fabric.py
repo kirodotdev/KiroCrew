@@ -1,7 +1,8 @@
 """The gateway's start goes on to Slack and its sessions beside the MCP handshake.
 
 With the fabric on, a person's first word can hold that round, and the page's own task
-runs it (``cautious_boot_fabric``). ``run`` is real here; its services are doubles.
+runs it (``cautious_boot_fabric``). A start with a hook that needs the round's answers goes
+behind it. ``run`` is real here; its services are doubles.
 """
 
 from __future__ import annotations
@@ -16,7 +17,9 @@ from slack_gateway_helpers import _mock_sessions
 from test_ready_before_every_chat import _booting, _make_state, _run_doubles, _RunEnded
 
 import kiro_crew
+from kiro_crew.hooks import ScriptHookStore
 from kiro_crew.mcp_gateway.live_manager import release_boot_apply_hold
+from kiro_crew.mcp_tool_names_store import record_tool_names
 from kiro_crew.testing.wait import async_wait_until, await_until
 
 
@@ -117,6 +120,24 @@ async def test_a_start_that_asks_for_the_round_itself_waits_for_it(
         gateway.round_over.set()
         await await_until(gateway.slack, what="the Slack connection")
         await async_wait_until(lambda: gateway.sessions.start_pool.await_count == 1)
+
+
+@pytest.mark.asyncio
+async def test_slack_waits_for_the_round_where_a_hook_needs_its_answers(
+    gateway: _Gateway, runtime_fabric_on: None, monkeypatch
+) -> None:
+    """A thread begun before the hook's server answered would ask for all of its tools."""
+    record_tool_names("docs", ["search", "lookup"])
+    store = ScriptHookStore()
+    monkeypatch.setattr(kiro_crew.hooks, "_global_script_hook_store", store)
+    store.create(
+        {"name": "guard", "event": "PreToolUse", "matcher": "@docs/search", "command": "true"}
+    )
+    async with gateway.started():
+        await async_wait_until(lambda: gateway.slack.is_set() or gateway.asked.is_set())
+        assert gateway.asked.is_set() and not gateway.slack.is_set()
+        gateway.round_over.set()
+        await await_until(gateway.slack, what="the Slack connection")
 
 
 @pytest.mark.asyncio

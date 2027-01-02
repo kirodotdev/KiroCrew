@@ -231,6 +231,7 @@ def _wanted() -> tuple[str, ...]:
     # What the same paths ask for with the fabric on.
     return (
         *MODULES,
+        "kiro_crew.acp.fabric_kas_hook_coverage",
         "kiro_crew.agent_budget",
         "kiro_crew.cpu_lane",
         "kiro_crew.dashboard.cautious_boot_fabric",

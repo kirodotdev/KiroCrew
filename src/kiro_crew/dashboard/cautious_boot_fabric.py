@@ -6,7 +6,8 @@ is ready shares the CPU with all of them: on four CPUs their first word comes tw
 later. So this round asks no further server while a person waits for a first word, and goes
 on where it was once that word is out. A chat just made counts as a message on its way, also
 one the page makes by itself: with no message behind it, it holds the round for
-:data:`NEW_CHAT_SECS`. A start with neither holds nothing.
+:data:`NEW_CHAT_SECS`. A start with neither holds nothing, nor does one with a hook that
+needs the answers (``acp.fabric_kas_hook_coverage.a_hook_reads_tool_lists``).
 
 What ends the wait:
 
@@ -70,7 +71,14 @@ class _Round:
         self.known = known
         self._until: float | None = None
         #: Done once nothing is held any more: the gateway stops, or the answers are wanted.
-        self.over: asyncio.Future[Any] = asyncio.ensure_future(shutdown_event.wait())
+        self.over: asyncio.Future[Any] = asyncio.ensure_future(self._may_be_held())
+
+    async def _may_be_held(self) -> None:
+        """Lasts as long as a server may be held: not at all where a hook needs the answers."""
+        from kiro_crew.acp.fabric_kas_hook_coverage import a_hook_reads_tool_lists
+
+        if not await asyncio.to_thread(a_hook_reads_tool_lists):
+            await shutdown_event.wait()
 
     def left(self) -> float:
         """Seconds a server is held from now at most; 0 when it may be asked."""

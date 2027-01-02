@@ -124,8 +124,18 @@ round), at a stop or a restart, which asks no server it still held, and `HELD_MA
 `run` does not wait for this round when the gateway serves the page: Slack connects beside
 it, and the background session and the warm pool start once the share pass is applied
 (`sessions_may_start`). The healthy-boot marker waits for the whole round, the hold included.
-`test_cautious_boot_person_first_fabric.py` and `test_gateway_start_mcp_round_fabric.py` pin
-this.
+
+A start with a PreToolUse hook on one MCP tool holds nothing, and Slack connects behind the
+round. Until that tool's server has listed it, such a hook asks on the whole server, or on
+every tool when it gives the tool's bare name, and a chat keeps the rules it began with: one
+begun too early would show a card for each of those calls.
+`acp/fabric_kas_hook_coverage.a_hook_reads_tool_lists` decides it over the hooks of the Hooks
+page, of the user's hook files and of every agent file. It does not see a hook in a project
+folder's own `.kiro/hooks`, nor one on a server no start has heard from. The grants a hook
+holds back and the tools a chat keeps loaded need no wait: until a server has answered, they
+come from its stored names (`known_tool_names`).
+`test_cautious_boot_person_first_fabric.py`, `test_gateway_start_mcp_round_fabric.py` and
+`test_kas_tool_names_before_probe_fabric.py` pin this.
 
 **Agent specs at start.** The rebuild re-derives every generated spec's grants under
 this start's governance ceiling, so no reader may see a spec before it is done. It begins
