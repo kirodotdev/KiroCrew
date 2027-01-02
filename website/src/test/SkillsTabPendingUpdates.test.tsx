@@ -35,7 +35,9 @@ vi.mock('../components/SkillDirectoryBrowser', () => ({
 // DiffBlock is exercised by its own tests; here we only assert SkillsTab feeds
 // it the server-computed unified diff.
 vi.mock('../components/DiffBlock', () => ({
-  default: ({ code }: { code: string }) => <pre data-testid="diff">{code}</pre>,
+  default: ({ code, escapeHidden = false }: { code: string; escapeHidden?: boolean }) => (
+    <pre data-testid="diff">{escapeHidden ? code.replace(/\u202e/gi, '[U+202E]') : code}</pre>
+  ),
 }))
 
 import SkillsTab from '../pages/overview/SkillsTab'
@@ -268,6 +270,26 @@ describe('SkillsTab pending updates', () => {
     await waitFor(() => expect(screen.getByTestId('diff')).toBeTruthy())
     expect(screen.getByTestId('diff').textContent).toContain('+new step')
     expect(screen.getByText(/v2 → v3/)).toBeTruthy()
+  })
+
+  it('shows bidirectional controls before a pending update can be approved', async () => {
+    const hidden = '\u202e'
+    mockApi.skillsPending.mockResolvedValue({ pending: [UPDATE_ROW] })
+    mockApi.skillPendingDetail.mockResolvedValue({
+      name: 'auto/deploy-helper-update',
+      content: '## Steps\nnew\n',
+      scripts: [], content_sha256: 'c'.repeat(64),
+      diff: `${DIFF}+new ${hidden}step\n`,
+      from_version: 2,
+      to_version: 3,
+      stale_base: false,
+    })
+    renderWithQuery()
+    fireEvent.click(await screen.findByText('Review'))
+
+    const diff = await screen.findByTestId('diff', undefined, AUDIT_MOUNT)
+    expect(diff).toHaveTextContent('[U+202E]')
+    expect(diff.textContent).not.toContain(hidden)
   })
 
   it('blocks approval when the live skill advanced past the update base version', async () => {

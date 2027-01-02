@@ -1016,4 +1016,11 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
         "monitor_update) pass the URL and credential redactors before they are stored on the "
         "row and sent with its wakes, as the arm redacts them.",
     ),
+    (
+        "Auto-skill saved version restore",
+        "skills_review_versions.py",
+        "A live auto-skill's saved version: both sides of the restore diff the dashboard "
+        "skills API returns, and the text a restore makes live, are redacted as an update "
+        "preview is.",
+    ),
 )

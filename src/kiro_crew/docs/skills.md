@@ -28,6 +28,15 @@ that setting off lets new prose-only skills go live without review. Skills
 containing scripts always require approval, and so does an update to a skill
 that is already live: it waits in the same queue, marked **Update**.
 
+Approving an update saves the text it replaces as a version and trims saved
+versions to 20. After adding one undo copy, a restore trims them to the 20 newest
+the same way. Open the skill under **Customize > Skills** and expand **Versions** to see
+the live version and each saved one with the date it stopped being live. Open a
+version to see what restoring it changes, then press **Restore**. The current
+text is saved as a new version first, so you can restore it back. A restore
+changes `SKILL.md` only, not the skill's scripts, and anything that looks like a
+credential in the saved text is redacted, as in an approved update.
+
 The separate `skills.auto_refine_on_deviation` setting, off by default, works
 differently: when it is on, a session that finds a better procedure for a
 generated skill it used rewrites that skill in place, without review.

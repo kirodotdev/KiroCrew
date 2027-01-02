@@ -1,7 +1,10 @@
 """What an operator reviews before skill text nobody vetted goes live or loads: the pending
 auto-skill queue (list, detail, script verdict, update preview and both approve paths) and the
 consent picker's catalog of a project's skills. Every string these surfaces serve is redacted
-here, which makes this module the redaction sink ``security_posture`` registers for them.
+here, which makes this module the redaction sink ``security_posture`` registers for them. The
+diff and the restore of a live auto-skill's saved version are in
+``kiro_crew.skills_review_versions``, which uses this module's ``_unified_diff`` and
+``_redact_text``.
 
 Each function here whose first parameter is ``self`` is a ``SkillsLoader`` method: the class
 binds it by name.
@@ -41,6 +44,7 @@ from kiro_crew.skills_auto_model import (
     _AUTO_NAME_PATTERN,
     _PENDING_DOCUMENT_MAX_BYTES,
     AUTO_SKILL_NAMESPACE,
+    MAX_SKILL_VERSION_NUMBER,
     _emit_pending_consumed,
     frontmatter_pinned,
 )
@@ -106,8 +110,9 @@ class PendingApprovalRefused(Exception):
     target is gone), ``stale_base`` (an update merged against an older live
     version), ``content_changed`` (the candidate on disk differs from the
     digest the reviewer's read returned), ``invalid_layout`` (symlink / unexpected candidate entry),
-    ``redaction_failed``, or ``promotion_failed`` (an OS-level I/O failure —
-    a read or write, a refused read of the live skill's metadata included).
+    ``redaction_failed``, ``version_overflow`` (the snapshot or live number would
+    pass ``MAX_SKILL_VERSION_NUMBER``), or ``promotion_failed`` (an OS-level I/O
+    failure — a read or write, a refused read of the live skill's metadata included).
     Raised by the ``*_checked`` approve variants so
     the dashboard can tell the user WHY the click did nothing.
     """
@@ -962,6 +967,27 @@ def _redact_validation_report(self, report: dict) -> dict:
     return safe
 
 
+def _unified_diff(old: str, new: str, *, fromfile: str, tofile: str) -> str:
+    """The unified diff from *old* to *new*, with git's marker on a last line with no newline.
+
+    ``difflib`` leaves such a line unterminated, so the next diff line is glued onto it
+    (``-last+first``) and the hunk's line counts stop matching its lines. Ending it with
+    ``\\ No newline at end of file``, as git does, keeps every line its own.
+    """
+
+    def lines(text: str) -> list[str]:
+        if not text:
+            return []
+        split = [line + "\n" for line in text.split("\n")]
+        if text.endswith("\n"):
+            split.pop()
+        else:
+            split[-1] += "\\ No newline at end of file\n"
+        return split
+
+    return "".join(difflib.unified_diff(lines(old), lines(new), fromfile, tofile, n=3))
+
+
 def preview_pending_update(
     self, slug: str, *, candidate: tuple[str, dict] | None = None
 ) -> dict | None:
@@ -1016,13 +1042,24 @@ def preview_pending_update(
     try:
         current_version = self.get_auto_skill_version(target_name)
         _live_fm = self._cached_frontmatter(live_file, within=None, for_write=True)
+        # The number the approval writes, which moves above every saved copy when
+        # the live ``version`` is not above them (``_resolve_snapshot_version``).
+        # ``.versions`` is read only behind the link screen the approval runs before
+        # it reads the folder, so a link or junction there is never followed; a folder
+        # that screen refuses, which the approval refuses too, shows the next number.
+        versions_dir = self._versions_root(target_slug)
+        new_version = 1 + (
+            self._resolve_snapshot_version(versions_dir, current_version)
+            if not self._candidate_has_symlink(live_file.parent) and versions_dir.is_dir()
+            else current_version
+        )
     except OSError:
         return None
     proposed_body = self._rewrite_update_frontmatter(
         cand_body,
         target_name=target_name,
         created_at=_live_fm.get("created_at", ""),
-        version=current_version + 1,
+        version=new_version,
         pinned=frontmatter_pinned(_live_fm),
         pointer_only=str(_live_fm.get("inject_on_trigger", "")).strip().lower() == "false",
         user_only=invocation_disabled(_live_fm),
@@ -1032,14 +1069,11 @@ def preview_pending_update(
     # still hold a credential-shaped token).
     live_safe = self._redact_text(live_body)
     proposed_safe = self._redact_text(proposed_body)
-    diff = "".join(
-        difflib.unified_diff(
-            live_safe.splitlines(keepends=True),
-            proposed_safe.splitlines(keepends=True),
-            fromfile=f"{target_name} (v{current_version}, live)",
-            tofile=f"{target_name} (v{current_version + 1}, proposed)",
-            n=3,
-        )
+    diff = _unified_diff(
+        live_safe,
+        proposed_safe,
+        fromfile=f"{target_name} (v{current_version}, live)",
+        tofile=f"{target_name} (v{new_version}, proposed)",
     )
     raw_base = meta.get("base_version")
     return {
@@ -1047,7 +1081,7 @@ def preview_pending_update(
         "proposed_body": proposed_safe,
         "diff": diff,
         "from_version": current_version,
-        "to_version": current_version + 1,
+        "to_version": new_version,
         "base_version": raw_base,
         "stale_base": isinstance(raw_base, int) and raw_base != current_version,
     }
@@ -1163,6 +1197,10 @@ def approve_pending_update_checked(self, slug: str, *, src: Path | None = None) 
         else current_version
     )
     new_version = snapshot_version + 1
+    if new_version > MAX_SKILL_VERSION_NUMBER:
+        # The snapshot and the live number would be names no listing shows.
+        _restore_redacted(redact_backup)
+        raise PendingApprovalRefused("version_overflow")
     # ``base_version`` records the live version the merge was computed
     # against. If the live skill advanced since staging, this candidate's body
     # was merged from an OLDER base, so writing it would replace whatever the

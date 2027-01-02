@@ -16151,11 +16151,13 @@ a caller outside its gateway's namespaces (`member_owner_token_refused`). So
   (`is_owner_only_read`, the set `OWNER_ONLY_READS`, which holds the paged diff's
   `/api/file-diff/summary`, `/hunks`, `/lines` and `/blob` beside `/api/file-diff`): a file's content at a path the
   caller names (`/api/file-read` and the other file readers, `/api/file-watch`, an
-  outbox file, a skill file), a stored channel credential's preview
+  outbox file, a skill file, a skill's saved version), a stored channel credential's preview
   (`/api/<channel>/config`), each webhook token's preview with the webhook list that
   carries it (`/api/webhooks`), an MCP server's stored env, header and argument values
   (`/api/cards/pending`, `/api/mcp-gateway/status`, `/api/mcp-gateway/servers/launch`)
-  and the config's env maps (`/api/config/kirocrew`). More reads are refused the
+  and the config's env maps (`/api/config/kirocrew`). A skill's versions list
+  (`/api/skills/{name}/-/versions`) sits with the version read, whose `{name}` match also
+  takes list paths, so both refuse with one wording. More reads are refused the
   same way and matched the same way, pane reads or not (`APP_REFUSED_READS`): a listing
   and a search of the files of the computer the pod runs on (`/api/browse-files`,
   `/api/file-search`), the audit rows (`/api/sel/events`), the memory history

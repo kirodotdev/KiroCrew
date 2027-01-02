@@ -43,6 +43,7 @@ from kiro_crew import skills_builtin_sync as _builtin_sync
 from kiro_crew import skills_candidate_tree as _candidate_tree
 from kiro_crew import skills_discovery as _discovery
 from kiro_crew import skills_review as _review
+from kiro_crew import skills_review_versions as _review_versions
 from kiro_crew import skills_selection as _selection
 
 # Some names below are bound for others rather than for this module's own code:
@@ -146,6 +147,7 @@ from kiro_crew.skills_auto_model import (  # noqa: F401
     AUTO_SKILL_SOURCE_VALUE,
     AUTO_SLUG_CLAIM_LOCK_NAME,
     AUTO_SLUG_CLAIM_LOCK_TIMEOUT_SECS,
+    MAX_SKILL_VERSION_NUMBER,
     MAX_SKILL_VERSIONS,
     VERSIONS_DIRNAME,
     AutoSkillProvenance,
@@ -276,6 +278,10 @@ from kiro_crew.skills_uninstalled import UninstallNotRecorded, mark_uninstalled
 from kiro_crew.trigger_match import MIN_TRIGGER_OVERLAP, trigger_score, words_of  # noqa: F401
 
 logger = logging.getLogger(__name__)
+
+
+# Dashboard SKILL.md writers and background refinement take this shared lock.
+SKILL_WRITE_LOCK = threading.Lock()
 
 
 # Whether skill CRUD can address the skill directory and its SKILL.md relative to
@@ -722,7 +728,7 @@ class SkillsLoader:
         """Return all ``(name, skill_file, within)`` pairs, filtering out disabled app skills."""
         return _catalog._iter_visible(self, project_dir)
 
-    # ── Operator review of untrusted skill text: ``kiro_crew.skills_review`` ──
+    # ── Operator review of untrusted skill text: ``skills_review``, ``skills_review_versions`` ──
     catalog_project_skills = _review.catalog_project_skills
     _read_pending_meta = _review._read_pending_meta
     list_pending_skills = _review.list_pending_skills
@@ -736,6 +742,8 @@ class SkillsLoader:
     _validate_and_redact_candidate = _review._validate_and_redact_candidate
     _redact_validation_report = _review._redact_validation_report
     preview_pending_update = _review.preview_pending_update
+    read_auto_skill_version = _review_versions.read_auto_skill_version
+    restore_auto_skill_version = _review_versions.restore_auto_skill_version
     approve_pending_update_checked = _review.approve_pending_update_checked
     approve_pending_skill_checked = _review.approve_pending_skill_checked
     approve_pending_as_read = _review.approve_pending_as_read
@@ -1255,6 +1263,10 @@ class SkillsLoader:
         """
         return _versions.read_auto_skill_body(self, name)
 
+    def list_auto_skill_versions(self, name: str) -> dict | None:
+        """A live auto-skill's saved versions. Contract: ``skill_runtime.versions``."""
+        return _versions.list_auto_skill_versions(self, name)
+
     @staticmethod
     def _rewrite_update_frontmatter(
         candidate_content: str,
@@ -1280,9 +1292,9 @@ class SkillsLoader:
     def _versions_root(self, target_slug: str) -> Path:
         return _versions._versions_root(self, target_slug)
 
-    def _prune_versions(self, versions_dir: Path) -> None:
+    def _prune_versions(self, versions_dir: Path, dir_fd: int | None = None) -> None:
         """Keep only the newest ``MAX_SKILL_VERSIONS`` ``v<N>-SKILL.md`` snapshots in *versions_dir*, deleting the lowest-numbered excess."""
-        return _versions._prune_versions(self, versions_dir)
+        return _versions._prune_versions(self, versions_dir, dir_fd)
 
     def _resolve_snapshot_version(self, versions_dir: Path, fm_version: int) -> int:
         """Return the version number to snapshot the CURRENT live body under."""
@@ -1622,6 +1634,7 @@ _OWNERS: tuple[str, ...] = (
     "kiro_crew.skills_builtin_restore",
     "kiro_crew.skills_candidate_tree",
     "kiro_crew.skills_review",
+    "kiro_crew.skills_review_versions",
 )
 for _owner in _OWNERS:
     _importlib.import_module(_owner)
