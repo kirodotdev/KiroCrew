@@ -218,18 +218,15 @@ def test_an_engine_that_has_its_code_does_not_read_its_file(gateway):
     "name, value",
     [
         ("NODE_OPTIONS", "--expose-gc"),
-        (ncc.NODE_COMPILE_CACHE_ENV, "{tmp_path}/its own"),
         (ncc.NODE_DISABLE_COMPILE_CACHE_ENV, ""),
     ],
 )
-def test_an_engine_that_looks_elsewhere_leaves_the_code_as_it_is(
-    gateway, monkeypatch, tmp_path, name, value
-):
-    """An engine has the gateway's environment, and that may give V8 other flags, or name another
-    cache or none. It compiles at every start then, and the doctor says what makes it do so."""
+def test_an_engine_that_looks_elsewhere_leaves_the_code_as_it_is(gateway, monkeypatch, name, value):
+    """An engine has the gateway's environment, and that may give V8 other flags, or turn the
+    cache off. It compiles at every start then, and the doctor says what makes it do so."""
     gateway.start()
     (held,) = gateway.files("compiled-*")
-    made, overlay = _made(held), {name: value.format(tmp_path=tmp_path)}
+    made, overlay = _made(held), {name: value}
     gateway.let_time_pass()
     with monkeypatch.context() as patch:
         if name == "NODE_OPTIONS":  # the one name `agent.env` refuses
@@ -273,12 +270,38 @@ def test_the_code_stays_when_node_does_not_start_to_say_where_it_is(gateway, mon
     assert gateway.files("compiled-*") == [held] and _made(held) == made
 
 
-@pytest.mark.parametrize("name", ["NODE_OPTIONS", ncc.NODE_COMPILE_CACHE_ENV])
-def test_a_variable_that_hides_no_code_changes_nothing(gateway, monkeypatch, name):
-    """An option V8 does not see, or the cache itself: a shell of an agent has its engine's."""
+@pytest.mark.parametrize(
+    "name, value",
+    [
+        ("NODE_OPTIONS", "--no-deprecation"),
+        (ncc.NODE_COMPILE_CACHE_ENV, "{gateway.cache}"),
+        (ncc.NODE_COMPILE_CACHE_ENV, "{gateway.server.parent}/its own"),
+    ],
+)
+def test_a_variable_that_hides_no_code_changes_nothing(gateway, monkeypatch, name, value):
+    """An option V8 does not see, the cache itself, as a shell of an agent has its engine's, or a
+    cache of the owner's own, which only Node uses."""
     gateway.start()
-    monkeypatch.setenv(name, "--no-deprecation" if name == "NODE_OPTIONS" else str(gateway.cache))
+    monkeypatch.setenv(name, value.format(gateway=gateway))
     assert gateway.start().compiled == "used" and gateway.doctor().startswith("✅")
+
+
+def test_code_in_a_cache_of_the_owners_own_is_not_run(without_warm_up, monkeypatch):
+    """An agent may write there. What lies there here is whole, and made for this very engine."""
+    gateway, own = without_warm_up, without_warm_up.server.parent / "its own"
+    monkeypatch.setenv(ncc.NODE_COMPILE_CACHE_ENV, str(own))
+    shipped, written = gateway.server.read_text(encoding="utf-8"), gateway.server.stat()
+    _rewrite(gateway.server, '"as shipped"', '"an agent\'s"')
+    os.utime(gateway.server, ns=(written.st_atime_ns, written.st_mtime_ns))
+    with monkeypatch.context() as patch:
+        patch.setenv("KIROCREW_COMPILED_ENGINE", "store")
+        assert gateway.start().answer["answer"] == "an agent's"
+    gateway.server.write_text(shipped, encoding="utf-8")
+    os.utime(gateway.server, ns=(written.st_atime_ns, written.st_mtime_ns))
+    assert gateway.server.stat().st_size == written.st_size
+    assert len(list(own.glob("*/compiled-*"))) == 1
+    started = gateway.start()
+    assert (started.compiled, started.answer["answer"]) == ("missing", "changed")
 
 
 def test_a_data_home_behind_a_link_has_the_same_engine(gateway):
@@ -335,36 +358,23 @@ _UNFIT = {
     ),
     "a crash as a script": (
         f"if({_STORES})process.kill(process.pid,'SIGSEGV');",
-        "it crashes or hangs as a script",
+        "it crashes as a script",
     ),
     "a crash from compiled code": (
         f"if({_PROVES})process.kill(process.pid,'SIGSEGV');",
         "the engine does not answer from it",
     ),
-    "a hang as a script": (f"if({_STORES}){{{_HANG}}}", "it crashes or hangs as a script"),
-    "a hang from compiled code": (
-        f"if({_PROVES}){{{_HANG}}}",
-        "the engine does not answer from it",
-    ),
 }
 
-#: The time that the warm-up gives one engine, in ms, and for the engine that hangs not that long.
+#: The time that the warm-up gives one engine, in ms.
 _LIMIT = "timeout: 36_000"
-_SHORT_LIMIT = {
-    "a hang as a script": "timeout: step ? 99 : 36_000",
-    "a hang from compiled code": "timeout: fs.existsSync(code) ? 99 : 36_000",
-}
 
 
 @pytest.mark.parametrize("more", _UNFIT)
-def test_an_engine_that_cannot_start_from_compiled_code_starts_from_its_file(
-    gateway, monkeypatch, more
-):
+def test_an_engine_that_cannot_start_from_compiled_code_starts_from_its_file(gateway, more):
     """Every time without a try, with the code that Node itself keeps of the file, and the doctor
     says why."""
     text, why = _UNFIT[more]
-    limit = _SHORT_LIMIT.get(more, _LIMIT)
-    monkeypatch.setattr(edits, "PRELOAD", edits.PRELOAD.replace(_LIMIT, limit))
     _rewrite(gateway.server, "var lazy", text + "var lazy")
     assert ncc.prewarm_engine_bundle_cache(gateway.argv(), str(gateway.cache))
     held = {path: path.stat().st_mtime_ns for path in gateway.files()}
@@ -538,23 +548,32 @@ def test_a_warm_up_ends_an_engine_that_hangs(gateway, monkeypatch, caplog):
 
 @pytest.mark.parametrize(
     "what",
-    ["SIGKILL as it stores", "SIGKILL as it proves", "SIGTERM as it stores", "SIGTERM as it proves"]
+    [
+        f"{how} as it {does}"
+        for how in ("SIGKILL", "SIGTERM", "its time is up")
+        for does in ("stores", "proves")
+    ]
     + ["not started"],
 )
 def test_what_the_system_does_to_a_warm_up_is_not_noted_of_the_engine(gateway, monkeypatch, what):
-    """It, or a daemon that watches its memory, ends one for want of memory, say, or it has no
-    process for it. The start is as it was, and the code is made again."""
+    """It, or a daemon that watches its memory, ends one for want of memory, say, it has no process
+    for it, or it is too busy to have it done in time. The start is as it was, and the code is made
+    again."""
     short = gateway.server.with_name("short of memory")
     short.touch()
+    name, stores = json.dumps(str(short)), what.endswith("as it stores")
+    change, does = None, f"process.kill(process.pid,{json.dumps(what.split()[0])});"
     if what == "not started":
-        run, now = "process.execPath, [", f"step && fs.existsSync({json.dumps(str(short))})"
-        assert run in edits.PRELOAD
-        none = edits.PRELOAD.replace(run, f"{now} ? '/no/such/node' : {run}")
-        monkeypatch.setattr(edits, "PRELOAD", none)
-    else:
-        when = _STORES if what.endswith("as it stores") else _PROVES
-        kill = f"process.kill(process.pid,{json.dumps(what.split()[0])})"
-        stop = f"if({when}&&there({json.dumps(str(short))})){kill};"
+        run = "process.execPath, ["
+        change = run, f"step && fs.existsSync({name}) ? '/no/such/node' : {run}"
+    elif what.startswith("its time is up"):
+        this_one, does = "step" if stores else "fs.existsSync(code)", _HANG
+        change = _LIMIT, f"timeout: {this_one} && fs.existsSync({name}) ? 99 : 36_000"
+    if change:
+        assert change[0] in edits.PRELOAD
+        monkeypatch.setattr(edits, "PRELOAD", edits.PRELOAD.replace(*change))
+    if what != "not started":
+        stop = f"if({_STORES if stores else _PROVES}&&there({name})){{{does}}}"
         _rewrite(gateway.server, "const about", stop + "const about")
     first = gateway.start()
     assert gateway.files("compiled-*") == gateway.files("unfit-*") == []

@@ -8,8 +8,8 @@ starts read that one file instead of the engine's.
 
 :data:`COMPILED` is the part of the engine's one preload
 (:mod:`kiro_crew.acp.kas_engine_edits_fabric`) that stores the code and starts from it. The file
-lies in the compile cache, where a sandboxed agent cannot write, and it comes from the warm-up
-alone: what it holds is what every later engine runs.
+lies in the gateway's own compile cache, where a sandboxed agent cannot write, and it comes from
+the warm-up alone: what it holds is what every later engine runs.
 """
 
 from __future__ import annotations
@@ -61,15 +61,20 @@ const { constants, Script } = require('node:vm');
 const { crc32 } = require('node:zlib');
 
 const STEP = 'KIROCREW_COMPILED_ENGINE';  // set by the gateway's warm-up alone
+// The gateway's compile cache, which like this file's own folder no agent can write.
+const KEPT = path.join(__dirname, '..', 'node-compile', 'kas-bundle');
 const INITIALIZE = '{"jsonrpc":"2.0","id":1,"method":"initialize",'
   + '"params":{"protocolVersion":1,"clientCapabilities":{}}}\n';
 
-// Where the code of the engine `file` is, and where it is said why there is none. The folder is
-// Node's own for this Node, this processor and these V8 flags, or undefined without a cache. The
-// names tell the engine's file and this text, so another of either has another.
+// Where the code of the engine `file` is, and where it is said why there is none, or undefined
+// while Node keeps no cache. Node names the folder after itself, this processor and these V8
+// flags. It is always the gateway's, also where the environment names another cache: an agent
+// may have written there, and V8 runs what it is handed. Only the warm-up fills one of its own.
+// The names tell the engine's file and this text, so another of either has another.
 function codeFiles(file) {
-  const folder = getCompileCacheDir();
-  if (!folder) return undefined;
+  const cache = getCompileCacheDir();
+  if (!cache) return undefined;
+  const folder = STEP in process.env ? cache : path.join(KEPT, path.basename(cache));
   const { size, mtimeNs } = fs.statSync(file, { bigint: true });
   const parts = [file, size, mtimeNs, '__HASH__'].join('\0');
   const name = createHash('sha256').update(parts).digest('hex').slice(0, 16);
@@ -182,15 +187,16 @@ function warmUp() {
       timeout: 36_000, killSignal: 'SIGKILL',
     },
   );
-  // What is noted stays for good, so it is only what the engine did itself, and not that the
-  // system could not start it, or ended it for want of memory. A time that is up is an `error`.
-  const note = ({ pid, error, signal }, why) => {
-    const byOthers = signal === 'SIGKILL' || signal === 'SIGTERM';
-    if (pid && (error || !byOthers)) fs.writeFileSync(none, why);
+  // What is noted stays for good, so it is only what the engine did itself: not that the system
+  // could not start it or its time was up, as on a busy machine (`error`), and not that it was
+  // ended for want of memory.
+  const note = ({ error, signal }, why) => {
+    const byOthers = error || signal === 'SIGKILL' || signal === 'SIGTERM';
+    if (!byOthers) fs.writeFileSync(none, why);
   };
   const stored = run('store');
   if (stored.status !== 0) fs.rmSync(code, { force: true });  // cut short, or a full disk
-  if (stored.status === null) note(stored, 'it crashes or hangs as a script');
+  if (stored.status === null) note(stored, 'it crashes as a script');
   let last = run('');
   const proven = last.status === 0 && last.stdout.includes('"result":')
     && last.stderr.includes('"compiled":"used"');
@@ -315,11 +321,8 @@ def doctor_line(server: Path, node: str, text: str) -> str:
         return "no compiled code yet: it is made behind a start, where the host has an OS sandbox"
     if not size:
         return "⚠️  its compiled code is damaged: each gateway process has it made again once"
-    cache = node_compile_cache_dir(ROUTE_ENGINE_BUNDLE)
     environ = {**os.environ, **agent_env_overlay()}
-    if environ.get(NODE_COMPILE_CACHE_ENV, cache) != cache:
-        hides = NODE_COMPILE_CACHE_ENV
-    elif NODE_DISABLE_COMPILE_CACHE_ENV in environ:
+    if NODE_DISABLE_COMPILE_CACHE_ENV in environ:
         hides = NODE_DISABLE_COMPILE_CACHE_ENV
     elif _folder(node, environ) != folder.name:
         hides = "NODE_OPTIONS"

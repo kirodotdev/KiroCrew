@@ -9206,12 +9206,14 @@ rewrites the engine's module into one async function that is handed the modules 
   its folder, which Node names, tells the Node version, the processor and the V8 flags. Another
   of any of these has another file. The prewarm that makes it removes the old one from its own
   folder. One in another folder goes when the code is made again, or with its Node version.
+- Engines look for it in the gateway's own cache alone, also where the owner's
+  `NODE_COMPILE_CACHE` has Node keep its entries in another: an agent may have written there.
 - It starts with a CRC-32, because V8 does not look at the code it is handed and one changed byte
   can end Node. The prewarm keeps it only after a second engine answered from it. Where the
-  rewrite fails, V8 refuses the code, or one of the two engines crashes, gives no answer or takes
-  more than 36 s, the reason is left as `unfit-<id>`, and engines start from `acp-server.js`, as
-  they do where there is no file. That the system ended one (SIGKILL or SIGTERM), as for want of
-  memory, or could not start it, is no such reason.
+  rewrite fails, V8 refuses the code, or one of the two engines crashes or gives no answer, the
+  reason is left as `unfit-<id>`, and engines start from `acp-server.js`, as they do where there
+  is no file. That the system ended one (SIGKILL or SIGTERM), as for want of memory, could not
+  start it, or had it not done within 36 s is no such reason.
 - `compiled` in the engine's `kirocrew.engine.edits` line is `used`, `missing`, `unfit` or
   `refused` (a warning, with a `why`). When an engine says `missing` or `refused` a minute or more
   after the prewarm was over, the next start looks for the prewarm's file, and where that is gone
@@ -9219,9 +9221,8 @@ rewrites the engine's module into one async function that is handed the modules 
   that is damaged once more stays until the gateway restarts, and costs each start about 0.4 s:
   Node's own entry for the engine then holds only the short module that runs the script.
 - An engine has the gateway's environment, `agent.env` included, and that can keep it from the
-  file: `NODE_OPTIONS` may give V8 other flags, and `NODE_COMPILE_CACHE` or
-  `NODE_DISABLE_COMPILE_CACHE` names another cache or none. Such an engine starts from
-  `acp-server.js`, and no file is made for it.
+  file: `NODE_OPTIONS` may give V8 other flags, and `NODE_DISABLE_COMPILE_CACHE` turns the cache
+  off. Such an engine starts from `acp-server.js`, and no file is made for it.
 - The third line of the doctor's `edits:` row says what the next start will meet in an environment
   like the doctor's own, and names the variable that hides the file. Only Node knows its folder,
   so the doctor asks the engine's, and after the scripts of `NODE_OPTIONS`, which can change V8's
