@@ -8,6 +8,7 @@ proven to be this account's recorded gateway.
 import argparse
 import contextlib
 import http.server
+import io
 import json
 import socketserver
 import threading
@@ -586,6 +587,18 @@ class TestTokenCommand:
         assert captured.out == "http://canonical-host.invalid:7777?token=eyJa.b\n"
         assert captured.err == "This sign-in URL is for the Kiro Crew with id 1a2b3c4d.\n"
         assert ("http://127.0.0.1:7777/api/health", 2) in reads
+
+    def test_the_url_is_the_last_line_a_terminal_shows(self, tmp_path, capsys, monkeypatch):
+        body = json.dumps({"ok": True, "gateway_id": self._GATEWAY_ID}).encode()
+        self._answer_health(monkeypatch, body)
+        terminal = io.StringIO()
+        monkeypatch.setattr("sys.stdout", terminal)
+        monkeypatch.setattr("sys.stderr", terminal)
+        self._run_token(tmp_path, monkeypatch, capsys)
+        assert terminal.getvalue().splitlines() == [
+            "This sign-in URL is for the Kiro Crew with id 1a2b3c4d.",
+            "http://canonical-host.invalid:7777?token=eyJa.b",
+        ]
 
     @pytest.mark.parametrize(
         "health",
