@@ -361,6 +361,18 @@ describe('usePinnedPrompt (shared pinned-prompt geometry)', () => {
     expect(frames).toHaveLength(0)
   })
 
+  it('says when the in-place glide runs, also when a second one takes over from it', () => {
+    const h = renderPin()
+    wire(h, mountGeometry(5))
+    const heard: boolean[] = []
+    const jump = () => h.result.current.jumpToPinnedPromptInPlace(2, mountedSteer, { onGliding: (on) => heard.push(on) })
+    act(jump)
+    act(jump)
+    expect(heard).toEqual([true, false, true])
+    act(() => { h.result.current.cancelJumpInPlace() })
+    expect(heard).toEqual([true, false, true, false])
+  })
+
   it('aborts the in-place glide on user scroll intent', () => {
     const h = renderPin()
     const g = mountGeometry(5)

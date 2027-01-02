@@ -77,6 +77,7 @@ def _tamper_with_malformed_records(tmp_path):
 
 def _add_routes(app):
     app.router.add_get("/api/decision-cards", routes.api_decision_cards_list)
+    app.router.add_get("/api/decision-cards/recent", routes.api_decision_cards_recent)
     app.router.add_get("/api/decision-cards/{card_id}/frame", routes.api_decision_card_frame)
     app.router.add_get(
         "/api/decision-cards/{card_id}/picture/{name}", routes.api_decision_card_picture

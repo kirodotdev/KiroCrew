@@ -148,6 +148,7 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Owner dashboard only, a Shared Crew teammate included; app tokens refused
     # (handlers/decision_cards.py). The answer itself goes through POST /api/chat.
     ("GET", "/api/decision-cards"): RouteAccess("decision_cards.read", UNSTABLE),
+    ("GET", "/api/decision-cards/recent"): RouteAccess("decision_cards.recent.read", UNSTABLE),
     ("GET", "/api/decision-cards/{card_id}/frame"): RouteAccess(
         "decision_cards.frame.read", UNSTABLE
     ),

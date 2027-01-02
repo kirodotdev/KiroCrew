@@ -1384,14 +1384,14 @@ describe('DecisionTray', () => {
       expect(within(face).getByText(NOT_SENT)).toBeInTheDocument()
     })
 
-    it('has the settings under the open card, off the card and out of the row that slides', async () => {
+    it.each([['settings', 'Decision settings', 'settings'], ['clock', 'Recently answered', 'recent']])('has the %s under the open card, off the card and out of the row that slides', async (_, name, id) => {
       await fromPill([card(), third])
       vi.useRealTimers()
-      const gear = screen.getByRole('button', { name: 'Decision settings' })
-      expect(gear).toHaveAttribute('data-testid', 'decision-card-settings')
+      const gear = screen.getByRole('button', { name })
+      expect(gear).toHaveAttribute('data-testid', `decision-card-${id}`)
       expect(gear.closest('article, [data-testid=decision-tray-row]')).toBeNull()
       fireEvent.click(gear)
-      expect(await screen.findByTestId('decision-settings-panel')).toBeInTheDocument()
+      expect(await screen.findByTestId(`decision-${id}-panel`)).toBeInTheDocument()
       // A press beside the panel closes only the panel.
       fireEvent.pointerDown(screen.getByTestId('decision-tray-scrim'))
       expect(opened()).toBe('Which page?')

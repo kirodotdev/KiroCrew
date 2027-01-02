@@ -223,7 +223,25 @@ export interface AnsweredRow {
   ts?: string
 }
 
+/** One line of the cards answered last (`decision_cards_recent.py`). */
+export interface RecentAnswer {
+  slot: string
+  owner_name: string
+  title: string
+  how: 'picked' | 'typed' | 'declined'
+  /** The label of the answer that was picked. */
+  answer: string
+  /** Where its row stands in the chat; both empty while it waits for its Bot's turn. */
+  ts: string
+  mid: string
+  waiting: boolean
+}
+
 export const decisionCardsApi = {
+  recent: async (): Promise<RecentAnswer[]> => {
+    const { get, j } = apiTransport
+    return (await get('/api/decision-cards/recent').then(j) as { answers: RecentAnswer[] }).answers
+  },
   /** *signal* aborts the read: a reconnect cancels one the old gateway run was answering. */
   list: async (signal?: AbortSignal): Promise<DecisionCardList> => {
     const { get, getWithSignal, j } = apiTransport
@@ -265,6 +283,9 @@ export const decisionCardsApi = {
     }, signal).then(j)
   },
 }
+
+/** The cards answered last: read at each opening of the list, and dropped with the tray. */
+export const recentAnswersQuery = { queryKey: ['decision-cards-recent'] as const, queryFn: decisionCardsApi.recent, retry: false, staleTime: 0, gcTime: 0 }
 
 /** One read of *card*'s page, kept for as long as the card is listed (`useDecisionCards`). A card
  *  back after an answer that did not go out has the same page, so it is not read again. */

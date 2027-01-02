@@ -485,39 +485,8 @@ export default function ChatPane({
   // cron run is read against that, and a closed pane drops out (#23564).
   // The scroller is what the on-screen backstop probes.
   useMarkTranscriptShown(slotKey, messages.length > 0, () => scrollerRef.current)
-  // A crewmate's thread re-opens on the last message the reader saw, with the
-  // unseen run below a divider; the pill carries the count. Only the crewmate
-  // thread: a split pane keeps the transcript's default entry placement.
-  const unreadOlder = useMemo(() => ({
-    hasMore: pagesActiveSlot ? activeHasMore : warmHasMore === true,
-    loading: pagesActiveSlot ? loadingOlder : paneLoadingOlder,
-    load: pagesActiveSlot ? loadOlder : pagesPane ? loadOlderPane : null,
-  }), [pagesActiveSlot, activeHasMore, warmHasMore, loadingOlder, paneLoadingOlder, loadOlder, pagesPane, loadOlderPane])
   const showSectionMarkers = useChatSetting('showSectionMarkers')
   const sender = useSenderTest()
-  const { unreadRun, unreadCount } = useUnreadLanding({
-    enabled: !!crewmate,
-    slotKey,
-    // The transcript mount's own `sessionId` below, under which the reader's
-    // saved position lives.
-    anchorSessionId: `pane:${slotKey}`,
-    hydrated: hydratedSlot === slotKey,
-    // The same older-history walk the quiet hint uses, so a marker beyond the
-    // hydrated page is paged back to rather than written off.
-    older: unreadOlder,
-    shown: crewmateShown,
-    messages,
-    isAtBottom,
-    scrollerRef,
-    getDisplayItems,
-    mountIndex: mountRowIndex,
-    restoreOwned: transcriptRestoreOwned,
-    undrawn: showSectionMarkers ? undefined : isSectionMarkerRow,
-    // App and cross-session deliveries never count as the reader's typing.
-    // For other user rows, wait on the bubble's sender rule if it changes the run.
-    ownRow: (m) => !deliveredByOthers(m) && sender(m.meta) === 'own',
-    ownHeld: (m) => !deliveredByOthers(m) && sender(m.meta) === 'held',
-  })
   // What the crewmate is doing right now, for the status line above the
   // working indicator: read through the SAME seam the DM header's identity
   // pill reads (`useSlotActivity` over the slot's live status record), so the
@@ -1026,6 +995,7 @@ export default function ChatPane({
     onHistorySearchOpener(openSearch, closeSearch)
     return () => onHistorySearchOpener(null)
   }, [onHistorySearchOpener, openSearch, closeSearch])
+  const [hitGliding, setHitGliding] = useState(false)
   // A sent quote card lands its row in THIS pane's transcript, through the
   // pinned prompt's virtualized glide (the row may not be mounted). Exact: the
   // quoted row itself, never the head of the prompt run above it.
@@ -1035,7 +1005,7 @@ export default function ChatPane({
     land: (index) => pin.jumpToPinnedPromptInPlace(index, {
       mountIndex: (i, opts) => listRef.current?.mountIndex(i, opts) ?? false,
       estimateRowTop: (i) => listRef.current?.estimateRowTop(i) ?? null,
-    }, { exact: true }),
+    }, { exact: true, onGliding: setHitGliding }),
     resetKey: slotKey,
     fold: { messages, open: unfold },
     scrollerEl: () => scrollerRef.current,
@@ -1067,7 +1037,39 @@ export default function ChatPane({
     setHistoryLoadError(null)
     showHit({ ts: hit.ts, mid: hit.mid })
   }, [showHit])
-  useCrewmateMessageJump(crewmate ? slotKey : undefined, showHit, hitWalking, allMessages)
+  const jumpWaits = useCrewmateMessageJump(crewmate ? slotKey : undefined, showHit, hitWalking, allMessages, scrollToBottom)
+  // A crewmate's thread re-opens on the last message the reader saw, with the
+  // unseen run below a divider; the pill carries the count. Only the crewmate
+  // thread: a split pane keeps the transcript's default entry placement.
+  const unreadOlder = useMemo(() => ({
+    hasMore: pagesActiveSlot ? activeHasMore : warmHasMore === true,
+    loading: pagesActiveSlot ? loadingOlder : paneLoadingOlder,
+    load: pagesActiveSlot ? loadOlder : pagesPane ? loadOlderPane : null,
+  }), [pagesActiveSlot, activeHasMore, warmHasMore, loadingOlder, paneLoadingOlder, loadOlder, pagesPane, loadOlderPane])
+  const { unreadRun, unreadCount } = useUnreadLanding({
+    enabled: !!crewmate,
+    slotKey,
+    // The transcript mount's own `sessionId` below, under which the reader's
+    // saved position lives.
+    anchorSessionId: `pane:${slotKey}`,
+    hydrated: hydratedSlot === slotKey,
+    // The same older-history walk the quiet hint uses, so a marker beyond the
+    // hydrated page is paged back to rather than written off.
+    older: unreadOlder,
+    shown: crewmateShown,
+    messages,
+    isAtBottom,
+    scrollerRef,
+    getDisplayItems,
+    mountIndex: mountRowIndex,
+    restoreOwned: transcriptRestoreOwned,
+    jumping: jumpWaits || hitWalking || quoteJump.unfolding || hitGliding,
+    undrawn: showSectionMarkers ? undefined : isSectionMarkerRow,
+    // App and cross-session deliveries never count as the reader's typing.
+    // For other user rows, wait on the bubble's sender rule if it changes the run.
+    ownRow: (m) => !deliveredByOthers(m) && sender(m.meta) === 'own',
+    ownHeld: (m) => !deliveredByOthers(m) && sender(m.meta) === 'held',
+  })
   // The search's text, marked in this pane's rows while the search is open.
   const [historyTerm, setHistoryTerm] = useState('')
   const historyHighlight = useMemo(() => ({

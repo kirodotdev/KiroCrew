@@ -95,6 +95,13 @@ describe('answers with a picture', () => {
     expect(onAnswer).toHaveBeenCalledWith(expect.anything(), 'b', 'Red')
   })
 
+  it('say which one is recommended beside its name, and never on its picture', () => {
+    render(<QueryClientProvider client={new QueryClient()}><Body card={{ ...CARD, answers: answers.map(a => ({ ...a, recommended: a.id === 'a' })) }} /></QueryClientProvider>)
+    const tag = screen.getByText('Recommended')
+    expect(tag.previousElementSibling).toHaveTextContent(/^Blue$/)
+    expect(tag.closest('.absolute')).toBeNull()
+  })
+
   it('can be picked before their pictures are read, and hold their room', () => {
     draw({ html: '' })
     const [blue] = screen.getAllByRole('radio')
