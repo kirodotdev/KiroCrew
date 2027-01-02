@@ -25,10 +25,9 @@ from kiro_crew.acp_backends import (
 )
 from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig
-from kiro_crew.dashboard import chat_threads
+from kiro_crew.dashboard import chat_threads, side_confinement
 from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 from kiro_crew.dashboard.handlers import side
-from kiro_crew.dashboard.side_readonly_spec import PublishedSpec
 from kiro_crew.dashboard.side_state import SideState
 from kiro_crew.members import DM_SLOT_MODE, is_member_session_key
 
@@ -55,15 +54,10 @@ def config(monkeypatch) -> KiroCrewConfig:
 def state(tmp_path, monkeypatch):
     """A dashboard whose side and thread turns answer without a harness."""
     stub_readonly_spec_publisher(monkeypatch)
-    monkeypatch.setattr(
-        chat_threads,
-        "publish_readonly_spec",
-        lambda base, project=None: PublishedSpec(name=f"{base}--readonly", digest="d" * 64),
-    )
     for module in (side, chat_threads):
         monkeypatch.setattr(module, "stream_and_collect", AsyncMock(return_value="An answer."))
         monkeypatch.setattr(module, "warm_project_agent_names", AsyncMock())
-        monkeypatch.setattr(module, "claude_adapter_honours_session_options", lambda: True)
+    monkeypatch.setattr(side_confinement, "claude_adapter_honours_session_options", lambda: True)
     return _make_state(tmp_path)
 
 

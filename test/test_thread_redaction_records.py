@@ -83,8 +83,7 @@ def _answering(state, monkeypatch, raw: str) -> None:
 
     monkeypatch.setattr(chat_threads, "stream_and_collect", _fake_stream)
     monkeypatch.setattr(
-        chat_threads,
-        "publish_readonly_spec",
+        "kiro_crew.dashboard.side_confinement.publish_readonly_spec",
         lambda base, project=None: PublishedSpec(name=f"{base}--readonly", digest="d" * 64),
     )
     monkeypatch.setattr(

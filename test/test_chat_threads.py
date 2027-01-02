@@ -26,7 +26,9 @@ from kiro_crew import history_projection, name_grant, pinned_fs, platform_compat
 from kiro_crew.acp.types import EVENT_MODEL_FALLBACK, AcpEvent
 from kiro_crew.acp_backends import ACP_BACKEND_CODEX, ACP_BACKEND_KIRO
 from kiro_crew.config.loader import KiroCrewConfig
-from kiro_crew.dashboard import chat_threads, ws
+from kiro_crew.dashboard import chat_threads
+from kiro_crew.dashboard import side_confinement as side_conf
+from kiro_crew.dashboard import ws
 from kiro_crew.dashboard.chat_threads import (
     THREAD_BOUNDARY_PROMPT,
     THREAD_BOUNDARY_PROMPT_NO_TOOLS,
@@ -43,6 +45,7 @@ from kiro_crew.dashboard.chat_utils import slot_history_key
 from kiro_crew.dashboard.side_readonly_spec import PublishedSpec, ReadOnlySpecError
 from kiro_crew.dashboard.ws import broadcast_thread_reply
 from kiro_crew.history import ThreadStoreUnreadable
+from kiro_crew.llm_helpers import ToolApprovalPolicy
 from kiro_crew.members import DM_SLOT_MODE
 from kiro_crew.name_grant_refusals import Refusal
 from kiro_crew.testing.links import make_dir_link
@@ -283,8 +286,7 @@ def _arm_turn(state, monkeypatch, *, answer: str, backend: str = ACP_BACKEND_KIR
 
     monkeypatch.setattr(chat_threads, "stream_and_collect", _fake_stream)
     monkeypatch.setattr(
-        chat_threads,
-        "publish_readonly_spec",
+        "kiro_crew.dashboard.side_confinement.publish_readonly_spec",
         lambda base, project=None: PublishedSpec(name=f"{base}--readonly", digest="d" * 64),
     )
     monkeypatch.setattr(
@@ -1439,7 +1441,7 @@ async def test_turn_runs_read_only_in_its_own_session_and_lands_in_the_thread(
     assert acquired["key"] == thread_session_key(_MEMBER_SLOT, mid)
     assert acquired["agent"] == "kirocrew--readonly"
     streamed = next(c for c in calls if "message" in c)
-    assert streamed["approval_policy"] == chat_threads.ToolApprovalPolicy.READ_ONLY
+    assert streamed["approval_policy"] == ToolApprovalPolicy.READ_ONLY
     assert streamed["session_key"] == thread_session_key(_MEMBER_SLOT, mid)
     assert streamed["message"].startswith(THREAD_INSTRUCTIONS)
     assert streamed["message"].rstrip().endswith("User: the other 8?")
@@ -1471,7 +1473,7 @@ async def test_turn_without_tools_uses_reject_all_and_the_no_tools_boundary(tmp_
     acquired = next(c for c in calls if "key" in c)
     streamed = next(c for c in calls if "message" in c)
     assert acquired["agent"] == "kirocrew"
-    assert streamed["approval_policy"] == chat_threads.ToolApprovalPolicy.REJECT_ALL
+    assert streamed["approval_policy"] == ToolApprovalPolicy.REJECT_ALL
     assert THREAD_BOUNDARY_PROMPT_NO_TOOLS in streamed["message"]
 
 
@@ -1545,7 +1547,7 @@ async def test_a_claude_turn_runs_read_only_on_a_confined_session(tmp_path, monk
     state = _make_state(tmp_path)
     slot, mid = _member_slot(state)
     calls = _arm_turn(state, monkeypatch, answer="ok", backend="claude")
-    monkeypatch.setattr(chat_threads, "claude_adapter_honours_session_options", lambda: True)
+    monkeypatch.setattr(side_conf, "claude_adapter_honours_session_options", lambda: True)
     assert _seed_reply(state, slot, mid, "user", "hi") == "ok"
     await _run_thread_turn(
         state, slot, mid, "run-1", "hi", _parent(), [], f"{slot.key}:{mid}", _identity(state, slot)
@@ -1554,7 +1556,7 @@ async def test_a_claude_turn_runs_read_only_on_a_confined_session(tmp_path, monk
     streamed = next(c for c in calls if "message" in c)
     assert acquired["agent"] == "kirocrew"
     assert acquired["side_read_only"] is True
-    assert streamed["approval_policy"] == chat_threads.ToolApprovalPolicy.READ_ONLY
+    assert streamed["approval_policy"] == ToolApprovalPolicy.READ_ONLY
     assert chat_threads.THREAD_BOUNDARY_PROMPT_NO_SHELL in streamed["message"]
 
 
@@ -1566,7 +1568,7 @@ async def test_a_goose_turn_runs_read_only_on_its_own_goose_home(tmp_path, monke
     state = _make_state(tmp_path)
     slot, mid = _member_slot(state)
     calls = _arm_turn(state, monkeypatch, answer="ok", backend="goose")
-    monkeypatch.setattr(chat_threads, "goose_side_home_supported", lambda: True)
+    monkeypatch.setattr(side_conf, "goose_side_home_supported", lambda: True)
     assert _seed_reply(state, slot, mid, "user", "hi") == "ok"
     await _run_thread_turn(
         state, slot, mid, "run-1", "hi", _parent(), [], f"{slot.key}:{mid}", _identity(state, slot)
@@ -1575,7 +1577,7 @@ async def test_a_goose_turn_runs_read_only_on_its_own_goose_home(tmp_path, monke
     streamed = next(c for c in calls if "message" in c)
     assert acquired["agent"] == "kirocrew"
     assert acquired["side_read_only"] is True
-    assert streamed["approval_policy"] == chat_threads.ToolApprovalPolicy.READ_ONLY
+    assert streamed["approval_policy"] == ToolApprovalPolicy.READ_ONLY
     assert chat_threads.THREAD_BOUNDARY_PROMPT_LISTING in streamed["message"]
 
 
@@ -1599,7 +1601,7 @@ async def test_a_kiro_turn_names_no_shell_where_every_program_name_is_refused(
         state, slot, mid, "run-1", "hi", _parent(), [], f"{slot.key}:{mid}", _identity(state, slot)
     )
     streamed = next(c for c in calls if "message" in c)
-    assert streamed["approval_policy"] == chat_threads.ToolApprovalPolicy.READ_ONLY
+    assert streamed["approval_policy"] == ToolApprovalPolicy.READ_ONLY
     assert chat_threads.THREAD_BOUNDARY_PROMPT_NO_SHELL in streamed["message"]
     assert THREAD_BOUNDARY_PROMPT not in streamed["message"]
     assert "(cat, grep, ls) instead" not in streamed["message"]
@@ -1639,7 +1641,7 @@ async def test_a_strands_turn_runs_read_only_with_file_reads_alone(tmp_path, mon
     streamed = next(c for c in calls if "message" in c)
     assert acquired["agent"] == "kirocrew"
     assert acquired["side_read_only"] is True
-    assert streamed["approval_policy"] == chat_threads.ToolApprovalPolicy.READ_ONLY
+    assert streamed["approval_policy"] == ToolApprovalPolicy.READ_ONLY
     assert chat_threads.THREAD_BOUNDARY_PROMPT_FILE_READS in streamed["message"]
 
 
@@ -1648,7 +1650,7 @@ async def test_a_goose_turn_on_a_host_without_a_side_home_runs_no_tools(tmp_path
     state = _make_state(tmp_path)
     slot, mid = _member_slot(state)
     calls = _arm_turn(state, monkeypatch, answer="ok", backend="goose")
-    monkeypatch.setattr(chat_threads, "goose_side_home_supported", lambda: False)
+    monkeypatch.setattr(side_conf, "goose_side_home_supported", lambda: False)
     assert _seed_reply(state, slot, mid, "user", "hi") == "ok"
     await _run_thread_turn(
         state, slot, mid, "run-1", "hi", _parent(), [], f"{slot.key}:{mid}", _identity(state, slot)
@@ -1656,7 +1658,7 @@ async def test_a_goose_turn_on_a_host_without_a_side_home_runs_no_tools(tmp_path
     acquired = next(c for c in calls if "key" in c)
     streamed = next(c for c in calls if "message" in c)
     assert "side_read_only" not in acquired
-    assert streamed["approval_policy"] == chat_threads.ToolApprovalPolicy.REJECT_ALL
+    assert streamed["approval_policy"] == ToolApprovalPolicy.REJECT_ALL
 
 
 @pytest.mark.asyncio
@@ -1664,7 +1666,7 @@ async def test_a_claude_turn_on_an_unverified_adapter_runs_no_tools(tmp_path, mo
     state = _make_state(tmp_path)
     slot, mid = _member_slot(state)
     calls = _arm_turn(state, monkeypatch, answer="ok", backend="claude")
-    monkeypatch.setattr(chat_threads, "claude_adapter_honours_session_options", lambda: False)
+    monkeypatch.setattr(side_conf, "claude_adapter_honours_session_options", lambda: False)
     assert _seed_reply(state, slot, mid, "user", "hi") == "ok"
     await _run_thread_turn(
         state, slot, mid, "run-1", "hi", _parent(), [], f"{slot.key}:{mid}", _identity(state, slot)
@@ -1672,7 +1674,7 @@ async def test_a_claude_turn_on_an_unverified_adapter_runs_no_tools(tmp_path, mo
     acquired = next(c for c in calls if "key" in c)
     streamed = next(c for c in calls if "message" in c)
     assert "side_read_only" not in acquired
-    assert streamed["approval_policy"] == chat_threads.ToolApprovalPolicy.REJECT_ALL
+    assert streamed["approval_policy"] == ToolApprovalPolicy.REJECT_ALL
     assert THREAD_BOUNDARY_PROMPT_NO_TOOLS in streamed["message"]
 
 
@@ -1762,7 +1764,7 @@ async def test_turn_failure_sends_a_plain_final_error_and_persists_nothing(tmp_p
     def _refuse(base, project=None):
         raise ReadOnlySpecError("base_spec_missing", "no spec")
 
-    monkeypatch.setattr(chat_threads, "publish_readonly_spec", _refuse)
+    monkeypatch.setattr("kiro_crew.dashboard.side_confinement.publish_readonly_spec", _refuse)
     sel_mock = MagicMock()
     monkeypatch.setattr(chat_threads, "sel", lambda: sel_mock)
     flight = f"{slot.key}:{mid}"
@@ -1809,7 +1811,7 @@ async def test_a_refused_spec_still_sends_its_final_frame_when_the_audit_fails(
     def _no_audit():
         raise RuntimeError("SEL never warmed")
 
-    monkeypatch.setattr(chat_threads, "publish_readonly_spec", _refuse)
+    monkeypatch.setattr("kiro_crew.dashboard.side_confinement.publish_readonly_spec", _refuse)
     monkeypatch.setattr(chat_threads, "sel", _no_audit)
     flight = f"{slot.key}:{mid}"
     chat_threads._in_flight.add(flight)

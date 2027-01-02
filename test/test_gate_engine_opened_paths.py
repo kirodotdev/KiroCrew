@@ -280,6 +280,34 @@ def test_a_glob_pattern_with_a_leading_backslash_is_not_a_root_on_posix():
     assert _glob_pattern_leaves_root("\\[slug\\]/*.tsx") is False
 
 
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "/etc/*",
+        "\\etc\\*",
+        "C:\\Users\\*.txt",
+        "C:/Users/*.txt",
+        "C:secret/*",
+        "\\\\host\\share\\*",
+    ],
+)
+def test_a_windows_glob_pattern_that_names_its_own_root_leaves_it(pattern):
+    import ntpath
+
+    from kiro_crew.hooks import _glob_pattern_leaves_root
+
+    assert _glob_pattern_leaves_root(pattern, ntpath) is True
+
+
+@pytest.mark.parametrize("pattern", ["*.txt", "docs/*.md", "docs\\*.md"])
+def test_a_windows_glob_pattern_inside_its_root_stays_inside_it(pattern):
+    import ntpath
+
+    from kiro_crew.hooks import _glob_pattern_leaves_root
+
+    assert _glob_pattern_leaves_root(pattern, ntpath) is False
+
+
 def test_a_read_only_image_read_is_not_approved(tmp_path, project):
     clean = str(tmp_path / "clean")
     params = {"operations": [{"mode": "Image", "image_paths": [clean + "/a.png"]}]}
