@@ -5546,7 +5546,8 @@ sandbox hides `~/.ssh`), so an ssh remote the operator reaches only through a
 `~/.ssh/config` route (a `ProxyCommand`, `ProxyJump` or `Host` alias) falls back
 to DNS. When ssh's own `ssh: Could not resolve hostname` line is in the output,
 the install clone, the pinned-commit fetch and the fast-forward pull
-(`registry_pipeline/checkout.py`, `_strict_ssh_route_failure`) return
+(`registry_pipeline/checkout.py`, through
+`git_targets._strict_ssh_route_failure`) return
 `git_clone_failed_strict_ssh_route` with a fixed sentence: the install ran in the
 strict sandbox, which hides `~/.ssh`, so neither `~/.ssh/config` nor the
 ssh-agent applied, and the operator can clone the repository from their own

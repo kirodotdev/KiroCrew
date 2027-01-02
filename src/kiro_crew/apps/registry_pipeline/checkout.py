@@ -41,24 +41,26 @@ from kiro_crew.apps.registry_pipeline.gh_credential import (
 from kiro_crew.apps.registry_pipeline.git_targets import (
     _GIT_EXEC_NEUTRALIZER_PAIRS,
     _GIT_NO_REDIRECTS_PAIR,
-    _git_network_failure_hint,
     _git_output_is_auth_shaped,
     _git_output_is_no_read_access,
     _git_output_is_redirect,
-    _git_output_is_ssh_name_unresolved,
     _git_target_is_unsupported,
     _git_transport_env,
-    _is_ssh_git_url,
     _lfs_endpoint_pin_argv,
     _loggable_git_transport_output,
+    _names_a_missing_ref,
     _redacted_git_failure_class,
     _same_git_url_text,
+    _strict_ssh_route_failure,
     _strip_git_target_userinfo,
+    _with_network_hint,
+    _with_redirect_hint,
 )
 from kiro_crew.apps.registry_pipeline.process_wait import _communicate_while_progressing
 from kiro_crew.apps.registry_pipeline.recovery import (
     _app_sources_dir,
     _move_checkout_aside,
+    _retained_checkouts_note,
     checkout_write_carveout,
 )
 from kiro_crew.apps.registry_pipeline.sources import (
@@ -119,85 +121,6 @@ _HOOKS_NEUTRALIZER_ARGV: tuple[str, ...] = tuple(
     for key, value in (*_GIT_EXEC_NEUTRALIZER_PAIRS, _GIT_NO_REDIRECTS_PAIR)
     for token in ("-c", f"{key}={value}")
 )
-
-
-def _names_a_missing_ref(output: str) -> bool:
-    """Whether git's fetch *output* says the requested ref does not exist.
-
-    Matches git's own ``couldn't find remote ref`` and the fixed label a redacted
-    (credentialed) transport reduces it to.
-    """
-    low = output.lower()
-    return "couldn't find remote ref" in low or "the requested ref does not exist" in low
-
-
-def _with_network_hint(error: str, output: str, *, named: bool = False) -> str:
-    """*error*, plus the fixed network/proxy hint when *output* says the remote was not reached.
-
-    *named* means *error* already names the failure class (``Git clone failed: the
-    connection timed out``), so only the remedy is added. *output* is only
-    classified, never copied into the result.
-    """
-    hint = _git_network_failure_hint(output)
-    if not hint:
-        return error
-    if named:
-        return f"{error}; {hint}"
-    if output.strip() == "timed out":
-        # The fetch helper's own deadline: the remote may be reachable but slow,
-        # so say what was measured. A proxy-only network looks exactly like this.
-        return f"{error}: timed out; {hint}"
-    return f"{error}: could not reach the remote; {hint}"
-
-
-def _with_redirect_hint(error: str, output: str) -> str:
-    """*error*, plus what to do when *output* says git refused an HTTP redirect."""
-    if not _git_output_is_redirect(output):
-        return error
-    return (
-        f"{error}: the server redirects, and app fetches do not follow redirects; "
-        "list the repository's current URL in the registry"
-    )
-
-
-#: The slug and fixed sentence for a credential-free (index-originated) fetch of an
-#: ssh remote whose host name ssh could not resolve. That fetch reads no ssh config
-#: (:func:`anonymous_git_env`) and the strict sandbox hides ``~/.ssh``, so a host the
-#: operator reaches only through an ssh config route falls back to DNS. A constant,
-#: so no git output or URL reaches the banner; the proxy hint is left out because
-#: ssh never reads those variables.
-_STRICT_SSH_ROUTE_CODE = "git_clone_failed_strict_ssh_route"
-_STRICT_SSH_ROUTE_ERROR = (
-    "The app's git host could not be resolved. This App Store install fetches the "
-    "app without credentials in the strict sandbox, which hides ~/.ssh, so "
-    "~/.ssh/config (ProxyCommand, ProxyJump, Host aliases) and the ssh-agent are "
-    "not used. If this host is reachable only through your ssh config, clone the "
-    "repository from your own shell and run `kirocrew app install <dir>`."
-)
-#: The same refusal for a registry row an operator grant could still lift
-#: (:func:`sources._registry_grantable`). ``install_from_registry`` picks it;
-#: every clone, pull and fetch here returns the sentence above.
-_STRICT_SSH_ROUTE_REGISTRY_ERROR = (
-    f"{_STRICT_SSH_ROUTE_ERROR} Or trust this registry in Settings > Security > "
-    "Registry trust: later installs from it then clone with your own git and ssh "
-    "setup and run their install scripts."
-)
-
-
-def _strict_ssh_route_failure(git_url: str, output: str, name: str) -> dict[str, Any] | None:
-    """The strict-tier refusal when ssh could not resolve *git_url*'s host, else None.
-
-    Only for a fetch that ran credential-free in the strict sandbox; the caller
-    decides that. *output* is only classified, never copied into the result.
-    """
-    if not (_is_ssh_git_url(git_url) and _git_output_is_ssh_name_unresolved(output)):
-        return None
-    return {
-        "ok": False,
-        "name": name,
-        "code": _STRICT_SSH_ROUTE_CODE,
-        "error": _STRICT_SSH_ROUTE_ERROR,
-    }
 
 
 def _rmtree_force_waiting(path: str | Path) -> bool:
@@ -379,6 +302,7 @@ def _put_checkout_back(moved_aside: Path, dest: Path) -> list[str]:
         try:
             rename_with_retry(dest, partial_aside)
         except OSError as move_exc:
+            logger.warning("Previous checkout retained at: %s (%s)", moved_aside, move_exc)
             return [
                 f"Cannot remove or move partial clone at {dest}: "
                 f"{move_exc}; old checkout remains at {moved_aside}"
@@ -393,6 +317,7 @@ def _put_checkout_back(moved_aside: Path, dest: Path) -> list[str]:
     try:
         rename_with_retry(moved_aside, dest)
     except OSError as exc:
+        logger.warning("Previous checkout retained at: %s (%s)", moved_aside, exc)
         messages.append(
             f"Cannot restore moved-aside checkout at {moved_aside}: {exc}; "
             f"recover your files from {moved_aside}"
@@ -827,7 +752,7 @@ async def _git_fetch_ref(
 
     *index_originated* says the caller runs this fetch credential-free in the
     strict sandbox for an install (see :func:`_git_clone_or_pull`), so an ssh host
-    name that did not resolve is reported as :data:`_STRICT_SSH_ROUTE_CODE`. It
+    name that did not resolve is reported as :data:`git_targets._STRICT_SSH_ROUTE_CODE`. It
     defaults to ``True`` so a caller that does not say gets no owner config subset
     and an isolated HOME; an owner-designated caller passes ``False``.
 
@@ -1475,6 +1400,7 @@ async def _git_clone_or_pull(
                 "error": (
                     "The existing checkout's origin remote is unreadable. "
                     f"Remove or fix it manually at {dest} and retry the install."
+                    + await asyncio.to_thread(_retained_checkouts_note, dest)
                 ),
             }
         if not _same_git_url_text(existing_origin, git_url):

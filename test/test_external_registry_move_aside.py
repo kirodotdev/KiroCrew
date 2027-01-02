@@ -20,6 +20,7 @@ import pytest
 from external_registry_helpers import _catalog_absent  # noqa: F401
 from external_registry_helpers import _explicit_registry_execution_admission  # noqa: F401
 
+from conftest import requires_symlinks
 from kiro_crew.testing.wait import async_wait_until, await_until
 
 # Bound every gated-executor worker wait in this module. A test that gates a
@@ -1118,3 +1119,185 @@ class TestMoveAsideUndoFailureReportsRetainedPath:
         assert not any(
             "retained at" in ln for ln in log_lines
         ), "a fail-closed pre-rename refresh strands nothing, so no retained line is owed"
+
+
+class TestStrandedCheckoutIsLoggedDurably:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("held", ["partial", "restore"])
+    async def test_unrestorable_clone_names_the_stale_copy(self, tmp_path, caplog, held):
+        from apps_registry_helpers import CommunicatedProc
+
+        import kiro_crew.apps.registry as reg
+
+        origin_url = "https://example.com/held-app.git"
+        dest = tmp_path / "app-sources" / "held-app"
+        (dest / ".git").mkdir(parents=True)
+        (dest / ".git" / "config").write_text(
+            f'[remote "origin"]\n\turl = {origin_url}\n', encoding="utf-8"
+        )
+        (dest / ".git" / "HEAD").write_text("ref: refs/heads/old-branch\n", encoding="utf-8")
+        (dest / "LOCAL-EDIT.txt").write_text("mine", encoding="utf-8")
+
+        class _FailedClone(CommunicatedProc):
+            returncode = 1
+
+            async def communicate(self):
+                return (b"fatal: clone failed", None)
+
+        async def _fake_create_subprocess(*args, **kwargs):
+            (dest / ".git").mkdir(parents=True, exist_ok=True)
+            (dest / ".git" / "config").write_text("held", encoding="utf-8")
+            return _FailedClone()
+
+        real_rename = reg.rename_with_retry
+
+        def _held(src, dst, **kwargs):
+            src, target = Path(src), Path(dst)
+            if held == "partial" and target.parent == dest.parent and ".partial-" in target.name:
+                raise PermissionError(5, "Access is denied")
+            if held == "restore" and ".stale-" in src.name and target == dest:
+                raise PermissionError(5, "Access is denied")
+            return real_rename(src, dst, **kwargs)
+
+        log_lines: list[str] = []
+        with (
+            caplog.at_level(logging.WARNING, logger=reg.logger.name),
+            patch("kiro_crew.apps.registry.is_clone_host_trusted", return_value=True),
+            patch.object(reg, "_trusted_git", lambda: "/fixed/git"),
+            patch(
+                "kiro_crew.apps.registry.wrap_argv",
+                side_effect=lambda argv, mode="standard", **_kw: (list(argv), None),
+            ),
+            patch("kiro_crew.apps.registry.cgroup_scope_argv", side_effect=lambda a: a),
+            patch(
+                "kiro_crew.apps.registry.create_subprocess_limited",
+                side_effect=_fake_create_subprocess,
+            ),
+            patch(
+                "kiro_crew.apps.registry._clone_origin_url",
+                new=AsyncMock(return_value=origin_url),
+            ),
+            patch("kiro_crew.apps.registry._rmtree_force_settled", new=AsyncMock()),
+            patch("kiro_crew.apps.registry._rmtree_force_waiting", return_value=True),
+            patch.object(reg, "rename_with_retry", _held),
+        ):
+            err = await reg._git_clone_or_pull(
+                origin_url, "new-branch", dest, log_lines, index_originated=False
+            )
+
+        assert err is not None and not err["ok"]
+        stale = list(dest.parent.glob("held-app.stale-*"))
+        assert len(stale) == 1 and (stale[0] / "LOCAL-EDIT.txt").exists()
+        assert any(
+            rec.levelno == logging.WARNING
+            and f"Previous checkout retained at: {stale[0]}" in rec.getMessage()
+            for rec in caplog.records
+        ), [r.getMessage() for r in caplog.records]
+        assert any(str(stale[0]) in line for line in log_lines)
+
+    @pytest.mark.parametrize("held", ["replacement", "previous"])
+    def test_restore_moved_aside_names_the_retained_copy(self, tmp_path, caplog, held):
+        from kiro_crew.apps import registry as reg
+
+        pkg_dir = tmp_path / "testapp"
+        pkg_dir.mkdir()
+        moved_aside = tmp_path / "testapp.stale-abcd1234"
+        moved_aside.mkdir()
+        refused = pkg_dir if held == "replacement" else moved_aside
+        real_rename = reg.rename_with_retry
+
+        def _held(src, dst, **kwargs):
+            if Path(src) == refused:
+                raise PermissionError(5, "Access is denied")
+            return real_rename(src, dst, **kwargs)
+
+        log_lines: list[str] = []
+        with (
+            caplog.at_level(logging.WARNING, logger=reg.logger.name),
+            patch.object(reg, "rename_with_retry", _held),
+        ):
+            reg._restore_moved_aside(moved_aside, pkg_dir, log_lines, "a failed build")
+
+        assert moved_aside.exists()
+        assert any(
+            rec.levelno == logging.WARNING
+            and f"Previous checkout retained at: {moved_aside}" in rec.getMessage()
+            for rec in caplog.records
+        ), [r.getMessage() for r in caplog.records]
+
+
+class TestUnreadableCheckoutRefusalNamesRetainedCopies:
+    @pytest.mark.asyncio
+    async def test_refusal_names_this_apps_stale_copies_and_the_window(self, tmp_path):
+        from kiro_crew.apps import registry as reg
+
+        sources = tmp_path / "app-sources"
+        dest = sources / "held-app"
+        (dest / ".git").mkdir(parents=True)
+        (dest / ".git" / "config").write_text("held", encoding="utf-8")
+        kept = [sources / "held-app.stale-0a1b2c3d", sources / "held-app.stale-ffee0011"]
+        for copy in kept:
+            copy.mkdir()
+        (sources / "held-app.partial-0a1b2c3d").mkdir()
+        (sources / "held-app.stale-notahex1").mkdir()
+        (sources / "held-app-two.stale-0a1b2c3d").mkdir()
+        (sources / "held-app.stale-12345678").write_text("not a dir", encoding="utf-8")
+
+        with (
+            patch("kiro_crew.apps.registry.is_clone_host_trusted", return_value=True),
+            patch.object(reg, "_clone_origin_url", new=AsyncMock(return_value=None)),
+        ):
+            result = await reg._git_clone_or_pull("https://x/y.git", "main", dest, [], commit="")
+
+        assert result is not None and result["code"] == "unreadable_clone_origin"
+        error = result["error"]
+        assert error == (
+            "The existing checkout's origin remote is unreadable. "
+            f"Remove or fix it manually at {dest} and retry the install. "
+            "Copies set aside from this app's checkout are kept beside it. A later app install "
+            f"or update can delete each one {reg._STALE_CHECKOUT_RETENTION_DAYS} days after it "
+            "was put there, so copy any local edits out before then. "
+            f"The kept folders are: {kept[0]}, {kept[1]}"
+        )
+
+    @requires_symlinks
+    @pytest.mark.asyncio
+    async def test_refusal_leaves_out_a_linked_stale_name(self, tmp_path):
+        from kiro_crew.apps import registry as reg
+
+        sources = tmp_path / "app-sources"
+        dest = sources / "held-app"
+        (dest / ".git").mkdir(parents=True)
+        target = tmp_path / "elsewhere"
+        target.mkdir()
+        (sources / "held-app.stale-0badf00d").symlink_to(target, target_is_directory=True)
+
+        with (
+            patch("kiro_crew.apps.registry.is_clone_host_trusted", return_value=True),
+            patch.object(reg, "_clone_origin_url", new=AsyncMock(return_value=None)),
+        ):
+            result = await reg._git_clone_or_pull("https://x/y.git", "main", dest, [], commit="")
+
+        assert result is not None and result["code"] == "unreadable_clone_origin"
+        assert result["error"] == (
+            "The existing checkout's origin remote is unreadable. "
+            f"Remove or fix it manually at {dest} and retry the install."
+        )
+
+    @pytest.mark.asyncio
+    async def test_refusal_is_unchanged_without_stale_copies(self, tmp_path):
+        from kiro_crew.apps import registry as reg
+
+        dest = tmp_path / "app-sources" / "held-app"
+        (dest / ".git").mkdir(parents=True)
+
+        with (
+            patch("kiro_crew.apps.registry.is_clone_host_trusted", return_value=True),
+            patch.object(reg, "_clone_origin_url", new=AsyncMock(return_value=None)),
+        ):
+            result = await reg._git_clone_or_pull("https://x/y.git", "main", dest, [], commit="")
+
+        assert result is not None and result["error"] == (
+            "The existing checkout's origin remote is unreadable. "
+            f"Remove or fix it manually at {dest} and retry the install."
+        )

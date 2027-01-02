@@ -57,13 +57,13 @@ from kiro_crew.apps.registry_pipeline.catalog import (
 from kiro_crew.apps.registry_pipeline.checkout import (
     _COMMIT_SHA_RE,
     _KILL_GRACE_PERIOD,
-    _STRICT_SSH_ROUTE_CODE,
-    _STRICT_SSH_ROUTE_REGISTRY_ERROR,
     _kill_process_group,
     _probe_settled,
     _resolved_clone_commit,
 )
 from kiro_crew.apps.registry_pipeline.git_targets import (
+    _STRICT_SSH_ROUTE_CODE,
+    _STRICT_SSH_ROUTE_REGISTRY_ERROR,
     _entry_git_url,
     _git_target_is_unsupported,
     _grant_repository,

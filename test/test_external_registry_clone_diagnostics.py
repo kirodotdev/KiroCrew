@@ -663,7 +663,7 @@ class TestStrictSshRouteRefusal:
         _assert_strict_ssh_route_refusal(result)
         banner = result["error"]
         # The manual clone stays the first suggestion.
-        assert banner.startswith(checkout._STRICT_SSH_ROUTE_ERROR)
+        assert banner.startswith(reg._STRICT_SSH_ROUTE_ERROR)
         if names_the_grant:
             assert "Settings > Security > Registry trust" in banner
             assert "your own git and ssh setup" in banner
@@ -671,7 +671,7 @@ class TestStrictSshRouteRefusal:
             assert "acme-index" not in banner
             assert "git.example.test" not in banner
         else:
-            assert banner == checkout._STRICT_SSH_ROUTE_ERROR
+            assert banner == reg._STRICT_SSH_ROUTE_ERROR
 
 
 # The lines ssh-transport git prints after any refusal from the far end.

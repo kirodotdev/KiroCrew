@@ -954,3 +954,82 @@ def _classify_registry_fetch_failure(text: str) -> str:
     if _git_output_is_no_read_access(text):
         return _FETCH_CAUSE_NO_ACCESS
     return _FETCH_CAUSE_OTHER
+
+
+def _names_a_missing_ref(output: str) -> bool:
+    """Whether git's fetch *output* says the requested ref does not exist.
+
+    Matches git's own ``couldn't find remote ref`` and the fixed label a redacted
+    (credentialed) transport reduces it to.
+    """
+    low = output.lower()
+    return "couldn't find remote ref" in low or "the requested ref does not exist" in low
+
+
+def _with_network_hint(error: str, output: str, *, named: bool = False) -> str:
+    """*error*, plus the fixed network/proxy hint when *output* says the remote was not reached.
+
+    *named* means *error* already names the failure class (``Git clone failed: the
+    connection timed out``), so only the remedy is added. *output* is only
+    classified, never copied into the result.
+    """
+    hint = _git_network_failure_hint(output)
+    if not hint:
+        return error
+    if named:
+        return f"{error}; {hint}"
+    if output.strip() == "timed out":
+        # The fetch helper's own deadline: the remote may be reachable but slow,
+        # so say what was measured. A proxy-only network looks exactly like this.
+        return f"{error}: timed out; {hint}"
+    return f"{error}: could not reach the remote; {hint}"
+
+
+def _with_redirect_hint(error: str, output: str) -> str:
+    """*error*, plus what to do when *output* says git refused an HTTP redirect."""
+    if not _git_output_is_redirect(output):
+        return error
+    return (
+        f"{error}: the server redirects, and app fetches do not follow redirects; "
+        "list the repository's current URL in the registry"
+    )
+
+
+#: The slug and fixed sentence for a credential-free (index-originated) fetch of an
+#: ssh remote whose host name ssh could not resolve. That fetch reads no ssh config
+#: (:func:`anonymous_git_env`) and the strict sandbox hides ``~/.ssh``, so a host the
+#: operator reaches only through an ssh config route falls back to DNS. A constant,
+#: so no git output or URL reaches the banner; the proxy hint is left out because
+#: ssh never reads those variables.
+_STRICT_SSH_ROUTE_CODE = "git_clone_failed_strict_ssh_route"
+_STRICT_SSH_ROUTE_ERROR = (
+    "The app's git host could not be resolved. This App Store install fetches the "
+    "app without credentials in the strict sandbox, which hides ~/.ssh, so "
+    "~/.ssh/config (ProxyCommand, ProxyJump, Host aliases) and the ssh-agent are "
+    "not used. If this host is reachable only through your ssh config, clone the "
+    "repository from your own shell and run `kirocrew app install <dir>`."
+)
+#: The same refusal for a registry row an operator grant could still lift
+#: (:func:`sources._registry_grantable`). ``install_from_registry`` picks it;
+#: every clone, pull and fetch in ``checkout`` returns the sentence above.
+_STRICT_SSH_ROUTE_REGISTRY_ERROR = (
+    f"{_STRICT_SSH_ROUTE_ERROR} Or trust this registry in Settings > Security > "
+    "Registry trust: later installs from it then clone with your own git and ssh "
+    "setup and run their install scripts."
+)
+
+
+def _strict_ssh_route_failure(git_url: str, output: str, name: str) -> dict[str, Any] | None:
+    """The strict-tier refusal when ssh could not resolve *git_url*'s host, else None.
+
+    Only for a fetch that ran credential-free in the strict sandbox; the caller
+    decides that. *output* is only classified, never copied into the result.
+    """
+    if not (_is_ssh_git_url(git_url) and _git_output_is_ssh_name_unresolved(output)):
+        return None
+    return {
+        "ok": False,
+        "name": name,
+        "code": _STRICT_SSH_ROUTE_CODE,
+        "error": _STRICT_SSH_ROUTE_ERROR,
+    }

@@ -307,10 +307,10 @@ async def _clone_build_app(
         # dict, so the caller's `finally`-owned reporter never learns of them and
         # the age-based sweep would delete a checkout the user was never told
         # about. Report them through the SHARED reporter -- the one owner of the
-        # "Previous checkout retained at" wording -- so this path and the finally
-        # can never drift apart. `filter_restorable=True` skips the same-origin
-        # subset the restore above just put back, matching the finally's
-        # post-restore call. Synchronous: the reporter only appends to a list and
+        # "Previous checkout retained at" `log_lines` line for tracked move-asides --
+        # so this path and the finally can never drift apart. `filter_restorable=True`
+        # skips the same-origin subset the restore above just put back, matching the
+        # finally's post-restore call. Synchronous: the reporter only appends to a list and
         # logs, so it needs no loop.
         _report_retained_stale_checkouts(
             {
@@ -700,8 +700,9 @@ def _report_retained_stale_checkouts(
     checkout that will actually stay retained after this call.
 
     CONTRACT: this is the ONLY owner of the "Previous checkout retained at"
-    wording — no exit re-implements the string. It has exactly TWO call sites,
-    and neither is a per-exit copy of the other:
+    ``log_lines`` line for move-asides in ``_pending_stale_cleanup`` — no exit
+    re-implements the string. It has exactly TWO call sites, and neither is a
+    per-exit copy of the other:
 
     - the ``finally`` of :func:`install_from_registry`, AFTER that ``finally``
       has run its restore block. This is the ordinary path: it reaches EVERY
