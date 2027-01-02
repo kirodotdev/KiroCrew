@@ -23,7 +23,7 @@ import { OverlayPortal } from '../../components/overlayRoot'
 import { useDndSensors } from '../../hooks/useDndSensors'
 import { useStarOrderReorder } from '../../hooks/useStarOrderReorder'
 import { dockMateOrder } from '../../lib/dockMates'
-import { cn } from '../../lib/utils'
+import { RosterPart } from './RosterPart'
 
 /** The display order: every starred row of `roster` first, in the dock's
  *  order, then the other rows in `ordered`'s order. `roster` is in the
@@ -77,16 +77,12 @@ export type RosterStarOrder = ReturnType<typeof useRosterStarOrder>
 /** The list entry over a group's starred rows. Under the Name sort the list
  *  no longer starts at A, and this label says why. It is the Starred filter's
  *  own word, so the filter and the label name one thing in every language. */
-export function StarredRowsLabel({ indented }: { indented: boolean }) {
+export function StarredRowsLabel({ compact, clock }: { compact: boolean; clock: string }) {
   const { t } = useTranslation()
   return (
-    <li
-      className={cn('flex items-center gap-2 pr-3 pt-1.5 pb-1 select-none', indented ? 'pl-7' : 'pl-3.5')}
-      data-testid="member-starred-label"
-    >
-      <span className="text-[10.5px] font-semibold text-muted shrink-0">{t('pages.membersPage.filter_starred')}</span>
-      <span className="flex-1 min-w-0 h-px bg-border" aria-hidden="true" />
-    </li>
+    <RosterPart of="full" as="li" compact={compact} clock={clock} data-testid="member-starred-label">
+      <div className="px-2.5 pt-1 pb-0.5 text-[11px] text-muted select-none">{t('pages.membersPage.filter_starred')}</div>
+    </RosterPart>
   )
 }
 

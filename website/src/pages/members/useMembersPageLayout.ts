@@ -165,6 +165,10 @@ export function useMembersPageLayout({ rosterRead, teamsRead, activeName }: Memb
   }, [reportRosterBar, isMobile, rosterBar])
   useLayoutEffect(() => (reportRosterBar ? () => reportRosterBar('roster') : undefined), [reportRosterBar])
   const rosterShown = !rosterFolded
+  // One list, two densities. Put away or floating it is compact: every Bot, no
+  // team headers, no filters, no count. Pinned, on a phone and beside a team it
+  // is full.
+  const rosterCompact = rosterFolded && !activeTeam && !isMobile
   // True in the commit that pins or hides the list: that move is larger than a
   // hover's, so the card runs it on a slower clock.
   const pinnedBefore = useRef(rosterPinned)
@@ -274,7 +278,7 @@ export function useMembersPageLayout({ rosterRead, teamsRead, activeName }: Memb
   const { panelVisible, showOpener } = panelChrome({ beside, dockedOpen, overlayOpen })
 
   return {
-    roster, isMobile, winW, rosterPinned, landingPending, rosterFolded, rosterBar, rosterShown, rosterAsideRef,
+    roster, isMobile, winW, rosterPinned, landingPending, rosterFolded, rosterBar, rosterShown, rosterCompact, rosterAsideRef,
     setRosterPin, rosterFloat, pinMoves, beside, panelFillWidth, overlayOpen,
     setOverlayOpen, dockedOpen, setDockedOpen, panelVisible, showOpener,
   }

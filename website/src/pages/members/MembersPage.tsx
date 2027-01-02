@@ -561,7 +561,7 @@ export default function MembersPage() {
   useGuideRevealScope('members.panel', !!active && panelVisible)
   useGuidePredicate('crewmate_panel_not_docked', showOpener)
   const rosterView = useMembersPageRosterView({
-    rosterRead, teamsRead, t, queryClient, activeName, slotKeyOf, liveSlots, active, revealUnread: layout.rosterFloat.revealUnread,
+    rosterRead, teamsRead, t, queryClient, activeName, slotKeyOf, liveSlots, active, showAll: layout.rosterCompact,
   })
   const { orderedMembers } = rosterView
   const thread = useMembersPageThread({

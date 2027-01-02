@@ -1,141 +1,92 @@
-import { ChevronRight, Users } from 'lucide-react'
+import { ChevronDown, MoreHorizontal } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { cn } from '../../lib/utils'
-import { ROW_ACTIVE_CLS, ROW_BOX_CLS, ROW_IDLE_CLS } from '../../components/listShell'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../../components/ui/dropdown-menu'
+import { RosterPart } from './RosterPart'
 import type { RosterGroup } from './teamGroups'
 
+const SHOWN_ON_HOVER = 'hidden group-hover/row:inline-flex group-has-[:focus-visible]/row:inline-flex [@media(hover:none)]:hidden'
+
 /**
- * One team's header row in the grouped roster: icon, name, crewmate count, a
- * chevron for the fold. Its crewmate rows follow it, indented.
- *
- * The row is the team's OPEN gesture (it selects the team and shows the team
- * view in the main pane); the chevron is the fold. They are two controls, so
- * the chevron is a sibling button placed over the row's right padding -- a
- * button inside a button is invalid HTML and breaks keyboard activation -- the
- * same layout the crewmate rows use for their star. Because a heading that
- * OPENS rather than folds is not what a reader expects of a group header, the
- * row says what its click does: an "Open team" label sits at its right edge
- * (hidden once the team is the open one), and the button's accessible name
- * is "Open team <name>". The "No team" group has no team behind it: it opens
- * nothing, it only folds, so its whole row is the fold, it carries no such
- * label, and it reads muted.
+ * One team's header in the full roster: its name and the fold arrow. The whole
+ * row folds the group. Hovered or reached by keyboard it also shows the count
+ * and "Open team", a button of its own that shows the team view in the main
+ * pane; on a touch screen both are in the row's menu. "No team" has no team
+ * behind it, so it only folds. The compact list draws no header
+ * (`RosterPart`).
  */
 export default function TeamGroupHeader({
-  group,
-  selected,
-  collapsed,
-  onOpen,
-  onToggle,
+  group, selected, collapsed, compact, clock, onOpen, onToggle,
 }: {
   group: RosterGroup
   selected: boolean
   collapsed: boolean
+  compact: boolean
+  clock: string
   onOpen: () => void
   onToggle: () => void
 }) {
   const { t } = useTranslation()
-  const isNoTeam = group.team === null
   const name = group.team ? group.team.name : t('pages.membersPage.team_none')
   const count = t('pages.membersPage.team_crewmate_count', { count: group.members.length })
   const foldLabel = t(collapsed ? 'pages.membersPage.team_expand' : 'pages.membersPage.team_collapse', { name })
-  const iconCls = selected ? 'text-accent' : isNoTeam ? 'text-muted opacity-60' : 'text-muted'
-  const nameCls = selected ? 'text-text-strong' : isNoTeam ? 'text-muted opacity-70' : 'text-muted'
-  const chevron = (
-    <ChevronRight
-      size={13}
-      className={cn(
-        'lucide-inline text-muted shrink-0 transition-transform duration-150 motion-reduce:transition-none',
-        collapsed ? '' : 'rotate-90',
-      )}
-      aria-hidden="true"
-    />
-  )
-  const body = (
-    <>
-      <Users size={13} className={cn('lucide-inline shrink-0', iconCls)} aria-hidden="true" />
-      {/* Under width pressure the NAME wins: the rule gives way first, then the
-          count truncates, and only then the name -- the group's identifier must
-          not lose to its ancillary text, or two similarly named teams read as
-          one. `shrink-0`, not a small flex-shrink: flex shrinks every shrinkable
-          item at once in proportion to its basis, so a 4px squeeze still took a
-          fraction of a pixel off the name, and `truncate` turns ANY overflow into
-          an ellipsis ("Inta…" beside "1 crewma…"). The cap bites only under
-          pressure: it is the header's width less what MUST stay beside the name
-          -- the icon (13), the four `gap-2`s (32) and "Open team" (~55) -- so at
-          any width the name may take every pixel the count and the rule can give
-          up, and a long name truncates only once the row is too narrow for it.
-          (A percentage cap truncated long names at every width, beside an empty
-          rule.) At the roster's minimum (200 - 44 pad = 156) that leaves 56px,
-          enough for "Intake" (35). */}
-      <span className={cn('text-[11.5px] font-semibold truncate min-w-0 shrink-0 max-w-[calc(100%-100px)]', nameCls)}>{name}</span>
-      <span className="text-[10.5px] text-muted font-mono tabular-nums truncate min-w-0 [flex-shrink:8]">{count}</span>
-      {/* The rule is decoration: it gives way to nothing (`min-w-0`) before a
-          letter of the count does. */}
-      <span className="flex-1 min-w-0 h-px bg-border [flex-shrink:100]" />
-    </>
-  )
-  if (isNoTeam) {
-    return (
-      <li className="group/row relative mt-1" data-testid="team-group" data-team={group.id}>
+  const openLabel = t('pages.membersPage.team_open_named', { name })
+  return (
+    <RosterPart of="full" as="li" compact={compact} clock={clock} data-testid="team-group" data-team={group.id}>
+      <div className="group/row relative flex items-center gap-2 h-7 mt-1 pl-2.5 pr-8 text-[12px] text-muted select-none">
+        {/* Its hit area is the whole row, the arrow included. */}
         <button
           type="button"
           onClick={onToggle}
           aria-expanded={!collapsed}
           aria-label={foldLabel}
-          className={cn('w-full flex items-center gap-2 text-left select-none transition-all', ROW_BOX_CLS, 'py-1.5', ROW_IDLE_CLS)}
+          className={cn(
+            'min-w-0 truncate text-left bg-transparent border-none p-0 cursor-pointer text-inherit after:absolute after:inset-0 after:rounded-lg focus-visible:outline-none focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-accent group-hover/row:text-text',
+            selected && 'text-text-strong font-semibold',
+          )}
           data-testid="team-group-header"
           data-team={group.id}
         >
-          {body}
-          {chevron}
+          {name}
         </button>
-      </li>
-    )
-  }
-  return (
-    <li className="group/row relative mt-1 first:mt-0" data-testid="team-group" data-team={group.id}>
-      <button
-        type="button"
-        onClick={onOpen}
-        aria-current={selected ? 'true' : undefined}
-        aria-label={t('pages.membersPage.team_open_named', { name })}
-        className={cn(
-          'w-full flex items-center gap-2 text-left select-none transition-all',
-          ROW_BOX_CLS,
-          'py-1.5',
-          // AFTER the box classes: tailwind-merge keeps the LAST padding it sees,
-          // so `pr-8` listed before ROW_BOX_CLS lost to its `pr-3` and the
-          // absolute chevron sat on the label's tail ("Open te ›").
-          'pr-8',
-          selected ? ROW_ACTIVE_CLS : ROW_IDLE_CLS,
-        )}
-        data-testid="team-group-header"
-        data-team={group.id}
-      >
-        {body}
-        {!selected && (
-          <span className="text-[10.5px] text-accent shrink-0 whitespace-nowrap" data-testid="team-group-open">
+        <span className={cn(SHOWN_ON_HOVER, 'shrink-0 text-[11px] tabular-nums')}>{count}</span>
+        {group.team && !selected && (
+          <button
+            type="button"
+            onClick={onOpen}
+            aria-label={openLabel}
+            className={cn(SHOWN_ON_HOVER, 'relative z-10 ml-auto shrink-0 rounded px-1 py-0.5 text-[11px] text-accent bg-transparent border-none cursor-pointer hover:underline focus-ring')}
+            data-testid="team-group-open"
+          >
             {t('pages.membersPage.team_open')}
-          </span>
+          </button>
         )}
-      </button>
-      {/* 24x24 target over the row's right padding, like the crewmate rows'
-          star: a touch beside the glyph must fold the group, not open it. */}
-      <button
-        type="button"
-        onClick={(e) => {
-          e.stopPropagation()
-          onToggle()
-        }}
-        aria-expanded={!collapsed}
-        aria-label={foldLabel}
-        title={foldLabel}
-        className="absolute right-1 top-1/2 -translate-y-1/2 flex items-center justify-center w-6 h-6 rounded hover:bg-bg-hover"
-        data-testid="team-group-toggle"
-        data-team={group.id}
-      >
-        {chevron}
-      </button>
-    </li>
+        {group.team && !selected && (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                aria-label={openLabel}
+                className="hidden [@media(hover:none)]:flex relative z-10 ml-auto w-8 h-7 shrink-0 items-center justify-center rounded-md text-muted bg-transparent border-none cursor-pointer"
+                data-testid="team-group-menu"
+              >
+                <MoreHorizontal size={15} aria-hidden="true" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem onSelect={onOpen}>
+                <span className="flex-1">{t('pages.membersPage.team_open')}</span>
+                <span className="text-muted text-[11px]">{count}</span>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
+        <ChevronDown
+          size={13}
+          className={cn('absolute right-2.5 pointer-events-none transition-transform duration-150 motion-reduce:transition-none', collapsed && '-rotate-90')}
+          aria-hidden="true"
+        />
+      </div>
+    </RosterPart>
   )
 }

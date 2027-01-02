@@ -19,6 +19,8 @@ import { useHoverIntent } from '../../hooks/useHoverIntent'
 export const FLOAT_OPEN_MS = 160
 /** The card covers the chip, so there is no gap to cross: only a slip to forgive. */
 export const FLOAT_CLOSE_MS = 120
+/** How long after the card comes out a press on the chip's place still pins. */
+const CHIP_PRESS_MS = 400
 
 /** A menu or dialog, portaled out of the card that opened it. While the focus
  *  is in one, the card under it stays. */
@@ -60,8 +62,9 @@ export function useRosterFloat({ enabled, cardRef }: {
   const [chipTabbed, setChipTabbed] = useState(false)
   const { close: closeHover } = hover
   const close = useCallback(() => { setHeld(false); closeHover() }, [closeHover])
-  const [revealUnread, setRevealUnread] = useState(false)
-  useEffect(() => { if (!floating) setRevealUnread(false) }, [floating])
+  const resting = useRef(false)
+  const outAt = useRef(-Infinity)
+  useEffect(() => { if (floating) outAt.current = performance.now() }, [floating])
   const focusSearch = useRef(false)
   const openHeld = useCallback(() => {
     focusSearch.current = true
@@ -138,10 +141,14 @@ export function useRosterFloat({ enabled, cardRef }: {
       let last = list?.lastElementChild as HTMLElement | null
       while (last && !last.offsetHeight) last = last.previousElementSibling as HTMLElement | null
       const dock = list?.offsetParent as HTMLElement | null | undefined
-      // 10: the list's own 8px foot and the card's two borders.
+      // 10: the list's own 8px foot and the card's two borders. The parts may still
+      // be on their way (`RosterPart`): the full list's are left out, and the
+      // compact list's own, under the rows, counts at its full height.
       if (list && dock) {
-        const foot = last ? last.offsetTop + last.offsetHeight : list.offsetTop + (parseFloat(getComputedStyle(list).paddingTop) || 0)
-        card.style.setProperty('--roster-need-h', `${dock.offsetTop + foot + 10}px`)
+        const end = last ? last.offsetTop + last.offsetHeight : list.offsetTop + (parseFloat(getComputedStyle(list).paddingTop) || 0)
+        const foot = card.querySelector('[data-roster-part="compact"] > *')?.scrollHeight ?? 0
+        const folding = [...card.querySelectorAll<HTMLElement>('[data-roster-part="full"]')].reduce((h, el) => h + el.offsetHeight, 0)
+        card.style.setProperty('--roster-need-h', `${dock.offsetTop + end + foot - folding + 10}px`)
       }
       const chip = chipRef.current?.getBoundingClientRect()
       if (!chip?.width) return
@@ -166,12 +173,29 @@ export function useRosterFloat({ enabled, cardRef }: {
     chipTabbed: floating && chipTabbed,
     chipRef,
     close,
-    revealUnread: floating && revealUnread,
-    restoreSavedView: () => setRevealUnread(false),
-    openUnread: () => { setRevealUnread(true); openHeld() },
+    openHeld,
+    /** The hide button sits where the chip is: after a press on it the mouse rests
+     *  on the chip, and that is not a hover until it has left once. */
+    waitForLeave: () => {
+      resting.current = true
+      const onMove = (e: PointerEvent) => {
+        if (chipRef.current?.contains(e.target as Node)) return
+        resting.current = false
+        document.removeEventListener('pointermove', onMove)
+      }
+      document.addEventListener('pointermove', onMove)
+    },
+    /** A click that was meant for the chip: the card came out over it under a
+     *  pointer already on its way down. Later the same spot is the search. */
+    meantForChip: (e: MouseEvent) => {
+      const chip = chipRef.current?.getBoundingClientRect()
+      return e.detail > 0 && performance.now() - outAt.current < CHIP_PRESS_MS && !!chip
+        && e.clientX >= chip.left && e.clientX <= chip.right && e.clientY >= chip.top && e.clientY <= chip.bottom
+    },
     /** The chip. */
     chipProps: {
       ...hover.triggerProps,
+      onMouseEnter: () => { if (!resting.current) hover.triggerProps.onMouseEnter() },
       // Tabbing onto the chip shows the list as hover does, without moving the focus.
       onKeyUp: (e: KeyboardEvent) => { if (landedByTab(e)) { setChipTabbed(true); hover.openNow() } },
       onKeyDown: (e: KeyboardEvent) => {

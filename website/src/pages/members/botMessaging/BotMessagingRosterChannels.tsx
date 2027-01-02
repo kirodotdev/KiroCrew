@@ -7,11 +7,14 @@
 import { useTranslation } from 'react-i18next'
 import { Plus } from 'lucide-react'
 
-import { Btn, PanelSectionHeader } from '../../../components/ui'
+import { Btn } from '../../../components/ui'
 import ErrorNotice from '../../../components/ErrorNotice'
+import { RosterPart } from '../RosterPart'
 import { ChannelRow } from './BotMessagingView'
 import { reportForError } from '../../../utils/errorReport'
 import { botMessagingView, useConversations, useBotMessagingDraftHeld, useBotMessagingOn, useBotMessagingReadError, useOpenChannel } from './useBotMessaging'
+
+const HEADER = 'flex items-center h-7 mt-1 pl-2.5 pr-1.5 text-[12px] text-muted select-none'
 
 function NewChannelAction() {
   const { t } = useTranslation()
@@ -51,7 +54,7 @@ function useChannels() {
   return useConversations().filter(c => c.kind === 'channel' && !c.homeOf)
 }
 
-function RosterRows({ onOpened }: { onOpened?: () => void }) {
+function RosterRows({ onOpened, compact, clock }: RosterChannelRowsProps) {
   const { t } = useTranslation()
   const channels = useChannels()
   const openId = useOpenChannel()
@@ -59,23 +62,30 @@ function RosterRows({ onOpened }: { onOpened?: () => void }) {
   const draftHeld = useBotMessagingDraftHeld()
   return (
     <>
-      <li className="px-3 pt-2 pb-1" data-testid="bot-messaging-roster-channels">
-        <PanelSectionHeader label={t('pages.botMessaging.channels')} count={channels.length} trailing={<NewChannelAction />} />
-        <ListFailed askAgent={!draftHeld} />
-      </li>
+      <RosterPart of="full" as="li" compact={compact} clock={clock} data-testid="bot-messaging-roster-channels">
+        <div className={HEADER}>
+          <span className="flex-1">{t('pages.botMessaging.channels')}</span>
+          <NewChannelAction />
+        </div>
+      </RosterPart>
+      <li className="px-2.5 empty:hidden"><ListFailed askAgent={!draftHeld} /></li>
       {channels.map(c => (
-        <li key={c.id} className="px-2">
+        <li key={c.id}>
           <ChannelRow c={c} bot={null} active={openId === c.id} onOpen={() => { botMessagingView.openChannel(c.id); onOpened?.() }} />
         </li>
       ))}
-      <li className="px-3 pt-3 pb-1">
-        <PanelSectionHeader label={t('pages.botMessaging.bots')} />
-      </li>
+      {channels.length > 0 && compact && <li className="mx-2.5 my-1 border-t border-border" aria-hidden="true" />}
+      <RosterPart of="full" as="li" compact={compact} clock={clock}>
+        <div className={HEADER}>{t('pages.botMessaging.bots')}</div>
+      </RosterPart>
     </>
   )
 }
 
-/** `<li>` rows for the roster's list: Channels, then a Bots header. */
-export function RosterChannelRows({ onOpened }: { onOpened?: () => void }) {
-  return useBotMessagingOn() ? <RosterRows onOpened={onOpened} /> : null
+interface RosterChannelRowsProps { onOpened?: () => void; compact: boolean; clock: string }
+
+/** `<li>` rows for the roster's list: Channels, then the Bots. The compact list
+ *  draws the channels alone, over a hairline. */
+export function RosterChannelRows(props: RosterChannelRowsProps) {
+  return useBotMessagingOn() ? <RosterRows {...props} /> : null
 }
