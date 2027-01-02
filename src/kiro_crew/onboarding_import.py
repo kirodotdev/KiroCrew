@@ -178,10 +178,13 @@ def _lessons_overlap(incoming: str, existing: str) -> bool:
     """Whether two lesson rules are close enough to treat as the same lesson.
 
     Tracks ``VectorMemoryStore.write_lesson``'s own dedupe (substring, then
-    significant-word overlap) so import RECOGNIZES the same collisions -- but
+    significant-word overlap) so import RECOGNIZES the same kinds of collision -- but
     reports them instead of replacing, which is what that writer would do.
 
-    The overlap divisor is deliberately the SMALLER word set here, which is
+    The substring test is plain containment, wider than the writer's whole-word
+    reading: a rule that sits only inside a word of the other ("use uv" in "reuse
+    uvicorn") is a collision here and two lessons there. The overlap divisor is
+    deliberately the SMALLER word set here, which is
     stricter than the writer's (that one divides by the larger set, because a
     false positive there DELETES the stored lesson). Import is merge-only, so a
     false positive costs at most a skipped foreign directive that the user can
