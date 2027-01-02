@@ -235,19 +235,23 @@ jobs:
           mkdir -p "$out"
           echo "cores $(nproc); load $(cut -d' ' -f1-3 /proc/loadavg); $(free -m | sed -n 2p)"
           status=0
-          for mb in 1 5 20; do
-            if [ "$mb" = 20 ]; then calls=4; rounds=1; else calls=10; rounds=2; fi
-            for arm in main fix2; do
-              name="a-${mb}mb-${arm}"
-              echo "::group::$name"
-              .venv/bin/python test/perf/tool_concurrency/sch_probe.py --part A --name "$name" \
-                --store-copy "$BENCH_BASE/store/memory.db" \
-                --member slack-bench --store member-slack-bench \
-                --models "$BENCH_BASE/crew/models" --out-dir "$out" \
-                --sessions 1000 --big 20 --big-mb "$mb" --arm "$arm" \
-                --x1-calls "$calls" --x20-rounds "$rounds" 2>&1 | tee "$out/run-$name.log" || status=1
-              echo "load $(cut -d' ' -f1-3 /proc/loadavg); $(free -m | sed -n 2p)"
-              echo "::endgroup::"
+          # Run 2: 1 and 5 MB; 0, 5 or 20 of the big chats get one line before each
+          # round (a chat being written to), main and fix2 each.
+          for mb in 1 5; do
+            calls=10; rounds=2
+            for grow in 0 5 20; do
+              for arm in main fix2; do
+                name="a-${mb}mb-g${grow}-${arm}"
+                echo "::group::$name"
+                .venv/bin/python test/perf/tool_concurrency/sch_probe.py --part A --name "$name" \
+                  --store-copy "$BENCH_BASE/store/memory.db" \
+                  --member slack-bench --store member-slack-bench \
+                  --models "$BENCH_BASE/crew/models" --out-dir "$out" \
+                  --sessions 1000 --big 20 --big-mb "$mb" --arm "$arm" --append "$grow" \
+                  --x1-calls "$calls" --x20-rounds "$rounds" 2>&1 | tee "$out/run-$name.log" || status=1
+                echo "load $(cut -d' ' -f1-3 /proc/loadavg); $(free -m | sed -n 2p)"
+                echo "::endgroup::"
+              done
             done
           done
           exit $status
@@ -255,7 +259,8 @@ jobs:
       # Question B: index lag after a gateway start on 1,000 and 5,000 chats with no
       # index, then after a restart, then after a schema bump; one search every 5 s.
       - name: "Probe B: index lag"
-        if: ${{ !cancelled() }}
+        # Run 2 measures appends only; run 53231861297 has B.
+        if: false
         env:
           HOME: ${{ env.BENCH_BASE }}/home
           KIROCREW_HOME: ${{ env.BENCH_BASE }}/crew

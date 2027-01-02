@@ -162,6 +162,27 @@ def keep_logs(work: Path, out_dir: Path, name: str, home: Path | None) -> None:
         shutil.copyfile(home / "gateway.log", out_dir / f"gateway-{name}.log")
 
 
+#: How far ahead a grown big chat's mtime is set again, as sch_seed.py does, so the
+#: index keeps deferring it (its size still changes, so its fold does not hold).
+FUTURE_SECS = 4 * 3600
+
+
+def grow_big(sessions: Path, count: int, timeline: Timeline) -> None:
+    """Append one made-up message to each of the first *count* big chats, as a chat
+    being written to gets one, through the product's own writer."""
+    from kiro_crew.history import ConversationLog
+
+    log = ConversationLog(sessions)
+    stamp = time.time() + FUTURE_SECS
+    grown = 0
+    for number in range(count):
+        key = f"chat-{80000 + number}-1796000000"
+        log.append(key, "assistant", f"probe line {time.time_ns()} about the release plan")
+        os.utime(log._path(key), (stamp, stamp))
+        grown += 1
+    timeline.write(event="grow", chats=grown)
+
+
 def part_a(args, gateway, client, work, timeline, started) -> None:
     sessions = gateway.home / "sessions"
     slots = [bench._new_slot(client, index, args.member) for index in range(20)]
@@ -172,6 +193,8 @@ def part_a(args, gateway, client, work, timeline, started) -> None:
     for level_name, level, rounds in plan:
         t0 = time.time()
         for number in range(rounds):
+            if args.append and level_name != "warm":
+                grow_big(sessions, args.append, timeline)
             tag = f"{tool}-{level_name}-{number}"
             bench._round(client, slots, tool, "per-session", level, work, tag, asked)
             asked += level
@@ -233,6 +256,9 @@ def main() -> int:
     parser.add_argument("--big-mb", type=float, default=1.0)
     parser.add_argument("--x1-calls", type=int, default=10)
     parser.add_argument("--x20-rounds", type=int, default=2)
+    parser.add_argument(
+        "--append", type=int, default=0, help="big chats that get one line before each round"
+    )
     parser.add_argument("--sample-secs", type=float, default=3.0)
     parser.add_argument("--search-secs", type=float, default=5.0)
     parser.add_argument("--lag-limit", type=float, default=900.0)
@@ -256,7 +282,8 @@ def main() -> int:
     timeline = Timeline(args.out_dir / f"timeline-{args.name}.jsonl")
     timeline.write(event="run", part=args.part, name=args.name, arm=args.arm,
                    sessions=args.sessions, big=args.big if args.part == "A" else 0,
-                   big_mb=args.big_mb if args.part == "A" else 0, cpus=os.cpu_count(),
+                   big_mb=args.big_mb if args.part == "A" else 0, append=args.append,
+                   cpus=os.cpu_count(),
                    load1=os.getloadavg()[0])
     if args.part == "B":
         args.arm = "main"
