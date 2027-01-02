@@ -18,6 +18,7 @@ from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from kiro_crew.config.loader import config_dir
+from kiro_crew.dashboard import theme_splash_fit as _splash_fit
 from kiro_crew.dashboard.theme_css_layout import (  # noqa: F401 -- re-exported
     _THEME_OVERLAY_MAX_ZINDEX,
     _css_bad_token,
@@ -1544,6 +1545,7 @@ def _check_theme_dir(
                     f"font entry '{fam_label}' has role {role!r}; "
                     "valid roles are 'sans' and 'mono'"
                 )
+        _splash_fit.check(manifest, problems)
 
     max_entries = _THEME_ENTRIES_BY_LEVEL.get(level, 160)
     max_total = _THEME_TOTAL_BYTES_BY_LEVEL.get(level, 5 * 1024 * 1024)
@@ -1722,6 +1724,7 @@ def _theme_asset_descriptor(
             if cat is not None and min_level <= level and (theme_dir / rel).is_file():
                 bres[role] = rel
                 break
+    _splash_fit.describe(branding, bres)  # the splash fit, when the pack ships a splash
     if bres:
         desc["branding"] = bres
 

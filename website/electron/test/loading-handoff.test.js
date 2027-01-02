@@ -25,6 +25,7 @@ function fakeElement() {
     classList: {
       add: (...names) => names.forEach((name) => classes.add(name)),
       remove: (...names) => names.forEach((name) => classes.delete(name)),
+      toggle: (name, on) => (on ? classes.add(name) : classes.delete(name)),
       contains: (name) => classes.has(name),
     },
     addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
