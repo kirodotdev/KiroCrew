@@ -231,7 +231,6 @@ async function captureScheduleVariant(frame, file, expected) {
   check('roster column is gone while a thread is open', !(await page.getByTestId('member-roster').isVisible()))
   check('the active monitor marks the header avatar', (await page.getByTestId('member-pill-loop-indicator').count()) === 1)
   check('the page opens on the chat alone (side panel closed)', (await panel.count()) === 0 || !(await panel.isVisible()))
-  check('switcher chip carries no count (issue #19045)', (await page.getByTestId('crewmate-switcher-count').count()) === 0)
   const threadBefore = (await page.getByTestId('member-thread-header').boundingBox()).width
   await page.mouse.move(5, 5)
   await page.screenshot({ path: join(OUT, '01-chat-only-light.png') })
@@ -366,32 +365,34 @@ async function captureScheduleVariant(frame, file, expected) {
   await page.getByTestId('crew-profile-close').click()
   await page.waitForTimeout(400)
 
-  // 11: the switcher.
-  await page.getByTestId('crewmate-switcher').click()
-  const list = page.getByTestId('crewmate-switcher-list')
-  await list.waitFor({ state: 'visible', timeout: 10000 })
-  await page.waitForTimeout(400)
-  check('switcher lists every mate', (await page.getByTestId('crewmate-switcher-row').count()) === 6)
+  // 11: the roster, floating out of the header chip.
+  const list = page.getByTestId('member-roster')
+  const float = async () => {
+    await page.mouse.move(700, 600)
+    await page.getByTestId('crewmate-switcher').hover()
+    await page.locator('[data-testid="member-roster"][data-mode="floating"]').waitFor({ timeout: 10000 })
+    await page.waitForTimeout(400)
+  }
   check('the chip carries a needs-you dot for Pixel', (await page.getByTestId('crewmate-switcher-needs-you').count()) === 1)
-  check('Pixel row shows needs-you, Scout row shows unread', (await page.getByTestId('crewmate-switcher-row-needs-you-dot').count()) >= 1 && (await page.getByTestId('crewmate-switcher-row-unread-dot').count()) >= 1)
+  await float()
+  check('the roster lists every mate', (await list.locator('[data-member-row]').count()) === 6)
+  check('Pixel row shows needs-you, Scout row shows unread', (await page.getByTestId('member-needs-you-dot').count()) >= 1 && (await page.getByTestId('member-unread-dot').count()) >= 1)
   const h = await page.getByTestId('member-thread-header').boundingBox()
   const l = await list.boundingBox()
-  await page.screenshot({ path: join(OUT, '11-switcher-open-light.png'), clip: { x: h.x, y: h.y, width: Math.max(560, l.x + l.width - h.x + 20), height: l.y + l.height - h.y + 16 } })
-  // 11b: the switcher footer pins the full roster beside the thread (teams, stars, filters).
-  await page.getByTestId('crewmate-switcher-roster').click()
-  await page.getByTestId('member-roster').waitFor({ state: 'visible', timeout: 10000 })
-  await page.waitForTimeout(600)
-  check('the footer pins the roster beside the thread', await page.getByTestId('member-roster').isVisible() && await page.getByTestId('member-thread-header').isVisible())
-  await page.mouse.move(5, 5)
-  await page.screenshot({ path: join(OUT, '13-roster-pinned-light.png') })
-  // 11c: the roster header's close folds it away again.
+  await page.screenshot({ path: join(OUT, '11-roster-floating-light.png'), clip: { x: h.x, y: h.y, width: Math.max(560, l.x + l.width - h.x + 20), height: l.y + l.height - h.y + 16 } })
+  // 11b: its sidebar button pins it beside the thread.
   await page.getByTestId('member-roster-hide').click()
   await page.waitForTimeout(600)
-  check('the roster folds away again', !(await page.getByTestId('member-roster').isVisible()))
-  await page.screenshot({ path: join(OUT, '13b-roster-folded-light.png') })
-  await page.getByTestId('crewmate-switcher').click()
-  await page.getByTestId('crewmate-switcher-list').waitFor({ state: 'visible', timeout: 10000 })
-  await page.locator('[data-testid="crewmate-switcher-row"]', { hasText: 'Atlas' }).click()
+  check('the button pins the roster beside the thread', await list.getAttribute('data-mode') === 'pinned' && await page.getByTestId('member-thread-header').isVisible())
+  await page.mouse.move(5, 5)
+  await page.screenshot({ path: join(OUT, '13-roster-pinned-light.png') })
+  // 11c: the same button hides it again.
+  await page.getByTestId('member-roster-hide').click()
+  await page.waitForTimeout(600)
+  check('the roster goes away again', !(await list.isVisible()))
+  await page.screenshot({ path: join(OUT, '13b-roster-hidden-light.png') })
+  await float()
+  await list.locator('[data-member-row]', { hasText: 'Atlas' }).click()
   await page.waitForFunction(() => document.querySelector('[data-testid="member-title-row"]')?.textContent?.includes('Atlas'), null, { timeout: 15000 })
   check('switching lands on Atlas', (await page.getByTestId('member-title-row').innerText()).includes('Atlas'))
 
