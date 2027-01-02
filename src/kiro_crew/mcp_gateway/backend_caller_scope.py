@@ -48,6 +48,8 @@ if TYPE_CHECKING:
     from kiro_crew.mcp_gateway.backend_wire import _PendingRequest
 
 _T = TypeVar("_T")
+#: Asked right before a call is written; when it says no, nothing is sent.
+_Check = Optional[Callable[[], bool]]
 
 
 @dataclass
@@ -77,8 +79,17 @@ class CallerScopeState:
     saved_profile: bool = False
     tab_active: dict[str, int] = field(default_factory=dict)
     #: The session whose tabs live in the browser's default context, the one
-    #: holding the user's persistent profile: the first caller (``_tab_context``).
+    #: holding the user's persistent profile: the first caller (``_tab_context``),
+    #: or the next one once it has left (``_profile_unused``).
     default_tab_owner: Optional[str] = None
+    #: Whether closing the browser keeps that profile (``tab_tenancy.opens_saved_profile``).
+    opens_saved_profile: bool = False
+    #: Who made a call since the gateway last emptied the browser (``_caller_names``).
+    callers: set[str] = field(default_factory=set)
+    #: Attached stubs whose call may have used another chat's tab (``note_call``).
+    outside: set[str] = field(default_factory=set)
+    #: The gateway has asked the server to close its browser (``_close_browser``).
+    reopened: bool = False
     #: Directories named in the server's own launch arguments (``note_launch``):
     #: they stay in every roots answer, since roots replace them.
     launch_folders: list[str] = field(default_factory=list)
@@ -134,9 +145,23 @@ def _adjustable(self: Backend) -> bool:
     return not self.supports_caller_identity
 
 
-def note_saved_profile(self: Backend, argv: list[str]) -> None:
+def note_saved_profile(self: Backend, argv: list[str], opens: bool = False) -> None:
     """Keep what the start command says about the server's browser profile."""
     state(self).saved_profile = tab_tenancy.saved_profile_launch(argv)
+    state(self).opens_saved_profile = opens
+
+
+def note_call(self: Backend, session_key: str, stub_uuid: str, own_tab: bool = False) -> None:
+    """Remember who a call goes out for. With no tab of its own, its page may be in any tab."""
+    st = state(self)
+    if not st.opens_saved_profile:
+        return
+    if not own_tab:
+        st.outside.add(stub_uuid)
+    if len(st.callers) < _MAX_CALLERS:
+        st.callers |= _caller_names(session_key, stub_uuid)
+        if len(st.callers) >= _MAX_CALLERS:
+            logger.warning("backend pid=%s: too many callers to pass its profile on", self.pid)
 
 
 def note_tools_list(self: Backend, pending: "_PendingRequest", msg: dict[str, Any]) -> None:
@@ -210,7 +235,8 @@ async def _gated_write(self: Backend, fid: str, frame: dict[str, Any]) -> bool:
         self._pending_requests.pop(fid, None)
         return False
     assert pending is not None
-    if tab_tenancy_on(self) and pending.session_key:
+    own_tab = tab_tenancy_on(self) and bool(pending.session_key)
+    if own_tab:
         try:
             prepared = await _prepare_tab(self, fid, frame, pending)
         except _Unwanted:
@@ -244,6 +270,7 @@ async def _gated_write(self: Backend, fid: str, frame: dict[str, Any]) -> bool:
             return False
         if gate is not None:
             gate.mark_sending(fid)
+        note_call(self, pending.session_key, pending.stub_uuid, own_tab)
         return True
 
     try:
@@ -267,7 +294,9 @@ def cancel_gated(self: Backend, fid: str) -> bool:
 _INTERNAL_CALL_TIMEOUT_SECS = 60.0
 
 
-async def _internal_call(self: Backend, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
+async def _internal_call(
+    self: Backend, tool: str, arguments: dict[str, Any], *, check: _Check = None
+) -> dict[str, Any]:
     """One gateway-originated ``tools/call``, run while the caller's slot is held.
 
     A server whose MCP session was lost behind the pipe refuses it as not
@@ -280,10 +309,10 @@ async def _internal_call(self: Backend, tool: str, arguments: dict[str, Any]) ->
     )
 
     params = {"name": tool, "arguments": arguments}
-    reply = await _internal_send(self, params, handshake_first=False)
+    reply = await _internal_send(self, params, handshake_first=False, check=check)
     if _is_lost_session_error(reply) and self._upstream_init_frame is not None:
         reply = await _internal_send(
-            self, params, handshake_first=True, sentinel=_REHANDSHAKE_STUB_SENTINEL
+            self, params, handshake_first=True, sentinel=_REHANDSHAKE_STUB_SENTINEL, check=check
         )
     failure = _tool_call_error_text(reply)
     if failure is not None:
@@ -292,7 +321,12 @@ async def _internal_call(self: Backend, tool: str, arguments: dict[str, Any]) ->
 
 
 async def _internal_send(
-    self: Backend, params: dict[str, Any], *, handshake_first: bool, sentinel: str = ""
+    self: Backend,
+    params: dict[str, Any],
+    *,
+    handshake_first: bool,
+    sentinel: str = "",
+    check: _Check = None,
 ) -> dict[str, Any]:
     from kiro_crew.mcp_gateway.backend_mcp_apps import _APPS_STUB_SENTINEL
     from kiro_crew.mcp_gateway.backend_wire import _PendingRequest
@@ -323,7 +357,9 @@ async def _internal_send(
     frames.append({"jsonrpc": "2.0", "id": fid, "method": "tools/call", "params": params})
     state(self).internal_fids.add(fid)
     try:
-        await _write_json_lines(self.stdin, frames)
+        if not await _write_json_lines(self.stdin, frames, before_write=check):
+            self._pending_requests.pop(init_fid, None)
+            raise RuntimeError("the gateway may no longer make this call")
         return await asyncio.wait_for(fut, timeout=_INTERNAL_CALL_TIMEOUT_SECS)
     finally:
         state(self).internal_fids.discard(fid)
@@ -383,21 +419,43 @@ async def _prepare_tab(
         return None
 
     async def _tab_call(arguments: dict[str, Any]) -> dict[str, Any]:
-        _audit_tab_call(self, pending, tabs_tool, "allowed", action=str(arguments.get("action")))
-        return await _internal_call(self, tabs_tool, arguments)
+        def _allowed() -> bool:
+            allowed, action = tab_tenancy_on(self), str(arguments.get("action"))
+            if allowed:
+                _audit_tab_call(self, pending, tabs_tool, "allowed", action=action)
+            return allowed
+
+        return await _internal_call(self, tabs_tool, arguments, check=_allowed)
 
     ctx = _tab_context(self, session, claim=True)
-    listing = tab_tenancy.parse_tabs(tab_tenancy.result_text(await _tab_call({"action": "list"})))
+    name = pending.tool_name
+    args = dict(pending.tool_arguments or {})
+    by_index = args.get("action") in ("select", "close") and "index" in args
+    opens_tab = name != close_tool and not (name == tabs_tool and by_index)
+    listed = tab_tenancy.result_text(await _tab_call({"action": "list"}))
     if not _still_wanted(self, fid, pending):
         raise _Unwanted()
+    if opens_tab and ctx and _profile_unused(self, session, listed):
+        closed = await _close_browser(self, fid, pending, close_tool, listed)
+        if not closed and not _still_wanted(self, fid, pending):
+            raise _Unwanted()
+        listed = tab_tenancy.result_text(await _tab_call({"action": "list"}))
+        emptied = closed and tab_tenancy.only_blank_tabs(listed)
+        if emptied:
+            state(self).callers.clear()
+        if not _still_wanted(self, fid, pending):
+            raise _Unwanted()  # Still the departed chat's: a job may call next, and keep it.
+        # Asked again: Shared Crew may be on by now, or the departed chat back.
+        if emptied and _profile_unused(self, session, listed):
+            state(self).default_tab_owner = None
+        ctx = _tab_context(self, session, claim=True)
+    listing = tab_tenancy.parse_tabs(listed)
     mine = tab_tenancy.own_tabs(listing, ctx)
     current = next((t for t in listing if t.current), None)
     if current is not None and current.context != ctx:
         # Remember where the chat that owns the current tab was, before moving off it.
         owner_tabs = tab_tenancy.own_tabs(listing, current.context)
         state(self).tab_active[current.context] = owner_tabs.index(current)
-    name = pending.tool_name
-    args = dict(pending.tool_arguments or {})
     if close_tool and name == close_tool:
         for tab in sorted(mine, key=lambda t: t.index, reverse=True):
             if not _still_wanted(self, fid, pending):
@@ -435,6 +493,83 @@ async def _prepare_tab(
         active = min(state(self).tab_active.get(ctx, len(mine) - 1), len(mine) - 1)
         await _tab_call({"action": "select", "index": mine[active].index})
     return frame
+
+
+#: Names remembered per browser (``CallerScopeState.callers``). Once full, the
+#: profile stays with its chat, since one not remembered may have a login.
+_MAX_CALLERS = 4096
+
+
+def _caller_names(session_key: Optional[str], stub_uuid: str) -> set[str]:
+    """The chat and its connection, which may name no chat yet, as short hashes."""
+    return {tab_tenancy.context_name(name) for name in (session_key, stub_uuid) if name}
+
+
+def _profile_unused(self: Backend, session_key: str, listed: str) -> bool:
+    """Whether closing the browser for *session_key* costs no connected chat a page.
+
+    *listed* is the server's tab list. Only the asking chat may lose a login: one it
+    made in its own context, when it has closed its page there.
+    """
+    from kiro_crew.mcp_gateway.gatewayd import _LIVE_CONNS
+
+    st = state(self)
+    if not (shared_roots() and st.opens_saved_profile and st.tab_tools and st.tab_tools[1]):
+        return False  # Shared Crew is on, or this browser may be one the user has open.
+    if not (local_session(session_key) and local_session(st.default_tab_owner)):
+        return False  # A job or a Slack chat could not ask for the profile back.
+    if f"[isolatedContext: {tab_tenancy.context_name(session_key)}]" in listed:
+        return False  # The asking chat has a page of its own.
+    if len(st.callers) >= _MAX_CALLERS:
+        return False
+    init = (self._upstream_init_frame or {}).get("params") or {}
+    if st.harness_offers_roots and "roots" in (init.get("capabilities") or {}):
+        return False  # It asks for its folders again when it reopens, and may get others.
+    pool = self.pool_key.human_readable()
+    for conn in _LIVE_CONNS:  # It knows a chat that is just back before its stub is attached.
+        if conn.pool_label != pool:
+            continue
+        if conn.stub_uuid in st.outside:
+            return False  # Its page may be in any tab, the asking chat's own too.
+        key = conn.caller.session_key if conn.caller else ""
+        used = _caller_names(key, conn.stub_uuid) & st.callers
+        if key != session_key and (used or key == st.default_tab_owner):
+            return False  # It may have a page or a login here, or was promised the profile.
+        if not key and conn.captured_init is None:
+            return False  # It said nothing yet: the departed chat coming back?
+    return True
+
+
+async def _close_browser(
+    self: Backend, fid: str, pending: "_PendingRequest", close_tool: str, listed: str
+) -> bool:
+    """Close the browser for the asking chat; whether the server says it did.
+
+    The server saves the profile and opens it again at its next call. Closing only
+    the departed chat's tabs would not do: the logins it kept only in memory must
+    go too, and they stay while any tab is open. With none open, Firefox exits by
+    itself a moment later, and the calls until then fail.
+    """
+    denial = await asyncio.to_thread(_tab_call_denial, self, pending, close_tool)
+    if denial is not None:
+        _audit_tab_call(self, pending, close_tool, "denied", action="close", reason=denial)
+        return False
+
+    def _may_close() -> bool:
+        # Asked as it is written: the call may be gone by then, or the departed chat back.
+        may = _still_wanted(self, fid, pending) and tab_tenancy_on(self)
+        if not (may and _profile_unused(self, pending.session_key, listed)):
+            return False
+        _audit_tab_call(self, pending, close_tool, "allowed", action="close")
+        state(self).reopened = True
+        return True
+
+    try:
+        await _internal_call(self, close_tool, {}, check=_may_close)
+    except RuntimeError as exc:
+        logger.info("backend pid=%s: the browser was not closed: %s", self.pid, exc)
+        return False
+    return True
 
 
 def _tab_call_denial(self: Backend, pending: "_PendingRequest", tabs_tool: str) -> Optional[str]:
@@ -875,6 +1010,7 @@ def seed_caller_folder(self: Backend, caller: Optional[CallerContext]) -> None:
 async def forget_stub(self: Backend, stub_uuid: str) -> None:
     """Drop *stub_uuid*'s session. Its folder stays served (``_attached_union``)."""
     state(self).stub_sessions.pop(stub_uuid, None)
+    state(self).outside.discard(stub_uuid)
 
 
 def launch_folders(args: list[str], work_dir: str) -> list[str]:
@@ -1167,6 +1303,10 @@ def claim_roots_request(self: Backend, msg: dict[str, Any]) -> bool:
     back to the pump's routing once, marked so it is not claimed again.
     """
     st = state(self)
+    if st.reopened:
+        # It asks again for its new browser, and gets the answer it got before.
+        _schedule(self, decline_offered_roots(self, msg))
+        return True
     if not union_allowed(self):
         # Shared Crew, or a chat that is not local: the request takes the
         # base route, which keeps this server one copy per chat.

@@ -336,6 +336,37 @@ has none, and selects the caller's tab when another chat's tab is current. The
 first caller keeps the browser's default context, which holds the user's
 persistent profile (cookies, logins), so a lone chat loses nothing; every later
 caller gets its own isolated context, named from a hash of its session key.
+
+When that first caller has left (it has no connection, even if the chat is still
+open), the default context passes to the next one whose call opens a tab
+(`backend_caller_scope._profile_unused`, `_close_browser`). The gateway calls the
+server's own close tool: the browser saves the profile and exits, with every tab
+(one the person opened there by hand too) and every login kept only in memory,
+and the same server opens it again at the next call. All of these must hold, and
+all but the permission to close are asked again once it is closed:
+
+- Both chats are `dashboard:` sessions, and Shared Crew is off.
+- The launch is a known Playwright MCP one that saves its profile, with no option
+  that could make it use a browser the user has open (`opens_saved_profile`).
+- The gateway remembers no call from another connected chat, or from a connection
+  that names no chat, since it last emptied the browser, and no such connection is
+  still silent. A chat is connected once the gateway tracks its connection, just
+  after it answers the register frame. With 4,096 names remembered (chats and
+  connections), the profile stays with its chat.
+- No connection, the asking chat's own included, has sent a browser call outside its
+  own tabs: before it had a name, before the owner's announce, or before the tool list
+  was known. Its page may be in any tab, so the profile stays until it leaves.
+- The asking chat has no tab of its own, and may call the close tool. A login it
+  made in its own context, before it closed its tab there, goes too.
+- The harness offered no folders, since the server asks for them again when the
+  browser opens. Folders only the gateway offered get the same "not available"
+  answer as before.
+
+If any of these fails, if the close is refused, or if the tab list still shows a
+page after it (`tab_tenancy.only_blank_tabs`), the caller gets its own context.
+If the close gets no answer, that call fails and the next one tries again. The
+first caller, back later, is a later caller like any other.
+
 Tab tenancy runs only while the owner's verified `owner-port` announce says
 its ceiling has no companion-bundled tier (`ceiling_bundled: false`,
 `tab_tenancy.ceiling_bundled`): gatewayd never composes that tier, so on a

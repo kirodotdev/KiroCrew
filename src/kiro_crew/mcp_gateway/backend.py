@@ -795,6 +795,11 @@ async def spawn_backend(
     # runs before the temp allocation, so a spawn cancelled while it waits
     # holds no per-process temp dir that only the spawn-failure branch reclaims.
     await asyncio.to_thread(_restore_default_work_dir, work_dir, pool_key.server_name)
+    # Imported here so the facade's star-import surface stays as it was.
+    from kiro_crew.mcp_gateway.tab_tenancy import opens_saved_profile
+
+    # Reads a link, so off-loop, and before there is a process a cancel could orphan.
+    saves_profile = await asyncio.to_thread(opens_saved_profile, [command, *args], [*spawn_env])
     launch_command = command
     if platform_compat.IS_WINDOWS and os.path.isabs(command) and not managed_control_plane:
         # Imported here so the facade's star-import surface stays as it was.
@@ -975,7 +980,7 @@ async def spawn_backend(
     # Imported here so the facade's star-import surface stays as it was.
     from kiro_crew.mcp_gateway.backend_caller_scope import note_saved_profile
 
-    note_saved_profile(backend, [command, *args])
+    note_saved_profile(backend, [command, *args], saves_profile)
     if backend_tmp is not None:
         # Liveness anchor for the daemon-boot sweep: a SIGKILL'd daemon can
         # leave this backend running (start_new_session), and the next boot
