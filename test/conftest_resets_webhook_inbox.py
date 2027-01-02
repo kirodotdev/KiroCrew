@@ -20,5 +20,6 @@ def _no_running_webhook_inbox(_floor_monkeypatch):
         _floor_monkeypatch.setattr(wake, "_running", None)
         _floor_monkeypatch.setattr(wake, "_starting", False)
         _floor_monkeypatch.setattr(wake, "_failed", False)
+        _floor_monkeypatch.setattr(wake, "_store", None)
         # A rewind's drop writes, by chat: a task of another test's loop.
         _floor_monkeypatch.setattr(wake, "_drop_writes", {})

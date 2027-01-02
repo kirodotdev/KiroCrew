@@ -119,6 +119,7 @@ async def api_chat_slot_continue(request: web.Request) -> web.Response:
 
     from kiro_crew import bot_pause, crew_pause
     from kiro_crew.dashboard import remote_woken
+    from kiro_crew.dashboard.chat_utils_awaits import run_to_completion
     from kiro_crew.dashboard.handlers.crew_pause import (
         _ROOT_LOCKS,
         continues_first,
@@ -160,14 +161,36 @@ async def api_chat_slot_continue(request: web.Request) -> web.Response:
                 return web.json_response({"error": paused_text, "code": "crew_paused"}, status=409)
             # Until this Continue is decided no other write spends the room the
             # release frees on a memory-only owed turn: a refusal puts it back.
-            root_locks.enter_context(crew_pause.continuing(slot.key))
+            root_locks.enter_context(
+                crew_pause.continuing(slot.key, slot._turns_started if stopped_here else None)
+            )
             roots = crew_pause.roots_naming(slot.key)
             ended = [r for r in roots if (crew_pause.record(r) or {}).get("owner_only")]
             # Of what waits for it, only what the owner typed goes on, as at the Bot's Resume.
             if ended and not await remote_woken.clear(state, ended[0], slot.key):
                 return web.json_response({"error": still, "code": "still_stopping"}, status=503)
             cards_wait = bool(ended) or crew_pause.cards_wait(slot.key)
-            released = await asyncio.to_thread(crew_pause.release, slot.key)
+
+            async def release(key: str) -> dict[str, dict[str, Any]]:
+                try:
+                    return await asyncio.to_thread(crew_pause.release, key)
+                finally:
+                    if ended:  # here, so a request that is cut does it too
+                        await remote_woken.clear_again(state, ended[0], {}, key)
+
+            taking, turns = asyncio.ensure_future(release(slot.key)), slot._turns_started
+
+            async def hold_again(cut: Any, member: Any = slot) -> None:
+                # Cut or refused before a turn of this member starts: the pause still owes it.
+                # By the count: the stopped turn can leave ``task`` at any moment of this.
+                if cut is not None and member._turns_started == turns:
+                    await asyncio.to_thread(crew_pause.rehold, member.key, taking.result())
+                    if member._turns_started != turns:  # one passed the gate during that write
+                        await asyncio.to_thread(crew_pause.release, member.key)
+
+            # Under the root locks to its end, however often the request is cut.
+            root_locks.push_async_exit(lambda cut, *_: run_to_completion(hold_again(cut)))
+            released = await run_to_completion(taking)
             queue = list(slot._queue or [])
             owed = any("stopped" in taken.get("fields", []) for taken in released.values())
             if any(
@@ -197,7 +220,8 @@ async def api_chat_slot_continue(request: web.Request) -> web.Response:
                     state.push_slots_update()
                     return web.json_response({"ok": True, "slot": slot.key})
             # As on Resume all: a card from before a restart waits, and does not refuse this.
-            past_automatic = past_automatic or cards_wait
+            # So does what queued by itself since the stopped turn was looked at.
+            past_automatic = past_automatic or cards_wait or owed
 
         try:
             await continue_slot_turn(
@@ -221,8 +245,9 @@ async def api_chat_slot_continue(request: web.Request) -> web.Response:
         except SlotContinueRefusal as exc:
             if released:
                 # Refused (still tearing down, sub-agents attached): the pause still
-                # owes this member its hand-back, so Resume all continues it later.
-                await asyncio.to_thread(crew_pause.rehold, slot.key, released)
+                # owes this member its hand-back, so Resume all continues it later. Not once
+                # a turn started meanwhile, such as the person's words: it goes on instead.
+                await run_to_completion(hold_again(exc))
             if exc.code == "slot_not_found":
                 return _slot_not_found()
             if exc.response is not None:

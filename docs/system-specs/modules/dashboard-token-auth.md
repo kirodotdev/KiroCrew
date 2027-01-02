@@ -1827,9 +1827,12 @@ paused and revoked as an entry grant is. What differs:
    tool servers, each tool of `remote_turn.LEAVES_WORK` that `ENDS_WITH_THE_BOT` does not
    name. Once the credential is revoked, paused or over, also while the gateway was down, each
    of those Bots is paused once, as by its profile's Pause. Turns that wait for the person,
-   background jobs and every sub-agent are stopped until none is left. Then the
-   record and the limit go; until then a resume is refused (503 `still_stopping`), since what
-   still runs would go on. The owner resumes the Bot on its profile or
+   background jobs and every sub-agent are stopped until none is left, and the patrol that the
+   gateway itself armed for work given out (`default_patrol`) is removed. Then the
+   limit goes, and the record stays (`over`) until the whole pause is lifted: it names what the
+   owner typed and still waits, and what was dropped since and no notice says yet. Before that
+   a resume is refused (503 `still_stopping`), since
+   what still runs would go on. The owner resumes the Bot on its profile or
    with `kirocrew grants resume-bot`; neither a resume nor a renewal of the credential does.
    **Only what the owner typed outlives the end.** `remote_ended.drop_rest` takes every other
    waiting message of the Bot and its workers away, with the unread reports and clicks, and
@@ -1841,16 +1844,30 @@ paused and revoked as an entry grant is. What differs:
    program stays: the gateway keeps it under its sender's name and asks again before it runs
    whether that sender may wake the Bot. A wake with a name of neither kind goes. One row in
    the Bot's thread (`meta.dropped`) says how many pieces of work went. It is a `card` row:
-   the Bot's own chat draws those and no `notice` row. The chats are on disk without them
+   the Bot's own chat draws those and no `notice` row. Counted too: what waits in a webhook's
+   inbox, a turn that waits for its usage limit, one that the dispatch gate stops
+   (`turn_voided`), and those that a gateway stop cuts meanwhile (`count_cut`). The bell says it
+   while the Bot's chat is closed, under a key of its own for each notice
+   (`dropped-work:<end>:<count>`), and a piece leaves the record only once the chat's file or the
+   bell's holds the notice. The count is what the gateway could read: a turn whose chat
+   cannot be read is stopped and not counted. An inbox that is not open holds the end and the
+   resume; what an inbox kept is dropped while its setting is off too, and a message whose row
+   the chat's file holds ran and is not dropped. After a pause file that could not be
+   understood (`crew_pause.lost`) each such Bot is paused again, and until then nothing of it
+   starts; the file says so (`damaged`) until the last one is, over a restart too. The chats
+   are on disk without what went
    before the record goes, and the resume drops once more what came in since, before it
-   lifts the pause. The Continue of one worker does the same for that worker. A resume that a
+   lifts the pause. What came in until the pause is off the disk goes too: the inboxes of the
+   chats that are let go hand nothing in before they were read once more after it
+   (`remote_ended.to_reread`). The Continue of one worker does the same for that worker. A
+   resume or Continue whose request is cut before the stopped turns go on leaves them owed. A resume that a
    restart cuts leaves those stopped turns named in the pause file (`cards_wait`), so the next
    press still sends no card from before the restart that the owner did not choose. While an
    end is applied, or a worker of any chat the Bot had still runs or will start a turn by
    itself, the kept store of a deleted Bot, and with it its chat, is not handed to a new one
    (409); the hand-over later deletes the old pause, so the new Bot is not born paused.
    Pinned by `test_remote_woken.py`, `test_remote_end_stages.py`, `test_remote_ended.py`,
-   `test_remote_release.py` and `test_member_memory_adopt.py`.
+   `test_remote_end_counts.py`, `test_remote_release.py` and `test_member_memory_adopt.py`.
 
 Three limits the owner accepts by making one. `responses:write` alone reaches every tool the
 owner approved in advance, a Bot's Trust included, which can include reading files and opening

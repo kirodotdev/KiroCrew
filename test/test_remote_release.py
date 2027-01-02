@@ -98,6 +98,8 @@ async def test_a_late_arrival_is_off_the_disk_before_the_pause_is(
     async def looked(*args: Any) -> bool:
         files.append(crew_pause._path().read_text())
         done = await saved(*args)
+        if key not in args[1]:
+            return done  # the Bot's other chats, before the notice
         steps.append("saved")
         if steps == ["saved"]:
             slot.queue_append("and one more")
@@ -158,9 +160,11 @@ async def test_nothing_goes_on_while_a_write_fails(
 
 
 @pytest.mark.asyncio
-async def test_a_press_that_is_cut_off_still_says_what_it_dropped(
+async def test_a_press_that_is_cut_off_leaves_it_to_the_next_to_say_what_went(
     routes, world, monkeypatch
 ) -> None:
+    """Nobody knows yet that it is off the disk."""
+    real = remote_ended.saved
     world.get_slot("w2").queue_append("from another session")
     waits = asyncio.Event()
 
@@ -174,8 +178,10 @@ async def test_a_press_that_is_cut_off_still_says_what_it_dropped(
     press.cancel()
     with pytest.raises(asyncio.CancelledError):
         await press
+    assert routes.calls["notice"] == [] and crew_pause.root_paused(BOT)
+    monkeypatch.setattr(remote_ended, "saved", real)
+    assert (await _resume(world)).status == 200
     assert [meta["dropped"] for meta in routes.calls["notice"]] == [1]
-    assert crew_pause.root_paused(BOT)
 
 
 @pytest.mark.asyncio

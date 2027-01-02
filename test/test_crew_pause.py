@@ -472,7 +472,8 @@ async def test_after_a_credential_ended_an_unmarked_restored_card_does_not_repla
 
     monkeypatch.setattr(remote_woken, "_woken", {})
     monkeypatch.setattr(remote_ended, "loaded", lambda _state: True)
-    monkeypatch.setattr(remote_ended, "drop_rest", lambda *_a: [])
+    for name in ("waiting", "drop_rest"):
+        monkeypatch.setattr(remote_ended, name, lambda *_a: [])
     crew_pause.pause("root", ["w1"], ["w1"], owner_only=True)
     _restart()
     slots = {r["key"]: _fake_slot(r["key"]) for r in _TREE}
