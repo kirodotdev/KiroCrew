@@ -86,15 +86,42 @@ def _mac(key: bytes, inbox: str, event_id: str, kind: str, due: float, data: dic
 
 def setter_follows(slot: Any) -> Follows:
     """What the turn *slot* runs now may give a wake-up it sets: the chat's mode only when the
-    turn follows it itself, :data:`LISTED` only when it is a listed sender's own turn. A
-    wake-up never has a right the turn that set it lacked."""
+    turn follows it itself, :data:`LISTED` when it is a listed sender's own turn or a crew
+    turn that takes the chat's grants alone (:func:`_takes_chat_grants`). A wake-up never
+    has a right the turn that set it lacked."""
     from kiro_crew.dashboard.deny_override import turn_follows_chat_mode, turn_is_listed_senders
 
     if not getattr(slot, "running", False):
         return False
     if turn_follows_chat_mode(slot) is True:
         return True
-    return LISTED if turn_is_listed_senders(slot) else False
+    return LISTED if turn_is_listed_senders(slot) or _takes_chat_grants(slot) else False
+
+
+def _takes_chat_grants(slot: Any) -> bool:
+    """Whether *slot*'s running turn is its crew's own and its ordinary calls take the chat's
+    Trust and YOLO (``grant_answers.turn_grant``) though it does not follow the chat's mode:
+    under the Shared Crew preview, a Bot's or a conductor's message to its worker, a cron
+    delivery, a loop. No text from outside the crew opened it or entered it since."""
+    from kiro_crew.dashboard.background_tasks import running_wake_takes_no_grant
+    from kiro_crew.dashboard.deny_override import (
+        contributors_admitted,
+        opener_is_outside,
+        slot_is_apps,
+    )
+
+    turn = getattr(slot, "_running_turn", None)
+    if turn is None or opener_is_outside(turn) or slot_is_apps(slot):
+        return False
+    entered = (
+        "_turn_channel_origin",
+        "_turn_channel_narrowed",
+        "_turn_foreign_steered",
+        "_turn_run_from_channel",
+    )
+    if any(getattr(slot, name, False) for name in entered) or running_wake_takes_no_grant(slot):
+        return False
+    return contributors_admitted(slot)
 
 
 def _row_said(inbox: str, subject: str, said: list[Any], follows: Follows) -> list[Any]:
