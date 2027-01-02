@@ -7,12 +7,13 @@ running into an error (``kiro_crew.slack.stream_window``). The two Slack-native
 paths renew at their next append, and their 30 s elapsed-time refresh is that
 append during a long tool. The mirror draws a card only when a tool call starts,
 so one tool that runs past the limit gets no append at all. The mirror therefore
-renews on a timer of its own: :func:`_arm_mirror_stream_renewal` starts one task
-per turn when its first stream opens, which wakes ``STREAM_RENEW_AFTER_S`` after
+renews on a timer of its own: :func:`_arm_mirror_stream_renewal` starts its task
+when the turn's first stream opens, which wakes ``STREAM_RENEW_AFTER_S`` after
 the live stream opened and moves it (:func:`_move_mirror_stream`), closing the
 running step "continues below" on the old message and opening it again on the
 fresh one. A tool call's own move, after a newer message in the thread, gives
-the timer a younger stream to wait on.
+the timer a younger stream to wait on, and starts the timer again when a renewal
+the turn could not publish had ended it (:func:`_note_mirror_stream_opened`).
 
 The stream, its running step and its age are one turn's state with three
 writers: the tool-call arm, this timer and the turn's teardown
@@ -61,6 +62,13 @@ def _note_mirror_stream_opened(turn: _ChatTurn, noted: int | None) -> None:
     opened = bool(turn._mirror_stream_ts)
     turn._mirror_stream_messages_noted = noted if opened else None
     turn._mirror_stream_started_at = stream_clock() if opened else 0.0
+    renewal = turn._mirror_stream_renewal
+    if opened and renewal is not None and renewal.done():
+        # The timer ended (a renewal the turn could not publish, or a stop that
+        # cancelled it while its shielded renewal opened this stream); Slack ends
+        # this stream 10 minutes on all the same.
+        turn._mirror_stream_renewal = None
+        _arm_mirror_stream_renewal(turn)
 
 
 def _mirror_stream_due(turn: _ChatTurn) -> bool:
@@ -112,9 +120,9 @@ async def _move_mirror_stream(
 
 
 def _arm_mirror_stream_renewal(turn: _ChatTurn) -> None:
-    """Start the turn's renewal timer once its first live stream has opened."""
+    """Start the turn's renewal timer once a live stream has opened and none is held."""
     if turn._mirror_stream_renewal is None and turn._mirror_stream_started_at:
-        # Held on the turn until teardown stops it.
+        # Held until the answer or teardown stops it, or a later stream replaces it.
         turn._mirror_stream_renewal = asyncio.ensure_future(_renew_mirror_stream_when_due(turn))
 
 
@@ -196,6 +204,10 @@ async def _stop_mirror_stream_renewal(turn: _ChatTurn) -> None:
         # No renewal can be due after this, so one shielded but not yet started
         # finds nothing to do.
         turn._mirror_stream_started_at = 0.0
+        rearmed = turn._mirror_stream_renewal
+        if rearmed is not None and rearmed is not renewal:
+            # A stream opened while this one was being stopped re-armed the timer.
+            rearmed.cancel()
         turn._mirror_stream_renewal = None
 
 

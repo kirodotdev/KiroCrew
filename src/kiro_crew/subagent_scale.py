@@ -199,6 +199,20 @@ class SubagentEventCoalescer:
             self._send_updates([{"id": aid, **entry}])
         return payload
 
+    def flush(self) -> None:
+        """Send the held text now, to the sockets subscribed at this moment: a socket
+        enrolled after it reads that text in its replay snapshot, not again in a tick.
+        Held reasoning waits for the tick (a snapshot carries none); held updates go
+        first, in a tick's order."""
+        held = self._chunks
+        self._chunks = {a: {**b, "thinking": ""} for a, b in held.items() if b["text"]}
+        self._flush_if_pending()
+        self._chunks = {a: {**b, "text": ""} for a, b in held.items() if b["thinking"]}
+
+    def coalescing(self) -> bool:
+        """True while a chunk can wait for the tick: above the threshold, or one held."""
+        return not self._closed and (self._active() > self._threshold or bool(self._chunks))
+
     # ── flushing ─────────────────────────────────────────────────────
 
     def _ensure_tick(self) -> None:
