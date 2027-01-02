@@ -65,6 +65,7 @@ from kiro_crew.chat_sandbox_floor import (
 )
 from kiro_crew.dashboard.chat_utils_awaits import run_to_completion
 from kiro_crew.kiro_prerequisite import pre_spawn_identity, spawn_pid, stamp_spawn_identity
+from kiro_crew.mcp_gateway import session_confinement as _session_confinement
 from kiro_crew.mcp_gateway.claim import await_rekey_handoff
 from kiro_crew.metrics.sessions import (
     END_REASON_EVICTED,
@@ -1338,17 +1339,19 @@ async def _get_or_create_impl(
             await refresh_session_verdict(key)
         # A required run's pick is checked again on every start, a replacement's included.
         required_pick = await recheck_replayed_pick(extra_factory_kwargs)
+        app_masked = await _session_confinement.read_app_masks(key)  # read off the loop
 
         def build_provider() -> LLMProvider:
-            candidate = factory(
-                key,
-                agent=agent,
-                channel_id=channel_id,
-                model_override=model,
-                cwd=effective_cwd,
-                extra_env=extra_env,
-                **extra_factory_kwargs,
-            )
+            with _session_confinement.app_masks_held(key, app_masked):
+                candidate = factory(
+                    key,
+                    agent=agent,
+                    channel_id=channel_id,
+                    model_override=model,
+                    cwd=effective_cwd,
+                    extra_env=extra_env,
+                    **extra_factory_kwargs,
+                )
             cast(Any, candidate).memory_mode = memory_mode
             if self._deps.is_acp_provider(candidate):
                 cast(Any, candidate).member_context = member_context

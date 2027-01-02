@@ -28,7 +28,6 @@ from kiro_crew.sandbox_argv import (
     _ENV_BINARY_CANDIDATES,
     _launcher_script_of,
     _pinned_env_bin,
-    _sandbox_env_unset_args,
     _unset_env_argv,
     namespace_argv,
     sandbox_exec_argv,
@@ -39,6 +38,7 @@ from kiro_crew.sandbox_delegation import (
     _spawns_kiro_cli,
     kiro_internal_sandbox_enabled,
 )
+from kiro_crew.sandbox_env_scrub import _sandbox_env_unset_args
 from kiro_crew.sandbox_probe import (
     _PROBE_TRANSIENT_RETRY_DELAY_SECS,
     _WARM_JOIN_TIMEOUT_SECS,
@@ -53,6 +53,7 @@ from kiro_crew.sandbox_probe import (
     _probe_unshare_once,
     enclosing_sandbox_tier,
     is_docker_container,
+    remedy_recovery,
     sandbox_exec_failure_reason,
 )
 from kiro_crew.sandbox_seals import _warn_aliased_strict_leaves
@@ -184,38 +185,6 @@ def unavailable_reason() -> str:
     if _last_unshare_failure is None:
         return ""
     return _last_unshare_failure[1]
-
-
-def remedy_guidance(remedy: str) -> str:
-    """Public: mechanism-specific guidance for a ``REMEDY_*`` token (``""`` if none).
-
-    The stable cross-module entry point for :data:`_LINUX_REMEDY_GUIDANCE`, so
-    diagnostic surfaces (doctor, dashboard) render the one shared remedy text
-    for a mechanism instead of maintaining a drifting copy.
-    """
-    return _linux_remedy_guidance(remedy)
-
-
-def remedy_recovery(remedy: str, transient: bool) -> str:
-    """Public: what happens once the operator fixes the host, for a ``REMEDY_*`` token.
-
-    ``""`` for every token but :data:`REMEDY_USERNS_CAP_ZERO`, whose recovery turns
-    on the cache policy alone: an ENOSPC verdict (``transient``) is never cached, so
-    the next spawn sees a raised cap without a restart, while an EUSERS verdict is
-    cached until the gateway restarts. Shared by the refusal text and doctor so the
-    two state the same rule for the same verdict.
-    """
-    if remedy != REMEDY_USERNS_CAP_ZERO:
-        return ""
-    if transient:
-        return (
-            "This result is not cached: the next spawn checks the host again, so no "
-            "restart is needed once the value is raised. "
-        )
-    return (
-        "This result is cached for the life of the gateway, so restart the gateway "
-        "after raising the value. "
-    )
 
 
 # ── Background warm thread (never-block-on-loop policy) ──
@@ -694,6 +663,9 @@ def wrap_argv(
     forward_ssh_auth_sock_out: list[bool] | None = None,
     applied_tier_out: list[str] | None = None,
     extra_hidden_dirs: tuple[str, ...] = (),
+    extra_hidden_files: tuple[str, ...] = (),
+    extra_hidden_sockets: tuple[str, ...] = (),
+    app_write_dirs: tuple[str, ...] | None = None,
     seal_hidden_dirs: bool = False,
     extra_hidden_dir_ids: tuple[tuple[str, int, int], ...] = (),
     extra_alias_credential_ids: tuple[tuple[int, int], ...] = (),
@@ -722,6 +694,14 @@ def wrap_argv(
         applied_tier_out: Append the tier a Crew wrap builds, or "off";
             other paths leave it unchanged.
         extra_hidden_dirs: Additional absolute directory trees to deny.
+        extra_hidden_files: Additional absolute single files to deny, masked the way
+            the tier's own files are (an empty file bound over each on Linux, a read
+            deny on Seatbelt). An absent file is skipped, as a tier file is.
+        extra_hidden_sockets: Additional absolute sockets to deny: an empty file bound over
+            each on Linux, a ``connect()`` and write deny on Seatbelt.
+        app_write_dirs: An app agent's only writable folders (``agentWritableDirs``):
+            the home folder, ``/tmp`` and ``/var/tmp`` become read-only except these,
+            through the layer ``agent.sandbox_readonly_paths`` uses. ``None``: no change.
         extra_visible_dirs: Trusted paths that must remain visible when an
             otherwise-hidden parent contains them (the whole parent's mask is lifted).
         extra_private_dirs: The spawn's OWN directories inside a hidden tree
@@ -807,6 +787,10 @@ def wrap_argv(
     # ONE read per wrap_argv call, reused by the first-party carve-out below:
     # the (potentially profile-walking) resolve runs once, and the clamp and
     # the carve-out condition can never disagree about the same host.
+    # Call-time import, so the facade's census of this module's names is unchanged.
+    from kiro_crew.sandbox_app_layer import NO_APP_LAYER, AppLayer
+
+    app_layer = AppLayer(tuple(extra_hidden_files), app_write_dirs, tuple(extra_hidden_sockets))
     governance_floor = _governance_sandbox_floor()
     mode = _clamp_sandbox_mode_to_floor(mode, governance_floor)
     if sys.platform == "win32":
@@ -1095,6 +1079,7 @@ def wrap_argv(
         # (on Windows that would send every session to the no-backend path).
         if (
             extra_hidden_dirs
+            or app_layer != NO_APP_LAYER
             or extra_hidden_dir_ids
             or extra_visible_dirs
             or extra_readonly_windows
@@ -1111,6 +1096,7 @@ def wrap_argv(
                     strip_python_env=strip_python_env,
                     forward_ssh_auth_sock=forward_ssh_auth_sock,
                     extra_hidden_dirs=extra_hidden_dirs,
+                    app_layer=app_layer,
                     extra_hidden_dir_ids=extra_hidden_dir_ids,
                     extra_visible_dirs=extra_visible_dirs,
                     extra_private_dirs=extra_private_dirs,
@@ -1172,6 +1158,7 @@ def wrap_argv(
         with read_once_per_spawn():
             if (
                 extra_hidden_dirs
+                or app_layer != NO_APP_LAYER
                 or extra_visible_dirs
                 or extra_private_dirs
                 or extra_readonly_windows
@@ -1186,6 +1173,7 @@ def wrap_argv(
                     strip_python_env=strip_python_env,
                     forward_ssh_auth_sock=forward_ssh_auth_sock,
                     extra_hidden_dirs=extra_hidden_dirs,
+                    app_layer=app_layer,
                     seal_hidden_dirs=seal_hidden_dirs,
                     extra_hidden_dir_ids=extra_hidden_dir_ids,
                     extra_alias_credential_ids=extra_alias_credential_ids,
@@ -1216,6 +1204,7 @@ def wrap_argv(
     if backend == "sandbox-exec":
         if (
             extra_hidden_dirs
+            or app_layer != NO_APP_LAYER
             or extra_hidden_dir_ids
             or extra_visible_dirs
             or extra_private_dirs
@@ -1230,6 +1219,7 @@ def wrap_argv(
                 strip_python_env=strip_python_env,
                 forward_ssh_auth_sock=forward_ssh_auth_sock,
                 extra_hidden_dirs=extra_hidden_dirs,
+                app_layer=app_layer,
                 extra_hidden_dir_ids=extra_hidden_dir_ids,
                 extra_visible_dirs=extra_visible_dirs,
                 extra_private_dirs=extra_private_dirs,

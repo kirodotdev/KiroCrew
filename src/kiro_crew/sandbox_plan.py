@@ -178,6 +178,8 @@ class PlanHost:
     #: on its walk and the file, each carved out of a moved store folder's read deny where
     #: it lies in it. The namespace backend masks no store that holds any step of that walk.
     moved_store_exposed: tuple[str, ...] = ()
+    #: Seatbelt only: scratch windows an app agent's read-only home covers (``sandbox_app_layer``).
+    app_writable_windows: tuple[str, ...] = ()
     #: ``$HOME``-relative single files the cc and strict tiers mask.
     cc_files: tuple[str, ...] = ()
     #: ``$HOME``-relative files the cc tier re-exposes read-only inside a masked tree.
@@ -1832,6 +1834,7 @@ def _seatbelt_plan(
         protected_roots=[],
         canonical_only=False,
     )
+    operator_writable += [w for w in host.app_writable_windows if w in windows_for]
     return ConfinementPlan(
         backend=request.backend,
         tier=tier,

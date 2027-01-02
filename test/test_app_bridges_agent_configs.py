@@ -187,6 +187,8 @@ class TestBuiltinDeclaredResourcesActuallyRegister:
         declared.discard("config_keys_error")
         declared.discard("credential_masks_errors")
         declared.discard("agent_readonly_dirs_errors")
+        declared.discard("agent_home_masks_errors")
+        declared.discard("agent_writable_dirs_errors")
         declared.discard("owner_ceilings_errors")
 
         manifest = AppManifest.from_dict(
@@ -209,6 +211,8 @@ class TestBuiltinDeclaredResourcesActuallyRegister:
                 "config_keys": ["probe-owned"],
                 "credentialMasks": ["secrets.json"],
                 "agentReadOnlyDirs": ["notes"],
+                "agentHomeMasks": {"hide": [".netrc"]},
+                "agentWritableDirs": [".cache/probe"],
                 "ownerCeilings": [
                     {
                         "file": "probe_policy.json",

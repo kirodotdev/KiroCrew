@@ -184,6 +184,11 @@ async def reset_cron_session(sessions: Any, session_key: str, **reset_kwargs: An
     """
     ended = ended_cron_session(sessions, session_key)
     reset = bool(await sessions.reset(session_key, **reset_kwargs))
+    if reset:
+        # The run's session is gone, so is the app binding its spawn carried.
+        from kiro_crew.apps.agent_launch import release_scheduled_run
+
+        release_scheduled_run(session_key)
     if reset and ended:
         await asyncio.to_thread(retire_ended_cron_session, sessions, ended)
     return reset

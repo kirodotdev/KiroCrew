@@ -649,6 +649,7 @@
         },
         "reason": {
           "values": [
+            "app_home_masks",
             "auto_permission_mode",
             "backend_not_chat_shareable",
             "desktop_agent_chat",

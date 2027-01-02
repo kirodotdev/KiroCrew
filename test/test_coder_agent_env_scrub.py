@@ -20,7 +20,7 @@ from kiro_crew import sandbox_spawn, ssh_auth_sock_consent
 from kiro_crew.cron_script_child_env import _clean_cron_env
 from kiro_crew.dashboard.handlers import ssh_auth_sock_consent as handler
 from kiro_crew.mcp_gateway import manager
-from kiro_crew.sandbox_argv import _sandbox_env_scrub_keys
+from kiro_crew.sandbox_env_scrub import _sandbox_env_scrub_keys
 
 _CODER = {
     "CODER_AGENT_TOKEN": "made-up-token",

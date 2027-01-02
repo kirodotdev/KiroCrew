@@ -49,6 +49,8 @@ from types import ModuleType
 from typing import Any, Awaitable, Callable, Iterator, Mapping, Protocol, Sequence
 
 from kiro_crew import _facade_mirror, acp_tool_gate, platform_compat
+from kiro_crew.acp.launch_app_masks import app_agent_env, apply_app_home_masks
+from kiro_crew.acp.launch_windows_mask import _windows_mask_argv
 from kiro_crew.acp.mcp_relay_note import NOTES_ENV, STAND_IN_BACKENDS
 from kiro_crew.acp.npm_windows_shim import (  # noqa: F401
     _npm_windows_shim_argv,
@@ -790,44 +792,6 @@ async def _run_preflight_bounded(
         ) from None
 
 
-# ── The Windows harness mask ──
-
-
-def _windows_mask_argv(
-    backend: str,
-    argv: list[str],
-    mode: str,
-    hidden: tuple[str, ...],
-    expose: tuple[str, ...],
-    write: tuple[str, ...],
-    grant: tuple[str, ...],
-    project: str,
-) -> tuple[list[str], str | None] | None:
-    """The Windows-mask launcher argv for one child of *backend*, or ``None``.
-
-    ``None`` whenever the Windows harness mask is not what masks this harness here
-    (``tool_gate.windows_mask_state``): off Windows, an unlisted harness, or a host
-    where a sandbox backend applies the mask itself. Blocking.
-    """
-    from kiro_crew import sandbox_windows
-    from kiro_crew.agent_sdk import tool_gate
-
-    state = tool_gate.windows_mask_state(backend, mode)
-    if state is None:
-        return None
-    return sandbox_windows.mask_argv(
-        argv,
-        mode=mode,
-        hidden=tool_gate.windows_mask_hidden(hidden),
-        expose=tool_gate.windows_mask_expose_files(backend, hidden, expose),
-        state=state,
-        other_state=tool_gate.windows_mask_other_state(backend),
-        write=write,
-        grant=grant,
-        project=project,
-    )
-
-
 async def wrap_harness_child(
     wrap: Callable[..., Awaitable[tuple[list[str], str | None]]],
     backend: str,
@@ -1154,6 +1118,7 @@ class LaunchHost(Protocol):
     _sandbox_hidden_dirs: tuple[str, ...]
     _spawn_write_dirs: tuple[str, ...]
     _spawn_sandbox_tier: str
+    _spawn_app_masked: bool
     _applied_sandbox_tier: str
     _ssh_auth_sock_forwarded: bool
     _child_env_names: frozenset[str]
@@ -1559,6 +1524,8 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     # harness's own, so every reader below -- the SSH forward verdict, the wrap, the
     # recorded mask set a sandbox-refusal diagnosis re-runs -- sees one mask list.
     # Resolved before anything is allocated: a refusal here leaves nothing to reclaim.
+    # The app's rules first: they raise the tier the edition's masks are judged at.
+    request, app_masks = await apply_app_home_masks(request, delegate_internal_sandbox, host)
     session_hidden, session_readonly = await asyncio.to_thread(
         resolve_session_masks,
         request.identity,
@@ -1670,6 +1637,7 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
         extra_private_dirs=scratch_window,
         extra_readonly_windows=session_readonly,
         extra_expose_files=request.extra_expose_files,
+        **app_masks.wrap_options(),
         **exec_cwd_options(host),
         # The session's own folder: its project MCP files are sealed read-only, so
         # only a ``request_server`` card adds a server there.
@@ -1684,7 +1652,7 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     # refusal has to name the layer to turn off; the cgroup scope below prepends
     # its own tokens, so the read happens before it.
     host._sandbox_wrapped_by_crew = tools.wrapped_by_crew_sandbox(argv)
-    if session_hidden and not host._sandbox_wrapped_by_crew:
+    if (session_hidden or app_masks.masked) and not host._sandbox_wrapped_by_crew:
         # The governance floor can move between resolution and the wrap; only the
         # returned argv proves that this spawn kept the masks it requires.
         host._discard_sandbox_cleanup()
@@ -1698,6 +1666,7 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
         tools.effective_sandbox_tier, request.sandbox_mode
     )
     host._spawn_sandbox_tier = stricter_tier(tier_before, tier_after)
+    host._spawn_app_masked = app_masks.masked
     host._applied_sandbox_tier = applied[-1] if applied else ""
     sandbox_wrapped_argv = tuple(argv)
     host._sandbox_hidden_dirs = tuple(request.extra_hidden_dirs)
@@ -1843,6 +1812,7 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     from kiro_crew.aws_vend import wiring as aws_wiring
 
     await host._to_thread_guarding_sandbox(functools.partial(aws_wiring.apply, host, env))
+    await app_agent_env(host, env, app_masks)
     # Memory-aware cap for pytest-xdist's ``-n auto``: xdist sizes auto to the CPU
     # count, ignoring memory, so a full-suite run in an agent turn can spawn
     # cpu_count workers x ~1 GB each and exhaust the host. xdist honors

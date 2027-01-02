@@ -4075,7 +4075,8 @@ sweeps of their leftover temps; `sandbox_workspace` the voice-runtime paths, dec
 temp paths and the bound agent workspace; `sandbox_run_dir` the names of the files a
 spawn writes and the run directory that holds them (`_ensure_run_dir`);
 `sandbox_session_services` the user service manager and session bus endpoints a
-namespace spawn hides; `sandbox_argv` gathering the host
+namespace spawn hides; `sandbox_env_scrub` the environment keys a spawn scrubs and their
+`env -u` flags; `sandbox_argv` gathering the host
 (`_live_plan_host`), writing the launcher program and the Seatbelt profile
 (`_build_launcher_script` / `_build_seatbelt_profile`), building the argv
 (`namespace_argv`, `sandbox_exec_argv`); `sandbox_artifact_sweep` sweeping the run

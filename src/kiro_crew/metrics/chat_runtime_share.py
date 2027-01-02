@@ -110,7 +110,7 @@ PLACED_OUTCOMES: tuple[str, ...] = ("spawned", "joined", "refused")
 
 #: Why an eligible-looking start kept its own process: the branch names
 #: ``chat_runtime_sharing.chat_sharing_ineligible_reason`` returns, plus
-#: ``native_subagents`` and ``auto_permission_mode``
+#: ``native_subagents``, ``auto_permission_mode`` and ``app_home_masks``
 #: (``providers/chat_share.py``), plus ``none`` on a placement.
 #: ``sharing_disabled`` is listed because the function can return it, though the
 #: placement path returns before asking it while the preview is off.
@@ -130,6 +130,7 @@ REFUSAL_REASONS: tuple[str, ...] = (
     "member_session",
     "native_subagents",
     "auto_permission_mode",
+    "app_home_masks",
 )
 
 #: ``8-10`` holds the default per-process cap

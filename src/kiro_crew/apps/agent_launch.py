@@ -812,6 +812,130 @@ def session_is_app_bound(session_key: str) -> bool:
         return bool(session_key) and session_key in _KAS_BINDINGS
 
 
+#: Session key -> the app whose own agent a scheduled run on that key runs
+#: (:func:`bind_scheduled_run`). Read only for the app's masks (:func:`bound_app`), so the
+#: KAS projection of a scheduled run is unchanged. Under :data:`_KAS_BINDING_LOCK`.
+_SCHEDULED_APPS: dict[str, str] = {}
+
+
+class ScheduledRunRefused(RuntimeError):
+    """A scheduled run's agent name is claimed by two or more spec files and no pin picks one.
+
+    Which app's rules (``agentHomeMasks``, ``agentWritableDirs``) apply is then unknown, so
+    the run is refused instead of started with none.
+    """
+
+
+def bind_scheduled_run(session_key: str, agent: str) -> bool:
+    """Bind a scheduled run's *session_key* to the app whose registered spec of *agent* runs.
+
+    A cron or ``agent_sequence`` step runs an app's agent by its bare name on a key no
+    palette launch bound, so without this its spawn would start without the app's
+    ``agentHomeMasks`` and ``agentWritableDirs``. The app is the owner of the file a
+    session of *agent* runs (``agent.session_agent_spec_path``, pins followed), by the
+    installed app whose registration writes that file (:func:`_registration_owner`),
+    never a name match among installed apps. The binding holds whether or not that app's
+    manifest can be read, so the spawn refuses an unreadable one. Called before the
+    run's session is allocated, so the spawn, the pool and the runtime-sharing checks
+    all see the app; :func:`release_scheduled_run` ends it when the run's session is
+    reset or its claim fails. Blocking (reads the agents folder); call it off the event
+    loop. True when a binding was made. Raises :class:`ScheduledRunRefused`, after
+    logging it, when two or more files claim *agent*, one of them an app's, and no pin
+    picks one.
+    """
+    if not (session_key and agent):
+        return False
+    try:
+        owner = _registered_owner(agent)
+    except ScheduledRunRefused as exc:
+        with _KAS_BINDING_LOCK:
+            _SCHEDULED_APPS.pop(session_key, None)
+        logger.error("%s", exc)
+        raise
+    with _KAS_BINDING_LOCK:
+        if not owner:
+            _SCHEDULED_APPS.pop(session_key, None)
+            return False
+        _SCHEDULED_APPS[session_key] = owner
+    return True
+
+
+def _registered_owner(agent: str) -> str:
+    """The app whose registered spec a session of *agent* runs, or ``""``.
+
+    ``""`` too when the name resolves to no file. Two or more claimants with no pin
+    that picks one raise :class:`ScheduledRunRefused` naming each file when at least one
+    of them is an app's (:func:`_registration_owner`); otherwise the session starts
+    unbound and its runtime applies its own rule for the duplicate.
+    """
+    from kiro_crew.agent import session_agent_spec_path
+    from kiro_crew.agent_discovery import AmbiguousAgentSpecError
+    from kiro_crew.config.paths import kiro_agents_dir
+
+    try:
+        path = session_agent_spec_path(agent)
+        if path is None or path.parent.resolve() != kiro_agents_dir().resolve():
+            return ""
+    except AmbiguousAgentSpecError as exc:
+        if not any(_registration_owner(Path(p)) for p in exc.paths):
+            return ""
+        files = ", ".join(sorted(Path(p).name for p in exc.paths)) or str(exc)
+        raise ScheduledRunRefused(
+            f"scheduled run of agent {agent!r} not started: {files} all declare that name "
+            f"and no agent.spec_pins entry picks one, so which app's rules apply is unknown; "
+            f"pin one with `kirocrew agent pin {agent} <file>`"
+        ) from exc
+    except Exception:  # noqa: BLE001 - the session start's own resolution refuses it
+        logger.debug("scheduled run: spec of agent %r unresolved", agent, exc_info=True)
+        return ""
+    return _registration_owner(path)
+
+
+def _registration_owner(path: Path) -> str:
+    """The installed app whose registration writes the spec at *path*, or ``""``.
+
+    That is an app whose manifest declares an agent ``<name>`` registered as *path*
+    (:func:`registered_spec_path`), read from where registration reads it, whatever
+    name selected the file. An installed app of that prefix whose manifest cannot be
+    read keeps the claim, so the spawn refuses instead of starting without its rules.
+    Blocking file I/O.
+    """
+    from kiro_crew.apps.bridges import _safe_link_name
+    from kiro_crew.apps.manager_lookup import _declared_agents, installed_app_names
+    from kiro_crew.apps.manager_records import apps_dir
+    from kiro_crew.config.paths import kiro_agents_dir
+
+    if path.suffix != ".json" or path.parent.resolve() != kiro_agents_dir().resolve():
+        return ""
+    for app in installed_app_names():
+        prefix = _safe_link_name(app + "/")
+        if not path.stem.startswith(prefix):
+            continue
+        declared = _declared_agents(apps_dir() / app)
+        if declared is None or path.stem[len(prefix) :] in declared[2]:
+            return app
+    return ""
+
+
+def release_scheduled_run(session_key: str) -> None:
+    """End :func:`bind_scheduled_run`'s binding of *session_key*."""
+    with _KAS_BINDING_LOCK:
+        _SCHEDULED_APPS.pop(session_key, None)
+
+
+def bound_app(session_key: str) -> str:
+    """The app whose own agent *session_key* runs, or ``""`` when it runs none.
+
+    Bound by an app-owned turn (:func:`bind_session_app_agent`) or by a scheduled run
+    (:func:`bind_scheduled_run`).
+    """
+    if not session_key:
+        return ""
+    with _KAS_BINDING_LOCK:
+        bound = _KAS_BINDINGS.get(session_key)
+        return bound[0] if bound else _SCHEDULED_APPS.get(session_key, "")
+
+
 def read_bound_app_spec(
     session_key: str, agent: str, *, at_spawn: bool = False
 ) -> dict[str, Any] | None:

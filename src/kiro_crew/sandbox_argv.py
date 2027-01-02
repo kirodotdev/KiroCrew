@@ -38,6 +38,7 @@ from kiro_crew.sandbox_aliases import (
     _refuse_aliased_masked_leaves,
     _refuse_multilinked_credential_leaves,
 )
+from kiro_crew.sandbox_env_scrub import _sandbox_env_unset_args
 from kiro_crew.sandbox_leaves import (
     _CREW_HIDDEN_DIRS,
     _CREW_HIDDEN_LEAVES,
@@ -50,7 +51,6 @@ from kiro_crew.sandbox_leaves import (
     _RELOCATED_CREW_HIDDEN_LEAVES,
     _crew_home_entries,
 )
-from kiro_crew.sandbox_plan import scrub_prefixes as _agent_scrub_prefixes
 from kiro_crew.sandbox_precreate import _created_documents
 from kiro_crew.sandbox_run_dir import (
     _LAUNCHER_SCRIPT_SUFFIX,
@@ -131,6 +131,8 @@ from kiro_crew.terminal_safe import safe_terminal_line
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping
+
+    from kiro_crew.sandbox_app_layer import AppLayer
 
 # Logged under the sandbox's name, which operator log filters, level settings
 # and the tests' caplog scopes key on.
@@ -307,6 +309,7 @@ def _live_plan_host(
     permission_rule_leaves: tuple[str, ...] | None = None,
     configured_hooks_dirs: tuple[str, ...] | None = None,
     own_app_dirs: tuple[str, ...] = (),
+    app_layer: AppLayer | None = None,
 ) -> sandbox_plan.PlanHost:
     """The production :class:`~kiro_crew.sandbox_plan.PlanHost`: this host, read now.
 
@@ -321,8 +324,18 @@ def _live_plan_host(
     (:func:`namespace_argv` reads it once per launch); ``None`` reads it here.
     *configured_hooks_dirs* is the configured hooks folder the launch made.
     *own_app_dirs* are the installed app folders the spawn may write (``sandbox_app_seal``).
+    *app_layer* is an app agent's (``sandbox_app_layer``): its files are masked like a
+    moved store's file, and its read-only roots and writable folders join the operator's.
     """
     namespace = request.backend == sandbox_plan.BACKEND_NAMESPACE
+    from kiro_crew.sandbox_app_layer import (  # call-time
+        NO_APP_LAYER,
+        app_write_rule,
+        exposures_outside,
+        joint_write_layer,
+    )
+
+    app_layer = NO_APP_LAYER if app_layer is None else app_layer
     home = str(Path.home())
     uid = os.getuid() if namespace else 0
     gid = os.getgid() if namespace else 0
@@ -999,8 +1012,24 @@ def _live_plan_host(
         for e in operator_exceptions
         if not os.path.isabs(e) or _held(e, operator_roots) or not _held(e, app_roots)
     )
-    operator_paths = (*operator_paths, *app_paths)
-    operator_exceptions = (*operator_exceptions, *app_exceptions)
+    # An app agent writes only where its app and the operator both allow (sandbox_app_layer).
+    operator_exceptions, app_exceptions, app_writes, app_windows = joint_write_layer(
+        app_layer,
+        operator_exceptions,
+        app_exceptions,
+        held=_held,
+        operator_allows=app_write_rule(
+            request,
+            app_layer,
+            sandbox_plan.stand_in_roots(uid) if namespace else (),
+            (operator_paths, operator_exceptions),
+            (permission_rule_leaves, configured_hooks_dirs, own_app_dirs),
+        ),
+        app_roots=app_roots,
+        windows=request.extra_private_dirs,
+    )
+    operator_paths = (*operator_paths, *app_paths, *app_layer.readonly_roots())
+    operator_exceptions = (*operator_exceptions, *app_exceptions, *app_writes)
     operator_readonly_probes = _operator_layer_probes(operator_paths, keep_unprobeable=True)
     # The same pins for each operator read-only entry, keyed by the canonical spelling
     # the namespace plan accepts it under: a session's bind moves with its directory,
@@ -1098,10 +1127,13 @@ def _live_plan_host(
         cwd=_plan_cwd(request, host_paths),
         tier_dirs=tier_dirs,
         moved_store_dirs=moved_dirs,
-        moved_store_files=moved_files,
+        moved_store_files=tuple(
+            dict.fromkeys((*moved_files, *(os.path.abspath(p) for p in app_layer.hidden_files)))
+        ),
         moved_store_exposed=moved_carved,
+        app_writable_windows=app_windows,
         cc_files=tuple(_CC_FILES),
-        cc_expose_files=tuple(_CC_EXPOSE_FILES),
+        cc_expose_files=exposures_outside(_CC_EXPOSE_FILES, home, request.extra_hidden_dirs),
         unlink_exempt_dirs=tuple(_UNLINK_EXEMPT_DIRS),
         crew_readonly_targets=(*_CREW_READONLY_TARGETS, *app_readonly),
         # The vault's $HOME spellings come from the tier lists, not the hidden leaves, so
@@ -1159,17 +1191,19 @@ def _live_plan_host(
             else sandbox_plan.denied_socket_patterns(
                 voice_runtime_parents, keep_ssh_agent=request.forward_ssh_auth_sock
             )
+            + app_layer.socket_patterns()
         ),
         sealed_socket_patterns=(
             ()
             if namespace
             else sandbox_plan.credential_agent_socket_patterns(request.forward_ssh_auth_sock)
+            + app_layer.socket_patterns()
         ),
         runtime_dir_durable=(
             _runtime_dir_is_durable(sandbox_plan.user_runtime_root(uid)) if namespace else False
         ),
         session_service_dirs=session_endpoints[0],
-        session_bus_sockets=session_endpoints[1],
+        session_bus_sockets=(*session_endpoints[1], *app_layer.hidden_sockets),
         session_services_kept=keep_session,
         # The launcher's refusals already name the default home's file.
         config_file_display="" if config_file == "~/.kiro/crew/config.json" else config_file,
@@ -1200,6 +1234,7 @@ def _spawn_plan(
     strip_python_env: bool = False,
     forward_ssh_auth_sock: bool = False,
     extra_hidden_dirs: tuple[str, ...] = (),
+    app_layer: AppLayer | None = None,
     seal_hidden_dirs: bool = False,
     extra_hidden_dir_ids: tuple[tuple[str, int, int], ...] = (),
     extra_alias_credential_ids: tuple[tuple[int, int], ...] = (),
@@ -1255,6 +1290,7 @@ def _spawn_plan(
         permission_rule_leaves=permission_rule_leaves,
         configured_hooks_dirs=configured_hooks_dirs,
         own_app_dirs=own_app_dirs,
+        app_layer=app_layer,
     )
     plan = sandbox_plan.plan_confinement(request, host)
     _log_refusals(plan.refusals)
@@ -1286,6 +1322,7 @@ def _build_launcher_script(
     strip_python_env: bool = False,
     forward_ssh_auth_sock: bool = False,
     extra_hidden_dirs: tuple[str, ...] = (),
+    app_layer: AppLayer | None = None,
     seal_hidden_dirs: bool = False,
     extra_hidden_dir_ids: tuple[tuple[str, int, int], ...] = (),
     extra_alias_credential_ids: tuple[tuple[int, int], ...] = (),
@@ -1318,6 +1355,7 @@ def _build_launcher_script(
         strip_python_env=strip_python_env,
         forward_ssh_auth_sock=forward_ssh_auth_sock,
         extra_hidden_dirs=extra_hidden_dirs,
+        app_layer=app_layer,
         seal_hidden_dirs=seal_hidden_dirs,
         extra_hidden_dir_ids=extra_hidden_dir_ids,
         extra_alias_credential_ids=extra_alias_credential_ids,
@@ -1347,6 +1385,7 @@ def _build_seatbelt_profile(
     *,
     forward_ssh_auth_sock: bool = False,
     extra_hidden_dirs: tuple[str, ...] = (),
+    app_layer: AppLayer | None = None,
     extra_visible_dirs: tuple[str, ...] = (),
     extra_private_dirs: tuple[str, ...] = (),
     extra_readonly_windows: tuple[str, ...] = (),
@@ -1372,6 +1411,7 @@ def _build_seatbelt_profile(
             sandbox_level,
             forward_ssh_auth_sock=forward_ssh_auth_sock,
             extra_hidden_dirs=extra_hidden_dirs,
+            app_layer=app_layer,
             extra_visible_dirs=extra_visible_dirs,
             extra_private_dirs=extra_private_dirs,
             extra_readonly_windows=extra_readonly_windows,
@@ -1390,6 +1430,7 @@ def namespace_argv(
     strip_python_env: bool = False,
     forward_ssh_auth_sock: bool = False,
     extra_hidden_dirs: tuple[str, ...] = (),
+    app_layer: AppLayer | None = None,
     seal_hidden_dirs: bool = False,
     extra_hidden_dir_ids: tuple[tuple[str, int, int], ...] = (),
     extra_alias_credential_ids: tuple[tuple[int, int], ...] = (),
@@ -1600,6 +1641,7 @@ def namespace_argv(
         strip_python_env=strip_python_env,
         forward_ssh_auth_sock=forward_ssh_auth_sock,
         extra_hidden_dirs=extra_hidden_dirs + tuple(m.path for m in alias_masks),
+        app_layer=app_layer,
         seal_hidden_dirs=seal_hidden_dirs,
         extra_hidden_dir_ids=extra_hidden_dir_ids,
         extra_alias_credential_ids=extra_alias_credential_ids,
@@ -1699,6 +1741,7 @@ def sandbox_exec_argv(
     strip_python_env: bool = False,
     forward_ssh_auth_sock: bool = False,
     extra_hidden_dirs: tuple[str, ...] = (),
+    app_layer: AppLayer | None = None,
     extra_hidden_dir_ids: tuple[tuple[str, int, int], ...] = (),
     extra_visible_dirs: tuple[str, ...] = (),
     extra_private_dirs: tuple[str, ...] = (),
@@ -1848,6 +1891,7 @@ def sandbox_exec_argv(
         # refuses above rather than arriving here, and what still arrives is the case where a
         # refusal would be disproportionate: a home the install does not use.
         extra_hidden_dirs=extra_hidden_dirs + tuple(m.path for m in alias_masks),
+        app_layer=app_layer,
         extra_visible_dirs=extra_visible_dirs,
         extra_private_dirs=extra_private_dirs,
         extra_readonly_windows=extra_readonly_windows,
@@ -1926,46 +1970,6 @@ def sandbox_exec_argv(
         ],
         path,
     )
-
-
-def _sandbox_env_scrub_keys(
-    sandbox_level: str, strip_python_env: bool, forward_ssh_auth_sock: bool = False
-) -> list[str]:
-    """Names of the live environment keys to scrub for a given sandbox level.
-
-    The single source of the per-level scrub set, shared by
-    :func:`_sandbox_env_unset_args` (which renders it as ``env -u`` flags) and
-    the first-party no-backend carve-out in :func:`wrap_argv` (which hands the
-    keys to :func:`_unset_env_argv` for a trusted-absolute-path ``env`` prefix),
-    so the two paths can never scrub different sets.
-    """
-    prefixes = list(scrub_prefixes_for(_SENSITIVE_ENV_PREFIXES, os.environ))
-    if sandbox_level in ("cc", "strict"):
-        prefixes.extend(_AGENT_DENIED_ENV_KEYS)
-    if strip_python_env:
-        prefixes.extend(_PYTHON_ENV_PREFIXES)
-    # Honour the SSH_AUTH_SOCK forward opt-in on the seatbelt
-    # ``env -u`` path (macOS) exactly as on the Linux launcher. The decision is
-    # passed in (resolved off-loop on the agent path) and defaults False, so a
-    # generic caller keeps the socket in the unset flags.
-    prefixes = _agent_scrub_prefixes(prefixes, forward_ssh_auth_sock)
-    return [key for key in os.environ if any(key.startswith(p) for p in prefixes)]
-
-
-def _sandbox_env_unset_args(
-    sandbox_level: str, strip_python_env: bool, forward_ssh_auth_sock: bool = False
-) -> list[str]:
-    """``env -u`` flags scrubbing sensitive vars for a sandboxed/delegated spawn.
-
-    Shared by ``sandbox_exec_argv`` (seatbelt wrap) and
-    ``_delegate_to_kiro_internal_sandbox`` (macOS mutual-exclusion path) so the
-    env-scrub guarantee is identical whether or not Kiro Crew's own seatbelt is
-    the active isolation layer.
-    """
-    unset_args: list[str] = []
-    for key in _sandbox_env_scrub_keys(sandbox_level, strip_python_env, forward_ssh_auth_sock):
-        unset_args.extend(["-u", key])
-    return unset_args
 
 
 # Absolute paths only: the shim that drops the locators again must not be

@@ -70,6 +70,7 @@ from kiro_crew.agent_sdk.backends import (
     codex_external_sandbox_enabled,
 )
 from kiro_crew.agent_sdk.codex_transcripts import codex_home
+from kiro_crew.apps.agent_home_masks import session_declares_masks
 from kiro_crew.metrics.chat_runtime_share import record_placed, record_refused
 from kiro_crew.runtime_ownership import CHAT_RUNTIME_CAP, RUNTIME_OWNERSHIP, Acquisition
 
@@ -1278,6 +1279,10 @@ async def resolve_chat_share(
         agent_spawns_native_subagents, work_dir, agent, backend
     ):
         refusal = "native_subagents"
+    if not refusal and await asyncio.to_thread(session_declares_masks, session_key or ""):
+        # Its process carries its app's home masks (``agentHomeMasks``): one it joined
+        # would lack them, and one it founded would hide them from sessions joining it.
+        refusal = "app_home_masks"
     if refusal:
         logger.warning(
             "chat-runtime-sharing ineligible reason=%s backend=%s session=%s",

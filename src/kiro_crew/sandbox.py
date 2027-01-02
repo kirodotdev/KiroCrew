@@ -145,6 +145,7 @@ _CARVED_OWNERS: tuple[str, ...] = (
     "kiro_crew.sandbox_workspace",
     "kiro_crew.sandbox_run_dir",
     "kiro_crew.sandbox_session_services",
+    "kiro_crew.sandbox_env_scrub",
     "kiro_crew.sandbox_argv",
     "kiro_crew.sandbox_artifact_sweep",
     "kiro_crew.sandbox_delegation",
@@ -323,8 +324,6 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _pinned_env_bin,
         _plan_cwd,
         _resolve_agent_executable,
-        _sandbox_env_scrub_keys,
-        _sandbox_env_unset_args,
         _spawn_plan,
         _ssh_supports_accept_new,
         _unset_env_argv,
@@ -392,6 +391,10 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         kiro_internal_sandbox_switch,
         sandbox_init_remediation,
         wrapped_by_crew_sandbox,
+    )
+    from kiro_crew.sandbox_env_scrub import (  # noqa: F401
+        _sandbox_env_scrub_keys,
+        _sandbox_env_unset_args,
     )
     from kiro_crew.sandbox_leaves import (  # noqa: F401
         _AUTH_STORE_STAGING_LEAF,
@@ -527,6 +530,8 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         enclosing_sandbox_tier,
         is_docker_container,
         is_wsl,
+        remedy_guidance,
+        remedy_recovery,
         sandbox_exec_failure_reason,
         wsl_distro_name,
     )
@@ -981,8 +986,6 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         held_unsealed_note,
         held_wrap,
         prewarm_backend,
-        remedy_guidance,
-        remedy_recovery,
         reset_backend,
         sealed_since,
         unavailable_kind,

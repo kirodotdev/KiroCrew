@@ -768,6 +768,7 @@ class AcpClient:
         # The folders this spawn handed its wrap as its own (project, scratch).
         self._spawn_write_dirs: tuple[str, ...] = ()  # set by the launch tail
         self._spawn_sandbox_tier = ""  # set by the launch tail
+        self._spawn_app_masked = False  # set by the launch tail
         self._applied_sandbox_tier = ""  # set by the launch tail
         self._ssh_auth_sock_forwarded = False  # set by the launch tail
         self._child_env_names: frozenset[str] = frozenset()  # set by the launch tail

@@ -1,9 +1,10 @@
 """Probe whether the host can build the OS sandbox.
 
 The user-namespace probe (forked or spawned child, its handshake and failure reasons),
-the remedy tokens, WSL / container / Seatbelt detection, and whether this process
-already runs inside a sandbox. One of the owners ``kiro_crew.sandbox`` is carved into:
-every name here stays readable and patchable as ``kiro_crew.sandbox.<name>``.
+the remedy tokens and the guidance and recovery text each one shares, WSL / container /
+Seatbelt detection, and whether this process already runs inside a sandbox. One of the
+owners ``kiro_crew.sandbox`` is carved into: every name here stays readable and
+patchable as ``kiro_crew.sandbox.<name>``.
 """
 
 from __future__ import annotations
@@ -313,6 +314,38 @@ def _linux_remedy_guidance(remedy: str) -> str:
         # PowerShell reserves `<`, so a known name replaces the placeholder.
         text = text.replace("<distribution name>", name).replace(_WSL_NAME_HINT, "")
     return text
+
+
+def remedy_guidance(remedy: str) -> str:
+    """Public: mechanism-specific guidance for a ``REMEDY_*`` token (``""`` if none).
+
+    The stable cross-module entry point for :data:`_LINUX_REMEDY_GUIDANCE`, so
+    diagnostic surfaces (doctor, dashboard) render the one shared remedy text
+    for a mechanism instead of maintaining a drifting copy.
+    """
+    return _linux_remedy_guidance(remedy)
+
+
+def remedy_recovery(remedy: str, transient: bool) -> str:
+    """Public: what happens once the operator fixes the host, for a ``REMEDY_*`` token.
+
+    ``""`` for every token but :data:`REMEDY_USERNS_CAP_ZERO`, whose recovery turns
+    on the cache policy alone: an ENOSPC verdict (``transient``) is never cached, so
+    the next spawn sees a raised cap without a restart, while an EUSERS verdict is
+    cached until the gateway restarts. Shared by the refusal text and doctor so the
+    two state the same rule for the same verdict.
+    """
+    if remedy != REMEDY_USERNS_CAP_ZERO:
+        return ""
+    if transient:
+        return (
+            "This result is not cached: the next spawn checks the host again, so no "
+            "restart is needed once the value is raised. "
+        )
+    return (
+        "This result is cached for the life of the gateway, so restart the gateway "
+        "after raising the value. "
+    )
 
 
 #: The kernel's per-user-namespace cap, as this process's own user namespace sees it.
