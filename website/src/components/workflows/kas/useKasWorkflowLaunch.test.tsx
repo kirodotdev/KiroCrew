@@ -110,6 +110,96 @@ describe('useKasWorkflowLaunch', () => {
     expect(result.current.notSaved).toBe(false)
   })
 
+  it('still says so after the menu that made the pick was closed and opened again', async () => {
+    // Given: a pick the gateway could not save, made in a menu that then closed
+    readCapabilities.mockResolvedValue(capabilities('delegate-all'))
+    writeLaunch.mockResolvedValueOnce({ ok: true, workflow_launch: { value: 'delegate-all', options: OPTIONS }, not_saved: true })
+    const first = renderHook(() => useKasWorkflowLaunch('chat-1'), { wrapper })
+    await waitFor(() => expect(first.result.current.setting?.value).toBe('delegate-all'))
+    act(() => { first.result.current.choose('delegate-all') })
+    await waitFor(() => expect(first.result.current.notSaved).toBe(true))
+    first.unmount()
+
+    // When: the menu opens again, for this chat and for another
+    const again = renderHook(() => useKasWorkflowLaunch('chat-1'), { wrapper })
+    const other = renderHook(() => useKasWorkflowLaunch('chat-2'), { wrapper })
+
+    // Then: this chat's row still says new chats will not start on it
+    expect(again.result.current.notSaved).toBe(true)
+    expect(other.result.current.notSaved).toBe(false)
+  })
+
+  it('says nothing of the unsaved pick while the next one is on its way, nor once another chat saved one', async () => {
+    // Given: a pick the gateway could not save
+    readCapabilities.mockResolvedValue(capabilities('delegate-all'))
+    writeLaunch.mockResolvedValueOnce({ ok: true, workflow_launch: { value: 'delegate-all', options: OPTIONS }, not_saved: true })
+    const { result } = renderHook(() => useKasWorkflowLaunch('chat-1'), { wrapper })
+    await waitFor(() => expect(result.current.setting?.value).toBe('delegate-all'))
+    act(() => { result.current.choose('delegate-all') })
+    await waitFor(() => expect(result.current.notSaved).toBe(true))
+
+    // When: the person picks another value, which the gateway has not answered
+    let refuse: (reason: Error) => void = () => {}
+    writeLaunch.mockReturnValueOnce(new Promise((_, reject) => { refuse = reject }))
+    act(() => { result.current.choose('large-tasks') })
+
+    // Then: the row names that value, so it does not say that it was not saved
+    await waitFor(() => expect(result.current).toMatchObject({ pending: true, shownValue: 'large-tasks', notSaved: false }))
+    await act(async () => { refuse(new Error('refused')) })
+    await waitFor(() => expect(result.current.notSaved).toBe(true))
+
+    // When: another chat's pick is saved
+    writeLaunch.mockResolvedValueOnce({ ok: true, workflow_launch: { value: 'delegate-all', options: OPTIONS } })
+    const other = renderHook(() => useKasWorkflowLaunch('chat-2'), { wrapper })
+    act(() => { other.result.current.choose('delegate-all') })
+
+    // Then: new chats start on a saved value again
+    await waitFor(() => expect(result.current.notSaved).toBe(false))
+  })
+
+  it('still says so after a later pick the agent refused', async () => {
+    // Given: a pick the gateway could not save
+    readCapabilities.mockResolvedValue(capabilities('delegate-all'))
+    writeLaunch.mockResolvedValueOnce({ ok: true, workflow_launch: { value: 'delegate-all', options: OPTIONS }, not_saved: true })
+    const { result } = renderHook(() => useKasWorkflowLaunch('chat-1'), { wrapper })
+    await waitFor(() => expect(result.current.setting?.value).toBe('delegate-all'))
+    act(() => { result.current.choose('delegate-all') })
+    await waitFor(() => expect(result.current.notSaved).toBe(true))
+
+    // When: the next pick is refused, so the chat keeps the first one
+    writeLaunch.mockRejectedValueOnce(new Error('refused'))
+    act(() => { result.current.choose('large-tasks') })
+    await waitFor(() => expect(result.current.errorMessage).not.toBeNull())
+
+    // Then: new chats still do not start on the value this chat keeps
+    expect(result.current.notSaved).toBe(true)
+  })
+
+  it('shows a refusal that came after the menu closed when it opens again, and that once', async () => {
+    // Given: a pick whose menu closes while the agent has not answered
+    readCapabilities.mockResolvedValue(capabilities('when-asked'))
+    let refuse: (reason: Error) => void = () => {}
+    writeLaunch.mockReturnValueOnce(new Promise((_, reject) => { refuse = reject }))
+    const first = renderHook(() => useKasWorkflowLaunch('chat-1'), { wrapper })
+    await waitFor(() => expect(first.result.current.setting?.value).toBe('when-asked'))
+    act(() => { first.result.current.choose('large-tasks') })
+    await waitFor(() => expect(first.result.current.pending).toBe(true))
+    first.unmount()
+
+    // When: the menu opens again before the answer, which then is a refusal
+    const second = renderHook(() => useKasWorkflowLaunch('chat-1'), { wrapper })
+    expect(second.result.current).toMatchObject({ pending: true, shownValue: 'large-tasks', errorMessage: null })
+    second.unmount()
+    await act(async () => { refuse(new Error('the agent did not answer')) })
+    const third = renderHook(() => useKasWorkflowLaunch('chat-1'), { wrapper })
+
+    // Then: the row says so and shows the chat's own value, and the next menu does not repeat it
+    expect(third.result.current).toMatchObject({ pending: false, shownValue: 'when-asked' })
+    expect(third.result.current.errorMessage).toContain('the agent did not answer')
+    third.unmount()
+    expect(renderHook(() => useKasWorkflowLaunch('chat-1'), { wrapper }).result.current.errorMessage).toBeNull()
+  })
+
   it.each([
     ['a saved pick makes another chat with no session read its value again', false],
     ['a pick that could not be saved for new chats makes a chat on the same session read its value again', true],

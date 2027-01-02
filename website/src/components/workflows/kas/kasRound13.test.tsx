@@ -78,7 +78,7 @@ describe('parent chat — a step note row', () => {
     expect(parseKasEventMarker(note())).toMatchObject({ type: 'note', workflowId: 'wf-9', nodeId: 'review' })
   })
 
-  it('is one line with no avatar: the step, its agent, the first line of the note, and it opens the step', async () => {
+  it('is one line with no avatar: the step, its agent, the first line of the note, and its button opens the step', async () => {
     // Given: a waiting step's two-line note, in chat-1
     kasOn()
     vi.spyOn(api, 'kasState').mockResolvedValue({ runs: [], approvals: [], questions: [], revision: 1 })
@@ -88,9 +88,9 @@ describe('parent chat — a step note row', () => {
     const store = createTestStore()
     store.dispatch(setActiveSlot('chat-1'))
     renderWithProviders(<KasEventMarkerRow marker={marker} />, { store })
-    // When: the row draws, and the person clicks it
-    const row = await screen.findByRole('button')
-    expect(row).toHaveAttribute('data-testid', 'kas-event-marker')
+    // When: the row draws, and the person clicks its button
+    const open = await screen.findByRole('button', { name: 'Open Review in the Workflows panel' })
+    const row = screen.getByTestId('kas-event-marker')
     // Then: one row naming the step and agent with the note's first line only, the pill, no avatar or card
     expect(within(row).queryByTestId('session-seed-sender-avatar')).toBeNull()
     expect(within(row).queryByTestId('session-message-card')).toBeNull()
@@ -100,8 +100,7 @@ describe('parent chat — a step note row', () => {
     expect(within(row).getByTestId('kas-note-body')).not.toHaveTextContent('stays empty')
     expect(within(row).getByTestId('kas-note-body').className).toMatch(/\btruncate\b/)
     expect(within(row).getByTestId('kas-note-needs-you')).toBeInTheDocument()
-    expect(row).toHaveAttribute('title', '**Pick** red or blue?\nThe file stays empty until you answer.')
-    fireEvent.click(row)
+    fireEvent.click(open)
     expect(getKasSelection('chat-1')).toEqual({ workflowId: 'wf-9', nodeId: 'review' })
     expect(store.getState().chat.activityTab).toBe('workflows')
     expect(store.getState().chat.activityOpen).toBe(true)
@@ -110,7 +109,7 @@ describe('parent chat — a step note row', () => {
   it.each([
     ["in a pane, whose side panel shows the main chat's workflows", { engine: 'kas' as const, backend: 'kas' }, true],
     ['with Kiro Workflows off, when the tab shows no run', { engine: 'crew' as const, backend: 'kas', kas_backend: true }, false],
-  ])('is plain text %s', async (_where, engine, pane) => {
+  ])('offers no way to the step %s', async (_where, engine, pane) => {
     // Given: a note with its run and step ids
     vi.spyOn(api, 'workflowEngine').mockResolvedValue(engine)
     vi.spyOn(api, 'kasState').mockResolvedValue({ runs: [], approvals: [], questions: [], revision: 1 })
@@ -121,11 +120,34 @@ describe('parent chat — a step note row', () => {
     // When: it draws and the engine probe has answered
     const { queryClient, store } = renderWithProviders(pane ? <SlotProvider slotId="chat-1">{row}</SlotProvider> : row)
     await waitFor(() => expect(queryClient.getQueryData(KAS_ENGINE_KEY)).toEqual(engine))
-    // Then: it still says which step wrote what, and a click opens nothing
-    expect(screen.queryByRole('button')).toBeNull()
+    // Then: it still says which step wrote what, its one button unfolds the note, and a click opens nothing
+    expect(screen.getAllByRole('button')).toEqual([screen.getByTestId('kas-note-toggle')])
     expect(screen.getByTestId('kas-note-step')).toHaveTextContent('Review')
-    fireEvent.click(screen.getByTestId('kas-event-marker'))
+    fireEvent.click(screen.getByTestId('kas-note-toggle'))
     expect(store.getState().chat.activityTab).not.toBe('workflows')
+  })
+
+  it('unfolds the whole note under its line on a click, and folds it again', () => {
+    // Given: a two-line note from a step, in chat-1
+    const marker = parseKasEventMarker(note({ severity: 'info', message: '**Pick** red or blue?\nThe file stays empty until you answer.' }))
+    if (!marker) throw new Error('no marker')
+    renderWithProviders(
+      <SlotProvider slotId="chat-1">
+        <KasEventMarkerRow marker={marker} />
+      </SlotProvider>,
+    )
+    const toggle = screen.getByTestId('kas-note-toggle')
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByTestId('kas-note-full')).toBeNull()
+    // When: the person clicks the line
+    fireEvent.click(toggle)
+    // Then: the whole note shows under it, without opening the step
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByTestId('kas-note-full')).toHaveTextContent('The file stays empty until you answer.')
+    expect(getKasSelection('chat-1')).toBeNull()
+    // and a second click folds it
+    fireEvent.click(toggle)
+    expect(screen.queryByTestId('kas-note-full')).toBeNull()
   })
 
   it("shows a green check once the step completed, from the run's live state", async () => {
@@ -181,17 +203,89 @@ describe('parent chat — a step note row', () => {
     expect(within(row).queryByTestId('kas-note-needs-you')).toBeNull()
   })
 
-  it('an info note has no pill, and a note without ids names the step as plain text', () => {
+  it('an info note has no pill, and a note without ids has no button that opens a step', () => {
     const marker = parseKasEventMarker(note({ severity: 'info', workflowId: undefined, nodeId: undefined }))
     if (!marker) throw new Error('no marker')
     renderWithProviders(<KasEventMarkerRow marker={marker} />)
     expect(screen.queryByTestId('kas-note-needs-you')).toBeNull()
-    expect(screen.queryByRole('button')).toBeNull()
+    expect(screen.queryByTestId('kas-note-open')).toBeNull()
     expect(screen.getByTestId('kas-note-step')).toHaveTextContent('Review')
   })
 })
 
-// ── 3. The sidebar row's KAS status, out of SessionRow.tsx. ──
+// ── 3. A run's end in the parent chat: one line with the run's end status, and it opens the run. ──
+describe("parent chat — a run's end row", () => {
+  const outcome = (status: string, workflowId: string | null = 'wf-9') =>
+    ({ role: 'notice', content: '', cls: '', meta: { kas_event: { type: 'outcome', name: 'build-run-13', status, durationSecs: 277, workflowId } } }) as unknown as ChatMessage
+
+  /** The engine's answer and empty reads, for a chat whose run has ended. */
+  const engine = (answer: Awaited<ReturnType<typeof api.workflowEngine>>) => {
+    vi.spyOn(api, 'workflowEngine').mockResolvedValue(answer)
+    vi.spyOn(api, 'kasState').mockResolvedValue({ runs: [], approvals: [], questions: [], revision: 1 })
+    vi.spyOn(api, 'kasChatRuns').mockResolvedValue({ runs: [] })
+  }
+
+  it('draws a green check for a completed run and opens the run on a click', async () => {
+    // Given: a completed run's end row in chat-1, the chat on screen
+    engine({ engine: 'kas', backend: 'kas', kas_workflows: true, kas_backend: true })
+    const marker = parseKasEventMarker(outcome('completed'))
+    if (!marker) throw new Error('no marker')
+    const store = createTestStore()
+    store.dispatch(setActiveSlot('chat-1'))
+    renderWithProviders(<KasEventMarkerRow marker={marker} />, { store })
+    // When: the person clicks the row
+    const row = await screen.findByRole('button', { name: /Workflow build-run-13 completed in 4m 37s\.$/ })
+    expect(row).toHaveAttribute('data-testid', 'kas-event-marker')
+    expect(row.querySelector('[data-glyph]')).toHaveAttribute('data-glyph', 'completed')
+    fireEvent.click(row)
+    // Then: the side panel opens on the Workflows tab with that run selected
+    expect(getKasSelection('chat-1')).toEqual({ workflowId: 'wf-9' })
+    expect(store.getState().chat.activityTab).toBe('workflows')
+    expect(store.getState().chat.activityOpen).toBe(true)
+  })
+
+  it("draws a failed run's red cross, and no button for a row that names no run", async () => {
+    // Given: a failed run's row, and a stopped run's row with no run id
+    engine({ engine: 'kas', backend: 'kas', kas_workflows: true, kas_backend: true })
+    const failed = parseKasEventMarker(outcome('failed'))
+    const stopped = parseKasEventMarker(outcome('aborted', null))
+    if (!failed || !stopped) throw new Error('no marker')
+    // When: both draw
+    renderWithProviders(
+      <>
+        <KasEventMarkerRow marker={failed} />
+        <KasEventMarkerRow marker={stopped} />
+      </>,
+    )
+    // Then: the failed row has the failed glyph and opens its run, the stopped one has the stopped glyph and is text
+    const open = await screen.findByRole('button')
+    const [failedRow, stoppedRow] = screen.getAllByTestId('kas-event-marker')
+    expect(open).toBe(failedRow)
+    expect(failedRow.querySelector('[data-glyph]')).toHaveAttribute('data-glyph', 'failed')
+    expect(stoppedRow.querySelector('[data-glyph]')).toHaveAttribute('data-glyph', 'stopped')
+  })
+
+  it.each([
+    ["in a pane, whose side panel shows the main chat's workflows", { engine: 'kas' as const, backend: 'kas', kas_workflows: true, kas_backend: true }, true],
+    ['with Kiro Workflows off, when the tab shows no finished run', { engine: 'crew' as const, backend: 'kas', kas_backend: true }, false],
+  ])('is plain text %s', async (_where, answer, pane) => {
+    // Given: a completed run's end row
+    engine(answer)
+    const marker = parseKasEventMarker(outcome('completed'))
+    if (!marker) throw new Error('no marker')
+    const row = <KasEventMarkerRow marker={marker} />
+    // When: it draws and the engine probe has answered
+    const { queryClient, store } = renderWithProviders(pane ? <SlotProvider slotId="chat-1">{row}</SlotProvider> : row)
+    await waitFor(() => expect(queryClient.getQueryData(KAS_ENGINE_KEY)).toEqual(answer))
+    // Then: the outcome reads in full, with no button and nothing a click opens
+    expect(screen.getByTestId('kas-event-marker')).toHaveTextContent('Workflow build-run-13 completed in 4m 37s.')
+    expect(screen.queryByRole('button')).toBeNull()
+    fireEvent.click(screen.getByTestId('kas-event-marker'))
+    expect(store.getState().chat.activityTab).not.toBe('workflows')
+  })
+})
+
+// ── 4. The sidebar row's KAS status, out of SessionRow.tsx. ──
 describe('sidebar row — the KAS status', () => {
   const crew = { count: 1, name: 'crew run', phase: 'running' }
   const kas = { count: 2, name: 'triage', phase: 'Review', attention: true, attentionCount: 1 }

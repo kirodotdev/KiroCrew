@@ -8,6 +8,7 @@ import { createComposerDraftStore, type ComposerDraftStore, useComposerDraft } f
 import { mergeIntoDraft, mergeReplyIntoDraft, chatPageShouldConsumeHandoff, setDraft } from '../../../utils/chatDrafts'
 import { focusComposer, requestComposerExpand } from '../composerFocus'
 import { deliverCrewWindowTranscript } from '../crew-window/crewWindowStore'
+import { deliverKasStepTranscript } from '../../../components/workflows/kas/kasStepDrafts'
 import { hasUrlToken } from '../../../lib/urlToken'
 
 /**
@@ -280,6 +281,8 @@ export function useComposerVoiceHost({
     // nothing ever shows.
     const crewDraftKey = deliverCrewWindowTranscript(target, append)
     if (crewDraftKey) return crewDraftKey
+    // Nor is a workflow step's: its text goes to that step's own draft.
+    if (deliverKasStepTranscript(target, append)) return
     const next = append(drafts.current[target] ?? '')
     setDraft(drafts.current, target, next)
     // Mid-switch guard: if the composer still belongs to `target` (activeSlot

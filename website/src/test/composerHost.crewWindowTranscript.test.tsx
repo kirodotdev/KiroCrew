@@ -13,6 +13,7 @@ import { createTestStore } from './helpers'
 import { useComposerVoiceHost } from '../pages/chat/page/composerHost'
 import { readCrewDraft, writeCrewDraft } from '../pages/chat/crew-window/crewWindowStore'
 import { crewWindowSlot } from '../pages/chat/crew-window/crewWindowRenderers'
+import { kasStepComposerSlot, resetKasStepDrafts, useKasStepDraft, writeKasStepDraft } from '../components/workflows/kas/kasStepDrafts'
 
 const target = { instanceId: 'devbox', key: 'chat-7' }
 const append = (text: string) => (base: string) => (base ? base + ' ' + text : text)
@@ -42,6 +43,20 @@ describe('useComposerVoiceHost off-screen delivery', () => {
     expect(h.drafts.current).toEqual({})
     expect(h.saveDrafts).not.toHaveBeenCalled()
     expect(h.inputRef.current).toBe('')
+  })
+
+  it("lands a left workflow step's transcript after the text in that step's own box", () => {
+    // Given: a reply half typed to a step, whose box was left while its dictation was transcribed
+    resetKasStepDrafts()
+    const step = kasStepComposerSlot('wf-1', 'loop/iter-1/review')
+    writeKasStepDraft(step, 'typed first')
+    const h = renderHost()
+    // When: the transcript arrives
+    h.deliver(step, append('then spoken'))
+    // Then: the step's box holds both, and no chat draft is written
+    expect(renderHook(() => useKasStepDraft(step)).result.current.text).toBe('typed first then spoken')
+    expect(h.drafts.current).toEqual({})
+    expect(h.saveDrafts).not.toHaveBeenCalled()
   })
 
   it('keeps a local slot\'s transcript in the local draft', () => {

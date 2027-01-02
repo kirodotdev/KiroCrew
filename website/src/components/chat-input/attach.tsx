@@ -15,11 +15,12 @@ import type { useComposerPickers } from '../../chat-core/composer/pickers'
 import type { ChatInputProps } from './props'
 import { IS_MAC, shortcutPlatform } from '../../hooks/useKeyboardShortcuts'
 import { chordMatchesEvent, shortcutEntry } from '../../lib/shortcutRegistry'
+import { KasWorkflowLaunchRow } from './KasWorkflowLaunchRow'
 
 /* The attach control at the head of the bottom row: the "+" drop-up (upload,
-   screenshot, sketch, collapse, and the `/` `@` `$` shortcuts) on a pointer
-   device and on a touch host that is not collapsible, a bare file-input label
-   on the collapsible touch host. It stays itself while uploads run: each
+   screenshot, sketch, collapse, the chat's Use workflows row, and the `/` `@`
+   `$` shortcuts), on a pointer device and on a touch host alike. It stays
+   itself while uploads run: each
    upload in flight is a tile of its own in the attachment tray
    (UploadingStrip), with its own status and cancel, so "+" and its menu stay
    usable. */
@@ -175,7 +176,7 @@ export function isUploadFileChord(e: React.KeyboardEvent, ime: { isComposing: (e
 export const PLUS_MENU_MORE_BELOW_MASK =
   '[mask-image:linear-gradient(to_bottom,black_calc(100%-48px),color-mix(in_srgb,black_35%,transparent))] [-webkit-mask-image:linear-gradient(to_bottom,black_calc(100%-48px),color-mix(in_srgb,black_35%,transparent))]'
 
-export function AttachMenu({ plus, onUploadFiles, uploading = false, openPicker, isMac, touchInput, onScreenshot, collapseMenuRow, typedCommandMenus, onFileSelect, optimizeRow = null, appActionRows = null, stashMenuRows }: {
+export function AttachMenu({ plus, onUploadFiles, uploading = false, openPicker, isMac, touchInput, onScreenshot, collapseMenuRow, typedCommandMenus, onFileSelect, optimizeRow = null, appActionRows = null, stashMenuRows, workflowLaunchSlot = null }: {
   /** App composer actions (`composerActions.tsx`), a group of their own after
    *  the host's shortcuts so an app's row never sits among the host's. */
   appActionRows?: ReactNode
@@ -200,6 +201,9 @@ export function AttachMenu({ plus, onUploadFiles, uploading = false, openPicker,
   onFileSelect: ChatInputProps['onFileSelect']
   /** The prompt-stash rows the "+" menu hosts (null when the stash is off). */
   stashMenuRows?: ReactNode
+  /** The chat whose Use workflows row the "+" menu hosts, or null for a host with
+   *  no chat of this gateway, e.g. one whose chat runs on a connected gateway. */
+  workflowLaunchSlot?: string | null
 }) {
   const paneOnline = usePaneOnline()
   const { plusOpen, setPlusOpen, setSketchOpen, plusWrapRef, plusBtnRef, plusMenuRef, plusRect, togglePlus, openTrigger } = plus
@@ -311,6 +315,7 @@ export function AttachMenu({ plus, onUploadFiles, uploading = false, openPicker,
                   {collapseMenuRow}
                   {optimizeRow}
                 </div>
+                <KasWorkflowLaunchRow slot={workflowLaunchSlot} />
                 {/* In-input trigger shortcuts: clicking inserts the sigil
                  *  and opens the matching picker (same as typing /, @, $). */}
                 <div className="mt-2 pt-2 border-t border-border flex flex-col gap-0.5">
