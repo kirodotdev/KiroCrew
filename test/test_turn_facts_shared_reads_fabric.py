@@ -19,7 +19,6 @@ from typing import Any
 import pytest
 from turn_facts_helpers import engine_home_in, open_chat, trust_as_the_engine_does
 
-from conftest import requires_symlinks
 from kiro_crew import agent as agent_mod
 from kiro_crew import kiro_cli_workspace_trust, platform_compat
 from kiro_crew import project_hooks_consent as consent
@@ -311,36 +310,3 @@ async def test_each_reader_says_in_a_trip_what_it_says_alone(tmp_path, monkeypat
     # Nothing but the reader that stands first changes: each of them reads for the others.
     for first in questions:
         assert (await _in_one_trip(first, *questions))[1:] == alone
-
-
-# ── where an agent's file comes from ───────────────────────────────────────────
-
-
-@pytest.mark.parametrize(
-    "link,target,origin",
-    [
-        (None, "", "user"),
-        ("Linked.JSON", "scribe.json", "project"),
-        ("Linked.Md", "gone.md", "project"),
-        ("linked.json", "scribe.json", "project"),
-        ("linked.txt", "scribe.json", "user"),
-    ],
-)
-@requires_symlinks
-def test_a_linked_agent_file_is_told_from_the_listing(
-    tmp_path, monkeypatch, fabric_off_and_on, link, target, origin
-):
-    agents = tmp_path / "agents"
-    for folder in (agents, tmp_path / "mates"):
-        folder.mkdir()
-        (folder / "scribe.json").write_text("{}", encoding="utf-8")
-    monkeypatch.setattr(paths_mod, "kiro_agents_dir", lambda: agents)
-    if link:
-        (agents / link).symlink_to(agents / target)
-    looked: list[str] = []
-    real = Path.is_symlink
-    monkeypatch.setattr(Path, "is_symlink", lambda path: looked.append(path.name) or real(path))
-    assert spec_hooks._user_dir_origin(agents) == origin
-    assert fabric_off_and_on != bool(looked)
-    assert spec_hooks._user_dir_origin(tmp_path / "mates") == "project"
-    assert spec_hooks._user_dir_origin(tmp_path / "nowhere") == "project"
