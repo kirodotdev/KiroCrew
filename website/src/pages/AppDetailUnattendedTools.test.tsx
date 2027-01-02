@@ -20,7 +20,7 @@ const wrap = (children: ReactNode) => <MemoryRouter>{children}</MemoryRouter>
 const APP = { label: 'Ledger Lens', enabled: true }
 const CHATS = 'turns.unattended:fs_read'
 const BOTS = 'turns.unattended.bots:fs_read'
-const RUNS = "Runs without asking in its Bots' work"
+const RUNS = 'Runs without asking in work it gives its own Bots'
 
 describe('AppDetailUnattendedTools', () => {
   it('renders nothing for an App with no approved unattended tool', () => {
