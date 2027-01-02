@@ -8,7 +8,7 @@
  * card is simply gone. Every step runs on a timer of the page's own length, so the row is
  * right whether or not anything is drawn.
  */
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { DecisionCard } from '../../api/decisionCards'
 import { holdFor } from './constants'
 
@@ -21,6 +21,8 @@ export interface Leaving {
   /** The answer sent, as the card named it, and the Bot it went to. */
   answerId: string
   label: string
+  /** What the answer covers, said in place of where it went. */
+  receipt?: ReactNode
   bot: string
   stage: LeaveStage
 }
@@ -70,12 +72,12 @@ export function useLeaving({ reduced, hold, onFly, onLand }: LeavingOptions) {
     timers.current.set(id, setTimeout(() => { latest.current.onLand?.(l); remove(id) }, ms))
   }, [remove])
 
-  const start = useCallback((l: Omit<Leaving, 'stage'>) => {
+  const start = useCallback((l: Omit<Leaving, 'stage'>, own = hold) => {
     const id = l.card.card_id
     clear(id)
     setLeaving(ls => [...ls.filter(x => x.card.card_id !== id), { ...l, stage: 'done' }])
     latest.current.leaving = [...latest.current.leaving.filter(x => x.card.card_id !== id), { ...l, stage: 'done' }]
-    timers.current.set(id, setTimeout(() => fly(id), holdFor(hold)))
+    timers.current.set(id, setTimeout(() => fly(id), holdFor(own)))
   }, [fly, hold])
 
   useEffect(() => {

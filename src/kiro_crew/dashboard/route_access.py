@@ -153,6 +153,11 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/agent-decision/{card_id}/withdraw"): RouteAccess(
         "decision_cards.withdraw", UNSTABLE
     ),
+    # The tray's command cards: a Bot's picture for its own command, and the owner's read of it.
+    ("POST", "/api/agent-decision/command-picture"): RouteAccess(
+        "decision_cards.command_picture", UNSTABLE
+    ),
+    ("GET", "/api/command-cards/{slot}/face"): RouteAccess("decision_cards.face.read", UNSTABLE),
     ("POST", "/api/agent-decision/list"): RouteAccess("decision_cards.list_own", UNSTABLE),
     # A pod's own gateway process on this gateway's unix socket, while the
     # pod_host_sign_in preview is on (handlers/pod_host_sign_in.py).
@@ -313,6 +318,11 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Owner only, writes from the gateway's own machine only (handlers/bot_channels.py):
     # a Bot's chat app connections, behind the channel_servers preview.
     ("GET", "/api/members/{slug}/channels"): RouteAccess("members.channels.read", UNSTABLE),
+    # Owner dashboard only, as the read above (handlers/bot_channel_list.py): the
+    # public Slack channels a Bot's own Slack connection is in, from its server.
+    ("GET", "/api/members/{slug}/channels/slack/joined"): RouteAccess(
+        "members.channels.read", UNSTABLE
+    ),
     ("POST", "/api/members/{slug}/channels/restart"): RouteAccess(
         "members.channels.write", UNSTABLE
     ),
@@ -534,6 +544,19 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ),
     ("POST", "/v1/crew/owner/questions/{question_id}/answer"): RouteAccess(
         "crew_api.questions.answer", PREVIEW
+    ),
+    # Owner gate, then the machine owner alone (crew_api_decision_cards): the cards the
+    # owner's Bots ask with, and the owner's answer to one, sent as POST /api/chat sends it.
+    # Contract test: test_crew_api_decision_cards.py.
+    ("GET", "/v1/crew/owner/decision-cards"): RouteAccess("crew_api.decision_cards.list", PREVIEW),
+    ("GET", "/v1/crew/owner/decision-cards/{card_id}"): RouteAccess(
+        "crew_api.decision_cards.read", PREVIEW
+    ),
+    ("GET", "/v1/crew/owner/decision-cards/{card_id}/pictures/{name}"): RouteAccess(
+        "crew_api.decision_cards.picture", PREVIEW
+    ),
+    ("POST", "/v1/crew/owner/decision-cards/{card_id}/answer"): RouteAccess(
+        "crew_api.decision_cards.answer", PREVIEW
     ),
     # Owner gate, then the machine owner alone (crew_api_owner_settings): a closed list of
     # gateway-wide settings, checked and saved as PATCH /api/config/kirocrew does.
@@ -1260,6 +1283,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/notifications/inbox/dismiss"): RouteAccess(
         "notifications.inbox.dismiss", UNSTABLE
     ),
+    # Mutes the kind of the note it names, as the channel settings do: the owner or a
+    # teammate. A note that asks for an answer is refused.
+    ("POST", "/api/notifications/mute"): RouteAccess("notifications.mute", UNSTABLE),
     # A Bot's note (messaging_api/notifications.py): the owner gate admits the owner or
     # an admitted teammate and refuses app tokens, internal callers and other dashboard
     # sessions. A relayed pane is also refused for the answer and Undo.

@@ -683,6 +683,7 @@ def resolve_worker_spec(
     *,
     refuse_tool_limits: bool = False,
     refuse_spec_policy: bool = False,
+    spec_policy_backend: str = "",
     mcp_tool_limits_carried: bool = False,
     native_tool_limits_carried: bool = False,
     conducting: bool = False,
@@ -702,7 +703,9 @@ def resolve_worker_spec(
     *native_tool_limits_carried*.
     With *refuse_spec_policy* (a host that applies none of ``hooks``, ``permissions``
     and ``toolsSettings``), a file that sets any refuses with
-    :class:`~kiro_crew.mate_spec_policy.SpecPolicyUncarried` naming them.
+    :class:`~kiro_crew.mate_spec_policy.SpecPolicyUncarried` naming them, less
+    what the base holds and *spec_policy_backend* runs
+    (``mate_spec_policy.unheld_policy``); ``""`` exempts nothing.
     With *conducting* (the session is one of the Bot's conducting workers, decided
     by :func:`worker_session_spec`), the conducting kit
     (:func:`kiro_crew.mate_worker_conducts.conducting_worker_kit`) is layered on
@@ -777,9 +780,9 @@ def resolve_worker_spec(
 
         raise CapabilityStartupError("capability_tool_limits_unsupported")
     if refuse_spec_policy:
-        from kiro_crew.mate_spec_policy import policy_of, uncarried
+        from kiro_crew.mate_spec_policy import uncarried, unheld_policy
 
-        carried = policy_of(mate_spec)
+        carried = unheld_policy(mate_spec, base, spec_policy_backend)
         if carried:
             raise uncarried(sorted(carried), "this backend does not apply them; run the Bot on kas")
     _use_registered_app_launch_lines(base, mate_spec)
@@ -1123,6 +1126,7 @@ def worker_session_spec(
     *,
     refuse_tool_limits: bool = False,
     refuse_spec_policy: bool = False,
+    spec_policy_backend: str = "",
     mcp_tool_limits_carried: bool = False,
     native_tool_limits_carried: bool = False,
     mounted: bool | None = None,
@@ -1197,7 +1201,7 @@ def worker_session_spec(
             and is_own_worker_execution(execution)
             and is_thread_born_crewmate_worker(session_key)
         )
-    kit: dict[str, bool] = {"conducting": True} if conducts else {}
+    kit: dict[str, Any] = {"conducting": True} if conducts else {}
     if app_turn:
         kit["app_turn"] = True
     if refuse_tool_limits or refuse_spec_policy:
@@ -1206,6 +1210,7 @@ def worker_session_spec(
             member_id,
             refuse_tool_limits=refuse_tool_limits,
             refuse_spec_policy=refuse_spec_policy,
+            spec_policy_backend=spec_policy_backend,
             mcp_tool_limits_carried=mcp_tool_limits_carried,
             native_tool_limits_carried=native_tool_limits_carried,
             **kit,
@@ -1412,9 +1417,9 @@ def kas_only_worker_fields(member_id: str, backend: str) -> tuple[str, ...]:
 
     The fields :func:`resolve_worker_spec` refuses on *backend*: ``tool limits``
     (:func:`tool_limits_of`, outside ``ACP_BACKENDS_MATE_WORKER_TOOL_LIMITS``) and
-    each of ``hooks``, ``permissions`` and ``toolsSettings`` the file sets
-    (``mate_spec_policy.policy_of``) where ``applies_spec_policy`` is false. One
-    read of the file. Blocking.
+    each of ``hooks``, ``permissions`` and ``toolsSettings`` the file adds to the
+    worker base (``mate_spec_policy.unheld_policy``) where ``applies_spec_policy``
+    is false. One read of the file, and of the base when that is judged. Blocking.
     """
     return kas_only_worker_detail(member_id, backend)[0]
 
@@ -1434,10 +1439,11 @@ def kas_only_worker_detail(
     entry the tool-limit rule counts, then each hook event, ``permissions`` key and
     ``toolsSettings`` tool, so the bell can say which to change. Blocking.
     """
+    from kiro_crew import mate_worker_kit
     from kiro_crew.acp_backends import ACP_BACKENDS_MATE_WORKER_TOOL_LIMITS
     from kiro_crew.agent_sdk import agent_specs
     from kiro_crew.config import paths as paths_mod
-    from kiro_crew.mate_spec_policy import applies_spec_policy, policy_of
+    from kiro_crew.mate_spec_policy import applies_spec_policy, unheld_policy
 
     name = mate_file_for_member(member_id) if member_id else ""
     if not name:
@@ -1477,7 +1483,7 @@ def kas_only_worker_detail(
     if uncarried:
         fields.append("tool limits")
     if not applies_spec_policy(backend):
-        policy = policy_of(spec)
+        policy = unheld_policy(spec, mate_worker_kit._worker_base_or_none(), backend)
         fields.extend(sorted(policy))
         for field in sorted(policy):
             value = policy[field]

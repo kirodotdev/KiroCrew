@@ -1781,7 +1781,10 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     # reintroduce a denied variable. forward_ssh_auth_sock is the verdict the wrap
     # applied, handed back above.
     before_scrub = frozenset(env)
-    env = tools.scrub_agent_subprocess_env(env, forward_ssh_auth_sock=forward_ssh_auth_sock)
+    # Off-loop: in a Coder workspace the scrub reads the owner's consent file.
+    env = await host._to_thread_guarding_sandbox(
+        tools.scrub_agent_subprocess_env, env, forward_ssh_auth_sock=forward_ssh_auth_sock
+    )
     scrubbed = len(before_scrub - frozenset(env))
     if had_ssh_auth_sock and not forward_ssh_auth_sock:
         await _note_ssh_auth_sock_withheld(host, tools, request)

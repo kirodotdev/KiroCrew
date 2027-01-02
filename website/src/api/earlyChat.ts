@@ -15,6 +15,8 @@ export interface EarlyChat {
   /** The query it was asked with. An answer to any other question is not used. */
   query: string
   answer: Promise<Response>
+  /** Ends the request and the read of its body. */
+  stop?: () => void
 }
 
 type EarlyWindow = Window & { __mcFirstChat?: EarlyChat }
@@ -28,15 +30,15 @@ registerModuleStateReset(() => { taken = null; renewedBefore = sessionRotations(
 /** The early request itself, while nobody has taken its answer. */
 export const earlyChat = (): EarlyChat | undefined => (window as EarlyWindow).__mcFirstChat
 
-/** The early answer to *query* about *slot*, once, or null. The first chat asked for
+/** The early request for *query* about *slot*, once, or null. The first chat asked for
  *  settles it: an early page of another chat is dropped, never kept for later. */
-export function takeEarlyChat(slot: string, query: string): Promise<Response> | null {
+export function takeEarlyChat(slot: string, query: string): EarlyChat | null {
   const early = earlyChat()
   if (!early) return null
   ;(window as EarlyWindow).__mcFirstChat = undefined
   if (early.key !== slot || early.query !== query) return null
   taken = slot
-  return early.answer
+  return early
 }
 
 /** Whether *answer* refuses the early request over a sign-in that ran out and that this page
@@ -44,8 +46,11 @@ export function takeEarlyChat(slot: string, query: string): Promise<Response> | 
 export const earlyNeedsRenewal = (answer: Response): boolean =>
   saysSessionExpired(answer) && sessionRotations() === renewedBefore
 
-/** Whether *slot* shows its early page still, true once. That page is older than this
- *  page's socket, so a row written in between reached nobody here. */
+/** Whether *slot* shows its early page still. That page is older than this page's
+ *  socket, so a row written in between reached nobody here. */
+export const showsEarlyChat = (slot: string): boolean => taken === slot
+
+/** `showsEarlyChat`, true once: the check of *slot* is done. */
 export function spendEarlyChat(slot: string): boolean {
   if (taken !== slot) return false
   taken = null

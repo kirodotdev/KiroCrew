@@ -169,10 +169,10 @@ Endpoints for the owner of this Kiro Crew, never for an app. Every path starts w
 | [`GET /v1/crew/owner/questions`](owner-questions.md#get-v1crewownerquestions) | List waiting questions | Available now: owner only | preview |
 | [`GET /v1/crew/owner/questions/{question_id}`](owner-questions.md#get-v1crewownerquestionsquestion_id) | Read one question | Available now: owner only | preview |
 | [`POST /v1/crew/owner/questions/{question_id}/answer`](owner-questions.md#post-v1crewownerquestionsquestion_idanswer) | Answer a question | Available now: owner only | preview |
-| [`GET /v1/crew/owner/decision-cards`](owner-decision-cards.md#get-v1crewownerdecision-cards) | List the decision cards that wait for an answer | Planned | preview |
-| [`GET /v1/crew/owner/decision-cards/{card_id}`](owner-decision-cards.md#get-v1crewownerdecision-cardscard_id) | Read one decision card, with its page and its drawings | Planned | preview |
-| [`GET /v1/crew/owner/decision-cards/{card_id}/pictures/{name}`](owner-decision-cards.md#get-v1crewownerdecision-cardscard_idpicturesname) | Read one picture of a decision card | Planned | preview |
-| [`POST /v1/crew/owner/decision-cards/{card_id}/answer`](owner-decision-cards.md#post-v1crewownerdecision-cardscard_idanswer) | Answer a decision card | Planned | preview |
+| [`GET /v1/crew/owner/decision-cards`](owner-decision-cards.md#get-v1crewownerdecision-cards) | List the decision cards that wait for an answer | Available now: owner only | preview |
+| [`GET /v1/crew/owner/decision-cards/{card_id}`](owner-decision-cards.md#get-v1crewownerdecision-cardscard_id) | Read one decision card, with its page and its drawings | Available now: owner only | preview |
+| [`GET /v1/crew/owner/decision-cards/{card_id}/pictures/{name}`](owner-decision-cards.md#get-v1crewownerdecision-cardscard_idpicturesname) | Read one picture of a decision card | Available now: owner only | preview |
+| [`POST /v1/crew/owner/decision-cards/{card_id}/answer`](owner-decision-cards.md#post-v1crewownerdecision-cardscard_idanswer) | Answer a decision card | Available now: owner only | preview |
 | [`GET /v1/crew/owner/cards`](owner-cards.md#get-v1crewownercards) | List the change cards that wait for the owner, and those finished in the last 24 hours | Available now: owner only | experimental |
 | [`POST /v1/crew/owner/cards/{card_id}/decision`](owner-cards.md#post-v1crewownercardscard_iddecision) | Apply, undo or dismiss one change card | Available now: owner only | experimental |
 | [`GET /v1/crew/owner/settings`](owner-settings.md#get-v1crewownersettings) | Read the gateway-wide settings on a fixed list | Available now: owner only | experimental |

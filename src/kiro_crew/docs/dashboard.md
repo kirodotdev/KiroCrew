@@ -490,6 +490,9 @@ in a pop-out window or in a chat inside an app, some of it does not apply.
 
 - **Sources**: Mute notification sources or override their priority. Muted notifications stay in
   history but never badge, sound, or banner. Tool approvals cannot be muted.
+  **Don't remind me about this** on a notification mutes its source in one press. When an app says
+  the same thing again before you read it, the notification counts up (3 times) and alerts at most
+  once an hour.
 - **Smart notification**: The bell lists only what waits on you from every chat, such as
   approvals, questions and choices. You can answer most of them there. What a scheduled job
   itself sends to a chat app still arrives. Hides and silences what needs nothing from you and
@@ -743,10 +746,11 @@ in a pop-out window or in a chat inside an app, some of it does not apply.
     either way. It needs a chat inbox on this computer, and the row says when one is missing.
     With either switch off, nothing new waits there, and what already does still runs. A change
     takes effect after a restart.
-- **Keep a chat's Loop check-ins running through a restart**: A Loop check-in is a chat waking
-  itself when quiet. A change takes effect after a restart. Running ones can move then. Only plain
-  check-ins move, not PR, gated, judged, work-ledger, patrol or channel loops. Turning it off
-  changes new ones. Moved ones keep running.
+- **Keep a chat's loops running through a restart**: A loop is the check-in Start loop in the
+  Loop popover sets: the chat waking itself when quiet. A change takes effect after a restart.
+  Running loops can switch then. Only plain loops switch, not PR, gated, judged, work-ledger,
+  patrol or channel loops. Off, a restart can pause a new loop until you press Resume loop in the
+  Loop popover; loops that already switched keep running.
 - **Recheck scheduled messages that wait**: These are messages a chat scheduled for itself. On,
   each is checked again when it reaches the chat, also while the chat is closed, and one that is
   no longer allowed does not run. Off, they are checked only when they are sent. A change takes

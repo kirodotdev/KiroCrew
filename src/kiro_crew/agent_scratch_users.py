@@ -58,7 +58,8 @@ def scratch_users(
     (another user's, or one that exited mid-read) is skipped, and a ``/proc``
     that cannot be listed answers empty. *hidden* receives (pid, wall-clock
     start) of each orphan of this user that refused to be read, the start None
-    when unknown; one that ``/proc`` does not list (``hidepid=``) is not in it.
+    when unknown. Where ``/proc`` leaves such processes out (``hidepid=``) or cannot be listed,
+    ``agent_scratch_hidden.UNLISTED`` stands in it for the one that may exist.
     *proc_root* is a fixture seam; when given it is read on any host.
     """
     if proc_root is None:
@@ -67,14 +68,18 @@ def scratch_users(
         proc_root = Path("/proc")
     prefixes = _prefixes(root)
     keys = frozenset(os.fsencode(key) for key in env_keys)
-    try:
-        names = os.listdir(proc_root)
-    except OSError:
-        return {}
     if hidden is not None:
         from kiro_crew import agent_scratch_hidden as probe  # only the sweep needs it
 
         adopting = probe.adopters()
+        if probe.leaves_ours_out(proc_root):
+            hidden.append((probe.UNLISTED, None))
+    try:
+        names = os.listdir(proc_root)
+    except OSError:
+        if hidden is not None:
+            hidden.append((probe.UNLISTED, None))
+        return {}
     own = _own_images()
     users: dict[str, int] = {}
     for name in names:

@@ -54,7 +54,11 @@ PICTURES_TIMEOUT = 90
 OPEN = "decision_card"
 WITHDRAW = "decision_card_withdraw"
 LIST = "decision_card_list"
-NAMES = frozenset({OPEN, WITHDRAW, LIST})
+PICTURE = "command_picture"
+NAMES = frozenset({OPEN, WITHDRAW, LIST, PICTURE})
+#: The gateway's limits for a command's picture (``command_pictures``).
+COMMAND_MAX_CHARS = 16_000
+COMMAND_PICTURE_MAX_BYTES = 16 * 1024
 
 _SKILL = (
     "Read the decision-cards skill (skill_search, action=read, key decision-cards) before "
@@ -64,7 +68,7 @@ _SKILL = (
 
 
 def definitions() -> list[dict[str, Any]]:
-    """The three tool descriptors."""
+    """The four tool descriptors."""
     answer = {
         "type": "object",
         "properties": {
@@ -262,6 +266,38 @@ def definitions() -> list[dict[str, Any]]:
             ),
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
         },
+        {
+            "name": PICTURE,
+            "description": (
+                "Draw what a shell command does, for the card on which the person allows it. "
+                "Call it just before a command that waits for the person and changes something "
+                "they care about (a deploy, a delete). Not for a small or read-only command: "
+                "its card is good without. Then run exactly the same command in this turn. The "
+                "card shows the real command under your picture; if the command differs by one "
+                "character, or comes in a later turn, the card has no picture."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "command": {
+                        "type": "string",
+                        "maxLength": COMMAND_MAX_CHARS,
+                        "description": "The command, exactly as you will run it.",
+                    },
+                    "picture": {
+                        "type": "string",
+                        "maxLength": COMMAND_PICTURE_MAX_BYTES,
+                        "description": 'One <svg viewBox="0 0 384 H"> as text, H from 40 to 160, '
+                        "that shows at a glance what changes and what stays: before and after, "
+                        "or the steps. Few words, font-size 14 or more, no font-family, style or "
+                        "class; put fill and stroke on each shape. It stands on your card's own "
+                        "ground. Draw no button, lock or command line.",
+                    },
+                },
+                "required": ["command", "picture"],
+                "additionalProperties": False,
+            },
+        },
     ]
 
 
@@ -294,6 +330,10 @@ _NEXT_KEEPS_CARDS = {
         "store_unavailable": "Your cards cannot be read right now; that does not mean "
         "you have none. Call decision_card_list again later before you open a card.",
     },
+    PICTURE: {
+        "invalid_picture": "Fix this and call command_picture again, or go on: the command's "
+        "card is good without a picture.",
+    },
 }
 
 
@@ -303,6 +343,7 @@ _UNCONFIRMED = {
     "the same card_id is safe.",
     LIST: "Your cards cannot be read right now; that does not mean you have none. Call "
     "decision_card_list again later before you open a card.",
+    PICTURE: "The picture may be missing. Go on with the command: its card is good without one.",
 }
 
 
@@ -421,7 +462,7 @@ def call(
     post: Callable[..., dict[str, Any]],
     off_dashboard: Callable[[str, str], str],
 ) -> str:
-    """Run one of the three tools for the verified *session_key*."""
+    """Run one of the four tools for the verified *session_key*."""
     if name == OPEN:
         try:
             body, pictured = _with_pictures(args)
@@ -439,6 +480,9 @@ def call(
     elif name == WITHDRAW:
         card_id = str(args.get("card_id") or "")
         d = post(f"/api/agent-decision/{card_id}/withdraw", {}, session_key=session_key)
+    elif name == PICTURE:
+        body = {k: args.get(k) for k in ("command", "picture")}
+        d = post("/api/agent-decision/command-picture", body, session_key=session_key)
     else:
         d = post("/api/agent-decision/list", {}, session_key=session_key)
     if d.get("code") in ("not_a_bot_thread", "session_unattested"):
@@ -457,6 +501,8 @@ def call(
             "answer arrives in this chat as a message that starts with "
             f"{answer_tag_for(str(args.get('title', '')))}."
         )
+    if name == PICTURE:
+        return "The picture is ready. Now run exactly that command, in this turn."
     if name == WITHDRAW:
         if d.get("withdrawn"):
             return f"Withdrew decision card {args.get('card_id')}."

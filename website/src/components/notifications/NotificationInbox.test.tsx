@@ -67,6 +67,19 @@ const card = () => screen.getByTestId('notification-inbox-card')
 const skipMotion = () => { MotionGlobalConfig.skipAnimations = true; onTestFinished(() => { MotionGlobalConfig.skipAnimations = false }) }
 
 describe('NotificationInbox: a note an app published', () => {
+  it('names a system channel as Settings does', () => {
+    setup([{ ...NOTE, slot: undefined, channel: 'system.cron', source: 'system' }])
+    expect(within(card()).getByRole('button', { name: "Don't remind me about this", description: 'Turns off every “cron” note.' })).toBeEnabled()
+  })
+
+  it('is muted by its kind from its card, and the list says so', async () => {
+    const mute = vi.spyOn(api, 'muteNotificationKind').mockResolvedValue({ ok: true })
+    setup([{ ...NOTE, slot: undefined, channel: 'files.signin', source: 'files' }])
+    fireEvent.click(within(card()).getByRole('button', { name: "Don't remind me about this", description: 'Turns off every notification of this kind, like “Pick a branch”. Settings lists it as files.signin.' }))
+    expect(await screen.findByTestId('note-kind-muted')).toHaveTextContent('You won\'t get notifications like “Pick a branch” again. Turn them back on in Settings > Notifications, under files.signin.')
+    expect(mute).toHaveBeenCalledWith(NOTE.ts)
+  })
+
   it('names that app on its row and its card, whatever title the app gave', () => {
     setup([{ ...NOTE, slot: undefined, channel: 'system.crew_api', source: 'crew-api:grt_abc', crew_api_app: 'Notely' }])
     expect(within(list()).getByText('From Notely')).toBeInTheDocument()

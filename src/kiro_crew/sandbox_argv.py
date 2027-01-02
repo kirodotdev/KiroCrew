@@ -116,6 +116,7 @@ from kiro_crew.sandbox_tiers import (
     _resolved_mate_ledger_targets,
     _sandbox_policy,
     configured_readonly_layer,
+    scrub_prefixes_for,
 )
 from kiro_crew.sandbox_workspace import (
     _caller_can_rename,
@@ -1148,7 +1149,7 @@ def _live_plan_host(
         ),
         sealed_mask_dirs=sealed_mask_dirs,
         unreadable_mask_leaves=tuple(_CREW_UNREADABLE_MASK_LEAVES),
-        sensitive_env_prefixes=tuple(_SENSITIVE_ENV_PREFIXES),
+        sensitive_env_prefixes=tuple(scrub_prefixes_for(_SENSITIVE_ENV_PREFIXES, os.environ)),
         agent_denied_env_keys=tuple(_AGENT_DENIED_ENV_KEYS),
         python_env_prefixes=tuple(_PYTHON_ENV_PREFIXES),
         pod_os_home=pod_os_home,

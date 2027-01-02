@@ -75,6 +75,10 @@ SEND_WAIT_SECONDS = 6.0
 WORK_WAIT_SECONDS = 60.0
 #: How long the one read that tells an older session from a chat still coming may take.
 _LINE_WAIT_SECONDS = 2.0
+#: How long :func:`read_again_if_due` leaves an unchanged chat alone after a failed read.
+REREAD_PAUSE_SECONDS = 10.0
+#: The file of a chat whose last look at it failed: no identity equals it.
+_NOT_LOOKED_AT = object()
 #: The pauses before the restore is tried again after an error. After the last try the
 #: start has failed.
 RETRY_PAUSES_S = (1.0, 5.0)
@@ -120,11 +124,13 @@ class _Owed:
         "asked",
         "asks",
         "building",
+        "checking",
         "ended",
         "expected",
         "lines",
         "rereading",
         "settled",
+        "tried",
         "unlisted",
         "unlisted_named",
         "unread",
@@ -155,9 +161,13 @@ class _Owed:
         #: The tabs the restore is putting in the slot table right now.
         self.building: set[str] = set()
         #: The tabs whose file a completed restore could not read, and who is reading
-        #: one of them again.
+        #: one of them again, or only looks whether that is due.
         self.unread: set[str] = set()
         self.rereading: dict[str, asyncio.Task[Outcome]] = {}
+        self.checking: dict[str, asyncio.Task[None]] = {}
+        #: The file of each as its last such read found it, and when that read may be
+        #: repeated on the same file: never for a damaged line.
+        self.tried: dict[str, tuple[object, float]] = {}
 
     def future(self, key: str) -> asyncio.Future[Outcome]:
         found = self.waiting.get(key)
@@ -453,6 +463,11 @@ def unread(state: DashboardState, key: str) -> bool:
     return key in _owed_of(state).unread and not _built(state, key)
 
 
+def unread_keys(state: DashboardState) -> list[str]:
+    """The chats this start could not read, still with no slot (:func:`unread`)."""
+    return [key for key in _owed_of(state).unread if not _built(state, key)]
+
+
 def any_unread(state: DashboardState) -> bool:
     """Whether the restore ended without some chat it could not read (:func:`unread`)."""
     return bool(_owed_of(state).unread)
@@ -486,13 +501,18 @@ async def _build_unread(state: DashboardState, key: str) -> Outcome:
     log = state.conversation_log
     assert log is not None  # the restore read its files
     files = RestoreFiles(limit_s=math.inf)
+    found, pause = None, REREAD_PAUSE_SECONDS
     try:
         transcript = slot_transcript_key(key)
+        found = await files.read(log.file_identity, transcript)
         meta, readable = await files.read(log.get_metadata_status, transcript)
         if not readable:
             # A damaged line never becomes readable: "loading" would be the answer for ever.
             line = await files.read(log.metadata_line_state, transcript)
-            return ABSENT if line == METADATA_LINE_CORRUPT else LOADING
+            if line != METADATA_LINE_CORRUPT:
+                return LOADING
+            pause = math.inf
+            return ABSENT
         if await cp.rehydrate_slot_from_history_async(state, key) is not None:
             return BUILT
         if meta and not meta.get("closed"):
@@ -502,6 +522,7 @@ async def _build_unread(state: DashboardState, key: str) -> Outcome:
         return LOADING
     finally:
         files.close()
+        _owed_of(state).tried[key] = (found, time.monotonic() + pause)
     let_go(state, key)
     return ABSENT
 
@@ -521,6 +542,51 @@ async def _read_again(state: DashboardState, key: str, timeout: float) -> Outcom
     if _built(state, key):
         return BUILT
     return task.result() if task.done() and not task.cancelled() else LOADING
+
+
+def read_again_if_due(state: DashboardState, key: str) -> None:
+    """Start another read of the unread chat *key* behind the caller, when it can end otherwise.
+
+    For a reader that asks again and again. The first call reads; after that only a file that
+    changed is read, or one whose read failed :data:`REREAD_PAUSE_SECONDS` ago. Any other
+    call costs one ``stat``, whatever the size of the file. The caller waits for neither: a
+    file that does not answer costs one thread, however often it asks.
+    """
+    owed = _owed_of(state)
+    if key in owed.checking or key in owed.rereading or not unread(state, key):
+        return
+    found, again_at = owed.tried.get(key, (None, 0.0))
+    if found is _NOT_LOOKED_AT and time.monotonic() < again_at:
+        return
+    task = owed.checking[key] = asyncio.create_task(_read_if_due(state, key))
+    task.add_done_callback(lambda _done: owed.checking.pop(key, None))
+
+
+async def _read_if_due(state: DashboardState, key: str) -> None:
+    """The work of :func:`read_again_if_due`. A look that fails is a read that failed."""
+    # circular import: chat_utils -> state -> slot_directory -> owed_tabs
+    from kiro_crew.dashboard.chat_utils import slot_transcript_key
+    from kiro_crew.dashboard.restore_files import RestoreFiles
+
+    log = state.conversation_log
+    if log is None:
+        return
+    found, again_at = _owed_of(state).tried.get(key, (None, 0.0))
+    if time.monotonic() < again_at:
+        # A thread of its own: a file that does not answer takes none from the shared pool.
+        files = RestoreFiles(limit_s=math.inf)
+        try:
+            if await files.read(log.file_identity, slot_transcript_key(key)) == found:
+                return
+        except Exception:
+            logger.warning("the file of saved chat %s was not looked at", key, exc_info=True)
+            again_at = time.monotonic() + REREAD_PAUSE_SECONDS
+            _owed_of(state).tried[key] = (_NOT_LOOKED_AT, again_at)
+            return
+        finally:
+            files.close()
+    if unread(state, key):
+        await _read_again(state, key, 0)
 
 
 async def wait_for_tab(state: DashboardState, key: str, timeout: float) -> Outcome:

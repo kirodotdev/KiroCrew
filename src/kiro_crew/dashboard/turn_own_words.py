@@ -11,6 +11,7 @@ from kiro_crew.dashboard.chat_delivery_meta import KNOWLEDGE_ENVELOPE_META_KEY
 from kiro_crew.dashboard.chat_paste_meta import PASTES_META_KEY
 from kiro_crew.dashboard.chat_utils_injected_rows import TYPED_ONLY_META_KEY
 from kiro_crew.dashboard.deny_override import turn_is_owners
+from kiro_crew.dashboard.slot_queue_repository import TYPED_FOR_CHECK_KEY
 from kiro_crew.prompt_segments import SOURCE_USER, SegmentedPrompt, segments_of
 from kiro_crew.reply_language import _MAX_JUDGED_CHARS, CODE_SPANS
 
@@ -105,6 +106,11 @@ def asked_words(turn: Any) -> str:
     return text
 
 
+#: Room for what the session may still put before a prompt: the block that says a server's sign-in
+#: was started (``session_handle_turn._tell_sign_in_started``).
+_ADDED_LATER = " " * 2_000
+
+
 def with_asked_words(turn: Any, prompt: str) -> str:
     """*prompt*, carrying :func:`asked_words` when it sends them as the person's text.
 
@@ -112,10 +118,32 @@ def with_asked_words(turn: Any, prompt: str) -> str:
     compared that way. Words longer than the check reads are neither sent nor kept.
     """
     words = asked_words(turn)
-    turn.slot._asked_words = ""
-    if not words or not check_reads_whole(words) or not isinstance(prompt, SegmentedPrompt):
-        return prompt
-    plain = words.translate(_MULTIBYTE_TABLE)
-    if any(s == SOURCE_USER and plain in t.translate(_MULTIBYTE_TABLE) for s, t in prompt.segments):
-        turn.slot._asked_words = prompt.own_words = words
+    slot = turn.slot
+    slot._asked_words, turn._typed_for_check = "", None
+    if isinstance(prompt, SegmentedPrompt):
+        plain = words.translate(_MULTIBYTE_TABLE)
+        sent = bool(words) and check_reads_whole(words)
+        sent = sent and any(
+            s == SOURCE_USER and plain in t.translate(_MULTIBYTE_TABLE) for s, t in prompt.segments
+        )
+        if sent:
+            slot._asked_words = prompt.own_words = words
+        if not check_reads_whole(_ADDED_LATER + prompt):
+            turn._typed_for_check = _typed_for_check(turn, prompt, words if sent else "")
+    # A retry or a Continue goes on with the turn that its queue entry names.
+    before = [e[TYPED_FOR_CHECK_KEY] for e in turn._queued_entries if TYPED_FOR_CHECK_KEY in e]
+    if before:
+        turn._typed_for_check = before[0] if len(turn._queued_entries) == 1 else ""
+    slot._typed_for_check = turn._typed_for_check
     return prompt
+
+
+def _typed_for_check(turn: Any, prompt: SegmentedPrompt, words: str) -> "str | None":
+    """What the person typed, for ``typed_commands.check_allows``, in a turn whose *prompt* the
+    check does not read to its end: a chat's first message, also one that is edited or run again.
+    That is nothing for a message with a picture or a paste in it. ``None`` where nobody asked,
+    or where their own text is what makes the prompt too long."""
+    if words:
+        return words
+    ours = _ADDED_LATER + "".join(t for source, t in prompt.segments if source != SOURCE_USER)
+    return "" if turn._directive_user_origin is True and not check_reads_whole(ours) else None

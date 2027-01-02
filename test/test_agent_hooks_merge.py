@@ -27,6 +27,7 @@ from mcp_merge_helpers import DEFAULT_MANAGED_MCPS as _DEFAULT_MANAGED_MCPS
 
 from conftest import requires_symlinks
 from kiro_crew.agent import install_agent
+from kiro_crew.agent_materialization.kiro_hooks import _spec_hook_command
 
 
 class TestKiroHooksMerge:
@@ -123,7 +124,7 @@ class TestKiroHooksMerge:
         )
         post = config["hooks"]["postToolUse"]
         assert post[0] == {"matcher": "execute_bash", "command": "audit.sh"}  # bundled first
-        assert post[1] == {"matcher": "*", "command": hook}  # user appended
+        assert post[1] == {"matcher": "*", "command": _spec_hook_command(hook)}  # user appended
 
     def test_user_hooks_new_event_type(self, tmp_path: Path):
         """User kiro_hooks can add hooks for event types not in bundled."""
@@ -138,7 +139,7 @@ class TestKiroHooksMerge:
             {"matcher": "execute_bash", "command": "audit.sh"},
         ]
         assert config["hooks"]["preToolUse"] == [
-            {"matcher": "*", "command": hook},
+            {"matcher": "*", "command": _spec_hook_command(hook)},
         ]
 
     def test_user_hooks_dedup_by_command(self, tmp_path: Path):
@@ -160,11 +161,12 @@ class TestKiroHooksMerge:
         from kiro_crew.agent import _merge_kiro_hooks
 
         hook = self._make_hook(tmp_path, "audit.sh")
-        bundled = {"postToolUse": [{"matcher": "execute_bash", "command": hook}]}
+        written = _spec_hook_command(hook)
+        bundled = {"postToolUse": [{"matcher": "execute_bash", "command": written}]}
         user = {"postToolUse": [{"matcher": "execute_bash", "command": hook}]}
         result = _merge_kiro_hooks(bundled, user)
         assert len(result["postToolUse"]) == 1
-        assert result["postToolUse"][0] == {"matcher": "execute_bash", "command": hook}
+        assert result["postToolUse"][0] == {"matcher": "execute_bash", "command": written}
 
     def test_user_hooks_same_command_different_matcher(self, tmp_path: Path):
         """Same command with different matchers are kept as separate entries."""
@@ -192,7 +194,7 @@ class TestKiroHooksMerge:
                 ],
             },
         )
-        assert config["hooks"]["preToolUse"] == [{"command": hook}]
+        assert config["hooks"]["preToolUse"] == [{"command": _spec_hook_command(hook)}]
 
     def test_existing_config_merges_kiro_hooks(self, tmp_path: Path):
         """kiro_hooks are merged on refresh of existing config."""
@@ -272,7 +274,7 @@ class TestKiroHooksMerge:
         hook = self._make_hook(tmp_path)
         user = {"preToolUse": [{"command": hook, "matcher": "*", "shell": True, "env": {"X": "1"}}]}
         result = _merge_kiro_hooks({}, user)
-        assert result["preToolUse"] == [{"command": hook, "matcher": "*"}]
+        assert result["preToolUse"] == [{"command": _spec_hook_command(hook), "matcher": "*"}]
 
     @requires_symlinks
     def test_validate_rejects_symlink_to_sensitive(self, tmp_path: Path):
@@ -303,7 +305,7 @@ class TestKiroHooksMerge:
         }
         result = _merge_kiro_hooks({}, user)
         assert len(result["preToolUse"]) == 1
-        assert result["preToolUse"][0] == {"command": hook, "matcher": "*"}
+        assert result["preToolUse"][0] == {"command": _spec_hook_command(hook), "matcher": "*"}
 
     def test_merge_kiro_hooks_max_per_event_limit(self, tmp_path: Path):
         """At most _MAX_USER_HOOKS_PER_EVENT hooks are accepted per event."""

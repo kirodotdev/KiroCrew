@@ -500,6 +500,19 @@ def build_entry(
     grant["allow_senders"] = kept_senders + [
         s for s in request.get("add_senders") or () if s not in kept_senders
     ]
+    # The Bots page lists no conversations for this app, so it cannot say whom a ``*``
+    # reaches (on WeCom, everyone in each hand-listed group): it adds none, whether
+    # sent in a new list, a replacement list or ``add_senders``. One written in
+    # ``config.json`` is kept on other edits and may be removed.
+    kept_list = stored.get("allow_senders")
+    if (
+        not ct.conversations
+        and EVERYONE in grant["allow_senders"]
+        and not (isinstance(kept_list, list) and EVERYONE in kept_list)
+    ):
+        raise ChannelRequestError(
+            "invalid_allow_senders", f"* is not added from the Bots page on {ct.name}"
+        )
     # Two edits that each remove one sender may leave none between them.
     if not grant["allow_senders"] and not (ct.senders_optional or senders_optional):
         raise ChannelRequestError("missing_allow_senders", "allow_senders needs at least one id")

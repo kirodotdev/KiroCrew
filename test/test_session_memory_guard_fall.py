@@ -96,6 +96,7 @@ def host(monkeypatch: pytest.MonkeyPatch) -> _Host:
 
     monkeypatch.setattr(session_memory_guard, "host_view", view_off_the_loop)
     monkeypatch.setattr(session_memory_guard, "GROWTH_REMEASURE_SECS", 0.0)
+    monkeypatch.setattr(session_memory_guard, "FALL_CONFIRM_SECS", 0.0)
     # The one builder of the pass's inputs reads the pid there.
     monkeypatch.setattr(session_memory_guard_hold, "os", SimpleNamespace(getpid=lambda: GATEWAY))
     monkeypatch.setattr(session_memory_guard, "can_stop_trees", lambda: True)
@@ -173,15 +174,24 @@ class TestFall:
         host.grow[211] = 400.0
         manager = FakeManager({"chat-a": 100, "chat-b": 200})
         asked_at: list[int] = []
+        on_loop: list[bool] = []
+        last: list[bool] = []
 
-        def levelled() -> bool:
+        def levelled(is_last: bool) -> bool:
             asked_at.append(host.scans)
+            on_loop.append(threading.current_thread() is threading.main_thread())
+            last.append(is_last)
             return False
 
         manager._memory_guard.fall_continues = levelled
         asyncio.run(session_memory_guard.pressure_reclaim(manager, _ample(), 3.4, "fall"))
         assert stops == [] and manager.told == []
-        assert asked_at == [2]  # asked after the second scan, not before
+        # Asked after the second scan, not before, then once a second for the
+        # retries; only the last read re-arms the watch.
+        retries = session_memory_guard.FALL_CONFIRM_RETRIES
+        assert asked_at == [2] * (1 + retries)
+        assert last == [False] * retries + [True]
+        assert on_loop == [False] * (1 + retries)  # it reads procfs: never on the loop
         # Unknown, not "found nothing": the idle pressure recycle must not read a
         # pass whose trigger went away as leave to reset an idle session.
         assert manager._memory_guard.last_found is None
@@ -193,8 +203,64 @@ class TestFall:
         _shell_tree(host, 200, 210, 1000.0)
         host.grow[211] = 2048.0
         manager = FakeManager({"chat-b": 200})
-        manager._memory_guard.fall_continues = lambda: True
+        manager._memory_guard.fall_continues = lambda _last: True
         asyncio.run(session_memory_guard.pressure_reclaim(manager, _ample(), 5.0, "fall"))
+        assert [c.root_pid for c in stops] == [210]
+        assert host.scans == 2  # confirmed at once: no third scan
+
+    def test_a_confirm_that_gives_up_ends_the_pass_at_once(
+        self, host: _Host, stops: list[Candidate]
+    ) -> None:
+        # The guard turned off, free memory rose or sits under critical: no retry,
+        # so the single-flight pass frees the guard as soon as it would have before.
+        _runtime(host, 200)
+        _shell_tree(host, 200, 210, 1000.0)
+        host.grow[211] = 2048.0
+        manager = FakeManager({"chat-b": 200})
+        calls: list[bool] = []
+
+        def gives_up(last: bool) -> bool | None:
+            calls.append(last)
+            return None
+
+        manager._memory_guard.fall_continues = gives_up
+        asyncio.run(session_memory_guard.pressure_reclaim(manager, _ample(), 5.0, "fall"))
+        assert stops == [] and calls == [False]
+        assert manager._memory_guard.last_found is None
+
+    def test_a_guard_turned_off_during_the_retries_stops_nothing(
+        self, host: _Host, stops: list[Candidate]
+    ) -> None:
+        _runtime(host, 200)
+        _shell_tree(host, 200, 210, 1000.0)
+        host.grow[211] = 2048.0
+        manager = FakeManager({"chat-b": 200})
+        answers: list[bool | None] = [False, None]  # slowed, then the guard is off
+        manager._memory_guard.fall_continues = lambda _last: answers.pop(0)
+        asyncio.run(session_memory_guard.pressure_reclaim(manager, _ample(), 5.0, "fall"))
+        assert stops == [] and answers == []
+
+    def test_a_fall_that_resumes_on_a_retry_is_stopped_on_its_growth_since_the_first_scan(
+        self, host: _Host, stops: list[Candidate]
+    ) -> None:
+        # The runaway paused for the re-measure second (it grew nothing), so the
+        # first confirm and one retry find the fall slowed; the next retry finds it
+        # falling again. The pass stops the tree then, measured over the whole wait.
+        _runtime(host, 200)
+        _shell_tree(host, 200, 210, 1000.0)
+        manager = FakeManager({"chat-b": 200})
+        answers = [False, False, True]
+
+        def resumes(_last: bool) -> bool:
+            goes = answers.pop(0)
+            if goes:
+                host.grow[211] = 2048.0
+            return goes
+
+        manager._memory_guard.fall_continues = resumes
+        asyncio.run(session_memory_guard.pressure_reclaim(manager, _ample(), 5.0, "fall"))
+        assert answers == []
+        assert host.scans == 3  # re-scanned after the retry that confirmed
         assert [c.root_pid for c in stops] == [210]
 
     def test_a_tree_still_under_the_floor_is_never_picked(self) -> None:

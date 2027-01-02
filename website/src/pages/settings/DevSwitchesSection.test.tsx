@@ -30,7 +30,7 @@ const EVENTS = { name: /Let tools on this computer message a chat on their own/ 
 const RESOURCES = { name: /Tell a chat when a file or page it follows changes/ }
 const DURABLE = { name: /File and page updates wait safely for a busy chat/ }
 const INBOX = { name: /Messages from other programs wait safely for a busy chat/ }
-const LOOPS = { name: /Keep a chat's Loop check-ins running through a restart/ }
+const LOOPS = { name: /Keep a chat's loops running through a restart/ }
 const CLAIM = { name: /Recheck scheduled messages that wait/ }
 const WAKE = { name: /Keep waiting messages with the chat's scheduled wake-ups/ }
 const MISSED = { name: /Send a recurring message missed while Kiro Crew was stopped/ }
@@ -198,7 +198,7 @@ describe('DevSwitchesSection', () => {
     wrap(<DevSwitchesSection />)
     const loops = await screen.findByRole('switch', LOOPS)
     expect(loops).toHaveAttribute('aria-checked', 'false')
-    expect(within(areaOf(loops)).getByText('Turning it off changes new ones only.')).toBeInTheDocument()
+    expect(within(areaOf(loops)).getByText('Off, a restart can pause a new loop until you press Resume loop.')).toBeInTheDocument()
     expect(within(areaOf(loops)).queryByTestId('restart-required-badge')).toBeNull()
     cleanup()
     vi.mocked(api.kirocrewConfig).mockResolvedValue({ channel_servers: { loops_on_schedule: true } })
@@ -368,6 +368,8 @@ describe('DevSwitchesSection', () => {
     await waitFor(() => expect(loops.closest('fieldset')).toBeDisabled())
     // The webhook messages row, nested under its parent, is the owner's too, with its own notice.
     expect(screen.getAllByTestId('owner-only-notice').length).toBeGreaterThan(1)
+    // The loops row's notice names the one switch it holds.
+    expect(screen.getByText("Only this Crew's owner can change the loops switch below.")).toBeInTheDocument()
     expect(screen.getByRole('switch', WAKE).closest('fieldset')).toBeDisabled()
     expect(screen.getByRole('switch', INBOX).closest('fieldset')).toBeNull()
   })

@@ -402,7 +402,8 @@ def _repo_filter_refusal_cause(git_cmd: list[str], base: str, env: dict) -> str:
             if scope == "--worktree" and _worktree_probe_failure_is_empty_scope(git_cmd, base, env):
                 continue
             return "unreadable"
-        for key in out.splitlines():
+        # Not splitlines(), as in worktree.py::_checkout_filter.
+        for key in out.split("\n"):
             if _GIT_FILTER_KEY_RE.match(key.strip()):
                 return "declared"
 

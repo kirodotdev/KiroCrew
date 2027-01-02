@@ -364,15 +364,36 @@ def start_turn(state: Any, slot: Any, entry: str) -> bool:
     return True
 
 
-def _own_queued(running: _Running) -> set[str]:
-    """The queue entries the wake's own turns left. One turn can leave several."""
+def own_queued(slot: Any, actor: str, turns: set[str]) -> set[str]:
+    """The queue entries *actor*'s *turns* left on *slot*. One turn can leave several."""
     from kiro_crew.dashboard.chat_runner import _is_own_recovery
 
     return {
         item["id"]
-        for item in running.slot._queue
-        if any(_is_own_recovery([item], _ACTOR, turn_id) for turn_id in running.turns)
+        for item in slot._queue
+        if any(_is_own_recovery([item], actor, turn_id) for turn_id in turns)
     }
+
+
+def _own_queued(running: _Running) -> set[str]:
+    """The queue entries the wake's own turns left."""
+    return own_queued(running.slot, _ACTOR, running.turns)
+
+
+def _runs_now(running: _Running) -> bool:
+    """Whether the turn on the slot now is the wake's own, or what continues it."""
+    return not running.turns or bool(running.queued - _own_queued(running))
+
+
+def turn_ref(state: Any, slot: Any, *, queued: bool = False) -> str:
+    """The first ref of the wake whose own turn runs on *slot* now, or ``""``. With *queued*
+    also of one whose continuation waits in the queue, whatever runs before it."""
+    running = _running_in(state, slot)
+    if running is None or not (queued or _runs_now(running)):
+        return ""
+    if not running.turns and slot._turn_generation != running.generation:
+        return ""  # its turn never started, and another one runs
+    return running.refs[0]
 
 
 def _running_in(state: Any, slot: Any) -> _Running | None:
@@ -472,7 +493,7 @@ def note_turn_end(
 def note_taken_steer(state: Any, slot: Any, text: str, sent: dict, act_now: set[str]) -> None:
     """A turn on *slot* took in *text*, typed into it. Kept when the turn is a wake's own."""
     running = _running_in(state, slot)
-    if running and (not running.turns or running.queued - _own_queued(running)):
+    if running and _runs_now(running):
         running.taken.append((text, sent, act_now))
 
 
@@ -964,6 +985,7 @@ __all__ = [
     "recheck",
     "settle",
     "start_turn",
+    "turn_ref",
     "wake_prompt",
     "wakes_of",
 ]

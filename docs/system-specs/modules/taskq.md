@@ -1243,6 +1243,12 @@ mode into WAL, so it cannot flip the file under a gateway that holds it in DELET
 that booted with `delete`, or one on another OS that reads the volume as a network one).
 It can still fail to open a file a gateway holds in WAL when it detects a network
 volume or cannot tell, since leaving WAL is refused while another connection holds the file.
+No journal mode makes one `tasks.db` safe for a Windows and a WSL process at once:
+SQLite's locks do not cross between them, and both sides in `delete` lost rows and
+damaged indexes. The gateway lock keeps the second gateway out
+(`gateway_system_guard.py`, [cli](cli.md)). Doctor holds the same guard while it reads the
+store, and reports an issue instead of opening it when the other system has the home.
+
 The store never refuses to open over the filesystem. `store.doctor_lines()` renders depth,
 oldest wait and the warnings for `kirocrew doctor` (`doctor_checks/workload.py` prints
 them under the task-store section).

@@ -780,7 +780,7 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
           scroller re-reads a reply on every flush that re-renders it, and the
           offscreen speaker headings with it. */}
       <TranscriptLiveRegion announcement={announcement} />
-      <div ref={scrollerRef} data-keyboard-messages="" onScroll={noteScroll} className="absolute inset-0 overflow-y-auto pt-3" style={{ paddingBottom: dockInset, scrollPaddingBottom: dockInset }}>
+      <div ref={scrollerRef} data-keyboard-messages={FOLLOW_BOTTOM_SLACK_PX} onScroll={noteScroll} className="absolute inset-0 overflow-y-auto pt-3" style={{ paddingBottom: dockInset, scrollPaddingBottom: dockInset }}>
       <div ref={contentRef} className="flex flex-col gap-1">
         <div className="px-4 flex flex-col gap-3">
           {/* No hand-off: the composer below may hold an unsent draft. */}

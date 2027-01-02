@@ -15,6 +15,7 @@ from kiro_crew.sandbox_tiers import (
     _AGENT_DENIED_ENV_KEYS,
     _PYTHON_ENV_PREFIXES,
     _SENSITIVE_ENV_PREFIXES,
+    scrub_prefixes_for,
 )
 
 
@@ -29,7 +30,7 @@ def _sandbox_env_scrub_keys(
     keys to :func:`_unset_env_argv` for a trusted-absolute-path ``env`` prefix),
     so the two paths can never scrub different sets.
     """
-    prefixes = list(_SENSITIVE_ENV_PREFIXES)
+    prefixes = list(scrub_prefixes_for(_SENSITIVE_ENV_PREFIXES, os.environ))
     if sandbox_level in ("cc", "strict"):
         prefixes.extend(_AGENT_DENIED_ENV_KEYS)
     if strip_python_env:

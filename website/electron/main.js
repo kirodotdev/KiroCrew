@@ -559,6 +559,15 @@ if (!app.requestSingleInstanceLock()) {
     log: glog,
   });
 
+  // Keep the profile's network files (the cookie store among them) in
+  // `<userData>/Network` on Linux and macOS, as Chromium already does on Windows.
+  // Chromium reads its feature list before app ready. At launch it moves an
+  // existing profile's files there, so the sign-in is kept, and removes what is
+  // left at the old place.
+  app.commandLine.appendSwitch("enable-features", [
+    app.commandLine.getSwitchValue("enable-features"), "TriggerNetworkDataMigration",
+  ].filter(Boolean).join(","));
+
   // Same timing constraint as the GPU policy above: a persisted software-rendering
   // decision has to reach Chromium before it initializes. Also arms the
   // `child-process-gone` listener that makes that decision, so a GPU process

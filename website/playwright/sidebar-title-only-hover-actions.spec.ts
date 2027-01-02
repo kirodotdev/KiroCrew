@@ -1,4 +1,5 @@
 import { test, expect, type APIRequestContext, type BrowserContext, type Page } from '@playwright/test'
+import { phoneTopBarSettled } from './helpers/phoneTopBar'
 
 /**
  * On a title-only card ("Title-Only Session Cards" on) the marks after the
@@ -542,7 +543,8 @@ test.describe('Title-only session cards with their actions showing', () => {
       [remote]: { executor: 'remote', instance_id: 'build-box' },
       [state]: { muted: true, memory_mode: 'incognito', process: 'released', pinned: true },
     })
-    await page.goto('/chat')
+    // The crew switcher can mount beside the toggle after the load and move it.
+    await Promise.all([phoneTopBarSettled(page), page.goto('/chat')])
     // The phone session list is a drawer: open it from the top bar, as a person would.
     const toggle = page.getByTestId('mobile-topbar-sessions-toggle')
     await expect(toggle).toBeVisible({ timeout: 15000 })

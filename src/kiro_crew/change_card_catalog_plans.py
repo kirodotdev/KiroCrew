@@ -176,7 +176,7 @@ def _order_risk(order: tuple[Any, ...], before: Any, after: Any) -> str:
 #: Listener ports where 0 is off and every other port opens a way in.
 _LISTENER_PORT_SETTINGS = frozenset({"dashboard.shared_crew.tailnet_direct_https_port"})
 #: Switches whose every change widens, each way for its own reason.
-#: ``channel_servers.loops_on_schedule``: on, Loop check-ins keep waking through
+#: ``channel_servers.loops_on_schedule``: on, loops keep waking through
 #: restarts with no one watching; off, new ones arm on the old engine, whose wakes take
 #: the chat's mode whoever set them.
 _EITHER_WAY_WIDENS_SETTINGS = frozenset({"channel_servers.loops_on_schedule"})

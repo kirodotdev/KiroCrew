@@ -1,13 +1,14 @@
 /**
- * The first screen of a page load: the session list, and the chat the load opens.
+ * The first screen of a page load: the session list, or on the Bots page the Bots, and the
+ * chat the load opens.
  *
  * `index.html` asks for both before the bundle loads. Until they are on screen the read
  * gate keeps every other read back (`api/readGate`) and the shell leaves out the layers
  * nobody can use yet (`components/AfterFirstScreen`), so nothing competes with the two for
  * the gateway, for the browser's six connections or for this page's own thread.
  *
- * The rule holds for a chat page alone; every other load is past its first screen from the
- * start. It has two stretches, and an event ends each:
+ * The rule holds for a chat page and the Bots page (`/members`) alone; every other load is
+ * past its first screen from the start. It has two stretches, and an event ends each:
  *
  * - `starting`: the list says the gateway is still loading itself (`X-Crew-Start: 1`). It
  *   answers the first screen's reads and lets any other request wait, so one sent now only
@@ -31,7 +32,16 @@ import { rememberedSetupComplete } from '../utils/setupComplete'
 /** How long the other reads wait for a chat no event answers for. */
 export const FIRST_CHAT_WAIT_MS = 2_500
 
+type FirstPage = 'chat' | 'members'
+
+/** The page *pathname* is, when that page has a first screen to wait for. */
+const firstPageOf = (pathname: string): FirstPage | null =>
+  pathname === '/members' ? 'members'
+    : pathname === '/' || pathname === '/chat' || pathname.startsWith('/chat/') ? 'chat' : null
+
 let stretch: 'starting' | 'chat' | 'over' = 'over'
+/** The page this load began on. */
+let began: FirstPage | null = null
 /** The chat is painted, its read failed, or this load knows none: nothing is left to wait
  *  for after the start. */
 let chatSettled = false
@@ -41,6 +51,9 @@ const listeners = new Set<() => void>()
 
 export const firstScreenOver = (): boolean => stretch === 'over'
 
+/** Whether the first screen is not over and is the Bots page's. */
+export const botsFirstScreen = (): boolean => stretch !== 'over' && began === 'members'
+
 /** Whether the list on screen came from a gateway that is still loading itself, and has not
  *  taken this page's socket since. */
 export const gatewayStarting = (): boolean => stretch === 'starting'
@@ -49,6 +62,12 @@ export const gatewayStarting = (): boolean => stretch === 'starting'
 export function onFirstScreenOver(listener: () => void): () => void {
   listeners.add(listener)
   return () => { listeners.delete(listener) }
+}
+
+/** Call *task* in a task of its own, once the first screen is over. */
+export function afterFirstScreen(task: () => void): void {
+  if (firstScreenOver()) { setTimeout(task, 0); return }
+  const stop = onFirstScreenOver(() => { stop(); setTimeout(task, 0) })
 }
 
 function detach(): void {
@@ -98,12 +117,23 @@ export function noteFirstChatSettled(): void {
   if (stretch === 'chat') end()
 }
 
+/** The page shows *pathname*. A load that has left the page it began on, by a link the app
+ *  opened or a press, has no chat to wait for: what the page on screen reads goes out. */
+export function noteFirstScreenPath(pathname: string): void {
+  if (firstPageOf(pathname) !== began) noteFirstChatSettled()
+}
+
 /** Begin the first screen of this load, or not (see above). `main.tsx` runs it once, when
  *  the address is the one the router will read. */
 export function beginFirstScreen(): void {
-  const list = (window as Window & { __mcShortList?: Promise<Response> }).__mcShortList
-  // An installed app can go on from `/` to the page it showed last (`standaloneLastRoute`).
-  if (!list || !appPathname().startsWith('/chat')) return
+  const early = window as Window & { __mcShortList?: Promise<Response>; __mcEarlyBots?: Promise<Response> }
+  const pathname = appPathname()
+  // An installed app can go on from `/` to the page it showed last (`standaloneLastRoute`),
+  // and then the list that was asked for is not that page's.
+  const list = pathname === '/members' ? early.__mcEarlyBots
+    : pathname.startsWith('/chat') ? early.__mcShortList : undefined
+  if (!list) return
+  began = firstPageOf(pathname)
   const chat = featurePreviewLockKnown() && rememberedSetupComplete() ? earlyChat() : undefined
   chatSettled = !chat
   hold()
@@ -140,6 +170,7 @@ export const useFirstScreenOver = (): boolean => useSyncExternalStore(onFirstScr
 registerModuleStateReset(() => {
   detach()
   stretch = 'over'
+  began = null
   chatSettled = false
   socketSettled = false
 })
