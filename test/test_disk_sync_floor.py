@@ -7,6 +7,7 @@ descriptor must still fail the code that syncs it.
 from __future__ import annotations
 
 import errno
+import multiprocessing
 import os
 import sys
 import types
@@ -20,10 +21,11 @@ _REAL_FSYNC = os.fsync
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="Windows keeps the real fsync")
 
 
-def _closed_descriptor(tmp_path):
-    fd = os.open(tmp_path / "closed", os.O_CREAT | os.O_RDWR)
-    os.close(fd)
-    return fd
+def _closed_file(tmp_path):
+    # The object, not its old number: another thread can be handed the number again.
+    with open(tmp_path / "closed", "wb") as handle:
+        pass
+    return handle
 
 
 def _outcome(call, value):
@@ -43,7 +45,7 @@ def test_a_test_gets_the_checked_stand_in():
 @pytest.mark.parametrize(
     "make",
     [
-        _closed_descriptor,
+        _closed_file,
         lambda _tmp: -1,
         lambda _tmp: "3",
         lambda _tmp: None,
@@ -69,6 +71,47 @@ def test_a_pipe_is_refused():
         os.close(read)
         os.close(write)
     assert caught.value.errno == errno.EINVAL
+
+
+@pytest.mark.skipif(not hasattr(os, "O_PATH"), reason="O_PATH is Linux only")
+def test_a_path_only_descriptor_is_refused_as_the_real_call_refuses_it(tmp_path):
+    fd = os.open(tmp_path, os.O_PATH)
+    try:
+        real = _outcome(_REAL_FSYNC, fd)
+        assert real == (OSError, errno.EBADF)
+        assert _outcome(os.fsync, fd) == real
+    finally:
+        os.close(fd)
+
+
+@posix_only
+def test_a_forked_child_gets_the_call_the_floor_stands_in_for(tmp_path, monkeypatch):
+    calls = tmp_path / "calls"
+
+    def _stood_in_for(_fd):
+        with open(calls, "a") as log:
+            log.write(f"{os.getpid()}\n")
+
+    # Put back after the test: the floor records what it finds.
+    monkeypatch.setattr(seams, "_STOOD_IN_FOR", seams._STOOD_IN_FOR)
+    monkeypatch.setattr(os, "fsync", _stood_in_for)
+    node = types.SimpleNamespace(get_closest_marker=lambda _name: None)
+    seams._disk_sync_is_checked_not_done(types.SimpleNamespace(node=node), monkeypatch)
+    assert os.fsync is seams.checked_noop_fsync
+
+    with open(tmp_path / "synced", "wb") as synced:
+        os.fsync(synced)  # this process: checked, the call stood in for is not reached
+        child = multiprocessing.get_context("fork").Process(target=lambda: os.fsync(synced))
+        child.start()
+        try:
+            child.join(30)
+            assert child.exitcode == 0
+        finally:
+            if child.is_alive():
+                child.kill()
+                child.join(30)
+
+    assert calls.read_text().split() == [str(child.pid)]
 
 
 @posix_only

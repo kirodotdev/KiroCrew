@@ -262,12 +262,13 @@ async def test_a_person_can_cancel_the_wait(scheduler: _Scheduler) -> None:
     scheduler.clock.advance(60)
     await scheduler.tick()
     await until_parked(scheduler.app_up)
+    # A worker thread writes the marker: a count taken before it lands proves nothing.
+    await async_wait_until(lambda: _markers(scheduler) == 1, off_loop=True)
     assert await scheduler.svc.cancel(job_id) is True
     scheduler.app_up.set()
     # The cancel frees the claim; the run's own task clears its marker on a worker thread.
-    await async_wait_until(
-        lambda: not scheduler.svc.is_running(job_id) and _markers(scheduler) == 0
-    )
+    await async_wait_until(lambda: not scheduler.svc.is_running(job_id))
+    await async_wait_until(lambda: _markers(scheduler) == 0, off_loop=True)
     assert scheduler.ran == []
     assert [row["status"] for row in await scheduler.rows(job_id)] == ["cancelled"]
 

@@ -739,9 +739,18 @@ def _reset_member_eventlog_service() -> None:
 #: Bound at import: a test may patch ``os.fstat`` to fail the code under test.
 _REAL_FSTAT = os.fstat
 
+#: The process that installed the stand-in and the ``os.fsync`` it stands in for.
+_STOOD_IN_FOR = (os.getpid(), os.fsync)
+
 
 def checked_noop_fsync(fd) -> None:
-    """``os.fsync`` without the disk: refuse what the real call refuses, flush nothing."""
+    """``os.fsync`` without the disk: refuse what the real call refuses, flush nothing.
+
+    A forked child inherits this patch and is another process: it gets the real call.
+    """
+    owner, real = _STOOD_IN_FOR
+    if os.getpid() != owner:
+        return real(fd)
     if not isinstance(fd, int):
         fileno = getattr(fd, "fileno", None)
         if fileno is None:
@@ -754,6 +763,13 @@ def checked_noop_fsync(fd) -> None:
     mode = _REAL_FSTAT(fd).st_mode  # EBADF on a closed descriptor
     if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode) or stat.S_ISBLK(mode)):
         raise OSError(errno.EINVAL, os.strerror(errno.EINVAL))
+    # Linux only: a path-only descriptor stats like any other and cannot be synced.
+    path_only = getattr(os, "O_PATH", 0)
+    if path_only:
+        import fcntl
+
+        if fcntl.fcntl(fd, fcntl.F_GETFL) & path_only:
+            raise OSError(errno.EBADF, os.strerror(errno.EBADF))
 
 
 @floor_guard
@@ -761,10 +777,12 @@ def _disk_sync_is_checked_not_done(request, _floor_monkeypatch):
     """Keep a stalled runner disk from failing a test that waits with a deadline.
 
     ``os.fsync`` checks its descriptor and returns. SQLite commits and child
-    processes still sync. A test about the real call takes
+    processes, forked or started fresh, still sync. A test about the real call takes
     ``@pytest.mark.real_disk_sync(reason=...)``. Windows keeps the real call,
-    which refuses a read-only handle that ``fstat`` cannot tell apart.
+    which refuses a read-only handle that ``fstat`` cannot tell apart, so a test
+    that holds a deadline across a sync there asks for ``no_disk_sync``.
     """
+    global _STOOD_IN_FOR
     marker = request.node.get_closest_marker("real_disk_sync")
     if marker is not None:
         reason = marker.kwargs.get("reason")
@@ -772,4 +790,6 @@ def _disk_sync_is_checked_not_done(request, _floor_monkeypatch):
             pytest.fail("real_disk_sync takes reason=<why the disk is needed>", pytrace=False)
         return
     if sys.platform != "win32":
+        if os.fsync is not checked_noop_fsync:
+            _STOOD_IN_FOR = (os.getpid(), os.fsync)
         _floor_monkeypatch.setattr(os, "fsync", checked_noop_fsync)

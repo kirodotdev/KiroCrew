@@ -48,7 +48,6 @@ def test_bytes_content_is_not_newline_translated(tmp_path):
 
 
 @pytest.mark.skipif(not platform_compat.IS_POSIX, reason="descriptor-relative writes are POSIX")
-@pytest.mark.real_disk_sync(reason="writes with fsync=True through a real pinned directory")
 def test_atomic_write_at_replaces_inside_pinned_directory(tmp_path):
     root = tmp_path / "root"
     root.mkdir()
