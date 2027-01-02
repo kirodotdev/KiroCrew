@@ -23,6 +23,7 @@ import asyncio
 import contextlib
 import dataclasses
 import logging
+import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -41,6 +42,7 @@ _WORKERS = 4
 
 _lane: ThreadPoolExecutor | None = None
 _lane_lock = threading.Lock()
+_PROBE_IN_FLIGHT = [0]
 
 
 def _words_lane() -> ThreadPoolExecutor:
@@ -121,7 +123,9 @@ async def answer(
     task.cancel()
     task.add_done_callback(_drop_outcome)
     logger.warning("Memory recall answered words-only after %s", work.phase_report())
-    words_work = dataclasses.replace(work, cancelled=threading.Event())
+    words_work = dataclasses.replace(
+        work, cancelled=threading.Event(), phases=[("lane_wait", time.monotonic())]
+    )
     words_notes = _Notes()
     call = words(words_notes.decisions)
 
@@ -133,15 +137,27 @@ async def answer(
 
     context = copy_context()
     begun = time.monotonic()
+    _PROBE_IN_FLIGHT[0] += 1
+    in_flight = _PROBE_IN_FLIGHT[0]
+    answered = False
     try:
         result = await asyncio.get_running_loop().run_in_executor(
             _words_lane(), context.run, run_words
         )
+        answered = True
     finally:
+        _PROBE_IN_FLIGHT[0] -= 1
         # The route's deadline cancels this await; the thread's scans stop with it.
         words_work.cancelled.set()
         # Throwaway probe: how long words-only took, to size RESERVE_SECS.
-        logger.warning("probe: words-only recall took %.2fs", time.monotonic() - begun)
+        logger.warning(
+            "probe: words-only recall took %.2fs answered=%s in_flight=%d load=%.1f %s",
+            time.monotonic() - begun,
+            answered,
+            in_flight,
+            os.getloadavg()[0],
+            words_work.phase_report(),
+        )
     words_notes.hand_on(decisions)
     return result
 
