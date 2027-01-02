@@ -2577,6 +2577,7 @@ jobs:
     env:
       SHARD_COUNT: 8
       KIROCREW_TMP_RESIDUE_STRICT: "1"
+      KIROCREW_APPCONTAINER_TESTS: "1"
       # The C locale. On the CodeBuild Windows container every Git for Windows
       # start spends ~85 ms in setlocale(LC_CTYPE, "") and ~430 ms when seven
       # xdist workers start git at once; under C it takes ~8 ms. A full shard
