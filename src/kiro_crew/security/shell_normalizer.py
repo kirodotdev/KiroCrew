@@ -111,6 +111,7 @@ from .shell_normalizer_walk import (  # noqa: F401  (also re-exported for import
     _is_computed_value,
     _is_shell_variable_reference,
     _iter_shell_chars,
+    _joined_only,
     _matching_close_paren,
     _only_single_quoted_openers,
     _opens_comment,
@@ -1853,14 +1854,16 @@ def _shell_payload_walk_uncached(
         cut = xargs_cut_rebuilds(source, cut_rebuilds) if feeds_xargs and cuts else []
         bodies = nested + _substitution_bodies(_fold_line_continuations(source), raw_source=literal)
         payloads = [(p, p != rebuilt, rebuilds - 1 if p == rebuilt else math.inf) for p in bodies]
-        for payload, payload_cuts, left in payloads + [(p, False, n) for p, n in cut if p]:
+        payloads += [(p, False, n) for p, n in cut if p]
+        joined_texts = _joined_only([p for p, _cuts, _left in payloads], set(joined_here))
+        for written, payload_cuts, left in payloads:
             # Descend through EVERY literal payload, to any depth.  Termination is
             # structural, not a cap: a payload is carried inside one token of its
             # parent, so it is strictly shorter than the parent's source text.
             # The dedup is per reading, so each reading walks every nested payload.
-            script = payload in scripts
-            payload = _decode_printf_escapes(payload)
-            joined = payload in joined_here
+            script = written in scripts
+            payload = _decode_printf_escapes(written)
+            joined = payload == written and written in joined_texts
             payload = _masked_script(payload) if script else payload
             work = (payload_cuts and cuts, min(left, rebuilds)) if joined else (payload_cuts, left)
             had = seen.get((payload, reset), (False, False, -1.0))

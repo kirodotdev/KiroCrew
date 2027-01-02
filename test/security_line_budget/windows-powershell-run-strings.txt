@@ -1,0 +1,8 @@
++443
+On Windows the deny gate also judges each string literal a command hands to iex,
+Invoke-Expression or [scriptblock]::Create as the command line PowerShell runs from it
+(#52996). Most lines are the reader in deny_gate_windows: one pass over PowerShell's strings,
+comments and backticks that finds a runner only where a command starts, so a runner named in
+an argument, a string or a comment is data, and the readings built from the strings. The rest
+is one rule in the shared walks: a nested script keeps its own eval join wherever the same
+text is also met as a join.

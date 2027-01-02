@@ -18,6 +18,7 @@ it, so that import path holds. New lexical reading belongs here.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from typing import TYPE_CHECKING, NamedTuple
 
 from .call_views import once_per_call
@@ -139,6 +140,13 @@ _COMPUTED_VALUE_RE = re.compile(r"\$\(|`|\$\{[^}]*\}")
 def _is_computed_value(value: str) -> bool:
     """True if an assignment's right-hand side is produced by a substitution."""
     return bool(_COMPUTED_VALUE_RE.search(value))
+
+
+def _joined_only(payloads: "list[str]", joined: "set[str]") -> "set[str]":
+    """The texts of *joined* that only an ``eval`` join put in *payloads*. A text that is also a
+    script of its own there is read as one: its frame keeps its own join."""
+    counts = Counter(p for p in payloads if p in joined)
+    return {p for p, n in counts.items() if n == 1}
 
 
 def _split_glued_operators(tokens: "list[str]") -> "list[str]":
