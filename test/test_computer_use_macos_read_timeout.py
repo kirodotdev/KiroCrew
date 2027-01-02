@@ -35,9 +35,9 @@ from computer_use_snapshot_macos_helpers import (  # noqa: F401 -- the fixture i
 from test_computer_use_ffi import _H_ELEMENT, _addr, _FakeFn, _Fakes, bound_before_read
 
 from kiro_crew.computer_use import (
-    macos_driver,
     macos_ffi,
     macos_ffi_ax,
+    scroll_bar_macos,
     snapshot_macos,
     stuck_windows,
     walk_stop,
@@ -145,7 +145,7 @@ class TestEveryElementIsBounded:
         fakes.ax.attrs[(area, "AXRole")] = fakes.new_string("AXScrollArea")
         fakes.ax.attrs[(area, "AXVerticalScrollBar")] = bar
 
-        found = macos_driver._scroll_bar_for(area, "down")
+        found = scroll_bar_macos.bar_for(area, "down")
 
         assert fakes.heap.identity(found) == bar
         assert _timeouts(fakes).get(_addr(found)) == [_TIMEOUT]

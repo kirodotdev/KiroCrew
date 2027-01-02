@@ -84,6 +84,7 @@ import { boxOf, flyIcon, partsIn, still, type Box, type FlightParts, type IconFl
 import { realCard } from './realCard'
 import { keepView, RowQuiet, rowView } from './rowKeep'
 import { RowShift } from './rowShift'
+import { RecentAnswers } from './RecentAnswers'
 import { TrayBarIcon } from './TrayBarIcon'
 import { TraySettingsMenu } from './TraySettingsMenu'
 import { opensNewCards, useTraySettings } from './traySettings'
@@ -166,7 +167,7 @@ const barIconIn = (slot: HTMLElement | null) => slot?.querySelector<HTMLElement>
 
 export default function DecisionTray() {
   const { t } = useTranslation()
-  const sentRef = useRef<(s: SentAnswer & { receipt?: ReactNode }) => void>(() => {})
+  const sentRef = useRef<(s: SentAnswer & { receipt?: ReactNode; chatNote?: string }) => void>(() => {})
   const putAwayRef = useRef(() => {})
   const { on, loaded, cards: asking, pressed, listFailed, listStale, refused, answer, dismissRefused } = useDecisionCards(s => sentRef.current(s))
   const reduced = useReducedMotion()
@@ -213,7 +214,7 @@ export default function DecisionTray() {
   const [told, setTold] = useState<readonly { id: string; title: string; message: string }[]>([])
   const commandHost = useMemo<CommandCardHost>(() => ({
     hold, release, scope, runErrors, clearRunError,
-    finish: (card, { label, as, receipt }) => { drop(card); sentRef.current({ card, answerId: as === 'over' ? COMMAND_OVER : as === 'refused' ? COMMAND_REFUSED : COMMAND_TAKEN, label, receipt }) },
+    finish: (card, { label, as, receipt, chatNote }) => { drop(card); sentRef.current({ card, answerId: as === 'over' ? COMMAND_OVER : as === 'refused' ? COMMAND_REFUSED : COMMAND_TAKEN, label, receipt, chatNote }) },
     // A newer word on a card takes the place of the one before it.
     tell: (card, message) => setTold(l => [...l.filter(x => x.id !== card.card_id), { id: card.card_id, title: card.title, message }]),
     putAway: () => putAwayRef.current(),
@@ -1188,12 +1189,12 @@ export default function DecisionTray() {
   }
 
   // In the press itself: the card is on its way out whatever becomes of its answer.
-  sentRef.current = ({ card: c, answerId, label, receipt }) => {
+  sentRef.current = ({ card: c, answerId, label, receipt, chatNote }) => {
     const bot = botOf(c).name
     const at = rows.findIndex(x => sameOpen(x, c))
     sentIds.current.set(c.card_id, c.created_at)
     if (at >= 0 && c.card_id === openId) {
-      leave.start({ card: c, at, answerId, label, receipt, bot }, receipt || answerId === COMMAND_OVER ? READ_HOLD_MS : undefined)
+      leave.start({ card: c, at, answerId, label, receipt, chatNote, bot }, receipt || answerId === COMMAND_OVER ? READ_HOLD_MS : undefined)
       // From the pill it stays the open card until it takes off, and the pill comes back for it to land on.
       if (fromPill()) setPillUp(true)
       else setOpenId(null)
@@ -1206,7 +1207,7 @@ export default function DecisionTray() {
     // motion there is no landing, so it is said now.
     // A command to run went to no Bot.
     if (answerId === COMMAND_OVER || commandOf(c)?.is === 'run') { setSaid(label); return }
-    if (receipt) { setSaid(receipt); return }
+    if (receipt) { setSaid(chatNote ? <>{receipt} {chatNote}</> : receipt); return }
     setSaid(left > 0 ? t('decisionCards.said_left', { name: bot, n: fmtNumber(left) })
       : reduced && answerId !== DECLINED_ANSWER_ID ? t('decisionCards.said_all_answered') : t('decisionCards.said_sent', { name: bot }))
   }
@@ -1645,7 +1646,7 @@ export default function DecisionTray() {
                             openW={size.W}
                             room={size.room}
                             titleId={`${baseId}-t${i}`}
-                            done={l ? { label: l.label, declined: l.answerId === DECLINED_ANSWER_ID, refused: l.answerId === COMMAND_REFUSED, over: l.answerId === COMMAND_OVER, own: commandOf(c)?.is === 'run', receipt: l.receipt } : null}
+                            done={l ? { label: l.label, declined: l.answerId === DECLINED_ANSWER_ID, refused: l.answerId === COMMAND_REFUSED, over: l.answerId === COMMAND_OVER, own: commandOf(c)?.is === 'run', receipt: l.receipt, chatNote: l.chatNote } : null}
                             pressed={pressed(c)}
                             picks={picks.current}
                             refused={refusedHere && c.card_id === openId ? { text: t('decisionCards.not_sent'), onDismiss: dismissRefused } : undefined}
@@ -1675,7 +1676,8 @@ export default function DecisionTray() {
                       <Minus size={14} aria-hidden />
                     </Btn>
                     <TraySettingsMenu settings={settings} reduced={reduced} />
-                    {/* Last, so neither of the two moves as a card opens. As wide as a key at all times: the bin's words grow out of it and push nothing. */}
+                    <RecentAnswers reduced={reduced} onGo={() => minimize(true)} />
+                    {/* Last, so none of the three moves as a card opens. As wide as a key at all times: the bin's words grow out of it and push nothing. */}
                     <AnimatePresence>{!narrow && openCardData && <motion.div {...withCard} className="flex w-[26px]">{bin('tray')}</motion.div>}</AnimatePresence>
                   </div>
                 </div>
@@ -1693,6 +1695,11 @@ export default function DecisionTray() {
                     style={{ bottom: CARD_LINE_BOTTOM - below, right: `calc(50% - ${viewW / 2 - phoneSide(viewW)}px)` }}
                     {...withCard}
                   >
+                    {/* Left of the others and apart from them (`max-two-buttons-per-row`): the bin's words widen those and move only this. */}
+                    <span className={`absolute right-full flex ${phone ? 'mr-2 rounded-full bg-bg-elevated shadow-[0_0_0_1px_var(--border-strong)]' : ''}`}>
+                      <RecentAnswers reduced={reduced} onCard={phone ? 'phone' : 'card'} onGo={() => minimize(true)} />
+                      {!phone && <span aria-hidden="true" data-decision-divider="" className="shrink-0 self-center w-px h-4 mx-1.5 bg-border" />}
+                    </span>
                     {bin(phone ? 'phone' : 'card')}
                     {/* The bin is for the card and the two after it for the tray: a line sets it apart (`max-two-buttons-per-row`). */}
                     {phone && <span aria-hidden="true" data-decision-divider="" className="shrink-0 self-center w-px h-4 bg-border" />}

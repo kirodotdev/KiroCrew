@@ -46,7 +46,6 @@ import {
   stepReplies,
   stepRetryable,
   stepStatusIn,
-  windowRuns,
   runTitle,
   titleRepeatsCommand,
 } from './kasModel'
@@ -267,7 +266,7 @@ describe('kasModel — approvals', () => {
     expect(isRejectOption({ kind: 'allow_once' })).toBe(false)
   })
 
-  it('flattens nested plan steps across steps/branches with depth', () => {
+  it('flattens nested plan steps across steps/branches with depth, naming a step with no label by its id', () => {
     const lines = planStepLines({
       kind: 'plan',
       steps: [
@@ -278,8 +277,8 @@ describe('kasModel — approvals', () => {
     expect(lines.map(l => [l.label, l.depth])).toEqual([
       ['Plan', 0],
       ['p', 0],
-      ['reviewer', 1],
-      ['Lint it', 1],
+      ['b1', 1],
+      ['b2', 1],
     ])
   })
 
@@ -353,12 +352,6 @@ describe('kasModel — IDE run card / rail helpers', () => {
   it('needsAttention reads controls or blocking', () => {
     expect(needsAttention(kasRow())).toBe(false)
     expect(needsAttention(kasRow({ controls: kasControls({ needsAttention: true }) }))).toBe(true)
-  })
-
-  it('windowRuns keeps every live run, then the newest finished ones up to the limit', () => {
-    const done = (i: number) => kasRow({ workflowId: `d${i}`, status: 'completed', updatedAt: `2026-10-15T00:0${i}:00Z` })
-    const live = kasRow({ workflowId: 'live', updatedAt: '2026-10-01T00:00:00Z' })
-    expect(windowRuns([done(1), live, done(3), done(2)], 2).map(r => r.workflowId)).toEqual(['live', 'd3', 'd2'])
   })
 
   it('defaultStep: blocking, else active, else the last finished step with a session', () => {

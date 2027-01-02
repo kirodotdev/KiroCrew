@@ -1823,7 +1823,7 @@ def test_the_routes_are_one_row_in_every_table() -> None:
         assert served == (path == names.CLOSE_PATH)
         assert route_access.ROUTES[("POST", path)].action == operation
         op = _PUBLIC["paths"][path]["post"]
-        assert op["x-crew-available-to"] in ("owner", ["owner"])
+        assert op["x-crew-available-to"] == (["owner", "app"] if served else ["owner"])
         assert op["x-crew-status"] == "available"
     assert not any(
         "delete" in operations

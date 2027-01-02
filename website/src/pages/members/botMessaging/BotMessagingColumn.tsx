@@ -2,8 +2,8 @@
  * Bot messaging around the Bot page's chat column: a channel opened from the Bot
  * list covers the thread (which stays mounted underneath) until Back or a Bot
  * row. Mounted with no Bot picked too (`bot` is ''), so a channel opened from a
- * team view has its pane. The channel header carries a slot the folded Bot switcher moves into
- * (`BotMessagingSwitcherSlot`), so the switcher stays reachable over a channel.
+ * team view has its pane. The channel header carries a slot the Bot list's chip moves into
+ * (`BotMessagingSwitcherSlot`), so the list stays reachable over a channel.
  * With the flag off the column renders untouched.
  */
 import { useState, type ReactNode } from 'react'

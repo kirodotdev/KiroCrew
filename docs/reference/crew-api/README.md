@@ -40,17 +40,17 @@ Endpoints an app calls with a credential the user granted it.
 | [`GET /v1/crew/bots/{bot_id}/reports`](public-bots.md#get-v1crewbotsbot_idreports) | List a Bot's weekly and monthly reports | Available now: owner and apps | preview |
 | [`POST /v1/crew/bots/{bot_id}/wake`](public-bots.md#post-v1crewbotsbot_idwake) | Wake a Bot | Available now: owner and apps | preview |
 | [`GET /v1/crew/chats`](public-chats.md#get-v1crewchats) | List the user's chats, metadata only | Available now: owner, apps and teammates | preview |
-| [`POST /v1/crew/chats`](public-chats.md#post-v1crewchats) | Create an empty chat in the owner's dashboard | Available now: owner only | preview |
+| [`POST /v1/crew/chats`](public-chats.md#post-v1crewchats) | Create an empty chat in the owner's dashboard | Available now: owner and apps | preview |
 | [`PATCH /v1/crew/chats/{chat_id}`](public-chats.md#patch-v1crewchatschat_id) | Rename a chat, or change its language model | Available now: owner only | preview |
-| [`GET /v1/crew/chats/{chat_id}/items`](public-chats.md#get-v1crewchatschat_iditems) | Read one chat's messages and tool calls, paged | Available now: owner and teammates | preview |
-| [`GET /v1/crew/chats/{chat_id}/stream`](public-chats.md#get-v1crewchatschat_idstream) | Follow the running turn of one of the user's chats | Available now: owner only | preview |
-| [`POST /v1/crew/chats/{chat_id}/close`](public-chats.md#post-v1crewchatschat_idclose) | Close one of the user's chats | Available now: owner only | preview |
+| [`GET /v1/crew/chats/{chat_id}/items`](public-chats.md#get-v1crewchatschat_iditems) | Read one chat's messages and tool calls, paged | Available now: owner, apps and teammates | preview |
+| [`GET /v1/crew/chats/{chat_id}/stream`](public-chats.md#get-v1crewchatschat_idstream) | Follow the running turn of one of the user's chats | Available now: owner and apps | preview |
+| [`POST /v1/crew/chats/{chat_id}/close`](public-chats.md#post-v1crewchatschat_idclose) | Close one of the user's chats | Available now: owner and apps | preview |
 | [`POST /v1/crew/chats/{chat_id}/reopen`](public-chats.md#post-v1crewchatschat_idreopen) | Open one of the user's closed chats again | Available now: owner only | preview |
-| [`POST /v1/crew/chats/{chat_id}/messages`](public-chats.md#post-v1crewchatschat_idmessages) | Send a message to one of the user's chats | Available now: owner only | preview |
-| [`GET /v1/crew/chats/{chat_id}/queue`](public-chats.md#get-v1crewchatschat_idqueue) | List the messages that wait in a chat | Available now: owner only | preview |
-| [`DELETE /v1/crew/chats/{chat_id}/queue/{message_id}`](public-chats.md#delete-v1crewchatschat_idqueuemessage_id) | Take back a message that waits in a chat | Available now: owner only | preview |
-| [`POST /v1/crew/chats/{chat_id}/queue/{message_id}/run`](public-chats.md#post-v1crewchatschat_idqueuemessage_idrun) | Run a message that waits in a chat now | Available now: owner only | preview |
-| [`POST /v1/crew/chats/{chat_id}/cancel`](public-chats.md#post-v1crewchatschat_idcancel) | Stop the running turn of one of the user's chats | Available now: owner only | preview |
+| [`POST /v1/crew/chats/{chat_id}/messages`](public-chats.md#post-v1crewchatschat_idmessages) | Send a message to one of the user's chats | Available now: owner and apps | preview |
+| [`GET /v1/crew/chats/{chat_id}/queue`](public-chats.md#get-v1crewchatschat_idqueue) | List the messages that wait in a chat | Available now: owner and apps | preview |
+| [`DELETE /v1/crew/chats/{chat_id}/queue/{message_id}`](public-chats.md#delete-v1crewchatschat_idqueuemessage_id) | Take back a message that waits in a chat | Available now: owner and apps | preview |
+| [`POST /v1/crew/chats/{chat_id}/queue/{message_id}/run`](public-chats.md#post-v1crewchatschat_idqueuemessage_idrun) | Run a message that waits in a chat now | Available now: owner and apps | preview |
+| [`POST /v1/crew/chats/{chat_id}/cancel`](public-chats.md#post-v1crewchatschat_idcancel) | Stop the running turn of one of the user's chats | Available now: owner and apps | preview |
 | [`GET /v1/crew/artifacts`](public-artifacts.md#get-v1crewartifacts) | List this grant's artifacts | Available now: owner and apps | preview |
 | [`POST /v1/crew/artifacts`](public-artifacts.md#post-v1crewartifacts) | Create an artifact | Available now: owner and apps | preview |
 | [`GET /v1/crew/artifacts/{artifact_id}`](public-artifacts.md#get-v1crewartifactsartifact_id) | Read an artifact (with body) | Available now: owner and apps | preview |

@@ -205,6 +205,31 @@ describe('the tray\'s controls', () => {
     expect(screen.getByTestId('decision-bar-line').style.opacity).toBe(opacity)
   })
 
+  it.each([[false, 1], [true, 0]])('grows the pill a little once, as the tray lands in it (reduced motion: %s)', (reduced, times) => {
+    const slot = document.body.appendChild(document.createElement('span'))
+    onTestFinished(() => slot.remove())
+    const icon = (coming: boolean) => <TrayBarIcon slot={slot} shown count={3} faces={FACES} countFg="" reduced={reduced} coming={coming} onOpen={() => {}} />
+    const { rerender } = render(icon(true)), grow = vi.fn()
+    slot.querySelector<HTMLElement>('[data-bar-pill]')!.animate = grow
+    rerender(icon(true))
+    expect(grow).not.toHaveBeenCalled()
+    rerender(icon(false))
+    rerender(icon(false))
+    expect(grow).toHaveBeenCalledTimes(times)
+  })
+
+  it('does not grow the pill again for an old nudge as the tray sets off for it', () => {
+    const slot = document.body.appendChild(document.createElement('span'))
+    onTestFinished(() => slot.remove())
+    const icon = (coming: boolean) => <TrayBarIcon slot={slot} shown count={3} faces={FACES} countFg="" reduced={false} coming={coming} nudge={1} onOpen={() => {}} />
+    const { rerender } = render(icon(false)), grow = vi.fn()
+    slot.querySelector<HTMLElement>('[data-bar-pill]')!.animate = grow
+    rerender(icon(true))
+    expect(grow).not.toHaveBeenCalled()
+    rerender(icon(false))
+    expect(grow).toHaveBeenCalledOnce()
+  })
+
   it.each([['focus', TOPBAR_BOX_H], ['phone', PILL_H], ['phone-page', PILL_H]])('is as tall as the search box beside it on a wide page, and keeps its size for a finger (%s)', (place, height) => {
     const slot = document.body.appendChild(document.createElement('span'))
     slot.dataset.place = place
@@ -1061,7 +1086,7 @@ describe('the tray\'s controls', () => {
       return seen
     }
 
-    it.each([['put away', false], ['open', true]])('keeps the three buttons at the card\'s right edge on a phone folded with the tray %s', async (_, open) => {
+    it.each([['put away', false], ['open', true]])('keeps the buttons at the card\'s right edge on a phone folded with the tray %s', async (_, open) => {
       vi.stubGlobal('innerWidth', 581)
       const qc = await start()
       if (open) fireEvent.click(toggle()!)
@@ -1071,7 +1096,8 @@ describe('the tray\'s controls', () => {
       else { act(() => { window.dispatchEvent(new Event('resize')) }); fireEvent.click(toggle()!) }
       await run()
       const line = document.querySelector<HTMLElement>('[data-card-gear=phone]')!
-      expect(within(line).getAllByRole('button')).toHaveLength(3)
+      // The clock, the bin, Minimize and the settings.
+      expect(within(line).getAllByRole('button')).toHaveLength(4)
       // From the middle of the window to its right edge, less the margin beside the card.
       expect(parseFloat(line.style.right.replace('calc(50% - ', ''))).toBeCloseTo(359 / 2 - 359 * 0.07, 1)
     })

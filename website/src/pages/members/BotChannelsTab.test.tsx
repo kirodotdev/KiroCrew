@@ -188,6 +188,24 @@ describe('a connection page', () => {
     })
   })
 
+  it.each(['active', 'off', 'waiting', 'relay', 'unreadable'] as const)('a Slack connection that stores listening rules (%s) offers no list edit and says what it hears', async (state) => {
+    const connection = { ...SLACK, allow_senders: [], senders: [], restart_needed: true, listen_rules: true, listen_state: state }
+    vi.mocked(api.botChannels).mockResolvedValue({ ...READ, live: true, connections: [connection] })
+    card()
+    fireEvent.click(screen.getByRole('tab', { name: 'Channels' }))
+    const row = await screen.findByTestId('bot-channel-slack')
+    fireEvent.click(row)
+    const page = await screen.findByTestId('bot-channel-page')
+    const note = i18nT(`pages.membersPage.bot_channels_listen_rules_${state}`).replace(/<\/?(?:docs|dev|about)>/g, '')
+    expect(within(page).getByTestId('bot-channel-listen-rules')).toHaveTextContent(note)
+    // A person or a channel added here would replace the stored rules: no editor, no way in.
+    for (const id of ['bot-channel-people', 'bot-channel-channels', 'bot-channel-add-person', 'bot-channel-add-channel']) {
+      expect(within(page).queryByTestId(id)).toBeNull()
+    }
+    // Only the gateway restart the note names helps rules that are not running.
+    expect(within(page).queryByRole('button', { name: /Restart Slack connection/ }) !== null).toBe(state === 'active')
+  })
+
   it('a Slack connection listing nobody says it hears nobody', async () => {
     vi.mocked(api.botChannels).mockResolvedValue({ ...READ, connections: [{ ...SLACK, allow_senders: [], senders: [] }] })
     card()

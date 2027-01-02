@@ -103,6 +103,7 @@ describe('ComputerUsePanel: the Ask app Open', () => {
   })
   afterEach(() => {
     delete window.desktopAgentAPI
+    delete window.computerUseGrantAPI
     localStorage.removeItem(PREVIEW_ASK_KIRO_CREW)
   })
 
@@ -194,6 +195,41 @@ describe('ComputerUsePanel: the Ask app Open', () => {
       expect(await screen.findByTestId('desktop-agent-shortcut-row', undefined, { timeout: 10_000 })).toBeInTheDocument()
       expect(shown()).toBeNull()
     })
+
+  it.each([true, false])('leaves a missing restart to the Restart button in the Permissions below, when that shows: %s', async rows => {
+    installBridge()
+    const readings = { accessibility: 'granted', screen_recording: 'granted' } as const
+    if (rows) window.computerUseGrantAPI = { ask: vi.fn(async () => 'asked' as const), state: vi.fn(async () => readings) }
+    const permissions = { ...readings, may_record: false, responsible: { kind: 'this_app', name: 'Kiro Crew' } } as const
+    ;(api.getComputerUseConfig as ReturnType<typeof vi.fn>).mockResolvedValue({ ...snapshot(true), permissions })
+    ;(api.getComputerUseSetup as ReturnType<typeof vi.fn>).mockResolvedValue(setupDoc('ready', { platform: 'macos', session: { kind: 'aqua' }, driver: { kind: 'native' } }))
+    renderWithProviders(<ComputerUsePanel />, { route: '/settings/computer-use' })
+    expect(await screen.findByText('Needs restart')).toBeInTheDocument()
+    await screen.findByTestId('desktop-agent-shortcut-row', undefined, { timeout: 10_000 })
+    if (rows) {
+      expect(await screen.findByTestId('permissions-row-screen_recording')).toHaveAttribute('data-view', 'restart')
+      expect(screen.queryByTestId('cu-status-badge-grant')).toBeNull()
+    } else {
+      expect(screen.queryByTestId('permissions-row-screen_recording')).toBeNull()
+      expect(screen.getByTestId('cu-status-badge-grant')).toBeInTheDocument()
+    }
+  })
+
+  it.each([
+    ['this app holds the grant', 'this_app', null],
+    ['another app holds it', 'other_app', 'Turn on Screen Recording for Some Launcher'],
+  ] as const)('leaves a missing grant to its row in the Permissions below when %s', async (_case, kind, line) => {
+    installBridge()
+    const readings = { accessibility: 'granted', screen_recording: 'missing' } as const
+    window.computerUseGrantAPI = { ask: vi.fn(async () => 'asked' as const), state: vi.fn(async () => readings) }
+    const permissions = { ...readings, may_record: false, responsible: { kind, name: kind === 'this_app' ? 'Kiro Crew' : 'Some Launcher' } } as const
+    ;(api.getComputerUseConfig as ReturnType<typeof vi.fn>).mockResolvedValue({ ...snapshot(true), permissions })
+    ;(api.getComputerUseSetup as ReturnType<typeof vi.fn>).mockResolvedValue(setupDoc('ready', { platform: 'macos', session: { kind: 'aqua' }, driver: { kind: 'native' } }))
+    renderWithProviders(<ComputerUsePanel />, { route: '/settings/computer-use' })
+    expect(await screen.findByText('Needs permission')).toBeInTheDocument()
+    expect(await screen.findByTestId('permissions-row-screen_recording', undefined, { timeout: 10_000 })).toHaveAttribute('data-view', 'allow')
+    expect(screen.queryByTestId('cu-status-badge-grant')?.textContent ?? null).toBe(line)
+  })
 
   it('is not shown before the app answers with its config', async () => {
     installBridge()

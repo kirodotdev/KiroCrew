@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import time
 from contextlib import contextmanager, nullcontext
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Iterator
@@ -56,6 +57,7 @@ from kiro_crew.computer_use.types import (
     ERROR_PREFIX,
     NEXT_CLICK_SETTLE_SECS,
     TOOL_CLICK,
+    TOOL_DRAG,
     TOOL_GET_STATE,
     AppRef,
     ClickRequest,
@@ -96,7 +98,8 @@ _HITS: "dict[tuple[float, float], PointHit | str]" = {
     )
 }
 
-_POST_CLICK = windows_ffi.post_mouse_click  # the fixture below puts a tripwire in its place
+# The fixture below puts a tripwire in the place of each.
+_POST_CLICK, _POST_DRAG = windows_ffi.post_mouse_click, windows_ffi.post_mouse_drag
 #: The libraries as far as a double click needs them: the time the user set for one.
 _DOUBLE_CLICK_500_MS = {"user32": SimpleNamespace(GetDoubleClickTime=lambda: 500)}
 _RUNGS = ("invoke_element", "toggle_element", "select_element", "do_default_action")
@@ -695,6 +698,29 @@ class TestTheWholeCall:
             other = "is not owned by" if windows.owned is False else "needs the person's yes"
             assert other in out
 
+    @pytest.mark.parametrize(("says", "clicks"), [("ended", 1), ("over", 2)])
+    def test_between_two_clicks_a_stop_holds_the_second_back_and_the_persons_hands_do_not(
+        self, windows: _Native, monkeypatch: pytest.MonkeyPatch, says: str, clicks: int
+    ) -> None:
+        """For a call that an Allow or its mode let go, which brings no question of its own."""
+        sent: "list[int]" = []
+        monkeypatch.setattr(windows_ffi, "post_mouse_click", _POST_CLICK)
+        monkeypatch.setattr(windows_ffi, "_virtual_screen", lambda: (0, 0, 1920, 1200))
+        monkeypatch.setattr(windows_ffi, "_libraries", lambda: _DOUBLE_CLICK_500_MS)
+        monkeypatch.setattr(
+            windows_ffi, "_send", lambda records: (sent.append(len(records)) or len(records), 0)
+        )
+        clock = ManualClock(monotonic_start=0.0)
+        clock.install(monkeypatch, windows_ffi)
+        call = served_call.ServedCall(ended=lambda: None)
+        call = replace(call, **{says: lambda: "stopped" if sent else None})
+        twice = ClickRequest(point=_AT_BUTTON, count=2, method=CLICK_METHOD_GLOBAL)
+        with served_call.serving(call):
+            result = WindowsBackend().click(_APP, None, twice)
+        assert (sent, clock.monotonic()) == ([3] * clicks, NEXT_CLICK_SETTLE_SECS), result.text
+        assert result.ok is (clicks == 2)
+        assert result.ok or result.text == "stopped. 1 of 2 clicks had gone out by then."
+
     def test_a_right_click_at_a_point_keeps_the_auto_refusal(self, windows: _Native) -> None:
         out = _click(_AT_BUTTON, mouse_button="right")
         assert windows_driver._REFUSE_AUTO_POINT in out
@@ -710,6 +736,38 @@ class TestTheWholeCall:
         assert f"click_method '{method}' is macOS-only" in out
         assert windows.called(*_RUNGS) == []
         _no_input(windows)
+
+    @pytest.mark.parametrize("then", ["Docs", "Recycle Bin", "another window"])
+    def test_a_drag_goes_by_what_is_at_its_ends_right_before_it_takes_hold(
+        self, windows: _Native, monkeypatch: pytest.MonkeyPatch, then: str
+    ) -> None:
+        """The look before that waits for the app. The list can move meanwhile, and another app's
+        window come up, which the real cursor would press."""
+        sent: "list[int]" = []
+
+        def screen() -> "tuple[int, int, int, int]":
+            """Asked for once the driver has checked the points and builds the press."""
+            windows.hits[_AT_TREE_ITEM] = PointHit("TreeItem", then, _TREE_ITEM.frame, True)
+            windows.owned = then != "another window"
+            return 0, 0, 1920, 1200
+
+        def send(records: "list[windows_ffi.INPUT]") -> "tuple[int, int]":
+            sent.append(len(records))
+            return len(records), 0
+
+        monkeypatch.setattr(windows_ffi, "post_mouse_drag", _POST_DRAG)
+        monkeypatch.setattr(windows_ffi, "_virtual_screen", screen)
+        monkeypatch.setattr(windows_ffi, "_send", send)
+        ends = zip(("from_x", "from_y", "to_x", "to_y"), (*_AT_LIST_ITEM, *_AT_TREE_ITEM))
+        args = {"app": _APP.name, **dict(ends), "click_method": CLICK_METHOD_GLOBAL}
+        nobody_asked = commit_rule.judged(_SESSION, TOOL_DRAG, args)
+        assert nobody_asked is not None
+        out = cu_tools.dispatch_tool(TOOL_DRAG, args, session_key=_SESSION, allowed=nobody_asked)
+        goes = then == "Docs"
+        assert sent == ([2, 1, 2] if goes else []), "the press, the move and the release"
+        assert out.startswith(ERROR_PREFIX) is not goes, out
+        other = {"Recycle Bin": "needs the person's yes", "another window": "is not owned by"}
+        assert goes or other[then] in out
 
 
 @pytest.fixture

@@ -36,6 +36,7 @@ describe('a settled turn', () => {
   it.each([
     ['a stopped job', { kind: 'background_job_stop', notice: 'background_job_memory_stopped' }],
     ['a job the host memory guard stopped', { kind: 'compaction', notice: 'memory_guard' }],
+    ["a workflow run that a Dashboard card's turn started", { kas_event: { type: 'card_turn_stopped' } }],
   ])('keeps the notice of %s on screen', (_name, meta) => {
     expect(noticeOnScreen(meta)).toBe(true)
   })

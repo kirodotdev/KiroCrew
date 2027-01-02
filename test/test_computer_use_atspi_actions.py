@@ -403,14 +403,43 @@ def test_grab_focus_is_true_once_a_read_shows_focused(clock: ManualClock) -> Non
     assert world.bus.calls_to("/e")[:3] == ["Get:CaretOffset", "GetNSelections", "GrabFocus"]
 
 
-def test_grab_focus_polls_until_the_settle_bound(clock: ManualClock) -> None:
+@pytest.mark.parametrize("late", [False, True])
+def test_grab_focus_polls_until_the_settle_bound(clock: ManualClock, late: bool) -> None:
     world = World(clock, {"/e": entry()})
     world.obj("/e").takes_focus = False
-    assert focus(world, "/e") is False
-    assert clock.sleeps
-    assert set(clock.sleeps) == {aa.FOCUS_POLL_SECS}
-    assert sum(clock.sleeps) <= aa.FOCUS_SETTLE_SECS + 1e-9
+    assert focus(world, "/e", late=late) is False
+    assert max(clock.sleeps) == aa.FOCUS_POLL_SECS
+    left = aa.FOCUS_SETTLE_SECS - sum(clock.sleeps)
+    assert -1e-9 <= left < aa.FOCUS_POLL_SECS
     assert world.bus.members("GrabFocus") and len(world.bus.members("GrabFocus")) == 1
+
+
+@pytest.mark.parametrize(
+    ("late", "shows_after", "waited"),
+    [
+        (False, 3, 5),
+        (False, 7, 15),
+        (False, 60, 75),
+        (False, 80, 125),
+        (True, 3, 50),
+        (True, 60, 100),
+    ],
+)
+def test_grab_focus_reads_again_soon_where_the_tree_is_not_late(
+    clock: ManualClock, late: bool, shows_after: int, waited: int
+) -> None:
+    world = World(clock, {"/e": entry()})
+    field = world.obj("/e")
+    field.takes_focus = False
+    shown_from = clock.monotonic() + shows_after / 1000
+
+    def says_it_later(_call: object) -> None:
+        if clock.monotonic() >= shown_from:
+            field.states.add(at.STATE_FOCUSED)
+
+    world.bus.on_call = says_it_later
+    assert focus(world, "/e", late=late) is True
+    assert sum(clock.sleeps) == pytest.approx(waited / 1000)
 
 
 def test_grab_focus_refused_is_false(clock: ManualClock) -> None:

@@ -232,6 +232,95 @@ def test_a_text_of_a_page_is_an_act_by_what_stands_first_in_it(
             assert commit_rule.commits("s", "computer_click", call) is not goes, rec
 
 
+@pytest.mark.parametrize("written_in", [True, False], ids=["being written", "only shown"])
+def test_whether_a_name_is_being_written_is_for_the_reading_to_tell(
+    fakes: _Fakes, written_in: bool
+) -> None:
+    """The app names the text at the point and not whether somebody writes in it. Then a drag marks
+    the text, and from a name that is only shown it takes the file to the Trash."""
+    row, name, text = (fakes.new_element() for _ in range(3))
+    says: dict[str, Any] = {"value": "Notes.txt", "frame": _SAVE_AT}
+    label = {**says, "handle": text, "role": "AXStaticText", "actions": ["AXPress"]}
+    field = {**says, "handle": name, "role": "AXTextField", "children": [label]}
+    window = _stage_window(
+        fakes,
+        bounds=_WINDOW,
+        children=[
+            {"handle": row, "role": "AXRow", "frame": _SAVE_AT, "children": [field]},
+            {"role": "AXRow", "title": "Trash", "frame": (220.0, 230.0, 80.0, 40.0)},
+        ],
+    )
+    page = _Page(fakes, window, row, row, text)
+    for child, parent in ((text, name), (name, row), (row, window)):
+        page.inside(child, parent)
+    page.put(text)
+    if written_in:
+        fakes.ax.attrs[(_H_ELEMENT, "AXFocusedUIElement")] = name
+    found = _hit()
+    assert found is not None and found.role == "AXStaticText"
+    service: Any = SimpleNamespace(
+        point_target=macos_driver.MacOSBackend().point_target,
+        point_click_roles=lambda: point_hit_macos.POINT_CLICK_ROLES,
+    )
+    snap = snapshot_macos.build_snapshot(_APP, _req())
+    on_trash = (260.0, 250.0)
+    assert commit_rule.may_go_to(service, _APP, _POINT, snap, on_trash) is written_in
+
+
+@pytest.mark.parametrize(
+    ("title", "had", "says", "asks"),
+    [
+        ("", "Archive", "Trash", True),
+        ("", "Trash", "Archive", False),
+        ("", "Trash", "", True),
+        ("3 items", "Trash", "Trash", True),
+        ("Trash", "3 items", "3 items", True),
+        ("3 items", "Trash", "", False),
+    ],
+    ids=[
+        "the Trash now",
+        "the Trash before",
+        "beside the text",
+        "by its description",
+        "by its title",
+        "by its description before",
+    ],
+)
+def test_a_link_is_the_trash_by_all_that_it_says_now(
+    fakes: _Fakes, title: str, had: str, says: str, asks: bool
+) -> None:
+    """A page can show another folder in the same place, and the link still matches. One without a
+    title *says* it in a text, one with a title in a description, which the reading has too."""
+    link, text = fakes.new_element(), fakes.new_element()
+    told = (link, "AXDescription") if title else (text, "AXValue")
+    fakes.ax.attrs[told] = fakes.new_string(had)
+    label = {"handle": text, "role": "AXStaticText", "frame": _SAVE_AT}
+    entry: dict[str, Any] = {"role": "AXLink", "actions": ["AXPress"], "title": title}
+    window = _stage_window(
+        fakes,
+        bounds=_WINDOW,
+        children=[
+            {**entry, "handle": link, "frame": _SAVE_AT, "children": [] if title else [label]},
+            {**entry, "title": "Invoice", "frame": (220.0, 230.0, 80.0, 40.0)},
+        ],
+    )
+    snap = snapshot_macos.build_snapshot(_APP, _req())
+    assert had in {rec.value for rec in snap.elements}
+    page = _Page(fakes, window, link, link, text)
+    page.inside(text, link)
+    page.inside(link, window)
+    page.put(text if says and not title else link)
+    fakes.ax.attrs[told] = fakes.new_string(says)
+    found = _hit()
+    assert found is not None and point_click.matches(snap.elements, found)
+    assert found.texts == tuple(filter(None, (title, says)))
+    service: Any = SimpleNamespace(
+        point_target=macos_driver.MacOSBackend().point_target,
+        point_click_roles=lambda: point_hit_macos.POINT_CLICK_ROLES,
+    )
+    assert commit_rule.may_go_to(service, _APP, (260.0, 250.0), snap, _POINT) is not asks
+
+
 class TestTheControlAtThePoint:
     def test_a_label_leads_to_its_button_in_the_words_of_the_walk(self, page: _Page) -> None:
         found = _hit()

@@ -78,8 +78,7 @@ export function AgentStatusBadge({
   if (blocked) return <SandboxPill />
   // Its release can't be read, and another than `required_version` is refused: the
   // word stays, the green goes, so the badge agrees with the sentence in the detail.
-  // The row's control gets no description of it on purpose: a screen reader reads that
-  // sentence in the detail once the row is chosen or opened, with no second text.
+  // Each page gives the row's control that sentence as its description, for a screen reader.
   if (probe.required_version) {
     return (
       <Badge variant="warn">

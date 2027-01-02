@@ -428,8 +428,9 @@ A test that waits for a child's signal file has the same race on the read side.
 rename's own handle (or a scanner's) can still refuse an open with
 `PermissionError` (errno 13, a sharing violation). Never wait on `exists()` and
 then read: make the read the predicate,
-`await async_wait_until(lambda: path.read_text(...), ignoring=(PermissionError,), off_loop=True)`
-(`test_runtime_cleanup_windows.py` `wait_for_file`).
+`await async_wait_until(lambda: path.read_text(...), ignoring=(FileNotFoundError,), off_loop=True)`.
+On Windows the wait helpers take the refused read as "not yet" by themselves (see
+"A file another process renames into place" below).
 
 The write side has the same rule: `replace_with_retry` is one attempt on the loop
 thread, so a synchronous helper that ends in a session-file rename
@@ -495,6 +496,29 @@ times the size asked for, and an ordinary thread's is 8 MiB. Check a depth on th
 build CI installs (`actions/python-versions`), not on another one of the same version:
 there the parser takes 1.2 times as many nested objects as the encoder, on a Clang
 build 1.9 times.
+
+### No test installs a package
+A test never runs a real `pip`, `uv` or `npm` install. It changes the interpreter
+every later test runs on, needs the network, and leaves a child that teardown has to
+cancel. Cancelling every task while the child is still starting can hang the test
+for good (`test_quiet_queue.py`: 2 of 288 runs under 48 parallel copies).
+
+Product code that installs on demand has a switch or a seam, and the suite floor turns
+it off. The memory index install is off in every test
+(`KIROCREW_SKIP_MEMORY_INDEX_INSTALL=1`, set by `test/conftest_floor_home.py`,
+guarded by `test/test_memory_index_install_floor.py`).
+
+```python
+# WRONG: on a host without usearch this starts `pip install` into the test interpreter
+monkeypatch.delenv(mii.SKIP_INSTALL_ENV)
+await start_dashboard(...)
+
+# RIGHT: a test of the install turns it on and stands in for pip
+monkeypatch.delenv(mii.SKIP_INSTALL_ENV)
+monkeypatch.setattr(mii, "_installed", lambda: False)
+monkeypatch.setattr(mii, "_pip_install", AsyncMock(return_value=""))
+await mii.ensure(state, config)
+```
 
 ### Mocking kiro-cli
 Never spawn real `kiro-cli` in tests. Mock the subprocess:
@@ -778,6 +802,25 @@ the unit not removed (`assert (0, 1) == (1, 0)`). Call them through `off_loop(..
 as the product's executor-thread caller does; `test_crew_log_off_loop_pin.py` fails
 the direct call.
 
+**A test's "next start" begins with no read of the start before it.** A real next start is
+a new process, so no thread of the old one has a transcript open. In one test process,
+the reads a `LimitClock` held (`SilentTranscripts` is one) go on after `answer()`:
+each thread opens its file and reads it to the end. A second start begun at once can
+try to retire that file while one of them has it open, and on Windows `delete_session`'s
+unlink is refused and returns False with no log line. The copy stays, and
+`test_a_silent_copy_costs_its_own_chat_the_merge_and_nothing_else[three in a row]`
+failed on main that way (run 53266004587), after two fixes of the same test for other
+causes (#61179, #62092). Turning off the state-line search (#64044) still left the
+merge pass's own held reads: with each held copy kept open after it answers, the test
+failed 37 of 40 runs on Windows. `await silent.all_read()` before the next start: it answers and
+waits until no thread the clock held still has a `history_patience` reader. A read on
+another thread is not covered, so a test that restarts also turns off the first start's
+search of the state lines (`no_search_after_the_restore`), which reads one file after the
+other after its restore. With a `LimitClock` in use, `restore_window_helpers.next_start`
+refuses to begin while a thread that clock held still reads, naming the reads. It looks
+only at the clock's own threads, since another test's search may still run on the same
+worker, and only at that moment: a read that begins after it is not seen.
+
 **Hold the eager folder before patching a store read it also makes.** The folder scans
 the session slot index on its own thread, and a scan that read the headers before a
 test patched `_read_header_line` can assign `_slot_index` after the test's own read,
@@ -828,10 +871,26 @@ Three checks hold the line:
 
 - **Reader (tests).** Never wait on `p.exists` and then read `p`. Make the read the
   predicate:
-  `text = wait_until(lambda: p.read_text(encoding="utf-8"), ignoring=(FileNotFoundError, PermissionError))`,
+  `text = wait_until(lambda: p.read_text(encoding="utf-8"), ignoring=(FileNotFoundError,))`,
   or `await async_wait_until(p.read_text, off_loop=True, ignoring=...)` in a coroutine.
   An empty file reads as falsy and keeps the wait going. The flake-pattern ratchet
   counts the old shape as K23.
+- **Reader (polls).** On Windows `wait_until` and `async_wait_until` take an
+  `[Errno 13]` `PermissionError` from the predicate as "not yet" (a refusal the code
+  raises itself, with no errno, still propagates), also one a product reader wraps
+  in its own error with `raise StoreUnreadable(...) from exc` (an error raised with
+  no `from` while handling one still propagates); at the deadline it is the
+  failure's `__cause__`. So a poll of a file the code replaces needs no
+  `ignoring=(PermissionError,)`, and a new predicate cannot forget it. Two main reds
+  had this shape: a predicate read, on the loop, a file a worker thread was replacing
+  (`test_remote_release.py` on 2027-01-01 with a plain `read_text`,
+  `test_event_watch_service.py` on 2026-12-31 through `read_bytes_with_retry`, whose
+  retry is off on the loop). On POSIX the error still propagates at once. A read
+  outside a poll, a bare `assert p.read_text() == ...` right after the code wrote
+  `p`, gets no such help: read it through a poll (`test_patrol_keep.py` `_disk_read`,
+  where a debounced record write can still be replacing the file after the awaited
+  step returns), or open it with `platform_compat.open_file_for_shared_read`
+  (`test_remote_git_proxy.py`, 2026-12-14).
 - **Writer (product code).** Rename through `kiro_crew.atomic_write.replace_with_retry`
   (`rename_with_retry` for a move that must not overwrite). `test/test_bare_rename_ratchet.py`
   fails a change that adds a bare `os.replace` / `os.rename` / one-argument
@@ -5251,7 +5310,8 @@ More shapes this class hides, all Windows-only and all green on every Linux run:
   `settle()` runs in teardown BEFORE the `KIROCREW_HOME` pin lifts, because a writer
   job resolves the data home when it runs, so a batch still in flight lands in the
   next test's home (read there as a duplicate append). A test whose subject is the
-  records rather than their durability takes the fsync out with `unsync_appends`.
+  records rather than their durability takes the fsync out with `unsync_appends`, which
+  matters on Windows; elsewhere the floor below has already done it.
 - **A wait that spans a real chat turn is a wait on the disk.** A turn fsyncs several
   times before its prompt reaches the provider (transcript saves, event log appends),
   each off the loop, so `async_wait_until` polls normally while nothing is hung.
@@ -5259,14 +5319,37 @@ More shapes this class hides, all Windows-only and all green on every Linux run:
   in a row between releasing one turn and the next queued prompt, and timed out at 60 s
   on a Linux runner whose log showed one save holding the transcript lock for 27 s.
   Pricing each fsync at 22 s after the release reproduces it, with the default wait
-  kept at 60 s and `--timeout` raised. A shared fixture that drives real
-  turns and is not about durability stubs the sync
-  (`monkeypatch.setattr(os, "fsync", lambda _fd: None)`, as `desk` in
-  `test/webhook_connection_helpers.py` does). A longer timeout only moves the ceiling.
-  A test or module asks for the same stub with `usefixtures("no_disk_sync")`
-  (`test/conftest_opt_in.py`). To find such waits, price every fsync at 1 s: on 8 cores,
-  22 of 39 tests with a wait of at most 1 s per fsync it spans failed that way and all 39
-  passed unpriced; with their syncs stubbed, 39 of 39 passed priced.
+  kept at 60 s and `--timeout` raised. A longer timeout only moves the ceiling.
+  So every test gets an `os.fsync` that checks its descriptor and returns: a rootdir
+  floor (`_disk_sync_is_checked_not_done`, `test/conftest_floor_seams.py`) outside
+  Windows, where the real call also refuses a read-only handle that `fstat` cannot tell
+  apart. A closed, negative or wrong-typed descriptor, a pipe and a socket still fail as
+  they do on the disk, and so does a Linux path-only (`O_PATH`) one. The floor does not
+  reach SQLite commits or a child process, which sync as before: a fresh interpreter never
+  sees the patch, and a forked child is handed the call the floor stands in for.
+  Measured on Linux with a 27 s stall on the real call: 788 of 888 tests failed
+  without the floor and all 888 passed with it. The wall time of six full-suite shards
+  on 16 cores went from 5575 s to 4519 s. A sync that took long can hide a test's own
+  race: `test_a_person_can_cancel_the_wait` read the marker count as soon as the claim
+  was free, while the run's task was still clearing it. Wait on the state you assert.
+  Outside Windows, do not add a stub of your own. Windows gets no stand-in, so a test
+  that runs there and holds a deadline across a sync still asks for one:
+  `usefixtures("no_disk_sync")` (`test/conftest_opt_in.py`), or `unsync_appends` when
+  only session-log appends sync. A test whose subject is the real call says so:
+
+  ```python
+  # BAD: asserts what this platform's disk does, and gets the stand-in.
+  def test_a_directory_can_be_synced(tmp_path):
+      os.fsync(os.open(tmp_path, os.O_RDONLY))
+
+  # GOOD: the real call, with the reason the floor requires.
+  @pytest.mark.real_disk_sync(reason="shows this platform syncs a directory")
+  def test_a_directory_can_be_synced(tmp_path):
+      ...
+  ```
+
+  A test that only spies on or refuses `os.fsync` needs no marker: its patch sits on top
+  of the floor. A marked test must not hold a deadline across the sync.
 - **With Defender on, repeated opens of a growing file can dominate test setup, so set
   up big files in one write.** `test_crew_api_chat_list_events.py::test_a_first_start_with_many_chats_keeps_a_recent_cursor_and_happens_once`
   filled an event stream to near 8 MiB with some 35,000 announces; each one opens the
@@ -6421,6 +6504,13 @@ while pending := [t for t in tasks if not t.done()]:
 
 The second form leaves out a task that failed before the wait started, so its exception
 never reaches the test. Prefer the first.
+
+A `drain()` that lives in `src/` and that tests await follows the same rule.
+`change_card_channel_posts.drain` had the WRONG form, so
+`test_change_card_channel_slack.py` and `test_change_card_channel_discord.py` each hung
+on macOS shards, inside an `asyncio.wait_for(posts.drain(), 30)` that never fired (#63912,
+fixed in #64038). A task that leaves the set in its own `finally`, before it is done, needs
+no extra yield.
 
 `kiro_crew.testing.wait.await_until(asyncio.gather(*tasks))` also yields: it waits
 through `asyncio.wait`.

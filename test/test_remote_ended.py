@@ -123,13 +123,13 @@ def test_a_notice_names_a_piece_in_one_short_masked_line() -> None:
 def test_after_a_restart_the_record_alone_says_what_the_owner_typed(edit) -> None:
     slot = _ChatSlot(BOT)
     _typed(slot, "the owner's words")
-    names, void = remote_ended.at_end(_state_of(slot), [BOT], [])
+    names, void = remote_ended.at_end(_state_of(slot), [BOT], [BOT], [])
     assert len(names) == 1 and void == []
     again = _restarted(slot, _directive_owner_origin=True, **edit)
     state = _state_of(again)
-    unnamed, all_of_it = remote_ended.at_end(state, [BOT], [])
+    unnamed, all_of_it = remote_ended.at_end(state, [BOT], [BOT], [])
     assert unnamed == [] and len(all_of_it) == 1  # the saved file vouches for nothing
-    assert remote_ended.at_end(state, [BOT], names)[0] == ([] if edit else names)
+    assert remote_ended.at_end(state, [BOT], [BOT], names)[0] == ([] if edit else names)
     assert remote_ended.drop_rest(state, [BOT], [BOT], [], names) == []
     # Resume sends it without another press, as it does with no restart. What the record does not
     # name waits for that press.
@@ -143,7 +143,7 @@ def test_a_report_counted_at_the_end_goes_after_a_restart_too() -> None:
     """It comes back as a plain message, which no mark says anything about."""
     slot = _ChatSlot(BOT)
     slot.queue_append("a sub-agent is done", SUBAGENT_COMPLETION_KIND)
-    _names, (report,) = remote_ended.at_end(_state_of(slot), [BOT], [])
+    _names, (report,) = remote_ended.at_end(_state_of(slot), [BOT], [BOT], [])
     again = _ChatSlot(BOT)
     again.queue_append("a sub-agent is done")
     again._queue[0].update(id=slot._queue[0]["id"], **{sqr.RESTORED_QUEUE_KEY: True})
@@ -164,7 +164,7 @@ def test_a_pause_for_an_ended_credential_owes_only_the_owners_turns() -> None:
     crew_pause.pause("root", ["w1"], [])  # the owner presses Pause again: still so
     assert crew_pause.owe_turn("root") is True and not crew_pause.owes("root")
     crew_pause.resume("root")
-    assert not crew_pause.voids_turn("w1")
+    assert not crew_pause.void_roots("w1")
 
 
 @pytest.mark.asyncio
@@ -216,7 +216,11 @@ async def test_resume_runs_what_the_owner_typed_and_nothing_else(
     await async_wait_until(lambda: bool(ending.calls["notice"] if restart else ending.refused[2:]))
     for slot in slots.values():
         slot.running = False
-    await async_wait_until(lambda: remote_woken._woken == {})
+    # The end is over. The record names the owner's words until the Resume, over a restart too.
+    await async_wait_until(
+        lambda: woken._stored()[BOT]["stage"] == "over", ignoring=(PermissionError,)
+    )
+    assert len(woken._stored()[BOT]["kept"]) == 1 and not remote_woken.ending(BOT)
     assert mate_thread_wakes._pending(state) == {}
     assert _texts(slots[BOT]) == ["the owner's words"] and _texts(slots["w1"]) == []
     # Two queued messages and a report; without the restart also the Bot's turn and w2's.
@@ -227,6 +231,7 @@ async def test_resume_runs_what_the_owner_typed_and_nothing_else(
     assert resp.status == 200
     assert ending.calls["drain"] == [BOT]
     assert ending.calls["continue"] == ([] if restart else ["w1"])
+    await async_wait_until(lambda: woken._stored() == {}, ignoring=(PermissionError,))
     await woken._stop(ending)
 
 
@@ -252,7 +257,9 @@ async def test_the_count_is_a_row_the_bots_own_chat_draws_and_no_cut_turn(monkey
         rows.append({"role": role, "content": text, "meta": meta})
 
     monkeypatch.setattr(dash_state, "append_and_surface", append)
-    await say_dropped(_state_of(_ChatSlot(BOT)), BOT, 2, [], None)
+    state = _state_of(_ChatSlot(BOT))
+    state.flush_slot_now = lambda _slot: True
+    await say_dropped(state, BOT, 2, [], {"at_resume": True, "end": "e"})
     # ``isCrewmateChatRow`` draws a card row there and never a notice row.
     assert [(row["role"], row["meta"]["dropped"]) for row in rows] == [("card", 2)]
     asked = {"role": "user", "content": "go"}
@@ -273,7 +280,7 @@ async def test_resume_drops_what_came_in_after_the_end_was_applied(
         row["running"] = row["pending_approval"] = False
     await woken._run(ending)
     remote_woken.grant_ended(ending.state, GRANT)
-    await async_wait_until(lambda: remote_woken._woken == {})
+    await async_wait_until(woken._applied, ignoring=(PermissionError,))
     armed: list[str] = []
     monkeypatch.setattr(limit_continue, "cancel", armed.append)
     before = _ChatSlot(BOT)
@@ -288,7 +295,7 @@ async def test_resume_drops_what_came_in_after_the_end_was_applied(
     ending.state._mate_wakes_taken_back = True
     resp = await routes.handler.api_crew_resume(_req(ending.state, BOT))
     assert resp.status == 200 and len(late._queue) == 2
-    # The record is gone, so nobody vouches for a restored message: it waits for the owner's press.
+    # The record does not name it, so nobody vouches for a restored message: it waits for the owner's press.
     assert sqr.RESTORED_SEND_CHOSEN_KEY not in late._queue[0]
     assert BOT in armed  # nor does a turn go on when the usage limit resets
     told = ending.calls["notice"][-1]

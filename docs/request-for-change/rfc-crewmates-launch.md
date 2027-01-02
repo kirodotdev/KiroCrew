@@ -721,6 +721,8 @@ the earlier decisions.
 - The **Work log** UI is removed.
 - While a crewmate conversation is open on desktop, the standing roster is
   hidden and a switcher in the thread header replaces it.
+  (Now one roster: hovering that header chip floats the roster itself over the
+  chat; see [crew-mode.md](../system-specs/modules/crew-mode.md).)
 
 The owning spec for this layout is
 [crew-mode.md](../system-specs/modules/crew-mode.md). § 7's panel criterion is

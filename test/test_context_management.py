@@ -196,6 +196,68 @@ def test_a_failed_run_whose_successor_is_still_starting_is_kept(starting):
     assert list(agents) == ["starting"]
 
 
+def _open_turn():
+    """A session manager stand-in with one turn open, and that turn's token."""
+    from kiro_crew.parent_turns import ParentTurnLedger
+
+    ledger, task = ParentTurnLedger(), object()
+    token = ledger.open_attempt("dashboard:chat-1", task)
+    return SimpleNamespace(parent_turns=ledger), token
+
+
+@pytest.mark.parametrize("outcome", ["completed", "stopped", "failed"])
+def test_a_run_its_spawning_turn_still_waits_for_is_not_evicted(outcome):
+    """A parent in ``spawn_sub_agents`` reads each child here until its own turn ends."""
+    from kiro_crew.context_management import evict_completed_agents
+
+    sessions, token = _open_turn()
+    agents = {
+        f"a{i}": SimpleNamespace(done=True, started=float(i), outcome=outcome, _spawned_under=token)
+        for i in range(100)
+    }
+    assert evict_completed_agents(agents, sessions=sessions) == 0
+    sessions.parent_turns.end_attempt(*token[:2])
+    assert evict_completed_agents(agents, sessions=sessions) == 50
+    assert "a49" not in agents and "a50" in agents
+
+
+def test_only_the_runs_of_an_open_turn_are_spared():
+    from kiro_crew.context_management import evict_completed_agents
+
+    sessions, token = _open_turn()
+    ended = (*token[:2], token[2] + 1)
+    agents = {
+        "awaited": SimpleNamespace(done=True, started=0.0, _spawned_under=token),
+        "ended": SimpleNamespace(done=True, started=1.0, _spawned_under=ended),
+        "untracked": SimpleNamespace(done=True, started=2.0, _spawned_under=None),
+        "newest": SimpleNamespace(done=True, started=3.0),
+    }
+    assert evict_completed_agents(agents, max_retained=1, sessions=sessions) == 2
+    assert sorted(agents) == ["awaited", "newest"]
+
+
+def test_an_open_turn_holds_a_bounded_number_of_runs():
+    from kiro_crew.context_management import evict_completed_agents
+
+    sessions, token = _open_turn()
+    agents = {
+        f"a{i}": SimpleNamespace(done=True, started=float(i), _spawned_under=token)
+        for i in range(9)
+    }
+    evicted = evict_completed_agents(
+        agents, max_retained=2, sessions=sessions, max_retained_awaited=5
+    )
+    assert evicted == 4
+    assert sorted(agents) == ["a4", "a5", "a6", "a7", "a8"]
+
+
+def test_the_awaited_bound_holds_several_calls_of_the_largest_size():
+    from kiro_crew.context_management import MAX_RETAINED_AWAITED
+    from kiro_crew.validation import SPAWN_BATCH_MEMBERS_MAX
+
+    assert MAX_RETAINED_AWAITED >= 4 * SPAWN_BATCH_MEMBERS_MAX
+
+
 def test_evict_skips_running():
     from kiro_crew.context_management import evict_completed_agents
 

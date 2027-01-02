@@ -21,19 +21,21 @@
  * saved on, it says so and has its own Turn off button: a saved "on" still changes
  * what the gateway admits, so it must stay clearable. The rows stay drawn, because
  * Settings search and Advanced settings link to them. Only the webhook inbox, loops,
- * wake check, webhook messages, missed message and patrol wake keys are `restart=True`; the `mcp_gateway` keys apply on
+ * Slack listening rules, wake check, webhook messages, missed message and patrol wake keys are `restart=True`; the `mcp_gateway` keys apply on
  * the running gateway, so they never take a tag. The "Restart required" tag shows only while a
  * row's saved value differs from what the gateway started with (`/api/status`
  * `dev_switches_at_start`, which reports only the switches that wait for a restart:
- * `dashboard/dev_switches_at_start.py`). Five rows are the owner's (`OwnerOnly`,
+ * `dashboard/dev_switches_at_start.py`). Six rows are the owner's (`OwnerOnly`,
  * `config.security`): webhook messages through the chat's inbox
  * (`channel_servers.webhook_wake_inbox`, nested under the webhook inbox row as a choice under
- * it), and the last four: loops on the quiet-time schedule
- * (`channel_servers.loops_on_schedule`), a scheduled message rechecked each time it
+ * it), and the last five: loops on the quiet-time schedule
+ * (`channel_servers.loops_on_schedule`), listening rules for a Bot's own Slack connection
+ * (`channel_servers.slack_listen_rules`), a scheduled message rechecked each time it
  * reaches the chat (`channel_servers.wake_policy_at_claim`), a repeating scheduled message
  * missed just before a start, sent once late (`channel_servers.missed_minute_at_start`), and a
  * conductor's patrol wake kept on disk (`channel_servers.patrol_wake_outbox`). An LTS build, which runs no
- * schedule, holds them as rows 1, 3 and 4; the webhook messages row also takes the setup line
+ * schedule, holds them as rows 1, 3 and 4 (it runs the Slack listening rules, so that row is
+ * never held); the webhook messages row also takes the setup line
  * of rows 1 and 3.
  *
  * The event subscriptions row is the agent-facing `mcp_gateway` switch, not the
@@ -45,6 +47,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ReactNode, useState } from 'react'
 import { Trans } from 'react-i18next'
+import { LISTEN_RULES_DOC, docSectionHref } from '../../utils/docsLink'
 import { ApiError } from '../../api/apiError'
 import { api } from '../../api/client'
 import ErrorNotice from '../../components/ErrorNotice'
@@ -66,6 +69,7 @@ type DevSwitchKey =
   | 'mcp_gateway.resource_subscriptions.event_service'
   | 'channel_servers.webhook_inbox'
   | 'channel_servers.loops_on_schedule'
+  | 'channel_servers.slack_listen_rules'
   | 'channel_servers.wake_policy_at_claim'
   | 'channel_servers.webhook_wake_inbox'
   | 'channel_servers.missed_minute_at_start'
@@ -75,6 +79,7 @@ const resourceSubscriptionsKey = ['mcp_gateway', 'resource_subscriptions', 'enab
 const eventServiceKey = ['mcp_gateway', 'resource_subscriptions', 'event_service'].join('.') as DevSwitchKey
 const webhookInboxKey = ['channel_servers', 'webhook_inbox'].join('.') as DevSwitchKey
 const loopsKey = ['channel_servers', 'loops_on_schedule'].join('.') as DevSwitchKey
+const slackListenKey = ['channel_servers', 'slack_listen_rules'].join('.') as DevSwitchKey
 const claimPolicyKey = ['channel_servers', 'wake_policy_at_claim'].join('.') as DevSwitchKey
 const wakeWebhooksKey = ['channel_servers', 'webhook_wake_inbox'].join('.') as DevSwitchKey
 const missedKey = ['channel_servers', 'missed_minute_at_start'].join('.') as DevSwitchKey
@@ -87,7 +92,7 @@ type KirocrewConfigShape = {
     event_subscriptions?: { enabled?: boolean }
     resource_subscriptions?: { enabled?: boolean; event_service?: boolean }
   }
-  channel_servers?: { webhook_inbox?: boolean; loops_on_schedule?: boolean; wake_policy_at_claim?: boolean; webhook_wake_inbox?: boolean; missed_minute_at_start?: boolean; patrol_wake_outbox?: boolean }
+  channel_servers?: { webhook_inbox?: boolean; loops_on_schedule?: boolean; slack_listen_rules?: boolean; wake_policy_at_claim?: boolean; webhook_wake_inbox?: boolean; missed_minute_at_start?: boolean; patrol_wake_outbox?: boolean }
 }
 
 /** Each key's saved value; anything but `true` is off, as the loader reads it. */
@@ -98,6 +103,7 @@ function savedValues(cfg: KirocrewConfigShape): Record<DevSwitchKey, boolean> {
     [eventServiceKey, cfg.mcp_gateway?.resource_subscriptions?.event_service === true],
     [webhookInboxKey, cfg.channel_servers?.webhook_inbox === true],
     [loopsKey, cfg.channel_servers?.loops_on_schedule === true],
+    [slackListenKey, cfg.channel_servers?.slack_listen_rules === true],
     [claimPolicyKey, cfg.channel_servers?.wake_policy_at_claim === true],
     [wakeWebhooksKey, cfg.channel_servers?.webhook_wake_inbox === true],
     [missedKey, cfg.channel_servers?.missed_minute_at_start === true],
@@ -113,6 +119,7 @@ function switchLabel(key: DevSwitchKey): string {
     case eventServiceKey: return i18nT('pages.settings.devSwitchesSection.event_service')
     case webhookInboxKey: return i18nT('pages.settings.devSwitchesSection.webhook_inbox')
     case loopsKey: return i18nT('pages.settings.devSwitchesSection.loops_on_schedule')
+    case slackListenKey: return i18nT('pages.settings.devSwitchesSection.slack_listen_rules')
     case claimPolicyKey: return i18nT('pages.settings.devSwitchesSection.wake_policy_at_claim')
     case wakeWebhooksKey: return i18nT('pages.settings.devSwitchesSection.webhook_wake_inbox')
     case patrolOutboxKey: return i18nT('pages.settings.devSwitchesSection.patrol_wake_outbox')
@@ -202,7 +209,8 @@ export function DevSwitchesSection() {
   // gateway admits (the subscribe tool, `steer`), so it must stay clearable.
   // Until the edition is known they take no "on" either.
   const editionHeld = lts || !lockKnown
-  const inboxRow = (key: DevSwitchKey) => key !== resourceSubscriptionsKey
+  // The Slack listening rules row needs no inbox or schedule: an LTS build runs it.
+  const inboxRow = (key: DevSwitchKey) => key !== resourceSubscriptionsKey && key !== slackListenKey
   // Unknown (the status read is pending or failed) marks no row; a failed read says so.
   // A switch the status leaves out applies on the running gateway: no tag.
   const needsRestart = (key: DevSwitchKey) => {
@@ -298,6 +306,7 @@ export function DevSwitchesSection() {
     [eventServiceKey]: lts ? [ltsLine(eventServiceKey)] : [!resourceOn && needsParent, setupLine],
     [webhookInboxKey]: [lts && ltsLine(webhookInboxKey)],
     [loopsKey]: [lts && ltsLine(loopsKey)],
+    [slackListenKey]: [],
     [claimPolicyKey]: [lts && ltsLine(claimPolicyKey)],
     [missedKey]: [lts && ltsLine(missedKey)],
     [patrolOutboxKey]: [lts && ltsLine(patrolOutboxKey)],
@@ -466,6 +475,26 @@ export function DevSwitchesSection() {
               />
               {reasonsOf(loopsKey, rowReasons[loopsKey])}
             </div>
+          </OwnerOnly>
+          {/* The owner's (`config.security`): it picks whom a Bot's own Slack connection hears
+              and whether its replies there ask first. It needs no schedule or inbox, so an
+              LTS build runs it and does not hold it. */}
+          <OwnerOnly action="config.security">
+            <SettingsToggle
+              label={i18nT('pages.settings.devSwitchesSection.slack_listen_rules')}
+              description={
+                <Trans
+                  i18nKey="pages.settings.devSwitchesSection.slack_listen_rules_effect"
+                  // eslint-disable-next-line jsx-a11y/anchor-has-content, jsx-a11y/control-has-associated-label
+                  components={{ docs: <a href={docSectionHref(LISTEN_RULES_DOC) ?? undefined} target="_blank" rel="noopener noreferrer" className="text-accent hover:underline" /> }}
+                />
+              }
+              descriptionBadge={badge(slackListenKey)}
+              checked={saved[slackListenKey]}
+              onChange={toggle(slackListenKey)}
+              busy={busy}
+              configKey="channel_servers.slack_listen_rules"
+            />
           </OwnerOnly>
           {/* The owner's (`config.security`): it picks when a scheduled message is checked
               against policy. An LTS build runs no schedule, so it is held as the inbox rows are. */}

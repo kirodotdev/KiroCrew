@@ -99,6 +99,25 @@ describe('SilenceWatchdog', () => {
     w.stop()
   })
 
+  it('adds up visible silence over spells shorter than the thaw grace', () => {
+    const w = make()
+    w.markOpen()
+    w.start()
+    const flip = (to: boolean) => { hidden = to; document.dispatchEvent(new Event('visibilitychange')) }
+    for (let i = 0; i < 4; i += 1) {
+      run(w, WS_SILENCE_CHECK_MS)
+      t += 1_000
+      flip(true)
+      run(w, WS_SILENCE_MS * 3)
+      flip(false)
+    }
+    // Past the window before the last hide: the first check replaces it, no grace.
+    expect(dead).toBe(0)
+    run(w, WS_SILENCE_CHECK_MS)
+    expect(dead).toBe(1)
+    w.stop()
+  })
+
   it('doubles the window after a consecutive silent replacement', () => {
     const w = make()
     w.markOpen()

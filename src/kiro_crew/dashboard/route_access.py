@@ -63,6 +63,8 @@ class RouteAccess:
 # * "Machine owner only": the host owner (``is_host_owner_dashboard_request``). A
 #   Shared Crew teammate is refused.
 ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
+    # Owner dashboard only. What the person selected on the page during a takeover.
+    ("POST", "/api/browser/input/selection"): RouteAccess("browser.input.selection.read", UNSTABLE),
     ("GET", "/api/automations"): RouteAccess("automations.read", UNSTABLE),
     # Owner dashboard only (handlers/mcp_apps.py): the render payload of a tool row
     # whose MCP App was claimed, after the claim names that row.
@@ -146,6 +148,7 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Owner dashboard only, a Shared Crew teammate included; app tokens refused
     # (handlers/decision_cards.py). The answer itself goes through POST /api/chat.
     ("GET", "/api/decision-cards"): RouteAccess("decision_cards.read", UNSTABLE),
+    ("GET", "/api/decision-cards/recent"): RouteAccess("decision_cards.recent.read", UNSTABLE),
     ("GET", "/api/decision-cards/{card_id}/frame"): RouteAccess(
         "decision_cards.frame.read", UNSTABLE
     ),
@@ -1030,7 +1033,7 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # teammate and a non-owner; 404 off macOS. Read writes nothing; summon reads the
     # frontmost app; ask makes or reuses the desktop chat and seats its request context;
     # stop, pause and resume move the run; panel-input marks a click or key down on the
-    # panel as its own, so the takeover check passes it over; settings-window reads System
+    # panel as its own, so no run waits for it; settings-window reads System
     # Settings' window frame (bounds, layer and owner pid only) for the permission guide,
     # null unless the keystone is on; addressed asks whether an utterance the voice
     # session heard was meant for the agent, and stores nothing; opened carries the
@@ -1315,4 +1318,8 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # The owner or a teammate, like the install routes (the theme write gate, no
     # internal-path entry); the same governance admission, audited as `api_themes_refresh`.
     ("POST", "/api/themes/{slug}/refresh"): RouteAccess("themes.refresh", UNSTABLE),
+    # Owner dashboard only, gated like the other /api/source reads
+    # (handlers/source_providers.py). Reads one change or issue title for a chip
+    # hover; writes nothing.
+    ("POST", "/api/source/title"): RouteAccess("source.title.read", UNSTABLE),
 }

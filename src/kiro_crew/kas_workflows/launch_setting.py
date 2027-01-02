@@ -27,7 +27,8 @@ load, is never written to either.
 on, before the session is handed to the turn, so the first prompt waits for it. It sets
 the chat's own pick when the session offers that value and runs another one. A new
 session of a chat with no pick of its own is set to the remembered one instead; a
-restored one keeps the value it was saved with.
+restored one keeps the value it was saved with. ``chat_switch`` runs it on a running
+session too, since one the switch turned workflows on in offers the option only from then on.
 """
 
 from __future__ import annotations
@@ -299,14 +300,17 @@ async def apply_pick(session: Any, session_key: str, *, restored: bool = False) 
     """Set a session of *session_key*'s chat to the person's pick, before its first prompt.
 
     *session* is the session handle the start just built (``config_options``,
-    ``set_config_option``). *restored*: a ``session/load`` brought it back with the
+    ``set_config_option``), or a running session's client (``acp_config_options``).
+    *restored*: a ``session/load`` brought it back with the
     value it was saved with, which only the chat's own pick replaces, since the person
     may have changed it while no session ran. Nothing is sent when the session offers no
     option, when nobody picked, when the pick is the session's value already, or when
     the session does not offer that value. A refused write is logged and the session
     keeps the agent's value, which the dashboard then reads; it never fails the start.
     """
-    option = offered_option(getattr(session, "config_options", None))
+    option = offered_option(getattr(session, "config_options", None)) or offered_option(
+        getattr(session, "acp_config_options", None)
+    )
     if option is None:
         return
     pick = _OWN_PICKS(session_key) if _OWN_PICKS is not None else ""

@@ -451,6 +451,20 @@ def is_key(app: AppRef) -> "bool | None":
         return found == app.window_id if found and app.window_id else None
 
 
+def keys_elsewhere(app: AppRef) -> bool:
+    """Do *app*'s keys surely go to another of its windows? A sheet can be on this one, so it
+    counts as this one, and no answer is a no."""
+    with (
+        macos_ffi.ax_read_scope(),
+        macos_ffi.ax_application(app.pid) as app_elem,
+        _window_of(app_elem, AX_FOCUSED_WINDOW) as window,
+    ):
+        found = 0 if window is None else macos_ffi.ax_window_id(window)
+        if not found or not app.window_id or found == app.window_id:
+            return False
+        return macos_ffi.ax_str(window, AX_ROLE) not in ("", _AX_SHEET)
+
+
 def _is_on(sheet: Any, app: AppRef) -> "bool | None":
     """Is *sheet* on *app*'s window, and may that very window be driven?"""
     with _window_of(sheet, _AX_PARENT) as parent:

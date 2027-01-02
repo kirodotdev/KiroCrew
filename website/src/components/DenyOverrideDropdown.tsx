@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState } from 'react'
+import { useId, useLayoutEffect, useState } from 'react'
 import { ShieldAlert, ChevronDown, CheckCircle, Clock } from 'lucide-react'
 import {
   DropdownMenu, DropdownMenuTrigger, DropdownMenuItem
@@ -11,7 +11,7 @@ import { showInvisible } from '../utils/invisibleText'
 import { i18nT } from '../i18n/t'
 import { sessionLabel } from './chat-input/sessionAllow'
 import { HighRiskLine } from './HighRiskLine'
-import { CuedMenuContent, edgeAttrs, edgeMask, PendingCallItem, type PendingCall } from './chat-input/CuedScrollBox'
+import { CuedMenuContent, edgeAttrs, edgeMask, MenuChatNote, PendingCallItem, type PendingCall } from './chat-input/CuedScrollBox'
 import { useScrollEdgesY } from '../hooks/useScrollEdges'
 
 /** One plain-language line on what a rule FAMILY protects, keyed by the slug the
@@ -181,6 +181,8 @@ interface DenyOverrideDropdownProps {
    *  the card's region under the menu, so when there is any the menu prints the
    *  whole call at its top. */
   pendingCall?: PendingCall
+  /** Which chat "this chat" means in the menu, from a view outside that chat (`MenuChatNote`). */
+  chatNote?: string
   /** Passed to the menu: the approval card sets it so that, on touch, an
    *  outside tap only closes the menu (see `DropdownMenu`). */
   modal?: boolean
@@ -200,8 +202,9 @@ interface DenyOverrideDropdownProps {
  * Allow once is first because it is the narrower grant. A card the server takes one
  * answer for (*only*) has nothing to choose, so it is a plain button.
  */
-export default function DenyOverrideDropdown({ disabled, className, family, only, covers, onAction, pendingCall, modal }: DenyOverrideDropdownProps) {
+export default function DenyOverrideDropdown({ disabled, className, family, only, covers, onAction, pendingCall, chatNote, modal }: DenyOverrideDropdownProps) {
   const [open, setOpen] = useState(false)
+  const chatNoteId = useId()
   // The refused command alone is in the warning under the buttons, which this
   // menu never covers; anything more, or a call with no command, is printed here.
   const showCall = !!pendingCall && (!!pendingCall.input || (!pendingCall.command && !!pendingCall.tool?.name))
@@ -231,7 +234,8 @@ export default function DenyOverrideDropdown({ disabled, className, family, only
         </button>
       </DropdownMenuTrigger>
       {/* Fades the edge its own scroll hides, as the Trust menu does. */}
-      <CuedMenuContent side="top" align="end" data-testid="deny-override-menu">
+      <CuedMenuContent side="top" align="end" data-testid="deny-override-menu" aria-describedby={chatNote ? chatNoteId : undefined}>
+        {chatNote && <MenuChatNote id={chatNoteId} text={chatNote} />}
         {showCall && pendingCall && <PendingCallItem testId="deny-override-pending-call" label={i18nT('components.denyOverride.pending_call_label')} call={pendingCall} />}
         <DropdownMenuItem onSelect={() => onAction('deny_override_once')}>
           <CheckCircle size={12} className="shrink-0 text-warn" />

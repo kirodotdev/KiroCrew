@@ -64,6 +64,9 @@ function importChapterOpen(): boolean {
   return screen.queryByText(/bring your crew with you/i) !== null
 }
 
+/** Waits for the chapter to be open, across the lazy import of the first-run chapters the first opening makes. */
+const importChapterOpens = () => waitFor(() => expect(importChapterOpen()).toBe(true), { timeout: 5000 })
+
 beforeEach(() => {
   themeState.themeBootReady = false
   themeState.importOnboarded = true
@@ -82,14 +85,14 @@ describe('Import chapter, reopened by hand', () => {
 
     // The manual entry point.
     act(() => { window.dispatchEvent(new CustomEvent('mc-start-import', { detail: {} })) })
-    await waitFor(() => expect(importChapterOpen()).toBe(true))
+    await importChapterOpens()
 
     // Theme boot resolves, which re-runs the chapter-deriving effect. Before the
     // fix this drove initialOpen true→false and closed the page.
     act(() => { themeState.themeBootReady = true })
     rerender(<App />)
 
-    await waitFor(() => expect(importChapterOpen()).toBe(true))
+    await importChapterOpens()
   })
 
   // #34449: the flags still say the tour is due, so a derive that ran while the
@@ -99,12 +102,12 @@ describe('Import chapter, reopened by hand', () => {
     const { rerender } = renderWithProviders(<App />, { route: '/chat' })
 
     act(() => { window.dispatchEvent(new CustomEvent('mc-start-import', { detail: {} })) })
-    await waitFor(() => expect(importChapterOpen()).toBe(true))
+    await importChapterOpens()
 
     act(() => { themeState.themeBootReady = true })
     rerender(<App />)
 
-    await waitFor(() => expect(importChapterOpen()).toBe(true))
+    await importChapterOpens()
     expect(screen.queryByText(/choose a mode, a color theme/i)).toBeNull()
   })
 
@@ -115,7 +118,7 @@ describe('Import chapter, reopened by hand', () => {
     const { rerender } = renderWithProviders(<App />, { route: '/chat' })
 
     act(() => { window.dispatchEvent(new CustomEvent('mc-start-import', { detail: {} })) })
-    await waitFor(() => expect(importChapterOpen()).toBe(true))
+    await importChapterOpens()
     act(() => { themeState.themeBootReady = true })
     rerender(<App />)
 
@@ -137,7 +140,7 @@ describe('Import chapter, reopened by hand', () => {
     act(() => {
       window.dispatchEvent(new CustomEvent('mc-start-import', { detail: { continueOnboarding: true } }))
     })
-    await waitFor(() => expect(importChapterOpen()).toBe(true))
+    await importChapterOpens()
     act(() => { themeState.themeBootReady = true })
     rerender(<App />)
 
@@ -151,6 +154,6 @@ describe('Import chapter, reopened by hand', () => {
     themeState.importOnboarded = false
     themeState.themeBootReady = true
     renderWithProviders(<App />, { route: '/chat' })
-    await waitFor(() => expect(importChapterOpen()).toBe(true))
+    await importChapterOpens()
   })
 })

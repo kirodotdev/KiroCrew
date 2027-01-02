@@ -24,6 +24,7 @@ import { desktopRequestOf } from '../../components/appstore/desktopRequest'
 import { consentTierFor } from '../../components/appstore/registryTier'
 import { appActionNotice } from '../../components/appstore/backendRefused'
 import { trustGrants } from '../../components/appstore/trustGrants'
+import { crewApiGivenOf } from '../../components/appstore/crewApiScopes'
 import type { AppsData } from './useAppsData'
 
 type AppActionsInput = Pick<
@@ -89,7 +90,7 @@ export function useAppActions({
       trustRepository: installed.trustRepository,
       origin: installed.origin,
       _registry: row?._registry,
-      ...trustGrants(installed.manifest.permissions),
+      ...trustGrants(installed.manifest.permissions), crewApiGiven: crewApiGivenOf(installed.crewApiGrant),
       desktop: desktopRequestOf(installed.manifest),
     }
     if (row) return {

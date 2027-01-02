@@ -69,6 +69,7 @@ from kiro_crew.computer_use import enable_state, live_source, policy, walk_stop
 from kiro_crew.computer_use.types import (
     OMITTED_BLANK_FRAME,
     OMITTED_MINIMIZED,
+    OMITTED_NO_GRANT,
     OMITTED_WINDOW_CHANGED,
     PAGE_OFF_SCREEN,
     PAGE_PLACE_UNKNOWN,
@@ -175,6 +176,7 @@ _LIVE_WITHHELD_REASONS = {
 _LIVE_OMITTED_REASONS = {
     OMITTED_MINIMIZED: live_source.REASON_MINIMIZED,
     OMITTED_BLANK_FRAME: live_source.REASON_BLANK,
+    OMITTED_NO_GRANT: live_source.REASON_NO_SCREEN_RECORDING,
 }
 #: The JPEG start-of-image marker every frame on the live path begins with.
 _JPEG_SOI = b"\xff\xd8\xff"
@@ -188,6 +190,8 @@ def live_hold_reason(snap: Snapshot) -> str:
     definition. A frame that is not a JPEG is refused, never relabelled.
     """
     withheld = screenshot_withheld_reason(snap)
+    if withheld == WITHHELD_INCOMPLETE and snap.image_omitted == OMITTED_MINIMIZED:
+        return live_source.REASON_MINIMIZED  # it has no pixels, whatever its tree holds
     if withheld is not None:
         return _LIVE_WITHHELD_REASONS.get(withheld, live_source.REASON_WINDOW_UNAVAILABLE)
     if not snap.image_jpeg:
@@ -267,12 +271,12 @@ def capture_between_walks(
     :meth:`LiveWalks.take` gives it, otherwise a fresh *walk*. *capture* applies the
     screenshot floor to it first, so a window that walk withholds is never captured.
     When the capture attached a JPEG, a fresh walk follows it, is kept for the next
-    frame, and decides: a secure element, a walk the budget cut short, or another
-    window in it holds the frame (that walk comes back without an image, so
-    :func:`live_hold_reason` names it); otherwise the JPEG leaves on that walk. A
-    password field that appeared before the capture therefore holds the frame whenever
-    the walk after it still shows the field. Raises what a walk raises; the backend's
-    guard holds the frame.
+    frame, and decides: a secure element, a walk the budget cut short, a window that has
+    no pixels by then, or another window in it holds the frame (that walk comes back
+    without an image, so :func:`live_hold_reason` names it); otherwise the JPEG leaves on
+    that walk. A password field that appeared before the capture therefore holds the frame
+    whenever the walk after it still shows the field. Raises what a walk raises; the
+    backend's guard holds the frame.
     """
     before = walks.take(app, req)
     if before is None:
@@ -282,7 +286,7 @@ def capture_between_walks(
         return captured
     after = walk()
     walks.keep(app, req, after)
-    if not screenshot_permitted(after):
+    if after.image_omitted or not screenshot_permitted(after):
         return after
     if after.app.window_id != captured.app.window_id:
         return replace(after, image_omitted=OMITTED_WINDOW_CHANGED)

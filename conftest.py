@@ -11,8 +11,7 @@ rootdir, which is the one conftest pytest applies to every testpath.
 Only the HOST-MUTATION FLOOR belongs in this file, plus the two Determinism-contract
 pieces described below: the guards that must hold for a test collected from any
 testpath, because what they protect is the developer's machine rather than the
-correctness of one suite. Everything that is
-merely suite-specific isolation stays in ``test/conftest.py``.
+correctness of one suite. Merely suite-specific isolation stays in ``test/conftest.py``.
 
 The floor has nine parts, and each one exists because the "remember to isolate
 this" contract failed at least once:
@@ -426,6 +425,7 @@ from conftest_floor_restores import (  # noqa: E402,F401 -- bound for pytest and
 
 # Host seams and process singletons pinned for every test.
 from conftest_floor_seams import (  # noqa: E402,F401 -- bound for pytest and for tests
+    _disk_sync_is_checked_not_done,
     _isolate_agent_state_sidecar,
     _isolate_kiro_cli_sign_in_store,
     _isolate_launchd_paths,

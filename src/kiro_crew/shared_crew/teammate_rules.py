@@ -243,6 +243,8 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
             "skills.approval_required",
             # Which engine new loops arm on, and so which rights their wakes run with.
             "channel_servers.loops_on_schedule",
+            # Whom a Bot's own Slack connection hears, and whether its replies ask first.
+            "channel_servers.slack_listen_rules",
             # When a schedule's wake is judged against policy.
             "channel_servers.wake_policy_at_claim",
             # Whether other programs' messages wait on disk and run unattended later.
@@ -251,6 +253,8 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
             "channel_servers.missed_minute_at_start",
             # Whether a conductor's patrol wake waits on disk and is sent after a restart.
             "channel_servers.patrol_wake_outbox",
+            # Whether a Bot's event source needs the owner's pinned approval.
+            "mcp_gateway.event_subscriptions.bot_bindings",
         ),
     ),
     OwnerRule(

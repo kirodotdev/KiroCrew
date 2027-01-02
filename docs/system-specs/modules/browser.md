@@ -1589,7 +1589,8 @@ and the key the card posts (`activeSlot`) meet through
 Clicking the frame posts `POST /api/browser/input/claim`. Every live-view and
 input route (`/api/browser/live/visibility`, `/api/browser/live/ack`,
 `/api/browser/input/claim`, `/api/browser/input/release`,
-`/api/browser/input/event`, `/api/browser/live/open-in-browser`,
+`/api/browser/input/event`, `/api/browser/input/selection`,
+`/api/browser/live/open-in-browser`,
 `/api/browser/live/reopen`, `/api/browser/live/close`) accepts the
 dashboard owner's cookie or token and refuses the internal secret with 403, so
 an agent cannot claim input for itself, and validates that the caller owns the
@@ -1727,7 +1728,7 @@ gets no such control in any face, nor the big view's Open real window. The
 origin stands in for the machine, in both directions: a tunnel (the desktop
 shell's remote gateways, `ssh -L`) reads as loopback and keeps it, and a person
 at the gateway host who reads the dashboard by a non-loopback name (a reverse
-proxy, the tailnet name) loses it. The eight routes refuse the
+proxy, the tailnet name) loses it. The nine routes refuse the
 internal secret (403 `internal_secret_required`), require the dashboard owner
 (403 `owner_only`) and accept only a `session_key` naming a slot this dashboard
 owns (404 `unknown_session`). For a slot an app owns while that app is turned off,
@@ -1749,6 +1750,61 @@ any `seq` from a new `boot`. Every dashboard re-reads
 the app list on it, and `useWebSocket` relays it as `mc:app-state`, which a mounted
 `BrowserView` follows directly (`app-sdk/appState.ts`), because an app page reads its
 app once.
+
+**The person's clipboard.** The page's browser has a clipboard of its own, so a
+forwarded Ctrl+V pastes nothing of theirs. The text itself crosses
+(`browser_harness/page_edit.py`), and the clipboard of the browser's computer, which other
+chats and the person at that computer share, is never read or written for it:
+
+* **Paste.** The card leaves the person's paste keys (Cmd+V on a Mac, Ctrl+V or Shift+Insert
+  elsewhere) to their own browser, which raises a `paste` event on the card's hidden field: no
+  permission is asked and a plain-HTTP dashboard works. The text goes as ONE event, `{type:
+  paste, text}`, at most `MAX_PASTE_CHARS` (100,000; more is 400 `paste_too_long`, said on the
+  card, never cut). The page gets a `paste` event on what holds focus (a code split over six
+  boxes, an editor), and when it does not cancel it, the text goes into that same field, line
+  breaks inside, so a paste never presses Enter. Both are one script in a world of ours, so
+  neither the page nor a second view can move the focus in between; a listener that moved it
+  gets nothing more. Focus in a frame of another origin is followed into that frame, in the
+  tab's process or its own. A page or frame that cannot be asked, because it is being replaced, gets
+  nothing: the text was for the page the person saw. Then, and when the field refuses it, the
+  answer is `sent: 0` and the card says the page did not take the text. A one-line box whose page
+  cancels the event refused it when nothing shows for it within about 0.3 s: no value, no focus and
+  no part of the surrounding control changed. A paste during IME composition follows the committed word.
+* **Copy and cut.** Ctrl/Cmd+C and X (Ctrl+Insert and Shift+Delete too, off a Mac) post `/api/browser/input/selection`, whose `{text, id}` is what
+  is selected where focus is (at most `MAX_COPY_CHARS`, 1,000,000; more answers `""` with the id `too_long`, said on
+  the card) and, with `cut: true`, a name for it that the page keeps for a minute, and the card writes it to the person's clipboard. All of it is one job
+  on the card's input chain, so input after a cut waits for it (at most `COPY_WAIT_MS`, 3 s, the read and the write
+  together), and a paste right after it pastes what was cut, or nothing when that failed. With
+  a selection the page never has the key, since its browser would fill the clipboard of its own
+  computer; once the text is copied, a cut sends `{type: cut, id}`, a `cut` event and then
+  the deletion, only while the same text in the same place is selected, and takes nothing away
+  when the copy failed. Clipboard permission granted after 3 s still permits deletion until the id
+  expires; after that the text is copied but stays on the page. Older cards omit `cut` even when
+  cutting, so their reads also get the bounded, one-minute id. A failed copy
+  sends no key either. With nothing selected Ctrl+C is the page's (a web terminal), a cut does
+  nothing, and the clipboard stays as it was. A field the live card masks (`boxes`)
+  always answers `""` with the id `masked`, and the page does not get the key. One that only the
+  replay masks, by its name (`named`), is in plain sight on the card and can be copied, as a new
+  token must be; a selection that cannot be
+  read is refused (409 `selection_unreadable`), never answered as empty. The text is neither
+  logged nor recorded, and the route is the owner's while they hold the browser (409
+  `not_in_control`).
+* **Right click and long press** open Paste, Copy and Select all over the frame
+  (`BrowserLiveEditMenu.tsx`), above the point where there is room, so a menu of the page's own stays
+  in sight, and never under the chat's title row. Both (`LONG_PRESS_MS` for the press) send `{type: focus,
+  x, y, w}`: the field there, in whichever frame, takes focus and nothing is clicked, so no link is
+  followed. The press names the field (`id`), and a Paste from the menu carries the name, so the text goes
+  to that field or nowhere. When no field took it (`sent: 0`), or its frame is drawn scaled, the menu has no Paste: the text would land in
+  whatever had focus before. Where the clipboard cannot be read, Paste becomes a small box to paste
+  into by hand.
+* **Shortcut keys.** A chord on the person's own shortcut key carries `primary: true`, and
+  `takeover.cdp_calls` sends it on the shortcut key of the computer the browser runs on: Cmd+A on a
+  Mac selects all in a browser on Linux. On a Mac the key carries its editing command too, except
+  copy and cut, and a PC's Ctrl becomes Cmd for editing shortcuts only (`_MAC_KEYS`): Ctrl+C in
+  a web terminal stays Ctrl+C.
+
+In a `human_check` takeover only the widget's box takes input, so none of this is offered, a
+paste is dropped and the selection reads `""`.
 
 **The hand-back note.** While the person holds the browser, the card, the side
 panel's big view and the phone sheet show a hand-back bar
@@ -1809,6 +1865,28 @@ does not return and the agent looks at the page. Past the ask's deadline it sett
 `timed_out` instead. A `confirm` ask stays open: only
 the person's Confirm presses its button. A takeover started from the ask itself is
 settled by the ask's poll (`browser_ask._tick`).
+
+**An ask ends with the page it was about.** The gateway looks at a waiting ask's page every
+`WATCH_S` (0.5 s, `browser_ask._watch`; the agent's own poll is seconds apart), and ends the ask
+once enough looks in a row agree (`quick_ask_watch.ended`: two, or four when the page shows no
+field at all, whose next step may still be drawn by script), so a sheet does not go on asking after a passkey, an
+approval on a phone, or a sign-in typed in the page. A sign-in walk stays while a field it was made
+for is drawn (`QuickAsk.seen`) and still serves the sign-in. If that field itself gains the
+`new-password` autocomplete token after the ask was made, the watch scans the page again. It ends `passed` when no frame shows a
+sign-in field (one that is covered, scrolled off or disabled still counts; a page that never showed
+one must have gone on to another address first), and `origin_changed` when another site asks, in the tab or in a
+frame. An email or phone box counts only with words of a sign-in on it, its form or the address, so a
+profile page ends the ask. A one-time code box does not count:
+the sheet has no place for a code, and `passed` sends the agent to look at the page. Nor does a read-only or disabled name
+beside an editable code box, the old password in a form for a new one, or a field in a frame that
+is hidden itself or by any frame around it. Where a page can be read both ways the sheet stays, as it did
+before there was a watch, since the person can close it and a sheet that ends early cannot be answered: a
+new password shown beside the field the ask was made for ends nothing, and a name to type counts also in a
+form with a new password (a sign-up, or a sign-in whose password is marked new against autofill). An ask bound to fields
+ends `origin_changed` when its document, its frame or a field is gone. A page whose scripts have not
+run yet, or one that cannot be read, ends nothing (a picture still loading does not count), and
+an answer under way settles the ask itself. A sign-in on its way (the walk can take many seconds)
+shows one line, "Signing in…", in place of the sheet; a refusal brings the sheet back.
 
 **An ask waits ten minutes and can be opened again.** Every kind has `ASK_TIMEOUT_S`, and a
 takeover starts that time again, by the ask's own button or the card's bar

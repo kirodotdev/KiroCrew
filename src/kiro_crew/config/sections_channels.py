@@ -1181,6 +1181,23 @@ class ChannelServersConfig:
             restart=True,
         ),
     )
+    slack_listen_rules: bool = field(
+        default=False,
+        metadata=_meta(
+            "Slack listening rules",
+            "When on, a Bot's Slack entry on its own app that holds listening rules (the "
+            "listen key: who may send direct messages, which channels, and mentions only or "
+            "all messages in each) hears as those rules say, and threads it was mentioned in "
+            "or posted in stay followed for 7 days. On an app two Bots share, each Bot's "
+            "rules decide which conversations go to it. Its messages get no Trust and no "
+            "owner label; a text reply where a message was delivered needs no approval. Off "
+            "(the default), such an entry hears nobody and its rules stay saved. Entries "
+            "without listen are unchanged either way; over the Slack relay listening rules "
+            "are not read and the entry hears nobody. Only the owner can change it. Takes "
+            "effect after a restart.",
+            restart=True,
+        ),
+    )
     wake_policy_at_claim: bool = field(
         default=False,
         metadata=_meta(
@@ -1295,6 +1312,7 @@ def build_channel_servers_config(data: dict[str, Any]) -> ChannelServersConfig:
         wakes=dict(wakes) if isinstance(wakes, dict) else wakes,
         webhook_inbox=data.get("webhook_inbox") is True,
         loops_on_schedule=data.get("loops_on_schedule") is True,
+        slack_listen_rules=data.get("slack_listen_rules") is True,
         wake_policy_at_claim=data.get("wake_policy_at_claim") is True,
         webhook_wake_inbox=data.get("webhook_wake_inbox") is True,
         missed_minute_at_start=data.get("missed_minute_at_start") is True,

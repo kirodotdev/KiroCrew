@@ -13,12 +13,14 @@ names only its tool, so its paths are read from the old agent's file. A text who
 be read, or that two restrictions of different reach share, keeps its recorded
 reach, and nothing is dropped. Each Bot is read once
 (``held_scope_rechecked``); one whose old agent cannot be read is tried again on
-the next start. Run at startup beside the other moved-Bot repairs. Never raises.
+the next start. A Bot file owned by another data home is left for its gateway.
+Run at startup beside the other moved-Bot repairs. Never raises.
 """
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Collection
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -65,8 +67,10 @@ def narrowed(rule: Any, scopes: dict[str, dict[str, Any] | None]) -> Any:
     return rule
 
 
-def rescope_held_limits() -> list[str]:
-    """Narrow every held Bot's recorded limits not narrowed yet; the Bots changed."""
+def rescope_held_limits(*, skip: Collection[str] = ()) -> list[str]:
+    """Narrow every held Bot's recorded limits not narrowed yet, but those of *skip*, which a
+    later start reads; the Bots changed."""
+    from kiro_crew.mate_config import refuse_foreign_file
     from kiro_crew.mate_config_migration import _read_ledger, _worker_base, _write_ledger
     from kiro_crew.mate_held_rules import HELD_KEY, held_scopes
     from kiro_crew.mate_ledger_lock import ledger_lock
@@ -83,6 +87,7 @@ def rescope_held_limits() -> list[str]:
             name: threads[name]["from"]
             for name in (entries if isinstance(entries, dict) else {})
             if name not in done
+            and name not in skip
             and isinstance(threads, dict)
             and isinstance(threads.get(name), dict)
             and isinstance(threads[name].get("from"), str)
@@ -97,11 +102,12 @@ def rescope_held_limits() -> list[str]:
     scopes: dict[str, dict[str, dict[str, Any] | None]] = {}
     for name, source in sorted(sources.items()):
         try:
+            refuse_foreign_file(name)
             old = _old_agent(source)
             if old is not None:
                 scopes[name] = held_scopes(base, carried_policy(base, old))
         except Exception:  # noqa: BLE001 - one Bot never stops the others
-            logger.warning("held Bot rules: %s's old agent not read", name, exc_info=True)
+            logger.warning("held Bot rules: %s's held limits not checked", name, exc_info=True)
     if not scopes:
         return changed
     try:

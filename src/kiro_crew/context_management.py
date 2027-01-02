@@ -58,6 +58,13 @@ MAX_RETAINED_AGENTS = 50
 # retry or continuation takes them, oldest dropped first past this bound.
 MAX_RETAINED_FAILED = 50
 
+# Max finished sub-agents retained while the turn that spawned them is still
+# going. That turn may be waiting in ``spawn_sub_agents``: it reads each child
+# done here and then marks it collected here, and a child dropped in between
+# has its result told a second time, or is never read done at all. One call
+# names at most 128 children, so this holds several parents' calls at once.
+MAX_RETAINED_AWAITED = 512
+
 
 def _result_budgets() -> tuple[int, int]:
     """How the byte budget splits: the first 20% (task context) and the last
@@ -258,6 +265,9 @@ def evict_completed_agents(
     agents: dict,
     max_retained: int = MAX_RETAINED_AGENTS,
     max_retained_failed: int = MAX_RETAINED_FAILED,
+    *,
+    sessions: object = None,
+    max_retained_awaited: int = MAX_RETAINED_AWAITED,
 ) -> int:
     """Remove oldest completed sub-agents from the agents dict.
 
@@ -268,15 +278,31 @@ def evict_completed_agents(
     bound but is never dropped: its settle writes to this record, so the bound
     is exceeded while every run over it is in flight.
 
+    A run whose spawning turn is still going on *sessions* (``parent_turns``)
+    counts the same way but stays until its class is over *max_retained_awaited*.
+
     Returns number of evicted entries.
     """
+    from kiro_crew.parent_turns import ledger_of
+
+    ledger = ledger_of(sessions)
+
+    def _over(runs: list, bound: int) -> list:
+        """The oldest *runs* past *bound*, less those a turn still waits for."""
+        past = runs[: max(0, len(runs) - bound)]
+        if ledger is None:
+            return past
+        forced = len(runs) - max_retained_awaited
+        return [kv for i, kv in enumerate(past) if i < forced or not ledger.awaits(kv[1])]
+
     completed = sorted(((k, v) for k, v in agents.items() if v.done), key=lambda x: x[1].started)
     failed = [kv for kv in completed if _retryable_failure(kv[1])]
     others = [kv for kv in completed if not _retryable_failure(kv[1])]
-    doomed = others[: max(0, len(others) - max_retained)]
-    doomed += [kv for kv in failed if not _claim_in_flight(kv[1])][
-        : max(0, len(failed) - max_retained_failed)
-    ]
+    in_flight = {k for k, v in failed if _claim_in_flight(v)}
+    doomed = _over(others, max_retained)
+    doomed += _over(
+        [kv for kv in failed if kv[0] not in in_flight], max_retained_failed - len(in_flight)
+    )
     for k, _ in doomed:
         del agents[k]
     if doomed:

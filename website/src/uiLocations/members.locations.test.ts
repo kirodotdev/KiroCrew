@@ -22,8 +22,8 @@ const byId = new Map(index.locations.map(l => [l.id, l]))
 const cond = (id: string) => ({ kind: 'condition', id })
 const vp = (value: string) => ({ kind: 'viewport', value })
 // An open crewmate chat folds the roster (and its "+" header) away on a wide
-// screen; the switcher's "Show the full roster" brings it back.
-const ROSTER_SHOWN = { kind: 'shown_by', location: 'members.switcher.show-roster', when: 'crewmate_roster_folded' }
+// screen; a press on the header chip pins it back.
+const ROSTER_SHOWN = { kind: 'shown_by', location: 'members.switcher', when: 'crewmate_roster_folded' }
 const ROSTER_SHOWN_PHONE = { kind: 'shown_by', location: 'members.back', when: 'crewmate_chat_open_phone' }
 
 // id -> [kind, label key, en label, zh-CN label, parents, entry, route, requires]
@@ -34,15 +34,12 @@ const EXPECTED: Record<string, [string, string, string, string, string[], string
   'members.new-advanced': ['button', 'pages.membersPage.create_advanced', 'Advanced', '高级', ['page.members'], 'content', '/members', [cond('no_crewmates')]],
   'members.empty.import': ['button', 'pages.membersPage.import_from_file', 'Import from file', '从文件导入', ['page.members'], 'content', '/members', [cond('no_crewmates')]],
   'members.add-menu': ['button', 'pages.membersPage.add_menu', 'Add…', '添加…', ['page.members'], 'toolbar', '/members', [cond('has_crewmates'), ROSTER_SHOWN, ROSTER_SHOWN_PHONE]],
-  // Creating once the roster has a crewmate: the header "+" menu's first item, and the switcher list's last.
+  // Creating once the roster has a crewmate: the header "+" menu's first item.
   'members.add-menu.new': ['menu-item', 'pages.membersPage.add_member', 'New bot', '新建 Bot', ['page.members', 'members.add-menu'], 'menu', '/members', [cond('has_crewmates'), ROSTER_SHOWN, ROSTER_SHOWN_PHONE]],
-  'members.switcher.new': ['menu-item', 'pages.membersPage.add_member', 'New bot', '新建 Bot', ['page.members', 'members.switcher'], 'menu', '/members', [vp('desktop'), cond('crewmate_selected')]],
   'members.back': ['button', 'pages.membersPage.toggle_roster', 'Toggle bots', '切换 Bot 列表', ['page.members'], 'header', '/members', [vp('mobile'), cond('crewmate_selected')]],
   'members.switcher': ['button', 'pages.membersPage.switch_crewmate', 'Switch bot', '切换 Bot', ['page.members'], 'header', '/members', [vp('desktop'), cond('crewmate_selected')]],
   'members.add-menu.import': ['menu-item', 'pages.membersPage.import_from_file', 'Import from file', '从文件导入', ['page.members', 'members.add-menu'], 'menu', '/members', [cond('has_crewmates'), ROSTER_SHOWN, ROSTER_SHOWN_PHONE]],
-  'members.switcher.import': ['menu-item', 'pages.membersPage.import_from_file', 'Import from file', '从文件导入', ['page.members', 'members.switcher'], 'menu', '/members', [vp('desktop'), cond('crewmate_selected')]],
-  'members.switcher.show-roster': ['menu-item', 'pages.membersPage.roster_show', 'Show the full roster', '显示完整 Bot 列表', ['page.members', 'members.switcher'], 'menu', '/members', [vp('desktop'), cond('crewmate_selected')]],
-  // Under the switcher chip: one pill per crewmate with an unread message, then a "+N" pill opening the list (#19045).
+  // Under the switcher chip: one pill per crewmate with an unread message, then a "+N" pill floating the list (#19045).
   'members.switcher.unread': ['button', 'pages.membersPage.unread_message', 'Unread message', '未读消息', ['page.members'], 'header', '/members', [vp('desktop'), cond('crewmate_selected')]],
   'members.switcher.unread-more': ['button', 'pages.membersPage.switch_crewmate', 'Switch bot', '切换 Bot', ['page.members'], 'header', '/members', [vp('desktop'), cond('crewmate_selected')]],
   'members.edit': ['button', 'pages.membersPage.profile_card', 'Profile', '资料卡', ['page.members'], 'content', '/members', [cond('crewmate_selected')]],

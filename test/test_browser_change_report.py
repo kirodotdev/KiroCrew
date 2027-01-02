@@ -603,6 +603,31 @@ def test_ordinary_sentences_pass_the_white_space_check(sentence: str) -> None:
     assert change_report.clean(sentence, change_report.TEXT_CAP) == sentence
 
 
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "Risk-assessment report generated successfully today",
+        "Task-management settings saved successfully",
+    ],
+)
+def test_a_prefix_inside_a_word_is_not_read_as_a_token_start(sentence: str) -> None:
+    assert change_report.clean(sentence, change_report.TEXT_CAP) == sentence
+
+
+@pytest.mark.parametrize("marks", ["_", "__", "___"])
+def test_a_key_between_marks_split_by_white_space_is_left_out(marks: str) -> None:
+    key = "sk" + "-" + "a1B2c3D4e5" * 3
+    split = f"see {marks}{key[:12]} {key[12:]}{marks} now"
+    assert change_report.clean(split, change_report.TEXT_CAP) == ""
+
+
+@pytest.mark.parametrize("marks", ["_", "__", "___"])
+def test_an_identifier_split_by_white_space_is_not_read_as_marks(marks: str) -> None:
+    key = "sk" + "-" + "a1B2c3D4e5" * 3
+    text = f"see my{marks}{key[:12]} {key[12:]}{marks} now"
+    assert change_report.clean(text, change_report.TEXT_CAP) == text
+
+
 def test_a_whole_token_is_redacted_not_left_out() -> None:
     assert change_report.clean(f"token {FAKE_KEY} was made", change_report.TEXT_CAP) == (
         "token [REDACTED: credential] was made"

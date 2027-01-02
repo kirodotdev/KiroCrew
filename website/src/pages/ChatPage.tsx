@@ -72,6 +72,7 @@ import ChatEmptyState from './chat/page/ChatEmptyState'
 import ChatTitleOverlay from './chat/page/ChatTitleOverlay'
 import { OpeningSessionCover, dockWhile, heldWhile, useNewChatOpening, useOpeningSession } from './chat/page/OpeningSession'
 import ChatTranscriptView from './chat/page/ChatTranscriptView'
+import { KasRunLinkScope } from '../components/workflows/kas/KasRunLinks'
 import ComposerDockView from './chat/page/ComposerDockView'
 import KeyboardChatViewport, { KeyboardSlide } from '../components/chat-input/KeyboardChatViewport'
 import { useComposerTypingLock } from './chat/shared-crew/useComposerTypingLock'
@@ -1426,12 +1427,17 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
             {titleRow}
             <ChatDropOverlay active={dragOver} />
             <KeyboardSlide>
-            {/* The open history search's text, marked in the rows as the
-                preview marks it; no current match, so nothing here scrolls. */}
+            {/* A run id in the chat's text opens that run (`RunChip`). The
+                header band is the transcript's `headerSpacer` rule; while the
+                scope's notice clears the title row, the transcript drops its spacer. */}
+            <KasRunLinkScope slotKey={activeSlot} messages={messages} headerBand={!titleInTopbar || workerBreadcrumb}>
+            {(noticeClearsHeader: boolean) => (
+            /* The open history search's text, marked in the rows as the
+               preview marks it; no current match, so nothing here scrolls. */
             <SearchHighlightContext.Provider value={transcriptHighlight}>
             <CronForkProvider fork={forkWholeChat}>
             <ChatTranscriptView
-              embedded={embedded} popout={popout} steerOnly={!!(currentCrewRoot && currentSlot)} activeSlot={activeSlot} appToolCallIds={appToolCallIds} titleInTopbar={titleInTopbar} workerBreadcrumb={workerBreadcrumb} activityOpen={activityOpen}
+              embedded={embedded} popout={popout} steerOnly={!!(currentCrewRoot && currentSlot)} activeSlot={activeSlot} appToolCallIds={appToolCallIds} titleInTopbar={titleInTopbar} workerBreadcrumb={workerBreadcrumb} headerClearedAbove={noticeClearsHeader} activityOpen={activityOpen}
               completedTurnCount={completedTurnCount} cursorIsForActiveSlot={cursorIsForActiveSlot} kiroCrewVersion={kiroCrewVersion} loadingOlder={loadingOlder} olderFailed={olderFailed}
               setTurnDisclosureFor={setTurnDisclosureFor} slotHasMore={slotHasMore} slotLoading={slotLoading || transcriptAway} slotRunning={slotRunning} slotState={slotState} environmentStart={environmentStart} slotStopping={slotStopping}
               slotSwitchTarget={slotSwitchTarget} turnDisclosure={turnDisclosure} turnRowMayBeLive={turnRowMayBeLive} setInput={setInput} sendCard={cardMaySend(connected, { memorySwitching, crewModeSwitching, crewRootClosed, typingLock, composerOptimizing, sendHeld, noChat: !activeSlot }) ? send : undefined} isWelcomeState={transcriptWelcome} crewModeOn={crewModeOn || crewWelcomeHeld} openTaskBoard={openTaskBoard} chatConfig={chatConfig}
@@ -1448,6 +1454,8 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
             />
             </CronForkProvider>
             </SearchHighlightContext.Provider>
+            )}
+            </KasRunLinkScope>
             {/* An app's ChatPanel reports the rows this transcript drew, from the committed snapshot. */}
             {/* Not while a reading-position restore hides the rows behind the skeleton (ChatTranscriptView). */}
             <DrawnTranscriptReport messages={renderedTranscript.messages} loaded={renderedTranscript.loaded && !virt.restoreGate} />

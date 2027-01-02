@@ -80,6 +80,13 @@ it('says what a grant covers once, not under a second word for it', () => {
   expect(screen.getByTestId('decision-done-face')).toHaveTextContent(/^Trusted npm test until this chat ends$/)
 })
 
+it('keeps the line on which chat a grant is for when the grant itself is cut', () => {
+  renderWithProviders(<DoneFace answer="Trusted" botName="Site Bot" reduced receipt="Trusted all tools until this chat ends" chatNote="This chat: Site Bot" />)
+  const note = screen.getByTestId('decision-done-chat')
+  expect(note).toHaveTextContent("This chat: Site Bot")
+  expect(note.closest('[class*=line-clamp]')).toBeNull()
+})
+
 describe('a command to run oneself', () => {
   beforeEach(() => localStorage.clear())
 

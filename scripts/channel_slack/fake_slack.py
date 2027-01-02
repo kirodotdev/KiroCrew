@@ -12,7 +12,8 @@ benchmark world: messages live in memory here.
         in, of the ``types`` asked for, ``limit`` at a time with a ``next_cursor``
     POST /upload/<id>   the upload URL files.getUploadURLExternal hands out (no token)
     GET  /files/<id>    a file's bytes; Bearer token required, like files.slack.com
-    POST /human {conversation, user, text, thread?, files?: [{name, mimetype, content}]}
+    POST /human {conversation, user, text, thread?, files?: [{name, mimetype, content}],
+                 channel_type?}  (channel_type: Slack's im, mpim, channel or group)
         -> posts as a person, with files attached
     GET  /log   -> every message and reaction, for assertions
     POST /click {conversation, message_id, user, action_id, stale?} -> a person presses a
@@ -116,6 +117,7 @@ class FakeSlack:
         text: str,
         thread: str | None = None,
         files: list[dict[str, Any]] | None = None,
+        channel_type: str = "",
     ) -> dict[str, Any]:
         attached = [self.public(f) for f in files or []]
         with self.cv:
@@ -141,6 +143,7 @@ class FakeSlack:
                             "mentions_bot": f"<@{BOT_USER}>" in text,
                             "ts": time.time(),
                             "files": attached,
+                            "channel_type": channel_type,
                         },
                     }
                 )
@@ -457,7 +460,12 @@ def serve(fake: FakeSlack, port: int = 0) -> ThreadingHTTPServer:
                     for f in body.get("files") or []
                 ]
                 m = fake.post(
-                    body["conversation"], body["user"], body["text"], body.get("thread"), attached
+                    body["conversation"],
+                    body["user"],
+                    body["text"],
+                    body.get("thread"),
+                    attached,
+                    str(body.get("channel_type") or ""),
                 )
                 return self._json({k: v for k, v in m.items()})
             if self.path == "/click":

@@ -48,13 +48,19 @@ def _ident(*parts: Any) -> str:
 
 async def turn_of(state: Any, chats: Collection[str], key: str) -> Dropped:
     """The turn of *key*, one of the Bot's *chats* or a worker of it, that an end drops: what it was
-    asked, else the name of its chat. Its chat alone names it: an end drops one turn there."""
+    asked, else the name of its chat. That row names it too, so a later turn there is another."""
     await read_rows(state, [key])
+    return _turn(state, chats, key)
+
+
+def _turn(state: Any, chats: Collection[str], key: str) -> Dropped:
     slot = state.get_slot(key)
     rows = getattr(slot, "messages", None) or []
-    asked = (row.get("content") for row in reversed(rows) if row.get("role") in _OPENERS)
-    text = next(filter(None, asked), "") or getattr(slot, "title", "") or ""
-    return Dropped(TURN if key in chats else WORKER_TURN, str(text), _ident(TURN, key))
+    asked = (row for row in reversed(rows) if row.get("role") in _OPENERS and row.get("content"))
+    row: dict[str, Any] = next(asked, {})
+    text = row.get("content") or getattr(slot, "title", "") or ""
+    opened = (row.get("meta") or {}).get("mid") or row.get("ts") or ""
+    return Dropped(TURN if key in chats else WORKER_TURN, str(text), _ident(TURN, key, opened))
 
 
 def listed(gone: list[Dropped], already: int = 0) -> list[dict[str, str]]:
@@ -131,12 +137,23 @@ def _slots(state: Any, keys: Iterable[str]) -> list[Any]:
     return [slot for key in keys if (slot := state.get_slot(key)) is not None]
 
 
-def at_end(state: Any, keys: Iterable[str], kept: _Names) -> tuple[list[str], list[Dropped]]:
-    """What waits in the chats *keys* when the credential ends: the names of what the owner typed,
-    and what goes. *kept*: the names the record has. A restored entry that it does not name goes."""
+def limited(state: Any, keys: Iterable[str]) -> list[str]:
+    """Those of *keys* whose turn waits for the usage limit to reset: nothing goes on with them."""
+    from kiro_crew.dashboard import limit_continue
+
+    return [slot.key for slot in _slots(state, keys) if limit_continue.armed_resume_iso(slot)]
+
+
+def at_end(
+    state: Any, chats: _Names, keys: _Names, kept: _Names
+) -> tuple[list[str], list[Dropped]]:
+    """What waits in the Bot's *chats* and its workers (*keys* names them all) when the credential
+    ends: the names of what the owner typed, and what goes. *kept*: the names the record has. A
+    restored entry that it does not name goes."""
     slots, owners = _slots(state, keys), partial(_is_owners, kept=kept)
     names = sorted(_name(entry) for slot in slots for entry in slot._queue if owners(entry))
-    return names, [one for slot in slots for one in _void(slot, owners)]
+    void = [one for slot in slots for one in _void(slot, owners)]
+    return names, void + [_turn(state, chats, key) for key in limited(state, keys)]
 
 
 def loaded(state: Any) -> bool:
@@ -150,6 +167,47 @@ async def read_rows(state: Any, keys: Iterable[str]) -> None:
 
     for slot in _slots(state, keys):
         await load_window_off_loop(slot)
+
+
+def _inboxes(state: Any) -> dict[str, dict[str, str]]:
+    """Per chat, what :func:`read_inboxes` read: the text of each webhook message, by its id."""
+    return vars(state).setdefault("_remote_ended_inboxes", {})
+
+
+async def read_inboxes(state: Any, keys: Iterable[str]) -> None:
+    """Read the webhook messages that wait in an inbox of each chat of *keys*, behind the one in
+    its queue, before anything here drops what waits. Not one whose turn ran, as the chat's file
+    says, its chat closed or not. Raises when an inbox or that file cannot be read."""
+    from kiro_crew.channel_host.deliver import _ids_on_disk
+    from kiro_crew.dashboard import webhook_inbox, webhook_wake_inbox
+    from kiro_crew.dashboard.chat_utils_slots import slot_history_key, slot_transcript_key
+
+    for key in keys:
+        found = await webhook_inbox.held_for(key) | await webhook_wake_inbox.held_for(key)
+        gone = {one for chat, one in _webhooks(state) if chat == key}
+        if found and (log := getattr(state, "conversation_log", None)) is not None:
+            slot = state.get_slot(key)
+            name = slot_transcript_key(key) if slot is None else slot_history_key(slot)
+            gone |= await asyncio.to_thread(_ids_on_disk, log, name, {*found})
+        _inboxes(state)[key] = {one: text for one, text in found.items() if one not in gone}
+
+
+def to_reread(state: Any) -> set[str]:
+    """The chats that are let go and whose inboxes were not read since: these hand nothing in."""
+    return vars(state).setdefault("_remote_ended_rereads", set())
+
+
+def _in_inbox(state: Any, key: str) -> dict[str, str]:
+    """Those of the chat *key*, closed or not, without the ones in its queue, where the entry says
+    what becomes of it, and the ones whose turn started, as ``webhook_settle`` knows them."""
+    from kiro_crew.channel_host.deliver import _holds_delivery
+
+    found = _inboxes(state).get(key, {})
+    if not found or (slot := state.get_slot(key)) is None:
+        return found
+    there = {_delivery(entry) for entry in slot._queue}
+    there |= {one for one in found if _holds_delivery(slot.messages, one)}
+    return {one: text for one, text in found.items() if one not in there}
 
 
 def _webhooks(state: Any) -> set[tuple[str, str]]:
@@ -185,7 +243,7 @@ def _clicks_gone(state: Any) -> dict[str, int]:
     return vars(state).setdefault("_remote_ended_clicks", {})
 
 
-def waiting(state: Any, chats: Iterable[str], keys: Iterable[str], done: _Names) -> list[Dropped]:
+def waiting(state: Any, chats: _Names, keys: _Names, done: _Names) -> list[Dropped]:
     """What :func:`drop_rest` takes away, without the wakes that name no sender: those are
     cancelled, and no notice counts them."""
     from kiro_crew.dashboard import mate_thread_wakes as wakes
@@ -200,11 +258,29 @@ def waiting(state: Any, chats: Iterable[str], keys: Iterable[str], done: _Names)
             out.append(Dropped(MESSAGE, text, _ident("click", _START, chat, n)))
     for slot in _slots(state, keys):
         out += _void(slot, partial(_stays, slot, done=done))
-    return out
+    out += [_turn(state, chats, key) for key in limited(state, keys)]
+    return out + _from_inboxes(state, keys)
+
+
+def _from_inboxes(state: Any, keys: Collection[str]) -> list[Dropped]:
+    return [
+        Dropped(MESSAGE, text, _ident("queued", key, one))
+        for key in keys
+        for one, text in _in_inbox(state, key).items()
+    ]
+
+
+def drop_inboxes(state: Any, keys: Collection[str]) -> list[Dropped]:
+    """Drop what :func:`read_inboxes` found for the chats *keys*; what it was."""
+    gone = _from_inboxes(state, keys)
+    for key in keys:
+        _drop_webhooks(state, key, list(_in_inbox(state, key)))
+        _inboxes(state).pop(key, None)
+    return gone
 
 
 def drop_rest(
-    state: Any, chats: Iterable[str], keys: Iterable[str], done: _Names, kept: _Names = ()
+    state: Any, chats: _Names, keys: _Names, done: _Names, kept: _Names = ()
 ) -> list[Dropped]:
     """Take what goes from the Bot's *chats* and its workers, of which *keys* names every one;
     what it was. *done* and *kept*: what the record says, if it still stands. No await: nothing
@@ -212,9 +288,20 @@ def drop_rest(
     gone = waiting(state, chats, keys, done)
     for chat in chats:
         _drop_reports(state, chat)
+    drop_inboxes(state, keys)
     for slot in _slots(state, keys):
         _drop_queued(state, slot, done, kept)
     return gone
+
+
+def _drop_webhooks(state: Any, key: str, ids: list[str]) -> None:
+    """No inbox of the chat *key* hands in its messages *ids* any more."""
+    from kiro_crew.dashboard.session_deliver import DELIVERY_ID_META_KEY
+
+    _webhooks(state).update((key, one) for one in ids)
+    for name in ("webhook_inbox", "webhook_wake_inbox"):
+        if (inbox := sys.modules.get(f"kiro_crew.dashboard.{name}")) is not None:
+            inbox.note_dropped(key, [{"meta": {DELIVERY_ID_META_KEY: one}} for one in ids])
 
 
 def _drop_reports(state: Any, root: str) -> None:
@@ -263,10 +350,7 @@ def _drop_queued(state: Any, slot: Any, done: Collection[str], kept: Collection[
     if gone:
         slot._dirty = True
         save_removal(state, slot, gone)
-        _webhooks(state).update((slot.key, one) for entry in gone if (one := _delivery(entry)))
-        for name in ("webhook_inbox", "webhook_wake_inbox"):
-            if (inbox := sys.modules.get(f"kiro_crew.dashboard.{name}")) is not None:
-                inbox.note_dropped(slot.key, gone)
+    _drop_webhooks(state, slot.key, [one for entry in gone if (one := _delivery(entry))])
     for entry in gone:
         _remove_queued_by_id(slot.messages, entry["id"])
         steer_retract.settle_cancelled_requeue(state, slot, entry)

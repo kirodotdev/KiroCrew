@@ -964,7 +964,15 @@ The rule binds every change that adds or touches such a read. The paths that
 already read from the first record (a session's first cold fold, the restart refold in
 7.1, a fold pass "0 when cold" in the table below) are known gaps tracked in #58388,
 not precedent. When state is missing the code does less; it never reads more to make up
-for it. A
+for it.
+
+One exception, decided by a maintainer: a slot carry folds a fold that has no warm cell,
+savepoint or previous carry from the slot's first record, once per slot and process, on the
+carry worker and never on a writer lane or an append path, within
+`session.crew_log_carry_prime_max_units` and a time cap checked between folds
+(`emit_carry._prime_lacking_folds`). The carry it writes is what later carries continue from.
+
+A
 change that adds a read or a writer job whose count grows with retained units or
 entries is a defect, however correct its result and however small the store it was
 tested on; the review lanes block it. The test for it is the same slot at N units and

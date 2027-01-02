@@ -133,8 +133,12 @@ def _focus_for_keys(
     win = self._window(sess, app)
     self._check_held(sess.conn, allow_lock=allow_lock)
     x11_input.require_keyboard_free(sess.conn, app_label=label)
-    x11_input.focus_window(sess.conn, win, app_label=label, asking=moves.asked)
-    moves.held = True
+
+    def take_keyboard() -> bool:
+        came = x11_input.focus_window(sess.conn, win, app_label=label, asking=moves.asked)
+        moves.held = True
+        return came
+
     held = atspi_actions.grab_focus(
         client,
         ref,
@@ -147,6 +151,7 @@ def _focus_for_keys(
         sleep=self._sleep,
         refuse_secure=True,
         late=atspi_actions.shows_late(refs.toolkit, refs.surfaces[index]),
+        take_keyboard=take_keyboard,
     )
     if not held:
         return False

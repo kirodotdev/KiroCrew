@@ -32,6 +32,8 @@ logger = logging.getLogger(__name__)
 
 #: What a reader answers for a message that is its chat's queue card now.
 CARDED = "waiting in the chat's queue"
+#: And for one that the Resume of a Bot is about to read, and to drop (``remote_ended.to_reread``).
+REREAD = "its Bot is being resumed"
 
 
 @dataclass(frozen=True)
@@ -106,6 +108,7 @@ async def settle(
 
     from kiro_crew import webhooks
     from kiro_crew.channel_host.deliver import _holds_delivery
+    from kiro_crew.dashboard import remote_ended
     from kiro_crew.dashboard import webhook_delivery as delivery
     from kiro_crew.dashboard import webhook_inbox as kept
     from kiro_crew.dashboard.chat_utils_slots import slot_history_key
@@ -115,7 +118,10 @@ async def settle(
         tell_closed_chat,
     )
 
-    key = reader.key
+    key, rereads = reader.key, remote_ended.to_reread(state)
+    if key in rereads:
+        reader.waits()
+        return NotNow(REREAD)
     slot = state.get_slot(key)
     if slot is not None and getattr(slot, "window_pending", False) is True:
         from kiro_crew.dashboard.state import load_window_off_loop
@@ -214,7 +220,7 @@ async def settle(
         cut_mark=entry["cut_mark"],
         delivery_id=delivery_id,
         # Read again at the insert itself: a Stop or cancel since the check above wins.
-        admit=lambda: not reader.dropped_here(delivery_id, at),
+        admit=lambda: not (reader.dropped_here(delivery_id, at) or key in rereads),
     )
     if result.status == delivery.STARTED:
         if not await kept._flushed(state, slot):
@@ -229,6 +235,8 @@ async def settle(
     if reader.dropped_here(delivery_id, at):
         await reader.done(delivery_id)
         return None
+    if key in rereads:
+        return NotNow(REREAD)
     if result.refused == delivery.NOT_NOW and kept._swept(state, slot):
         # The drain dropped it before its turn (access changed since it came in).
         logger.info("%s: %s dropped by the queue drain", reader.name, delivery_id)

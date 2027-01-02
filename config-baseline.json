@@ -2165,7 +2165,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Kiro Workflows on Kiro Agent",
-      "help": "Developer opt-in to Kiro Agent's (KAS) own workflow engine, off by default. When on, a dashboard chat's model can start Kiro Agent workflow runs, the dashboard can start, follow and answer them, and the gateway reconnects a chat's interrupted runs when it starts. No effect unless the backend is Kiro Agent.",
+      "help": "Developer opt-in to Kiro Agent's (KAS) own workflow engine, off by default. When on, you can start workflow runs from the dashboard, and so can the model of a chat whose agent has the shell and file writes. Applies from each chat's next turn. No effect unless the backend is Kiro Agent 0.66.187 or later.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -2682,6 +2682,8 @@
         "pool_ttl_secs": 1800,
         "eager_spawn": true,
         "archive_retention_days": 30,
+        "crew_log_writer_lanes": 0,
+        "crew_log_carry_prime_max_units": 4096,
         "file_changes_keep_turns": 0,
         "kas_delete_delay_secs": 0,
         "search_scan_window": 2000,
@@ -2984,6 +2986,35 @@
       "enumValues": null,
       "defaultValue": 30,
       "nullable": true
+    },
+    {
+      "path": "session.crew_log_writer_lanes",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Crew Log Writer Lanes",
+      "help": "How many crew log units the gateway writes at once. Each lane is a thread that holds one unit at a time, and a slot's units share one lane, so a slow unit holds one lane, not all. 0, the default, scales with the machine: a quarter of its cpus, at least 4 and at most 32. Applies at the next gateway start.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 0,
+      "requiresRestart": true
+    },
+    {
+      "path": "session.crew_log_carry_prime_max_units",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Crew Log Carry Prime Budget (units)",
+      "help": "A slot that has no saved state to carry from (after an upgrade that adds a carried fold) is read once in the background, so its older crew logs can be closed and collected. This is the most units that read may span; a slot with more units is skipped and its older crew logs stay open. `0` never reads.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 4096
     },
     {
       "path": "session.file_changes_keep_turns",
@@ -6028,6 +6059,7 @@
         "wakes": {},
         "webhook_inbox": false,
         "loops_on_schedule": false,
+        "slack_listen_rules": false,
         "wake_policy_at_claim": false,
         "missed_minute_at_start": false,
         "webhook_wake_inbox": false,
@@ -6202,6 +6234,21 @@
       "tags": [],
       "label": "Loops on the quiet-time schedule",
       "help": "When on, a chat's plain loops (Start loop in the Loop popover, monitor_start, a workflow's ctx.nudge; not PR, gated, judged, work-ledger, patrol or channel loops) run on the chat's quiet-time schedule, so a restart or an older build no longer stops them; running ones move there at the next restart. Each wake runs with the rights of the turn that set it, so one set by a card or an app asks before its tools run. Off (the default), new loops run as before; ones that already moved keep running there until they end or are cleared. Not in an LTS build. Takes effect after a restart.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false,
+      "requiresRestart": true
+    },
+    {
+      "path": "channel_servers.slack_listen_rules",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Slack listening rules",
+      "help": "When on, a Bot's Slack entry on its own app that holds listening rules (the listen key: who may send direct messages, which channels, and mentions only or all messages in each) hears as those rules say, and threads it was mentioned in or posted in stay followed for 7 days. On an app two Bots share, each Bot's rules decide which conversations go to it. Its messages get no Trust and no owner label; a text reply where a message was delivered needs no approval. Off (the default), such an entry hears nobody and its rules stay saved. Entries without listen are unchanged either way; over the Slack relay listening rules are not read and the entry hears nobody. Only the owner can change it. Takes effect after a restart.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false,
@@ -7048,7 +7095,8 @@
           "remote_enabled": false
         },
         "event_subscriptions": {
-          "enabled": false
+          "enabled": false,
+          "bot_bindings": false
         }
       }
     },
@@ -7652,7 +7700,8 @@
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": {
-        "enabled": false
+        "enabled": false,
+        "bot_bindings": false
       }
     },
     {
@@ -7665,6 +7714,20 @@
       "tags": [],
       "label": "Event Subscriptions",
       "help": "Let an agent subscribe its chat to the events (SEP-3415) of a local MCP server the gateway fronts: subscribe(server, event, arguments, text), list(kind=sources), list(kind=event) and cancel. Kiro Crew then holds one gateway connection per session and server, and each event wakes the chat once, as an untrusted turn, also after a restart. Needs the chat wake inbox (channel_servers.wakes) set. Default False -- opt-in.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
+      "path": "mcp_gateway.event_subscriptions.bot_bindings",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Bot event source approvals",
+      "help": "While on, a subscription a Bot owns is made only from its owner's own turn with the owner's approval of that server as the Bot's event source, which that subscribe call gives: the subscription pins the server's command and env (as fingerprints, never env values) and its event type's events/list schema, and a change of any of them pauses it with zero wakes. It protects only subscriptions made or renewed while it is on. The approval gives the Bot no tool of the server. Off (the default), a Bot's subscriptions behave as before. Read at each use, so no restart.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false

@@ -11594,9 +11594,9 @@ opens three of them to an app, and only this far. An app passes two checks, both
 cannot tell a Bot it was not given from one that does not exist:
 
 1. **A scope.** `permissions.bots` holds `"read"`, `"wake"` or both. Any other entry
-   is dropped at parse (`manifest_sections._bot_scopes`). `bots` is a staged grant
+   is dropped at parse (`bot_scopes._bot_scopes`). `bots` is a staged grant
    family, registered with `point_grants.register_permission_grants`
-   (`manifest_sections.bot_grant_entries`) with `explicit_only=True`, like
+   (`bot_scopes.bot_grant_entries`) with `explicit_only=True`, like
    `reachableByUserSessions`. Its approval is the `bots` family of the app's approved
    set, in the same protected store as every other family
    (`member-records/app-grants/<app>.json`, `apps.protected_app_state`), and

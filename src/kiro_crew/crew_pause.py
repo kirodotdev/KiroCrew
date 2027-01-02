@@ -77,6 +77,9 @@ _memory_only: dict[str, dict[str, list[str]]] = {}  # process-cache-ok: reset pe
 #: The members whose Continue is between :func:`continuing` and its outcome.
 #: Changed on the event loop only; :func:`_commit` reads it under ``_lock``.
 _continuing: set[str] = set()
+#: Of those, the ones whose Continue goes on with a turn the pause stopped, each with its
+#: slot's ``_turns_started`` then: once a turn starts, that one goes on.
+_continuing_owed: dict[str, int] = {}  # process-cache-ok: each entry goes as its Continue ends
 #: The roots whose Resume all runs now (:func:`resuming_root`).
 _resuming_roots: set[str] = set()
 #: Per root, the stopped members of a record a Resume all dropped, until their
@@ -97,6 +100,23 @@ _loaded_from: Path | None = None
 #: (:func:`forget_resuming`). Every write stores the whole map, so the next one
 #: that succeeds stores it.
 _unsaved = False
+#: ``None``, but for a file that was there and could not be understood: a pause it held is lost.
+#: Then the roots that had a record since, which were lifted and not lost. Every write keeps it
+#: (``damaged``) until :func:`nothing_lost`: a restart still knows which pauses to put back.
+_seen: set[str] | None = None
+
+
+def lost(root: str) -> bool:
+    """Whether *root* can have been paused though no record says so: the file is not read yet, or
+    was damaged when it was read."""
+    return _loaded_from != _path() or (_seen is not None and root not in _seen)
+
+
+def nothing_lost() -> None:
+    """No pause is missing any more, so the next write leaves the damage out. BLOCKING."""
+    global _seen
+    with _lock:
+        _seen = None
 
 
 def _path() -> Path:
@@ -157,18 +177,23 @@ def _ensure_loaded() -> None:
     Raises ``OSError`` when the file is there but cannot be read, and leaves it
     unread: a writer must not store a map built from nothing over it.
     """
-    global _loaded_from, _cards_wait
+    global _loaded_from, _cards_wait, _seen
     path = _path()
     if _loaded_from == path:
         return
     records: dict[str, dict[str, Any]] = {}
     wait: Any = []
+    lost, seen = False, list[str]()
     try:
-        if path.is_file() and path.stat().st_size <= MAX_FILE_BYTES:
+        if path.is_file() and not (lost := path.stat().st_size > MAX_FILE_BYTES):
             raw = json.loads(read_bytes_with_retry(path).decode("utf-8"))
+            lost = not isinstance(raw, dict) or not isinstance(raw.get("paused"), dict)
             if isinstance(raw, dict):
+                seen = _keys(raw.get("damaged"))
                 resuming = _clean_resuming(raw.get("resuming"))
-                records = _fold_resuming(_clean_paused(raw.get("paused")), resuming)
+                clean = _clean_paused(raw.get("paused"))
+                lost = lost or "damaged" in raw or len(clean) != len(raw["paused"])
+                records = _fold_resuming(clean, resuming)
                 wait = raw.get("cards_wait", None if resuming else [])
                 if not isinstance(wait, list) or not all(isinstance(key, str) for key in wait):
                     # Nobody can say whose cards wait: then all do.
@@ -179,10 +204,11 @@ def _ensure_loaded() -> None:
         )
         raise
     except Exception:  # a damaged file pauses nothing, and is not re-read every turn
-        records = {}
+        records, lost = {}, True
         logger.warning("crew pause: could not read %s; no crew is paused", path, exc_info=True)
     # The file's ``resuming`` stays until the next write, which stores the
     # records it was folded into instead.
+    _seen = {*seen} if lost else None
     _cards_wait = frozenset(wait)
     _publish(records, {}, {})
     _loaded_from = path
@@ -265,6 +291,8 @@ def _body(records: dict[str, dict[str, Any]], resuming: dict[str, list[str]]) ->
         doc["resuming"] = resuming
     if (wait := _still_wait(records, resuming)) or resuming:
         doc["cards_wait"] = sorted(wait)
+    if _seen is not None:
+        doc["damaged"] = sorted({*_seen, *records})
     body = json.dumps(doc, sort_keys=True, indent=1) + "\n"
     return body if len(body.encode("utf-8")) <= MAX_FILE_BYTES else None
 
@@ -367,6 +395,8 @@ def _publish(
             for root in {*_resuming, *resuming}
         }
     _stored = records
+    if _seen is not None:
+        _seen.update(records)
     _memory_only = _prune(_memory_only if memory_only is None else memory_only, records)
     _records = _merge(records, _memory_only) if _memory_only else records
     if resuming is not None:
@@ -496,12 +526,13 @@ def settle_stopped(
         _commit(records)
 
 
-def voids_turn(slot_key: str) -> bool:
-    """Whether a pause holds *slot_key* that owes only the owner's own turns (``owner_only``)."""
-    return any(
-        rec.get("owner_only") and (slot_key in rec["held"] or _is_root_of(slot_key, root, rec))
+def void_roots(slot_key: str) -> list[str]:
+    """The roots whose pause holds *slot_key* and owes only the owner's own turns (``owner_only``)."""
+    return [
+        root
         for root, rec in _live().items()
-    )
+        if rec.get("owner_only") and (slot_key in rec["held"] or _is_root_of(slot_key, root, rec))
+    ]
 
 
 def owe_turn(slot_key: str, *, asked: bool = True, owner: bool = False) -> bool:
@@ -523,7 +554,7 @@ def owe_turn(slot_key: str, *, asked: bool = True, owner: bool = False) -> bool:
     global _unsaved
     with _lock:
         _ensure_loaded()
-        if not owner and voids_turn(slot_key):
+        if not owner and void_roots(slot_key):
             return True
         records = _copy_records()
         added: dict[str, list[str]] = {}
@@ -710,19 +741,23 @@ def release(slot_key: str) -> dict[str, dict[str, Any]]:
 
 
 @contextmanager
-def continuing(slot_key: str) -> Iterator[None]:
+def continuing(slot_key: str, owed_at: int | None = None) -> Iterator[None]:
     """Keep the room *slot_key*'s Continue frees until that Continue is decided.
 
     Opened before :func:`release` and closed once the Continue is accepted,
     refused and put back (:func:`rehold`), or failed: until then a write for
     anyone else stores no memory-only owed turn in the room the release freed.
-    A Resume all needs none: :data:`_resuming` marks it.
+    A Resume all needs none: :data:`_resuming` marks it. *owed_at*, the slot's
+    ``_turns_started``: it goes on with a turn the pause stopped (:func:`takes_back`).
     """
     _continuing.add(slot_key)
+    if owed_at is not None:
+        _continuing_owed[slot_key] = owed_at
     try:
         yield
     finally:
         _continuing.discard(slot_key)
+        _continuing_owed.pop(slot_key, None)
 
 
 def rehold(slot_key: str, removed: dict[str, dict[str, Any]]) -> None:
@@ -1013,10 +1048,19 @@ def resume_owes(slot: Any) -> bool:
     return any(slot.key in _resuming.get(root, ()) for root in _resuming_roots)
 
 
+def takes_back(slot: Any) -> bool:
+    """Whether a press goes on with *slot*'s stopped turn now: a Resume all that still owes it
+    (:func:`resume_owes`), or its own Continue, until a turn starts (:func:`continuing`)."""
+    if resume_owes(slot):
+        return True
+    owed_at = _continuing_owed.get(slot.key)
+    return owed_at is not None and slot._turns_started == owed_at
+
+
 def holds_automatic(slot: Any) -> bool:
-    """Whether a turn no person asked for must wait on *slot*: it is paused, or Resume all
-    still owes it the turn the pause stopped, which goes first."""
-    return holds_slot(slot) or resume_owes(slot)
+    """Whether a turn no person asked for must wait on *slot*: it is paused, or a press
+    still owes it the turn the pause stopped, which goes first (:func:`takes_back`)."""
+    return holds_slot(slot) or takes_back(slot)
 
 
 def holds_send(slot: Any, *, person: bool) -> bool:
@@ -1046,8 +1090,8 @@ def only_automatic_queued(slot: Any) -> bool:
 
 def holds_queue(slot: Any) -> bool:
     """Whether *slot*'s queue starts nothing now: it is paused, or it holds only automatic
-    entries and Resume all still owes the slot its stopped turn."""
-    return holds_slot(slot) or (only_automatic_queued(slot) and resume_owes(slot))
+    entries and a press still owes the slot its stopped turn (:func:`takes_back`)."""
+    return holds_slot(slot) or (only_automatic_queued(slot) and takes_back(slot))
 
 
 @contextmanager

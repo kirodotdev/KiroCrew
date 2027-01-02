@@ -50,8 +50,10 @@ logger = logging.getLogger(__name__)
 #: need no entitlement. ``bots:wake`` is left out because its route wakes no Bot for an
 #: installed App's grant (an App wakes its Bots with the App SDK), and the chat list
 #: scope because it reaches the owner's own
-#: chats, which the install does not show. Kept here, with no import of the grant
-#: record, so parsing a manifest stays light. The last ones are the
+#: chats, which the install does not show. ``chats:write`` (``crew_api_app_chats``) is
+#: not a local grant's: local authorization refuses it, and the install dialog leaves it
+#: unticked, so only an owner who ticks it gives it. Kept here, with no import of the
+#: grant record, so parsing a manifest stays light. The last ones are the
 #: :data:`INSTALLED_ONLY_SCOPES`.
 INSTALLED_SCOPES: Final[tuple[str, ...]] = (
     "responses:write",
@@ -61,6 +63,7 @@ INSTALLED_SCOPES: Final[tuple[str, ...]] = (
     "bots:read",
     "artifacts:read",
     "artifacts:write",
+    "chats:write",
     "github:run",
     "bots:create",
 )
@@ -88,6 +91,20 @@ UNATTENDED_ENTRY_PREFIX: Final = UNATTENDED_ENTITLEMENT + ":"
 #: ``permissions.members`` (:func:`own_bot_entries`). An approval stored before it
 #: existed names only the App's own chats, so this entry waits for the owner.
 OWN_BOTS_ENTRY_PREFIX: Final = UNATTENDED_ENTITLEMENT + ".bots:"
+#: The scopes the install dialog shows unticked: an install approves one only when the
+#: owner ticked it there (:func:`without_unshown_bot_entries`); otherwise it waits on the
+#: app's page.
+TICKED_ONLY_SCOPES: Final = frozenset({"chats:write"})
+#: The ``grantsConsent`` key an install card sends the :data:`TICKED_ONLY_SCOPES` it
+#: showed a box for under, ticked or not. An install approves such a scope only where
+#: that list and ``crewApi`` both name it, and records it declined only where this list
+#: names it and ``crewApi`` does not; one this list does not name waits on the app's page.
+#: A card from before the boxes sends no list, so its ``crewApi`` approves none of them.
+CARD_BOXES_KEY: Final = "crewApiBoxes"
+#: A scope an App can use only beside another it declares: ``chats:write`` opens a chat
+#: with a Bot ``bots:chat`` lets the App run (``local_authorization.bots_a_turn_may_run``),
+#: so without that scope it is neither offered nor approved.
+NEEDS_SCOPE: Final = {"chats:write": "bots:chat"}
 #: The most tools one App may declare for unattended turns: the allowlist's own bound.
 MAX_UNATTENDED_TOOLS: Final = 64
 #: The built-ins an App may list, each one the owner can be told about in plain words
@@ -209,13 +226,15 @@ def installed_scopes(declared: Iterable[Any]) -> list[str]:
 
 def _declared(permissions: Any) -> list[str]:
     """What *permissions* asks the owner to approve: the declared entries, then, for an
-    App that may run Bots of its own, the same tools for those Bots' turns."""
+    App that may run Bots of its own, the same tools for those Bots' turns. A scope whose
+    :data:`NEEDS_SCOPE` is not declared beside it asks for nothing."""
     if isinstance(permissions, dict):
         declared = declared_scopes(permissions.get(GRANT_FAMILY))
         members = permissions.get("members")
     else:
         declared = declared_scopes(getattr(permissions, GRANT_FAMILY, None))
         members = getattr(permissions, "members", None)
+    declared = [s for s in declared if NEEDS_SCOPE.get(s, s) in declared]
     return declared + own_bot_entries(declared) if members is True else declared
 
 
@@ -226,6 +245,38 @@ def card_consent(sent: object) -> list[str]:
     if not isinstance(listed, list) or not all(isinstance(e, str) for e in listed):
         return []
     return list(listed)
+
+
+def _card_boxes(sent: object) -> frozenset[str]:
+    """The :data:`TICKED_ONLY_SCOPES` an install request's card showed a box for."""
+    listed = sent.get(CARD_BOXES_KEY) if isinstance(sent, Mapping) else None
+    if not isinstance(listed, list):
+        return frozenset()
+    return frozenset(e for e in listed if isinstance(e, str) and e in TICKED_ONLY_SCOPES)
+
+
+def install_card_consent(sent: object) -> list[str]:
+    """The ``crewApi`` entries an install request's ``grantsConsent`` approves:
+    :func:`card_consent`, less each :data:`TICKED_ONLY_SCOPES` scope its card showed no
+    box for (:data:`CARD_BOXES_KEY`)."""
+    boxes = _card_boxes(sent)
+    return [e for e in card_consent(sent) if e not in TICKED_ONLY_SCOPES or e in boxes]
+
+
+def install_card_declined(sent: object) -> list[str]:
+    """The :data:`TICKED_ONLY_SCOPES` an install request's card showed a box for and the
+    owner left unticked, sorted."""
+    named = set(card_consent(sent))
+    return sorted(s for s in _card_boxes(sent) if s not in named)
+
+
+def install_card_decisions(sent: object) -> dict[str, list[str]]:
+    """``install_app``'s and ``register_external_app``'s ``crew_api_consent`` and
+    ``crew_api_declined`` for an install request's ``grantsConsent`` *sent*."""
+    return {
+        "crew_api_consent": install_card_consent(sent),
+        "crew_api_declined": install_card_declined(sent),
+    }
 
 
 def holds_malformed_value(raw: Any, families: Sequence[str]) -> bool:
@@ -241,20 +292,50 @@ def holds_malformed_value(raw: Any, families: Sequence[str]) -> bool:
 
 
 def without_unshown_bot_entries(grants: dict[str, list[str]], shown: Any) -> dict[str, list[str]]:
-    """*grants* less each :data:`OWN_BOTS_ENTRY_PREFIX` entry that *shown* does not name.
+    """*grants* less each :data:`OWN_BOTS_ENTRY_PREFIX` entry and each
+    :data:`TICKED_ONLY_SCOPES` scope that *shown* does not name.
 
     *shown* is what the owner's trust card listed and sent back, or ``None`` where no card
-    was shown. Only the entries for the app's own Bots wait for that card; the entries of
-    the app's own chats are approved as before. A list holding anything but strings names
-    none (:func:`card_consent`)."""
+    was shown. Only those entries wait for that card; the other entries of the app's own
+    chats are approved as before. A list holding anything but strings names none
+    (:func:`card_consent`)."""
     entries = grants.get(GRANT_FAMILY) or []
-    if not any(e.startswith(OWN_BOTS_ENTRY_PREFIX) for e in entries):
+    if not any(_waits_for_card(e) for e in entries):
         return grants
     named = card_consent(shown)
     return {
         **grants,
-        GRANT_FAMILY: [e for e in entries if not e.startswith(OWN_BOTS_ENTRY_PREFIX) or e in named],
+        GRANT_FAMILY: [e for e in entries if not _waits_for_card(e) or e in named],
     }
+
+
+def _waits_for_card(entry: str) -> bool:
+    return entry.startswith(OWN_BOTS_ENTRY_PREFIX) or entry in TICKED_ONLY_SCOPES
+
+
+def declined_on_card(permissions: Any, crew_api_declined: Sequence[str]) -> list[str]:
+    """The :data:`TICKED_ONLY_SCOPES` scopes *permissions* declare that an install card
+    showed a box for and the owner left unticked. *crew_api_declined* is what that card
+    sent as left unticked (:func:`install_card_declined`); an install no card was shown
+    for (the CLI's) sends none, so nothing there is declined: the App's page lists it as
+    waiting instead."""
+    left = {e for e in crew_api_declined if isinstance(e, str)}
+    return [s for s in _declared(permissions) if s in TICKED_ONLY_SCOPES and s in left]
+
+
+def still_declined(name: str, held: dict[str, list[str]]) -> dict[str, list[str]]:
+    """*held*, the entries an update or re-registration holds back, less each
+    :data:`GRANT_FAMILY` entry the owner left unticked (``protected_app_declines.read_declined``):
+    not given by the owner's choice, so it asks for nothing new. It is not approved."""
+    entries = held.get(GRANT_FAMILY)
+    if not entries:
+        return held
+    from kiro_crew.apps import protected_app_declines  # noqa: PLC0415
+
+    left_off = protected_app_declines.read_declined(name)
+    if not left_off:
+        return held
+    return {**held, GRANT_FAMILY: [e for e in entries if e not in left_off]}
 
 
 def crew_api_grant_entries(permissions: Any) -> dict[str, list[str]]:
@@ -279,7 +360,9 @@ def _approved(app: str, declared: list[str]) -> list[str] | None:
 
 def crew_api_grant_row(name: str, manifest: Any) -> dict[str, Any]:
     """The ``crewApiGrant`` key of an App row, absent when nothing is declared:
-    ``approved`` the declared scopes the owner approved, ``staged`` the ones waiting. An
+    ``approved`` the declared scopes the owner approved, ``staged`` the ones waiting, and
+    ``declined``, only when there is one, those the owner left unticked on the install card
+    (``protected_app_declines.read_declined``): not given, and not asked again. An
     own Bots' entry adds to its tool's approval for the App's chats, so while that one
     waits it is neither approved nor offered alone. ``unknown`` is True while the approval
     cannot be read: nothing is then listed as waiting, since that would offer an approval
@@ -297,12 +380,18 @@ def crew_api_grant_row(name: str, manifest: Any) -> dict[str, Any]:
     approved = [s for s in known or [] if not names_own_bots([s]) or s in works]
     if known is None:
         return {"crewApiGrant": {"approved": approved, "staged": [], "unknown": True}}
-    return {
-        "crewApiGrant": {
-            "approved": approved,
-            "staged": [s for s in declared if s not in approved],
-        }
+    from kiro_crew.apps import protected_app_declines  # noqa: PLC0415
+
+    waiting = [s for s in declared if s not in approved]
+    left_off = protected_app_declines.read_declined(name) if waiting else frozenset()
+    row: dict[str, Any] = {
+        "approved": approved,
+        "staged": [s for s in waiting if s not in left_off],
     }
+    if declined := [s for s in waiting if s in left_off]:
+        # Left unticked on the install card: the owner's choice, not a new ask.
+        row["declined"] = declined
+    return {"crewApiGrant": row}
 
 
 def holds_own_bots(row: dict[str, Any]) -> bool:

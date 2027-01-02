@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -19,6 +20,7 @@ from crew_pause_store import isolate_pause_store
 from test_crew_pause import _fake_slot, _req, _row, _state
 
 from kiro_crew import crew_mode, crew_pause, member_records, remote_turn
+from kiro_crew.atomic_write import read_bytes_with_retry
 from kiro_crew.dashboard import card_send, crew_pause_jobs
 from kiro_crew.dashboard import local_authorization as la
 from kiro_crew.dashboard import owed_tabs, remote_woken
@@ -94,6 +96,13 @@ def _gateway(slots: dict[str, Any] | None = None, rows: list[Any] | None = None)
 def _mark(monkeypatch, **row: Any) -> None:
     full = {**FRESH, **row}
     monkeypatch.setattr(remote_woken, "_woken", {BOT: full})
+
+
+def _mark_over(_kit: Any, **row: Any) -> None:
+    """On disk: the end was applied, and a message that the owner typed waits for the Resume."""
+    full = {**FRESH, "stage": "over", "kept": ["q1:hash"], **row}
+    remote_woken._write({BOT: full})
+    remote_woken._woken = {BOT: full}  # the fixture undoes it
 
 
 # ── who is limited ───────────────────────────────────────────────────────────
@@ -307,8 +316,34 @@ def test_a_limited_session_keeps_its_workers(monkeypatch, operation) -> None:
 
 
 def _stored() -> Any:
-    """What the file holds."""
-    return json.loads(remote_woken._path().read_text())
+    """What the file holds. Read as :func:`remote_woken.load` does, off the loop: Windows refuses a
+    plain read while the watch's own write takes the file's place."""
+    with ThreadPoolExecutor(1) as off_loop:
+        return json.loads(off_loop.submit(read_bytes_with_retry, remote_woken._path()).result())
+
+
+def _applied() -> bool:
+    """Whether every end was applied, on disk too. Its row stays until the pause is lifted."""
+    return all(
+        row["stage"] == "over"
+        for rows in (lambda: remote_woken._woken or {}, _stored)
+        for row in rows().values()
+    )
+
+
+def _bell(state: Any) -> Any:
+    """The bell of *state*: its ``log``, and whether its file ``holds`` what is put there."""
+    bell = SimpleNamespace(log=[], holds=True)
+
+    def push(note: Any) -> None:
+        bell.log.append({"key": note.key, "title": note.title, "body": note.body})
+        state.last_notification_persist = asyncio.get_running_loop().create_future()
+        state.last_notification_persist.set_result(bell.holds)
+        if not bell.holds:
+            bell.log.pop()  # as the log does with a keyed note that its file refused
+
+    state._notification_log, state.notification_bus = bell.log, SimpleNamespace(push=push)
+    return bell
 
 
 def _again(monkeypatch) -> dict[str, Any]:
@@ -533,7 +568,7 @@ async def test_an_end_pauses_the_bot_and_stops_what_a_pause_lets_go_on(ending, m
     assert remote_woken.limited(ending.state, "dashboard:w2") is True  # not applied yet
     for key in (BOT, "w1", "w2"):
         ending.slots[key].running = False
-    await async_wait_until(lambda: remote_woken._woken == {})
+    await async_wait_until(_applied, ignoring=(PermissionError,))
     assert "other" not in {key for key, _ in ending.calls["stop"]} | set(ending.refused)
     assert sorted(trees.closed) == ["dashboard:member-ada", "dashboard:w1", "dashboard:w2"]
     assert crew_pause.root_paused(BOT)
@@ -546,13 +581,13 @@ async def test_an_end_pauses_the_bot_and_stops_what_a_pause_lets_go_on(ending, m
         "bot": True,
         "dropped": 3,
         **cause,
+        "end": "end-1:3",
     }
     assert sorted((one["kind"], one["text"]) for one in items) == [
         ("turn", f"the work of {BOT}"),
         ("worker", ""),
         ("worker", "the work of w1"),
     ]
-    await async_wait_until(lambda: _stored() == {})
     await _stop(ending)
 
 
@@ -634,7 +669,7 @@ async def test_the_owner_resumes_once_nothing_is_left_and_is_not_stopped_again(
     assert resp.status == 503 and json.loads(resp.text)["code"] == "still_stopping"
     assert crew_pause.root_paused(BOT) and remote_woken.limited(ending.state, "dashboard:w2")
     trees.left["dashboard:member-ada"] = 0
-    await async_wait_until(lambda: remote_woken._woken == {})
+    await async_wait_until(_applied, ignoring=(PermissionError,))
     assert len(saves) > 3  # a chat that is not on disk yet keeps the record
     real, seen = routes.handler._hand_back, []
 
@@ -654,7 +689,7 @@ async def test_the_owner_resumes_once_nothing_is_left_and_is_not_stopped_again(
     await async_wait_until(lambda: len(ending.looks) > looks and not watch.ending)
     assert len(ending.calls["stop"]) == stops and trees.left == left
     assert crew_pause.record(BOT) is None  # never paused again
-    await async_wait_until(lambda: _stored() == {})
+    await async_wait_until(lambda: _stored() == {}, ignoring=(PermissionError,))
     await _stop(ending)
 
 
@@ -701,13 +736,18 @@ async def test_a_bot_whose_chat_is_closed_still_has_its_workers_stopped(
     _Trees(monkeypatch)
     del ending.slots[BOT]
     ending.rows.pop(0)
+    bell = _bell(ending.state)
     await _run(ending)
     remote_woken.grant_ended(ending.state, GRANT)
     await async_wait_until(lambda: bool(ending.refused))
     assert crew_pause.record(BOT)["tree"] == ["w1", "w2"]
     for key in ("w1", "w2"):
         ending.slots[key].running = False
-    await async_wait_until(lambda: remote_woken._woken == {})
+    await async_wait_until(_applied, ignoring=(PermissionError,))
+    # No chat can say what went, so the bell does, once.
+    (note,) = bell.log
+    assert "ada" in note["title"] and "2 in all" in note["body"]
+    assert note["body"].count("\n- ") == 2
     await _stop(ending)
 
 

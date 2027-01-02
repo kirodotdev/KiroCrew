@@ -248,6 +248,26 @@ class WebhookInbox:
         page = await asyncio.to_thread(port.backlog, address=address)
         return sum(box["waiting"] for box in page["inboxes"])
 
+    def held_for(self, chat: str) -> dict[str, str]:
+        """The messages that wait here for *chat* and may still run: the text of each, by its
+        id. Blocking; raises a store error."""
+        with self._store.transaction(write=False) as db:
+            rows = db.execute(
+                "SELECT payload FROM delivery"
+                " WHERE sender=? AND done IS NULL AND parked IS NULL ORDER BY seq",
+                (ACCOUNT_PREFIX + chat,),
+            ).fetchall()
+        found = {}
+        for event in (json.loads(row["payload"]) for row in rows):
+            one, data = str(event["id"]), event["data"]
+            if one in self._dropped or self._drops.holds(chat, one, float(data.get("due") or 0)):
+                continue
+            try:
+                found[one] = _text(data)
+            except (ValueError, zlib.error):
+                found[one] = str(data.get("label") or "")
+        return found
+
     async def keep(
         self,
         message: delivery.Admitted,
@@ -497,15 +517,41 @@ class _Drops:
                 db.executemany(f"DELETE FROM {table} WHERE chat=?", gone)
 
 
-async def drop_card(chat: str, delivery_id: str) -> bool:
-    """Record that a person cancelled the waiting message *delivery_id*, before that is
-    confirmed. False when it could not be written: keep the card."""
-    inbox = _running
-    if inbox is None:
-        return True  # switched off: nothing is kept, so there is nothing to record
-    if not isinstance(inbox, WebhookInbox):
-        return False  # on but not open (starting, failed or stopped): not saved
+def _or_at_rest() -> WebhookInbox | str | None:
+    """:func:`running`, or while the setting is off what an earlier start kept: on again, that
+    runs. Blocking."""
+    folder = Path(webhooks.config_dir()) / webhooks.SECRETS_DIRNAME
+    if _running is not None or not (folder / FILENAME).exists():
+        return _running
     try:
+        store, drops = _open()
+    except (Fault, sqlite3.DatabaseError) as exc:
+        if isinstance(exc, sqlite3.OperationalError):
+            raise
+        return None  # no start opens that file either, so nothing in it can run
+    return WebhookInbox(store, None, drops)
+
+
+async def held_for(chat: str) -> dict[str, str]:
+    """:meth:`WebhookInbox.held_for` of this gateway's inbox, also while the setting is off.
+    Raises while the inbox is not open: what it holds runs once it is."""
+    inbox = await asyncio.to_thread(_or_at_rest)
+    if inbox is None:
+        return {}
+    if not isinstance(inbox, WebhookInbox):
+        raise OSError("the webhook inbox is not open")
+    return await asyncio.to_thread(inbox.held_for, chat)
+
+
+async def drop_card(chat: str, delivery_id: str) -> bool:
+    """Record that the waiting message *delivery_id* was cancelled, before that is confirmed.
+    False when it could not be written: keep the card."""
+    try:
+        inbox = await asyncio.to_thread(_or_at_rest)
+        if inbox is None:
+            return True  # switched off, and nothing is kept: there is nothing to record
+        if not isinstance(inbox, WebhookInbox):
+            return False  # on but not open (starting, failed or stopped): not saved
         await asyncio.to_thread(inbox._drops.drop, chat, delivery_id)
     except (OSError, sqlite3.Error):
         logger.warning("webhook inbox %s: the cancel of %s was not written", chat, delivery_id)

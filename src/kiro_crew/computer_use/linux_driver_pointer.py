@@ -258,7 +258,7 @@ def _posted_click(
 def _global_click(
     self: LinuxBackend, app: AppRef, req: ClickRequest, moves: _Moves
 ) -> DriverResult:
-    from kiro_crew.computer_use import x11_input, x11_windows
+    from kiro_crew.computer_use import served_call, x11_input, x11_windows
     from kiro_crew.computer_use.x11_wire import X11RequestError
 
     if req.point is None:
@@ -282,6 +282,10 @@ def _global_click(
                 return str(grabbed)
             return None
 
+        def further() -> str | None:
+            # After a Stop the pointer is not even tried, and a Stop can fall into that look.
+            return served_call.why_ended() or elsewhere() or served_call.why_ended()
+
         if refused := elsewhere():
             return _fail(refused)
         x11_input.xtest_click(
@@ -295,7 +299,7 @@ def _global_click(
             sleep=self._sleep,
             moved=moves.aimed,
             went_out=moves.went_out,
-            elsewhere=elsewhere,
+            elsewhere=further,
         )
     text = _RESULT_GLOBAL_CLICK.format(
         button=req.button, x=x, y=y, app=_label(app), count=req.count

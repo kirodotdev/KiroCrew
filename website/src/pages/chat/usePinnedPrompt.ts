@@ -678,7 +678,8 @@ export function usePinnedPrompt({ scrollerRef, requiresMountedHandoff = false }:
    * scroll intent aborts the glide, and owning each frame's write prevents
    * follow-controller writes from cancelling it. `exact` lands `target` itself
    * instead of the head of its prompt run: a quote jump must show the quoted
-   * row, not the prompt above it.
+   * row, not the prompt above it. `onGliding` hears when the glide starts and when
+   * it is over, however it ends.
    */
   const jumpCancelRef = useRef<(() => void) | null>(null)
   const jumpToPinnedPromptInPlace = useCallback((
@@ -687,7 +688,7 @@ export function usePinnedPrompt({ scrollerRef, requiresMountedHandoff = false }:
       mountIndex: (index: number, opts?: { unionOnly?: boolean }) => boolean
       estimateRowTop: (index: number) => number | null
     },
-    opts?: { exact?: boolean },
+    opts?: { exact?: boolean; onGliding?: (gliding: boolean) => void },
   ) => {
     jumpCancelRef.current?.()
     const sc0 = scrollerRef.current
@@ -728,9 +729,10 @@ export function usePinnedPrompt({ scrollerRef, requiresMountedHandoff = false }:
       write: (top) => { const sc = scrollerRef.current; if (sc) sc.scrollTop = top },
       durationMs: glideDurationMs(first - sc0.scrollTop),
       reduced,
-      onEnd: () => { detach(); jumpCancelRef.current = null },
+      onEnd: () => { detach(); jumpCancelRef.current = null; opts?.onGliding?.(false) },
     })
     jumpCancelRef.current = cancelGlide
+    opts?.onGliding?.(true)
   }, [pinnedJumpChrome, scrollerRef, msgKey])
   /** Ends the in-place jump's glide, for a scroll that takes over from it. */
   const cancelJumpInPlace = useCallback(() => { jumpCancelRef.current?.() }, [])

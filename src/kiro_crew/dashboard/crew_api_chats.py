@@ -118,7 +118,9 @@ class _Context:
         # the owner chooses comes with the crew range.
         self.display_name = None
         self.key = crew_api_chat_rows.id_key(_get_secret())
-        self.models = frozenset(row["id"] for row in usable_models())
+        #: The rows of ``GET /v1/models``, for a create that asks what an id names.
+        self.roster = usable_models()
+        self.models = frozenset(row["id"] for row in self.roster)
         self.owner_ids = owner_principal_ids(owner_id)
         self.shared = preview_enabled()
         self.any_creator = any_creator

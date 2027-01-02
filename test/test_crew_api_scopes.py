@@ -108,6 +108,15 @@ def _dark_rows() -> frozenset[tuple[str, str]]:
     return frozenset(key for key, row in ROUTES.items() if row.scopes and row.scopes <= dark)
 
 
+def _installed_only_rows() -> frozenset[tuple[str, str]]:
+    """The rows only a scope an installed App's grant alone may hold opens, such as
+    ``chats:write``: a grant the consent screen made never reaches them."""
+    installed_only = _grantable() - frozenset(la.SCOPES)
+    return frozenset(
+        key for key, row in ROUTES.items() if row.scopes and row.scopes <= installed_only
+    )
+
+
 def test_the_table_is_the_spec() -> None:
     # A scope the spec does not name yet may open a row only while no real grant can
     # hold it, so the row is the spec's for every grant there is.
@@ -367,8 +376,11 @@ async def test_an_app_credential_holding_every_scope_reaches_only_the_listed_rou
 ) -> None:
     token = _grant(store, clock, scope=ALL_SCOPES)["access_token"]
     router = _every_row_router()
-    # This grant holds no entitlement, so the routes that need one refuse it.
-    served_rows = crew_api_auth.APP_SERVED_ROUTES - NEEDS_ENTITLEMENT - _dark_rows()
+    # This grant holds no entitlement and no installed-only scope, so the routes that
+    # need one refuse it.
+    served_rows = (
+        crew_api_auth.APP_SERVED_ROUTES - NEEDS_ENTITLEMENT - _dark_rows() - _installed_only_rows()
+    )
     for method, pattern in ROUTES:
         resp, _request, ran = await _send(
             router, path=_concrete(pattern), method=method, headers=_bearer(token)
@@ -397,7 +409,7 @@ async def test_an_app_credential_reaches_only_the_listed_routes_the_gateway_regi
         )
     assert ("GET", "/v1/models") in routes and ("GET", "/v1/crew/owner/bots") in routes
     token = _grant(store, clock, scope=ALL_SCOPES)["access_token"]
-    dark = _dark_rows()
+    dark = _dark_rows() | _installed_only_rows()
     for method, pattern in routes:
         resp, _request, ran = await _send(
             router, path=_concrete(pattern), method=method, headers=_bearer(token)

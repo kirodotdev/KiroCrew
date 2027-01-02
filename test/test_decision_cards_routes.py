@@ -344,6 +344,7 @@ def test_gateway_boot_binds_the_routes_without_importing_their_handlers():
     }
     assert set(ours) == {
         "/api/decision-cards",
+        "/api/decision-cards/recent",
         "/api/decision-cards/{card_id}/frame",
         "/api/decision-cards/{card_id}/picture/{name}",
         "/api/agent-decision/open",
@@ -370,6 +371,7 @@ def test_the_machine_routes_are_strict_and_the_reads_are_not():
     "path",
     [
         "/api/decision-cards",
+        "/api/decision-cards/recent",
         "/api/decision-cards/" + "0" * 32 + "/frame",
         "/api/agent-decision/open",
         "/api/agent-decision/" + "0" * 32 + "/withdraw",

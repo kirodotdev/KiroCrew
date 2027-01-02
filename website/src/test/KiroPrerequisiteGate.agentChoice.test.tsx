@@ -623,9 +623,11 @@ describe('KiroPrerequisiteGate agent choice', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
     const detail = await screen.findByTestId('other-agent-detail', {}, GATE_READS_LAND)
-    expect(detail).toHaveTextContent("OpenCode is installed, but Kiro Crew can't read its version here. Kiro Crew works only with version 1.x.")
+    const says = "OpenCode is installed, but Kiro Crew can't read its version. If it isn't version 1.x, Kiro Crew refuses every message to OpenCode."
+    expect(detail).toHaveTextContent(says)
     expect(detail).not.toHaveTextContent('ready to use')
     expect(within(detail).getByRole('button', { name: /Use OpenCode/ })).toBeEnabled()
+    expect(screen.getByRole('radio', { name: 'OpenCode' })).toHaveAccessibleDescription(says)
   })
 
   it('names no single agent as the engine in the intro', async () => {

@@ -38,7 +38,7 @@ import { useIsFetching, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../api/client'
 import { useTerminalEnabled } from '../../utils/terminalRegistry'
 import type { usePanelTabs, ViewKind, PanelTab, TabKind } from '../../hooks/usePanelTabs'
-import { offerPanelView, useAllAppTabs, usePanelTerminalsPending } from '../../hooks/usePanelTabs'
+import { addPanelView, offerPanelView, useAllAppTabs, usePanelTerminalsPending } from '../../hooks/usePanelTabs'
 import { usePinnedViews } from './usePinnedViews'
 import { usePanelTabDescriptors, isEditionPanelTabKind, isPanelTabKind, type PanelTabDescriptor } from '../../hooks/panelTabRegistry'
 import { appIcon } from '../../apps/appIcons'
@@ -508,6 +508,15 @@ export default function SidePanel({
   const hasKasRuns = useKasChatHasRuns(slot)
   const hasWorkflowRuns = !slot || !workflowRunsRead || hasLiveWorkflowRun || hasKasRuns
     || slotHasWorkflowRun((workflowRunList?.runs ?? []).map(r => r.session_key), slot, linkedSessionKey)
+  // A chat with a Kiro Workflows run, live or finished, shows its Workflows tab
+  // without a trip to the + menu, behind whatever tab is in front. Kiro Crew's
+  // own runs only make the menu offer it and add no tab, also with
+  // agent.kas_workflows off. Put there when the chat is shown or its first Kiro
+  // Workflows run appears; one the person closes stays closed until the chat
+  // is shown again, as Workers does.
+  const ranKasWorkflow = !!slot && hasKasRuns
+  const workflowsWithheld = !!hiddenViews?.has('workflows')
+  useEffect(() => { if (ranKasWorkflow && !workflowsWithheld) addPanelView(slot, 'workflows') }, [ranKasWorkflow, workflowsWithheld, slot])
 
   // The + menu / empty-state launcher hide Terminal when the feature is
   // disabled server-side, and never list the pinned views (Changes / Files /
@@ -874,10 +883,15 @@ export default function SidePanel({
 
   return (
     <SidePanelDockHost value={canDockBottom}>
+    {/* Right-docked, the panel is a card that ends 8px above the window's
+        bottom. While a step chat's composer is shown (it carries the step
+        composer's `PANEL_BOTTOM_BAR` attribute), the card runs to the bottom
+        with no bottom border or rounding, so that composer is the panel's
+        bottom bar and sits level with the main chat's. */}
     <div
       ref={rootRef}
       data-testid="side-panel-root"
-      className={`shrink-0 flex flex-col bg-bg overflow-hidden relative ${isBottom ? '[--safe-area-rail-left:0px] [--safe-area-rail-right:0px] ' : isMobile ? '' : '[--safe-area-rail-left:0px] '}${isBottom ? 'min-w-0 w-full border-t border-border' : 'min-h-0 mt-0 mb-2 border-l border-t border-b border-border rounded-l-xl'}`}
+      className={`shrink-0 flex flex-col bg-bg overflow-hidden relative ${isBottom ? '[--safe-area-rail-left:0px] [--safe-area-rail-right:0px] ' : isMobile ? '' : '[--safe-area-rail-left:0px] '}${isBottom ? 'min-w-0 w-full border-t border-border' : 'min-h-0 mt-0 mb-2 border-l border-t border-b border-border rounded-l-xl has-[[data-panel-bottom-bar]]:mb-0 has-[[data-panel-bottom-bar]]:border-b-0 has-[[data-panel-bottom-bar]]:rounded-bl-none'}`}
       style={isBottom
         ? { height: effectiveHeight, maxHeight: '85vh', width: '100%', ...dimTransition }
         : { width: effectiveWidth, maxWidth: '100vw', ...dimTransition }}
@@ -1129,7 +1143,14 @@ export default function SidePanel({
         <div aria-hidden="true" className="flex-1 min-w-0" />
         {/* Every open tab, for the ones the scrollers clip. Fixed at the trailing
             edge, outside both scrollers, so it never scrolls away or reads as part of +. */}
-        <AllTabsMenu groups={tabNav.groups} currentId={activeId} onSelect={tabNav.onSelect} label={i18nT('pages.chat.sidePanel.all_tabs')} />
+        <AllTabsMenu
+          groups={tabNav.groups}
+          currentId={activeId}
+          onSelect={tabNav.onSelect}
+          onCloseRow={(id) => { const t = dynamicTabs.find(tab => tab.id === id); if (t) closeTabFromChip(t) }}
+          closeLabel={i18nT('pages.chat.sidePanel.close_tab')}
+          label={i18nT('pages.chat.sidePanel.all_tabs')}
+        />
         {/* Panel chrome, trailing edge. Collapse (frequent) stays a one-tap
             button; the rarely-used dock toggle moves into a ⋯ menu so the two
             panel-square glyphs are never adjacent look-alikes. A permanent

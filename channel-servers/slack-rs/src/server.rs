@@ -3,7 +3,8 @@
 //! Who calls is told apart by the bearer key on each HTTP request (the
 //! `http::request::Parts` rmcp puts in the request extensions): a bot's action
 //! key sees and calls the model tools only, a bot's events key the SEP-3415
-//! Events extension (`events.rs`) and `set_posting` only, anything else nothing. A call naming an argument the tool does not
+//! Events extension (`events.rs`) and `set_posting` only, Kiro Crew's own UI key
+//! `post_private_line` only, anything else nothing. A call naming an argument the tool does not
 //! declare is refused before it runs, as the Python Guard did.
 //!
 //! The server holds the line itself, so a bot that calls it with its action key
@@ -195,9 +196,24 @@ fn pair(a: &str, b: &str) -> (String, String) {
     (a.to_string(), b.to_string())
 }
 
-/// The `block_id` of a line for one person, which the Python server writes for Kiro Crew
-/// (`kirocrew_channel_slack/private_line.py`). It stays in a direct message's history.
+/// The `block_id` of a line for one person, which Kiro Crew writes with
+/// `post_private_line`, as the Python server's `private_line.py`, which says why each rule
+/// here is so. It stays in a direct message's history.
 const PRIVATE_LINE: &str = "kirocrew_private_line";
+/// What such a message says anywhere its blocks are not shown.
+const STAND_IN: &str = "Kiro Crew sent you a private message.";
+
+/// Whether *said* is the marked block, or has it anywhere inside.
+fn holds_line(said: &Value) -> bool {
+    match said {
+        Value::Object(parts) => {
+            parts.get("block_id").and_then(Value::as_str) == Some(PRIVATE_LINE)
+                || parts.values().any(holds_line)
+        }
+        Value::Array(items) => items.iter().any(holds_line),
+        _ => false,
+    }
+}
 
 /// *said* with no private line in it, as the Python server's `without_lines`: a marked
 /// block goes, and so does an attachment that holds one (a message that quotes the line).
@@ -212,7 +228,7 @@ fn without_lines(mut said: Value) -> Value {
             for (name, part) in parts.iter_mut() {
                 match part {
                     Value::Array(items) if name == "blocks" || name == "attachments" => {
-                        items.retain(|item| !item.to_string().contains(PRIVATE_LINE));
+                        items.retain(|item| !holds_line(item));
                     }
                     _ => *part = without_lines(part.take()),
                 }
@@ -239,6 +255,26 @@ impl App {
             .call(method, body)
             .await
             .map_err(|e| format!("slack {method}: {}", e.0))
+    }
+
+    /// Refuse a bot's edit of a private line, and of a message Slack does not show.
+    async fn check_edit(&self, conv: &str, mid: &str) -> Result<(), String> {
+        if !conv.starts_with('D') {
+            return Ok(());
+        }
+        let asked = obj! {"channel" => conv, "ts" => mid, "limit" => 1};
+        let r = self.api("conversations.replies", asked).await?;
+        let messages = r.get("messages").and_then(Value::as_array);
+        let is_it = |m: &&Value| m.get("ts").and_then(Value::as_str) == Some(mid);
+        match messages.into_iter().flatten().find(is_it) {
+            None => {
+                Err("Slack shows no message with that message_id here, so it was not edited".into())
+            }
+            Some(m) if holds_line(m) => {
+                Err("Kiro Crew wrote that message, so this bot cannot edit it".into())
+            }
+            Some(_) => Ok(()),
+        }
     }
 
     fn own_post(&self, bot: &str, conv: &str, r: &Value) -> String {
@@ -409,6 +445,11 @@ impl App {
             "update_message" => {
                 let mid = arg(a, "message_id");
                 self.check(bot, "edit", conv, mid)?;
+                self.check_edit(conv, mid).await?;
+                if !self.may_write(bot, conv).await {
+                    // Kiro Crew revoked posting while Slack was asked about the message.
+                    return Err(REVOKED.into());
+                }
                 let mut body = markdown::update_body(arg(a, "text"), arg(a, "format"))?;
                 body.insert("channel".into(), json!(conv));
                 body.insert("ts".into(), json!(mid));
@@ -568,6 +609,33 @@ impl App {
                 } else {
                     posting.remove(bot);
                 }
+                Ok(json!({"ok": true}))
+            }
+            "post_private_line" => {
+                let (text, user, thread) = (arg(a, "text"), arg(a, "user"), arg(a, "thread_id"));
+                let mut body = obj! {"channel" => conv};
+                if !thread.is_empty() {
+                    body.insert("thread_ts".into(), json!(thread));
+                }
+                // A Slack one-to-one direct message's id starts with `D`.
+                let method = if conv.starts_with('D') {
+                    let said = json!({"type": "mrkdwn", "text": text});
+                    body.insert("text".into(), json!(STAND_IN));
+                    body.insert(
+                        "blocks".into(),
+                        json!([{"type": "section", "block_id": PRIVATE_LINE, "text": said}]),
+                    );
+                    "chat.postMessage"
+                } else if user.is_empty() {
+                    return Err(
+                        "a line outside a direct message must name the person who sees it".into(),
+                    );
+                } else {
+                    body.insert("user".into(), json!(user));
+                    body.insert("text".into(), json!(text));
+                    "chat.postEphemeral"
+                };
+                self.api(method, body).await?;
                 Ok(json!({"ok": true}))
             }
             other => Err(format!("Unknown tool: {other}")),
@@ -782,7 +850,7 @@ mod tests {
     fn a_read_leaves_a_private_line_out() {
         let line = json!({"type": "section", "block_id": PRIVATE_LINE,
                           "text": {"type": "mrkdwn", "text": "open this: a-link"}});
-        let other = json!({"type": "section", "block_id": "b1", "text": {"text": "hi"}});
+        let other = json!({"type": "section", "block_id": "b1", "text": {"text": PRIVATE_LINE}});
         let quote = json!({"text": "q", "message_blocks": [{"message": {"blocks": [line]}}]});
         let read = without_lines(json!([
             {"user": "UB", "ts": "1.0", "text": "private", "blocks": [line, other]},
@@ -797,6 +865,113 @@ mod tests {
                  "root": {"user": "UB", "text": "private", "blocks": []}},
             ])
         );
+    }
+
+    /// The line goes out as the Python server writes it, and the bot can edit its own
+    /// posts in that direct message and not the line, in a thread too. An edit is not
+    /// sent when Kiro Crew turns posting off while Slack is asked about the message.
+    #[tokio::test]
+    async fn a_private_line_is_posted_and_the_bot_cannot_edit_it() {
+        let api = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/api", api.local_addr().unwrap());
+        let seen: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
+        let revoke: Arc<OnceLock<Arc<App>>> = Arc::default();
+        let (log, cell) = (seen.clone(), revoke.clone());
+        let router = axum::Router::new().route(
+            "/api/{method}",
+            axum::routing::post(
+                move |axum::extract::Path(method): axum::extract::Path<String>, raw: String| {
+                    let (log, cell) = (log.clone(), cell.clone());
+                    async move {
+                        if let Some(app) = cell.get() {
+                            app.posting.lock().unwrap().remove("momo");
+                        }
+                        // `conversations.replies` is the one form call here.
+                        let body = serde_json::from_str(&raw).unwrap_or(json!(raw));
+                        log.lock().unwrap().push((method, body));
+                        let line = json!({"type": "section", "block_id": PRIVATE_LINE});
+                        let messages = json!([
+                            {"ts": "1.0", "blocks": [line]},
+                            {"ts": "2.0", "blocks": [], "text": PRIVATE_LINE},
+                        ]);
+                        json!({"ok": true, "ts": "9.0", "messages": messages}).to_string()
+                    }
+                },
+            ),
+        );
+        tokio::spawn(async move { axum::serve(api, router).await.unwrap() });
+        let app = Arc::new(app_at(&base));
+        let run = async |tool: &str, args: Value| {
+            let all = crate::tools::catalog(false, 0, true, false);
+            let tool = all.iter().find(|t| t.name == tool).unwrap();
+            let bound = tool.bind(args.as_object().unwrap()).unwrap();
+            app.run_tool(tool.name, "momo", &bound).await
+        };
+        let line = "post_private_line";
+        let in_dm = json!({"conversation": "D1", "text": "a-link", "thread_id": "1.5"});
+        run(line, in_dm).await.unwrap();
+        let named = json!({"conversation": "C1", "text": "a-link", "user": "U1"});
+        run(line, named).await.unwrap();
+        let nobody = json!({"conversation": "C1", "text": "a-link"});
+        assert!(
+            run(line, nobody)
+                .await
+                .unwrap_err()
+                .contains("must name the person")
+        );
+        let said = json!([{"type": "section", "block_id": PRIVATE_LINE,
+                           "text": {"type": "mrkdwn", "text": "a-link"}}]);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                (
+                    "chat.postMessage".into(),
+                    json!({"channel": "D1", "thread_ts": "1.5", "text": STAND_IN, "blocks": said,
+                        "unfurl_links": false, "unfurl_media": false})
+                ),
+                (
+                    "chat.postEphemeral".into(),
+                    json!({"channel": "C1", "user": "U1", "text": "a-link"})
+                ),
+            ]
+        );
+        seen.lock().unwrap().clear();
+        for (conv, mid, edits) in [
+            ("D1", "1.0", false),
+            ("D1", "2.0", true),
+            // The answer holds other messages only, or the id spelled another way.
+            ("D1", "3.0", false),
+            ("D1", "2.00", false),
+            ("C1", "1.0", true),
+        ] {
+            let args = json!({"conversation": conv, "message_id": mid, "text": "changed"});
+            let done = run("update_message", args).await;
+            assert_eq!(done.is_ok(), edits, "{conv} {mid}: {done:?}");
+            let sent = seen
+                .lock()
+                .unwrap()
+                .drain(..)
+                .any(|(m, _)| m == "chat.update");
+            assert_eq!(sent, edits, "{conv} {mid}");
+        }
+        let _ = revoke.set(app.clone());
+        let own = json!({"conversation": "D1", "message_id": "2.0", "text": "changed"});
+        assert_eq!(run("update_message", own).await.unwrap_err(), REVOKED);
+        let asked: Vec<String> = seen.lock().unwrap().drain(..).map(|(m, _)| m).collect();
+        assert_eq!(asked, ["conversations.replies"]);
+    }
+
+    /// Kiro Crew's own key gets the line's tool and no other, and no bot gets it.
+    #[test]
+    fn the_private_line_is_the_only_tool_for_kiro_crews_own_key() {
+        let all = crate::tools::catalog(false, 0, false, true);
+        let of = |audience| -> Vec<&str> {
+            let mine = all.iter().filter(|t| t.audience == audience);
+            mine.map(|t| t.name).collect()
+        };
+        assert_eq!(of(crate::tools::UI), ["post_private_line"]);
+        assert_eq!(of(HARNESS), ["set_posting"]);
+        assert!(!of(MODEL).contains(&"post_private_line"));
     }
 
     /// Kiro Crew turns posting off while part 1 of a split post is in flight: part 2

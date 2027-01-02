@@ -171,7 +171,7 @@ _bounded_run = _load_sibling("_lr_bounded_run", "_bounded_run.py")
 _action = _load_sibling("_lr_action_lanes", "_review_action_lanes.py")
 # Why a parity failure may be a stale installed copy of this script.
 _stale = _load_sibling("_lr_stale_copy", "_review_stale_copy.py")
-# The patch every lane reads, rendered with the target branch tip's attributes.
+# The patch every lane reads, built by the target branch tip's own CI script.
 _patch = _load_sibling("_lr_patch", "_review_patch.py")
 # The PR title and body, or the commit message, framed as untrusted text.
 _intent = _load_sibling("_lr_intent", "_review_intent.py")
@@ -636,7 +636,7 @@ def _staged_target(stage_dir: str, dest: str) -> str:
     return target
 
 
-def _write_staged(target: str, body: str) -> None:
+def _write_staged(target: str, body: "str | bytes") -> None:
     """Create a staged file, refusing to replace content that differs.
 
     ``assemble`` requires an empty staging directory, so anything already at
@@ -648,8 +648,10 @@ def _write_staged(target: str, body: str) -> None:
     way the reviewer reports on content that is not the commit being pushed -
     the silent-wrong-review this script exists to prevent, so it fails closed.
     """
+    # The patch is bytes: it holds lines in any encoding, and a CR a text write would change.
+    binary, text = ("b", None) if isinstance(body, bytes) else ("", "utf-8")
     if os.path.lexists(target):
-        with open(target, encoding="utf-8") as handle:
+        with open(target, "r" + binary, encoding=text) as handle:
             existing = handle.read()
         if existing == body:
             return
@@ -659,7 +661,7 @@ def _write_staged(target: str, body: str) -> None:
             "it.".format(target)
         )
     try:
-        with open(target, "x", encoding="utf-8") as handle:
+        with open(target, "x" + binary, encoding=text) as handle:
             handle.write(body)
     except FileExistsError:
         raise ParityError(
@@ -727,12 +729,15 @@ def stage_files(
 
 def stage_diff(worktree: str, base_sha: str, head_sha: str, stage_dir: str, base_ref: str = "") -> tuple[str, int]:
     """Prefetch the reviewable diff as the workflow does, from the merge base ``base_sha``."""
-    rc, out, errtext = _patch.review_diff(run, worktree, base_sha, head_sha, base_ref)
+    rc, out, errtext = _patch.review_diff(run, _tool_argv, worktree, base_sha, head_sha, base_ref)
     if rc != 0:
         raise ParityError("git diff {}...{} failed: {}".format(base_sha, head_sha, errtext.strip()))
     path = os.path.join(stage_dir, "pr.diff")
-    _write_staged(path, out)
-    return path, len(out.encode("utf-8"))
+    # The GPT lane's prompt names the second path, where codex-review.yml writes the patch.
+    for target in (path, _staged_target(stage_dir, ".review-diff/pr.diff")):
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        _write_staged(target, out)
+    return path, len(out)
 
 
 # --------------------------------------------------------------------------
@@ -1324,7 +1329,7 @@ def render_task_file(
     )
     parts.append(
         "- Start from the changes this branch introduces: `git diff {}...{}` "
-        "(prefetched verbatim at `{}`).".format(base_sha, head_sha, diff_path)
+        "(prefetched, as CI builds it, at `{}`).".format(base_sha, head_sha, diff_path)
     )
     parts.append(
         "- Base ref `{}` resolves to `{}`; HEAD is `{}`. Use `{}` wherever the "

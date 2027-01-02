@@ -93,7 +93,10 @@ function hang(slot: HTMLElement, w: number, from: number | null, reduced: boolea
   const above = title?.getBoundingClientRect() ?? new DOMRect(0, 0, window.innerWidth, 0), c = cell?.getBoundingClientRect() ?? { left: 0, top: 0 }
   // A title that has scrolled away leaves the pill under the bar. A chat beside this one has a title row of its own.
   const top = own ? bar?.getBoundingClientRect().bottom : pane()?.getBoundingClientRect().top
-  const said = document.querySelector('[data-testid=decision-tray-notices]')?.getBoundingClientRect().bottom
+  // The phone Bots page's update line (#63366) hangs under the stack too: the pill stands below it, as below the notices.
+  const notices = document.querySelector('[data-testid=decision-tray-notices]')?.getBoundingClientRect().bottom
+  const line = document.querySelector('[data-testid=member-update-line]')?.getBoundingClientRect()
+  const said = line && line.height > 0 ? Math.max(notices ?? 0, line.bottom) : notices
   const x = (above.left + above.right - w) / 2 - c.left, underBar = Math.max(top ?? 0, said ?? 0) + CLEAR_PX
   let y = Math.max(above.bottom, top ?? 0, overlayBottom(own && title ? overlayScope(title) : document) ?? 0, said ?? 0) + CLEAR_PX - c.top
   if (choose) slot.toggleAttribute('data-beside', own && title?.dataset.testid === 'page-header' && meets(x, y, w) && !meets(x, underBar, w))
@@ -126,10 +129,16 @@ export function TrayBarIcon({ slot, shown, count, allDone = false, faces, countF
   const { t } = useTranslation()
   const digits = useRef<HTMLSpanElement>(null)
   const pill = useRef<HTMLSpanElement>(null)
+  // It does so too as the tray lands in it, so the eye finds where the cards went.
+  const came = useRef(false), landed = came.current && !coming && shown
+  const nudged = useRef(0)
+  useEffect(() => { came.current = coming }, [coming])
   useEffect(() => {
-    if (nudge > 0 && !reduced) pill.current?.animate?.([{ transform: 'none' }, { transform: `scale(${NUDGE_SCALE})`, offset: 0.4 }, { transform: 'none' }], { duration: NUDGE_MS, easing: 'ease-in-out' })
+    const asked = nudge !== nudged.current
+    nudged.current = nudge
+    if ((asked || landed) && !reduced) pill.current?.animate?.([{ transform: 'none' }, { transform: `scale(${NUDGE_SCALE})`, offset: 0.4 }, { transform: 'none' }], { duration: NUDGE_MS, easing: 'ease-in-out' })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [nudge])
+  }, [nudge, coming])
   // A count that changes fades in at once, on a plate that stays: nothing in the bar moves or goes for it.
   const was = useRef(count)
   useEffect(() => {
@@ -149,7 +158,7 @@ export function TrayBarIcon({ slot, shown, count, allDone = false, faces, countF
       if (!resize) return
       const title = own ? pageTitle() : null
       // `observe` does nothing for one it has already.
-      for (const e of own ? [title, title?.parentElement, document.getElementById('main-content')] : [bar?.querySelector('[data-bar-hangs]'), pane()]) if (e) resize.observe(e)
+      for (const e of own ? [title, title?.parentElement, document.getElementById('main-content')] : [bar?.querySelector('[data-bar-hangs]'), pane(), document.querySelector('[data-testid=member-update-line]')]) if (e) resize.observe(e)
     }
     fit()
     if (still) return

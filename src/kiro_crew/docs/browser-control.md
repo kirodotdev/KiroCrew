@@ -12,6 +12,10 @@ prompt gets handled: the agent stops, you do the step, it carries on. While you
 hold the browser, the agent waits. If you take longer than ten minutes, it says so and stops;
 when you hand back later, it goes on by itself, with nothing for you to write.
 
+Your own clipboard works there: paste and copy with your usual keys, or right-click the page
+(on a phone, press and hold) for Paste, Copy and Select all. If your browser does not let the
+dashboard read the clipboard, Paste opens a small box: paste into that.
+
 As you hand back, a bar under the page lets you **tell the agent what you did**:
 pick one of a few answers (the agent's own, such as "I signed in", or Done,
 Didn't work, Wrong site, Stop) and add a line of your own, then press Enter. The

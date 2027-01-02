@@ -4,7 +4,7 @@ The shipped shape of ``test_crew_log_retention_joins.py``: a dashboard chat ``ch
 once, so its second unit carries the chat's ledger and its first is closed ``superseded``, and
 a workflow's fallback tab ``workflow-<run>`` runs under ``dashboard:chat-x``. The tab's ledger
 join reads the chat's units, so the tab carries nothing and closes nothing
-(``emit_session._joins_another_conversation``), and its read applies the chat's own carry
+(``emit_carry._joins_another_conversation``), and its read applies the chat's own carry
 inside the chat's units. A permanent delete of the chat records its units as excluded under
 the slot their headers name, ``chat-x`` (``session_ledger.exclude_units``, which the delete
 runs before it unlinks anything).
@@ -32,7 +32,7 @@ from crew_log_drain import assert_drained, settle
 
 from kiro_crew import crew_log as lg
 from kiro_crew import session_ledger
-from kiro_crew.crew_log import emit, emit_session, projection, projection_readers
+from kiro_crew.crew_log import emit, emit_carry, projection, projection_readers
 from kiro_crew.crew_log import projection_slot_memo as memo
 from kiro_crew.crew_log import session_tree_projection as stp
 from kiro_crew.crew_log import store
@@ -199,7 +199,7 @@ def test_the_tabs_carry_stands_down_on_the_very_list_it_would_fold(monkeypatch):
     _tab_records(w1)
 
     real_units = session_ledger.ledger_carry_units
-    real_fold = emit_session._fold_held
+    real_fold = emit_carry._fold_held
     in_fold: "list[bool]" = []
     listings: "list[tuple[str, ...]]" = []
 

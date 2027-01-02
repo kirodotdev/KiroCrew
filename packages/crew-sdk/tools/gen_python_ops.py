@@ -180,7 +180,8 @@ def emit(doc: dict, models: set[str], is_async: bool = False) -> str:
                 slots[param["in"]].append(f'"{param["name"]}": {py}')
 
             body_arg = body_kind = "None"
-            content = (_deref(doc, op.get("requestBody") or {}).get("content")) or {}
+            request_body = _deref(doc, op.get("requestBody") or {})
+            content = request_body.get("content") or {}
             if content:
                 kinds = {JSON: '"json"', FORM: '"form"', MULTIPART: '"multipart"'}
                 media = next((m for m in kinds if m in content), None)
@@ -204,7 +205,9 @@ def emit(doc: dict, models: set[str], is_async: bool = False) -> str:
                         for one in _deref(doc, content[media]["schema"]).get("oneOf", [])
                     ]
                     accepts = " | ".join([body_model, *members])
-                    args.append(f"body: {accepts} | dict[str, Any]")
+                    # A body the spec lets a caller leave out is left out by default.
+                    absent = "" if request_body.get("required") else " | None = None"
+                    args.append(f"body: {accepts} | dict[str, Any]{absent}")
                 body_arg, body_kind = "body", kinds[media]
 
             ok: list[str] = []

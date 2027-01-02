@@ -7,7 +7,10 @@ is held to the same: neither that turn's own calls nor the steps of a run its
 model starts take the grant, and so for a run whose origin was not kept. A run
 that ends while the chat's own turn runs gets no observe turn: Kiro Agent folds
 its end into that turn, which is held to the same. Nothing else about such a turn
-changes, and a run a dashboard turn started is unchanged.
+changes, and a run a dashboard turn started is unchanged. The end of a run a
+Dashboard card's turn started, which Kiro Crew stops, is read by a card's turn, and
+a person's Continue after that turn is a card's turn too. An untrusted chat app sender's
+turn holds the card's mark as well, and its run is not stopped: no mode answers it.
 
 Driven through a real ``_run_chat`` on the chat's slot task, with a scripted
 provider (``chat_runner_coverage_helpers``) and the dashboard's own readers.
@@ -20,6 +23,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+from aiohttp.test_utils import make_mocked_request
 from chat_runner_coverage_helpers import (
     _answer_card,
     _async_iter,
@@ -30,12 +34,20 @@ from chat_runner_coverage_helpers import (
     _settle,
     _slot,
 )
+from chat_test_helpers import _make_app
 from kas_workflow_helpers import FakeRuntime, listed_run, make_router, name_chat_session
+from test_kas_workflows_card_turn_run import _run_workflow_begun, _run_workflow_called
 from test_kas_workflows_step_gate import PERM, _sent, _shell
 
 from kiro_crew import session_directive
 from kiro_crew.acp.types import EVENT_TOOL_CALL, EVENT_TOOL_RESULT
-from kiro_crew.dashboard import chat_runner
+from kiro_crew.dashboard import (
+    archived_prefix,
+    card_send,
+    chat_handlers,
+    chat_regenerate,
+    chat_runner,
+)
 from kiro_crew.dashboard.server import _apply_startup_yolo
 from kiro_crew.kas_workflows import policy
 from kiro_crew.kas_workflows import router as router_mod
@@ -117,15 +129,15 @@ def _running_run(router, slot, *, origin: str) -> FakeRuntime:
     return rt
 
 
-def _end_run(router, rt: FakeRuntime) -> None:
-    """Run ``w-old`` ends."""
+def _end_run(router, rt: FakeRuntime, status: str = "completed") -> None:
+    """Run ``w-old`` ends with *status*."""
     router.sink_for(rt).on_notification(
         wire.NOTIFY_RUN_COMPLETE,
         {
             "workflowId": "w-old",
-            "status": "completed",
+            "status": status,
             "parentSessionId": PARENT,
-            "finalState": {"status": "completed", "workflowName": "deploy"},
+            "finalState": {"status": status, "workflowName": "deploy"},
         },
     )
 
@@ -366,6 +378,181 @@ async def test_a_run_started_after_a_run_ended_during_the_chats_turn_inherits_it
     assert (_sent(rt) or ["held"])[0] == expected
 
 
+def _card_stopped_run(router, slot) -> FakeRuntime:
+    """Run ``w-old``, which a Dashboard card's turn on the chat started and Kiro Crew stops."""
+    rt = FakeRuntime()
+    router.note_chat_session(
+        slot.key,
+        None,
+        lambda _: ("normal", "normal"),
+        identity=lambda: ("", "", f"dashboard:{slot.key}"),
+        turn_channel=lambda: False,
+        card_turn=chat_runner._kas_card_turn_reader(slot),
+    )
+    with card_send.card_turn(chat_runner.effective_session_key(slot)):
+        router.sink_for(rt).on_notification(
+            wire.NOTIFY_RUN_START,
+            {"workflowId": "w-old", "workflowName": "deploy", "parentSessionId": PARENT},
+        )
+    return rt
+
+
+@pytest.mark.asyncio
+async def test_the_end_of_a_card_stopped_run_is_read_by_a_cards_turn(chat):
+    # Given: run w-old, which a Dashboard card's turn on the chat started and Kiro Crew stopped
+    from kiro_crew.dashboard.handlers.kas_workflows import observe_turn_starter
+
+    state, client, slot, router, _started = chat
+    rt = _card_stopped_run(router, slot)
+    sink = router.sink_for(rt)
+
+    def stops() -> list[str]:
+        return [p["workflowId"] for m, p in rt.calls if m == wire.METHOD_CANCEL]
+
+    await async_wait_until(lambda: stops() == ["w-old"])
+    router.set_turn_starter(observe_turn_starter(state))
+
+    async def observed():
+        yield _permission()
+        # The model of Kiro Agent's turn starts run w-new.
+        sink.on_notification(
+            wire.NOTIFY_RUN_START, {"workflowId": "w-new", "parentSessionId": PARENT}
+        )
+        yield _complete()
+
+    client.stream_observe = MagicMock(side_effect=lambda *_a, **_kw: observed())
+    client.stream = MagicMock(side_effect=lambda *_a, **_kw: _async_iter([_complete()]))
+    client.stream_command = client.stream
+    state.push_slots_update.side_effect = lambda: _answer_card(slot, "rejected")
+    slot._empty_response_retries = 2
+
+    # When: its end arrives, and the dashboard's starter sends the chat the observe turn
+    with _quiet_sel():
+        _end_run(router, rt, "aborted")
+        await async_wait_until(lambda: slot.task is not None)
+        await asyncio.wait_for(asyncio.shield(slot.task), timeout=60)
+    await _settle(slot)
+
+    # Then: the turn's call takes no grant, and the run its model starts is stopped
+    client.approve_tool.assert_not_awaited()
+    await async_wait_until(lambda: stops() == ["w-old", "w-new"])
+
+
+@pytest.mark.asyncio
+async def test_a_call_the_woken_turn_begins_before_the_observe_turn_runs_is_a_cards(chat):
+    # Given: run w-old, which a Dashboard card's turn on the chat started and Kiro Crew stopped
+    from kiro_crew.dashboard.handlers.kas_workflows import observe_turn_starter
+
+    state, client, slot, router, _started = chat
+    rt = _card_stopped_run(router, slot)
+    sink = router.sink_for(rt)
+
+    def stops() -> list[str]:
+        return [p["workflowId"] for m, p in rt.calls if m == wire.METHOD_CANCEL]
+
+    await async_wait_until(lambda: stops() == ["w-old"])
+    router.set_turn_starter(observe_turn_starter(state))
+
+    async def observed():
+        # The call's completion and run w-new's start, read during the observe turn.
+        _run_workflow_called(sink, "w-new")
+        sink.on_notification(
+            wire.NOTIFY_RUN_START, {"workflowId": "w-new", "parentSessionId": PARENT}
+        )
+        yield _complete()
+
+    client.stream_observe = MagicMock(side_effect=lambda *_a, **_kw: observed())
+    client.stream = MagicMock(side_effect=lambda *_a, **_kw: _async_iter([_complete()]))
+    client.stream_command = client.stream
+    slot._empty_response_retries = 2
+
+    # When: its end arrives, and the first frame of a run_workflow call of the turn Kiro
+    # Agent wakes is read before the observe turn's task has run
+    with _quiet_sel():
+        _end_run(router, rt, "aborted")
+        _run_workflow_begun(sink)
+        await async_wait_until(lambda: slot.task is not None)
+        await asyncio.wait_for(asyncio.shield(slot.task), timeout=60)
+    await _settle(slot)
+
+    # Then: the run that call starts is stopped
+    await async_wait_until(lambda: stops() == ["w-old", "w-new"])
+
+
+async def _drained_turn(state, slot, monkeypatch, drain) -> dict:
+    """Start the chat's next queued entry with the queue's *drain*; its turn's keywords."""
+    turn: dict = {}
+
+    def run_chat(_state, _slot, _prompt, **kwargs):
+        turn.update(kwargs)
+        return asyncio.sleep(0)
+
+    def spawn(_state, _slot, coro):
+        coro.close()
+        return MagicMock(done=MagicMock(return_value=True))
+
+    monkeypatch.setattr(chat_runner, "_run_chat", run_chat)
+    monkeypatch.setattr(chat_runner, "spawn_guarded_turn", spawn)
+    slot.task = None
+    assert await drain(state, slot) is True
+    return turn
+
+
+@pytest.mark.parametrize("path", ["at-once", "queued", "recovery"])
+@pytest.mark.asyncio
+async def test_a_continue_after_a_card_stopped_runs_end_turn_is_a_cards_turn(
+    chat, monkeypatch, path
+):
+    # Given: run w-old, which a Dashboard card's turn on the chat started and Kiro Crew stopped
+    from kiro_crew.acp.client import AcpError
+    from kiro_crew.dashboard.handlers import kas_workflows as kas_handlers
+
+    state, client, slot, router, _started = chat
+    rt = _card_stopped_run(router, slot)
+    router.set_turn_starter(kas_handlers.observe_turn_starter(state))
+    drain = chat_runner._start_next_queued_turn
+    if path == "queued":
+        # The starter skips a chat whose turn runs; with its check answering no while a
+        # turn is admitted, the turn it hands over waits in the chat's queue.
+        monkeypatch.setattr(kas_handlers, "_busy_or_paused", lambda _slot: False)
+        slot._turn_admission_reserved = True
+    if path == "recovery":
+
+        async def no_drain(_state, _slot, **_kwargs) -> bool:
+            return False
+
+        # The dead attempt's retry stays in the queue instead of starting from its tail.
+        monkeypatch.setattr(chat_runner, "_start_next_queued_turn", no_drain)
+
+    async def observed():
+        if path == "recovery":
+            raise AcpError("ACP process exited (code=-15)")
+        yield _complete()
+
+    client.stream_observe = MagicMock(side_effect=lambda *_a, **_kw: observed())
+    client.stream = MagicMock(side_effect=lambda *_a, **_kw: _async_iter([_complete()]))
+    client.stream_command = client.stream
+    slot._empty_response_retries = 2
+
+    # When: its end turn starts at once, waits in the queue, or is the retry of an attempt
+    # whose Kiro Agent process exited; the queue's drain starts the last two
+    with _quiet_sel():
+        _end_run(router, rt, "aborted")
+        if path == "queued":
+            await async_wait_until(lambda: slot._queue)
+            slot._turn_admission_reserved = False
+        else:
+            await async_wait_until(lambda: slot.task is not None)
+            await asyncio.wait_for(asyncio.shield(slot.task), timeout=60)
+    await _settle(slot)
+    drained = None if path == "at-once" else await _drained_turn(state, slot, monkeypatch, drain)
+
+    # Then: a turn the drain starts runs as a card's, and the chat's newest request is a
+    # card's, so a person's Continue after the turn is a card's turn too
+    assert drained is None or drained.get("_card_origin") is True
+    assert archived_prefix.request_marks(reversed(slot.messages), "owner", slot).card
+
+
 @pytest.mark.parametrize(
     ("origin", "expected"), [("channel", "yes"), ("dashboard", "yes"), ("card", "held")]
 )
@@ -398,3 +585,100 @@ async def test_a_run_started_after_a_cards_run_ended_in_the_turn_is_the_cards(
     sink.on_step_request(1, "s0", PERM, _shell())
     await async_wait_until(lambda: router.approvals() or rt.responses)
     assert (_sent(rt) or ["held"])[0] == expected
+
+
+async def _presses(state, slot, button: str) -> None:
+    """The owner's Continue or Regenerate of *slot*'s newest request."""
+    request = make_mocked_request(
+        "POST",
+        f"/api/chat/slots/{slot.key}/{button}",
+        match_info={"slot": slot.key},
+        app=_make_app(state),
+    )
+    press = {
+        "continue": chat_handlers.api_chat_slot_continue,
+        "regenerate": chat_regenerate.api_chat_slot_regenerate,
+    }[button]
+    response = await press(request)
+    assert response.status == 200, response.text
+
+
+@pytest.mark.parametrize(
+    ("path", "presses"),
+    [
+        ("at-once", []),
+        ("queued", []),
+        ("recovery", []),
+        ("at-once", ["continue"]),
+        ("at-once", ["continue", "continue"]),
+        ("at-once", ["regenerate"]),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_run_an_untrusted_senders_turn_starts_goes_on_and_waits_for_a_person(
+    chat, path, presses
+):
+    """The turn starts at once, from the chat's queue, as the retry of a dead attempt, or
+    when the owner presses Continue or Regenerate after one that started no run."""
+    from kiro_crew.acp.client import AcpError
+    from kiro_crew.dashboard import session_deliver
+
+    # Given: a chat under YOLO whose model starts run w0 during the turn
+    state, client, slot, router, _started = chat
+    rt = FakeRuntime()
+    sink = router.sink_for(rt)
+    router.note_chat_session(
+        slot.key,
+        None,
+        lambda _from_channel: ("yolo", "yolo"),
+        identity=lambda: ("", "", f"dashboard:{slot.key}"),
+        turn_channel=chat_runner._kas_turn_channel_reader(slot),
+        card_turn=chat_runner._kas_card_turn_reader(slot),
+    )
+    attempts: list[int] = []
+
+    async def turn():
+        attempts.append(1)
+        if path == "recovery" and len(attempts) == 1:
+            raise AcpError("ACP process exited (code=-15)")
+        if len(attempts) <= len(presses):
+            yield LLMEvent(kind="text_chunk", text="Which one?")
+            yield _complete()
+            return
+        sink.on_notification(wire.NOTIFY_RUN_START, {"workflowId": "w0", "parentSessionId": PARENT})
+        yield _complete()
+
+    client.stream = MagicMock(side_effect=lambda *_a, **_kw: turn())
+    client.stream_command = client.stream
+
+    # When: a message from a sender who is not on the chat's list starts the turn
+    with _quiet_sel():
+        slot._turn_admission_reserved = path == "queued"
+        delivered = await session_deliver.deliver(
+            state,
+            slot,
+            "run the deploy workflow",
+            session_deliver.peer(steer=False, untrusted=True),
+        )
+        if path == "queued":
+            assert delivered == session_deliver.DELIVERED_QUEUED and slot._queue
+            slot._turn_admission_reserved = False
+            assert await chat_runner._start_next_queued_turn(state, slot) is True
+        for done, press in enumerate(presses, start=1):
+            await async_wait_until(lambda: len(attempts) == done and not slot.running)
+            await _settle(slot)
+            await _presses(state, slot, press)
+        await async_wait_until(lambda: "w0" in router.mirror and not slot.running)
+    await _settle(slot)
+    sink.on_notification(
+        wire.NOTIFY_NODE_START,
+        {"workflowId": "w0", "nodeId": "a", "type": "step", "sessionId": "s0"},
+    )
+    sink.on_step_request(1, "s0", PERM, _shell())
+    await async_wait_until(lambda: router.approvals() or rt.responses)
+
+    # Then: the run is not stopped, and its step's call waits for a person
+    assert len(router.approvals()) == 1 and not rt.responses
+    assert wire.METHOD_CANCEL not in [m for m, _p in rt.calls]
+    # And the turn held the mark that keeps every grant from its own calls
+    assert not card_send.card_turn_running(chat_runner.effective_session_key(slot))

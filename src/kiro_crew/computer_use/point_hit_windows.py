@@ -75,15 +75,20 @@ from kiro_crew.computer_use.types import (
 #: control, or on one around it, reproduces the click.
 STOP_ROLES: frozenset[str] = frozenset({"Slider", "ScrollBar", "Thumb", "Spinner", "Document"})
 
+#: Roles where a person writes, which the climb passes.
+_FIELDS = frozenset({"Edit", "ComboBox"})
+
 #: What the hit test caches on each element it reads: the climb decides on the control
 #: type and ``IsControlElement``, and the match compares the name and the rectangle. The
-#: enabled state picks the disabled refusal.
+#: enabled state picks the disabled refusal, and the focus tells a name that is being
+#: written from one that is only shown.
 HIT_PROPERTIES: tuple[int, ...] = (
     windows_ffi.UIA_ControlTypePropertyId,
     windows_ffi.UIA_NamePropertyId,
     windows_ffi.UIA_IsEnabledPropertyId,
     windows_ffi.UIA_BoundingRectanglePropertyId,
     windows_ffi.UIA_IsControlElementPropertyId,
+    windows_ffi.UIA_HasKeyboardFocusPropertyId,
 )
 
 #: What says what a control with no word in its name does, as an icon has none: the first of them
@@ -118,8 +123,9 @@ def hit(
     *origin* is the window rect the snapshot's frames are relative to. Raises the not-responding refusal when the
     window does not answer (see the module docstring).
     """
+    writes: "list[bool | None]" = []
     with windows_ffi.dpi_awareness_scope(), _answering(app):
-        found = _climb(app, point)
+        found = _climb(app, point, writes)
         if isinstance(found, str):
             return found
         element, role = found
@@ -145,6 +151,7 @@ def hit(
         enabled=enabled is not False,
         texts=(says,) if says and says != name else (),
         itself=itself,
+        writes=True in writes or (None if None in writes else False),
     )
 
 
@@ -200,8 +207,12 @@ def confirm(
     return None
 
 
-def _climb(app: AppRef, point: "tuple[float, float]") -> "tuple[Any, str] | str":
-    """The nearest control of a point-click role at *point* and its role, or the refusal.
+def _climb(
+    app: AppRef, point: "tuple[float, float]", writes: "list[bool | None] | None" = None
+) -> "tuple[Any, str] | str":
+    """The nearest control of a point-click role at *point* and its role, or the refusal. In
+    *writes*, of each field on the way to it whether a drag stays in it, as
+    ``point_click.PointHit`` has it.
 
     The element is AddRef'd for the caller, who releases it. Runs inside the caller's
     DPI scope. A call that times out raises ``windows_ffi.UiaTimedOut``, with every
@@ -255,6 +266,11 @@ def _climb(app: AppRef, point: "tuple[float, float]") -> "tuple[Any, str] | str"
                         if role in POINT_CLICK_ROLES:
                             found, current = current, ctypes.c_void_p()
                             return found, role
+                        if writes is not None and role in _FIELDS:
+                            focus = windows_ffi.UIA_HasKeyboardFocusPropertyId
+                            writes.append(
+                                role == "ComboBox" or windows_ffi.cached_prop(current, focus)
+                            )
                     if time.monotonic() >= deadline:
                         return failed(
                             "the controls around it did not answer within "

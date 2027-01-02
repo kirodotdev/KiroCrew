@@ -11,10 +11,14 @@ Hermetic: the synthetic repo is the parity repo of ``test_prepare_pr_local_revie
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 import test_prepare_pr_local_review as _lr
+from git_maintenance_helpers import git_maintenance_off_entries
 from git_version_helpers import git_version
 from push_guard_helpers import _git
 
@@ -78,6 +82,124 @@ def test_the_target_tips_attributes_render_the_patch(parity_repo, tmp_path):
     path, _ = local_review.stage_diff(str(parity_repo), merge_base, head_sha, str(stage), "main")
     # As CI reads it: the target tip says changed.py has no text diff.
     assert "Binary files" in Path(path).read_text(encoding="utf-8")
+
+
+_BUILDER = ".github/scripts/review_diff.py"
+#: The builder and the two gate lists it reads at the base commit.
+_BUILDER_FILES = {
+    rel: (_lr.REPO_ROOT / rel).read_bytes()
+    for rel in (
+        _BUILDER,
+        ".github/scripts/sensitive_change_review.py",
+        ".github/workflows/security-scope-review.yml",
+    )
+}
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {},
+        {
+            "diff.noprefix": "true",
+            "diff.context": "0",
+            "diff.external": "no-such-differ",
+            "diff.orderFile": "../order",
+            "core.abbrev": "12",
+            "core.attributesFile": "../attributes",
+            "core.bigFileThreshold": "1",
+            "diff.default.binary": "true",
+        },
+    ],
+    ids=["default", "own-git-settings"],
+)
+def test_the_patch_is_the_one_cis_builder_writes(parity_repo, tmp_path, no_gh, settings):
+    catalog = "website/src/i18n/locales/de.json"
+    _on_base(
+        parity_repo,
+        _BUILDER_FILES
+        | {
+            "src/kiro_crew/old.py": b"OLD = 1\n" * 40,
+            "src/kiro_crew/hooks.py": b"GUARD = True\n" * 20,
+            "src/kiro_crew/edit.py": b"A = 1\r\n",
+            "latin.txt": b"caf\xe9\n",
+            catalog: b'{\n  "a": "1",\n  "b": "2"\n}\n',
+        },
+    )
+    _git(parity_repo, "rm", "-q", "src/kiro_crew/old.py", "src/kiro_crew/hooks.py")
+    _commit(
+        parity_repo,
+        {
+            # The change's own copy of the builder is never the one that runs.
+            _BUILDER: b"raise SystemExit(3)\n",
+            "src/kiro_crew/edit.py": b"A = 2\r\n",
+            "latin.txt": b"caf\xe9s\n",
+            "website/shot.png": PNG,
+            catalog: b'{\n  "b": "2"\n}\n',
+        },
+    )
+    base = _git(parity_repo, "rev-parse", "main")
+    # As each workflow runs it: the base commit's blob, staged outside the checkout.
+    staged = tmp_path / "ci_builder.py"
+    staged.write_text(_git(parity_repo, "show", f"{base}:{_BUILDER}"), encoding="utf-8")
+    argv = [sys.executable, str(staged), "--base-commit", base, f"{base}..HEAD"]
+    # A CI runner has no git settings of its own.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env |= {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+    env.update(git_maintenance_off_entries(env))
+    ci = subprocess.run(argv, cwd=parity_repo, env=env, check=True, capture_output=True).stdout
+    for note in (b"old.py was deleted whole", b"shot.png is an image", b"removed key: a\n"):
+        assert note in ci
+    assert b"-GUARD = True\n" in ci and b"caf\xe9s\n" in ci
+
+    (tmp_path / "order").write_text("website/*\n", encoding="utf-8")
+    (tmp_path / "attributes").write_text("*.py -diff\n", encoding="utf-8")
+    for key, value in settings.items():
+        _git(parity_repo, "config", key, value)
+    _assemble(parity_repo, tmp_path)
+    assert (tmp_path / "stage" / "pr.diff").read_bytes() == ci
+    # The copies the other lanes read, under the names their workflows give them.
+    for copy in ("authentic.patch", ".review-diff/pr.diff"):
+        assert (tmp_path / "stage" / copy).read_bytes() == ci
+    # As a brief names it: a lane sent to a file that is not there draws its own patch.
+    gpt = (tmp_path / "out" / "local-review-gpt.md").read_text(encoding="utf-8")
+    assert f"{(tmp_path / 'stage').as_posix()}/.review-diff/pr.diff" in gpt.replace("\\", "/")
+
+
+def test_the_clones_own_git_state_does_not_change_the_patch(parity_repo, monkeypatch):
+    _on_base(parity_repo, _BUILDER_FILES | {"src/kiro_crew/old.py": b"OLD = 1\n"})
+    _git(parity_repo, "rm", "-q", "src/kiro_crew/old.py")
+    _git(parity_repo, "commit", "-q", "-m", "refactor: drop a file")
+    base = _git(parity_repo, "rev-parse", "main")
+    tools = local_review._tool_argv
+    asked = (
+        local_review.run,
+        tools,
+        str(parity_repo),
+        base,
+        _git(parity_repo, "rev-parse", "HEAD"),
+    )
+    plain = local_review._patch.review_diff(*asked)
+    assert b"old.py was deleted whole" in plain[1]
+
+    # A replacement commit with no builder, a pathspec mode, and a ``git.cmd`` launcher.
+    _git(parity_repo, "replace", base, f"{base}~1")
+    monkeypatch.setenv("GIT_ICASE_PATHSPECS", "1")
+    resolve = tools.resolve
+    monkeypatch.setattr(
+        tools,
+        "resolve",
+        lambda argv: (None, (126, "", "^")) if any("^" in a for a in argv) else resolve(argv),
+    )
+    assert local_review._patch.review_diff(*asked) == plain
+
+
+def test_a_builder_that_fails_writes_no_patch(parity_repo, tmp_path):
+    _on_base(parity_repo, {_BUILDER: b"def build(*_a, **_k):\n    raise ValueError('no')\n"})
+    _commit(parity_repo, {"changed.py": b"VALUE = 2\n"})
+    with pytest.raises(local_review.ParityError, match="review_diff.py"):
+        _stage_diff(parity_repo, tmp_path)
+    assert not (tmp_path / "stage-diff" / "pr.diff").exists()
 
 
 @pytest.mark.parametrize(

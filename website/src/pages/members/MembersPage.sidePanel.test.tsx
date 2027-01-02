@@ -57,6 +57,9 @@ beforeEach(() => {
 // React Query's microtask scheduler).
 afterEach(realCreateClock)
 
+/** Which of its places the one roster is in. */
+const rosterMode = () => screen.getByTestId('member-roster').dataset.mode
+
 describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and edit jump', () => {
   it('a starred:true frame flips the Starred filter count and membership at page level without a roster refetch', async () => {
     // The page-level Starred count and filter read the MERGED list (rows +
@@ -64,6 +67,7 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     // member must move the menu count and the filtered membership WITHOUT a
     // second GET /api/members — otherwise the row shows starred while the
     // count reads 0 (the bug this fixes).
+    localStorage.setItem('mc-members-roster-pinned', '1')
     await renderPage([
       row({ name: 'oncall', slug: 'oncall', bound: true, slot_key: 'member-oncall' }),
       row({ name: 'research', slug: 'research' }),
@@ -102,18 +106,19 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     expect(api.members).toHaveBeenCalledTimes(1)
   })
 
-  it('folds the roster into a switcher while a thread is open', async () => {
+  it('puts the roster away into the header chip while a thread is open', async () => {
     await renderPage([row({ bound: true, slot_key: 'member-oncall' })])
     fireEvent.click(await rosterRow('oncall'))
     await screen.findByTestId('member-identity-pill')
-    expect(screen.getByTestId('member-roster')).toHaveClass('hidden')
+    expect(rosterMode()).toBe('hidden')
+    // Put away it takes no focus and no press: only the chip does.
+    expect(screen.getByTestId('member-roster')).toHaveAttribute('inert')
     expect(screen.getByTestId('crewmate-switcher')).toBeInTheDocument()
-    // No count on the chip (issue #19045): the open list says how many. The
+    // The
     // unread column hangs from the switcher chip's bottom edge (the header's
     // py-2 plus the 42px chip), absolutely, so it adds nothing to the header's
     // measured height: the thread is never pushed down. Not from the header's
     // bottom: the identity stack makes the header far taller than the chip.
-    expect(screen.queryByTestId('crewmate-switcher-count')).toBeNull()
     const header = screen.getByTestId('member-thread-header')
     const slot = screen.getByTestId('crewmate-unread-column-slot')
     expect(header.contains(slot)).toBe(true)
@@ -207,8 +212,7 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     ])
     const switchTo = async (name: string) => {
       fireEvent.keyDown(screen.getByTestId('crewmate-switcher'), { key: 'ArrowDown' })
-      const rows = await screen.findAllByTestId('crewmate-switcher-row')
-      fireEvent.click(rows.find((r) => r.textContent?.includes(name))!)
+      fireEvent.click(await rosterRow(name))
       await waitFor(() => expect(screen.getByTestId('member-identity-pill')).toHaveTextContent(name))
     }
     fireEvent.click(await rosterRow('oncall'))
@@ -263,9 +267,8 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
       if (thread instanceof Error) expect(await screen.findByText("Could not open this bot's chat.", undefined, PANE_READY)).toBeInTheDocument()
       else if (thread) expect(await screen.findByTestId('member-thread-collision', undefined, PANE_READY)).toBeInTheDocument()
       else expect(await screen.findByTestId('member-dashboard', undefined, PANE_READY)).toBeInTheDocument()
-      fireEvent.keyDown(screen.getByTestId('crewmate-switcher'), { key: 'ArrowDown' })
-      fireEvent.click(await screen.findByTestId('crewmate-switcher-roster'))
-      await waitFor(() => expect(screen.getByTestId('member-roster').className.split(/\s+/)).toContain('md:flex'))
+      fireEvent.click(screen.getByTestId('crewmate-switcher'))
+      await waitFor(() => expect(rosterMode()).toBe('pinned'))
       const toggles = vi.fn()
       window.addEventListener('toggle-activity-panel', toggles)
       return { utils, toggles, done: () => window.removeEventListener('toggle-activity-panel', toggles) }
@@ -356,13 +359,10 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     })
   })
 
-  it('the switcher\'s "Show the full roster" pins the roster beside the thread on desktop, where team headers and New team are reachable', async () => {
-    // The switcher lists crewmates only. Team headers, New team, the star, the
-    // filters and the sort live on the roster column, which a DM folds away on
-    // desktop (the thread's back control is md:hidden and a bare /members
-    // reopens a crewmate) — so the switcher's footer action is the one path to
-    // them there. The pin is md+ only (`hidden md:flex`), survives a row pick
-    // and a team open, and lifts from the roster header's own close.
+  it('the sidebar button in the floating roster pins it beside the thread, and the same button hides it', async () => {
+    // One roster, two modes: the button that keeps the floating roster open is
+    // the button that hides the pinned one, in the same place. The pin is md+
+    // only and survives a row pick and a team open.
     const triage = { id: 'abc123abc123', name: 'Triage', members: ['oncall'] }
     vi.mocked(api.teams.list).mockResolvedValue({ teams: [triage] })
     await renderPage([
@@ -371,24 +371,23 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     ])
     fireEvent.click(await rosterRow('oncall'))
     await screen.findByTestId('member-identity-pill')
-    const classes = () => screen.getByTestId('member-roster').className.split(/\s+/)
-    expect(classes()).toContain('hidden')
-    expect(classes()).not.toContain('md:flex')
-    expect(screen.queryByTestId('member-roster-hide')).toBeNull()
+    expect(rosterMode()).toBe('hidden')
 
     fireEvent.keyDown(screen.getByTestId('crewmate-switcher'), { key: 'ArrowDown' })
-    const action = await screen.findByTestId('crewmate-switcher-roster')
-    expect(action).toHaveTextContent('Show the full roster')
-    fireEvent.click(action)
-    await waitFor(() => expect(classes()).toContain('md:flex'))
-    // Still folded below md: the back control is the phone's way to the roster.
-    expect(classes()).toContain('hidden')
-    expect(screen.getByTestId('member-roster-hide')).toHaveAccessibleName('Hide the roster')
-    // The open column IS the list the chip folds, so the chip fades out in
-    // place while the pin holds; the identity pill stays.
+    await waitFor(() => expect(rosterMode()).toBe('floating'))
+    const button = screen.getByTestId('member-roster-hide')
+    expect(button).toHaveAccessibleName('Keep the Bot list open')
+    fireEvent.click(button)
+    await waitFor(() => expect(rosterMode()).toBe('pinned'))
+    // The same element, told what it does now.
+    expect(screen.getByTestId('member-roster-hide')).toBe(button)
+    expect(screen.getByTestId('member-roster-hide')).toHaveAccessibleName('Hide the Bot list')
+    // The chip is where the roster came out of: it fades out in place while the
+    // pin holds and takes no press from the first frame; the identity pill stays.
     const slotClasses = () => screen.getByTestId('crewmate-switcher-slot').className.split(/\s+/)
     await waitFor(() => expect(slotClasses()).toContain('invisible'))
     expect(slotClasses()).toContain('opacity-0')
+    expect(screen.getByTestId('crewmate-switcher-slot')).toHaveAttribute('inert')
     expect(screen.getByTestId('member-identity-pill')).toBeVisible()
     // Keyboard focus follows into the column's search, not onto the page body.
     await waitFor(() => expect(screen.getByTestId('member-search')).toHaveFocus())
@@ -405,7 +404,7 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     // A row pick switches the thread and keeps the roster pinned.
     fireEvent.click(await rosterRow('research'))
     await waitFor(() => expect(screen.getByTestId('member-identity-pill')).toHaveTextContent('research'))
-    expect(classes()).toContain('md:flex')
+    expect(rosterMode()).toBe('pinned')
 
     // The team header opens the team view; the roster stays beside it at md+
     // on its own there (the team header draws no switcher and its Back is
@@ -413,21 +412,18 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     // close is withheld — lifting the pin would change nothing on screen.
     fireEvent.click((await screen.findAllByTestId('team-group-header'))[0])
     await screen.findByTestId('team-view')
-    expect(classes()).toContain('md:flex')
+    expect(rosterMode()).toBe('pinned')
     expect(screen.queryByTestId('member-roster-hide')).toBeNull()
 
     // Back in a thread the pin still holds, and the roster's own close lifts it.
     fireEvent.click(await rosterRow('research'))
     await waitFor(() => expect(screen.getByTestId('member-identity-pill')).toHaveTextContent('research'))
-    expect(classes()).toContain('md:flex')
-    // A keyboard press: focus sits on the X, which the close unmounts.
+    expect(rosterMode()).toBe('pinned')
+    // A keyboard press: focus sits on the button, which goes away with the roster.
     screen.getByTestId('member-roster-hide').focus()
     fireEvent.click(screen.getByTestId('member-roster-hide'))
-    await waitFor(() => expect(classes()).not.toContain('md:flex'))
-    expect(classes()).toContain('hidden')
-    expect(screen.queryByTestId('member-roster-hide')).toBeNull()
-    // The column closed, the chip is back, and focus returns to it from the
-    // X that just unmounted.
+    await waitFor(() => expect(rosterMode()).toBe('hidden'))
+    // The roster is away, the chip is back, and focus returns to it.
     expect(slotClasses()).toContain('visible')
     expect(slotClasses()).not.toContain('invisible')
     await waitFor(() => expect(screen.getByTestId('crewmate-switcher')).toHaveFocus())
@@ -438,27 +434,25 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
       row({ name: 'oncall', slug: 'oncall', bound: true, slot_key: 'member-oncall' }),
       row({ name: 'research', slug: 'research' }),
     ]
-    const classes = () => screen.getByTestId('member-roster').className.split(/\s+/)
     const first = await renderPage(rows, 'kirocrew', { route: '/members?member=oncall' })
     await screen.findByTestId('member-identity-pill')
-    expect(classes()).not.toContain('md:flex')
-    fireEvent.keyDown(screen.getByTestId('crewmate-switcher'), { key: 'ArrowDown' })
-    fireEvent.click(await screen.findByTestId('crewmate-switcher-roster'))
-    await waitFor(() => expect(classes()).toContain('md:flex'))
+    expect(rosterMode()).toBe('hidden')
+    fireEvent.click(screen.getByTestId('crewmate-switcher'))
+    await waitFor(() => expect(rosterMode()).toBe('pinned'))
     // Navigating away unmounts the page; a new tab holds no sessionStorage.
     first.unmount()
     sessionStorage.clear()
     const second = await renderPage(rows, 'kirocrew', { route: '/members?member=oncall' })
     await screen.findByTestId('member-identity-pill')
-    expect(classes()).toContain('md:flex')
+    expect(rosterMode()).toBe('pinned')
     // Lifting the pin is remembered the same way.
     fireEvent.click(screen.getByTestId('member-roster-hide'))
-    await waitFor(() => expect(classes()).not.toContain('md:flex'))
+    await waitFor(() => expect(rosterMode()).toBe('hidden'))
     second.unmount()
     sessionStorage.clear()
     await renderPage(rows, 'kirocrew', { route: '/members?member=oncall' })
     await screen.findByTestId('member-identity-pill')
-    expect(classes()).not.toContain('md:flex')
+    expect(rosterMode()).toBe('hidden')
   })
 
   it('a tab that held the old sessionStorage pin keeps the roster open, and the pin moves to localStorage', async () => {
@@ -469,23 +463,21 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     ]
     await renderPage(rows, 'kirocrew', { route: '/members?member=oncall' })
     await screen.findByTestId('member-identity-pill')
-    expect(screen.getByTestId('member-roster').className.split(/\s+/)).toContain('md:flex')
+    expect(rosterMode()).toBe('pinned')
     expect(localStorage.getItem(ROSTER_PINNED_KEY)).toBe('1')
     expect(sessionStorage.getItem(ROSTER_PINNED_KEY)).toBeNull()
   })
 
-  it('a click on the switcher chip opens the roster column, and focus moves into its search', async () => {
+  it('a click on the chip pins the roster, and focus moves into its search', async () => {
     const rows = [
       row({ name: 'oncall', slug: 'oncall', bound: true, slot_key: 'member-oncall' }),
       row({ name: 'research', slug: 'research' }),
     ]
-    const classes = () => screen.getByTestId('member-roster').className.split(/\s+/)
     await renderPage(rows, 'kirocrew', { route: '/members?member=oncall' })
     await screen.findByTestId('member-identity-pill')
-    expect(classes()).not.toContain('md:flex')
+    expect(rosterMode()).toBe('hidden')
     fireEvent.click(screen.getByTestId('crewmate-switcher'))
-    await waitFor(() => expect(classes()).toContain('md:flex'))
-    expect(screen.queryByTestId('crewmate-switcher-list')).toBeNull()
+    await waitFor(() => expect(rosterMode()).toBe('pinned'))
     expect(localStorage.getItem(ROSTER_PINNED_KEY)).toBe('1')
     await waitFor(() => expect(screen.getByTestId('member-search')).toHaveFocus())
   })
@@ -501,9 +493,7 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     ]
     await renderPage(rows, 'kirocrew', { route: '/members?member=oncall' })
     await screen.findByTestId('member-identity-pill')
-    const classes = screen.getByTestId('member-roster').className.split(/\s+/)
-    if (pinned) expect(classes).toContain('md:flex')
-    else expect(classes).not.toContain('md:flex')
+    expect(rosterMode()).toBe(pinned ? 'pinned' : 'hidden')
     expect(localStorage.getItem('mc-members-roster-keep-open')).toBeNull()
   })
 
@@ -515,16 +505,14 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     vi.mocked(api.teams.list).mockResolvedValue({ teams: [{ id: 'abc123abc123', name: 'Triage', members: ['oncall'] }] })
     await renderPage([row({ name: 'oncall', slug: 'oncall' })], 'kirocrew', { route: '/members?team=abc123abc123' })
     await screen.findByTestId('team-view')
-    const classes = () => screen.getByTestId('member-roster').className.split(/\s+/)
-    expect(classes()).toContain('hidden')
-    expect(classes()).toContain('md:flex')
+    expect(rosterMode()).toBe('pinned')
     // No pin to lift, so no close control either.
     expect(screen.queryByTestId('member-roster-hide')).toBeNull()
     // The column is live: a row pick leaves the team view for the thread, which folds it.
     fireEvent.click(await rosterRow('oncall'))
     await screen.findByTestId('member-identity-pill')
     expect(screen.queryByTestId('team-view')).toBeNull()
-    expect(classes()).not.toContain('md:flex')
+    expect(rosterMode()).toBe('hidden')
   })
 
   it('the side panel has Dashboard, Sessions and Workspace as its standing tabs', async () => {
@@ -1167,8 +1155,7 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     expect(screen.getByTestId('crew-profile-panel')).toHaveAttribute('data-tab', 'goals')
 
     fireEvent.keyDown(screen.getByTestId('crewmate-switcher'), { key: 'ArrowDown' })
-    const rows = await screen.findAllByTestId('crewmate-switcher-row')
-    fireEvent.click(rows.find((r) => r.textContent?.includes('research'))!)
+    fireEvent.click(await rosterRow('research'))
     await waitFor(() => expect(screen.getByTestId('member-identity-pill')).toHaveTextContent('research'))
     await waitFor(() => expect(screen.queryByTestId('crew-profile-docked')).toBeNull())
     expect(screen.queryByTestId('crew-profile-panel')).toBeNull()

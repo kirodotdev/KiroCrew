@@ -304,11 +304,15 @@ export interface KasRunRow {
 }
 
 /** What picking an option grants. `session`: the yes is also kept for the chat's
- *  session, for each held Bot limit in `sessionLimits`. */
+ *  session, for each held Bot limit in `sessionLimits` and each cloud service
+ *  (`aws ec2`) in `sessionServices`; `run`: for this run alone, for each cloud service
+ *  in `runServices`. A `step` yes may name them too. */
 export interface KasOptionGrant {
-  scope: 'once' | 'step' | 'session'
+  scope: 'once' | 'step' | 'session' | 'run'
   match: 'command' | 'tool' | null
   sessionLimits?: string[]
+  sessionServices?: string[]
+  runServices?: string[]
 }
 
 export interface KasApprovalOption {
@@ -331,6 +335,8 @@ export interface KasApproval {
    *  other request. */
   path?: string | null
   options: KasApprovalOption[]
+  /** The command is a cloud command that cannot be undone, whatever the chat's mode. */
+  irreversible?: boolean
   /** KAS's plan payload; on a plan approval it may carry `text` and the
    *  structured plan as `nodes` (run-node shaped), drawn as a step tree. */
   plan: (Record<string, unknown> & { text?: string; nodes?: unknown }) | null

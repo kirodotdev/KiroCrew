@@ -119,6 +119,8 @@ async function openFilters() {
 beforeEach(() => {
   vi.clearAllMocks()
   localStorage.clear()
+  // The full list: filters, team headers and labels are drawn in that one alone.
+  localStorage.setItem('mc-members-roster-pinned', '1')
 })
 
 describe('matchesSource', () => {

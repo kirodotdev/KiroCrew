@@ -36,7 +36,6 @@ never a taste:
 ``wider-than-frame``  an element reaches past the frame's right edge, 800 or 390 px wide
 ``unknown-icon``      ``data-lucide`` names no Lucide icon, so the icon is blank
 ``icon-from-script``  a script writes ``data-lucide`` markup, which the frame never draws
-``no-kc-root``        kit classes sit outside a ``kc`` root, so they draw unstyled
 
 An empty list means none of these was found, not that the drawing is right.
 A last ``more-faults`` item says how many were found past the first 15.
@@ -113,15 +112,6 @@ KIT_ICONS_FILE = Path("vendor") / "widget-kit" / "lucide-icons.json"
 
 #: The class that turns the kit on (``KIT_ROOT_CLASS`` in ``lib/widgetKit.ts``).
 KIT_ROOT_CLASS = "kc"
-
-#: Kit class names too common to say a body meant the kit: modifiers and words a
-#: widget without the kit also uses. ``no-kc-root`` looks at the rest.
-GENERIC_KIT_CLASSES = frozenset(
-    "ok warn danger accent info primary ghost framed wide between on active done hl num end "
-    "up down small muted mono tabular grow row stack grid table title sub meta lead header "
-    "list chart canvas field controls split steps flow node arrow bar bars track fill legend "
-    "dots dot icon value lucide spin".split()
-)
 
 #: A kebab-case Lucide name, as ``ICON_NAME_RE`` in ``lib/widgetIcons.ts``.
 ICON_NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+){0,7}$")
@@ -315,29 +305,8 @@ function run() {
       const name = e.localName + (e.classList[0] ? '.' + e.classList[0] : '');
       out.push({ kind: 'wider-than-frame', text: (name + ' ' + short(e.textContent)).trim().slice(0, 60),
         detail: `${Math.round(r.width)}px wide, reaching ${Math.round(r.right)}px in a ${vw}px frame`,
-        fix: 'let it wrap or shrink: no fixed width, a viewBox with width:100% on an svg, a table inside .table-wrap' });
+        fix: 'let it wrap or shrink: no fixed width, a viewBox with width:100% on an svg, a table in a box with overflow-x:auto' });
     }
-  }
-  if (OPTS.kitClasses && OPTS.kitClasses.length) {
-    // Class names the page's own CSS defines are the page's, not the kit's.
-    const own = new Set();
-    const walk = (rules) => { for (const r of rules) {
-      if (r.selectorText) for (const m of r.selectorText.matchAll(/\.([A-Za-z][\w-]*)/g)) own.add(m[1]);
-      if (r.cssRules) walk(r.cssRules);
-    } };
-    for (const sheet of document.styleSheets) {
-      const node = sheet.ownerNode;
-      if (node && node.hasAttribute && node.hasAttribute('data-lint-host')) continue;
-      try { walk(sheet.cssRules); } catch (err) { /* a sheet the page cannot read */ }
-    }
-    const names = new Set();
-    for (const e of all) {
-      if (e.closest('.' + OPTS.kitRoot)) continue;
-      for (const c of e.classList) if (OPTS.kitClasses.includes(c) && !own.has(c)) names.add(c);
-    }
-    if (names.size >= 2) out.push({ kind: 'no-kc-root', text: [...names].slice(0, 6).join(' '),
-      detail: `kit classes outside a ${OPTS.kitRoot} root draw unstyled`,
-      fix: `put the whole widget in one <div class="${OPTS.kitRoot}">` });
   }
   for (const e of (window.__lintErrors || [])) {
     const line = e.line >= OPTS.bodyLine ? e.line - OPTS.bodyLine + 1 + OPTS.lineOffset : 0;
@@ -499,17 +468,6 @@ class Kit:
         self.d3 = d3
         self.plot = plot
         self.icons: dict[str, list[Any]] = icons or {}
-
-    def classes(self) -> list[str]:
-        """The kit's own class names, without the generic ones."""
-        names = set(re.findall(r"\.([a-z][a-z0-9-]*)", self.css))
-        return sorted(
-            n
-            for n in names
-            if n not in GENERIC_KIT_CLASSES
-            and not n.startswith(KIT_ROOT_CLASS + "-")
-            and n != KIT_ROOT_CLASS
-        )
 
 
 def pascal_icon_name(name: str) -> str:
@@ -876,12 +834,9 @@ def page(
         **opts,
         "bodyLine": head.count("\n") + 1,
         "lineOffset": line_offset,
-        "kitRoot": KIT_ROOT_CLASS,
     }
     if opts.get("geom"):
         probe_opts["staticIcons"] = read_markup(body).unresolved_icons
-        if kit is not None:
-            probe_opts["kitClasses"] = kit.classes()
     probe = (
         PROBE.replace("__OPTS__", json.dumps(probe_opts))
         .replace("__PALETTES__", json.dumps(palettes))

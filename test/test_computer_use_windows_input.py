@@ -660,7 +660,7 @@ class TestPointerConfinement:
     def test_a_stop_during_the_look_at_its_start_sends_no_drag(
         self, driver: WindowsBackend, monkeypatch, stops: bool
     ) -> None:
-        """A drag that asked nobody looks at the control there, which waits for the app."""
+        """A drag that asked nobody looks at both of its ends, which waits for the app."""
         looks: list = []
         sent: list = []
         monkeypatch.setattr(driver, "point_target", lambda *a, **k: looks.append(a) or "no answer")
@@ -677,7 +677,8 @@ class TestPointerConfinement:
                 session_key=None,
                 snap=Snapshot(app=_APP, window_bounds=(0.0, 0.0, 90.0, 90.0)),
             )
-        assert len(looks) == 1
+        # Once before the driver is called, and once right before it presses.
+        assert [at for _app, at in looks] == [(3.0, 4.0), (1.0, 2.0)] * 2
         assert bool(sent) is not stops
 
 

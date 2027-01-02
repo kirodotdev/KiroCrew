@@ -50,6 +50,7 @@ from kiro_crew.computer_use.atspi_tree import (
     IFACE_VALUE,
     ROLE_DOCUMENT_WEB,
     ROLE_SCROLL_BAR,
+    STATE_EDITABLE,
     STATE_ENABLED,
     STATE_EXPANDABLE,
     STATE_EXPANDED,
@@ -139,9 +140,13 @@ READ_ONLY_BESIDE: frozenset[str] = frozenset({"gecko", "gtk", "qt"})
 # Bounds
 # ---------------------------------------------------------------------------
 
-#: How long a grabbed focus may take to show as FOCUSED, and how often it is read.
+#: How long a grabbed focus may take to show as FOCUSED, and the longest pause between two reads.
 FOCUS_SETTLE_SECS = 0.6
 FOCUS_POLL_SECS = 0.05
+#: How long a field of a late tree is left alone once its window got the keyboard from another
+#: one. Text that the page selects then shows in the tree after 18 to 44 ms in Firefox and
+#: after 2 to 10 ms in Chromium, on a page of 3,000 rows too.
+KEYBOARD_SETTLE_SECS = 0.1
 #: One page of a scroll bar, as a share of its range. AT-SPI does not say how much of
 #: the range is visible, so a page is a fixed share of it.
 SCROLL_PAGE_FRACTION = 0.1
@@ -470,6 +475,7 @@ def grab_focus(
     sleep: Callable[[float], None] = time.sleep,
     refuse_secure: bool = False,
     late: bool = False,
+    take_keyboard: Callable[[], bool] | None = None,
 ) -> bool:
     """``Component.GrabFocus``, then wait up to :data:`FOCUS_SETTLE_SECS` for FOCUSED.
 
@@ -493,16 +499,25 @@ def grab_focus(
     :data:`ERR_FOCUS_MARKS_UNREAD`, before the grab when they are the first ones. A
     selection the user or the model made is kept, so typing still replaces it, and an
     element that vanished or turned secure is not written.
+
+    *take_keyboard* gives the window the keyboard and says whether it was elsewhere just before.
+    It runs once the first marks are read, because a page that selects a field's text on focus
+    does so again when its window gets the keyboard. Where a tree is *late* (:func:`shows_late`)
+    the page does so in its own time too, so the wait for FOCUSED then begins with a pause. Only
+    an editable element has text that a key can replace.
     """
     kept = (
         _marks_or_refuse(client, ref, index=index, app_label=app_label, deadline=deadline)
         if IFACE_TEXT in node.interfaces
         else None
     )
+    came = take_keyboard is not None and take_keyboard()
     try:
         client.call(ref, IFACE_COMPONENT, "GrabFocus", deadline=deadline)
     except DBusRemoteError:
         return False
+    if came and late and kept is not None and STATE_EDITABLE in node.states:
+        sleep(KEYBOARD_SETTLE_SECS)
 
     def shown(wait: float) -> Node | None:
         return _focus_shows(
@@ -511,6 +526,7 @@ def grab_focus(
             toolkit=toolkit,
             deadline=deadline,
             wait=wait,
+            late=late,
             clock=clock,
             sleep=sleep,
             refuse_secure=refuse_secure,
@@ -542,6 +558,7 @@ def _focus_shows(
     toolkit: tuple[str, str],
     deadline: float,
     wait: float,
+    late: bool,
     clock: Callable[[], float],
     sleep: Callable[[float], None],
     refuse_secure: bool,
@@ -550,8 +567,13 @@ def _focus_shows(
 
     The last read, or ``None`` when the element is gone. With ``refuse_secure`` a read
     that shows it secure ends the wait.
+
+    GTK 3 shows it 2 to 7 ms after the grab, so the first pauses are short. Not where a tree is
+    *late*: a page that selects a field's text on focus shows that a moment after the focus, and
+    the caret that is read next has to have it.
     """
     settle = min(deadline, clock() + wait)
+    pause = FOCUS_POLL_SECS if late else READBACK_POLL_SECS
     while True:
         try:
             node = client.read_node(ref, toolkit=toolkit, deadline=deadline)
@@ -559,9 +581,10 @@ def _focus_shows(
             return None
         if (refuse_secure and node.secure) or STATE_FOCUSED in node.states:
             return node
-        if clock() + FOCUS_POLL_SECS > settle:
+        if clock() + pause > settle:
             return node
-        sleep(FOCUS_POLL_SECS)
+        sleep(pause)
+        pause = min(2 * pause, FOCUS_POLL_SECS)
 
 
 # ---------------------------------------------------------------------------

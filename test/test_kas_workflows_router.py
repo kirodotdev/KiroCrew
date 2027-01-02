@@ -75,6 +75,7 @@ def _router(**kwargs) -> tuple[KasWorkflowRouter, list[FakeRuntime]]:
         return rt
 
     kwargs.setdefault("identity", framed_identity)
+    kwargs.setdefault("workflows_on", lambda: True)
     router = KasWorkflowRouter(factory, screen=kwargs.pop("screen", lambda _c: None), **kwargs)
     return router, spawned
 
@@ -621,11 +622,36 @@ async def test_a_name_grant_refusal_or_a_failed_log_asks_instead(tmp_path):
     def broken_log(**_fields):
         raise OSError("sel down")
 
-    for kwargs in ({"name_grant": refuse}, {"audit": broken_log}):
-        router, chat_rt, sink, _ = await _moded_start(tmp_path, "trust", **kwargs)
-        sink.on_step_request(30, "step-1", PERM, _perm("npm test"))
+    for mode, command, kwargs in (
+        ("trust_reads", "ls", {"name_grant": refuse}),
+        ("trust", "npm test", {"audit": broken_log}),
+    ):
+        router, chat_rt, sink, _ = await _moded_start(tmp_path, mode, **kwargs)
+        sink.on_step_request(30, "step-1", PERM, _perm(command))
         await async_wait_until(lambda: router.approvals())
         assert chat_rt.responses == [], kwargs
+
+
+@pytest.mark.parametrize("command", ["bash -c 'npm test'", 'python3 -c "print(1)"', "env A=1 make"])
+@pytest.mark.parametrize("reason", ["trust", "yolo"])
+@pytest.mark.asyncio
+async def test_trust_and_yolo_allow_a_step_whatever_program_it_names(tmp_path, reason, command):
+    # The real name check refuses each of these; the chat turn's Trust and YOLO never ask it.
+    from kiro_crew.kas_workflows.router_base import _name_grant_refusal
+
+    assert await _name_grant_refusal(command) is not None
+    router, audited, _ = _moded("trust", name_grant=_name_grant_refusal)
+    router, chat_rt, sink, _ = await _started(tmp_path, router)
+    router.note_chat_session(
+        "chat-1",
+        _Provider(chat_rt),
+        lambda _: ("trust", reason),
+        identity=lambda: ("", "", "dashboard:chat-1"),
+    )
+    sink.on_step_request(32, "step-1", PERM, _perm(command))
+    await _settled(router, chat_rt)
+    assert chat_rt.responses == [(32, ALLOW_ONCE)] and router.approvals() == []
+    assert [e["metadata"]["reason"] for e in audited] == [reason]
 
 
 @pytest.mark.asyncio
@@ -669,8 +695,8 @@ async def test_recheck_runs_the_checks_once_per_mode_not_every_poll(tmp_path):
         calls.append(cmd)
         return object()
 
-    router, chat_rt, sink, _ = await _moded_start(tmp_path, "trust", name_grant=refuse)
-    sink.on_step_request(41, "step-1", PERM, _perm("npm test"))
+    router, chat_rt, sink, _ = await _moded_start(tmp_path, "trust_reads", name_grant=refuse)
+    sink.on_step_request(41, "step-1", PERM, _perm("ls"))
     await async_wait_until(lambda: router.approvals())
     for _ in range(3):
         await router.recheck_pending()

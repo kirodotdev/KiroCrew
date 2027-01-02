@@ -863,6 +863,7 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
                     _live_sender_key=turn._vouched_sender,
                     _outside_text=turn._outside_text,
                     _listed_sender=turn._listed_sender,
+                    _outside_sender=turn._outside_sender,
                     _turn_provenance_restored=turn._turn_provenance_restored,
                     _approval_opener=turn._approval_opener,
                     _mirror_reply_only=turn._mirror_reply_only,
@@ -873,7 +874,7 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
                     _current_message=turn._current_replay_message,
                     _message_is_typed=turn._message_is_typed,
                     _queued_entries=turn._queued_entries,
-                    _capped_request=getattr(turn, "_counts_to_cap", False),
+                    _capped_request=getattr(turn, "_runs_request", False),
                     # A package's prompt body is context; the words
                     # typed after the name stay the person's.
                     _typed_beside_mention=(

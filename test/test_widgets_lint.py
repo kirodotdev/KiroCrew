@@ -101,8 +101,7 @@ def test_the_skill_does_not_teach_the_kit_while_only_the_chat_draws_it() -> None
     """A chat widget is also saved as an artifact, and the artifact page, its
     thumbnails and a published page draw a kit fragment unstyled, charts empty."""
     text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
-    assert 'class="kc"' not in text
-    assert "KC." not in text
+    assert not re.search(r"\b(?:kit|kc|KC)\b", text)
 
 
 def test_the_skill_names_every_fault_the_lint_reports(lint: Any) -> None:
@@ -122,7 +121,7 @@ def test_chart_guidance_uses_inline_svg_not_cdn_libraries(name: str) -> None:
     assert "Chart.js" not in text and "D3" not in text
     assert "<script src=" not in text
     if name == "widgets":
-        assert "The lint cannot load it" in body
+        assert "the lint cannot load it" in body.lower()
         assert "may still be blocked" in body
 
 
@@ -515,10 +514,6 @@ def test_the_kit_files_are_read_from_the_built_bundle(
     assert kit.icons == {"check": FAKE_ICON}
 
 
-def test_kit_classes_leave_out_the_generic_names(lint: Any) -> None:
-    assert _fake_kit(lint).classes() == ["badge", "callout", "card"]
-
-
 def test_only_a_kc_root_gets_the_kit_and_only_a_chart_gets_plot(lint: Any, harness: Any) -> None:
     kit = _fake_kit(lint, d3="D3LIB", plot="PLOTLIB")
     plain = lint.page('<div class="card">x</div>', "light", {}, {}, {}, harness, "", "o", kit)
@@ -620,24 +615,6 @@ def test_an_element_wider_than_the_frame_is_named_once_and_a_scroller_is_not(
     wide = [i for i in lint.lint(body) if i["kind"] == "wider-than-frame"]
     assert [i["text"] for i in wide] == ["div.row-wide inside"]
     assert "800px frame" in wide[0]["detail"]
-
-
-@pytest.mark.usefixtures("drawable")
-def test_kit_classes_outside_a_kc_root_are_a_fault(
-    lint: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(lint, "load_kit", lambda: _fake_kit(lint))
-    outside = lint.lint('<div class="card"><span class="badge">ok</span></div>')
-    assert [i["text"] for i in outside if i["kind"] == "no-kc-root"] == ["card badge"]
-    inside = lint.lint(
-        '<div class="kc"><div class="card"><span class="badge">ok</span></div></div>'
-    )
-    assert not [i for i in inside if i["kind"] == "no-kc-root"]
-    # A widget that styles its own .card and .badge is not using the kit.
-    own = lint.lint(
-        '<style>.card{padding:4px}.badge{color:var(--ok)}</style><div class="card"><span class="badge">ok</span></div>'
-    )
-    assert not [i for i in own if i["kind"] == "no-kc-root"]
 
 
 @pytest.mark.usefixtures("drawable")

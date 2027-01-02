@@ -365,12 +365,14 @@ class FakeDisplay:
         self.sent_events: list[tuple[int, int, bool, bytes]] = []
         self.fake_inputs: list[tuple[int, int, int, int, int, int]] = []
         #: GrabKeyboard and GrabPointer status: 0 Success, 1 AlreadyGrabbed (by
-        #: another client), 4 Frozen. ``grabs`` logs every grab and ungrab.
+        #: another client), 4 Frozen. ``grabs`` logs every grab and ungrab, and
+        #: ``on_grab`` is called with the device and the window of each one that is made.
         self.keyboard_grab_status = 0
         self.pointer_grab_status = 0
         self.keyboard_grabbed = False
         self.pointer_grabbed = False
         self.grabs: list[str] = []
+        self.on_grab: Callable[[str, int], None] | None = None
 
     # Building the model.
 
@@ -657,12 +659,24 @@ class FakeDisplay:
         visual = win.visual if win.depth in (24, 32) else 0
         return reply(req.seq, data=win.depth, body=struct.pack("<I20x", visual) + data)
 
-    def _grab_keyboard(self, req: FakeRequest) -> bytes:
-        self.grabs.append("grab_keyboard")
-        status = self.keyboard_grab_status
-        if status == 0:
-            self.keyboard_grabbed = True
+    def _grab(self, req: FakeRequest, device: str) -> bytes:
+        """A device that someone holds is told before a window that is not viewable."""
+        self.grabs.append(f"grab_{device}")
+        (xid,) = req.unpack("I")
+        if not self._known(xid):
+            return self._bad(req, 3, xid)
+        status = getattr(self, f"{device}_grab_status")
+        viewable = self.windows[xid].map_state == xw.MAP_VIEWABLE
+        if status != xw.GRAB_ALREADY_GRABBED and not viewable:
+            status = xw.GRAB_NOT_VIEWABLE
+        if status == xw.GRAB_SUCCESS:
+            setattr(self, f"{device}_grabbed", True)
+            if self.on_grab is not None:
+                self.on_grab(device, xid)
         return reply(req.seq, data=status)
+
+    def _grab_keyboard(self, req: FakeRequest) -> bytes:
+        return self._grab(req, "keyboard")
 
     def _ungrab_keyboard(self, req: FakeRequest) -> None:
         self.grabs.append("ungrab_keyboard")
@@ -670,11 +684,7 @@ class FakeDisplay:
         return None
 
     def _grab_pointer(self, req: FakeRequest) -> bytes:
-        self.grabs.append("grab_pointer")
-        status = self.pointer_grab_status
-        if status == 0:
-            self.pointer_grabbed = True
-        return reply(req.seq, data=status)
+        return self._grab(req, "pointer")
 
     def _ungrab_pointer(self, req: FakeRequest) -> None:
         self.grabs.append("ungrab_pointer")

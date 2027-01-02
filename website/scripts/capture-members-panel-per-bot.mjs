@@ -104,8 +104,9 @@ const opener = page.getByTestId('member-panel-toggle')
 const pill = page.getByTestId('member-identity-pill')
 const key = (name) => page.evaluate((n) => localStorage.getItem(`mc-members-panel-open:${n}`), name)
 const switchTo = async (name) => {
-  await page.getByTestId('crewmate-switcher').click()
-  await page.getByTestId('crewmate-switcher-row').filter({ hasText: name }).first().click()
+  await page.mouse.move(700, 500)
+  await page.getByTestId('crewmate-switcher').hover()
+  await page.locator('[data-testid="member-roster"][data-mode="floating"] [data-member-row]', { hasText: name }).first().click()
   await page.waitForFunction((n) => document.querySelector('[data-testid="member-identity-pill"]')?.textContent?.includes(n), name)
 }
 const settle = async () => { await page.mouse.move(700, 500); await page.waitForTimeout(900) }

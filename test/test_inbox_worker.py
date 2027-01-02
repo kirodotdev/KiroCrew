@@ -307,6 +307,35 @@ async def test_each_not_now_keeps_the_row_first_and_says_why(crew: Crew, reason:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("has_tools", [True, False])
+async def test_with_the_switch_off_a_grant_holds_only_a_session_that_kept_the_tools(
+    crew: Crew, has_tools: bool
+) -> None:
+    from kiro_crew.kas_workflows import chat as kas_chat
+
+    # Given: a Trust chat, Kiro Workflows off, and a live session that kept its tools or not
+    crew.open()
+    crew.send("one")
+    live = object()
+    asked: list[tuple[str, Any]] = []
+    crew.patch.setattr(crew.state.sessions, "get_provider", lambda _key: live)
+    crew.patch.setattr("kiro_crew.channel_host.boot.workflows_on", lambda orch: False)
+    crew.patch.setattr("kiro_crew.channel_host.deliver._slot_trusted", lambda slot: True)
+    crew.patch.setattr(
+        kas_chat,
+        "has_kas_workflows",
+        lambda key, provider: asked.append((key, provider)) or has_tools,
+    )
+
+    # When: an outside server's message arrives
+    delivered = await crew.step()
+
+    # Then: it waits only while a run it starts could take the grant
+    assert delivered is not has_tools
+    assert asked and set(asked) == {(KEY, live)}
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("when", ["memory stopped", "memory failed", "gateway stopping"])
 async def test_a_gateway_that_would_refuse_the_turn_keeps_the_message(
     crew: Crew, when: str

@@ -174,6 +174,35 @@ def engine_reads_session_mcp_timeout(harness: object) -> bool:
     return parsed is not None and parsed >= SESSION_MCP_TIMEOUT_MIN_ENGINE_VERSION
 
 
+#: First engine release whose top-level sessions take ``session/set_config_option``
+#: with ``configId: "workflows"`` and whose ``session/load`` rebuilds message 0 for a
+#: stated ``workflows.enabled``: the earliest kiro-agent release that can carry that
+#: session option, set to the release that ships it once it does.
+#: An older engine keeps a loaded session's saved message 0, so its workflow tools
+#: and its instructions would disagree: below it no chat gets workflows.
+KAS_WORKFLOWS_SWITCH_MIN_ENGINE_VERSION: tuple[int, int, int] = (0, 66, 187)
+
+
+def engine_switches_workflows(harness: object) -> bool:
+    """Whether the engine *harness* last spawned is KNOWN to switch a session's workflows.
+
+    The engine is Crew's own (``KasHarness.bundle_engine_version``), read without its
+    ``-node`` suffix. An unknown version, or another backend's harness, is False.
+    """
+    from kiro_crew.mcp_hot_reload import parse_kiro_cli_version  # noqa: PLC0415
+
+    version = getattr(harness, "bundle_engine_version", "")
+    text = version.split("-node", 1)[0] if isinstance(version, str) and version else ""
+    parsed = parse_kiro_cli_version(text) if text else None
+    return parsed is not None and parsed >= KAS_WORKFLOWS_SWITCH_MIN_ENGINE_VERSION
+
+
+def engine_version_text(harness: object) -> str:
+    """The engine version *harness* last spawned, for a log line; ``unknown`` when none."""
+    version = getattr(harness, "bundle_engine_version", "")
+    return version if isinstance(version, str) and version else "unknown"
+
+
 #: First engine release that speaks SEP-3415 MCP Events to its servers: it
 #: negotiates ``io.modelcontextprotocol/events`` and polls or streams the
 #: subscriptions a session configures (``_meta.kiro.eventSubscriptions``) or its

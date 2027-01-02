@@ -619,7 +619,10 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
         assert "Do not split by default" not in prompt
         assert "do not split" not in prompt.lower()
         assert "You decide how many workers run" in prompt
+        assert "Size the goal first: count the independent lines of work" in prompt
+        assert "look at the files, the issue or the failing run" in prompt
         assert "start every line it has room for" in prompt
+        assert "its seed names the parts that worker can run side by side" in prompt
         assert "open the next line in that same turn" in prompt
 
     def test_lines_are_counted_by_two_questions_and_dispatched_together(
@@ -685,7 +688,8 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
         its own PR back as a ``question`` the conductor decides, never as a person's
         ask. Parts are independent by the result question; readers run freely, and no
         two writers share a file or a checkout (one checkout is one git index, under
-        either sub-agent tool). The rule names no tool: under the ``kas_subagents``
+        either sub-agent tool). It does one part itself: a worker with a sub-agent for
+        every part only waits for them. The rule names no tool: under the ``kas_subagents``
         preview the worker's ``spawn_run`` is switched off for the engine's own tool,
         and each tool's own description carries how to call it."""
         rule = agent._LEDGER_WORKER_RULES["split_line"]
@@ -694,7 +698,12 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
             "neither needs the other's result; readers run freely,"
             " no two writers share a file or a checkout." in flat
         )
-        assert "Hand such parts to sub-agents at once" in flat
+        assert (
+            'When sizing the item ("Size first") finds two or more such parts that are long,'
+            " keep one for yourself and start a sub-agent for each of the others, all at once"
+            in flat
+        )
+        assert "two long parts are one sub-agent and you. Then do the short ones" in flat
         assert "report `question` without `needs_human`" in flat
         for tool in ("spawn_run", "spawn_sub_agents", "invoke_sub_agent"):
             assert tool not in rule, tool

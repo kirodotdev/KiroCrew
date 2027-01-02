@@ -17,16 +17,18 @@ that can run at the same time — "clear the flaky-test backlog", "push these si
 pull requests green". Each piece gets its own session, its own context, and its
 own tab you can open and steer.
 
-The conductor first counts the independent lines of work: two pieces are two
+The conductor first counts the independent lines of work, and looks at the files,
+the issue or the failing run when the goal does not show them: two pieces are two
 lines when neither needs the other's result and they do not change the same
-file. Each line becomes one work item, with its own worker, when all three
+file. It starts all of them together, as many as the machine has room for. Each line becomes one work item, with its own worker, when all three
 hold:
 
 1. **Independent** — it does not consume another item's output. Two pieces that
    hand off to each other are one item.
 2. **Assertable** — you can name its completion condition before it starts.
 3. **Long-running** — judged for each line: long enough that a worker of
-   its own pays off.
+   its own pays off, about ten tool calls or hundreds of lines to write. A
+   shorter one goes to the same worker as the line closest to it.
 
 A goal of one line is one item, so one long session is the better shape, and
 a conductor would only add overhead.

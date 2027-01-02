@@ -521,7 +521,8 @@ never by running it. An npm install of another major is `missing` with `found_ve
 An install with no readable manifest (the opencode.ai/install script's) stays
 `installed` with `required_version` `1.x`: the card says that the version can't be read
 and which one works, in place of "ready to use", its badge is not green, and the agent
-can still be chosen.
+can still be chosen. A screen reader gets that sentence as the description of the row's
+control: in Settings with the row open or closed, on the two setup pages on the chosen row.
 
 **A harness in `ACP_BACKEND_LAUNCH` needs no probe and no row.** `_PROBES` binds
 `_probe_self_served` to every member of `ACP_BACKENDS_SELF_SERVED_ACP`, and that

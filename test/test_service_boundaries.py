@@ -44,7 +44,10 @@ ALLOWED = {
     ("events/mcp_source.py", "kiro_crew.mcp_gateway.event_holder"): (
         "the holder's answers and exceptions; sources publish into Event instead"
     ),
-    ("events/mcp_source.py", "kiro_crew.mcp_gateway.resource_holder"): (
+    ("events/mcp_server_reads.py", "kiro_crew.mcp_gateway.event_holder"): (
+        "the holder's listing exceptions, read where a server is read for the agent"
+    ),
+    ("events/mcp_server_reads.py", "kiro_crew.mcp_gateway.resource_holder"): (
         "the resource holder's pause exception; sources publish into Event instead"
     ),
     ("events/resource_source.py", "kiro_crew.dashboard.resource_wakes"): (

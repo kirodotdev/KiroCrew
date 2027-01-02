@@ -34,8 +34,8 @@ permission guide reads one more:
   the ``State`` says ``helpers`` while that still goes on. It ends every request that waits
   too, and says how many (``cleared``);
 * ``POST .../panel-input`` (``desktop_agent.panel_input``): a click or key down on the
-  panel, so the hold's takeover check does not read it as the person taking the
-  target app back. It takes no body and answers ``{"ok": true}``;
+  panel, so the hold does not read it as the person's hands on the
+  target app. It takes no body and answers ``{"ok": true}``;
 * ``GET .../settings-window`` (``desktop_agent.settings_window``): System Settings'
   window frame for the permission guide, in
   :mod:`kiro_crew.dashboard.handlers.computer_use_settings_window`;
@@ -203,7 +203,12 @@ DOCUMENT_MAX_CHARS = 1024
 CONTEXT_READ_SECS = 0.25
 #: The shortest run of a script written without spaces, such as Japanese, that is a phrase.
 PHRASE_CHARS = 8
+#: What the ``Screen:`` line says. The second is for a switch that waits for the Run check.
 SCREEN_TEXT_ONLY = "on-screen text only"
+SCREEN_NOT_CHECKED = (
+    f"{SCREEN_TEXT_ONLY}, until the person runs the check in Settings > Computer Use once; "
+    "tell them at most once in this chat"
+)
 SCREEN_SCREENSHOTS_ON = "screenshots on"
 
 #: How long the session of the chat that New left stays idle before the sweep ends it.
@@ -300,7 +305,10 @@ class Facts:
     """What the ``State`` reads: the keystone, ``computer_use.desktop_agent``, the preview."""
 
     computer_use_on: bool = False
+    #: The owner's switch, as Settings shows it.
     screenshots: bool = False
+    #: What a request says of it: the switch can be on and wait for the Run check.
+    screen: str = SCREEN_TEXT_ONLY
     speak_replies: bool = False
     preview: bool = False
     #: The duplex voice provider the owner picked, by name, while this edition registers it.
@@ -369,12 +377,17 @@ def read_facts() -> Facts:
     read.
     """
     on = shots = False
+    screen = SCREEN_TEXT_ONLY
     try:
-        from kiro_crew.computer_use import enable_state
+        from kiro_crew.computer_use import desktop_agent, enable_state
 
         state = enable_state.load_state()
         on = enable_state.is_enabled(state)
-        shots = enable_state.desktop_agent_screenshots(state)
+        choice = enable_state.desktop_agent_screenshots_choice()
+        shots = choice is not False
+        if shots:
+            waits = desktop_agent.screenshots_need_check(choice)
+            screen = SCREEN_NOT_CHECKED if waits else SCREEN_SCREENSHOTS_ON
     except Exception:
         logger.debug("desktop agent keystone read failed", exc_info=True)
     heard = voice_input(_live_config())
@@ -388,6 +401,7 @@ def read_facts() -> Facts:
     return Facts(
         computer_use_on=on,
         screenshots=shots,
+        screen=screen,
         speak_replies=_speak_replies(),
         preview=preview_on(),
         duplex_voice=duplex,
@@ -566,7 +580,7 @@ class DesktopAgent:
         try:
             facts = await asyncio.to_thread(self.read_facts)
             if facts.computer_use_on and await _preview_admits():
-                return self.start(slot, ask.seen, ask.front, screenshots=facts.screenshots)
+                return self.start(slot, ask.seen, ask.front, screen=facts.screen)
         except Exception:
             logger.warning("the desktop agent's run did not start", exc_info=True)
         return None
@@ -577,7 +591,7 @@ class DesktopAgent:
         seen: "tuple[int, int]",
         front: PromptFront,
         *,
-        screenshots: bool,
+        screen: str,
         older_panel: bool = False,
         routine: bool = False,
         past: int = 0,
@@ -602,7 +616,7 @@ class DesktopAgent:
         self.slot_name = str(slot.key)
         if routine:
             self.asked_at = time.time()
-        if not _seat_request(slot, front, screenshots=screenshots, routine=routine):
+        if not _seat_request(slot, front, screen=screen, routine=routine):
             logger.info("desktop agent request context was not seated")
         return run
 
@@ -1131,7 +1145,7 @@ async def _take_ask(
             agent.line.add(slot, ask)
         else:
             slot._desktop_ask = ask
-    elif not agent.start(slot, seen, named, screenshots=facts.screenshots, older_panel=True):
+    elif not agent.start(slot, seen, named, screen=facts.screen, older_panel=True):
         return _error(ERR_STOPPED, 409)
     _audit(request, OP_ASK, "ok")
     return _taken(slot, waits, stops)
@@ -1269,7 +1283,8 @@ async def api_desktop_agent_panel_input(request: web.Request) -> web.Response:
     agent, refused = await _gate(request, OP_PANEL_INPUT)
     if refused is not None or agent is None:
         return refused if refused is not None else _error("not_found", 404)
-    agent.hold.note_panel_input()
+    # It asks macOS when each kind of input was, so not on the loop.
+    await asyncio.to_thread(agent.hold.note_panel_input, agent.hold.now())
     return web.json_response({"ok": True})
 
 
@@ -1459,7 +1474,7 @@ def prompt_front(front: "FrontApp | None") -> PromptFront:
     )
 
 
-def request_entry_text(front: PromptFront, *, screenshots: bool, routine: bool = False) -> str:
+def request_entry_text(front: PromptFront, *, screen: str, routine: bool = False) -> str:
     """The ``[Desktop agent request]`` entry: the route line, the front app, its window,
     what "this" can mean there, the screen mode, the routing line for Kiro Crew's own
     sessions and places, and the drawing line. A *routine* has a route line of its own and
@@ -1472,7 +1487,7 @@ def request_entry_text(front: PromptFront, *, screenshots: bool, routine: bool =
         DESKTOP_AGENT_ROUTINE_ROUTES if routine else DESKTOP_AGENT_ROUTES,
         DESKTOP_AGENT_QUESTIONS,
         *([] if routine else app),
-        f"Screen: {SCREEN_SCREENSHOTS_ON if screenshots else SCREEN_TEXT_ONLY}",
+        f"Screen: {screen}",
         DESKTOP_AGENT_SESSIONS_ROUTING,
         DESKTOP_AGENT_DRAWING,
         DESKTOP_AGENT_HELPERS,
@@ -1513,9 +1528,7 @@ def _one_line(text: str) -> str:
     return " ".join(str(text or "").split())
 
 
-def _seat_request(
-    slot: Any, front: PromptFront, *, screenshots: bool, routine: bool = False
-) -> bool:
+def _seat_request(slot: Any, front: PromptFront, *, screen: str, routine: bool = False) -> bool:
     """Seat the request entry on *slot*; ``False`` when it was not seated."""
     try:
         from kiro_crew.dashboard.chat_handlers import _build_pending_context_entry
@@ -1523,7 +1536,7 @@ def _seat_request(
         # An earlier ask's entry the person never sent names an app that may no
         # longer be in front; the newest ask's entry is the one that counts.
         drop_request(slot)
-        text = request_entry_text(front, screenshots=screenshots, routine=routine)
+        text = request_entry_text(front, screen=screen, routine=routine)
         entry, refused = _build_pending_context_entry(
             slot, text, CONTEXT_SOURCE, True, CONTEXT_MAX_AGE_SECS
         )
@@ -1533,7 +1546,7 @@ def _seat_request(
             bare = PromptFront().lines if front.carries else front.lines
             text = request_entry_text(
                 replace(front, title="unknown", lines=bare),
-                screenshots=screenshots,
+                screen=screen,
                 routine=routine,
             )
             entry, refused = _build_pending_context_entry(

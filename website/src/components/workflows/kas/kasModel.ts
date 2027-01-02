@@ -10,6 +10,7 @@
 import type {
   KasApproval,
   KasApprovalOption,
+  KasOptionGrant,
   KasNodeAction,
   KasQuestion,
   KasRunCapability,
@@ -21,6 +22,8 @@ import type {
 import type { ChatMessage } from '../../../types'
 import { fmtTimeNumeric } from '../../../i18n/format'
 import { i18nT } from '../../../i18n/t'
+import { fmtList } from '../../../i18n/format'
+import { isRelayedPane } from '../../../lib/basePath'
 import { sessionAllowLabel } from '../../chat-input/sessionAllow'
 
 /** True when the gateway's trusted tool identity (`meta.mcp_server`, from the
@@ -123,7 +126,8 @@ export function showReconnect(row: Pick<KasRunRow, 'status' | 'driven' | 'slotKe
 }
 
 /** A run control a surface can draw (`runControlIds`). `pausing` is the inert
- *  placeholder of a Pause just pressed; it takes the primary's place. */
+ *  placeholder of a Pause just pressed; it takes the primary's place.
+ *  `open-run` is a surface's own Open run (`onOpenRun` of `useKasRunControls`). */
 export type KasRunControlId =
   | 'pause'
   | 'resume'
@@ -135,6 +139,7 @@ export type KasRunControlId =
   | 'restart'
   | 'open-chat'
   | 'delete'
+  | 'open-run'
 
 /** The controls a surface offers beside the run's own pause, resume, reconnect and stop. */
 export interface KasRunControlOffer {
@@ -205,16 +210,35 @@ export function isRejectOption(option: Pick<KasApprovalOption, 'kind'>): boolean
   return option.kind === 'reject_once' || option.kind === 'reject_always'
 }
 
+/** What a yes with `grant` covers past the call, one scope a line, as the chat card's
+ *  `session_allow` says it (`sessionAllow.ts`). */
+function grantScopes(grant: KasOptionGrant | null | undefined): string {
+  return [
+    ...(grant?.sessionServices ?? []),
+    ...(grant?.runServices ?? []),
+    ...(grant?.sessionLimits ?? []).map(limit => `limit:${limit}`),
+  ].join('\n')
+}
+
+/** What the allows of a request cover (`grantScopes`). */
+export function approvalScopes(options: readonly Pick<KasApprovalOption, 'kind' | 'grant'>[]): string {
+  return grantScopes(options.find(o => !isRejectOption(o))?.grant)
+}
+
 /**
  * An approval's options split into its row of buttons and the rest, which go
  * under the "More answers" menu in the card's title row: both of two options,
  * else the first allow (the option drawn primary) and the first reject, each
- * list in the offered order.
+ * list in the offered order. A cloud command that cannot be undone (*irreversible*)
+ * is offered no "always" beside its allow, in any mode, and neither is a call whose
+ * allow already ends a Bot limit's asking for the session: there is nothing left to add.
  */
-export function approvalButtonOptions<T extends Pick<KasApprovalOption, 'kind'>>(options: readonly T[]): { shown: T[]; more: T[] } {
-  if (options.length <= ROW_BUTTONS) return { shown: [...options], more: [] }
-  const pair = [options.find(o => !isRejectOption(o)), options.find(isRejectOption)]
-  return { shown: options.filter(o => pair.includes(o)), more: options.filter(o => !pair.includes(o)) }
+export function approvalButtonOptions<T extends Pick<KasApprovalOption, 'kind' | 'grant'>>(options: readonly T[], irreversible = false): { shown: T[]; more: T[] } {
+  const once = options.some(o => o.kind === 'allow_once' && (irreversible || !!o.grant?.sessionLimits?.length))
+  const offered = once ? options.filter(o => o.kind !== 'allow_always') : options
+  if (offered.length <= ROW_BUTTONS) return { shown: [...offered], more: [] }
+  const pair = [offered.find(o => !isRejectOption(o)), offered.find(isRejectOption)]
+  return { shown: offered.filter(o => pair.includes(o)), more: offered.filter(o => !pair.includes(o)) }
 }
 
 /**
@@ -242,14 +266,20 @@ export function titleRepeatsCommand(approval: Pick<KasApproval, 'title' | 'comma
 
 /**
  * An option's words: Kiro Agent's own name, or the chat card's "Allow for this
- * session" with the Bot limits it covers when the gateway keeps the yes for the
- * chat's session (`grant.scope`). `sessionAllowLabel` reads one scope a line and
- * is empty in a relayed pane, where a yes covers one call.
+ * session" with what it covers when the gateway keeps the yes for the chat's
+ * session (`grant.scope`). `sessionAllowLabel` is empty in a relayed pane, where
+ * a yes covers one call. A yes kept for this run alone names the cloud services it
+ * covers. An "always" for the step that covers any of these as well keeps its own
+ * name in front. A yes to this one call reads "Allow once" where the command cannot be
+ * undone (*irreversible*), as the warning above it says.
  */
-export function approvalOptionLabel(option: Pick<KasApprovalOption, 'name' | 'grant'>): string {
-  if (option.grant?.scope !== 'session') return option.name
-  const scopes = ['1', ...(option.grant.sessionLimits ?? []).map(limit => `limit:${limit}`)]
-  return sessionAllowLabel(scopes.join('\n')) || option.name
+export function approvalOptionLabel({ name, grant, kind }: Pick<KasApprovalOption, 'name' | 'grant' | 'kind'>, irreversible = false): string {
+  const scopes = grantScopes(grant)
+  const covers = grant?.runServices?.length && !isRelayedPane()
+    ? i18nT('apps.workflows.kas.allow_run_for', { scopes: fmtList(grant.runServices.map(command => i18nT('components.chatInput.scope_commands', { command }))) })
+    : grant?.scope === 'session' || scopes ? sessionAllowLabel(['1', scopes].join('\n')) : ''
+  if (!covers) return irreversible && kind === 'allow_once' ? i18nT('components.chatInput.allow_once') : name
+  return grant?.scope === 'step' ? `${name} · ${covers}` : covers
 }
 
 /** One line of a plan approval's step list. */
@@ -287,7 +317,7 @@ export function planStepLines(plan: Record<string, unknown> | null | undefined):
       const node = asRecord(raw)
       if (!node) return
       const id = str(node.id) ?? String(index)
-      const label = str(node.label) ?? str(node.name) ?? str(node.agent) ?? str(node.prompt) ?? id
+      const label = str(node.label) ?? str(node.name) ?? id
       const key = `${path}/${id}`
       out.push({ key, label, depth })
       for (const childKey of PLAN_CHILD_KEYS) walk(node[childKey], depth + 1, key)
@@ -312,14 +342,6 @@ export function orderRuns(rows: readonly KasRunRow[]): KasRunRow[] {
   const live = rows.filter(r => !isTerminalRun(r)).sort(by(r => r.createdAt ?? ''))
   const done = rows.filter(r => isTerminalRun(r)).sort(by(r => r.endedAt ?? r.updatedAt ?? r.createdAt ?? ''))
   return [...live, ...done]
-}
-
-/** The live and finished runs of a list, each in {@link orderRuns} order. */
-export function splitRuns(rows: readonly KasRunRow[]): { live: KasRunRow[]; done: KasRunRow[] } {
-  return {
-    live: orderRuns(rows).filter(r => !isTerminalRun(r)),
-    done: orderRuns(rows).filter(r => isTerminalRun(r)),
-  }
 }
 
 /** A run's heading: its own name, else its workflow's, else its id. */
@@ -535,15 +557,6 @@ export function runBadge(row: Pick<KasRunRow, 'controls' | 'blocking' | 'status'
   return displayBadge(row.controls.display)
 }
 
-/** How many finished runs the side panel lists beneath the live ones. */
-export const RECENT_FINISHED_RUNS = 10
-
-/** The panel's run list: every live run, then the newest `limit` finished ones. */
-export function windowRuns(rows: readonly KasRunRow[], limit = RECENT_FINISHED_RUNS): KasRunRow[] {
-  const { live, done } = splitRuns(rows)
-  return [...live, ...done.slice(0, limit)]
-}
-
 /** How many finished runs a list grouped by status shows before its "Show more". */
 export const COMPLETED_PREVIEW_RUNS = 5
 
@@ -553,7 +566,7 @@ export type KasRunSectionKey = 'needs-you' | 'in-progress' | 'paused' | 'waiting
 export const RUN_SECTION_ORDER: readonly KasRunSectionKey[] = ['needs-you', 'in-progress', 'paused', 'waiting', 'completed']
 
 /**
- * The section `row` is listed under: a finished run under Completed, a live run
+ * The section `row` is listed under: a finished run under Finished, a live run
  * that needs the person under Needs you, a paused one under Paused, a running
  * one whose running nodes are all watches under Waiting, every other live run
  * under In progress.
@@ -1078,7 +1091,7 @@ export function planTreeNodes(plan: { nodes?: unknown } | null | undefined): Kas
         path: nodePath,
         type: str(node.type) ?? (children.length > 0 ? 'sequence' : 'step'),
         agent: str(node.agent),
-        label: str(node.label) ?? str(node.name) ?? str(node.agent) ?? id,
+        label: str(node.label) ?? str(node.name) ?? id,
         maxIterations: typeof node.maxIterations === 'number' ? node.maxIterations : null,
         status: str(node.status) ?? 'pending',
         sessionId: null,
@@ -1152,22 +1165,6 @@ export function nodeWaitLabel(node: Pick<KasRunNode, 'waitingFor'>): string | nu
   if (node.waitingFor === 'approval') return i18nT('apps.workflows.kas.needs_approval')
   if (node.waitingFor === 'input') return i18nT('apps.workflows.kas.state_needs_you')
   return null
-}
-
-/** A collapsed group's one-line summary of what it contains (gap 23). */
-export function groupSummary(node: Pick<KasRunNode, 'children' | 'iterations' | 'type'>): string | null {
-  const kids =
-    node.type === 'repeat' && node.iterations && node.iterations.length > 0
-      ? node.iterations.flatMap(it => it.children)
-      : node.children
-  const steps = kids.filter(k => k.type === 'step')
-  if (steps.length === 0) return null
-  const needInput = steps.filter(s => s.waitingFor === 'input' || s.waitingFor === 'approval').length
-  if (needInput > 0) return i18nT('apps.workflows.kas.group_summary_input', { count: needInput })
-  const failed = steps.filter(s => s.status === 'failed').length
-  if (failed > 0) return i18nT('apps.workflows.kas.group_summary_failed', { count: failed })
-  if (steps.every(s => s.status === 'completed')) return i18nT('apps.workflows.kas.group_summary_completed')
-  return i18nT('apps.workflows.kas.group_summary_steps', { count: steps.length })
 }
 
 

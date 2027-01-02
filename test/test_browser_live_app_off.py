@@ -50,6 +50,7 @@ GATED = (
     ("/api/browser/live/ack", {"seq": 1}),
     ("/api/browser/input/claim", {}),
     ("/api/browser/input/event", {"type": "key", "action": "down", "key": "a"}),
+    ("/api/browser/input/selection", {}),
     ("/api/browser/live/reopen", {"turn_id": "t"}),
     ("/api/browser/live/open-in-browser", {}),
 )

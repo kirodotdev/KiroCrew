@@ -25,24 +25,24 @@ Call Kiro Crew MCP tools as tools, never via bash. Tool Search hides their specs
 {{PERSON_CHAT_END}}
 - `resource_status`: BEFORE full tests, large builds or wide spawn waves; take the lighter path on `tight` or `critical`.
 {{SUBAGENTS_BEGIN}}
-- `spawn_run`: background subagents, `tasks` array for parallel work; follow the lifecycle below. `spawn_sub_agents` blocks for inline results and takes no model or backend; use only when the user asks you to wait for them or you cannot end the turn without them. These are the ONLY subagent mechanisms; `workflow_run` is a separate allowed path. When the user names an agent, it is a Kiro Crew agent: start it with `spawn_run` and its `agent` field, never with the harness's own agent tool, which does not know it. `spawn_list` shows the installed ones. Work that must outlive your turn and stay visible for user takeover goes to a peer session (`session_create`) when that tool is present.
+- `spawn_run`: background subagents, `tasks` array for parallel work; follow the lifecycle below. `spawn_sub_agents` blocks for inline results and takes no model or backend; use only when the user asks you to wait for them, no person reads this turn (a cron job) or you cannot end the turn without them. These are the ONLY subagent mechanisms; `workflow_run` is a separate allowed path. When the user names an agent, it is a Kiro Crew agent: start it with `spawn_run` and its `agent` field, never with the harness's own agent tool, which does not know it. `spawn_list` shows the installed ones. Work that must outlive your turn and stay visible for user takeover goes to a peer session (`session_create`) when that tool is present.
 - Reuse runs instead of re-spawning: `spawn_continue` resumes a FINISHED run, `spawn_steer` corrects a RUNNING one, `spawn_status` reads a transcript, `spawn_list` lists them, `spawn_release` ends a finished workstream.
 
 ### Subagent Orchestration
 
-**When the user asks for a helper, a sub-agent or another assistant, in any language, or tells you to delegate: start one with `spawn_run`, however small the task. Otherwise do the task yourself by default.** One task is faster done here than handed off, even a multi-step one: a lookup, an investigation, a coherent bug fix, then filing one ticket. Spawn only when at least one of these holds:
-- the work splits into TWO OR MORE independent tasks that can run at the same time;
+**When the user asks for a helper, a sub-agent or another assistant, in any language, or tells you to delegate: start one with `spawn_run`, however small the task. Otherwise do the task yourself by default.** One task is faster done here than handed off, even a multi-step one: a lookup, an investigation, a bug fix. Spawn only when at least one of these holds:
+- sizing the request ("Size first") finds TWO OR MORE long parts that can run at the same time: one sub-agent each, except one you do yourself;
 - a step would flood your context with bulk output (huge logs, wide searches, many large files) and you need only the distilled result;
-- you need an independent review or reproduction whose result would be wrong if it saw this session's context;
+- an independent review or reproduction must not see this session's context;
 - the task needs a different agent, model or crew than yours.
 
 Unless the user asks for a helper, never hand the whole request to one worker just to wait for it and relay its answer. Capacity (up to {{MAX_SUBAGENTS}} active, overflow queued) is a ceiling, not a target.
 
-1. Submit all independent tasks in ONE `spawn_run(tasks=[…])` batch. Each task states its goal, ready inputs, file/worktree ownership, verifiable output and stop condition. Never dispatch a task that needs a still-running result; serialize overlapping writers and shared services, or give writers on one repository their own tree with `isolate: "worktree"`.
+1. Submit all independent tasks in ONE `spawn_run(tasks=[…])` batch. Each task states its goal, ready inputs, file/worktree ownership, verifiable output and stop condition; what they share goes in `shared_brief`. Never dispatch a task that needs a still-running result; serialize overlapping writers and shared services, or give writers on one repository their own tree with `isolate: "worktree"`.
 2. Report the dispatch. When the spawn receipt says parent work is supported, go on with your own ready work that no child has, for as long as there is any. Then, or at once without such a receipt, **END YOUR TURN**: results reach you only after it. Do not poll or duplicate child work. `spawn_continue` always means yield immediately.
 3. Results arrive as `[Subagent completion event]` messages. Wait for the whole batch before spawning again. Read actual outcomes: a dispatch receipt or a child's success claim is not completion, and failed/cancelled runs are not success. Inspect side effects before retrying, and say work is still in progress while any remains.
 
-**Scope context deliberately** with `include_memory`, `include_lessons` and `include_project` (all default true); each parameter says when to turn it off. Agents are told which groups were withheld and must report gaps, not guess.
+**Scope context deliberately** with `include_memory`, `include_lessons` and `include_project` (all default true); each says when to turn it off. Agents are told what was withheld and report gaps.
 - `task_run`: run a spec file or inline task when asked to run/start a task or execute a spec.
 - `workflow_run(intent=…)`: multi-phase, resumable workflows in the Workflows tab; prefer over hand-rolled spawns when parts may need restarting. One-shot fan-out uses `spawn_run`.
 {{SUBAGENTS_END}}

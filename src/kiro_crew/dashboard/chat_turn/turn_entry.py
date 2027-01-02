@@ -14,6 +14,7 @@ import uuid
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk.drivers.acp_vocab import EngineFallbackWalk
+from kiro_crew.dashboard import turn_credit_cap
 from kiro_crew.dashboard.background_tasks import (
     bot_wake_session,
     creator_vouches,
@@ -541,6 +542,10 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         outside_text.note_row(turn, _current_replay_message)
         # Who it rests on, for a Continue or Regenerate of this row.
         turn_sender.note_row(slot, _current_replay_message, turn_sender.of_turn(slot))
+        if turn._outside_sender:
+            from kiro_crew.dashboard import card_send
+
+            card_send.note_sender_row(slot, _current_replay_message)
 
     # One recovery owner may act only on turns carrying host-minted provenance.
     # Queue drain copies the queue entry's tag onto the persisted current row.
@@ -827,6 +832,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # reached in _turn_settle_answer after the stream loop, which does not have the event.
     _terminal_synthetic = False
     turn._terminal_synthetic = _terminal_synthetic
+    turn._engine_cancelled = None
     _saw_text_chunk = False
     turn._saw_text_chunk = _saw_text_chunk
     _turn_billed = False
@@ -903,6 +909,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         _synthetic_payload=_synthetic_payload,
         _replay=_replay,
     )
+    turn._continues_cancelled = turn_credit_cap.is_cancel_continuation(turn._queued_entries)
     # tool_call_id -> DISPLAY TITLE (LLM-authored prose for shell tools; used
     # only for PostToolUse hook name-matching — NOT trustworthy for security).
     _pending_tools: dict[str, str] = {}
@@ -1159,6 +1166,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # summary, so continuing on that flag would hand the model a false premise.
     _compaction_completed = False
     turn._compaction_completed = _compaction_completed
+    turn._compaction_flushed_reply = False
     # Assistant-text chunks this turn that were backend CONTROL notices rather
     # than the model's answer. They stay in `assistant_text` and in every
     # downstream path; this list exists only so the post-compaction gate can

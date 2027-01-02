@@ -116,11 +116,7 @@ const members = [
 const teams = [
   { id: 'tm-ci', name: 'CI crew', members: ['Radar', 'Fixer'] },
   { id: 'tm-intake', name: 'Intake', members: ['Scout'] },
-  // Two long names. The header's name cap must bite only under width pressure,
-  // never beside an empty rule: "Docs and support" (~99px) fits the 264 roster
-  // and must read whole there, where a 40% cap (80px) clipped it; "Platform
-  // reliability engineering" (~175px) is wider than the 264 roster can give a
-  // name and may truncate THERE only, reading whole at 400.
+  // Both names should read whole whenever the row has room for them.
   { id: 'tm-docs', name: 'Docs and support', members: ['Scribe'] },
   { id: 'tm-platform', name: 'Platform reliability engineering', members: [] },
 ]
@@ -293,25 +289,21 @@ async function main() {
     // Deep-link into a team: with a crewmate open the roster hides behind the
     // thread, while an open TEAM keeps the roster beside the team view.
     await page.goto(base + '/members?team=tm-ci', { waitUntil: 'domcontentloaded' })
-    await page.getByText('CI crew', { exact: true }).first().waitFor({ timeout: 15000 })
+    const teamName = '[data-testid="member-roster"] [data-testid="team-group"] [data-testid="team-group-header"] > span:first-child'
+    await page.locator(teamName, { hasText: 'CI crew' }).waitFor({ timeout: 15000 })
     await page.waitForTimeout(1200)
-    await must(page, 'li.pl-7, li .pl-7, .pl-7', 'indented mate row (pl-7)').catch(async () => {
-      await must(page, 'li.pl-6, li .pl-6, .pl-6', 'indented mate row (pl-6)')
-    })
-    await measure(page, {
-      teamHeaderIcon: 'li button svg.lucide-users, li button svg.lucide-inline',
-      indentedRowAvatar: 'li button.pl-7 > span, li button.pl-6 > span',
-    })
-    // A team name reads whole (scrollWidth <= clientWidth) unless the header
-    // really is too narrow for it: the header's content box less the 100px the
-    // icon, the gaps and "Open team" keep (TeamGroupHeader's cap). Anything
-    // narrower than that budget that still shows an ellipsis is a cap biting
-    // without pressure.
-    const names = await page.locator('[data-testid="team-group-header"] span.font-semibold').evaluateAll(els =>
+    const row = '[data-testid="member-roster"] [data-member-row]'
+    const avatar = `${row} [data-testid="member-face"]`
+    await must(page, avatar, 'member row avatar')
+    await measure(page, { teamName, indentedRowAvatar: avatar })
+    // Only visible, in-flow siblings share the row's width with its name.
+    const names = await page.locator(teamName).evaluateAll(els =>
       els.map(el => {
         const p = el.parentElement
         const cs = getComputedStyle(p)
-        const budget = p.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) - 100
+        const siblings = [...p.children].filter(s => s !== el && s.getClientRects().length && getComputedStyle(s).position !== 'absolute')
+        const budget = p.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight)
+          - siblings.reduce((width, s) => width + s.getBoundingClientRect().width + parseFloat(cs.columnGap), 0)
         return { text: el.textContent, clientWidth: el.clientWidth, scrollWidth: el.scrollWidth, budget }
       }))
     console.log(`[${PREFIX}] ${shot} roster=${rosterWidth} team names`, JSON.stringify(names))

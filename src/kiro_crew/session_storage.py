@@ -86,11 +86,15 @@ from kiro_crew.session_storage_parts.batch_removal import (  # noqa: F401
     staged_targets,
 )
 from kiro_crew.session_storage_parts.crew_staging import (  # noqa: F401
+    _CREW_DISCARD_MARK,
     _CREW_HOLDS_FILE,
+    _crew_discard_approved,
+    _crew_discard_text,
     _crew_holds_path,
     _crew_logs_left_staged,
     _crew_staging,
     _discard_crew_staging,
+    _has_discard_mark,
     _has_staged_crew,
     _put_back_crew_logs,
     _read_crew_holds,
@@ -98,9 +102,11 @@ from kiro_crew.session_storage_parts.crew_staging import (  # noqa: F401
     _release_crew_holds,
     _release_restored_holds,
     _restore_crew_logs,
+    _retry_crew_discards,
     _return_crew_logs,
     _stage_crew_logs,
     _staged_crew_dirs,
+    _sweep_crew_staging,
     _sync_batch_or_warn,
     _unlisted_crew_staging,
 )

@@ -15,14 +15,28 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
+import time
 from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING, Literal
 
-from kiro_crew.dashboard.chat_utils import effective_session_key, slot_history_key
+from kiro_crew import history_line_writes
+from kiro_crew.dashboard.chat_utils import (
+    effective_session_key,
+    replacement_shares_transcript,
+    slot_history_key,
+)
 from kiro_crew.dashboard.state import _TRANSIENT_ROLES, row_mid
 from kiro_crew.execution_context import STRICTEST_MEMORY_MODE
-from kiro_crew.history import METADATA_LINE_CORRUPT, transcript_lock_stems
+from kiro_crew.history import (
+    METADATA_LINE_CORRUPT,
+    ROWS_ONLY_DEFERRED_META_KEYS,
+    _restore_mtime,
+    _safe_mtime,
+    transcript_lock_stems,
+)
+from kiro_crew.messaging.link import is_channel_session_key
 
 if TYPE_CHECKING:
     import asyncio
@@ -40,6 +54,11 @@ logger = logging.getLogger("kiro_crew.dashboard.chat_persistence")
 # event-loop mutations. A handful suffices — the only racing mutation is the
 # rare >10000-message trim; retries just re-read until the two reads agree.
 _FLUSH_SNAPSHOT_RETRIES = 4
+
+# How long a save that holds the transcript lock waits, over all its tries, for the event loop
+# to end the step it is in (``_loop_step_over``). Only a stalled loop reaches it, and it is
+# well below the time another writer waits for the lock (``history_locks``).
+_LOOP_STEP_WAIT_SECONDS = 5.0
 
 
 class HeaderUnconfirmed(OSError):
@@ -117,6 +136,54 @@ def append_window_rows(
         ):
             appended += 1
     return appended
+
+
+def add_unsaved_rows(
+    conv_log: ConversationLog, slot: _ChatSlot, history_key: str, line: dict, *, live_session: str
+) -> bool:
+    """Add the rows that no save of *slot* has written yet, and change nothing else.
+
+    For the last save of a turn whose chat was closed, when the file can hold more than the
+    slot knows: another slot went on in it (:func:`went_on_without`), or the chat could not be
+    copied again (:func:`snapshot_under_lock`). A full write would take back what was saved,
+    renamed or cut there since. ``False`` when *slot* is bound to another transcript by now,
+    so that its rows belong there. *line* is the first line of the file. The caller holds the
+    transcript lock.
+    """
+    held = slot.loaded_messages()  # before the mark: a trim in between offers a saved row again
+    if slot._disk_row_ids is None:  # no save yet: the window is the one read from the file
+        rows = held[slot._disk_window_len :]
+    else:
+        saved = set(slot._disk_row_ids)
+        rows = [row for row in held if _row_id(row) not in saved]
+    rows = drop_notes_authorized_elsewhere(slot, rows, live_session)
+    if slot_history_key(slot) != history_key:
+        return False
+    if rows:
+        path = conv_log._path(history_key)
+        # A channel or job that shares the file brings a closed tab back when the file is newer
+        # than the close, and the row of a turn that ended late is no sign of life there.
+        shared = slot.linked_session_key or is_channel_session_key(history_key)
+        kept_time = _safe_mtime(path) if line.get("closed") and shared else None
+        slot._disk_commits += 1
+        append_window_rows(conv_log, slot, history_key, rows, live_session=live_session)
+        _restore_mtime(path, kept_time)
+        slot._disk_window_len = saved_rows_still_held(slot, held)
+        slot._disk_row_ids = written_row_ids(held)
+    return True
+
+
+def _row_id(row: dict) -> tuple[str | None, str | None]:
+    """What tells *row* from every other one, also after its text changed.
+
+    The time as well: a row from an old file has no id, and a caller can give two rows one.
+    """
+    return row_mid(row), row.get("ts")
+
+
+def written_row_ids(window: list[dict]) -> list[tuple[str | None, str | None]]:
+    """:func:`_row_id` of each row of *window* that a save writes."""
+    return [_row_id(row) for row in window if row.get("role") not in _TRANSIENT_ROLES]
 
 
 def _same_transcript(observed_key: str, current_key: str) -> bool:
@@ -289,7 +356,36 @@ def _line_is_this_slots(slot: _ChatSlot, existing_meta: dict) -> bool:
     return bool(own_tab_id) and existing_meta.get("tab_id") == own_tab_id
 
 
-def _queue_snapshot_is_stale(slot: _ChatSlot, queue_write_basis: str) -> bool:
+def went_on_without(state: DashboardState, slot: _ChatSlot, path: Path) -> bool:
+    """Has the transcript of *slot*, whose chat was closed, gone on without it?
+
+    Its turn can end after the chat was opened again, and even closed again. While the chat
+    is open, the slot that has the name tells. Later the file at *path* does. The ``tab_id``
+    on its line is no proof: a chat that is opened from its file takes the id it finds there.
+    """
+    if state._slots.get(slot.key) is slot:
+        return False
+    return replacement_shares_transcript(state, slot.key, slot) or _changed_since_saved(slot, path)
+
+
+def _changed_since_saved(slot: _ChatSlot, path: Path) -> bool:
+    """Has anybody changed the rows, or a field that a chat owns, since *slot* saved to *path*?
+
+    A memory pass notes on the first line how far it has read. That alone is no such change:
+    the rows are the ones that the slot left there, and a save keeps the note.
+    """
+    if slot._disk_left is None or slot._disk_left[0] != str(path):
+        return False
+    _path, left, line = slot._disk_left
+    # Asked first: two edits of the line can leave a file that looks like the one before them.
+    now_there = history_line_writes.since(path, left)
+    if now_there is None:
+        return history_line_writes.file_identity(path) != left
+    was, is_now = json.loads(line), json.loads(now_there[1])
+    return any(was.get(key) != is_now.get(key) for key in ROWS_ONLY_DEFERRED_META_KEYS)
+
+
+def _queue_snapshot_is_stale(slot: _ChatSlot, queue_write_basis: int) -> bool:
     """Did another queue writer commit while this save held its snapshot?
 
     The transcript's file lock orders the queue writers' COMMITS, not their
@@ -301,25 +397,31 @@ def _queue_snapshot_is_stale(slot: _ChatSlot, queue_write_basis: str) -> bool:
     acknowledged prompt, which is the whole window the durable queue exists to
     close.
 
-    The signal is the slot's own committed-queue witness, not a comparison
-    against disk or against the live queue, because only the witness distinguishes
-    the two ways a save's snapshot stops describing the present:
+    The signal is the number of times the slot's committed queue value has changed
+    (``_queue_commits``), not a comparison against disk or against the live queue,
+    because only the commits distinguish the two ways a save's snapshot stops
+    describing the present:
 
     * the QUEUE MOVED — a prompt arrived, or the drain popped one and appended
       its row. Ordinary, and this save's pair was taken while it held; writing it
       is committing a consistent past state the next pass supersedes;
-    * another WRITER COMMITTED — the witness now names a value this save never
-      read, so the value it holds is older than what is already durable and
+    * another WRITER COMMITTED — the number has moved past *queue_write_basis*, so
+      the value this save holds is older than what is already durable and
       writing it would take an acknowledged prompt back off disk.
 
-    Only the second is a loss, so only the second refuses: nothing written, the
-    queue stays owed by the drift check, and the next pass re-decides against the
-    state that exists. ``_queue_persisted_sig`` is written under the routing
-    guard by every path that commits the key — the full save and the empty-window
-    metadata merge — which is what makes it the whole writer set rather than the
-    one this flag can see.
+    Only the second is a loss, so only the second counts. A full save that took
+    its copy itself takes it again under the lock and goes on
+    (:func:`snapshot_under_lock`). One whose copy may not be taken again is
+    refused: nothing written, the queue stays owed by the drift check, and the
+    next pass re-decides against the state that exists. The number and not the
+    value tells, because two commits can bring the value back: a message that
+    waited and has run leaves the queue as it was, and the file with its row.
+    ``_queue_persisted_sig`` is written under the routing guard by every path
+    that commits the key — the full save and the empty-window metadata merge —
+    which is what makes its count the whole writer set rather than the one this
+    flag can see.
     """
-    return slot._queue_persisted_sig != queue_write_basis
+    return slot._queue_commits != queue_write_basis
 
 
 def session_transcript_remains(state: DashboardState, slot: _ChatSlot) -> bool:
@@ -925,6 +1027,62 @@ def apply_committed_swap(window: list[dict], swap: AppliedSwap | None) -> list[d
         else next((i + 1 for i, row in enumerate(out) if row is swap.after), len(out))
     )
     return out[:at] + placed + out[at:]
+
+
+def _loop_step_over(state: DashboardState, give_up_at: float) -> bool:
+    """Wait until the step ends that the event loop is in now; ``False`` when it stalls.
+
+    At once on the loop's own thread, and when no loop serves the dashboard.
+    """
+    loop = state.serving_loop
+    if loop is None or loop is state._running_loop() or not loop.is_running():
+        return True
+    over = threading.Event()
+    try:
+        loop.call_soon_threadsafe(over.set)
+    except RuntimeError:  # closed since: it is in no step
+        return True
+    return over.wait(max(0.0, give_up_at - time.monotonic()))
+
+
+def snapshot_under_lock(
+    state: DashboardState, slot: _ChatSlot, live_session: str
+) -> tuple[list[dict], list[dict], int, int] | None:
+    """:func:`paired_window_snapshot` again, for a save that holds the transcript lock.
+
+    For a save whose first copy another save of *slot* overtook while it waited for
+    the lock. That save wrote a copy of the live slot, or a swap this copy gets as well
+    (:func:`apply_committed_swap`), and none commits while this one holds the lock, so a
+    copy taken now is at least as new as the file. Not for a caller's own *messages*,
+    which cannot be taken again, nor after an edit's rewrite, which is in the file before
+    the slot shows it. The event loop can bind the slot to another transcript while the
+    copy is taken, so whether the file is still the slot's is a question for afterwards.
+    ``None`` when no whole copy can be made: the slot is kept owed as there.
+
+    The file can hold a waiting message that the loop is handing to its turn. It leaves the
+    queue and gets its row in one step of the loop, and a copy made here in the middle of
+    that step has neither. So the queue is read, that step ends, and only a copy with the
+    same queue counts: a message that is not in it has its row by then, or was removed.
+    """
+    give_up_at = time.monotonic() + _LOOP_STEP_WAIT_SECONDS
+    for _ in range(_FLUSH_SNAPSHOT_RETRIES):
+        queue = slot.durable_queue_view()[0]
+        if not _loop_step_over(state, give_up_at):
+            break
+        # Captured before the copy, not re-read after it (see ``apply_committed_swap``).
+        applying = slot._window_swap_applying
+        taken = paired_window_snapshot(slot, None, None)
+        if taken is None:
+            return None
+        window, queue_snapshot, queue_candidates, disk_older = taken
+        if queue_snapshot == queue:
+            window = apply_committed_swap(
+                drop_notes_authorized_elsewhere(slot, window, live_session), applying
+            )
+            return window, queue_snapshot, queue_candidates, disk_older
+    logger.warning("Slot %s: no whole copy of the chat under its lock", slot.key)
+    _keep_owed_after_refusal(slot)
+    return None
 
 
 def read_line_for_save(

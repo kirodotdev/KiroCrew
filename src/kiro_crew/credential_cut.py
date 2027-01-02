@@ -9,8 +9,9 @@ The spans are those of :func:`~kiro_crew.security.redaction._credential_redactio
 the plan the gate's scan (``decisions.gate.scrub_reason``) reads. Both read a text as
 written only (``redaction_structured.readings.escapes_as_written``), so a key found here
 in a request's JSON form is one the gate reads there. The gate also reads
-vendor spellings that plan leaves (a bare ``sk-`` key), so no cut falls inside a run of
-printable ASCII without a space, which every such key is.
+vendor spellings that plan leaves (a scoped ``sk-ant-`` key whose body that row's own
+shape declines), so no cut falls inside a run of printable ASCII without a space, which
+every such key is.
 
 The owner can turn the credential pass off for what they read (``redaction_switch``). The
 gate reads in full all the same, since the decision model is not the owner, and so do these

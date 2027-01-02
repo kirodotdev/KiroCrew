@@ -110,6 +110,7 @@ from kiro_crew.computer_use.linux_driver_texts import (
     _named,
 )
 from kiro_crew.computer_use.types import (
+    OMITTED_MINIMIZED,
     OMITTED_NO_CAPTURE_ROUTE,
     PERMISSION_UNSUPPORTED,
     PLATFORM_LINUX,
@@ -711,7 +712,7 @@ class LinuxBackend(ComputerUseBackend):
         the caller decides whether to :meth:`_remember` the refs. The shared client is
         waited for at most *lock_wait* (:class:`AtspiBusy` past it).
         """
-        from kiro_crew.computer_use import snapshot_linux, x11_windows
+        from kiro_crew.computer_use import snapshot_linux, walk_stop, x11_windows
         from kiro_crew.computer_use.atspi_tree import (
             WALK_DEADLINE_SECS,
             extents_are_window_relative,
@@ -731,9 +732,13 @@ class LinuxBackend(ComputerUseBackend):
         frame_extents = None
         if extents_are_window_relative(walk.toolkit):
             frame_extents = x11_windows.gtk_frame_extents(sess.conn, win.xid)
-        return snapshot_linux.build_snapshot(
+        snap, refs = snapshot_linux.build_snapshot(
             app, win, walk, req, captured_at=self._clock(), frame_extents=frame_extents
         )
+        if not win.viewable or win.hidden:  # it has no pixels, and a browser shows no part of it
+            cut = snap.walk_stop and walk_stop.MINIMIZED
+            snap = replace(snap, walk_stop=cut, image_omitted=OMITTED_MINIMIZED)
+        return snap, refs
 
     def _frame_snapshot(self, app: AppRef, req: SnapshotRequest) -> DriverResult:
         """:meth:`snapshot` of a frame on route ``wa`` or ``wx``: its tree, and no pixels."""

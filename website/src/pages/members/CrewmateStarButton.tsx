@@ -1,9 +1,7 @@
 /**
- * The star on a crewmate row, drawn by both lists of the one roster: the full
- * roster's `MemberRow` (MembersPageRosterRows.tsx) and the switcher's option
- * (CrewmateSwitcher.tsx). The host owns the write (`toggleStar` in
- * MembersPageRoster.tsx: one optimistic flip, one pending lock, one failure
- * notice), so a star pressed in either list is the same star.
+ * The star on a crewmate row (`MemberRow`, MembersPageRosterRows.tsx). The host
+ * owns the write (`toggleStar` in MembersPageRoster.tsx: one optimistic flip,
+ * one pending lock, one failure notice).
  *
  * It is a SIBLING of the row's own button, never a child: a button inside a
  * button is invalid HTML and breaks keyboard activation. The host places it

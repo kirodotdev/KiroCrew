@@ -1219,11 +1219,42 @@ do the same, under `crew_api.bots.goals.read` and `crew_api.bots.reports.resolve
 reaches only the chats its own grant made (`crew_api_app_chats`): a slot whose owner is
 the grant's claim and whose key starts with `grant_chat_`, which no App Kit key and no
 `POST /v1/responses` key can. Every other chat id is `404 not_found` for it. Its handlers
-skip the machine-owner check for that credential only. No consent screen asks for
-`chats:write`, `local_authorization.SCOPES` and the installed scopes do not hold it, and
-`/oauth/authorize` refuses it, so no grant can hold it yet. Without it every app
+skip the machine-owner check for that credential only. Only an installed App's grant can
+hold `chats:write`: it is in the installed scopes and not in `local_authorization.SCOPES`,
+and `/oauth/authorize` refuses it. The install dialog shows it unticked, and an install
+approves it only when the owner ticked it there (`crew_api_grant.TICKED_ONLY_SCOPES`).
+The box is marked optional and every other listed scope required. An App that declares it
+without `bots:chat` is neither offered nor approved it (`crew_api_grant.NEEDS_SCOPE`): its
+chats open with a Bot that scope lets it run. The card's `grantsConsent` names each
+such scope it showed a box for under `crewApiBoxes`, ticked or not: an install approves
+one only where `crewApiBoxes` and `crewApi` both name it
+(`crew_api_grant.install_card_consent`), so a card from before the box, which lists every
+declared scope in `crewApi`, approves none. A registry install, or a fresh registration of
+a self-managed registry App, whose card showed the box and left it unticked records that
+choice (`crew_api_grant.install_card_declined`,
+`member-records/app-grants/<app>.declined.json`, `protected_app_declines.write_declined`,
+synced to disk before the install record, kept and put back by a failed uninstall):
+the app row then lists it under `crewApiGrant.declined`, not `staged`, so no "asks for
+new permissions" banner shows, and the app's page has a "Not given" card whose button
+approves it through the enable route while the App is on, the call the page's banner
+for waiting permissions makes (an `approval_held` answer shows above the page's cards,
+as the banner's does); that approval drops it from the record, which a failed approval
+puts back. The page's Permissions card
+lists the scopes it was given, in the same sentences. An update keeps a ticked scope,
+keeps an unticked one not given, and stages a scope the new version newly asks for; a
+declined scope is no widening, so it never holds back an automatic update
+(`crew_api_grant.still_declined`). Uninstall forgets the record. An install with no box
+shown (CLI, a local path, registration) leaves it staged on the app's page. The enable
+or update dialog of an installed App, from any page, marks it not given, on its
+row, when the App row's approvals say so; while they cannot be read
+(`unknown`) it lists nothing as not given. The install dialog's box cannot change while
+its confirm is on its way. The terminal install, through the gateway or from files,
+lists it apart as not given (`permissions.not_given_lines`). Without it every app
 credential gets `403 owner_only` on these routes, the answer the spec gives
-(`crew_api_scopes.refusal_for`).
+(`crew_api_scopes.refusal_for`). The owner's slot list names the
+App on each such chat (`app_label`, `crew_api_app_chat_labels`): the grant's
+`client_name`, read off the loop and read again once a minute old, so a rename or a
+revocation shows on the next list after that, and none for a grant that no longer works.
 For such an app: a create takes `{"bot", "title"}` and nothing else, the Bot one the grant
 may run now (else `404 model_not_found`), files the chat in one folder the grant owns, and
 is `422` while Shared Crew is on. The chat's turns, the ones the owner types there
@@ -1261,9 +1292,12 @@ approved for the app. A steer that was taken, or may have been (a write that sta
 raised after the text left, or was cancelled), clears the starter and records `joined_at`;
 in an app's turn it first ends the reply's open segment. Every row the turn writes from then
 on carries `afterSteer`, where the app's items end. A call of the app's part whose output
-lands from then on carries `outputAfterSteer` (`chat_turn.tool_results`): the app's items
-keep the call and leave out that output, so an answer the owner gives to a question of the
-turn after the steer is not the app's. When an app's turn passes its stream
+lands from then on or while a steer is sent, or that was open or opened while a steer was
+sent, carries `outputAfterSteer`, written in the same update as the output
+(`chat_turn.tool_results`, `crew_api_app_chats.past_app_part`): the app's items keep the
+call and leave out that output, and the app's stream gives the call's end without it.
+An answer the owner gives to a question of the turn while a steer is sent or after it is
+not the app's, even when that steer is then refused. When an app's turn passes its stream
 record's bound before any steer, the app's stream ends `incomplete` and its items end at the
 same point, with the part that passed the bound and no mark of their own. The reply up to
 there is cut into a row of its own, and every row after it carries `afterSteer`, so the app
@@ -1793,9 +1827,12 @@ paused and revoked as an entry grant is. What differs:
    tool servers, each tool of `remote_turn.LEAVES_WORK` that `ENDS_WITH_THE_BOT` does not
    name. Once the credential is revoked, paused or over, also while the gateway was down, each
    of those Bots is paused once, as by its profile's Pause. Turns that wait for the person,
-   background jobs and every sub-agent are stopped until none is left. Then the
-   record and the limit go; until then a resume is refused (503 `still_stopping`), since what
-   still runs would go on. The owner resumes the Bot on its profile or
+   background jobs and every sub-agent are stopped until none is left, and the patrol that the
+   gateway itself armed for work given out (`default_patrol`) is removed. Then the
+   limit goes, and the record stays (`over`) until the whole pause is lifted: it names what the
+   owner typed and still waits, and what was dropped since and no notice says yet. Before that
+   a resume is refused (503 `still_stopping`), since
+   what still runs would go on. The owner resumes the Bot on its profile or
    with `kirocrew grants resume-bot`; neither a resume nor a renewal of the credential does.
    **Only what the owner typed outlives the end.** `remote_ended.drop_rest` takes every other
    waiting message of the Bot and its workers away, with the unread reports and clicks, and
@@ -1807,16 +1844,30 @@ paused and revoked as an entry grant is. What differs:
    program stays: the gateway keeps it under its sender's name and asks again before it runs
    whether that sender may wake the Bot. A wake with a name of neither kind goes. One row in
    the Bot's thread (`meta.dropped`) says how many pieces of work went. It is a `card` row:
-   the Bot's own chat draws those and no `notice` row. The chats are on disk without them
+   the Bot's own chat draws those and no `notice` row. Counted too: what waits in a webhook's
+   inbox, a turn that waits for its usage limit, one that the dispatch gate stops
+   (`turn_voided`), and those that a gateway stop cuts meanwhile (`count_cut`). The bell says it
+   while the Bot's chat is closed, under a key of its own for each notice
+   (`dropped-work:<end>:<count>`), and a piece leaves the record only once the chat's file or the
+   bell's holds the notice. The count is what the gateway could read: a turn whose chat
+   cannot be read is stopped and not counted. An inbox that is not open holds the end and the
+   resume; what an inbox kept is dropped while its setting is off too, and a message whose row
+   the chat's file holds ran and is not dropped. After a pause file that could not be
+   understood (`crew_pause.lost`) each such Bot is paused again, and until then nothing of it
+   starts; the file says so (`damaged`) until the last one is, over a restart too. The chats
+   are on disk without what went
    before the record goes, and the resume drops once more what came in since, before it
-   lifts the pause. The Continue of one worker does the same for that worker. A resume that a
+   lifts the pause. What came in until the pause is off the disk goes too: the inboxes of the
+   chats that are let go hand nothing in before they were read once more after it
+   (`remote_ended.to_reread`). The Continue of one worker does the same for that worker. A
+   resume or Continue whose request is cut before the stopped turns go on leaves them owed. A resume that a
    restart cuts leaves those stopped turns named in the pause file (`cards_wait`), so the next
    press still sends no card from before the restart that the owner did not choose. While an
    end is applied, or a worker of any chat the Bot had still runs or will start a turn by
    itself, the kept store of a deleted Bot, and with it its chat, is not handed to a new one
    (409); the hand-over later deletes the old pause, so the new Bot is not born paused.
    Pinned by `test_remote_woken.py`, `test_remote_end_stages.py`, `test_remote_ended.py`,
-   `test_remote_release.py` and `test_member_memory_adopt.py`.
+   `test_remote_end_counts.py`, `test_remote_release.py` and `test_member_memory_adopt.py`.
 
 Three limits the owner accepts by making one. `responses:write` alone reaches every tool the
 owner approved in advance, a Bot's Trust included, which can include reading files and opening

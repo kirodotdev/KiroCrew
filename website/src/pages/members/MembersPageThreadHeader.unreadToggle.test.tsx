@@ -22,16 +22,16 @@ type Opts = {
 function mount({ headerInBar = true, rosterDrawerAvailable = true, rosterDrawerOpen = false, unread = [], members = [ACTIVE, OTHER] }: Opts = {}) {
   const topbarSlot = headerInBar ? document.body.appendChild(document.createElement('div')) : null
   const props = {
-    layout: { rosterPinned: false, switcherSlotRef: createRef(), setRosterPin: noop, panelVisible: false, showOpener: true },
+    layout: { rosterPinned: false, pinMoves: false, roster: { width: 264 }, rosterFloat: { floating: false, chipRef: createRef(), chipProps: {}, close: noop, openHeld: noop }, setRosterPin: noop, panelVisible: false, showOpener: true },
     profileCard: {
       pillFaceRef: createRef(), openProfile: noop, requestCloseProfile: noop, togglePanel: noop,
       schedGuardRef: { current: () => Promise.resolve(true) }, schedAtStakeRef: { current: () => false },
     },
     drawers: { rosterDrawerOpen, openRosterDrawer: noop, rosterDrawerAvailable },
-    rosterView: { isRunning: () => false, orderedMembers: members, toggleStar: noop, starPending: new Set() },
+    rosterView: { isRunning: () => false, orderedMembers: members, },
     thread: { activeSlot: ACTIVE.slot_key, confirmedSlot: ACTIVE.slot_key, entranceFaceHidden: false },
     threadView: {
-      threadHeaderRef: createRef(), setSwitcherOpenRequest: noop, switcherOpenRequest: 0, topbarSlot,
+      threadHeaderRef: createRef(), topbarSlot,
       headerInBar, pillActivity: { kind: 'idle', label: '' },
     },
     rosterSignals: {
@@ -42,7 +42,7 @@ function mount({ headerInBar = true, rosterDrawerAvailable = true, rosterDrawerO
     profileFlight: { faceFlight: null },
     navigation: { openMember: noop },
     navigate: noop, location: { state: null }, setSearchParams: noop,
-    profile: null, openQuick: noop, createHeld: null, active: ACTIVE,
+    profile: null, active: ACTIVE,
   }
   return renderWithProviders(<MembersPageThreadHeader {...(props as never)} />, { store: createTestStore() })
 }

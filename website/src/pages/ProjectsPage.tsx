@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef, type ReactNode } from 'react'
 import { useReducedMotion } from '../hooks/useReducedMotion'
-import { Hourglass, ClipboardList, ClipboardCheck, RefreshCw, CheckCircle, XCircle, Square, Sparkles, FileText, Settings, X, MessageSquare, Pencil, Clock, Pause, Play, RotateCcw, Plus, PanelLeftOpen, Zap } from 'lucide-react'
+import { Hourglass, ClipboardList, ClipboardCheck, RefreshCw, CheckCircle, XCircle, Square, Sparkles, FileText, Settings, X, MessageSquare, Pencil, Clock, Pause, Play, RotateCcw, Plus, PanelLeftOpen, Zap, Workflow } from 'lucide-react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useAppSelector, useAppDispatch } from '../store'
 import { openCreatedSlot } from '../store/chatSlice'
@@ -24,14 +24,19 @@ import { Trans } from 'react-i18next'
 import { useImeGuard } from '../hooks/useImeGuard'
 import ErrorNotice from '../components/ErrorNotice'
 import { useConfirm } from '../components/ConfirmDialog'
-import { useGuardedLeave, useMayLeaveForNavigation } from '../components/NavigationLeaveGuard'
+import { useGuardedLeave, useMayLeaveForNavigation, useNavigationStakeNow } from '../components/NavigationLeaveGuard'
 import StatusNotice from '../components/StatusNotice'
 import { RadioChipGroup, radioChip } from '../components/RadioChipGroup'
 import { pollWhileVisible } from '../lib/pollWhileVisible'
-import KasTaskRunnerSection from '../components/workflows/kas/KasTaskRunnerSection'
+import { KasTaskRunnerWorkflowsTab, useKasTaskRunnerWorkflows } from '../components/workflows/kas/KasTaskRunnerSection'
+import { KasAllRunsRailRow, KasTaskRunnerRailRow } from '../components/workflows/kas/KasTaskRunnerRuns'
+import { runRecency } from '../components/workflows/kas/kasModel'
+import type { KasRunRow } from '../api/client'
 import { safeGetSessionItem, safeRemoveSessionItem, safeSetSessionItem } from '../utils/safeStorage'
 import { smartNotificationOn } from '../utils/smartNotification'
-type Mode = 'compose' | 'spec' | 'yaml'
+/** The compose area's tab: the Task Runner's three ways to state a task, and
+ *  Kiro Agent's workflows, which exist only while Kiro Agent owns workflows. */
+type Mode = 'compose' | 'spec' | 'yaml' | 'workflows'
 
 /** Human text for a caught failure: the `ApiError` / `Error` message, else the value itself. */
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e))
@@ -64,9 +69,9 @@ function TextInputPanel({ text, setText, rows, placeholder, accept, onUpload, on
         <Btn onClick={onPlan} disabled={!text.trim() || disabled}>{disabled ? <Hourglass className="lucide-inline" /> : <ClipboardList className="lucide-inline" />} {i18nT('pages.projectsPage.plan')}</Btn>
       </div>
       {isPlanning && <PlanningBanner onCancel={onCancel} />}
-      {/* No hand-off: the `workspaceDir` override field above this panel is
-          unsaved local state (the `text` draft itself is mirrored to
-          sessionStorage by the parent, so it is not what the hand-off would
+      {/* No hand-off: the agent picked above this panel is unsaved local state
+          (the `text` draft and the workspace folder are mirrored to
+          sessionStorage by the parent, so they are not what the hand-off would
           lose). */}
       <ErrorNotice message={planError} className="mt-2" testId="projects-plan-error" />
     </div>
@@ -90,6 +95,16 @@ export function runStatusLabel(run: Pick<ProjectRun, 'running' | 'status'>): str
   }
 }
 
+/** The refined spec to show for the gateway's `text`: the person's edits of that very
+ *  text when they made any (`editRefined`), else the text. */
+function editedSpec(text: string): string {
+  try {
+    const kept: unknown = JSON.parse(safeGetSessionItem('tr-refined-edit') || 'null')
+    if (Array.isArray(kept) && kept[0] === text && typeof kept[1] === 'string') return kept[1]
+  } catch { /* unreadable: no edits */ }
+  return text
+}
+
 export default function ProjectsPage() {
   const ime = useImeGuard()
   const refreshTrigger = useAppSelector(s => s.dashboard.refreshTrigger)
@@ -103,6 +118,10 @@ export default function ProjectsPage() {
   const selectedRunIdRef = useRef<string | null>(null)
   useEffect(() => { selectedRunIdRef.current = selectedRun?.task_id ?? null }, [selectedRun?.task_id])
   const [mode, setMode] = useState<Mode>(() => (safeGetSessionItem('tr-mode') as Mode) || 'compose')
+  const workflows = useKasTaskRunnerWorkflows()
+  // The tab drawn: a remembered Workflows tab reads as Compose while Kiro
+  // Agent does not own workflows, and comes back once it does, so `mode` keeps it.
+  const tab: Mode = mode === 'workflows' && !workflows.enabled ? 'compose' : mode
   const [userInput, setUserInput] = useState(() => safeGetSessionItem('tr-input') || '')
   const [specText, setSpecText] = useState(() => safeGetSessionItem('tr-spec') || '')
   const [yamlText, setYamlText] = useState(() => safeGetSessionItem('tr-yaml') || '')
@@ -132,7 +151,7 @@ export default function ProjectsPage() {
   // override" so the backend keeps its per-run isolated scratch dir (and
   // Execute/Resume can never silently re-target an existing plan). The backend
   // default is shown as a placeholder only (defaultWorkspaceDir), never as a value.
-  const [workspaceDir, setWorkspaceDir] = useState('')
+  const [workspaceDir, setWorkspaceDir] = useState(() => safeGetSessionItem('tr-workspace') || '')
   const [defaultWorkspaceDir, setDefaultWorkspaceDir] = useState('')
   const [isPlanning, setIsPlanning] = useState(() => safeGetSessionItem('tr-planning') === '1')
   const [planError, setPlanError] = useState('')
@@ -219,6 +238,7 @@ export default function ProjectsPage() {
   const guardedLeave = useGuardedLeave()
   // Asked again after a Chat request resolves: edits typed while it ran are at stake too.
   const mayLeave = useMayLeaveForNavigation()
+  const stakeNow = useNavigationStakeNow()
   // The one way another run is opened, by hand or by a link; answers whether it was.
   const selectRun = useCallback(async (next: ProjectRun | null, step: StepToAnswer | null = null) => {
     if (detailDirtyRef.current && next?.task_id !== selectedRun?.task_id && !(await confirm({
@@ -241,16 +261,28 @@ export default function ProjectsPage() {
   }
   const selectRunRef = useRef(selectRun)
   selectRunRef.current = selectRun
+  const runShownRef = useRef(false)
+  runShownRef.current = !!selectedRun
   // A run that opens with no press on it: one a link leads to, or a plan that is ready.
   // Smart notification's bell opens a step to type in while a plan is made or a link
   // loads, so with it on this asks before it drops what was typed; not awaited, so the
-  // caller goes on meanwhile. A run the person did not go to is not started later.
+  // caller goes on meanwhile. A run the person did not go to is not started later. With
+  // no run open, text typed into the Workflows tab's form is asked about first, as
+  // `pickRun` does.
   const openRun = useCallback((run: ProjectRun, step: StepToAnswer | null = null) => {
-    if (!smartNotificationOn()) { setSelectedRun(run); return }
-    void selectRunRef.current(run, step).then(opened => {
-      if (!opened && autoRunRef.current === run.task_id) autoRunRef.current = null
-    })
-  }, [])
+    // After the person left, the guard below speaks for the page they are on now.
+    if (!mountedRef.current) return
+    const autoRun = autoRunRef.current === run.task_id
+    const open = () => {
+      if (autoRun) autoRunRef.current = run.task_id
+      if (!smartNotificationOn()) { setSelectedRun(run); return }
+      void selectRunRef.current(run, step).then(opened => {
+        if (!opened && autoRunRef.current === run.task_id) autoRunRef.current = null
+      })
+    }
+    if (runShownRef.current || mayLeave(open)) open()
+    else if (autoRun) autoRunRef.current = null
+  }, [mayLeave])
   // The page of a discarded or cancelled run closes; with Smart notification on, not the
   // one the bell opened while the request was on its way.
   const closeRun = (id: string) => setSelectedRun(open => (open?.task_id === id || !smartNotificationOn() ? null : open))
@@ -322,6 +354,34 @@ export default function ProjectsPage() {
     return pollWhileVisible(load, 3000)
   }, [load, refreshTrigger])
 
+  // Starts the planned run `id` as the person asked when they pressed Run.
+  const startPlan = useCallback((id: string) => {
+    autoRunRef.current = null
+    // Read + clear the intent. Consume ONLY if the stored task_id matches the
+    // run we're about to execute — a URL trigger for a different task cannot
+    // inherit trust granted for the aborted originating run. Cleared before
+    // read to keep the "consumed exactly once" invariant regardless of match.
+    const pending = pendingAutoApproveRef.current
+    pendingAutoApproveRef.current = null
+    const composeAutoApproveIntent = pending?.taskId === id
+      ? pending.autoApprove
+      : false
+    // Workspace is fixed at plan time (planTask baked it into work_dir), so
+    // execute never re-sends it.
+    void runAction(() => api.executePlan(id, agent, composeAutoApproveIntent), load, id)
+  }, [agent, load, runAction])
+  // A plan that is ready opens by itself, except over text typed into the Workflows
+  // tab's form while it was made. That form stays, and the plan waits in the rail, which
+  // a notice says; one the person pressed Run for starts there instead.
+  const showPlan = (run: ProjectRun) => {
+    if (!mountedRef.current) return
+    if (runShownRef.current || !stakeNow()) openRun(run)
+    else if (autoRunRef.current === run.task_id) startPlan(run.task_id)
+    else setStatusNotice({ message: i18nT('pages.projectsPage.plan_ready', { name: run.name || run.spec_name || run.task_id }), tone: 'info', runId: null })
+  }
+  const showPlanRef = useRef(showPlan)
+  showPlanRef.current = showPlan
+
   // Recovery: poll for planned run if isPlanning was restored from sessionStorage
   useEffect(() => {
     if (!isPlanning || activePlanRef.current) return
@@ -335,7 +395,7 @@ export default function ProjectsPage() {
           if (!mountedRef.current || cancelled) return
           setData(d)
           const found = d.runs?.findLast((r: ProjectRun) => r.status === 'planned')
-          if (found) { openRun(found); setIsPlanning(false); safeRemoveSessionItem('tr-planning'); return }
+          if (found) { showPlanRef.current(found); setIsPlanning(false); safeRemoveSessionItem('tr-planning'); return }
           const latest = d.runs?.[d.runs.length - 1]
           if (latest?.status === 'failed' && latest.error) { setPlanError(latest.error); setIsPlanning(false); safeRemoveSessionItem('tr-planning'); return }
         } catch { /* retry */ }
@@ -344,7 +404,7 @@ export default function ProjectsPage() {
     }
     poll()
     return () => { cancelled = true }
-  }, [isPlanning, openRun])
+  }, [isPlanning])
 
   // Handle ?applied=TASK_ID from "Use as Plan" in chat, and with &step=N from the
   // bell: the step a paused run waits on, opened at its editor.
@@ -376,20 +436,8 @@ export default function ProjectsPage() {
   useEffect(() => {
     const id = autoRunRef.current
     if (!id || !selectedRun || selectedRun.task_id !== id || selectedRun.status !== 'planned') return
-    autoRunRef.current = null
-    // Read + clear the intent. Consume ONLY if the stored task_id matches the
-    // run we're about to execute — a URL trigger for a different task cannot
-    // inherit trust granted for the aborted originating run. Cleared before
-    // read to keep the "consumed exactly once" invariant regardless of match.
-    const pending = pendingAutoApproveRef.current
-    pendingAutoApproveRef.current = null
-    const composeAutoApproveIntent = pending?.taskId === selectedRun.task_id
-      ? pending.autoApprove
-      : false
-    // Workspace is fixed at plan time (planTask baked it into work_dir), so
-    // execute never re-sends it.
-    void runAction(() => api.executePlan(selectedRun.task_id, agent, composeAutoApproveIntent), load)
-  }, [selectedRun, agent, load, runAction])
+    startPlan(id)
+  }, [selectedRun, startPlan])
   // Sync the per-run auto-approve toggle from the selected run (default false).
   // Reflect only a LIVE trust grant (not stale persisted intent), so resuming a
   // paused/planned run — whose grant was torn down — shows unchecked and requires an
@@ -398,6 +446,7 @@ export default function ProjectsPage() {
   useEffect(() => { safeSetSessionItem('tr-input', userInput) }, [userInput])
   useEffect(() => { safeSetSessionItem('tr-spec', specText) }, [specText])
   useEffect(() => { safeSetSessionItem('tr-yaml', yamlText) }, [yamlText])
+  useEffect(() => { safeSetSessionItem('tr-workspace', workspaceDir) }, [workspaceDir])
 
   const doPlan = async (
     input: string,
@@ -427,7 +476,7 @@ export default function ProjectsPage() {
         const d = await api.taskRunnerStatus()
         setData(d)
         const planned = d.runs?.find((run: ProjectRun) => run.task_id === r.task_id)
-        if (planned) openRun(planned)
+        if (planned) showPlanRef.current(planned)
       } else setPlanError(r.error || i18nT('pages.projectsPage.failed_to_generate_plan'))
     } catch (e) { setPlanError(e instanceof Error ? e.message : i18nT('pages.projectsPage.planning_request_failed'))
     } finally { safeRemoveSessionItem('tr-planning'); activePlanRef.current = false; if (mountedRef.current) setIsPlanning(false) }
@@ -497,13 +546,24 @@ export default function ProjectsPage() {
     e.target.value = ''
   }
 
+  // The gateway holds the spec it refined, never what the person made of it, and the
+  // page can close under them (a workflow launch opens its chat). So the edits are kept
+  // with the text they were made to, and a later refine's text starts clean.
+  // The spec stays open while the gateway has one, also when the person has just
+  // emptied its box to write it again.
+  const [refinedFrom, setRefinedFrom] = useState('')
+  const editRefined = (text: string) => {
+    setRefined(text)
+    safeSetSessionItem('tr-refined-edit', JSON.stringify([refinedFrom, text]))
+  }
   const pollingRef = useRef(false)
   const pollRefine = useCallback(async () => {
     if (pollingRef.current) return
     pollingRef.current = true
     try {
       const r = await api.refineStatus()
-      setRefined(r.text || ''); setRefineStatus(r.status || 'idle'); setRefineError(r.error || '')
+      setRefinedFrom(r.text || '')
+      setRefined(editedSpec(r.text || '')); setRefineStatus(r.status || 'idle'); setRefineError(r.error || '')
       if (r.input && !userInput) setUserInput(r.input)
     } catch (e) { setRefineStatus('idle'); setRefineError(errText(e)) }
     finally { pollingRef.current = false }
@@ -514,7 +574,7 @@ export default function ProjectsPage() {
 
   const refine = async () => {
     if (!userInput.trim() || refineStatus === 'running') return
-    setRefineStatus('running'); setRefined(''); setRefineError('')
+    setRefineStatus('running'); setRefined(''); setRefinedFrom(''); setRefineError('')
     // Progress arrives through `pollRefine`; only the kick-off can fail HERE, and
     // a failed kick-off must drop `running`, or the row shows "Refining…" forever.
     try {
@@ -532,10 +592,50 @@ export default function ProjectsPage() {
   // so sort on `started_at`; the stable sort over the reversed array keeps the
   // later row first when two stamps are equal (an unstarted plan reads 0).
   const listedRuns = [...runs].reverse().sort((a, b) => (b.started_at || 0) - (a.started_at || 0))
+  // The picked project's workflow runs join the list, so a workflow run counts
+  // as a run here: each by when it last changed, newest first among the Task
+  // Runner's own. The sort is stable, so the Task Runner's order holds among
+  // its own runs; a row with no time sits at the bottom.
+  const railItems: ({ kind: 'task'; at: number; run: ProjectRun } | { kind: 'workflow'; at: number; row: KasRunRow })[] = [
+    ...listedRuns.map(run => ({ kind: 'task' as const, at: (run.started_at || 0) * 1000, run })),
+    ...(workflows.enabled ? workflows.railRuns : []).map(row => ({ kind: 'workflow' as const, at: Date.parse(runRecency(row)) || 0, row })),
+  ].sort((a, b) => b.at - a.at)
+  // Another tab unmounts the Workflows tab, whose launch form asks first.
+  const pickMode = (next: Mode) => {
+    if (tab === 'workflows' && next !== 'workflows') guardedLeave(() => setMode(next))
+    else setMode(next)
+  }
+  // The rail's last row opens the Workflows tab on the whole list, no card
+  // selected, from any tab and from the tab itself; a workflow row opens it on
+  // that run's card, selected and scrolled into view. An open run with unsaved
+  // edits asks first.
+  const openWorkflowsTab = async (then: () => void) => {
+    if (!(await selectRun(null))) return
+    setMode('workflows')
+    then()
+  }
+  const openAllWorkflowRuns = () => { void openWorkflowsTab(workflows.listAll) }
+  const openWorkflowCard = (workflowId: string) => { void openWorkflowsTab(() => workflows.reveal(workflowId)) }
+  // New Task opens a task form: from the Workflows tab, which has none, that is Compose.
+  const newTask = async () => {
+    if (await selectRun(null) && tab === 'workflows') pickMode('compose')
+  }
 
   const projectList = (
     <div className="flex flex-col gap-1.5">
-      {listedRuns.map(r => {
+      {railItems.map(item => {
+        if (item.kind === 'workflow') {
+          const { row } = item
+          return (
+            <KasTaskRunnerRailRow
+              key={`workflow:${row.workflowId}`}
+              row={row}
+              active={!selectedRun && tab === 'workflows' && workflows.selected === row.workflowId}
+              onSelect={() => openWorkflowCard(row.workflowId)}
+            />
+          )
+        }
+        const r = item.run
         const name = r.name || r.spec_name || r.task_id
         const icon: ReactNode = r.running ? <RefreshCw className="lucide-inline" /> : r.status === 'completed' ? <CheckCircle className="lucide-inline" /> : r.status === 'failed' ? <XCircle className="lucide-inline" /> : r.status === 'cancelled' ? <Square className="lucide-inline" /> : r.status === 'planned' ? <ClipboardList className="lucide-inline" /> : <Square className="lucide-inline" />
         const pct = r.tasks > 0 ? Math.round((r.completed / r.tasks) * 100) : 0
@@ -609,7 +709,7 @@ export default function ProjectsPage() {
       'text-[13px] font-semibold transition-all cursor-pointer',
       'sm:flex-1 sm:justify-center sm:min-h-0 sm:py-1.5 sm:text-center sm:border-transparent',
       on
-        ? 'border-accent bg-accent-subtle text-accent sm:bg-accent sm:text-accent-fg sm:shadow-sm'
+        ? 'border-accent bg-accent-subtle text-accent sm:bg-accent sm:shadow-sm'
         : 'border-border text-muted hover:text-text hover:bg-bg-elevated',
       anyPlanning ? 'opacity-50 cursor-not-allowed' : '',
     ].join(' ')
@@ -625,16 +725,30 @@ export default function ProjectsPage() {
     </span>
   )
 
+  const modeTabs: { key: Mode; icon: ReactNode; label: string; testId?: string }[] = [
+    { key: 'compose', icon: <Sparkles className="lucide-inline" />, label: i18nT('pages.projectsPage.compose') },
+    { key: 'spec', icon: <FileText className="lucide-inline" />, label: i18nT('pages.projectsPage.from_spec') },
+    { key: 'yaml', icon: <Settings className="lucide-inline" />, label: i18nT('pages.projectsPage.from_yaml') },
+    ...(workflows.enabled ? [{ key: 'workflows' as const, icon: <Workflow className="lucide-inline" />, label: i18nT('apps.workflows.kas.task_runner_title'), testId: 'task-runner-workflows-tab' }] : []),
+  ]
+
   const composePanel = (
     <div className="px-4 md:px-6 py-4">
       <RadioChipGroup className="flex flex-col sm:flex-row items-stretch gap-1.5 sm:gap-1 mb-4 pl-rail-offset-0 pr-rail-offset-0" ariaLabel={i18nT('pages.projectsPage.plan_mode_label')}>
-        <button type="button" onClick={() => setMode('compose')} disabled={anyPlanning} {...radioChip(mode === 'compose')} className={modeRowClass(mode === 'compose')}><ModeDot on={mode === 'compose'} /><Sparkles className="lucide-inline" /> {i18nT('pages.projectsPage.compose')}</button>
-        <button type="button" onClick={() => setMode('spec')} disabled={anyPlanning} {...radioChip(mode === 'spec')} className={modeRowClass(mode === 'spec')}><ModeDot on={mode === 'spec'} /><FileText className="lucide-inline" /> {i18nT('pages.projectsPage.from_spec')}</button>
-        <button type="button" onClick={() => setMode('yaml')} disabled={anyPlanning} {...radioChip(mode === 'yaml')} className={modeRowClass(mode === 'yaml')}><ModeDot on={mode === 'yaml'} /><Settings className="lucide-inline" /> {i18nT('pages.projectsPage.from_yaml')}</button>
+        {/* While a plan is generated the chips keep the person on the tab that
+            shows its banner and Cancel. A pick in the run rail can open the
+            Workflows tab meanwhile, which has neither, so the way back from it
+            stays open. The open tab's text colour is important, because Kiro Dark
+            brightens `.text-accent` with a rule that outranks a utility. */}
+        {modeTabs.map(({ key, icon, label, testId }) => (
+          <button key={key} type="button" onClick={() => pickMode(key)} disabled={anyPlanning && (key === 'workflows' || tab !== 'workflows')} {...radioChip(tab === key)} className={`${modeRowClass(tab === key)} ${tab === key ? 'sm:!text-accent-fg' : ''}`} data-testid={testId}><ModeDot on={tab === key} />{icon} {label}</button>
+        ))}
       </RadioChipGroup>
       {/* Wraps at phone width: two labelled controls on one line push the
-          workspace field off the right edge otherwise. */}
-      <div className="flex flex-wrap gap-2 items-center mb-3">
+          workspace field off the right edge otherwise. A workflow takes its
+          folder from its Project field and its agents from its recipe, so the
+          Workflows tab has no such row. */}
+      {tab !== 'workflows' && <div className="flex flex-wrap gap-2 items-center mb-3">
         <span className="text-[13px] text-muted font-medium">{i18nT('pages.projectsPage.agent')}</span>
         <AgentSelector agents={agents} defaultAgent={defaultAgentName} value={agent} onChange={(name) => setAgent(name)} rosterFailure={rosterFailure} />
         <span className="text-[13px] text-muted font-medium ml-2">{i18nT('pages.projectsPage.workspace')}</span>
@@ -654,8 +768,8 @@ export default function ProjectsPage() {
           // long path stays readable.
           className={`min-w-[200px] flex-1 px-2.5 py-1.5 text-[13px] font-mono ${anyPlanning ? 'opacity-50 cursor-not-allowed' : ''}`}
         />
-      </div>
-      {mode === 'compose' ? (
+      </div>}
+      {tab === 'compose' ? (
         <div className="space-y-3">
           <textarea aria-label={i18nT('pages.projectsPage.describe_your_task')} className="w-full bg-bg-elevated border border-border rounded-md px-3 py-2.5 text-text text-sm font-body outline-hidden transition-colors focus-ring resize-y min-h-[80px]" rows={3} placeholder={i18nT('pages.projectsPage.describe_your_task_2')} value={userInput} onChange={e => setUserInput(e.target.value)} disabled={isRefining || anyPlanning} />
           <div className="flex flex-col sm:flex-row gap-2 sm:items-center">
@@ -675,39 +789,42 @@ export default function ProjectsPage() {
             </>}
           </div>
           {isPlanning && <PlanningBanner onCancel={cancelPlan} />}
-          {/* No hand-off: the `workspaceDir` override field and any edits to the
-              `refined` textarea are unsaved local state (`userInput` is mirrored
-              to sessionStorage, so it is not what the hand-off would lose). */}
+          {/* No hand-off: the picked agent and the auto-approve box are unsaved
+              local state (the text, the refined spec's edits and the workspace
+              folder are mirrored to sessionStorage, so they are not what the
+              hand-off would lose). */}
           <ErrorNotice message={planError} className="mt-2" testId="projects-plan-error" />
           {/* Rendered outside the refined-spec block below so a refine that
               failed to START (kick-off rejected, status poll down) is reported
               too — those leave `refined` empty, and the old in-block row never
               mounted for them. */}
-          {/* No hand-off: the `refined` textarea edits and the `workspaceDir`
-              override are unsaved local state. */}
+          {/* No hand-off: the picked agent and the auto-approve box are unsaved
+              local state. */}
           <ErrorNotice variant="inline" title={i18nT('pages.projectsPage.error')} message={refineError} className="mt-1" testId="projects-refine-error" />
-          {(refined || isRefining) && (
+          {(refinedFrom || isRefining) && (
             <div>
-              <textarea aria-label={i18nT('pages.projectsPage.refined_spec')} className="w-full bg-bg-elevated border border-border rounded-md px-3 py-2.5 text-text text-sm font-mono outline-hidden transition-colors focus-ring resize-y min-h-[120px]" rows={8} value={refined} onChange={e => setRefined(e.target.value)} readOnly={isRefining} />
-              {!isRefining && refined && (
+              <textarea aria-label={i18nT('pages.projectsPage.refined_spec')} className="w-full bg-bg-elevated border border-border rounded-md px-3 py-2.5 text-text text-sm font-mono outline-hidden transition-colors focus-ring resize-y min-h-[120px]" rows={8} value={refined} onChange={e => editRefined(e.target.value)} readOnly={isRefining} />
+              {!isRefining && (
                 <div className="flex flex-col sm:flex-row gap-2 mt-2">
-                  <button className={`btn-sweep bg-accent text-accent-fg border-none rounded-lg inline-flex flex-wrap items-center justify-center gap-x-1.5 px-4 py-1.5 min-h-9 text-sm font-semibold cursor-pointer hover:bg-accent-hover transition-all font-body ${anyPlanning ? 'opacity-50 cursor-not-allowed' : ''}`} onClick={() => generatePlan(refined, 'spec')} disabled={anyPlanning}><ClipboardList className="lucide-inline" /> {i18nT('pages.projectsPage.plan_from_spec')}</button>
-                  <button className={`inline-flex flex-wrap items-center justify-center gap-x-1.5 px-4 py-1.5 min-h-9 rounded-lg border-none bg-ok text-ok-fg text-sm font-semibold cursor-pointer font-body hover:brightness-110 transition-all ${anyPlanning ? 'opacity-50 cursor-not-allowed' : ''}`} onClick={() => handleRun(refined, 'spec')} disabled={anyPlanning}><Play className="lucide-inline" /> {i18nT('pages.projectsPage.run')}</button>
-                  <button className={`inline-flex flex-wrap items-center justify-center gap-x-1.5 px-4 py-1.5 min-h-9 rounded-md border border-border bg-transparent text-muted text-sm cursor-pointer font-body hover:text-text hover:border-border-strong transition-all ${anyPlanning ? 'opacity-50 cursor-not-allowed' : ''}`} onClick={() => { setRefined(''); setRefineStatus('idle'); setRefineError('') }} disabled={anyPlanning}><X className="lucide-inline" /> {i18nT('pages.projectsPage.discard')}</button>
+                  <button className={`btn-sweep bg-accent text-accent-fg border-none rounded-lg inline-flex flex-wrap items-center justify-center gap-x-1.5 px-4 py-1.5 min-h-9 text-sm font-semibold cursor-pointer hover:bg-accent-hover transition-all font-body ${anyPlanning || !refined.trim() ? 'opacity-50 cursor-not-allowed' : ''}`} onClick={() => generatePlan(refined, 'spec')} disabled={anyPlanning || !refined.trim()}><ClipboardList className="lucide-inline" /> {i18nT('pages.projectsPage.plan_from_spec')}</button>
+                  <button className={`inline-flex flex-wrap items-center justify-center gap-x-1.5 px-4 py-1.5 min-h-9 rounded-lg border-none bg-ok text-ok-fg text-sm font-semibold cursor-pointer font-body hover:brightness-110 transition-all ${anyPlanning || !refined.trim() ? 'opacity-50 cursor-not-allowed' : ''}`} onClick={() => handleRun(refined, 'spec')} disabled={anyPlanning || !refined.trim()}><Play className="lucide-inline" /> {i18nT('pages.projectsPage.run')}</button>
+                  <button className={`inline-flex flex-wrap items-center justify-center gap-x-1.5 px-4 py-1.5 min-h-9 rounded-md border border-border bg-transparent text-muted text-sm cursor-pointer font-body hover:text-text hover:border-border-strong transition-all ${anyPlanning ? 'opacity-50 cursor-not-allowed' : ''}`} onClick={() => { setRefined(''); setRefinedFrom(''); safeRemoveSessionItem('tr-refined-edit'); setRefineStatus('idle'); setRefineError('') }} disabled={anyPlanning}><X className="lucide-inline" /> {i18nT('pages.projectsPage.discard')}</button>
                 </div>
               )}
             </div>
           )}
         </div>
-      ) : mode === 'spec' ? (
+      ) : tab === 'spec' ? (
         <TextInputPanel text={specText} setText={setSpecText} rows={6} placeholder={i18nT('pages.projectsPage.paste_spec_content_or_upload_a_file')} accept=".md,.txt" onUpload={handleFileUpload} onRun={() => handleRun(specText, 'spec')} onPlan={() => generatePlan(specText, 'spec')} disabled={anyPlanning} isPlanning={isPlanning} onCancel={cancelPlan} planError={planError} />
-      ) : (
+      ) : tab === 'yaml' ? (
         <TextInputPanel text={yamlText} setText={setYamlText} rows={8} placeholder={i18nT('pages.projectsPage.paste_yaml_workflow_or_upload_a_yaml_file')} accept=".yaml,.yml" onUpload={handleYamlUpload} onRun={() => handleRun(yamlText, 'yaml')} onPlan={() => generatePlan(yamlText, 'yaml')} disabled={anyPlanning} isPlanning={isPlanning} onCancel={cancelPlan} planError={planError}
           banner={<div className="rounded-md border bg-bg-elevated px-3 py-2 text-[12px] text-text" style={{ borderColor: 'color-mix(in srgb, var(--accent) 40%, transparent)' }}><Settings className="lucide-inline" /> <Trans i18nKey="pages.projectsPage.yaml_workflows_hard_dag" components={{ field: <code>{i18nT('pages.projectsPage.depends_on')}</code> }} /></div>} />
+      ) : (
+        // Unmounted while another tab shows: the page's hook keeps the
+        // project, the picked workflow and the selected card, and the launch
+        // form asks before its typed inputs go (`pickMode`).
+        <KasTaskRunnerWorkflowsTab workflows={workflows} />
       )}
-      {/* Kiro Agent's own workflows, below the three modes and independent of
-          them. Renders nothing unless KAS owns workflows and its preview is on. */}
-      <KasTaskRunnerSection />
     </div>
   )
 
@@ -729,19 +846,19 @@ export default function ProjectsPage() {
             <span className="text-[13px] font-semibold text-text-strong truncate min-w-0">{i18nT('pages.projectsPage.task_runner')}</span>
           </div>
           <div className="shrink-0 pl-rail-offset-3 pr-rail-offset-3 pt-3">
-            <button onClick={() => selectRun(null)} className="w-full px-3 py-2 rounded-lg text-[13px] font-semibold border cursor-pointer transition-all text-accent bg-accent/10 border-accent/30 hover:bg-accent/20"><Plus className="lucide-inline" /> {i18nT('pages.projectsPage.new_task')}</button>
+            <button onClick={newTask} className="w-full px-3 py-2 rounded-lg text-[13px] font-semibold border cursor-pointer transition-all text-accent bg-accent/10 border-accent/30 hover:bg-accent/20"><Plus className="lucide-inline" /> {i18nT('pages.projectsPage.new_task')}</button>
           </div>
           <div className="flex-1 min-h-0 overflow-y-auto p-3">
             {/* No hand-off: the hand-off unmounts the whole page, and the pane
-                beside this rail holds unsaved state — the `workspaceDir`
-                override and `refined` edits in compose, task-edit drafts
-                (`pendingEdits`) in the run detail. The compose drafts that ARE
-                mirrored to sessionStorage (userInput/specText/yamlText) are
-                not the blocker. */}
+                beside this rail holds unsaved state: a workflow form's text,
+                the picked agent, task-edit drafts (`pendingEdits`) in the run
+                detail. The compose drafts mirrored to sessionStorage are not
+                the blocker. */}
             <ErrorNotice message={loadError} className="mb-2" testId="projects-runs-error" />
-            {runs.length > 0
+            {railItems.length > 0
               ? projectList
               : <div className="text-[12px] text-muted px-1">{i18nT('pages.projectsPage.no_runs_yet')}</div>}
+            {workflows.enabled && <KasAllRunsRailRow onOpen={openAllWorkflowRuns} />}
           </div>
         </aside>
       )}
@@ -763,8 +880,8 @@ export default function ProjectsPage() {
       )}
 
       <div className={`flex-1 min-w-0 min-h-0 flex-col ${mobileRailOpen ? 'hidden' : 'flex'}`}>
-        {/* No hand-off: below this sit the `workspaceDir` override / `refined`
-            edits (compose) or the run's task-edit drafts (`pendingEdits` in the
+        {/* No hand-off: below this sit a workflow form's text and the picked
+            agent (compose) or the run's task-edit drafts (`pendingEdits` in the
             detail pane) — unsaved local state the hand-off would unmount. */}
         <ErrorNotice message={actionError} onDismiss={() => setActionError('')} className="mx-4 mt-2 shrink-0" testId="projects-action-error" />
         <StatusNotice message={statusNotice?.runId === (selectedRun?.task_id ?? null) ? statusNotice?.message : undefined} tone={statusNotice?.tone} onDismiss={() => setStatusNotice(null)} className="mx-4 mt-2 shrink-0" testId="projects-status-notice" />

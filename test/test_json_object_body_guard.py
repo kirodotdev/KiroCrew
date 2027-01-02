@@ -271,8 +271,9 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     ),
     # The live card's control posts (visibility, ack, claim, release, one input
     # event, reopen, close): small fixed-shape bodies, so the route keeps a 4 KiB
-    # cap of its own, well under the shared default.
-    "handlers/browser_live.py::_run": ("_MAX_BODY_BYTES", _BOUNDED_EXPLICIT),
+    # cap of its own, well under the shared default. The input event alone passes a
+    # larger one (``_MAX_EVENT_BODY_BYTES``), sized to the longest paste it takes.
+    "handlers/browser_live.py::_run": ("max_bytes", _BOUNDED_EXPLICIT),
     # The desktop live view's posts (visibility, ack): a session key, a client id
     # and one flag or frame number, so the route caps the body at 4 KiB.
     "handlers/computer_use_live.py::_run": ("_MAX_BODY_BYTES", _BOUNDED_EXPLICIT),

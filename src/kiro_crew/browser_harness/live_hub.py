@@ -26,6 +26,7 @@ from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
+from kiro_crew.browser_harness import page_edit
 from kiro_crew.browser_harness.budgets import HOLD_TIMEOUT_S, TAKEOVER_IDLE_S
 from kiro_crew.browser_harness.live_hub_wheel import (  # noqa: F401 - live_hub is their import path
     MOVES_IN_FLIGHT,
@@ -64,6 +65,10 @@ if TYPE_CHECKING:
     from kiro_crew.browser_harness.recording import LiveRecorder
 
 logger = logging.getLogger(__name__)
+
+#: How long a read of the person's selection may hold the input behind it (the card's
+#: ``COPY_WAIT_MS``).
+SELECTION_TIMEOUT_S = 3.0
 
 #: Owner-websocket event name for a card state change.
 LIVE_EVENT = "browser_live"
@@ -1624,13 +1629,47 @@ class LiveHub:
                 # A press or key lands where the scroll has finished going.
                 await _wheel_settle(sess)
                 sent = await dispatch_input(
-                    stream.relay, stream.session_id, event, scale=scale, held=held
+                    stream.relay,
+                    stream.session_id,
+                    event,
+                    scale=scale,
+                    held=held,
+                    frames=getattr(stream, "frames", None),
                 )
-        if self.recorder is not None:
+        if self.recorder is not None and (sent or parsed.type not in ("cut", "paste")):
             # Validated already (parse_input_event raised otherwise). The recorder keeps
             # no typed text: keystrokes count as characters, never as what was typed.
             self.recorder.user_input(session_key, parsed, sess.url)
         return sent
+
+    async def selected_text(self, session_key: str, *, cutting: bool = False) -> tuple[str, str]:
+        """What the person selected on the page and its id (``page_edit.selected_text``), for
+        their own clipboard, while they hold input.
+
+        Raises ``LookupError`` like :meth:`input_event`, and when the selection cannot be
+        read. In a scoped takeover (a
+        human_check) the page outside the widget is not theirs to read: nothing.
+        """
+        sess = self._sessions.get(session_key)
+        if sess is None or sess.lock.owner != USER:
+            raise LookupError("not_in_control")
+        sess.seen_at = self._clock()
+        # Behind the input before it: a Ctrl+A or a drag still on its way selects first.
+        async with sess.input_fence:
+            stream = sess.stream
+            if sess.releasing or sess.lock.owner != USER:
+                raise LookupError("not_in_control")
+            if stream is None or not stream.session_id:
+                raise LookupError("no_stream")
+            if sess.input_rect is not None:
+                return "", ""
+            frames = getattr(stream, "frames", None)
+            read = page_edit.selected_text(stream.relay, stream.session_id, frames, cutting=cutting)
+            try:
+                # Later input waits behind this; the card has given up by then too.
+                return await asyncio.wait_for(read, timeout=SELECTION_TIMEOUT_S)
+            except asyncio.TimeoutError:
+                raise LookupError("selection_unreadable") from None
 
     async def focused_field(self, session_key: str) -> dict[str, Any]:
         """The page's focused field kind while the person holds input (see ``takeover``)."""
@@ -1640,7 +1679,7 @@ class LiveHub:
         stream = sess.stream
         if not stream.session_id:
             return {"editable": False, "kind": "", "mode": ""}
-        return await focused_field(stream.relay, stream.session_id)
+        return await focused_field(stream.relay, stream.session_id, getattr(stream, "frames", None))
 
     async def reopen(
         self,

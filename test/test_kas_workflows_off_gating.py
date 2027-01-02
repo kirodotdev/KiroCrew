@@ -414,6 +414,7 @@ def _kiro_agent_turn(runtime: FakeRuntime, rows: list[str]) -> SimpleNamespace:
         ),
         state=SimpleNamespace(push_slots_update=lambda: None),
         _kas_observe=False,
+        _directive_self_wake=False,
         session_key="dashboard:chat-1",
     )
 
@@ -424,8 +425,10 @@ async def _session_started_with_switch(monkeypatch, on: bool) -> None:
 
     monkeypatch.setattr(kas_chat, "chat_workflows_enabled", lambda: on)
     assert await kas_chat.wants_workflows("dashboard:chat-1") is on
-    # The router builds in these tests, so the start sends what the switch asked for.
-    kas_chat.record_session_workflows("dashboard:chat-1", on)
+    # The router builds in these tests, so the start sends what the switch asked for,
+    # and records ``acp-parent`` once Kiro Agent accepted it with the tools.
+    if on:
+        kas_chat.note_workflow_chat("dashboard:chat-1", "acp-parent")
 
 
 def _step_asks(runtime: FakeRuntime) -> bool:
@@ -468,7 +471,7 @@ async def test_a_switch_turned_on_after_admission_still_shows_a_steps_permission
 
 
 @pytest.mark.asyncio
-async def test_a_session_started_with_workflows_still_shows_a_steps_ask_after_the_switch_off(
+async def test_a_session_started_with_workflows_still_sends_a_steps_ask_here_after_the_switch_off(
     monkeypatch,
 ):
     # Given: a Kiro Agent chat whose session started with Kiro Workflows on, so it has the
@@ -486,7 +489,7 @@ async def test_a_session_started_with_workflows_still_shows_a_steps_ask_after_th
     # has a step ask
     flow = await _turn_kas_workflows(turn, off, reconnect=False, observes_run_parent=False)
 
-    # Then: the step's permission request is held for the person, not refused
+    # Then: the workflow router takes the step's permission request, to refuse it unasked
     assert flow is None
     assert _step_asks(runtime)
 

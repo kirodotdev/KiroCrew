@@ -1816,12 +1816,11 @@ def start_queue_persist(state: "DashboardState", slot: "_ChatSlot") -> None:
     pass and ``chat_summary``'s own ``flush_slot_now`` are separate writers that
     this flag does not gate, so an immediate write can still interleave with one
     of those. What that interleaving cannot do is put an older queue value back on
-    disk: inside ``_locked(history_key)`` the save compares the slot's
-    committed-queue witness against the value it held when it read the queue and
-    refuses when another writer has committed in between
-    (``_queue_snapshot_is_stale``). A refused pass leaves the queue owed by the
-    drift check, so losing that race costs one flush interval of lag rather than
-    an acknowledged prompt.
+    disk: inside ``_locked(history_key)`` the save asks whether another writer has
+    committed a queue since it read its own (``_queue_snapshot_is_stale``), and reads
+    the queue again then. A pass that is refused instead leaves the queue
+    owed by the drift check, so losing that race costs at most one flush interval
+    of lag rather than an acknowledged prompt.
     """
     try:
         loop = asyncio.get_running_loop()

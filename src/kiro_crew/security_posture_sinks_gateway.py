@@ -1520,6 +1520,14 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "link and out of one: the card's own words passed both scanners as it opened.",
     ),
     (
+        "The decision cards answered last",
+        "dashboard/decision_cards_recent.py",
+        "The question, the answer's label, the Bot's name and the message id of the last "
+        "answered cards, on their way from the Bots' chats to the owner's tray. It runs only "
+        "the credential scan a chat read uses for the same row: the card's own words passed "
+        "both scanners as it opened.",
+    ),
+    (
         "A decision card's words and its answer's tag",
         "decision_cards_tag.py",
         "The title, subtitle, answer labels and replies of a Bot's decision card, before "

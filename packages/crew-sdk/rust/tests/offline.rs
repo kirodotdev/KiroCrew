@@ -1169,6 +1169,26 @@ async fn create_chat_sends_the_key_and_no_body_and_reads_the_201() {
 }
 
 #[tokio::test]
+async fn create_chat_with_sends_the_agent_it_names_and_no_other_field() {
+    let id = format!("chat_{}", "0".repeat(32));
+    let row = serde_json::json!({
+        "id": id, "object": "chat", "instance": "crew-1", "title": null, "model": "ada",
+        "parent_id": null, "conductor": false, "created_at": 1, "last_turn_at": null,
+        "last_activity_at": null, "status": "idle", "last_speaker": null
+    });
+    let fake = fake(vec![json("201 Created", row)]).await;
+    let body = types::CreateChatRequest {
+        model: Some("ada".to_owned()),
+        ..Default::default()
+    };
+    api::create_chat_with(&fake.crew(), &body, &Default::default())
+        .await
+        .unwrap();
+    let sent: serde_json::Value = serde_json::from_str(&fake.seen()[0].body).unwrap();
+    assert_eq!(sent, serde_json::json!({"model": "ada"}));
+}
+
+#[tokio::test]
 async fn create_inbound_webhook_sends_the_target_and_reads_the_token_of_the_201() {
     let webhook = serde_json::json!({
         "id": "wht_1", "object": "inbound_webhook", "label": "CI", "url": "http://crew.test/api/hooks/send",

@@ -378,11 +378,13 @@ from conftest_resets_acp import (  # noqa: E402,F401 -- bound for pytest and imp
     _stop_frame_recorder_a_test_left,
 )
 from conftest_resets_agent_fields import _fresh_agent_field_warnings  # noqa: E402,F401
+from conftest_resets_agent_spec_names import _forget_declared_agent_names  # noqa: E402,F401
 from conftest_resets_agent_turn_pool import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_agent_turn_pool_bounds,
     _fresh_app_agent_bindings,
 )
 from conftest_resets_app_agent_tools import _forget_third_party_agent_tools  # noqa: E402,F401
+from conftest_resets_app_chat_labels import _forget_app_chat_labels  # noqa: E402,F401
 from conftest_resets_app_present import _reset_app_present  # noqa: E402,F401
 from conftest_resets_app_registry import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_registry_prewarm_window,
@@ -736,6 +738,7 @@ from conftest_resets_slot_save import (  # noqa: E402,F401 -- bound for pytest a
 )
 from conftest_resets_source_providers import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_not_a_pull_request_answers,
+    _fresh_source_titles,
 )
 from conftest_resets_spawn_call_receipts import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_spawn_call_receipts,

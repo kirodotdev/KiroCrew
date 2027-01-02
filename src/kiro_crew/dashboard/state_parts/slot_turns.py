@@ -24,7 +24,7 @@ Writes: ``_acp_client``, ``_active_turn_session_key``, ``_approval_futures``,
 ``_on_question_retired``, ``_on_row``, ``_pending``, ``_preparing_count``, ``_preparing_texts``, ``_pending_consumers``,
 ``_pending_context``, ``_pending_release_deferred``, ``_pending_variants``,
 ``_question_pending``, ``_queue``, ``_queue_persist_inflight``, ``_queue_persist_owed``,
-``_queue_persisted_sig``, ``_queue_repository``, ``_regenerate_target``,
+``_queue_commits``, ``_queue_persisted_raw``, ``_queue_repository``, ``_regenerate_target``,
 ``_rejection_reasons``, ``_replaced_turn_started_wall``, ``_responsive``, ``_side``,
 ``_restored_turn_marker``, ``_run_started_at``, ``_run_started_turns``, ``_run_started_wall``,
 ``_stop_check``, ``_stop_declined_at``, ``_stop_escalated_card_id``, ``_stop_event_id``,
@@ -371,7 +371,8 @@ def init_turns_fields(self: _ChatSlot) -> None:
     # at the EMPTY signature: a slot with nothing queued owes no write, and
     # an unnecessary save would rewrite the transcript and invalidate every
     # cache keyed on its mtime.
-    self._queue_persisted_sig = EMPTY_QUEUE_SIGNATURE
+    self._queue_persisted_raw = EMPTY_QUEUE_SIGNATURE
+    self._queue_commits = 0  # Only moves forward: see ``_queue_persisted_sig``
     # Single-flight for the immediate queue write (``start_queue_persist``).
     # Loop-affine: set on the event loop, cleared in the future's done
     # callback, which the loop also runs. The executor thread doing the save

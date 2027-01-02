@@ -62,6 +62,7 @@ from kiro_crew.dashboard.session_directive_apply import (
 )
 from kiro_crew.dashboard.slot_queue_repository import (
     APPROVAL_OPENER_KEY,
+    OUTSIDE_SENDER_KEY,
     RECOVERY_SENDER_KEY,
     RESTORED_QUEUE_KEY,
     RESTORED_SEND_CHOSEN_KEY,
@@ -1796,8 +1797,11 @@ async def _start_next_queued_turn(
     # added by an edited file can only tighten the turn.
     from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
 
-    if any((item.get("meta") or {}).get(CARD_ORIGIN_META_KEY) is True for item in consumed):
+    _marked = [i for i in consumed if (i.get("meta") or {}).get(CARD_ORIGIN_META_KEY) is True]
+    if _marked:
         _run_kwargs["_card_origin"] = True
+        # One page's words in the batch make the whole turn a page's.
+        _run_kwargs["_outside_sender"] = all(i.get(OUTSIDE_SENDER_KEY) is True for i in _marked)
     # The person typed every consumed entry in the composer. A restore strips the
     # mark and a recovery requeue never writes it, so neither entry counts.
     if consumed and all(

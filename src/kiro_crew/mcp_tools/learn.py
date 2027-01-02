@@ -68,9 +68,10 @@ def memory_recall(name: str, args: dict[str, Any]) -> str:
         took = TOOK.format(seconds)
         if not isinstance(result, dict) or not isinstance(result.get("context"), str):
             error = result.get("error") if isinstance(result, dict) else None
-            return f"Error: {error or 'memory recall failed'}\n{took}"
+            return f"Error: {error or 'memory recall failed'}\n{took}{_asked_twice_line(result)}"
         # ``ids`` names the store rows a mode listed; notebook entries are not among them.
-        return f"{result['context']}\n{took}{_hint_line(session, bool(result.get('ids')))}"
+        hint = _hint_line(session, bool(result.get("ids")))
+        return f"{result['context']}\n{took}{_asked_twice_line(result)}{hint}"
     filters, warning = parse_filters(args)
     if filters is not None:
         params.update(filters.describe())
@@ -163,11 +164,84 @@ def _rateable(result: dict[str, Any]) -> bool:
     return False
 
 
+#: The route's answer when a recall ran out of its time (``memory_recall_deadline``).
+RECALL_TIMEOUT_CODE = "memory_recall_timeout"
+#: What the agent reads when the second ask ran out of time too: it must not read the
+#: error as "no memory".
+RECALL_BUSY = (
+    "Memory recall timed out twice: memory search is busy or slow, perhaps because many "
+    "searches are running at once. This does not mean there is no memory; call "
+    "memory_recall again in a minute."
+)
+#: What the agent reads when the client's own read timeout fired, which is not asked again.
+RECALL_SLOW = (
+    "Memory recall timed out: memory search is busy or slow, perhaps because many "
+    "searches are running at once. This does not mean there is no memory; call "
+    "memory_recall again in a minute."
+)
+#: What the error ``mcp_core._get`` answers holds when its own timeout fired before the
+#: route's deadline could (``str`` of a socket ``TimeoutError``, alone or inside a
+#: ``URLError``).
+_CLIENT_TIMEOUT = "timed out"
+#: The random pause before the second ask, so callers that timed out together do not
+#: all come back at once.
+RETRY_PAUSE_SECS = (0.5, 2.0)
+#: The line a text reply (a mode, ``open``) carries when its answer came on the second ask;
+#: an ``auto`` reply carries ``asked_twice`` instead.
+ASKED_TWICE = "Asked twice: the first search ran out of time."
+_sleep = time.sleep
+
+
+def _timed_out(result: Any) -> bool:
+    """The route ran out of its time: asked again."""
+    return isinstance(result, dict) and result.get("code") == RECALL_TIMEOUT_CODE
+
+
+def _client_timed_out(result: Any) -> bool:
+    """``mcp_core._get``'s own read timeout fired: the request may still be running at
+    the route, so it is not asked again, only worded like a route timeout."""
+    # ``timed out`` from a read, ``<urlopen error timed out>`` from a send.
+    return (
+        isinstance(result, dict)
+        and "code" not in result
+        and _CLIENT_TIMEOUT in str(result.get("error") or "")
+    )
+
+
+def _asked_twice_line(result: Any) -> str:
+    return f"\n{ASKED_TWICE}" if isinstance(result, dict) and result.get("asked_twice") else ""
+
+
 def _timed_recall(params: dict[str, str], session: str) -> tuple[Any, float]:
     """The gateway's answer, and how many seconds the caller waited for it (the
-    time the request spent queued included)."""
+    time the request spent queued included).
+
+    A recall that ran out of time is asked once more after a short random pause. A
+    timed-out recall leaves nothing behind: its uses, receipts and decision are
+    committed only with an answer, so the second ask counts once. Whatever the second
+    ask answers carries ``asked_twice``, an error included; a second timeout answers
+    :data:`RECALL_BUSY`, keeping the route's other fields. The client's own timeout is
+    not asked again and answers :data:`RECALL_SLOW`.
+    shortcut: the client waits 10 s and the route 9 s, so under heavy queueing the
+    client can time out first and the retry does not run; give the two recall asks a
+    longer client wait if the nightly shows many :data:`RECALL_SLOW` answers.
+    """
+    import random
+
+    path = "/api/memory/recall?" + urlencode(params)
     started = _monotonic()
-    result = mcp_core._get("/api/memory/recall?" + urlencode(params), session_key=session)
+    result = mcp_core._get(path, session_key=session)
+    if _timed_out(result):
+        _sleep(random.uniform(*RETRY_PAUSE_SECS))  # nosec B311 -- a pause, not a secret
+        result = mcp_core._get(path, session_key=session)
+        if isinstance(result, dict):
+            # Whatever the second ask answered, the first ran out of time: the reply
+            # says so, an error included, so the bench still counts the timeout.
+            result = {**result, "asked_twice": True}
+        if _timed_out(result) or _client_timed_out(result):
+            result = {**result, "error": RECALL_BUSY}
+    elif _client_timed_out(result):
+        result = {**result, "error": RECALL_SLOW}
     return result, _monotonic() - started
 
 
@@ -196,7 +270,8 @@ def _memory_open(args: dict[str, Any]) -> str:
 
     result, seconds = _timed_recall({"mode": "open", "id": record_id.strip()}, session)
     text = render_open(result)
-    return f"{text}\n{TOOK.format(seconds)}{_hint_line(session, MEMORY_OPEN in text)}"
+    took = f"{TOOK.format(seconds)}{_asked_twice_line(result)}"
+    return f"{text}\n{took}{_hint_line(session, MEMORY_OPEN in text)}"
 
 
 # Leaked tool-call markup leaves tags like ``</rule></invoke>`` at the ends of an

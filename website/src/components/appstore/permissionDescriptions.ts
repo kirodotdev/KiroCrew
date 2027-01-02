@@ -15,7 +15,7 @@ import { fmtList } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { appHostCost } from '../../utils/appHostCost'
 import { chatLaunchLine, chatLaunchScopeLine, knownChatLaunch } from './chatLaunch'
-import { crewApiInstallEntries, crewApiScopeLine, runsToolsUnasked } from './crewApiScopes'
+import { crewApiInstallEntries, crewApiScopeLine, makesOwnBots, runsToolsUnasked } from './crewApiScopes'
 import { DESKTOP_CAPABILITIES, desktopCapabilityLine, knownDesktopCapabilities } from './desktopCapabilities'
 import { HOST_DATA_ENTRIES, hostDataLine, knownHostData } from './hostData'
 
@@ -66,7 +66,8 @@ export function permissionLines(family: string, value: unknown, appName: string,
   if (family === 'crewApi') {
     const scopes = crewApiInstallEntries(listed(value), members)
     const unasked = runsToolsUnasked(scopes)
-    return scopes.map(scope => crewApiScopeLine(scope, unasked))
+    const ownBots = makesOwnBots(scopes)
+    return scopes.map(scope => crewApiScopeLine(scope, unasked, ownBots))
   }
   if (family === 'reachableByUserSessions') return sessionReachLines(value)
   const each = entryLines(family, value)

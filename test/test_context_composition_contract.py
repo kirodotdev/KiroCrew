@@ -37,6 +37,7 @@ from context_composition_contract_helpers import (  # noqa: F401 -- the fixture 
 
 from kiro_crew import context as ctx
 from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.context_assembly import sizing as _sizing_owner
 from kiro_crew.context_blocks import measure_prompt
 from kiro_crew.hooks import HookManager, HookResult
 from kiro_crew.skills import SkillsLoader
@@ -104,6 +105,9 @@ _STABLE_TEXT = {
     "context_scope_all_withheld": lambda: ctx._build_context_scope_section(frozenset()),
     # Without its closing blank line, so the block after it still opens a line.
     "aws_access_note": lambda: _aws_access_note().rstrip("\n"),
+    # Without the blank lines around them, which the builder moves to the other end.
+    "size_first_guidance": lambda: _sizing_owner.SIZE_FIRST_GUIDANCE.strip(),
+    "size_first_unattended": lambda: _sizing_owner.SIZE_FIRST_UNATTENDED.strip(),
 }
 
 _STABLE_TEXT_SHA256 = {
@@ -113,11 +117,13 @@ _STABLE_TEXT_SHA256 = {
     "critical_rules_channel": "d8f5c88f082ee470867d1704809c4b6463f55a42e07046f2830c75214a1c922e",
     "critical_rules_subagent": "4dd98b7480e3b2675e7bbd8ab583860db2279a0864292c87cb8e8971d138beb6",
     "docs_section": "971b6008afbd9ff048c498c06cffecc6dafc7a58b0df75ff9db0b15cf9e26c09",
-    "member_how_you_work": "c75e0add8d20c504f7f4e54df8051bdcc1d8ba1ae101a6de0296a5355b681238",
-    "member_how_you_work_unavailable": "fc2da49cf733959b02c93a7e7589aad47997669f9fabdaed4ffcbc773f4cc62a",
+    "member_how_you_work": "4dae149b36cdaa7feabb593be2e766216b945f5385214958ee0813c407843a7d",
+    "member_how_you_work_unavailable": "390c48c2ee6e74cad78b71d122f21e02a73a22cd1ae0b5b3e7162feca3782b43",
     "reply_answer_only": "5d7ab6e8e80f9e5cfe238cdfdcc820a8f3e5e3ded5e086f850cc457568df77f0",
     "reply_concise": "5d3e25d89e682469332237e46373f0e9aac8516eefd63047134d1ec0575aac2a",
     "response_preferences_frame": "08ee149ae459c828213d47643f1cdbd6661d8a77a2223b8be5d0aa6fbb6cdc18",
+    "size_first_guidance": "e774d9f28e1183c394d383ea44cf0085bb7b4c956d8a4e2c459a75d2aa5f9abb",
+    "size_first_unattended": "cb30f82a0b9bf4bc9648179744ed1331c0a14027cbb23f43c575f3e0a50b8aec",
     "ui_language_ja": "27d8ae17eea8d97b3cdd6f66c7d5b471a9e70b4c65a4b1a92f84328cef4bf227",
 }
 
@@ -556,7 +562,7 @@ _GOLDEN: dict[str, tuple[str, list[tuple[str, int]]]] = {
         ],
     ),
     "compressed_history_replay": (
-        "81426b733df0ac88a48c2e978185b590b6da39b69d1e8e77e8ed72d9ef3702e6",
+        "75da1ce0c1c3ae7b132787e43146dfa3487d26cb92b18b1b9355f98bca265984",
         [
             ("agent_instructions", 1675),
             ("session_wrapper", 288),
@@ -567,37 +573,37 @@ _GOLDEN: dict[str, tuple[str, list[tuple[str, int]]]] = {
             ("memory_tools", 425),
             ("unclassified", 45),
             ("conversation_replay", 415),
-            ("reply_format_rules", 1875),
+            ("reply_format_rules", 1898),
             ("request_header", 53),
         ],
     ),
     "dynamic_cards": (
-        "7c652893defef41236359fa39a8f2da2731bef9a4366dd679242c7768fc6d87f",
+        "ade6d1a0bf420dd167e6c5efc0f6e55e75b22de7a42703a148ca737c0e49a2f5",
         [
             ("date", 67),
-            ("reply_format_rules", 2132),
+            ("reply_format_rules", 2155),
             ("request_header", 51),
         ],
     ),
     "folder_breadcrumb_injection": (
-        "6ac4bcc5b3fda69b14c490c8320c8b579225bdc04da6e18b334625a02421206e",
+        "a70d11cc320edf3aead1429a3a41ecdc92a3f1bde14c8be65c058b236cdeb4f5",
         [
             ("date", 67),
-            ("reply_format_rules", 1875),
+            ("reply_format_rules", 1898),
             ("request_header", 44),
         ],
     ),
     "follow_up_from_telegram": (
-        "d016d4c14d29548e62676b70aae959837bcc6c29c079235155dc333d82d80576",
+        "52d5ff0caacd3390ddd4367d6efcdce279b6a84481f0f67e83ead877792daff8",
         [
             ("date", 48),
             ("surface", 394),
-            ("reply_format_rules", 1875),
+            ("reply_format_rules", 1898),
             ("request_header", 50),
         ],
     ),
     "follow_up_reinjection": (
-        "77512b8c41e086fea9bdc1e8377382ceefed90c2723cd4139596f7e720f3f496",
+        "d508c994ab19bac3f9c3547e317d13365e292f8cefdb4cd97c666398645da4b1",
         [
             ("date", 48),
             ("workspace_identity", 371),
@@ -610,7 +616,7 @@ _GOLDEN: dict[str, tuple[str, list[tuple[str, int]]]] = {
             ("memory", 355),
             ("lessons", 259),
             ("response_preferences", 402),
-            ("reply_format_rules", 1875),
+            ("reply_format_rules", 1898),
             ("request_header", 46),
         ],
     ),
@@ -661,7 +667,7 @@ _GOLDEN: dict[str, tuple[str, list[tuple[str, int]]]] = {
         ],
     ),
     "fresh_dashboard": (
-        "02098e2f935ded115664e4198f614392fd9656b22fca263ed1f587f983e41bdc",
+        "28777f5309a31278a9b3880e3b6f164ae9f35b6b81bc67237ea3e9e6cf8a66b7",
         [
             ("agent_instructions", 1675),
             ("session_wrapper", 288),
@@ -673,12 +679,12 @@ _GOLDEN: dict[str, tuple[str, list[tuple[str, int]]]] = {
             ("memory_tools", 425),
             ("lessons", 258),
             ("unclassified", 45),
-            ("reply_format_rules", 1875),
+            ("reply_format_rules", 1898),
             ("request_header", 58),
         ],
     ),
     "fresh_dashboard_from_discord": (
-        "c268d1d128a2b51787ae73ae9d4ab5e49d419076cb824b8d75a0b2f8e92e63c8",
+        "08254b58a0732240487e35011b23ab63d20c1864c120cbb088891f3209a997aa",
         [
             ("agent_instructions", 1675),
             ("session_wrapper", 296),
@@ -688,35 +694,35 @@ _GOLDEN: dict[str, tuple[str, list[tuple[str, int]]]] = {
             ("docs_pointer", 235),
             ("memory_tools", 425),
             ("unclassified", 45),
-            ("reply_format_rules", 1875),
+            ("reply_format_rules", 1898),
             ("request_header", 44),
         ],
     ),
     "fresh_minimal": (
-        "065ca53b3f779dcee0882778f187abbc922b2e9987f5c1795828b1b2e8db2f3b",
+        "80766f1bc7656c8208fcd88c090c36f61306a63e76ce2fb9d128a9b322106e46",
         [
             ("agent_instructions", 145),
             ("date", 48),
             ("agent_identity", 25),
             ("surface", 47),
-            ("reply_format_rules", 978),
+            ("reply_format_rules", 1001),
             ("request_header", 46),
         ],
     ),
     "hook_inject_context": (
-        "28b04b689255716da9aab99a6abea1ca5b2febc4a3567f9ba7ae1df3f65a89e7",
+        "da1fad0d3f1c13e27fce9041d45f707285f98e6eb0880b360208f970f9830c1d",
         [
             ("date", 67),
             ("hook_context", 65),
-            ("reply_format_rules", 1875),
+            ("reply_format_rules", 1898),
             ("request_header", 49),
         ],
     ),
     "hook_modify_with_quick_prompt": (
-        "3f6c71ce8d995b353a51b24d329200c7805c49292bb49c06c69f1f7d51d6804a",
+        "a58eef440a923ff6ff9b3a92a49b5722909eb5ba7440edef30820af7c73928d4",
         [
             ("date", 67),
-            ("reply_format_rules", 1875),
+            ("reply_format_rules", 1898),
             ("request_header", 83),
         ],
     ),
@@ -727,18 +733,18 @@ _GOLDEN: dict[str, tuple[str, list[tuple[str, int]]]] = {
         ],
     ),
     "per_turn_rails": (
-        "b6db649f9b6bcd466b49c8b737f7813707ffe11866a1e0762f4fa512cfd93c25",
+        "89290223602d1a561024ef23daf60b9fae0f5b7f839209fcfdf1e0daa4666b61",
         [
             ("date", 48),
             ("working_folder", 308),
             ("folder_path", 311),
             ("theme_persona", 181),
-            ("reply_format_rules", 1875),
+            ("reply_format_rules", 1898),
             ("request_header", 50),
         ],
     ),
     "profile_language_preferences": (
-        "073986c6347bd83d7b9bff0a60cfefca5dc10c0dc6c5d4b92ba196a3f8081860",
+        "07e834a3e5130495ab2aa78c012e497b862da2f96b011eac756b6ec2df2bb1db",
         [
             ("agent_instructions", 1675),
             ("session_wrapper", 288),
@@ -750,12 +756,12 @@ _GOLDEN: dict[str, tuple[str, list[tuple[str, int]]]] = {
             ("memory_tools", 425),
             ("unclassified", 45),
             ("response_preferences", 437),
-            ("reply_format_rules", 1875),
+            ("reply_format_rules", 1898),
             ("request_header", 47),
         ],
     ),
     "resumed": (
-        "3d230d55fa20564280f10787741bf8cc8c2ad521b5094b87dda3644386bc0143",
+        "580eedf1eb6e8d71c320517b27a138e841206fc32eb69ef679bf16ab3df51e0e",
         [
             ("recovery", 614),
             ("agent_identity", 25),
@@ -763,7 +769,7 @@ _GOLDEN: dict[str, tuple[str, list[tuple[str, int]]]] = {
             ("memory", 355),
             ("unclassified", 55),
             ("lessons", 259),
-            ("reply_format_rules", 1875),
+            ("reply_format_rules", 1898),
             ("request_header", 50),
         ],
     ),
@@ -810,7 +816,7 @@ _GOLDEN: dict[str, tuple[str, list[tuple[str, int]]]] = {
         ],
     ),
     "skills_discovery": (
-        "d50916c6fccedbbf92d9c90351eddd94dab5f3e7aa6462722107e9d794c28851",
+        "c9d918006f140bbb7a0f731d67edbbbf33e2a72e3d55f90fac56a62e4d9cdcaf",
         [
             ("agent_instructions", 1675),
             ("session_wrapper", 288),
@@ -821,37 +827,37 @@ _GOLDEN: dict[str, tuple[str, list[tuple[str, int]]]] = {
             ("memory_tools", 425),
             ("skill_index", 459),
             ("unclassified", 45),
-            ("reply_format_rules", 1875),
+            ("reply_format_rules", 1898),
             ("request_header", 50),
         ],
     ),
     "slack_thread_metadata_only": (
-        "baecf7697aa9d4c52358b23600e5e031ca6be196a1b6e4d5f36d139903bf4dc5",
+        "02038019f516ee912b6d1f8d0591eb28dd5302ca5ff156c500bd74b0c199cc83",
         [
             ("date", 48),
             ("channel_context", 276),
             ("unclassified", 19),
-            ("reply_format_rules", 978),
+            ("reply_format_rules", 1001),
             ("request_header", 44),
         ],
     ),
     "slack_thread_parent": (
-        "8b49b868f097a557f9285b9e696b645f8fe269d2897aaafe495e4b272596bc6a",
+        "ed2c596cb04e8d5247dcce5b65eee467dcd00a62c313b58fe376ff5c6fd75620",
         [
             ("date", 48),
             ("channel_context", 690),
             ("unclassified", 19),
-            ("reply_format_rules", 978),
+            ("reply_format_rules", 1001),
             ("request_header", 51),
         ],
     ),
     "slack_thread_parent_injection": (
-        "43b1707e754bca67627eeb2d724b94b1a69dad4e0c37bbda36c332f7be50224d",
+        "51f6a26a98a56248c2be6ba72522a49afff93ab805518310c5ea8efa99ec61d1",
         [
             ("date", 48),
             ("channel_context", 446),
             ("unclassified", 19),
-            ("reply_format_rules", 978),
+            ("reply_format_rules", 1001),
             ("request_header", 51),
         ],
     ),
@@ -873,7 +879,7 @@ _GOLDEN: dict[str, tuple[str, list[tuple[str, int]]]] = {
         ],
     ),
     "temporary_session": (
-        "57ef5b3541c7a34e3bad9f56a732c8c58ea214eb9badbc2e17277940fb020f86",
+        "c19ad80a9d7623596686a22db4447859b91eda6088d1fe7ffd907ec6a5d16672",
         [
             ("agent_instructions", 1675),
             ("session_wrapper", 288),
@@ -882,7 +888,7 @@ _GOLDEN: dict[str, tuple[str, list[tuple[str, int]]]] = {
             ("workspace_identity", 371),
             ("docs_pointer", 235),
             ("unclassified", 45),
-            ("reply_format_rules", 1875),
+            ("reply_format_rules", 1898),
             ("request_header", 49),
         ],
     ),
@@ -911,24 +917,24 @@ _GOLDEN: dict[str, tuple[str, list[tuple[str, int]]]] = {
         ],
     ),
     "triggered_skills": (
-        "72f6a7a70b9c3ccad249101d07469240757a68382d3821ff48ad91ba5eaa9c69",
+        "facf59845dedcb4613b93d968c8add1964aaf6ef7ee7527eecefd9e79d06b054",
         [
             ("date", 67),
             ("loaded_skill", 62),
-            ("reply_format_rules", 1875),
+            ("reply_format_rules", 1898),
             ("request_header", 58),
         ],
     ),
     "user_range_with_prefix": (
-        "2624b80178f50795ce7825637a746dbf1f6c9e2d914d789674cb9b725c099c41",
+        "62190ddcc1cbf9a1011d686a9423968ec364ec0c1a9f89c8fa6a86f7cabc9a5d",
         [
             ("date", 67),
-            ("reply_format_rules", 1875),
+            ("reply_format_rules", 1898),
             ("request_header", 124),
         ],
     ),
     "widget_density_less": (
-        "9da217c315d7072e03766ee90ff2339c530d87dcf45292d7ab46843ce8522e6a",
+        "566c4e2db9e00623735f8d8f57c709d7730f15fdc747d1bde29f22d6966cae8a",
         [
             ("agent_instructions", 792),
             ("session_wrapper", 288),
@@ -938,7 +944,7 @@ _GOLDEN: dict[str, tuple[str, list[tuple[str, int]]]] = {
             ("docs_pointer", 235),
             ("memory_tools", 425),
             ("unclassified", 45),
-            ("reply_format_rules", 1875),
+            ("reply_format_rules", 1898),
             ("request_header", 44),
         ],
     ),

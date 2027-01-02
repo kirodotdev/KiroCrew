@@ -297,6 +297,7 @@ async def record_running_slots(state: DashboardState | None, *, stop: bool = Fal
     record, so the ones on disk are the next start's.
     """
     if state is not None:
+        await _count_cut(state)
         await _record_cut_work(state, stop=stop)
     if stop:
         return
@@ -305,6 +306,18 @@ async def record_running_slots(state: DashboardState | None, *, stop: bool = Fal
     from kiro_crew.dashboard.crew_api_approvals import finish_writes_before_restart
 
     await finish_writes_before_restart(state)
+
+
+async def _count_cut(state: DashboardState) -> None:
+    """Put the turns this cuts on the list of a Bot whose remote credential ended, in bounded
+    time. A failure is logged: the stop goes on."""
+    from kiro_crew.dashboard import remote_woken
+
+    try:
+        cut = frozenset(name for names in cut_slots(state) for name, _slot in names)
+        await asyncio.wait_for(remote_woken.count_cut(state, cut), 5.0)
+    except Exception:
+        logger.warning("The cut turns of a stopped Bot were not counted", exc_info=True)
 
 
 async def _record_cut_work(state: DashboardState, *, stop: bool) -> None:

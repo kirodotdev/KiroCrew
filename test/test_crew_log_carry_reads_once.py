@@ -305,11 +305,13 @@ def test_a_carry_never_reads_an_unstatable_tail_as_unchanged(carrying, monkeypat
         return (None, None, None) if unit_id == "u1" else real_tail(unit_id)
 
     def _states(*args: Any, **kwargs: Any) -> Any:
-        states = real_states(*args, **kwargs)
-        if not recorded.is_set():
-            recorded.set()
-            _record("u1", "late")
-        return states
+        # After the read, whether it returned or handed its missing folds to the prime.
+        try:
+            return real_states(*args, **kwargs)
+        finally:
+            if not recorded.is_set():
+                recorded.set()
+                _record("u1", "late")
 
     monkeypatch.setattr(emit, "_unit_tail", _tail)
     monkeypatch.setattr(projection, "carried_fold_states", _states)

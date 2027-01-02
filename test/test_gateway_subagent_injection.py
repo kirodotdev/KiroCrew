@@ -650,6 +650,8 @@ async def test_a_cron_parent_gets_the_redacted_reply_and_its_session_reset(
     key = "cron:j1:r1"
     builds = [c for c in done.calls if c[0] == "build"]
     assert [kw["memory_store"] for _t, _a, kw in builds] == ["STORE"]
+    # The job's request was split in its own turn: the results' turn is not told to.
+    assert [kw["can_split"] for _t, _a, kw in builds] == [False]
     done.orch._deliver_cron_response.assert_awaited_once_with(key, "cron reply [R]", silent=False)
     ((args, kwargs),) = done.notices()
     assert args[2].endswith("\n\ncron reply [R]")

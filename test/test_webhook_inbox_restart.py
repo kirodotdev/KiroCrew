@@ -13,6 +13,7 @@ import json
 import sqlite3
 import threading
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 import pytest_asyncio
@@ -21,7 +22,7 @@ from webhook_connection_helpers import desk_fixture, injected, wired_fixture
 from kiro_crew import webhooks
 from kiro_crew.channel_host.deliver import _holds_delivery, _row_on_disk
 from kiro_crew.config.sections_channels import build_channel_servers_config
-from kiro_crew.dashboard import webhook_delivery, webhook_inbox
+from kiro_crew.dashboard import remote_ended, webhook_delivery, webhook_inbox, webhook_settle
 from kiro_crew.dashboard.chat_persistence import (
     _local_turn_prompt,
     _save_slot_to_history,
@@ -717,6 +718,104 @@ async def test_the_inbox_is_off_by_default_and_then_a_waiting_message_is_kept_in
     [entry] = slot._queue
     assert DELIVERY_ID_META_KEY not in entry["meta"]
     assert not (webhooks.config_dir() / webhooks.SECRETS_DIRNAME / webhook_inbox.FILENAME).exists()
+
+
+@pytest.mark.asyncio
+async def test_what_waits_for_a_chat_is_read_with_its_text_until_it_is_dropped(desk, life):
+    """The end of a remote credential names and drops each (``remote_ended.read_inboxes``)."""
+    slot, _, _ = await busy_chat(desk, life, "build-8 failed", "build-9 failed")
+    held = await webhook_inbox.held_for(slot.key)
+    assert [next(n for n in "89" if f"build-{n}" in text) for text in held.values()] == ["8", "9"]
+    assert await webhook_inbox.held_for("another-chat") == {}
+
+    first, second = held
+    assert await webhook_inbox.drop_card(slot.key, second)
+    assert list(await webhook_inbox.held_for(slot.key)) == [first]
+
+
+@pytest.mark.asyncio
+async def test_what_waits_goes_while_the_setting_is_off_too(desk, life, monkeypatch):
+    """Else it runs in the resumed Bot once the setting is on again."""
+    slot, _, _ = await busy_chat(desk, life, "build-8 failed")
+    await life.die(slot)
+    monkeypatch.setattr(webhook_inbox, "_running", None)  # switched off
+    (one,) = await webhook_inbox.held_for(slot.key)
+
+    with monkeypatch.context() as refusing:
+        full = Mock(side_effect=sqlite3.OperationalError("disk full"))
+        refusing.setattr(webhook_inbox._Drops, "drop", full)
+        assert not await webhook_inbox.drop_card(slot.key, one)
+    assert await webhook_inbox.drop_card(slot.key, one)
+
+    assert await webhook_inbox.held_for(slot.key) == {}
+    inbox = await life.start()
+    await async_wait_until(lambda: not waiting(inbox, slot))
+    await desk.quiet(slot)
+    assert len(desk.agent.prompts) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("when", ["before it is read", "before the insert"])
+async def test_a_chat_that_a_resume_is_about_to_read_takes_no_message_in(
+    desk, life, monkeypatch, when
+):
+    """It came before the Bot was let go, so the Resume drops it (``remote_ended.rereads``)."""
+    slot, _, _ = await busy_chat(desk, life, "build-8 failed")
+    await life.die(slot)
+    held, real, tries = remote_ended.to_reread(desk.state), webhook_delivery._load_chat, []
+    if when == "before it is read":
+        held.add(slot.key)
+
+    async def load(state, key):
+        tries.append(len(held))
+        if when == "before the insert" and len(tries) == 1:
+            held.add(key)
+        return await real(state, key)
+
+    monkeypatch.setattr(webhook_delivery, "_load_chat", load)
+    answers, settle = [], webhook_settle.settle
+
+    async def settled(*args):
+        answers.append(await settle(*args))
+        return answers[-1]
+
+    monkeypatch.setattr(webhook_settle, "settle", settled)
+    inbox = await life.start()
+    await async_wait_until(lambda: len(answers) > 2)
+    assert {answer.reason for answer in answers} == {webhook_settle.REREAD}
+    assert len(desk.agent.prompts) == 1 and waiting(inbox, slot) == 1
+
+    held.clear()
+    await async_wait_until(lambda: len(desk.agent.prompts) == 2 and not waiting(inbox, slot))
+    await desk.quiet(slot)
+
+
+@pytest.mark.asyncio
+async def test_an_inbox_that_is_on_but_not_open_is_not_read_as_empty(monkeypatch):
+    """What it holds runs once it is open. Switched off, it holds nothing."""
+    monkeypatch.setattr(webhook_inbox, "_running", webhook_inbox.UNAVAILABLE)
+    with pytest.raises(OSError):
+        await webhook_inbox.held_for("chat-1")
+    monkeypatch.setattr(webhook_inbox, "_running", None)
+    assert await webhook_inbox.held_for("chat-1") == {}
+
+
+@pytest.mark.asyncio
+async def test_an_old_file_that_is_no_database_holds_no_resume_while_the_setting_is_off(
+    monkeypatch,
+):
+    """No start opens it, so nothing in it can run. One that is only busy has to be asked again."""
+    monkeypatch.setattr(webhook_inbox, "_running", None)
+    path = webhooks.config_dir() / webhooks.SECRETS_DIRNAME / webhook_inbox.FILENAME
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"no database at all. " * 200)
+    assert await webhook_inbox.held_for("chat-1") == {}
+    assert await webhook_inbox.drop_card("chat-1", "whk_1")
+    busy = Mock(side_effect=sqlite3.OperationalError("database is locked"))
+    monkeypatch.setattr(webhook_inbox, "_open", busy)
+    with pytest.raises(sqlite3.OperationalError):
+        await webhook_inbox.held_for("chat-1")
+    assert not await webhook_inbox.drop_card("chat-1", "whk_1")
 
 
 def test_a_long_message_is_kept_compressed_and_read_back_the_same():

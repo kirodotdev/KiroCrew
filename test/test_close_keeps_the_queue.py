@@ -13,6 +13,7 @@ and the transcript is read back from disk.
 from __future__ import annotations
 
 import asyncio
+import itertools
 from unittest.mock import MagicMock
 
 import pytest
@@ -111,23 +112,39 @@ async def test_a_closed_chat_keeps_the_waiting_message_in_its_saved_queue(
     assert _WAITING not in [m.get("content") for m in log._read_messages(key)]
 
 
+@pytest.mark.parametrize(
+    "settles, saved_back",
+    [(True, False), (False, False), (False, True)],
+    ids=["settled", "still-moving", "still-moving-and-saved-back"],
+)
 async def test_a_queue_save_that_overtakes_the_archive_does_not_fail_the_close(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, settles, saved_back
 ):
-    """The message was queued right before the close, and its own save is still running."""
+    """The message was queued right before the close, and its own save is still running.
+
+    The archive reads the queue again under the lock. It is refused, and tried again, only
+    when the queue differs at every look, also when the saved queue is back to what it was.
+    """
     state, slot, turn = await _busy_with_one_waiting(tmp_path, monkeypatch)
     log, save, archives = state.conversation_log, chat_handlers.save_slot_off_loop, []
-    read = log.get_metadata_status
+    read, look, looks = log.get_metadata_status, type(slot).durable_queue_view, itertools.count()
 
     def the_queue_save_commits_first(key):
         monkeypatch.setattr(log, "get_metadata_status", read)
-        slot._queue_persisted_sig = "the value of the newer queue"
+        before, slot._queue_persisted_sig = slot._queue_persisted_sig, "the newer queue"
+        if saved_back:
+            slot._queue_persisted_sig = before
+        if not settles:
+            monkeypatch.setattr(
+                type(slot), "durable_queue_view", lambda _slot: ([{"id": next(looks)}], 1)
+            )
         return read(key)
 
     async def archive(*args, **kwargs):
         if not archives:
             monkeypatch.setattr(log, "get_metadata_status", the_queue_save_commits_first)
         archives.append(await save(*args, **kwargs))
+        monkeypatch.setattr(type(slot), "durable_queue_view", look)
         return archives[-1]
 
     monkeypatch.setattr(chat_handlers, "save_slot_off_loop", archive)
@@ -135,7 +152,7 @@ async def test_a_queue_save_that_overtakes_the_archive_does_not_fail_the_close(
         assert (await http.delete("/api/chat/slots/s1")).status == 200
         await _over(turn)
 
-    assert archives == [False, True]
+    assert archives == ([True] if settles else [False, True])
     assert state.get_slot("s1") is None and slot.task in (None, turn)
     line = ConversationLog(base_dir=tmp_path)._read_metadata(slot_history_key(slot))
     assert line["closed"] and [q["content"] for q in line["queued_prompts"]] == [_WAITING]

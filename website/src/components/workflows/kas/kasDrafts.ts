@@ -1,12 +1,12 @@
 import { useCallback, useSyncExternalStore } from 'react'
 
 /**
- * What a person began for a workflow step and did not send: a step's reply, and a
- * question card's picks. Kept for the life of the page, outside the component, since an
- * ordinary move (another panel tab, the panel closed, the card scrolled out of the
- * transcript) unmounts the box that holds it. In memory only, as the Side Chat's drafts
- * are (`chat-core/composer/sideChatDrafts.ts`). Subscribable, so the run's card and its
- * view show one question with the same picks.
+ * The picks a person made on a workflow question card and did not send. Kept for the
+ * life of the page, outside the component, since an ordinary move (another panel tab,
+ * the panel closed, the card scrolled out of the transcript) unmounts the card. In
+ * memory only, as the Side Chat's drafts are (`chat-core/composer/sideChatDrafts.ts`).
+ * Subscribable, so the run's card and its view show one question with the same picks.
+ * A step's reply has its own store (`kasStepDrafts.ts`).
  */
 const drafts = new Map<string, unknown>()
 const listeners = new Set<() => void>()
@@ -26,11 +26,6 @@ function write(key: string, next: unknown): void {
 export function useKasDraft<T>(key: string): [T | null, (next: T | null) => void] {
   const draft = useSyncExternalStore(subscribe, () => (drafts.get(key) as T | undefined) ?? null)
   return [draft, useCallback((next: T | null) => write(key, next), [key])]
-}
-
-/** Clear the draft under `key` once `sent` went through, unless the person has edited it since. */
-export function clearSentKasDraft(key: string, sent: string): void {
-  if (drafts.get(key) === sent) write(key, null)
 }
 
 /** Test seam: forget every draft. */

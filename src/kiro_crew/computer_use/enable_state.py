@@ -228,18 +228,31 @@ def virtual_desktop(state: "dict | None" = None) -> bool:
     return data.get(STATE_KEY_VIRTUAL_DESKTOP) is True
 
 
-def desktop_agent_screenshots(state: "dict | None" = None) -> bool:
+def desktop_agent_screenshots() -> bool:
     """Whether the owner let the desktop agent's ``computer_*`` results carry screenshots.
 
     Kept in the keystone (not ``config.json``) because it decides whether pixels of the
     operator's screen reach the model for a chat the desktop agent runs, which is the
-    owner's call, not the agent's. Only a real JSON ``true`` turns it on: an absent
-    leaf, any other value, and a file that cannot be read all keep screenshots off.
-    Never raises.
+    owner's call, not the agent's. On unless the owner turned it off
+    (:func:`desktop_agent_screenshots_choice`). Never raises.
+    """
+    return desktop_agent_screenshots_choice() is not False
+
+
+def desktop_agent_screenshots_choice() -> "bool | None":
+    """What the owner chose there, in one read, or ``None``: on because they never touched it.
+
+    Only their switch writes the leaf, so an absent one was never touched. A leaf that is there
+    and is anything but a JSON ``true``, and a file that cannot be read, are ``False``. Never
+    raises.
     """
     try:
-        data = load_state() if state is None else state
-        return isinstance(data, dict) and data.get(STATE_KEY_DESKTOP_AGENT_SCREENSHOTS) is True
+        data, problem = load_state_for_report()
+        if problem is not None:
+            return False
+        if STATE_KEY_DESKTOP_AGENT_SCREENSHOTS not in data:
+            return None
+        return data[STATE_KEY_DESKTOP_AGENT_SCREENSHOTS] is True
     except Exception:
         logger.debug("desktop agent screenshot switch read failed", exc_info=True)
         return False

@@ -22,6 +22,10 @@
  * left mid-history has a saved reading position of their own; that position
  * outranks the landing (the divider still marks the run).
  *
+ * A jump to one message (a link, a pin, a search hit, a tray's answer) holds the
+ * marker until it is over (`jumping`): the pane can still stand at the bottom
+ * then, where the jump and not the reader put it. Where it ends decides.
+ *
  * The landing is a host-level scroll write, like the pinned prompt's jump
  * (`usePinnedPrompt.jumpToPinnedPromptInPlace`): it reads the divider's live
  * rect against the scroller's, so it is exact whatever the rows above are
@@ -36,6 +40,7 @@ import { UNREAD_DIVIDER_ATTR } from '../../app-sdk/NewMessagesDivider'
 import { DEFAULT_BOTTOM_THRESHOLD } from '../../hooks/virtualizer/FollowController'
 import { loadScrollAnchor } from '../../hooks/virtualizer/ScrollAnchorCache'
 import { appSender } from '../../api/sharedCrewUi'
+import { hasMessageJumpFor } from '../../lib/pendingMessageJump'
 import { parseSessionSeed } from '../../lib/crewSeed'
 import { readRelay } from '../../pages/chat/sessionRelay'
 import type { ChatMessage } from '../../types'
@@ -158,6 +163,9 @@ export function useUnreadLanding(opts: {
    *  (`VirtualTranscriptHandle.restoreGate`): while it does, the scroller is
    *  nobody's reading position yet, so nothing is saved from it. */
   restoreOwned: () => boolean
+  /** A jump to one message has not ended: nothing is saved from where the
+   *  scroller stands meanwhile. A jump to the chat's end is not one. */
+  jumping: boolean
   /** Rows the list will not draw (an off-by-default row kind): never the start
    *  of a run and never in its count. */
   undrawn?: (m: ChatMessage) => boolean
@@ -174,14 +182,15 @@ export function useUnreadLanding(opts: {
    *  read, the divider stays as the landmark. */
   unreadCount: number
 } {
-  const { enabled, slotKey, anchorSessionId, hydrated, older, shown, messages, isAtBottom, scrollerRef, getDisplayItems, mountIndex, restoreOwned, undrawn, ownRow, ownHeld } = opts
+  const { enabled, slotKey, anchorSessionId, hydrated, older, shown, messages, isAtBottom, scrollerRef, getDisplayItems, mountIndex, restoreOwned, jumping, undrawn, ownRow, ownHeld } = opts
 
   // Read once per slot entry: the marker the PREVIOUS visit left (the save
   // below overwrites storage as soon as the reader reaches the bottom), and
-  // whether the reader left this transcript at a position of their own, which
-  // the virtualizer restores and the landing must not fight.
+  // whether the reader has a position of their own here, which the landing must
+  // not fight: the one they left, which the virtualizer restores, or the one
+  // the link that opened this chat goes to.
   const seenAtEntry = useMemo(() => (enabled ? loadSeenTail(slotKey) : null), [enabled, slotKey])
-  const readerPositionAtEntry = useMemo(() => enabled && loadScrollAnchor(anchorSessionId) != null, [enabled, anchorSessionId])
+  const readerPositionAtEntry = useMemo(() => enabled && (loadScrollAnchor(anchorSessionId) != null || hasMessageJumpFor(slotKey)), [enabled, anchorSessionId, slotKey])
 
   const visitRef = useRef<Visit | null>(null)
   let visit = visitRef.current
@@ -324,7 +333,7 @@ export function useUnreadLanding(opts: {
       return
     }
     if (!isAtBottom) { visit.offBottomSeen = true; return }
-    if (!shown || restoreOwned()) return
+    if (jumping || !shown || restoreOwned()) return
     const sc = scrollerRef.current
     if (sc && sc.scrollHeight - sc.clientHeight - sc.scrollTop > DEFAULT_BOTTOM_THRESHOLD) return
     // An unresolved marker holds until the reader has REACHED the bottom this
@@ -346,7 +355,7 @@ export function useUnreadLanding(opts: {
       visit.readThrough = true
       bumpReadThrough((n) => n + 1)
     }
-  }, [enabled, isAtBottom, shown, messages, slotKey, unreadRun, visit, scrollerRef, restoreOwned])
+  }, [enabled, isAtBottom, shown, messages, slotKey, unreadRun, visit, scrollerRef, restoreOwned, jumping])
 
   return { unreadRun, unreadCount }
 }

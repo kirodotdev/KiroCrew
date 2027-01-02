@@ -130,6 +130,7 @@ def _kas_run(origin: RunOrigin):
         assert isinstance(held, HeldOrigin) and held.origin is origin
         router = SimpleNamespace(_run_origins={"w0": origin}, _run_holds={"w0": held})
         router._step_grants = {}
+        router._run_yes = {}
         router.mirror = SimpleNamespace(run_for_step_session=lambda _s: None)
         return lambda: router_gate._run_origin(router, "w0") is origin
 

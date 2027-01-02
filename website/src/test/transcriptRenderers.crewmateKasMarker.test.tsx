@@ -29,7 +29,7 @@ const msg = (role: string, content: string, ts: string, meta?: ChatMessage['meta
 const chat = (markerAt: number) => [
   msg('user', 'Run the deploy checks.', at(0)),
   msg('assistant', 'Starting the workflow.', at(0, 20)),
-  msg('user', `[Workflow \`deploy\` completed] Kiro Agent's reply follows (observe ${'a'.repeat(32)})`, at(markerAt), { kas_marker: true }),
+  msg('user', `Reconnect workflow runs (reconnect ${'a'.repeat(32)})`, at(markerAt), { kas_marker: true }),
   msg('assistant', 'All checks passed.', at(markerAt, 10)),
 ]
 

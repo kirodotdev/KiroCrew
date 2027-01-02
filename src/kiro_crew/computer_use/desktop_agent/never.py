@@ -9,8 +9,9 @@ is made:
   (:func:`names_hard_act`): sending, buying, deleting, signing in or out, granting,
   installing. A request that does goes to the ordinary turn, and a control that does
   stops the run;
-* **a control that only answers a question** ("OK", "Continue"), or starts a call, a print
-  or the like (:func:`control_refused`): what it agrees to stands elsewhere in the window;
+* **a control that only answers a question** ("OK", "Continue"), starts a call, a print or the
+  like, or commits something by its own name ("Push", :func:`commits`), all in
+  :func:`control_refused`: a request may hold those words freely;
 * **a window with a password field** is refused by the loop from the window itself
   (``structured.Window.secure``).
 
@@ -25,7 +26,7 @@ named in another language is still judged by the decision model, which fails clo
 from __future__ import annotations
 
 import unicodedata
-from itertools import product
+from itertools import product, takewhile
 from typing import Iterable
 
 from kiro_crew.computer_use import launch_macos
@@ -458,6 +459,17 @@ _NO_ACTS: tuple[str, ...] = tuple(
     ).split(", ")
 )
 
+#: What the place is called where deleted things go: by Windows, by macOS and by the dashboard, in
+#: the dashboard's languages.
+_TRASH: frozenset[str] = frozenset(
+    (
+        "trash, bin, recycle bin, 废纸篓, 回收站, ゴミ箱, ごみ箱, 휴지통, papelera, papelera de reciclaje, "
+        "basurero, corbeille, papierkorb, cestino, lixo, lixeira, reciclagem, корзина, çöp, "
+        "çöp kutusu, çöp sepeti, geri dönüşüm kutusu, ट्रैश, रद्दी, रीसायकल बिन, ট্র্যাশ, "
+        "রিসাইকেল বিন"
+    ).split(", ")
+)
+
 #: The first code point past Latin, Greek and Cyrillic. Below it a word stands between
 #: characters that are no letters; above it (Chinese, Japanese, Korean, Hindi, Bengali)
 #: words run together or carry marks that are no letters, so a term is looked for anywhere.
@@ -691,6 +703,19 @@ def begins_with_a_sending(name: str) -> bool:
     return commits(name) and (first or (_ACT_CLOSES.closes(name) and _SENDING.closes(name)))
 
 
+def is_trash(name: str) -> bool:
+    """Whether *name* is what the place of deleted things is called, alone or with a count that
+    stands apart from it: "Trash (3)", "Trash 1,234", "Trash 1,00,000", "Trash 99+". With a date, or
+    a digit of its own ("Trash2"), it is another name, and a folder "bin" holds programs."""
+    words = _folded(name).replace("(", " ").replace(")", " ").split()
+    called = [*takewhile(lambda word: not any(map(str.isdecimal, word)), words)]
+    # The last group of a count has three digits, also where spaces stand between them. A date's not.
+    *groups, last = ",".join(words[len(called) :]).strip("+").replace(".", ",").split(",")
+    counts = all(map(str.isdecimal, (*groups, last))) and (len(last) == 3 or not groups)
+    known = " ".join(called) in _TRASH and not name.lstrip().startswith("bin")
+    return known and (counts or called == words)
+
+
 def only_answers(name: str) -> bool:
     """Whether a control called *name* says yes to what stands elsewhere in its window."""
     return _whole(name) in _ANSWERS - _STEPS
@@ -702,6 +727,7 @@ def control_refused(name: str) -> bool:
         _whole(name) in _ANSWERS
         or not _CONTROL_WORDS.isdisjoint(_words(name))
         or names_hard_act(name)
+        or commits(name)
     )
 
 
@@ -723,6 +749,7 @@ __all__ = [
     "commits",
     "commits_first",
     "control_refused",
+    "is_trash",
     "names_hard_act",
     "only_answers",
     "runs_together",

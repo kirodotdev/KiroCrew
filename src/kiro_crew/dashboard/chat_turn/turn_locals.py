@@ -157,6 +157,8 @@ class _ChatTurn:
     _outside_text: "bool"
     # A listed channel sender's own turn, or a wake-up it set (``_run_chat``'s ``_listed_sender``).
     _listed_sender: "bool"
+    # With ``_card_origin``: an untrusted chat app sender's words, not a page's.
+    _outside_sender: "bool"
     regenerate_hint: "str"
     _on_consumed: "Callable[[bool], None] | None"
     _on_irreversibly_consumed: "Callable[[], Awaitable[None] | None] | None"
@@ -224,6 +226,7 @@ class _ChatTurn:
     _compact_after_turn_noticed: "bool"
     _code_channel_turn: "bool"
     _compaction_completed: "bool"
+    _compaction_flushed_reply: "bool"
     _compaction_dropped_leak: "bool"
     _compaction_notice_chunks: "list[str]"
     _compaction_started: "bool"
@@ -410,6 +413,10 @@ class _ChatTurn:
     _queued_recovery: "tuple[dict[str, Any], _TurnDiedNote | None] | None"
     # The turn is a capped ``/v1/responses`` request's own (``turn_credit_cap.counts``).
     _counts_to_cap: "bool"
+    # The same, whether or not the request has a cap.
+    _runs_request: "bool"
+    # The one continuation of a turn the engine cancelled (``turn_credit_cap``).
+    _continues_cancelled: "bool"
     # The row ``turn_marker.land_turn_end`` marked as this turn's end, until the
     # turn queues its own continuation.
     _landed_end_row: "dict[str, Any] | None"
@@ -496,6 +503,7 @@ class _ChatTurn:
     _terminal_directive_text: "str"
     _terminal_directive_tcids: "set[str]"
     _terminal_synthetic: "bool"
+    _engine_cancelled: "bool | None"
     _thinkred: "StreamRedactor"
     _slash_withholds_mirror: "bool"
     _this_turn_is_clear: "bool"
@@ -659,6 +667,7 @@ class _ChatTurn:
         _approval_opener: "str" = "",
         _outside_text: "bool" = False,
         _listed_sender: "bool" = False,
+        _outside_sender: "bool" = False,
         regenerate_hint: "str",
         _on_consumed: "Callable[[bool], None] | None",
         _on_irreversibly_consumed: "Callable[[], Awaitable[None] | None] | None",
@@ -725,6 +734,7 @@ class _ChatTurn:
         self._vouched_sender = ""
         self._outside_text = _outside_text
         self._listed_sender = _listed_sender
+        self._outside_sender = _outside_sender
         self.regenerate_hint = regenerate_hint
         self._on_consumed = _on_consumed
         self._on_irreversibly_consumed = _on_irreversibly_consumed

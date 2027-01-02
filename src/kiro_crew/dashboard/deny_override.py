@@ -1041,7 +1041,7 @@ def live_run_on(state: Any, session_key: str) -> Any:
     agents = getattr(getattr(state, "subagents", None), "_agents", None) or {}
     live = [
         run
-        for run in agents.values()
+        for run in list(agents.values())
         if not getattr(run, "done", True)
         and (getattr(run, "conversation_key", "") or f"subagent:{getattr(run, 'id', '')}")
         == session_key

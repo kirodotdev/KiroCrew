@@ -185,6 +185,35 @@ updated row as any other: no column, key or store version is new
 All of this runs only with `mcp_gateway.event_subscriptions.enabled` on (Developer page,
 default off): `state._mcp_events`, which every path above goes through, exists only then.
 
+## The owner's approval of a Bot's source
+
+Behind `mcp_gateway.event_subscriptions.bot_bindings` (no Settings row yet, set in `config.json`; default off, the
+owner's, read at each use). `events/bot_bindings.py` says what a pin is;
+`events/bot_binding_rows.py` (a mixin of `McpSource`) checks and pauses.
+
+| Step | What holds |
+| --- | --- |
+| Approve | The owner's own `subscribe` of a Bot's row is the approval; no new op and no card. Under the row lock it reads the launch and the event's `events/list` entry from the calling session's holder, asks `may_change` again after those reads, then saves the row with its pin in `source.pin`, in the same write: a fingerprint of the command (with its folder), one of the env (the pool's env hash and the pool's digest of every declared pair, `hashing.hash_declared_env`, secrets too, where the install's own `site-packages` in `PYTHONPATH` reads as its alias so moving the install pauses nothing; never a value), and one of the entry. With the row's `bot_id`, server and event, that is the binding. A save with the switch off keeps a live row's pin. |
+| Use | `McpSource._may` asks the pin before every poll and before a holder starts; only the policy answer is cached. It compares the launch the overlay gives the server now (`holder_launch.launch_now`) and, on a live holder, its `events/list`, asking the policy again before each later page (a no there also drops the cached yes). The row is read again under its lock before a yes, so a pause a subscribe wrote meanwhile holds. An unreadable launch, a holder still on another program than the configured one, a failed, cut or empty listing, or a policy no between pages is a wait, never a pause, and the row says why (`retrying`, with its reason) until a poll goes on again. With no live holder only a start goes on; its first poll reads the schema. |
+| Differs | The row's own state records the part (`pin_paused`) with health `retrying` and a reason naming it, in one write. While it is stored, the store (`events/local.py`, `_keeps_pause`) keeps that health and reason through every other write of them (a holder's trouble report, a retry note read from the row before its pause, the sender's all-clear), so the owner reads why it paused; only an end, or the pause's own writers, change them: no poll, so no wake, and a page already on its way is not stored. The pause stays when the source is put back. An event a whole listing that names other events does not name pauses the same way at its poll; a repeat subscribe that finds it gone is refused `bad_name` and changes nothing. |
+| Approve again | A subscribe of a pinned live row whose source differs is `Refused (source_changed)`, naming the part and never a value; the row pauses and keeps its pin. Once the source is put back, the owner's subscribe of that row from the session that made it resumes it, after the Register is saved. From another of the Bot's sessions a subscribe changes only the row's text: its pin and its pause stay, as the row polls on through the session that made it, and its answer says the row is paused, why, and the next step. The step every pause names works from any of the Bot's chats: cancel the row and subscribe again, since the chat that made it may take no more messages once the Bot's session key changed. Subscribing again from that chat after the put-back is named only as working from there. No call moves a row to another chat. To accept a change, the owner cancels the row, whose pin goes with it, and subscribes again. Another event's row is its own: its subscribe changes no other row. |
+| Proof | A pin is made, and a pinned row polls, only while something shows the running backend loaded the env declared now (`holder_launch.pin_now`): the holder's Register and the server now are both shared (pooled), their `effective_env_hash` agrees, and the env declares no key that hash leaves out (`is_secret_env_key`); a shared backend is never given such a key. Otherwise a subscribe is `Refused (source_unproven)`, saying why and what to use instead, and a pinned row waits. That covers a secret changed while a private backend runs, and one removed while the backend that loaded it still runs. A server the agent's overlay was read for and holds no stub of (the rewrite leaves a global MCP file server whose env holds a secret to the chat's own engine) is told apart from one that cannot be read now: its subscribe is `Refused (source_unproven)`, saying the gateway does not run it, and an approved row waits with that reason, never a pause, as the stub may be missing only for a moment. No poll, no wake, no value shown. A secret added to a server the gateway still runs changes the declared env, so the row pauses with `env`. |
+| Remote | A pin reads a launch on this machine, and a remote (url) server has none, so it covers only servers this Kiro Crew runs on its own machine. With the switch on, a Bot's subscribe to a remote server is `Refused (source_unproven)` before any pin (`bot_bindings.REMOTE`); a Bot's remote row made while the switch was off, which has no pin, waits (`retrying`) before each poll with that reason, wakes nobody, and polls again once the switch is off. An event of it stored before the switch went on, or owed since, is dropped by the sender with the same reason, and a subscribe of it from any of the Bot's sessions is refused the same way. The words say trying again or restarting will not help. Pinning a remote server is a later PR (`test_bot_bindings_remote.py`). |
+| Off | Nothing is pinned, checked or refused, also for rows made while it was on: every row behaves as without it. A row made while it was off has no pin, so turning it on protects only rows made or renewed while it is on. |
+
+The pin and the pause are keys in the row's existing JSON, so the store's version does not
+change and a build without this opens the store and reads the row as any other. Only the
+row's own `bot_id` controls it (above), so another Bot neither sees nor changes a pin.
+
+**What it does not do yet.** The holder still runs on the session of the Bot's own chat,
+which must mount the server, so a pin does not separate listening from acting: the Bot's
+chat has the server's tools unless its agent switches them off (`disabledTools`, kept by the
+harness relay). The pin adds no tool, mount or grant. Moving the holder, the policy subject
+and the daemon Register onto the pin, and Bot-scoped source discovery, are the next step;
+only then can a Bot listen to a server whose env holds a secret.
+The inherited gap above holds here too: text the owner pasted counts as the owner's turn.
+Cases: `test/test_bot_bindings.py`.
+
 ## Every reader, and when it acknowledges
 
 | Reader | Source | Acknowledges | Its cursor |

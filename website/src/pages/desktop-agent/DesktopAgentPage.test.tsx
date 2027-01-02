@@ -123,7 +123,7 @@ describe('desktop agent panel: its faces', () => {
   })
 
   it('paused, the row reads Paused and offers Resume beside Stop', async () => {
-    mount(state('paused', { run: { state: 'paused', reason: 'takeover', target_app: 'Notes' } }))
+    mount(state('paused', { run: { state: 'paused', reason: 'person', target_app: 'Notes' } }))
     await viewIs('island')
     const row = screen.getByTestId('desktop-agent-run-row')
     expect(row).toHaveTextContent('Paused')
@@ -418,13 +418,51 @@ describe('desktop agent panel: live run', () => {
     await waitFor(() => expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent(/^Stopped$/))
   })
 
-  it('a takeover pause reads Paused, with Resume and Stop', async () => {
-    mount(state('paused', { run: { state: 'paused', reason: 'takeover', target_app: 'Notes' } }))
+  it('a pause reads Paused, with Resume and Stop', async () => {
+    mount(state('paused', { run: { state: 'paused', reason: 'person', target_app: 'Notes' } }))
     await viewIs('island')
     expect(screen.getByTestId('desktop-agent-resume')).toBeInTheDocument()
     expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent(/^Paused$/)
     expect(screen.getByTestId('desktop-agent-stop')).toBeInTheDocument()
     expect(screen.queryByTestId('desktop-agent-pause')).toBeNull()
+  })
+
+  it('a run that waits for the person says in which app, and asks for no press', async () => {
+    const view = mount({ ...state('running', { run: { state: 'running', reason: '', target_app: 'Mail', waits_in: 'Notes' } }), waiting: 1 })
+    await viewIs('island')
+    expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent(i18nT('desktopAgent.panel.status_waiting_in', { app: 'Notes' }))
+    expect(screen.getByTestId('desktop-agent-now')).toHaveTextContent(i18nT('desktopAgent.panel.status_waiting_in', { app: 'Notes' }))
+    // The icon keeps its hourglass beside the words.
+    expect(screen.getByTestId('desktop-agent-icon-mark')).toHaveAttribute('data-mark', 'waiting')
+    // The requests behind it have their own line.
+    expect(screen.getByTestId('desktop-agent-waiting')).toHaveTextContent(i18nT('desktopAgent.panel.waiting', { n: 1 }))
+    // It goes on by itself, so there is nothing to resume: only Stop, or Pause for somebody who leaves.
+    expect(screen.queryByTestId('desktop-agent-resume')).toBeNull()
+    expect(screen.getByTestId('desktop-agent-pause')).toBeInTheDocument()
+    expect(screen.getByTestId('desktop-agent-stop')).toBeInTheDocument()
+    // A tip beside the words, which a screen reader gets there, says when.
+    const tips = () => within(screen.getByTestId('desktop-agent-run-row')).queryAllByRole('button', { name: 'More information' })
+    expect(tips()).toHaveLength(1)
+    expect(tips()[0]).toHaveAttribute('title', 'Goes on 2 seconds after your last key or click.')
+    act(() => { view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state('running', { run: { state: 'running', reason: '', target_app: 'Mail' } })) })
+    await waitFor(() => expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent(i18nT('desktopAgent.panel.status_working_in', { app: 'Mail' })))
+    expect(tips()).toHaveLength(0)
+    await waitFor(() => expect(screen.queryByTestId('desktop-agent-icon-mark')).toBeNull())
+    expect(screen.getByTestId('desktop-agent-pause')).toBeInTheDocument()
+  })
+
+  it('a Pause while it waits is paused at once, and the words, the tip and the hourglass go', async () => {
+    const paused = state('paused', { run: { state: 'paused', reason: 'person', target_app: 'Mail' } })
+    const pause = vi.spyOn(api, 'pauseDesktopAgent').mockResolvedValue(paused)
+    mount(state('running', { run: { state: 'running', reason: '', target_app: 'Mail', waits_in: 'Notes' } }))
+    await viewIs('island')
+    fireEvent.click(screen.getByTestId('desktop-agent-pause'))
+    await waitFor(() => expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent(/^Paused$/))
+    expect(pause).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId('desktop-agent-now')).toHaveTextContent(/^Paused$/)
+    expect(screen.getByTestId('desktop-agent-resume')).toBeInTheDocument()
+    expect(within(screen.getByTestId('desktop-agent-run-row')).queryByRole('button', { name: 'More information' })).toBeNull()
+    await waitFor(() => expect(screen.queryByTestId('desktop-agent-icon-mark')).toBeNull())
   })
 
   it('the Stop button sends one stop request and the status reads Stopping until the run ends', async () => {
@@ -971,7 +1009,7 @@ describe('desktop agent panel: approvals', () => {
 
   it('a paused run, and a stop for Computer Use turned off, keep the card in view', async () => {
     const view = await withCard()
-    runTo(view, { state: 'paused', reason: 'takeover', target_app: 'Notes' })
+    runTo(view, { state: 'paused', reason: 'person', target_app: 'Notes' })
     await waitFor(() => expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent(i18nT('desktopAgent.panel.status_paused')))
     expect(screen.getByTestId('desktop-agent-approval')).toBeInTheDocument()
     runTo(view, { state: 'stopped', reason: 'computer_use_off', target_app: '' })

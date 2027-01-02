@@ -39,14 +39,15 @@ export function useRememberedProject(): [string, string, (v: string) => void, (v
 }
 
 /** The project's runs as Kiro Agent lists them, each row replaced by its live
- *  copy from the shared state read when the router holds one. */
-export function useProjectRunRows(project: string) {
-  const state = useKasState(true)
+ *  copy from the shared state read when the router holds one. Reads nothing
+ *  until `enabled`, the engine probe's answer for a surface outside its gate. */
+export function useProjectRunRows(project: string, enabled: boolean) {
+  const state = useKasState(enabled)
   const knownIds = useMemo(
     () => (state.data?.runs ?? []).map(r => r.workflowId).sort().join(','),
     [state.data],
   )
-  const history = useKasProjectRuns(project, true, knownIds)
+  const history = useKasProjectRuns(project, enabled, knownIds)
   const rows = useMemo<KasRunRow[]>(() => {
     const live = new Map((state.data?.runs ?? []).map(r => [r.workflowId, r]))
     return (history.data?.runs ?? []).map(r => live.get(r.workflowId) ?? r)
@@ -65,7 +66,7 @@ export default function KasWorkflowsPanel() {
   const recipes = useKasRecipesList(project, true)
   const list = recipes.recipes
   const { recipe: selected, gone, pick, drop, release, hold } = useRecipePick(list, { openFirst: true })
-  const runs = useProjectRunRows(project)
+  const runs = useProjectRunRows(project, true)
   const commitProject = (value: string) => {
     if (value !== project) release()
     commit(value)
@@ -505,7 +506,9 @@ function KasRecipeSteps({ steps }: { steps: { nodeId: string; agent: string | nu
   )
 }
 
-/** A recipe's plan before it runs: the step tree with no state. */
+/** A recipe's plan before it runs: the step tree with no state, each step named
+ *  by its id with its agent beside it as `KasRecipeSteps` draws them, since no
+ *  step chat exists yet to name the agent. */
 export function KasPlanOutline({ nodes, depth = 0 }: { nodes: readonly KasNodeDescriptor[]; depth?: number }) {
   return (
     <ol
@@ -518,7 +521,8 @@ export function KasPlanOutline({ nodes, depth = 0 }: { nodes: readonly KasNodeDe
             className={`block text-[12px] ${node.type === 'step' ? 'text-text' : 'text-muted'}`}
             style={{ marginLeft: depth * 14 }}
           >
-            {node.label || node.agent || node.id}
+            {node.label || node.id}
+            {node.agent ? <span className="ml-1.5 text-[11px] font-normal text-muted">{node.agent}</span> : null}
             {node.type === 'repeat' && node.maxIterations ? (
               <span className="ml-1.5 text-[11px] text-muted tabular-nums">
                 {i18nT('apps.workflows.kas.max_iterations', { max: node.maxIterations })}

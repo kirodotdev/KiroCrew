@@ -1051,7 +1051,8 @@ def test_the_route_is_one_row_in_every_table() -> None:
     assert route_access.ROUTES[key].action == cancel.OPERATION
     public = yaml.safe_load((_SPEC / "crew-public.yaml").read_text(encoding="utf-8"))
     op = public["paths"][CANCEL_PATH]["post"]
-    assert op["x-crew-available-to"] in ("owner", ["owner"])
+    assert op["x-crew-available-to"] == ["owner", "app"]
+    assert op["x-crew-scope"] == "chats:write"
 
 
 @pytest.mark.asyncio

@@ -413,7 +413,8 @@ async def test_a_turn_on_a_grants_session_takes_no_auto_approval(
     # The session stores no policy a subagent would read as auto-approval.
     assert state.sessions.set_approval_policy.call_args.args[1] == ""
     # The session is marked as a card's is while the turn runs, which the spawn gate reads.
-    marked.assert_called_once_with(effective_session_key(slot))
+    # An app is not a chat's outside sender.
+    marked.assert_called_once_with(effective_session_key(slot), outside_sender=False)
 
 
 @pytest.mark.asyncio

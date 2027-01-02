@@ -59,6 +59,21 @@ TRIGGER_SOURCE_VALUES: tuple[str, ...] = (
     TRIGGER_OTHER,
 )
 
+#: The values that name a machine, so nobody sits in front of the work. The others can have
+#: a person there: an app's page for ``app``, a button whose words Kiro Crew writes for
+#: ``system`` (Chat on a project run), and ``other`` is a start that nothing names.
+MACHINE_TRIGGERS: frozenset[str] = frozenset(
+    {
+        TRIGGER_CRON,
+        TRIGGER_HEARTBEAT,
+        TRIGGER_MONITOR,
+        TRIGGER_SUBAGENT,
+        TRIGGER_WORKFLOW,
+        TRIGGER_WEBHOOK,
+        TRIGGER_AGENT,
+    }
+)
+
 ATTR_TRIGGER_SOURCE = "trigger_source"
 
 _TRIGGER_SET = frozenset(TRIGGER_SOURCE_VALUES)

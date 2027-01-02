@@ -4554,7 +4554,10 @@ raises `ConfigDeferred` for its paths, while an unparseable overlay contributes 
 the loader treats it; the watcher diffs the base view, so an edit to config.local.json alone
 reaches it only at restart),
 `dashboard.terminal.enabled` (→ `handlers/terminal_lifecycle.py::apply_terminal_enabled`, run
-off the cycle like the provider switch below, since ending a shell can outlast the bound), and
+off the cycle like the provider switch below, since ending a shell can outlast the bound),
+`agent.kas_workflows` (→ `kas_workflows/chat_switch.py::follow_switch`, run off the cycle for
+the same reason, since a chat's call waits for its session lock: each running Kiro Agent chat
+gets the switch for its next turn, and nothing runs while no Kiro Agent session has started), and
 `agent.model_context_tokens` (→ `model_registry.apply_operator_windows`, process state of
 the model registry rather than of any holder, so it is also installed once from the boot
 document: the first tick reports only what changed since boot). The log-level applier
@@ -4734,11 +4737,12 @@ The schema is the source of truth: a key needs a restart exactly when
 directions. Regenerated from that call, every marked path:
 
 - `agent.jail`, `agent.task_store_journal_mode`
-- `channel_servers.wakes`, `channel_servers.webhook_inbox`, `channel_servers.loops_on_schedule`, `channel_servers.wake_policy_at_claim`, `channel_servers.webhook_wake_inbox`, `channel_servers.missed_minute_at_start`, `channel_servers.patrol_wake_outbox`
+- `channel_servers.wakes`, `channel_servers.webhook_inbox`, `channel_servers.loops_on_schedule`, `channel_servers.slack_listen_rules`, `channel_servers.wake_policy_at_claim`, `channel_servers.webhook_wake_inbox`, `channel_servers.missed_minute_at_start`, `channel_servers.patrol_wake_outbox`
 - `dashboard.auto_open_browser`, `dashboard.cautious_boot`, `dashboard.entry_port`, `dashboard.loop_stall_exit_after_secs`, `dashboard.restore_sessions`, `dashboard.shared_crew.ssm`, `dashboard.shared_crew.ssm_port`, `dashboard.shared_crew.tailnet_direct`, `dashboard.shared_crew.tailnet_direct_https_port`, `dashboard.url`
 - `instances.enabled`, `instances.tunnel_base_port`
 - `memory.embed_model_id`, `memory.embed_model_path`, `memory.embedding_dim`, `memory.embedding_provider`, `memory.ollama_allow_remote`, `memory.ollama_auth`, `memory.ollama_aws_profile`, `memory.ollama_aws_region`, `memory.ollama_aws_service`, `memory.ollama_model`, `memory.ollama_url`
 - `messaging.dm_scope`
+- `session.crew_log_writer_lanes`
 - `slack.transport`
 - `tunnel.enabled`, `tunnel.name_mode`, `tunnel.name_override`, `tunnel.relay_enabled`, `tunnel.relay_lease_credential`, `tunnel.relay_lease_region`, `tunnel.relay_lease_token_type`, `tunnel.relay_lease_url`
 

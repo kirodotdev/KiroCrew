@@ -88,7 +88,6 @@ async def crew(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
     monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
     hold = Hold(idle_reader=lambda _t: 3600.0, frontmost=lambda _p: True)
-    monkeypatch.setattr(hold, "_start_poller_locked", lambda: None)
     monkeypatch.setattr(hold_mod, "_HOLD", hold)
     monkeypatch.setattr(panel, "preview_on", lambda _cfg=None: True)
     crew = _Desk(tmp_path)

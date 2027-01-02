@@ -25,6 +25,7 @@ Routes (all ``POST``, JSON body, registered in ``routes/browser_live.py``):
 ``/api/browser/live/ack`` ``{"session_key","seq","stream"?}``,
 ``/api/browser/input/claim`` and ``/release`` ``{"session_key"}``,
 ``/api/browser/input/event`` ``{"session_key","event":{...}}``,
+``/api/browser/input/selection`` ``{"session_key"}``,
 ``/api/browser/live/open-in-browser`` ``{"session_key"}``,
 ``/api/browser/live/reopen`` ``{"session_key","turn_id"}`` and
 ``/api/browser/live/close`` ``{"session_key"}`` (the finished card's "Open live"
@@ -50,7 +51,7 @@ from kiro_crew.browser_harness.live_hub import (
     get_live_hub,
     handback_text,
 )
-from kiro_crew.browser_harness.takeover import InputEventError
+from kiro_crew.browser_harness.takeover import MAX_PASTE_CHARS, InputEventError
 from kiro_crew.dashboard import full_chat_waits
 from kiro_crew.dashboard.handlers import browser_ask
 from kiro_crew.dashboard.handlers._shared import (
@@ -71,6 +72,9 @@ _SESSION_KEY_RE = re.compile(rf"[A-Za-z0-9_.:-]{{1,{_SESSION_KEY_MAX_CHARS}}}")
 
 #: Largest input-event body; a real one is under 200 bytes.
 _MAX_BODY_BYTES = 4 * 1024
+#: The input event's own bound: a paste of ``MAX_PASTE_CHARS``, each character up to
+#: twelve bytes of JSON (an escaped surrogate pair).
+_MAX_EVENT_BODY_BYTES = 12 * MAX_PASTE_CHARS + _MAX_BODY_BYTES
 
 
 def _sel() -> Any:
@@ -200,6 +204,7 @@ async def _run(
     *,
     policy: str = AUDITED,
     takeover: bool = False,
+    max_bytes: int = _MAX_BODY_BYTES,
 ) -> web.Response:
     """The shared shape: gate, policy, body, session, one hub call.
 
@@ -213,7 +218,7 @@ async def _run(
         refusal = await browse_refusal(audit=policy == AUDITED)
         if refusal is not None:
             return refusal
-    body, err = await read_bounded_json(request, max_bytes=_MAX_BODY_BYTES)
+    body, err = await read_bounded_json(request, max_bytes=max_bytes)
     if err is not None or body is None:
         return err if err is not None else _error("invalid_json", "invalid JSON", 400)
     key = _owned_session_key(request, body)
@@ -340,11 +345,40 @@ async def api_browser_input_event(request: web.Request) -> web.Response:
         out: dict[str, Any] = {"sent": sent}
         # After a release, say what took focus: a phone raises its keyboard
         # for a field (and the digit pad for a number box) and only then.
-        if event.get("type") == "mouse" and event.get("action") in ("up", "click"):
+        # A long press asks the same of the field it put the caret in; one that found no
+        # field says so, whatever had focus before it.
+        kind, done = event.get("type"), event.get("action") in ("up", "click")
+        if kind == "focus" and not sent:
+            out["focus"] = {"editable": False, "kind": "", "mode": ""}
+        elif kind == "focus" or (kind == "mouse" and done):
             out["focus"] = await hub.focused_field(key)
         return out
 
-    return await _run(request, "browser_input_event", act, policy=QUIET, takeover=True)
+    return await _run(
+        request,
+        "browser_input_event",
+        act,
+        policy=QUIET,
+        takeover=True,
+        max_bytes=_MAX_EVENT_BODY_BYTES,
+    )
+
+
+async def api_browser_input_selection(request: web.Request) -> web.Response:
+    """POST /api/browser/input/selection: what the person selected, for their clipboard.
+
+    Body ``{"session_key", "cut"?}``, answer ``{"text", "id"}``. With ``cut: true`` a ``cut``
+    event names the *id*, so it deletes this selection or nothing. Only while they hold the browser
+    (409 ``not_in_control``). The text goes to the owner who asked and nowhere else:
+    not to a log, the replay or the agent. A password box answers ``""``.
+    """
+
+    async def act(hub: LiveHub, key: str, body: dict[str, Any]) -> dict[str, Any] | web.Response:
+        # Older cards use the same request before Copy and Cut. Give their Cut a bounded id.
+        text, selection = await hub.selected_text(key, cutting=body.get("cut", True) is True)
+        return {"text": text, "id": selection}
+
+    return await _run(request, "browser_input_selection", act, takeover=True)
 
 
 async def api_browser_live_open_in_browser(request: web.Request) -> web.Response:
@@ -458,6 +492,7 @@ __all__ = [
     "api_browser_input_claim",
     "api_browser_input_event",
     "api_browser_input_release",
+    "api_browser_input_selection",
     "api_browser_live_ack",
     "api_browser_live_close",
     "api_browser_live_open_in_browser",

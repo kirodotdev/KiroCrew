@@ -183,9 +183,9 @@ describe('FirstRunHarnessSetup', () => {
     fireEvent.click(await screen.findByTestId('harness-setup-bring-your-harness', {}, WAIT))
     const pick = await screen.findByRole('radio', { name: 'OpenCode' }, WAIT)
     fireEvent.click(pick)
-    expect(await screen.findByTestId('first-run-harness-detail-other', {}, WAIT)).toHaveTextContent(
-      "OpenCode is installed, but Kiro Crew can't read its version here. Kiro Crew works only with version 1.x.",
-    )
+    const says = "OpenCode is installed, but Kiro Crew can't read its version. If it isn't version 1.x, Kiro Crew refuses every message to OpenCode."
+    expect(await screen.findByTestId('first-run-harness-detail-other', {}, WAIT)).toHaveTextContent(says)
+    expect(pick).toHaveAccessibleDescription(says)
     const badge = (radio: HTMLElement) => within(radio.closest('label')!).getByText('Installed')
     expect(badge(pick)).toHaveClass('text-warn-text')
     expect(badge(screen.getByRole('radio', { name: /Strands/ }))).not.toHaveClass('text-warn-text')

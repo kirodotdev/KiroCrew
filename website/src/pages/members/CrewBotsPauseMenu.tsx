@@ -1,7 +1,6 @@
-/** The Bots page count line's Pause bots… / Resume bots… menu and its dialog.
+/** The pinned Bot list's dots menu, Pause bots… / Resume bots…, and its dialog.
  *
- *  One quiet trigger for the owner, its Pause icon beside the visible text
- *  "Pause or resume bots", offered while the listed Bots (the page's
+ *  One trigger for the owner, the Sessions header's dots button, offered while the listed Bots (the page's
  *  `shownMembers`) hold one to pause or one to resume. Each item opens a
  *  checklist of the listed Bots in the page's order, each one's state from a
  *  fresh roster read, and the press runs the profile
@@ -12,7 +11,7 @@
  *  naming each Bot by its outcome. */
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Loader2, Pause } from 'lucide-react'
+import { Loader2, MoreVertical } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { api, type MemberRosterRow } from '../../api/client'
 import { MEMBERS_ROSTER_QUERY_KEY } from '../../api/membersQuery'
@@ -50,16 +49,16 @@ export default function CrewBotsPauseMenu({ members, hidden = false }: {
           <DropdownMenuTrigger asChild>
             <button
               type="button"
-              className="flex items-center gap-1 min-w-0 h-6 -my-1 px-1.5 rounded-md bg-transparent border-none text-muted hover:text-text hover:bg-bg-hover cursor-pointer data-[state=open]:bg-bg-hover data-[state=open]:text-text focus-ring"
-              // The visible text is the name; the title reads it whole when it is truncated.
+              // The Sessions header's dots button (chat-sidebar/SidebarHeader.tsx).
+              className="mc-touch-hit w-7 h-7 rounded-md border border-border bg-transparent text-muted cursor-pointer flex items-center justify-center hover:border-border-strong hover:text-text transition-all"
               title={label}
+              aria-label={label}
               onPointerDown={menuLayer.rememberOpener}
               onKeyDown={menuLayer.rememberOpener}
               onClick={menuLayer.rememberOpener}
               data-testid="bots-pause-menu"
             >
-              <Pause size={13} aria-hidden="true" className="shrink-0" />
-              <span className="min-w-0 truncate">{label}</span>
+              <MoreVertical size={14} aria-hidden="true" />
             </button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" onCloseAutoFocus={menuLayer.onCloseAutoFocus} data-testid="bots-pause-menu-content">

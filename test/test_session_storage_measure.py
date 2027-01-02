@@ -299,7 +299,9 @@ class TestCrewLogsAreTheSessions:
             with caplog.at_level("WARNING", logger=session_storage.logger.name):
                 assert session_storage._discard_crew_staging("batch-1") == 10
 
-        assert [path for path in staging.rglob("*") if path.is_file()] == [held]
+        # Beside it only the mark that lets the next empty try again.
+        mark = staging / ".deletion-approved"
+        assert {path for path in staging.rglob("*") if path.is_file()} == {held, mark}
         assert f"the rest is in {staging}" in caplog.text
 
     def test_a_session_named_like_the_manifest_is_emptied_too(

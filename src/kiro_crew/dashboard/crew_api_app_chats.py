@@ -77,7 +77,8 @@ __all__ = [
     "running_starter",
 ]
 
-#: The scope of a grant that may create chats and use them. No consent asks for it yet.
+#: The scope of a grant that may create chats and use them. Only an installed App's grant
+#: holds it, when the owner ticked it (``apps.crew_api_grant.TICKED_ONLY_SCOPES``).
 SCOPE: Final = "chats:write"
 #: What the slot key of every chat :func:`create` makes starts with.
 KEY_PREFIX: Final = "grant_chat_"
@@ -186,6 +187,26 @@ def running_starter(state: Any, slot: Any) -> str:
     if record is None or record.steering or not door_grant(slot):
         return ""
     return record.starter
+
+
+def past_app_part(state: Any, slot: Any, calls: Iterable[str] = ()) -> bool:
+    """Whether an output of the call *calls* name, landing in *slot*'s running turn now, is
+    past the app's part of it: a steer joined the turn, one is being sent to a turn an app
+    started, or the call was open, or opened, while one was (``_Turn.past_app``). Once a
+    steer was sent (``_Turn.steered``), so is the output of a call the record does not hold
+    (one it left out past ``MAX_PARTS``): it cannot say when that call opened.
+    Such an output (an answer the owner gave) is no app's, even if that steer is refused:
+    the app is given less, never the owner's words."""
+    from kiro_crew.dashboard.crew_api_chat_stream import running
+
+    if getattr(slot, "_app_rows_end", False):
+        return True
+    record = running(state, getattr(slot, "key", ""))
+    if record is None or not record.starter:
+        return False
+    if record.steering > 0 or not record.past_app.isdisjoint(calls):
+        return True
+    return record.steered and not any(call in record.calls for call in calls if call)
 
 
 def turn_starter(turn: Any) -> str:

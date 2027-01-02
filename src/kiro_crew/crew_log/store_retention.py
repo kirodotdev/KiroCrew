@@ -240,7 +240,7 @@ def _still_expired(cutoff_ms: int, expected: str, directory: Path) -> bool:
     which the legacy read hands back to the app that owned it, or an app's own guest
     entry, which only the app reads back, so such an entry has no other record. So is one that holds a
     session-tree or creation record (``session/spawned``, ``session/adopted``,
-    ``session/released``, ``emit_session._TREE_RECORD_TYPES``): the tree is not carried
+    ``session/released``, ``emit_carry._TREE_RECORD_TYPES``): the tree is not carried
     either, and the tree, the created-session roster and the ownership checks read it.
     The emitter never closes a unit that holds one; this catches an entry its writer
     appended after the close, filed where the writer named, so nothing hands it to the
@@ -254,7 +254,7 @@ def _still_expired(cutoff_ms: int, expected: str, directory: Path) -> bool:
         return False
     if tail is None or closed is None or closed.data.get("reason") != SUPERSEDED_CLOSE_REASON:
         return True
-    from kiro_crew.crew_log.emit_session import _TREE_RECORD_TYPES
+    from kiro_crew.crew_log.emit_carry import _TREE_RECORD_TYPES
 
     types = uncarried_entry_types(also=_TREE_RECORD_TYPES)
     if _last_entry_of_types(tail, types) is not None:

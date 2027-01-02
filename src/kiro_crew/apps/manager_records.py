@@ -26,13 +26,12 @@ from collections import OrderedDict
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import Any, Callable, Iterator, NamedTuple, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Iterator, NamedTuple, Sequence
 
 from kiro_crew import member_records
 from kiro_crew.apps import protected_app_state
 from kiro_crew.apps.execution import APP_NAME_RE
 from kiro_crew.apps.host_exec_grants import revoke_host_exec
-from kiro_crew.apps.manifest import AppManifest, Permissions
 from kiro_crew.apps.owner_approved_families import (
     OWNER_APPROVED_FAMILIES as _OWNER_APPROVED_FAMILIES,
 )
@@ -47,6 +46,9 @@ from kiro_crew.atomic_write import atomic_write, fsync_dir
 from kiro_crew.config.loader import config_dir
 from kiro_crew.jsonl_util import open_regular_nofollow
 from kiro_crew.owner_only_files import ensure_directory
+
+if TYPE_CHECKING:
+    from kiro_crew.apps.manifest import AppManifest, Permissions
 
 logger = logging.getLogger("kiro_crew.apps.manager")
 
@@ -1409,9 +1411,12 @@ def _widening_entries(
     of a block approval could never turn on, and no tool the owner turned off (an off
     switch, not a new permission), none at all when the revoked list is unreadable.
     *tools* reads provenance only when tools are held back, so an off-loop caller
-    resolves it first.
+    resolves it first. A ``crewApi`` entry the owner left unticked on the install card
+    counts as none (``crew_api_grant.still_declined``).
     """
-    held = _held_back_entries(approved, permissions)
+    from kiro_crew.apps.crew_api_grant import still_declined  # noqa: PLC0415
+
+    held = still_declined(name, _held_back_entries(approved, permissions))
     if not held.get("agentTools"):
         return held
     if not tools.third_party:

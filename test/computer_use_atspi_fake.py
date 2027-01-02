@@ -538,7 +538,7 @@ class FakeAtspiBus:
         (states, _, _, _, roles, roles_by, *_rest), _sort, most, deeper = args
         if roles_by != MATCH_ANY:
             self._ban("GetMatches compared roles with ALL")
-        wanted = sum(word << 32 * place for place, word in enumerate(roles))
+        wanted = sum((word & 0xFFFFFFFF) << 32 * place for place, word in enumerate(roles))
         found, waiting = [], list(reversed(obj.children))
         while waiting:
             path = waiting.pop()

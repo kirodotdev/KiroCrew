@@ -70,7 +70,7 @@ import { crewWaitingApprovals, openedSessionRunning } from '../chat/command-cent
 import { MemberRowHead } from './MemberRowFace'
 import { useCrewMode } from '../../hooks/usePreviewFlag'
 import { useInterruptedRowLabel } from './interruptedRowLabel'
-import { SessionCreatorByline } from './SessionCreatorByline'
+import { SessionAppMark, SessionCreatorByline } from './SessionCreatorByline'
 import { CODE_CHANNEL_AGENT_FIT } from '../../components/CodeChannelBadge'
 import { CodeChannelCrewLine, CodeChannelRowMarks } from './CodeChannelCrewRow'
 import { CrewRootSummaryLine } from './CrewRootSummaryLine'
@@ -1623,8 +1623,8 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
               {memberTitle === null && !crewRoot && cardLines.agent && (
                 <span key={agentName || 'empty'} title={agentDisplay || undefined} data-testid="session-row-agent" className={`truncate ${s.code_channel ? CODE_CHANNEL_AGENT_FIT : 'shrink-0'} ${resolvedSlotTags.length > 0 || agentDiverged ? 'max-w-[50%]' : ''}`}>{agentDisplay || '\u00A0'}</span>
               )}
-              {/* Shared Crew creator: inline after the agent name, never a new line. */}
-              <SessionCreatorByline attribution={s.attribution} participants={s.participants} participantsDropped={s.participants_dropped} />
+              {/* Shared Crew creator, then the App that opened the chat: inline after the agent name, never a new line. */}
+              <SessionCreatorByline attribution={s.attribution} participants={s.participants} participantsDropped={s.participants_dropped} /><SessionAppMark app={s.app} label={s.app_label} />
               {/* WHY this card is sitting above its folder's other rows, in a
                 *  word, beside the agent name that is the card's own first line.
                 *  The accent bar down its left edge groups the card with the
@@ -1838,7 +1838,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
                   working={!!crewWorking} rowDot={showLiveDot} dotCls="session-live-dot animate-pulse" />
               )}
               {!crewRoot && compactAttention && <CompactMarkView mark={compactAttention} />}
-              {(peerChip || executorChip) && <span className="inline-flex min-w-0 [&>*]:shrink [&>*]:min-w-0">{peerChip}{executorChip}</span>}
+              {(peerChip || executorChip) && <span className="inline-flex min-w-0 [&>*]:shrink [&>*]:min-w-0">{peerChip}{executorChip}</span>}<SessionAppMark app={s.app} label={s.app_label} />
               {/* Title-only cards hide the metadata line that carries the mute
                   marker. A muted session suppresses chimes, toasts and unread
                   markers, so it keeps the marker on the title line; otherwise

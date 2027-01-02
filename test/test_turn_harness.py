@@ -385,6 +385,48 @@ class TestVirtualTime:
             runner.run(_main())
         assert delivered_at_release == [True]
 
+    def test_a_job_that_is_done_but_not_handed_over_still_holds_virtual_time(self) -> None:
+        """A thread marks its job done, then runs the callbacks that hand the result to
+        the loop. A busy machine can stop it in between, and a timer must not fire there:
+        in a turn that timer is often the time limit, with the answer on its way. The
+        stopped thread is played on the loop's own thread, so no race decides this."""
+        clock = VirtualClock(start=0.0)
+        held: list[int] = []
+
+        class _StoppedJob(concurrent.futures.Future):
+            """Done once asyncio waits for it, with asyncio's own callback still to run."""
+
+            owed: Any = None
+
+            def add_done_callback(self, fn: Any) -> None:
+                if self.owed is None:
+                    self.owed = fn
+                    self.set_result("done")
+                else:
+                    super().add_done_callback(fn)
+
+        async def _main() -> None:
+            loop = asyncio.get_running_loop()
+            job = _StoppedJob()
+            waiting = asyncio.wrap_future(job, loop=loop)
+
+            def _thread_goes_on() -> None:
+                held.append(clock._in_flight)
+                job.owed(job)
+
+            # Queued behind whatever the wrap queued, so a hold let go early shows.
+            loop.call_soon(_thread_goes_on)
+            assert await waiting == "done"
+            # The clock is free again: this timer is the only thing left to wait for.
+            wake = loop.create_future()
+            loop.call_later(600, wake.set_result, None)
+            await wake
+
+        with asyncio.Runner(loop_factory=lambda: _VirtualTimeLoop(clock)) as runner:
+            runner.run(_main())
+        assert held == [1]
+        assert clock.now == 600.0
+
     @pytest.mark.asyncio
     async def test_a_turn_that_assembles_its_context_in_the_embed_pool_completes(self) -> None:
         # A real ContextBuilder: _run_chat awaits build_message on the embed pool.

@@ -68,6 +68,7 @@ import { useStreamBuffers } from './websocket/streamBuffers'
 import { useVoicePlayback } from './websocket/voicePlayback'
 import { useRowDeliveryWatchdog } from './websocket/rowDeliveryWatchdog'
 import { attachReturnResync } from './websocket/paneResync'
+import { attachReturnProof, type ReturnProof } from './websocket/returnProof'
 import { useApprovalRegistry } from './websocket/approvals'
 import { useComposerCards } from './websocket/composerCards'
 import { useAutomationSeed } from './websocket/automationSeed'
@@ -164,6 +165,8 @@ export { reReadPane } from './websocket/paneResync'
 export { ROW_STALL_MS, ROW_STALL_TICK_MS } from './websocket/rowDeliveryWatchdog'
 export { RECONNECT_HEALTHY_MS } from '../utils/reconnectBackoff'
 export { RECONNECT_SNAPSHOT_WAIT_MS } from './websocket/reconnectCatchUp'
+export { RETURN_RESYNC_MIN_HIDDEN_MS } from './websocket/paneResync'
+export { RETURN_PROOF_MS } from './websocket/returnProof'
 
 // The silence-watchdog timing constants are owned by the shared helper so the
 // dashboard socket and the two app sockets cannot drift. Re-exported here
@@ -195,6 +198,8 @@ export function useWebSocket() {
       onDead: () => silenceHostRef.current.onDead(),
     })
   }
+  // A return to the page asks the socket for an answer (`websocket/returnProof`).
+  const returnProofRef = useRef<ReturnProof | null>(null)
   // The reconnect catch-up window, closed by the new socket's connect snapshot.
   const reconnectSnapshotRef = useRef<ReconnectSnapshotWait | null>(null)
   if (reconnectSnapshotRef.current === null) {
@@ -268,6 +273,7 @@ export function useWebSocket() {
       // The desktop view's live stream: a later socket asks a watching panel to join
       // again, so the gateway tells it the stream's state again.
       computerUseLiveStore.opened()
+      returnProofRef.current?.noteOpen()
       // The gateway scopes stream frames per socket, so a new one starts empty.
       chunkWatchRef.current?.onOpen()
       // A fold revision is minted by the gateway process that folded, so numbers
@@ -337,6 +343,7 @@ export function useWebSocket() {
     ws.onmessage = (e) => {
       if (socket.wsRef.current === ws) {
         silenceRef.current?.markFrame()
+        returnProofRef.current?.noteFrame()
         if (socket.noteFrame()) markGatewayConnected(dispatch)
         decisionCardsFrame()
       }
@@ -1025,6 +1032,7 @@ export function useWebSocket() {
             break
           }
           case 'chunk_watch_ack':
+            returnProofRef.current?.noteAnswer()
             // Slots that joined this tab's watch set mid-turn: their earlier
             // chunks were held back, so re-read them now that every later one
             // reaches this socket. The same pair the reconnect catch-up uses,
@@ -1453,8 +1461,17 @@ export function useWebSocket() {
     }
     const watchdog = silenceRef.current
     watchdog?.start()
+    const returnProof = attachReturnProof({
+      isOpen: () => silenceHostRef.current.isOpen(),
+      // `chunk_watch` is acknowledged even when the set is the one it replaces.
+      ask: () => chunkWatchRef.current?.onOpen(),
+      onDead: () => silenceHostRef.current.onDead(),
+      onClosed: () => { if (!socket.sessionEnded()) forceReconnect() },
+    })
+    returnProofRef.current = returnProof
     return () => {
       watchdog?.stop()
+      returnProof.detach()
     }
   }, [dispatch, socket, forceReconnect, voice, connect])
 

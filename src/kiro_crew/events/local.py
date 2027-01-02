@@ -34,6 +34,7 @@ from kiro_crew.events.api import (
     Refused,
     Sender,
 )
+from kiro_crew.events.bot_bindings import PAUSED
 from kiro_crew.sqlite_uri import read_only_uri
 
 logger = logging.getLogger(__name__)
@@ -182,6 +183,28 @@ def rows_in(path: Path) -> list[dict[str, Any]]:
     return [_row(raw) for raw in raws]
 
 
+#: While a row's state holds a Bot's pin pause (``bot_bindings.PAUSED``), a write that
+#: does not itself carry the pause keeps the row's health and reason, so the pause and its
+#: words stay what the owner reads; only an end (gone, denied) or the pause's own writers
+#: change them.
+_PAUSE_HELD = f"json_extract(state, '$.{PAUSED}') IS NOT NULL"
+
+
+def _keeps_pause(health: str, state: dict[str, Any] | None = None) -> int:
+    """1 when a write of *health* (with *state*, when it writes one) leaves a stored pin
+    pause's health and reason as they are: it ends nothing, and its state, if any,
+    still carries the pause (a copy of the row's own state)."""
+    if health in HEALTHS_ENDED:
+        return 0
+    return int(state is None or PAUSED in state)
+
+
+def _kept(column: str) -> str:
+    """``<column>`` kept while ``?`` (from :func:`_keeps_pause`) and a pause is stored,
+    else the next ``?``."""
+    return f"{column}=CASE WHEN ? AND {_PAUSE_HELD} THEN {column} ELSE ? END"
+
+
 class LocalEvents:
     """The rows of one data home, and the sends they owe."""
 
@@ -321,9 +344,11 @@ class LocalEvents:
                     (json.dumps(state, sort_keys=True), id),
                 ).rowcount
             else:
+                keep = _keeps_pause(health, state)
                 done = db.execute(
-                    "UPDATE subscription SET state=?, health=?, reason=? WHERE id=?",
-                    (json.dumps(state, sort_keys=True), health, reason[:NOTE_MAX], id),
+                    f"UPDATE subscription SET state=?, {_kept('health')}, {_kept('reason')} "
+                    "WHERE id=?",
+                    (json.dumps(state, sort_keys=True), keep, health, keep, reason[:NOTE_MAX], id),
                 ).rowcount
             if not done:
                 return False
@@ -491,9 +516,11 @@ class LocalEvents:
                     (json.dumps(state, sort_keys=True), id),
                 ).rowcount
             else:
+                keep = _keeps_pause(health, state)
                 done = db.execute(
-                    "UPDATE subscription SET state=?, health=?, reason=? WHERE id=?",
-                    (json.dumps(state, sort_keys=True), health, reason[:NOTE_MAX], id),
+                    f"UPDATE subscription SET state=?, {_kept('health')}, {_kept('reason')} "
+                    "WHERE id=?",
+                    (json.dumps(state, sort_keys=True), keep, health, keep, reason[:NOTE_MAX], id),
                 ).rowcount
         return bool(done)
 
@@ -517,9 +544,10 @@ class LocalEvents:
         if health not in HEALTHS:
             raise ValueError(health)
         with self._db() as db:
+            keep = _keeps_pause(health)
             done = db.execute(
-                "UPDATE subscription SET health=?, reason=? WHERE id=?",
-                (health, reason[:NOTE_MAX], id),
+                f"UPDATE subscription SET {_kept('health')}, {_kept('reason')} WHERE id=?",
+                (keep, health, keep, reason[:NOTE_MAX], id),
             ).rowcount
         return bool(done)
 
@@ -608,8 +636,8 @@ class LocalEvents:
         holds (``state.held``, a holder's pause) keeps the reason it was held for."""
         with self._db() as db:
             db.execute(
-                """UPDATE subscription SET health=?, reason=? WHERE id=? AND pending=?
-                     AND json_extract(state, '$.held') IS NOT 1""",
+                f"""UPDATE subscription SET health=?, reason=? WHERE id=? AND pending=?
+                     AND json_extract(state, '$.held') IS NOT 1 AND NOT ({_PAUSE_HELD})""",
                 (HEALTH_RETRYING, reason[:NOTE_MAX], id, pending),
             )
 
@@ -644,11 +672,11 @@ class LocalEvents:
                 with self._db() as db:
                     # Dropped; a held row keeps the reason it is held for.
                     db.execute(
-                        """UPDATE subscription SET pending=NULL,
+                        f"""UPDATE subscription SET pending=NULL,
                              health=CASE WHEN json_extract(state, '$.held') IS 1
-                               THEN health ELSE ? END,
+                               OR {_PAUSE_HELD} THEN health ELSE ? END,
                              reason=CASE WHEN json_extract(state, '$.held') IS 1
-                               THEN reason ELSE ? END
+                               OR {_PAUSE_HELD} THEN reason ELSE ? END
                            WHERE id=? AND pending=?""",
                         (
                             HEALTH_RETRYING,
@@ -670,9 +698,11 @@ class LocalEvents:
         # row's health and reason: the hold is still the truth.
         with self._db() as db:
             db.execute(
-                """UPDATE subscription SET pending=NULL, cursor=?, last_match=?,
-                     health=CASE WHEN json_extract(state, '$.held') IS 1 THEN health ELSE ? END,
-                     reason=CASE WHEN json_extract(state, '$.held') IS 1 THEN reason ELSE '' END
+                f"""UPDATE subscription SET pending=NULL, cursor=?, last_match=?,
+                     health=CASE WHEN json_extract(state, '$.held') IS 1 OR {_PAUSE_HELD}
+                       THEN health ELSE ? END,
+                     reason=CASE WHEN json_extract(state, '$.held') IS 1 OR {_PAUSE_HELD}
+                       THEN reason ELSE '' END
                    WHERE id=? AND pending=?""",
                 (event["id"], self._clock(), HEALTH_OK, id, pending),
             )

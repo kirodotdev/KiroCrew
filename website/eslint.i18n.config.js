@@ -1331,7 +1331,7 @@ export default [
               // key. A section with an underscore escapes the dotted-token word
               // shape, which is why the attribute itself is named here.
               'configKey',
-              'data-\\w+', 'aria-(hidden|live|orientation|current|haspopup)',
+              'data-\\w+', 'aria-(hidden|live|orientation|current|haspopup|keyshortcuts)',
               'autoComplete', 'inputMode', 'enterKeyHint', 'spellCheck',
               'viewBox', 'xmlns', 'fill', 'stroke', 'd', 'points', 'transform',
               'encType', 'accept', 'pattern', 'lang', 'dir',
