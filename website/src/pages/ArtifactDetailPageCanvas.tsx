@@ -164,13 +164,15 @@ export default function ArtifactDetailPageCanvas({
   const { activeCommentId, activateFromSidebar } = threadsRead
   const { onSidebarDraftDirtyChange, sidebarDiscardSignal } = composerRead
   // The selection-composer guard does not see the sidebar's local add/reply/edit
-  // drafts. Keep a dirty sidebar mounted across ALL column changes, including an
-  // async submit opening chat, rather than guarding only the pill's entry points.
+  // drafts or the submit bar's overall instruction. Keep either mounted across ALL
+  // column changes, including an async submit opening chat.
   const [sidebarDraftDirty, setSidebarDraftDirty] = useState(false)
+  const [submitDraftDirty, setSubmitDraftDirty] = useState(false)
   const reportSidebarDraft = useCallback((dirty: boolean) => {
     setSidebarDraftDirty(dirty)
     onSidebarDraftDirtyChange(dirty)
   }, [onSidebarDraftDirtyChange])
+  const commentsDraftDirty = sidebarDraftDirty || submitDraftDirty
   const { addTag, removeTag } = editorRead
   const { versions, isCurrent, renamable, tagsEditable, revertable, eventsQuery, versionsQuery } = documentRead
   const { pinning, togglePin, titleButtonRef, startRenaming, commitRename, cancelRename, endEditing, handleSnapshotLive } = editorRead
@@ -198,6 +200,17 @@ export default function ArtifactDetailPageCanvas({
     if (ok) discardCanvas(slug)
     return ok
   }
+  /** Leaves the page only after its retained Submit instruction and canvas may be dropped.
+   *  The instruction is asked about first: that prompt discards nothing, while `mayDrop`
+   *  discards the canvas on confirm, so a later Cancel could not bring it back. */
+  const mayLeave = async () => {
+    if (submitDraftDirty && !(await confirm({
+      title: i18nT('components.markdownPanel.discard_unsaved_comment'),
+      confirmLabel: i18nT('components.markdownPanel.discard_comment_button'),
+      layer: 'top',
+    }))) return false
+    return mayDrop()
+  }
 
   return (
     <div ref={measurePage} className="flex min-h-0 flex-1" data-testid="canvas-page">
@@ -221,7 +234,7 @@ export default function ArtifactDetailPageCanvas({
                 {!popout && (
                   <HoverTip label={i18nT('pages.artifactDetailPage.back')}>
                     <button type="button" className={ICON_BTN} aria-label={i18nT('pages.artifactDetailPage.back')} data-testid="canvas-page-back"
-                      onClick={async () => { if (await mayDrop()) navigate('/artifacts') }}>
+                      onClick={async () => { if (await mayLeave()) navigate('/artifacts') }}>
                       <ArrowLeft size={16} />
                     </button>
                   </HoverTip>
@@ -431,7 +444,7 @@ export default function ArtifactDetailPageCanvas({
           beside it; on a phone the column takes the whole width and its close button brings the
           board back. The column sets its own width; this wrapper only docks it flush against the
           board's edge, so a panel's card border and rounding give way to one left border. */}
-      {(column !== null || sidebarDraftDirty) && (
+      {(column !== null || commentsDraftDirty) && (
         <div hidden={column === null} className={`${column === null ? 'hidden' : 'flex'} min-h-0 flex-col border-border bg-card [&>aside]:rounded-none [&>aside]:border-0 ${narrowColumnOpen ? 'min-w-0 flex-1' : 'shrink-0 border-l'}`} data-testid="canvas-page-column">
           {column === 'chat' && (
             <div className={`flex min-h-0 flex-1 flex-col [&>aside]:rounded-none [&>aside]:border-0 ${narrowColumnOpen ? '[&>aside]:w-full' : ''}`} data-testid="canvas-page-chat-panel">
@@ -453,7 +466,7 @@ export default function ArtifactDetailPageCanvas({
               />
             </div>
           )}
-          {(column === 'comments' || sidebarDraftDirty) && (
+          {(column === 'comments' || commentsDraftDirty) && (
             <div hidden={column !== 'comments'} className={`${column === 'comments' ? 'flex' : 'hidden'} min-h-0 flex-1 flex-col ${narrowColumnOpen ? '' : 'w-[340px]'}`} data-testid="canvas-page-comments">
               {/* No hand-off: a comment draft and the board's waiting autosave live on this page. */}
               <ErrorNotice
@@ -485,19 +498,20 @@ export default function ArtifactDetailPageCanvas({
                 onDelete={removeComment}
                 onRefresh={invalidateComments}
                 onAskAgent={commentCount > 0 ? () => { void openCompanionChat({ address: true }) } : undefined}
-                submitBar={pendingComments.length > 0 && boundSlot ? (
+                submitBar={
                   <SubmitBar
                     key={slug}
-                    count={pendingComments.length}
+                    count={boundSlot ? pendingComments.length : 0}
                     submitting={submittingComments}
                     onSubmit={submitCommentsToChat}
                     connected={connected}
                     connecting={gatewayConnecting}
                     stacked
-                    // The column stays mounted, hidden, while it holds a draft.
+                    onDraftDirtyChange={setSubmitDraftDirty}
+                    // The column stays mounted, hidden, while either draft is dirty.
                     shortcut={column === 'comments'}
                   />
-                ) : undefined}
+                }
                 pendingSubmitIds={boundSlot ? pendingCommentIds : undefined}
                 onClose={() => setOwn(null)}
                 onCommentClick={activateFromSidebar}

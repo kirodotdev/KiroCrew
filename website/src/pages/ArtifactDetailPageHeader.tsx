@@ -270,7 +270,7 @@ export type ArtifactDetailPageMenuRead = ReturnType<typeof useArtifactDetailPage
 /** The sticky header: title, chips, version picker, row actions and the More menu. */
 export function ArtifactDetailPageHeader({
   stateRead, documentRead, editorRead, composerRead, menuRead, artifact, displayCommentCount, panel,
-  toggleSidebar, handleRevert, openCompanionChat, popout,
+  toggleSidebar, handleRevert, openCompanionChat, popout, submitDraftDirty,
 }: {
   stateRead: ArtifactDetailPageStateRead
   documentRead: ArtifactDetailPageDocumentRead
@@ -284,6 +284,7 @@ export function ArtifactDetailPageHeader({
   handleRevert: () => Promise<void>
   openCompanionChat: (opts?: { address?: boolean }) => Promise<void>
   popout: boolean
+  submitDraftDirty: boolean
 }) {
   const {
     slug, navigate, confirm, renaming, nameDraft, setNameDraft, selectedVersion,
@@ -350,9 +351,10 @@ export function ArtifactDetailPageHeader({
         {!popout && (
           <Btn onClick={async () => {
             // A canvas saves itself, so `dirty` never covers it: send what is
-            // waiting, and ask only when a save could not land.
+            // waiting, and ask only when a save could not land. Back also asks
+            // before it drops the Submit bar's unsent overall instruction.
             const canvasSaved = await flushCanvas(artifact.slug)
-            if ((dirty || !canvasSaved) && !(await confirm({
+            if ((dirty || submitDraftDirty || !canvasSaved) && !(await confirm({
               title: i18nT('pages.artifactDetailPage.discard_unsaved_changes'),
               confirmLabel: i18nT('pages.artifactDetailPage.discard_changes_button'),
             }))) return

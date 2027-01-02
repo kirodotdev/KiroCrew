@@ -100,6 +100,7 @@ export default function ArtifactDetailPage({ popout = false }: { popout?: boolea
   // global pin re-opening empty panels everywhere.
   const isMobile = useIsMobile()
   const [panel, setPanel] = useState<'none' | 'comments' | 'chat'>('none')
+  const [submitDraftDirty, setSubmitDraftDirty] = useState(false)
   // On a narrow viewport an open side panel takes the whole width and the
   // document body is hidden — a comment box portalled to <body> would otherwise
   // keep floating over the panel, anchored to text that is no longer on screen.
@@ -403,7 +404,7 @@ export default function ArtifactDetailPage({ popout = false }: { popout?: boolea
         artifact={artifact} displayCommentCount={displayCommentCount} panel={panel}
         toggleSidebar={toggleSidebar} handleRevert={handleRevert} openCompanionChat={openCompanionChat}
         popout={popout} stateRead={stateRead} documentRead={documentRead} editorRead={editorRead}
-        composerRead={composerRead} menuRead={menuRead}
+        composerRead={composerRead} menuRead={menuRead} submitDraftDirty={submitDraftDirty}
       />
 
       <ArtifactDetailPageBody
@@ -415,6 +416,7 @@ export default function ArtifactDetailPage({ popout = false }: { popout?: boolea
         UpstreamSyncBanner={UpstreamSyncBanner} stateRead={stateRead} documentRead={documentRead}
         editorRead={editorRead} commentsRead={commentsRead} composerRead={composerRead}
         companionRead={companionRead} threadsRead={threadsRead} menuRead={menuRead}
+        onSubmitDraftDirtyChange={setSubmitDraftDirty}
       />
       {confirmDialog}
     </>
