@@ -98,6 +98,7 @@ if TYPE_CHECKING:
         retire_answered_card,
         row_mid,
         schedule_fork_title,
+        schedule_project_suggestion,
         sel,
         slot_is_live,
         slot_not_found,
@@ -1903,6 +1904,10 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
                     # A fork child keeps its "Fork of <parent>" name until the
                     # person sends it a message; this one names it.
                     schedule_fork_title(state, slot)
+                if turn_dispatched and _host_owner_sent and not (
+                    request_app or peer_send or _text_injected or card_origin
+                ):
+                    schedule_project_suggestion(state, slot, message)
                 # The project directory's tag (no LLM), then optional topic tags.
                 if not getattr(slot, "_auto_tagged", False):
                     _at = asyncio.create_task(maybe_auto_tag(state, slot))

@@ -128,6 +128,8 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
             "auto_open_conductor_board",
             "folder_suggestions_enabled",
             "folder_suggestions_auto_apply",
+            "project_suggestions_enabled",
+            "project_suggestions_auto_apply",
             "project_tags_enabled",
             "topic_tags_enabled",
             "session_card_source_links",
@@ -559,7 +561,12 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                     status=400,
                 )
             updates["folder_suggestions_auto_apply"] = val
-        for tags_key in ("project_tags_enabled", "topic_tags_enabled"):
+        for tags_key in (
+            "project_tags_enabled",
+            "topic_tags_enabled",
+            "project_suggestions_enabled",
+            "project_suggestions_auto_apply",
+        ):
             if tags_key not in body:
                 continue
             val = body[tags_key]
@@ -1180,6 +1187,8 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
             "link_previews": cfg.dashboard.link_previews,
             "folder_suggestions_enabled": cfg.dashboard.folder_suggestions_enabled,
             "folder_suggestions_auto_apply": cfg.dashboard.folder_suggestions_auto_apply,
+            "project_suggestions_enabled": cfg.dashboard.project_suggestions_enabled,
+            "project_suggestions_auto_apply": cfg.dashboard.project_suggestions_auto_apply,
             "project_tags_enabled": cfg.dashboard.project_tags_enabled,
             "topic_tags_enabled": cfg.dashboard.topic_tags_enabled,
             "model_picker_hidden_models": list(cfg.dashboard.model_picker_hidden_models),

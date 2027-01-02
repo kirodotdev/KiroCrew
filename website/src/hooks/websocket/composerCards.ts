@@ -5,7 +5,7 @@
 import { useCallback, useMemo, useRef } from 'react'
 import { store, type AppDispatch } from '../../store'
 import { markSlotUnread } from '../../store/dashboardSlice'
-import { setQuestionCard, noteDisplacedQuestion, resolveQuestionCard, setFollowupCard, setFolderSuggestion, isAnsweredQuestionEnding, markQuestionSettled, pendingQuestionFor } from '../../store/chatSlice'
+import { setQuestionCard, noteDisplacedQuestion, resolveQuestionCard, setFollowupCard, setFolderSuggestion, setProjectSuggestion, isAnsweredQuestionEnding, markQuestionSettled, pendingQuestionFor } from '../../store/chatSlice'
 import { handBackQuestionDraft, questionCardById, questionDraftText } from '../../lib/questionDraftHandBack'
 import type { ChatState } from '../../store/chatSlice'
 import { dispatchMcNotification, APPROVAL_KIND } from '../notificationEvent'
@@ -129,6 +129,7 @@ export interface ComposerCards {
   onQuestionCardResolved(data: FrameData): void
   onFollowupCard(data: FrameData): void
   onFolderSuggestion(data: FrameData): void
+  onProjectSuggestion(data: FrameData): void
 }
 
 export function useComposerCards(dispatch: AppDispatch): ComposerCards {
@@ -360,6 +361,21 @@ export function useComposerCards(dispatch: AppDispatch): ComposerCards {
           breadcrumb: typeof raw.breadcrumb === 'string' ? raw.breadcrumb : '',
           ...(typeof raw.ts === 'number' ? { ts: raw.ts } : {}),
           // Auto-apply already filed the session: the card reports it instead of asking.
+          ...(raw.applied === true ? { applied: true } : {}),
+        }))
+      }
+    },
+    onProjectSuggestion(data) {
+      // A new chat's first message named a git repository. The path was
+      // judged server-side the way the project route judges a pick; the shape
+      // is still checked so a malformed frame renders no card.
+      const raw = data as { slot?: string; path?: string; previous?: string; ts?: number; applied?: boolean }
+      if (raw.slot && typeof raw.path === 'string' && raw.path) {
+        dispatch(setProjectSuggestion({
+          slot: raw.slot,
+          path: raw.path,
+          previous: typeof raw.previous === 'string' ? raw.previous : '',
+          ...(typeof raw.ts === 'number' ? { ts: raw.ts } : {}),
           ...(raw.applied === true ? { applied: true } : {}),
         }))
       }

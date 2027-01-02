@@ -3464,6 +3464,15 @@
       "undo_filing": "元に戻す",
       "yes_move_it": "移動"
     },
+    "projectSuggestionCard": {
+      "project_suggestion": "プロジェクトの提案",
+      "work_in_prompt": "次のメッセージから {{path}} で作業しますか？",
+      "moved_to": "{{path}} に移動しました。次のメッセージから適用されます。",
+      "yes": "はい、切り替える",
+      "no": "今はしない",
+      "keep": "このままにする",
+      "undo": "元に戻す"
+    },
     "followUpBar": {
       "plan_action_failed": "そのプランアクションを送信できませんでした。",
       "click_to_add_to_input_double_click_to_select_and": "クリックして入力に追加（ダブルクリックして選択して送信）",
@@ -17021,6 +17030,9 @@
         "file_change_chips": "ファイル変更チップ",
         "folder_suggestions": "フォルダーの提案",
         "folder_suggestions_auto_apply": "フォルダーの提案を自動で適用",
+        "project_suggestions": "プロジェクトの提案",
+        "project_suggestions_desc": "新しいチャットの最初のメッセージが git リポジトリを指しているとき、次のメッセージからそこで作業するよう提案します。",
+        "project_suggestions_auto_apply": "プロジェクトの提案を自動で適用",
         "follow_up_bar_layout": "フォローアップバーレイアウト",
         "full": "フル",
         "head_preserve_start_of_stream": "開始（ストリーム開始を保持）",

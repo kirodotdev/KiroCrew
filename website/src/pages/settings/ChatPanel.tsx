@@ -1444,6 +1444,10 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
           {dashCfg.folder_suggestions_enabled && (
             <SettingsToggle label={i18nT('pages.settings.chatPanel.folder_suggestions_auto_apply')} configKey="dashboard.folder_suggestions_auto_apply" checked={dashCfg.folder_suggestions_auto_apply ?? false} onChange={v => setDash({ folder_suggestions_auto_apply: v })} disabled={dashDisabled} />
           )}
+          <SettingsToggle label={i18nT('pages.settings.chatPanel.project_suggestions')} description={i18nT('pages.settings.chatPanel.project_suggestions_desc')} configKey="dashboard.project_suggestions_enabled" checked={dashCfg.project_suggestions_enabled ?? false} onChange={v => setDash({ project_suggestions_enabled: v })} disabled={dashDisabled} />
+          {dashCfg.project_suggestions_enabled && (
+            <SettingsToggle label={i18nT('pages.settings.chatPanel.project_suggestions_auto_apply')} configKey="dashboard.project_suggestions_auto_apply" checked={dashCfg.project_suggestions_auto_apply ?? false} onChange={v => setDash({ project_suggestions_auto_apply: v })} disabled={dashDisabled} />
+          )}
           <SettingsToggle label={i18nT('pages.settings.chatPanel.project_tags')} configKey="dashboard.project_tags_enabled" checked={dashCfg.project_tags_enabled ?? true} onChange={v => setDash({ project_tags_enabled: v })} disabled={dashDisabled} />
           <SettingsToggle label={i18nT('pages.settings.chatPanel.topic_tags')} description={i18nT('pages.settings.chatPanel.topic_tags_desc')} configKey="dashboard.topic_tags_enabled" checked={dashCfg.topic_tags_enabled ?? false} onChange={v => setDash({ topic_tags_enabled: v })} disabled={dashDisabled} />
         </SettingsCard>

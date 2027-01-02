@@ -420,4 +420,33 @@ export const composerCardReducers = {
     suggestion.turns = (suggestion.turns ?? 0) + 1
     if (suggestion.turns > FOLDER_SUGGESTION_MAX_TURNS) delete state.folderSuggestions[slot]
   },
+  /** Show the project-suggestion card for a slot. The backend sends at most one
+   *  per slot, so a replacement only comes from a reconnect replay. */
+  setProjectSuggestion(state: ChatState, action: PayloadAction<{ slot: string; path: string; previous: string; ts?: number; applied?: boolean }>) {
+    const { slot, path, previous, ts, applied } = action.payload
+    if (!slot || !path) return
+    if (isUnsafeKey(slot)) return
+    if (!state.projectSuggestions) state.projectSuggestions = {}
+    state.projectSuggestions[slot] = { path, previous, ts: ts ?? Date.now() / 1000, turns: 0, ...(applied ? { applied: true } : {}) }
+  },
+  /** Both answers clear the card; `ts` keeps a newer card alive, as in `clearFolderSuggestion`. */
+  clearProjectSuggestion(state: ChatState, action: PayloadAction<{ slot: string; ts?: number }>) {
+    const { slot, ts } = action.payload
+    if (isUnsafeKey(slot)) return
+    const card = state.projectSuggestions?.[slot]
+    if (!card) return
+    if (ts != null && card.ts !== ts) return
+    delete state.projectSuggestions[slot]
+  },
+  /** Age the project card by one delivered send, on the same terms as
+   *  `ageFolderSuggestion`: dispatched only by the surface that showed it. */
+  ageProjectSuggestion(state: ChatState, action: PayloadAction<{ slot: string; ts?: number }>) {
+    const { slot, ts } = action.payload
+    if (isUnsafeKey(slot)) return
+    const card = state.projectSuggestions?.[slot]
+    if (!card) return
+    if (ts != null && card.ts !== ts) return
+    card.turns = (card.turns ?? 0) + 1
+    if (card.turns > FOLDER_SUGGESTION_MAX_TURNS) delete state.projectSuggestions[slot]
+  },
 }

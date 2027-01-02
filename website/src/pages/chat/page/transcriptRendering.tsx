@@ -157,7 +157,7 @@ interface TranscriptRenderingOptions {
   openMemberCapabilities: (member: string, fix?: CapabilityFix) => void
   /** A `project_identity_changed` row's fixes: switch the chat's project, or
    *  open its project picker. Withheld while `projectLocked`. */
-  setProject: (path: string) => Promise<void>
+  setProject: (path: string) => Promise<unknown>
   openProjectPickerFromError: () => void
   projectLocked: boolean
   openModelPickerFromError: () => void

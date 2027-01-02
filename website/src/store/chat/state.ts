@@ -828,6 +828,11 @@ export interface ChatState {
   // `applied`: the backend already filed the session (auto-apply), so the card
   // reports the move and offers an undo instead of asking.
   folderSuggestions: Record<string, { folderId: string; folderName: string; breadcrumb: string; ts: number; turns: number; applied?: boolean }>
+  // The project-suggestion card per slot (`slot_project_suggestion`): the git
+  // repository a new chat's first message named. Same lifecycle as
+  // `folderSuggestions`: ephemeral, one per slot, aged by the user's sends.
+  // `previous` is the birth project an applied card's Undo posts back.
+  projectSuggestions: Record<string, { path: string; previous: string; ts: number; turns: number; applied?: boolean }>
   // The active slot, while it has a locally-started turn awaiting server
   // confirmation. While set, the slots-sync ignores a server running=false for
   // it (the snapshot may predate the send). Cleared on server confirmation or
@@ -940,6 +945,7 @@ export const initialState: ChatState = {
   restoredQuestionNotices: {},
   followups: {},
   folderSuggestions: {},
+  projectSuggestions: {},
   stopPressedAt: {},
   runEpoch: {},
   activeRunEpochAtEntry: 0,

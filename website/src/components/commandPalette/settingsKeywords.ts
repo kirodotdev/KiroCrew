@@ -150,6 +150,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'channels.who-can-message-the-agent-whatsapp': ['whatsapp access', 'who can use the whatsapp bot', 'whatsapp allowlist mode'],
 
   // Chat
+  'chat.apply-project-suggestions-automatically': ['auto switch project', 'move chat into repo automatically', 'apply project suggestion'],
   'chat.apply-folder-suggestions-automatically': ['auto file sessions', 'auto sort chats into folders', 'move chats into folders automatically'],
   'chat.auto-compact-threshold': ['context window', 'compaction', 'memory', 'conversation length', 'auto compact', 'compact at percent', 'context is full', 'summarize old messages', 'compacts too early', 'context usage', 'auto-compaction'],
   'chat.auto-open-board-in-side-panel': ['open the board automatically', 'board side panel', 'show board on start'],
@@ -183,6 +184,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'chat.favorite-sessions': ['favorite agent and model', 'saved new chat presets', 'quick start a chat with an agent', 'new chat with favorite', 'start a temporary chat on a model', 'sessions create menu'],
   'chat.feature-tips': ['tips', 'hints', 'onboarding tips', 'hide tips', 'turn off tips', 'feature discovery'],
   'chat.file-change-chips': ['changed files chips', 'edited files list', 'file chips', 'diff chips'],
+  'chat.project-suggestions': ['suggest a project', 'work in the repo I named', 'switch project from first message'],
   'chat.folder-suggestions': ['suggest a folder', 'folder suggestion for a new chat', 'sort chats into folders'],
   'chat.follow-up-bar-layout': ['suggested replies layout', 'follow up suggestions', 'suggestion chips layout', 'multiline', 'single line suggestions', 'scrollable suggestions'],
   'chat.hide-empty-folders': ['hide folders with no chats', 'empty folders', 'clean up sidebar folders', 'list view'],

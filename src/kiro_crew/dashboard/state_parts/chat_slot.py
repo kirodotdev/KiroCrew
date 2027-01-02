@@ -270,6 +270,7 @@ class _ChatSlot:
         "folder_id",
         "_folder_changed",
         "_folder_suggested",
+        "_project_suggest_from",
         "pinned",
         "mutes_opened",
         "muted",
@@ -557,6 +558,7 @@ class _ChatSlot:
     folder_id: str
     _folder_changed: bool
     _folder_suggested: bool
+    _project_suggest_from: str
     pinned: bool
     mutes_opened: bool
     muted: bool

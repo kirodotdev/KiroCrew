@@ -3543,6 +3543,15 @@
       "undo_filing": "Rückgängig",
       "yes_move_it": "Verschieben"
     },
+    "projectSuggestionCard": {
+      "project_suggestion": "Projektvorschlag",
+      "work_in_prompt": "Ab der nächsten Nachricht in {{path}} arbeiten?",
+      "moved_to": "Nach {{path}} gewechselt. Das gilt ab der nächsten Nachricht.",
+      "yes": "Ja, wechseln",
+      "no": "Nicht jetzt",
+      "keep": "Beibehalten",
+      "undo": "Rückgängig"
+    },
     "followUpBar": {
       "plan_action_failed": "Diese Planaktion konnte nicht gesendet werden.",
       "click_to_add_to_input_double_click_to_select_and": "Klicken, um zur Eingabe hinzuzufügen (Doppelklick zum Auswählen und Senden)",
@@ -17476,6 +17485,9 @@
         "file_change_chips": "Chips für Dateiänderungen",
         "folder_suggestions": "Ordnervorschläge",
         "folder_suggestions_auto_apply": "Ordnervorschläge automatisch anwenden",
+        "project_suggestions": "Projektvorschläge",
+        "project_suggestions_desc": "Wenn die erste Nachricht eines neuen Chats ein Git-Repository nennt, anbieten, ab der nächsten Nachricht dort zu arbeiten.",
+        "project_suggestions_auto_apply": "Projektvorschläge automatisch anwenden",
         "follow_up_bar_layout": "Layout der Folgeleiste",
         "full": "Voll",
         "head_preserve_start_of_stream": "Anfang (Streambeginn erhalten)",

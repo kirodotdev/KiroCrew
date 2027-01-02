@@ -3464,6 +3464,15 @@
       "undo_filing": "실행 취소",
       "yes_move_it": "이동"
     },
+    "projectSuggestionCard": {
+      "project_suggestion": "프로젝트 추천",
+      "work_in_prompt": "다음 메시지부터 {{path}}에서 작업할까요?",
+      "moved_to": "{{path}}(으)로 이동했습니다. 다음 메시지부터 적용됩니다.",
+      "yes": "예, 전환",
+      "no": "나중에",
+      "keep": "유지",
+      "undo": "실행 취소"
+    },
     "followUpBar": {
       "plan_action_failed": "해당 플랜 작업을 보낼 수 없습니다.",
       "click_to_add_to_input_double_click_to_select_and": "클릭하여 입력에 추가 (더블클릭하면 선택 후 전송)",
@@ -17021,6 +17030,9 @@
         "file_change_chips": "파일 변경 칩",
         "folder_suggestions": "폴더 추천",
         "folder_suggestions_auto_apply": "폴더 추천 자동 적용",
+        "project_suggestions": "프로젝트 추천",
+        "project_suggestions_desc": "새 채팅의 첫 메시지가 git 저장소를 가리키면 다음 메시지부터 그곳에서 작업하도록 제안합니다.",
+        "project_suggestions_auto_apply": "프로젝트 추천 자동 적용",
         "follow_up_bar_layout": "후속 제안 바 레이아웃",
         "full": "전체",
         "head_preserve_start_of_stream": "앞부분 (스트림 시작 보존)",

@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useCallback, useMemo } from 'react'
 import { SendRaceNotice } from '../shared-crew/SendRaceNotice'
 import { SessionCollabStrip } from '../shared-crew/SessionCollabStrip'
 import { composerTypingSignal } from '../shared-crew/typingSignal'
@@ -16,6 +16,7 @@ import { VoiceSpeedProvider, VoiceSpeedSaveNotice } from '../../../components/Vo
 import { i18nT } from '../../../i18n/t'
 import type { RootState } from '../../../store'
 import FolderSuggestionCard from '../FolderSuggestionCard'
+import ProjectSuggestionCard from '../ProjectSuggestionCard'
 import { folderProjectMismatch } from '../../../utils/folderAgent'
 import { sessionControlsFailure, type useComposerSessionControls } from '../../../hooks/composerSessionControls'
 
@@ -39,10 +40,13 @@ interface ComposerAboveBandOptions {
   /** Undo an auto-applied filing. */
   folderSuggestionUndo: () => void
   folderSuggestionDecline: () => void
+  /** The active slot's project-suggestion card, and how it is taken away. */
+  projectSuggestion: RootState['chat']['projectSuggestions'][string] | undefined
+  projectSuggestionDone: () => void
   /** The active session's folder and project, for the folder-project hint. */
   slotFolderId: string | undefined
   slotProject: string | undefined
-  setProject: (path: string) => Promise<void>
+  setProject: (path: string, opts?: { quiet?: boolean }) => Promise<string | null>
   /** The project picker's lock (sub-agents attached); the hint's rebind obeys it. */
   projectLocked: boolean
   activeTip: ReturnType<typeof useTipTrigger>['tip']
@@ -63,6 +67,8 @@ export function useComposerAboveBand({
   folderSuggestionAccept,
   folderSuggestionUndo,
   folderSuggestionDecline,
+  projectSuggestion,
+  projectSuggestionDone,
   slotFolderId,
   slotProject,
   setProject,
@@ -84,6 +90,14 @@ export function useComposerAboveBand({
   const movedSlot = useMovedSlot()
   const folderDir = activeSlot && activeSlot === movedSlot
     ? folderProjectMismatch(chatFolders, slotFolderId, slotProject) : undefined
+  // The project-suggestion card: Yes and auto-apply post the pill's own route
+  // (`setProject`), Undo posts the birth project back. Errors stay on the card.
+  const projectSuggestionAccept = useCallback(
+    () => (projectSuggestion ? setProject(projectSuggestion.path, { quiet: true }) : Promise.resolve(null)),
+    [projectSuggestion, setProject])
+  const projectSuggestionUndo = useCallback(
+    () => (projectSuggestion?.previous ? setProject(projectSuggestion.previous, { quiet: true }) : Promise.resolve(null)),
+    [projectSuggestion, setProject])
   return useMemo(() => {
     void langGen
     return (
@@ -171,6 +185,23 @@ export function useComposerAboveBand({
           </Glass>
         </div>
       )}
+      {/* Above the folder card: accepting a project first lets the folder
+          card's directory match find the repository's folder. */}
+      <AnimatePresence>
+        {projectSuggestion && activeSlot && (
+          <div className="pt-1.5" key="project-suggestion">
+            <ProjectSuggestionCard
+              key={projectSuggestion.ts}
+              path={projectSuggestion.path}
+              ts={projectSuggestion.ts}
+              applied={projectSuggestion.applied}
+              onAccept={projectSuggestionAccept}
+              onUndo={projectSuggestionUndo}
+              onDone={projectSuggestionDone}
+            />
+          </div>
+        )}
+      </AnimatePresence>
       <AnimatePresence>
         {folderSuggestion && activeSlot ? (
           <div className="pt-1.5" key="folder-suggestion">
@@ -241,5 +272,5 @@ export function useComposerAboveBand({
       )}
     </>
     )
-  }, [sessionControlsFailed, folderSuggestion, activeSlot, chatFolders, folderSortMode, folderSortError, sidebarOnScreen, folderSuggestionAccept, folderSuggestionUndo, folderSuggestionDecline, folderDir, slotProject, setProject, projectLocked, activeTip, dismissTip, tipError, langGen, onSendNow])
+  }, [sessionControlsFailed, projectSuggestion, projectSuggestionAccept, projectSuggestionUndo, projectSuggestionDone, folderSuggestion, activeSlot, chatFolders, folderSortMode, folderSortError, sidebarOnScreen, folderSuggestionAccept, folderSuggestionUndo, folderSuggestionDecline, folderDir, slotProject, setProject, projectLocked, activeTip, dismissTip, tipError, langGen, onSendNow])
 }

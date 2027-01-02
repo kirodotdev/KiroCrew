@@ -3701,6 +3701,15 @@
       "undo_filing": "Отменить",
       "yes_move_it": "Переместить"
     },
+    "projectSuggestionCard": {
+      "project_suggestion": "Предложение проекта",
+      "work_in_prompt": "Работать в {{path}} со следующего сообщения?",
+      "moved_to": "Перемещено в {{path}}. Действует со следующего сообщения.",
+      "yes": "Да, сменить",
+      "no": "Не сейчас",
+      "keep": "Оставить",
+      "undo": "Отменить"
+    },
     "followUpBar": {
       "plan_action_failed": "Не удалось отправить это действие плана.",
       "click_to_add_to_input_double_click_to_select_and": "Нажми, чтобы добавить в поле ввода (двойное нажатие — выбрать и отправить)",
@@ -18386,6 +18395,9 @@
         "file_change_chips": "Чипы изменений файлов",
         "folder_suggestions": "Предложения папок",
         "folder_suggestions_auto_apply": "Применять предложения папок автоматически",
+        "project_suggestions": "Предложения проектов",
+        "project_suggestions_desc": "Если первое сообщение нового чата называет git-репозиторий, предлагать работать в нём со следующего сообщения.",
+        "project_suggestions_auto_apply": "Применять предложения проектов автоматически",
         "follow_up_bar_layout": "Компоновка панели подсказок",
         "full": "Полностью",
         "head_preserve_start_of_stream": "Начало (сохранить начало потока)",

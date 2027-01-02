@@ -233,7 +233,7 @@ interface ComposerDockViewProps {
   send: ReturnType<typeof useComposerSend>['send']
   composerSend: ReturnType<typeof useComposerSend>['composerSend']
   pickModel: (modelName: string) => void
-  setProject: (path: string) => Promise<void>
+  setProject: (path: string) => Promise<unknown>
   /** A project pick on this chat is still waiting on its route. */
   projectSwitching: boolean
   switchAgent: (agentName: string, kind?: 'member' | 'template') => Promise<boolean>

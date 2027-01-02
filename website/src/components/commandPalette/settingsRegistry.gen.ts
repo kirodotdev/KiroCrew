@@ -1170,6 +1170,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "dashboard.folder_suggestions_auto_apply"
   },
   {
+    "id": "chat.apply-project-suggestions-automatically",
+    "label": "Apply project suggestions automatically",
+    "labelKey": "pages.settings.chatPanel.project_suggestions_auto_apply",
+    "tab": "chat",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "sessions"
+    },
+    "configKey": "dashboard.project_suggestions_auto_apply"
+  },
+  {
     "id": "chat.auto-compact-threshold",
     "label": "Auto-Compact Threshold",
     "labelKey": "pages.settings.chatPanel.auto_compact_threshold",
@@ -1923,6 +1935,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "sessions"
     }
+  },
+  {
+    "id": "chat.project-suggestions",
+    "label": "Project suggestions",
+    "labelKey": "pages.settings.chatPanel.project_suggestions",
+    "description": "When a new chat's first message names a git repository, offer to work there from the next message.",
+    "tab": "chat",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "sessions"
+    },
+    "configKey": "dashboard.project_suggestions_enabled"
   },
   {
     "id": "chat.project-tags",

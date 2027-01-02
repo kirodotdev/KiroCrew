@@ -485,6 +485,10 @@ export interface DashboardConfig {
   folder_suggestions_enabled: boolean
   /** File the suggested folder without asking; read only while suggestions are on. */
   folder_suggestions_auto_apply?: boolean
+  /** Offer the repository a new chat's first message names; off by default. */
+  project_suggestions_enabled?: boolean
+  /** Move into the suggested repository without asking; read only while suggestions are on. */
+  project_suggestions_auto_apply?: boolean
   project_tags_enabled?: boolean
   topic_tags_enabled?: boolean
   model_picker_hidden_models: string[]

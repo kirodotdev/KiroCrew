@@ -64,6 +64,8 @@ function renderBand(initial: BandProps, setProject = vi.fn(async () => {})) {
     folderSuggestionAccept: () => {},
     folderSuggestionUndo: async () => {},
     folderSuggestionDecline: () => {},
+    projectSuggestion: undefined,
+    projectSuggestionDone: () => {},
     slotFolderId: p.folderId,
     slotProject: p.project,
     setProject,

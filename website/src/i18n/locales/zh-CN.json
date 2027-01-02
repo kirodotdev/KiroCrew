@@ -3464,6 +3464,15 @@
       "undo_filing": "撤销",
       "yes_move_it": "移动"
     },
+    "projectSuggestionCard": {
+      "project_suggestion": "项目建议",
+      "work_in_prompt": "从下一条消息开始在 {{path}} 中工作？",
+      "moved_to": "已切换到 {{path}}。从下一条消息开始生效。",
+      "yes": "是，切换",
+      "no": "暂不",
+      "keep": "保留",
+      "undo": "撤销"
+    },
     "followUpBar": {
       "plan_action_failed": "无法发送该计划操作。",
       "click_to_add_to_input_double_click_to_select_and": "点击添加到输入框（双击以选择并发送）",
@@ -17021,6 +17030,9 @@
         "file_change_chips": "文件变更标签",
         "folder_suggestions": "文件夹建议",
         "folder_suggestions_auto_apply": "自动应用文件夹建议",
+        "project_suggestions": "项目建议",
+        "project_suggestions_desc": "新对话的第一条消息提到 git 仓库时，提议从下一条消息开始在那里工作。",
+        "project_suggestions_auto_apply": "自动应用项目建议",
         "follow_up_bar_layout": "后续建议栏布局",
         "full": "完整",
         "head_preserve_start_of_stream": "头部（保留流的开头）",

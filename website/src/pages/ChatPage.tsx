@@ -221,7 +221,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   const {
     messages, messagesRef, kiroCrewVersion, completedTurnCount, knowledgeFetch, knowledgeFetchRef, softStopAtMapRef, sentMessages, slotRunning, slotRunningRef, turnDisclosure, setTurnDisclosureFor,
     toolDisclosure, setToolDisclosureFor, turnRowMayBeLive, composerBusy, projectLocked, slotStopping, slotLoading, slotSwitchTarget, pendingQuestion, restoredQuestionNotice, pendingFollowup,
-    folderSuggestion, followupTsBySlot, splitMode, setSplitMode, clearSplitOnSelect, crewWindow, openEmbeddedCrewWindow, navigateToEmbeddedSlot, splitAnchor, setSplitAnchor, activeTip, dismissTip, tipError, tipTurnId,
+    folderSuggestion, projectSuggestion, followupTsBySlot, splitMode, setSplitMode, clearSplitOnSelect, crewWindow, openEmbeddedCrewWindow, navigateToEmbeddedSlot, splitAnchor, setSplitAnchor, activeTip, dismissTip, tipError, tipTurnId,
     slotState, contextPct, contextTokens, activityOpen, slotHasMore, slotOldestIndex, cursorIsForActiveSlot, loadingOlder, olderFailed, activeViewIsBoundedPage, history, historyHasMore, environmentStart,
   } = useActiveSlotState({
     embedded, embedMode, popout, navigate, searchParams, activeSlot,
@@ -847,9 +847,9 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     announceAttachmentChange,
   })
   const {
-    followupTsRef, followupAddToSession, folderSuggestionAccept, folderSuggestionUndo, folderSuggestionDecline, followupBranchFor,
+    followupTsRef, followupAddToSession, folderSuggestionAccept, folderSuggestionUndo, folderSuggestionDecline, projectSuggestionDone, followupBranchFor,
   } = useFollowupCardActions({
-    dispatch, moveSlotToFolder, activeSlot, folderSuggestion, followupTsBySlot, inputRef,
+    dispatch, moveSlotToFolder, activeSlot, folderSuggestion, projectSuggestion, followupTsBySlot, inputRef,
   })
   const {
     openFollowupSession,
@@ -1276,6 +1276,8 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     folderSuggestionAccept,
     folderSuggestionUndo,
     folderSuggestionDecline,
+    projectSuggestion,
+    projectSuggestionDone,
     slotFolderId: currentSlot?.folder_id,
     slotProject: currentSlot?.project,
     setProject,
