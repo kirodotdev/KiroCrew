@@ -285,6 +285,15 @@ describe('playback owner client fallback (#22710)', () => {
     expect(recentErrors().filter(r => !before.includes(r.id))).toHaveLength(0)
   })
 
+  it('shows the failure notice (no client speech) for a refused voice, though the request allows a fallback', () => {
+    const { spoken } = installSpeechSynthesis()
+    const ws = mount({ slot: ACTIVE, request_id: 'rq-refused', clientFallback: true, text: 'hello world' })
+    const before = recentErrors().map(r => r.id)
+    act(() => { ws.simulateMessage({ type: 'voice_error', data: { slot: ACTIVE, request_id: 'rq-refused', code: 'voice_rejected' } }) })
+    expect(spoken).toHaveLength(0)
+    expect(recentErrors().filter(r => !before.includes(r.id)).map(r => r.code)).toEqual(['voice_rejected'])
+  })
+
   it('shows the failure notice (no client speech) for a request that did NOT allow fallback', () => {
     const before = recentErrors().map(r => r.id)
     const ws = mount({ slot: ACTIVE, request_id: 'rq-nofb' })

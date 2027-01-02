@@ -239,6 +239,18 @@ def _sandbox_refusal_response(
 _TTS_BUILTINS: tuple[str, ...] = (PROVIDER_SYSTEM, PROVIDER_POLLY)
 
 
+def _registered_settings(provider: str) -> dict[str, str]:
+    """The voice settings in force, as the edition's *provider* receives them."""
+    return registered_voice_config(
+        provider,
+        voice_id=_vc.default_voice,
+        rate=_vc.default_rate,
+        pitch=_vc.default_pitch,
+        system_voice=_vc.system_voice,
+        language_code=_vc.language_code,
+    )
+
+
 async def _voice_provider_rows() -> list[dict]:
     """The voice ``providers`` capability list.
 
@@ -251,14 +263,7 @@ async def _voice_provider_rows() -> list[dict]:
     rows: list[dict] = [{"name": name, "builtin": True} for name in _TTS_BUILTINS]
     rows += await speech_providers.registered_entries(
         speech_providers.registered_tts_providers(),
-        lambda provider: registered_voice_config(
-            provider.name,
-            voice_id=_vc.default_voice,
-            rate=_vc.default_rate,
-            pitch=_vc.default_pitch,
-            system_voice=_vc.system_voice,
-            language_code=_vc.language_code,
-        ),
+        lambda provider: _registered_settings(provider.name),
     )
     return rows
 
@@ -900,8 +905,37 @@ async def api_voice_system_voices(request: web.Request) -> web.Response:
 
 
 async def api_voice_voices(request: web.Request) -> web.Response:
-    """GET /api/voice/voices — list available Polly voices (cached 1h)."""
+    """GET /api/voice/voices: the selected provider's voices.
+
+    An edition provider lists its own, for the selected language. Polly's catalogue
+    comes from the AWS CLI and is cached for an hour.
+    """
     global _voices_cache, _voices_cache_ts, _voices_cache_key
+
+    registered = speech_providers.tts_provider(_vc.provider)
+    if registered is not None:
+        # A provider may list voices of the owner's own account, unlike Polly's public list.
+        denied = await require_owner_for_dashboard_caller(request, "voice.voices")
+        if denied is not None:
+            return denied
+        settings = _registered_settings(registered.name)
+        try:
+            voices, omitted = await speech_providers.provider_voices(registered, dict(settings))
+        except Exception as exc:
+            # The type only: a provider's message can carry what its service sent back.
+            logger.warning("voice list of %r failed: %s", registered.name, type(exc).__name__)
+            return web.json_response(
+                {"error": "Failed to retrieve voices", "code": "voice_list_failed"}, status=502
+            )
+        # What was listed, so a page holding older settings does not take it for theirs.
+        return web.json_response(
+            {
+                "voices": voices,
+                "omitted": omitted,
+                "provider": settings["provider"],
+                "language_code": settings["language_code"],
+            }
+        )
 
     # One read of the account and region for the whole request: the consent
     # check, the cache key and the command must all name the same pair, even

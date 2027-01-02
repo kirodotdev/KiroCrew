@@ -33,10 +33,13 @@ def registered_voice_config(
     A plain dict of strings, never the live settings object, so a provider can
     read the user's choices but cannot change them. ``language_code`` is the
     ``voice_reply.language_code`` BCP-47 tag, or ``""`` for the provider's default.
+    A blank voice is the same as none chosen.
     """
+    from kiro_crew.voice_reply import DEFAULT_VOICE
+
     return {
         "provider": provider,
-        "voice": voice_id,
+        "voice": voice_id or DEFAULT_VOICE,
         "rate": rate,
         "pitch": pitch,
         "system_voice": system_voice,

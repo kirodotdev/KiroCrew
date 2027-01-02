@@ -884,6 +884,12 @@ replies; empty, the default, lets each provider use its own default language, an
 the built-in providers speak the language of the selected voice. A Chinese,
 Japanese or Korean text is read by a `system` voice of that language when the selected
 one does not speak it and the computer has one.
+`voice_id` is the voice for `polly` and for a provider your edition adds; when that
+provider lists its voices, **Settings > Voice** offers them for the selected language,
+and a change applies to the next reply read aloud. An added provider gets the chosen
+voice whatever language the text is in, and picks the engine that voice needs: `engine`
+applies to `polly` only. If the provider's service refuses the voice, the dashboard chat
+says so instead of falling back to another one; on a channel the reply stays text.
 The `piper` provider was removed; a saved `piper` value speaks with `system` and
 logs one warning, and its `piper_*` keys are ignored. A running gateway picks up a
 change to this block in `config.json` without a restart. When `config.json` has

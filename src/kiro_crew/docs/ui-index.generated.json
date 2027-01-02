@@ -6766,7 +6766,7 @@
 "pages.settings.voicePanel.language": "Sprache",
 "pages.settings.voicePanel.provider": "Anbieter",
 "pages.settings.voicePanel.speed": "Geschwindigkeit",
-"pages.settings.voicePanel.voice": "Sprache",
+"pages.settings.voicePanel.voice": "Stimme",
 "pages.settings.weComPanel.bot_id_label": "WeCom-Bot-ID",
 "pages.settings.weComPanel.token_label": "WeCom-Bot-Secret",
 "pages.settings.webexPanel.allow_group_spaces": "In Gruppenräumen antworten",

@@ -1657,6 +1657,7 @@
       "failed": "« {{speak}} » a échoué. Vérifie les paramètres de synthèse vocale et réessaie.",
       "consent_required": "« {{speak}} » a besoin que tu confirmes Amazon Polly pour ce profil AWS et cette région. Confirme-le dans les paramètres de synthèse vocale, puis réessaie.",
       "polly_rejected": "Amazon Polly ne propose pas la voix ou le moteur sélectionnés dans la région AWS sélectionnée. Dans les paramètres de synthèse vocale, choisis une autre « Voix », un autre « Moteur » ou une autre « Région ».",
+      "voice_rejected": "Le fournisseur vocal a refusé la voix sélectionnée. Dans les paramètres de synthèse vocale, choisis une autre « Voix » ou un autre « Fournisseur ».",
       "blocked": "Le navigateur a bloqué la lecture automatique. Ouvre « {{moreActions}} » sous la réponse terminée, puis sélectionne « {{speak}} ».",
       "settings": "Paramètres de « {{speak}} » (synthèse vocale)"
     },
@@ -20417,6 +20418,9 @@
         "us_east_1": "us-east-1",
         "voice": "Voix",
         "voice_catalogue_unavailable": "Impossible de charger la liste des voix Polly. Le sélecteur affiche une liste de secours intégrée.",
+        "voice_list_failed": "Impossible de charger la liste des voix.",
+        "voice_list_partial": "Certaines voix de ce fournisseur ne sont pas affichées.",
+        "voice_not_listed": "{{voice}} n’est pas dans cette liste. Choisis une autre voix.",
         "recheck": "Vérifier à nouveau",
         "language": "Langue",
         "language_provider_default": "Valeur par défaut du fournisseur",

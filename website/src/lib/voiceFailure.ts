@@ -28,6 +28,11 @@ export const voiceFailureMessage = (code: string) => {
   if (code === 'voice_polly_rejected') {
     return i18nT('components.voicePlaybackNotice.polly_rejected', { speak })
   }
+  // A registered provider's service refused the selected voice. It never speaks
+  // with another one instead, so the fix is a different voice, not a retry.
+  if (code === 'voice_rejected') {
+    return i18nT('components.voicePlaybackNotice.voice_rejected')
+  }
   return i18nT('components.voicePlaybackNotice.failed', { speak })
 }
 

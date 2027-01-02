@@ -1573,6 +1573,7 @@
       "failed": "{{speak}}失败。请检查文字转语音设置后重试。",
       "consent_required": "{{speak}}需要先为此 AWS 配置文件和区域确认使用 Amazon Polly。请在文字转语音设置中确认，然后重试。",
       "polly_rejected": "Amazon Polly 在所选的 AWS 区域不提供所选的语音或引擎。请在文字转语音设置中选择其他“语音”、“引擎”或“区域”。",
+      "voice_rejected": "语音提供方拒绝了所选语音。请在文字转语音设置中选择其他“语音”或“提供方”。",
       "blocked": "浏览器阻止了自动播放。回复完成后，打开回复下方的“{{moreActions}}”，然后选择“{{speak}}”。",
       "settings": "{{speak}}设置（文字转语音）"
     },
@@ -19451,6 +19452,9 @@
         "us_east_1": "us-east-1",
         "voice": "语音",
         "voice_catalogue_unavailable": "无法加载 Polly 语音列表。选择器显示的是内置的备用列表。",
+        "voice_list_failed": "无法加载语音列表。",
+        "voice_list_partial": "此提供方的部分语音未显示。",
+        "voice_not_listed": "{{voice}} 不在此列表中。请选择其他语音。",
         "recheck": "重新检出",
         "language": "语言",
         "language_provider_default": "提供方默认",

@@ -81,6 +81,16 @@ describe('voice playback error notice', () => {
     expect(recentErrors()[0]).toMatchObject({ code: 'voice_polly_rejected', endpoint: '/api/voice/synthesize' })
   })
 
+  it('lets a refused voice be recovered by changing Voice or Provider', () => {
+    renderNotice('chat-a')
+    act(() => { reportVoiceFailure({ slot: 'chat-a', code: 'voice_rejected' }) })
+    const notice = screen.getByTestId('voice-playback-error')
+    expect(notice).toHaveTextContent(
+      'The voice provider refused the selected voice. In the Text-to-speech settings, pick a different Voice or Provider.',
+    )
+    expect(notice).not.toHaveTextContent('Read aloud failed')
+  })
+
   it('keeps errors and retry cleanup scoped to the visible conversation', () => {
     const { rerender } = renderNotice('chat-a')
     emit('voice-error', 'chat-b')

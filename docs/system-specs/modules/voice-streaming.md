@@ -175,12 +175,43 @@ A composed edition can add TTS providers through the `speech` slot on `PlatformC
 
 `GET /api/voice/config` serves the same `providers` list the STT config does (`stt-streaming.md` § "The capability `providers` list"): a built-in row is `{name, builtin: true}` with no probe, a registered row carries `name`, `label`, `builtin`, `available`, `reason`, `action`, `error`; built-ins first in `system`, `polly` order. The Settings picker (`VoicePanel`) renders its options from it and falls back to its own `PROVIDER_OPTIONS` when the list is absent. A registered provider shows none of the built-in field sets; when it cannot run, `SpeechProviderNotice` shows its `reason` under the picker: through `ErrorNotice`, with the agent hand-off, when `error` says its check timed out or raised, and otherwise as status text with any sign-in hint.
 
+- **Voice choice.** `registered_voice_config()` puts the chosen voice in
+  `voice_config["voice"]`, stored as `voice_reply.voice_id`. With no saved voice,
+  it sends `Ruth`. A provider that does not list `Ruth` for the language
+  speaks with its own default.
+  The provider picks its own engine because `voice_reply.engine` belongs to Polly
+  and can remain set after a provider switch. A provider may define an optional
+  `async voices(voice_config)` answering a list of `ProviderVoice` and filters it
+  by `voice_config["language_code"]` itself. `speech_providers.provider_voices()`
+  bounds the call by `CHECK_TIMEOUT_SECS`. It merges repeated IDs and leaves out
+  entries past the first 500 and IDs a list may not hold (empty, over 200
+  characters, with characters that do not print, or with a space at either end). It
+  logs how many, and the response carries the number as `omitted`: `VoicePanel` then
+  says that not every voice is shown, and no longer that an unlisted saved voice should
+  be replaced, since it may be one of those. `GET /api/voice/voices` serves the list as
+  `{id, name, languageCode, gender}` to callers who may read the voice settings,
+  with the `provider` and `language_code` it was listed for. `VoicePanel` refuses a
+  list that names another pair than it shows, such as one another tab has just
+  saved, and an unnamed list with voices (Polly's) when an added provider is
+  selected. An answer that is not a
+  list gives 502 `voice_list_failed`, the same response as a timeout or provider
+  error, so a provider that cannot read its list raises; an empty list means no choice.
+  `VoicePanel` shows a Voice picker when the provider lists at least one voice.
+  It matches saved IDs exactly and keeps an unlisted saved voice selected and
+  named under the picker. If a registered provider does not list `Ruth`, the picker offers it as
+  "Provider default". No panel reads this list or Polly's while Settings is saving the voice settings
+  or read, even if it was opened after the save started, and the picker of a registered
+  provider takes no choice meanwhile. The panel keeps that provider's list for a minute
+  and Polly's for an hour. A failed list offers Retry in place of the picker, which
+  yields to the connection banner during an outage.
+- **Refused voice.** A provider whose service refuses the chosen voice (not `Ruth` standing for no choice, above) raises an exception whose `code` is `voice_rejected`. The synthesis endpoint relays that code and `voiceFailureMessage()` gives it a notice that offers changing Voice or Provider. It is not in `_CLIENT_FALLBACK_CODES`: the browser speaking instead would hide that the choice did not take. A provider may still pick another voice up front for text in a script the chosen one cannot read; that is not a refusal. The gateway never does so for it: the voice named for a Chinese, Japanese or Korean text (above) is the built-in engine's alone. The channel path (`synthesize_speech()`) keeps its contract, `None` and a log line, so the reply arrives as text.
+
 ## Components
 
 | Component | Code | Responsibility |
 |---|---|---|
 | Dashboard routes | `dashboard.routes.sessions.register()` | Registers synthesis, cancellation, configuration, both voice catalogues, and synthesis shutdown cleanup. |
-| Voice endpoints | `dashboard.chat_voice.api_voice_config()`, `api_voice_synthesize()`, `api_voice_cancel()`, `api_voice_voices()`, and `api_voice_system_voices()` | Read and persist configuration, synthesize and interrupt dashboard speech, and return the Polly and built-in-engine catalogues. |
+| Voice endpoints | `dashboard.chat_voice.api_voice_config()`, `api_voice_synthesize()`, `api_voice_cancel()`, `api_voice_voices()`, and `api_voice_system_voices()` | Read and persist configuration, synthesize and interrupt dashboard speech, and return the Polly, added-provider and built-in-engine catalogues. |
 | Provider implementation | `voice_reply.synthesize_speech()`, `streaming_voice_reply()`, and `stitch_mp3s()` | Redacts text, selects a provider, and joins completed Polly chunks. |
 | Streaming playback | `website/src/hooks/websocket/voicePlayback.ts`, `website/src/lib/voicePlayback.ts` | Detects speech boundaries, coalesces pending requests, schedules PCM on one audio clock, and handles interruption. `website/src/hooks/useWebSocket.ts` composes it and routes the `voice_*` frames and the stream and turn boundaries to it. |
 | Duplex provider | `website/src/lib/duplexVoice.ts` | In the desktop agent panel only: gives each sentence to the duplex voice provider first (computer-use.md, "A duplex voice provider") |
@@ -638,7 +669,7 @@ unsaved while the rest of the patch applies, and the 200 then also carries
 | `enabled` | Enables global Slack voice replies. |
 | `auto_speak` | Enables dashboard auto-speak; `api_voice_config()` exposes it as `autoSpeak`. |
 | `auto_speak_after_dictation` | Limits dashboard auto-speak to a turn the user dictated (Dashboard auto-speak, above); exposed as `autoSpeakAfterDictation`, off by default. |
-| `voice_id`, `engine`, `pitch` | Polly synthesis settings. The dashboard synthesis endpoint accepts per-request overrides on the Polly path only, as body fields `voice` (not `voice_id`), `engine`, `rate` and `pitch`. |
+| `voice_id`, `engine`, `pitch` | Polly synthesis settings; `voice_id` is also the voice a registered provider receives (Voice choice, above). The dashboard synthesis endpoint accepts per-request overrides on the Polly and registered-provider paths, as body fields `voice` (not `voice_id`), `rate` and `pitch`, and on the Polly path also `engine`. |
 | `rate` | Speech rate as a percentage. Shared by Polly and the built-in engine, which converts it to words per minute or to SAPI's `-10..10`. |
 | `system_voice` | The built-in engine's own voice selector; empty means the OS default voice. A Chinese, Japanese or Korean text names one that speaks it (above). |
 | `language_code` | BCP-47 tag for spoken replies (`en-US`, `zh-CN`), checked by `voice_reply.validated_language_code()`; empty means each provider's own default language. Handed to edition providers as `voice_config["language_code"]`; Polly and the built-in engine ignore it: Polly speaks the language of the selected voice, the built-in engine too, but for a Chinese, Japanese or Korean text (above). A malformed stored value reads as empty; the PUT refuses one with 400 `voice_language_invalid`. The GET also serves `language_codes`, the picker's choices: `""`, `speech_languages.COMMON_LANGUAGE_CODES` (the list the STT picker offers), then a stored code outside it. |
@@ -663,9 +694,10 @@ line, an emoji) reaches no provider: it gets one `voice_complete` with
 `chunks: 0` and no audio, and a 200, so the auto-speak tail of a reply that
 ends in follow-up buttons settles instead of reporting a failure.
 
-`api_voice_voices()` caches a successful Polly catalogue in process, sorts it by
+For a registered provider `api_voice_voices()` answers its own list (Voice choice,
+above), read afresh each time. For Polly it caches a successful catalogue in process, sorts it by
 language code and name, and does not cache the empty result produced when the
-AWS CLI is unavailable. It checks that Polly is the active provider and that
+AWS CLI is unavailable. For Polly it checks that Polly is the active provider and that
 `aws_consent.refuse_and_log()` grants consent before it invokes
 `aws polly describe-voices`. Those gates keep a direct API request from
 silently using ambient AWS credentials for a provider the operator did not

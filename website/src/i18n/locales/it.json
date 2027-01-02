@@ -1657,6 +1657,7 @@
       "failed": "«{{speak}}» non riuscito. Controlla le impostazioni «Da testo a voce» e riprova.",
       "consent_required": "«{{speak}}» ha bisogno che tu confermi Amazon Polly per questo profilo AWS e questa regione. Confermalo nelle impostazioni «Da testo a voce», poi riprova.",
       "polly_rejected": "Amazon Polly non offre la voce o il motore selezionati nella regione AWS selezionata. Nelle impostazioni «Da testo a voce», scegli un'altra «Voce», «Motore» o «Regione».",
+      "voice_rejected": "Il provider vocale ha rifiutato la voce selezionata. Nelle impostazioni «Da testo a voce», scegli un’altra «Voce» o un altro «Provider».",
       "blocked": "Il browser ha bloccato la riproduzione automatica. Apri «{{moreActions}}» sotto la risposta completata, poi seleziona «{{speak}}».",
       "settings": "Impostazioni di «{{speak}}» (Da testo a voce)"
     },
@@ -20417,6 +20418,9 @@
         "us_east_1": "us-east-1",
         "voice": "Voce",
         "voice_catalogue_unavailable": "Impossibile caricare l'elenco delle voci Polly. Il selettore mostra un elenco di riserva integrato.",
+        "voice_list_failed": "Impossibile caricare l’elenco delle voci.",
+        "voice_list_partial": "Alcune voci di questo provider non sono mostrate.",
+        "voice_not_listed": "{{voice}} non è in questo elenco. Scegli un’altra voce.",
         "recheck": "Controlla di nuovo",
         "language": "Lingua",
         "language_provider_default": "Predefinito del provider",

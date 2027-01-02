@@ -542,6 +542,51 @@ def provider_entry(
     }
 
 
+#: The most entries of a provider's voice list that are read. The rest are counted, not served.
+MAX_VOICES = 500
+#: The longest voice id served. A longer one is dropped, never cut.
+MAX_VOICE_ID_CHARS = 200
+
+
+async def provider_voices(provider: Any, config: Any) -> "Tuple[list[dict[str, str]], int]":
+    """The voices *provider* offers for *config*, in its order and the wire shape.
+
+    With them, how many entries were left out: those past :data:`MAX_VOICES` and
+    those whose ID a list may not hold. Repeated IDs are merged. Empty for
+    a provider that lists none. A timeout or a provider error is the caller's.
+    """
+    if not callable(getattr(provider, "voices", None)):
+        return [], 0
+    listed = await _bounded(lambda: provider.voices(config), CHECK_TIMEOUT_SECS)
+    # A lazy result would be read here, on the event loop and outside the time limit.
+    if not isinstance(listed, list):
+        raise TypeError("voices() must answer a list")
+    voices: "dict[str, dict[str, str]]" = {}
+    omitted = max(0, len(listed) - MAX_VOICES)
+    for voice in listed[:MAX_VOICES]:
+        voice_id = getattr(voice, "id", None)
+        # Saved with its outer spaces removed and sent back so: any other ID is served as it is.
+        if (
+            not isinstance(voice_id, str)
+            or not 0 < len(voice_id) <= MAX_VOICE_ID_CHARS
+            or voice_id != voice_id.strip()
+            or not voice_id.isprintable()
+        ):
+            omitted += 1
+            continue
+        if voice_id in voices:
+            continue
+        voices[voice_id] = {
+            "id": voice_id,
+            "name": _text(getattr(voice, "name", None), 80) or voice_id,
+            "languageCode": _text(getattr(voice, "language_code", None), 40) or "",
+            "gender": _text(getattr(voice, "gender", None), 40) or "",
+        }
+    if omitted:
+        logger.warning("voice list of %r: left out %d entries", provider.name, omitted)
+    return list(voices.values()), omitted
+
+
 async def registered_entries(
     providers: "Tuple[Any, ...]", config_for: "Callable[[Any], Any]"
 ) -> "list[dict[str, Any]]":

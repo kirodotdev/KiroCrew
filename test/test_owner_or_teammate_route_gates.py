@@ -1133,7 +1133,7 @@ ELSEWHERE: dict[tuple[str, str], str] = {
     # Reads every dashboard renders from, open on purpose.
     ("GET", "/api/spawn/adaptive"): "open: the chat page's load reading",
     ("GET", "/api/logs/level"): "open: the Logs view's level chips",
-    ("GET", "/api/voice/voices"): "open: a voice list",
+    ("GET", "/api/voice/voices"): "open: Polly's list; the handler gates an added one's",
     ("GET", "/api/voice/system-voices"): "open: a voice list",
     ("GET", "/api/governance/channels"): "open: the Settings channel tabs' on/off flags",
     ("GET", "/api/security/trusted-apps"): "open: test_r6_owner_gate_regression keeps it so",

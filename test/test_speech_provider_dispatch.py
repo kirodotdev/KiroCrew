@@ -14,12 +14,13 @@ import contextlib
 import dataclasses
 import io
 import json
+import logging
 import unittest.mock
 import wave
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Optional
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from aiohttp import web
@@ -39,6 +40,7 @@ from kiro_crew.platform.interfaces import (
     AudioChunk,
     ProviderAction,
     ProviderStatus,
+    ProviderVoice,
 )
 from kiro_crew.testing.wait import async_wait_until, await_until, default_timeout, finished
 
@@ -1449,6 +1451,206 @@ class TestTtsLanguage:
             body = await (await client.get("/api/voice/config")).json()
         assert body["language_codes"][-1] == "th-TH"
         assert body["language_codes"].count("th-TH") == 1
+
+
+# ── the voice a registered provider speaks with ──────────────────────────────
+
+
+class _VoicedTts(_AcmeTts):
+    """Lists voices, and refuses any voice it does not list."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.asked: list[dict] = []
+        self.listing: Any = [
+            ProviderVoice("Remi", "Rémi", "fr-FR", "Male"),
+            ProviderVoice("Remi", "repeated", "fr-FR", "Male"),
+            ProviderVoice("", "no id"),
+            ProviderVoice(" outer", "would be changed"),
+            ProviderVoice("two  spaces"),
+            ProviderVoice("\0simple-select-empty", "a reserved value of the picker"),
+            ProviderVoice("x" * 201, "too long"),
+            ProviderVoice("y" * 200, "long"),
+            SimpleNamespace(id="Bare"),
+        ]
+
+    async def voices(self, voice_config: Any) -> Any:
+        self.asked.append(voice_config)
+        if isinstance(self.listing, Exception):
+            raise self.listing
+        return self.listing
+
+    async def synthesize(self, text: str, voice_config: Any):
+        self.spoken.append((text, voice_config))
+        if voice_config["voice"] != "Remi":
+            raise _VoiceRefused(f"Acme refused the voice {voice_config['voice']}")
+        yield AudioChunk(_wav(b"\x01\x00" * 4), "audio/wav", text)
+
+
+class _VoiceRefused(Exception):
+    code = "voice_rejected"
+
+
+#: The built-in engine swaps its voice for the last three; an added provider's is kept.
+_SPOKEN_TEXTS = pytest.mark.parametrize(
+    "text",
+    ["Salut", "你好，今天天气很好。", "こんにちは、いい天気ですね。", "안녕하세요, 날씨가 좋네요."],
+    ids=["fr", "zh", "ja", "ko"],
+)
+
+
+class TestTtsVoiceChoice:
+    """``voice_reply.voice_id`` reaches the provider, which may list and refuse voices."""
+
+    @pytest.fixture
+    def acme(self, tmp_path, monkeypatch) -> _VoicedTts:
+        from kiro_crew.dashboard.chat_voice import _vc
+
+        acme = _VoicedTts()
+        _install(tts=(acme,))
+        path = _write_config({"voice_reply": {"provider": "acme"}})
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        monkeypatch.setattr("kiro_crew.dashboard.chat_voice.config_path", lambda: path)
+        monkeypatch.setattr(_vc, "provider", "acme")
+        monkeypatch.setattr(_vc, "default_voice", "Nova")
+        monkeypatch.setattr(_vc, "language_code", "fr-FR")
+        # A host with a voice for each language, so a swap would show.
+        host = [{"id": tag, "name": tag, "language": tag} for tag in ("zh-CN", "ja-JP", "ko-KR")]
+        monkeypatch.setattr(voice_reply, "list_system_voices", AsyncMock(return_value=host))
+        return acme
+
+    @staticmethod
+    def _app(state) -> web.Application:
+        from kiro_crew.dashboard.chat_voice import api_voice_voices
+
+        app = _voice_app(state)
+        app.router.add_get("/api/voice/voices", api_voice_voices)
+        return app
+
+    @pytest.mark.asyncio
+    async def test_the_list_is_the_providers_own(self, acme, tmp_path, caplog) -> None:
+        async with TestClient(TestServer(self._app(_make_state(tmp_path)))) as client:
+            resp = await client.get("/api/voice/voices")
+            assert resp.status == 200
+            body = await resp.json()
+        assert (body["provider"], body["language_code"]) == ("acme", "fr-FR")
+        assert body["voices"] == [
+            {"id": "Remi", "name": "Rémi", "languageCode": "fr-FR", "gender": "Male"},
+            {"id": "two  spaces", "name": "two  spaces", "languageCode": "", "gender": ""},
+            {"id": "y" * 200, "name": "long", "languageCode": "", "gender": ""},
+            {"id": "Bare", "name": "Bare", "languageCode": "", "gender": ""},
+        ]
+        assert acme.asked[0]["language_code"] == "fr-FR"
+        warnings = [
+            record.getMessage()
+            for record in caplog.records
+            if record.name == speech_providers.__name__ and record.levelno == logging.WARNING
+        ]
+        assert warnings == ["voice list of 'acme': left out 4 entries"]
+        assert body["omitted"] == 4
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("extra", [0, 1])
+    async def test_a_list_over_the_limit_keeps_its_first_voices(
+        self, acme, tmp_path, extra
+    ) -> None:
+        ids = [f"voice-{index}" for index in range(500 + extra)]
+        acme.listing = [ProviderVoice(voice_id) for voice_id in ids]
+        async with TestClient(TestServer(self._app(_make_state(tmp_path)))) as client:
+            resp = await client.get("/api/voice/voices")
+            body = await resp.json()
+        assert (resp.status, body["omitted"]) == (200, extra)
+        assert [voice["id"] for voice in body["voices"]] == ids[:500]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("answer", [iter, tuple, lambda entries: None])
+    async def test_an_answer_that_is_no_list_is_refused(self, acme, tmp_path, answer) -> None:
+        acme.listing = answer([ProviderVoice("Remi")])
+        async with TestClient(TestServer(self._app(_make_state(tmp_path)))) as client:
+            resp = await client.get("/api/voice/voices")
+            assert (resp.status, (await resp.json())["code"]) == (502, "voice_list_failed")
+
+    @pytest.mark.asyncio
+    async def test_a_provider_may_change_the_settings_it_is_given(self, acme, tmp_path) -> None:
+        async def voices(voice_config: Any) -> Any:
+            voice_config.clear()
+            return []
+
+        acme.voices = voices
+        async with TestClient(TestServer(self._app(_make_state(tmp_path)))) as client:
+            resp = await client.get("/api/voice/voices")
+            assert (resp.status, (await resp.json())["language_code"]) == (200, "fr-FR")
+
+    @pytest.mark.asyncio
+    async def test_a_guest_who_may_not_read_the_settings_gets_no_list(self, acme, tmp_path) -> None:
+        @web.middleware
+        async def as_guest(request, handler):
+            request["app"], request["user"] = "", "U0SOMEONEELSE"
+            return await handler(request)
+
+        app = self._app(_make_state(tmp_path))
+        app.middlewares.append(as_guest)
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.get("/api/voice/voices")
+            assert (resp.status, (await resp.json())["code"]) == (403, "owner_only")
+        assert acme.asked == []
+
+    @pytest.mark.asyncio
+    async def test_a_provider_without_a_list_offers_no_voice(self, acme, tmp_path) -> None:
+        _install(tts=(_AcmeTts(),))
+        async with TestClient(TestServer(self._app(_make_state(tmp_path)))) as client:
+            resp = await client.get("/api/voice/voices")
+            assert (resp.status, (await resp.json())["voices"]) == (200, [])
+
+    @pytest.mark.asyncio
+    async def test_a_failed_list_is_an_error_not_an_empty_one(self, acme, tmp_path, caplog) -> None:
+        acme.listing = RuntimeError("secret detail")
+        async with TestClient(TestServer(self._app(_make_state(tmp_path)))) as client:
+            resp = await client.get("/api/voice/voices")
+            body = await resp.json()
+        assert (resp.status, body["code"]) == (502, "voice_list_failed")
+        assert "secret" not in json.dumps(body)
+        (line,) = [r.getMessage() for r in caplog.records if "voice list of" in r.getMessage()]
+        assert line == "voice list of 'acme' failed: RuntimeError"
+        assert "secret" not in caplog.text
+
+    @pytest.mark.asyncio
+    @_SPOKEN_TEXTS
+    async def test_a_saved_voice_speaks_the_next_reply(self, acme, tmp_path, text) -> None:
+        state = _make_state(tmp_path)
+        state.broadcast_ws = MagicMock()
+        async with TestClient(TestServer(self._app(state))) as client:
+            assert (await client.put("/api/voice/config", json={"voice": "Remi"})).status == 200
+            saved = json.loads(config_path().read_text(encoding="utf-8"))
+            assert saved["voice_reply"]["voice_id"] == "Remi"
+            resp = await client.post("/api/voice/synthesize", json={"text": text, "slot": "s"})
+            assert resp.status == 200
+        path = await voice_reply.synthesize_speech(text, provider="acme", voice_id="Remi")
+        assert path
+        Path(path).unlink()
+        assert [(said, config["voice"]) for said, config in acme.spoken] == [(text, "Remi")] * 2
+
+    def test_a_blank_voice_is_sent_as_none_chosen(self, acme, monkeypatch) -> None:
+        from kiro_crew.dashboard.chat_voice import _registered_settings, _vc
+
+        monkeypatch.setattr(_vc, "default_voice", "")
+        assert _registered_settings("acme")["voice"] == "Ruth"
+
+    @pytest.mark.asyncio
+    @_SPOKEN_TEXTS
+    async def test_a_refused_voice_is_reported_and_not_replaced(self, acme, tmp_path, text) -> None:
+        state = _make_state(tmp_path)
+        state.broadcast_ws = MagicMock()
+        async with TestClient(TestServer(self._app(state))) as client:
+            resp = await client.post("/api/voice/synthesize", json={"text": text, "slot": "s"})
+            body = await resp.json()
+        assert (resp.status, body["code"]) == (502, "voice_rejected")
+        assert "Nova" in body["error"]
+        assert [config["voice"] for _, config in acme.spoken] == ["Nova"]
+        # No `speakable`: the browser must not read it in a voice nobody chose.
+        assert body["speakable"] is None
+        ((kind, frame),) = [c.args[:2] for c in state.broadcast_ws.call_args_list]
+        assert (kind, frame["code"]) == ("voice_error", "voice_rejected")
 
 
 # ── voice product metrics, through the real handlers ─────────────────────────

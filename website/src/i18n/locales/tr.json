@@ -8361,6 +8361,7 @@
       "consent_required": "{{speak}} özelliği için bu AWS profili ve bölgesinde Amazon Polly onayı gerekir. Metin okuma ayarlarında onaylayın, ardından yeniden deneyin.",
       "failed": "{{speak}} başarısız oldu. Metin okuma ayarlarını kontrol edip yeniden deneyin.",
       "polly_rejected": "Amazon Polly, seçilen AWS bölgesinde seçilen sesi veya motoru sunmuyor. Metin okuma ayarlarında farklı bir Ses, Motor veya Bölge seçin.",
+      "voice_rejected": "Ses sağlayıcısı seçilen sesi reddetti. Metin okuma ayarlarında farklı bir “Ses” veya “Sağlayıcı” seçin.",
       "settings": "{{speak}} ayarları (Metin okuma)"
     },
     "voiceStatusBar": {
@@ -22144,7 +22145,10 @@
         "voice": "Ses",
         "voice_catalogue_unavailable": "Polly ses listesi yüklenemedi. Seçici, yerleşik bir yedek liste gösteriyor.",
         "provider_note": "Amazon Polly metni AWS'ye gönderir.",
-        "language_for_spoken_replies": "Sesli yanıtların dili"
+        "language_for_spoken_replies": "Sesli yanıtların dili",
+        "voice_list_failed": "Ses listesi yüklenemedi.",
+        "voice_list_partial": "Bu sağlayıcının bazı sesleri gösterilmiyor.",
+        "voice_not_listed": "{{voice}} bu listede yok. Başka bir ses seçin."
       },
       "weComPanel": {
         "allow_all_bypass_note": "Herkese izin ver açık: yukarıdaki userid listesi atlanıyor. Geri döndüğünüzde kullanılmak üzere saklanır.",
