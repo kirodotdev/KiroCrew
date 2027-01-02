@@ -52,10 +52,28 @@ describe('command cards', () => {
     const worker = draw({ pending_approval_info: info(), mate_root: 'member-ada.memory-x' })
     await waitFor(() => expect(seen.cards).toHaveLength(1))
     expect(seen.cards[0]).toMatchObject({ slot: 'member-ada.memory-x', owner_kind: 'bot', owner_name: 'ada' })
-    expect(commandOf(seen.cards[0])).toMatchObject({ slot: 'slot-1' })
+    expect(commandOf(seen.cards[0])).toMatchObject({ slot: 'slot-1', chat: 'Untitled session' })
     worker.unmount()
     draw({ pending_approval_info: info(), crew_root: 'conductor' })
     expect(seen.cards).toEqual([])
+  })
+
+  it('names the chat a request is in, but for a Bot\'s own chat, which goes by the Bot', async () => {
+    const { unmount } = draw({ pending_approval_info: info(), title: 'Fix the login' })
+    expect(commandOf(seen.cards[0])).toMatchObject({ chat: 'Fix the login' })
+    unmount()
+    const state = stateWithApproval()
+    state.chat = createTestStore().getState().chat
+    Object.assign(state.dashboard!.slots[0], { key: 'member-ada', pending_approval_info: info(), title: 'Hello there' })
+    renderWithProviders(<Tray />, { store: createTestStore(state) })
+    await waitFor(() => expect(seen.cards).toHaveLength(1))
+    expect(commandOf(seen.cards[0])).toMatchObject({ slot: 'member-ada', chat: undefined })
+  })
+
+  it.each([['New Session…'], ['New Session...'], [''], ['slot-1']])('names a chat with no title of its own as its row in the chat list does: "%s"', title => {
+    draw({ pending_approval_info: info(), run_yourself: run, title })
+    expect(seen.cards.map(c => [c.kind, c.owner_kind, c.owner_name])).toEqual([['approval', 'chat', 'Untitled session'], ['run', 'chat', 'Untitled session']])
+    expect(commandOf(seen.cards[0])).toMatchObject({ slot: 'slot-1', chat: 'Untitled session' })
   })
 
   it('takes its time from the gateway, not from when this page saw it', () => {

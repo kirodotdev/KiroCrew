@@ -23853,6 +23853,7 @@
     "command_run_title": "このコマンドを自分で実行してください",
     "command_said": "{{name}} より: <words/>",
     "command_trusted": "信頼済み",
+    "command_this_chat": "このチャット：{{name}}",
     "command_written": "{{name}} のチャットの返信にあるコマンド",
     "command_written_chat": "チャット「{{name}}」の返信にあるコマンド",
     "tool_allow_title": "このツール呼び出しを許可しますか？",

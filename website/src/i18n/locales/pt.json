@@ -24959,6 +24959,7 @@
     "command_run_title": "Execute você este comando",
     "command_said": "{{name}} diz: <words/>",
     "command_trusted": "Confiável",
+    "command_this_chat": "Este chat: {{name}}",
     "command_written": "Comando de uma resposta do chat com {{name}}",
     "command_written_chat": "Comando de uma resposta do chat “{{name}}”",
     "tool_allow_title": "Permitir esta chamada de ferramenta?",

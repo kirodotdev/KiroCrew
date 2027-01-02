@@ -24406,6 +24406,7 @@
     "command_run_title": "Führe diesen Befehl selbst aus",
     "command_said": "{{name}} sagt: <words/>",
     "command_trusted": "Vertraut",
+    "command_this_chat": "Dieser Chat: {{name}}",
     "command_written": "Befehl aus einer Antwort im Chat mit {{name}}",
     "command_written_chat": "Befehl aus einer Antwort im Chat „{{name}}“",
     "tool_allow_title": "Diesen Tool-Aufruf erlauben?",

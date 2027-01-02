@@ -9008,6 +9008,7 @@
     "command_run_title": "Bu komutu sen çalıştır",
     "command_said": "{{name}} diyor ki: <words/>",
     "command_trusted": "Güvenildi",
+    "command_this_chat": "Bu sohbet: {{name}}",
     "command_written": "{{name}} ile sohbetteki bir yanıttan gelen komut",
     "command_written_chat": "“{{name}}” sohbetindeki bir yanıttan gelen komut",
     "tool_allow_title": "Bu araç çağrısına izin verilsin mi?",

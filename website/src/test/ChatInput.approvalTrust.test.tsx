@@ -66,6 +66,8 @@ describe('ChatInput approval Trust menu and receipts', () => {
     const store = createTestStore(stateWithApproval())
     renderWithProviders(<ChatInput {...defaultProps} />, { store })
     openTrust()
+    // The request stands in its own chat: nothing says which one "this chat" is.
+    expect(screen.queryByTestId('menu-chat-note')).toBeNull()
     clickTrustRow('This exact command')
     await waitFor(() => {
       expect(api.approveChatSlot).toHaveBeenCalledWith(

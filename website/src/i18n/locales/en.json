@@ -10480,6 +10480,7 @@
     "command_run_title": "Run this command yourself",
     "command_said": "{{name}} says: <words/>",
     "command_trusted": "Trusted",
+    "command_this_chat": "This chat: {{name}}",
     "command_written": "Command from a reply in {{name}}'s chat",
     "command_written_chat": "Command from a reply in the chat “{{name}}”",
     "tool_allow_title": "Allow this tool call?",
