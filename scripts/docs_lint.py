@@ -149,6 +149,7 @@ ENTRY_POINT_DOCS: tuple[str, ...] = (
     "MAINTAINERS.md",
     "TENETS.md",
     "website/AGENTS.md",
+    "website/DESIGN.md",
     "website/README.md",
     "skills/README.md",
 )
