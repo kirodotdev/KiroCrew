@@ -686,6 +686,12 @@ _CREW_READONLY_LEAVES: tuple[str, ...] = (
     # writable ledger lets an agent have Crew delete provider items of its choosing.
     # The gateway's ``/api/memory/provider/migrations`` routes are the only writer.
     "memory_provider_migrations",
+    # Memory cloud sync state (``memory_cloud_sync.state``): which local item holds
+    # which cloud record. A pass deletes the cloud record of a local item that is
+    # gone and sends no item whose record the account removed, so a writable state
+    # lets an agent have a pass delete records of its choosing in the owner's
+    # account. The gateway's sync pass is the only writer.
+    "memory_cloud_sync",
     # Provider benchmark runs, their scratch-store ledgers and own-memory eval sets
     # (``eval.bench.provider_run``). A cleanup resets every store a ledger lists, so a
     # writable ledger lets an agent point a reset at a store of its choosing; the
@@ -1209,6 +1215,9 @@ _CREW_CHILD_WITHHELD_LEAVES: tuple[str, ...] = (
     # Memory move jobs: counts, ids and text hashes the gateway alone reads and
     # writes, withheld on the same ground as ``memory_stores``.
     "memory_provider_migrations",
+    # Memory cloud sync state: ids and content digests the gateway alone reads and
+    # writes, withheld on the same ground as ``memory_stores``.
+    "memory_cloud_sync",
     # Benchmark runs and own-memory eval sets (a copy of the owner's memory), withheld
     # on the same ground: the gateway alone reads and writes them.
     "memory_provider_bench",

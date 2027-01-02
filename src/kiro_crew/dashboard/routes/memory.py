@@ -84,6 +84,14 @@ def register(app: web.Application) -> None:
     app.router.add_post("/api/memory/backup", handlers.api_memory_backup)
     app.router.add_post("/api/memory/restore", handlers.api_memory_restore)
     app.router.add_post("/api/memory/restore/cancel", handlers.api_memory_restore_cancel)
+    # The new-Crew wizard’s account source list (handlers/launch_sources.py):
+    # the machine owner's own browser session only.
+    app.router.add_get(
+        "/api/memory/cloud-restore/instances", handlers.api_memory_cloud_restore_instances
+    )
+    # Deletes this Crew's own memory from the Kiro account, one bounded step a
+    # request (handlers/memory_cloud_erase.py): the machine owner's session only.
+    app.router.add_post("/api/memory/cloud-sync/erase", handlers.api_memory_cloud_sync_erase)
     app.router.add_get("/api/memory/recall", handlers.api_memory_recall)
     app.router.add_post("/api/memory/seed", handlers.api_memory_seed)
     app.router.add_get("/api/memory/copy-jobs", handlers.api_memory_copy_jobs)

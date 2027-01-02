@@ -49,6 +49,7 @@ class TestUserDataSize:
         + "-py3-none-any.whl",
         "DashboardWheelSha256": "0" * 64,
         "DashboardPort": "65535",
+        "ImportMemoryRoster": "false",  # longer of the two allowed values
         "ExtraPackages": "p" * 256,
         "StackTag": "t" * 51,
         "AWS::AccountId": "1" * 12,

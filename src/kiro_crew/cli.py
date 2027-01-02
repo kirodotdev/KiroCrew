@@ -289,7 +289,19 @@ def main() -> None:
     cli_help.hide_internal_commands(sub)
 
     args = parser.parse_args()
+    # Restore is a first-run alternative, not a step inside the wizard. Leave the
+    # destination absent for the installer's exclusive publish. The current home
+    # remains the credential source; never repoint KIROCREW_HOME during restore.
+    # ``after_arguments`` looks for no project folder for it.
     after_arguments(args)
+
+    if args.command == "setup" and args.restore_memory is not None:
+        if args.agent_only or args.electron_only or args.clean or args.slack or args.whatsapp:
+            parser.error("--restore-memory cannot be combined with other setup options")
+        from kiro_crew.cli_setup_restore import restore_memory
+
+        restore_memory(args.restore_memory)
+        return
 
     # Every step of a gateway start is in ``gateway_entry``, and only there: the entry
     # points run it without this module when the command line is a plain one.

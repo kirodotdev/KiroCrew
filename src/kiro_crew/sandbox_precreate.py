@@ -61,6 +61,8 @@ from kiro_crew.sandbox_leaves import (
 #:      provider picked, so nobody else hears the microphone;
 #:    * ``memory_provider_migrations`` — an empty directory holds no move job, so
 #:      there is nothing to resume or roll back;
+#:    * ``memory_cloud_sync`` — an empty directory holds no sync state, so the next
+#:      pass pairs what the store and the account both hold and deletes nothing;
 #:    * ``memory_provider_bench`` — an empty directory holds no run or eval set, so
 #:      there is nothing to resume or clean up;
 #:    * ``shared_crew_preview.json`` — ``shared_crew.preview.read_stored`` reads
@@ -123,6 +125,9 @@ _CREW_PRECREATE_READONLY_DIR_LEAVES: tuple[str, ...] = (
     # Memory move jobs and ledgers: absent, a sandbox could create the directory and
     # seed a ledger that a rollback would then delete from.
     "memory_provider_migrations",
+    # Memory cloud sync state: absent, a sandbox could create the directory and seed
+    # a state whose pairings the next pass would delete by.
+    "memory_cloud_sync",
     # Benchmark runs and ledgers: absent, a sandbox could create the directory and seed
     # a ledger whose stores a cleanup would then reset.
     "memory_provider_bench",

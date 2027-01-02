@@ -886,7 +886,8 @@ async def api_cloud_launch_create(request: web.Request) -> web.Response:
     """POST /api/cloud/launch — start a launch job.
 
     Body: ``{provider_id?, profile, region, size_key, subnet_id?, instance_type?,
-    login_target?, confirm_recipient?, skip_signin?, sign_in?}``. ``sign_in`` is
+    login_target?, confirm_recipient?, skip_signin?, sign_in?,
+    memory_source_instance_id?}``. ``sign_in`` is
     ``device_code``, ``api_key`` (the crew signs in with this computer's saved
     ``KIRO_API_KEY``, refused ``no_saved_key`` without one) or ``skip``; absent,
     ``skip_signin`` decides. ``subnet_id`` pins a built-in EC2 launch to
@@ -1016,6 +1017,46 @@ async def api_cloud_launch_create(request: web.Request) -> web.Response:
             },
             status=400,
         )
+    memory_selection = None
+    if "memory_source_instance_id" in body:
+        from kiro_crew.dashboard.handlers.launch_sources import owner_browser_refusal
+
+        denied = await owner_browser_refusal(request, "memory_cloud_restore_launch")
+        if denied is not None:
+            return denied
+        from kiro_crew.memory_cloud_sync import control, records
+
+        source_id = body["memory_source_instance_id"]
+        if (
+            not records.is_instance_id(source_id)
+            or skip_signin
+            # The source was verified for the vault's Kiro sign-in, not for a saved key.
+            or signin_mode != launch_api_key.SIGNIN_DEVICE_CODE
+            or provider_id != BUILTIN_PROVISIONER_ID
+        ):
+            return web.json_response(
+                {
+                    "error": "A memory source requires a valid instance and a new EC2 Crew with Kiro sign-in.",
+                    "code": "invalid_memory_source",
+                },
+                status=400,
+            )
+        try:
+            if await asyncio.to_thread(control.refusal, audit_tool="memory_cloud_restore_launch"):
+                raise ValueError("memory sync unavailable")
+            from kiro_crew.memory_cloud_sync import launch_sources
+
+            owner = await launch_sources.launch_source_owner(source_id)
+        except Exception as exc:  # provider diagnostics may contain private data
+            logger.info("Launch source verification refused (%s)", type(exc).__name__)
+            return web.json_response(
+                {
+                    "error": "Could not verify the selected source for this Kiro account. Choose the source again or start fresh.",
+                    "code": "memory_source_unavailable",
+                },
+                status=409,
+            )
+        memory_selection = (source_id, owner)
     # After the POSIX refusal: checking a custom type reads AWS, and a host that
     # cannot launch must answer posix_host_required without touching AWS.
     from kiro_crew.dashboard.handlers_cloud_instance_types import check_requested_instance_type
@@ -1071,6 +1112,7 @@ async def api_cloud_launch_create(request: web.Request) -> web.Response:
             instance_type=instance_type,
             confirm_recipient=confirm_recipient,
             signin_mode=signin_mode,
+            memory_selection=memory_selection,
         )
     except LaunchRefused as denial:
         _audit(

@@ -1,0 +1,2 @@
++1
+The gateway-owned memory_cloud_sync ledger is private to protect delete propagation.

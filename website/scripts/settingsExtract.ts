@@ -314,6 +314,7 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   'RemoteCrewPanelCrewRow.tsx': 'instances',
   'RemoteCrewPanelSetupCards.tsx': 'instances',
   'RemoteCrewPanelCustomType.tsx': 'instances',
+  'RemoteCrewPanelRemoveMemory.tsx': 'instances',
   'RemoteCrewPanelSections.tsx': 'instances',
   'RemoteCrewPanelResources.tsx': 'instances',
   'RemoteCrewPanelRestartBanner.tsx': 'instances',
@@ -343,6 +344,9 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // The weekly repeated-failures note switch, which MemoryFailuresCard mounts on the
   // Memory page's Failures tab; `focus` opens that tab.
   'RepeatedFailuresNoticeToggle.tsx': { tab: 'memory', params: { focus: 'failures' } },
+  // The account sync switch, which MemoryTab mounts in the Memory Settings card on
+  // the Memory page's Settings tab; `focus` opens that tab.
+  'MemoryCloudSyncSetting.tsx': { tab: 'memory', params: { focus: 'settings' } },
   // The removed-lesson chat notice switch, on Global memory's Settings tab.
   'LessonSweepNoticeToggle.tsx': { tab: 'memory', params: { focus: 'settings' } },
   // Settings > Agent's Subagent Settings and Pre-started Sessions cards
@@ -689,6 +693,7 @@ export function panelRoots(srcDir: string): ExtractRoot[] {
     { dir: path.join(srcDir, 'pages', 'overview'), file: 'PortabilityTab.tsx' },
     { dir: path.join(srcDir, 'pages', 'overview'), file: 'MemoryTab.tsx' },
     { dir: path.join(srcDir, 'pages', 'overview'), file: 'RepeatedFailuresNoticeToggle.tsx' },
+    { dir: path.join(srcDir, 'pages', 'overview'), file: 'MemoryCloudSyncSetting.tsx' },
     { dir: path.join(srcDir, 'pages', 'overview'), file: 'LessonSweepNoticeToggle.tsx' },
     { dir: path.join(srcDir, 'pages', 'overview'), file: 'KiroCrewCfgTab.tsx' },
     { dir: path.join(srcDir, 'pages', 'developer'), file: 'KasBundleCard.tsx' },

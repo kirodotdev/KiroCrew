@@ -235,6 +235,8 @@ export function CrewRow({
   onDelete,
   onRequestDelete,
   onRequestRemove,
+  removeMemory = null,
+  memoryFirst = false,
   onEdit,
   onEditSaved,
   editDraft,
@@ -275,6 +277,12 @@ export function CrewRow({
   onDelete: (tag: string, coords: CloudCoords) => void
   onRequestDelete: (tag: string | null) => void
   onRequestRemove: (id: string | null) => void
+  /** The choice about this crew's memory in the Kiro account, while Remove or
+   *  a launched crew's Delete asks. */
+  removeMemory?: ReactNode
+  /** Deleting the account memory is chosen: this row's confirm button asks the
+   *  crew for that first, and its label says both steps. */
+  memoryFirst?: boolean
   onEdit: (id: string | null) => void
   onEditSaved: (updated: InstanceView) => void
   /** Unsaved work for THIS crew, held by the panel so it survives unmount. */
@@ -379,6 +387,22 @@ export function CrewRow({
   const online = useConnected()
   const connecting = useGatewayConnecting()
   const offline = (label: string) => offlineProps(online, i18nT('utils.offline.manage_crews'), label, connecting)
+  // With deleting chosen the click deletes the memory first. One string is both
+  // the text on the button and its accessible name.
+  const deleteLabel = memoryFirst
+    ? i18nT('pages.settings.remoteCrewPanel.delete_memory_then_delete', { name: inst.name })
+    : i18nT('pages.settings.remoteCrewPanel.delete_crew', { name: inst.name })
+  const confirmDeleteName = memoryFirst
+    ? deleteLabel
+    : i18nT('pages.settings.remoteCrewPanel.confirm_delete_of', { name: inst.name })
+  const removeLabel = memoryFirst
+    ? i18nT('pages.settings.remoteCrewPanel.delete_memory_then_remove', { name: inst.name })
+    : i18nT('pages.settings.instancesPanel.remove', { name: inst.name })
+  // A confirm button names the crew, and with deleting chosen both steps. In a
+  // row too narrow for it, the buttons move to a line of their own under the
+  // name, and the label wraps inside its button.
+  const armed = isCloud ? confirmDelete : confirmRemove
+  const armedClass = armed ? 'max-w-full text-left' : undefined
   const switchLabel = i18nT('pages.settings.remoteCrewPanel.crew_enabled_named', { name: inst.name })
   const switchOffline = offline(switchLabel)
   // One main action for the row's state. Every other action is in the details.
@@ -434,7 +458,7 @@ export function CrewRow({
   )
   return (
     <div className="py-2.5 border-b border-border last:border-b-0" data-crew-id={inst.id}>
-    <div className="flex items-start justify-between gap-3">
+    <div className={`flex items-start justify-between gap-3 ${armed ? 'flex-wrap' : ''}`}>
       <div className="flex items-start gap-2 min-w-0">
         <IconButton
           aria-expanded={expanded}
@@ -482,7 +506,7 @@ export function CrewRow({
           </div>
         </div>
       </div>
-      <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
+      <div className={`flex items-center gap-2 flex-wrap justify-end ${armed ? 'min-w-0 max-w-full ml-auto' : 'shrink-0'}`}>
         {main === 'signin' ? (
           // The sign-in block is in the details; this opens them on it.
           <Btn primary onClick={() => setExpanded(true)} aria-label={i18nT('pages.settings.remoteCrewPanel.sign_in_crew', { name: inst.name })}>
@@ -554,12 +578,12 @@ export function CrewRow({
           </Btn>
         ) : isCloud && confirmDelete ? (
           <>
-            <Btn danger onClick={() => onDelete(cloudTag, coordsOf(inst))} disabled={!!busy || !online} aria-label={i18nT('pages.settings.remoteCrewPanel.confirm_delete_of', { name: inst.name })} {...guideCaution}
-              {...offline(i18nT('pages.settings.remoteCrewPanel.confirm_delete_of', { name: inst.name }))}>
+            <Btn danger onClick={() => onDelete(cloudTag, coordsOf(inst))} disabled={!!busy || !online} aria-label={confirmDeleteName} {...guideCaution}
+              className={armedClass} {...offline(confirmDeleteName)}>
               {/* Names its target on screen, not only to assistive tech: this click
                   terminates an EC2 instance, and "Confirm delete" beside two other
                   rows does not say WHICH. */}
-              <Trash2 className="lucide-inline" /> {i18nT('pages.settings.remoteCrewPanel.delete_crew', { name: inst.name })}
+              <Trash2 className="lucide-inline" /> {deleteLabel}
             </Btn>
             {/* An armed destructive button needs a way out, or a mis-click leaves
                 the row showing nothing but a button that terminates an EC2 instance. */}
@@ -569,9 +593,9 @@ export function CrewRow({
           </>
         ) : !isCloud && confirmRemove ? (
           <>
-            <Btn danger onClick={() => onRemove(inst.id)} disabled={!!busy || !online} aria-label={i18nT('pages.settings.instancesPanel.remove', { name: inst.name })}
-              {...offline(i18nT('pages.settings.instancesPanel.remove', { name: inst.name }))}>
-              <Trash2 className="lucide-inline" /> {i18nT('pages.settings.instancesPanel.remove', { name: inst.name })}
+            <Btn danger onClick={() => onRemove(inst.id)} disabled={!!busy || !online} aria-label={removeLabel}
+              className={armedClass} {...offline(removeLabel)}>
+              <Trash2 className="lucide-inline" /> {removeLabel}
             </Btn>
             <Btn onClick={() => onRequestRemove(null)} disabled={!!busy}>
               {i18nT('pages.settings.remoteCrewPanel.cancel')}
@@ -580,6 +604,7 @@ export function CrewRow({
         ) : null}
       </div>
     </div>
+    {(isCloud ? confirmDelete : confirmRemove) && removeMemory}
     {/* Below the row header, and shown collapsed too: why the gateway could not
         ask this crew's box whether it is signed in. Not a badge: nobody checked
         that its chats fail. */}

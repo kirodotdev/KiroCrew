@@ -57,6 +57,7 @@ from kiro_crew.cloud.launch_job_model import (  # noqa: F401 - re-exported
     STEP_CONNECT,
     STEP_DONE,
     STEP_FAILED,
+    STEP_IMPORT,
     STEP_PENDING,
     STEP_PREFLIGHT,
     STEP_PROVISION,
@@ -354,6 +355,7 @@ class LaunchJobStore:
         subnet_id: str = "",
         skip_signin: bool = False,
         instance_type: str = "",
+        memory_selection: tuple[str, str] | None = None,
         launched_by: str = "",
         app_install: str = "",
         expires_at: float = 0.0,
@@ -405,6 +407,9 @@ class LaunchJobStore:
             tag_unchecked=provider_id == BUILTIN_PROVISIONER_ID,
             signin_mode=_signin_mode(signin_mode),
         )
+        if memory_selection is not None:
+            job.memory_selection = memory_selection
+            job.steps.append(LaunchStep(STEP_IMPORT, "Import memory into the new Crew"))
         # Claim ownership BEFORE the file exists. `reap_orphans` spares only jobs this
         # process owns, and it runs off the event loop: a reap already in flight can
         # list the job dir at any moment. Adopting in the worker instead leaves a
@@ -724,6 +729,24 @@ class LaunchJobStore:
                 continue
             if job.terminal:
                 continue
+            if (step := job.import_step) and step.state != STEP_DONE:
+                step.state = STEP_FAILED
+                step.detail = (
+                    "Setup was interrupted. Memory import on the new Crew was not confirmed."
+                )
+                # As the interrupted branch below: no step of a failed job stays
+                # active, and the sign-in the restart ended is not offered again.
+                for other in job.steps:
+                    if other.state == STEP_ACTIVE:
+                        other.state = STEP_FAILED
+                job.signin = None
+                job.status = FAILED
+                job.error = step.detail + (
+                    f" Check the stack {job.tag} before launching again." if job.tag else ""
+                )
+                self.save(job)
+                reaped.append(job.id)
+                continue
             if job.step(STEP_CONNECT).state == STEP_DONE:
                 # Only a sign-in RETRY (:func:`run_signin_retry`) is non-terminal
                 # after the connect step: the crew is created and registered, so
@@ -1037,7 +1060,11 @@ def mark_signed_in(job: "LaunchJob", detail: str = "Signed in.") -> None:
     # exists to prevent. A confirmed sign-in does not make the stored bytes
     # readable.
     if not target_is_unreadable(job):
-        job.error = ""
+        job.error = (
+            job.import_step.detail
+            if job.import_step and job.import_step.state == STEP_FAILED
+            else ""
+        )
     s = job.step(STEP_SIGNIN)
     s.state = STEP_DONE
     s.detail = detail
@@ -1401,6 +1428,8 @@ def _run_launch(
             # Only the built-in EC2 engine takes a subnet or a custom instance type; the
             # handler refuses both elsewhere.
             extra: dict = {"subnet_id": job.subnet_id} if job.subnet_id else {}
+            if job.memory_selection:
+                extra["defer_first_crewmate"] = True
             if job.instance_type:
                 extra["instance_type"] = job.instance_type
             show_fallback, show_progress = _provision_detail_writers(job, store, s)
@@ -1658,6 +1687,37 @@ def _run_launch(
                 if job.error != signin.detail:
                     _keep_detail(job, signin.detail)
 
+        if job.import_step:
+            s = _activate(STEP_IMPORT)
+            if not job.signin_detected or job.signin_skipped:
+                raise RuntimeError(
+                    "Memory was not imported: sign-in on the new Crew did not complete during setup."
+                )
+            if not job.memory_selection:
+                raise RuntimeError(
+                    "Memory import authorization expired. Check the new Crew before retrying."
+                )
+            source_id, owner_binding = job.memory_selection
+            try:
+                import_memory = getattr(engine, "import_memory")
+                import_memory(
+                    instance_id=job.instance_id,
+                    tag=job.tag,
+                    profile=job.profile,
+                    region=job.region,
+                    source_id=source_id,
+                    owner_binding=owner_binding,
+                )
+            except Exception:
+                # Provider output may contain private diagnostics; never copy it to the job.
+                # A partial install is never repaired or resumed: the instance is new and disposable.
+                raise RuntimeError(
+                    "Could not confirm memory import on the new Crew. Its memory may be "
+                    "incomplete. Delete this Crew and set up a new one."
+                ) from None
+            _check_cancel()
+            s.state = STEP_DONE
+            s.detail = "Memory is active on the new Crew."
         job.status = DONE
         store.save(job)
         return job
@@ -1901,6 +1961,10 @@ def run_signin_retry(
         s.detail = f"Could not start the Kiro sign-in: {clip_words(str(exc), 300)}"
         job.error = clip_words(str(exc), 400)
         logger.info("sign-in retry for launch job %s failed: %s", job.id, exc)
-    job.status = DONE
+    if job.import_step and job.import_step.state != STEP_DONE:
+        job.status = FAILED
+        job.error = job.import_step.detail or "Memory was not imported during setup."
+    else:
+        job.status = DONE
     store.save_signin(job)
     return job

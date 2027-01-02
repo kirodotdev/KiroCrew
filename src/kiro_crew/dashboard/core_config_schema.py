@@ -710,6 +710,10 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # Memory → Repeated failures: the opt-in weekly bell note
     # (dashboard/repeated_failures_notice.py). Default OFF in MemoryConfig.
     "memory.repeated_failures_notice": {"type": "bool"},
+    # Settings -> Memory's account sync switch (MemoryCloudSyncSetting.tsx). The PATCH
+    # refuses `true` with a 403 under a security policy that forbids account sync
+    # (core_config_patch.py); `false` is always writable. Default OFF in MemoryConfig.
+    "memory.cloud_sync_enabled": {"type": "bool"},
     # Settings -> Memory: the chat line naming a contradiction-sweep removal
     # (handlers/cron_lesson_supersede.py). Default OFF in MemoryConfig.
     "memory.show_lesson_sweep_notice": {"type": "bool"},

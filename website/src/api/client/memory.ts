@@ -56,6 +56,10 @@ export function memoryAuditParams(store: string, query?: Partial<MemoryAuditQuer
   return params
 }
 
+/** One earlier Crew instance of the account. `name` is `''` when its label is not safe to show. */
+export type MemoryCloudRestoreInstance = { id: string; name: string; synced_at: number | null }
+export type MemoryCloudRestoreList = { instances: MemoryCloudRestoreInstance[]; reason: string }
+
 /** A box in layout units: `[x0, y0, x1, y1]`. */
 export type GraphBbox = [number, number, number, number]
 /** One disc's box in the build's frame, `[disc, x0, y0, x1, y1]`: what a box select sends. */
@@ -268,6 +272,9 @@ export function createMemoryEndpoints({ get, post, put, del, j, jfetch: fetch }:
       fetch('/api/memory/ownerless-stores').then(j) as Promise<{
         stores: { name: string; former_owner: string }[]
       }>,
+    /** List the signed-in owner's sources for a new Crew. Never alters the parent. */
+    memoryCloudRestoreInstances: () =>
+      fetch('/api/memory/cloud-restore/instances?for_launch=1').then(j) as Promise<MemoryCloudRestoreList>,
     memoryRetired: (store?: string, limit?: number, offset = 0) =>
       fetch('/api/memory/retired' + memoryQuery({ store, limit, ...(offset ? { offset } : {}) })).then(j) as Promise<{ retired: RetiredMemory[] }>,
     memoryRestoreRetired: (id: string, store?: string) =>

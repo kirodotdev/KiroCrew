@@ -2920,6 +2920,16 @@
       "guidable": true
     },
     {
+      "id": "memory.sync-memory-to-the-kiro-account",
+      "label": "Sync memory to the Kiro account",
+      "tab": "memory",
+      "route": "/settings/memory?focus=settings&highlight=key%3Amemory.cloud_sync_enabled",
+      "hint": "Your Kiro account and its organization have their own memory sync switch, in Kiro.",
+      "configKey": "memory.cloud_sync_enabled",
+      "searchWords": "memory sync, sync memory, cloud sync, account sync, copy memory to my kiro account, stop sending memory to kiro, kiro files memory, load memory from another crew",
+      "guidable": true
+    },
+    {
       "id": "memory.weekly-note-in-the-bell",
       "label": "Weekly note in the bell",
       "tab": "memory",

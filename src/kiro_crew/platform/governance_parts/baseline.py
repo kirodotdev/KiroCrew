@@ -76,6 +76,8 @@ BASELINE_CONTROLS: Dict[str, Mapping[str, object]] = {
     # an LTS build until the organisation's policy opens it.
     "capabilities.bot_self_apply": _CAPABILITY_OFF,
     "capabilities.telemetry": _CAPABILITY_OFF,
+    # Memory text leaves the machine for the Kiro account; a remote policy turns it on.
+    "capabilities.memory_cloud_sync": _CAPABILITY_OFF,
     "capabilities.tailnet_origin": _CAPABILITY_OFF,
     # ``dashboard.urls._BIND_LOCAL``; never queried, since loopback is the floor.
     "bind_address": {"mode": "allow", "allow": ["127.0.0.1"]},

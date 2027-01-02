@@ -506,6 +506,13 @@ def _cloud_destroy(args: argparse.Namespace) -> int:
         "and EBS volume."
     )
     ui.detail("Any data on the instance is lost. This cannot be undone.")
+    # Only the crew can delete the memory it keeps in the Kiro account, and this
+    # command does not ask it to, so say so while the crew still exists.
+    ui.detail(
+        "Memory this crew keeps in your Kiro account is not deleted. To delete it too, "
+        "delete the crew in the dashboard instead (Settings > Remote Crew) and choose "
+        '"Delete its memory from my Kiro account".'
+    )
     for line in _kept_after_destroy(st):
         ui.detail(line)
     if not getattr(args, "yes", False):

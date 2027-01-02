@@ -107,6 +107,7 @@ async def _start_launch(
     label: str = "",
     admit: Optional[Callable[[Sequence[lj.LaunchJob]], Awaitable[None]]] = None,
     signin_mode: str = launch_api_key.SIGNIN_DEVICE_CODE,
+    memory_selection: tuple[str, str] | None = None,
 ) -> lj.LaunchJob:
     """Create the launch job and start its worker, one launch at a time.
 
@@ -170,6 +171,12 @@ async def _start_launch(
             raise LaunchRefused(exc.code, str(exc), audit_error=f"{exc.code}: {exc}") from exc
         if signin_mode == launch_api_key.SIGNIN_API_KEY and not skip_signin:
             await _check_api_key_sign_in(engine)
+        if memory_selection and not callable(getattr(engine, "import_memory", None)):
+            raise LaunchRefused(
+                "memory_import_unsupported",
+                "This provisioner cannot import memory during setup.",
+                audit_error="memory import unsupported",
+            )
         try:
             # create() does mkdir + a temp-write + os.replace; off the event loop.
             job = await hc._in_executor(
@@ -189,6 +196,7 @@ async def _start_launch(
                     expires_at=expires_at,
                     label=label,
                     signin_mode=signin_mode,
+                    memory_selection=memory_selection,
                 )
             )
         except KeyError as e:  # unknown size

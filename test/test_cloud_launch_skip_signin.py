@@ -287,6 +287,29 @@ class TestRoutes:
         assert skip.is_set()
 
     @pytest.mark.asyncio
+    async def test_skip_route_preserves_signin_for_memory_import(self, tmp_path):
+        state = _state(tmp_path, Engine())
+        store = state.cloud_launch_store
+        job = store.create(
+            profile="dev",
+            region="us-east-1",
+            size_key="balanced",
+            memory_selection=("source", "owner"),
+        )
+        job.status = lj.AWAITING_SIGNIN
+        store.save(job)
+        skip = lj.SigninSkip()
+        hc._register_skip(state, job.id, skip)
+
+        resp = await skip_route.api_cloud_launch_signin_skip(
+            _req("/x", state=state, match_info={"id": job.id})
+        )
+        assert resp.status == 409
+        assert _read(resp)["code"] == "signin_skip_unavailable"
+        assert not skip.is_set()
+        assert not store.get(job.id).skip_requested
+
+    @pytest.mark.asyncio
     async def test_skip_route_refuses_a_finished_launch(self, tmp_path):
         state = _state(tmp_path, Engine())
         job = state.cloud_launch_store.create(

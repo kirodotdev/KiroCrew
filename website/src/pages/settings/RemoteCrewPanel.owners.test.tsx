@@ -56,6 +56,7 @@ describe('RemoteCrewPanel owners', () => {
       'RemoteCrewPanelCrewRow.tsx',
       'RemoteCrewPanelCustomType.tsx',
       'RemoteCrewPanelLaunch.tsx',
+      'RemoteCrewPanelRemoveMemory.tsx',
       'RemoteCrewPanelResources.tsx',
       'RemoteCrewPanelRestartBanner.tsx',
       'RemoteCrewPanelSections.tsx',

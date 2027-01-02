@@ -58,6 +58,9 @@ WRITERS = [
         "builtin_background_allowed",
     ),
     ("memory_dream.py", "gateway_visit", "builtin_background_allowed"),
+    # Memory cloud sync writes what other machines saved into Crew's own stores.
+    ("memory_cloud_sync/service.py", "targets", "builtin_background_allowed"),
+    ("memory_cloud_sync/launch_empty.py", "inspect", "builtin_background_allowed"),
     (
         "slack/gateway_runtime/memory_lifecycle.py",
         "_auto_migrate_memory",

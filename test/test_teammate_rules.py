@@ -289,6 +289,34 @@ def test_the_gateway_settings_have_a_row_their_handler_holds(method: str) -> Non
 @pytest.mark.parametrize(
     ("method", "path"),
     [
+        ("GET", "/api/memory/cloud-restore/instances"),
+        ("POST", "/api/memory/cloud-sync/erase"),
+        ("POST", "/api/instances/i1/memory-erase"),
+    ],
+)
+def test_the_account_memory_routes_have_a_row_their_handler_holds(method: str, path: str) -> None:
+    """The refusal itself: ``test_launch_source_routes.py``, for a teammate's session."""
+    rule = owner_rule_for(method, path)
+    assert rule is not None and rule.action == "account_memory.manage"
+    assert rule.held_in == "kiro_crew.dashboard.handlers.launch_sources"
+    assert rule.action in owner_only_actions()
+
+
+def test_a_launchs_memory_source_has_a_row_its_handler_holds() -> None:
+    """The refusal itself: ``test_cloud_launch_memory_flow.py``, for a teammate's session."""
+    rule = owner_rule_for("POST", "/api/cloud/launch")
+    assert rule is not None and rule.action == "account_memory.launch_source"
+    assert rule.reason is Reason.SECURITY
+    assert rule.held_in == "kiro_crew.dashboard.handlers_cloud"
+    assert rule.action in owner_only_actions()
+    # The row is the body field's: a job's own routes and the list stay a teammate's.
+    assert owner_rule_for("GET", "/api/cloud/launch") is None
+    assert owner_rule_for("DELETE", "/api/cloud/launch/job-1") is None
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
         ("POST", "/api/connections/github/access-token"),
         ("DELETE", "/api/connections/github/access-token"),
         ("POST", "/api/mcp/sources"),
@@ -333,6 +361,8 @@ def test_a_similar_path_is_not_covered() -> None:
     ("key", "action"),
     [
         ("dashboard.shared_crew.ssm", "config.access"),
+        ("memory.cloud_sync_enabled", "data_sharing.consent"),
+        ("memory.cloud_sync_enabled_later", None),
         ("instances", "config.access"),
         ("tunnel.relay_enabled", "config.access"),
         ("slack.allowed_users", "config.access"),

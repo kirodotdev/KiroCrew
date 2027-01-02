@@ -196,6 +196,17 @@ describe('the progress card', () => {
     await waitFor(() => expect(api.cloudLaunchSigninSkip).toHaveBeenCalledWith('j-1'))
   })
 
+  it('keeps sign-in available without offering Skip for a memory import', async () => {
+    useJob({ ...SIGNING_IN, steps: [...SIGNING_IN.steps, { key: 'memory_import', state: 'pending', label: 'Import memory' }] })
+    const u = userEvent.setup()
+    renderWithProviders(<RemoteCrewPanel />)
+    await openSetup(u)
+
+    const dialog = await screen.findByRole('dialog')
+    expect(await within(dialog).findByTestId('signin-prompt')).toBeInTheDocument()
+    expect(within(dialog).queryByTestId('signin-skip')).toBeNull()
+  })
+
   it('shows a skipped sign-in as skipped, with one line on where to sign in later', async () => {
     useJob(SKIPPED_DONE)
     const u = userEvent.setup()

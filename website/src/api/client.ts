@@ -201,6 +201,7 @@ export type {
   FeatureVideoStatus,
 } from './client/featureDiscovery'
 export type {
+  InstanceMemoryErase,
   InstanceTunnelStatus,
   SsoStatus,
   InstanceView,

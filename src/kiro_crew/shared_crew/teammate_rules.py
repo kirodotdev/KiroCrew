@@ -270,7 +270,7 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
         "data_sharing.consent",
         Reason.SECURITY,
         ("/api/decisions/consent", "/api/decisions/provider/**", "/api/memory/provider"),
-        config_roots=("telemetry",),
+        config_roots=("telemetry", "memory.cloud_sync_enabled"),
     ),
     # Lets a project folder's own skills, hooks and MCP servers into its chats.
     OwnerRule(
@@ -434,6 +434,30 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
         methods=ANY,
     ),
     OwnerRule("kiro_memory.read", Reason.SECURITY, ("/api/memory/kiro/**",), methods=ANY),
+    # Reads, loads or deletes the memory this Crew keeps in the owner's Kiro account,
+    # with the owner's sign-in. The handler also refuses an internal caller, an app
+    # token and a relayed pane, and answers each in its own shape.
+    OwnerRule(
+        "account_memory.manage",
+        Reason.SECURITY,
+        (
+            "/api/memory/cloud-restore/instances",
+            "/api/memory/cloud-sync/**",
+            "/api/instances/{id}/memory-erase",
+        ),
+        methods=ANY,
+        held_in="kiro_crew.dashboard.handlers.launch_sources",
+    ),
+    # A new Crew's one load of account memory, named in the launch request's body
+    # (``memory_source_instance_id``). A launch without one stays open to a teammate,
+    # so the path cannot decide it and the handler refuses.
+    OwnerRule(
+        "account_memory.launch_source",
+        Reason.SECURITY,
+        ("/api/cloud/launch",),
+        methods=_POST,
+        held_in="kiro_crew.dashboard.handlers_cloud",
+    ),
     OwnerRule(
         "kiro_account.write",
         Reason.SECURITY,

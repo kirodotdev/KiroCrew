@@ -81,7 +81,12 @@ def before_arguments() -> None:
 
 
 def after_arguments(args: argparse.Namespace) -> None:
-    """The steps ahead of the command's own: output, the root refusal, the project folder."""
+    """The steps ahead of the command's own: output, the root refusal, the project folder.
+
+    ``setup --restore-memory`` gets no project folder lookup: the lookup reads a saved
+    path under the data home, which creates that home, and the restore writes nothing
+    to the home it is run from.
+    """
     # A PowerShell capture decodes with the OEM code page, so off a Windows terminal
     # the symbols are spelled in ASCII instead (no-op on POSIX and on a console).
     # After parsing, so an abbreviated ``--js`` counts as the ``--json`` it resolves to.
@@ -97,7 +102,8 @@ def after_arguments(args: argparse.Namespace) -> None:
         print(refusal, file=sys.stderr)
         sys.exit(1)
 
-    if not os.environ.get("KIROCREW_PROJECT_DIR"):
+    restoring = args.command == "setup" and getattr(args, "restore_memory", None) is not None
+    if not restoring and not os.environ.get("KIROCREW_PROJECT_DIR"):
         detected = _detect_project_dir()
         if detected:
             os.environ["KIROCREW_PROJECT_DIR"] = detected

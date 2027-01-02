@@ -36,6 +36,7 @@ if TYPE_CHECKING:
         knowledge_ceiling_bytes,
         link_pattern_url_ok,
         logger,
+        memory_cloud_sync_policy_forbids,
         read_bounded_json,
         relayed_by_pane,
         ring_for_refused_save,
@@ -154,6 +155,7 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
             "social_share_sites",
             "decisions_enabled",
             "browse_enabled",
+            "memory_cloud_sync_permitted",
             "model_picker_hidden_models",
             "model_picker_configured",
             "upload_max_mb",
@@ -1131,6 +1133,11 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
     from kiro_crew.browser_harness.governance import browse_denied_async
 
     browse_denied = await browse_denied_async(audit=False)
+    # And for account memory sync: Settings -> Memory disables its switch and says why
+    # instead of letting an enabling write be refused. Presentation only, so a refusal
+    # is not audited here; the PATCH, the sync round and the first-run load each ask
+    # ``memory_cloud_sync.control`` again and refuse on their own.
+    memory_cloud_sync_denied = await asyncio.to_thread(memory_cloud_sync_policy_forbids)
     approval_mode_pinned = await asyncio.to_thread(
         overlay_pins, "dashboard", "default_approval_mode"
     )
@@ -1227,6 +1234,11 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
             # Settings -> Browser and the live browser card say browsing is off by
             # policy, with no install or takeover control.
             "browse_enabled": not browse_denied,
+            # Read-only: the `capabilities.memory_cloud_sync` governance answer. False
+            # makes Settings -> Memory disable the account sync switch with the policy
+            # line. Named apart from the owner's own `memory.cloud_sync_enabled`, which
+            # the switch still shows.
+            "memory_cloud_sync_permitted": not memory_cloud_sync_denied,
             # Read-write (unlike the host allowlists above): a rule only changes
             # how this dashboard RENDERS text -- it grants no fetch and no CLI
             # any authority -- so the settings editor may manage it.

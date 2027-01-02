@@ -2910,6 +2910,10 @@
       "end_not_saved": "Your setup choices are saved, but setup couldn't be marked as done. Reload the page to try again."
     },
     "onboardingFlow": {
+      "load_memory_looking": "Looking for your Crew instances…",
+      "load_memory_last_synced": "Last synced {{when}}",
+      "load_memory_retry": "Try again",
+      "load_memory_reason_no_instances": "No other Crew instance has synced memory to this Kiro account.",
       "change_anything_later_in_settings": "Change anything later in Settings.",
       "customize_step": "Customize · {{n}} of {{total}}",
       "done": "Done",
@@ -9063,6 +9067,9 @@
         "pinned_memory": "Pinned memory",
         "pinned_memory_help": "Ask the agent in a chat to pin a memory. The agent then sees that memory for the whole chat.",
         "pinned_memory_preview": "Preview",
+        "account_sync": "Sync memory to the Kiro account",
+        "account_sync_desc": "On: this Crew’s saved memory is copied to your Kiro account. Off: nothing is sent to the account or fetched from it. What is already there stays until you delete it in Kiro Files.",
+        "account_sync_account_switch": "Your Kiro account and its organization have their own memory sync switch, in Kiro.",
         "lesson_sweep_notice_label": "Show removed-lesson notice in chat",
         "lesson_sweep_notice_hint": "Your agent still learns about each removal.",
         "persistent_lessons_injected_into_every_session_a": "Sent to every chat that uses Global memory. With vector memory on, lessons live in the Memories tab.",

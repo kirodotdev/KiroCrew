@@ -70,6 +70,14 @@ export const cancelledRowShown = (j: LaunchJob, nowMs: number) =>
  *  sign-in can be re-run against it rather than provisioning anything. */
 export const isRegistered = (j: LaunchJob) => j.steps.some(st => st.key === 'connect' && st.state === 'done')
 
+/** Connect is saved just before the import is activated, so a poll can also
+ *  catch the signed-in, registered crew with its import still pending. */
+export const isImportingMemory = (j: LaunchJob) => !isTerminal(j) && j.steps.some(st =>
+  st.key === 'memory_import' && (st.state === 'active' ||
+    (st.state === 'pending' && j.signin_detected === true && isRegistered(j))))
+
+export const signinRetryInFlight = (j: LaunchJob) => !isTerminal(j) && isRegistered(j) && !isImportingMemory(j)
+
 /** A launch whose host is being removed, or was, whatever the job is still doing:
  *  a sign-in retry can be waiting on a code for a machine that is being deleted. */
 export const hostIsGoing = (j: LaunchJob) => !!j.removal_requested_at || !!j.removed_at
@@ -188,13 +196,15 @@ export const isSsoLaunch = (j: LaunchJob) => !!j.login_target?.start_url
 
 /** What Cancel actually destroys, which is not one thing.
  *
- *  On a registered crew the click only stops the Kiro sign-in — the instance and
+ *  During a sign-in retry the click only stops the Kiro sign-in — the instance and
  *  the crew row survive, and the job goes back to done. On a launch that has not
  *  registered yet it removes the instance being created. One word for both left
  *  the reader unable to tell which, so the label names the blast radius. The
  *  accessible name carries it too: an aria-label that still said "Cancel setup"
  *  would take the distinction back away from the readers who need it most. */
 export function cancelCopy(job: LaunchJob) {
+  // The import has no mid-write cancel. After it returns, cancel can remove the stack.
+  if (isImportingMemory(job)) return null
   return isRegistered(job)
     ? {
       label: i18nT('pages.settings.remoteCrewPanel.cancel_sign_in'),

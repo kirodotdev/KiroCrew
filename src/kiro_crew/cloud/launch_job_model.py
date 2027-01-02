@@ -42,6 +42,7 @@ STEP_PREFLIGHT = "preflight"
 STEP_PROVISION = "provision"
 STEP_SIGNIN = "signin"
 STEP_CONNECT = "connect"
+STEP_IMPORT = "memory_import"
 
 _STEP_LABELS: tuple = (
     (STEP_PREFLIGHT, "Check your AWS setup"),
@@ -276,6 +277,14 @@ class LaunchJob:
     #: gateway restart resumes from what is already done (``LaneState``). Plain scalars
     #: only; ``{}`` for a lane that keeps nothing.
     lane_state: dict = field(default_factory=dict)
+
+    # This authorization and the engine's fresh-instance handle live only for this
+    # creation worker. Persist the step, never account metadata or a replayable intent.
+    memory_selection: tuple[str, str] | None = field(default=None, repr=False)
+
+    @property
+    def import_step(self) -> LaunchStep | None:
+        return next((step for step in self.steps if step.key == STEP_IMPORT), None)
 
     @property
     def terminal(self) -> bool:

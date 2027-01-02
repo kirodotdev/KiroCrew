@@ -548,6 +548,26 @@ class TestDestroy:
         out = capsys.readouterr().out
         assert "instance (id unknown), its IAM role" in out
 
+    def test_destroy_prompt_says_account_memory_is_kept_and_where_to_delete_it(
+        self, monkeypatch, capsys
+    ):
+        # Only the crew can delete its memory in the Kiro account, and this command does
+        # not ask it to: the owner is told before the crew is gone, and nothing is deleted
+        # by declining.
+        monkeypatch.setattr(
+            ec2, "describe", lambda *a, **k: {"exists": True, "instance_id": "i-0abc"}
+        )
+        monkeypatch.setattr(ec2, "destroy", lambda *a, **k: pytest.fail("destroy was called"))
+        monkeypatch.setattr(cli_cloud.ui, "confirm", lambda *a, **k: False)
+        rc = cli_cloud._cloud_destroy(
+            _args(profile="", region="", tag="kc-1", dry_run=False, yes=False)
+        )
+        assert rc == 0
+        out = " ".join(capsys.readouterr().out.split())
+        assert "Memory this crew keeps in your Kiro account is not deleted." in out
+        assert "Settings > Remote Crew" in out
+        assert '"Delete its memory from my Kiro account"' in out
+
     def test_destroy_unconfirmed_returns_nonzero_and_preserves_state(self, monkeypatch, capsys):
         # If ec2.destroy() doesn't confirm deletion, destroy must NOT report
         # success, must NOT clear last_tag / delete the source, and must exit
