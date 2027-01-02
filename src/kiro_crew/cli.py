@@ -1010,6 +1010,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.cli_knowledge import (  # noqa: F401
         _PEER_LEASE_POLL_SECS,
+        _cell,
         _consolidate_cmd,
         _knowledge,
         _knowledge_stats,
