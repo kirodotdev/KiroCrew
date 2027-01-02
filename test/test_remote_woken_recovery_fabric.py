@@ -88,6 +88,13 @@ async def test_an_end_drops_the_retries_of_the_bot_and_its_workers(monkeypatch) 
     assert transient_resume._pending_row(other.messages) is not None
 
 
+def test_an_end_where_nothing_ever_failed_starts_no_recovery() -> None:
+    """Asked outside a loop, as a turn's end may be: there is nothing to save."""
+    state = test_remote_ended._state_of(_ChatSlot(BOT), _ChatSlot("w1"))
+    assert remote_ended.drop_rest(state, [BOT], [BOT, "w1"], []) == []
+    assert getattr(state, wr._ATTR, None) is None
+
+
 def test_a_restart_starts_the_items_of_such_a_bot_once_that_is_known(monkeypatch) -> None:
     gateway, writes = start_pass._Gateway(monkeypatch), start_pass._Writes()
     (item,) = start_pass._items(1)

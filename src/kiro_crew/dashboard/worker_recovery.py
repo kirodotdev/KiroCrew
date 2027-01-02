@@ -1343,8 +1343,8 @@ def drop_waits(state: Any, slot: Any) -> None:
     as a Stop does, so that neither the owner's Resume nor the next start sends it."""
     from kiro_crew.dashboard import transient_resume
 
-    rec = recovery(state)
-    if not transient_resume.stop(rec, slot):  # an unbound chat's
+    rec = getattr(state, _ATTR, None)  # None: nothing here failed yet
+    if rec is not None and not transient_resume.stop(rec, slot):  # an unbound chat's
         rec.held_stops.pop(slot.key, None)
         rec.stop_waits(slot, False)
 
