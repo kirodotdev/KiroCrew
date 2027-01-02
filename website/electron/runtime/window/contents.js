@@ -51,6 +51,11 @@ function setupWindowContents(deps, win, windowBackendUrl) {
     view.webContents.ipc.on("dashboard:linux-frameless", (event) => {
       event.returnValue = !!deps.LINUX_FRAMELESS;
     });
+    // The preload's `connectedComputersAPI`: whether this window gets the
+    // dashboard's share bridge (a sharing system with a local gateway).
+    view.webContents.ipc.on("dashboard:connected-computers-bridge", (event) => {
+      event.returnValue = deps.connectedComputersBridge === true;
+    });
     view.setBackgroundColor("#00000000");
     win.contentView.addChildView(view);
 

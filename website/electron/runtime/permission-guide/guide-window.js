@@ -164,6 +164,10 @@ function createGuideWindow({
     wc.ipc.on("dashboard:linux-frameless", (event) => {
       event.returnValue = false;
     });
+    // So is the connected-computers bridge ask; the guide never shares this computer.
+    wc.ipc.on("dashboard:connected-computers-bridge", (event) => {
+      event.returnValue = false;
+    });
     guide.on("page-title-updated", (event) => event.preventDefault());
     wc.setWindowOpenHandler(() => ({ action: "deny" }));
     const holdOrigin = (event, url) => {

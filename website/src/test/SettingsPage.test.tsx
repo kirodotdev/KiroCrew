@@ -28,6 +28,7 @@ vi.mock('../pages/settings/BrowserPanel', () => ({ BrowserPanel: () => <div data
 // throw during render.
 vi.mock('../pages/settings/ComputerUsePanel', () => ({ ComputerUsePanel: () => <div data-testid="computer-use-panel" /> }))
 vi.mock('../pages/settings/SessionEnvironmentsCard', () => ({ SessionEnvironmentsCard: () => <div data-testid="session-environments-panel" /> }))
+vi.mock('../pages/settings/ConnectedComputersCard', () => ({ ConnectedComputersCard: () => <div data-testid="connected-computers-card" /> }))
 vi.mock('../pages/settings/WebhooksPanel', () => ({ WebhooksPanel: () => <div data-testid="webhooks-panel" /> }))
 vi.mock('../pages/settings/InstancesPanel', () => ({ InstancesPanel: () => <div data-testid="instances-panel" /> }))
 vi.mock('../pages/settings/SecurityPanel', () => ({ SecurityPanel: () => <div data-testid="security-panel" /> }))
@@ -82,13 +83,14 @@ if (!window.matchMedia) {
 }
 
 import SettingsPage from '../pages/SettingsPage'
-import { PREVIEW_SESSION_ENVIRONMENTS, setPreviewFlag } from '../utils/previewFlags'
+import { PREVIEW_CONNECTED_COMPUTERS, PREVIEW_SESSION_ENVIRONMENTS, setPreviewFlag } from '../utils/previewFlags'
 import { SETTINGS_REGISTRY } from '../components/commandPalette/settingsRegistry.gen'
 
 // The Session Environments tab is preview-gated and the gate reads real localStorage, so a
 // flag left set by one test would decide another test's roster.
 beforeEach(() => {
   localStorage.removeItem(PREVIEW_SESSION_ENVIRONMENTS)
+  localStorage.removeItem(PREVIEW_CONNECTED_COMPUTERS)
 })
 
 function LocationProbe() {
@@ -136,6 +138,15 @@ describe('SettingsPage tabs', () => {
     expect(screen.queryByTestId('developer-panel')).not.toBeInTheDocument()
     act(() => setPreviewFlag(PREVIEW_SESSION_ENVIRONMENTS, false))
     expect(screen.queryByRole('button', { name: 'Session Environments' })).not.toBeInTheDocument()
+    expect(screen.queryByTestId('session-environments-panel')).not.toBeInTheDocument()
+  })
+
+  it('keeps enrolled computers manageable with only the Connected computers preview on', async () => {
+    // Chats can still use an enrolled computer, so Disconnect and Remove must stay reachable.
+    localStorage.setItem(PREVIEW_CONNECTED_COMPUTERS, '1')
+    renderAt('/settings/session-environments')
+    expect(await screen.findByTestId('connected-computers-card')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Session Environments' })).toBeInTheDocument()
     expect(screen.queryByTestId('session-environments-panel')).not.toBeInTheDocument()
   })
 

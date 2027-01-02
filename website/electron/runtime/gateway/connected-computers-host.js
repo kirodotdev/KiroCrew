@@ -23,6 +23,11 @@
  * - any other exit respawns after RESPAWN_DELAY_MS, at most MAX_RESPAWNS times
  *   in a row before the state reads "failed".
  *
+ * A consent-only host (`consentOnly`) is the same child for one share asked
+ * for from the local gateway's dashboard (connected-computers.js): its hello
+ * says `consent_only` and answers state "consent", it serves only describe and
+ * share, and it is stopped when that share ends and never respawned.
+ *
  * Every dependency is injected: no electron, fs, child_process or network
  * import, so the whole lifecycle is testable with fakes.
  */
@@ -41,6 +46,8 @@ const MAX_PENDING = 16;
 // A reply is a few kilobytes at most; a line this long is a broken child.
 const MAX_STDOUT_BUFFER = 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 30000;
+// States a host is still on its way out of; every other state is settled.
+const UNSETTLED = new Set(["checking", "starting", "restarting"]);
 // The host refuses a hello naming more, so one more is never sent.
 const MAX_INSTANCES = 16;
 // The same shapes desktop_host.parse_instances accepts: an SSH destination is
@@ -102,6 +109,10 @@ function createConnectedComputersHost({
   // Sharing is Linux-only for now; macOS and Windows run no host.
   supported = true,
   enabled = () => false,
+  // True for one share from the local gateway's dashboard: the hello says
+  // consent_only, it serves describe and share only, takes no lock and starts
+  // no connector, and it is never respawned.
+  consentOnly = false,
   onState = () => {},
   log = () => {},
   setTimeoutFn = setTimeout,
@@ -123,6 +134,8 @@ function createConnectedComputersHost({
   let buffer = "";
   // id -> { resolve, timer }
   const pending = new Map();
+  // startAndWait callers, told the first settled state.
+  let settledWaiters = [];
 
   function setState(next) {
     if (next === state) return;
@@ -131,6 +144,11 @@ function createConnectedComputersHost({
       onState(next);
     } catch {
       // A listener's failure never stops the supervisor.
+    }
+    if (!UNSETTLED.has(next)) {
+      const waiters = settledWaiters;
+      settledWaiters = [];
+      for (const wake of waiters) wake(next);
     }
   }
 
@@ -209,6 +227,12 @@ function createConnectedComputersHost({
 
   function scheduleRespawn() {
     if (respawnTimer || !wanted) return;
+    if (consentOnly) {
+      // Nothing to keep running: the share it was started for is told it failed.
+      wanted = false;
+      setState("failed");
+      return;
+    }
     crashes += 1;
     if (crashes > MAX_RESPAWNS) {
       log("connected computers: the host keeps exiting; not restarting it");
@@ -234,6 +258,8 @@ function createConnectedComputersHost({
     }
     settleAll({ ok: false, code: "host_exited" });
     log(`connected computers: host exited (code=${code} signal=${signal})`);
+    // A consent-only host serves one share; a new share starts a new one.
+    if (consentOnly) wanted = false;
     if (!wanted) {
       if (state !== "disabled" && state !== "elsewhere" && state !== "failed") setState("stopped");
       return;
@@ -323,7 +349,9 @@ function createConnectedComputersHost({
     pending.set(helloId, { resolve: () => {}, timer: null });
     const instances = getInstances();
     helloInstances = JSON.stringify(instances);
-    write({ id: helloId, op: "hello", instances });
+    write(consentOnly
+      ? { id: helloId, op: "hello", instances, consent_only: true }
+      : { id: helloId, op: "hello", instances });
   }
 
   /** Start the host; false when this computer or configuration cannot run one. */
@@ -333,7 +361,9 @@ function createConnectedComputersHost({
       return false;
     }
     const instances = getInstances();
-    if (!Array.isArray(instances) || instances.length === 0) return false;
+    // A consent-only host shares with the local gateway's connections, so it
+    // needs none of the app's own.
+    if (!Array.isArray(instances) || (instances.length === 0 && !consentOnly)) return false;
     wanted = true;
     if (child || respawnTimer || checking) return true;
     crashes = 0;
@@ -377,7 +407,8 @@ function createConnectedComputersHost({
    * `{ok: false, code}` with not_running, busy, timeout or host_exited.
    */
   function request(op, fields = {}, { timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
-    if (!child || state !== "running") return Promise.resolve({ ok: false, code: "not_running" });
+    const serving = consentOnly ? state === "consent" : state === "running";
+    if (!child || !serving) return Promise.resolve({ ok: false, code: "not_running" });
     if (pending.size >= MAX_PENDING) return Promise.resolve({ ok: false, code: "busy" });
     const id = nextId++;
     return new Promise((resolve) => {
@@ -391,6 +422,29 @@ function createConnectedComputersHost({
     });
   }
 
+  /**
+   * Start the host and resolve the first settled state its hello (or its
+   * exit) reports, or "timeout". Never rejects.
+   */
+  function startAndWait({ timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+    if (start() === false) return Promise.resolve(UNSETTLED.has(state) ? "stopped" : state);
+    if (!UNSETTLED.has(state)) return Promise.resolve(state);
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = (value) => {
+        if (done) return;
+        done = true;
+        clearTimeoutFn(timer);
+        resolve(value);
+      };
+      const timer = setTimeoutFn(() => {
+        settledWaiters = settledWaiters.filter((wake) => wake !== finish);
+        finish("timeout");
+      }, timeoutMs);
+      settledWaiters.push(finish);
+    });
+  }
+
   /** Re-send the app's Remote Crew connections after an edit. */
   function syncInstances() {
     if (!child || state !== "running") return Promise.resolve({ ok: false, code: "not_running" });
@@ -399,6 +453,7 @@ function createConnectedComputersHost({
 
   return Object.freeze({
     start,
+    startAndWait,
     stop,
     request,
     syncInstances,

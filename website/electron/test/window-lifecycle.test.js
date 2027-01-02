@@ -767,6 +767,28 @@ describe("dashboard window wiring order", () => {
     assert.equal(event.returnValue, false);
   });
 
+  it("the connected-computers bridge ask answers true when the app's bridge is on", async (t) => {
+    const { ipcBeforeLoad } = await wireDashboardWindow(t, { platform: "linux", connectedComputersBridge: true });
+    const event = {};
+    ipcBeforeLoad.get("dashboard:connected-computers-bridge")(event);
+    assert.equal(event.returnValue, true);
+  });
+
+  it("the connected-computers bridge ask answers false when the app's bridge is off", async (t) => {
+    const { ipcBeforeLoad } = await wireDashboardWindow(t, { platform: "linux", connectedComputersBridge: false });
+    const event = {};
+    ipcBeforeLoad.get("dashboard:connected-computers-bridge")(event);
+    assert.equal(event.returnValue, false);
+  });
+
+  it("the connected-computers bridge ask answers false when the app's bridge is unset", async (t) => {
+    const { ipcBeforeLoad } = await wireDashboardWindow(t, { platform: "linux", connectedComputersBridge: undefined });
+    const event = {};
+    ipcBeforeLoad.get("dashboard:connected-computers-bridge")(event);
+    assert.equal(event.returnValue, false);
+  });
+
+
   it("a macOS window answers the preload's frameless ask with false", async (t) => {
     const { ipcBeforeLoad } = await wireDashboardWindow(t, { platform: "darwin" });
     const event = {};

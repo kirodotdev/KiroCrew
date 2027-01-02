@@ -23,7 +23,7 @@ function recordingEmitter(label, log) {
   };
 }
 
-function dashboardWindowHarness({ platform, frameless = false, remoteHosts = null, downloadExpectations = null, dialogResponse = 1, dialogChecked = false, storedFontSize = null } = {}) {
+function dashboardWindowHarness({ platform, frameless = false, remoteHosts = null, downloadExpectations = null, dialogResponse = 1, dialogChecked = false, storedFontSize = null, connectedComputersBridge } = {} = {}) {
   const log = [];
   const prompts = [];
   const sessionListeners = new Map();
@@ -139,6 +139,7 @@ function dashboardWindowHarness({ platform, frameless = false, remoteHosts = nul
     platform,
     env: {},
     downloadExpectations,
+    ...(connectedComputersBridge === undefined ? {} : { connectedComputersBridge }),
   }));
   return { lifecycle, win, viewContents, log, panelViews, dashboardPrefs, openedExternally, prompts, sessionListeners, ipcListeners };
 }

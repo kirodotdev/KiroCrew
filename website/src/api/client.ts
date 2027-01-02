@@ -77,6 +77,7 @@ import { createCapabilityManagerEndpoints } from './client/capabilityManager'
 import { createVoiceEndpoints } from './client/voice'
 import { createSourceControlEndpoints, SOURCE_TITLE_QUERY_KEY } from './client/sourceControl'
 import { createMonitorsEndpoints } from './client/monitors'
+import { createConnectedComputersEndpoints } from './client/connectedComputers'
 import { createChatOrganizationEndpoints } from './client/chatOrganization'
 import { createNotificationsEndpoints } from './client/notifications'
 import { createSubagentsEndpoints } from './client/subagents'
@@ -1730,6 +1731,7 @@ const capabilityManager = createCapabilityManagerEndpoints(transport)
 const voice = createVoiceEndpoints(transport)
 const sourceControl = createSourceControlEndpoints(transport)
 const monitors = createMonitorsEndpoints(transport)
+const connectedComputers = createConnectedComputersEndpoints(transport)
 const chatOrganization = createChatOrganizationEndpoints(transport)
 const notifications = createNotificationsEndpoints(transport)
 const subagents = createSubagentsEndpoints(transport)
@@ -1841,6 +1843,7 @@ export const api = {
   ...sourceControl.providers,
   ...chat.slotList,
   ...monitors.loops,
+  ...connectedComputers.devices,
   ...chat.slots,
   ...chatOrganization.sidebar,
   ...chat.send,
