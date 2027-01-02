@@ -63,8 +63,13 @@ def _spawns_own_control_plane(
     env: Mapping[str, str] | None = None,
     work_dir: str | os.PathLike[str] | None = None,
     denial: list[str] | None = None,
+    spec_gate: bool = True,
 ) -> bool:
     """Whether spawning ``command args`` for *server_name* runs Kiro Crew's own control plane.
+
+    *spec_gate* False compares against the managed invocation even while its
+    ``spec_gate`` is closed (``managed_mcp_invocation_ignoring_gate``). The
+    spawn site never passes it; a confined stub's routing check does.
 
     ``denial`` collects the reason a reserved name is refused (see
     :func:`_deny_control_plane`); the verdict itself is the return value.
@@ -124,7 +129,12 @@ def _spawns_own_control_plane(
     def deny(reason: str) -> bool:
         return _deny_control_plane(server_name, reason, denial)
 
-    expected = managed_mcp_spec_entry(server_name, include_opt_in=True)
+    if spec_gate:
+        expected = managed_mcp_spec_entry(server_name, include_opt_in=True)
+    else:
+        from kiro_crew.agent import managed_mcp_invocation_ignoring_gate
+
+        expected = managed_mcp_invocation_ignoring_gate(server_name)
     if not expected:
         return deny("no managed spec entry resolves for this name")
     expected_command = str(expected.get("command") or "")

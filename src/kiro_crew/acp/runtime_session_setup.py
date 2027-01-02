@@ -1054,14 +1054,14 @@ async def _mirrored_session_mcp(
     servers = projection.params.get("mcpServers") or []
     if self.acp_backend == ACP_BACKEND_CODEX:
         # circular import: the mirror reads this package.
-        from kiro_crew.providers.mirrors.codex import _stub_registered_servers
+        from kiro_crew.providers.mirrors.crew_stubs import stub_registered_servers
 
         # The array holds each stub under the name codex registers, which another server may
         # have taken. The stub's own launch still says which server it is.
         gone_stubs = frozenset(
             str(e["name"])
             for e in servers
-            if withdrawn.intersection(_stub_registered_servers(e.get("args")) or ())
+            if withdrawn.intersection(stub_registered_servers(e.get("args")) or ())
         )
     else:
         gone_stubs = withdrawn
