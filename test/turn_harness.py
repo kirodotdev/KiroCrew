@@ -201,21 +201,30 @@ class _VirtualTimeLoop(asyncio.SelectorEventLoop):
             self._counting = False
             _OffloadCount.release()
 
-    def _hold_for(self, job: concurrent.futures.Future[Any]) -> None:
+    def _hold_for(self, job: concurrent.futures.Future[Any], awaited: asyncio.Future[Any]) -> None:
         """Hold virtual time until the thread doing *job* is done with it.
 
-        Tied to the job, not to the future awaiting it: a cancelled await leaves
-        its job running on the thread, and virtual time must not move past work
-        that is still going on. A job its executor drops unstarted (a shutdown
-        that cancels pending work) is done the moment it is dropped.
+        Tied to the job, not only to *awaited*, the future awaiting it: a
+        cancelled await leaves its job running on the thread, and virtual time
+        must not move past work that is still going on. A job its executor drops
+        unstarted (a shutdown that cancels pending work) is done the moment it is
+        dropped.
+
+        And not only to the job: it reads as done a moment before its thread hands
+        the result over, and a busy machine can stop the thread there. The clock
+        would then jump to the next timer, often the turn's own time limit.
         """
-        if job.done():
-            return
         self._clock._hold(1)
+
+        def _release(hold: Callable[[int], None]) -> None:
+            if awaited.done():
+                hold(-1)
+            else:
+                awaited.add_done_callback(lambda _awaited: hold(-1))
 
         def _finished(_job: concurrent.futures.Future[Any]) -> None:
             with contextlib.suppress(RuntimeError):  # the loop has closed
-                self.call_soon_threadsafe(self._clock._hold, -1)
+                self.call_soon_threadsafe(_release, self._clock._hold)
 
         job.add_done_callback(_finished)
 
@@ -271,7 +280,7 @@ def _counted_wrap_future(future: Any, *, loop: Any = None) -> Any:
         # After the real wrap, so the job's result reaches the loop BEFORE the
         # release of its hold: released first, the clock could jump to the next
         # timer in the gap before the result lands.
-        target._hold_for(future)
+        target._hold_for(future, wrapped)
     return wrapped
 
 
