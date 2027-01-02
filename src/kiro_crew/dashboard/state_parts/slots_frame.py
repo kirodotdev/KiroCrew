@@ -1330,8 +1330,10 @@ def _finish_rows(
     if dashboard_user or include_check_status:
         # Slack code channel badge: a person's dashboard only, never the bare
         # list (SSE, app tokens). See slack/code_channels/dashboard_view.py.
+        from kiro_crew.dashboard import crew_api_app_chat_labels
         from kiro_crew.slack.code_channels.dashboard_view import with_code_channels
 
+        crew_api_app_chat_labels.stamp(self, out)  # the App that opened a chat
         out = with_code_channels(out)
     if include_check_status:
         from kiro_crew.dashboard.run_yourself_fence import with_handed_commands
@@ -1440,6 +1442,7 @@ def serialize_slot_views(
     tests, or a slot closed between the two loops) is carried over unchanged.
     """
     bare = self.serialize_slots()
+    from kiro_crew.dashboard.crew_api_app_chat_labels import stamped
     from kiro_crew.dashboard.run_yourself_fence import with_handed_commands
     from kiro_crew.slack.code_channels.dashboard_view import (
         code_channel_views,
@@ -1450,13 +1453,17 @@ def serialize_slot_views(
     return (
         bare,
         (
-            with_code_channels(self._reproject_slots(bare, dashboard_user=True), views)
+            with_code_channels(
+                stamped(self, self._reproject_slots(bare, dashboard_user=True)), views
+            )
             if user
             else []
         ),
         (
             with_handed_commands(
-                with_code_channels(self._reproject_slots(bare, include_check_status=True), views),
+                with_code_channels(
+                    stamped(self, self._reproject_slots(bare, include_check_status=True)), views
+                ),
                 self._slots,
             )
             if owner

@@ -132,6 +132,7 @@ async def test_install_persists_credential_free_source_provenance(monkeypatch, t
         hosts_consent=(),
         owner_actions_consent=(),
         crew_api_consent=(),
+        crew_api_declined=(),
     ):
         # The manager callable takes the path plus the card's agent-tool,
         # held-grant, hosts, owner-action and Crew API consent; the safe server-resolved coordinate

@@ -5157,6 +5157,8 @@
       "opened_by_session": "Opened by {{slot}}",
       "opened_by_closed_named": "Opened by {{name}} (closed)",
       "opened_by_closed_session": "Opened by a closed session",
+      "opened_by_app": "Opened by {{name}}",
+      "opened_by_an_app": "Opened by an App",
       "no_conductor_sessions_yet": "No conductor sessions yet",
       "needs_your_answer": "Needs your answer",
       "new_incognito_chat": "New incognito chat",

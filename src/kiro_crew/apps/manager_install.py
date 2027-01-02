@@ -183,6 +183,7 @@ def install_app(
     hosts_consent: Sequence[str] = (),
     owner_actions_consent: Sequence[str] = (),
     crew_api_consent: Sequence[str] = (),
+    crew_api_declined: Sequence[str] = (),
     shown_grants: dict[str, Any] | None = None,
     expected_tree: str | None = None,
 ) -> AppResult:
@@ -218,10 +219,7 @@ def install_app(
     ``owner_actions_consent`` is the ``ownerActions`` entries that card listed and the
     owner's click sent back (``owner_actions_manifest.card_consent``). Only those the
     manifest declares are approved; every other declared kind waits for the owner.
-    ``crew_api_consent`` is the ``crewApi`` entries that card listed
-    (``crew_api_grant.card_consent``). Only the entries for the app's own Bots wait for
-    it: one approves where the card listed it; with none sent, none does, and the rest
-    waits on the app's page. The app's own chats' entries are approved as declared.
+    ``crew_api_consent``/``crew_api_declined``: its Crew API boxes ticked and left unticked.
     ``shown_grants`` is what a change card listed (``card_install_grants``): a manifest
     whose permissions ask for more is refused before any write, and only what the card
     showed is approved. ``None`` compares nothing.
@@ -668,10 +666,14 @@ def install_app(
     # The approved set is put back as it was rather than removed. An installed app
     # was refused above, so no prior record exists to lose, but an approved set can
     # outlive its record, and that set is restored byte for byte.
+    # Function-local, so the MCP helper's start-up never loads the decline record.
+    from kiro_crew.apps import protected_app_declines  # noqa: PLC0415
+
     try:
         prior_grants_text = _approved_grants_snapshot(name)
         prior_startup_text = protected_app_state.read_startup_text(name)
         prior_held_text = protected_app_state.owner_held_snapshot(name)
+        prior_declined_text = protected_app_declines.declined_snapshot(name)
         try:
             prior_secret = protected_app_state.read_secret(name)
         except UnicodeDecodeError:
@@ -714,12 +716,14 @@ def install_app(
         )
         # Function-local, so this facade owner gains no module name (``_facade_mirror``).
         from kiro_crew.apps.builtin_owner_held import record_consent
+        from kiro_crew.apps.crew_api_grant import declined_on_card
 
         # Before the set, as the page's approval: only what this install's card listed,
         # its agent tools included.
         shown = {**(held_consent or {}), "agentTools": list(grants["agentTools"])}
         record_consent(name, grants, shown, replace=True)
         _write_approved_grants(name, grants)
+        protected_app_declines.write_declined(name, declined_on_card(declared, crew_api_declined))
         if not manifest.ui.startup:
             protected_app_state.write_startup_text(name, None)
         # The secret for token-based auth (App Kit §5.1), before the record: nothing gives
@@ -727,14 +731,16 @@ def install_app(
         write_app_secret(name, generate_app_secret())
         sync_record(protected_app_state.grants_path(name))
         sync_record(protected_app_state.secret_path(name))
-        with contextlib.suppress(FileNotFoundError):  # an install may hold nothing back
-            sync_record(protected_app_state._owner_held_path(name))
+        for record in (protected_app_state._owner_held_path, protected_app_declines.declined_path):
+            with contextlib.suppress(FileNotFoundError):  # an install may hold back none
+                sync_record(record(name))
         _write_installed(name, meta, on_written=_record_landed, synced=True)
     except (OSError, ValueError) as exc:
         try:
             (dest / INSTALLED_META_FILENAME).unlink(missing_ok=True)
             record_written = False
             protected_app_state.restore_owner_held(name, prior_held_text)
+            protected_app_declines.write_declined(name, prior_declined_text)
             _restore_approved_grants(name, prior_grants_text)
             protected_app_state.write_startup_text(name, prior_startup_text)
             if prior_secret is not None:

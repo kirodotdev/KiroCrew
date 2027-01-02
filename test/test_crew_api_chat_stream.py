@@ -1761,7 +1761,8 @@ def test_the_route_is_one_row_in_every_table() -> None:
     assert crew_api_auth.OWNER_ONLY_PUBLIC_ROUTES[route.PATH] == route.OPERATION
     assert route_access.ROUTES[key].action == route.OPERATION
     op = _PUBLIC["paths"][route.PATH]["get"]
-    assert op["x-crew-available-to"] in ("owner", ["owner"])
+    assert op["x-crew-available-to"] == ["owner", "app"]
+    assert op["x-crew-scope"] == "chats:write"
     assert op["x-crew-status"] == "available"
     names = {p.get("name") for p in op["parameters"]}
     assert {"chat_id", "response_id", "starting_after"} <= names

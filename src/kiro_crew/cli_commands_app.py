@@ -63,6 +63,7 @@ from kiro_crew.terminal_safe import safe_terminal_line
 
 if TYPE_CHECKING:
     from kiro_crew.apps.git_install import FetchedApp
+    from kiro_crew.apps.manifest import AppManifest
 
 
 # What a refused lifecycle verb tells the operator to use instead: the control on
@@ -166,6 +167,24 @@ def _install_app_through_gateway(source: str) -> bool:
         # help; the gateway opens the directory and its app.json as its own user.
         hint="Nothing was installed; the gateway reads the app directory as its own user.",
     )
+
+
+def _source_manifest(source: str) -> AppManifest | None:
+    """The manifest of the app directory *source*, or None when it cannot be read."""
+    from kiro_crew.apps.manifest import AppManifest  # noqa: PLC0415
+
+    try:
+        return AppManifest.from_json_file(Path(source) / "app.json")
+    except Exception:  # noqa: BLE001 - only a note reads it; the install stands
+        return None
+
+
+def _print_not_given(manifest: AppManifest | None) -> None:
+    """Say which scopes the install left not given: no box to tick is shown here."""
+    from kiro_crew.apps.permissions import not_given_lines  # noqa: PLC0415
+
+    for line in not_given_lines(manifest) if manifest is not None else []:
+        print(line)
 
 
 def _apply_through_gateway(
@@ -936,11 +955,13 @@ def _handle_app(args: argparse.Namespace) -> None:
         # dashboard it is serving; installing from files alone leaves a running
         # gateway unaware of the app until it restarts.
         if _install_app_through_gateway(install_source):
+            _print_not_given(_source_manifest(install_source))
             _print_git_update_hint(fetched)
             return
         result = install_app(install_source)
         if result.ok:
             print(f"✅ {safe_terminal_line(result.message)}")
+            _print_not_given(get_app_manifest(result.name))
             # NOT registered here, the gateway install route's rule
             # (``apps.routes_lifecycle._app_may_run_after_install``): the record is
             # written disabled, and registering a disabled app publishes its

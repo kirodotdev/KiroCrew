@@ -258,6 +258,10 @@ class _Turn:
     #: record kept, or :data:`_TEXT_CUT` when a watched record refused the call's first one
     #: past :data:`MAX_TOOL_CHARS`: the dashboard keeps it when the final frame carries none.
     outputs: dict[str, str] = field(default_factory=dict)
+    #: The tool call ids open, or opened, while a steer was sent (:data:`PAST_APP`).
+    past_app: set[str] = field(default_factory=set)
+    #: A steer was sent to it while an app's, so a call it does not hold is past the app's part.
+    steered: bool = False
     #: Kept for a reader of its slot after it ends (:func:`watch`).
     watched: bool = False
     #: How many tool parts :data:`MAX_PARTS` counts it holds.
@@ -272,19 +276,16 @@ class _Turn:
     tools_full: bool = False
     #: Reply text was recorded since its last kept segment mark.
     open_text: bool = False
-    #: A watched record at its mark bound closed its last segment: it takes no more
-    #: reply text and no more marks.
+    #: A watched record at its mark bound closed its last segment: it takes no more text or marks.
     closed: bool = False
     #: Why it holds less than the turn said, the first bound it passed:
     #: :data:`TEXT_LIMIT` or :data:`PART_LIMIT`, else ``None``.
     bounded: str | None = None
     #: How many tool calls and approvals it left out past a bound.
     omitted: int = 0
-    #: The tool call ids it left out (:func:`_id_key`), so each is counted once; at
-    #: most :data:`MAX_PARTS` of them.
+    #: The call ids it left out (:func:`_id_key`), each counted once; at most :data:`MAX_PARTS`.
     left_out: set[str] = field(default_factory=set)
-    #: The tool call ids whose kept title was cut at :data:`LABEL_MAX`; at most one per
-    #: call it holds.
+    #: The tool call ids whose kept title was cut at :data:`LABEL_MAX`; at most one per call held.
     cut_titles: set[str] = field(default_factory=set)
     #: The ids of the gateway's own result calls it holds nothing of
     #: (:func:`_gateway_result_call`); at most :data:`MAX_PARTS` of them.
@@ -307,7 +308,8 @@ class _Turn:
     #: How many parts it held when a steer joined it; none of the later ones is an app's.
     joined_at: int | None = None
     #: The steers being sent to it (:func:`steer_sending`): while one is, the turn is no
-    #: app's to approve for, and its stream is cut only once a steer is delivered.
+    #: app's to approve for, a tool output that lands is no app's (:data:`PAST_APP`), and
+    #: its stream is cut only once a steer is delivered.
     steering: int = 0
     #: A scheduler's run (:func:`open_run`): no close of the chat stops it.
     elsewhere: bool = False
@@ -545,6 +547,9 @@ def steer_sending(state: Any, slot: Any) -> Any:
     if record is None or record.joined_at is not None:
         return lambda delivered: None
     record.steering += 1
+    if record.starter:  # an answer to a call open now is no app's, even once refused
+        record.past_app.update(set(record.calls) - record.done)
+        record.steered = True
 
     def sent(delivered: bool) -> None:
         record.steering -= 1
@@ -555,6 +560,10 @@ def steer_sending(state: Any, slot: Any) -> Any:
             record._wake()
 
     return sent
+
+
+#: A result part's key (:func:`note_tool_result`): an app's stream gives its call without it.
+PAST_APP: Final = "past_app"
 
 
 def expect(state: Any, key: str, message_id: str) -> asyncio.Future[_Turn]:
@@ -1051,6 +1060,8 @@ def note_tool_call(state: Any, key: str, frame: dict[str, Any]) -> None:
         part = {"call": call, **merged, "title_cut": cut_title, **_said(record, call)}
         if _add(state, key, _CALL, payload=part, size=size, cut=cut):
             record.calls[call] = merged
+            if record.starter and record.steering > 0:
+                record.past_app.add(call)  # opened while a steer is sent (:data:`PAST_APP`)
             # Only a call it holds is marked, so the set stays within MAX_PARTS.
             if cut_title:
                 record.cut_titles.add(call)
@@ -1122,6 +1133,8 @@ def note_tool_result(state: Any, key: str, frame: dict[str, Any]) -> None:
         if cut and output:
             output = _TEXT_CUT
         part = {"call": call, "output": output, **_said(record, call)}
+        if call in record.past_app:
+            part[PAST_APP] = True
         if _add(state, key, _RESULT, payload=part, size=len(call) + len(output), cut=cut):
             record.done.add(call)
     except Exception as exc:  # noqa: BLE001 - the broadcast never fails for it
@@ -1323,8 +1336,11 @@ def close_turn(state: Any, key: str, turn: int, result: str | None) -> str | Non
 class _Builder:
     """The stream events of one record, made in order; the same for every reader."""
 
-    def __init__(self, record: _Turn, chat: str) -> None:
+    def __init__(self, record: _Turn, chat: str, *, app: bool = False) -> None:
         self._record = record
+        #: An app reads this stream: a result part marked :data:`PAST_APP` gives its
+        #: call without the output.
+        self._app = app
         #: Kept to the end: a let-go gives the record a new one for later streams.
         self._response_id = record.response_id
         self._chat = chat
@@ -1513,6 +1529,8 @@ class _Builder:
         if kind == _RESULT:
             if text["call"] not in self._calls:
                 return []
+            if self._app and text.get(PAST_APP):
+                return self._call_done(text["call"], "completed", None, None)
             return self._call_done(text["call"], "completed", text["output"], text.get("data"))
         if kind == _ASK:
             return self._ask(text)

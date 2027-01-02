@@ -593,11 +593,13 @@ def update_connection_grants(
         atomic_write(path, json.dumps(merged, sort_keys=True) + "\n")
 
 
-AppSnapshot = tuple[str | None, bool, str | None, str | None, str | None, str | None]
+AppSnapshot = tuple[str | None, bool, str | None, str | None, str | None, str | None, str | None]
 
 
 def snapshot_app(app_name: str) -> AppSnapshot:
     """Every record of *app_name*, for :func:`restore_app` after a failed uninstall."""
+    from kiro_crew.apps.protected_app_declines import declined_snapshot
+
     return (
         read_grants_text(app_name),
         owner_disabled(app_name),
@@ -605,12 +607,15 @@ def snapshot_app(app_name: str) -> AppSnapshot:
         _read_revoked_text(app_name),
         owner_held_snapshot(app_name),
         read_connection_grants_text(app_name),
+        declined_snapshot(app_name),
     )
 
 
 def restore_app(app_name: str, snapshot: AppSnapshot) -> None:
     """Put back what :func:`snapshot_app` read; the disable first, so a fault keeps it."""
-    grants_text, disabled, startup_text, revoked_text, held_text, bindings_text = snapshot
+    from kiro_crew.apps.protected_app_declines import write_declined
+
+    grants_text, disabled, startup_text, revoked_text, held_text, bindings_text, declined = snapshot
     set_owner_disabled(app_name, disabled)
     # Before the set, as every write of it: a held entry the set stores counts only
     # once this names it again.
@@ -619,6 +624,7 @@ def restore_app(app_name: str, snapshot: AppSnapshot) -> None:
     write_startup_text(app_name, startup_text)
     _write_revoked_text(app_name, revoked_text)
     write_connection_grants_text(app_name, bindings_text)
+    write_declined(app_name, declined)
 
 
 def _owner_held_path(app_name: str) -> Path:
@@ -705,11 +711,14 @@ def forget_grants(app_name: str) -> None:
     uninstall commits (``uninstall_app`` removes it then), so the app is never
     re-enabled while its tree is still on disk.
     """
+    from kiro_crew.apps.protected_app_declines import declined_path
+
     with contextlib.suppress(ValueError):
         write_grants_text(app_name, None)
         _record_path(APP_STARTUP_KIND, app_name, ".json").unlink(missing_ok=True)
         _write_revoked_text(app_name, None)
         _owner_held_path(app_name).unlink(missing_ok=True)
+        declined_path(app_name).unlink(missing_ok=True)
         write_connection_grants_text(app_name, None)
 
 

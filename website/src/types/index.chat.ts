@@ -410,6 +410,9 @@ export interface ChatSlot extends TurnIdentityFields {
   /** The installed app that owns this session, or null/absent for a person's own
    *  chat. Lets the model chip ask for that app's own model setting. */
   app?: string | null
+  /** The name of the App that opened this chat through the Crew API (`app` is
+   *  `local-grant:<id>`), once the gateway read it; the App's own text. */
+  app_label?: string
   /** Slot key of the session that asked for this one via the session-control
    * create verb; "" / absent for a person's own tab, a fork, a restore. Durable
    * (written at birth, rehydrated), so it is the one link from a crew member's
