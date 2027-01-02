@@ -8,6 +8,10 @@ A ``channel_servers`` bot entry says what gets in one of two ways:
   ``listen`` key, read only by a build with ``channel_servers.slack_listen_rules``
   on, on a Slack connection of the Bot's own app (not over the relay).
 
+With the switch on, a legacy Slack entry of the Bot's own app is read by the rules
+its lists say (:func:`from_legacy`), worked out at each read: the stored entry is not
+changed, so an older build reads it as before.
+
 An entry in the second shape also stores ``allow_senders: []`` and
 ``allow_conversations: [placeholder(bot)]`` (:func:`placeholder`). A build that does
 not read ``listen`` (an older one, or this one with the switch off) then reads an
@@ -54,6 +58,8 @@ CONTROL_KINDS = frozenset({"stop", "interactive", "title"})
 #: (``Inbox`` data ``channel_kind``): a one-to-one DM, a group DM, or a channel.
 DM, GROUP_DM, CHANNEL = "dm", "group_dm", "channel"
 _KINDS = {"im": DM, "mpim": GROUP_DM, "channel": CHANNEL, "group": CHANNEL}
+#: The ``listen`` key of :attr:`ListenRules.listed_group_dms` (present only when set).
+LISTED_GROUP_DMS = "listed_group_dms"
 #: The placeholder conversation id prefix: ``:`` is in no Slack conversation id.
 _PLACEHOLDER = "listen:"
 
@@ -80,6 +86,17 @@ class ListenRules:
     people: frozenset[str]
     #: Empty for ``"none"``.
     channels: tuple[ChannelRule, ...]
+    #: None: a group DM follows the DM rule. A set, empty included: rules worked out
+    #: from a non-empty old conversation list (or stored from them), and a group DM
+    #: is heard only when its id is in it, as that channel rule says, as the old list
+    #: heard it; any other group DM is not heard, as the old list did not hear it.
+    #: Rules the owner writes new hold None.
+    listed_group_dms: frozenset[str] | None = None
+
+    def closed_group_dm(self, conversation: str) -> bool:
+        """Whether a group DM *conversation* is one the old list did not name."""
+        marks = self.listed_group_dms
+        return marks is not None and conversation not in marks
 
     def dm_allows(self, user_id: str) -> bool:
         if self.direct_messages == EVERYONE:
@@ -101,7 +118,10 @@ class ListenRules:
             if self.channels
             else NONE
         )
-        return {"v": VERSION, "direct_messages": dms, "channels": channels}
+        out: dict[str, Any] = {"v": VERSION, "direct_messages": dms, "channels": channels}
+        if self.listed_group_dms is not None:
+            out[LISTED_GROUP_DMS] = sorted(self.listed_group_dms)
+        return out
 
 
 def placeholder(bot: str) -> str:
@@ -122,7 +142,11 @@ def parse(raw: object) -> ListenRules:
 
     Strict: a missing field, an unknown key (``expires_at`` included, which this
     build cannot honour) or a value outside §5.2 is refused, never read as ``all``."""
-    if not isinstance(raw, dict) or set(raw) != {"v", "direct_messages", "channels"}:
+    if not isinstance(raw, dict) or set(raw) - {LISTED_GROUP_DMS} != {
+        "v",
+        "direct_messages",
+        "channels",
+    }:
         raise ListenError("listen must hold exactly v, direct_messages and channels")
     if raw["v"] != VERSION or isinstance(raw["v"], bool):
         raise ListenError("listen has a version this build does not read")
@@ -161,7 +185,70 @@ def parse(raw: object) -> ListenRules:
             raise ListenError("channels names a channel twice")
         if ALL in names and len(names) > 1:
             raise ListenError("an all entry stands alone in channels")
-    return ListenRules(mode, people, tuple(rules))
+    if LISTED_GROUP_DMS not in raw:
+        return ListenRules(mode, people, tuple(rules))
+    groups = raw[LISTED_GROUP_DMS]
+    if not isinstance(groups, list) or not all(isinstance(g, str) for g in groups):
+        raise ListenError(f"{LISTED_GROUP_DMS} must be a list of channel ids")
+    # Only ones the rules still name (a channel taken off by hand takes its group DM
+    # with it): narrower, never wider. An empty list still closes other group DMs.
+    named = {r.channel for r in rules if r.channel != ALL}
+    return ListenRules(mode, people, tuple(rules), frozenset(groups) & frozenset(named))
+
+
+def from_legacy(
+    senders: Iterable[str], conversations: Iterable[str], shared: bool = False
+) -> ListenRules | None:
+    """The rules a legacy Slack entry (no ``listen``) is read by while the switch is on,
+    worked out at each read and never written (RFC §7, the import table).
+
+    DMs: ``*`` is everyone, else the named people. Channels: each listed one hears all
+    messages; ``*`` with no list is ``all``. On a *shared* connection a Bot that lists
+    conversations took no DMs and takes none.
+
+    None (the entry stays on its legacy lists, which say the same) for an empty sender
+    list, and for a list these rules cannot name exactly: an id they refuse; a DM id on
+    a shared connection, which routes that DM to this Bot; and named people with no
+    list, who are heard in every channel today, where the rules would hear them in none.
+
+    Any listed id may be a group DM (Slack gives one a ``G`` or a ``C`` id; only the
+    event's ``mpim`` tells): the old list heard it as a channel, so the rules keep
+    hearing it so there, and hear no group DM it did not name
+    (:attr:`ListenRules.listed_group_dms`)."""
+    senders, listed = tuple(senders), tuple(dict.fromkeys(conversations))
+    if not senders:
+        return None
+    channels: list[ChannelRule] = []
+    everyone = "*" in senders
+    if not listed and not everyone:
+        return None
+    for conversation in listed:
+        if conversation.startswith("D"):
+            if shared:
+                return None
+            continue  # a one-to-one DM follows the DM rule, as it always passed
+        try:
+            _id(conversation, "channels")
+        except ListenError:
+            return None
+        if conversation == ALL:
+            return None
+        channels.append(ChannelRule(conversation, ALL_MESSAGES))
+    if not listed and everyone:
+        channels = [ChannelRule(ALL, ALL_MESSAGES)]
+    people = frozenset(s for s in senders if s != "*")
+    try:
+        for person in people:
+            _id(person, "direct_messages")
+    except ListenError:
+        return None
+    if shared and listed:
+        dms = NOBODY
+    else:
+        dms = EVERYONE if everyone else "listed"
+    # A non-empty list heard no group DM it did not name; with no list, none is closed.
+    kept = frozenset(r.channel for r in channels if r.channel != ALL) if listed else None
+    return ListenRules(dms, people if dms == "listed" else frozenset(), tuple(channels), kept)
 
 
 def event_time(data: Mapping[str, Any]) -> float:
@@ -199,13 +286,20 @@ def decide(
     thread = str(data.get("thread_id") or "")
     person = data.get("sender_is_bot") != "true"
     where = place(data)
+    closed = where == GROUP_DM and rules.closed_group_dm(conversation)
+    if where == GROUP_DM and not closed and rules.listed_group_dms is not None:
+        # An old list named it: every kind of event there is judged as that channel,
+        # as the list heard it (messages, reactions, Stop and button presses alike).
+        where = CHANNEL
     mention = data.get("is_mention") == "true"
     if kind in CONTROL_KINDS:
         # Where the Bot listens, or from someone who wrote in that thread: a Stop
         # still reaches the Bot after its channel was taken off the list mid-turn.
         # A control event names no channel_type, so only a channel the rules name
         # by id counts as a place here; ``all`` would take in group DMs.
-        if where in (DM, GROUP_DM):
+        if closed:
+            allowed = False
+        elif where in (DM, GROUP_DM):
             allowed = rules.dm_allows(user)
         else:
             allowed = any(r.channel == conversation for r in rules.channels) or (
@@ -218,6 +312,10 @@ def decide(
             return DELIVER
         # A bot never knocks: two bots could otherwise wake each other without end.
         return KNOCK if kind == "message" and person else DROP
+    if closed:
+        # A group DM a non-empty old list did not name: not heard, as that list did
+        # not hear it, whoever writes, mention or followed thread (RFC §7).
+        return DROP
     if where == GROUP_DM:
         # By speaker, under the DM rule: someone who may DM the Bot is heard when
         # they mention it or write in a thread it follows; others in the group are
@@ -240,6 +338,12 @@ def decide(
         if kind != "message" or not mention:
             return DROP
         if any(r.channel == conversation for r in rules.channels):
+            return DELIVER
+        # What it is, the rules would deliver it either way: that widens nothing (an
+        # ``all`` Bot whose DMs are everyone's, as an old ``*`` with no list reads).
+        as_channel = decide(rules, {**data, "channel_kind": "channel"}, followed, participant)
+        as_group = decide(rules, {**data, "channel_kind": "mpim"}, followed, participant)
+        if as_channel == DELIVER and as_group == DELIVER:
             return DELIVER
         return KNOCK if person else DROP
     rule = rules.rule_for(conversation)

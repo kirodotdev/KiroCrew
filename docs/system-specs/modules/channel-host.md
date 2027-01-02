@@ -2618,6 +2618,91 @@ the Python server while rules are set (the Rust build reads sender lists only).
   hearing nobody, with the reason on `BotSpec.listen_refused`. The switch is applied
   after parsing (`listen_rights.switched`), the relay strips it
   (`listen_rights.off_relay`).
+- **Old entries move at read.** With the switch on, a Slack bot entry of the Bot's own
+  app with no `listen` is read by the rules its lists say (`listening.from_legacy`,
+  applied in `listen_rights.switched`, `BotSpec.moved`), each time it is read; nothing
+  is written, so an older build, and this one with the switch off, reads the entry
+  exactly as main. `*` is `direct_messages: "everyone"`, else the named people; each
+  listed channel is `all_messages`; `*` with no list is one `all` entry. Any listed
+  id may be a group DM (Slack gives one a `G` or a `C` id; only the event's `mpim`
+  tells): the old list heard it as a channel whoever spoke, so the rules keep hearing
+  it so, and it heard no group DM it did not name, so the rules hear none either
+  (`ListenRules.listed_group_dms`, every id the list named, stored in `listen` as
+  `listed_group_dms`; `closed_group_dm`: with the key present, empty included, a
+  group DM outside it is dropped whoever writes, mention or followed thread, silently).
+  The writer takes the mark from the stored rules, never from the rules it is sent:
+  an id stays while that channel is named, for a replacement and a change alike,
+  taking the channel off clears that id, and taking every channel off leaves an empty
+  mark, so every other group DM stays closed. An entry with no list and rules written
+  new hold no mark, so a group DM there follows the DM rule.
+  Named people with no list stay on their lists, heard in every conversation as
+  today: the rules would hear them in no channel, and nothing here yet tells the
+  owner who is turned away there. An empty sender list, an id the rules refuse, a DM
+  id listed on a shared connection, and an entry whose server does not read the
+  rules (`listen_rights.enforces`: only the Python launcher `-m
+  kirocrew_channel_slack` does; a command that starts the Rust build itself reads the
+  sender lists only) stay on their lists, which say the same, and so does every Bot
+  of an entry that holds more than one (written by hand): each hears on its own by its
+  lists, and moving one would change what the others hear. On a
+  shared connection (`ServerSpec.__post_init__` and `claim_conflict` ask
+  `settings.grouped`) a bot that lists conversations reads `direct_messages:
+  "nobody"`, so each bot takes the DMs and conversations it takes today and a group
+  that saves today still saves. The relay keeps the lists (`off_relay`). Trust stays
+  with the stored lists (`listen_rights.trusts`, `sender_admits`): a named sender's
+  wherever the old lists heard them, `*`'s only in a conversation the list names, a
+  group DM included (the recorded decision on `*`), never in a DM; a sender only the
+  rules let in gets none. A mention Slack named no kind for, in a conversation the old
+  list did not name (the list is not empty and lacks its id), is heard untrusted where
+  the rules hear it. For named people beside a channel list the move is wider than
+  today in one case, the owner ruling of 2027-01-01: everyone in a listed channel is
+  heard, not only the named people, with no Trust, and the text reply to them needs
+  no approval (`reply_admits`). Only an entry that names a Bot gives
+  Trust, moved or stored, as the old lists' own index (`boot.index`): one bound to a
+  session key by hand keeps every turn untrusted. A bot the kept record names is not
+  counted toward the wildcard bot turn limit where that record still holds
+  (`listen_rights.named_bot`), as a bot on the stored sender list is not.
+- **Writing an old entry in the rules form.** `bot_channels_listen.store_listen_rules(current,
+  *, server, bot, switch_on, relay, shared, rules=None)` is the one writer, for the
+  owner letting in a blocked person or channel and for the rules editor. It is a
+  `build` for the Bots page's `_mutate_entry` under `update_config_locked`, so the
+  owner gate, the revision check (`seen`) and `refuse_shared_claims` run on it; it
+  writes nothing itself. From a legacy entry it stores exactly the rules
+  `from_legacy` reads now (with *shared*), `allow_senders: []` and the placeholder,
+  so the Bot hears the same and an older build hears nobody; *rules* replaces them,
+  or *change* makes them from those read now, so a let-in (`bot_knocks._mutate`)
+  can move the entry and add one person or channel in one locked write. Someone it
+  adds gets no Trust. It is pure (returns the new entry), so it runs inside that
+  write. It refuses, changing nothing, with a code: `listen_off`, `not_found`,
+  `several_bots`, `invalid_entry`, `unsupported_filter`, `relay`, `invalid_listen`,
+  `no_senders`, `listen_not_movable`, `no_signing_key` (also for a stored record this
+  gateway cannot check because it holds no persisted signing key: a write would drop
+  it for good).
+- **The Trust kept in the rules form** (`channel_host/listen_trust.py`). The lists'
+  Trust is stored beside `listen` as `listen_trust: {"v": 1, "people": [ids],
+  "dm_people": [ids], "group_dms": [ids] | "all", "channels": [ids] | "all",
+  "everyone": bool, "mac": hex}` and
+  read into `BotSpec.trust_carry`. It is kept, at the first write, to what the rules
+  first written let in: `dm_people` are those of `people` they let DM the Bot (none
+  for a shared connection's Bot that lists channels), and `channels` the old list as
+  they name it (`"all"` only when they hold an `all` entry; empty for named people
+  with no list), and `group_dms` the group DMs the old lists heard (`"all"` with no
+  list, else the ids the list named, any of which may be one). In a DM it trusts a
+  person in `dm_people` the rules let DM the Bot, and in a group DM the same only in
+  `group_dms`; `*` never, except in a group DM the old list named, which is trusted as
+  that channel (`ListenRules.listed_group_dms`). A record without `group_dms` (none
+  shipped) gives no Trust.
+  Someone let DM the Bot later, by name or by `"everyone"`,
+  gets no DM Trust. In a channel it trusts, in a channel in `channels` the rules still
+  name by id (`"all"`: while the rules' `all` entry covers it), `people`, or anyone
+  when `everyone`. It is frozen: only `listen_trust.prune`, run by the writer against
+  the new rules, changes it, and only narrower (a person in `dm_people` off the DM
+  rule leaves both lists, a channel off the rules leaves `channels`), so adding one
+  back gives nothing back, through any number of writes and after a move off a
+  shared connection. A person only heard through a channel keeps Trust only in
+  `channels`. `mac` is an HMAC under `token_signing.key` over the entry name, the
+  bot, the exact rules and the record: a missing, malformed or hand-edited record
+  (`dm_people` outside `people` included), or rules edited by hand, gives no Trust
+  and never changes what is heard. A token-only save keeps it as stored.
 - **One answer.** `channel_host/listening.py` holds the model and the evaluator.
   `hears(allowed, rules, data, followed, participant)` is deliver, knock or drop for
   one event in either shape; the legacy branch is the old sender check
@@ -2638,10 +2723,15 @@ the Python server while rules are set (the Rust build reads sender lists only).
   and the Inbox keeps as `channel_kind`; the server also looks up what the feed has
   learned since for a row that named none. Under rules a group DM follows the DM rule
   by speaker (mention or followed thread), `all` never reaches it, and on a shared
-  connection it goes to the DM taker. A message with no kind (an `app_mention` in a
+  connection it goes to the DM taker; rules moved from a non-empty list hear only the
+  group DMs it named (`closed_group_dm`, above). A message with no kind (an `app_mention` in a
   private channel, where the app hears no `message.groups`; from Slack's docs, not
-  tried on real Slack) is never opened by `all`: a mention there is delivered when the
-  rules name that exact id, a person's mention elsewhere knocks, anything else drops.
+  tried on real Slack) is never opened by `all` alone: a mention there is delivered
+  when the rules name that exact id, or when they would deliver it both as a channel
+  and as a group DM, which a closed group DM never does (so whichever it is, nothing
+  widens: an `all` Bot whose DMs take
+  that person, as an old `*` with no list reads); a person's mention elsewhere knocks,
+  anything else drops.
   Legacy groups keep group DMs with the rest.
 - **Shared servers.** On a shared server the server's hearing answer for a rules bot
   includes the route (`_router`), so its queue page, reply-only grants and follow
@@ -2656,8 +2746,10 @@ the Python server while rules are set (the Rust build reads sender lists only).
   Stop, button and title events pass where the Bot listens or from a participant.
 - **Rights** (`listen_rights`). A plain message the rules delivered carries the reply
   mark (`replies_to`) with no list asked again; nothing else changes in
-  `reply_grant.allows`. No Trust and no owner label; the bot turn limit counts every
-  other bot. A legacy entry keeps today's answers.
+  `reply_grant.allows`. A stored rules entry gets no Trust and no owner label beyond
+  its frozen `listen_trust`; a moved entry keeps its lists' Trust (above). The bot turn limit counts every bot
+  the stored list does not name. With the switch off a legacy entry keeps today's
+  answers.
 - **Save carry.** `bot_channels.build_entry` keeps `listen` on a save that changes no
   sender or conversation list (a token or owner id save) and refuses one whose stored
   `listen` would read as refused. A sender or conversation edit of an entry that
