@@ -504,7 +504,7 @@ const ROSTER_MOTION = 'motion-reduce:transition-none transition-[height,clip-pat
 /** Only the way back delays `visibility`: coming out, the search takes focus on the first frame. */
 const ROSTER_MOTION_BACK = 'motion-reduce:transition-none transition-[height,clip-path,opacity,box-shadow,visibility]'
 
-const ADD_ROW_CLS = 'flex items-center gap-2.5 w-full px-2.5 py-1.5 rounded-xl text-left text-[13px] font-semibold bg-transparent border-none cursor-pointer hover:bg-bg-hover disabled:cursor-default disabled:hover:bg-transparent focus-visible:-outline-offset-2'
+const ADD_ROW_CLS = 'flex w-full gap-2.5 px-2.5 py-1.5 rounded-xl border-0 text-left font-semibold active:scale-100 focus-visible:-outline-offset-2'
 
 /** The roster card. On a phone the facade portals it into the roster drawer (`placeRoster`). */
 export function MembersPageRosterColumn({
@@ -626,11 +626,11 @@ export function MembersPageRosterColumn({
     <div className="pt-1 border-t border-border">
       {/* Held while an earlier create's follow-up is open or failed: a second one
           would drop its retry. The reason is written under the label. */}
-      <button
+      <Btn
         type="button"
         onClick={(e) => openQuickFromMenu(e.currentTarget)}
         disabled={createHeld !== null}
-        className={`${ADD_ROW_CLS} text-accent disabled:text-muted`}
+        className={`${ADD_ROW_CLS} text-accent`}
         data-testid="member-compact-new"
       >
         <span className="w-8 h-8 rounded-full bg-accent-subtle grid place-items-center shrink-0" aria-hidden="true"><Plus size={15} /></span>
@@ -638,12 +638,12 @@ export function MembersPageRosterColumn({
           <span>{t('pages.membersPage.add_member')}</span>
           {createHeld !== null && <span className="text-[11.5px] font-normal text-muted">{createHeld}</span>}
         </span>
-      </button>
+      </Btn>
       {createHeld === null && !importHeld && (
-        <button type="button" onClick={(e) => { importLayer.rememberOpener(e); setImporting(true) }} className={`${ADD_ROW_CLS} text-text`} data-testid="member-compact-import">
+        <Btn type="button" onClick={(e) => { importLayer.rememberOpener(e); setImporting(true) }} className={`${ADD_ROW_CLS} text-text`} data-testid="member-compact-import">
           <span className="w-8 h-8 rounded-full bg-bg-hover grid place-items-center shrink-0 text-muted" aria-hidden="true"><FileUp size={15} /></span>
           <span>{t('pages.membersPage.import_from_file')}</span>
-        </button>
+        </Btn>
       )}
     </div>
     </div>
