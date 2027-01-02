@@ -399,10 +399,12 @@ def _write_port(port: int, path: str) -> None:
 
 def _clear_port(port: int, path: str) -> None:
     # Only our own: a newer proxy for the same workspace may have replaced it.
+    # Close before unlinking: Windows rejects os.unlink on a file held open by open().
     try:
         with open(path, encoding="ascii") as handle:
-            if handle.read().strip() == str(port):
-                os.unlink(path)
+            owned = handle.read().strip() == str(port)
+        if owned:
+            os.unlink(path)
     except OSError:
         pass
 
@@ -437,10 +439,12 @@ def _write_lend(port: int, hosts: List[str], path: str, partial: bool = False) -
 
 
 def _clear_lend(port: int, path: str) -> None:
+    # Close before unlinking: Windows rejects os.unlink on a file held open by open().
     try:
         with open(path, encoding="ascii") as handle:
-            if handle.read().split()[:1] == [str(port)]:
-                os.unlink(path)
+            owned = handle.read().split()[:1] == [str(port)]
+        if owned:
+            os.unlink(path)
     except OSError:
         pass
 
