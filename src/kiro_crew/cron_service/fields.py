@@ -43,6 +43,7 @@ from kiro_crew.cron_service.schedule import (
     is_valid_timezone,
     pin_random_cron_fields,
     runs_more_than_once_a_day,
+    timezone_key,
     validate_cron_expr,
 )
 from kiro_crew.cron_service.store import _is_representable_number, job_record
@@ -476,8 +477,9 @@ def check_hook_job(
 
 
 def _stored_timezone(timezone: str) -> str:
-    """The spelling a validated *timezone* is stored in: ``local`` in one case, else as given."""
-    return LOCAL_TIMEZONE if timezone and is_local_timezone(timezone) else timezone
+    """The spelling a validated *timezone* is stored in: ``local`` in one case, else its
+    IANA key (:func:`timezone_key`)."""
+    return LOCAL_TIMEZONE if timezone and is_local_timezone(timezone) else timezone_key(timezone)
 
 
 def build_job(
