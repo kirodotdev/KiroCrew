@@ -882,6 +882,51 @@ class TempHeadroom:
         return f"LOW on {what}, {reading}"
 
 
+#: How a temp root is printed when it stands for the caller's own scratch folder.
+SCRATCH_ROOT_LABEL = "$KIROCREW_SCRATCH"
+
+
+def _server_private_temp(path: str) -> bool:
+    """Whether *path* is a gateway-spawned MCP server's own temp directory.
+
+    ``resource_status`` is served by a pooled MCP server whose ``TMPDIR`` is a
+    private folder under ``<data home>/run/t`` (``mcp_gateway.backend_tmp``).
+    No caller can use that folder, and the file tools refuse it, so it is never
+    reported by name. ``backend_tmp`` is imported only for a path under
+    ``<data home>/run``, so the first calls of a server started elsewhere do not load it.
+    """
+    from kiro_crew.config.paths import config_dir
+
+    try:
+        real = Path(os.path.realpath(path))
+        run_root = Path(os.path.realpath(config_dir() / "run"))
+    except (OSError, ValueError):
+        return False
+    if run_root not in real.parents:
+        return False
+
+    from kiro_crew.mcp_gateway.backend_tmp import _legacy_backend_tmp_root, backend_tmp_root
+
+    try:
+        managed = [
+            Path(os.path.realpath(r)) for r in (backend_tmp_root(), _legacy_backend_tmp_root())
+        ]
+    except (OSError, ValueError):
+        return False
+    return any(real == root or root in real.parents for root in managed)
+
+
+def _caller_scratch_root() -> str | None:
+    """The folder every agent's ``$KIROCREW_SCRATCH`` is made in, when it exists."""
+    from kiro_crew import agent_scratch
+
+    try:
+        root = str(agent_scratch.scratch_root())
+    except (OSError, ValueError):
+        return None
+    return root if os.path.isdir(root) else None
+
+
 def temp_roots() -> list[str]:
     """Temp roots this process uses, with duplicate filesystems listed once.
 
@@ -890,6 +935,10 @@ def temp_roots() -> list[str]:
     ``TMP`` directory is therefore included independently so its exhaustion is
     still reported. ``/tmp`` remains first on non-Windows systems because test
     homes and sockets can use it even when the configured root is elsewhere.
+
+    A root that is this MCP server's own private temp is replaced by the scratch
+    root: that is the filesystem the caller's ``$KIROCREW_SCRATCH`` is on, and
+    the server's folder is one the caller cannot use.
     """
     roots: list[str] = []
     seen: set[int] = set()
@@ -904,6 +953,15 @@ def temp_roots() -> list[str]:
     except OSError:
         # gettempdir() raises when no candidate directory is writable.
         pass
+    swapped: list[str] = []
+    for root in candidates:
+        if _server_private_temp(root):
+            scratch = _caller_scratch_root()
+            if scratch is not None:
+                swapped.append(scratch)
+            continue
+        swapped.append(root)
+    candidates = swapped
     for root in candidates:
         try:
             dev = os.stat(root).st_dev
@@ -960,13 +1018,20 @@ def temp_headroom_lines() -> list[str]:
     readings = [r for r in (temp_headroom(root) for root in temp_roots()) if r is not None]
     if not readings:
         return []
+    scratch_root = _caller_scratch_root()
+
+    def shown(root: str) -> str:
+        # The scratch root itself is masked from agents; name the folder they use.
+        return SCRATCH_ROOT_LABEL if root == scratch_root else root
+
     lines = ["Temp space (advisory):"]
-    lines.extend(f"  {r.root}: {r.text()}" for r in readings)
+    lines.extend(f"  {shown(r.root)}: {r.text()}" for r in readings)
     low = [r.root for r in readings if r.low]
     if low:
         lines.append(
-            f"\nGuidance: temp space is low on {', '.join(low)}. Writes there fail with "
-            "ENOSPC once it fills. Do not start test runs or builds that put a HOME or "
+            f"\nGuidance: temp space is low on {', '.join(map(shown, low))}. "
+            "Writes there fail with ENOSPC once it fills. Do not start test runs or builds "
+            "that put a HOME or "
             f"caches there; {_temp_alternative(low)}"
         )
     return lines
