@@ -29,10 +29,11 @@ from eager_spawn_helpers import (  # noqa: F401 -- the fixtures run by being her
 )
 from session_helpers import _mock_provider_factory, cfg_fixture  # noqa: F401 -- used by name
 
-from kiro_crew import agent_budget, claims_fabric
+from kiro_crew import agent_budget, claims_fabric, turn_class
 from kiro_crew.agent_budget import (
     EVERY_SERVER_WEIGHT,
     PERSON_OVERDRAFT,
+    PRIORITY_CONDUCTOR,
     PRIORITY_PERSON,
     AgentBudget,
 )
@@ -42,6 +43,7 @@ from kiro_crew.dashboard.chat_runner import _eager_spawn
 from kiro_crew.dashboard.chat_utils import effective_session_key
 from kiro_crew.dashboard.state import _ChatSlot
 from kiro_crew.fabric_engine_capacity import MIN_SLOTS, ThrottleKey
+from kiro_crew.messaging.link import canonical_key
 from kiro_crew.session import SessionManager
 from kiro_crew.start_priority import StartPriority
 from kiro_crew.testing.wait import async_wait_until, finished
@@ -251,6 +253,32 @@ async def test_a_chat_with_no_message_yet_opens_early_while_there_is_room(budget
 
     assert chat.opened == [chat.sessions.get_provider(chat.key)]
     assert not budget.holds(chat.key)  # an idle session takes no place
+
+
+@pytest.mark.asyncio
+async def test_a_conductors_chat_opens_early_past_a_worker_the_learned_cap_holds(
+    budget, chat, monkeypatch
+):
+    """Places are free, and the cap never holds a conductor's own chat."""
+
+    def classify_now(key: str, **_: Any) -> tuple[int | None, str | None]:
+        return (PRIORITY_CONDUCTOR, "c") if key == canonical_key(chat.key) else (None, "c")
+
+    monkeypatch.setattr(turn_class, "classify_now", classify_now)
+    budget._read_free = budget._read_machine = lambda: 2 * MIN_SLOTS
+    monkeypatch.setattr(budget, "_cap_on", lambda: True)
+    for n in range(MIN_SLOTS - 1):
+        await finished(budget.acquire(f"dashboard:w{n}"), "a worker's place")
+    budget.note_throttle(key="dashboard:w0", per_account=True)
+    chat.tasks.append(asyncio.create_task(budget.acquire("dashboard:late")))
+    await async_wait_until(lambda: _waiting(budget))
+    assert budget.learned_cap is not None
+    chat.checked.set()
+    chat.engine.set()
+    await finished(chat.early_start(), "the early start")
+
+    assert chat.opened == [chat.sessions.get_provider(chat.key)]
+    assert _waiting(budget) == 1  # the worker still waits
 
 
 @pytest.mark.asyncio
