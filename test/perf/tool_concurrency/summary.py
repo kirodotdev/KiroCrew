@@ -12,7 +12,9 @@ for an older target's recalls, which send no notice; it misses answers with no r
 counts a recall that had the vector but found only keyword rows, so it can be off either
 way) and the saves without a vector (read after the level's last round, when the repair
 sweep may have filled some, so a lowest count). A tool is over the line when any call
-timed out, or when its ratio
+timed out, or when any first ask of a memory_recall timed out (the tool asks a timed-out
+recall once more, so the column of first-try timeouts, not the final answers, reads the
+line), or when its ratio
 is above 3 AND its p95(20) is above 3 times the p95(20) of ``nothing_to_do``. That
 tool does no work, so its time at 20 callers is what every call pays on this runner.
 
@@ -95,12 +97,15 @@ def table(results: list[dict[str, Any]], listed: set[str]) -> tuple[str, list[st
         one, twenty = _median(p95.get(1, [])), _median(p95.get(20, []))
         ratio = twenty / one if one and twenty is not None else None
         timeouts = sum(_timeouts(row) for found in levels.values() for row in found)
+        first_try = sum(
+            row.get("first_try_timeouts", 0) for found in levels.values() for row in found
+        )
         failures = sum(row.get("failures", 0) for found in levels.values() for row in found)
         load = max(row.get("load1", 0) for found in levels.values() for row in found)
         over = None if ratio is None or floor is None else ratio > LIMIT and twenty > floor
-        if timeouts:
+        if timeouts or first_try:
             over = True
-        if timeouts or (over and tool not in listed):
+        if timeouts or first_try or (over and tool not in listed):
             red.append(tool)
         fast_in_every_run = all(
             tool in run and BASELINE in run and run[tool] <= LIMIT * run[BASELINE] for run in runs
@@ -120,6 +125,7 @@ def table(results: list[dict[str, Any]], listed: set[str]) -> tuple[str, list[st
             + (f" ({first_failed[tool]} failed)" if first_failed.get(tool) else ""),
             "-" if ratio is None else f"{ratio:.1f}x",
             str(timeouts),
+            str(first_try),
             str(failures - timeouts),
             # The tool's own note: keyword_only for a search, words_only for a recall.
             _cell(
@@ -142,7 +148,7 @@ def table(results: list[dict[str, Any]], listed: set[str]) -> tuple[str, list[st
     lines = [
         f"Runs: {len(results)}. Cores: {sorted({str(r.get('cpus', '?')) for r in results})}. "
         f"Load at start: {[r.get('load_at_start') for r in results]}.",
-        f"Over the line: a timeout, or p95 x20 above {LIMIT:g}x p95 x1 and above {LIMIT:g}x "
+        f"Over the line: a timeout, a first-try timeout, or p95 x20 above {LIMIT:g}x p95 x1 and above {LIMIT:g}x "
         f"the p95 x20 of {BASELINE} ({_cell(floor)} ms). Times in ms; each cell is the "
         "median of the runs. No-vector notices count the calls whose answer said it had "
         "no vector; an older target's recalls send no notice (its searches do), so for "
@@ -157,16 +163,17 @@ def table(results: list[dict[str, Any]], listed: set[str]) -> tuple[str, list[st
         "over all runs; no line judges it.",
         "",
         "| tool | p50 x1 | p50 x20 | p95 x1 | p95 x5 | p95 x20 | x20 spread | first call "
-        "| ratio | timeouts | refused | no-vector notices x20 "
+        "| ratio | timeouts | first-try timeouts | refused | no-vector notices x20 "
         "| no-vector estimate (from rows) x20 | saves without vector x20 | max load | over "
         "| listed |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
         *(line for _, _, line in ranked),
     ]
     if red:
         lines += [
             "",
-            f"Red: {', '.join(sorted(red))} (a timeout, or over the line and not listed).",
+            f"Red: {', '.join(sorted(red))} (a timeout, a first-try timeout, or over the line "
+            "and not listed).",
         ]
     if take_off:
         lines += ["", f"Take it off `known_slow.txt`: {', '.join(sorted(take_off))}."]

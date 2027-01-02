@@ -5403,6 +5403,29 @@ recall records each step it enters after that (`store_open`, `admission`, `searc
 to wait records `store_lock` for the wait and then resumes the step it interrupted.
 On expiry the owner logs one WARNING naming the step the recall was in and the
 seconds spent in each. Work no owner seeded records nothing.
+The MCP `memory_recall` tool (`mcp_tools/learn._timed_recall`) asks a recall that
+answered `memory_recall_timeout` once more after a random pause of
+`RETRY_PAUSE_SECS` (0.5-2 s), for every mode. A repeat counts once: a timed-out
+recall commits nothing (its uses, receipts and `memory.recall` decision are kept
+only with an answer, and the keep hook appends to the route's pending list rather
+than recording). Whatever the second ask answers, an error included, carries `asked_twice: true` in `auto`
+mode and the `ASKED_TWICE` line after `Took` in a text reply (a mode, `open`); a
+second timeout answers `RECALL_BUSY`, which says search is busy or slow and that
+this does not mean there is no memory. The client's own read timeout
+(`mcp_core._get` answering `timed out` with no `code`) is not asked again, since the
+request may still run at the route: it answers `RECALL_SLOW`, the same words for one
+ask. Twenty first searches at once right after a restart can still fail: the
+store's first load is the slow part, and the second ask meets the same queue. The
+tool call that times out twice takes about twice
+the route's deadline, about 20 s. Each harness's per-call MCP limit covers that:
+kiro-cli 120 s and KAS at least 120 s (`KIRO_CLI_MCP_TIMEOUT_MS`, the `timeout` Crew
+writes on each server); Codex 300 s (Crew sets no `tool_timeout_sec`, so codex-rs's
+`DEFAULT_TOOL_TIMEOUT` in the Codex that codex-acp 2 bundles); Claude Code gets no
+limit from Crew, and its own outlasts the `wait` tool's longest call. Crew's own
+per-call silence bound for a stdio server is `mcp_stdio_silence_secs` (30 min). The
+route's deadline, seats, children and lock are unchanged. The
+concurrency bench counts each recall whose first ask timed out
+(`first_try_timeouts`), and its red line reads that count, not the final answers.
 The deadline's work also sets `stop_scans`: the V2 fact and episode scans call
 `stop_if_abandoned` before they read and every `SCAN_CHECK_ROWS` rows after, and
 raise `ScanAbandoned` once that work expired or was cancelled, so a recall nobody
