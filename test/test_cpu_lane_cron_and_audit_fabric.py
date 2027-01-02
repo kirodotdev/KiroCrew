@@ -31,7 +31,7 @@ pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
 @pytest.mark.asyncio
 async def test_an_audit_row_of_background_work_is_held_at_no_gate(monkeypatch):
-    """It names the time it is written at."""
+    """It names the time it is written at. The work that writes it is held as before."""
     monkeypatch.setattr(cpu_lane, "THREAD_HOLD_MAX_SECS", FALLBACK_TIMEOUT_SECS)
     gate = cpu_lane.ThreadGate()
     gate.person_started()
@@ -39,12 +39,14 @@ async def test_an_audit_row_of_background_work_is_held_at_no_gate(monkeypatch):
     loop.set_default_executor(GatedEnqueueOnlyThreadPoolExecutor(2, "mc-default", gate=gate))
     cpu_lane.set_priority(StartPriority.BACKGROUND)
     held, written = threading.Event(), threading.Event()
-    call = loop.run_in_executor(None, held.set)
+    before = loop.run_in_executor(None, held.set)
     caller_access._sel_off_loop(written.set, "a row")
     await async_wait_until(written.is_set)
-    assert len(gate._held) == 1 and not held.is_set()
+    after = loop.run_in_executor(None, held.set)
+    assert len(gate._held) == 2 and not held.is_set()
     gate.person_ended()
-    await await_until(call)
+    await await_until(before)
+    await await_until(after)
 
 
 async def _timer_after_a_run(service: CronService) -> "asyncio.Task[None]":
