@@ -578,3 +578,4 @@ src/kiro_crew/dashboard/handlers/mcp_probe.py	L8b
 src/kiro_crew/slack/gateway_runtime/service_boot.py	L5a
 src/kiro_crew/dashboard/server_runtime/start_around_tabs.py	L7b
 src/kiro_crew/acp/fabric_kas_hook_coverage.py	L6a
+src/kiro_crew/autonudge_service/timers.py	L8a

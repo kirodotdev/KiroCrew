@@ -1080,6 +1080,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.mcp_discovery", "probe_all._guarded"),
         ("kiro_crew.slack.gateway_runtime.service_boot", "run._probe_before_sessions"),
         ("kiro_crew.slack.gateway_runtime.service_boot", "run._start_bg_session"),
+        ("kiro_crew.autonudge_service.timers", "_arm_and_announce_deadline"),
     }
 )
 
