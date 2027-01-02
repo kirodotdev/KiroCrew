@@ -62,6 +62,11 @@ logger = logging.getLogger("kiro_crew.sandbox")
 #: ``GetVolumeInformationW`` flag: the volume keeps access lists, so it keeps labels.
 _FILE_PERSISTENT_ACLS = 0x00000008
 _TOKEN_QUERY = 0x0008
+_SCRATCH_CACHES = (
+    ("npm_config_cache", "npm-cache"),
+    ("PIP_CACHE_DIR", "pip-cache"),
+    ("UV_CACHE_DIR", "uv-cache"),
+)
 
 
 def _launcher_path() -> str:
@@ -164,6 +169,24 @@ def _unpacked_update_folders() -> list[str]:
     return [str(root / f".{n}") for n in range(10)] if root else []
 
 
+def _scratch_cache_env(grant: Sequence[str]) -> dict[str, str]:
+    if not grant:
+        return {}
+    try:
+        from kiro_crew.config import KiroCrewConfig
+
+        configured = dict(KiroCrewConfig.load().agent.env)
+    except Exception:
+        logger.debug("agent.env: config unavailable for the mask caches", exc_info=True)
+        configured = {}
+    named = {name.upper() for name in (*os.environ, *configured)}
+    return {
+        name: os.path.join(grant[0], leaf)
+        for name, leaf in _SCRATCH_CACHES
+        if name.upper() not in named
+    }
+
+
 def _kiro_homes() -> list[str]:
     """The Kiro homes (``~/.kiro``, and ``KIRO_HOME`` when it is set), links resolved:
     the folder each default hooks folder sits in."""
@@ -222,7 +245,9 @@ def mask_argv(
     Its ``ceiling`` lists the policy files the governance variables name that are
     regular files, as their loader spells them and resolved, and its ``own_hosts``
     this machine's own names and addresses, whose drive shares the launcher judges as
-    the drive folders they open.
+    the drive folders they open. Its ``set_env`` points the npm, pip and uv caches
+    into the first *grant* folder, each only when neither this environment nor
+    ``agent.env`` names it.
 
     Blocking: resolves every path and writes the plan. Raises ``OSError`` when the
     plan cannot be written; nothing starts without it. Raises
@@ -248,6 +273,7 @@ def mask_argv(
     named = [os.environ.get(env, "").strip() for _leaf, env in _POLICY_FILE_ENVS]
     # Regular files only, checked as the loader spells them: a folder would refuse the start.
     written = [path for path in map(os.path.abspath, filter(None, named)) if os.path.isfile(path)]
+    grant = _resolved(grant)
     # One read of the setting for both entries, so a change mid-build cannot refuse
     # one setting's folder and label another's read-only.
     configured = _configured_kiro_hooks_dirs()
@@ -256,7 +282,7 @@ def mask_argv(
         "hide": _resolved(hidden),
         "expose": _resolved(expose),
         "write": _resolved(write),
-        "grant": _resolved(grant),
+        "grant": grant,
         "ceiling": list(dict.fromkeys([*written, *_resolved(written)])),
         "state": [dict(recipe) for recipe in state],
         "other_state": [dict(recipe) for recipe in other_state],
@@ -291,6 +317,7 @@ def mask_argv(
         "set_env": {
             _IN_SANDBOX_MARKER: "1",
             _IN_SANDBOX_LEVEL_VAR: _mode_to_level(effective_sandbox_mode(mode)),
+            **_scratch_cache_env(grant),
         },
     }
     # Named like the other launch artifacts: the run-directory sweep reclaims it by
