@@ -413,7 +413,7 @@ def run(spec_path: str, session_id: str, servers: list[dict[str, Any]], cwd: str
             (begun, late, server.send("tools/call", {"name": spec["tool"], "arguments": arguments}))
         )
     rows = []
-    for begun, late, waiter in sent:
+    for number, (begun, late, waiter) in enumerate(sent):
         remaining = max(0.0, begun + CALL_LIMIT_SECS - time.perf_counter())
         try:
             arrived, answer = waiter.get(timeout=remaining)  # flake-ok: bounds a real answer
@@ -432,6 +432,9 @@ def run(spec_path: str, session_id: str, servers: list[dict[str, Any]], cwd: str
                 "late_ms": late,
                 "keyword_only": keyword_only(answer),
                 **recall_words_only(answer),
+                # Throwaway probe: what each question got, to compare the two arms.
+                "query": asks[number] if asks else None,
+                "answer": json.dumps((answer or {}).get("result"), sort_keys=True)[:20000],
             }
         )
     temp = out.with_suffix(".tmp")

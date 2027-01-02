@@ -556,6 +556,7 @@ def _measure(client, slots, tool, args, levels, work, report, gateway) -> None:
         "p50_ms": round(statistics.median(first_ms)),
         "max_ms": round(max(first_ms)),
         "failures": sum(not row["ok"] for row in first),
+        "call_rows": first,  # throwaway probe
     }
     asked = max(levels)  # questions this tool's calls have asked so far
     if tool == "memory_recall" and args.index_mode == "on":
@@ -592,6 +593,7 @@ def _measure(client, slots, tool, args, levels, work, report, gateway) -> None:
                 "reasons": sorted({row["reason"] for row in rows if row["reason"]})[:3],
                 "late_ms_max": round(max(row.get("late_ms", 0.0) for row in rows)),
                 "load1": round(os.getloadavg()[0], 1),
+                "call_rows": rows,  # throwaway probe
             }
             if tool == "local_knowledge_search":
                 # Only this tool says when it answered from keywords alone.
