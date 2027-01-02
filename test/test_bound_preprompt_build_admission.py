@@ -15,21 +15,23 @@ inputs is consumed:
 
 * ``acquire_embed_admission`` acquires the same per-loop semaphore with a deadline and
   raises ``EmbedAdmissionTimeout`` instead of waiting forever (Part A);
-* ``_turn_build_prompt`` takes that slot first, so a timeout has consumed nothing to
-  restore and leaves no abandoned build thread, and surfaces the gateway's existing
-  retryable ``memory_unavailable`` error card instead of hanging (Part B).
+* ``_turn_build_prompt`` takes that slot first, with one acquire, so a Stop has consumed
+  nothing to restore and leaves no abandoned build thread. Past the notice time the
+  turn says in the chat that it is waiting for memory and keeps its place in the
+  pool's queue until a slot frees, then runs once; a busy pool does not end it (Part B).
 """
 
 from __future__ import annotations
 
 import asyncio
+import logging
 import threading
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from chat_test_helpers import _make_state, drain_background_tasks
 
-from kiro_crew import executors
+from kiro_crew import embed_admission_wait, executors
 from kiro_crew.context import ContextBuilder
 from kiro_crew.dashboard import chat_runner
 from kiro_crew.executors import (
@@ -330,19 +332,25 @@ def _error_cards(slot) -> list[dict]:
     return [m for m in slot.messages if m.get("role") == "error"]
 
 
+def _waiting_notes(slot) -> list[dict]:
+    return [m for m in slot.messages if "Waiting for memory" in str(m.get("content") or "")]
+
+
+def _tiny_admission_deadline(monkeypatch) -> None:
+    """Make a saturated pool pass the turn's admission deadline at once."""
+    monkeypatch.setattr(chat_runner, "_BUILD_ADMISSION_TIMEOUT_SECS", 0.05)
+
+
 @pytest.mark.asyncio
-async def test_turn_surfaces_memory_unavailable_and_consumes_nothing_on_admission_timeout(
-    tmp_path, monkeypatch
-):
-    """A saturated pool makes the turn show the retryable card and keep every one-shot.
+async def test_turn_waits_for_a_slot_and_runs_once_when_the_pool_was_full(tmp_path, monkeypatch):
+    """A saturated pool makes the turn wait in its place, never drop, and run once.
 
     With the admission deadline tiny and every slot held, the build cannot be
-    admitted, so ``_turn_build_prompt`` raises ``_MemoryUnavailable`` before any
-    one-shot input is consumed. The turn ends on the existing ``memory_unavailable``
-    error card -- not a hang -- and the pending context, the subagent-failure
-    notices and the replay-suppression flag are all left untouched for the retry.
+    admitted in time. The turn says in the chat that it is waiting for memory,
+    shows no error card and consumes no one-shot input while it waits. When a slot
+    frees, the same turn builds exactly once and drains each one-shot once.
     """
-    monkeypatch.setattr(chat_runner, "_BUILD_ADMISSION_TIMEOUT_SECS", 0.05)
+    _tiny_admission_deadline(monkeypatch)
     state = _turn_state(tmp_path, monkeypatch)
     slot = state.get_or_create_slot(SLOT_NAME)
     # One-shot inputs that the build would otherwise consume.
@@ -352,22 +360,132 @@ async def test_turn_surfaces_memory_unavailable_and_consumes_nothing_on_admissio
     loop = asyncio.get_running_loop()
     admission = executors._memory_admission(loop)
     held = [await _acquire(admission) for _ in range(_MAX_EMBED_WORKERS)]
+    turn = asyncio.create_task(_run_turn(state, slot))
     try:
-        await _run_turn(state, slot)
+        # Past the deadline the turn is still alive, waiting, with a note and no card.
+        await async_wait_until(lambda: bool(_waiting_notes(slot)))
+        # Parked on the pool's semaphore, past its deadline: waiting, not ended.
+        await until_parked(admission)
+        assert not turn.done(), "a saturated pool must not end the turn"
+        assert _error_cards(slot) == []
+        state.context_builder.build_message.assert_not_called()
+        assert slot._pending_context == [{"content": "background note", "source": "panel"}]
+        assert slot._pending_subagent_failures == ["[subagent X timed out]"]
+        state.sessions.consume_replay_suppression.assert_not_called()
+
+        # One slot frees: the waiting turn runs, once.
+        held.pop().release()
+        await asyncio.wait_for(turn, 30)
     finally:
         for h in held:
             h.release()
+        if not turn.done():
+            turn.cancel()
 
-    # A visible, retryable error card -- never a hang, never the build.
-    cards = _error_cards(slot)
-    assert cards, "a saturated pool must surface an error card, not hang"
-    assert any((c.get("meta") or {}).get("code") == "memory_unavailable" for c in cards), cards
+    assert _error_cards(slot) == []
+    assert len(_waiting_notes(slot)) == 1
+    state.context_builder.build_message.assert_called_once()
+    assert slot._pending_context == []
+    assert slot._pending_subagent_failures == []
+
+
+@pytest.mark.asyncio
+async def test_stop_ends_a_turn_that_waits_for_memory_and_frees_no_slot(tmp_path, monkeypatch):
+    """Cancelling a turn that waits for memory ends it and takes no slot from the pool."""
+    _tiny_admission_deadline(monkeypatch)
+    state = _turn_state(tmp_path, monkeypatch)
+    slot = state.get_or_create_slot(SLOT_NAME)
+    loop = asyncio.get_running_loop()
+    admission = executors._memory_admission(loop)
+    held = [await _acquire(admission) for _ in range(_MAX_EMBED_WORKERS)]
+    turn = asyncio.create_task(_run_turn(state, slot))
+    try:
+        await async_wait_until(lambda: bool(_waiting_notes(slot)))
+        turn.cancel()
+        # The runner settles a stopped turn itself or lets the cancel through.
+        await asyncio.wait_for(asyncio.gather(turn, return_exceptions=True), 30)
+    finally:
+        for h in held:
+            h.release()
+    assert admission._value == _MAX_EMBED_WORKERS  # noqa: SLF001
     state.context_builder.build_message.assert_not_called()
 
-    # Nothing was consumed: the retry sees each one-shot exactly once.
-    assert slot._pending_context == [{"content": "background note", "source": "panel"}]
-    assert slot._pending_subagent_failures == ["[subagent X timed out]"]
-    state.sessions.consume_replay_suppression.assert_not_called()
+
+@pytest.mark.asyncio
+async def test_a_turn_past_the_notice_keeps_its_place_in_the_pool_queue(tmp_path, monkeypatch):
+    """The turn waits with one acquire, so a caller that queued behind it is served after it.
+
+    A second acquire after a first one timed out would join the back of the semaphore's
+    queue, behind every caller that arrived while the turn waited.
+    """
+    monkeypatch.setattr(chat_runner, "_BUILD_ADMISSION_TIMEOUT_SECS", 1.0)  # flake-ok: notice time
+    state = _turn_state(tmp_path, monkeypatch)
+    slot = state.get_or_create_slot(SLOT_NAME)
+    order: list[str] = []
+
+    def _build(*args, **kwargs):
+        order.append("turn")
+        return ("task", None)
+
+    state.context_builder.build_message.side_effect = _build
+    admission = executors._memory_admission(asyncio.get_running_loop())
+    held = [await _acquire(admission) for _ in range(_MAX_EMBED_WORKERS)]
+
+    async def _later_caller() -> None:
+        await admission.acquire()
+        order.append("later")
+
+    turn = asyncio.create_task(_run_turn(state, slot))
+    later: asyncio.Task[None] | None = None
+    try:
+        await until_parked(admission)
+        later = asyncio.create_task(_later_caller())
+        await until_parked(admission, count=2)
+        assert _waiting_notes(slot) == [], "the later caller must queue before the notice"
+        await async_wait_until(lambda: bool(_waiting_notes(slot)))
+        held.pop().release()
+        await async_wait_until(lambda: bool(order))
+        assert order[0] == "turn", f"the slot went to {order[0]!r}, queued after the turn"
+    finally:
+        for h in held:
+            h.release()
+        await finished(asyncio.gather(turn, return_exceptions=True), "the waiting turn")
+        if later is not None:
+            await await_until(later, what="the later caller")
+            admission.release()
+
+
+@pytest.mark.asyncio
+async def test_a_turn_past_the_notice_logs_that_it_still_waits(tmp_path, monkeypatch, caplog):
+    """The wait logs a repeated WARNING that it still waits, never that it gave up."""
+    caplog.set_level(logging.WARNING, logger="kiro_crew.executors")
+    _tiny_admission_deadline(monkeypatch)
+    monkeypatch.setattr(
+        embed_admission_wait, "STILL_WAITING_LOG_SECS", 0.05  # flake-ok: repeat interval under test
+    )
+    state = _turn_state(tmp_path, monkeypatch)
+    slot = state.get_or_create_slot(SLOT_NAME)
+    admission = executors._memory_admission(asyncio.get_running_loop())
+    held = [await _acquire(admission) for _ in range(_MAX_EMBED_WORKERS)]
+
+    def _lines(text: str) -> list[str]:
+        return [r.getMessage() for r in caplog.records if text in r.getMessage()]
+
+    turn = asyncio.create_task(_run_turn(state, slot))
+    try:
+        await async_wait_until(lambda: bool(_waiting_notes(slot)))
+        assert _lines("gave up") == [], "the turn goes on, so no line may say it gave up"
+        await async_wait_until(lambda: len(_lines("still waiting")) >= 2)
+        assert all(f"of {_MAX_EMBED_WORKERS} slots in use" in m for m in _lines("still waiting"))
+        held.pop().release()
+        await await_until(turn, what="the waiting turn")
+    finally:
+        for h in held:
+            h.release()
+        if not turn.done():
+            turn.cancel()
+    assert _lines("gave up") == []
+    assert len(_waiting_notes(slot)) == 1
 
 
 @pytest.mark.asyncio

@@ -1722,28 +1722,30 @@ class _AdmissionSlot:
             self._sem.give_back(self._token)
 
 
-async def acquire_embed_admission(timeout: float) -> _AdmissionSlot:
-    """Reserve one memory embed-pool slot within *timeout* seconds, else raise.
+async def acquire_embed_admission(
+    timeout: float | None,
+    *,
+    notice_after: float | None = None,
+    on_notice: Callable[[], None] | None = None,
+) -> _AdmissionSlot:
+    """Reserve one memory embed-pool slot within *timeout* seconds, else raise
+    :class:`EmbedAdmissionTimeout`. ``None`` waits until one frees, with one acquire:
+    past *notice_after* seconds it calls *on_notice* once and logs that it still waits.
 
-    The bound a caller that cannot afford the pool's unbounded wait uses. It
-    acquires the same per-loop semaphore :func:`run_in_embed_pool` waits on and
-    returns an :class:`_AdmissionSlot` the caller passes as
-    ``run_in_embed_pool(..., _admission_held=slot)`` so the build takes no SECOND
-    slot. The slot is released ONCE -- by the build future's done-callback when
-    the build was submitted (its worker thread can outlive a cancelled caller, so
-    the slot must track the thread), otherwise by the caller on a cleanup path
-    where no build was submitted, gated on ``not slot.handed_off`` so it never
-    frees a slot a running build thread still holds. A saturated pool that never
-    frees a slot raises :class:`EmbedAdmissionTimeout` rather than hanging -- and
-    because this returns before the caller consumes any one-shot input, a timeout
-    leaves nothing to restore. ``release`` is synchronous, so a caller can settle
-    the slot from a suspension-free cleanup path.
+    It takes the per-loop semaphore :func:`run_in_embed_pool` waits on and returns an
+    :class:`_AdmissionSlot` to pass as ``run_in_embed_pool(..., _admission_held=slot)``,
+    so the build takes no SECOND slot. The slot is released ONCE: by the build future's
+    done-callback once submitted (its worker thread can outlive a cancelled caller), else
+    by the caller's cleanup, gated on ``not slot.handed_off``; ``release`` is synchronous.
+    It returns before any one-shot input is consumed, so a timeout leaves nothing to restore.
     """
     from kiro_crew.embed_admission_wait import acquire  # lazy: MCP listing budget
 
     sem = _memory_admission(asyncio.get_running_loop())
     try:
-        token = await acquire(sem, "a reserved prompt build", timeout)
+        token = await acquire(
+            sem, "a reserved prompt build", timeout, notice_after=notice_after, on_notice=on_notice
+        )
     except asyncio.TimeoutError as exc:
         raise EmbedAdmissionTimeout(_ADMISSION_BUSY) from exc
     return _AdmissionSlot(sem, token)
