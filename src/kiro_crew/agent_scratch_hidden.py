@@ -14,6 +14,7 @@ user's own processes, and :data:`UNLISTED` then stands for the one it may leave 
 from __future__ import annotations
 
 import os
+import sys
 import time
 from collections.abc import Iterable
 from pathlib import Path
@@ -32,9 +33,11 @@ _CAP_SYS_PTRACE = 1 << 19
 #: process's start before :func:`possible_user` would order the two wrongly. A day
 #: covers a hardware clock kept in local time.
 _CLOCK_SLACK_SECONDS = 24 * 3600.0
-#: The same between an owner record and a boot: shorter, so that a machine switched off
-#: overnight still tells yesterday's trees from today's.
+#: How much older than pid 1 an owner record from an earlier boot is at least. Shorter, so
+#: that a machine switched off overnight still tells yesterday's trees from today's.
 _BOOT_SLACK_SECONDS = 3600.0
+#: The extended attribute of an owner record that says which boot it was written in.
+_BOOT_ATTRIBUTE = "user.kirocrew.boot"
 
 
 def leaves_ours_out(proc_root: Path) -> bool:
@@ -87,22 +90,15 @@ def possible_user(hidden: Iterable[tuple[int, float | None]], tree: Path) -> int
     """The oldest of *hidden* that can have been started in *tree*, or None.
 
     One that started before *tree* was created, like an ``ssh-agent`` from login,
-    was not. None was when the owner record, which each start in *tree* writes, is older
-    than pid 1: nothing outlives a reboot. A date that cannot be read rules nothing out.
+    was not. None was when the owner record, which each start in *tree* writes, is from
+    another boot (:func:`_from_an_earlier_boot`): nothing outlives a reboot. A date that
+    cannot be read rules nothing out.
 
     shortcut: a process older than *tree* that moved into it by itself is not
     named; upgrade if the kernel ever lets this user read where it is.
     """
-    global _booted
-    booted = started_at(1, Path("/proc"))  # None, when it cannot be read now, rules out nothing
-    if booted is not None:
-        _booted = booted = min(booted, booted if _booted is None else _booted)
-    try:
-        recorded = os.lstat(tree / OWNER_FILENAME).st_mtime
-        if booted is not None and recorded + _BOOT_SLACK_SECONDS < booted:
-            return None
-    except OSError:
-        pass  # no record to date: only the process's own start can rule it out
+    if _from_an_earlier_boot(tree / OWNER_FILENAME):
+        return None
     try:
         created = platform_compat.birth_time(os.lstat(tree), path=str(tree))
     except OSError:
@@ -111,6 +107,41 @@ def possible_user(hidden: Iterable[tuple[int, float | None]], tree: Path) -> int
         if created is None or started is None or started + _CLOCK_SLACK_SECONDS >= created:
             return pid
     return None
+
+
+def note_boot(record: Path) -> None:
+    """Note on the owner record *record*, just written, which boot this is.
+
+    An attribute, since a reader of the record takes each word in it for a pid. It goes
+    with the file, so no later record keeps it. Best effort: a record without one is
+    from an unknown boot.
+    """
+    if sys.platform == "linux" and (boot := platform_compat.process_incarnation_id(1)):
+        try:
+            os.setxattr(record, _BOOT_ATTRIBUTE, boot.encode(), follow_symlinks=False)
+        except OSError:
+            pass  # a filesystem that stores none
+
+
+def _from_an_earlier_boot(record: Path) -> bool:
+    """Whether the processes of when *record* was written are all gone.
+
+    They are when it notes another boot, or another pid 1 as in a container that was
+    started again, and is over an hour older than this pid 1. The note rules out a clock
+    that was set forward since; the age, a container that runs beside this one and wrote
+    it lately. What cannot be read, as on a record from before :func:`note_boot`, says no.
+    """
+    if sys.platform != "linux":
+        return False
+    boot, booted = platform_compat.process_incarnation_id(1), started_at(1, Path("/proc"))
+    if boot is None or booted is None:
+        return False
+    try:
+        noted = os.getxattr(record, _BOOT_ATTRIBUTE, follow_symlinks=False)
+        written = os.lstat(record).st_mtime
+    except OSError:
+        return False
+    return noted != boot.encode() and written + _BOOT_SLACK_SECONDS < booted
 
 
 def still_hidden(pid: int, started: str | None) -> bool:
@@ -174,9 +205,15 @@ def is_orphan(pid: int, adopting: tuple[frozenset[int], frozenset[int]], proc_ro
     orphans. Any other parent is alive and answers for it: an ``sshd`` connection, a
     running agent, a shell with ``sudo`` in it. One that works in a tree is its user.
 
-    The init of another pid namespace adopts too. A process above this one only may: it
-    did when the two are in different sessions, since a runtime leads a session of its
-    own, while a shell shares its session with what it runs.
+    The init of another pid namespace adopts too. A process above this one only may, and
+    so may one named in :func:`_is_named_adopter`: it did when the two are in different
+    sessions, since a runtime leads a session of its own, while a shell shares its session
+    with what it runs. Any other parent did when the process is in a session that neither
+    of them leads or shares: a process is born in its parent's, and can only leave it for
+    one of its own.
+
+    shortcut: a process that leads its own session under any other live parent is taken as
+    started by it; upgrade if ``/proc`` ever shows which processes are subreapers.
     """
     known, above = adopting
     if pid in above:
@@ -186,13 +223,18 @@ def is_orphan(pid: int, adopting: tuple[frozenset[int], frozenset[int]], proc_ro
         stat = platform_compat.read_proc_stat(pid, proc_root=proc_root)
         if stat is None or not stat.ppid or stat.ppid in known or stat.ppid in seen:
             return True
-        pid = stat.ppid
+        child, pid = pid, stat.ppid
         seen.add(pid)
         parent = platform_compat.read_proc_stat(pid, proc_root=proc_root)
         if parent is None or _is_namespace_init(pid, proc_root):
             return True
+        apart = parent.session != stat.session
         if pid in above:
-            return parent.session != stat.session
+            return apart
+        if apart and _is_named_adopter(pid, proc_root):
+            return True
+        if apart and None not in (parent.session, stat.session) and stat.session != child:
+            return True
         if not (
             refuses_reads(str(proc_root / str(pid)), pid, proc_root) and is_ours(pid, proc_root)
         ):
@@ -208,6 +250,17 @@ def _is_namespace_init(pid: int, proc_root: Path) -> bool:
     return any(line.startswith(b"NSpid:") and line.split()[-1] == b"1" for line in lines)
 
 
+def _is_named_adopter(pid: int, proc_root: Path) -> bool:
+    """Whether *pid* is ``tini``, or the relay that WSL runs each session under.
+
+    Both may have asked to adopt orphans, and ``/proc`` does not show who did."""
+    try:
+        comm = (proc_root / str(pid) / "comm").read_bytes().strip()
+    except OSError:
+        return False
+    return comm == b"tini" or comm.startswith(b"Relay(")
+
+
 def started_at(pid: int, proc_root: Path) -> float | None:
     """When *pid* started, on the wall clock, or None when that cannot be read."""
     stat = platform_compat.read_proc_stat(pid, proc_root=proc_root)
@@ -215,8 +268,3 @@ def started_at(pid: int, proc_root: Path) -> float | None:
         return None
     age = platform_compat.process_age_secs(stat.start_ticks)
     return None if age is None else time.time() - age
-
-
-#: The earliest boot time read since this process's first sweep, which imports this. A
-#: paused virtual machine, or a clock set forward, makes a later reading too late.
-_booted = started_at(1, Path("/proc"))

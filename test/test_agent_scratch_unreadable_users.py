@@ -358,6 +358,7 @@ _HIDDEN = {300, 200}  # this user's, and refusing to be read
 _ROOTS = {210}  # refusing too, but another user's: the sshd of one login
 _ABOVE = 220  # a shell this process was started from
 _CONTAINER_INIT = 260
+_NAMED = {270: b"tini\n", 280: b"Relay(64)\n"}
 
 
 @pytest.mark.parametrize(
@@ -375,6 +376,12 @@ _CONTAINER_INIT = 260
         pytest.param({300: 200, 200: 230, 230: 1}, 300, False, id="behind-sudo-in-a-shell"),
         pytest.param({300: 260, 260: 1}, 260, True, id="in-the-session-of-a-containers-init"),
         pytest.param({220: 1}, 220, False, id="above-the-gateway-itself"),
+        pytest.param({300: 230, 230: 1}, 290, True, id="from-a-session-its-parent-is-not-in"),
+        pytest.param({300: 200, 200: 230, 230: 1}, 290, True, id="the-same-and-a-hidden-parent"),
+        pytest.param({300: 210, 210: 1}, 210, False, id="sshd-session-in-its-parents-session"),
+        pytest.param({300: 270, 270: 1}, 300, True, id="handed-to-tini"),
+        pytest.param({300: 270, 270: 1}, 270, False, id="started-by-tini"),
+        pytest.param({300: 280, 280: 1}, 300, True, id="handed-to-the-relay-of-wsl"),
     ],
 )
 def test_only_a_hidden_process_that_lost_its_parent_is_an_orphan(
@@ -384,6 +391,7 @@ def test_only_a_hidden_process_that_lost_its_parent_is_an_orphan(
         own = session if pid == 300 else pid
         (tmp_path / str(pid)).mkdir()
         (tmp_path / str(pid) / "stat").write_bytes(b"%d (x) S %d 1 %d" % (pid, parent, own))
+        (tmp_path / str(pid) / "comm").write_bytes(_NAMED.get(pid, b"x\n"))
         inside = 1 if pid == _CONTAINER_INIT else pid
         (tmp_path / str(pid) / "status").write_bytes(b"NSpid:\t%d\t%d\n" % (pid, inside))
     monkeypatch.setattr(probe, "refuses_reads", lambda entry, pid, root: pid in _HIDDEN | _ROOTS)
@@ -398,47 +406,53 @@ def test_the_sweeping_process_adopts_no_orphans() -> None:
     assert os.getpid() not in known | above
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="only Linux notes the boot")
 @pytest.mark.parametrize(
-    ("recorded", "holds"),
-    [(-7200, False), (-1800, True), (60, True)],
-    ids=["before-the-boot", "within-a-clock-step", "since-the-boot"],
+    ("noted", "now", "recorded", "holds"),
+    [
+        pytest.param("90:boot-a", "90:boot-a", -7200, True, id="same-boot-and-a-stepped-clock"),
+        pytest.param("90:boot-a", "91:boot-b", -7200, False, id="rebooted"),
+        pytest.param("90:boot-a", "90:boot-b", -7200, False, id="rebooted-with-the-same-ticks"),
+        pytest.param("90:boot-a", "5000:boot-a", -7200, False, id="container-started-again"),
+        pytest.param("90:boot-a", "5000:boot-a", -600, True, id="a-container-beside-this-one"),
+        pytest.param(None, "90:boot-a", -7200, True, id="record-with-no-boot"),
+        pytest.param("90:boot-a", None, -7200, True, id="boot-unknown-now"),
+    ],
 )
-def test_a_tree_from_before_the_boot_is_held_by_nothing(
-    scratch_root: Path, monkeypatch, recorded: int, holds: bool
+def test_only_a_tree_from_an_earlier_boot_is_held_by_nothing(
+    scratch_root: Path,
+    monkeypatch,
+    noted: str | None,
+    now: str | None,
+    recorded: int,
+    holds: bool,
 ) -> None:
-    booted = time.time() - 50_000
-    monkeypatch.setattr(probe, "_booted", booted, raising=False)
-    monkeypatch.setattr(probe, "started_at", lambda pid, root: booted, raising=False)
+    boot, booted = {1: noted}, time.time() - 50_000
+    monkeypatch.setattr(probe, "started_at", lambda pid, root: booted)
+    monkeypatch.setattr(sc.platform_compat, "process_incarnation_id", boot.get)
     tree = sc.allocate_scratch("dashboard-chat-89")
+    if noted and "user.kirocrew.boot" not in os.listxattr(tree / sc.OWNER_FILENAME):
+        pytest.skip("this filesystem stores no user attributes")
     os.utime(tree / sc.OWNER_FILENAME, (booted + recorded, booted + recorded))
+    boot[1] = now
     assert _possible_user([(4242, None)], tree) == (4242 if holds else None)
+    assert sc.adopt_owner(tree, os.getpid()) == "recorded"
+    assert _possible_user([(4242, None)], tree) == 4242, "a start in it makes it this boot's"
 
 
-@pytest.mark.parametrize("moves", [(36_000,), (-36_000,), (-36_000, 0)])
-def test_a_boot_time_that_moves_lets_go_of_no_tree(
-    scratch_root: Path, monkeypatch, moves: tuple[int, ...]
-) -> None:
-    """A tree recorded a minute after the boot, and a boot time that reads otherwise later: a
-    paused virtual machine or a clock set forward, a clock set back, and both in turn."""
-    booted = time.time() - 50_000
-    monkeypatch.setattr(probe, "_booted", booted, raising=False)
-    tree = sc.allocate_scratch("dashboard-chat-89")
-    recorded = booted + 60 + min(0, *moves)  # on the clock that was set back, if one was
-    os.utime(tree / sc.OWNER_FILENAME, (recorded, recorded))
-    for moved in moves:
-        monkeypatch.setattr(
-            probe, "started_at", lambda pid, root, at=booted + moved: at, raising=False
-        )
-        assert _possible_user([(4242, None)], tree) == 4242
-
-
-def test_a_boot_time_that_cannot_be_read_now_lets_go_of_no_tree(
+@pytest.mark.skipif(sys.platform != "linux", reason="only Linux notes the boot")
+def test_a_clock_set_forward_before_a_gateway_restart_lets_go_of_no_tree(
     scratch_root: Path, monkeypatch
 ) -> None:
-    monkeypatch.setattr(probe, "_booted", time.time(), raising=False)
-    monkeypatch.setattr(probe, "started_at", lambda pid, root: None, raising=False)
     tree = sc.allocate_scratch("dashboard-chat-89")
-    os.utime(tree / sc.OWNER_FILENAME, (1_000_000, 1_000_000))
+    booted = probe.started_at(1, Path("/proc"))
+    if booted is None:
+        pytest.skip("this host does not say when pid 1 started")
+    os.utime(tree / sc.OWNER_FILENAME, (booted + 60, booted + 60))  # soon after the boot
+    # The restart: nothing in memory says when the boot was before the step.
+    monkeypatch.setattr(probe, "_booted", None, raising=False)
+    stepped = time.time() + 2 * 3600
+    monkeypatch.setattr(probe, "time", types.SimpleNamespace(time=lambda: stepped))
     assert _possible_user([(4242, None)], tree) == 4242
 
 
