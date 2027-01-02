@@ -387,6 +387,40 @@ class TestCodeFingerprint:
         assert got is not None and "+" in got, "a dirty tree still fingerprints"
         assert _ran(marker) == ""
 
+    def test_the_line_ending_read_runs_no_program_the_users_config_names(
+        self, tmp_path, monkeypatch
+    ):
+        from kiro_crew import code_fingerprint
+
+        marker, prog = _marker_programs(tmp_path)
+        repo = _repo(tmp_path / "r")
+        home = tmp_path / "home"
+        hooks = home / "hooks"
+        hooks.mkdir(parents=True)
+        for name in _HOOKS:
+            hook = hooks / name
+            hook.write_text(f'#!/bin/sh\nexec "{prog.as_posix()}" hook-{name} </dev/null\n')
+            hook.chmod(0o755)
+        for key, value in (
+            ("core.fsmonitor", shlex.quote(prog.as_posix())),
+            ("core.pager", shlex.quote(prog.as_posix())),
+            ("core.hooksPath", hooks.as_posix()),
+            ("diff.external", shlex.quote(prog.as_posix())),
+            ("core.autocrlf", "true"),
+        ):
+            _g(repo, "config", "--file", str(home / ".gitconfig"), key, value)
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("USERPROFILE", str(home))
+        for name in ("XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"):
+            monkeypatch.delenv(name, raising=False)
+        (repo / "a.txt").write_text("dirty\n")
+        _prove_planted_vector_fires(repo, marker, "diff", "HEAD")
+
+        assert code_fingerprint._autocrlf_pin("git", repo) == ["-c", "core.autocrlf=true"]
+        got = code_fingerprint._git_fingerprint(repo)
+        assert got is not None and "+" in got
+        assert _ran(marker) == ""
+
     def test_repo_named_filter_falls_back_without_running_it(self, tmp_path):
         from kiro_crew import code_fingerprint
 

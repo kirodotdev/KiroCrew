@@ -55,6 +55,9 @@ _PACKAGE_ROOT = Path(__file__).resolve().parent
 #: turning a startup probe into a scan.
 _MAX_FILES_WALKED = 20_000
 
+#: The variables that say which global and system config files git reads.
+_USER_CONFIG_VARS = ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM")
+
 
 def hardened_git_env(**pins: str) -> dict[str, str]:
     """An environment in which git executes no program anyone could plant.
@@ -91,6 +94,43 @@ def hardened_git_env(**pins: str) -> dict[str, str]:
     env.update(git_neutralizer_env())
     env.update(pins)
     return env
+
+
+def _autocrlf_pin(git: str, root: Path) -> list[str]:
+    """``-c core.autocrlf=...`` carrying the value the user's own git reads for *root*.
+
+    :func:`hardened_git_env` switches global and system config off, and with them
+    the ``core.autocrlf=true`` Git for Windows sets there, so a CRLF checkout the
+    user sees as clean would diff as changed once its stat data moved. This one
+    read follows the user's own config-file variables and keeps every exec-key
+    pin; ``config --get`` runs no program, and only ``true`` or ``input`` is
+    passed back.
+    """
+    env = hardened_git_env(GIT_NO_LAZY_FETCH="1")
+    for name in _USER_CONFIG_VARS:
+        env.pop(name, None)
+        if name in os.environ:
+            env[name] = os.environ[name]
+    found = subprocess.run(
+        [
+            git,
+            "-C",
+            str(root),
+            "-c",
+            "core.pager=cat",
+            "config",
+            "--type=bool-or-str",
+            "--get",
+            "core.autocrlf",
+        ],
+        capture_output=True,
+        timeout=5,
+        check=False,
+        env=env,
+        **UTF8_TEXT,
+    )
+    value = found.stdout.strip().lower()
+    return ["-c", f"core.autocrlf={value}"] if value in ("true", "input") else []
 
 
 def _git_fingerprint(root: Path) -> str | None:
@@ -139,6 +179,7 @@ def _git_fingerprint(root: Path) -> str | None:
                 str(root),
                 "-c",
                 "core.pager=cat",
+                *_autocrlf_pin(git, root),
                 "diff",
                 "--no-ext-diff",
                 "--no-textconv",

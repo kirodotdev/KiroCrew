@@ -405,6 +405,11 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # it, and it runs once per process (lru_cache) to name the code revision the
         # MCP gateway daemon and its owner compare.
         "code_fingerprint.py::_git_fingerprint",
+        # Fixed `git -C <package root> config --get core.autocrlf` argv (shell=False)
+        # with the pinned git, run only for the entry above. It reads one key from the
+        # user's config, keeps the exec-key pins and runs no program; only `true` or
+        # `input` is read back.
+        "code_fingerprint.py::_autocrlf_pin",
         # Fixed `git log -1 --format=%ct` argv (shell=False), run against the same
         # `code_fingerprint._PACKAGE_ROOT` the entry above uses, and derived from
         # `__file__` rather than from any request. No agent-influenced input reaches

@@ -216,7 +216,8 @@ class TestCodeFingerprint:
         """A shim on PATH or a diff driver in config must not execute.
 
         The binary comes from `trusted_git_bin` (fixed system directories, never
-        PATH); global and system config are disabled; inherited `GIT_*`
+        PATH); global and system config are disabled, except for the one
+        `core.autocrlf` read, which keeps every other guard; inherited `GIT_*`
         variables are dropped; the diff refuses external drivers and textconv.
         """
         seen: list[tuple[list[str], dict[str, str]]] = []
@@ -235,17 +236,27 @@ class TestCodeFingerprint:
         monkeypatch.setattr(cf, "trusted_git_bin", lambda: "/usr/bin/git")
         monkeypatch.setattr(cf.subprocess, "run", fake_run)
         monkeypatch.setenv("GIT_EXTERNAL_DIFF", "/tmp/evil")
+        for name in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM"):
+            monkeypatch.delenv(name, raising=False)
         monkeypatch.setenv("GIT_CONFIG_PARAMETERS", "'diff.external=/tmp/evil'")
         # The repo-driver preflight has its own real-repo tests; here it is clean.
         monkeypatch.setattr(
             "kiro_crew.platform.update_governance.repo_exec_driver_reason", lambda *_a, **_k: ""
         )
         assert cf._git_fingerprint(tmp_path) == "abc"
-        assert len(seen) == 2
+        assert len(seen) == 3
+        # One call reads global and system config: the line-ending setting, by name.
+        probes = [argv for argv, _ in seen if "config" in argv]
+        assert [argv[5:] for argv in probes] == [
+            ["config", "--type=bool-or-str", "--get", "core.autocrlf"]
+        ]
         for argv, env in seen:
             assert argv[0] == "/usr/bin/git"
-            assert env["GIT_CONFIG_GLOBAL"] == os.devnull
-            assert env["GIT_CONFIG_NOSYSTEM"] == "1"
+            if argv in probes:
+                assert "GIT_CONFIG_GLOBAL" not in env and "GIT_CONFIG_NOSYSTEM" not in env
+            else:
+                assert env["GIT_CONFIG_GLOBAL"] == os.devnull
+                assert env["GIT_CONFIG_NOSYSTEM"] == "1"
             # Beside those, only the shared exec-key pins (GIT_CONFIG_COUNT/KEY_n/VALUE_n)
             # and the lazy-fetch switch.
             assert env["GIT_NO_LAZY_FETCH"] == "1"
@@ -268,7 +279,7 @@ class TestCodeFingerprint:
             }
             assert pins["diff.external"] == "" and pins["core.fsmonitor"] == "false"
             assert "core.pager=cat" in argv
-        diff_argv = seen[1][0]
+        diff_argv = seen[-1][0]
         assert "--no-ext-diff" in diff_argv and "--no-textconv" in diff_argv
 
     def test_a_repo_named_driver_is_refused_before_git_reads_any_object(
