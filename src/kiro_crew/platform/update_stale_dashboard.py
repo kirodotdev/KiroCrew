@@ -44,4 +44,50 @@ def has_tracked_changes(proj: str, env: dict[str, str]) -> bool:
     return clean is None
 
 
-__all__ = ["dashboard_is_stale", "has_tracked_changes"]
+_UNTRACKED = ("ls-files", "-z", "--others", "--exclude-per-directory=.gitignore", "--", "website")
+
+#: Read whatever git ignores: the build publishes from ``public/`` and ``src/``, runs
+#: ``scripts/`` and reads these env files.
+_IGNORED_TOO = (
+    "ls-files",
+    "-z",
+    "--others",
+    "--",
+    "website/public",
+    "website/src",
+    "website/scripts",
+    "website/.env",
+    "website/.env.local",
+)
+
+#: What shows a person the files :func:`untracked_build_inputs` names.
+UNTRACKED_INPUTS_COMMANDS = tuple(
+    " ".join(("git", *(word for word in listing if word != "-z")))
+    for listing in (_UNTRACKED, _IGNORED_TOO)
+)
+
+
+def untracked_build_inputs(proj: str, env: dict[str, str]) -> list[str] | None:
+    """Files the dashboard build could use that git does not track; ``None`` if unreadable.
+
+    The build runs in the checkout: Vite takes ``vite.config.js`` before the tracked
+    ``vite.config.ts``. A file git ignores counts where the build publishes or reads it
+    all the same (``_IGNORED_TOO``). Only the checkout's own ``.gitignore`` files count
+    as ignoring, so a line in ``.git/info/exclude`` or in the user's ignore file hides
+    nothing from this answer.
+    """
+    names: set[str] = set()
+    for listing in (_UNTRACKED, _IGNORED_TOO):
+        listed = _git_probe(proj, *listing, env=env)
+        if listed is None:
+            return None
+        names.update(name for name in listed.split("\0") if name)
+    return sorted(names)
+
+
+__all__ = [
+    "UNTRACKED_INPUTS_COMMANDS",
+    "dashboard_is_stale",
+    "has_tracked_changes",
+    "untracked_build_inputs",
+]

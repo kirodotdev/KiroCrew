@@ -1,4 +1,6 @@
 node_modules
+# The tree a killed `npm ci` leaves aside (src/kiro_crew/node_modules_txn.py).
+node_modules.kirocrew-sync-backup
 dist
 # A build's scratch and swapped-aside trees (scripts/publish-dist.mjs).
 .dist*.next-*
