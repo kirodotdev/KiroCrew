@@ -6,8 +6,8 @@ is ready shares the CPU with all of them: on four CPUs their first word comes tw
 later. So this round asks no further server while a person waits for a first word, and goes
 on where it was once that word is out. A chat just made counts as a message on its way, also
 one the page makes by itself: with no message behind it, it holds the round for
-:data:`NEW_CHAT_SECS`. A start with neither holds nothing, nor does one with a hook that
-needs the answers (``acp.fabric_kas_hook_coverage.a_hook_reads_tool_lists``).
+:data:`NEW_CHAT_SECS`. A start with neither holds nothing, nor does one whose chats need the
+answers (:func:`chats_need_the_answers`).
 
 What ends the wait:
 
@@ -74,10 +74,8 @@ class _Round:
         self.over: asyncio.Future[Any] = asyncio.ensure_future(self._may_be_held())
 
     async def _may_be_held(self) -> None:
-        """Lasts as long as a server may be held: not at all where a hook needs the answers."""
-        from kiro_crew.acp.fabric_kas_hook_coverage import a_hook_reads_tool_lists
-
-        if not await asyncio.to_thread(a_hook_reads_tool_lists):
+        """Lasts as long as a server may be held: not at all where a chat needs the answers."""
+        if not await asyncio.to_thread(chats_need_the_answers):
             await shutdown_event.wait()
 
     def left(self) -> float:
@@ -102,6 +100,19 @@ class _Round:
             if process_shutdown_requested(self._sessions):
                 return False
         return True
+
+
+def chats_need_the_answers() -> bool:
+    """Whether a chat begun before the round is over can lack something for its life. BLOCKING.
+
+    On Kiro Agent a hook on one tool can do that. Another harness may mount a server by what
+    its last check since this start said (``acp.mcp_relay_launch``), so with one in any role the
+    start waits as it does with the switch off.
+    """
+    from kiro_crew.acp.fabric_kas_hook_coverage import a_hook_reads_tool_lists
+    from kiro_crew.agent_sdk.kas_bundle import kas_selected_for_every_role
+
+    return not kas_selected_for_every_role() or a_hook_reads_tool_lists()
 
 
 async def person_goes_first(

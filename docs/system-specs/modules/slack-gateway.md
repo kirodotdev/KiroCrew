@@ -125,14 +125,21 @@ round), at a stop or a restart, which asks no server it still held, and `HELD_MA
 it, and the background session and the warm pool start once the share pass is applied
 (`sessions_may_start`). The healthy-boot marker waits for the whole round, the hold included.
 
-A start with a PreToolUse hook on one MCP tool holds nothing, and Slack connects behind the
-round. Until that tool's server has listed it, such a hook asks on the whole server, or on
-every tool when it gives the tool's bare name, and a chat keeps the rules it began with. In a
-dashboard chat the owner's grants still answer that ask ([security](security.md),
-"Batch-guard grant"); a channel chat begun too early would show a card for each call.
-`acp/fabric_kas_hook_coverage.a_hook_reads_tool_lists` decides it over the hooks of the Hooks
-page, of the user's hook files and of every agent file. It does not see a hook on a server no
-start has heard from, nor one in a project folder's own `.kiro/hooks`: a channel chat that
+A start holds nothing, and Slack connects behind the round, where a chat begun too early could
+lack something for its life (`chats_need_the_answers`):
+
+- A configured role runs on a harness other than Kiro Agent
+  (`kas_bundle.kas_selected_for_every_role`). Such a harness may mount a server by what its last
+  check since this start said (`acp/mcp_relay_launch.py`): on Antigravity one broken server that
+  no check has found ends every turn of the chat. A harness picked for one chat is not seen.
+- A PreToolUse hook is on one MCP tool. Until that tool's server has listed it, such a hook asks
+  on the whole server, or on every tool when it gives the tool's bare name, and a chat keeps the
+  rules it began with. In a dashboard chat the owner's grants still answer that ask
+  ([security](security.md), "Batch-guard grant"); a channel chat would show a card for each call.
+
+`acp/fabric_kas_hook_coverage.a_hook_reads_tool_lists` decides the last one over the hooks of the
+Hooks page, of the user's hook files and of every agent file. It does not see a hook on a server
+no start has heard from, nor one in a project folder's own `.kiro/hooks`: a channel chat that
 works in such a folder can still begin too early. The grants a hook holds back and the tools a
 chat keeps loaded need no wait: until a server has answered, they come from its stored names
 (`known_tool_names`).

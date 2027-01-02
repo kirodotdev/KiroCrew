@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 from collections.abc import Iterator
 from types import SimpleNamespace
 
@@ -16,7 +17,8 @@ from runtime_fabric_fakes import Clock
 
 import kiro_crew
 from kiro_crew import cpu_lane, mcp_discovery, mcp_tool_names_store
-from kiro_crew.acp import fabric_kas_hook_coverage
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_ANTIGRAVITY
+from kiro_crew.config.loader import config_path
 from kiro_crew.dashboard import cautious_boot_fabric as fabric
 from kiro_crew.dashboard import server
 from kiro_crew.dashboard.handlers import mcp as mcp_mod
@@ -198,7 +200,7 @@ async def test_every_server_is_asked_at_once_when_nobody_waits(start: _Start, mo
 @pytest.mark.asyncio
 async def test_a_held_round_reads_the_stored_names_once(start: _Start, monkeypatch) -> None:
     # The hooks are read beside the round, once a start, and read the store for themselves.
-    monkeypatch.setattr(fabric_kas_hook_coverage, "a_hook_reads_tool_lists", lambda: False)
+    monkeypatch.setattr(fabric, "chats_need_the_answers", lambda: False)
     reads: list[str] = []
     load = mcp_tool_names_store._load
     with _person_waits():
@@ -287,15 +289,25 @@ async def test_a_window_change_is_waited_for_only_so_long() -> None:
         assert not cpu_lane._background_gate()._waiters
 
 
-@pytest.mark.asyncio
-async def test_a_start_with_a_hook_that_needs_the_answers_holds_nothing(
-    start: _Start, monkeypatch
-) -> None:
+def _a_hook_on_one_tool(monkeypatch: pytest.MonkeyPatch) -> None:
     store = ScriptHookStore()
     monkeypatch.setattr(kiro_crew.hooks, "_global_script_hook_store", store)
     store.create(
         {"name": "guard", "event": "PreToolUse", "matcher": "@alpha/a_tool", "command": "true"}
     )
+
+
+def _another_harness(_monkeypatch: pytest.MonkeyPatch) -> None:
+    roles = {"agent": {"member_acp_backend": ACP_BACKEND_ANTIGRAVITY}}
+    config_path().write_text(json.dumps(roles), encoding="utf-8")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("why", [_a_hook_on_one_tool, _another_harness])
+async def test_a_start_whose_chats_need_the_answers_holds_nothing(
+    start: _Start, monkeypatch, why
+) -> None:
+    why(monkeypatch)
     with _person_waits():
         start.run("alpha", "beta")
         await start.over()

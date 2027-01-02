@@ -1,14 +1,15 @@
 """The gateway's start goes on to Slack and its sessions beside the MCP handshake.
 
 With the fabric on, a person's first word can hold that round, and the page's own task
-runs it (``cautious_boot_fabric``). A start with a hook that needs the round's answers goes
-behind it. ``run`` is real here; its services are doubles.
+runs it (``cautious_boot_fabric``). A start whose chats need the round's answers goes behind
+it. ``run`` is real here; its services are doubles.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 from collections.abc import AsyncIterator
 from unittest.mock import AsyncMock, patch
 
@@ -17,6 +18,8 @@ from slack_gateway_helpers import _mock_sessions
 from test_ready_before_every_chat import _booting, _make_state, _run_doubles, _RunEnded
 
 import kiro_crew
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_ANTIGRAVITY
+from kiro_crew.config.loader import config_path
 from kiro_crew.hooks import ScriptHookStore
 from kiro_crew.mcp_gateway.live_manager import release_boot_apply_hold
 from kiro_crew.mcp_tool_names_store import record_tool_names
@@ -122,10 +125,7 @@ async def test_a_start_that_asks_for_the_round_itself_waits_for_it(
         await async_wait_until(lambda: gateway.sessions.start_pool.await_count == 1)
 
 
-@pytest.mark.asyncio
-async def test_slack_waits_for_the_round_where_a_hook_needs_its_answers(
-    gateway: _Gateway, runtime_fabric_on: None, monkeypatch
-) -> None:
+def _a_hook_on_one_tool(monkeypatch: pytest.MonkeyPatch) -> None:
     """A thread begun before the hook's server answered would ask for all of its tools."""
     record_tool_names("docs", ["search", "lookup"])
     store = ScriptHookStore()
@@ -133,6 +133,20 @@ async def test_slack_waits_for_the_round_where_a_hook_needs_its_answers(
     store.create(
         {"name": "guard", "event": "PreToolUse", "matcher": "@docs/search", "command": "true"}
     )
+
+
+def _another_harness(_monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Bot's thread on it mounts each server by what the last check since this start said."""
+    roles = {"agent": {"member_acp_backend": ACP_BACKEND_ANTIGRAVITY}}
+    config_path().write_text(json.dumps(roles), encoding="utf-8")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("why", [_a_hook_on_one_tool, _another_harness])
+async def test_slack_waits_for_the_round_where_a_chat_needs_its_answers(
+    gateway: _Gateway, runtime_fabric_on: None, monkeypatch, why
+) -> None:
+    why(monkeypatch)
     async with gateway.started():
         await async_wait_until(lambda: gateway.slack.is_set() or gateway.asked.is_set())
         assert gateway.asked.is_set() and not gateway.slack.is_set()

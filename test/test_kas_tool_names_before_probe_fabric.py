@@ -6,7 +6,8 @@ of them as it starts holds for its life, so with the fabric on two of those read
 the list each server's last probe gave: the grants Crew's gate answers for a hook, and the
 tools the engine keeps loaded. The agent's file tools can write that list, so no name in it
 narrows what a hook holds or grants what the owner did not. A start with a hook that holds
-back less once the servers answered waits for them.
+back less once the servers answered waits for them, and so does one with a harness that mounts
+a server by its last check.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ import asyncio
 import itertools
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from test_kas_hook_reach import _answered, _hooked, _judge, _mcp_request
@@ -22,14 +24,16 @@ from test_kas_user_hook_files import _point_hooks_dir, _write_user_hook
 
 from kiro_crew import agent_discovery
 from kiro_crew import hooks as hooks_mod
-from kiro_crew import mcp_tool_names_store
+from kiro_crew import mcp_discovery_probe_state, mcp_discovery_sse, mcp_tool_names_store
 from kiro_crew.acp import kas_permissions, kas_secret_storage, runtime_spawn_launch
 from kiro_crew.acp.batch_guard import _auto_approved
 from kiro_crew.acp.fabric_kas_hook_coverage import a_hook_reads_tool_lists
 from kiro_crew.acp.harness._common import MANDATORY_MCPS_ENV
 from kiro_crew.acp.kas_hook_coverage import hook_held_grants, withhold_hook_gated_auto_approval
+from kiro_crew.acp.mcp_relay_launch import relay_elements
 from kiro_crew.acp.runtime import AcpRuntime
 from kiro_crew.acp.types import ACP_BACKEND_KAS
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_ANTIGRAVITY, ACP_BACKEND_CODEX
 from kiro_crew.agent_sdk.tool_search import ToolSearchSettings
 from kiro_crew.hooks import TOOL_ALLOW, TOOL_AUTO_APPROVE, ScriptHookStore
 
@@ -169,6 +173,26 @@ def test_an_agents_own_server_stays_loaded_before_it_has_answered(names, monkeyp
     capabilities = asyncio.run(runtime_spawn_launch._handshake_client_capabilities(runtime))
     loaded = capabilities["_meta"]["kiro"]["settings"]["toolSearch"]["neverDefer"]
     assert {"srv::one", "srv::two"} <= set(loaded)
+
+
+@pytest.mark.parametrize(
+    "backend, by_check",
+    [(ACP_BACKEND_KAS, False), (ACP_BACKEND_ANTIGRAVITY, True), (ACP_BACKEND_CODEX, True)],
+)
+def test_some_harnesses_mount_a_server_by_its_last_check_and_kiro_agent_does_not(
+    monkeypatch, backend, by_check
+):
+    """One broken server ends every turn on Antigravity unless a check has found it, and Codex
+    reaches no server of the older transport that no check has found."""
+    servers = [
+        {"name": "git", "command": "/srv/git", "args": [], "env": []},
+        {"name": "docs", "url": "https://docs.example/mcp", "headers": []},
+    ]
+    before = relay_elements(servers, backend=backend)
+    failed = SimpleNamespace(status="error")
+    monkeypatch.setattr(mcp_discovery_probe_state, "probe_metadata", lambda _name: failed)
+    monkeypatch.setattr(mcp_discovery_sse, "speaks_only_sse", lambda _url: True)
+    assert (relay_elements(servers, backend=backend) != before) is by_check
 
 
 class _Hooks:

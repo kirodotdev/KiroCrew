@@ -1611,10 +1611,10 @@ async def run(self: GatewayOrchestrator) -> None:
         if runtime_fabric_on() and self.dashboard_state and not self._no_dashboard:
             # Nothing below waits for the round the page's own task runs: a person's first
             # word can hold it (``cautious_boot_fabric``), and the servers a session starts
-            # with come from the share pass. Only a hook that needs its answers does.
-            from kiro_crew.acp.fabric_kas_hook_coverage import a_hook_reads_tool_lists
+            # with come from the share pass. Only a start whose chats need its answers does.
+            from kiro_crew.dashboard.cautious_boot_fabric import chats_need_the_answers
 
-            if not await asyncio.to_thread(a_hook_reads_tool_lists):
+            if not await asyncio.to_thread(chats_need_the_answers):
                 return
         # self._cfg is the config this boot already loaded: re-reading it here
         # would pay a deepcopy plus a full nested-dataclass rebuild for one scalar.
