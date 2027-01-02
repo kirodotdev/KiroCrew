@@ -63,7 +63,7 @@ def _person_regrant() -> dict[str, Any]:
 async def test_a_request_held_at_listen_gets_its_re_grant_behind_a_slow_claim_replay(
     monkeypatch, clock
 ):
-    await start_front(_daemon, regrant_pending=True)
+    await start_front(_daemon, str(_SOCKET), regrant_pending=True)
     # Each built claim carries its runtime's start token; replay drops one without it.
     claims = OrderedDict(
         (

@@ -524,9 +524,9 @@ async def test_a_caller_does_not_wait_for_another_program(engine, monkeypatch, s
     await finished(call(_SID), "the caller")
     await finished(call(_SID), "one that joins it now")
 
-    assert sum(sleeps.slept) < 0.05
+    ending = _ending()  # still trying: its fourth wait lasts until ``go``
+    assert not ending.done()
     assert list(_entries()) == [_SID]  # an exit at this moment leaves it to the sweep
-    ending = _ending()
     sleeps.go.set()
     assert await finished(ending, "the ending") is False
     assert 5.0 < sum(sleeps.slept) < 10.0

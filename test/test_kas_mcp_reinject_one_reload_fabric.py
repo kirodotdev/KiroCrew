@@ -10,6 +10,7 @@ real; the wire answers as the engine does.
 from __future__ import annotations
 
 import asyncio
+import sys
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -118,6 +119,7 @@ async def test_a_load_sent_again_while_the_close_runs_is_not_parked_either(tmp_p
     ]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the refusal stands on Windows")
 @pytest.mark.asyncio
 async def test_a_load_sent_again_over_loopback_parks(tmp_path, monkeypatch):
     """The organization's sandbox rule refused Kiro Crew's own servers once the first load had
