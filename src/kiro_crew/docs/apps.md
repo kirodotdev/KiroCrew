@@ -49,8 +49,11 @@ opens from Search Everywhere and at `/apps`.
   no skills, no crons and no backend process.
 - **Disable** reverses all of that. Its data directory is kept.
 - **Uninstall** applies to apps you installed; a shipped app cannot be uninstalled,
-  only disabled. Uninstalling keeps the app's data by default. Pass `--purge-data` on
-  the CLI to delete that too — which is not reversible.
+  only disabled. Uninstalling keeps the app's data by default, in place in the app's
+  `data` folder. When it cannot keep it there (the app folder or its `data` folder is a
+  link, or an interrupted install, update or uninstall left a copy of the data beside
+  it), the uninstall stops before it changes anything and says what to move. Pass
+  `--purge-data` on the CLI to delete the data too — which is not reversible.
 - **Pin** and **Unpin**, in a Library tile's ⋯ menu, control whether an enabled app
   shows in the sidebar; the tile's caption says which. They do not disable anything.
 
