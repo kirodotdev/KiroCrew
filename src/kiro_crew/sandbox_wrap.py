@@ -1071,6 +1071,9 @@ def wrap_argv(
     refuse_unless_spawn_roots_answer(str(sandbox_seals.config_dir()))
     _warn_aliased_strict_leaves()
 
+    # Call-time import, so the facade's census of this module's names is unchanged.
+    from kiro_crew.apps.credential_masks import read_once_per_spawn
+
     # macOS sandbox mutual exclusion: kiro-cli >= 2.13's internal sandbox cannot
     # initialize nested inside Kiro Crew's seatbelt (kernel EPERM even under an
     # allow-all outer profile), so exactly one layer can own isolation. When
@@ -1105,24 +1108,25 @@ def wrap_argv(
             # macOS keeps the outer seatbelt. Windows falls through to its
             # no-backend policy and fail-closes unless explicitly opted in.
             if sys.platform == "darwin":
-                built = sandbox_exec_argv(
-                    argv,
-                    sandbox_level,
-                    strip_python_env=strip_python_env,
-                    forward_ssh_auth_sock=forward_ssh_auth_sock,
-                    extra_hidden_dirs=extra_hidden_dirs,
-                    extra_hidden_dir_ids=extra_hidden_dir_ids,
-                    extra_visible_dirs=extra_visible_dirs,
-                    extra_private_dirs=extra_private_dirs,
-                    extra_private_dir_ids=extra_private_dir_ids,
-                    extra_readonly_windows=extra_readonly_windows,
-                    extra_writable_dirs=extra_writable_dirs,
-                    extra_expose_files=extra_expose_files,
-                    project_folder=project_folder,
-                )
-                if applied_tier_out is not None:
-                    applied_tier_out.append(sandbox_level)
-                return built
+                with read_once_per_spawn():
+                    built = sandbox_exec_argv(
+                        argv,
+                        sandbox_level,
+                        strip_python_env=strip_python_env,
+                        forward_ssh_auth_sock=forward_ssh_auth_sock,
+                        extra_hidden_dirs=extra_hidden_dirs,
+                        extra_hidden_dir_ids=extra_hidden_dir_ids,
+                        extra_visible_dirs=extra_visible_dirs,
+                        extra_private_dirs=extra_private_dirs,
+                        extra_private_dir_ids=extra_private_dir_ids,
+                        extra_readonly_windows=extra_readonly_windows,
+                        extra_writable_dirs=extra_writable_dirs,
+                        extra_expose_files=extra_expose_files,
+                        project_folder=project_folder,
+                    )
+                    if applied_tier_out is not None:
+                        applied_tier_out.append(sandbox_level)
+                    return built
         else:
             delegated = _delegate_to_kiro_internal_sandbox(
                 argv,
@@ -1137,16 +1141,17 @@ def wrap_argv(
             if sys.platform == "darwin":
                 # Preserve macOS's audit-failure fallback: once delegation is
                 # refused, Kiro Crew's own seatbelt remains the safe owner.
-                built = sandbox_exec_argv(
-                    argv,
-                    sandbox_level,
-                    strip_python_env=strip_python_env,
-                    forward_ssh_auth_sock=forward_ssh_auth_sock,
-                    project_folder=project_folder,
-                )
-                if applied_tier_out is not None:
-                    applied_tier_out.append(sandbox_level)
-                return built
+                with read_once_per_spawn():
+                    built = sandbox_exec_argv(
+                        argv,
+                        sandbox_level,
+                        strip_python_env=strip_python_env,
+                        forward_ssh_auth_sock=forward_ssh_auth_sock,
+                        project_folder=project_folder,
+                    )
+                    if applied_tier_out is not None:
+                        applied_tier_out.append(sandbox_level)
+                    return built
 
     backend = detect_backend(config_mode=mode)
 
@@ -1165,10 +1170,7 @@ def wrap_argv(
 
     if backend == "namespace":
         # Every pre-spawn pass and the plan judge one reading of the apps' declarations,
-        # taken afresh for this spawn. Call-time import, so the facade's census of this
-        # module's names is unchanged.
-        from kiro_crew.apps.credential_masks import read_once_per_spawn
-
+        # taken afresh for this spawn.
         with read_once_per_spawn():
             if (
                 extra_hidden_dirs
@@ -1214,43 +1216,44 @@ def wrap_argv(
             applied_tier_out.append(sandbox_level)
         return wrapped, cleanup
     if backend == "sandbox-exec":
-        if (
-            extra_hidden_dirs
-            or extra_hidden_dir_ids
-            or extra_visible_dirs
-            or extra_private_dirs
-            or extra_readonly_windows
-            or extra_writable_dirs
-            or extra_expose_files
-            or project_folder
-        ):
+        with read_once_per_spawn():
+            if (
+                extra_hidden_dirs
+                or extra_hidden_dir_ids
+                or extra_visible_dirs
+                or extra_private_dirs
+                or extra_readonly_windows
+                or extra_writable_dirs
+                or extra_expose_files
+                or project_folder
+            ):
+                built = sandbox_exec_argv(
+                    argv,
+                    sandbox_level,
+                    strip_python_env=strip_python_env,
+                    forward_ssh_auth_sock=forward_ssh_auth_sock,
+                    extra_hidden_dirs=extra_hidden_dirs,
+                    extra_hidden_dir_ids=extra_hidden_dir_ids,
+                    extra_visible_dirs=extra_visible_dirs,
+                    extra_private_dirs=extra_private_dirs,
+                    extra_private_dir_ids=extra_private_dir_ids,
+                    extra_readonly_windows=extra_readonly_windows,
+                    extra_writable_dirs=extra_writable_dirs,
+                    extra_expose_files=extra_expose_files,
+                    project_folder=project_folder,
+                )
+                if applied_tier_out is not None:
+                    applied_tier_out.append(sandbox_level)
+                return built
             built = sandbox_exec_argv(
                 argv,
                 sandbox_level,
                 strip_python_env=strip_python_env,
                 forward_ssh_auth_sock=forward_ssh_auth_sock,
-                extra_hidden_dirs=extra_hidden_dirs,
-                extra_hidden_dir_ids=extra_hidden_dir_ids,
-                extra_visible_dirs=extra_visible_dirs,
-                extra_private_dirs=extra_private_dirs,
-                extra_private_dir_ids=extra_private_dir_ids,
-                extra_readonly_windows=extra_readonly_windows,
-                extra_writable_dirs=extra_writable_dirs,
-                extra_expose_files=extra_expose_files,
-                project_folder=project_folder,
             )
             if applied_tier_out is not None:
                 applied_tier_out.append(sandbox_level)
             return built
-        built = sandbox_exec_argv(
-            argv,
-            sandbox_level,
-            strip_python_env=strip_python_env,
-            forward_ssh_auth_sock=forward_ssh_auth_sock,
-        )
-        if applied_tier_out is not None:
-            applied_tier_out.append(sandbox_level)
-        return built
 
     if backend == "none":
         # Reaching here while the kernel says this process IS sandboxed means the

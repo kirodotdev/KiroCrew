@@ -1,7 +1,7 @@
 """One sandboxed spawn reads the apps' declarations once, and plans exactly as before.
 
-A namespace spawn asks for the declared credential masks and read-only directories from
-several pre-spawn passes and from the plan. ``wrap_argv`` opens
+A namespace or ``sandbox-exec`` spawn asks for the declared credential masks and read-only
+directories from several pre-spawn passes and from the plan. ``wrap_argv`` opens
 :func:`kiro_crew.apps.credential_masks.read_once_per_spawn` around the spawn, so every
 ask after the first gets the same reading and the next spawn reads the host again. A
 reading that a failed read was part of is not kept, so the next ask reads again.
@@ -27,7 +27,7 @@ from kiro_crew import sandbox, sandbox_plan, sandbox_workspace
 from kiro_crew.apps import builtin_adoption_pins, credential_masks
 
 pytestmark = pytest.mark.skipif(
-    sys.platform != "linux", reason="the namespace launcher is Linux-only"
+    sys.platform == "win32", reason="Windows has no namespace or Seatbelt launcher"
 )
 
 
@@ -95,6 +95,88 @@ def test_one_namespace_spawn_lists_each_declaration_once(home, monkeypatch):
     assert script is not None and script in argv
     os.unlink(script)
     assert counts == {"credentialMasks": 1, "agentReadOnlyDirs": 1}
+
+
+def _seatbelt_spawn_counts(monkeypatch, **kwargs) -> dict[str, int]:
+    counts = _count_listings(monkeypatch)
+    argv, profile = sandbox.wrap_argv(["/bin/true"], mode="standard", **kwargs)
+    try:
+        assert profile is not None and profile in argv
+        assert "sandbox-exec" in [os.path.basename(arg) for arg in argv]
+    finally:
+        if profile is not None:
+            os.unlink(profile)
+    return counts
+
+
+@pytest.mark.parametrize("with_windows", [False, True])
+def test_one_sandbox_exec_spawn_lists_each_declaration_once(
+    home, tmp_path, monkeypatch, with_windows
+):
+    monkeypatch.delenv("KIROCREW_SANDBOX_ACTIVE", raising=False)
+    detected: list[str] = []
+    monkeypatch.setattr(
+        sandbox,
+        "detect_backend",
+        lambda *_args, **_kwargs: detected.append("sandbox-exec") or "sandbox-exec",
+    )
+    kwargs: dict[str, tuple[str, ...]] = {}
+    if with_windows:
+        hidden = tmp_path / "hidden"
+        hidden.mkdir()
+        kwargs = {"extra_hidden_dirs": (str(hidden),)}
+
+    counts = _seatbelt_spawn_counts(monkeypatch, **kwargs)
+
+    assert counts == {"credentialMasks": 1, "agentReadOnlyDirs": 1}
+    assert detected
+
+
+def test_the_next_seatbelt_spawn_lists_the_declarations_again(home, monkeypatch):
+    monkeypatch.delenv("KIROCREW_SANDBOX_ACTIVE", raising=False)
+    monkeypatch.setattr(sandbox, "detect_backend", lambda *_args, **_kwargs: "sandbox-exec")
+    counts = _count_listings(monkeypatch)
+
+    for spawns in (1, 2):
+        argv, profile = sandbox.wrap_argv(["/bin/true"], mode="standard")
+        try:
+            assert profile is not None and profile in argv
+            assert "sandbox-exec" in [os.path.basename(arg) for arg in argv]
+        finally:
+            if profile is not None:
+                os.unlink(profile)
+        assert counts == {"credentialMasks": spawns, "agentReadOnlyDirs": spawns}
+
+
+@pytest.mark.parametrize("fallback", ["crew hides", "delegation refused"])
+def test_one_seatbelt_fallback_from_kiro_delegation_lists_each_declaration_once(
+    home, tmp_path, monkeypatch, fallback
+):
+    monkeypatch.delenv("KIROCREW_SANDBOX_ACTIVE", raising=False)
+    _profile_text(sandbox.sandbox_exec_argv(["/bin/true"], "standard"))
+    delegations: list[list[str]] = []
+
+    def refuse_delegation(argv, *_args, **_kwargs):
+        delegations.append(argv)
+        return None
+
+    def no_backend_detection(*_args, **_kwargs):
+        raise AssertionError("the fallback returned before backend detection")
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(sandbox, "kiro_internal_sandbox_enabled", lambda: True)
+    monkeypatch.setattr(sandbox, "_delegate_to_kiro_internal_sandbox", refuse_delegation)
+    monkeypatch.setattr(sandbox, "detect_backend", no_backend_detection)
+    kwargs: dict[str, object] = {"is_kiro_cli": True}
+    if fallback == "crew hides":
+        hidden = tmp_path / "hidden"
+        hidden.mkdir()
+        kwargs["extra_hidden_dirs"] = (str(hidden),)
+
+    counts = _seatbelt_spawn_counts(monkeypatch, **kwargs)
+
+    assert counts == {"credentialMasks": 1, "agentReadOnlyDirs": 1}
+    assert len(delegations) == (0 if fallback == "crew hides" else 1)
 
 
 def test_the_next_spawn_reads_the_manifests_again(home, monkeypatch):
@@ -253,6 +335,45 @@ def test_one_reading_per_spawn_plans_the_same_launcher(home, tmp_path, level, wi
     unscoped = _launcher_text(sandbox.namespace_argv(["/bin/true"], level, **kwargs))
     with credential_masks.read_once_per_spawn():
         scoped = _launcher_text(sandbox.namespace_argv(["/bin/true"], level, **kwargs))
+
+    assert "apps/alpha/data/token.json" in scoped
+    assert scoped == unscoped
+
+
+def _profile_text(wrapped: tuple[list[str], str | None]) -> str:
+    _argv, profile = wrapped
+    assert profile is not None
+    try:
+        return Path(profile).read_text(encoding="utf-8")
+    finally:
+        os.unlink(profile)
+
+
+@pytest.mark.parametrize(
+    ("level", "with_windows"),
+    [
+        ("standard", False),
+        ("strict", False),
+        ("cc", False),
+        ("standard", True),
+        ("strict", True),
+        ("cc", True),
+    ],
+)
+def test_one_reading_per_spawn_plans_the_same_seatbelt_profile(home, tmp_path, level, with_windows):
+    kwargs: dict[str, tuple[str, ...]] = {}
+    if with_windows:
+        hidden = tmp_path / "hidden"
+        hidden.mkdir()
+        kwargs = {
+            "extra_hidden_dirs": (str(hidden),),
+            "extra_visible_dirs": (str(home / "apps" / "beta" / "data" / "notes"),),
+        }
+    _profile_text(sandbox.sandbox_exec_argv(["/bin/true"], level, **kwargs))
+
+    unscoped = _profile_text(sandbox.sandbox_exec_argv(["/bin/true"], level, **kwargs))
+    with credential_masks.read_once_per_spawn():
+        scoped = _profile_text(sandbox.sandbox_exec_argv(["/bin/true"], level, **kwargs))
 
     assert "apps/alpha/data/token.json" in scoped
     assert scoped == unscoped
