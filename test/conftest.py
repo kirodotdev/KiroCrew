@@ -700,6 +700,7 @@ from conftest_resets_search import (  # noqa: E402,F401 -- bound for pytest and 
     _reset_sel_clean_text_memo,
 )
 from conftest_resets_sel_client import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_audit_end_watch,
     _forget_sel_route_clients,
 )
 from conftest_resets_session_control import _reset_session_control_replays  # noqa: E402,F401

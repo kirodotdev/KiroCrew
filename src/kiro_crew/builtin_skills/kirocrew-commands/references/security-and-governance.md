@@ -44,7 +44,7 @@ already-running app record -- restart it.
 | `kirocrew security events` | Show recent security event log entries (last 20) |
 | `kirocrew security events -n 50` | Show N entries |
 | `kirocrew security events --by-type` | Count and stored bytes per event type, most bytes first |
-| `kirocrew security verify` | Verify security event log HMAC integrity |
+| `kirocrew security verify` | Verify security event log HMAC integrity; `--accept-end` (the user's own terminal) clears the notice that the end of the log is missing |
 | `kirocrew security report --out FILE` | Write one owner-only evidence file of the security facts; changes no security setting |
 | `kirocrew grants` | Answer an app's grant request and manage its grants, from a terminal (the machine owner only) |
 | `kirocrew grants requests` | List the grant requests that wait for an answer (`--json` for JSON) |

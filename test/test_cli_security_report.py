@@ -14,7 +14,7 @@ from kiro_crew import cli_security_report, platform_compat
 from kiro_crew.platform import context as ctx_mod
 from kiro_crew.platform import governance_profiles, policy_distribution
 from kiro_crew.security import builtin_denied_rules
-from kiro_crew.sel import SelVerification
+from kiro_crew.sel import SecurityEventLog, SelVerification
 from kiro_crew.testing.links import make_dir_link
 
 _FACT_NAMES = {"policy", "retention", "audit_chain", "denied_rules", "app_trust"}
@@ -153,6 +153,25 @@ def test_the_audit_chain_state_follows_the_verification_result(
     assert (fact["state"], fact["valid"], fact["entries"]) == (state, valid, total)
     assert fact["history_verifiable"] is verifiable
     assert ("reason" in fact) is (not verifiable)
+
+
+@pytest.mark.parametrize("where", ["sandbox", "unreadable record"])
+def test_an_end_that_was_not_checked_never_reads_as_fine(tmp_path, monkeypatch, where):
+    """On screen and in the file."""
+    monkeypatch.setattr(SecurityEventLog, "_instance", None)
+    log = SecurityEventLog(base_dir=tmp_path, sync=True)
+    monkeypatch.setattr("kiro_crew.sel.sel", lambda: log)
+    if where == "sandbox":
+        monkeypatch.setenv("KIROCREW_SANDBOX_ACTIVE", "1")
+    else:
+        record = tmp_path / "crew-log" / "audit-end" / "end.json"
+        record.parent.mkdir(parents=True)
+        record.write_text("{")
+    report = cli_security_report.build_report()
+    fact = report["facts"]["audit_chain"]
+    assert (fact["state"], fact["history_verifiable"]) == ("unverifiable", False)
+    (line,) = [line for line in report["summary"] if line.startswith("audit chain")]
+    assert line.endswith(fact["reason"]) and "check" in fact["reason"]
 
 
 def test_a_rule_pinned_only_by_an_unused_profile_is_not_counted_as_on(tmp_path, monkeypatch):

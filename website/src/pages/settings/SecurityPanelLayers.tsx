@@ -170,12 +170,14 @@ function SelAuditRow({ feature }: { feature: SecurityFeature }) {
       />
     )
   }
-  if (!audit.recording_problem) return <FeatureRow feature={feature} />
+  const notices = [audit.recording_problem, audit.history_notice].filter(Boolean)
+  if (!notices.length) return <FeatureRow feature={feature} />
   return (
     <FeatureRow
       feature={feature}
-      mark={<NotRecordingBadge />}
-      notice={<RecordingProblemNotice problem={audit.recording_problem} />}
+      // A log that records has no state chip: the notice alone says what was seen.
+      mark={audit.recording_problem ? <NotRecordingBadge /> : null}
+      notice={notices.map(notice => <RecordingProblemNotice key={notice} problem={notice} />)}
     />
   )
 }

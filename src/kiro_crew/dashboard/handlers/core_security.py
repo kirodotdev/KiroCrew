@@ -192,7 +192,9 @@ async def api_security_posture(request: web.Request) -> web.Response:
 
     While the security log drops ordinary events (a signing key too short to sign with,
     a log this process cannot open, or one whose latest events were lost), the
-    ``audit_surfaces`` control also carries ``recording_problem``, the reason.
+    ``audit_surfaces`` control also carries ``recording_problem``, the reason. While the
+    last entry the gateway saw is gone from the log, or that cannot be checked, it
+    carries ``history_notice``.
     """
     denied = await require_owner_for_dashboard_caller(request, "security.posture")
     if denied is not None:
@@ -223,9 +225,14 @@ async def api_security_posture(request: web.Request) -> web.Response:
     except Exception:  # the snapshot meets the same error and marks the control unavailable
         logger.warning("Failed to read the security log's state", exc_info=True)
         problem = ""
+    from kiro_crew import audit_end  # not before the dashboard serves
+
+    notice = audit_end.notice()
     snapshot = await build_posture_snapshot_async()
     for control in snapshot["controls"]:
         # An unavailable control already says its state could not be read.
         if problem and control["key"] == "audit_surfaces" and not control["unavailable"]:
             control["recording_problem"] = problem
+        if notice and control["key"] == "audit_surfaces" and not control["unavailable"]:
+            control["history_notice"] = notice
     return web.json_response(snapshot)

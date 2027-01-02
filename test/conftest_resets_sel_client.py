@@ -1,4 +1,4 @@
-"""Per-test resets of process-global ``kiro_crew.apps.sel_client`` and ``sel_routes`` state.
+"""Per-test resets of process-global security-log state: the route clients and the end watch.
 
 Part of ``test/conftest.py``, which imports and re-binds these names so pytest registers
 each fixture as the suite conftest's own; see the import block there. Plain module,
@@ -58,3 +58,23 @@ def _forget_sel_route_clients():
     _settle_and_forget_sel_route_clients()
     yield
     _settle_and_forget_sel_route_clients()
+
+
+def _stop_audit_end_watch() -> None:
+    module = sys.modules.get("kiro_crew.audit_end")
+    if module is not None:
+        module.stop()
+        module._thread = None
+        module._failed = False
+
+
+@per_test_guard
+def _forget_audit_end_watch():
+    """Give every test no watch of the security log's end, and no failed look of another's.
+
+    ``kiro_crew.audit_end`` keeps one thread per process, which a gateway start begins. A test
+    that never imported the module pays one dict lookup.
+    """
+    _stop_audit_end_watch()
+    yield
+    _stop_audit_end_watch()
