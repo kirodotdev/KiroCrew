@@ -128,6 +128,58 @@ class TestInstallCommandHint:
             ssm.session_manager_plugin_install_command()
         )
 
+    @pytest.mark.skipif(
+        os.name == "nt" or shutil.which("bash", path=os.defpath) is None,
+        reason="runs the POSIX install line",
+    )
+    def test_macos_pkg_line_links_the_plugin_and_replaces_nothing(
+        self, fake_platform, monkeypatch, tmp_path
+    ) -> None:
+        """Pasted three times in one shell: a new install, an update, and over a stranger's file."""
+        # Looked up before fake_platform: it patches the shared `shutil.which`.
+        bash = shutil.which("bash", path=os.defpath)
+        fake_platform("Darwin", "arm64")
+        monkeypatch.setattr(ssm.github_runner, "strict_provider_bins", lambda: False)
+        root = tmp_path / "usr local"
+        packed = root / "sessionmanagerplugin" / "bin" / "session-manager-plugin"
+        line = ssm.session_manager_plugin_install_command().replace("/usr/local", '"$ROOT"')
+        script = f"""
+        curl() {{ :; }}; shasum() {{ cat > /dev/null; }}
+        sudo() {{
+            echo "$1"
+            [ "$1" = installer ] || {{ "${{1##*/}}" "${{@:2}}"; return; }}
+            mkdir -p "$ROOT/sessionmanagerplugin/bin"
+            touch "$ROOT/sessionmanagerplugin/bin/session-manager-plugin"
+        }}
+        plugin="$ROOT/bin/session-manager-plugin"
+        {line}; echo "$?"; readlink "$plugin"
+        {line}; echo "$?"; readlink "$plugin"
+        rm "$plugin"; echo mine > "$plugin"
+        {line} 2> /dev/null; echo "$?"; cat "$plugin"
+        """
+        root.mkdir()
+        ran = subprocess.run(
+            [bash, "-c", script],
+            cwd=tmp_path,
+            env={
+                **os.environ,
+                "PATH": os.defpath,
+                "ROOT": str(root),
+                "TMPDIR": str(tmp_path),
+            },
+            stdout=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            timeout=FALLBACK_TIMEOUT_SECS,
+            check=False,
+        )
+        new = ["installer", "/bin/mkdir", "/bin/ln", "0", str(packed)]
+        update = ["installer", "0", str(packed)]
+        assert ran.stdout.splitlines() == [*new, *update, "installer", "/bin/ln", "1", "mine"]
+
+        monkeypatch.setattr(ssm.github_runner, "strict_provider_bins", lambda: True)
+        assert "/bin/ln" not in ssm.session_manager_plugin_install_command()
+
     def test_debian_host_gets_a_deb_one_liner(self, fake_platform) -> None:
         fake_platform("Linux", "x86_64", available=("dpkg",))
         cmd = ssm.session_manager_plugin_install_command()
