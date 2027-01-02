@@ -384,13 +384,13 @@ def mcp_grant_pattern(entry: str) -> str | None:
 
 
 def mcp_runs_unasked(
-    spec: dict[str, Any], server: str, agent_id: str = ""
+    spec: dict[str, Any], server: str, agent_id: str = "", *, exceptions: bool = True
 ) -> tuple[Callable[[str], bool], bool, list[str]]:
     """Which tools of MCP *server* KAS runs under *spec* with no permission request: one by
     name, every one, and the names the rules write out. Imported lazily, as above."""
     from kiro_crew.acp.kas_auto_approve import mcp_runs_unasked as unasked
 
-    return unasked(spec, server, agent_id)
+    return unasked(spec, server, agent_id, exceptions=exceptions)
 
 
 def watch_agent_turns(provider: object, callback: Callable[[], None] | None) -> bool:

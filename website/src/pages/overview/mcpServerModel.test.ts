@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '../../api/apiError'
 import type { McpServer } from '../../types'
 import {
-  MCP_STATUS_KINDS, lastCheckedAt, mcpFix, mcpGroup, mcpReasonLine, mcpStatusKind, onlyInAgentConfig, pruneStagedScopes, pruneStagedTools, readingIsAged, takenName,
+  MCP_STATUS_KINDS, lastCheckedAt, listedNoTools, mcpFix, mcpGroup, mcpReasonLine, mcpStatusKind, onlyInAgentConfig, pruneStagedScopes, pruneStagedTools, readingIsAged, takenName,
   type McpFix, type McpStatusKind, type PendingChange,
 } from './mcpServerModel'
 
@@ -306,5 +306,20 @@ describe('pruneStagedTools', () => {
   it('returns the same draft when nothing in it is stale, so nothing re-renders or saves', () => {
     const draft: Draft = { notes: { read: false, write: true }, bare: { read: false } }
     expect(pruneStagedTools(servers, draft)).toBe(draft)
+  })
+})
+
+describe('a server whose check found no tools', () => {
+  it.each<[string, Partial<McpServer>, boolean]>([
+    ['a passed check', { tools: [], probedAt: minutesAgo(1) }, true],
+    ['a passed check that has aged', { tools: [], status: 'outdated', probedAt: minutesAgo(60) }, true],
+    ['tools', { probedAt: minutesAgo(1) }, false],
+    ['no check yet', { tools: [], status: 'unknown' }, false],
+    ['a status with no check behind it', { tools: [] }, false],
+    ['a failed check', { tools: [], status: 'error', error: 'timeout', probedAt: minutesAgo(1) }, false],
+    ['checks that stopped', { ...stopped, tools: [], probedAt: minutesAgo(1) }, false],
+    ['a start that was refused', { tools: [], status: 'outdated', error: 'not routed', probedAt: minutesAgo(1) }, false],
+  ])('is told from %s', (_what, over, expected) => {
+    expect(listedNoTools(local(over))).toBe(expected)
   })
 })

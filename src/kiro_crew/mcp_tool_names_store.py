@@ -36,7 +36,11 @@ STORE_VERSION = 1
 # not put an unbounded read or list into a spec rebuild.
 _STORE_MAX_BYTES = 1024 * 1024
 _MAX_SERVERS = 256
-_MAX_TOOLS = 512
+#: Far past any real server: a name over it asks until the server's first check, unless
+#: the page saved it as one that runs unasked.
+_MAX_TOOLS = 4096
+#: The names each server keeps before another one keeps more, where the file is full.
+SURE_TOOLS = 512
 _NAME_MAX_CHARS = 128
 
 _LOCK = threading.Lock()
@@ -130,6 +134,8 @@ def record_tool_names(server: str, tools: list[str], path: Path | None = None) -
         servers.pop(server, None)
         servers[server] = names
         kept = list(servers.items())[-_MAX_SERVERS:]
+        if len(json.dumps(dict(kept))) > _STORE_MAX_BYTES - 64:
+            kept = [(name, listed[:SURE_TOOLS]) for name, listed in kept]
         text = ""
         while kept:
             text = json.dumps({"version": STORE_VERSION, "servers": dict(kept)}) + "\n"

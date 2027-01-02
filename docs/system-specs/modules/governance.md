@@ -5445,7 +5445,9 @@ carve-out stay as code. It expects `CONTRACT_VERSION == 1` (pinned pre-launch).
   `remembered=True`) reads the tool names the server's last successful probe listed,
   kept in `mcp-tool-names.json` under the data home (`mcp_tool_names_store`, written
   for `_cache_probe` on a worker when it runs on an event loop, bounded on write and
-  on read, a damaged file read as empty), and asks the
+  on read to 4096 names a server and 1 MB, each server cut to 512 names before one is
+  dropped for room, a damaged file read as empty), with the tools
+  the page saved as the only ones that run unasked (`saved`), and asks the
   predicate about each name again. Without it the boot rebuild wrote the spec with no grant for
   the server, so every chat started before the probe asked for approval on each call
   to its other tools, on both backends, also on the first restart after the rule was

@@ -187,6 +187,12 @@ export function lastCheckedAt(s: Pick<McpServer, 'probedAt' | 'lastFailedAt'> | 
   return Math.max(s?.probedAt ?? 0, s?.lastFailedAt ?? 0)
 }
 
+/** The last check passed and the server listed no tools, which is not the same as no
+ *  check: its details still offer the rule for tools it gains later. */
+export function listedNoTools(s: McpServer): boolean {
+  return !!s.probedAt && !s.tools?.length && !s.probeFailing && !s.error && (s.status === 'ok' || s.status === 'outdated')
+}
+
 /** A last reading too old to stand by: the gateway keeps one for 30 minutes. A
  *  quarantined row and one the probe refused before any start are also
  *  `outdated`, but a new check is not what they wait for. */

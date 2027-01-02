@@ -12,6 +12,7 @@ import { fmtNumber } from '../../i18n/format'
 import { reportForError } from '../../utils/errorReport'
 import type { ConnectionServerRow } from './connectionsPageApi'
 import { McpToolOffInFile } from '../overview/McpDisabledWhere'
+import { listedNoTools } from '../overview/mcpServerModel'
 import { McpLaterTools, ToolAskLocked, revokeToolGrant, toolGrantErrorText, toolGrantRef, toolGrantState, toolGrantsKey, toolGrantsNote, useToolGrants } from '../overview/McpToolAlwaysAllow'
 
 type ToolChoice = 'always' | 'ask' | 'off'
@@ -24,7 +25,7 @@ export function ConnectionTools({ server }: { server: ConnectionServerRow }) {
   const [all, setAll] = useState(false)
   const { data: grants, error: grantsError } = useToolGrants(server.name)
   const tools = server.tools ?? []
-  if (tools.length === 0) return null
+  if (!tools.length && !listedNoTools(server)) return null
   // A teammate writes a tool grant as the owner does (no owner-only row covers it).
   const refusal = toolGrantsNote(grants)
   const shown = all ? tools : tools.slice(0, FIRST_TOOLS)
@@ -37,15 +38,15 @@ export function ConnectionTools({ server }: { server: ConnectionServerRow }) {
       {/* No hand-off: an unsaved setup draft on this page would be lost. */}
       {grantsError && <ErrorNotice variant="inline" className="mb-1.5" message={grantsError.message} report={reportForError(grantsError)} />}
       {/* No hand-off: an unsaved setup draft on this page would be lost. */}
-      <McpLaterTools server={server.name} locked={server.enabled === false} handOff={false} />
-      <div className="overflow-hidden rounded-lg border border-border">
+      <McpLaterTools server={server.name} noTools={!tools.length} locked={server.enabled === false} handOff={false} />
+      {tools.length > 0 && <div className="overflow-hidden rounded-lg border border-border">
         {shown.map(tool => <ToolRow key={tool} server={server} tool={tool} />)}
         {!all && tools.length > shown.length && (
           <Btn onClick={() => setAll(true)} className="w-full rounded-none border-0 border-t border-border bg-transparent px-3 py-2 text-[12px] text-accent">
             {t('pages.connectionsPage.show_all', { value: fmtNumber(tools.length) })}
           </Btn>
         )}
-      </div>
+      </div>}
     </section>
   )
 }

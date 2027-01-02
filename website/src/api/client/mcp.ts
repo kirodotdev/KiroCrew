@@ -16,7 +16,7 @@ import type { ClientTransport } from './transport'
  *  gains later asks first (null where this page does not decide it), the owner's own
  *  patterns that can approve one all the same and where they are written, and whether its
  *  saved tool choices are damaged. */
-export interface McpToolGrants { grants: { ref: string }[]; server?: string; refusal?: string; agentAllows?: string[]; askLocked?: string[]; askLockedBy?: string[]; askRefusal?: string; askLater?: boolean | null; laterAllowedBy?: string[]; laterAllowedIn?: string[]; choicesUnreadable?: boolean }
+export interface McpToolGrants { grants: { ref: string }[]; server?: string; refusal?: string; agentAllows?: string[]; askLocked?: string[]; askLockedBy?: string[]; askRefusal?: string; askLater?: boolean | null; laterAllowedBy?: string[]; laterAllowedIn?: string[]; laterAllowedBut?: Record<string, string[]>; choicesUnreadable?: boolean }
 
 /** One machine-readable ground for a sharing verdict.
  *

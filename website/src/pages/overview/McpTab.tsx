@@ -38,7 +38,7 @@ import McpSwitchAllMenu from './McpSwitchAllMenu'
 import { McpOtherToolGrants } from './McpToolAlwaysAllow'
 import McpUnreadableFilesNotice from './McpUnreadableFilesNotice'
 import {
-  DEFAULT_PRESENCE, MCP_CHANGE_NOTE_ID, MCP_GROUPS, canCheck, disabledInSharedConfig, effectivePresence, hasPendingScopeChange, mcpAuthState, packageLeft,
+  DEFAULT_PRESENCE, MCP_CHANGE_NOTE_ID, MCP_GROUPS, canCheck, disabledInSharedConfig, effectivePresence, hasPendingScopeChange, listedNoTools, mcpAuthState, packageLeft,
   mcpFix, mcpGroup, mcpReasonLine, mcpStatusKind, onlyInAgentConfig, pruneStagedScopes, pruneStagedTools, readingIsAged,
   type McpGroup, type McpStatusKind, type PendingChange, type ScopeKey,
 } from './mcpServerModel'
@@ -220,7 +220,7 @@ function McpTabBody({ added = [], onSaved, notApplied, onNotApplied, linkedServe
     // takes back an Always allow it was given.
     if (s.policyBlocked) return false
     const auth = mcpAuthState(s)
-    return auth !== 'sign_in_required' && !(auth === 'signed_in' && planFor(s).unsupported) && !!s.tools?.length
+    return auth !== 'sign_in_required' && !(auth === 'signed_in' && planFor(s).unsupported) && (!!s.tools?.length || listedNoTools(s))
   }
 
   // A connection has its own page with its own words, so its server is not listed
