@@ -712,7 +712,9 @@ async def test_with_the_switch_off_the_engine_starts_as_main_starts_it(
 ):
     monkeypatch.delitem(sys.modules, _MODULE)
     argv, prewarmed = await _plan(monkeypatch, tmp_path)
-    assert argv == prewarmed and not {"--require", "--no-memory-reducer"} & set(argv)
+    # main's own preload, which the prewarm does not need
+    assert argv[:1] + argv[3:] == prewarmed
+    assert not {"--require", "--no-memory-reducer"} & set(prewarmed)
     assert _MODULE not in sys.modules
 
 
@@ -723,9 +725,10 @@ async def test_with_the_switch_on_the_engine_and_its_prewarm_start_with_the_prel
     """And without V8's own collector of a quiet program, whose work the preload does."""
     preload = _write(kas_key_preload.preload_dir() / PRELOAD_NAME, "// of an earlier release\n")
     argv, prewarmed = await _plan(monkeypatch, tmp_path)
-    assert argv[:4] == [str(tmp_path / "node"), "--require", str(preload), "--no-memory-reducer"]
-    assert argv == prewarmed
-    assert argv.index(str(tmp_path / "acp-server.js")) > 3
+    ours = ["--require", str(preload), "--no-memory-reducer"]
+    assert prewarmed[:4] == [str(tmp_path / "node"), *ours]
+    assert argv[:1] + argv[3:] == prewarmed  # the two in between are main's own preload
+    assert prewarmed.index(str(tmp_path / "acp-server.js")) > 3
     assert preload.read_text(encoding="utf-8") == PRELOAD
 
 

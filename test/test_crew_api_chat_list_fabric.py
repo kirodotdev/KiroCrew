@@ -440,7 +440,10 @@ def test_off_each_read_makes_mains_list(home, judged, monkeypatch, ask) -> None:
     home.agent("writer.json", name="writer")
     for _ in range(3):
         assert ask() == {"scout", "writer"}
-    assert judged == ["scout", "writer"] * 3
+    assert judged == [
+        "scout",
+        "writer",
+    ]  # main keeps its answer while nothing it was made from changes
 
 
 # -- a burst over many chats -------------------------------------------------------------

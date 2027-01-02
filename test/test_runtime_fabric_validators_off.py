@@ -22,13 +22,13 @@ from kiro_crew.validation_parts import field_engine
 MAINS_ANSWERS: dict[tuple[str, str], str] = {
     ("MCP_CORE_SCHEMAS.spawn_run", "mcp_servers"): (
         "mcp_servers: unknown field for tool 'spawn_run'; accepted fields: task, tasks, "
-        "agent, agents, max_turns, cwd, isolate, model, reasoning_effort, backend, label, "
+        "shared_brief, agent, agents, max_turns, cwd, isolate, model, reasoning_effort, backend, label, "
         "task_kind, light, keep, silent, include_memory, include_lessons, include_project, "
         "crew, target_member"
     ),
     ("MCP_CORE_SCHEMAS.spawn_sub_agents", "mcp_servers"): (
         "mcp_servers: unknown field for tool 'spawn_sub_agents'; accepted fields: agents, "
-        "cwd, silent, include_memory, include_lessons, include_project"
+        "shared_brief, cwd, silent, include_memory, include_lessons, include_project"
     ),
     ("SPAWN_CONTINUE_SCHEMA", "mcp_servers"): (
         "mcp_servers: unknown field for tool 'spawn_continue'; accepted fields: "

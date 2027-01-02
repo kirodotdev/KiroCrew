@@ -39,7 +39,7 @@ async def _status() -> dict:
 
 
 @pytest.mark.asyncio
-async def test_a_whole_answer_not_yet_delivered_reads_as_completed(runtime_fabric_on) -> None:
+async def test_a_whole_answer_not_yet_delivered_reads_as_completed(fabric_off_and_on) -> None:
     assert sp.write_finished_result("run1", "the whole answer")
     body = await _status()
     assert (body["done"], body["outcome"], body["result"]) == (
@@ -48,13 +48,6 @@ async def test_a_whole_answer_not_yet_delivered_reads_as_completed(runtime_fabri
         "the whole answer",
     )
     assert body["stopped"] is False and body["error"] == ""
-
-
-@pytest.mark.asyncio
-async def test_off_it_waits_for_the_tombstone(runtime_fabric_off) -> None:
-    assert sp.write_finished_result("run1", "the whole answer")
-    body = await _status()
-    assert body["done"] is False and "outcome" not in body
 
 
 @pytest.mark.asyncio
