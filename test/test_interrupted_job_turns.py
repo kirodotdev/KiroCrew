@@ -1,7 +1,8 @@
 """The one turn an idle chat gets when its background job was interrupted.
 
-After an engine crash, a planned restart or an update; never after a kill Kiro Crew chose,
-a stop and start of one build, or in a chat that is busy, held, or not only its owner's.
+After an engine crash, a reset that a reload or a changed setting asked for, a planned
+restart or an update; never after another kill Kiro Crew chose, the owner's restart of a
+Bot, a stop and start of one build, or in a chat that is busy, held, or not only its owner's.
 """
 
 from __future__ import annotations
@@ -13,6 +14,8 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from chat_test_helpers import _make_state
+from session_helpers import _mock_provider_factory, cfg_fixture  # noqa: F401
 
 from kiro_crew import kept_grants, subagent_restart_resume
 from kiro_crew.agent_sdk import background_settle
@@ -23,6 +26,7 @@ from kiro_crew.dashboard import interrupted_job_turns as ijt
 from kiro_crew.dashboard import mate_welcome, owed_tabs, restart_resume, token_secret
 from kiro_crew.dashboard.state import _ChatSlot
 from kiro_crew.runtime_death import RuntimeDeath
+from kiro_crew.session import SessionManager
 from kiro_crew.testing.synthetic_credentials import github_classic
 from kiro_crew.testing.wait import async_wait_until
 
@@ -444,12 +448,12 @@ def test_the_text_is_redacted_and_bounded():
     assert ijt._named([("bad\nid", "x"), (None, "y"), ("ok", None)]) == [("ok", "")]
 
 
-# ── after a Bot's reload ──
+# ── after a reset ──
 
 
 @pytest.mark.parametrize("then", ["nothing", "a message", "a turn"])
 @pytest.mark.asyncio
-async def test_a_reload_that_stopped_a_job_starts_one_turn_in_a_bots_worker(turns, then):
+async def test_a_reset_that_stopped_a_job_starts_one_turn(turns, then):
     slot = _chat(agent="kirocrew-mate-worker")
     state = _State(slot)
     _run_job(state, slot, object(), job="toolu_a", description="deploy")
@@ -458,7 +462,7 @@ async def test_a_reload_that_stopped_a_job_starts_one_turn_in_a_bots_worker(turn
     bt.STORE.forget(f"sid-{slot.key}")  # the jobs go with the session
     if then == "a message":
         slot._queue.append({"message": "go on"})
-    ijt.wake_after_reload(state, slot, jobs)
+    ijt.wake_after_reset(state, slot, jobs)
     if then == "a turn":
         slot._turns_started += 1
     await _settle(state)
@@ -467,9 +471,161 @@ async def test_a_reload_that_stopped_a_job_starts_one_turn_in_a_bots_worker(turn
         return
     [(key, text)] = turns
     assert key == slot.key and '- "deploy" (job toolu_a)' in text
-    ijt.wake_after_reload(state, slot, [])
+    ijt.wake_after_reset(state, slot, [])
     await _settle(state)
     assert len(turns) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_turn_after_a_reset_waits_for_the_change_that_asked_for_it(turns, monkeypatch):
+    slot = _chat()
+    state = _State(slot)
+    real, order = ijt.wake, []
+
+    async def wake(*args: Any) -> int:
+        order.append("wake")
+        return await real(*args)
+
+    monkeypatch.setattr(ijt, "wake", wake)
+    async with slot._lock:
+        ijt.wake_after_reset(state, slot, [("j", "tests")])
+        for _ in range(3):
+            await asyncio.sleep(0)
+        order.append("the change is made")
+    await _settle(state)
+    assert order == ["the change is made", "wake"] and len(turns) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_turn_after_a_reset_waits_for_the_end_of_an_all_chats_press(turns, monkeypatch):
+    """A press for Approve for me writes Normal first, which restarts a chat that is on it. A
+    turn that ran by the second write would refuse it, and the chat would stay on Normal."""
+    from kiro_crew.dashboard import chat_handlers, chat_trust_restart, mode_scope
+    from kiro_crew.dashboard.approve_for_me import approve_for_me_keys
+
+    restarts, other = _chat("chat-restarts"), _chat("chat-other")
+    state, steps, real = _State(restarts, other), [], ijt.wake
+    approve_for_me_keys(state).add(mode_scope._session_of(restarts))
+    restarts._trust = True  # on top of it, else the press leaves the chat as it is
+
+    async def wake(a_state: Any, slot_keys: list[str]) -> int:
+        steps.append(("wake", *slot_keys))
+        return await real(a_state, slot_keys)
+
+    async def write(_state: Any, *, mode: str, slot: Any, **_kw: Any) -> Any:
+        steps.append((mode, slot.key))
+        if slot is restarts:
+            ijt.wake_after_reset(state, slot, [("j", "tests")])
+        return chat_handlers.web.json_response({"ok": True})
+
+    async def turn_on(_state: Any, slot: Any, _still: Any) -> bool:
+        await asyncio.sleep(0)
+        steps.append(("approve_for_me", slot.key))
+        return True
+
+    monkeypatch.setattr(ijt, "wake", wake)
+    monkeypatch.setattr(chat_handlers, "apply_approval_mode", write)
+    monkeypatch.setattr(mode_scope, "approve_for_me_on", turn_on)
+    monkeypatch.setattr(mode_scope, "record_or_notify", AsyncMock())
+    monkeypatch.setattr(chat_trust_restart, "note_trust_changed", lambda: None)
+    plan = [(restarts, 0), (other, 0)]
+    async with mode_scope._all_chats_lock(state):  # every caller of a press holds it
+        assert await mode_scope.apply_all_chats(state, "approve_for_me", plan=plan) == 2
+    await _settle(state)
+    assert steps == [
+        ("normal", "chat-restarts"),
+        ("approve_for_me", "chat-restarts"),
+        ("normal", "chat-other"),
+        ("approve_for_me", "chat-other"),
+        ("wake", "chat-restarts"),
+    ]
+    assert len(turns) == 1
+
+
+@pytest.mark.parametrize(
+    "asked", ["reload", "a Bot's reload", "approve for me", "the owner's restart of a Bot"]
+)
+@pytest.mark.asyncio
+async def test_a_chat_goes_on_after_a_change_that_stopped_its_job(
+    turns, tmp_path, cfg, monkeypatch, asked
+):
+    """On the real reset and registry: its agent ended its turn to wait for the job. The
+    owner's restart of a Bot starts no stopped job again (rfc-crew-api, 8.2)."""
+    from kiro_crew.dashboard import (
+        chat_handlers,
+        crew_api_owner_bot_restart,
+        crewmate_worker_reload,
+    )
+    from kiro_crew.dashboard.chat_api import slot_effort
+    from kiro_crew.dashboard.chat_utils import effective_session_key
+
+    monkeypatch.setattr(chat_handlers, "schedule_eager_spawn", lambda *_a, **_k: None)
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("chat-1")
+    key = effective_session_key(slot)
+    state.sessions = SessionManager(cfg, provider_factory=_mock_provider_factory())
+    provider, _, _ = await state.sessions.get_or_create(key)
+    provider.agent_turn_pending = provider.has_active_turn = lambda: False
+    state.sessions.release(key)
+    _run_job(state, slot, object(), job="toolu_a", description="deploy")
+    monkeypatch.setattr(bt, "provider_session", lambda _provider: ("sid-chat-1", bt.BACKEND_KAS))
+    if asked == "approve for me":
+        async with slot._lock:
+            assert await slot_effort._restart_for_approve_for_me(state, slot, key)
+    elif asked == "reload":
+        answer = await chat_handlers.reload_slot_session(
+            state,
+            slot,
+            slot.key,
+            still_ours=lambda _after: True,
+            denied=lambda _key: None,
+            busy=lambda _key: False,
+            notice="Reloaded.",
+        )
+        assert answer.status == 200
+    elif asked == "a Bot's reload":
+        outcome = await crewmate_worker_reload.reload_if_idle(state, slot)
+        assert outcome == crewmate_worker_reload.RELOADED
+    else:
+        monkeypatch.setattr(crew_api_owner_bot_restart, "_own_chat", lambda _slot: True)
+        answer = await crew_api_owner_bot_restart._reload(state, slot)
+        assert answer.status == 200
+    assert state.sessions.get_provider(key) is None
+    await _settle(state)
+    if asked == "the owner's restart of a Bot":
+        assert turns == []
+        return
+    [(woken, text)] = turns
+    assert woken == slot.key and '- "deploy" (job toolu_a)' in text
+
+
+@pytest.mark.parametrize(
+    ("ends", "woken"),
+    [("done", 1), ("raised once the session was gone", 1), ("raised before", 0), ("declined", 0)],
+)
+@pytest.mark.asyncio
+async def test_only_a_reset_that_ended_the_session_wakes_its_chat(turns, tmp_path, ends, woken):
+    from kiro_crew.dashboard import chat_handlers
+
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("chat-1")
+    live = [object()]
+
+    async def reset(_key: str, **_kwargs: Any) -> bool:
+        if ends in ("done", "raised once the session was gone"):
+            live[0] = None
+        if ends.startswith("raised"):
+            raise OSError("teardown")
+        return ends == "done"
+
+    state.sessions = MagicMock(reset=reset, get_provider=lambda _key: live[0])
+    _run_job(state, slot, object())
+    try:
+        assert await chat_handlers._reset_slot_session(state, slot, "k") is (ends == "done")
+    except OSError:
+        assert ends.startswith("raised")
+    await _settle(state)
+    assert len(turns) == woken
 
 
 @pytest.mark.asyncio
@@ -484,9 +640,8 @@ async def test_a_notice_queued_for_the_next_turn_holds_back_no_wake(turns, monke
     _run_job(state, slot, object(), job="toolu_a", description="deploy")
 
     async def reload(state, slot, *, notice, on_reloaded):
-        jobs = ijt.running_jobs(state, slot.key)
+        ijt.wake_after_reset(state, slot, ijt.running_jobs(state, slot.key))
         on_reloaded()
-        ijt.wake_after_reload(state, slot, jobs)
         return crewmate_worker_reload.RELOADED
 
     monkeypatch.setattr(crewmate_worker_reload, "reload_if_idle", reload)
