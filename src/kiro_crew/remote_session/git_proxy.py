@@ -394,7 +394,7 @@ def _write_port(port: int, path: str) -> None:
     tmp = f"{path}.{os.getpid()}.tmp"
     with open(tmp, "w", encoding="ascii") as handle:
         handle.write(f"{port}\n")
-    os.replace(tmp, path)
+    _replace_with_retry(tmp, path)
 
 
 def _clear_port(port: int, path: str) -> None:
@@ -420,9 +420,13 @@ def _write_lend(port: int, hosts: List[str], path: str, partial: bool = False) -
     tmp = f"{path}.{os.getpid()}.tmp"
     with open(tmp, "w", encoding="ascii") as handle:
         handle.write(" ".join([str(port), *(["*"] if partial else []), *names]) + "\n")
+    _replace_with_retry(tmp, path)
+
+
+def _replace_with_retry(tmp: str, path: str) -> None:
     # On Windows ``os.replace`` fails with PermissionError (WinError 5 / 32) if
-    # another process (the workspace git command polling _lendable_hosts) holds
-    # the lend file open at the same instant.  A brief bounded retry lets the
+    # another process (the workspace git command reading it) holds the file
+    # open at the same instant.  A brief bounded retry lets the
     # transient resolve without propagating the error; on POSIX the OS permits
     # replacing an open file, so we re-raise immediately there.
     for _attempt in range(9):
