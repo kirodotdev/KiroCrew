@@ -1187,6 +1187,8 @@ async def execute_task(
                 MAX_RECOVERIES,
                 partial,
             )
+            from kiro_crew.edition_locks import runtime_fabric_on
+
             if getattr(_died_exc, "ambiguous_delivery", False) or _attempt_emitted:
                 # The step's prompt may already have run: the death followed a
                 # stdin stall the live child may still read past
@@ -1200,6 +1202,12 @@ async def execute_task(
                 # await, so a cancel landing there cannot drop it. See
                 # Task.resume_hint.
                 task.resume_hint = task.resume_hint or RESUME_HINT
+                if runtime_fabric_on():
+                    from kiro_crew.agent_sdk import cut_commands_fabric  # noqa: PLC0415 -- on only
+
+                    told = cut_commands_fabric.cut_attempt(_turn_provider)
+                    if told not in task.resume_hint:
+                        task.resume_hint = f"{task.resume_hint} {told}"
             await sessions.reset(session_key)
 
             if _death_attempts > MAX_RECOVERIES:
@@ -1215,6 +1223,10 @@ async def execute_task(
                 return False
 
             if partial:
+                if runtime_fabric_on():
+                    from kiro_crew.cut_answer_fabric import keep_end  # noqa: PLC0415 -- on only
+
+                    partial = keep_end(partial, 500)
                 task.error = (
                     f"Process crashed. Partial output before crash:\n"
                     f"{partial[:500]}\n\nContinue from where you left off."

@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -43,6 +44,7 @@ sys.path.insert(0, str(KAS_REAL))
 import engine_root  # noqa: E402
 import fake_service  # noqa: E402
 import scenario_oauth  # noqa: E402
+import scenario_question  # noqa: E402
 import scenario_registry  # noqa: E402
 
 #: The driver's own bounds add up to about 570 s (spawn, session, turn, kill), and
@@ -137,6 +139,8 @@ def _drive(tmp_path_factory: pytest.TempPathFactory, scenario: str) -> dict:
         "KAS_E2E_SCENARIO": scenario,
         engine_root.ENGINE_ROOT_ENV: configured,
     }
+    if scenario == "question":
+        env["KIROCREW_RUNTIME_FABRIC"] = "1"
     driver = subprocess.Popen(
         [sys.executable, str(KAS_REAL / "drive_kas.py"), "kas", str(root)],
         env=env,
@@ -250,6 +254,104 @@ def test_the_system_block_holds():
 
 
 @pytest.mark.real_adapter
+def test_every_runtime_fabric_change_fits_the_engine():
+    """A pin whose engine wrote one of the spots anew lands here by name: cut that row's texts
+    from the new file, or delete the row."""
+    from kiro_crew.acp import kas_engine_edits_fabric
+
+    root = os.environ.get(engine_root.ENGINE_ROOT_ENV, "")
+    engine = engine_root.installed(Path(root).resolve()) if root else None
+    require_real_adapter(engine, what="the pinned KAS engine", install="see this file's docstring")
+    assert kas_engine_edits_fabric.main([str(engine.acp_server)]) == 0
+
+
+def _differs_at(script: str, module: str) -> int | None:
+    """Where in the engine's *module* its *script* holds something else, None for nowhere.
+
+    Only an import and an ``import.meta`` may differ: the script has a mark in place of each.
+    """
+    mark = re.escape("""("]/#",'#',`#`""")
+    pieces = re.split(rf";{mark}\);|{mark},__kcMeta\)", script.removesuffix("\n})"))
+    module = re.sub(r"\A#!", "//", module)
+    pieces[0] = pieces[0][pieces[0].index(module.partition("\n")[0]) :]  # cuts off what goes before
+    marked = re.compile(r'import\.meta|import[^"\'`;()]*"[^"\n]+";?')
+    at = 0
+    for number, piece in enumerate(pieces):
+        if number:
+            place = marked.match(module, at)
+            if place is None:
+                return at
+            at = place.end()
+        if not module.startswith(piece, at):
+            return at + len(os.path.commonprefix([piece, module[at:]]))
+        at += len(piece)
+    return None if at == len(module) else at
+
+
+@pytest.mark.real_adapter
+def test_the_engine_starts_from_its_compiled_code(monkeypatch, runtime_fabric_on):
+    """A pin whose file cannot be made a script lands here with the reason. Its users start the
+    engine from the file, which takes longer: `acp/kas_engine_start_fabric.py`.
+
+    What the model gets is in that code, and no run reaches all of it: so the code has to hold the
+    changed engine letter by letter."""
+    from kiro_crew.acp import kas_engine_edits_fabric, node_compile_cache
+    from kiro_crew.acp.kas_transport import build_kas_bundle_argv
+    from kiro_crew.agent_sdk.kas_bundle import engine_edits_line
+
+    root = os.environ.get(engine_root.ENGINE_ROOT_ENV, "")
+    engine = engine_root.installed(Path(root).resolve()) if root else None
+    require_real_adapter(engine, what="the pinned KAS engine", install="see this file's docstring")
+    monkeypatch.setattr(
+        "kiro_crew.sandbox_spawn.sandboxed_spawn_argv",
+        lambda argv, *, env, **_kw: (argv, env, None),
+    )
+    shipped = build_kas_bundle_argv(str(engine.node_bin), str(engine.acp_server))
+    argv = kas_engine_edits_fabric.apply(shipped)
+    assert node_compile_cache.prewarm_engine_bundle_cache(argv, None, engine.node_version)
+    for name in ("NODE_OPTIONS", "NODE_COMPILE_CACHE", "NODE_DISABLE_COMPILE_CACHE"):
+        monkeypatch.delenv(name, raising=False)
+    row = engine_edits_line(engine)
+    assert "✅ starts from compiled code" in row, row
+
+    cache = node_compile_cache.node_compile_cache_dir(node_compile_cache.ROUTE_ENGINE_BUNDLE)
+    (held,) = Path(cache).glob("*/compiled-*")
+    text = "v8.deserialize(fs.readFileSync(process.argv[1]).subarray(4)).text"
+    script = subprocess.run(
+        # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args -- the pinned engine's own files, no shell
+        [engine.node_bin, "-e", f"process.stdout.write({text})", held],
+        capture_output=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
+        check=True,
+    ).stdout.decode("utf-8")
+    module = engine.acp_server.read_bytes().decode("utf-8")
+    for edit in kas_engine_edits_fabric.EDITS:
+        module = module.replace(edit.find, edit.put)
+    at = _differs_at(script, module)
+    assert at is None, module[max(at - 99, 0) : at + 99]
+
+    env = {"PATH": os.defpath, "HOME": os.environ["HOME"], "NODE_COMPILE_CACHE": cache}
+    hello = {"jsonrpc": "2.0", "id": 1, "method": "initialize"}
+    hello["params"] = {"protocolVersion": 1, "clientCapabilities": {}}
+    said = []
+    for one in (shipped, argv):
+        done = subprocess.run(
+            # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args -- the pinned engine's own files, no shell
+            one,
+            input=json.dumps(hello) + "\n",
+            env=env,
+            capture_output=True,
+            encoding="utf-8",
+            timeout=FALLBACK_TIMEOUT_SECS,
+            check=True,
+        )
+        # It names its log folder after the time and its process.
+        said.append(sorted(re.sub(r"\d{8}T\d+-\d+", "<run>", done.stdout).splitlines()))
+    assert '"compiled":"used"' in done.stderr, done.stderr
+    assert said[0] == said[1] and any('"result":' in line for line in said[0]), said
+
+
+@pytest.mark.real_adapter
 def test_a_stdio_server_gets_its_env_value_and_no_file_keeps_it(tmp_path_factory):
     """Scenario c: the user's stdio server runs with its ``env``; the raw value is in no
     session file or log the engine writes, and in no request to the fake."""
@@ -349,5 +451,22 @@ def test_registry_mode_keeps_a_session_to_the_catalog(tmp_path_factory):
     assert run["node_guard_loaded"] > 0, "the Node guard never loaded in the engine"
     assert run["placeholder_bearer_everywhere"], "a call was signed with something else"
     assert run["stop_reason"] == "end_turn", run
+    assert run["net_node"] == [] and run["net_py"] == [], (run["net_node"], run["net_py"])
+    assert run["unexpected"] == [], run["unexpected"]
+
+
+@pytest.mark.real_adapter
+def test_two_chats_a_remote_server_asks_at_once_each_see_their_own_question(tmp_path_factory):
+    """Scenario e: two chats share one engine and call one remote server that keeps no
+    session. It asks both at once; each chat sees its own question and its answer
+    reaches its own tool call."""
+    run = _run(tmp_path_factory, "question")
+    chats = scenario_question.CHATS
+    assert run["ok"], run.get("traceback") or run.get("error")
+    assert run["servers_ready"], "the engine never reported the remote server ready in both chats"
+    assert run["questions_shown"] == {c: [scenario_question.question(c)] for c in chats}, run
+    assert run["answer_heard"] == dict.fromkeys(chats, True), run["answer_heard"]
+    assert run["ask_handshakes"] == len(chats), run["ask_handshakes"]
+    assert "shutdown_error" not in run, run["shutdown_error"]
     assert run["net_node"] == [] and run["net_py"] == [], (run["net_node"], run["net_py"])
     assert run["unexpected"] == [], run["unexpected"]

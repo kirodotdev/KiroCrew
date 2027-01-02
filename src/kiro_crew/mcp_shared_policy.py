@@ -18,6 +18,7 @@ import functools
 import json
 import logging
 import os
+import threading
 import time
 import types
 import urllib.request
@@ -57,6 +58,10 @@ logger = logging.getLogger("kiro_crew.mcp_shared")
 # that times out on a busy gateway refuses every tool, so the entry dropped is the
 # least recently USED one, never a session that is still calling tools.
 _EXCLUDED_TOOLS_CACHE_MAX = 256
+
+# Guards the cache maps: a shared backend lists on several threads. Never held across
+# the gateway read.
+_policy_cache_lock = threading.Lock()
 
 
 # Use stamp per cached session, refreshed on every hit and every store. A separate map
@@ -548,6 +553,12 @@ def _http_error_body(exc: urllib.error.HTTPError) -> tuple[str, str]:
     )
 
 
+def _drop_retired(session_key: str) -> None:
+    """Forget *session_key*'s last good policy, under the lock the eviction trims it in."""
+    with _policy_cache_lock:
+        _retired_policy_by_session.pop(session_key, None)
+
+
 def _retired_policy(session_key: str | None) -> ToolPolicy | None:
     """The last good policy of an evicted session, or None when it never resolved.
 
@@ -630,30 +641,39 @@ def _resolve_tool_policy(
         session_key: str | None = caller_session
     else:
         session_key = _policy_session_key()
-    if session_key and not ignore_cached:
-        _cached = _excluded_tools_by_session.get(session_key)
-        if _cached is not None:
-            _policy_last_used[session_key] = time.monotonic_ns()
-            _cached_include = _included_tools_by_session.get(session_key)
-            _cached_result = _result_tool_by_session.get(session_key)
-            _cached_desktop = session_key in _desktop_tools_sessions
-            _cached_picture = session_key in _command_picture_sessions
-            if _cached_include:
+    kept_by_session = False
+    if caller_session and ignore_negative_cache:
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        # ``mcp_shared_policy_fabric`` keeps this read's outcome for the one session that
+        # asked: neither the maps here, keyed by the chat's name, nor the failure clock,
+        # the whole process's, answers the read or remembers it.
+        kept_by_session = runtime_fabric_on()
+    if session_key and not ignore_cached and not kept_by_session:
+        with _policy_cache_lock:
+            _cached = _excluded_tools_by_session.get(session_key)
+            if _cached is not None:
+                _policy_last_used[session_key] = time.monotonic_ns()
+                _cached_include = _included_tools_by_session.get(session_key)
+                _cached_result = _result_tool_by_session.get(session_key)
+                _cached_desktop = session_key in _desktop_tools_sessions
+                _cached_picture = session_key in _command_picture_sessions
+                if _cached_include:
+                    return ToolPolicy(
+                        frozenset(_cached),
+                        "",
+                        included=types.MappingProxyType(_cached_include),
+                        result_tool=_cached_result,
+                        desktop_tools=_cached_desktop,
+                        command_picture=_cached_picture,
+                    )
                 return ToolPolicy(
                     frozenset(_cached),
                     "",
-                    included=types.MappingProxyType(_cached_include),
                     result_tool=_cached_result,
                     desktop_tools=_cached_desktop,
                     command_picture=_cached_picture,
                 )
-            return ToolPolicy(
-                frozenset(_cached),
-                "",
-                result_tool=_cached_result,
-                desktop_tools=_cached_desktop,
-                command_picture=_cached_picture,
-            )
 
     now = time.monotonic()
     _failure_cached = bool(_last_failure_time and (now - _last_failure_time) < _NEGATIVE_CACHE_TTL)
@@ -817,7 +837,7 @@ def _resolve_tool_policy(
                 source="mcp_shared",
                 resources=f"session_key={session_key}",
             )
-            _retired_policy_by_session.pop(session_key, None)
+            _drop_retired(session_key)
             return ToolPolicy(frozenset(), "identity_unattestable")
 
         headers: dict[str, str] = {"X-Internal-Secret": secret, **token_header}
@@ -908,7 +928,7 @@ def _resolve_tool_policy(
                             f"pid={os.getpid()},ppid={os.getppid()}"
                         ),
                     )
-                    _retired_policy_by_session.pop(session_key, None)
+                    _drop_retired(session_key)
                     return ToolPolicy(frozenset(), "identity_unattested")
                 # The gateway read a spec for this session and could not
                 # determine its policy (unparseable, wrong shape, or two specs
@@ -934,7 +954,7 @@ def _resolve_tool_policy(
                     source="mcp_shared",
                     resources=f"session_key={session_key}",
                 )
-                _retired_policy_by_session.pop(session_key, None)
+                _drop_retired(session_key)
                 return ToolPolicy(frozenset(), "policy_unreadable", _reason)
             from kiro_crew.lts_gate import GATE_CLOSED_CODE
 
@@ -952,7 +972,7 @@ def _resolve_tool_policy(
                     source="mcp_shared",
                     resources=f"session_key={session_key}",
                 )
-                _retired_policy_by_session.pop(session_key, None)
+                _drop_retired(session_key)
                 return ToolPolicy(frozenset(), "gateway_locked")
             if http_exc.code in (400, 403):
                 # The gateway ANSWERED and declined to tell this caller. 403 is
@@ -1041,7 +1061,7 @@ def _resolve_tool_policy(
             # its ``detail`` is its own: the refusal then says what is wrong
             # with the policy the gateway answered, the way the gateway's
             # ``reason`` says which file it could not read.
-            _retired_policy_by_session.pop(session_key, None)
+            _drop_retired(session_key)
             return ToolPolicy(
                 frozenset(),
                 "policy_unreadable",
@@ -1063,32 +1083,66 @@ def _resolve_tool_policy(
                 source="mcp_shared",
                 resources=f"session_key={session_key},include=malformed",
             )
-            _retired_policy_by_session.pop(session_key, None)
+            _drop_retired(session_key)
             return ToolPolicy(
                 frozenset(),
                 "policy_unreadable",
                 "the policy the gateway answered has an include that is not a map of "
                 "server names to lists of tool names",
             )
+        # Read before the hold, so a session's result tool is cached in the same hold
+        # as its exclusions: a list on another thread never sees one without the other.
+        result_tool = parse_result_tool(policy.get("result_tool"))
+        desktop_tools = policy.get("desktop_tools") is True
+        command_picture = policy.get("command_picture") is True
+        if kept_by_session:
+            _last_failure_time = _last_probe_time = 0.0  # it answered: as below
+            return ToolPolicy(
+                frozenset(resolved),
+                "",
+                included=types.MappingProxyType(include),
+                result_tool=result_tool,
+                desktop_tools=desktop_tools,
+                command_picture=command_picture,
+            )
         # LRU bound: drop the least recently used session's entry when full (pooled
         # backends serve churning sessions).
-        while len(_excluded_tools_by_session) >= _EXCLUDED_TOOLS_CACHE_MAX:
-            _evicted = min(_excluded_tools_by_session, key=lambda k: _policy_last_used.get(k, 0))
-            while len(_retired_policy_by_session) >= _RETIRED_POLICY_CACHE_MAX:
-                _retired_policy_by_session.pop(next(iter(_retired_policy_by_session)))
-            _retired_policy_by_session[_evicted] = (
-                _excluded_tools_by_session.pop(_evicted),
-                _included_tools_by_session.pop(_evicted, {}),
-            )
-            # Not retired with the rest: a session's tools are listed when it starts,
-            # long before a pooled backend could evict it.
-            _result_tool_by_session.pop(_evicted, None)
-            _desktop_tools_sessions.discard(_evicted)
-            _command_picture_sessions.discard(_evicted)
-            _policy_last_used.pop(_evicted, None)
-        _excluded_tools_by_session[session_key] = resolved
-        _retired_policy_by_session.pop(session_key, None)
-        _policy_last_used[session_key] = time.monotonic_ns()
+        with _policy_cache_lock:
+            while len(_excluded_tools_by_session) >= _EXCLUDED_TOOLS_CACHE_MAX:
+                _evicted = min(
+                    _excluded_tools_by_session, key=lambda k: _policy_last_used.get(k, 0)
+                )
+                while len(_retired_policy_by_session) >= _RETIRED_POLICY_CACHE_MAX:
+                    _retired_policy_by_session.pop(next(iter(_retired_policy_by_session)))
+                _retired_policy_by_session[_evicted] = (
+                    _excluded_tools_by_session.pop(_evicted),
+                    _included_tools_by_session.pop(_evicted, {}),
+                )
+                # Not retired with the rest: a session's tools are listed when it starts,
+                # long before a pooled backend could evict it.
+                _result_tool_by_session.pop(_evicted, None)
+                _desktop_tools_sessions.discard(_evicted)
+                _command_picture_sessions.discard(_evicted)
+                _policy_last_used.pop(_evicted, None)
+            if include:
+                _included_tools_by_session[session_key] = include
+            else:
+                _included_tools_by_session.pop(session_key, None)
+            if result_tool is None:
+                _result_tool_by_session.pop(session_key, None)
+            else:
+                _result_tool_by_session[session_key] = result_tool
+            if desktop_tools:
+                _desktop_tools_sessions.add(session_key)
+            else:
+                _desktop_tools_sessions.discard(session_key)
+            if command_picture:
+                _command_picture_sessions.add(session_key)
+            else:
+                _command_picture_sessions.discard(session_key)
+            _excluded_tools_by_session[session_key] = resolved
+            _retired_policy_by_session.pop(session_key, None)
+            _policy_last_used[session_key] = time.monotonic_ns()
         # The gateway answered, so the condition the long window caches -- a
         # gateway this process cannot reach -- is over for every session in it.
         # Clearing it is what lets a sibling that never resolved stop being
@@ -1096,23 +1150,7 @@ def _resolve_tool_policy(
         # probe) gets through.
         _last_failure_time = 0.0
         _last_probe_time = 0.0
-        result_tool = parse_result_tool(policy.get("result_tool"))
-        if result_tool is None:
-            _result_tool_by_session.pop(session_key, None)
-        else:
-            _result_tool_by_session[session_key] = result_tool
-        desktop_tools = policy.get("desktop_tools") is True
-        if desktop_tools:
-            _desktop_tools_sessions.add(session_key)
-        else:
-            _desktop_tools_sessions.discard(session_key)
-        command_picture = policy.get("command_picture") is True
-        if command_picture:
-            _command_picture_sessions.add(session_key)
-        else:
-            _command_picture_sessions.discard(session_key)
         if include:
-            _included_tools_by_session[session_key] = include
             return ToolPolicy(
                 frozenset(resolved),
                 "",
@@ -1121,7 +1159,6 @@ def _resolve_tool_policy(
                 desktop_tools=desktop_tools,
                 command_picture=command_picture,
             )
-        _included_tools_by_session.pop(session_key, None)
         return ToolPolicy(
             frozenset(resolved),
             "",
@@ -1144,7 +1181,8 @@ def _resolve_tool_policy(
         # cache is process-global, which is sound HERE and nowhere else: a gateway
         # this process cannot reach is unreachable for every session in it, so
         # there is no sibling the window wrongly affects.
-        _last_failure_time = time.monotonic()
+        if not kept_by_session:
+            _last_failure_time = time.monotonic()
         _failure_count += 1
         _last_failure_class = exc.__class__.__name__
         # Suppress repeated warnings — once we've logged twice the operator
@@ -1176,6 +1214,8 @@ def _resolve_tool_policy(
             ),
             error=_failure_cause(exc),
         )
+        if kept_by_session:
+            return ToolPolicy(frozenset(), "resolution_failed", exc.__class__.__name__)
         _retired = _retired_policy(session_key)
         if _retired is not None:
             return _retired

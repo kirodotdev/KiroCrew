@@ -428,7 +428,7 @@ reopened.
 | `objects` | The newest `object/observed` record per subject and producer, so the conductor Board draws a pull request's state with its read time and no network read: `latest` (`{target: {producer: {kind, facts, observed_at}}}`) and `omitted` (subjects evicted). It keeps up to `OBJECTS_TARGET_LIMIT` subjects, the least recently observed evicted first, re-clamps every cell, and drops facts wider than `OBJECTS_FACTS_BYTES` whole (`crew_log/projection_objects.py`). Read over the slot's units in succession, like `goal`. |
 | `worker` | INTERNAL, bound by no page and served by no route: one worker's `row` and the `parent` its first opener named, folded over that worker's own units (`worker_units`); the per-worker part `workers` merges. Lazy. |
 | `waiting` | What a Bot waits on the person for, from the newest `dashboard/waiting_changed` snapshot: `items` (newest first), `count` (how many wait in all, from the snapshot's `total`), `omitted` (how many the list cut; each item's `options_omitted` likewise for its choices), `newest` (the newest item's text, `""` when nothing waits) and `changes`. It keeps up to `CREWMATE_WAITING_LIMIT` items, the same bound the producer cuts at, and `CREWMATE_OPTION_LIMIT` choices each. |
-| `workers` | The worker sessions a Bot created with `session_create`, newest first: `items` (each with `slot`, `task` -- from the FIRST user message only, `""` when that message carries `chunks` instead of `text`; the line of what it was given that names the ask: a `TASK:` or `GOAL:` heading, else the first line past the relay's provenance line and a leading `You are ...` role preamble --, `state`, `agent`, `started_at`, `last_activity_at`, `last_said` -- the last line of its newest reply, `""` when that reply was too long for one entry and carries `chunks` instead of `text` --, `report` and `report_status` from its own work report, `turns`, `stop_reason`, `closed_reason`), `counts` per state, `total` and `omitted`. Two folds merged at read (`read_slot_projection` → `_read_workers` → `merge_render`): `workers` reads `session/spawned` in the Bot's OWN units (its creates, under the cap), and the internal `worker`, one slot-memo cell per child, reads that child's own units in `previous_sid` succession order (`units_in_succession`), its first unit (which holds the task) and its newest `WORKERS_UNITS_PER_CHILD` while its creator still holds it and every unit once the session tree's current parent is not its creator -- released, or released and then adopted (`worker_units`, `_let_go`) -- so one worker writing continues its own cell, the others answer warm, and a released worker stays `released`. The merged revision is minted fresh whenever any part's moves, and one Bot's whole merged read, parts and revision, runs under its own lock (`_WORKERS_READ_LOCKS`), so a read that captured older parts never gets the higher revision. Until the session tree is seeded for the current store (`tree_seeded`), it names no children and no creator, and the read is served at revision 0, so the provisional value never outranks the one read after the seed. A worker's own `progress` report after a `done` or `blocked` one puts the row back to what its turns say. The children are the newest `2 * WORKERS_LIMIT` the session tree's creation records name, and a worker is drawn when the Bot's log holds its create or its own `session/opened` names the Bot as `parent`. From the worker's log: `turn/started`, `turn/completed`, `message/received`, `message/sent`, `work/recorded` (actor `worker`), `session/closed`, `session/released` and `session/adopted` (one naming a parent other than the worker's creator reads `released`, released first or not). A `session/closed` with reason `reset` between turns is the process recycle `SessionManager.reset` makes while the session goes on (the idle sweep, a provider reload, a model switch), so it leaves the row, and its `last_activity_at`, as its turns and reports put it; one that cuts a running turn short, and every other reason, reads `closed`. Task, reply, report and close lines keep up to `WORKERS_TEXT_LIMIT` characters and end in "…" when cut. States: `starting`, `running`, `idle` (between turns), `done` and `blocked` (only from the worker's own report), `failed` (a `stop_reason` that `metrics.turns.turn_outcome` classifies as anything but `ok`, `cancelled`, `tool_stall` or `stale_recover` -- a timeout, an error, an interrupt; those four leave it `idle`), `closed`, `released`. Whether a worker FINISHED its task is not in the log without a `done` report, so such a worker reads `idle`. The eager path routes a worker's entry to its creator's cell (`eager._creator_slot`). It keeps up to `WORKERS_LIMIT` rows and `WORKERS_TEXT_LIMIT` characters per cell. |
+| `workers` | The worker sessions a Bot created with `session_create`, newest first: `items` (each with `slot`, `task` -- from the FIRST user message only, `""` when that message carries `chunks` instead of `text`; the line of what it was given that names the ask: a `TASK:` or `GOAL:` heading, else the first line past the relay's provenance line and a leading `You are ...` role preamble --, `state`, `agent`, `started_at`, `last_activity_at`, `last_said` -- the last line of its newest reply, `""` when that reply was too long for one entry and carries `chunks` instead of `text` --, `report` and `report_status` from its own work report, `turns`, `stop_reason`, `closed_reason`), `counts` per state, `total` and `omitted`. Two folds merged at read (`read_slot_projection` → `_read_workers` → `merge_render`): `workers` reads `session/spawned` in the Bot's OWN units (its creates, under the cap; with the runtime fabric on, one marked `withdrawn` removes the row its failed create made), and the internal `worker`, one slot-memo cell per child, reads that child's own units in `previous_sid` succession order (`units_in_succession`), its first unit (which holds the task) and its newest `WORKERS_UNITS_PER_CHILD` while its creator still holds it and every unit once the session tree's current parent is not its creator -- released, or released and then adopted (`worker_units`, `_let_go`) -- so one worker writing continues its own cell, the others answer warm, and a released worker stays `released`. The merged revision is minted fresh whenever any part's moves, and one Bot's whole merged read, parts and revision, runs under its own lock (`_WORKERS_READ_LOCKS`), so a read that captured older parts never gets the higher revision. Until the session tree is seeded for the current store (`tree_seeded`), it names no children and no creator, and the read is served at revision 0, so the provisional value never outranks the one read after the seed. A worker's own `progress` report after a `done` or `blocked` one puts the row back to what its turns say. The children are the newest `2 * WORKERS_LIMIT` the session tree's creation records name, and a worker is drawn when the Bot's log holds its create or its own `session/opened` names the Bot as `parent`. From the worker's log: `turn/started`, `turn/completed`, `message/received`, `message/sent`, `work/recorded` (actor `worker`), `session/closed`, `session/released` and `session/adopted` (one naming a parent other than the worker's creator reads `released`, released first or not). A `session/closed` with reason `reset` between turns is the process recycle `SessionManager.reset` makes while the session goes on (the idle sweep, a provider reload, a model switch), so it leaves the row, and its `last_activity_at`, as its turns and reports put it; one that cuts a running turn short, and every other reason, reads `closed`. Task, reply, report and close lines keep up to `WORKERS_TEXT_LIMIT` characters and end in "…" when cut. States: `starting`, `running`, `idle` (between turns), `done` and `blocked` (only from the worker's own report), `failed` (a `stop_reason` that `metrics.turns.turn_outcome` classifies as anything but `ok`, `cancelled`, `tool_stall` or `stale_recover` -- a timeout, an error, an interrupt; those four leave it `idle`), `closed`, `released`. Whether a worker FINISHED its task is not in the log without a `done` report, so such a worker reads `idle`. The eager path routes a worker's entry to its creator's cell (`eager._creator_slot`). It keeps up to `WORKERS_LIMIT` rows and `WORKERS_TEXT_LIMIT` characters per cell. |
 | `workstreams` | The project report: every board this slot's own log holds (its own and the sub-boards relayed into it), keyed by `(slot, generation)`, each task costed by the credits of the worker session bound to it. It reads `work/recorded`, `work/charged`, `session/opened` and the three turn closers, and counts board, task and spender overflow rather than dropping it silently. At `WORKSTREAMS_SPENDER_LIMIT` spend rows, a newly bound worker takes the place of the first-stored row no held task is bound to; a worker no task is bound to, or one that finds every row bound, is refused. Each dropped row and each refused charge adds one to `spenders_omitted`. At `WORKSTREAMS_TASK_LIMIT` tasks, a board's new task takes the place of its oldest closed task (a closed task whose worker is a board the fold holds goes last), and a board with every task open refuses it; each task let go or refused adds one to that board's `tasks_omitted`, and a later entry for one is dropped. A board's `needs_you` and each task row's `awaits_person` use the Board's own rule (`awaits_person`): an open item the conductor asked the person about after its last report (the fold's `asked`; a baseline reads it from the record's `written_at`), with no `decide` or `steer` after that `ask`, whatever the report said. The fold has no live session state, so a worker mid-turn still counts here. Apart from the boards it keeps, by the ref of the owner's wake (`wake_ref` on `work/recorded` and `work/charged`), what the workers used: credits, closers without a figure and the open items of the slot's own board. It keeps the `WORKSTREAMS_WAKE_LIMIT` (200) refs that had work last and any ref with an open item; a ref let go adds one to `wakes_omitted` and its credits to `no_wake_credits`, where the charges of no wake are too. These are in the state only, never in the render, because pages any dashboard caller reads are minted from it; `member_goals` reads them through `read_slot_state`. |
 
 A worker's newest reply, in the `workers` row's `last_said`, is one model call's reply:
@@ -552,7 +552,11 @@ directory swapped for a link between two passes is refused by the next pass's fi
 check. A swap inside one pass (one call; a ledger record can wait up to its flush
 timeout inside it) is seen by the next one: the crew log and ledger roots are hidden
 from sandboxed processes, so only a writer that could already write the log can make
-it. A pass that ended is closed, so a context copied during it starts a fresh one. A
+it. A pass that ended is closed, so a context copied during it starts a fresh one.
+With the runtime fabric on, one job of the crew-log writer is one pass as well, a pass
+holds a directory's check only once the directory exists and answers only on the thread
+that opened it, and no coroutine opens one, so none stays open while the event loop runs
+other work (`test_resolved_pass_one_thread_fabric.py`). A
 warm read reads ONE file -- the newest unit, from
 its remembered position -- after checking each unit's `_UnitMark` fingerprint and
 proving the newest unit's already-folded prefix intact, which it needs because the store
@@ -1146,7 +1150,9 @@ not the fold, and not the frame. `emit`'s append job calls
 `emit_state._note_eager`) after the append
 returns, and EVERY committed type wakes: `status` and `class` read the whole
 vocabulary, so a type filter would pass everything and cost a lookup to say so. One
-daemon thread drains the queue and coalesces a burst to one fold per (unit, fold).
+daemon thread drains the queue and coalesces a burst to one fold per (unit, fold). With
+the runtime fabric on it sleeps until an append or a stop puts something on the queue, and
+wakes on no timer.
 `_WAKE_TYPES` is the set of the slot folds' types plus the closer, and
 `test_the_slot_wake_types_cover_every_eager_slot_folds_types` derives it from the
 registry so a slot fold's type is named where a reader finds it.
@@ -1164,6 +1170,12 @@ worker's `work/recorded` names the CONDUCTOR's board in its own `slot` field, wh
 board's own copy of it lands in the conductor's unit. So resolving the header for the
 worker's copy would advance the worker's own board -- which nothing reads. The emitter holds the entry, so it reads the board there; an empty
 board means the header names it, which is true of every type that carries none.
+
+With the runtime fabric on, the folder takes the slot a unit's header names, and the units
+that slot has, from the slot index once a listing has proved that header
+(`fabric_store_units.listed_unit`). It reads the header, and lists the root, only for a
+unit no listing has seen yet. A header is written once, so the index's answer stands for
+as long as the unit does, and the next listing drops the row of a unit that is gone.
 
 **The wake carries the HOME too.** `note_commit` records the data home the committing
 thread resolved (`data_home()`, a memo hit right after the append; a wake whose home
@@ -1277,6 +1289,19 @@ parked entry. A row cost cannot bound those, so each one present is charged
 counting, not serializing. A board holding the full parked set (256 x 64 entries) is
 charged about 1 GiB, over the ceiling, so it is skipped on wake.
 
+With the runtime fabric on, a `work` board's slot cell runs the same fold on a state that
+shares every item an entry leaves alone with the state before it
+(`crew_log/work_board_fabric.py`): an entry copies the one item it names. Each whole-kept
+value is charged by its own serialized size, and the state carries both totals its charge
+is made of, so a report on a board of thousands costs what it costs on a board of ten.
+
+With the runtime fabric on, a state is rendered once per publish. A pass that continues a
+cell renders each state it moved, so that one no reader can render is refused before the
+cell is stored, and the folder publishes that same render
+(`projection/checked_view_fabric.py`). Only the folding thread keeps a render, only until
+the publish that follows, and it goes to one reader: everyone else renders their own, so
+no two readers share a value.
+
 One figure per fold covers its widest row kind, so a `work` event row is charged as a
 whole item. That over-charges every cell but one made of full items, which is the safe
 direction: the table then holds fewer cells than its bytes allow, never more.
@@ -1339,6 +1364,12 @@ move towards the back. A frequently-read cell can therefore be evicted and refol
 That is the price of not taking the guard on a read that had nothing to record. A cell that
 IS stored again -- by a read that carried it forward, or by an eager fold -- moves to the
 back, so the order tracks stores rather than arrival.
+
+With the runtime fabric on, a store keeps each table's weight as a running total
+(`crew_log/warm_weight_fabric.py`) instead of adding up every held cell. Cells enter a
+table only through that store, so a table with as many cells as the last store left still
+has the weight it left. One that lost cells since, to a closed session or a forgotten
+slot, is added up once more.
 
 More boards being WRITTEN at once than the budget's cells is the one regime where that
 order stops helping: every eager fold stores a cell, each store evicts the cell furthest
@@ -1424,7 +1455,11 @@ replacing arm owes nothing. A pause, a removal or the service stopping drops
 the owed tick, so a revive starts a fresh countdown.
 Other subscribers take the same door: the dynamic dashboard's data channel
 (`dashboard_feed.DashboardFeed`, one `baseline=True` subscription per manifest cell), the
-crew page's followed `work` boards (`dashboard/crew_work.py`), the code channel's board
+crew page's followed `work` boards (`dashboard/crew_work.py`; the conductor row's `crew_work`
+`slot_patch` is coalesced in `CrewLogPublisher._schedule_crew_work`, one per row per
+`CREW_WORK_COALESCE_SECONDS` (1 s) with the summary read at the window's end, so its rate
+does not grow with the worker report rate; that window holds only with the runtime fabric
+on, and off, as on main, each move sends the row its patch at once), the code channel's board
 watcher (`slack/code_channels/board`), and the OTel export
 (`metrics/crew_log_export.py`, every `session`-scoped `FOLD_ADVANCED`).
 
@@ -1496,6 +1531,40 @@ process swaps them instead of doubling them. The conductor wake subscribes the s
 baseline: [`rfc-crew-log-wake`, amendment 2026-10-02](../../request-for-change/rfc-crew-log-wake.md)
 records the decision that the eager folder only folds and publishes, and consumers
 subscribe.
+
+With the runtime fabric on, the publisher holds no slot subscription while no owner tab is
+open, because a pushed board would reach nobody; every other subscriber keeps its own. The
+folder then skips each slot cell nobody subscribes to, as it does beside tabs that route by
+watch set. A tab that opens is subscribed as above and reads each fold from where it
+stands.
+
+While no open tab watches a board, the folder folds some of the cells nobody subscribes to
+all the same, for a later reader and for the next process
+(`crew_log/unwatched_folds_fabric.py`; beside a tab that watches one, such a cell is left to
+its reader):
+
+- with nothing to go on from, at the first entry that moves it. A first fold reads the
+  whole log, and a gateway starts a child process for it once the log has
+  `checkpoint.MIN_ADVANCE_ENTRIES` records. `workstreams` and a worker's own cell, which
+  every session's opener moves, wait in a session that another one created, so a short one
+  costs neither: no entry folds them before the slot's one log has K/2 records
+  (`read_budget.K`), any entry does from there to K, and one that moves them after that. A
+  closer, which drops the slot's boards, does not ask for `workstreams`. A chat nobody
+  created does not wait. A Bot's own chat is one, and its Credits used line and its Usage
+  card answer `pending` when nothing is held;
+- held, at an entry that moves it once its next savepoint is due, so such entries leave
+  fewer than K records of one log to go through, and at the first one in every later log of
+  the slot, so what a reader decodes does not grow with the logs the slot has had.
+
+A worker its creator let go is the exception to both: its own cell covers every log it ran
+in, so each entry that moves the cell folds it, however short the log.
+
+Entries that do not move a held cell are its next reader's to go through, as with a tab
+open.
+
+A worker's own cell is folded for itself, never through its creator's `workers` board. One
+cold part makes that whole board cold, and a cold `workers` goes to a child process by the
+length of the creator's log.
 
 **The `work` fold also publishes a delta.**
 [`rfc-fold-delta-push`](../../request-for-change/rfc-fold-delta-push.md) section 4
@@ -1689,7 +1758,42 @@ without a `parent` folds to the parent its earlier log recorded. Only
 `session/released` retracts an edge. A `session/spawned` on a CREATOR's log fills a
 child's creating edge only when none of the child's own records names a parent, and
 gives a child with no log yet a node of its own, so a restart between `session_create`
-and the child's first turn keeps the child under its creator. The tree is keyed by slot and reads `parent.slot` only:
+and the child's first turn keeps the child under its creator.
+
+A creator unit contributes at most `SPAWNED_PER_UNIT_CAP` spare spawns (children whose
+own record names a parent: the fold and `created()` answer for them without the spawn),
+and every load-bearing one (a child with no log, or one whose logs name no parent), the
+only source of that child's edge, whatever their number (`store_retention.SpawnWindow`).
+So a conductor that dispatched more workers than the per-unit cap before they ran keeps
+every one of them under it across a restart, as the running gateway did. That is the
+rule with the runtime fabric on. With it off the read is main's (`SpawnWindow.add`): it
+holds the newest `SPAWNED_PER_UNIT_CAP` spawns of every child whatever *parented* says,
+`hit_cap` is set when one is evicted, and `cut` when an evicted child is not in
+*parented*; `TREE_UNIT_CAP` plays no part. A cut read makes the reading `incomplete`,
+and a capped replay is not cached as the unit's whole answer. With it on, the read holds
+at most `TREE_UNIT_CAP` load-bearing spawns of a unit, the most the projection keeps:
+past it the oldest goes and the read is `cut` (100,000 of them: about 6 MiB and 3.7 s,
+measured). The projection then holds at most `TREE_UNIT_CAP` spawns in all
+(`_evict_spawned_to_cap_locked`), spare ones first; with the runtime fabric off it is
+main's: oldest first by `(at, slot, sid)` whoever the child is, and any eviction marks the
+reading `incomplete` and sets `over_cap`. That total cap is shared: past it one
+creator's children that never ran push out another creator's oldest ones, which then lose
+their creator, on a running gateway and now after a restart too. Only dropping a
+load-bearing spawn, by the read's `cut` or by that eviction, marks the reading
+`incomplete` and sets `over_cap` (the dashboard's `lineage_over_cap`), and then
+`spawns_only` says that is its only cause. It hides logless children the fold then holds no node for, and a
+logless child can be a parent (a handoff can name a receiver that never ran), so
+`_slot_tree_parent` (adopt, release, handoff) answers only for a chain whose start
+slots and every parent up them are nodes, and refuses the rest; every other reader
+keeps reading `incomplete`. A spare spawn the held set dropped (the total cap, a
+capped seed read, a capped re-read) is remembered until the next seed, and
+forgetting a record that names a parent then marks the spawns hidden
+(`TreeReading.spawns_hidden`): the whole read would cite that child from the spawn
+still on its creator's log. That mark is not `incomplete`, so depth, the roots gauge
+and the session roster keep answering; only `_slot_tree_parent` reads it, and sends
+the answer down the same chain check `spawns_only` does. A conductor
+unit is never aged out while it lives, so the cap is met by what it keeps, not by
+waiting for retention. The tree is keyed by slot and reads `parent.slot` only:
 `parent.sid` on the entry is the creator's ACP session id at the moment of
 creation, an audit citation for a reader of the logs themselves (`crew-log-core.md`
 section 5), and a slot outlives its ACP session, so it is not what a live row
@@ -1785,6 +1889,14 @@ rather than by rescans: the emitter's `record_opened` on every `session/opened`,
 fail-soft, and is retried after `SEED_RETRY_COOLDOWN_SECS` (30 s) rather than latched
 for the life of the process. The poll costs above (376 ms cold, 90-120 ms warm at the
 cap) are the cold seed's, not a poll's.
+
+With the runtime fabric on (`crew_log/tree_checkpoint_fabric.py`), a boot searches the
+bytes behind a unit's mark, or its whole log without one, for the tree's three entry types.
+It opens and decodes the unit only where one may be there, where the last line is torn or a
+line is over the store's limit. The whole file is written at each save, so it is saved at most
+once in 15 seconds (`SAVE_EVERY_SECS`), and once more when a clean stop has drained the
+emitter. A process that dies, or that stops with writes left over, leaves a file that lacks
+its last seconds, and the next boot reads the units it does not find there.
 
 **The checkpoint's own size ceiling.** The tree checkpoint is measured against
 `MAX_SESSION_TREE_CHECKPOINT_BYTES` (32 MiB), on the write and on the read, and not against

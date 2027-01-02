@@ -96,6 +96,10 @@ SEGMENT_OPENERS: "dict[str, dict[str, str]]" = {
         "for a ledger record, a ledger carry or a resumed unit's newest opening, "
         "which can sit anywhere in the log",
     },
+    "crew_log/tree_checkpoint_fabric.py": {
+        "_first_and_last": "byte search for the session tree's types, no decode; from the "
+        "unit's position, whole unit at a start that has none for it",
+    },
     "crew_log/late_writes.py": {
         "_read_carries": "UNCOUNTED, once per later unit per process: a late write's "
         "needle-filtered read of a slot carry an earlier process wrote, stopping at the "
@@ -136,6 +140,10 @@ FRAMER_CALLERS: "dict[str, dict[str, str]]" = {
 NOT_A_SEGMENT: "dict[str, dict[str, str]]" = {
     "crew_log/lease.py": {"_take": "the unit's lease file"},
     "crew_log/pending_open.py": {"_drain": "pending-open marker files"},
+    "crew_log/slot_index_file.py": {
+        "load": "the slot index's kept header rows",
+        "append": "the slot index's kept header rows",
+    },
     "crew_log/session_tree_projection_checkpoint.py": {
         "_load_checkpoint": "the session-tree checkpoint JSON",
         "checkpoint_refusal": "the session-tree checkpoint's refusal marker",

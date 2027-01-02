@@ -39,6 +39,7 @@ from kiro_crew.autonudge_service.timers import (
     _REARM_MAX_BACKOFF_SECS,
     _current_task_or_none,
 )
+from kiro_crew.edition_locks import runtime_fabric_on
 
 if TYPE_CHECKING:
     from kiro_crew.autonudge import AutoNudgeService
@@ -255,7 +256,15 @@ async def _tick_bounds(self: AutoNudgeService, loop: NudgeLoop) -> bool:
     # this a loop burns its whole cycle cap producing nothing. No deferral tier: a
     # failed turn already spent its own time, and the threshold lets a couple of
     # transient errors through. One landed turn clears the streak; stand-down
-    # deactivates and emits ``expired`` like the other bounds.
+    # deactivates and emits ``expired`` like the other bounds. With the runtime fabric
+    # on, a work-ledger patrol whose board has open items backs off instead.
+    if runtime_fabric_on():
+        from kiro_crew.fabric_autonudge_firing import ledger_backoff  # noqa: PLC0415 -- on only
+
+        past = loop.consecutive_failed_cycles - _CONSECUTIVE_FAILURE_STANDDOWN_AFTER
+        kept = await ledger_backoff(self, loop, past, _ledger_has_open_items)
+        if kept is not None:
+            return kept
     if loop.consecutive_failed_cycles >= _CONSECUTIVE_FAILURE_STANDDOWN_AFTER:
         if await _stand_down_failed_cycles(self, loop):
             return True

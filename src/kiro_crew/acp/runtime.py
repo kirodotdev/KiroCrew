@@ -460,6 +460,8 @@ _EXPORTS_BY_OWNER: dict[str, tuple[str, ...]] = {
         "_session_start_gates",
         "_session_start_gates_lock",
         "session_start_gate",
+        "runtime_session_start_gate",
+        "_runtime_session_start_gates",
         "StartAdopter",
         "START_OUTCOME_ADOPTED",
         "START_OUTCOME_TORN_DOWN",
@@ -599,7 +601,9 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _record_session_start,
         _resolve_session_start_concurrency,
         _resolve_session_start_timeout,
+        _runtime_session_start_gates,
         _session_start_gates,
         _session_start_gates_lock,
+        runtime_session_start_gate,
         session_start_gate,
     )

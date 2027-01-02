@@ -15,6 +15,7 @@ import contextlib
 import json
 from typing import TYPE_CHECKING, Any, Optional
 
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.json_line import parse_json_object_line
 from kiro_crew.mcp_gateway.daemon import logger
 from kiro_crew.mcp_gateway.pool import READ_BUFFER_LIMIT_BYTES
@@ -160,7 +161,13 @@ async def _drain_inbox_to_stub(
     lock = getattr(writer, "_mc_write_lock", None)
     try:
         while True:
+            if runtime_fabric_on():
+                payload = b""  # a wait holds no frame: an idle chat's last one is its tool list
             payload = await inbox.get()
+            if not payload and runtime_fabric_on():
+                # Closes the connection behind the frames before it (_broadcast_backend_gone).
+                writer.close()
+                return
             guard: Any = lock if lock is not None else contextlib.nullcontext()
             written = False
             try:

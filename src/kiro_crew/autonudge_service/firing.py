@@ -59,6 +59,7 @@ from kiro_crew.autonudge_service.timers import (
     _current_task_or_none,
     _drained_bookkeeping,
 )
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.metrics import monitor_loops as monitor_loop_metrics
 from kiro_crew.monitoring import gated_rules as _rules
 
@@ -199,6 +200,12 @@ async def _tick_prologue(svc: AutoNudgeService, loop: NudgeLoop) -> bool:
     # Reset first: a held tick is never a pushed one (pushes are exempt from the hold),
     # and a mark left by an earlier tick would make a cancel of this one owe a push.
     svc._pushed_running.discard(loop.id)
+    # With the runtime fabric on, a person's press (``fire_now``) is noted for the
+    # back-off (``tick_bounds``) before the memory hold consumes its mark.
+    if runtime_fabric_on():
+        from kiro_crew.fabric_autonudge_firing import PRESSED  # noqa: PLC0415 -- on only
+
+        PRESSED.set(loop.id in svc._manual_ticks)
     # Ahead of everything else: a held tick re-arms itself and must leave the push
     # marks and the owed boot replay below for the tick that does run.
     if await holds_for_critical_memory(svc, loop):
@@ -253,6 +260,10 @@ async def _tick_rules(svc: AutoNudgeService, loop: NudgeLoop) -> None:
     try:
         if keep is not None and await keep.owes(loop):
             tick_is_quiet = False
+        elif runtime_fabric_on():
+            from kiro_crew.fabric_autonudge_firing import patrol_tick_is_quiet  # noqa: PLC0415
+
+            tick_is_quiet = await patrol_tick_is_quiet(svc, loop)
         else:
             tick_is_quiet = await svc._monitor_tick_is_quiet(loop)
     except Exception:  # noqa: BLE001 - an escape here would kill the timer
@@ -823,8 +834,16 @@ async def fire_now(
             # out the conductor's whole patrol cadence.
             self._pulled_forward.add(loop_id)
         return None, "loop is already firing", 409
+    # With the runtime fabric on, a worker's push (the crew-log wake) waits out a
+    # failing patrol's back-off: its own tick reads every report that arrived meanwhile.
+    if runtime_fabric_on() and defer_if_firing and loop_id in self._ledger_backoff_paid:
+        return None, "loop is backing off after failed cycles", 409
     if not self._accepting_mutations:
         return None, SERVICE_SHUTTING_DOWN_MESSAGE, 503
+    # With the fabric on, a person's press is armed to run at once and its tick reads
+    # every report: a worker's push must not replace it.
+    if runtime_fabric_on() and defer_if_firing and loop_id in self._manual_ticks:
+        return loop, "", 200
     armed_in = _pushed_arm_delay(loop, delay, time.time())
     self._arm_timer(loop, delay=armed_in)
     if defer_if_firing:

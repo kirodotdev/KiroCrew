@@ -16,11 +16,18 @@ from test_chat_runtime_sharing_cleanup import _PlacedRuntime
 from kiro_crew.acp_backends import ACP_BACKEND_CODEX, ACP_BACKENDS_CHAT_RUNTIME_SHARING
 from kiro_crew.providers import chat_share
 from kiro_crew.runtime_ownership import RuntimeOwnership
+from kiro_crew.runtime_ownership_leases_fabric import FabricRuntimeOwnership
 
 
-@pytest.fixture(autouse=True)
-def _own_table(_floor_monkeypatch):
-    _floor_monkeypatch.setattr(chat_share, "RUNTIME_OWNERSHIP", RuntimeOwnership())
+@pytest.fixture(autouse=True, params=[False, True], ids=["off", "fabric-on"])
+def _own_table(request, _floor_monkeypatch):
+    if not request.param:
+        _floor_monkeypatch.setattr(chat_share, "RUNTIME_OWNERSHIP", RuntimeOwnership())
+        return
+    request.getfixturevalue("runtime_fabric_on")
+    table = FabricRuntimeOwnership()
+    # The fabric's placement takes its leases on ``runtime_ownership.table()``.
+    _floor_monkeypatch.setattr("kiro_crew.runtime_ownership.table", lambda: table)
 
 
 def _set(monkeypatch, enabled: bool) -> None:

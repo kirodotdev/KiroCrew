@@ -1357,6 +1357,7 @@ class GatewayOrchestrator:
     run_until_stopped = _start_stop.run_until_stopped
     _hold_starting_server = _start_stop._hold_starting_server
     _take_starting_server = _start_stop._take_starting_server
+    _keep_mcp_handshakes = _start_stop._keep_mcp_handshakes
     # gateway_runtime/spec_boot.py
     _begin_agent_specs = _spec_boot._begin_agent_specs
     _install_agent_specs = _spec_boot._install_agent_specs

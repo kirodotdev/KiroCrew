@@ -270,9 +270,10 @@ def test_every_harness_mounts_through_the_one_test():
     import inspect
 
     from kiro_crew.acp import runtime_session_setup
-    from kiro_crew.acp.harness import kas
+    from kiro_crew.acp.harness import kas_projection
 
-    kas_src = inspect.getsource(kas.KasHarness)
+    # The KAS projection's body, wherever it is built (kas_projection.project).
+    kas_src = inspect.getsource(kas_projection)
     assert kas_src.count("carries_app_tools(agent, session_key, ACP_BACKEND_KAS)") == 2
     mirror_src = inspect.getsource(runtime_session_setup._mirrored_session_mcp)
     assert "carries_app_tools(active_agent, session_key, self.acp_backend)" in mirror_src

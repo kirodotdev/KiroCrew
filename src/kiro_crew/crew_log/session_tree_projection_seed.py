@@ -117,6 +117,9 @@ def ensure_seeded(self: SessionTreeProjection, live_sids: "tuple[str, ...]" = ()
                 self._marks = {}
                 self._nodes = None
                 self._incomplete = False
+                self._spawns_cut = False
+                self._spare_evicted = False
+                self._spawns_hidden = False
                 self._fault_sids = set()
                 self._over_cap = False
                 self._suspect_sids = set()
@@ -230,7 +233,10 @@ def _install_seed_locked(self: SessionTreeProjection, scanned: "dict[str, Opened
     """
     merged = dict(scanned)
     for sid in self._forgotten_while_seeding:
-        merged.pop(sid, None)
+        dropped = merged.pop(sid, None)
+        if dropped is not None and dropped.parent_slot and self._spare_evicted:
+            # As :meth:`forget` marks it: the child may be cited from a dropped spawn.
+            self._spawns_hidden = True
     for sid, held in self._records.items():
         scanned_record = merged.get(sid)
         if (
@@ -301,6 +307,10 @@ def _install_seed_spawned_locked(
         for key, spawn in scanned.items()
         if spawn.sid not in self._forgotten_while_seeding
     }
+    if _fabric_on() and self._withdrawn_while_seeding:  # noted there, so loaded by then
+        from kiro_crew.crew_log.spawn_eviction_fabric import drop_withdrawn
+
+        drop_withdrawn(self, merged)  # one made again since is held, and kept below
     for key, held in self._spawned.items():
         if held.sid not in self._forgotten_while_seeding:
             merged[key] = held
@@ -321,6 +331,7 @@ def _seed(self: SessionTreeProjection, live_sids: "tuple[str, ...]") -> None:
         with self._lock:
             self._seeding = False
             self._forgotten_while_seeding.clear()
+            self._withdrawn_while_seeding.clear()
 
 
 def _seed_inner(self: SessionTreeProjection, live_sids: "tuple[str, ...]") -> None:
@@ -337,9 +348,13 @@ def _seed_inner(self: SessionTreeProjection, live_sids: "tuple[str, ...]") -> No
         with self._lock:
             # Flags first, then the merge: eviction can only escalate them, so
             # assigning the scan's values afterwards would undo that escalation.
-            self._incomplete = reading.incomplete
+            self._incomplete = reading.incomplete and not reading.spawns_only
+            self._spawns_cut = reading.spawns_only
+            self._spare_evicted = scanner.spare_evicted
+            self._spawns_hidden = False
             self._fault_sids = set()
-            self._over_cap = scanner.over_cap
+            # A read cut at the total cap is that cap, as the projection's own eviction is.
+            self._over_cap = scanner.over_cap or reading.spawns_only
             self._suspect_sids = set(reading.suspect_sids)
             self._unattributed_gap = reading.unattributed_fault
             self._install_seed_locked({r.sid: r for r in reading.records if r.sid})
@@ -365,8 +380,11 @@ def _seed_inner(self: SessionTreeProjection, live_sids: "tuple[str, ...]") -> No
     )
     with self._lock:
         self._incomplete = incomplete
+        self._spawns_cut = faults.spawns_cut
+        self._spare_evicted = faults.spare_evicted
+        self._spawns_hidden = False
         self._fault_sids = set()
-        self._over_cap = over_cap
+        self._over_cap = over_cap or faults.spawns_cut
         self._suspect_sids = set(faults.sids)
         self._unattributed_gap = faults.unattributed
         self._install_seed_locked(records)
@@ -608,15 +626,26 @@ def _replay_tail(
                 edges[key] = found
         if read is None:
             continue
+        if _fabric_on():
+            # A tail's withdrawals name spawns read before it; a spawn made again after
+            # one is in ``read.spawns``.
+            for child in getattr(read, "withdrawn", ()):
+                spawned.pop((child, record.sid), None)
         for entry in read.spawns:
             spawn = spawned_record(record.slot, record.sid, entry)
             if spawn is not None:
                 spawned[(spawn.slot, spawn.sid)] = spawn
         if read.cut:
-            # A load-bearing cut is not this unit's whole answer: report it.
-            incomplete = True
+            # A load-bearing cut is not this unit's whole answer: report it (with the
+            # fabric on, apart from the other causes: ``TreeReading.spawns_only``).
+            if faults is not None and _fabric_on():
+                faults.spawns_cut = True
+            else:
+                incomplete = True
             if faults is not None:
                 faults.sids.append(record.sid)
+        if read.hit_cap and faults is not None and _fabric_on():
+            faults.spare_evicted = True
         if not read.hit_cap and read.mark is not None:
             # A capped read is never marked: a self-parented child whose spawn the cap
             # evicted can later lose its own log without this log changing, and only a
@@ -685,6 +714,15 @@ def _read_unit(
         and mark[7] <= stat.st_size
     ):
         resume = ResumePoint(segment=names[mark[1]], offset=mark[2], seq=mark[3], cuts=cuts)
+    if _fabric_on():
+        from kiro_crew.crew_log import tree_checkpoint_fabric
+
+        so_far = 0 if resume is None or mark is None else mark[5]
+        found = tree_checkpoint_fabric.read_as_bytes(
+            sid, directory, segments, resume, so_far, cuts, ident
+        )
+        if found is not None:
+            return found
     try:
         handle = CrewLog.open(KIND_SESSION, sid)
     except CrewLogError as exc:
@@ -696,6 +734,11 @@ def _read_unit(
     edge: "Entry | None" = None
     kept: "deque[Entry]" = deque(maxlen=max(limit, 0))
     cut = hit_cap = False
+    window = None
+    if _fabric_on():  # a spawn that is a child's only edge is not cut by *limit*
+        from kiro_crew.crew_log.store_retention import SpawnWindow
+
+        window = SpawnWindow(limit, parented, tail=resume is not None)
     # A full walk starts one before the oldest segment's declared first seq, so a
     # skipped leading record shows as a gap too.
     walked = segments[0][0] - 1 if resume is None else resume.seq
@@ -710,10 +753,18 @@ def _read_unit(
         if entry.type in _TREE_EDGE_TYPES:
             edge = entry
         elif entry.type == _SPAWNED_TYPE:
+            if window is not None and window.takes_back(entry):
+                if len(window.withdrawn) > limit:
+                    # Too many to hold beside the spawns: a whole read needs none of them.
+                    return _read_unit(sid, directory, None, limit, parented)
+                continue  # no spawn: it takes back one, here or in the held set
             spawned += 1
             if resume is not None and spawned > limit:
                 # Only a whole read keeps the newest *limit*, as main's full read does.
                 return _read_unit(sid, directory, None, limit, parented)
+            if window is not None:
+                window.add(entry)
+                continue
             if kept.maxlen and len(kept) == kept.maxlen:
                 hit_cap = True
                 cut = cut or _spawned_child_slot(kept[0]) not in parented
@@ -735,6 +786,16 @@ def _read_unit(
     if settled:
         first = _segment_first_seq(directory / at.segment) or 0
         new_mark = (*held[:1], first, at.offset, at.seq, held[1], spawned, *ident)
+    if window is not None:
+        return SimpleNamespace(
+            mark=new_mark,
+            edge=edge,
+            spawns=window.entries(),
+            cut=window.cut,
+            hit_cap=window.hit_cap,
+            full=resume is None,
+            withdrawn=window.withdrawn,
+        )
     return SimpleNamespace(
         mark=new_mark, edge=edge, spawns=list(kept), cut=cut, hit_cap=hit_cap, full=resume is None
     )
@@ -819,3 +880,11 @@ def _start_seed_retry_timer(self: SessionTreeProjection, delay: float, fire: "An
         timer.start()
     except Exception:
         log_exception_text(logger, logging.DEBUG, "session tree seed retry could not be scheduled")
+
+
+def _fabric_on() -> bool:
+    """The Runtime Fabric switch, read per call (imported here: this module is a facade
+    owner, and the switch is not one of the facade's names)."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    return runtime_fabric_on()

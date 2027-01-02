@@ -1065,14 +1065,20 @@ async def _resume_slot_from_history_noted(
     from kiro_crew.apps.hidden_sessions import resume_keeps_mode
     from kiro_crew.dashboard.slot_persistence import write_guards
     from kiro_crew.dashboard.slot_persistence.metadata_values import first_row_time
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
 
-    restore_cfg, effort_marker, keeps_mode = await asyncio.to_thread(
-        lambda: (
-            _load_restore_cfg(),
-            _has_validated_effort_marker(_prefetched_effort),
-            resume_keeps_mode(meta.get("mode")),
+    if runtime_fabric_on():
+        from kiro_crew.dashboard.chat_resume_fabric import restore_hop  # noqa: PLC0415
+
+        restore_cfg, effort_marker, keeps_mode = await restore_hop(meta, name, history_key)
+    else:
+        restore_cfg, effort_marker, keeps_mode = await asyncio.to_thread(
+            lambda: (
+                _load_restore_cfg(),
+                _has_validated_effort_marker(_prefetched_effort),
+                resume_keeps_mode(meta.get("mode")),
+            )
         )
-    )
     # A line with no creation time takes its first row's, read off the loop too.
     first_row_at = (
         await asyncio.to_thread(first_row_time, state.conversation_log, history_key, meta)

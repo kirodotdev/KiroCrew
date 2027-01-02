@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     import asyncio
     import contextlib
     import logging
+    import os
     import threading
     from collections.abc import Awaitable, Callable, Sequence
 
@@ -197,6 +198,15 @@ async def run_gateway(
     each runs once every saved chat is back (``after_ready.py``). *listener* is what a staged
     start opened already (``dashboard/first_stage.py``).
     """
+    # ── Runtime fabric, frozen for the process ──
+    # Read once, before the executor below or any child, so every reader in this
+    # process and every process it starts sees the same answer until a restart. The one
+    # ``gateway_entry`` froze stands: a staged start has answered requests by it.
+    from kiro_crew.edition_locks import RUNTIME_FABRIC_ENV, freeze_runtime_fabric
+
+    if RUNTIME_FABRIC_ENV not in os.environ:
+        freeze_runtime_fabric(cfg)
+
     # ── Name the default executor ──
     # asyncio.to_thread and run_in_executor(None, ...) route onto the loop's
     # default executor, which Python names threads anonymously.  This names
@@ -383,8 +393,15 @@ async def run_gateway(
                     logging.getLogger(__name__).debug(
                         "held conductor spec retry failed", exc_info=True
                     )
+                from kiro_crew.edition_locks import runtime_fabric_on
+
                 try:
-                    await run_in_sweep_pool(agent_scratch.sweep_dead_scratch)
+                    if runtime_fabric_on():
+                        from kiro_crew.session_scratch_fabric import sweep_scratch
+
+                        await sweep_scratch(getattr(orchestrator, "sessions", None))
+                    else:
+                        await run_in_sweep_pool(agent_scratch.sweep_dead_scratch)
                 except Exception:
                     logging.getLogger(__name__).warning("agent-scratch sweep failed", exc_info=True)
                 # The cross-process work root rides the SAME hourly wake rather

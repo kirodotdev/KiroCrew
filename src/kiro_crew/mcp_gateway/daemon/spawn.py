@@ -19,6 +19,7 @@ import functools
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.env import spec_path_key
 from kiro_crew.mcp_gateway import backend_caller_scope as _scope_hooks
 from kiro_crew.mcp_gateway import launch_approval
@@ -81,6 +82,7 @@ async def _acquire_backend(
     on_queued: Optional[OnQueued] = None,
     prewarm: bool = False,
     priority: StartPriority = StartPriority.BACKGROUND,
+    per_chat: Any = None,
     queue_session: Optional[Callable[[], str]] = None,
     new_attach: bool = False,
 ) -> tuple[Backend, bool]:
@@ -145,11 +147,19 @@ async def _acquire_backend(
     deadline, or when it changed during every attempt
     to spawn a private backend.
 
+    ``per_chat`` (a ``per_chat_copy.PerChatLaunch``) starts a chat's own copy: the approved
+    command in the chat engine's environment, wrap and scope and the session's folder.
+
     ``new_attach`` is set only for a chat's first attach. It and a prewarm alone
     ask the edition (:func:`_edition_shares_now`); a ``"per_chat"`` answer raises
     :class:`_RunsPerChat`, so that chat runs its own copy, unless a declaration
     holds ``secret://``, which only the gateway resolves.
     """
+    if runtime_fabric_on():
+        from kiro_crew.mcp_gateway import gatewayd_fabric  # noqa: PLC0415 -- on only
+
+        if not await gatewayd_fabric.servers_known(warm_up=prewarm):
+            raise _RunsPerChat("the gateway has not said yet which servers this daemon runs")
     await _await_owner_port(
         pool_key, admission=admission, deadline=wait_deadline, on_queued=on_queued
     )
@@ -162,6 +172,8 @@ async def _acquire_backend(
         if not await asyncio.to_thread(facade._declares_vault_reference, pool_key.server_name):
             raise _RunsPerChat(f"the edition runs {pool_key.server_name!r} in each chat now")
     command, args, env, work_dir = target
+    if runtime_fabric_on() and per_chat is not None:
+        work_dir = per_chat.work_dir  # a per-chat copy runs in its session's folder
 
     was_spawned = False
     label = pool_key.human_readable()
@@ -257,6 +269,11 @@ async def _acquire_backend(
 
     async def _spawn_admitted() -> Backend:
         spawn_env = dict(env)
+        if runtime_fabric_on():
+            from kiro_crew.mcp_gateway import gatewayd_fabric  # noqa: PLC0415 -- on only
+
+            if per_chat is not None:
+                spawn_env = gatewayd_fabric.copy_env(per_chat)
         owner_port = 0
         # Cold-spawn only (never per request), and entirely off the event loop:
         # the flag check reads config and the sidecar read touches the
@@ -325,7 +342,12 @@ async def _acquire_backend(
             )
             accepted_set = set(accepted_checked) | secret_temp_keys
             accepted_temp_keys = tuple(key for key in CANONICAL_TEMP_KEYS if key in accepted_set)
-            if refused:
+            if refused and runtime_fabric_on() and per_chat is not None:
+                accepted_temp_keys = ()
+                declared = gatewayd_fabric.copy_temp_refused(
+                    pool_key, refused, failure, declared, logger, redact
+                )
+            elif refused:
                 accepted_temp_keys = ()
                 logger.warning(
                     "MCP gateway backend [%s]: ignoring spec-declared %s — %s; "
@@ -378,11 +400,14 @@ async def _acquire_backend(
         # Resolve secret:// URIs in env values — ephemeral, in-memory only.
         # The sidecar on disk retains the raw URI template; resolution happens
         # at spawn time so values are always fresh from the vault.
-        spawn_env, _secret_keys = await asyncio.to_thread(
-            facade.resolve_secret_uris,
-            spawn_env,
-            Path(facade._config_dir()),
-        )
+        if runtime_fabric_on() and per_chat is not None:
+            _secret_keys = gatewayd_fabric.refuse_copy_secrets(pool_key, spawn_env, _TargetUnknown)
+        else:
+            spawn_env, _secret_keys = await asyncio.to_thread(
+                facade.resolve_secret_uris,
+                spawn_env,
+                Path(facade._config_dir()),
+            )
         if pool_key.server_name in CONTROL_PLANE_BACKENDS:
             # Bound again after the gate's wait: the owner may have announced a
             # new port since resolution, and the respawn after a ``reusable``
@@ -430,7 +455,8 @@ async def _acquire_backend(
         # still build its stdio from UTF-8 rather than a Windows ANSI codepage or
         # a hostile inherited encoding. The one constant keeps this site and the
         # gateway's own process environment in step.
-        spawn_env.update(_UTF8_PROCESS_ENV)
+        if per_chat is None or not runtime_fabric_on():
+            spawn_env.update(_UTF8_PROCESS_ENV)
         # The gate above may have queued this spawn. Re-read the operator's
         # approval at the last await before fork, then resolve the same PoolKey
         # again so both its environment identity and the exact command remain
@@ -461,6 +487,8 @@ async def _acquire_backend(
             raise _TargetUnknown(
                 f"ssh-agent socket decision changed for server {pool_key.server_name!r}"
             )
+        if runtime_fabric_on() and per_chat is not None:
+            fresh_target = (*fresh_target[:3], work_dir)  # the copy's session folder
         # Resolved before the child exists: an await after the spawn could be
         # cancelled and leave a process nothing registered or reaps.
         configured_folders = await asyncio.to_thread(
@@ -486,6 +514,7 @@ async def _acquire_backend(
                 args=list(args),
                 env=spawn_env,
                 work_dir=fresh_target[3],
+                per_chat=per_chat,
                 # Containment yields only to temp keys cleared by the shared rule.
                 # ``spawn_backend`` checks them again after secret resolution, so a
                 # path hidden behind ``secret://`` cannot bypass the runtime check.
@@ -525,6 +554,9 @@ async def _acquire_backend(
         backend.owner_port = owner_port
         backend.launch_env_hash = launch_env_hash
         backend.governed_as = governed_as
+        if runtime_fabric_on():
+            env_keys = [*spawn_env, *_secret_keys]
+            gatewayd_fabric.note_launch(backend, per_chat, [command, *args], env_keys)
         # Start the stdout pump immediately so replies to the first
         # forwarded message can route back. The task is owned by the
         # Backend and cancelled at shutdown().

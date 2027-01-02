@@ -223,6 +223,31 @@ MODULES = (
 )
 
 
+def _wanted() -> tuple[str, ...]:
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if not runtime_fabric_on():
+        return MODULES
+    # What the same paths ask for with the fabric on.
+    return (
+        *MODULES,
+        "kiro_crew.acp.fabric_kas_hook_coverage",
+        "kiro_crew.agent_budget",
+        "kiro_crew.cpu_lane",
+        "kiro_crew.dashboard.cautious_boot_fabric",
+        "kiro_crew.dashboard.memory_guard_report",
+        "kiro_crew.dashboard.setup_failure_report",
+        "kiro_crew.dashboard.tool_rows_fabric",
+        "kiro_crew.dashboard.turn_order_fabric",
+        "kiro_crew.dashboard.worker_recovery",
+        "kiro_crew.learned_throttle_cap",
+        "kiro_crew.limits_off",
+        "kiro_crew.slack.mcp_broker_early_fabric",
+        "kiro_crew.slack.mcp_broker_fabric",
+        "kiro_crew.turn_facts_fabric",
+    )
+
+
 def _imported(name: str) -> bool:
     try:
         import_module(name)
@@ -239,7 +264,7 @@ def _named(failed: list[str]) -> list[str]:
 
 def load() -> list[str]:
     """Import :data:`MODULES` now; the names that failed. One costs only itself."""
-    return _named([name for name in MODULES if not _imported(name)])
+    return _named([name for name in _wanted() if not _imported(name)])
 
 
 async def load_after_start(state: DashboardState | None, stop: _StopSignal) -> None:
@@ -259,7 +284,7 @@ async def load_after_start(state: DashboardState | None, stop: _StopSignal) -> N
     except asyncio.TimeoutError:
         pass
     failed = []
-    for name in MODULES:
+    for name in _wanted():
         if not _imported(name):
             failed.append(name)
         await asyncio.sleep(0)

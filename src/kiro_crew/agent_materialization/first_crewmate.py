@@ -165,6 +165,7 @@ def _create_private(template: str) -> bool:
     A failure is logged and leaves nothing behind: an allocated store that was
     never published is retired, exactly as on every other create path.
     """
+    from kiro_crew.config.load_memo import own_copy
     from kiro_crew.config.loader import KiroCrewConfig, _invalidate_config_cache
     from kiro_crew.config.sections import KiroCrewAgentConfig
     from kiro_crew.member_memory_auth import require_member_memory_creation
@@ -182,7 +183,7 @@ def _create_private(template: str) -> bool:
 
     try:
         _invalidate_config_cache()
-        config = KiroCrewConfig.load()
+        config = own_copy(KiroCrewConfig.load())
     except Exception:
         agent_mod.logger.warning("The first Bot was not created", exc_info=True)
         return False

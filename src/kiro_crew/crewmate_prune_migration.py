@@ -173,6 +173,7 @@ from pathlib import Path
 
 from kiro_crew.agent_spec_format import NATIVE_SKILL_ALIAS_PREFIX
 from kiro_crew.atomic_write import append_line
+from kiro_crew.config.load_memo import own_copy
 from kiro_crew.config.loader import (
     ConfigReadError,
     KiroCrewAgentConfig,
@@ -1066,7 +1067,7 @@ def _prune_locked(
     if marker.exists():
         report.skipped_marker = True
         return report
-    cfg = KiroCrewConfig.load()
+    cfg = own_copy(KiroCrewConfig.load())
     raw_agents = _raw_agents_section()
     overlay_agents = _raw_agents_section(config_local_path())
     # An unreadable team document is doubt about EVERY candidate, the way no

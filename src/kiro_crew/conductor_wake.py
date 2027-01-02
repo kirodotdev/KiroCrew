@@ -103,6 +103,7 @@ import time
 from typing import Any, Callable
 
 from kiro_crew import ledger_wake, work_preview
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.work_vocab import (
     WORK_FOLD_NAME,
     WORK_REMOTE_DISPATCH_STATUSES,
@@ -164,7 +165,8 @@ class _Registry:
             if order is None:
                 self.seqs[board] = dict(seqs)
             return []
-        kept = held if order is None else {i: n for i, n in held.items() if i in set(order)}
+        named = None if order is None else set(order)
+        kept = held if named is None else {i: n for i, n in held.items() if i in named}
         risen = [item_id for item_id, seq in seqs.items() if seq > kept.get(item_id, 0)]
         self.seqs[board] = dict(seqs) if order is None else {**kept, **seqs}
         return risen
@@ -324,6 +326,17 @@ def _repeats_status(item: "dict[str, Any]") -> bool:
     for index in range(len(rows) - 1, 0, -1):
         if rows[index].get("kind") == "report":
             before = rows[index - 1]
+            if runtime_fabric_on():
+                from kiro_crew.ledger_wake_fabric import repeats_status  # noqa: PLC0415
+
+                now = rows[index]
+                return repeats_status(
+                    before.get("kind"),
+                    before.get("status"),
+                    now.get("status"),
+                    now.get("text"),
+                    before.get("text"),
+                )
             return ledger_wake.repeats_status(
                 before.get("kind"), before.get("status"), rows[index].get("status")
             )
@@ -907,6 +920,10 @@ def _admit(svc: Any, loop_id: str, item_id: str, now: float) -> bool:
     firing = getattr(svc, "_firing", ())
     deferred = getattr(svc, "_pulled_forward", ())
     if loop_id in pending or (loop_id in firing and loop_id in deferred):
+        return True
+    # Not counted either: a loop backing off after failed cycles refuses the push
+    # (``fire_now``) and reads the write at its own tick. Empty with the fabric off.
+    if loop_id in getattr(svc, "_ledger_backoff_paid", ()) and loop_id not in firing:
         return True
     per_loop = counts.setdefault(loop_id, {})
     recent = [t for t in per_loop.get(item_id, ()) if now - t < _ITEM_WINDOW_SECS]

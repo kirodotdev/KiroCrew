@@ -958,7 +958,7 @@ class TestSpawnIdentityStamp:
 
         ro._reset_for_tests()
         try:
-            live = ro.RUNTIME_OWNERSHIP
+            live = ro.table()
             founded, other, fresh = (FakeRuntime(pid=UNALLOCATABLE_PID) for _ in range(3))
             founded.uses_kiro_identity_store = True  # type: ignore[attr-defined]
             # Published by its founder, whose chat registers only after the sweep's scan.

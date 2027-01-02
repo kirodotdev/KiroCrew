@@ -122,6 +122,7 @@ from kiro_crew.acp.types_stop import engine_cancelled, engine_stop_reason
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 from kiro_crew.computer_use.live_source import own_turn
 from kiro_crew.constants import DENY_CAUSE_SURFACE_POLICY
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
 if TYPE_CHECKING:
@@ -223,6 +224,10 @@ async def _dispatch_events(
     tool_moved_ts = float("-inf")
     # When the per-call silence timers are next read (``acp.tool_silence``).
     silence_due = float("-inf")
+    # The Runtime Fabric's steps in this loop, read once per turn (None off).
+    if fabric_on := runtime_fabric_on():
+        from kiro_crew.acp.fabric_session_handle_dispatch import DispatchFabric  # noqa: PLC0415
+    fabric = DispatchFabric(self) if fabric_on else None
 
     _buffered: list[JsonRpcMessage] = []
     _last_yield = time.monotonic()
@@ -437,6 +442,9 @@ async def _dispatch_events(
                 if getattr(self, "_kas_compact_turn", False) and self._hold_job_wake_frame(msg):
                     continue
             except asyncio.TimeoutError:
+                if fabric and (quiet_end := fabric.quiet_end(req_id, observe_idle)):
+                    yield quiet_end
+                    return
                 if (
                     observe_idle is not None
                     and not _observe_started
@@ -500,6 +508,8 @@ async def _dispatch_events(
 
                 if self._tool_dispatched:
                     _tool_idle = max(0.0, (now - last_own_data_ts) - _own_parked)
+                    if fabric and fabric.skip_consult(now, _tool_idle, wd):
+                        continue
                     if _tool_idle <= wd.check_after_secs:
                         continue
                     # TOCTOU guard: two complementary signals cover
@@ -553,6 +563,8 @@ async def _dispatch_events(
                         last_own_data_ts = self._keepalive_ts
                         parked_at_own_data = self._keepalive_parked
                         continue
+                    if fabric:
+                        fabric.after_consult(verdict, evidence, wd, platform_compat.awake_now())
                     if verdict == VERDICT_WORKING:
                         # Stamped after the consult returns: the probe
                         # observed the tool at the end of its await, so
@@ -906,6 +918,8 @@ async def _dispatch_events(
                         _bare = codex_bare_turn_failure(_error)
                         self._codex_bare_failure = _bare
                         _error = _bare or _error
+                    if fabric:
+                        await fabric.held_elsewhere(_error)
                     # Under Crew's sign-in one is checked before it reads as signed out.
                     await raise_prompt_error(
                         self._runtime,
@@ -1604,6 +1618,8 @@ async def _dispatch_events(
                     # kiro-cli's preview of this session's own call
                     # (``tool_call_chunk``) is that call's frame.
                     self._note_call_frame(upd)
+                    if fabric:
+                        fabric.model_writing(su_kind)
                     continue
                 if ssid and tcid:
                     # A child's tool call is this session's side effect for

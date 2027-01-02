@@ -212,6 +212,44 @@ the run's newest row is the chat's newest error, as that row would. A row whose
 limit, a failed session start, a capability refusal) is never folded, and the
 app-sdk default rows an embedded app draws are unchanged.
 
+## Automatic resume after a transient provider answer
+
+A dashboard chat with no work item whose turn ended on a provider throttle or a
+provider 5xx that is not a dropped connection, once the in-turn retries were spent,
+does not wait for a person: its error card is followed by the pending
+"retrying…" row and the chat is resumed by itself, up to
+`work_ledger.auto_resume_tries` times, before the dead-turn bell rings and Resume is
+the way on (`dashboard/transient_resume.py`,
+[learn-cron-dashboard](../modules/learn-cron-dashboard.md)). A typed row (sign-in,
+usage limit, unentitled model, failed start, content refusal) and every other
+dead-turn note keep today's card and bell. A messaging-channel thread is not resumed
+this way.
+
+## A session another program holds
+
+KAS lets one process at a time write a session: it refuses a prompt for a session that
+another process holds before it stores the message or asks a model, so the same message can
+be sent again and runs once. With the runtime fabric on, `acp/held_elsewhere_fabric.py` is
+the one place that reads this answer (`data.errorType` `SessionHeldElsewhereError`); off,
+the engine's sentence ends the turn.
+
+When the holder is another engine of this gateway and no turn runs there, that engine is
+asked to close the session beside the turn (`abandoned_load_fabric.close_beside`), so a Stop
+never waits for the close. A dashboard chat waits for any holder as it waits for a lost
+connection (`CONNECTION_RECOVERY_WINDOW_SECS`, 5 minutes): it sends the message again on the
+same live session, which reads the newer transcript by itself. A hold ends when its process
+closes the session or ends, or 135 s after that process last renewed it. From the first
+refusal on, one `session_held_elsewhere` notice row names the program, unless an engine of
+this gateway is closing the session; after the window the error card names it, and Resume
+sends a typed message again.
+
+No surface changes the model or starts a new conversation for this error, because the other
+program would still hold the session. A run nobody watches (`stream_and_collect`), a channel
+turn ([messaging](../modules/messaging.md)) and a sub-agent with no task row (temporary or
+incognito) send the message again only within their own short budgets, then fail with the
+text that names the program; a sub-agent with a task row waits on the dependency scope
+`session:<id>` ([subagent](../modules/subagent.md)).
+
 ## Backend Error Classification
 
 `acp/transport_errors.py` (re-exported by `acp/client.py`) rewrites raw JSON-RPC
@@ -573,6 +611,14 @@ automatic title takes its failed-call path, while the title refresh, tips and
 suggestions stand down and keep their milestone or cache; the chat's own retry
 ladders, the user's "Regenerate title" and every other background caller are
 unchanged (`modules/learn-cron-dashboard.md`).
+
+What a throttle does to the turns that come after it is the agent budget's: a
+per-account rate throttle (`user_rate_limit`, no retry-after) teaches the
+learned throttle cap on concurrent agent turns while the request limit gate is
+off, and with the gate on the gate paces it; a throttle with a retry-after
+holds new agent turns for that long; any other holds them for
+`THROTTLE_HOLD_SECS`. A person's turn is never held by either
+([adaptive-concurrency](../modules/adaptive-concurrency.md#learned-throttle-cap)).
 
 **Model-switch advice is per row.** The throttle, 5xx and two kiro-cli wrapper rows
 tell the user to switch model because the failure each one matches can belong to the

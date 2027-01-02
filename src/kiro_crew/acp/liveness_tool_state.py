@@ -9,10 +9,12 @@ re-exports every name here.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import string
 from collections.abc import Iterable
 from dataclasses import dataclass
+from typing import Protocol
 
 from kiro_crew.acp._dispatch_parts.tool_call_provenance import MAX_ACTIVE_TOOL_CALLS
 from kiro_crew.acp.harness_tool_names import (
@@ -709,3 +711,16 @@ class InFlightToolTracker:
         self._idless = None
         self._evicted_count = 0
         return had
+
+
+class ConsultFutureHolder(Protocol):
+    """The one field :func:`~kiro_crew.acp.liveness.consult_offloaded` needs on its caller.
+
+    Both consumers (``AcpClient`` and ``AcpSessionHandle``) track their single
+    outstanding oracle walk in an attribute of this exact shape; the guard
+    reads and writes it through the holder so the handle stays where each
+    caller's liveness-state boundary (turn start, ``_reset_state`` /
+    ``_retire_liveness_state``) can retire it.
+    """
+
+    _consult_future: asyncio.Future[tuple[str, str]] | None

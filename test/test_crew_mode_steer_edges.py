@@ -320,7 +320,7 @@ async def test_F5_the_drain_records_the_edited_text_once_and_a_cancel_records_no
 
     from kiro_crew.dashboard import chat_handlers  # noqa: F401  (wires the drain module)
     from kiro_crew.dashboard.chat_handlers import CREW_STEER_QUEUE_KEY
-    from kiro_crew.dashboard.chat_turn import queue_drain
+    from kiro_crew.dashboard.chat_turn import queue_report
     from kiro_crew.dashboard.handlers import crew_workers
 
     calls: list[tuple[str, str, str]] = []
@@ -334,11 +334,11 @@ async def test_F5_the_drain_records_the_edited_text_once_and_a_cancel_records_no
     # Edited while queued: the worker gets the edited text, and so does the ledger.
     edited = {"id": "q1", "content": "use main, not dev", CREW_STEER_QUEUE_KEY: (CONDUCTOR, WORKER)}
     plain = {"id": "q2", "content": "an ordinary queued send"}
-    queue_drain._record_queued_crew_steers(state, [edited, plain])  # type: ignore[arg-type]
+    queue_report._record_queued_crew_steers(state, [edited, plain])  # type: ignore[arg-type]
     await asyncio.gather(*list(state._background_tasks))
     assert calls == [(CONDUCTOR, WORKER, "use main, not dev")]
     # The marker is consumed, so a re-drain of the same entry records nothing more.
-    queue_drain._record_queued_crew_steers(state, [edited])  # type: ignore[arg-type]
+    queue_report._record_queued_crew_steers(state, [edited])  # type: ignore[arg-type]
     await asyncio.sleep(0)
     assert len(calls) == 1
     # A cancelled entry never reaches the drain, so it is never recorded.
@@ -687,7 +687,7 @@ async def test_G6_a_restored_entry_is_never_recorded_as_the_persons_steer(monkey
 
     from kiro_crew.dashboard import chat_handlers  # noqa: F401  (wires the drain module)
     from kiro_crew.dashboard.chat_handlers import mark_crew_steer
-    from kiro_crew.dashboard.chat_turn import queue_drain
+    from kiro_crew.dashboard.chat_turn import queue_report
     from kiro_crew.dashboard.handlers import crew_workers
     from kiro_crew.dashboard.slot_queue_repository import (
         durable_queue_entries,
@@ -710,7 +710,7 @@ async def test_G6_a_restored_entry_is_never_recorded_as_the_persons_steer(monkey
     forged = dict(written, meta={"crewSteer": True})
     [restored] = sanitize_restored_queue(json.loads(json.dumps([forged])))
     state = SimpleNamespace(_background_tasks=set())
-    queue_drain._record_queued_crew_steers(state, [restored])  # type: ignore[arg-type]
+    queue_report._record_queued_crew_steers(state, [restored])  # type: ignore[arg-type]
     await asyncio.gather(*list(state._background_tasks))
     assert calls == []
 

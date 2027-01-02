@@ -149,11 +149,11 @@ from kiro_crew.mcp_gateway import backend_record
 from kiro_crew.mcp_gateway.daemon_control import configured_socket_path
 from kiro_crew.process_identity import audit_kill_decision
 from kiro_crew.runtime_ownership import (
-    RUNTIME_OWNERSHIP,
     RUNTIME_TENANCY,
     authorize_runtime_kill,
     commit_runtime_teardown,
     release_runtime_teardown,
+    table,
     tenancy_epoch,
 )
 from kiro_crew.session_pid import (
@@ -482,13 +482,13 @@ def _leases_on_pid(pid: int) -> int:
     """Leases live runtimes on *pid* hold, asked through the lease table itself.
 
     The reconciler starts from the kernel's pid list, not runtime objects, so a pid
-    is all it has. Asked through ``RUNTIME_OWNERSHIP``, the table's published surface.
+    is all it has. Asked through ``table()``, the table's published surface.
 
     A dead runtime's leases do not count, so this is a gate and not a lock: an
     exited process cannot be harmed by a signal, while refusing one would suppress
     the reap of its zombie and the sweep of descendants that escaped its group.
     """
-    return RUNTIME_OWNERSHIP.leases_on_pid(pid)
+    return table().leases_on_pid(pid)
 
 
 def _claims_on_pid(pid: int) -> int:

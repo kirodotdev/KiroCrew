@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk.drivers.acp_vocab import live_workflow_ids
 from kiro_crew.dashboard.state import row_mid
+from kiro_crew.edition_locks import runtime_fabric_on
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import (
@@ -381,10 +382,14 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
     # still written for its render-once half and simply attributes
     # nothing, which is what `handle_tool_result` documents for a
     # claim whose row list is empty.
+    if runtime_fabric_on():
+        from kiro_crew.dashboard import tool_rows_fabric  # noqa: PLC0415 -- on only
     _owned_rows: list[dict] = (
         [
             m
-            for m in slot.messages
+            for m in (
+                tool_rows_fabric.rows_of_call(turn, _tcid) if runtime_fabric_on() else slot.messages
+            )
             if m.get("role") == "tool"
             and m.get("meta", {}).get("tool_call_id") == _tcid
             and str(m.get("ts") or "") not in _rows_before_turn
@@ -962,7 +967,12 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
         _not_completed = _tool_terminal and (event.refusal is not None or not event.tool_final)
         # A read that ended without completing read no file: its rows preview none.
         if _not_completed:
-            _withdraw_read_path_arg(state, slot, _tcid, keep_mids=_other_call_rows)
+            _withdraw_read_path_arg(
+                state,
+                tool_rows_fabric.call_rows(turn, _tcid) if runtime_fabric_on() else slot,
+                _tcid,
+                keep_mids=_other_call_rows,
+            )
         # A directive's tool completes with "requested"; this frame is where it was applied or
         # refused.
         _not_applied = (
@@ -974,8 +984,16 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
 
         _said_error = kas_mcp_apps.is_error_result((event.mcp_app or {}).get("result"))
         if (_not_completed or _said_error or _not_applied) and _tcid_identifies:
-            _mark_call_failed(state, slot, _tcid, _other_call_rows, _rows_before_turn)
-        for m in slot.messages:
+            _mark_call_failed(
+                state,
+                tool_rows_fabric.call_rows(turn, _tcid) if runtime_fabric_on() else slot,
+                _tcid,
+                _other_call_rows,
+                _rows_before_turn,
+            )
+        for m in (
+            tool_rows_fabric.rows_of_call(turn, _tcid) if runtime_fabric_on() else slot.messages
+        ):
             if m.get("role") == "tool" and m.get("meta", {}).get("tool_call_id") == _tcid:
                 _meta = m.setdefault("meta", {})
                 _of_this_call = row_mid(m) not in _other_call_rows

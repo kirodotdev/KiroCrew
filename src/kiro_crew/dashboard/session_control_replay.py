@@ -46,6 +46,7 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew.dashboard.handlers._shared import _read_session_key
+from kiro_crew.edition_locks import runtime_fabric_on
 
 logger = logging.getLogger(__name__)
 
@@ -329,6 +330,12 @@ async def once(
         if refused is not None:
             return refused
         return _json_reply(*_stamped(status, text, request_id, REPLAY_REPLAYED, kept.attempt))
+    if runtime_fabric_on():
+        # At its own limit a caller gives up its ledger write that finished first: the one
+        # kept reply that leaves inside its window.
+        from kiro_crew.ledger_writes_fabric import make_room  # noqa: PLC0415
+
+        make_room(_kept, key[1], MAX_KEPT_REPLIES_PER_CALLER)
     caller_kept = sum(1 for kept_key in _kept if kept_key[1] == key[1])
     if len(_kept) >= MAX_KEPT_REPLIES or caller_kept >= MAX_KEPT_REPLIES_PER_CALLER:
         logger.warning(
@@ -360,3 +367,69 @@ async def once(
         kept.reply.set_result((409, json.dumps(_REPLY_TOO_LARGE)))
     kept.finished_at = time.monotonic()
     return _json_reply(*_stamped(status, text, request_id, REPLAY_FIRST))
+
+
+# One seed per dispatched item, with the runtime fabric on (``dispatch_handover_fabric``):
+# the gateway finishes a ``work_dispatch`` whose caller died, and the caller's own late
+# steps are then told apart from new work. Off, each of these is main's route.
+
+
+def before_create(state: Any, caller: str, body: dict[str, Any]) -> bool | None:
+    """Whether the dispatching turn sends text the owner's crew did not write. Refuses MCP
+    servers this gateway cannot give; off, ``mcp_servers`` is ignored."""
+    if not runtime_fabric_on():
+        return None
+    from kiro_crew.dashboard import dispatch_handover_fabric as handover  # noqa: PLC0415
+
+    return handover.before_create(state, caller, body)
+
+
+def create_asks(body: dict[str, Any]) -> dict[str, Any]:
+    """What a create asks for besides the route's own fields: nothing off."""
+    if not runtime_fabric_on():
+        return {}
+    from kiro_crew.dashboard import dispatch_handover_fabric as handover  # noqa: PLC0415
+
+    return handover.create_asks(body)
+
+
+def create_ended(request: web.Request, state: Any, result: Any) -> None:
+    """A create that opened no session (*result* is empty) gives its rate place back."""
+    if runtime_fabric_on() and not result:
+        from kiro_crew.dashboard import dispatch_handover_fabric as handover  # noqa: PLC0415
+
+        handover.give_back(request, state)
+
+
+async def noted(
+    request: web.Request,
+    state: Any,
+    body: dict[str, Any],
+    result: dict[str, Any],
+    outside: bool | None,
+    backend: str | None,
+) -> dict[str, Any]:
+    """*result*, with what its caller must hear about the hand-over; off, as it is."""
+    if not runtime_fabric_on():
+        return result
+    from kiro_crew.dashboard import dispatch_handover_fabric as handover  # noqa: PLC0415
+
+    return await handover.noted(request, state, body, result, outside, backend)
+
+
+def delivery(body: dict[str, Any]) -> Callable[..., Awaitable[dict[str, Any]]]:
+    """What delivers the send *body*: ``send_to_target``, or the one seed of its item."""
+    from kiro_crew.dashboard import session_control as sc  # noqa: PLC0415 -- it is a facade
+
+    if runtime_fabric_on() and body.get("ledger_item_id"):
+        from kiro_crew.dashboard import dispatch_handover_fabric as handover  # noqa: PLC0415
+
+        return handover.own_seed(str(body["ledger_item_id"]))
+    return sc.send_to_target
+
+
+def answered(result: dict[str, Any], handback: Any) -> Any:
+    """*handback*, unless the send delivered nothing because its seed was sent already."""
+    if runtime_fabric_on() and result.get("already_sent"):
+        return None
+    return handback

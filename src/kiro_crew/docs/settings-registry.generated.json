@@ -2381,6 +2381,15 @@
       "guidable": true
     },
     {
+      "id": "developer.runtime-fabric",
+      "label": "Runtime Fabric",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=developer.runtime-fabric",
+      "description": "Takes effect after a restart.",
+      "searchWords": "shared engines, many automated sessions",
+      "guidable": true
+    },
+    {
       "id": "developer.send-a-recurring-message-missed-while-kiro-crew-was-stopped",
       "label": "Send a recurring message missed while Kiro Crew was stopped",
       "tab": "developer",

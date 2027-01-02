@@ -237,6 +237,16 @@ async def test_no_new_chat_opens_past_the_most_chats_there_may_be(desk, monkeypa
     assert len(desk.state._slots) == 1
 
 
+async def test_with_the_live_session_ceiling_lifted_a_new_chat_opens_past_it(
+    desk, monkeypatch, runtime_fabric_on
+):
+    made = await desk.connect("new", "oncall")
+    monkeypatch.setattr("kiro_crew.dashboard.state.MAX_LIVE_SLOTS", 1)
+    for _ in range(2):
+        assert (await desk.send(made["token"], "x"))[0] == 202
+    assert len(desk.state._slots) == 2
+
+
 async def test_a_credential_in_the_name_is_shown_nowhere(desk):
     from redaction_structured_cases import github_classic
 

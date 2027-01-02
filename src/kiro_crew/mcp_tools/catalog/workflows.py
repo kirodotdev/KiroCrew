@@ -8,12 +8,13 @@ from __future__ import annotations
 
 from typing import Any
 
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.validation_parts.input_bounds import MAX_MEDIUM_STRING
 
 
 def schemas() -> list[dict[str, Any]]:
     """Descriptors for the workflows tools."""
-    return [
+    tools: list[dict[str, Any]] = [
         # --- Dynamic workflows (M6): author + run + monitor from chat ---
         {
             "name": "workflow_author",
@@ -196,3 +197,8 @@ def schemas() -> list[dict[str, Any]]:
             },
         },
     ]
+    if runtime_fabric_on():
+        from kiro_crew.fabric_fields_on import listed  # noqa: PLC0415 -- on only
+
+        return listed(tools)
+    return tools

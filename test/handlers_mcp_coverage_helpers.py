@@ -113,10 +113,26 @@ def _effective_stubs(section: dict[str, Any]) -> list[str]:
     resolved together, so that -- not either key alone -- is what a test about
     toggle behaviour should assert. Reads the production resolver so these tests
     cannot drift from the runtime's own answer.
+
+    Kiro Crew's own control plane, which sharing stubs on its own, is left out: these
+    tests are about the servers a click names, and an override of the control plane
+    itself is asserted where it is named.
     """
+    from kiro_crew.config.integration_sections import (
+        MANAGED_STUB_FOLLOWERS,
+        MANAGED_STUB_LEADER,
+    )
     from kiro_crew.config.loader import _resolve_stub_servers
 
-    return _resolve_stub_servers(section)
+    control_plane = {MANAGED_STUB_LEADER, *MANAGED_STUB_FOLLOWERS}
+    explicit = set(section.get("stub_servers") or []) if isinstance(section, dict) else set()
+    overrides = section.get("stub_overrides") if isinstance(section, dict) else None
+    explicit |= {k for k, v in (overrides or {}).items() if v is True}
+    return [
+        name
+        for name in _resolve_stub_servers(section)
+        if name not in control_plane or name in explicit
+    ]
 
 
 def _payload(resp: web.Response) -> Any:

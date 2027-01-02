@@ -175,6 +175,13 @@ def start(args: argparse.Namespace, *, began: float | None = None) -> None:
     # the processes the gateway starts keep the floor.
     size_path_resolver_for_gateway()
 
+    # One Runtime Fabric value per gateway: one this start inherited (a shell, the image an
+    # in-place restart replaced) is dropped before the first config load, which then reads
+    # the stored switch, and the freeze below sets it again.
+    from kiro_crew.edition_locks import RUNTIME_FABRIC_ENV, freeze_runtime_fabric
+
+    os.environ.pop(RUNTIME_FABRIC_ENV, None)
+
     # Only the gateway command: an app backend runs other commands through ``cli.main``
     # and keeps its own identity.
     _drop_backend_identity()
@@ -244,6 +251,8 @@ def start(args: argparse.Namespace, *, began: float | None = None) -> None:
     try:
         cfg = KiroCrewConfig.load()
         boot_platform(cfg)
+        # Before a staged start answers its first request, which can be a session list.
+        freeze_runtime_fabric(cfg)
     except PlatformCompositionError as exc:
         # Fail-closed: a non-standalone profile that cannot compose (companion
         # missing/rejected/version-mismatched) MUST NOT silently downgrade to

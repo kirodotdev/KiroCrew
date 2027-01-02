@@ -69,7 +69,7 @@ def bot(tmp_path, monkeypatch):
     monkeypatch.setattr(mate_worker, "crewmate_worker_backend", lambda _cfg, _crew: ACP_BACKEND_KAS)
     monkeypatch.setattr(route_mod, "_own_worker_member", lambda *_a: BOT)
     loader = SkillsLoader(install_builtins=False)
-    slot = SimpleNamespace(agent=mate_worker.MATE_CONDUCTOR_AGENT, project="")
+    slot = SimpleNamespace(key="chat-1", agent=mate_worker.MATE_CONDUCTOR_AGENT, project="")
 
     def ask(query: str, backend: str = "") -> dict:
         answer = route_mod._answer(slot, "", query, False, backend, loader)

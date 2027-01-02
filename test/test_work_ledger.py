@@ -86,6 +86,7 @@ def test_conductor_actions_are_exactly_six():
 
 def test_caps_hold_their_rfc_values():
     assert wl.MAX_ITEMS_PER_CONDUCTOR == 32
+    assert wl.FABRIC_MAX_ITEMS_PER_CONDUCTOR == 256  # the runtime fabric's
     assert WORK_CLOSED_WINDOW == 32
     assert wl.MAX_EVENTS_PER_ITEM == 200
     assert wl.MAX_DEPTH == 2
@@ -1580,11 +1581,41 @@ _PERMITTED_STORE_IMPORTERS = frozenset(
         "dashboard/handlers/work_ledger.py",
         "dashboard/handlers/work_ledger_caller.py",
         "dashboard/handlers/work_ledger_conductor.py",
+        "dashboard/handlers/work_ledger_bind_checks.py",
+        "dashboard/handlers/work_ledger_store_route.py",
         # The host memory guard's ``question`` report (rfc-host-memory-guard.md
         # §4.4). The gateway is the writer and no request reaches it: the worker
         # is the session whose tree the guard stopped, and its item comes from that
         # worker's own binding, read here.
         "dashboard/memory_guard_report.py",
+        "dashboard/setup_failure_report.py",
+        # A dispatched worker's quiet mode (``quiet_workers``) reads ONE thing, whether
+        # the gateway's own slot has a binding, to skip background model work and
+        # frames for it. No request reaches it, the key is never a caller's value, and
+        # it writes nothing to the store.
+        "dashboard/quiet_workers.py",
+        # The sign-in row a conductor's chat gets with the runtime fabric on
+        # (``mcp_sign_in_elsewhere_fabric``) reads ONE thing, the binding of the
+        # gateway's own worker slot, to find that chat. No request reaches it, the key
+        # is never a caller's value, and it writes nothing to the store.
+        "dashboard/mcp_sign_in_elsewhere_fabric.py",
+        # The fabric's create-rate exemption reads one item; identity is server-resolved.
+        "fabric_session_create.py",
+        # The fabric's path checks ask the store where a path really lies, so that the crew
+        # log and the session ledger share its one memo of settled folders. They read no
+        # record, take no identity and write nothing.
+        "resolved_pass_fabric.py",
+        # Worker recovery (``worker_recovery``, ``worker_orphans``) reads the binding
+        # and the bound item of the gateway's own interrupted slot, and files its
+        # resume trace as the gateway's report, the memory guard's recording path. No
+        # request reaches it.
+        "dashboard/worker_recovery.py",
+        "dashboard/worker_orphans.py",
+        # The turn queue's class (``turn_class``) reads whether the gateway's own
+        # session key owns a ledger or holds a binding. Read only; no request
+        # reaches it and the key is never a caller's value.
+        "turn_class.py",
+        "dashboard/handlers/fabric_work_ledger_grant.py",
         "dashboard/handlers/work_ledger_handback.py",
         "dashboard/handlers/work_ledger_read.py",
         "dashboard/handlers/work_ledger_recording.py",
@@ -1681,6 +1712,10 @@ _PERMITTED_STORE_IMPORTERS = frozenset(
         # the watch's target or the heartbeat thread's own slot, never a supplied
         # key; no caller identity is resolved, and it only reads.
         "ledger_attention.py",
+        # Those two readers' look at the undelivered-call records with the runtime fabric
+        # on: it lists the records' folder once per look and asks the store about the
+        # items the two already hold. It takes no key of its own and only reads.
+        "undelivered_look_fabric.py",
         # The undelivered-call watch. A dispatched worker whose ``work_report`` the
         # harness never delivered (KAS answers a bare tool name with "not available"
         # and never calls the server) has no route to the store at all: the call it

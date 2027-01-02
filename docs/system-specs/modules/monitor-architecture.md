@@ -153,7 +153,9 @@ sub-agent sharing the slot. A crew conductor therefore refuses it. A member
 (Bot) slot admits it only as the exact fixed patrol on the attested
 caller's own thread (`autonudge_authz.admits_member_default_patrol`; the route
 reads the caller through `conductor_patrol.attested_caller_slot`: transport
-attestation plus a member execution record). Its trust entry is a
+attestation plus a member execution record; the batch `work_dispatch` route reads
+it from its own request and passes it to each of its binds, and a restart's start
+pass, which has no request, passes none). Its trust entry is a
 default-patrol grant, not a self-arm: the fire-time guard admits its wakes only
 while the stored row still carries the fixed patrol
 (`conductor_patrol.is_fixed_patrol_payload`). The default patrol tells the conductor
@@ -164,7 +166,12 @@ decide. The conductor does not answer that item itself: it records the ask with
 `work_ask_record`, which the person-wait hold below requires, and puts the
 question in its reply rather than in a blocking `ask_question` card.
 `SHIPPED_PATROL_MESSAGES` retains each shipped
-text verbatim so persisted loops still pass the fixed-payload check. The grant
+text verbatim so persisted loops still pass the fixed-payload check. Every fire path
+takes the text it sends from `conductor_patrol.fire_text`. With the Runtime Fabric
+switch on, a fixed patrol sends the on text, whichever text it stored. With it off, a
+loop sends its stored text, as main does, except a fixed patrol storing one of the two
+texts only an on run arms (`_ON_RUN_PATROL_MESSAGES`), which sends `PATROL_MESSAGE`.
+The stored row is never rewritten. The grant
 vouches for no conversation reset (rfc-conductor-default-patrol.md section 10). An
 active record is left alone, so a bind never stacks a second loop. An inactive
 record the SYSTEM stopped -- its subject went terminal, its
@@ -413,7 +420,15 @@ looked for after the item's newest `bind` only, so a new worker's first wait
 wakes the conductor even when the released worker before it said the same. A person's
 answer to the worker's approval card (`work_vocab.APPROVAL_ANSWERED_TEXT`) ends that
 search too: a `blocked` after it is a new wait. A `done` repeat is
-suppressed only back to back; every `reply` is a new ask and wakes.
+suppressed only back to back; every `reply` is a new ask and wakes. The gateway's
+report of a worker death (`ledger_wake_fabric.is_death_report`: the give-up in the gateway's
+own shape, "Cause: <why>. Automatic resume gave up …" or an earlier build's prefix
+first, and the report filed while `work_ledger.auto_resume` is off) repeats nothing in
+either rule, and nothing repeats one: the recovery files it once per death, so each
+one wakes (after the worker's own `blocked` too), and the worker's report right after
+one is news (its `blocked` wakes the conductor again; `progress` never wakes). The probe and the push (`conductor_wake._repeats_status`)
+both read it through `ledger_wake.repeats_status`, which takes the report's text. Two of them in the same second are one event (the content-addressed
+id collapses them) and one wake.
 
 The work-ledger probe is the one kernel-path probe that wakes once per token for
 the item's life rather than re-asserting after the re-alert window. It re-reads
@@ -428,6 +443,10 @@ set in the
 gate's terminal recheck cannot spend the loop's own wake), bounded by
 `_MAX_REMEMBERED_TOKENS` and `_MAX_WATCHERS_PER_ITEM`, and dropped when the item
 closes. A newer stall token replaces older ones, since only the newest can recur.
+The file is parsed at most once per write: reads share one parse keyed on the
+file's inode, mtime and size, and a charge, under the file's lock, stores the map
+it wrote under the stamp of the file it just put there. A replace by any other
+writer changes that stamp, so it is read; a write that fails stores nothing.
 A `done` item whose `pending` verdict named a `pending_wake_at` raises one more
 wake once that time has come (`work_ledger.is_recheck_due`): the token
 `recheck:<pending_wake_at>` in the same seen set, replacing an older recheck token,
@@ -486,8 +505,10 @@ A delivered work-ledger wake is a POINTER, not a copy of the board.
 `ledger_wake.wake_turn_text` prefixes the nudge with the kernel's structural briefs
 naming what moved (truncated at `MAX_WAKE_BRIEF_CHARS`, 4000) and then one
 `WAKE_READ_POINTER` line telling the conductor to call
-`work_ledger_read(item_id=<id>)` for the item a brief named, or
-`work_ledger_read(compact=true)` for the board. The conductor reads the ledger
+`accept_eval(item_id=<id>)` for a done item (`accept_eval(settle=true)` for
+several), `work_ledger_read(item_id=<id>)` for another item a brief named, or
+`work_ledger_read(compact=true)` for the board (`summary=true` past about 30
+items). The conductor reads the ledger
 itself, through its own identity-gated, audited and containment-judged route.
 
 The wake does not carry the board inline. That would make the cost of one item
@@ -508,6 +529,27 @@ forward to `delay=0` on turn end instead of waiting for the loop deadline, and t
 per-loop wake text is held in `_pending_monitor_wake`, a `dict` keyed by loop id.
 A report pulled forward while a wake is still owed adds its briefs to that text
 rather than replacing it, so the delivered wake names each item that moved.
+
+With the runtime fabric on, a refused fire that had no text is owed too, and one refused
+fire is owed one turn. A report that lands while a tick reads the board cuts that
+reading after the probe has counted what it read as told, so the next tick finds the
+reading cut (`poll_in_flight`) and fires with no text, which a running turn refuses
+because there is nothing to steer in. The refusal is on disk (`followup_ticks`), and the
+end of the turn that refused it runs the loop's tick at once
+(`fabric_autonudge_firing.bring_refused_fire_back`), unless a worker's push has one
+armed already; the ends of later turns bring nothing forward. A person's Stop of that
+turn brings it as well: Stop ends the turn, not the patrol, so what still waits on the
+conductor starts a turn right after it. A tick that a turn's end or a push brought, or
+that still holds the refused fire's text, reads the board before it spends that mark
+(`patrol_tick_is_quiet`; an owed floor turn fires unread, as always): news fires as
+always, and with nothing new it fires if the `[needs you]` list names an item, or, with
+the text held, if any item is open. The patrol's turn spends the mark as it starts, also
+where the board could not be read or the chat came free only after the look; a wake steered into a running turn names its own news alone, so
+the mark stands and the end of that turn looks again. A board with nothing for the
+conductor gets no turn, and a gateway that dies after the refusal pays at its boot
+replay. Any other tick (the back-off, the deadline) spends the mark without reading, as
+with the fabric off, where a refused fire that had no text waits for the deadline once
+the turn ends. `test_autonudge_refused_fire_fabric.py` pins this.
 
 The steered wake keeps the ROW the fire writes. `steer_into_running_turn` takes the
 loop's `nudge_meta` (`{"cycle", "loop_id"}`) and persists the steer as a `nudge` row
@@ -544,10 +586,11 @@ with nothing to drain runs that starter,
 which, once it admits the turn, writes the nudge row through
 `session_deliver.write_origin_row` (the `automation` origin, plus its `monitor`
 record), the same mapping a steered wake uses; a running slot declines it, and the
-fire then steers a work-ledger wake or leaves the cycle to the turn's end. The
-wake's text goes out as injected context, so a picture it names reaches the model
-as its path: the starter runs its turn with `_text_injected`, and a requeued
-wake's entry carries `TEXT_INJECTED_META_KEY` for the drain.
+fire then steers a work-ledger wake or leaves the cycle to the turn's end. The starter
+asks again after its last await (the crew/member mode check reads a trust record off
+the loop): a Pause all, or a turn that started on the slot meanwhile (`slot.running`;
+the wake itself reserves nothing), answers `BUSY`, so the cycle waits for that turn's
+end and no second turn runs on the slot. That late `BUSY` is not steered. The wake's text goes out as injected context, so a picture it names reaches the model as its path: the starter runs its turn with `_text_injected`, and a requeued wake's entry carries `TEXT_INJECTED_META_KEY` for the drain.
 
 The `monitoring/` package now has a different extension point:
 `models.MonitorProbe`, a structural Protocol with no behaviour inheritance, plus
@@ -681,6 +724,40 @@ with the deadline. A structured monitor and a person-wait hold keep it too. A ca
 work-ledger watch with open items is extended at that wake and re-armed toward its
 unchanged deadline; one whose open items all wait on a person holds there, which
 moves its deadline one interval past the wake.
+
+With the runtime fabric on, a failing work-ledger patrol backs off instead of standing
+down. When `tick_bounds._tick_bounds`
+finds five failed cycles in a row (`_CONSECUTIVE_FAILURE_STANDDOWN_AFTER`) on an
+active loop that observes a work ledger (`_observes_work_ledger`) whose board has an
+open item at that tick (`_ledger_has_open_items`),
+`fabric_autonudge_firing.ledger_backoff` keeps the loop
+active, with no `expired` emit and no `stopped_reason`, and defers the wake by the
+loop's interval doubled per failure past the bound, at most an hour
+(`LEDGER_BACKOFF_MAX_SECS`). The deferral moves the loop's deadline
+(`next_due_ts`) to the deferred wake, persisted and announced with an `updated`
+frame, so the dashboard shows the countdown and keeps Fire now live. One wake per failure count is deferred
+(`_ledger_backoff_paid`); the next tick fires a cycle, which the gate never answers
+idle while the streak is above zero. The streak is read again after the board, so a turn
+that lands meanwhile ends the back-off. The first deferral of a streak emits
+`backing_off`, and the gateway sends one bell note on the monitor channel
+(i18n id `patrol_backing_off`) saying the patrol keeps trying and when. While the
+entry exists, a worker's pull-forward (`fire_now(defer_if_firing=True)`, the crew-log
+wake) is refused with 409 and logged at DEBUG by its caller, so reports wait for the
+back-off's own tick, which reads all of them; a person's Fire now still runs a cycle
+at once, defers nothing and sends no notice (the streak's next deferral sends it). So with the Runtime Fabric preview on, during a back-off after failed cycles a
+worker's pushed report (its `blocked`, `question` or `done` included) does not fire the
+loop early, as the prompt wake on a worker report does otherwise: the first try after
+the back-off delivers every report made meanwhile, because a report's wake is noted
+only when a tick's probe reads it (`ledger_wake.note_wake`), and the back-off's
+deferral returns before the probe gate. A landed cycle clears the streak and the entry (`notify_cycle_landed`), and
+so do a revival and a remove or replacement (`remove_sync`). The entry is in memory
+only: after a restart a streak still at or over the bound waits one more back-off at
+its next tick, without standing down. A loop without that watch, a board with no open
+item, a person's stop, the approval stall, the cycle cap and the runtime budget are
+unchanged. The start-failure stand-down does not back off. With the runtime fabric off
+(`edition_locks.runtime_fabric_on`), `_ledger_backoff` answers before it reads or writes
+the entry, so the patrol stands down at the bound as on main, and a worker's push after
+a person's press re-arms the tick as on main instead of leaving the press armed.
 
 A prompt-path work-ledger watch is the one loop whose own bounds do not end it
 while its subject is live. When `_timer` finds the cycle cap or the runtime
@@ -2000,7 +2077,8 @@ whose replay has not ticked yet is listed in `AutoNudgeService._boot_replays` an
 `_arm_from_deadline` re-arms it at delay zero instead, whichever path re-arms it
 (a turn's end, a settings update, a reconciler rescue); the first tick that
 starts drops it, and so do a pause, a removal and the service stopping, so a revive
-starts a fresh countdown. An overdue loop re-armed after a
+starts a fresh countdown. With the runtime fabric on, the end of a turn that
+refused a fire lists its loop there too. An overdue loop re-armed after a
 turn is overdue again and fires on the overdue beat. A host short of memory
 otherwise starts every woken session and its MCP servers in the same few seconds
 and crash-loops.

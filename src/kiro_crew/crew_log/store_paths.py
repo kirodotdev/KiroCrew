@@ -149,6 +149,14 @@ def _checked_crew_log_root(kind: str) -> Path:
     key = ("crew-log-root", str(root))
     if held(key) is not None:
         return root
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415 -- not served by a facade
+
+    if runtime_fabric_on():
+        from kiro_crew.resolved_pass_fabric import is_real_root  # noqa: PLC0415 -- on only
+
+        if is_real_root(root):
+            hold(key, root)
+            return root
     try:
         is_link = root.is_symlink()
     except OSError as exc:  # pragma: no cover -- a stat fault on the parent

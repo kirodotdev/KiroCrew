@@ -110,6 +110,7 @@ __all__ = [
     "KAS_SPEC_PERMISSIONS_MIN_ENGINE_VERSION",
     "KAS_VERSION_OVERRIDE_ENV",
     "bundle_spawn_argv",
+    "engine_edits_line",
     "engine_install_snapshot",
     "ensure_engine_at_startup",
     "engine_spec_permissions_supported",
@@ -259,6 +260,17 @@ def key_preload_path() -> str:
     from kiro_crew.acp.kas_key_preload import preload_path
 
     return str(preload_path())
+
+
+def engine_edits_line(installed: InstalledKasBundle) -> str:
+    """Which of Runtime Fabric's engine changes fit *installed*, for diagnostics; "" off."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if not runtime_fabric_on():
+        return ""
+    from kiro_crew.acp.kas_engine_edits_fabric import doctor_line  # noqa: PLC0415 -- on only
+
+    return doctor_line(installed.acp_server, installed.node_bin)
 
 
 def _kas_role_choices() -> list[object] | None:

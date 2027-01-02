@@ -20,6 +20,7 @@ from functools import partial
 from typing import Any, Final, NamedTuple
 
 from kiro_crew.dashboard.slot_queue_repository import RESTORED_QUEUE_KEY, RESTORED_SEND_CHOSEN_KEY
+from kiro_crew.edition_locks import runtime_fabric_on
 
 #: What a dropped piece was (a wire value, ``CrewPausedNoticeCard.tsx``).
 TURN, WORKER_TURN, MESSAGE, REPORT = "turn", "worker", "message", "report"
@@ -255,6 +256,10 @@ def _drop_queued(state: Any, slot: Any, done: Collection[str], kept: Collection[
 
     stop_report_hold.discard(state, slot)  # the sub-agents' reports, and the turn that sums them up
     limit_continue.cancel(slot.key)  # a turn that waits for the usage limit to reset
+    if runtime_fabric_on():  # and one that goes on by itself after a fault
+        from kiro_crew.dashboard import worker_recovery  # noqa: PLC0415 -- on only
+
+        worker_recovery.drop_waits(state, slot)
     gone = [entry for entry in slot._queue if not _stays(slot, entry, done)]
     slot._queue[:] = [entry for entry in slot._queue if _stays(slot, entry, done)]
     for entry in slot._queue:

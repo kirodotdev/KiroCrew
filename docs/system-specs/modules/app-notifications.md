@@ -457,6 +457,8 @@ it did (`kas_telemetry_unconfirmed`, `agent_sdk/kas_telemetry_notice.py::deliver
 and the note that unpinned Bots now follow the Settings harness instead of Kiro Agent
 (`bots_follow_settings_harness`, `crewmate_harness_notice.py::deliver_moved`, with the
 `harness` param);
+and the note that a failing work-ledger patrol keeps trying, less often
+(`patrol_backing_off`, `slack/gateway_runtime/nudge_wiring.py`, the `backing_off` observer);
 and the note that apps' unattended tasks run on Kiro Agent under another harness
 (`unattended_tasks_on_kas`, `apps/unattended_harness_notice.py::deliver`, with the `app`
 param: the app's name in a code span, or its id where the name would take the body past

@@ -222,6 +222,15 @@ def projection_of(checkpoint: Checkpoint, *, revision: int = 0) -> Projection:
     (:class:`Projection`).
     """
     fold_spec = _FOLDS[require_name(checkpoint.name)]
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        from kiro_crew.projection import checked_view_fabric  # noqa: PLC0415 -- on only
+
+        # The pass that folded this state for a publish has rendered it already.
+        rendered = checked_view_fabric.take(checkpoint.name, checkpoint.state)
+        if rendered is not None:
+            return Projection(checkpoint.name, checkpoint.last_seq, rendered, revision)
     return Projection(
         name=checkpoint.name,
         seq=checkpoint.last_seq,

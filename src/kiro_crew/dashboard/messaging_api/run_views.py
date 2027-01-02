@@ -267,6 +267,14 @@ async def api_spawn_status(request: web.Request) -> web.Response:
                 outcome, error, stopped = await asyncio.to_thread(
                     classify_persisted_ending, agent_dir, None, disk_state
                 )
+                from kiro_crew.edition_locks import runtime_fabric_on
+
+                if not outcome and runtime_fabric_on():
+                    # A finished run gets its tombstone when its answer reaches the
+                    # parent; a parent that waits for the run reads it here first.
+                    from kiro_crew.subagent_persistence import result_is_whole
+
+                    outcome = "completed" if result_is_whole(disk_state) else ""
                 if not outcome:
                     # Nothing recorded an ending, so this run is not known to be
                     # over: it may be registering this instant, or be an earlier

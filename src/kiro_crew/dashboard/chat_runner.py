@@ -149,7 +149,6 @@ from kiro_crew.dashboard.chat_turn.account_identity import (
 )
 from kiro_crew.dashboard.chat_turn.acp_recovery import (  # noqa: F401
     _binding_rebuild_allowed,
-    _has_strippable_images,
     _on_acp_binding_mismatch,
     _on_acp_context_overflow,
     _on_acp_image_unsupported,
@@ -161,11 +160,8 @@ from kiro_crew.dashboard.chat_turn.acp_recovery import (  # noqa: F401
     _on_acp_transient_retry,
     _on_process_died,
     _on_request_timeout,
-    _overflow_recovered,
-    _overflow_superseded,
     _pre_token_transient_step,
     _settle_first_turn_history,
-    _strippable_sid,
 )
 from kiro_crew.dashboard.chat_turn.agent_started import (  # noqa: F401
     _ask_the_owed_cancel_answered,
@@ -251,12 +247,13 @@ from kiro_crew.dashboard.chat_turn.native_cards import (  # noqa: F401
     _on_subagent_activity,
     _on_subagent_list,
 )
+from kiro_crew.dashboard.chat_turn.overflow import _overflow_recovered
 from kiro_crew.dashboard.chat_turn.permission_prompt import _on_permission_prompt
 from kiro_crew.dashboard.chat_turn.prompt_assembly import (  # noqa: F401
-    _expand_prompt_mention,
     _turn_build_prompt,
     _turn_settle_debts,
 )
+from kiro_crew.dashboard.chat_turn.prompt_mentions import _expand_prompt_mention  # noqa: F401
 from kiro_crew.dashboard.chat_turn.queue_cycle import (
     TURN_FAILED_META,
     _arm_synthesis_recheck,
@@ -306,6 +303,7 @@ from kiro_crew.dashboard.chat_turn.recovery import (  # noqa: F401
     _answer_text_only,
     _current_turn_carries_image_ref,
     _drop_revoked_replays,
+    _item_hears_error,
     _shared_dependency_delay,
     _should_suppress_requeue,
 )
@@ -401,12 +399,11 @@ from kiro_crew.dashboard.chat_turn.tool_rows import (
     _tool_call_ws_payload,
     _tool_meta,
 )
-from kiro_crew.dashboard.chat_turn.turn_admission import _chat_binding  # noqa: F401
-from kiro_crew.dashboard.chat_turn.turn_admission import (
+from kiro_crew.dashboard.chat_turn.turn_admission import _chat_binding, _turn_admit  # noqa: F401
+from kiro_crew.dashboard.chat_turn.turn_channel_pin import (
     _channels_judging_turn,
     _refuse_channel_turn,
     _source_channel_mismatch,
-    _turn_admit,
 )
 from kiro_crew.dashboard.chat_turn.turn_context import hand_merge_cards_to_open_twin  # noqa: F401
 from kiro_crew.dashboard.chat_turn.turn_dispatch_gates import (
@@ -554,6 +551,7 @@ from kiro_crew.deny_guidance import (  # noqa: F401
     DENY_CLASS_AWS_CREDENTIAL,
     DENY_CLASS_SSO_CREDENTIAL,
 )
+from kiro_crew.edition_locks import runtime_fabric_on  # noqa: F401
 from kiro_crew.execution_context import (  # noqa: F401
     read_session_execution,
     tighten_live_session_execution,
@@ -1335,6 +1333,7 @@ async def _run_chat(
     )
     if _recorded:
         turn_timing.ensure(slot.key, "monitor" if monitor_completion is not None else "runner")
+        turn_timing.note_attended(_directive_user_origin)
     _flow = await _turn_open(turn)
     if _flow is _Flow.END:
         if _recorded:
@@ -1527,6 +1526,7 @@ async def _run_chat(
                     continue
                 if _recorded:
                     turn_timing.mark("first_event")
+                    turn_timing.tool_event(event)
                 turn._first_event.mark("event")
                 if is_visible_output(event):
                     # Thinking excluded: the first text or tool call ends the wait
@@ -1908,7 +1908,7 @@ async def _run_chat(
         turn_exit.turn = turn
         # An arm sets its note before the Stop hook and the cleanup above, so it rings
         # unless the person took the chat back after it: a Stop or a close.
-        if turn.died_notice and _died_note_still_owed(turn):
+        if turn.died_notice and (await _item_hears_error(turn) or _died_note_still_owed(turn)):
             _notify_turn_died(turn, turn.died_notice)
         _tell_conductor_not_started(turn)  # never raises
         await _turn_release_handles(turn)

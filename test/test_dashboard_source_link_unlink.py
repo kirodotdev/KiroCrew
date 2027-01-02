@@ -1211,7 +1211,7 @@ class TestUnlinkEndpoint:
         state.conversation_log.update_metadata_if.side_effect = _on_write
         pushes_show_chip: list[bool] = []
 
-        def record_push():
+        def record_push(**_kw):
             pushes_show_chip.append(any(link["url"] == PR_A for link in primary._pr_source_links()))
 
         state.push_slots_update.side_effect = record_push

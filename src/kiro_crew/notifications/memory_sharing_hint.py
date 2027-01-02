@@ -18,6 +18,9 @@ the note offers ACP runtime sharing. A build that locks Feature Previews (LTS) h
 ACP switch to open, so it is never offered there. A config that cannot be read offers
 nothing. Reading the MCP side scans the agent specs, so the notifier calls this off the
 event loop (``ResourcePressureNotifier.refresh_sharing_hint``).
+With the runtime fabric on, sharing follows the ``runtime_fabric`` preview instead, read
+once at gateway start: the button opens that switch, and its Settings row says it takes
+effect after a restart.
 """
 
 from __future__ import annotations

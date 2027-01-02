@@ -19,6 +19,7 @@ import logging
 import os
 import socket
 import stat
+import sys
 import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -31,7 +32,7 @@ from aiohttp import web
 from aiohttp.test_utils import BaseTestServer, TestClient, TestServer
 
 from kiro_crew.dashboard import server as srv
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, await_until
 
 requires_unix_socket = pytest.mark.skipif(
     not hasattr(socket, "AF_UNIX"),
@@ -200,7 +201,7 @@ def _fake_reserved_socket(port: int = 18321, host: str = "127.0.0.1") -> MagicMo
 class _FakeSockSite:
     """Inert web.SockSite double: accepts the runner+socket, serves nothing."""
 
-    def __init__(self, runner: Any, sock: Any) -> None:  # noqa: ARG002
+    def __init__(self, runner: Any, sock: Any, **_kw: Any) -> None:  # noqa: ARG002
         self._runner = runner
 
     async def start(self) -> None:
@@ -424,7 +425,8 @@ def _release_process_handles(state: Any) -> None:
         store._close_all_for_tests()
 
 
-#: Bound on joining the loop's default executor in :func:`_cancel_stray_tasks`.
+#: Bound on each of the two waits of :func:`_cancel_stray_tasks`: for the cancelled
+#: tasks to end, then for the loop's default executor to join.
 #: A tmp-path store's one-time builds and orphan sweep finish in well under a
 #: second. The regression test below makes two bounded waits on this value back
 #: to back (for the job to start, then the join), so its worst case is about
@@ -451,6 +453,17 @@ def _pool_threads(pool: Any) -> Any:
     return pool._threads
 
 
+def _tasks_left(tasks: Any) -> str:
+    """The tasks that did not end after their cancel, each with where it is suspended."""
+    lines = [
+        f"{len(tasks)} task(s) still ran {_HARNESS_EXECUTOR_JOIN_SECS:.0f}s after their cancel:"
+    ]
+    for task in sorted(tasks, key=lambda t: t.get_name()):
+        frames = [f"{f.f_code.co_filename}:{f.f_lineno}" for f in task.get_stack()]
+        lines.append(f"  {task.get_name()} {task.get_coro()!r} at {' < '.join(frames) or '?'}")
+    return "\n".join(lines)
+
+
 async def _cancel_stray_tasks() -> None:
     """Cancel every task other than the caller's own, await them, then join the executor.
 
@@ -462,7 +475,16 @@ async def _cancel_stray_tasks() -> None:
     for task in stray:
         task.cancel()
     if stray:
-        await asyncio.gather(*stray, return_exceptions=True)
+        done, left = await asyncio.wait(stray, timeout=_HARNESS_EXECUTOR_JOIN_SECS)
+        for task in done:
+            if not task.cancelled():
+                task.exception()  # read, so asyncio logs no "never retrieved"
+        if left:
+            held = _tasks_left(left)
+            # Also past pytest's capture: the loop's own close awaits the same tasks with no
+            # bound, and a run killed there reports nothing it captured.
+            print(held, file=sys.__stderr__, flush=True)
+            raise AssertionError(held)
     # ``timeout`` is on BaseEventLoop's signature, not AbstractEventLoop's stub.
     loop = cast(asyncio.BaseEventLoop, asyncio.get_running_loop())
     executor = getattr(loop, "_default_executor", None)
@@ -1593,6 +1615,30 @@ class TestGatewayShutdownIsGuaranteed:
         finally:
             await _cancel_stray_tasks()
             _release_process_handles(state)
+
+
+@pytest.mark.asyncio
+async def test_a_task_that_swallows_its_cancel_fails_the_sweep_by_name(monkeypatch) -> None:
+    """The sweep's wait is bounded, and names each task left and the line it waits on."""
+    monkeypatch.setitem(globals(), "_HARNESS_EXECUTOR_JOIN_SECS", 0.05)
+    release, waits = asyncio.Event(), asyncio.Event()
+
+    async def _stubborn() -> None:
+        while not release.is_set():
+            try:
+                waits.set()
+                await release.wait()
+            except asyncio.CancelledError:
+                continue
+
+    task = asyncio.create_task(_stubborn(), name="stubborn-loop")
+    await await_until(waits)
+    try:
+        with pytest.raises(AssertionError, match=r"1 task\(s\) still ran.*\n.*stubborn-loop"):
+            await _cancel_stray_tasks()
+    finally:
+        release.set()
+        await await_until(task)
 
 
 # Reservation ladder: Windows TIME_WAIT patience (no-live-holder EADDRINUSE)

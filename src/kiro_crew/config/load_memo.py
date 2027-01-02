@@ -86,6 +86,23 @@ def memoized(
     return value
 
 
+def own_copy(config: "KiroCrewConfig") -> "KiroCrewConfig":
+    """*config* for a caller that changes it: a private copy where callers share one object.
+
+    With the runtime fabric on, ``KiroCrewConfig.load()`` answers every caller with the
+    same object (``config/shared_config_fabric.py``), so code that assigns to what it
+    loaded, or to a list or dictionary under it, takes its own here first. With it off,
+    and for an object nobody shares, *config* itself comes back.
+    """
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if not runtime_fabric_on():
+        return config
+    from kiro_crew.config import shared_config_fabric  # noqa: PLC0415 -- on only
+
+    return shared_config_fabric.own_copy(config)
+
+
 def forget(name: str | None = None) -> None:
     """Drop one entry, or every entry (for tests)."""
     if name is None:

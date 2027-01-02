@@ -252,6 +252,8 @@ class _ChatTurn:
     _deferred_cut_text: "str"
     died_notice: "_TurnDiedNote | None"
     _gave_up: "bool"
+    # ``transient_resume.ended_on_transient``'s answer at the error card, or "".
+    ended_on_transient: "str"
     # A job's turn whose engine died: ``failed_job_turns`` starts the turn that goes on.
     _job_turn_cut: "bool"
     _deferred_options_expiry: "bool"

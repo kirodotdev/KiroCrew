@@ -78,6 +78,7 @@ from kiro_crew.config.resolution import (
     NOT_UTF8_NOTICE,
     ConfigNotUtf8Error,
     degraded_now,
+    drop_unserved_fabric_keys,
     held_as_defaults,
     tailnet_identity_unknown,
 )
@@ -175,6 +176,7 @@ def watch_document(cfg: Any) -> dict[str, Any]:
     )
 
     doc = cfg.to_dict()
+    drop_unserved_fabric_keys(doc, main_kept=False)  # off, main's loader dropped these
     agent = doc.get("agent")
     loaded = getattr(cfg, "agent", None)
     inherited = getattr(loaded, MEMBER_BACKEND_INHERITED_ATTR, None)
@@ -925,6 +927,7 @@ class ConfigWatch:
 
     async def _run(self) -> None:
         from kiro_crew.config import bots_missing, config_history_writes
+        from kiro_crew.edition_locks import runtime_fabric_on
 
         assert self._wake is not None
         # The version the gateway started with, before a cycle can keep a newer one. Here, not
@@ -936,7 +939,13 @@ class ConfigWatch:
         await asyncio.to_thread(config_history_writes.keep_loaded_config, *booted, at_start=True)
         while True:
             try:
-                await asyncio.wait_for(self._wake.wait(), timeout=self._interval)
+                if runtime_fabric_on() and not self._unread_ticks:  # those looks are counted
+                    from kiro_crew.poll_clock_fabric import next_look  # noqa: PLC0415 -- on only
+
+                    secs = next_look(self._interval, self._wake)
+                    await asyncio.wait_for(self._wake.wait(), timeout=secs)
+                else:
+                    await asyncio.wait_for(self._wake.wait(), timeout=self._interval)
             except asyncio.TimeoutError:
                 pass
             self._wake.clear()
@@ -1696,6 +1705,22 @@ def snapshot() -> "KiroCrewConfig | None":
     """The last applied config on the process watcher, or ``None`` if unstarted."""
     w = _WATCH
     return w.snapshot() if w is not None else None
+
+
+def adopted() -> "KiroCrewConfig":
+    """The config the gateway runs on, for a hot read-only path.
+
+    With the runtime fabric on, the watcher's snapshot when it is armed (every
+    in-process write wakes it, a hand edit reaches it within one poll); else, and
+    always with the fabric off (main's read), ``KiroCrewConfig.load()``. The
+    snapshot is shared, so a caller reads it and never changes it. Raises what the
+    load raises.
+    """
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    snap = snapshot() if runtime_fabric_on() else None
+    return snap if snap is not None else KiroCrewConfig.load()
 
 
 def section_in_force(name: str, fallback: Any) -> Any:

@@ -583,7 +583,7 @@ resume_window | _reconcile_slot_window | async function
 resume_window | _normalise_structured_content | function
 resume_window | _redact_history_rows | function
 slot_repair | api_chat_slot_reset_conversation | async function
-slot_lifecycle | _slot_still_ours | function
+slot_ownership | _slot_still_ours | function
 slot_lifecycle | _NudgeRetireFailed | class
 slot_lifecycle | _retire_slot_nudge_loop | async function
 slot_lifecycle | _restore_slot_nudge_loop | async function
@@ -1541,7 +1541,9 @@ _SYNC_IO_PLANTS = {"time": "time.sleep(1)", "os": 'os.system("true")'}
 _SYNC_IO_REACH_PENDING = frozenset({"resume", "slot_lifecycle"})
 
 #: Owners that define no coroutine, so the gate has nothing in them to reach.
-_SYNC_ONLY_OWNERS: frozenset[str] = frozenset({"send_binding", "send_row_meta", "slot_nest_parent"})
+_SYNC_ONLY_OWNERS: frozenset[str] = frozenset(
+    {"send_binding", "send_row_meta", "slot_nest_parent", "slot_ownership"}
+)
 
 
 def _sync_io_gate() -> types.ModuleType:

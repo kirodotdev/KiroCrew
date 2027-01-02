@@ -181,7 +181,7 @@ def test_the_tool_gate_judges_a_call_inside_one_resolver_budget(monkeypatch) -> 
 
     seen: list[float | None] = []
 
-    def recording_refusal(path: str) -> str | None:
+    def recording_refusal(path: str, base_dir: str | None = None) -> str | None:
         seen.append(getattr(paths_resolver._judgment_budget, "left", None))
         return None
 

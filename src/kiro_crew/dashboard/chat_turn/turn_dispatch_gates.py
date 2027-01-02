@@ -81,11 +81,14 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.turn_kind_effort import apply_turn_kind_effort
     from kiro_crew.dashboard.chat_turn.turn_ledgers import _prompt_hooks_ran
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn, _Flow
+    from kiro_crew.dashboard.chat_turn.turn_reply_seams import _person_wait_over
     from kiro_crew.dashboard.chat_turn.turn_spec_hooks import _crew_fires_agent_spawn, _fire
 
 
 async def _turn_dispatch_prep(turn: _ChatTurn) -> None:
     """Load a person's recovery context, expand the input's skill mentions and settle the replay before the prompt is built."""
+    from kiro_crew import turn_timing  # noqa: PLC0415 -- not at import
+
     slot_ctx_blocks: dict[str, int]
     slot_ctx_omitted: dict[str, dict[str, Any]]
     slot_ctx_receipts: dict[str, dict[str, Any]]
@@ -114,6 +117,7 @@ async def _turn_dispatch_prep(turn: _ChatTurn) -> None:
             responsive_chat.prompt_context, _responsive_recovery
         )
         turn._request_prefix_context = _request_prefix_context
+        turn_timing.lap("prompt", "to_thread_prompt_context")
 
     # What the person asked. A message its producer marked as partly context (an API
     # request's earlier messages ahead of its last user message) is theirs only in its
@@ -155,6 +159,7 @@ async def _turn_dispatch_prep(turn: _ChatTurn) -> None:
         expanded_message, _n_skills = await asyncio.to_thread(
             _expand_dollar_skills, _asked, state, slot, session_key, _turn_project
         )
+        turn_timing.lap("prompt", "to_thread__expand_dollar_skills")
         _asked, skill_context = _detach_appended_context(_asked, expanded_message)
         _request_prefix_context += skill_context
         turn._request_prefix_context = _request_prefix_context
@@ -191,6 +196,7 @@ async def _turn_dispatch_prep(turn: _ChatTurn) -> None:
 
             _card_store = card_store_for(state)
             await _card_store.warm()
+            turn_timing.lap("prompt", "warm")
             _card_outcomes = _card_store.take_unreported(slot.key)
             _card_block = render_change_card_results(
                 _card_outcomes, open_cards=_card_store.holds_open_card(slot.key)
@@ -200,6 +206,7 @@ async def _turn_dispatch_prep(turn: _ChatTurn) -> None:
                 turn._request_prefix_context = _request_prefix_context
             if _card_outcomes:
                 await _card_store.flush()
+                turn_timing.lap("prompt", "flush")
         except Exception:
             logger.debug("change-card results block skipped", exc_info=True)
         # Likewise an Undo the user pressed on a change the crewmate made to
@@ -224,6 +231,7 @@ async def _turn_dispatch_prep(turn: _ChatTurn) -> None:
             # Counted again now: copies an undo, a delete or an edit took away
             # since the send are not named.
             _received, _dropped = await memory_send_notice.take_live(turn.state, slot.key)
+            turn_timing.lap("prompt", "take_live")
             if _received or _dropped:
                 _request_prefix_context += render_memory_received(_received, _dropped)
                 turn._request_prefix_context = _request_prefix_context
@@ -315,6 +323,10 @@ async def _turn_dispatch_prep(turn: _ChatTurn) -> None:
 
 async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
     """Pass the dispatch gates from the session's first turn up to the stream's start."""
+    from kiro_crew import turn_timing  # noqa: PLC0415 -- not at import
+
+    _person_wait_over(turn, build=True)
+    turn_timing.note_runtime(turn.client)
     # Every gate below reads synchronously; the stored conductor mode pause is read
     # (off the loop, once per data home) before any of them, so a turn right
     # after a restart is still held by a crew paused before it.

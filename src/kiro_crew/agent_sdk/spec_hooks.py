@@ -122,6 +122,7 @@ from kiro_crew.agent_sdk.spec_hooks_tool_names import (  # noqa: E402,F401
     spec_hook_kind_names,
     spec_hook_tool_names,
 )
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.hook_event_governance import (
     CARRIED_NAME_KEY,
     CarriedIdentity,
@@ -818,6 +819,11 @@ def user_hook_files() -> list[ScriptHook]:
     than on every turn. Never raises: a missing directory, or an unreadable or
     malformed file, degrades to fewer hooks rather than a failed turn.
     """
+    if runtime_fabric_on():
+        from kiro_crew.turn_facts_fabric import once  # noqa: PLC0415 -- on only
+
+        if (said := once(user_hook_files)) is not None:
+            return list(said)
     hooks_dir = _user_hooks_dir()
     if hooks_dir is None:
         return []
@@ -1190,8 +1196,18 @@ def crew_fired_spec_hooks(
     from kiro_crew.config.paths import kiro_agents_dir
     from kiro_crew.mate_restriction_carry import session_hook_names
 
+    if runtime_fabric_on():
+        from kiro_crew.agent_discovery import shared_agents_dir_revision
+
     # Before the read: a save during it unpins the hooks. Windows never widens, so no pin.
-    revision = None if platform_compat.IS_WINDOWS else fresh_agents_dir_revision(kiro_agents_dir())
+    # On, a turn's one trip has walked the folder already, which is before the read as well.
+    revision = (
+        None
+        if platform_compat.IS_WINDOWS
+        else (shared_agents_dir_revision if runtime_fabric_on() else fresh_agents_dir_revision)(
+            kiro_agents_dir()
+        )
+    )
     read_from: list[Path] = []
     spec, origin = _agent_spec_with_origin(
         agent_id,
@@ -1820,9 +1836,12 @@ async def hook_projection_stale(
     from kiro_crew.acp.kas_subagent_targets import registered_unprompted
     from kiro_crew.acp.kas_target_hooks import native_targets_stale
 
+    if runtime_fabric_on():
+        from kiro_crew.turn_facts_fabric import ask  # noqa: PLC0415 -- on only
+
     agent_id = session_agent(provider, agent_id)
     session_key = provider_session_key(provider)
-    if await asyncio.to_thread(
+    if await (ask if runtime_fabric_on() else asyncio.to_thread)(
         native_targets_stale, provider, agent_id, session_key, project_hooks=project_hooks
     ):
         return True
@@ -1861,7 +1880,7 @@ async def hook_projection_stale(
         return still
 
     try:
-        still_approved = await asyncio.to_thread(_covered)
+        still_approved = await (ask if runtime_fabric_on() else asyncio.to_thread)(_covered)
     except Exception:  # noqa: BLE001 - re-projecting is the safe direction
         logger.warning("PreToolUse hook coverage for %r could not be read; re-projecting", agent_id)
         return True

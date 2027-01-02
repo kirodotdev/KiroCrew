@@ -27,6 +27,8 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from kiro_crew.edition_locks import runtime_fabric_on
+
 if TYPE_CHECKING:
     from kiro_crew.agent_sdk.spec_hooks import StaleProjectionError
 
@@ -125,6 +127,10 @@ async def _reproject(
     from kiro_crew.agent_sdk.spec_hooks import _MAX_REPROJECTIONS, hook_projection_stale
 
     for _ in range(_MAX_REPROJECTIONS):
+        if runtime_fabric_on():
+            from kiro_crew.turn_facts_fabric import look_again  # noqa: PLC0415 -- on only
+
+            await look_again(claimed[0], agent_id)
         if not await hook_projection_stale(claimed[0], agent_id):
             return claimed, False
         logger.info(

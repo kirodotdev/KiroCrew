@@ -15,8 +15,9 @@ builds them and an adjustment is a single-file edit.
    Kiro Crew answers all three from its own hook store, so the matcher stays on
    the side where the UI that authored the hook lives, and the command is spawned
    by Kiro Crew -- in its process, behind its own deny floor and governance gate
-   -- rather than by the backend. The handshake does not announce the surface
-   (see ``KAS_CLIENT_CAPABILITIES``), so today the backend asks none of them.
+   -- rather than by the backend. ``KAS_CLIENT_CAPABILITIES`` does not announce
+   the surface; only the return gate's handshake copy does, and then the session
+   handle answers every list empty and ``executeHook`` stays refused.
 3. The **structured-question** surface, ``_kiro/userInput`` (see
    :data:`METHOD_USER_INPUT`): the backend asks it only of a client that
    announces it. Only the wire names are defined here; nothing announces or

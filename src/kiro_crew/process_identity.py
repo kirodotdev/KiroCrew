@@ -283,13 +283,25 @@ def _retain_verified_group(source: Any) -> None:
     raw_pid, raw_start = _client_identity(source)
     if raw_pid is None or raw_start is None:
         return
-    pgid = isolated_group_of(raw_pid, raw_start)
+    # An isolated leader's group is its own pid, so a second read of one incarnation could only
+    # find the same id, or fail. Sources that share an ``AcpRuntime`` share the leader too, so
+    # the first turn to end on it reads for all of them.
+    runtime = getattr(source, "_runtime", None)
+    for holder in (source, runtime):
+        pgid = _retained_group_of(holder, raw_pid, raw_start)
+        if pgid is not None:
+            break
+    else:
+        pgid = isolated_group_of(raw_pid, raw_start)
     if pgid is None:
         return
-    try:
-        setattr(source, _VERIFIED_GROUP_ATTR, (raw_pid, raw_start, pgid))
-    except (AttributeError, TypeError):
-        logger.debug("Could not retain the verified process group on %r", type(source).__name__)
+    for holder in (source, runtime):
+        if holder is None:
+            continue
+        try:
+            setattr(holder, _VERIFIED_GROUP_ATTR, (raw_pid, raw_start, pgid))
+        except (AttributeError, TypeError):
+            logger.debug("Could not retain the verified process group on %r", type(holder).__name__)
 
 
 def _retained_group_of(client: Any, pid: int, start_id: str | None) -> int | None:

@@ -25,6 +25,7 @@ from kiro_crew.acp import mcp_start_wait
 from kiro_crew.apps import manager as manager_mod
 from kiro_crew.apps import manager_lookup
 from kiro_crew.apps.manager import InstalledApp, _write_installed
+from kiro_crew.edition_locks import runtime_fabric_on
 
 #: app -> (agents its manifest declares, enabled). ``alpha`` and ``beta`` declare
 #: the same agent, so the first in name order owns it; ``dormant`` is disabled and
@@ -72,6 +73,12 @@ def _write_app(name: str, agents: tuple[str, ...], *, enabled: bool) -> None:
 def home(tmp_path, monkeypatch):
     """A data home with :data:`APPS`, a broken app, a link, a file and a sidecar."""
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
+    if runtime_fabric_on():
+        from kiro_crew.apps import declared_agents_fabric
+
+        # The fabric's memo keeps an app whose files are older than this window, so a test
+        # that starts late would find no read to count. No file here is ever that old.
+        monkeypatch.setattr(declared_agents_fabric, "_RACY_WINDOW_NS", 1 << 62)
     for name, (agents, enabled) in APPS.items():
         _write_app(name, agents, enabled=enabled)
     _write_app(BROKEN, ("scout",), enabled=True)

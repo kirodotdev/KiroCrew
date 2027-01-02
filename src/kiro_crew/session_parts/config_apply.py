@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_CODEX
 from kiro_crew.cold_start_sizing import cached_cold_start_concurrency, configure_runtime_spawn_width
 from kiro_crew.config import live
+from kiro_crew.config.load_memo import own_copy
 from kiro_crew.config.loader import published_autocompact_pct
 from kiro_crew.config.resolution import degraded_now
 from kiro_crew.session_allocation import resize_cold_start_semaphore, widen_cold_start_semaphore
@@ -138,7 +139,9 @@ async def _on_config_change(self: SessionManager, change: ConfigChange) -> None:
             # So do the persistent background sessions, which also start on this
             # pin when it is set (``background_session_model``): reset each once no
             # turn holds it, once for both, so the next one spawns with both.
-            await self.reset_after_turns((BACKGROUND_KEY, CONSOLIDATE_KEY))
+            from kiro_crew.consolidation_gate import keys  # main's one key with the fabric off
+
+            await self.reset_after_turns((BACKGROUND_KEY, CONSOLIDATE_KEY, *keys()[1:]))
     else:
         async with self._lock:
             self._cfg = change.new
@@ -185,6 +188,7 @@ def _sync_autocompact_pct(self: SessionManager) -> None:
     published = published_autocompact_pct()
     if published != self._adopted_autocompact_pct:
         self._adopted_autocompact_pct = published
+        self._cfg = own_copy(self._cfg)  # the watcher's snapshot after a live apply
         self._cfg.session.autocompact_pct = published
 
 
@@ -226,6 +230,12 @@ def widen_cold_start_queues(self: SessionManager) -> None:
     agent = self._cold_start_agent
     configure_runtime_spawn_width(agent)
     widen_cold_start_semaphore(self._start_sem, cached_cold_start_concurrency(agent))
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        from kiro_crew.cold_start_sizing import widen_unshared  # the main-width permit beside it
+
+        widen_unshared(self._start_sem, agent)
 
 
 #: The settings the cold-start queues are sized from: their own two widths and
@@ -248,3 +258,9 @@ def _resize_cold_start_queues(start_sem: PrioritySemaphore, agent: object) -> No
     """
     configure_runtime_spawn_width(agent)
     resize_cold_start_semaphore(start_sem, cached_cold_start_concurrency(agent))
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        from kiro_crew.cold_start_sizing import resize_unshared  # the main-width permit beside it
+
+        resize_unshared(start_sem, agent)

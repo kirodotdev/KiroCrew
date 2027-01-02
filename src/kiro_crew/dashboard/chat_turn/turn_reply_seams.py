@@ -17,6 +17,7 @@ from kiro_crew.dashboard.live_thinking import flush_live_thinking, note_live_thi
 from kiro_crew.dashboard.slot_persistence.message_entries import text_as_written
 from kiro_crew.dashboard.state import row_mid
 from kiro_crew.dashboard.turn_dispatch import turn_limit_fired
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.messaging.steer_ack import strip_steering_acks
 from kiro_crew.notifications.bus import NotificationValidationError, payload_from_legacy
 from kiro_crew.security import redact
@@ -991,7 +992,40 @@ def _turn_chat_is_private(turn) -> bool:
     return not linked and getattr(slot, "channel_origin", False) is True
 
 
+def _person_wait_over(turn, *, build: bool = False, frame: bool = False) -> None:
+    """Let background work go on: the person's wait for the *build* or first *frame* is over.
+
+    It yields only while a person waits on the claim and the build.
+    """
+    if runtime_fabric_on():
+        from kiro_crew import cpu_lane  # noqa: PLC0415 -- on only
+        from kiro_crew.dashboard import turn_order_fabric  # noqa: PLC0415 -- on only
+
+        if build:
+            cpu_lane.person_turn_end(turn)
+            turn_order_fabric.give_back(turn)  # the next person's turn is prepared
+        if frame:
+            cpu_lane.person_frame_close(turn)
+
+
 def _notify_turn_died(turn, note: _TurnDiedNote) -> None:
+    """The dead-turn bell, unless the worker recovery carries the turn on.
+
+    A session bound to an open work item has nobody watching it: its dead turn is
+    resumed by ``dashboard/worker_recovery.py`` instead, and the conductor hears
+    through the item. Every other session rings :func:`_ring_turn_died` as before.
+    """
+    if runtime_fabric_on():
+        from kiro_crew.dashboard import worker_recovery
+
+        if worker_recovery.takes_dead_turn(turn, note):
+            # No "Kiro Crew does not try again" notice for a turn that is tried again.
+            turn.goes_on_later = worker_recovery.auto_resume_on()
+            return
+    _ring_turn_died(turn, note)
+
+
+def _ring_turn_died(turn, note: _TurnDiedNote) -> None:
     """Raise a notification-bell entry for a turn that DIED and needs the user.
 
     *note* names why, as a key of :data:`_TURN_DIED_BODIES`. When a turn ends in

@@ -603,6 +603,7 @@ class TestRunChatLocalCommands:
     @pytest.mark.parametrize("alive", [True, False, None, "absent"])
     async def test_todos_member_override_selects_claude_over_default_kiro(self, tmp_path, alive):
         """Live capability or member-aware successor wins over the global default."""
+        from kiro_crew.config.load_memo import own_copy
         from kiro_crew.config.loader import KiroCrewAgentConfig
         from kiro_crew.memory_stores import provision_member_memory
 
@@ -619,7 +620,7 @@ class TestRunChatLocalCommands:
         hint = SimpleNamespace(capabilities=capabilities_for("claude" if alive is True else ""))
         state.sessions.get_provider = MagicMock(return_value=None if alive == "absent" else hint)
         state.sessions.is_provider_alive = AsyncMock(return_value=alive)
-        cfg = await asyncio.to_thread(chat_runner.KiroCrewConfig.load)
+        cfg = own_copy(await asyncio.to_thread(chat_runner.KiroCrewConfig.load))
         cfg.agent.acp_backend = ""
         cfg.agent.member_acp_backend = "claude"
         cfg.agents["oncall"] = KiroCrewAgentConfig()
@@ -663,6 +664,7 @@ class TestRunChatLocalCommands:
         command and cold-started that kiro session only to refuse after the claim.
         A dead Claude row is no better a witness than the global default.
         """
+        from kiro_crew.config.load_memo import own_copy
         from kiro_crew.config.loader import KiroCrewAgentConfig
         from kiro_crew.memory_stores import provision_member_memory
 
@@ -676,7 +678,7 @@ class TestRunChatLocalCommands:
         hint = SimpleNamespace(capabilities=capabilities_for("claude"))
         state.sessions.get_provider = MagicMock(return_value=None if alive == "absent" else hint)
         state.sessions.is_provider_alive = AsyncMock(return_value=alive)
-        cfg = await asyncio.to_thread(chat_runner.KiroCrewConfig.load)
+        cfg = own_copy(await asyncio.to_thread(chat_runner.KiroCrewConfig.load))
         cfg.agent.acp_backend = "claude"
         cfg.agent.member_acp_backend = ""
         cfg.agents["oncall"] = KiroCrewAgentConfig()

@@ -45,6 +45,7 @@ if TYPE_CHECKING:
         _kick_pinned_order_load,
         _kick_ready_records,
         _kick_session_search_index,
+        _kick_tab_index_warm,
         _kick_workflow_initialization,
         _load_dashboard_records,
         _load_notifications,
@@ -453,7 +454,14 @@ async def start_api_server(
     # KIROCREW_BOUND_HOST, which children need to dial the family this socket holds.
     _export_reserved_bind_evidence(_api_sock)
     try:
-        site = web.SockSite(runner, _api_sock)
+        from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+        if runtime_fabric_on():  # start() listens again, at the site's own depth
+            from kiro_crew.dashboard import agent_ipc  # noqa: PLC0415
+
+            site = web.SockSite(runner, _api_sock, **agent_ipc.fabric_backlog())
+        else:
+            site = web.SockSite(runner, _api_sock)
         await site.start()
     except BaseException:
         _api_sock.close()
@@ -551,6 +559,7 @@ async def start_api_server(
     # start_dashboard: never an on_startup hook, which would run the deferred
     # import before the bind).
     _kick_workflow_initialization(state)
+    _kick_tab_index_warm(state)
     _kick_connections_warm_scavenge(state)
     _kick_session_search_index(state)
     _kick_config_watch(app, state)

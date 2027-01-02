@@ -28,6 +28,7 @@ from typing import Any, Callable, Iterator, TypeVar
 
 from kiro_crew.atomic_write import atomic_write, read_bytes_with_retry
 from kiro_crew.config.paths import data_home
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.platform_compat import file_lock, open_lock_file
 from kiro_crew.session_ledger import _store_name, require_lock_inode, resolved_within
 from kiro_crew.work_ledger_records import (
@@ -262,7 +263,10 @@ def binding_path(worker_slot_key: str) -> Path:
         raise WorkLedgerError(
             f"invalid worker slot key: {worker_slot_key!r}", code=CODE_INVALID_VALUE
         )
-    resolved = resolved_within(bindings_dir(), f"{_store_name(worker_slot_key)}.json")
+    if runtime_fabric_on():
+        resolved = _contained(bindings_dir(), f"{_store_name(worker_slot_key)}.json")
+    else:
+        resolved = resolved_within(bindings_dir(), f"{_store_name(worker_slot_key)}.json")
     if resolved is None:
         raise WorkLedgerError(
             f"path traversal blocked for worker key: {worker_slot_key!r}",
@@ -281,7 +285,12 @@ def undelivered_path(worker_slot_key: str) -> Path:
         raise WorkLedgerError(
             f"invalid worker slot key: {worker_slot_key!r}", code=CODE_INVALID_VALUE
         )
-    resolved = _contained(undelivered_dir(), f"{_store_name(worker_slot_key)}.json")
+    if runtime_fabric_on():
+        from kiro_crew.resolved_pass_fabric import undelivered_record  # noqa: PLC0415 -- on only
+
+        resolved = undelivered_record(f"{_store_name(worker_slot_key)}.json")
+    else:
+        resolved = _contained(undelivered_dir(), f"{_store_name(worker_slot_key)}.json")
     if resolved is None:
         raise WorkLedgerError(
             f"path traversal blocked for worker key: {worker_slot_key!r}",
@@ -1050,7 +1059,12 @@ def _append_event_locked(
     events = _coalesce_progress(held, incoming)
     events.append(incoming)
     if len(events) > MAX_EVENTS_PER_ITEM:
-        events = events[-MAX_EVENTS_PER_ITEM:]
+        if runtime_fabric_on():
+            from kiro_crew.ledger_writes_fabric import newest_events  # noqa: PLC0415
+
+            events = newest_events(events, MAX_EVENTS_PER_ITEM)
+        else:
+            events = events[-MAX_EVENTS_PER_ITEM:]
     body = "".join(json.dumps(event.to_dict(), ensure_ascii=False) + "\n" for event in events)
     path.parent.mkdir(parents=True, exist_ok=True)
     atomic_write(path, body, mode=0o600, restrict_to_owner=True, newline="\n")

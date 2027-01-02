@@ -326,6 +326,7 @@ async def forward_from_stub(
     caller: Optional[CallerContext] = None,
     tenant_nonce: str = "",
     admitted: Optional[Callable[[], bool]] = None,
+    sent_by: str = "",
 ) -> None:
     """Forward one JSON-RPC message from ``stub_uuid`` to the backend.
 
@@ -425,6 +426,12 @@ async def forward_from_stub(
     if isinstance(msg, dict):
         orig_id = msg.get("id")
         has_method = "method" in msg
+        from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+        if runtime_fabric_on() and not has_method and orig_id is not None:
+            from kiro_crew.mcp_gateway import connection_fabric  # noqa: PLC0415
+
+            connection_fabric.note_answered(self, orig_id)
         if has_method and orig_id is not None:
             fid = self._next_forward_id()
             if method in _REHANDSHAKE_RETRY_METHODS:
@@ -477,6 +484,7 @@ async def forward_from_stub(
                 progress_token=progress_token,
                 upstream_progress_token=upstream_token,
                 session_key=(caller.session_key if caller is not None else ""),
+                sent_by=sent_by,
                 tool_name=tool_name,
                 tool_arguments=tool_arguments,
                 resource_uri=resource_uri,
@@ -579,6 +587,13 @@ async def forward_from_stub(
                 retry_pending.retry_frame = msg
 
     self.touch()
+    if method == "tools/call" and runtime_fabric_on():
+        from kiro_crew.mcp_gateway import first_list_fabric  # noqa: PLC0415 -- on only
+
+        ready = first_list_fabric.ready(self, msg, stub_frame, admitted)
+        if ready is None:
+            return  # held until the server's tool list is known; written from there
+        msg = ready
     gate = _scope_hooks.state(self).call_gate
     if gated_fid is not None and gate is not None:
         # One call in flight at a time (``call_gate``); queued, never awaited

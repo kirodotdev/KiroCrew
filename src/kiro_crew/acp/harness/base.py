@@ -41,6 +41,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Mapping, Protocol, Sequence
 
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.mcp_server_policy import note_session_servers
 
 logger = logging.getLogger(__name__)
@@ -386,6 +387,16 @@ class SpawnPlan:
 
     Runs on the spawn worker with the merged environment. An explicit private
     state location skips preparation, preserving the operator's override.
+    """
+
+    private_state_build: Callable[[dict[str, str], Path | None], None] | None = None
+    """Builds the private state and points the child's environment at it, itself.
+
+    Runs in place of :attr:`private_state_seed`, with the merged environment and the
+    allocation :attr:`private_state_env` asked for (``None`` when none could be made).
+    For a host whose own location for that variable is an input to build from, not a
+    place its child may run on: it overrides a value already set, and raises
+    ``AcpRuntimeError`` to refuse the spawn. ``None`` for every other host.
     """
 
     child_env: Mapping[str, str] = field(default_factory=dict)
@@ -915,6 +926,11 @@ class HarnessAdapter(LaunchAdapter):
         batch it registered. A failure is logged and leaves no record: the agent's file answers.
         """
         key = handle._session_key or ""
+        if runtime_fabric_on():
+            from kiro_crew.mcp_gateway.http_session import stands_for_stub  # noqa: PLC0415
+
+            # Its loopback url names no server: the agent's entry does, as for the stub.
+            wire_servers = [e for e in wire_servers or () if not stands_for_stub(e)]
         try:
             handle.started_servers = await asyncio.to_thread(
                 note_session_servers,
@@ -982,6 +998,16 @@ class HarnessAdapter(LaunchAdapter):
     #: answers False -- kiro-cli, KAS -- makes no extra call at all
     #: (harness-parity H13).
     per_session_state: bool = False
+
+    def chat_sharing_version(self, handshake_version: str) -> str:
+        """The release this process runs, for the floor a shared process must meet
+        (``agent_sdk.backends_sessions.CHAT_SHARING_MIN_VERSIONS``), ``""`` when unknown.
+
+        *handshake_version* is its ``agentInfo.version``. A host whose handshake does not
+        state its release answers from what its spawn read instead. Asked with the runtime
+        fabric on, once per shared process.
+        """
+        return handshake_version
 
     #: True on a host that keeps no per-session state but still acts on each session
     #: in :meth:`after_session_start`, with *state* None (codex titles its helper

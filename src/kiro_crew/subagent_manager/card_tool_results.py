@@ -48,6 +48,7 @@ from typing import Any
 
 from kiro_crew.agent_sdk.capabilities import capabilities_of
 from kiro_crew.agent_sdk.drivers.acp_vocab import EVENT_TOOL_RESULT, TERMINAL_TOOL_STATUSES
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.hook_output import bounded_hook_output, join_dropped_output
 from kiro_crew.security import redact_and_truncate
 from kiro_crew.subagent_manager.card_tool_titles import (
@@ -214,6 +215,12 @@ class CardToolResults:
             info.tool_call_appends = (info.tool_call_appends + 1) % KEPT_CALLS
             rows = info.tool_calls if info.tool_call_appends == 0 else [kept]
             text = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
+            if runtime_fabric_on():
+                from kiro_crew.hook_audit_fabric import ahead_of_hooks  # noqa: PLC0415 -- on only
+
+                # The call's hooks come next, with them the audit line of a command.
+                write = asyncio.to_thread(_record, info.id, text, info.tool_call_appends == 0)
+                return await ahead_of_hooks(write)
             await asyncio.to_thread(_record, info.id, text, info.tool_call_appends == 0)
 
     def output_of(self, event: Any) -> str:

@@ -7053,7 +7053,9 @@ both branches of `handle_update_app` (`kirocrew app update` and the Sync button)
 `handle_registry_install` and `handle_registry_install_stream`. The automatic
 app updater (§58) sends it after an update it applied, through
 `_announce_app_ui_changed_to`, the same step for a caller with no request. The
-dev-mode watcher sends the same frame on a `ui/` edit. A failed install or update replaced
+dev-mode watcher sends the same frame on a `ui/` edit; with Runtime Fabric on it stands
+still while no page is connected, and the first page to connect gets the frame for an edit
+made meanwhile within one poll interval. A failed install or update replaced
 nothing and sends nothing. A mounted host on screen reloads at once, unless another
 app's page is kept hidden (below): then it shows the reload notice instead, so the
 reload does not end the hidden page's work unasked. Every host under the kept-page
@@ -9582,7 +9584,7 @@ which module owns which part, so a change lands in its owner.
 | `manager_builtins.py` | `register_builtin_apps` and the definitions it reads, the default-on backfill, `resolve_mcp_backend_url` (an IPv6 address keeps its brackets; the port the gateway listens on is refused), orphan detection with its cache, and the migrated-builtin cleanup |
 | `manager_external.py` | `register_external_app`, the record of a self-managed app |
 | `manager_uninstall.py` | `uninstall_app` and the `agent.apps_trusted` grant it drops and restores (`trust_grant_removal_blocked`, `_drop_trust_grant`, `_restore_trust_grant`) |
-| `manager_lookup.py` | `list_apps` (with `grant_rows=False` it leaves out the per-family grant rows and keeps the listing's own record and manifest reads; the hook reconcile tick and the start's vet pass, which use only the record's fields and `manifest`, pass it; with `manifests=False` it answers `name` and `enabled` from the records alone, for the cron reconcile), `installed_app_names` (the names that listing carries, one record read each, for the agent-spec rebuild), `get_app` (the same `grant_rows` switch; the trust checks in `execution.py`, which can run on the event loop, pass it), the enablement reads (`app_enabled_state`, `is_app_enabled`), the source and provenance setters, and which installed app owns an agent (`owning_app_for_agent`, `app_command_agent_refusal`, `missing_agent_reason`; with `stop_after=`, which a session start passes, the walk is the same up to the last entry named in it and ends there, so an owner only past that entry answers None); inside one KAS session start (`build_reuse.one_build`) each app's manifest is read once for all its sub-agent targets and only its label, state and agent names are kept (`_declared_agents`) |
+| `manager_lookup.py` | `list_apps` (with `grant_rows=False` it leaves out the per-family grant rows and keeps the listing's own record and manifest reads; the hook reconcile tick and the start's vet pass, which use only the record's fields and `manifest`, pass it; with `manifests=False` it answers `name` and `enabled` from the records alone, for the cron reconcile), `installed_app_names` (the names that listing carries, one record read each, for the agent-spec rebuild), `get_app` (the same `grant_rows` switch; the trust checks in `execution.py`, which can run on the event loop, pass it), the enablement reads (`app_enabled_state`, `is_app_enabled`), the source and provenance setters, and which installed app owns an agent (`owning_app_for_agent`, `app_command_agent_refusal`, `missing_agent_reason`; with `stop_after=`, which a session start passes, the walk is the same up to the last entry named in it and ends there, so an owner only past that entry answers None); inside one KAS session start (`build_reuse.one_build`) each app's manifest is read once for all its sub-agent targets and only its label, state and agent names are kept (`_declared_agents`); with the Runtime Fabric on and not on Windows (where `st_ctime_ns` is creation time), an app's answer is also kept across lookups (`manager_lookup._declared_reader` hands `owning_app_for_agent` the memo `declared_agents_fabric.remembered_declared_agents`, up to `_DECLARED_MEMO_MAX` apps, which reads an app through `_noted_declared_agents`, main's `_declared_agents` and `_app_agent_names` line for line plus a note per file, pinned to them by `test_declared_agents_fabric.py`) while every file it was read from stats the same, and with it off every lookup reads the app again |
 | `manager_adopt.py` | `adopt_builtin_record`, `recover_interrupted_adoption` (what it needs beside the files, and its run over every app at a start, are in `apps/interrupted_updates.py`), and the sweep of what a killed update left (`sweep_interrupted_updates`, `sweep_completed_swap_leftovers`) |
 
 Imports only point down, in the facade's `_OWNERS` order: records, tree, install,
@@ -10167,7 +10169,9 @@ a remote session's whole-`@kirocrew-core` grant is expanded per tool from it
 (`acp/runtime_remote_workspace._without_local_only_grants`), where every row is
 reviewed remote-safe or local-only. A declared tool with no row there shows its
 humanized name in the chat and is not granted to a remote session by a whole-server
-grant; its descriptor still carries its own `title`.
+grant; its descriptor still carries its own `title`. The file is main's table; with
+the Runtime Fabric on, `declared_tool_title` also titles the fabric's own tools
+(`work_grant_mcp`) from `fabric_fields_on.TOOL_TITLES`, so the file never names them.
 
 **Level.** The seam is App Kit seam level 2 (`APP_SDK_LEVEL`); `namespace`,
 `timeoutSeconds` and `result` are level 4. A host below level 2 reads `agentTools` as

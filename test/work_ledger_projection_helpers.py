@@ -197,6 +197,7 @@ def _real_units(monkeypatch, *, worker_lands: bool = True) -> None:
     """Real conductor and worker units; the routes' appends go to them for real."""
     from kiro_crew import crew_log as lg
     from kiro_crew.crew_log import CrewLog
+    from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as fabric
 
     monkeypatch.setattr(routes.crew_log_emit, "enabled", lambda: True)
     units = {CONDUCTOR: "u-conductor", WORKER: "u-worker"}
@@ -214,4 +215,12 @@ def _real_units(monkeypatch, *, worker_lands: bool = True) -> None:
         projection.open_session_log(unit).append("work/recorded", data, src="gateway")
         return True
 
+    def _append_together(unit: str, entries: list[dict[str, Any]], *, timeout: float) -> bool:
+        members = [{"type": "work/recorded", "data": entry} for entry in entries]
+        projection.open_session_log(unit).append_many(members, src="gateway")
+        return True
+
+    # Neither is the emitter's own: that one wakes a fold on another thread, and a test that
+    # reads the log on its event loop is refused the lock the fold holds.
     monkeypatch.setattr(routes.crew_log_emit, "on_work_recorded", _append)
+    monkeypatch.setattr(fabric, "on_work_recorded_together", _append_together)

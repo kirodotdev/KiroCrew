@@ -156,10 +156,18 @@ class DashboardPersistenceCoordinator:
 
     async def _flush_loop(self, owner: Any) -> None:
         """Periodically save dirty slots so a crash loses at most one interval."""
+        from kiro_crew.edition_locks import runtime_fabric_on
+
         shutdown_event = self._shutdown_event_provider()
         last_release = time.monotonic()
         while not shutdown_event.is_set():
             try:
+                if runtime_fabric_on():
+                    from kiro_crew.poll_clock_fabric import next_look  # noqa: PLC0415 -- on only
+
+                    secs = next_look(owner._FLUSH_INTERVAL)
+                    await asyncio.wait_for(shutdown_event.wait(), timeout=secs)
+                    return
                 await asyncio.wait_for(shutdown_event.wait(), timeout=owner._FLUSH_INTERVAL)
                 return
             except asyncio.TimeoutError:

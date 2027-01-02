@@ -63,6 +63,7 @@ from collections.abc import Callable, MutableMapping
 from pathlib import Path
 
 from kiro_crew import platform_compat
+from kiro_crew.edition_locks import runtime_fabric_on
 
 logger = logging.getLogger(__name__)
 
@@ -265,8 +266,10 @@ def _validated_cache_entry(cache_build: str) -> list[str]:
                     return []  # symlink, hardlink, fifo, device, socket
                 if not _CACHE_NAME_RE.match(entry):
                     return []
-                if st.st_size > _MAX_CACHE_FILE_BYTES:
-                    return []
+                if st.st_size > _MAX_CACHE_FILE_BYTES and not (
+                    runtime_fabric_on() and entry.startswith("compiled-")
+                ):
+                    return []  # with the fabric on, the engine's compiled code is larger
                 total += st.st_size
                 count += 1
                 if count > _MAX_CACHE_FILES or total > _MAX_CACHE_TOTAL_BYTES:
@@ -421,6 +424,10 @@ def prewarm_engine_bundle_cache(
             "HOME": scratch,
             NODE_COMPILE_CACHE_ENV: cache_build,
         }
+        if runtime_fabric_on():
+            from kiro_crew.acp import kas_engine_start_fabric  # noqa: PLC0415 -- on only
+
+            kas_engine_start_fabric.prepare_warm_up(env)
         try:
             wrapped, spawn_env, cleanup = sandboxed_spawn_argv(
                 _confined_prewarm_argv(argv, bootstrap),

@@ -46,6 +46,7 @@ from kiro_crew.dashboard.state import (
     _mark_permission_resolved,
     parse_cls_meta,
 )
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
 from kiro_crew.platform.governance import CU_MCP_SERVER
 from kiro_crew.trust_patterns import extract_bash_command
@@ -205,6 +206,12 @@ async def drop_lapsed_answer(slot: Any, key: str) -> None:
 
 #: The event fields a harness states a tool's name in. None is read off the model's text.
 _TOOL_NAME_FIELDS = ("mcp_server_name", "tool_name", "harness_tool_id", "deepseek_tool_name")
+
+
+def stop_holds(slot: Any) -> bool:
+    """With the runtime fabric on, whether *slot* is being stopped: a card opened now would
+    hold the cancel of that Stop."""
+    return runtime_fabric_on() and slot._stopping
 
 
 def foreground_secs(window: float) -> float:

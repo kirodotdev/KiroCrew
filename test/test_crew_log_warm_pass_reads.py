@@ -90,6 +90,7 @@ def _warm_unit() -> CrewLog:
     return handle
 
 
+@pytest.mark.usefixtures("runtime_fabric_off")
 def test_a_warm_pass_with_nothing_new_opens_the_log_four_times_and_resolves_home_once(
     monkeypatch,
 ):
@@ -97,6 +98,7 @@ def test_a_warm_pass_with_nothing_new_opens_the_log_four_times_and_resolves_home
     assert _measured(monkeypatch) == (4, 1)
 
 
+@pytest.mark.usefixtures("runtime_fabric_off")
 def test_a_warm_pass_over_new_entries_resolves_home_once(monkeypatch):
     handle = _warm_unit()
     assert _measured(monkeypatch, before=lambda: _turn(handle, 9)) == (9, 1)
@@ -135,11 +137,13 @@ def _warm_slot() -> CrewLog:
     return handle
 
 
+@pytest.mark.usefixtures("runtime_fabric_off")
 def test_a_warm_slot_pass_resolves_home_once(monkeypatch):
     _warm_slot()
     assert _home_resolves_in_one_slot_pass(monkeypatch) == 1
 
 
+@pytest.mark.usefixtures("runtime_fabric_off")
 def test_a_warm_slot_pass_over_new_entries_resolves_home_once(monkeypatch):
     handle = _warm_slot()
     assert _home_resolves_in_one_slot_pass(monkeypatch, before=lambda: _turn(handle, 9)) == 1

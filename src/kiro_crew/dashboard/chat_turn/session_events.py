@@ -60,7 +60,11 @@ if TYPE_CHECKING:
     )
     from kiro_crew.dashboard.chat_turn.turn_context import _restore_skills_context_after_compaction
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn, _Flow
-    from kiro_crew.dashboard.chat_turn.turn_reply_seams import _drop_wire_tail, _flush_text_stream
+    from kiro_crew.dashboard.chat_turn.turn_reply_seams import (
+        _drop_wire_tail,
+        _flush_text_stream,
+        _person_wait_over,
+    )
     from kiro_crew.dashboard.chat_turn.turn_spec_hooks import (
         _prepare_spec_hooks,
         _surface_agent_welcome,
@@ -251,7 +255,7 @@ async def _steer_pinned_memory(turn: _ChatTurn) -> bool:
 def _foreign_shared_clear(turn: _ChatTurn, event) -> bool:
     """A co-tenant's /clear fanned out by a shared chat runtime, so not ours.
 
-    ``chat_runtime_sharing`` preview: kiro-cli's clear frame names no session,
+    Chat sharing (``runtime_fabric`` preview): kiro-cli's clear frame names no session,
     so a shared runtime fans it to every co-tenant marked ``runtime_global``.
     Unless THIS turn typed /clear, the frame came from a peer.
     """
@@ -522,7 +526,7 @@ async def _on_agent_switched(turn: _ChatTurn, event) -> Literal[_Flow.BREAK] | N
         not getattr(event, "runtime_global", False) or not is_shared_chat_runtime(client)
     ):
         # The vetoes above stay unconditional: a frame fanned out by a shared
-        # chat runtime (``chat_runtime_sharing`` preview) may still be this
+        # chat runtime (``runtime_fabric`` preview) may still be this
         # session's own switch, and a pinned thread must never run on as a
         # foreign agent. Recording the switch is gated: a co-tenant's switch
         # names no session and must not move this slot's agent.
@@ -846,6 +850,7 @@ async def _disarming_first_event_notice(
 
 def _disarm_first_event_notice(turn: _ChatTurn) -> None:
     """Cancel a pending first-event notice; nothing when none is pending."""
+    _person_wait_over(turn, build=True, frame=True)
     wait = turn._first_event_wait
     if wait is not None:
         turn._first_event_wait = None

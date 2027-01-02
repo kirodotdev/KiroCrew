@@ -1190,7 +1190,7 @@ KAS signed-out message instead of the retryable governance error. A network
 failure on that renewal keeps the governance error. Governance fail-close itself
 is unchanged. Known limit: the renewed token reaches the retried start because
 each start gets its own engine process by default. Sessions that share one
-engine process (the `chat_runtime_sharing` preview, or a subagent inside its
+engine process (chats sharing one, with Runtime Fabric on or, with it off, the `chat_runtime_sharing` preview on, or a subagent inside its
 parent's process) keep the engine's cached token until it expires.
 
 A **prompt** the engine answers with a refused credential is checked the same way
@@ -1218,6 +1218,11 @@ and an LTS build are not checked: nothing can be chosen there.
 | Refused, or nothing stored | Ends signed out, with the sign-in card |
 | Crew holds another token than the engine was served | Runs once more on a new engine (session.md, the lost-session path) |
 | No newer token (the issuer was not reached) | Ends with `KIRO_REFUSED_TEXT`, which never says to sign in |
+
+With Runtime Fabric on, the second row also closes every engine served the refused token
+to new chats (`kas_refused_engines_fabric.close_to_new_chats`), so the turn's next engine
+asks for its token after the renewal. A chat already on such an engine stays until its own
+turn is refused.
 
 The token a refusal led to is not renewed again for `RENEWED_TOKEN_SECS` (120 s): refused
 too, it ends the turn with `KIRO_REFUSED_TEXT`. That holds whoever asked for the renewal.

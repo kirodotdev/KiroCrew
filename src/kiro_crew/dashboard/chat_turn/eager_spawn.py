@@ -22,9 +22,11 @@ from kiro_crew.dashboard.effort_overlay_mark import (
 )
 from kiro_crew.dashboard.session_channel import session_channel_id
 from kiro_crew.dashboard.start_debounce import wait_before_start
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.mcp_gateway.live_manager import wait_for_boot_apply
 from kiro_crew.messaging.dispatch import guest_allocation_kwargs
 from kiro_crew.requested_start_agent import requested_start_agent
+from kiro_crew.runtime_ownership import prewarm_place, rides_with_others
 from kiro_crew.security import redact_and_truncate
 from kiro_crew.session import SessionEndingError
 from kiro_crew.session_capabilities import CapabilityStartupError
@@ -1087,12 +1089,13 @@ async def _eager_spawn(
             return
         if state.get_slot(slot.key) is not slot or slot.running:
             return
+        _permit = prewarm_place(_eager_spawn_sem, start_priority, focus_resume, slot, sessions)
         if _eager_spawn_sem.locked() and not (
             focus_resume or start_priority is StartPriority.FOREGROUND
         ):
             logger.info("Eager spawn: concurrency cap reached, skipping slot %s", slot.key)
             return
-        async with _eager_spawn_sem:
+        async with _permit as join:
             if (
                 state.get_slot(slot.key) is not slot
                 or slot.running
@@ -1166,7 +1169,7 @@ async def _eager_spawn(
                     slot.key,
                 )
                 return
-            admitted = await _admit_prefetch(
+            admitted = await (join or _admit_prefetch)(
                 sessions, session_key, allowance, signal_generation=signal_generation
             )
             while (
@@ -1506,15 +1509,14 @@ async def _spawn_admitted_prefetch(
     )
     if allow_resume and resumed:
         _schedule_prefetch_ttl(state, slot, session_key)
-    # Fresh and resumed sessions alike count against the live-
-    # population cap: without this, sequential slot signals (create,
-    # agent/project set) stack one unclaimed agent process per slot
-    # until the idle sweep — the semaphore above only bounds
-    # concurrent handshakes. The TTL stays resume-only; fresh
-    # sessions hold no native session lock. The allowance is probed
-    # AGAIN here rather than reusing the admission value: the host
-    # may have tightened while the handshake ran, and a cap read
-    # before the spawn cannot see that.
+    # Fresh and resumed sessions alike count against the live- population cap: without this,
+    # sequential slot signals (create, agent/project set) stack one unclaimed agent process per slot
+    # until the idle sweep — the semaphore above only bounds concurrent handshakes. The TTL stays
+    # resume-only; fresh sessions hold no native session lock. The allowance is probed AGAIN here
+    # rather than reusing the admission value: the host may have tightened while the handshake ran,
+    # and a cap read before the spawn cannot see that.
+    if runtime_fabric_on() and rides_with_others(_provider) and not (allow_resume and resumed):
+        return  # on, a session that costs no process takes no place below; the idle sweep reaps it
     allowance = await asyncio.to_thread(_prewarm_allowance)
     await _cap_armed_prefetches(sessions, session_key, cap=allowance)
     if allowance <= 0:
@@ -1524,12 +1526,10 @@ async def _spawn_admitted_prefetch(
         hold = getattr(state, "prewarm_hold", None)
         if hold is not None:
             hold.note_trim(0)
-    # allow_resume and not resumed cannot happen: a speculative
-    # resume whose load fell back is rejected BEFORE registration
-    # (SpeculativeResumeRefused, caught above) precisely so no
-    # claimable fallback session ever exists — a real turn queued
-    # during the load would otherwise claim it and strand its
-    # exchanges behind the preserved old sid.
+    # allow_resume and not resumed cannot happen: a speculative resume whose load fell back is
+    # rejected BEFORE registration (SpeculativeResumeRefused, caught above) precisely so no
+    # claimable fallback session ever exists — a real turn queued during the load would otherwise
+    # claim it and strand its exchanges behind the preserved old sid.
 
 
 def _schedule_prefetch_ttl(state: "DashboardState", slot: "_ChatSlot", session_key: str) -> None:

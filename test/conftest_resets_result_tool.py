@@ -20,8 +20,10 @@ def _forget_result_tools():
     answered for a session with its policy (``ToolPolicy.result_tool``), and
     ``_desktop_tools_sessions`` the sessions it gave the desktop agent's session tools
     (``ToolPolicy.desktop_tools``). A test that resolves a policy for ``dashboard:x`` with either would leave it listed
-    for a later test on the same worker that resolves the same key. Cleared before and
-    after, so a test that never imported the module pays one dict lookup.
+    for a later test on the same worker that resolves the same key. So would
+    ``mcp_shared_policy_fabric._rules``, the whole policy of a session by its connection
+    number. Cleared before and after, so a test that never imported the modules pays one
+    dict lookup each.
     """
     _clear()
     yield
@@ -34,3 +36,6 @@ def _clear() -> None:
         policy._result_tool_by_session.clear()
         policy._desktop_tools_sessions.clear()
         policy._command_picture_sessions.clear()
+    kept = sys.modules.get("kiro_crew.mcp_shared_policy_fabric")
+    if kept is not None:
+        kept._rules.clear()

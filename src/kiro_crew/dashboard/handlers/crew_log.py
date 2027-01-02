@@ -78,6 +78,7 @@ from kiro_crew.dashboard.handlers.crew_log_scope import (
     _target_class_refusal,
     _workspace_refusal,
 )
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.work_vocab import WORK_FOLD_NAME as _WORK_FOLD
 
 if TYPE_CHECKING:  # pragma: no cover - typing only, never imported at runtime
@@ -1056,6 +1057,10 @@ class CrewLogPublisher:
         except Exception:
             logger.debug("fold watch routing could not be read", exc_info=True)
             return None
+        if runtime_fabric_on() and not legacy and not capable:
+            # No tab is open, so a pushed board would reach nobody. The tab that opens
+            # reads each fold from where it stands.
+            return frozenset()
         if legacy or not capable:
             return None
         return self._expand_boards(watched)
@@ -1183,6 +1188,12 @@ class CrewLogPublisher:
             # A delta base (a whole board render) is held only for a board some tab
             # that applies deltas watches. Narrowed or widened with the watch sets.
             crew_log_bus.set_delta_boards(delta_boards)
+            if runtime_fabric_on():
+                from kiro_crew.crew_log import (  # noqa: PLC0415 -- on only
+                    unwatched_folds_fabric,
+                )
+
+                unwatched_folds_fabric.set_unwatched(boards == frozenset())
         for dispose in removed:
             dispose()
 
@@ -1244,8 +1255,13 @@ class CrewLogPublisher:
         loop = self._loop
         if loop is None:
             return
+        send = self._push_crew_work
+        if runtime_fabric_on():  # one patch per row per window (``crew_work_fabric``)
+            from kiro_crew.dashboard.handlers.crew_work_fabric import coalescer
+
+            send = coalescer(self).schedule
         try:
-            loop.call_soon_threadsafe(self._push_crew_work, slot)
+            loop.call_soon_threadsafe(send, slot)
         except RuntimeError:
             logger.debug("crew work summary arrived after the loop closed")
 
@@ -1743,6 +1759,10 @@ class CrewLogPublisher:
         if self._pending:
             self._sessions_armed = True
             loop.call_later(COALESCE_SECONDS, self._drain_sessions)
+        if runtime_fabric_on():
+            from kiro_crew.dashboard.handlers.crew_work_fabric import coalescer
+
+            coalescer(self).rearm(loop)
 
 
 def _report_send_failure(task: "asyncio.Task[Any]") -> None:

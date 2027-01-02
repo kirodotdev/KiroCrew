@@ -3230,6 +3230,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "developer.runtime-fabric",
+    "label": "Runtime Fabric",
+    "labelKey": "pages.developer.featurePreviewsTab.runtime_fabric",
+    "description": "Takes effect after a restart.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    }
+  },
+  {
     "id": "developer.send-a-recurring-message-missed-while-kiro-crew-was-stopped",
     "label": "Send a recurring message missed while Kiro Crew was stopped",
     "labelKey": "pages.settings.devSwitchesSection.missed_minute_at_start",

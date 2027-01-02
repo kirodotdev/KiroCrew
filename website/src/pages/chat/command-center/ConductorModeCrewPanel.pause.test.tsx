@@ -26,9 +26,9 @@ import { DEFAULT_CREW_MODE_AGENT } from '../../../lib/crewMode'
 const ROOT = { key: 'root-1', title: 'Main', agent: DEFAULT_CREW_MODE_AGENT, agent_kind: 'template', crew_mode_root: true, running: true }
 const WORKER = { key: 'w-1', title: 'Worker', agent: 'kirocrew-worker', agent_kind: 'template', crew_root: 'root-1', running: true }
 
-function renderPanel() {
+function renderPanel(slot: Record<string, unknown> = WORKER) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  const store = createTestStore({ dashboard: { slots: [ROOT, WORKER] } } as never)
+  const store = createTestStore({ dashboard: { slots: [ROOT, slot] } } as never)
   render(<QueryClientProvider client={qc}><Provider store={store}><ConductorModeCrewPanel root="root-1" viewing="root-1" active /></Provider></QueryClientProvider>)
   // The row sits on the Workers list, the panel's second view.
   fireEvent.click(screen.getByTestId('conductor-mode-view-list'))
@@ -62,6 +62,16 @@ describe('Conductor mode Pause all on the default conductor', () => {
     fireEvent.click(screen.getByTestId('crew-pause-all'))
     await waitFor(() => expect(asked).toHaveLength(1))
     expect(asked[0].body).toContain('Stops 2 running workers')
+  })
+
+  it('counts a worker that waits to start, though the list was read before its turn', async () => {
+    api.crewWorkers.mockResolvedValue({ root: 'root-1', workers: [{ key: 'w-1', title: 'Worker', agent: 'kirocrew-worker', status: 'idle', group: 'waiting', last_activity: '', ledger_item: '', created_by: 'root-1', pause_stops: false }] })
+    renderPanel({ ...WORKER, start_wait: 'engine' })
+    await waitFor(() => expect(api.crewWorkers).toHaveBeenCalled())
+    asked.length = 0
+    fireEvent.click(await screen.findByTestId('crew-pause-all'))
+    await waitFor(() => expect(asked).toHaveLength(1))
+    expect(asked[0].body).toMatch(/Stops 1 /)
   })
 
   it('offers Resume all on a paused crew and calls the resume route', async () => {

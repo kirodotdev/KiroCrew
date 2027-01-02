@@ -62,6 +62,7 @@ from kiro_crew.config.loader import (  # noqa: F401
 )
 from kiro_crew.crewmate_prune_migration import prune_synced_crewmates  # noqa: F401
 from kiro_crew.dashboard import (  # noqa: F401
+    agent_ipc,
     cautious_boot,
     channel_slots,
     chat,
@@ -179,6 +180,7 @@ from kiro_crew.dashboard.loop_watchdog import (  # noqa: F401
     PAGING_GRACE_MAX_SECS_MACOS,
     host_memory_stalled,
     read_loop_pageins_under_pressure,
+    read_process_pagefaults_under_pressure,
 )
 from kiro_crew.dashboard.origin import (  # noqa: F401
     AUDIT_CLAIMED_KEY,
@@ -385,6 +387,7 @@ from kiro_crew.dashboard.server_runtime.maintenance import (  # noqa: F401
     _kick_owner_only_sweep,
     _kick_pinned_order_load,
     _kick_session_search_index,
+    _kick_tab_index_warm,
     _own_host_warm_done,
     _prebuild_memory_after_preparation,
     _prebuild_memory_in_thread,
@@ -1347,7 +1350,7 @@ async def start_dashboard(
             # already listening, so SockSite.start()'s create_server re-listen is a
             # harmless backlog update. The origin evidence the app backends get is
             # this socket's own kernel-assigned name.
-            site = web.SockSite(runner, _dashboard_sock)
+            site = web.SockSite(runner, _dashboard_sock, **agent_ipc.fabric_backlog())
             await site.start()
         else:
             runner = listener.runner
@@ -1564,6 +1567,7 @@ async def start_dashboard(
     # passes are over, as the jobs of ``_start_beside_tabs`` are: a turn attaches only to a
     # workflow service that exists, and a setting saved from here on takes effect.
     _kick_workflow_initialization(state)
+    _kick_tab_index_warm(state)
     _kick_config_watch(app, state)
     # Bind the crew-log push to this loop and register it with the session emitter,
     # once the listener is serving: installing it imports and builds the publisher,
@@ -1738,6 +1742,16 @@ async def start_dashboard(
     if listener is not None:
         # What a page asks for next is here: the chats on screen and all that serves them.
         listener.take_over()
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+    if runtime_fabric_on():
+        from kiro_crew import poll_clock_fabric  # noqa: PLC0415 -- on only
+        from kiro_crew.dashboard.tab_index_warm_fabric import (  # noqa: PLC0415 -- on only
+            kick_tool_lists_warm,
+        )
+
+        poll_clock_fabric.watch(state)
+        kick_tool_lists_warm(state, cfg.agent)
 
     # Relaunch agents in non-archived channels. A gateway defers this batch
     # until its restore/open task completes; a standalone dashboard preserves

@@ -429,7 +429,7 @@ class TestUnlinkPublicationOutcome:
             "accept_committed": 2,
         }[phase]
 
-        def broadcast():
+        def broadcast(**_kw):
             nonlocal pushes
             pushes += 1
             if pushes == fail_at:
@@ -576,7 +576,7 @@ class TestUnlinkPublicationOutcome:
         # Record what each broadcast would project for the chip.
         pushes_show_chip: list[bool] = []
 
-        def broadcast():
+        def broadcast(**_kw):
             pushes_show_chip.append(any(link["url"] == PR_A for link in primary._pr_source_links()))
 
         state.push_slots_update.side_effect = broadcast
@@ -625,7 +625,7 @@ class TestUnlinkPublicationOutcome:
         # Every push must see the chip present: the removal is never published.
         pushes: list[bool] = []
 
-        def broadcast():
+        def broadcast(**_kw):
             pushes.append(any(link["url"] == PR_A for link in primary._pr_source_links()))
 
         state.push_slots_update.side_effect = broadcast

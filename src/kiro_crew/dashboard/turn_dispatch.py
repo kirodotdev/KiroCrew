@@ -694,12 +694,15 @@ async def _bounded_turn(
     before cancelling the Python task. That ordering keeps ACP active-turn state
     available long enough for ``session/cancel`` to reach the native runtime.
     """
+    from kiro_crew import turn_timing  # noqa: PLC0415 -- not at import
+
     # ``spawn_guarded_turn`` uses this yield-free marker to distinguish a
     # wrapper that claimed its input coroutine from one cancelled before its
     # first event-loop step.  In the latter case this function's ``finally``
     # never runs, so the dispatch helper must close the still-unclaimed input.
     if _started is not None:
         _started.append(None)
+    turn_timing.fabric_mark("turn_task_started")
 
     loop = asyncio.get_running_loop()
     deadline_fired = False

@@ -80,6 +80,11 @@ def render(resp: dict[str, Any], query: str = "") -> str:
         line = f"{who} has {query!r}: no."
     if resp.get("gateway_only"):
         line += f" This gateway has it, your worker lacks it: {_names(resp, 'gateway_only')}."
+    if resp.get("gateway_unread"):
+        line += (
+            " An MCP config file on this gateway could not be read, so it may have a match "
+            "this answer cannot name."
+        )
     return line + _skill_sentences(resp)
 
 

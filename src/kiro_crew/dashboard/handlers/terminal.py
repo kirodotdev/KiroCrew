@@ -558,6 +558,12 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
     placeholder = not existing and not at_cap
     if placeholder:
         registry[session_id] = None
+        from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415 -- no name to mirror
+
+        if runtime_fabric_on():
+            from kiro_crew.gateway_rest_fabric import client_arrived  # noqa: PLC0415 -- on only
+
+            client_arrived()  # the title poll has a terminal to watch
 
     if at_cap:
         _sel().log_api_access(
@@ -1411,9 +1417,15 @@ async def poll_terminal_titles(app: web.Application) -> None:
     The cadence is an upper bound, not a rate: a session is only probed when it
     has written to the PTY since its last probe, so a terminal idling at a
     prompt costs nothing at all."""
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415 -- no name to mirror
+
     try:
         while True:
             await asyncio.sleep(1.0)
+            if runtime_fabric_on():
+                from kiro_crew.gateway_rest_fabric import until  # noqa: PLC0415 -- on only
+
+                await until(lambda dashboard: dashboard._terminal_sessions)
             state = app.get("state")
             if not state or not hasattr(state, "_terminal_sessions"):
                 continue

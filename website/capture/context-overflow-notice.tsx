@@ -36,7 +36,7 @@ const msg = (role: string, content: string, over: Partial<ChatMessage> = {}): Ch
   ts: `2026-12-27T00:00:${String(seq++).padStart(2, '0')}.000Z`,
   ...over,
 })
-// Wire rows as acp_recovery._overflow_recovered writes them.
+// Wire rows as overflow._overflow_recovered writes them.
 const notice = (text: string, token: string) => () =>
   msg('notice', text, { cls: 'msg msg-info', meta: { kind: 'transient_retry', notice: token } } as Partial<ChatMessage>)
 const removingImages = notice('ℹ️ This chat got too big to send. Images are removed to continue.', 'context_overflow_removing_images')

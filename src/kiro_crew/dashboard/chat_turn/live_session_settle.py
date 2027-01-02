@@ -91,6 +91,8 @@ async def _settle_live_session(
     (a background job's end): the model, project, context cap and compaction resets wait
     for the next turn.
     """
+    from kiro_crew import turn_timing  # noqa: PLC0415 -- not at import
+
     slot.model = _normalize_model(slot.model or "") or ""
     # The default a slot that pins nothing inherits, kept OUT of `slot.model`:
     # that field is persisted and re-sent as a `set_model` override on every
@@ -147,6 +149,7 @@ async def _settle_live_session(
                 state, slot, force=True, expected_history_key=_pick_history_key
             ):
                 slot._dirty = True
+    turn_timing.fabric_mark("pre_claim_slot_saved")
     # A slot with no pick of its own follows a change to what it inherits: the
     # Bot's model when its Bot pins one, else the default (``default_model``,
     # non-empty only then). A settings write rebuilds the factory but leaves
@@ -210,6 +213,7 @@ async def _settle_live_session(
     # switch; its summary is dropped at the next check, as it names another session.
     if switch_background and not keeps_session and capped != "trimmed":
         await _switch_background_compaction(state, slot, session_key, is_slash=is_slash)
+    turn_timing.fabric_mark("pre_claim_session")
     # A live KAS session whose registered agent batch auto-approves a capability a
     # PreToolUse hook now covers is reset: that batch withheld auto-approval only
     # for the hooks of its day, so a hook added since would never see such a call.

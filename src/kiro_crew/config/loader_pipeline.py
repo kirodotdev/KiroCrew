@@ -762,6 +762,7 @@ def read_config_document() -> ConfigDocument:
     # operator wrote. Normalizing here means validation sees the same
     # integers ``from_raw`` would produce; it is idempotent, so
     # build_config agrees by construction.
+    fabric_held = _resolution.hold_fabric_keys(data)
     if isinstance(data.get("resource_limits"), dict):
         data["resource_limits"] = asdict(ResourceLimitsConfig.from_raw(data["resource_limits"]))
     # Same fail-closed-before-validation reason for the eight agent
@@ -874,6 +875,7 @@ def read_config_document() -> ConfigDocument:
     # exceeds a ceiling cannot drive resource exhaustion (DoS). Runs only
     # on the disk-read path; a cache hit, served above, already holds clamped values.
     _clamp_security_bounds(data)
+    _resolution.hold_fabric_keys(data, fabric_held)
     # The builders report a clamped value again for each disk read, as validation does.
     _sections._REPORTED_CLAMPS.clear()
     _sections._WARNED_AGENT_FIELDS.clear()
@@ -1481,7 +1483,7 @@ def build_config(
     }
 
     cfg = config_cls(
-        agent=_build_agent_config(agent_data),
+        agent=_build_agent_config(agent_data, data),
         session=_build_session_config(session_data),
         taskrunner=_build_taskrunner_config(taskrunner_data),
         cron=_build_cron_config(cron_data),
@@ -1570,7 +1572,7 @@ def build_config(
             if isinstance(r, dict) and r.get("repo")
         ],
         market_registries=_market_registry_ids(data.get("market_registries")),
-        mcp_gateway=_build_mcp_gateway_config(mcp_gateway_data),
+        mcp_gateway=_build_mcp_gateway_config(mcp_gateway_data, data),
         mcp=_build_mcp_config(mcp_data),
         instances=_build_instances_config(connect_timeout_raw, instances_data, mint_timeout_raw),
         heartbeat=_build_heartbeat_config(heartbeat_data),
@@ -1786,6 +1788,12 @@ def persist_write_back(cfg: KiroCrewConfig, doc: ConfigDocument) -> None:
             pending.add(_migration.MIGRATE_SKILLS_LAZY_LOAD)
 
         needs_migration = bool(pending)
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        if runtime_fabric_on():
+            from kiro_crew.config import shared_config_fabric  # noqa: PLC0415 -- on only
+
+            shared_config_fabric.note_settled(cfg, doc, needs_migration)
 
         persisted = True
         # Tracked SEPARATELY from ``persisted``, which starts True so the

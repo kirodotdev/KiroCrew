@@ -483,6 +483,10 @@ async def _cron_run_single(
         # The previous run's result and the results the user acknowledged,
         # both framed as data, ahead of the request (as on the sequence site).
         _prefix = cap.prior_result + cron_acked_items_context(job)
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        if runtime_fabric_on() and getattr(job, "_acp_retried", False) is True:
+            _prefix += getattr(job, "_cron_cut_attempt", "")
         # Off-loop: build_message embeds the episodic query.
         full_message, _ = await run_in_embed_pool(
             self.ctx_builder.build_message,
@@ -538,6 +542,10 @@ async def _cron_run_single(
 
         _listed_at_start = await listed_server_aliases()
         _servers_called: set[str] = set()
+        if runtime_fabric_on():
+            from kiro_crew.claims_fabric import require_live_engine  # noqa: PLC0415 -- on only
+
+            require_live_engine(client)
         _prompt_dispatched = True
         # This run's session reads the turns its jobs start once its turn ends.
         _jobs_on = _jobs_settle.track(session_key, client)
@@ -975,6 +983,13 @@ async def _cron_run_single(
                 ),
             )
             job._acp_retried = True  # type: ignore[attr-defined]
+            from kiro_crew.edition_locks import runtime_fabric_on
+
+            if runtime_fabric_on():
+                from kiro_crew.agent_sdk import cut_commands_fabric  # noqa: PLC0415 -- on only
+
+                cut = cut_commands_fabric.cut_attempt(_run_provider)
+                job._cron_cut_attempt = cut  # type: ignore[attr-defined]
             # Hold the key from the release below until the retry is done. A sub-agent
             # completion waiting on it would otherwise claim it after the reset, find
             # no session, start one with none of the job's agent, folder, model or

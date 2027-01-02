@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk.background_job_contract import MOVED_JOBS, JobsStated
 from kiro_crew.agent_sdk.pending_wakes import PendingNotice, PendingWakes
+from kiro_crew.edition_locks import runtime_fabric_on
 
 if TYPE_CHECKING:
     from kiro_crew.agent_sdk import background_job_moves
@@ -496,6 +497,8 @@ class BackgroundTaskStore:
 
     def __init__(self) -> None:
         self._records: OrderedDict[str, _Session] = OrderedDict()
+        #: The bound ones by chat (``background_tasks_fabric``); empty with the fabric off.
+        self._by_chat: dict[str, tuple[_Session, ...]] = {}
         #: The last record's :attr:`_Session.generation`; 0 names no record.
         self._generation = 0
         #: A dropped record's (generation, wake starts), newest last, as many as
@@ -1060,6 +1063,10 @@ class BackgroundTaskStore:
             if listener is None:
                 return
             sess = self._session(session_id, "")
+        if runtime_fabric_on():
+            from kiro_crew.agent_sdk import background_tasks_fabric  # noqa: PLC0415 -- on only
+
+            background_tasks_fabric.move(self._by_chat, sess, session_key)
         sess.session_key = session_key
         sess.listener = listener
         sess.over = False
@@ -1209,6 +1216,10 @@ class BackgroundTaskStore:
         want = ledger_key(session_key)
         if not want:
             return 0
+        if runtime_fabric_on():
+            from kiro_crew.agent_sdk import background_tasks_fabric  # noqa: PLC0415 -- on only
+
+            return background_tasks_fabric.running(self._by_chat, want)
         return sum(
             1
             for s in list(self._records.values())
@@ -1373,6 +1384,10 @@ class BackgroundTaskStore:
     def _drop(self, session_id: str) -> _Session | None:
         """Drop *session_id*'s record, keeping its wake count (:meth:`wakes_unread_since`)."""
         sess = self._records.pop(session_id, None)
+        if sess is not None and runtime_fabric_on():
+            from kiro_crew.agent_sdk import background_tasks_fabric  # noqa: PLC0415 -- on only
+
+            background_tasks_fabric.move(self._by_chat, sess, "")
         if sess is not None:
             self._dropped_wakes[session_id] = (sess.generation, sess.wake_starts)
             self._dropped_wakes.move_to_end(session_id)

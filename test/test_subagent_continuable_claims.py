@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -23,7 +24,7 @@ from kiro_crew.context_management import evict_completed_agents
 from kiro_crew.subagent import SUCCESSOR_UNKNOWN, SubagentInfo, SubagentManager
 from kiro_crew.subagent_manager.continuation import ContinuationCoordinator
 from kiro_crew.subagent_persistence import create_agent_folder, write_run_agent
-from kiro_crew.testing.wait import async_wait_until, await_until
+from kiro_crew.testing.wait import async_wait_until, await_until, finished
 
 # ``SubagentManager.spawn`` refuses -- registering no task -- while the host
 # looks short of memory, which is the runner's state, not this test's input.
@@ -894,3 +895,68 @@ class TestFollowUpOnAContinuationRun:
                 manager.settle_retry(cont1, None)
         finally:
             await self._drain(manager, release)
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+class TestTheGrantIsInsideTheClaim:
+    """``spawn_continue(mcp_servers=...)`` writes its grant, and takes it back, under the
+    continuation's own claim: no other continuation starts on that record meanwhile."""
+
+    @staticmethod
+    def _grant(monkeypatch, write, undone: list[str]):
+        from kiro_crew.dashboard import continue_mcp_grant as cg
+
+        async def undo(key, _done):
+            undone.append(key)
+
+        monkeypatch.setattr(cg, "grant_for_continue", write)
+        monkeypatch.setattr(cg, "undo", undo)
+        monkeypatch.setattr(cg.wlh, "_audit", lambda *_a, **_kw: None)
+        return cg.ContinueGrant(object(), ["slack"], "granted1", "dashboard:p")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("starts", [True, False])
+    async def test_a_plain_continuation_is_refused_until_the_grant_is_settled(
+        self, monkeypatch, starts
+    ) -> None:
+        await asyncio.to_thread(create_agent_folder, "granted1", task="original")
+        await asyncio.to_thread(write_run_agent, "granted1", "")
+        manager = _manager(_mock_sessions(resumed=True))
+        writing, written = asyncio.Event(), asyncio.Event()
+        undone: list[str] = []
+
+        async def write(*_a):
+            writing.set()
+            await written.wait()
+            return SimpleNamespace(added=("slack",)), {}, None
+
+        grant = self._grant(monkeypatch, write, undone)
+        if not starts:
+            monkeypatch.setattr(manager, "_continue_prelude", lambda *_a, **_kw: None)
+        first = asyncio.ensure_future(
+            manager.continue_conversation_async("granted1", "with a server", _grant=grant)
+        )
+        await finished(writing.wait(), "the grant's write")
+        plain = await manager.continue_conversation_async("granted1", "plain")
+        assert plain is not None and plain.error.startswith("conversation_busy")
+        written.set()
+        info = await finished(first, "the granted continuation")
+        assert (info is not None and not info.error) is starts
+        assert undone == ([] if starts else ["subagent:granted1"])
+        assert "granted1" not in manager._continuations_starting
+        await TestContinuationClaimWithoutRegistryRecord._drain(manager, [info])
+
+    @pytest.mark.asyncio
+    async def test_a_busy_conversation_is_refused_before_the_write(self, monkeypatch) -> None:
+        manager = _manager(_mock_sessions(resumed=True))
+        wrote: list[int] = []
+
+        async def write(*_a):
+            wrote.append(1)
+            return None, {}, None
+
+        grant = self._grant(monkeypatch, write, [])
+        manager._agents["granted1"] = SubagentInfo(id="granted1", task="still running")
+        info = await manager.continue_conversation_async("granted1", "x", _grant=grant)
+        assert info is not None and info.error.startswith("conversation_busy")
+        assert wrote == []

@@ -65,6 +65,8 @@ _READ_ONLY_APP = "shop"
 #: The app whose own agent calls the tool its manifest declares, on its own cron run.
 _TOOLS_APP = "clock"
 _TOOLS_AGENT = "clock-keeper"
+#: The session whose record names no MCP server (``worker_mcp_selection``) in every scenario.
+_NARROWED_SESSION = "dashboard:narrowed-worker"
 
 
 #: The desktop agent's own chat, the one ``desktop-drawing`` answers.
@@ -547,6 +549,20 @@ def gate_world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     hooks.set_builtin_app_names([_APP])
     hooks.set_builtin_app_mcp_servers([_APP_SERVER])
     hooks.set_builtin_app_agents({_TOOLS_AGENT: _TOOLS_APP})
+    from kiro_crew import worker_mcp_selection
+
+    # For the Runtime Fabric's ``mcp-not-given`` refusal (its tests set the switch).
+    monkeypatch.setattr(
+        worker_mcp_selection,
+        "session_scope",
+        lambda key: ((), False) if key == _NARROWED_SESSION else (None, False),
+    )
+    # The worker's Crew spec declares ``slack``; any other server is the harness's own.
+    from kiro_crew.config import paths
+
+    paths.kiro_agents_dir().mkdir(parents=True, exist_ok=True)
+    known = frozenset(map(worker_mcp_selection._fold, ("slack", "jira")))
+    monkeypatch.setattr(worker_mcp_selection, "_declared", lambda agent, *_key: known)
     from kiro_crew.apps import app_agent_tools, browser_sites
     from kiro_crew.mcp_tools.catalog import app_tools
 
@@ -1292,3 +1308,52 @@ def test_a_quiet_end_reads_a_bot_workers_layered_permissions(monkeypatch) -> Non
 
     monkeypatch.setattr(mate_worker, "worker_session_spec", unreadable)
     assert not _crews_with(monkeypatch, {}, {}, agent=worker)
+
+
+# The Runtime Fabric's ``mcp-not-given`` refusal: not a row of main's table; with the
+# switch on it runs right after ``spec-parent-limits`` and judges only the servers Crew's
+# spec declares.
+
+
+@pytest.mark.parametrize("fabric", ["1", "0"])
+def test_on_a_withheld_server_is_refused_as_mcp_not_given(
+    monkeypatch: pytest.MonkeyPatch, fabric: str
+) -> None:
+    call = ToolCall(title="post", mcp_server="slack", mcp_tool="post", identity_trusted=True)
+    scenario = Scenario(
+        "mcp-not-given", TOOL_DENY, call, surface={"session_key": _NARROWED_SESSION}
+    )
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", fabric)
+    verdict = judge_scenario(scenario)
+    if fabric == "1":
+        assert (verdict.action, verdict.tier) == (TOOL_DENY, "mcp-not-given"), verdict.reason
+    else:
+        assert verdict.tier != "mcp-not-given"
+
+
+@pytest.mark.parametrize("fabric", ["1", "0"])
+@pytest.mark.parametrize(
+    ("server", "refused"),
+    [("github", False), ("github-mcp", False), ("slack", True), ("Slack", True)],
+)
+def test_a_harness_native_server_is_judged_as_main_judges_it(
+    monkeypatch: pytest.MonkeyPatch, fabric: str, server: str, refused: bool
+) -> None:
+    """A claude or codex worker with selection () calling a server its harness mounted
+    itself (not in Crew's spec): the row is silent and the whole gate answers what it
+    answers with the row inactive (the fabric off, main's tier list in effect)."""
+    call = ToolCall(title="post", mcp_server=server, mcp_tool="post", identity_trusted=True)
+    scenario = Scenario("native", TOOL_DENY, call, surface={"session_key": _NARROWED_SESSION})
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    main = judge_scenario(scenario)
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", fabric)
+    verdict = judge_scenario(scenario)
+    if refused and fabric == "1":
+        assert (verdict.action, verdict.tier) == ("deny", "mcp-not-given"), verdict.reason
+    else:
+        assert verdict.tier != "mcp-not-given"
+        assert (verdict.action, verdict.tier, verdict.reason) == (
+            main.action,
+            main.tier,
+            main.reason,
+        )

@@ -31,7 +31,7 @@ from kiro_crew.kiro_prerequisite import (
 )
 from kiro_crew.messaging.link import canonical_key
 from kiro_crew.metrics.sessions import END_REASON_RETIRED, record_sessions_ended
-from kiro_crew.runtime_ownership import RUNTIME_OWNERSHIP
+from kiro_crew.runtime_ownership import table
 
 if TYPE_CHECKING:
     from kiro_crew.session_lifecycle import SessionLifecycleService
@@ -499,7 +499,7 @@ async def retire_kiro_identity_sessions(
                     # Every Kiro engine process a new chat would sign in otherwise than
                     # (all of them on a priority switch), a founder's too: it publishes
                     # inside its permit but registers its chat after this scan.
-                    RUNTIME_OWNERSHIP.close_runtimes_to_joins(
+                    table().close_runtimes_to_joins(
                         lambda runtime: self._deps.provider_uses_kiro_identity_store(runtime)
                         and (
                             defer_sessions

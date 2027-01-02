@@ -279,6 +279,12 @@ async def probe_all() -> list[McpServerInfo]:
             s.error = ""
             _drop_temp_refusals(s)
             return s
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        if runtime_fabric_on():  # the start's own round goes behind a person's turn
+            from kiro_crew.dashboard.cautious_boot_fabric import probe_in_turn
+
+            return await probe_in_turn(s, sem)
         # Names that start the same process run one after another, here and
         # against every other check (see ``same_process_lock``), while other
         # servers still run in parallel. Taken BEFORE the semaphore: an alias

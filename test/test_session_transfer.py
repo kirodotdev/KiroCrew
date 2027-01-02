@@ -1253,6 +1253,24 @@ async def test_import_refuses_past_the_slot_cap(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on")
+async def test_an_import_refused_at_a_lifted_ceiling_names_the_ceiling_in_force(monkeypatch):
+    from kiro_crew import limits_off
+    from kiro_crew.dashboard import session_transfer as st
+
+    monkeypatch.setattr(limits_off, "_shares", lambda: True)
+    state = _stub_state(st, monkeypatch)
+    state.live_slot_count = lambda: limits_off.UNLIMITED
+    resp = await st.api_chat_slot_import(_make_request(state, _valid()))
+
+    assert resp.status == 409
+    assert json.loads(resp.body) == {
+        "error": f"slot cap reached ({limits_off.UNLIMITED})",
+        "code": "transfer_slot_cap",
+    }
+
+
+@pytest.mark.asyncio
 async def test_import_redacts_assistant_content_but_not_the_users_own_words(monkeypatch):
     """Matches the fork path: inbound assistant text is redacted, the human's
     own turn is left verbatim so their words are never corrupted."""

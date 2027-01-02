@@ -1849,8 +1849,17 @@ paused and revoked as an entry grant is. What differs:
    end is applied, or a worker of any chat the Bot had still runs or will start a turn by
    itself, the kept store of a deleted Bot, and with it its chat, is not handed to a new one
    (409); the hand-over later deletes the old pause, so the new Bot is not born paused.
+   With the Runtime Fabric on, what goes on by itself follows the same rule. The batch route
+   (`/api/work-ledger/dispatch`) opens workers of the caller alone, so a limited Bot may use it
+   as it may use `work_dispatch` for one item. A retry that a worker or a chat waits for after a
+   fault (`worker_recovery`, `transient_resume`) is not sent while `unsettled` is true for its
+   chat (`credential_in_doubt`), and the end drops it as a Stop does (`worker_recovery.drop_waits`), so no resume and no
+   later start sends it. After a restart the unstarted items of such a Bot's board wait for the
+   same answer (`work_dispatch_batch._settled_slots`); once the Bot is paused each start is
+   refused and the item says why.
    Pinned by `test_remote_woken.py`, `test_remote_end_stages.py`, `test_remote_ended.py`,
-   `test_remote_release.py` and `test_member_memory_adopt.py`.
+   `test_remote_release.py`, `test_member_memory_adopt.py` and, for the fabric,
+   `test_remote_woken_recovery_fabric.py`.
 
 Three limits the owner accepts by making one. `responses:write` alone reaches every tool the
 owner approved in advance, a Bot's Trust included, which can include reading files and opening
@@ -2757,6 +2766,14 @@ For an internal/mixed-internal request arriving on that socket **and carrying
 `X-Session-Key`**, `token_auth_middleware` kernel-verifies the claim before
 either auth flavor can grant (see `_verify_unix_peer`):
 
+Every such request waits on these steps, so their two executor hops (the
+ancestry walk and the token check) run on `internal_caller_pool.peer_identity_executor()` and never on
+`subprocess_executor()`: that pool carries starts and teardowns, and it carried
+the liveness oracle's /proc tree walks (now on `executors_fabric.liveness_executor()`) when its
+eight workers walking a shared runtime's tree made each internal request queue
+for minutes (4 conductors x 1000 workers).
+The steps and their outcomes are unchanged by the pool they run on.
+
 1. `socketsec.check_peer_is_self` — anything but a positive `MATCH` (foreign
    uid, or credentials unreadable) → deny, mirroring gatewayd's
    deny-by-default register policy. On supported POSIX platforms an accepted
@@ -2852,6 +2869,14 @@ either auth flavor can grant (see `_verify_unix_peer`):
    cannot edit. Its rows are filtered to sessions (`sid` present) for the same
    reason the publisher filters them. An unreachable manager answers zero, which
    is no evidence rather than a verdict.
+   With the Runtime Fabric switch on, the lookup (`session_peer_lookup_fabric.py`)
+   compares each session's recorded process number with the ancestry first, and asks the
+   OS whether the number still names the session's process only for a process whose number
+   is there, once however many sessions that process hosts. The answer is the same for
+   every table of sessions: the check keeps a recorded number or drops it, never turns it
+   into another one, so a session off the ancestry is in no answer. This step runs on the
+   event loop at every call from a shared MCP server, whose ancestry hosts no session, and
+   such a call asks the OS nothing.
 8. Nothing resolved and no evidence of sharing from either source — no mapping in
    the ancestry, or only a proven recycle, and a manager that knows of none or
    cannot answer → proceed under today's semantics (a warm-pool runtime before

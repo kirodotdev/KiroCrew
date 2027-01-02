@@ -114,8 +114,9 @@ async def api_kirocrew_agents_sync(request: web.Request) -> web.Response:
 
 
 async def _do_agents_sync(request: web.Request) -> web.Response:
+    from kiro_crew.config.load_memo import own_copy
 
-    cfg = KiroCrewConfig.load()
+    cfg = own_copy(KiroCrewConfig.load())
     synced: list[str] = []
     pruned: list[str] = []
     prune_candidates: dict[str, dict] = {}

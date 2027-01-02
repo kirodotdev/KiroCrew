@@ -7,7 +7,7 @@ import type { ChatSlot } from '../types'
 import { hasRunningWork, type LaneExtras } from '../pages/chat/sessionLane'
 
 /** The row fields `crewLaneSets` reads. */
-type CrewLaneRow = Pick<ChatSlot, 'key' | 'running' | 'admission_queued' | 'subagents_running' | 'subagents_running_routed' | 'interrupted' | 'queue_depth' | 'queue_held_depth' | 'pending_approval' | 'created_by' | 'crew_root' | 'crew_work'>
+type CrewLaneRow = Pick<ChatSlot, 'key' | 'running' | 'admission_queued' | 'start_wait' | 'subagents_running' | 'subagents_running_routed' | 'interrupted' | 'queue_depth' | 'queue_held_depth' | 'pending_approval' | 'created_by' | 'crew_root' | 'crew_work'>
 
 /** The live signals that file a session into a lane, read from the sidebar's
  *  store-backed sets. One builder for every caller, so the board and any other

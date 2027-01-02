@@ -193,8 +193,13 @@ def _partial_turn_output(rows: list[dict], *, user_cap: int, assist_cap: int) ->
     the ``assistant`` role but is not the model's text: it is left out and spends
     none of the cap.
     """
+    from kiro_crew.edition_locks import runtime_fabric_on
     from kiro_crew.system_notice_kinds import is_system_notice
 
+    if runtime_fabric_on():
+        from kiro_crew import cut_answer_fabric  # noqa: PLC0415 -- on only
+
+        rows = cut_answer_fabric.keep_end_of_turn(rows, assist_cap)
     # *assist_cap* bounds the assistant text alone, measured as if its chunks were
     # joined on their own, so a turn with no steer is cut exactly where it always
     # was. A steer line never spends that budget: a redirect the user sent after a

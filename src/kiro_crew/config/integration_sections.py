@@ -15,15 +15,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from kiro_crew.config.fields import (
-    _meta,
-    _safe_bool,
-    _safe_dict,
-    _safe_list,
-    field_default,
-)
+from kiro_crew.config.fields import _meta, _safe_bool, _safe_dict, _safe_list, field_default
 from kiro_crew.config.sections_computer_use import ComputerUseConfig  # noqa: F401
 from kiro_crew.config.sections_mcp_events import McpEventSubscriptionsConfig
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.instances.constants import CONNECT_TIMEOUT_CEILING_SECS as _CONNECT_TIMEOUT_CEILING
 from kiro_crew.instances.constants import DEFAULT_MAX_RECOVERY_ATTEMPTS as _DEFAULT_MAX_RECOVERY
 from kiro_crew.instances.constants import DEFAULT_PROBE_FAILURE_THRESHOLD as _DEFAULT_PROBE_FAILS
@@ -155,7 +150,7 @@ MANAGED_STUB_FOLLOWERS: tuple[str, ...] = (
 )
 
 
-def _resolve_stub_base(mcp_gateway_data: dict) -> list[str]:
+def _resolve_stub_base(mcp_gateway_data: dict, **fabric: object) -> list[str]:
     """The roster plus the managed servers that follow the control plane.
 
     This is the answer an operator who has said nothing about a server gets: the
@@ -165,7 +160,12 @@ def _resolve_stub_base(mcp_gateway_data: dict) -> list[str]:
     roster, never this. The seed asks this whether a name is already stubbed. The
     dashboard writer never prunes a follower decision at all (see
     ``_record_stub_decisions``), because this base moves with the leader.
+    *fabric*: ``stub_base_on``'s keywords, read only with the Runtime Fabric on.
     """
+    if runtime_fabric_on(fabric.get("document")):
+        from kiro_crew.config.integration_sections_fabric import stub_base_on  # noqa: PLC0415
+
+        return stub_base_on(mcp_gateway_data, **fabric)
     roster = _resolve_stub_roster(mcp_gateway_data)
     overrides = _resolve_stub_overrides(mcp_gateway_data)
     if not overrides.get(MANAGED_STUB_LEADER, MANAGED_STUB_LEADER in roster):
@@ -174,7 +174,7 @@ def _resolve_stub_base(mcp_gateway_data: dict) -> list[str]:
     return roster + [name for name in MANAGED_STUB_FOLLOWERS if name not in present]
 
 
-def _resolve_stub_servers(mcp_gateway_data: dict) -> list[str]:
+def _resolve_stub_servers(mcp_gateway_data: dict, **fabric: object) -> list[str]:
     """Which MCP servers are given a stub, roster and operator decisions together.
 
     The set in EFFECT: :func:`_resolve_stub_base` supplies the configured base
@@ -190,7 +190,7 @@ def _resolve_stub_servers(mcp_gateway_data: dict) -> list[str]:
     they have no position in the file to preserve. A server ``mcp_gateway.cwd_use``
     answers ``uses_cwd`` is dropped last, whatever put it in.
     """
-    roster = _resolve_stub_base(mcp_gateway_data)
+    roster = _resolve_stub_base(mcp_gateway_data, **fabric)
     overrides = _resolve_stub_overrides(mcp_gateway_data)
     if overrides:
         resolved = [name for name in roster if overrides.get(name, True)]
@@ -767,7 +767,8 @@ class McpGatewayConfig:
         ),
     )
     stub_servers: list[str] = field(
-        default_factory=list,
+        # Asked at each construction: empty with the Runtime Fabric off, as on main.
+        default_factory=lambda: _resolve_stub_servers({}),
         metadata=_meta(
             "Routed Servers",
             "MCP server names given a stub. The stub interposes a "

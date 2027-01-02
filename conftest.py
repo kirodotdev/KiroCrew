@@ -408,11 +408,11 @@ from conftest_floor_restores import (  # noqa: E402,F401 -- bound for pytest and
     _join_node_compile_prewarm,
     _join_test_loop_executor,
     _lift_truststore_injection,
-    _live_embed_evictors,
     _live_telemetry_consent_workers,
     _no_leaked_embed_evictor,
     _no_leaked_telemetry_exporter,
     _record_skill_search_indexes,
+    _reset_agent_budget,
     _restore_boot_wired_globals,
     _restore_cli_log_file_handlers,
     _restore_hooks_integration_globals,
@@ -1454,7 +1454,7 @@ def _determinism_audit_hook(event: str, args: tuple) -> None:
         _note_tmp_creator(args, _AUDIT.nodeid, _AUDIT.active)
         return
     state = _AUDIT
-    if not state.active:
+    if state.judged_as_a_write(event, args) or not state.active:
         return
     if state.thread is not None and state.thread != threading.get_ident():
         return
@@ -1506,7 +1506,7 @@ def _determinism_floors_end(item) -> AssertionError | None:
         if floor == "network" and state.strict_net and not detail.startswith("udp-route-probe"):
             refused.append(detail)
     if not refused:
-        return None
+        return state.settings_write_error(seen)
     return AssertionError(
         f"this test reached past loopback under {_NET_STRICT_ENV}=1: "
         + "; ".join(refused)

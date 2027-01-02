@@ -164,6 +164,7 @@ async def _auto_share_mcp_servers(self: GatewayOrchestrator) -> None:
     pass itself (``mcp_gateway.auto_share``): a failure keeps the configured
     stub set.
     """
+    from kiro_crew.edition_locks import runtime_fabric_on
     from kiro_crew.mcp_gateway.auto_share import (
         declaration_files_stat,
         declared_launches,
@@ -174,6 +175,10 @@ async def _auto_share_mcp_servers(self: GatewayOrchestrator) -> None:
     from kiro_crew.mcp_gateway.rewriter import resolve_overlay_dir
 
     try:
+        if runtime_fabric_on():
+            from kiro_crew.slack import mcp_broker_early_fabric  # noqa: PLC0415 -- on only
+
+            mcp_broker_early_fabric.begin(self)
         # Last run's overlays, moved aside before the bind.
         await asyncio.to_thread(
             reclaim_set_aside_overlays, resolve_overlay_dir(self._cfg.mcp_gateway.overlay_dir)
@@ -217,6 +222,10 @@ async def _auto_share_mcp_servers(self: GatewayOrchestrator) -> None:
         # start that is retrying or a cancel lets the held chats start at once,
         # on their own servers.
         release_boot_apply_hold()
+        if runtime_fabric_on():
+            from kiro_crew.slack import mcp_broker_early_fabric  # noqa: PLC0415 -- on only
+
+            await mcp_broker_early_fabric.drop(self)
     await self._watch_mcp_declarations(pending=pending, baseline=baseline)
 
 
@@ -675,6 +684,13 @@ async def _init_mcp_gateway(
     bound_port = getattr(self.dashboard_state, "_listener_bound_port", 0)
     if type(bound_port) is int and bound_port > 0:
         manager.set_owner_port(bound_port)
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        from kiro_crew.slack import mcp_broker_early_fabric  # noqa: PLC0415 -- on only
+
+        built = manager
+        manager = await mcp_broker_early_fabric.take(self, built, approvals, stubs)
     # Pre-resolve npm-launcher targets in the background. An npx spec asks the
     # registry what it means on every launch; once resolved, the daemon execs
     # the installed tree instead, so session start does no resolution and
@@ -692,7 +708,8 @@ async def _init_mcp_gateway(
     # is up" and a stop that lands inside the start finds the daemon it spawned. Shielded
     # for that stop too, as in ``_retry_mcp_gateway_start``.
     self._mcp_gateway_pending = manager
-    if await asyncio.shield(manager.start()):
+    # On, an early daemon is up and has the port: a start would only send it again.
+    if (runtime_fabric_on() and manager is not built) or await asyncio.shield(manager.start()):
         self._mcp_gateway_pending = None
         self._mark_mcp_broker_ready(manager, approvals, socket_path, stubs, sharing)
         return
@@ -984,8 +1001,10 @@ async def _refresh_mcp_resolutions(self: GatewayOrchestrator) -> dict:
     instead of only that something was attempted.
     """
 
+    from kiro_crew.config.load_memo import own_copy
+
     # A torn config.json keeps the settings in force, as the live watcher does.
-    self._cfg = live.load_last_valid(self._cfg)
+    self._cfg = own_copy(live.load_last_valid(self._cfg))
     target_env = dict(self._mcp_target_env)
     if not target_env:
         # No broker start has computed a target set, so there is nothing this
@@ -1125,8 +1144,11 @@ async def _apply_mcp_gateway_enabled(self: GatewayOrchestrator, enabled: bool) -
     gateway start, so consuming it here would apply it early as a side effect
     of an unrelated sharing edit -- the operator was told that change is
     waiting, and the broker cycle that carried it would also cancel the
-    in-flight tool calls of every session attached to the old daemon.
+    in-flight tool calls of every session attached to the old daemon. With the Runtime
+    Fabric on, Kiro Crew's own servers are the exception (``mcp_broker_fabric``).
     """
+    from kiro_crew.config.load_memo import own_copy
+    from kiro_crew.edition_locks import runtime_fabric_on
     from kiro_crew.mcp_gateway.launch_approval import target_stem
     from kiro_crew.mcp_gateway.live_manager import adopted_target_stems
     from kiro_crew.mcp_utils import mcp_server_alias
@@ -1142,9 +1164,14 @@ async def _apply_mcp_gateway_enabled(self: GatewayOrchestrator, enabled: bool) -
         # the served set under it, and restarting a set read before the wait
         # would put back the one that apply just replaced. A torn config.json keeps
         # the settings in force, as the live watcher does.
-        self._cfg = live.load_last_valid(self._cfg)
+        self._cfg = own_copy(live.load_last_valid(self._cfg))
         serving = self._mcp_stub_servers_started
         configured = frozenset(self._cfg.mcp_gateway.stub_servers)
+        fabric = runtime_fabric_on()
+        if fabric:
+            from kiro_crew.slack import mcp_broker_fabric  # noqa: PLC0415 -- on only
+
+            serving, was = mcp_broker_fabric.serving_after_switch(self, configured)
         restart_required = bool(configured - serving)
         # A start still being retried counts as a broker here: left running, it
         # would drive the old manager against the socket the new one starts on.
@@ -1153,7 +1180,11 @@ async def _apply_mcp_gateway_enabled(self: GatewayOrchestrator, enabled: bool) -
                 "mcp-gateway: stopping the gateway daemon: sharing was turned %s",
                 "on" if enabled else "off",
             )
+            await self._keep_mcp_handshakes(restarting=bool(serving))
             await self._stop_mcp_broker()
+        if fabric and not serving:
+            # Nothing is served now, as the stub apply records when it stops.
+            self._mcp_stub_servers_started = serving
         if serving:
             await self._init_mcp_gateway(stub_servers=serving)
         else:
@@ -1202,6 +1233,8 @@ async def _apply_mcp_gateway_enabled(self: GatewayOrchestrator, enabled: bool) -
     # ever suppresses the disagreeing case.
     if self.sessions is not None and configured == serving:
         await self.sessions.refresh_defaults()
+    if fabric:
+        await mcp_broker_fabric.settle_sessions(self.sessions, configured, serving, was)
     return {
         "enabled": enabled,
         "running": running,
@@ -1248,10 +1281,12 @@ async def _apply_mcp_stub(
     *in_place_only* (an agent change whose preview named no broker restart) never
     restarts it: a change the in-place pass refused is reported as not applied.
     """
+    from kiro_crew.config.load_memo import own_copy
+
     # A torn config.json keeps the settings in force, as the live watcher does: its
     # empty default routed set would stop the broker and reset every open chat. The
     # read (and its torn-file probe) runs off the loop.
-    self._cfg = await asyncio.to_thread(live.load_last_valid, self._cfg)
+    self._cfg = own_copy(await asyncio.to_thread(live.load_last_valid, self._cfg))
     if not restart and (servers or not launch_approved):
         in_place = await self._replace_mcp_targets(servers)
         if in_place.get("applied"):
@@ -1277,7 +1312,7 @@ async def _apply_mcp_stub(
         # Read again under the lock: an apply that held it first (an Unshare) may
         # have changed the roster since the read above, and acting on that read
         # would serve again what it removed.
-        self._cfg = await asyncio.to_thread(live.load_last_valid, self._cfg)
+        self._cfg = own_copy(await asyncio.to_thread(live.load_last_valid, self._cfg))
         configured = frozenset(self._cfg.mcp_gateway.stub_servers)
         serving = frozenset(getattr(self, "_mcp_stub_servers_started", frozenset()) or ())
         running = self._mcp_gateway_manager is not None or self._mcp_gateway_pending is not None
@@ -1302,6 +1337,7 @@ async def _apply_mcp_stub(
                         else "the launch of a routed server was approved or changed"
                     ),
                 )
+                await self._keep_mcp_handshakes(restarting=bool(configured))
                 await self._stop_mcp_broker()
             self._mcp_stub_servers_started = frozenset()
             if configured:

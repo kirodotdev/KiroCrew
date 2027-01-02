@@ -79,8 +79,8 @@ NOT_OPENED_HINT = (
 _COPY_TIMEOUT_SECS = OP_TIMEOUT_S
 #: Told when the stub gave up on the copy.
 TOO_SLOW_HINT = (
-    f"Reading took longer than {_COPY_TIMEOUT_SECS:.0f} seconds. Send a smaller file or fewer "
-    "files, or ask the user to put them on a faster disk."
+    f"Copying took longer than {_COPY_TIMEOUT_SECS:.0f} seconds; the computer may be very busy. "
+    "Try once more in a minute. If that fails too, send a smaller file or fewer files."
 )
 _READ, _TOO_LARGE, _REFUSED, _LINK = b"r", b"l", b"n", b"k"
 #: What the seal adds to a file: AES-GCM's nonce and tag, and the state byte.

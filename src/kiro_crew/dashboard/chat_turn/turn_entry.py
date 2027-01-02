@@ -31,6 +31,7 @@ from kiro_crew.dashboard.live_thinking import clear_live_thinking
 from kiro_crew.dashboard.poisoned_escalation import PoisonedConversationEscalation
 from kiro_crew.dashboard.relay_archive import is_cron_run_read_only
 from kiro_crew.dashboard.state import SUBAGENT_SYNTHESIS_PROMPT, row_mid
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.history_schema import first_run_provenance_marks
 from kiro_crew.llm_helpers import _NO_PRIOR_STATS
 from kiro_crew.metrics.usage_attrs import set_current_trigger, trigger_for_dashboard_turn
@@ -665,6 +666,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     #: at a single choke point and a future terminal arm is covered by setting
     #: this flag rather than by remembering a scattered call.
     turn.died_notice = None
+    turn.ended_on_transient = ""
     #: An error arm ended the turn and queued no retry. Unlike ``died_notice`` it is set
     #: where no bell rings too: a coded refusal, and a give-up inside a nested turn.
     turn._gave_up = False
@@ -1534,6 +1536,9 @@ async def _turn_flush_file_changes(turn: _ChatTurn) -> asyncio.CancelledError | 
         _held_flush_cancel = exc
     except Exception:
         logger.debug("_flush_file_changes failed", exc_info=True)
+    if runtime_fabric_on():
+        # The binding read held its own cancellation the same way (``worker_recovery``).
+        _held_flush_cancel = _held_flush_cancel or getattr(turn, "bound_read_cancel", None)
     return _held_flush_cancel
 
 
@@ -1556,7 +1561,8 @@ def _turn_start_priority(
     *start_background* drops a person's turn to BACKGROUND when its queue entries
     asked for it: the bulk Resume answers its request at once, so nobody waits on
     any one of the starts it leads to, and FOREGROUND would put each of them in
-    the person-only reserve ahead of the owner's next typed message.
+    the person's class of the start queues and the agent budget's line, level with
+    the owner's next typed message.
     """
     if start_background:
         return StartPriority.BACKGROUND

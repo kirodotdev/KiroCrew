@@ -27,7 +27,7 @@ from kiro_crew.agent_discovery import warm_agent_specs
 from kiro_crew.agent_scratch import SharedScratchJoinError
 from kiro_crew.agent_sdk.tool_gate import harness_sandbox_mode
 from kiro_crew.agent_sdk.tool_search import ToolSearchSettings
-from kiro_crew.background_backend import background_backend_for
+from kiro_crew.background_backend import background_backend_for, empty_reason, note_in_use
 from kiro_crew.kiro_prerequisite import (
     identity_park_grace_remaining,
     mark_identity_parked,
@@ -891,7 +891,7 @@ class BackgroundSessionRuntime:
             if runtime is None or not runtime.is_alive():
                 return False
             try:
-                if runtime.has_active_or_initializing_sessions():
+                if note_in_use(self, runtime.has_active_or_initializing_sessions()):
                     return False
             except Exception:
                 # Fail toward preserving work: a probe that cannot answer must
@@ -899,7 +899,7 @@ class BackgroundSessionRuntime:
                 logger.debug("idle-stale sweep: session probe failed", exc_info=True)
                 return False
             try:
-                stale_reason = await runtime._is_stale()
+                stale_reason = await runtime._is_stale() or empty_reason(self, runtime)
             except Exception:
                 logger.debug("idle-stale sweep: staleness probe failed", exc_info=True)
                 return False
@@ -1254,7 +1254,7 @@ class BackgroundSessionRuntime:
                         self.state.inherited_scratch = live_tree
                 # Pinned under the lock: use the selected object even if a later
                 # displacement changes the shared slot.
-                selected = self._bg_runtime if runtime_capable else None
+                selected = note_in_use(self, self._bg_runtime if runtime_capable else None)
             if selected is None:
                 await self._owner._retire_stale_backend_bg_runtime()
                 return await self._owner._provider_backed_bg_session(start_priority)

@@ -102,6 +102,10 @@ def _otel_session_tree_step(state: dict[str, Any], entry: Entry) -> None:
         child = entry.data.get("child")
         if not isinstance(child, Mapping):
             return
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        if runtime_fabric_on() and entry.data.get("withdrawn") is True:
+            return  # takes an earlier entry back; it names no further child
         state["children"] = _tree_count(state.get("children")) + 1
         return
     if entry.type != SESSION_OPENED_TYPE:

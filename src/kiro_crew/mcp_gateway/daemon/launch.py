@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any, Callable, Collection, Optional, Sequence,
 
 from kiro_crew import ssh_auth_sock_consent
 from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.env import _SPEC_ENV_DENIED_PREFIXES
 from kiro_crew.mcp_gateway import agent_socket
 from kiro_crew.mcp_gateway import backend as _backend
@@ -248,6 +249,11 @@ def _coherent_env_sidecars(
 
     BLOCKING: lists a directory and reads files. Keep it off the event loop.
     """
+    if runtime_fabric_on():  # one grant asks about all its servers: each file is read once
+        from kiro_crew.mcp_gateway import gatewayd_fabric  # noqa: PLC0415 -- on only
+
+        if (read := gatewayd_fabric.SIDECARS_READ.get()) is not None:
+            return list(read.get(pool_key.effective_env_hash, ()))
     try:
         candidates = sorted(_env_sidecar_dir_for_config().glob("*.json"))
     except OSError:
@@ -1119,6 +1125,11 @@ async def _resolve_target_off_loop(
     approvals: Optional[launch_approval.LaunchApprovals] = None,
 ) -> Optional[tuple[str, list[str], dict[str, str], str]]:
     """Resolve one backend target without blocking the gateway event loop."""
+    if runtime_fabric_on():
+        from kiro_crew.mcp_gateway import gatewayd_fabric  # noqa: PLC0415 -- on only
+
+        if not await gatewayd_fabric.servers_known():
+            return None
     snapshot = approvals
     if snapshot is None:
         snapshot = await asyncio.to_thread(launch_approval.load_approvals)

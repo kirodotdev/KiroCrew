@@ -94,6 +94,10 @@ class _Allocation:
         """Keys here have no aliases; the idle-compaction cancel on each claim folds through this."""
         return key
 
+    def get_provider(self, key: str) -> None:
+        """No session is live here, so every claim is a cold start (``start_pause``)."""
+        return None
+
     async def get_or_create(self, key: str, *, _won_race_retries: int = 0, **_kwargs: Any):
         self._order.append(f"allocate:{key}")
         if self._nested == "won-race" and _won_race_retries == 0:

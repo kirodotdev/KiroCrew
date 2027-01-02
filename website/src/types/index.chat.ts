@@ -567,6 +567,9 @@ export interface ChatSlot extends TurnIdentityFields {
   admission_queued?: boolean
   /** The waiting turn's work id, which Start now names; "" when none waits. */
   admission_work_id?: string
+  /** What the chat's start waits for (`startWaitText`), or `seat` on a conductor whose
+   *  dispatched starts wait for a free session while its own turn may run. Absent while nothing waits. */
+  start_wait?: string
   /** The queue ids of the drained sends the waiting turn runs, which name their rows. */
   admission_queue_ids?: string[]
   /** The `meta.mid` of the row the waiting turn runs on, which wins over the queue ids; "" when none waits. */
@@ -1262,6 +1265,9 @@ export interface CrewWorker {
    *  display name (else its instance id). Its `key` names no local session, so
    *  the row offers no open, steer or approval. Absent on a local worker. */
   remote_crew?: string
+  /** What its turn waits for before it starts (`ownStartWait`), read from the live slot
+   *  row (`mergeCrewWorkers`), never sent by the route. Absent on a started or idle one. */
+  start_wait?: string
   /** Set on a turn an app woke the Bot in: the app's name. The row opens a
    *  read-only view: the session belongs to the app, and an ended one is gone. */
   woken_by?: string

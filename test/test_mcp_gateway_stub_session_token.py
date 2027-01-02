@@ -227,9 +227,9 @@ def test_the_fallback_keeps_the_token_for_a_vetted_control_plane(
 
     monkeypatch.setattr(gw, "_spawns_own_control_plane", _vet)
     monkeypatch.setattr(gw, "_user_site_holds_our_package", lambda: False)
-    env = _capture_fallback_env(
-        monkeypatch, _fallback_args(tmp_path, "kirocrew-core", "/opt/kc/bin/kirocrew", ["mcp-core"])
-    )
+    args = _fallback_args(tmp_path, "kirocrew-core", "/opt/kc/bin/kirocrew", ["mcp-core"])
+    args.trial_status = 0  # the server's trial start, run before this with the fabric on
+    env = _capture_fallback_env(monkeypatch, args)
 
     assert env[STUB_SESSION_TOKEN_ENV] == TOKEN_A
     assert env["PYTHONSAFEPATH"] == "1"

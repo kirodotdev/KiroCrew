@@ -595,7 +595,7 @@ async def _on_permission_prompt(
     # Before every check below, so each reads what is true now. Await nothing from here
     # until a kept yes is used.
     await deferred_approvals.drop_lapsed_answer(slot, _defer_key)
-    _desktop_declined = approval_declined(session_key)
+    _desktop_declined = approval_declined(session_key) or deferred_approvals.stop_holds(slot)
     # Imported here: this body runs on the chat runner module's globals.
     from kiro_crew.dashboard import background_tasks as _bg_tasks
     from kiro_crew.deny_notice import DENY_CAUSE_BOT_WAKE_NO_ASKER
@@ -687,7 +687,7 @@ async def _on_permission_prompt(
         if _late_answer.session_yes:
             session_approvals.note_session_yes(fut)
         fut.set_result(_late_answer.outcome)
-    elif _desktop_declined or approval_declined(session_key):
+    elif _desktop_declined or approval_declined(session_key) or deferred_approvals.stop_holds(slot):
         # A desktop agent request whose run is not running or paused is declined as a
         # stop declines it. Asked again here, with no await since the registration,
         # because the person's Stop may have rejected the pending approvals while

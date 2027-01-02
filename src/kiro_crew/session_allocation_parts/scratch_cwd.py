@@ -16,6 +16,8 @@ import os
 from pathlib import Path
 from typing import Any
 
+from kiro_crew.edition_locks import runtime_fabric_on
+
 
 def _stored_cwd_is_hidden_scratch(
     stored_cwd: str, shared_scratch: object, session_key: str, backend_override: str | None
@@ -102,6 +104,13 @@ def _note_moved_scratch(session_key: str, previous: Path | None, provider: Any) 
         from kiro_crew import agent_scratch
         from kiro_crew.context_assembly import scratch_moved
 
+        if runtime_fabric_on():
+            from kiro_crew import session_scratch_fabric  # noqa: PLC0415 -- on only
+
+            session_scratch_fabric.note_moved(
+                session_key, previous, current, agent_scratch.rescue_dir()
+            )
+            return
         scratch_moved.note_moved(session_key, previous, current, agent_scratch.rescue_dir())
     except Exception:  # noqa: BLE001 - advice must never fail a start
         import logging

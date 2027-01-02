@@ -20,7 +20,7 @@ from kiro_crew.crew_log.projection_budget import (
 )
 from kiro_crew.crew_log.projection_catalogue import KNOWN_TYPES, _Fold, logger
 from kiro_crew.crew_log.projection_kernel import Checkpoint, carried_state, require_name
-from kiro_crew.crew_log.projection_registry import _FOLDS
+from kiro_crew.crew_log.projection_registry import _FOLDS, _slot_row
 from kiro_crew.crew_log.projection_session import _HeldCheckpoints
 from kiro_crew.crew_log.projection_session_log import _log_identity, open_session_log
 from kiro_crew.crew_log.projection_unit_mark_cache import (
@@ -762,6 +762,13 @@ def _remember_slot_fold(key: "tuple[str, str, str]", memo: _SlotMemo) -> None:
             ceiling,
             SLOT_FOLD_CACHE_BYTES_ENV,
         )
+        return
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        from kiro_crew.crew_log import warm_weight_fabric  # noqa: PLC0415 -- on only
+
+        warm_weight_fabric.keep_slot_cell(key, memo, ceiling)
         return
     with _slot_memo_guard:
         _slot_memos.pop(key, None)
@@ -1556,7 +1563,7 @@ def _slot_registry(
 ) -> "tuple[ProjectionRegistry, dict[str, _SlotFold]]":
     """A kernel registry of *slot*'s folds *names*, holding *held* if given, and the folds."""
     registry = ProjectionRegistry(seq_of=_ordinal_seq)
-    folds = {name: _SlotFold(_FOLDS[name], slot) for name in names}
+    folds = {name: _SlotFold(_slot_row(name), slot) for name in names}
     for fold in folds.values():
         registry.register(fold)
     if held:

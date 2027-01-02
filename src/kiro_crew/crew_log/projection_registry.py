@@ -880,6 +880,19 @@ _FOLDS: Final[dict[str, _Fold]] = {
     ),
 }
 
+
+def _slot_row(name: str) -> _Fold:
+    """The row a slot cell of *name* is driven with: :data:`_FOLDS`' own. With the runtime
+    fabric on, the ``work`` board's shares what an entry leaves alone between states."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if name == "work" and runtime_fabric_on():
+        from kiro_crew.crew_log.work_board_fabric import board_fold
+
+        return board_fold()
+    return _FOLDS[name]
+
+
 if tuple(_FOLDS) != FOLD_NAMES:  # pragma: no cover - import-time consistency
     raise RuntimeError(
         "the fold registry and FOLD_NAMES disagree: " f"{tuple(_FOLDS)} against {FOLD_NAMES}"

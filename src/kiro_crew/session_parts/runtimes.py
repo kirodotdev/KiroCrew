@@ -210,6 +210,22 @@ async def open_task_session(
     )
 
     await restore_saved_floor(session_key)
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        from kiro_crew import claims_fabric  # noqa: PLC0415 -- on only
+
+        return await claims_fabric.open_task_session(
+            self,
+            parent_session_key,
+            session_key,
+            agent=agent,
+            cwd=cwd,
+            approval_policy=approval_policy,
+            _won_race_retries=_won_race_retries,
+            start_priority=start_priority,
+            runtime=runtime,
+        )
     async with self._acquire_after_identity_check(identity_checked=False):
         result = await self._allocation_boundary().open_task_session(
             parent_session_key,

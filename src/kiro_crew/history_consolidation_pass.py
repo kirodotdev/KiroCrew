@@ -1812,6 +1812,7 @@ async def _call_llm(
         self._logger.warning("LLM consolidation skipped — no session manager")
         raise _ConsolidationNotDispatched("no session manager")
     from kiro_crew import usage_limit_pause as _ulp  # lazy: not a facade name
+    from kiro_crew.consolidation_gate import consolidation_lane
 
     _ulp.refuse_while_held(_ConsolidationNotDispatched)  # nothing goes out before a reset
 
@@ -1828,6 +1829,7 @@ async def _call_llm(
         gate = getattr(self, "_shared_session_lock", None) or contextlib.nullcontext()
     t_start = _time.monotonic()
     async with contextlib.AsyncExitStack() as stack:
+        lane = await stack.enter_async_context(consolidation_lane())
         async with gate:
             if shared and _time.monotonic() < getattr(self, "_shared_session_wait_until", 0.0):
                 self._logger.debug(
@@ -1836,14 +1838,12 @@ async def _call_llm(
                 )
                 raise _ConsolidationNotDispatched("background session unavailable")
             try:
-                from kiro_crew.session import CONSOLIDATE_KEY
-
                 client = await stack.enter_async_context(
                     background_turn(
                         self._sessions,
                         task="consolidation",
                         agent="kirocrew-lite",
-                        session_key=CONSOLIDATE_KEY,
+                        session_key=lane,
                         # Every job starts on an empty conversation of the same warm
                         # runtime, so no job's request carries an earlier job's text.
                         fresh_conversation=True,

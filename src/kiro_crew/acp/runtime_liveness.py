@@ -50,6 +50,7 @@ from kiro_crew.acp.transport_errors import (
 )
 from kiro_crew.acp.transport_framing import settle_drain
 from kiro_crew.acp.types import ACP_BACKEND_KAS
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.runtime_ownership import outstanding_leases
 from kiro_crew.session_pid import (
@@ -520,6 +521,10 @@ async def _exit_watch_loop(self: AcpRuntime) -> None:
     if process is None:
         return
     try:
+        if runtime_fabric_on():
+            from kiro_crew.acp import engine_exit_fabric  # noqa: PLC0415 -- on only
+
+            await engine_exit_fabric.exited(process)
         while process.returncode is None:
             await asyncio.sleep(self._EXIT_WATCH_POLL_INTERVAL)
     except asyncio.CancelledError:
@@ -607,6 +612,10 @@ def _exit_reason(self: AcpRuntime, rc: object) -> str:
     the evidence is still one hop away from anyone who needs it.
     """
     reason = f"process exited ({_rc_phrase(rc)})"
+    if runtime_fabric_on():
+        from kiro_crew.engine_heap_fabric import heap_full_reason  # noqa: PLC0415 -- on only
+
+        reason = heap_full_reason(self, reason)
     if not self.recording_allowed:
         return reason
     tail = "\n".join(self._stderr_lines)
@@ -1000,6 +1009,13 @@ async def _drain_stderr(self: AcpRuntime) -> None:
                 # and only raise arbitrary matched stderr to a default-visible
                 # level, against this sink's own convention. The condition is
                 # surfaced where it is actionable instead -- as AcpAuthRequired.
+                if runtime_fabric_on():
+                    from kiro_crew.acp import kas_engine_edits_fabric  # noqa: PLC0415 -- on only
+                    from kiro_crew.engine_heap_fabric import note_stderr  # noqa: PLC0415 -- on only
+
+                    note_stderr(self, text)
+                    if self.recording_allowed and kas_engine_edits_fabric.log_line(text):
+                        self._stderr_lines.pop()  # never the last words of a dead engine
                 if not self._saw_auth_failure and is_auth_failure_output(text):
                     self._saw_auth_failure = True
                 # Same sink, same reason as the auth latch: matched

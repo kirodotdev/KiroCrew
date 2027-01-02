@@ -140,6 +140,7 @@ def test_an_oversized_session_key_is_refused_not_kept(tmp_path: Path) -> None:
 def test_a_full_session_table_forgets_its_oldest_and_says_so(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     monkeypatch.setattr(folder_scope, "_MAX_SESSIONS", 2)
     with caplog.at_level("WARNING", logger="kiro_crew.mcp_gateway.backend"):
         for key in ("s1", "s2", "s3", "s4"):
@@ -199,6 +200,7 @@ async def test_apply_claim_records_the_folder(tmp_path: Path) -> None:
     frame = {
         "type": "claim",
         "pid": 4321,
+        "pid_start_id": "st",
         "caller": {"session_key": "dashboard:chat-z"},
         "work_dir": str(tmp_path),
     }
@@ -208,6 +210,7 @@ async def test_apply_claim_records_the_folder(tmp_path: Path) -> None:
     ), "an unproven sender's folder is not kept"
     await control._apply_claim(frame, folder_trusted=True)
     assert folder_scope.session_folder("dashboard:chat-z") == str(tmp_path)
+    assert folder_scope._FOLDERS["dashboard:chat-z"] == str(tmp_path), "main's value, off"
 
 
 @pytest.mark.asyncio

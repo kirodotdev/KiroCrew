@@ -43,6 +43,8 @@ def _orchestrator(apply):
         _cfg=cfg,
         _apply_mcp_stub=apply,
         _watch_mcp_declarations=_watch,
+        # Up already: with the Runtime Fabric on, the boot starts no daemon of its own ahead.
+        _mcp_gateway_manager=object(),
         _mcp_gateway_pending=None,
         _schedule_paused_share_note=lambda: None,
     )

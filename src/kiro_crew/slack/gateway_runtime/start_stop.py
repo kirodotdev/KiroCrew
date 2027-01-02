@@ -8,8 +8,11 @@ through :func:`run_until_stopped`, which cuts it where it stands and goes on to 
 ordinary exit path. That path stops whatever there is: each service it stops may be
 missing, and the server is taken from the start that did not return it.
 
-Orchestrator fields read: ``_dashboard_runner``, ``_listener``, ``_start_can_be_cut``,
-``_starting_server``.
+The MCP broker also stops and starts again while the gateway runs;
+:func:`_keep_mcp_handshakes` notes each such stop for the turns it cuts.
+
+Orchestrator fields read: ``_dashboard_runner``, ``_listener``,
+``_mcp_gateway_manager``, ``_start_can_be_cut``, ``_starting_server``.
 Orchestrator fields written: ``_dashboard_port``, ``_dashboard_runner``,
 ``_start_can_be_cut``, ``_starting_server``, ``dashboard_state``.
 
@@ -95,6 +98,16 @@ def _take_starting_server(self: GatewayOrchestrator) -> None:
         self._dashboard_port = 0
         return
     self._dashboard_runner, self.dashboard_state = self._starting_server
+
+
+async def _keep_mcp_handshakes(self: GatewayOrchestrator, *, restarting: bool) -> None:
+    """Before a stop of the broker: note it, and whether a next one comes."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        from kiro_crew.slack import mcp_broker_fabric  # noqa: PLC0415 -- on only
+
+        await mcp_broker_fabric.keep_handshakes(self._mcp_gateway_manager, restarting=restarting)
 
 
 #: How long after a cut a start that still runs is cut again. Past every bounded wait

@@ -534,11 +534,11 @@ KIRO_CLI_CLIENT_APPLICATION = "kirocrew"
 # ``settings.knowledge`` creates the ``knowledge`` tool; the spawn sends kiro-cli's
 # ``chat.enableKnowledge`` in its place (acp-client.md, KAS knowledge).
 #
-# ``hooks`` stays undeclared although ``acp/kas_wire.py`` serves all three of its
-# methods. Kiro Crew's own turn loop already fires every hook event this surface
-# can serve for a KAS session, and its PreToolUse can BLOCK a tool on exit 2;
-# announcing would run each hook twice and hand the agent a path whose output is
-# only a context note.
+# ``hooks`` stays out of this constant, so ``kas_wire.hooks_announced`` keeps
+# ``executeHook`` refused and every hooks list is answered empty: Crew's own turn loop
+# fires every hook event this surface can serve, and its PreToolUse can BLOCK on exit 2.
+# While the learned throttle cap is on, ``runtime_spawn_launch._with_return_gate`` adds
+# it to a copy on an engine no person waits on, as the return gate's hold point.
 #
 # ``openExternalUrl`` is declared because it is the only channel an MCP OAuth
 # consent URL reaches the client on: without it the engine has nowhere to send
@@ -1186,9 +1186,9 @@ class AcpEvent:
     #: asking session under, never the agent's text. It finds that session's own browser
     #: (``deferred_approvals.call_key``). ``""`` elsewhere.
     asking_session: str = ""
-    #: scratch_binding: the ``KIROCREW_SCRATCH`` value the host gave this session's
-    #: process (``work_scratch_dir``), stamped by the host, never by the agent. ``""``
-    #: when it has none or another process runs the call (``runs_in_session_shell``),
+    #: scratch_binding: the ``KIROCREW_SCRATCH`` value the host, never the agent, gave this
+    #: session's process (``work_scratch_dir``; fabric on, ``session_scratch_fabric.binding``).
+    #: ``""`` when it has none or another process runs the call (``runs_in_session_shell``),
     #: and the self-kill floor then reads the variable as on main.
     scratch_binding: str = ""
     #: spec_denied_grant: on the same requests, the grants the agent's spec gets only

@@ -70,6 +70,24 @@ class TestServerState:
     def test_each_server_answers_with_the_reports_own_word(self, status: str, state: str):
         assert mcp_server_state(_provider(github=status), "github") == {"mcp_server_state": state}
 
+    def test_a_server_being_connected_again_is_connecting_until_its_next_failure(
+        self, runtime_fabric_on
+    ):
+        """A gatewayd restart cut its connect: the chat waits instead of going without it."""
+        provider = _provider(github="failed", other="failed")
+        under_way = {"github"}
+        provider.mcp_session_report().reconnecting = under_way.__contains__
+        assert mcp_server_state(provider, "github") == {"mcp_server_state": "connecting"}
+        assert mcp_server_state(provider, "other") == {"mcp_server_state": "failed"}
+        under_way.clear()
+        assert mcp_server_state(provider, "github") == {"mcp_server_state": "failed"}
+
+    def test_off_a_failed_server_is_failed_as_on_main(self, monkeypatch):
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+        provider = _provider(github="failed")
+        provider.mcp_session_report().reconnecting = lambda _name: True
+        assert mcp_server_state(provider, "github") == {"mcp_server_state": "failed"}
+
     def test_a_declared_server_that_has_not_reported_is_connecting(self):
         answer = mcp_server_state(_provider(declared=("github",)), "github")
 

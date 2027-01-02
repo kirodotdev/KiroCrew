@@ -862,6 +862,7 @@ class AcpSessionHandle:
         # Parent-scoped cache keys populated by tagged native-child tool calls.
         # Cleared per turn beside the sibling per-call caches below.
         self._native_child_tool_call_ids: set[str] = set()
+        self._native_child_call_subtask: dict[str, str] = {}  # call -> ``agentSubtaskId``
         # The native-child calls whose finished frame was already marked
         # (``kas_child_finished``), so each fires PostToolUse once. Cleared with it.
         self._native_child_finished: set[str] = set()

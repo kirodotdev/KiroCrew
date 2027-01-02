@@ -26,6 +26,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Callable
 
+from kiro_crew.edition_locks import runtime_fabric_on
+
 logger = logging.getLogger(__name__)
 
 #: How many rows one turn shows. The oldest come first; the rest are counted.
@@ -83,6 +85,10 @@ def rows(
     from kiro_crew import work_ledger, worker_ended
     from kiro_crew.dashboard.handlers import work_ledger_board
 
+    if runtime_fabric_on():
+        from kiro_crew.undelivered_look_fabric import Listed  # noqa: PLC0415 -- on only
+
+        listed: Any = Listed()
     moment = now or datetime.now().astimezone()
     found: list[Row] = []
     for item in work_ledger.list_work_items(conductor_key):
@@ -115,7 +121,9 @@ def rows(
             worker_closed=is_closed,
             worker_looping=is_looping,
             worker_loop_held=is_held,
-            not_started=bool(work_ledger.not_started_at(conductor_key, item)),
+            not_started=bool(
+                (listed if runtime_fabric_on() else work_ledger).not_started_at(conductor_key, item)
+            ),
             now=moment,
         ):
             case, since = STALE, work_ledger.quiet_since(item, wake=not is_held)

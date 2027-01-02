@@ -32,6 +32,7 @@ from kiro_crew.dashboard.chat_utils import (
     remember_slack_options,
 )
 from kiro_crew.dashboard.host_sandbox_refusal import channel_text
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.executors import (
     TURN_BUILD_ADMISSION_TIMEOUT_SECS,
     EmbedAdmissionTimeout,
@@ -47,11 +48,13 @@ from kiro_crew.messaging.dispatch import (
     build_directive_consumer,
     charge_turn_failure,
     consume_reinjection,
+    conv_gen_at_claim,
     driver_reinjection_landed,
     driver_turn_landed,
     rearm_reinjection,
     rollback_skill_bodies,
     session_stop_generation,
+    turn_still_due,
 )
 from kiro_crew.messaging.driver import APPROVAL_INTERACTIVE, TurnDriver
 from kiro_crew.messaging.empty_turn_copy import GATEWAY_EXIT_TURN_NOTICE, UNFINISHED_TURN_NOTICE
@@ -884,6 +887,7 @@ async def handle_message_transport(
         )
         _acquired = True
         _stop_gen_at_entry = _claim_token.stop_gen
+        _conv_gen_at_entry = conv_gen_at_claim(sessions, session_key)
         hook_turn = (
             ScriptHookTurn.stoppable(sessions, session_key, text)
             if runs_script_hooks(channel, user_id)
@@ -1205,6 +1209,14 @@ async def handle_message_transport(
                 # between the two modes.
                 blocks_reads=is_thread_temporary(session_key),
                 runtime_source="slack",
+                **cast(  # with the runtime fabric on, a person's message builds as their turn
+                    "dict[str, Any]",
+                    (
+                        {"person_turn": start_priority is StartPriority.FOREGROUND}
+                        if runtime_fabric_on()
+                        else {}
+                    ),
+                ),
                 context_provider=client,
                 thread_parent_text=(
                     parent_prompt_text(_thread_parent) if _thread_parent is not None else None
@@ -1343,6 +1355,9 @@ async def handle_message_transport(
             gateway_exiting=lambda: process_shutdown_requested(sessions),
             turn_awaited=lambda: sessions.turn_awaited(session_key),
         )
+        # Opts in to the pre-output re-send (driver_fabric).
+        resend_gate = turn_still_due(sessions, session_key, _stop_gen_at_entry, _conv_gen_at_entry)
+        setattr(driver, "still_due", resend_gate)
         # The thread's owner as of the moment the turn starts producing output.
         # A dashboard link landing during the run moves the conversation to a
         # different session, which makes any control this turn posts stale the

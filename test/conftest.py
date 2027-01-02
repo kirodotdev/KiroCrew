@@ -211,6 +211,17 @@ from conftest_host_pins import (  # noqa: E402,F401 -- bound for pytest and impo
     _windows_harness_mask_absent,
     _windows_restrict_to_owner_stub,
 )
+from conftest_knowledge_store import _knowledge_store_cross_thread_close  # noqa: E402,F401
+from conftest_limits_on import (  # noqa: E402,F401 -- bound for pytest
+    _runtime_fabric_off,
+    budget_reads_planted_memory,
+    drain_open,
+    fabric,
+    fabric_off_and_on,
+    reading_lands,
+    runtime_fabric_off,
+    runtime_fabric_on,
+)
 
 # Helpers and opt-in fixtures tests import or request by name.
 from conftest_loop_thread_answers import _run_in_executor  # noqa: E402,F401 -- applied on import
@@ -364,6 +375,7 @@ from conftest_resets_acp import (  # noqa: E402,F401 -- bound for pytest and imp
     _kas_projection_relays_no_runner_auth_env,
     _no_request_limit_gate,
     _reset_given_up_engines,
+    _reset_harnesses_seen_below_their_floor,
     _reset_kas_agent_config_error_reports,
     _reset_kas_parent_notes,
     _reset_kas_secret_storage_unknown_kind_warnings,
@@ -426,6 +438,7 @@ from conftest_resets_chat_slot_crew_log import _fresh_chat_slot_crew_log_budgets
 from conftest_resets_chat_workflow_launch import _fresh_workflow_launch_picks  # noqa: E402,F401
 from conftest_resets_child_watcher import _forget_attached_child_watcher  # noqa: E402,F401
 from conftest_resets_claude_program import _forget_found_claude  # noqa: E402,F401
+from conftest_resets_cold_start import _reset_unshared_cold_start_permits  # noqa: E402,F401
 from conftest_resets_command_line_unread import (  # noqa: E402,F401 -- bound for pytest
     _fresh_command_line_unread_warnings,
 )
@@ -468,6 +481,7 @@ from conftest_resets_crew_oauth_dcr import (  # noqa: E402,F401 -- bound for pyt
     _forget_unanswered_crew_oauth_sign_ins,
 )
 from conftest_resets_crewmate import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_runtime_fabric_prompt_cache,
     _reset_bound_harness_bell,
     _reset_crewmate_worker_slots,
     _reset_roster_goal_facts,
@@ -549,6 +563,10 @@ from conftest_resets_governance_fallback import (  # noqa: E402,F401 -- bound fo
     _no_declared_fallback_recorded_yet,
 )
 from conftest_resets_held_text import _reset_held_texts  # noqa: E402,F401
+from conftest_resets_hibernate import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_handed_back_chats,
+    _forget_hibernation_marks,
+)
 from conftest_resets_history_archive import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_history_archive_segment_memo,
 )
@@ -585,6 +603,7 @@ from conftest_resets_managed_env import (  # noqa: E402,F401 -- bound for pytest
     _reset_managed_env_shared_client,
 )
 from conftest_resets_mcp import (  # noqa: E402,F401 -- bound for pytest and importers
+    _close_held_mcp_front_listeners,
     _cold_registry_loopback,
     _forget_checked_transports,
     _forget_mcp_store_checks,
@@ -596,6 +615,7 @@ from conftest_resets_mcp import (  # noqa: E402,F401 -- bound for pytest and imp
     _no_inherited_reply_limit,
     _no_mcp_auto_share,
     _project_mcp_walk_stays_in_basetemp,
+    _reset_declared_mcp_servers,
     _reset_handed_mcp_path_dirs,
     _reset_light_wait_resumed,
     _reset_live_broker_manager,
@@ -622,8 +642,10 @@ from conftest_resets_memory_index import _fresh_memory_index_install  # noqa: E4
 from conftest_resets_memory_send import _reset_memory_send_notices  # noqa: E402,F401
 from conftest_resets_memory_total import (  # noqa: E402,F401 -- bound for pytest and importers
     _agent_memory_total_unreadable,
+    _machine_is_not_small,
 )
 from conftest_resets_memory_undecodable import _forget_memory_utf8_verdicts  # noqa: E402,F401
+from conftest_resets_memos import _fresh_fabric_caches, _fresh_keyed_memos  # noqa: E402,F401
 from conftest_resets_owner_grants import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_owner_grants_withheld_turns,
 )
@@ -673,6 +695,8 @@ from conftest_resets_sandbox import (  # noqa: E402,F401 -- bound for pytest and
     _forget_first_policy_reads,
     _forget_hook_link_warnings,
     _forget_sandbox_exec_failure,
+    _forget_slice_memory_high_restore,
+    _forget_slice_reclaim_episode,
     _hide_host_session_bus_from_plans,
     _no_unsealed_spawn_carried_over,
     _pin_scope_oom_policy_answer,
@@ -696,6 +720,7 @@ from conftest_resets_search import (  # noqa: E402,F401 -- bound for pytest and 
     _fresh_moving_picture_reads,
     _reset_bedrock_kb_client_setups,
     _reset_chat_search_cache_stores,
+    _reset_clean_text_memory,
     _reset_search_shown_text_memo,
     _reset_sel_clean_text_memo,
 )
@@ -712,6 +737,7 @@ from conftest_resets_session_search import (  # noqa: E402,F401 -- bound for pyt
     _forget_session_vector_legs,
 )
 from conftest_resets_session_usage import _forget_session_usage  # noqa: E402,F401
+from conftest_resets_shared_config import _shared_config_is_read_only  # noqa: E402,F401
 from conftest_resets_shared_crew import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_shared_crew_access_set,
     _forget_unadmitted_turns,
@@ -1311,25 +1337,6 @@ def _isolate_message_entry_cache():
         _cp._entry_cache_bytes = 0
         _cp._entry_cache_bounds_cached = None
         _cp._entry_cache_bounds_read_warned = False
-
-
-@pytest.fixture(autouse=True, scope="session")
-def _knowledge_store_cross_thread_close():
-    """Let ``KnowledgeStore._close_all_for_tests()`` close other threads' handles.
-
-    Production connections keep SQLite's thread-affinity guard; the test seam
-    needs it relaxed so a teardown on the loop thread can close the connections
-    executor threads opened. Flipped once per session, before any store is built
-    (the flag is read at connect time), and restored at session end.
-    """
-    from kiro_crew.knowledge import store as knowledge_store
-
-    previous = knowledge_store._ALLOW_CROSS_THREAD_CLOSE_FOR_TESTS
-    knowledge_store._ALLOW_CROSS_THREAD_CLOSE_FOR_TESTS = True
-    try:
-        yield
-    finally:
-        knowledge_store._ALLOW_CROSS_THREAD_CLOSE_FOR_TESTS = previous
 
 
 #: ``_isolate_subagents_dir``, ``_no_model_download`` and

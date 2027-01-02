@@ -665,6 +665,20 @@ class TestApiServerAuth:
         return runner, state, base
 
     @pytest.mark.asyncio
+    @pytest.mark.usefixtures("runtime_fabric_on")
+    async def test_the_reserved_listener_keeps_the_fabric_depth(self, tmp_path, monkeypatch):
+        """Starting the site listens again: without the depth it falls back to 128."""
+        from kiro_crew.dashboard import agent_ipc
+
+        monkeypatch.setattr(agent_ipc, "fabric_backlog", lambda: {"backlog": 777})
+        runner, _state, _base = await self._start(tmp_path, monkeypatch)
+        try:
+            depths = [s._backlog for s in runner.sites if isinstance(s, web.SockSite)]
+            assert 777 in depths and 128 not in depths, depths
+        finally:
+            await runner.cleanup()
+
+    @pytest.mark.asyncio
     async def test_get_crons_denied_without_secret(self, tmp_path, monkeypatch):
         import aiohttp
 

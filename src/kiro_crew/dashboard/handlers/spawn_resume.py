@@ -13,7 +13,8 @@ wait costs one held request, not a poll interval.
 Tasks/Health panel and ``kirocrew doctor``. ``/api/spawn/adaptive`` exposes the
 adaptive controller's snapshot for a reader outside the gateway process, and
 beside it the ``throttle`` reading the chat header renders while a cut is in
-force (:func:`throttle_view`).
+force (:func:`throttle_view`) and the agent budget's one memory reading with its
+age (``budget``, with the runtime fabric on), which the ``resource_status`` tool prints.
 """
 
 from __future__ import annotations
@@ -239,7 +240,7 @@ async def api_spawn_adaptive(request: web.Request) -> web.Response:
 
     state = resource_status.adaptive_state() or {}
     exec_start, gate_start = _start_caps()
-    body: dict = {
+    body: dict[str, Any] = {
         "adaptive": state,
         "throttle": throttle_view(state, exec_start=exec_start, gate_start=gate_start),
     }
@@ -249,6 +250,10 @@ async def api_spawn_adaptive(request: web.Request) -> web.Response:
     recycle = _pressure_recycle_view(request)
     if recycle is not None:
         body["pressure_recycle"] = recycle
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():  # off: main's body, with no budget to report
+        body["budget"] = _budget_report()
     return web.json_response(body)
 
 
@@ -259,6 +264,28 @@ def _pressure_recycle_view(request: web.Request) -> dict | None:
     try:
         return session_pressure_recycle.snapshot(request.app["state"].sessions)
     except Exception:
+        return None
+
+
+def _budget_report() -> dict[str, Any] | None:
+    """The agent budget's one central report (``AgentBudget.report``): counts and ages only.
+
+    The last reading's figures. One past its age has the next taken on a thread
+    (``limit``, one at a time however many ask), which a later poll shows. ``None`` if it cannot be built, and with the
+    runtime fabric off, which has no budget.
+    """
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if not runtime_fabric_on():
+        return None
+    from kiro_crew.agent_budget import AGENT_BUDGET  # noqa: PLC0415 -- on only
+
+    try:
+        if AGENT_BUDGET.enabled:
+            AGENT_BUDGET.limit()
+        return AGENT_BUDGET.report()
+    except Exception:
+        logger.debug("agent budget report unavailable", exc_info=True)
         return None
 
 

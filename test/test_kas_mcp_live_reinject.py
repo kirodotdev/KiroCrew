@@ -901,6 +901,7 @@ class TestKeepRecordOnTeardown:
         # The harness resolves from the backend id; KAS's teardown verb is the
         # record-deleting one this scope exists to avoid.
         runtime._acp_backend = ACP_BACKEND_KAS
+        runtime._agent_capabilities = {}
         runtime._session_harness_states = {}
         runtime.unregister_session = MagicMock()  # type: ignore[method-assign]
         return runtime

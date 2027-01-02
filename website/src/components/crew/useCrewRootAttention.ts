@@ -27,6 +27,8 @@ export interface CrewRootAttention {
   running: number
   /** Idle workers, and workers held on the conductor, less those counted as stalled. */
   waiting: number
+  /** What the first worker whose turn has not started waits for (`start_wait`), or ''. */
+  startWait: string
   needsYou: number
   stalled: number
   /** The longest-stalled worker's name and how long it has been quiet, in ms. */
@@ -85,6 +87,7 @@ export function useCrewRootAttention(root: string, work: CrewWorkFacts | null | 
     rowCounts,
     running,
     waiting: Math.max(0, waiting - stalledWaiting),
+    startWait: (lastWorkers ?? []).find(w => w.start_wait)?.start_wait ?? '',
     needsYou,
     stalled: stall.stalled,
     stalledName: member?.title || member?.agent || longestSlot || i18nT('commandCenter.worker_untitled'),

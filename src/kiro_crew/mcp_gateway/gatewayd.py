@@ -59,7 +59,6 @@ import logging
 import os
 import site  # noqa: F401 - tests patch user-site probing through gatewayd.site
 import sys
-import threading
 import time
 from pathlib import Path
 from typing import Any, Iterator, Optional
@@ -71,6 +70,7 @@ from kiro_crew.config.loader import (  # noqa: F401 - patched as gatewayd.KiroCr
     KiroCrewConfig,
 )
 from kiro_crew.config.loader import config_dir as _config_dir  # noqa: F401
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.env import mcp_search_path  # noqa: F401
 from kiro_crew.env import spec_path_key  # noqa: F401 - not a seam
 from kiro_crew.env import REGISTERED_PATH_DIRS_ENV, adopt_registered_path_dirs
@@ -141,6 +141,9 @@ from kiro_crew.mcp_gateway.daemon.admission_protocol import (  # noqa: F401
     _target_unknown_log_reason,
 )
 from kiro_crew.mcp_gateway.daemon.audit import (  # noqa: F401
+    _FRONT_KEYS_MAX,
+    _FRONT_REFUSALS,
+    _FRONT_WINDOW_SECS,
     _audit_abort_applied,
     _audit_agent_binding,
     _audit_agent_socket_decision,
@@ -148,6 +151,7 @@ from kiro_crew.mcp_gateway.daemon.audit import (  # noqa: F401
     _audit_caller_rekey,
     _audit_declaring_agent_denied,
     _audit_disconnect_cancel,
+    _audit_front,
     _audit_owner_port,
     _audit_peer_allowed,
     _audit_peer_denied,
@@ -163,6 +167,8 @@ from kiro_crew.mcp_gateway.daemon.audit import (  # noqa: F401
     _audit_reserved_stub_prefix_denied,
     _audit_spawn_capacity,
     _audit_stand_down,
+    _write_front,
+    flush_front_refusals,
 )
 from kiro_crew.mcp_gateway.daemon.cli import (  # noqa: F401
     _DEFAULT_SOCKET_NAME,
@@ -196,6 +202,7 @@ from kiro_crew.mcp_gateway.daemon.connection import (  # noqa: F401
 )
 from kiro_crew.mcp_gateway.daemon.control import (  # noqa: F401
     _RECYCLE_SERVER_NAME_MAX,
+    _REGRANTED,
     _apply_abort,
     _apply_agent_binding,
     _apply_claim,
@@ -205,9 +212,11 @@ from kiro_crew.mcp_gateway.daemon.control import (  # noqa: F401
     _apply_replace_targets,
     _apply_set_spawn_capacity,
     _apply_stand_down,
+    _audit_http_grant,
     _checked_target_swap,
     _claimed_for,
     _control_sender_refusal,
+    _granted_for,
     _owner_sender_refusal,
     _pong_payload,
     _serve_control_frame,
@@ -364,6 +373,13 @@ from kiro_crew.mcp_gateway.daemon.sweepers import (  # noqa: F401
     _socket_liveness_sweeper,
     _telemetry_consent_sweeper,
 )
+from kiro_crew.mcp_gateway.daemon.telemetry import (  # noqa: F401
+    _compose_and_apply,
+    _compose_telemetry_provider,
+    _NoDestinations,
+    _prepare_telemetry,
+    _provider_before_composition,
+)
 from kiro_crew.mcp_gateway.daemon.warm_pool import (  # noqa: F401
     _CREDENTIAL_WATCH_INTERVAL_SECS,
     _HOT_KEYS_FLUSH_INTERVAL_SECS,
@@ -420,6 +436,7 @@ from kiro_crew.mcp_gateway.rewriter import (  # noqa: F401
 )
 from kiro_crew.mcp_gateway.secret_uri import SECRET_URI_PREFIX  # noqa: F401 - not a seam
 from kiro_crew.mcp_gateway.secret_uri import resolve_secret_uris  # noqa: F401
+from kiro_crew.mcp_gateway.shutdown_budget import COPY_SCOPE_STOPS_SECS as _COPY_SCOPE_STOPS_SECS
 from kiro_crew.mcp_gateway.shutdown_budget import DRAIN_SECS, POOL_SHUTDOWN_SECS
 from kiro_crew.mcp_gateway.spill import cleanup_old_spill_files
 from kiro_crew.mcp_gateway.stub import fallback_counts as stub_fallback_counts  # noqa: F401
@@ -641,6 +658,8 @@ def _has_outstanding_work(pool: BackendPool) -> bool:
          critical section, so invisible to both the pending map and the queue
          depth.
 
+    5.   Fabric on: an HTTP call the front has not answered (``calls_in_flight``).
+
     Stage 4 is the LAST application-level stage: once ``drain()`` returns the
     bytes are in the kernel socket buffer and delivery is not ours to
     guarantee. So this predicate is complete, not merely one stage deeper.
@@ -651,6 +670,11 @@ def _has_outstanding_work(pool: BackendPool) -> bool:
     """
     if _active_stub_writes:
         return True
+    if runtime_fabric_on():
+        from kiro_crew.mcp_gateway import gatewayd_fabric  # noqa: PLC0415 -- on only
+
+        if gatewayd_fabric.calls_in_flight():
+            return True
     return any(backend.outstanding_work for backend in pool.all_backends())
 
 
@@ -674,6 +698,7 @@ async def run_gatewayd(
     initialize_timeout_secs: float = 10.0,
     host_budget_limits: Optional[HostBudgetLimits] = None,
     keep_alive_servers: frozenset[str] = frozenset(),
+    http_listen_fd: int = -1,
 ) -> None:
     """Run the gateway until ``stop_event`` is set.
 
@@ -930,8 +955,12 @@ async def run_gatewayd(
     # served, so the per-call lookup runs on the loop with nothing to await.
     await asyncio.to_thread(_compose_call_meta_provider)
 
-    async def _handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    async def _handle(
+        reader: asyncio.StreamReader, writer: asyncio.StreamWriter, virtual: Any = None
+    ) -> None:
         task = asyncio.current_task()
+        if task is not None and virtual is not None:
+            connections.add(task)  # the HTTP front's own connection (``gatewayd_fabric``)
         try:
             await _handle_connection(
                 reader,
@@ -942,6 +971,7 @@ async def run_gatewayd(
                 hot_keys,
                 stop_event=stop_event,
                 admission=admission,
+                virtual=virtual,
             )
         except asyncio.CancelledError:
             # Normal on shutdown — propagate for the gather() below.
@@ -1031,6 +1061,13 @@ async def run_gatewayd(
         # the per-connection peer check in _handle_connection is the second
         # layer.
         transport.harden_endpoint(socket_path)
+        if runtime_fabric_on():
+            # Kiro Crew's own servers over loopback HTTP (``gatewayd_fabric``).
+            from kiro_crew.mcp_gateway import gatewayd_fabric  # noqa: PLC0415 -- on only
+
+            await gatewayd_fabric.start_front(
+                _handle, http_listen_fd, socket_path, pool, logger, resolver
+            )
         # Clean up stale spill files from prior runs (older than 24h).
         try:
             await asyncio.get_running_loop().run_in_executor(
@@ -1197,6 +1234,13 @@ async def run_gatewayd(
         # (releasing its permit as neutral) and every host charge is dropped.
         # Doing this before the accept loop stops means no waiter is admitted
         # into a spawn that the pool teardown below would immediately reap.
+        fabric = runtime_fabric_on()
+        if fabric:
+            # The HTTP front takes no new work either. Marked before the gate closes, so a
+            # connect the closed gate meets is left for the next daemon, not refused.
+            from kiro_crew.mcp_gateway import gatewayd_fabric  # noqa: PLC0415 -- on only
+
+            await gatewayd_fabric.begin_stop()
         with contextlib.suppress(Exception):
             await admission.close()
         # Stop accepting first, but do NOT await wait_closed() yet: since
@@ -1217,10 +1261,12 @@ async def run_gatewayd(
         # (awaiting the backend, mid-MCP-Apps delivery, queued for the stub
         # writer), so a completed-but-undelivered reply still holds the drain
         # open. An idle bridge owes nothing and is cancelled in Phase 2 below.
-        if connections:
+        if connections or (fabric and gatewayd_fabric.calls_in_flight()):
             drain_deadline = time.monotonic() + _SHUTDOWN_DRAIN_SECS
             while time.monotonic() < drain_deadline and _has_outstanding_work(pool):
                 await asyncio.sleep(0.05)
+        if fabric:
+            await gatewayd_fabric.stop()
 
         # Phase 2: cancel whatever is still in-flight.
         for task in list(connections):
@@ -1250,6 +1296,8 @@ async def run_gatewayd(
         ):
             await _retire_task(background)
         credential_watchers.clear()
+        if fabric:
+            gatewayd_fabric.drop_record_target(pool)
 
         # Cancel any in-flight warm passes (startup / top-up / credential-triggered)
         # so a slow handshake cannot stall shutdown.
@@ -1268,10 +1316,14 @@ async def run_gatewayd(
 
         await pool.shutdown_all(timeout=POOL_SHUTDOWN_SECS)
         mcp_gateway_gauges.unbind_pool(pool)
-        # Clean shutdown drained every backend; drop the out-of-band reap list
-        # so a supervising manager never killpg's now-dead pids.
-        with contextlib.suppress(OSError):
-            Path(f"{socket_path}.backends").unlink()
+        # On, a copy's scope still live after its bounded stop keeps it, for the next reap.
+        if not (
+            fabric and await gatewayd_fabric.finish_scope_stops(socket_path, _COPY_SCOPE_STOPS_SECS)
+        ):
+            # Clean shutdown drained every backend; drop the out-of-band reap list
+            # so a supervising manager never killpg's now-dead pids.
+            with contextlib.suppress(OSError):
+                Path(f"{socket_path}.backends").unlink()
 
         # Only tear down the endpoint WE bound. On the EADDRINUSE path a foreign
         # live daemon already owns it (server stays None, transport.remove_stale
@@ -1294,107 +1346,6 @@ async def _retire_task(task: Optional["asyncio.Task[Any]"]) -> None:
     task.cancel()
     with contextlib.suppress(asyncio.CancelledError, Exception):
         await task
-
-
-def _compose_telemetry_provider() -> object:
-    """The edition's telemetry provider for this daemon (see ``_prepare_telemetry``)."""
-    from kiro_crew.platform.bootstrap import compose_telemetry_provider
-
-    return compose_telemetry_provider(KiroCrewConfig.load())
-
-
-class _NoDestinations:
-    """Telemetry provider stand-in while the edition's is not composed: no egress."""
-
-    def otlp_destinations(self, cfg: object) -> tuple:
-        return ()
-
-
-def _provider_before_composition() -> object:
-    """The provider the startup build uses: the context's when one resolves.
-
-    A standalone host resolves the lazy default context here, so its configured
-    ``telemetry.otlp_endpoint`` is live from the first build exactly as before. A
-    non-standalone host has no context in this process and gets no destinations
-    until :func:`_compose_and_apply` lands, without logging a failure for it.
-    """
-    from kiro_crew.platform.context import PlatformCompositionError, current_context
-
-    try:
-        return current_context().telemetry
-    except PlatformCompositionError:
-        return _NoDestinations()
-
-
-def _compose_and_apply() -> None:
-    """Compose the edition provider OFF the startup path, then route egress to it.
-
-    Runs on its own daemon thread. Composing builds the edition's whole context
-    (admission gate, plugin load, its providers), which can take as long as the
-    edition needs, so nothing on gatewayd's boot path or event loop waits for it.
-    Only when composition adds a destination the startup build lacked is the
-    recorder dropped and rebuilt (``shutdown`` flushes the old one to the local
-    sink; the rebuild runs on the provider's own worker thread). Counters and
-    histograms recorded before that swap stay local; the pool gauges are read
-    live, so they lose nothing.
-    """
-    from kiro_crew.metrics import provider as metrics_provider
-
-    try:
-        cfg = KiroCrewConfig.load().telemetry
-        had_egress = metrics_provider.otlp_egress_active(cfg)
-        composed = _compose_telemetry_provider()
-    except Exception:
-        logger.warning(
-            "gatewayd telemetry provider unavailable; OTLP egress disabled (local-only)",
-            exc_info=True,
-        )
-        # A later rebuild (a consent or telemetry config change) retries.
-        metrics_provider.use_telemetry_provider(_compose_telemetry_provider)
-        return
-    metrics_provider.use_telemetry_provider(lambda: composed)
-    try:
-        if not had_egress and metrics_provider.otlp_egress_active(cfg):
-            metrics_provider.shutdown()
-            metrics_provider.get_recorder()  # schedules the rebuild off this thread
-    except Exception:
-        logger.warning("gatewayd telemetry rebuild failed", exc_info=True)
-
-
-def _prepare_telemetry() -> None:
-    """Build this daemon's recorder now, and send its metrics where the edition's go.
-
-    gatewayd never boots the platform, so on a non-standalone profile
-    ``current_context()`` raises, and a recorder resolving destinations through it
-    builds local-only: every metric the daemon emits (backend acquire, lazy load,
-    warm pool, its process gauges) stays in the local sink.
-
-    The first build runs HERE, before the event loop starts, so the pool gauges
-    exist from startup rather than from the first metric call. It composes
-    nothing: a consenting host then composes ONLY the edition's telemetry
-    provider on a background thread (:func:`_compose_and_apply`), installing no
-    context, so no other ``current_context()`` reader here changes and a slow
-    edition never delays the daemon. An off-consent host composes nothing; if it
-    opts in later, the provider's off-loop rebuild composes lazily. Best-effort:
-    a failure costs telemetry, never the daemon.
-    """
-    try:
-        from kiro_crew.metrics import provider as metrics_provider
-
-        # Before the first build, so every resource this daemon exports carries
-        # kirocrew.process.role=gatewayd and its kirocrew.process.* gauges can be
-        # told apart from the main process's without a join.
-        metrics_provider.mark_gatewayd_process()
-        metrics_provider.use_telemetry_provider(_provider_before_composition)
-        recorder = metrics_provider.get_recorder()
-        if recorder.enabled:
-            threading.Thread(
-                target=_compose_and_apply, name="gatewayd-telemetry-compose", daemon=True
-            ).start()
-        else:
-            metrics_provider.use_telemetry_provider(_compose_telemetry_provider)
-    except Exception:
-        logger.warning("gatewayd telemetry setup failed; metrics disabled", exc_info=True)
 
 
 def main() -> None:

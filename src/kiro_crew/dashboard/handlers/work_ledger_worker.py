@@ -64,6 +64,7 @@ from kiro_crew.dashboard.handlers.work_ledger_refusals import (
     _validation_code,
 )
 from kiro_crew.dashboard.state import DashboardState
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.metrics import work as work_metrics
 from kiro_crew.tracing import work as trace_work
 from kiro_crew.validation import (
@@ -319,6 +320,10 @@ async def _work_report(request: web.Request) -> web.Response:
         cleaned = crew_log_emit.safe_work_fields(cleaned)
     except crew_log_emit.WorkFieldError as exc:
         return _refuse_400(work_ledger.CODE_INVALID_VALUE, str(exc))
+    if runtime_fabric_on():  # the recovery counts its tries on the item's summary
+        from kiro_crew.dashboard.worker_recovery import worker_words
+
+        cleaned["summary"] = worker_words(str(cleaned.get("summary") or ""))
     # Checked here as well as in the store, so a bad part is refused by name before
     # the fit probe, and the probe measures the complete object the store keeps.
     try:
@@ -489,6 +494,10 @@ async def _work_report(request: web.Request) -> web.Response:
                 return _refuse_503("ledger_write_failed", "ledger write failed; try again")
 
             item = result["item"]
+            if runtime_fabric_on() and result.get("held"):  # sent again: nothing was written
+                from kiro_crew.dashboard.handlers.work_report_turns_fabric import recorded_already
+
+                return await recorded_already(caller, item)
             board = await asyncio.to_thread(work_ledger.read_conductor, conductor_key)
             established, board = await _board_header(conductor_key, board)
             if not established:
@@ -582,14 +591,24 @@ async def _work_report(request: web.Request) -> web.Response:
                 # The worker's own copy, marked as a mirror of the board's. Nothing reads
                 # it to rebuild the board, so a failure here is logged and the report
                 # stands.
-                mirrored = await asyncio.to_thread(
-                    crew_log_emit.on_work_recorded, own_unit, {**entry, "mirror": True}
-                )
-                if not mirrored:
-                    logger.warning(
-                        "work report for %s landed on the board; the worker's copy did not",
+                if runtime_fabric_on():
+                    from kiro_crew.dashboard.handlers.work_report_turns_fabric import file_copy
+
+                    await file_copy(
+                        own_unit,
+                        {**entry, "mirror": True},
                         item.item_id,
+                        cited=bool(_crew_store(conductor_key)),
                     )
+                else:
+                    mirrored = await asyncio.to_thread(
+                        crew_log_emit.on_work_recorded, own_unit, {**entry, "mirror": True}
+                    )
+                    if not mirrored:
+                        logger.warning(
+                            "work report for %s landed on the board; the worker's copy did not",
+                            item.item_id,
+                        )
             await asyncio.to_thread(_mark_recorded, conductor_key, item.item_id)
             # Counted from the COMMITTED item, after its record landed: a refused
             # report -- an unknown or closed item, a ``done`` with no evidence, a
@@ -630,6 +649,10 @@ async def _work_report(request: web.Request) -> web.Response:
         # or the snapshot is restored before the cancellation is re-raised.
         return await _drain_before_cancelling(_commit_and_record())
 
+    if runtime_fabric_on():
+        from kiro_crew.dashboard.handlers.work_report_turns_fabric import in_turn
+
+        return await in_turn(conductor_key, _board_lock, _under_board)
     async with _board_lock(conductor_key):
         return await _under_board()
 
@@ -664,6 +687,14 @@ def _report(
     deliverables: Any = None,
     worker_session_key: str | None = None,
 ) -> dict[str, Any]:
+    if status == "done" and runtime_fabric_on():
+        from kiro_crew.dashboard.handlers.work_report_turns_fabric import held_done
+
+        item = held_done(
+            conductor_key, item_id, summary, artifacts, pr, wake_at, discussion, deliverables
+        )
+        if item is not None:
+            return {"item": item, "held": True}
     return work_ledger.apply_worker_report(
         conductor_key,
         item_id,

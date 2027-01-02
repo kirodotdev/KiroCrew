@@ -108,3 +108,10 @@ def _register_browser_harness_lifecycle(app: web.Application, state: DashboardSt
 
     app.on_startup.append(_harness_startup)
     app.on_cleanup.append(_harness_shutdown)
+
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        from kiro_crew.dashboard.handlers import browser_idle_fabric  # noqa: PLC0415 -- on only
+
+        app.cleanup_ctx.append(browser_idle_fabric.watch)

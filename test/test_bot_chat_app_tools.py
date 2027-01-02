@@ -1083,11 +1083,13 @@ def test_every_harness_settles_the_record_after_its_own_withholding():
     import inspect
 
     from kiro_crew.acp import client_mcp_array
-    from kiro_crew.acp.harness import kas, kas_bot_chat
+    from kiro_crew.acp.harness import kas_bot_chat, kas_projection
 
     resolver = inspect.getsource(client_mcp_array._resolve_session_mcp_servers)
     assert resolver.count("_record_bot_chat_mounts(") == 3  # mirrorless, held back, final
-    assert "settle_bot_chat_projection(session_key, custom_agents)" in inspect.getsource(kas)
+    # The KAS projection's body, wherever it is built (kas_projection.project).
+    projection = inspect.getsource(kas_projection)
+    assert "settle_bot_chat_projection(session_key, custom_agents)" in projection
     assert "record_mounted(session_key, mounted_names(" in inspect.getsource(kas_bot_chat)
 
 

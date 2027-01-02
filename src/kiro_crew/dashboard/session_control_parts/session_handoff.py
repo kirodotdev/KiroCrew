@@ -46,8 +46,11 @@ from kiro_crew.dashboard.session_control_parts.session_tree import (
 )
 from kiro_crew.dashboard.session_control_parts.target_authorization import authorize_target
 from kiro_crew.dashboard.state import creator_slot_cap_refusal
+from kiro_crew.edition_locks import runtime_fabric_on
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
+    from contextlib import AbstractContextManager
+
     from kiro_crew.dashboard.state import DashboardState, _ChatSlot
 
 logger = logging.getLogger("kiro_crew.dashboard.session_control")
@@ -57,6 +60,22 @@ logger = logging.getLogger("kiro_crew.dashboard.session_control")
 #: it saved. Without it, A to B and B to A at the same time both pass the loop check,
 #: and a recipient that closes during the write is never handed back.
 _HANDOFF_LOCK = session_managers.HANDOFF_LOCK
+
+
+def _refuse_over_cap_for(
+    state: "DashboardState",
+    receiver: "_ChatSlot",
+    slot: "_ChatSlot",
+    arrive: "AbstractContextManager[None]",
+) -> None:
+    """The receiver's cap judged for the backend *slot* runs on: shared engines lift it for
+    the sessions they carry, not for one that runs on its own (*arrive*: that backend)."""
+    if receiver.key in (getattr(slot, "_revived_by", ""), getattr(slot, "_created_by", "")):
+        return
+    with arrive:
+        cap_reason = creator_slot_cap_refusal(state, receiver.key)
+    if cap_reason is not None:
+        raise SessionControlError(cap_reason, code="creator_slot_cap_reached", status=409)
 
 
 def _manages_up_the_line(state: "DashboardState", start: "_ChatSlot", target_key: str) -> bool:
@@ -88,7 +107,12 @@ async def _move_tree_edge(state: "DashboardState", slot: "_ChatSlot", parent: st
     if not crew_log_emit.enabled() or not target_sid:
         return False
     async with _tree_mutation_lock():
-        known, previous_parent, nodes = _slot_tree_parent(slot.key)
+        if runtime_fabric_on():  # the receiver's chain must be held too
+            from kiro_crew import fabric_session_create as fab
+
+            known, previous_parent, nodes = fab.slot_tree_parent(slot.key, parent)
+        else:
+            known, previous_parent, nodes = _slot_tree_parent(slot.key)
         if not known or previous_parent == parent:
             return False
         if _reaches_through_pending(slot.key, parent, nodes):
@@ -196,6 +220,11 @@ async def handoff_target(
                 and (cap_reason := creator_slot_cap_refusal(state, receiver.key)) is not None
             ):
                 raise SessionControlError(cap_reason, code="creator_slot_cap_reached", status=409)
+            if runtime_fabric_on():
+                from kiro_crew.worker_mcp_selection import arriving_as  # noqa: PLC0415
+
+                arrive = arriving_as(slot.key, slot.backend)
+                _refuse_over_cap_for(state, receiver, slot, arrive)
             if bind:
                 await _check_bind_move(slot, receiver, caller_key)
             tab = str(getattr(slot, "_tab_id", "") or "")

@@ -64,6 +64,7 @@ from typing import Any, Callable
 
 from kiro_crew import perf_sampler, platform_compat
 from kiro_crew.diag.thread_cpu import MAX_SLACK_FRAC, thread_times
+from kiro_crew.edition_locks import runtime_fabric_on
 
 logger = logging.getLogger(__name__)
 
@@ -191,6 +192,10 @@ class _Probe:
 
     def stop(self, timeout: float = 1.0) -> None:
         self._stop.set()
+        if runtime_fabric_on():
+            from kiro_crew.gateway_rest_fabric import wake_probe  # noqa: PLC0415 -- on only
+
+            wake_probe()
         thread, self._thread = self._thread, None
         if thread is not None and thread.is_alive():
             thread.join(timeout)
@@ -275,13 +280,20 @@ class _Probe:
 
     def _run(self) -> None:
         sleep = PROBE_SLEEP_SECONDS
+        fabric = runtime_fabric_on()
+        if fabric:
+            from kiro_crew.gateway_rest_fabric import Rested, rest_probe  # noqa: PLC0415 -- on only
         while not self._stop.is_set():
+            if fabric:
+                rest = rest_probe(self, sleep)  # two looks a second while there is no work
             t0 = time.perf_counter()
             time.sleep(sleep)
             excess_ms = (time.perf_counter() - t0 - sleep) * 1000.0
             # A negative excess is a clock artefact, not a negative wait; clamp
             # so it cannot drag a percentile below zero.
             reading = max(0.0, excess_ms)
+            if fabric and rest:
+                reading = Rested(reading, rest, sleep)
             with self._lock:
                 self._readings.append((time.time(), reading))
             try:
@@ -341,6 +353,12 @@ def _distribution(values: list[float]) -> dict[str, Any]:
     measured", and reporting 0.0 would read as "no contention", which is the
     opposite conclusion.
     """
+    if runtime_fabric_on():
+        from kiro_crew.gateway_rest_fabric import spread  # noqa: PLC0415 -- on only
+
+        looks = spread(values)
+        if len(looks) > len(values):
+            return {**_distribution(looks), "samples": len(values)}
     count = len(values)
     if count == 0:
         return {
@@ -801,6 +819,10 @@ def ledger_now() -> dict[str, Any]:
     fabricated substitute. Windows also gets ``cpu_delta_ms`` and ``cpu_frac``,
     read from ``GetThreadTimes``.
     """
+    if runtime_fabric_on():
+        from kiro_crew.gateway_rest_fabric import asked  # noqa: PLC0415 -- on only
+
+        asked(30.0)  # whoever looks once looks again: the next window is at the full rate
     gil_wait = _probe.recent(30.0)
     with _prev_lock:
         return _build_ledger(gil_wait, on_demand=True)
@@ -1035,6 +1057,10 @@ def sample(seconds: float, hz: int, deep: bool = False) -> dict[str, Any]:
         return {"refused": "a sampling run is already in progress (one at a time)"}
     sampler = None
     try:
+        if runtime_fabric_on():
+            from kiro_crew.gateway_rest_fabric import asked  # noqa: PLC0415 -- on only
+
+            asked(duration)
         started = time.time()
         sampler = perf_sampler.StackSampler(interval=interval)
         sampler.start()

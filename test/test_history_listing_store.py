@@ -389,6 +389,20 @@ def test_a_file_from_other_row_code_is_not_used(home: Path, monkeypatch) -> None
     assert load(home) == {}
 
 
+@pytest.mark.parametrize("saved_on", [False, True])
+def test_a_file_saved_with_the_runtime_fabric_the_other_way_is_not_used(
+    home: Path, monkeypatch, saved_on: bool
+) -> None:
+    """The two say who opened a chat another chat made in two ways."""
+    _write(home / "dashboard_chat-9-9.jsonl", 9, _said("go"), created_by="dashboard:chat-1-1")
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1" if saved_on else "0")
+    _saved(home)
+    assert len(load(home)) == 6
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0" if saved_on else "1")
+    assert load(home) == {}
+    assert _log(home).log.list_sessions_indexed() == _scan(home)
+
+
 def test_the_row_rules_move_with_the_build_and_with_every_row_module(monkeypatch) -> None:
     before = history_listing_store._row_rules()
     assert before == history_listing_store._ROW_RULES

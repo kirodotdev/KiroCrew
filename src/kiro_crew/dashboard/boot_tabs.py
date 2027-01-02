@@ -326,16 +326,21 @@ def _within_budget(
     in the log's metadata cache, where the restore finds them. A tab whose file gives no
     answer is not shown to be an ordinary one: it is kept, and takes no place.
     """
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
     budget = cp.RESTORE_SLOT_BUDGET
     if looped is None or len(keys) <= budget:
         return keys
     places = budget
+    # With the runtime fabric on a worker tab that holds open work takes no place.
+    holds_work = cp.crew_bound_on_disk if runtime_fabric_on() else None
 
     def _judge(key: str) -> bool:
         nonlocal places
         if places > 0:
             if _builds_a_slot(log, cp._open_slot_transcript_key(transcripts, key)):
-                places -= 1
+                if holds_work is None or not holds_work(key):
+                    places -= 1
             return True
         return key in looped or _is_exempt(log, key, transcripts)
 

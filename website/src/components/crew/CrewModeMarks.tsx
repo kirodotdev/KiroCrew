@@ -19,9 +19,10 @@ export function CrewGhostBadge({ size = 28 }: { size?: number }) {
   )
 }
 
-/** A worker's state as a dot and a word. The word is the state, not a hint. */
-export function CrewStatusDot({ group, withLabel = true, className = '' }: { group: CrewWorkerGroup; withLabel?: boolean; className?: string }) {
-  const label = i18nT(CREW_GROUP_LABEL_KEY[group])
+/** A worker's state as a dot and a word. The word is the state, not a hint.
+ *  `text` stands in for the group's word: what a waiting worker waits for. */
+export function CrewStatusDot({ group, text, withLabel = true, className = '' }: { group: CrewWorkerGroup; text?: string | null; withLabel?: boolean; className?: string }) {
+  const label = text || i18nT(CREW_GROUP_LABEL_KEY[group])
   return (
     <span data-testid="crew-status" data-group={group} className={`inline-flex items-center gap-1 text-[12px] shrink-0 ${CREW_GROUP_TONE[group]} ${className}`}>
       <span aria-hidden="true" className={`w-2 h-2 rounded-full ${group === 'waiting' ? 'border border-current' : 'bg-current'}`} />

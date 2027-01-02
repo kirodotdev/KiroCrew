@@ -404,6 +404,9 @@ async def _chat(
 
     usage_notice.print_notice_in_background(cfg)
     if model:
+        from kiro_crew.config.load_memo import own_copy
+
+        cfg = own_copy(cfg)
         cfg.agent.model = model
     # ``auto`` pins nothing, so only a named --model is judged after the start.
     requested_model = "" if (model or "").strip().lower() == DEFAULT_MODEL else model or ""

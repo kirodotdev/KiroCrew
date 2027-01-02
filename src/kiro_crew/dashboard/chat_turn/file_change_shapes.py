@@ -35,6 +35,8 @@ import asyncio
 import os
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.edition_locks import runtime_fabric_on
+
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import _share_as_drive, validate_file_path
     from kiro_crew.dashboard.chat_turn.file_change_blobs import _snapshot_before_blob
@@ -251,4 +253,9 @@ async def _snapshots_before_write(event: Any, cwd: str) -> list[dict[str, Any]]:
     file to read, so it waits for no thread."""
     if _names_no_write(event):
         return []
+    if runtime_fabric_on():
+        from kiro_crew.dashboard import tool_rows_fabric  # noqa: PLC0415 -- on only
+
+        if tool_rows_fabric.writes_no_file(event):
+            return []
     return await asyncio.to_thread(_snapshot_tool_writes, event, cwd)

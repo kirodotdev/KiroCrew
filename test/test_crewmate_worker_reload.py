@@ -589,6 +589,28 @@ def test_a_retry_whose_reload_fails_leaves_it_owed_with_what_it_was_asked(reload
     assert getattr(state, reload_mod.OWED_ATTR) == {"w1": ("n", asked)}
 
 
+@pytest.mark.parametrize("then", ["another change", "a direct reload"])
+def test_a_later_change_keeps_what_an_owed_reload_tells(reloads, runtime_fabric_on, then) -> None:
+    """A grant's notice is told by its reload alone; a capability save asks for one too."""
+    state = _state("w1")
+    slot = state._slots["w1"]
+    provider = state.sessions.providers["dashboard_w1"]
+    provider.busy = True
+    told: list[str] = []
+
+    async def go() -> None:
+        await reload_mod.reload_if_idle(state, slot, on_reloaded=lambda: told.append("grant"))
+        if then == "another change":
+            await reload_mod.reload_if_idle(state, slot)
+            await reload_mod.reload_if_idle(state, slot, on_reloaded=lambda: told.append("app"))
+        provider.busy = False
+        await reload_mod.reload_if_idle(state, slot)
+
+    asyncio.run(go())
+    assert told == (["grant", "app"] if then == "another change" else ["grant"])
+    assert reload_mod.is_owed(state, slot) is False
+
+
 @pytest.mark.parametrize("ends", ["before", "in the locks", "unread"])
 @pytest.mark.parametrize("wake", [True, False], ids=["its turn comes", "no turn comes"])
 def test_a_reload_waits_for_the_turn_that_reads_an_ended_job(reloads, monkeypatch, wake, ends):

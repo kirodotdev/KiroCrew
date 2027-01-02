@@ -778,7 +778,7 @@ Constructed with a `TransportCapabilities`. `dispatch(event)` routes each kind t
 - `on_text_continuation(text)` — the held end of the text before the last tool call (a `TEXT_CHUNK` with `continues_segment`). Default: joined like any chunk (`on_text_chunk`, skipped when empty), so a renderer that lays text end to end sees exactly the text it saw before the split. The Slack renderer overrides it to finish the narration in that call's step. `self.tool_text_held` (set by `dispatch` from `OutputEvent.text_held` before `on_tool_call`) says a continuation is still to come for the text before that call.
 - `retract_text()` — default no-op; called by the shared pipeline right before it replays a turn a transient compaction failure abandoned, when everything that attempt wrote was control notices. The buffering renderers (Feishu, iMessage, Teams, Weixin) drop their buffer. WhatsApp, WeCom and Webex show the forming reply live and drop it too, so the replay's next frame, or the final one, replaces what the bubble or status frame showed (Webex resets its status frame at once, within its edit budget). A renderer keeps what it already made final: a sealed WhatsApp chunk or fold, a WeCom bubble a rotation carried. Where the platform forces a new bubble before the replay writes (a refused or expired WhatsApp edit, a WeCom bubble that ages or is sealed first), the old one keeps the notices, as every reply did before.
 - `on_tool_call(tool_call_id, title, tool_kind="", tool_purpose="")` — abstract; mirrors native uniform tool-call semantics (each call marks the previous task complete and starts a new in-progress task). `title` is display copy (see `OutputEvent`); a renderer that needs the tool's identity reads `self.current_tool_name`, never the title.
-- `on_tool_result(tool_call_id, tool_status)` — default no-op; a renderer overrides it to record a call's terminal outcome (`TERMINAL_TOOL_STATUSES`) and finalize that call's card honestly — a failed/cancelled/refused card naming the exact outcome instead of a blanket complete — rather than letting the next `on_tool_call`/`on_done` stamp every card complete. Not abstract, like `on_steer_consumed`: a channel with nowhere to show an outcome owes nothing. The Slack renderer overrides it to drive its per-call outcome cards.
+- `on_tool_result(tool_call_id, tool_status)` — default no-op; a renderer overrides it to record a call's terminal outcome (`TERMINAL_TOOL_STATUSES`) and finalize that call's card honestly — a failed/cancelled/refused card naming the exact outcome instead of a blanket complete — rather than letting the next `on_tool_call`/`on_done` stamp every card complete. Not abstract, like `on_steer_consumed`: a channel with nowhere to show an outcome owes nothing. The Slack renderer overrides it to drive its per-call outcome cards. With the Runtime Fabric on, a turn cut while this waits goes on to the call's hooks and is cut in them (`hook_audit_fabric.ahead_of_hooks`), so a finished command keeps its `audit.log` line.
 - `on_tool_title(tool_call_id, title, raw_title="")` — default no-op; the refined title of a call already announced (`TOOL_TITLE`), with `raw_title` as on `TOOL_CALL`. A renderer that shows per-call titles renames that call's card in place and opens no new one; one that does not keeps the first title, as before. The Slack renderer overrides it to rename the open card (see [slack-gateway](slack-gateway.md)).
 - `on_prompt_choice(options, request_id, tool_title="", tool_purpose="", tool_input="")`: abstract; renders the interactive approval/choice prompt. The three tool fields ride the `PROMPT_CHOICE` event itself and are REDACTED like every other model-authored string. `tool_input` is the tool's own arguments, so a renderer can show WHAT is being approved; `""` means the provider sent no detail, never "no arguments". All three are defaulted, so an implementation that ignores them still satisfies the contract, but a renderer should PREFER them: the alternative is a name remembered from an earlier `TOOL_CALL`, which belongs to whichever call came last, so a permission request not immediately preceded by its own titled call names a different tool. Purpose is paired to title by `tool_call_id` rather than by recency, because the permission payload carries no purpose of its own and pairing by arrival order is what puts tool A's name beside tool B's purpose. The trusted MCP identity is not an argument: a renderer reads `self.prompt_mcp_identity`, and the shared `mcp_identity_line` (see `OutputEvent`) words it.
 - `on_compaction(context_usage_pct)`, `on_done(stop_reason="")` — abstract.
@@ -888,6 +888,92 @@ live renderer's `observe` as the driver's `event_tap`:
 ### `chunk_text(text, max_chars) -> list[str]`
 
 Pure helper Renderers use to honor `capabilities.max_message_chars`. Returns `[]` for empty input; a non-positive `max_chars` disables chunking (single chunk); otherwise splits into `max_chars`-sized pieces. Together with the `max_buttons` cap this is how a renderer *degrades* an over-cap message or choice set for a lower-capability channel.
+
+### Re-send after a throttle or 5xx (`driver_fabric.resend_events`)
+
+Runtime Fabric on only: with it off `turn_still_due` is `None`, so `TurnDriver` streams
+through `continue_timed_out_calls` as main does and `messaging/driver_fabric.py` is never
+loaded.
+
+A channel thread has no dashboard slot, so `dashboard/transient_resume.py` cannot
+resume it. Instead the turn re-sends its own prompt, inside the same turn, when the
+provider throttles it or answers a 5xx before any output. The driver does this only
+when its builder passes `still_due`, and `dispatch_recovery.turn_still_due`, the one
+builder ChannelTurns, the Slack transport and Telegram call, returns `None` while the
+runtime fabric is off (`edition_locks.runtime_fabric_on`): off, nothing is re-sent, as
+on main. The wait asks on the event loop at least once a second, so its `/new` check
+reads a copy of the session map's rows, never the lock a worker thread's
+`batched_save` holds through its disk write.
+The re-send is for a person's message only:
+ChannelTurns passes `dispatch_recovery.turn_still_due` for an inbound message and not
+for a monitor wake, and the Slack transport and Telegram pass it. A throttled wake ends
+as it did before the re-send existed, because a wake's own checks
+(`MonitorCompletionHook.authorize()`, run once at its first send) are not asked again.
+The nudge channel fire does not opt in, nor do cron, heartbeat and
+`stream_and_collect`, which run their own retry. On the Slack transport, Telegram and every ChannelTurns
+channel without `still_admitted`, an operator's change to who may use the channel
+(channels governance, the Slack owner and shared lists, Telegram `allowed_user_ids`)
+applies from the next message, and a message already admitted finishes, re-sends
+included. A channel that supplies `still_admitted` (iMessage's roster) asks it before
+every send of the turn, re-sends included, as it does on the base.
+
+- **Which errors.** `backend_errors.acp_error_resume_cause` decides, the same
+  predicate `transient_resume.ended_on_transient` reads, and answers `throttle` or
+  `server_error`. A usage limit, a dropped connection, a sign-out or any non-transient
+  error is raised as it came. A content refusal is a stop reason, not an error, so it
+  never reaches the predicate. A session that another engine process holds
+  (`held_elsewhere`,
+  [error-handling](../common/error-handling.md#a-session-another-program-holds)) is
+  re-sent too.
+- **Before output only.** After anything the person saw (a text chunk, a thought, a
+  tool call, a permission request or a folded steer: the provider events behind
+  `dispatch._EMITTED_KINDS`, plus a thought), nothing is re-sent.
+- **One copy of the prompt.** KAS stores the prompt's row before the model request,
+  so a failed prompt stays in its history for both causes. Before each re-send the
+  driver calls `provider.discard_unanswered_prompt()`, the rewind the dashboard's
+  throttle retry uses (`recovery._discard_unanswered_attempt`). The dashboard does
+  not rewind before a 5xx re-send, but this path does. When the rewind answers
+  anything but True, or raises, the error is raised as it came, with no re-send. Only
+  KAS through the session provider can rewind. On a dedicated `AcpClient` or another
+  harness there is no re-send; the throttle still teaches the learned cap first, as
+  each sibling caller's throttle does (`driver_fabric.drop_failed_prompt`). A prompt
+  refused because another process holds the session was never stored, so nothing is
+  rewound before it goes again.
+- **A guest's own words stay text.** Every send, the re-sent ones included, goes through
+  `prompt_segments.text_only_except` with the driver's `staged_paths`.
+- **Waits and count.** It waits `throttle_retry_delay(n)` for a throttle and
+  `transient_retry_delay(n)` for the others, the curves `stream_and_collect` uses, in slices
+  of at most 1 s (`driver_fabric.wait_while_due`) that read the due rule between
+  them, so a Stop, a `/new` or a shutdown ends the wait within a second. It
+  re-sends at most `TRANSIENT_RETRIES` times and then raises the last error, so each
+  channel's failure path and text are unchanged. Each throttle short of that budget goes
+  to `learned_throttle_cap.teach_from_throttle` once, as each dashboard retry does. A
+  channel turn started by a person holds a `PRIORITY_PERSON` budget slot under its
+  session key, so the teach lands on `note_person_throttle`; a background turn's lands
+  on the shared cap. The turn keeps its admission and agent-budget place and takes no
+  second one.
+- **The due rule.** A re-send passes every check the first send passed, at the same
+  baselines. `dispatch_recovery.turn_still_due` first asks the builder's own closing
+  gate without the turn ceiling (ChannelTurns: `still_admitted` and
+  `sessions.begin_turn`; the Slack transport and
+  Telegram: `sessions.begin_turn`, the shutdown and update-pause check), which raises
+  as it would have at the first send and ends the turn through the same handler. Then
+  it applies the compaction replay's "stopped or superseded" rule: it compares the Stop
+  count and the conversation generation with their values at the claim. The rule is asked after the wait, before a prompt is opened, and again
+  under the write lock (`_resend_gate`, with the caller's `prompt_gate` first), with no
+  await before the prompt is written. The first send carries the caller's
+  `prompt_gate` as before. A Stop does not cancel a turn waiting here, because no
+  prompt is active then, so a Stop or a `/new` ends the turn the way a Stop ends a live
+  one: a `cancelled` completion and nothing more. `crew_pause` is not read.
+- **No stacking.** A transient-compaction replay (`_TransientCompactionRetryGuard`)
+  builds its driver without `still_due`. One message is therefore sent at most
+  `1 + TRANSIENT_RETRIES + _COMPACTION_FAILED_RETRIES` times (6), as
+  `test/test_channel_turn_resend.py` pins.
+- **Limits.** The legacy native Slack handler is untouched. The Slack transport and
+  Telegram hold no `still_admitted`, so neither send asks it. A Slack thread has no
+  `/new` (a new session is a new thread). A Slack `!stop` during the wait answers
+  "Nothing running." because no prompt is active, though it ends the turn. A gateway
+  restart during the wait loses the turn, as a restart mid-turn does today.
 
 ## Channel turn ceiling (`turn_ceiling.py`)
 

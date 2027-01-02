@@ -128,6 +128,15 @@ def _forget_chat_list_event_books():
             module._SERVED.clear()
             module._SOON.clear()
             module._STARTED.clear()
+        # The lines the Runtime Fabric queues for a long list's edits, by state.
+        edits = _if_loaded("kiro_crew.dashboard.chat_list_edits_fabric")
+        if edits is not None:
+            edits._EDITS.clear()
+            edits._LINES.clear()
+        # The values the config memo keeps, one of which the usable agents are made of.
+        memo = _if_loaded("kiro_crew.config.load_memo")
+        if memo is not None:
+            memo._memo.clear()
         # The live turn stream's records (crew_api_chat_stream), keyed by state too.
         stream = _if_loaded("kiro_crew.dashboard.crew_api_chat_stream")
         if stream is not None:

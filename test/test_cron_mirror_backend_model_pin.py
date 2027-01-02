@@ -55,6 +55,8 @@ async def _client_path_provider(backend: str, pin: str, work_dir: Path, set_opti
     client._model = pin
     client.set_config_option = set_option  # type: ignore[method-assign]
     await client._apply_startup_model()
+    # No child is started here; the run asks whether its engine still lives.
+    provider.is_process_alive = lambda: True  # type: ignore[method-assign]
     return provider
 
 

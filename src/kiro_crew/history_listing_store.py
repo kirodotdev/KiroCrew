@@ -39,6 +39,7 @@ from typing import NamedTuple
 
 from kiro_crew import __version__
 from kiro_crew.atomic_write import atomic_write
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.history_files import CacheIdentity
 from kiro_crew.jsonl_util import open_regular_nofollow
 from kiro_crew.owner_only_files import mkdirs_owner_only
@@ -85,6 +86,15 @@ def _row_rules() -> str:
 #: Read once, at import: an update replaces the modules on disk under a running gateway,
 #: whose last save still holds rows its own, older code built.
 _ROW_RULES = _row_rules()
+
+
+def _rules() -> str:
+    """:data:`_ROW_RULES`, named apart with the runtime fabric on: it says who opened a chat
+    another way, so a row built under the other answer is not used."""
+    if runtime_fabric_on():
+        return f"{_ROW_RULES}:runtime_fabric"
+    return _ROW_RULES
+
 
 #: Serializes the writers in this process: a save takes its rows and replaces the file
 #: under it, so a delete either is in those rows or cuts its line out after them.
@@ -160,7 +170,7 @@ def load(sessions_dir: Path) -> dict[str, SavedHead]:
         return {}
     try:
         header = json.loads(lines[0])
-        if header != {"v": _FORMAT, "rules": _ROW_RULES, "n": len(lines) - 2}:
+        if header != {"v": _FORMAT, "rules": _rules(), "n": len(lines) - 2}:
             return {}
         owner = owner_creator()
         return dict(_parse_entry(line, owner) for line in lines[1:-1] if line.strip())
@@ -186,7 +196,7 @@ def save(sessions_dir: Path, rows: Callable[[], Iterable[tuple[str, SavedHead]] 
             with os.scandir(sessions_dir) as found:
                 present = {entry.name for entry in found}
             lines = [_entry_line(stem, head) for stem, head in taken if f"{stem}.jsonl" in present]
-            header = {"v": _FORMAT, "rules": _ROW_RULES, "n": len(lines)}
+            header = {"v": _FORMAT, "rules": _rules(), "n": len(lines)}
             payload = b"\n".join([json.dumps(header).encode("ascii"), *lines, b""])
             if len(payload) > MAX_FILE_BYTES:
                 path.unlink(missing_ok=True)

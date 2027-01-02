@@ -29,6 +29,7 @@ from collections.abc import Sequence
 
 from kiro_crew.acp.transport_errors import AcpError
 from kiro_crew.credential_errors import KIRO_PROFILE_GONE_TEXT, KIRO_REFUSED_TEXT
+from kiro_crew.edition_locks import runtime_fabric_on
 
 #: How long a token drawn after a refusal is not renewed again when it is refused too:
 #: long enough for the retried turn's engine to start and ask. Holds for a renewal Crew
@@ -120,6 +121,10 @@ async def _checked(runtime: object, err: AcpError) -> AcpError | None:
         retry = current != served
         if retry:
             note_renewed(current)
+            if runtime_fabric_on():
+                from kiro_crew.acp.kas_refused_engines_fabric import close_to_new_chats
+
+                close_to_new_chats(runtime, served)
     refused = _refused(err, KIRO_REFUSED_TEXT)
     refused.credential_reload = retry
     return refused

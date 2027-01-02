@@ -203,29 +203,20 @@ def directive_event_observer(tracker: DirectiveTracker) -> Callable[[Any], Await
 
 # ── Empty-turn verdict ─────────────────────────────────────────────────────
 #
-# A turn can close with no assistant text at all: the backend answers the
-# prompt with a bare terminal (a reasoning-only generation, a model that
-# returned an empty completion), runs a tool and stops without a closing
-# reply, or ends on an ``error:``-family terminal the ACP layer synthesised.
-# ``run()`` then returns ``""`` exactly as it does for a cancelled turn, and
-# a renderer that keys only on "is the body empty" cannot tell a reply that
-# was never produced from a turn that carried its text in an earlier segment.
-# So the driver, which sees the whole stream, states the verdict ONCE and both
-# consumers read it: the renderer receives it on the ``DONE`` event
-# (``OutputEvent.notice``) and posts it in place of its bare placeholder, and
-# the dispatcher reads ``TurnDriver.empty_turn_notice`` to persist the
-# same sentence as a ``notice`` row. The two cannot disagree because neither
-# derives its own.
+# A turn can close with no assistant text at all: a bare terminal, a tool run with
+# no closing reply, or an ``error:``-family terminal the ACP layer synthesised.
+# ``run()`` then returns ``""`` exactly as it does for a cancelled turn. So the
+# driver, which sees the whole stream, states the verdict ONCE and both consumers
+# read it: the renderer on the ``DONE`` event (``OutputEvent.notice``), and the
+# dispatcher through ``TurnDriver.empty_turn_notice``, which it persists as a
+# ``notice`` row.
 #
 # The sentences live in :mod:`kiro_crew.messaging.empty_turn_copy`, shared with
-# the dashboard runner (``chat_runner``), so a user who sees a channel thread
-# mirrored into the dashboard reads one story. Each sentence tells the user
-# what to DO, and the remedy is split by whether the turn did work first: a
-# turn whose tool already ran is never told to resend, because a resend runs
-# the side effect twice. The ``error:`` label interpolated into the error
-# sentences comes from :data:`_ERROR_STOP_LABELS` -- fixed copy for a closed
-# protocol value, never the wire string, which a backend authors and which
-# would otherwise reach the channel and the transcript unredacted.
+# the dashboard runner (``chat_runner``). Each tells the user what to DO: a turn
+# whose tool already ran is never told to resend, because a resend runs the side
+# effect twice. The ``error:`` label comes from :data:`_ERROR_STOP_LABELS`, fixed
+# copy for a closed protocol value, never the wire string, which a backend authors
+# and which would otherwise reach the channel and the transcript unredacted.
 _ERROR_STOP_PREFIX = "error:"
 #: The stop reasons of a turn the backend never finished, which end with
 #: ``UNFINISHED_TURN_NOTICE``: the session handle's own turn ceiling
@@ -797,8 +788,8 @@ class TurnDriver:
         # Bound here, not at module scope: ``kiro_crew.acp`` imports this package
         # while it initialises (``acp.prompt_blocks`` reads ``messaging.raster``).
         from kiro_crew.agent_sdk.capabilities import capabilities_of
-        from kiro_crew.agent_sdk.drivers.acp_vocab import continue_timed_out_calls
         from kiro_crew.llm_helpers import retry_refused_model
+        from kiro_crew.messaging.dispatch import continue_timed_out_calls, resent
 
         accumulated = ""
         self.empty_turn_notice = ""
@@ -1183,7 +1174,8 @@ class TurnDriver:
             return stream if opened == 1 else drop_echo(stream)
 
         async for event in retry_refused_model(
-            lambda prompt: continue_timed_out_calls(open_prompt, prompt, late=self.cards),
+            lambda prompt: resent(self, prompt)
+            or continue_timed_out_calls(open_prompt, prompt, late=self.cards),
             self.provider,
             message,
             session_key=self.audit_session_key,

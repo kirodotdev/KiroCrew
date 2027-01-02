@@ -44,8 +44,9 @@ STEP_S = 180.0
 KILL_S = 60.0
 #: ``plain`` (one turn, no user config), ``stdio-env`` (scenario_env.py),
 #: ``load`` (turn one, a session load in a new engine, then the stdio-env turn),
-#: ``registry`` (registry mode, scenario_registry.py), or
-#: ``oauth`` (a remote server's sign-in, scenario_oauth.py).
+#: ``registry`` (registry mode, scenario_registry.py),
+#: ``oauth`` (a remote server's sign-in, scenario_oauth.py), or
+#: ``question`` (a remote server asks two chats at once, scenario_question.py).
 SCENARIO = os.environ.get("KAS_E2E_SCENARIO", "plain")
 
 
@@ -209,6 +210,27 @@ async def oauth_sign_in(fake) -> dict:
     return seen
 
 
+async def two_chats_asked_at_once() -> dict:
+    """Two sessions on one engine, and a turn in both at the same time."""
+    import scenario_question
+
+    from kiro_crew.acp.runtime import AcpRuntime
+
+    seen: dict = {}
+    runtime = AcpRuntime(work_dir=WORK, acp_backend="kas")
+    try:
+        await asyncio.wait_for(runtime.spawn(), timeout=STEP_S)
+        keys = [f"dashboard:{chat}" for chat in scenario_question.CHATS]
+        opening = (runtime.create_session(cwd=WORK, session_key=key) for key in keys)
+        handles = await asyncio.wait_for(asyncio.gather(*opening), timeout=STEP_S)
+        seen["servers_ready"] = await _until(lambda: all(map(scenario_question.ready, handles)))
+        turns = scenario_question.ask_at_once(handles, TURN_S)
+        seen.update(await asyncio.wait_for(turns, timeout=TURN_S + 30))
+    finally:
+        await _kill(runtime, seen)
+    return seen
+
+
 def main() -> None:
     refuse_a_real_home()
     LOGS.mkdir(parents=True, exist_ok=True)
@@ -222,6 +244,7 @@ def main() -> None:
     import registry_fake
     import scenario_env
     import scenario_oauth
+    import scenario_question
     import scenario_registry
 
     from kiro_crew.constants import BUNDLED_KAS_DIR_ENV
@@ -246,6 +269,8 @@ def main() -> None:
         registry.start(ROOT / "tls")
         scenario_registry.write_config(Path(os.environ["KIRO_HOME"]), LOGS)
         prompt, server, responder = scenario_registry.PROMPT, None, scenario_registry.responder
+    elif SCENARIO == "question":
+        asker, responder = scenario_question.AskingServer(), scenario_question.responder
     elif SCENARIO != "plain":
         raise SystemExit(f"unknown KAS_E2E_SCENARIO {SCENARIO!r}")
     service = fake_service.FakeService(
@@ -291,6 +316,9 @@ def main() -> None:
             turns = oauth_sign_in(fake)
         elif SCENARIO == "load":
             turns = two_turns_across_a_load(LOAD_FIRST, scenario_env.PROMPT, server)
+        elif SCENARIO == "question":
+            scenario_question.write_config(Path(os.environ["KIRO_HOME"]), asker.start())
+            turns = two_chats_asked_at_once()
         else:
             ready = scenario_registry.ready(registry) if SCENARIO == "registry" else None
             turns = one_turn(prompt, server, ready)
@@ -305,6 +333,8 @@ def main() -> None:
             fake.stop()
         if SCENARIO == "registry":
             registry.stop()
+        if SCENARIO == "question":
+            asker.stop()
     out["operations"] = service.operations()
     out["unknown"] = service.unknown()
     out["unexpected"] = service.unexpected()
@@ -323,6 +353,8 @@ def main() -> None:
         out.update(scenario_oauth.findings(fake, redirect, Path(os.environ["KIROCREW_HOME"])))
     if SCENARIO == "registry":
         out.update(scenario_registry.findings(registry, service.calls, LOGS))
+    if SCENARIO == "question":
+        out.update(scenario_question.findings(asker, service.calls))
     if SCENARIO in ("stdio-env", "load"):
         out.update(scenario_env.findings(value, service.calls, ROOT))
     (ROOT / "out.json").write_text(json.dumps(out, indent=1, default=str), encoding="utf-8")

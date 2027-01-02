@@ -246,7 +246,8 @@ async def card_turn_delegation_middleware(request: web.Request, handler: Any) ->
 def _stays_in_the_tree(path: str) -> bool:
     """Whether what *path* starts ends with a woken Bot's credential: a session it controls,
     which ``authorize_target`` holds to its own workers, or a sub-agent."""
-    return (_api_segments(path) or ("",))[0] in ("session-control", "spawn")
+    # "work-ledger": the runtime fabric's batch, which opens workers of the caller alone.
+    return (_api_segments(path) or ("",))[0] in ("session-control", "spawn", "work-ledger")
 
 
 def _delegation_refusal(request: web.Request, session_key: str) -> web.Response | None:

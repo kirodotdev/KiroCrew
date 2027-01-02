@@ -1419,7 +1419,8 @@ def test_only_the_kas_harness_reads_the_founding_grants():
             for name in ("founding_grants_spec", "limit_to_founders")
         )
     }
-    assert callers == {"acp/harness/kas.py"}
+    # The harness binds them for its projection body, which calls them.
+    assert callers == {"acp/harness/kas.py", "acp/harness/kas_projection.py"}
 
 
 def test_every_grant_bearing_entry_key_is_limited():

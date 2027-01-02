@@ -159,10 +159,15 @@ async def open_after_goal(request: "web.Request", state: "DashboardState") -> No
     # circular import: session_create, which the facade loads, imports this module.
     from kiro_crew.dashboard import session_control as sc
     from kiro_crew.dashboard.handlers import _shared
+    from kiro_crew.edition_locks import runtime_fabric_on
 
     try:
         held = getattr(state, "_ready_workers", None)
         if held is None or not prestarts_on():
+            return
+        if runtime_fabric_on():
+            # There a worker's session starts with its item's server selection, which a
+            # session opened before the item exists cannot carry.
             return
         scope = await _shared.member_request_scope(request)
         if not scope.verified or scope.store:
@@ -335,11 +340,24 @@ async def take(
                     return None
                 # Now it is the conductor's worker: the edge and the audit row a create
                 # writes at birth.
-                recorded = (
-                    await sc._record_spawn(caller_key, slot)
-                    if is_fresh(state, ready.key, slot)
-                    else False
-                )
+                from kiro_crew.edition_locks import runtime_fabric_on
+
+                if runtime_fabric_on():
+                    from kiro_crew import (  # noqa: PLC0415 -- on only
+                        fabric_session_create as session_create_fabric,
+                    )
+
+                    recorded = (
+                        await session_create_fabric.record_spawn(caller_key, slot)
+                        if is_fresh(state, ready.key, slot)
+                        else False
+                    )
+                else:
+                    recorded = (
+                        await sc._record_spawn(caller_key, slot)
+                        if is_fresh(state, ready.key, slot)
+                        else False
+                    )
                 if not is_fresh(state, ready.key, slot):
                     # Taken over or used while the title saved or the edge was written:
                     # never hand that over. Checked last, with no await before the reply.

@@ -286,7 +286,9 @@ async def _fire_dashboard_nudge(
         # loop's generation and wrongly stop it. The generation recorded with
         # the verdict must be the one that goes with the message the turn
         # actually runs.
-        _fired_message = loop.message
+        from kiro_crew.conductor_patrol import fire_text
+
+        _fired_message = fire_text(loop)
         _fired_sentinel = loop.stop_sentinel_path
         _fired_generation = loop.config_generation
         msg = await compose_nudge_body(_fired_message, _fired_sentinel, loop.slot_key)
@@ -476,6 +478,13 @@ async def _start_dashboard_wake_turn(
     # all sees running and stops.
     if crew_pause.holds_automatic(slot):
         return MonitorDispatchResult.BUSY
+    # With the runtime fabric on, a turn that started meanwhile (a person's send)
+    # owns the slot, as the idle check before the hop would have found: this wake
+    # has reserved nothing, so ``running`` is another turn.
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on() and slot.running:
+        return MonitorDispatchResult.BUSY
     # Show nudge as a distinct "nudge" role message in the slot history.
     # The structured meta lets the dashboard render a compact cycle chip
     # instead of echoing the whole instruction payload as a chat bubble.
@@ -506,6 +515,9 @@ async def _start_dashboard_wake_turn(
     completion_hook = self._monitor_completion_hook(loop)
     if wake_message is not None and completion_hook is None:
         return MonitorDispatchResult.UNAVAILABLE
+    if runtime_fabric_on():
+        if patrol and loop.monitor is not None:
+            loop.monitor.followup_ticks = 0  # the turn starting here pays for a refused fire
     assert self.dashboard_state is not None and slot is not None
     dashboard_state = self.dashboard_state
     turn_slot = slot

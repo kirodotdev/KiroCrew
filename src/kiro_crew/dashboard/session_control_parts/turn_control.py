@@ -29,6 +29,7 @@ from kiro_crew.dashboard.session_control_parts.target_authorization import (
     load_target_window,
 )
 from kiro_crew.dashboard.stop_retry import allow_escalation
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.sel import sel
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -808,6 +809,10 @@ async def close_target(
         if _person_message_open():
             # Typed while close_slot awaited: read again where nothing can come between.
             raise SlotCloseError(_PERSON_MESSAGE_OPEN_TEXT, code=_PERSON_MESSAGE_OPEN, status=409)
+        if runtime_fabric_on():  # an accepted worker's chat closes only between its turns
+            from kiro_crew.dashboard import worker_closes_fabric  # noqa: PLC0415 -- on only
+
+            worker_closes_fabric.last_look(slot)
 
     # A background job of the target ends with its session; the reply names how many ran
     # at the point of no return, so a conductor closing a worker learns what that cost.

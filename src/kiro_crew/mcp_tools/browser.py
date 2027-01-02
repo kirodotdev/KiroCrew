@@ -60,6 +60,7 @@ from kiro_crew.browser_harness.op_classes import reads_only as _reads_only
 from kiro_crew.browser_harness.ops import SLOW_OPS, fit_outline
 from kiro_crew.chat_attachments import _encode_destination
 from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.install_liveness import is_pooled_backend
 from kiro_crew.loopback_http import nothing_sent
 from kiro_crew.mcp_caller import heartbeat_fields
@@ -775,6 +776,9 @@ class _Uploading(DeferredTool):
         upload_copy.drop(self.token)
         return self.wait.abandon()
 
+    def watch(self) -> Any:
+        return self.wait.watch()
+
 
 def browser(name: str, args: dict[str, Any]) -> "str | DeferredTool":
     if args.get("op") != "upload":
@@ -1063,7 +1067,12 @@ def _card_wait(
     ask_id = payload.get("ask_id")
     if not isinstance(ask_id, str) or not ask_id:
         return None
-    return _CardWait(
+    cls = _CardWait
+    if runtime_fabric_on():
+        from kiro_crew.mcp_tools._ask_watch_fabric import card_wait_class  # noqa: PLC0415
+
+        cls = card_wait_class()
+    return cls(
         op=op,
         op_args=op_args,
         ask_id=ask_id,
@@ -1110,6 +1119,14 @@ class _CardWait(DeferredTool):
     def progress_phase(self) -> str:
         return self.phase
 
+    def wait_body(self) -> dict[str, Any]:
+        """The ``/wait`` body: none of its own (the watched subclass sends ``peek``)."""
+        return {}
+
+    def next_poll_at(self) -> float:
+        """When to poll again after a pending reply: at once."""
+        return mcp_core.time.monotonic()
+
     def cancel(self) -> None:
         try:
             mcp_core._post(
@@ -1133,14 +1150,14 @@ class _CardWait(DeferredTool):
             pass
         reply = mcp_core._post(
             f"/api/agent-ask/{self.ask_id}/wait",
-            {},
+            self.wait_body(),
             timeout=ASK_WAIT_SLICE_SECS + 15,
             session_key=self.session_header,
         )
         answered = reply.get("status") if isinstance(reply, dict) else None
         if answered == "pending":
             self.errors = 0
-            self.next_due = mcp_core.time.monotonic()
+            self.next_due = self.next_poll_at()
             return None
         if not answered:
             self.errors += 1

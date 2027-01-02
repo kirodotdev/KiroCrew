@@ -35,6 +35,7 @@ from kiro_crew.dashboard.slack_session_list import slack_row_stamper
 from kiro_crew.dashboard.slot_read_state import read_state_of
 from kiro_crew.dashboard.slot_row_memo import ROW_MEMO, RowMemoContext
 from kiro_crew.dashboard.state_parts.slot_directory import _is_genuine_slack_link
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.messaging.link import (
     SLACK_NAMESPACE,
     ChannelLink,
@@ -1111,6 +1112,10 @@ def _row_memo_context(state: "DashboardState") -> RowMemoContext | None:
     from kiro_crew.dashboard.chat_utils_display import display_redaction_stamp
 
     redaction = display_redaction_stamp()
+    if redaction is None and runtime_fabric_on():
+        from kiro_crew.dashboard import slot_row_memo_fabric  # noqa: PLC0415 -- on only
+
+        redaction = slot_row_memo_fabric.as_written_stamp()
     if redaction is None:
         return None
     sessions = getattr(state, "sessions", None)
@@ -1256,6 +1261,11 @@ def _build_rows(
     # Per-slot row memos for this pass; their global key parts are read here,
     # once, BEFORE any row is built (see ``slot_row_memo``).
     memo_ctx = _row_memo_context(self)
+    fabric_on = runtime_fabric_on()
+    if fabric_on:
+        from kiro_crew.dashboard import slot_row_memo_fabric  # noqa: PLC0415 -- on only
+
+        build_row = slot_row_memo_fabric.row_builder(self, memo_ctx)
     from kiro_crew.dashboard.background_tasks import bot_slot_check
 
     try:
@@ -1271,11 +1281,16 @@ def _build_rows(
                 continue
             saved_creators[s.key] = getattr(s, "_saved_created_by", "") or ""
             self._drop_orphaned_mcp_report(s)
-            d = self.serialize_slot(
-                s,
-                include_check_status=include_check_status,
-                dashboard_user=dashboard_user,
-            )
+            if fabric_on:
+                d = build_row(
+                    s, include_check_status=include_check_status, dashboard_user=dashboard_user
+                )
+            else:
+                d = self.serialize_slot(
+                    s,
+                    include_check_status=include_check_status,
+                    dashboard_user=dashboard_user,
+                )
             d.update(
                 _subagent_row_fields(
                     s, subs, running_by_slot, queued_by_slot, effective_session_key(s)
@@ -1303,6 +1318,10 @@ def _finish_rows(
     dashboard_user: bool,
 ) -> list:
     """The whole-list steps after every row is built: parents, stamps, badges."""
+    if runtime_fabric_on():
+        from kiro_crew.dashboard import start_waits_push_fabric  # noqa: PLC0415 -- on only
+
+        start_waits_push_fabric.put_on_rows(self, out)
     # The slot-key/session-key correspondence the lineage join needs, read the same
     # way ``/api/sessions/memory`` reads it for the Sessions table. Handed over
     # UNCALLED: resolving it is pure dict work over the live registry, but it belongs
@@ -1415,6 +1434,13 @@ def _attach_crew_work(self: DashboardState, rows: list[dict]) -> None:
 def serialize_slot_views(
     self: DashboardState, *, owner: bool, user: bool = True
 ) -> tuple[list[dict], list[dict], list[dict] | None]:
+    """One serialization pass, three audience views of the slot list (:func:`slot_views`)."""
+    return slot_views(self, owner=owner, user=user)
+
+
+def slot_views(
+    self: DashboardState, *, owner: bool, user: bool = True, bare: list[dict] | None = None
+) -> tuple[list[dict], list[dict], list[dict] | None]:
     """One serialization pass, three audience views of the slot list.
 
     Returns ``(bare, dashboard_user, owner)``; ``owner`` is ``None`` when
@@ -1441,7 +1467,8 @@ def serialize_slot_views(
     A payload whose key has no live slot (a patched ``serialize_slots`` in
     tests, or a slot closed between the two loops) is carried over unchanged.
     """
-    bare = self.serialize_slots()
+    # *bare* is this list already built in slices (``fabric_slots_push._sliced_rows``).
+    bare = self.serialize_slots() if bare is None else bare
     from kiro_crew.dashboard.crew_api_app_chat_labels import stamped
     from kiro_crew.dashboard.run_yourself_fence import with_handed_commands
     from kiro_crew.slack.code_channels.dashboard_view import (

@@ -93,7 +93,7 @@ if "_PART_MODULES" in globals():
         _importlib.reload(_sys.modules[_reloaded])
     del _reloaded
 
-from kiro_crew.apps.backend_runtime.launch import _LaunchGate  # noqa: E402
+from kiro_crew.apps.backend_runtime.launch import _LaunchGate, _scope_argv  # noqa: E402
 from kiro_crew.apps.backend_runtime.pidfile import (  # noqa: E402
     _read_pidfile,
     _record_app_pid,
@@ -1389,7 +1389,7 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
                 "them. Set require_policy_signature in the admission policy: a signed "
                 "document is the control that still holds when confinement does not."
             )
-    sandboxed_cmd = cgroup_scope_argv(sandboxed_cmd)  # cgroup DoS ceiling
+    sandboxed_cmd = _scope_argv(cgroup_scope_argv, sandboxed_cmd)  # cgroup DoS ceiling
 
     if not _begin_launch():
         logger.info("App %s backend not launched: its start was withdrawn", app_name)

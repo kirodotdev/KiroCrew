@@ -174,6 +174,16 @@ def _start_after_tabs(state: DashboardState) -> None:
     state._background_tasks.add(_crew_task)
     _crew_task.add_done_callback(state._background_tasks.discard)
 
+    # Dispatched workers the stop cut short go on by themselves (worker_recovery).
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        from kiro_crew.dashboard.worker_recovery import resume_after_start
+
+        _recover_task = asyncio.create_task(resume_after_start(state))
+        state._background_tasks.add(_recover_task)
+        _recover_task.add_done_callback(state._background_tasks.discard)
+
     # A crewmate the start's Bot pass moved tells its user once, in its own
     # thread; a thread not open yet is offered it at its next turn end. Then the
     # worker reports a busy, stopped or paused Bot had not been given before the
@@ -197,6 +207,11 @@ def _start_after_tabs(state: DashboardState) -> None:
     # app backends. The task waits for that window; the start does not.
     async def _probe_mcp_servers() -> None:
         await cautious_boot.pause_before("MCP server probe")
+        if runtime_fabric_on():
+            from kiro_crew.dashboard.cautious_boot_fabric import person_goes_first
+
+            await person_goes_first(state, handlers._bg_mcp_probe)
+            return
         await handlers._bg_mcp_probe(state)
 
     probe_task = asyncio.create_task(_probe_mcp_servers())

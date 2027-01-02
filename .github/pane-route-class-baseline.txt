@@ -327,6 +327,7 @@ PATCH /v1/crew/owner/grants/{grant_id}
 PATCH /v1/crew/owner/settings
 PATCH /v1/crew/schedules/{schedule_id}
 POST /api/agent-ask/open
+POST /api/agent-ask/watch
 POST /api/agent-ask/{ask_id}/wait
 POST /api/agent-ask/{ask_id}/withdraw
 POST /api/agent-decision/open
@@ -609,6 +610,8 @@ POST /api/update/revalidate
 POST /api/webhook-connections
 POST /api/webhook-connections/remove
 POST /api/webhook-connections/rotate
+POST /api/work-ledger/dispatch
+POST /api/work-ledger/grant-mcp
 POST /api/work-ledger/rebuild
 POST /api/work-ledger/record
 POST /api/work-ledger/report

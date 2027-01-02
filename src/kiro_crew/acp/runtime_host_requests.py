@@ -52,6 +52,7 @@ from kiro_crew.acp.types import (
     rejection_reason_meta,
 )
 from kiro_crew.deny_notice import DENY_CAUSE_UNROUTABLE, host_reject_reason
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.metrics.events import CHILD_PERMISSION_DENIED, emit_counter
 
 if TYPE_CHECKING:
@@ -477,6 +478,12 @@ def mcp_sign_in_holds(self: AcpRuntime, session_id: str, server_name: str) -> bo
     Its slot is held, or the engine's mid-session sign-in whose link this session
     was shown has not ended yet (``kas_mcp_lazy_sign_in.flow_open``).
     """
+    if runtime_fabric_on():
+        # A sign-in waiting its turn on a shared engine counts too.
+        from kiro_crew.acp import kas_mcp_sign_in_line_fabric
+
+        if kas_mcp_sign_in_line_fabric.in_line(self, session_id, server_name):
+            return True
     return self._mcp_sign_in == (session_id, server_name) or _lazy_sign_in.flow_open(
         self, session_id, server_name
     )
@@ -503,6 +510,14 @@ def begin_mcp_sign_in(self: AcpRuntime, session_id: str, server_name: str) -> bo
     """
     if not self._harness.opens_external_urls or self._dead:
         return False
+    if runtime_fabric_on():
+        # Chats share the engine, so a sign-in that finds the slot taken waits in line and
+        # starts when it is free: that is True here.
+        from kiro_crew.acp import kas_mcp_sign_in_line_fabric as line
+
+        taken = self._mcp_sign_in is not None or bool(self._mcp_reattempts)
+        if taken or line.consent_open(self, session_id, server_name):
+            return line.wait_in_line(self, session_id, server_name)
     if self._mcp_sign_in is not None or session_id not in self._session_queues:
         return False
     if self._mcp_reattempts:
@@ -576,6 +591,10 @@ async def _run_mcp_sign_in(self: AcpRuntime, session_id: str, server_name: str) 
             hook(server_name)
         except Exception:  # noqa: BLE001 -- a display hook never breaks the runtime
             logger.warning("MCP sign-in ended hook failed", exc_info=True)
+    if runtime_fabric_on():
+        from kiro_crew.acp import kas_mcp_sign_in_line_fabric
+
+        kas_mcp_sign_in_line_fabric.slot_freed(self, entry, signed_in=not ended_unconnected)
 
 
 def set_mcp_sign_in_ended_hook(
@@ -662,6 +681,10 @@ async def _run_mcp_reattempt(self: AcpRuntime, session_id: str, server_name: str
                     offer()
                 except Exception:  # noqa: BLE001 -- one session's offer never costs another's
                     logger.warning("MCP sign-in offer failed", exc_info=True)
+    if runtime_fabric_on():
+        from kiro_crew.acp import kas_mcp_sign_in_line_fabric
+
+        kas_mcp_sign_in_line_fabric.slot_freed(self)
 
 
 async def _banner_gate_refuses(server_name: str, url: str) -> bool:

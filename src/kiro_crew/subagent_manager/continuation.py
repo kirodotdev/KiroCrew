@@ -707,6 +707,7 @@ class ContinuationCoordinator(ManagerComponent):
         approval_mode: str | None = None,
         silent: bool = False,
         _settings_from: str = "",
+        _before_accept: Any = None,
         _live_place: "list[str] | None" = None,
     ) -> SubagentInfo | None:
         """:meth:`continue_conversation_impl` for event-loop callers: the same
@@ -798,6 +799,8 @@ class ContinuationCoordinator(ManagerComponent):
                     f"conversation_busy: run {leaked}'s process was not confirmed "
                     "stopped and may still hold this conversation — retry shortly"
                 )
+        if not busy_error and _before_accept is not None:  # asked last: nothing else holds it
+            busy_error = await _before_accept() or ""
         if busy_error:
             return SubagentInfo(
                 id=self._manager._mint_agent_id(),

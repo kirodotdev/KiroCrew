@@ -292,9 +292,18 @@ class ProjectionRegistry:
                 stepped = defn.apply(states[i], event)
                 mine[i] = stepped is not states[i]
                 states[i] = stepped
-        for defn, state, moved in zip(defns, states, mine):
-            if moved:
-                defn.view(state)
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        if runtime_fabric_on():
+            from kiro_crew.projection import checked_view_fabric  # noqa: PLC0415 -- on only
+
+            checked_view_fabric.check(
+                (defn, state) for defn, state, moved in zip(defns, states, mine) if moved
+            )
+        else:
+            for defn, state, moved in zip(defns, states, mine):
+                if moved:
+                    defn.view(state)
         self._install_tail(store, defns, seeds, started, states, marks)
 
     def _install_tail(

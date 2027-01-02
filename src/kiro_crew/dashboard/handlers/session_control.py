@@ -45,7 +45,8 @@ from kiro_crew.metrics.session_control_calls import (
 from kiro_crew.sel import sel
 from kiro_crew.start_lane import starting
 from kiro_crew.tracing import workers as trace_workers
-from kiro_crew.validation import MAX_BROADCAST_TARGETS, MAX_SHORT_STRING
+from kiro_crew.validation import MAX_SHORT_STRING
+from kiro_crew.validation_parts.input_bounds import max_broadcast_targets
 
 logger = logging.getLogger(__name__)
 
@@ -507,6 +508,7 @@ async def _create(request: web.Request, yolo: yolo_lineage.Ask | None) -> web.Re
                 "backend is taken only for a session on this gateway, not with crew",
                 code="backend_with_crew",
             )
+        outside = session_control_replay.before_create(state, _read_session_key(request), body)
         # A `crew` create, or (Wave 5) a work item with no crew, placed on one by
         # the hub; decided once with the replay record (`routed_to_crew`).
         if await session_control_replay.routed_to_crew("create", body):
@@ -572,18 +574,18 @@ async def _create(request: web.Request, yolo: yolo_lineage.Ask | None) -> web.Re
             # Typed by `create_session`, which refuses a non-number (a bool
             # included) with `invalid_field_type`.
             "autocompact_pct": body.get("autocompact_pct"),
-            # The fence verdict this request's admission already settled, for the
-            # same reason every other route forwards it as
-            # `precomputed_ownership_fenced`: `create_session` consults it after
-            # many suspensions, and the inline predicate re-derives member status
-            # from the mutable config record. Here it decides whether the child
-            # may be bound to a member's private store.
+            # The fence verdict this request's admission already settled, for the same reason every
+            # other route forwards it as `precomputed_ownership_fenced`: `create_session` consults
+            # it after many suspensions, and the inline predicate re-derives member status from the
+            # mutable config record. Here it decides whether the child may be bound to a member's
+            # private store.
             "caller_fenced": _carried_fence(request),
             "backend": backend,
             # Typed and checked against the child's scope by `create_session`.
             "trigger_skills": body.get("skills"),
             "context_withheld": context_withheld,
         }
+        asked.update(session_control_replay.create_asks(body))
         # A conductor that recorded its goal may hold a ready worker: a create that
         # asks for exactly that session takes it, and any other create closes it.
         result = (
@@ -606,6 +608,8 @@ async def _create(request: web.Request, yolo: yolo_lineage.Ask | None) -> web.Re
             )
     except sc.SessionControlError as exc:
         return _refusal(exc)
+    finally:
+        session_control_replay.create_ended(request, state, locals().get("result"))
     if not dry_run and isinstance(result, dict):
         # Here, not inside the create: a ready worker is handed over without one.
         yolo_lineage.note_created(
@@ -633,6 +637,7 @@ async def _create(request: web.Request, yolo: yolo_lineage.Ask | None) -> web.Re
         result = await conductor_patrol.patrol_after_dispatch(
             request, state, _read_session_key(request), result, source="session-create"
         )
+        result = await session_control_replay.noted(request, state, body, result, outside, backend)
         await _add_worker_capabilities(request, state, result)
         _write_crew_dispatch_notice(state, _read_session_key(request), result)
     return web.json_response(result)
@@ -1194,7 +1199,7 @@ async def _send(request: web.Request) -> web.Response:
             if reopened
             else {}
         )
-        result = await sc.send_to_target(
+        result = await session_control_replay.delivery(body)(
             state,
             caller_session_key=_read_session_key(request),
             target=target,
@@ -1203,6 +1208,7 @@ async def _send(request: web.Request) -> web.Response:
             caller_fenced=_carried_fence(request),
             sender_clean=_carried_clean(request),
         )
+        handback = session_control_replay.answered(result, handback)
     except sc.SessionControlError as exc:
         return _refusal(exc)
     if (
@@ -1283,21 +1289,19 @@ async def _broadcast(request: web.Request) -> web.Response:
                 raise sc.SessionControlError(
                     "targets must be an array of strings", code="invalid_field_type"
                 )
-            # BOUNDED HERE, at the point of retention, before anything resolves.
-            # The MCP schema's `maxItems` is not this boundary: an in-sandbox agent
-            # shell reaches this route directly with a body of its own, so a bound
-            # that exists only in the client is no bound at all.
+            # BOUNDED HERE, at the point of retention, before anything resolves. The MCP schema's
+            # `maxItems` is not this boundary: an in-sandbox agent shell reaches this route directly
+            # with a body of its own, so a bound that exists only in the client is no bound at all.
             #
-            # The count first. `broadcast_to_targets` refuses an oversized audience
-            # too, but reaching that refusal means resolving every name on the way,
-            # and each resolution copies the authorized-slot set and walks it twice
-            # (`_resolve_slot`) with nothing awaited in between. A list of a million
-            # short strings is therefore millions of synchronous passes that occupy
-            # the event loop first and are refused second. Refusing the length here
-            # makes the cost of an oversized list one integer comparison.
-            if len(targets) > MAX_BROADCAST_TARGETS:
+            # The count first. `broadcast_to_targets` refuses an oversized audience too, but
+            # reaching that refusal means resolving every name on the way, and each resolution
+            # copies the authorized-slot set and walks it twice (`_resolve_slot`) with nothing
+            # awaited in between. A list of a million short strings is therefore millions of
+            # synchronous passes that occupy the event loop first and are refused second. Refusing
+            # the length here makes the cost of an oversized list one integer comparison.
+            if len(targets) > (limit := max_broadcast_targets()):
                 raise sc.SessionControlError(
-                    f"a broadcast reaches at most {MAX_BROADCAST_TARGETS} sessions "
+                    f"a broadcast reaches at most {limit} sessions "
                     f"and this one names {len(targets)}; send to a named subset "
                     "instead",
                     code="too_many_targets",

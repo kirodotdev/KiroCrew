@@ -32,6 +32,7 @@ from kiro_crew.dashboard.session_directive_apply import TERMINAL_DIRECTIVES
 from kiro_crew.dashboard.slack_reconnect_wait import wait_for_slack_reconnect
 from kiro_crew.dashboard.state import row_mid
 from kiro_crew.dashboard.steer_wire_origin import person_pending_steers
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.hook_output import keep_post_tool_input
 from kiro_crew.hooks import hook_tool_input
 from kiro_crew.memory_stores import UnknownMemoryStore
@@ -329,6 +330,11 @@ def _note_turn_tool_rows(turn: _ChatTurn) -> None:
     notes = getattr(turn.slot, "_tool_row_sessions", None)
     if not tag or not isinstance(notes, dict):
         return
+    if runtime_fabric_on():
+        from kiro_crew.dashboard import tool_rows_fabric  # noqa: PLC0415 -- on only
+
+        if tool_rows_fabric.note(turn, tag, notes):
+            return
     kept: dict[str, str] = {}
     for m in turn.slot.messages:
         mid = row_mid(m) if m.get("role") == "tool" else None
@@ -355,9 +361,13 @@ def _rows_of_other_sessions(turn: _ChatTurn, tcid: str) -> frozenset[str]:
     notes = getattr(turn.slot, "_tool_row_sessions", None)
     if not tag or not notes:
         return frozenset()
+    if runtime_fabric_on():
+        from kiro_crew.dashboard import tool_rows_fabric  # noqa: PLC0415 -- on only
     holders = [
         row_mid(m)
-        for m in turn.slot.messages
+        for m in (
+            tool_rows_fabric.rows_of_call(turn, tcid) if runtime_fabric_on() else turn.slot.messages
+        )
         if m.get("role") == "tool" and m.get("meta", {}).get("tool_call_id") == tcid
     ]
     if all(mid is None or notes.get(mid) != tag for mid in holders):

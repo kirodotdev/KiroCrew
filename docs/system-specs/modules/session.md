@@ -473,7 +473,10 @@ state are composed behind that facade:
   identity retirement, stop, drain, and close ordering, composed from the
   `session_lifecycle_parts/` owners below
 - `session_cleanup.py` — cleanup-task state, watchdog hooks, idle/RSS/stuck-turn
-  policy, and process/filesystem sweeps
+  policy, and process/filesystem sweeps; `SessionCleanup` binds members by name from
+  `session_cleanup_sweeps.py` (the leftover sweeps), `session_cleanup_reconcile.py`
+  (what a tick records about the runtimes it reconciles and reaps) and
+  `session_cleanup_idle.py` (the idle sweep's policy)
 - `session_idle_clock.py` — `last_activity`, the bounded clock the idle scan
   and its post-probe recheck read (see *Idle cleanup*); `session_cleanup.py`
   imports it as `_last_activity`. Also `SweepTally`, the sweep's one summary
@@ -1400,7 +1403,7 @@ judges) replaces this recycle only when the provider swaps conversations in plac
 that cannot swap in place recycles here as before.
 
 A dashboard turn refused as `context_overflow` on claude is made smaller and goes
-on (`acp_recovery._overflow_recovered`). First the images are taken out of the
+on (`overflow._overflow_recovered`). First the images are taken out of the
 native transcript in place (`claude_image_strip`), which keeps every word: the
 session is reset, the file rewritten, and the replay resumes it. With no image to
 take out, `/compact` runs in the live session. The automatic replay tries
@@ -1597,7 +1600,10 @@ until the gateway restarts. Measured on an operator host: 11 agent runtimes
 holding 6.0 GB, six of them 14.5 h old and five of those over the 500 MiB
 ceiling, against 4 live slots. The sweep asks the question off the reuse path,
 under `_bg_runtime_lock`, and retires only a runtime with NO active or
-initializing session.
+initializing session. A KAS runtime is also retired once it has held no session
+for `BG_EMPTY_RETIRE_SECS` (120), counted from the first sweep that found it
+empty (`session_background_fabric.empty_long_enough`) since `get_bg_session` last chose it: an empty engine still holds about 224 MB, and one
+that served many sessions keeps the heap they grew.
 
 It PARKS rather than kills, through `_detach_bg_runtime_locked(..., park_only=True)`,
 and that flag exists for one reason: `get_bg_session()` pins the runtime under
@@ -1775,6 +1781,26 @@ to the conversation the next workflow reuse ends.
   later tick. Only a process running the session cleanup loop sweeps, so a standalone
   `kirocrew run` that ends before its entries are due leaves them for the next process that
   runs the loop, such as the gateway.
+- **With the runtime fabric on**, `terminate_session` and `delete_session_record` end a KAS
+  session through `kas_session_end_fabric.end`. The engine's delete lists the sessions of
+  the folder, to look for sub-agents' sessions below the one it deletes, and keeps the list
+  as `<bucket>/.index/index.json`; while that file exists, every engine of the Kiro home
+  reads and writes the whole of it at each session start and change. So the session is
+  closed instead, and once the engine has let it go (its lease file is gone, or another
+  program's) `delete_unheld` removes the record, off the event loop and one at a time. The
+  entry is written before the close, due 60 s later, and dropped with the record. The
+  engine's delete is sent, without a close, for a record that is not found, for one that
+  may have sessions below it (`workflows/` in its bucket, the `kas_subagents` preview on,
+  or that preview's helper among the agents its own `session.json` names), and in a folder
+  that has the list already: the session's row there holds the first words of the chat, and
+  only the engine takes it out. It is also sent after a close the engine refuses. The
+  caller waits its usual bound at most, and only for the engine: not for another program
+  that has the record or a file of it open. The ending goes on without it until the engine
+  has let the session go, however late, or is gone; another program it waits for 5 s. Two
+  endings of one session on one engine are one. What an exit cuts off and what another program keeps
+  open the sweep deletes. There a record that is held waits for a later tick, behind the
+  due ones not tried yet, and is never sent to the engine, and a lease nobody has touched
+  for an hour holds nothing.
 - **Starting the loop.** `SessionManager.start_pool` always starts the cleanup loop, so a
   gateway that never allocates still runs the boot sandbox reclaim, the periodic sweeps and
   this hook. `get_or_create`, and `open_task_session` when it sets a delay, start it again; the start is
@@ -3241,7 +3267,12 @@ the account the newest caller read.
   `retire_turn_permit`, in the same lock hold as the pop: it records a named
   holder, clears `turn_owner` and wakes the parked claimants only then. A locked permit with no named
   holder was just handed to a claimant that has not run yet; that claimant
-  gives it back itself, so the helper leaves it alone. A recorded holder stays
+  gives it back itself, so the helper leaves it alone. The helper also ends the
+  holder's agent-budget count (`claims.end_turn_claim`), but only a count that
+  task took: `claims._TAKEN` records each count against the task that took it
+  (`_budget_claim`, `try_acquire`), and the permit holder's record drops when its
+  lease is released, so a compaction or recycle holder, which took none, ends no
+  other task's count. A recorded holder stays
   recorded across later teardowns of the key (none of them clears
   `orphaned_holders`) until its owed release is absorbed or the same task
   adopts the successor's permit (`adopt_turn`). Every holder that releases
@@ -3321,6 +3352,15 @@ the account the newest caller read.
   (`dashboard:{slot_key}`) idle-expire like any other session. A Bot's worker
   session is one of them: its process is released, its conversation resumes on
   the next send, and `session_status` reports it as `process: released`.
+  A session whose turn was admitted but has not yet taken it is not idle: the
+  sweep asks the owner's `turn_waiting(key)` seam (`session_idle_clock.turn_waiting`)
+  in its scan and again before it acts, and skips a key it names. The dashboard
+  (`session_events._turn_waiting`) names a key while its tab's
+  `_active_turn_session_key` equals it: `_turn_admit` sets that marker before its
+  first await and `_turn_release_session` clears it in the turn's `finally`, so
+  once the turn ends by any path the session is judged as before, at the same
+  limit. `test_session_idle_busy_guard.py::TestIdleSweepKeepsATurnWaitingToStart`
+  pins it.
   After a reset on the idle clock (not an orphan reap) the sweep calls the
   owner's `on_idle_expired(key)` seam. The dashboard
   (`session_events._on_idle_expired`) logs the expiry at ERROR and appends the
@@ -3356,6 +3396,78 @@ the account the newest caller read.
   then one window of that shorter timeout. A person's next turn clears the
   stamp. The sweep reads the value at every pass; with `session.timeout_secs`
   at 0 the sweep does not run, so it has no effect.
+  **Hibernation** ends a resumable session's resident copy before that timeout.
+  `session_idle_clock.hibernate_limit` caps the limit the sweep applies to a session
+  served by KAS (positive identity):
+
+  | Session | On a process of its own | On a shared process |
+  |---|---|---|
+  | A person's (last turn not automated), or an app's own (`owning_app`) | 3600 s (`PERSON_HIBERNATE_AFTER_SECS`) | 3600 s |
+  | Any other whose last turn was automated (a worker, a wake) | 60 s (`AUTOMATED_HIBERNATE_AFTER_SECS`) | 1800 s (`SHARED_HIBERNATE_AFTER_SECS`) |
+  | A sub-agent kept for `spawn_continue`, whose runs declare no trigger | 300 s (`HIBERNATE_AFTER_SECS`) | 1800 s |
+
+  3600 s is the default `session.timeout_secs`, so with that default a person's chat
+  ends when it does with the fabric off and never hibernates; a longer timeout still
+  lets one with Crew's servers only leave its process after an hour, and defers only
+  the expiry. A session no
+  later start can resume keeps `session.timeout_secs` (`session_hibernate.resumable`,
+  the `resumable` fact of `fabric_session_verdict`): an incognito or temporary one,
+  and any stateless key (`session_parts/policy.py`: a side chat, a reply thread, a
+  cron, task or workflow run, a sub-agent) unless it is continuable. Its next start
+  skips `session/load`, so ending it early would lose what it was told. A
+  background session leaves a shared process later than one of its own because there
+  it holds a few MB, while leaving costs a `session/close` on the busy node
+  thread and coming back a `session/load` through the start queues. The 60 s is not
+  0: the clock counts backend frames only up to one window past the last turn, so
+  at 0 a session whose engine still works after the turn would be closed mid-work.
+  A session that holds live work never hibernates (`session_hibernate.limit_for`,
+  `keeps_resident`): one whose harness launched background work (any age; the
+  hold bounds only the ordinary expiry) or whose slot has an active monitor loop
+  keeps the ordinary timeout and hold, and a probe that cannot answer keeps it
+  too. So does one that carries an MCP server other than Kiro Crew's own
+  (`session_hibernate.holds_tool_state`, read from the session's own MCP report, in
+  memory): such a server may keep state in its process or per connection, which the end
+  loses and `session/load` does not bring back. So a worker with Crew's servers only
+  leaves early and one given a server of the person's does not. So does a session bound to a remote workspace
+  (`session_hibernate.workspace_hold`): its runtime holds the guest worker, relay
+  and Git proxy, and ending the runtime stops them and every command the worker
+  still runs. Bound means its runtime works in a remote workspace now
+  (`session_environment.remote_workspace_for`) or its durable choice names a
+  profile (`session_runs_remotely`); it keeps the ordinary timeout, as every chat
+  does with the fabric off. The choice is read only for a session whose bound
+  marker remains (`SessionEnvironmentChoices.may_be_bound`, one stat; every row
+  is written after its marker), so the sweep reads no choices store for a chat never
+  bound. The two facts that can read a file, `resumable` and `workspace_hold`, are asked
+  off the event loop after the scan let the registry lock go
+  (`session_hibernate.held_on_disk`), only of the candidates hibernation alone would end. A session whose marker remains counts as
+  bound when the store cannot be read; a never-bound session is local either way.
+  The scan asks these holds only of a session idle past its hibernation limit
+  (`limit_for` with the scan's `now`): one that is not is not idle past the
+  ordinary timeout either, so the answer is the same. A turn, an open approval
+  included, holds the semaphore, which the sweep skips before it asks. The act
+  is the ordinary `reset`: on a shared process the session is
+  evicted with `session/close` and its lease returned (the process dies with its
+  last holder; an unconfirmed close closes the process to joins instead of
+  freeing room), on a process of its own the process ends. The session map
+  still names the session id, so the next message resumes it with `session/load`
+  and nothing is shown. That message's prompt tells the model once that its tool
+  processes were stopped and started again (`session_hibernate.return_note`), unless the
+  ordinary timeout passed first or the key starts a new conversation. One sweep ends every expired tenant of a shared process:
+  ending one makes the engine send frames to its co-tenants, so once the sweep
+  has ended a tenant of a shared chat process, a co-tenant on that same runtime
+  is re-read with the frame stamp its scan saw (`session_hibernate.recheck_activity`);
+  a turn, read live, still keeps it. The EXPIRY is not run early: `session_hibernate.defer_expiry`
+  records its last activity, and `expire_hibernated` fires
+  `on_session_expire` at a later sweep once the ordinary limit in force at that sweep
+  has passed (one a turn was already admitted onto waits for a later sweep), unless the
+  session came back first. Incognito and temporary sessions, and every other
+  harness, keep the ordinary limit. There is no setting: with the runtime fabric off
+  (`edition_locks.runtime_fabric_on`) `session_hibernate` is not loaded, `_expire_idle`
+  is main's sweep (no hibernation, no deferred expiry, no `turn_waiting` probe, which
+  the dashboard wires only on), and every session keeps the ordinary limit. With it
+  on, `_expire_idle`'s one seam runs `idle_sweep_fabric.expire_idle`, the sweep with
+  hibernation, moved whole; a change to main's sweep is carried there by hand
+  (`test_idle_sweep_fabric_seam.py` pins main's function).
   An explicit `/new` supersedes the conversation it leaves:
   `SessionManager.reserve_generation` stamps `_Session.superseded_at` on every
   live session of the bucket on an older generation, and
@@ -3693,6 +3805,9 @@ the account the newest caller read.
   member that is not this install's: what is left can be a server an agent was
   asked to keep running, so ending it is the operator's call
   ([decision](../../decisions/2026-11-10-a-runtime-scope-with-no-agent-runtime-left-is-the-operators-to-stop.md)).
+  With the runtime fabric preview on, as on main, a scope whose root the kernel killed
+  gets no stop of its own either: `OOMPolicy=continue` leaves its tree, and this reaper
+  and `kirocrew doctor` then treat it as any other scope.
   Each member's `/proc/<pid>/stat` is read as
   BYTES through `platform_compat.read_proc_stat`; it, `environ` and `cmdline` are
   read lazily and at most once per pid per evaluation, and the reclaim reuses
@@ -3860,7 +3975,11 @@ the account the newest caller read.
   distinct runtime pid per tick (`rss_by_pid`), since co-tenants share one tree,
   and at most one SUCCESSFUL reset happens per runtime pid per tick: the pid joins
   `recycled_pids` only after `reset` returns True, so a declined co-tenant does not
-  spend the budget. Every reading of an idle session goes to
+  spend the budget. With the runtime fabric on, a shared engine over its ceiling is
+  emptied instead: closed at its first reading over it, every idle chat reset in one
+  pass, read again each 60 s, and judged at its second reading over in a row whatever
+  the settle rule says (`session_rss_drain_fabric`; rules and bounds in
+  [runtime-ownership](runtime-ownership.md), *An engine over its RSS ceiling*). Every reading of an idle session goes to
   `session_rss_rebound.judge_rss_reading`, which keeps one **footprint** per
   runtime pid (`CleanupState.rss_footprints`, dropped by `prune_rss_records`
   once no session names the pid). It carries the start identity recorded for the
@@ -4074,7 +4193,7 @@ the account the newest caller read.
 | Method | Purpose |
 |--------|---------|
 | `start_pool(blocking=True)` | Pre-spawn warm sessions, and the background session on backends without a shared runtime; on a shared-runtime backend (`kiro`) the background session is created by `get_or_create` on its first turn. It is always created as the background agent (`kirocrew-lite`), whatever agent the first caller names, and concurrent first users share one cold start. `blocking=False` for non-blocking mode. |
-| `get_or_create(key, agent=None, channel_id=None, approval_policy="", model=None, cwd=None, extra_env=None, speculative=False, speculative_resume=False, wait_if_busy=True, start_priority=BACKGROUND, identity_checked=False, focus_resume=False, **extra_factory_kwargs)` | Returns `(LLMProvider, is_new, resumed)`. `start_priority` orders a cold start in the start queues; only a caller a person is waiting on passes FOREGROUND ([acp-client](acp-client.md) § Session-start gate). `focus_resume` marks the dashboard owner's return to a saved chat (set only by `ws._handle_slot_focused`): it changes no queue and is copied to `provider.focus_resume` beside `start_priority`, where the re-open reads it as a start a person is about to wait on ([acp-client](acp-client.md) § Which servers the first prompt waits for). Uses warm pool for new sessions (default agent only). Sessions with a resume mapping skip warm pool (cold start needed for `session/load`). A `reasoning_effort_override` is applied post-claim via `provider.change_effort` (updating `_effort_per_model` and the `cli.json` overlay write) rather than bypassing the warm pool, recovering pool-hit startup latency. Every decision is counted via `_record_pool_decision` (`kirocrew.session.pool.decision`) with the single disqualifying reason, so the pool's hit rate and the frequency of the `bypass_resume` case are observable. Before that decision, a `cwd` inside a directory bound in `aws.project_profiles` sets `AWS_PROFILE` and `AWS_DEFAULT_PROFILE` in `extra_env` unless the caller already set `AWS_PROFILE` / `AWS_DEFAULT_PROFILE`, so such a session takes `bypass_env`; an empty map or an unbound `cwd` hands the caller's `extra_env` through unchanged ([config](config.md) § Project AWS profiles). A caller that names no `model` gets the session layer's own default-model ladder, `session._session_model`, which answers through `config.loader.resolve_effective_model` (the resolver the model chip reads) from the manager's watcher-refreshed `_cfg`, never a fresh load: the crew's pin, then its template's pin (the named template when there is no crew; `kirocrew` tracks the global), then `apps.<name>.model` for an `app_name=` the caller passes (taken out of the factory kwargs), then `agent.model`, then the installed agent file; `""` and `"auto"` inherit at every tier. Each tier is scoped to the backend the factory will select for this key (`members.select_provider_backend`: a `backend_override`, the member-DM route, else the configured one). It runs off the event loop; every tier deferring, or a resolver error (logged), passes `model=None` and leaves the factory's own fallback to choose, so the ladder never fails a cold start. The value is the allocation's `requested_model` stamp. `approval_policy` is persisted on the new `_Session` — callers (e.g. subagent) pass parent policy so the session inherits it. `speculative=True` (eager spawn) pre-creates ahead of a real first turn: the one-shot `_Session.first_turn` observation — a single three-member `FirstTurnState` enum (`NOTHING_ARMED` / `FRESH` / `RESUMED`), so a resume marker on an already-claimed session is unrepresentable rather than forbidden by convention — is registered ARMED (`FRESH`) and never consumed by speculative callers, and a resumable key raises `SpeculativeResumeRefused` — unless `speculative_resume=True` (resume prefetch) opts in, in which case the speculative creator performs the `session/load` and registers the observation as `RESUMED` when the load restored the transcript. A load the provider would replace with a fresh session plus replay (Tool Search on, kiro backend, direct dashboard key — `resume_takes_tool_search_replay`, providers.md → Native-resume compatibility) never reaches this call speculatively: `chat_turn.eager_spawn._eager_spawn` reads that predicate first and leaves the slot to its first turn, because such a load can only come back `resumed=False` and be refused after a full spawn. The observation is consumed in one read-then-clear by the first real claimant under the per-session semaphore (fast path and won-race path alike), with the returned booleans derived from it at the return boundary — so that turn observes `(is_new=True, resumed=True)` exactly as if it had resumed itself, preserving its history-injection decision. While a speculative allocation for the key is still starting (`SessionRegistryState.speculative_starts`), a real claim that finds no live session waits for it and claims what it registered instead of cold-starting a second process, and cold-starts as it would have when that start registered nothing. A new speculative allocation that finds the key's announcement held by a start whose task was cancelled or has ended (a newer slot signal, such as an agent switch, cancels the eager start it replaces) takes the announcement over: it sets the old event, so claims waiting on that start come back through the front door, and announces itself, so a message sent while the old start is still unwinding joins the new start instead of cold-starting another process for the key (`_start_is_ending`, `test_session_get_or_create.py::TestRealClaimJoinsAnInFlightEagerStart`). A FOREGROUND claim does not wait on a BACKGROUND start, which waits in every start queue at its own priority. A BACKGROUND resume prefetch (`speculative_resume=True`) past its spawn door (its reservation token, the announcement's last field, is in `spawning_reservations`) is joined all the same: it holds its cold-start permit and is starting the process that takes the saved session's per-session lock, so a second start could only wait that lock out and fall back to a fresh session plus history replay. That FOREGROUND wait is bounded by `agent.session_start_timeout_secs` (`session_allocation_parts.joined_start`), because the prefetch's own spawn and `session/new` queue waits are outside its start budget: when it passes, the claim logs a WARNING naming the key and the wait, records the prefetch's token in `superseded_speculative_starts` (so no later claim joins it), cancels the task the announcement names (its start guard ends the provider it started; its `finally` clears the announcement, the reservation and the spawn-door mark), waits up to `PREFETCH_UNWIND_WAIT_SECS` for that unwind, and cold-starts at its own priority. A Stop of the waiting turn cancels only the wait, and the prefetch keeps starting. One still short of the door (queued for its permit behind background starts, say) has no process and no lock yet, so the claim does not wait for it: it records the prefetch's token in `superseded_speculative_starts` and cold-starts at its own priority, and the prefetch stands down at its spawn door with `SpeculativeResumeRefused` instead of starting a second process for the saved session (`test_session_get_or_create.py::TestRealClaimJoinsAnInFlightEagerStart`, `test_session_resume_prefetch_join.py`). A resume prefetch left with nothing to restore is refused the same way before it spends a start, because its fresh start would be refused once it ended and a claim joined to it would wait that out: when the `SessionMap.get` lookup pruned the entry its hint named, before it claims a warm-pool process; when the memory mode or a provider switch cleared the saved session, or its harness takes no fork, at its spawn door. A cold start that names an agent records it for the time it is in flight (`SessionRegistryState.starting_agents`: the key, the start's reservation token and the agent the session will register as), written only by that start once its agent is fixed and removed when the session is registered and at every exit of the start, a failure and a cancellation included. `SessionManager.starting_agent(key)` answers it only while the start still holds that reservation, and `""` otherwise. Its one reader is the tool-listing request a starting session's own MCP servers make before the session is registered ([mcp](../../architecture/mcp.md), "A session that is still starting"); `get_agent` and every other reader of a session's agent are unchanged (`test_session_starting_agent.py`). |
+| `get_or_create(key, agent=None, channel_id=None, approval_policy="", model=None, cwd=None, extra_env=None, speculative=False, speculative_resume=False, wait_if_busy=True, start_priority=BACKGROUND, identity_checked=False, focus_resume=False, **extra_factory_kwargs)` | Returns `(LLMProvider, is_new, resumed)`. `start_priority` orders a cold start in the start queues; only a caller a person is waiting on passes FOREGROUND ([acp-client](acp-client.md) § Session-start gate). `focus_resume` marks the dashboard owner's return to a saved chat (set only by `ws._handle_slot_focused`): it changes no queue and is copied to `provider.focus_resume` beside `start_priority`, where the re-open reads it as a start a person is about to wait on ([acp-client](acp-client.md) § Which servers the first prompt waits for). Uses warm pool for new sessions (default agent only). Sessions with a resume mapping skip warm pool (cold start needed for `session/load`). A `reasoning_effort_override` is applied post-claim via `provider.change_effort` (updating `_effort_per_model` and the `cli.json` overlay write) rather than bypassing the warm pool, recovering pool-hit startup latency. Every decision is counted via `_record_pool_decision` (`kirocrew.session.pool.decision`) with the single disqualifying reason, so the pool's hit rate and the frequency of the `bypass_resume` case are observable. Before that decision, a `cwd` inside a directory bound in `aws.project_profiles` sets `AWS_PROFILE` and `AWS_DEFAULT_PROFILE` in `extra_env` unless the caller already set `AWS_PROFILE` / `AWS_DEFAULT_PROFILE`, so such a session takes `bypass_env`; an empty map or an unbound `cwd` hands the caller's `extra_env` through unchanged ([config](config.md) § Project AWS profiles). A caller that names no `model` gets the session layer's own default-model ladder, `session._session_model`, which answers through `config.loader.resolve_effective_model` (the resolver the model chip reads) from the manager's watcher-refreshed `_cfg`, never a fresh load: the crew's pin, then its template's pin (the named template when there is no crew; `kirocrew` tracks the global), then `apps.<name>.model` for an `app_name=` the caller passes (taken out of the factory kwargs), then `agent.model`, then the installed agent file; `""` and `"auto"` inherit at every tier. Each tier is scoped to the backend the factory will select for this key (`members.select_provider_backend`: a `backend_override`, the member-DM route, else the configured one). It runs off the event loop; every tier deferring, or a resolver error (logged), passes `model=None` and leaves the factory's own fallback to choose, so the ladder never fails a cold start. The value is the allocation's `requested_model` stamp. `approval_policy` is persisted on the new `_Session` — callers (e.g. subagent) pass parent policy so the session inherits it. `speculative=True` (eager spawn) pre-creates ahead of a real first turn: the one-shot `_Session.first_turn` observation — a single three-member `FirstTurnState` enum (`NOTHING_ARMED` / `FRESH` / `RESUMED`), so a resume marker on an already-claimed session is unrepresentable rather than forbidden by convention — is registered ARMED (`FRESH`) and never consumed by speculative callers, and a resumable key raises `SpeculativeResumeRefused` — unless `speculative_resume=True` (resume prefetch) opts in, in which case the speculative creator performs the `session/load` and registers the observation as `RESUMED` when the load restored the transcript. A load the provider would replace with a fresh session plus replay (Tool Search on, kiro backend, direct dashboard key — `resume_takes_tool_search_replay`, providers.md → Native-resume compatibility) never reaches this call speculatively: `chat_turn.eager_spawn._eager_spawn` reads that predicate first and leaves the slot to its first turn, because such a load can only come back `resumed=False` and be refused after a full spawn. The observation is consumed in one read-then-clear by the first real claimant under the per-session semaphore (fast path and won-race path alike), with the returned booleans derived from it at the return boundary — so that turn observes `(is_new=True, resumed=True)` exactly as if it had resumed itself, preserving its history-injection decision. While a speculative allocation for the key is still starting (`SessionRegistryState.speculative_starts`), a real claim that finds no live session waits for it and claims what it registered instead of cold-starting a second process, and cold-starts as it would have when that start registered nothing. With the Runtime Fabric on, an early start can end before that (§ Resource Budget, "When a chat's early start leaves the session to its turn"). A new speculative allocation that finds the key's announcement held by a start whose task was cancelled or has ended (a newer slot signal, such as an agent switch, cancels the eager start it replaces) takes the announcement over: it sets the old event, so claims waiting on that start come back through the front door, and announces itself, so a message sent while the old start is still unwinding joins the new start instead of cold-starting another process for the key (`_start_is_ending`, `test_session_get_or_create.py::TestRealClaimJoinsAnInFlightEagerStart`). A FOREGROUND claim does not wait on a BACKGROUND start, which waits in every start queue at its own priority. A BACKGROUND resume prefetch (`speculative_resume=True`) past its spawn door (its reservation token, the announcement's last field, is in `spawning_reservations`) is joined all the same: it holds its cold-start permit and is starting the process that takes the saved session's per-session lock, so a second start could only wait that lock out and fall back to a fresh session plus history replay. That FOREGROUND wait is bounded by `agent.session_start_timeout_secs` (`session_allocation_parts.joined_start`), because the prefetch's own spawn and `session/new` queue waits are outside its start budget: when it passes, the claim logs a WARNING naming the key and the wait, records the prefetch's token in `superseded_speculative_starts` (so no later claim joins it), cancels the task the announcement names (its start guard ends the provider it started; its `finally` clears the announcement, the reservation and the spawn-door mark), waits up to `PREFETCH_UNWIND_WAIT_SECS` for that unwind, and cold-starts at its own priority. A Stop of the waiting turn cancels only the wait, and the prefetch keeps starting. One still short of the door (queued for its permit behind background starts, say) has no process and no lock yet, so the claim does not wait for it: it records the prefetch's token in `superseded_speculative_starts` and cold-starts at its own priority, and the prefetch stands down at its spawn door with `SpeculativeResumeRefused` instead of starting a second process for the saved session (`test_session_get_or_create.py::TestRealClaimJoinsAnInFlightEagerStart`, `test_session_resume_prefetch_join.py`). A resume prefetch left with nothing to restore is refused the same way before it spends a start, because its fresh start would be refused once it ended and a claim joined to it would wait that out: when the `SessionMap.get` lookup pruned the entry its hint named, before it claims a warm-pool process; when the memory mode or a provider switch cleared the saved session, or its harness takes no fork, at its spawn door. A cold start that names an agent records it for the time it is in flight (`SessionRegistryState.starting_agents`: the key, the start's reservation token and the agent the session will register as), written only by that start once its agent is fixed and removed when the session is registered and at every exit of the start, a failure and a cancellation included. `SessionManager.starting_agent(key)` answers it only while the start still holds that reservation, and `""` otherwise. Its one reader is the tool-listing request a starting session's own MCP servers make before the session is registered ([mcp](../../architecture/mcp.md), "A session that is still starting"); `get_agent` and every other reader of a session's agent are unchanged (`test_session_starting_agent.py`). |
 | `check_context_usage(key, provider)` | Returns %. Triggers compaction at configured threshold (default 70%), warns one `CONTEXT_WARN_MARGIN_PCT` below it. |
 | `compact_if_needed(key)` | Awaitable twin of the `check_context_usage` trigger for callers that must not start their next turn while a compaction is pending (the task runner's between-steps check). Same gates in the same order — both entry points consume the shared `_compaction_gate_decision` ladder, the single owner of the gate order (its docstring documents each rung) — then AWAITS `_compact_session`. Returns the outcome: `"absent"`, `"reset"` (the settled verdict on the prior attempt was ineffective-and-still-critical and the promoted escalation reset the session here, awaited), `"cc_managed"` (checked before the threshold, mirroring `check_context_usage`), `"below_threshold"`, `"background_compaction"` (the `background_compaction` Feature Preview covers this KAS chat, so its summary is written in the background and Crew compacts nothing here), `"compact_unsupported"` (the provider names a backend outside `ACP_BACKENDS_COMPACT`, so no `/compact` is dispatched and no semaphore is taken — checked AFTER the threshold so a declined backend keeps its per-turn usage log), `"unconfirmed"`, `"in_progress"`, `"cooldown"`, `"ok"`, `"busy"`, `"recycled"`, `"failed"`. A `"busy"` decline means a turn holds the semaphore — the caller leaves the session alone and retries later, never falls back to a direct `provider.compact()`. |
 | `record_success(key)` / `record_failure(key)` | Circuit breaker tracking. |
@@ -4261,7 +4380,7 @@ and never the harness.
   runs the ordinary shutdown. An incognito or temporary session skips that kill:
   its ordinary shutdown deletes the harness record while the engine still answers
   (KAS removes it only through that verb) and then ends the tree. A chat on a
-  shared runtime (the `chat_runtime_sharing` preview) skips the release and the
+  shared runtime (chat sharing, with Runtime Fabric on or, with it off, the `chat_runtime_sharing` preview on) skips the release and the
   kill: its own shutdown evicts it and kills the process, through
   `AcpRuntime.kill` and its cleanup, only when it held the last lease, as a failed
   start's `_end_started_provider` does. After the
@@ -4301,14 +4420,16 @@ and never the harness.
   (`park_only=True`, `mark_identity_parked`); its in-flight sessions finish first
   and the slot respawns at the configured tier. A tightening that lands while the
   runtime is spawning is met at the next reuse.
-- **A shared chat.** A chat on a runtime it shares (the `chat_runtime_sharing`
-  preview) is recycled by its claim like any other; the release leaves the runtime
+- **A shared chat.** A chat on a runtime it shares (chat sharing, with Runtime Fabric on or, with it off, the
+  `chat_runtime_sharing` preview on) is recycled by its claim like any other; the release leaves the runtime
   to the chats still leasing it. Its successor's placement keys on the raw spawn
   tier as well as the effective one (`ChatRuntimeKey.spawn_sandbox_mode`), so it
   founds a process of its own instead of rejoining the looser one, even where a
   governance floor or the LTS floor makes both tiers effectively equal. Each chat
   on the old runtime moves with one restart, and the next to recycle joins the
-  successor.
+  successor. A chat with a sandbox floor (app-kit-platform.md § 41) is placed
+  by the raised tier the provider factory gives it, so it shares only with chats of
+  that tier (`test_chat_sandbox_floor_shared_engine.py`).
 - **A shared runtime.** `get_subagent_runtime` does not reuse a live companion
   runtime spawned looser than a fresh one would be, and
   `_get_or_bootstrap_run_runtime` does not reuse a run runtime looser than
@@ -4724,6 +4845,20 @@ its `meta.supersededBy` names the new row's `mid` so pins and links land there. 
 output's length cap bounds the assistant text alone, cut where it always was; a
 carried steer never spends it (each steer is capped like the request), so a
 redirect sent after a long stream is kept.
+With Runtime Fabric on that cut keeps the END of the text (`cut_answer_fabric.py`), as a
+model told to go on from where its answer stopped can write the last part a second time when
+it is given the first part alone. An eighth of the room holds the start and the rest the end,
+with the number of characters left out between them. The end of the prompt says that the user
+has all of it on the screen and that none of it is to be written again, and, if it is
+complete, to say only that: the model can see it in the end it is given, while an engine says
+nothing between an answer's last words and the end of its turn. That is left out where the
+reply is read without the cut part: in a chat with a linked thread, in a scheduled job's tab,
+whose job can record the reply as its result, in a chat a desktop routine made, whose history
+keeps the newest reply, and in a Bot's worker, whose Bot reads the newest reply alone. A task
+given by live voice is read that way too and still gets it: the voice then says that the work
+is complete, and what came of it stands in the task's chat. Where the owner has redaction on, the text is masked before it is cut, so
+no edge of the cut splits a secret. A stopped turn's restore and the crash text of a Task
+Runner step are cut by the same rule. Pinned by `test_cut_answer_fabric.py`.
 A system notice the gateway wrote into the turn (an `assistant` row that
 `system_notice_kinds.is_system_notice` names, such as the compact-after-turn notice)
 is not the model's text: it is left out of the partial output and spends none of
@@ -5859,7 +5994,11 @@ holder cooperating (unlike cooperative drain), so it covers every kill mode:
    (`_RESUME_BACKOFF_BASE_S` → 1s, 2s, 4s). If the lock clears, the
    session resumes with full native history. A genuine (non-lock) load error is
    **not** retried, and a dead runtime aborts the loop immediately (the caller's
-   respawn path takes over). kiro-cli deletes `<sid>.lock` (under
+   respawn path takes over). With the runtime fabric on, a chat on a shared engine that
+   ends during the load is loaded again on the next engine, on up to
+   `chat_share_fabric.LOAD_ENGINES` (3) engines in all: engines can stop answering
+   together, and a fresh session would run again a command the chat had already started.
+   kiro-cli deletes `<sid>.lock` (under
    `kiro_sessions_dir()`) only on a clean exit, so a SIGKILLed holder's lock never
    clears by waiting: on the first `"active in another process"` refusal,
    `_unlink_dead_session_lock` reads the lock's `pid` and, only when that PID is
@@ -5901,6 +6040,8 @@ On the dashboard chat, a turn whose message is a sub-agent completion the model 
 Invariant: the turn is never re-sent once a tool ran in it, since that could repeat a side effect. `stream_and_collect` tags the `AcpError` it raises with `turn_tool_activity` (`acp_error_after_tool_activity` reads it); the cron post-token CONTINUE marks any loss after its first prompt the same way. The Slack path gates on streamed output or a tool card, the channel path on tool events, and the subagent run on `tool_count`. A gated turn still resets, so the next message reconnects.
 
 Not armed: Telegram/Discord transport dispatch, workflows, the task-queue ACP adapter and the CLI chat surface a lost session as a plain error.
+
+With the runtime fabric on, a chat can also give up its session on purpose: it leaves a shared engine for one of its own or for one with room ([runtime-ownership](runtime-ownership.md), "A chat on a shared engine whose agent turns to such servers"). The error takes this same path, and carries `session_lost_reason` `engine_native_leave`, on which the dashboard arm leaves `_session_not_found_retry_used` as it is: nothing was lost, the leave cannot repeat (the next engine is not shared, or was just picked by the count the chat left for), and a real loss right after it still has its one retry.
 
 ### Cross-Provider Continuity
 
@@ -6199,6 +6340,13 @@ the filename stem (`dashboard_chat-1-xxx`), producing session key
 `dashboard:dashboard_chat-1-xxx`. `SessionMap.get()` handles this by falling
 back to the canonical form (`dashboard:chat-1-xxx`) when the direct lookup
 fails.
+
+**A minted key's first predecessor read:** `get_or_create_slot(crew_log_fresh=True)` marks a
+slot whose key it minted (no name given) with `_crew_log_fresh`. The new-chat create, the first
+send that creates its slot and `session_create` pass it; every other caller does not. The turn's
+first claim then answers the crew log's slot predecessor without listing the store
+(`crew_log_attribution._slot_predecessor_store`; why and its one accepted limit:
+`crew-log-emitter.md`, "Identity").
 
 **Where a new chat runs:** a slot minted with a workspace keeps it, and
 `get_or_create_slot()` names `default` when its caller says nothing. A route that
@@ -7647,6 +7795,21 @@ refused like any other request, and the gateway ends too.
   new-chat number moves past every one of them. Until that read any key may be a saved
   tab, so a request naming one with no live slot waits for it too, inside the same bound.
   A new chat sends no name and never waits. Boot reads nothing extra from disk for this.
+- **The registry follows the person's chats.** The periodic flush writes `open_slots.json`
+  after it has saved every chat, so for five seconds and more the registry misses a chat the
+  person has just started, and still names one the person has just closed. With the Runtime
+  Fabric on, the same write also runs, off the loop, when a turn starts in a person's chat
+  that the registry does not name and when a person's chat is closed (`open_tabs_fabric.py`).
+  So a new chat whose gateway dies in its first seconds is back like any other tab, with the
+  card for its cut turn, and a chat closed just before stays away, although its own line says
+  closed only once its turn has ended and the chat is saved. One that is pinned or in a folder
+  comes back all the same, and so does any recent one with `restore_sessions` on: that pass
+  reads the chat's own line. The turn does not wait for the write, so a gateway that dies
+  before the write has ended leaves the registry as it was. Such a write adds no tab that is
+  not a person's chat: a worker's, an app's, a cron job's and one the desktop panel made join
+  with the flush, because a start runs a listed worker that has open work by itself. Pinned by
+  `test/test_open_tabs_at_once_fabric.py` and, with a gateway that is killed,
+  `test/integration/test_chat_back_after_kill_fabric.py`.
 - **Chats the registry does not list.** A chat filed or pinned while it was in Older
   Sessions is open at the next start, and no registry names it. The recent-sessions pass
   owes every one it will build from the moment it has chosen them (`name_unlisted`), and
@@ -8254,7 +8417,10 @@ a trust root on its own; publication therefore also writes a
   in-process read) and loses it when the read returns another one; an
   unreadable token is no verdict, so it, like a runtime without a token, falls
   to the handle: the pid goes once the exit status is set or the handle is
-  dropped. A dead transport over a process that still runs keeps it. The section is size-bounded, so a runtime with many
+  dropped. A dead transport over a process that still runs keeps it. With the
+  Runtime Fabric on the same sessions come in the same order from
+  `session_peer_lookup_fabric.session_rows_on_pid`, which reads the token of this
+  one process, not of every session's. The section is size-bounded, so a runtime with many
   sessions records the true count while dropping members — a short membership
   is INCOMPLETE, never a closed set.
   Readers ask two different questions of it and must not share an answer:
@@ -8444,6 +8610,16 @@ a trust root on its own; publication therefore also writes a
   publisher runs. Removal is not prompt at teardown; a
   mapping outliving its session names a session that does not exist, so the
   bound is on accumulation, not on latency.
+- **A dashboard turn writes only the mapping that no longer stands** (Runtime Fabric
+  on, `turn_facts_fabric.identity_write`). The turn's one trip reads both mappings back
+  as a tool reads them. The write is left out when the file names the sessions to name
+  under the key of now, is less than a day old, the last write has ended and the turn
+  waited for nothing since it read; in every other case the turn writes before its
+  prompt leaves, as with the fabric off. File modes and times decide nothing, because
+  every process that loads the signing key sets its mode again. The daily write keeps
+  the token mapping of a live session far from the seven days of the pass above. A
+  caller without such a trip (a channel, a cron run, a sub-agent) writes each time.
+  Pinned by `test_turn_facts_identity_fabric.py`.
 - **Legacy per-pid member-memory bindings**
   (`SessionCleanup._sweep_member_pid_bindings` →
   `member_memory_auth.prune_legacy_member_pid_bindings`):
@@ -9138,6 +9314,14 @@ Every drop APPENDS a correction rather than retracting the pending card. The
 pre-wait row carries `TRANSIENT_NOTICE_RETRYING` / `_RESUMING`, which the dashboard
 renders as "retrying..." indefinitely; the drop appends `TRANSIENT_GIVE_UP_TEXT`
 with `TRANSIENT_NOTICE_GIVE_UP` so the ErrorCard's Continue affordance comes back.
+
+Past the in-turn ladder, a session with no work-item binding whose turn ended on a
+provider throttle or a non-connection 5xx is not left at the error card: the dead-turn
+choke point hands it to `dashboard/transient_resume.py`, which appends one more pending
+row (`meta.auto_resume`) and resumes the chat through `continue_slot_turn` on
+`worker_recovery`'s schedule, up to `work_ledger.auto_resume_tries`; a person's message,
+Resume press, Stop, close or Pause during that wait wins over it
+([learn-cron-dashboard](learn-cron-dashboard.md), "An unbound chat resumes by itself").
 The post-token arm's persisted partial is never retracted (append-only).
 `_recovery_delay` is the module seam these waits sleep through, so a pin can deliver
 an interrupt DURING the wait without a process-wide `asyncio.sleep` patch; the
@@ -9317,10 +9501,23 @@ that run. The narrower common runtime chokepoint adds
 a gateway-wide `AcpRuntime.spawn()` coordinator capped at
 `agent.runtime_spawn_concurrency` concurrent spawn + `initialize` handshakes. Both
 default to `"auto"`, which `cold_start_sizing` derives from the effective
-`session_start_concurrency` width so the three start bounds move together:
-cold starts at that width and spawns at half of it, floored at the old fixed
-4 / 2 and capped at the measured 16 / 8 (session start width 4 or less gives 4 / 2,
-8 gives 8 / 4, 16 gives 16 / 8). Authoring,
+`session_start_concurrency` width for spawns: half of it, floored at the old
+fixed 2 and capped at the measured 8 (session start width 4 or less gives 2, 8
+gives 4, 16 gives 8), and for `_start_sem` the start width itself, floored at 4
+and capped at 16. On a backend whose chats share processes
+(`limits_off.shares_processes`, positive identity) `auto` leaves `_start_sem` a
+barrier only (`limits_off.UNLIMITED` permits, still drained by the identity
+sweep); Kiro CLI, Claude and every process-per-session backend keep main's width,
+and so does a cold start on such a backend on a sharing gateway, and any start once
+sharing is turned off live (the gate never shrinks): it also holds a
+permit of a second semaphore at main's width (`cold_start_sizing.unshared_permit`,
+keyed on the provider's own backend, sized at its first such start and widened wherever
+`widen_cold_start_queues` widens `_start_sem`). It takes that permit first, so a start
+still queued on it holds nothing the identity sweep's `drain` waits for.
+On the sharing backend every start
+held it from before its spawn until its MCP servers reported, a join to a running
+shared process included, so a burst of joins queued 8 at a time (64 chats: 31 s of
+a 63 s first token). An explicit integer still bounds it. Authoring,
 interactive, background, shared-runtime, and unpooled callers therefore share the
 same expensive-start bound even when they bypass this manager or a worker pool.
 Queued cancellation returns the permit, and runtime startup retains its existing
@@ -9331,6 +9528,499 @@ BACKGROUND (rule: `kiro_crew.start_priority`). `_start_sem`
 background width that only a FOREGROUND start may hold, and the identity sweep's
 barrier is `_start_sem.drain()`. The claimers, the guarantee and its bounds:
 [acp-client](acp-client.md) § Session-start gate.
+
+**Agent budget (active work)**: the start gates bound how many sessions START at
+once; the agent budget (`kiro_crew.agent_budget.AGENT_BUDGET`, one per gateway
+process) bounds how much agent work RUNS at once. A slot belongs to a session key
+and is held from the claim to its release: `get_or_create` and `open_task_session`
+take it before anything else (`claims._budget_claim`), so a claim waiting in line
+holds no session, no process and no MCP server, and `release` ends it.
+`try_acquire` counts its lease without waiting. A Kiro Crew sub-agent run
+(`run_lifecycle._run_impl`) holds `subagent:{id}` for its whole run. A background
+one-liner (`run_bg_oneliner`: a title, a nav label) holds none: it is short,
+tool-free and runs on the shared background runtime, and a turn that waits on one
+must not wait for a slot. A lifecycle lease
+(`mark_lifecycle_lease`) gives its own claim back (`give_back`), and its one later
+release does nothing: an idle listening life is not active work, and another turn's
+claim on the key keeps its count. A key owes at most one such release however often
+it gives back, and only that holder's release uses it up (a failed claim of another task
+ends its own count, `end_claim`), since a channel member re-claims and gives back after each clear or
+reset but releases once. A lifecycle holder's active turns (`set_lifecycle_turn_active`) take no claim
+either, so the budget does not count them: a channel agent's turns can run past
+the memory the limit read. A won-race retry the same task makes inside one claim (`_BUDGET_CLAIM`)
+counts nothing. The limit is not a setting: the slots held now plus the slots
+free memory buys (`subagent._available_memory_gb`, cgroup-clamped, less
+`RESERVE_MB`, over `SESSION_COST_MB`, the measured cost of one more active session
+on KAS), fixed when read and re-read every 30 s. The gateway's budget never reads the host
+on its event loop: a reading past its age has the next one taken on a thread, one at a time,
+while the line goes on from the last (`AgentBudget._refresh`), and only a claim that finds
+none, or one older than 60 s (`STALE_SECS`: the first claim, or the first after an idle
+time), waits for it, at most 2 s (`READING_WAIT_SECS`; then the last reading serves, or the
+floor with none). Free memory already excludes
+what running sessions use, so their slots are added back rather than counted
+twice. At or below main's danger line (`resource_status.resolve_memory_lines`'s critical
+figure, read with the free memory by `fabric_engine_capacity.EngineCapacity.below_line`) agent work has
+no floor: a claim that is neither a person's nor a conductor's own is not granted past
+the slots held at the reading, until it has waited `LOW_HOLD_SECS` (1,200 s, the lease
+table's own bound), after which it meets the ordinary limit. Above the line, and for a
+person or a conductor always, it never falls below `MIN_SLOTS` (4) and has no fixed ceiling: it never
+rises past `machine_slots`, what the whole machine buys at the same price
+(physical memory, or the lowest cgroup limit agents run under when lower, never a cap on
+the gateway alone, less `RESERVE_MB`),
+so a slot held whose session has not yet taken its memory, and so is read again as
+free, cannot admit more turns than the machine holds (256 GB: 2032 slots; 16 GB:
+112). A held slot WEIGHS one session, except a lean one: a claim whose session's
+record carries only Crew's minimum and the servers it was given (`worker_mcp_selection.record_price` is
+`lean_price`, carried by the claim for its whole wait: template `kirocrew-worker`, no Bot, an
+`mcp_selection` that names its servers or none, a grant's included, read through `selection_of`, which the
+KAS start mounts from by `session_scope`; the start on KAS; and the placement's own
+answer for that record, `chat_sharing_ineligible_reason` asked with its memory mode,
+Bot (its scope known from that record, as the placement's `member_scope_of` reads
+it), harness and session-environment choice, empty), while its engine
+shares chats now (`engine_shares_now`, read by the budget from memory each time it
+weighs the claim, at a direct grant and at every pass of the line: chat sharing on
+in the live config, the last KAS start's own readiness answer for the default
+pin, `chat_runtime_sharing_fabric.last_kas_ready`, True, and an engine key without the work
+folder: on macOS, where the key holds it, a lean claim weighs whole) weighs
+`LEAN_SESSION_COST_MB` (20, the most a dispatched worker took at any hold of three
+32 GB host runs, 200 to 1000 workers: 19.5 MB PSS) over `SESSION_COST_MB`, plus `SERVER_COST_MB` (16) for each server the worker names
+or was granted (`agent_budget_price.lean_weight`), never more than a session that keeps every
+server. The 16 is a Bot worker's 198 MB peak less a lean session's 20 over the 11 servers it
+mounted, so a grant never moves a worker to a whole slot by itself. A sub-agent run's claim (`subagent_manager/run_lifecycle.py`, at child priority) weighs lean
+on the same terms only when `worker_mcp_selection.subagent_can_be_lean` reads all of: its
+parent's runtime is KAS (positive identity), admission planned the run onto that runtime
+(`_admitted_shared`, the manager's one sharing plan), its record keeps `()` with no grant,
+and Kiro Crew's servers are the gateway's (`crew_servers_shared`, the test `record_price`
+makes); asked once per run off the loop, from the live config snapshot (no config load).
+A sub-agent measured 10.1 MiB at 1,000 live and 19.3 MiB at the highest sample at 100.
+Anything else, or anything unreadable, weighs one slot. A sub-agent whose start turns
+dedicated weighs its whole price before its process launches (`AgentBudget.weigh_whole`,
+called from `_ensure_dedicated_start_priced_impl`): `ENGINE_COST_MB` (three slots) when
+the backend it starts on is KAS, by positive identity (`start_backend.dedicated_on_own_engine`,
+the run's `SubagentInfo.start_backend` that its claim is priced on), since a sub-agent's origin
+is never pooled and its dedicated session holds a KAS engine alone; one slot on any other or
+unreadable backend, where a backend outside the sharing one already carries main's price from
+its claim. A lean slot and a whole one are raised to that price: the claim keeps its slot and
+waits in line, in the child's own class under a key that borrows from nobody, for room for that price, at
+most `_DEDICATED_TOPUP_WAIT_SECS`
+with the start clock paused, and then takes it over the limit, so an admitted run is never
+ended for room. The learned cap counts no turn as ended for it, and does not hold that wait:
+the placeholder is no model turn, so only memory and a fresh throttle hold it. This wait runs
+inside the run's execution deadline (`agent.subagent_timeout_secs`), as the dedicated top-up's
+own memory wait already does, so it can take up to 60 s of the run's time. A first child that borrowed
+a whole parent's slot and whose start turns dedicated stops borrowing the same way: it takes
+a slot of its own at that price under that rule, and the parent's slot is the parent's to lend again.
+A borrower that stays on its parent's shared engine keeps borrowing. A
+claim that is not a conductor's own, whose KAS session the placement
+keeps on an engine of its own, weighs `ENGINE_COST_MB`: a dispatched worker whose
+record reads a refusal in `limits_off.OWN_ENGINE_REFUSALS`
+(`worker_mcp_selection.record_price`, registry mode included: a refusal readiness can
+never change, priced when the claim joins the line), and any claim
+`turn_class.own_scope` keeps apart (KAS by positive identity, read for a session with a
+Bot pin from the harness that pin runs on, `crewmate_harness.pinned_backend`, as its
+start resolves it, and for a Bot's own session with no pin from its member route,
+`mate_worker.crewmate_worker_backend`, both through `worker_mcp_selection.runs_on`, so a Bot pinned to another harness weighs one slot, and
+`record_price` reads its refusal on that harness too; an origin in
+`SHAREABLE_ORIGINS`; and a gateway whose KAS engine the placement refuses by structure,
+`limits_off.refused_by_structure`, read on the engine of the session's own pin, such as
+an engine below the sharing floor or an engine no KAS start has
+read as sharing yet (for a Bot pin, `crewmate_harness.route_pin`, that pin's engine),
+where the count limits stay lifted and every pooled-origin claim, a bound worker included, holds
+an engine of its own; or a fact in memory keeps the session apart: a remote workspace, a working
+directory of its own, Shared Crew's hard mode, an incognito or temporary chat; a step that borrows its
+run's slot adds no charge). Whether a
+pin's engine shares is read in that one place: `own_scope` is asked on the loop when the
+claim is granted, not when it joins the line (`turn_class.engine_price`, which
+`_budget_claim` and a workflow pool worker's turn in `workflows/agent_pool.py` hand the
+budget; a price that raises weighs an engine). A record that is not lean carries no
+readiness of its own, so before the first start notes the pin's engine, on an engine noted
+not sharing, or when the price raises, it weighs an engine; once the note says the engine
+shares, no claim on it weighs an engine, waiting or held: a claim that waited through the
+note is weighed by what is known then, and a held claim granted an engine's weight on such
+a price weighs its price's floor (one slot, never lean; two for a record that keeps every
+server, below) from the next pass of the line
+(`AgentBudget._reprice`), and its price is then dropped; a sub-agent keeps its parent's process and
+its price. The harness a claim is priced on is the one the configuration names when
+it is asked (the gateway's, or the Bot pin's), not the one a session's running process
+started on: after a live edit of the gateway harness or a Bot pin, a session whose
+process still runs KAS can weigh one slot, and one still on another harness can weigh
+lean, until that process ends (`test_bot_pin_claim_price.py`, the live-edit cases). The cost
+is 384 MB (three whole slots: a dedicated engine measured about 317 MB,
+main's chat with no custom MCP server about 340) over `SESSION_COST_MB`, the price a
+dedicated KAS sub-agent takes too (above). A bound
+worker's KAS record that keeps every server of its spec (no `mcp_selection`: a
+template no default narrows; a Bot's own worker takes the default, `takes_default`,
+and is lean as a plain worker is, `LEAN_TEMPLATES`) reads `PRICE_EVERY_SERVER`, and its claim, while its engine
+shares, weighs `EVERY_SERVER_WEIGHT` (2 slots, 256 MB) instead of one; a held engine
+claim of that record re-weighed by `_reprice` drops to that weight, not to one slot
+(`turn_class.engine_price` hands the budget the price as `_EveryServer`, whose `floor`
+the budget reads). A non-person claim whose session runs outside the sharing backend
+(a Bot pinned to Claude, `spawn_run backend=codex`, a crewmate pin; `chat_runtime_sharing_fabric.SHARING_ON_BY_DEFAULT`)
+weighs main's `agent.subagent_cost_gb` in slots, 4 at the default 0.5 GB, a whole process
+(`agent_budget.main_price`, from `turn_class.engine_price` and the sub-agent's own claim), but only
+where the gateway's memory limits are lifted (`limits_off.gateway_lifted(HOST_MEMORY)`) and its chats
+share: on a Claude or Codex gateway main's own guards stand and a claim keeps one slot, and a
+claim whose backend is unknown (no config snapshot yet, a crewmate
+pin that cannot start) keeps one slot too. A person's claim is charged the same prices (an engine of its own, a process outside the sharing
+backend) but asks for one slot only (`AgentBudget._asks`), so a price never makes a person wait: the rest
+stands over the limit if need be, and a person's overdraft carries its price into the next readings' warm
+charge. Measured on a 32 GB host with default settings: a Bot's 300
+workers each took up to 198 MB of the agents slice's working set while their first
+turns ran (about 119 MB idle), 94 MB of it the 11 per-session server launchers its
+engine starts for the home's servers; at one slot the budget admitted 194 and the
+slice's `memory.max` killed an engine. At two slots the machine ceiling holds 115 such
+claims (230 slots), 115 x 198 MB plus the slice's 1.5 GB base staying under that host's
+25,245 MiB `memory.max`. A worker that names its servers keeps one launcher per name and pays
+`SERVER_COST_MB` for each. **A Bot's engine is not priced (debt).** A Bot's own worker is priced as a plain
+worker is. On a harness in `chat_runtime_sharing.BOT_SHARING_BACKENDS` Bots share the
+pool's engines (`trust_scope_for` leaves the Bot and store out of the key), so
+a Bot's worker fills shared engines and its engine is covered as a plain worker's is. On a
+harness outside that set each Bot keeps engines of its own, and no claim prices them: the
+budget sees one only at its next free reading (`agent_budget.LIMIT_TTL_SECS`). The sizes
+below are the KAS engine's from the 32 GB records (about 315 MiB idle, about 9 MiB a
+worker beyond it); an engine of a harness outside the set is not measured. One Bot whose
+burst fills its engines is covered by its lean claims' margin, 20 MB charged against about
+9 MiB used, about 11 MB a claim: 300 workers carry 3,289 MB against 1,260-1,890 MiB of
+engines past the first, 1,000 workers 10,989 MB against 4,725 MiB. Many Bots each starting
+a first worker inside one reading, on a harness outside the set, are not covered (one
+reading, an empty budget; real = 315 MiB an engine plus 9 MiB a worker):
+
+| host | Bots x workers | charged MB | real MiB | unpriced MiB |
+|---|---|---|---|---|
+| 32 GB | 1 x 1 | 20 | 324 | 304 |
+| 32 GB | 10 x 1 | 200 | 3,240 | 3,040 |
+| 32 GB | 30 x 1 | 600 | 9,720 | 9,120 |
+| 8 GB | 1 x 1 | 20 | 324 | 304 |
+| 8 GB | 10 x 1 | 200 | 3,240 | 3,040 |
+| 8 GB | 30 x 1 | 600 | 9,720 | 9,120 |
+
+`test_worker_lean_claim.py::test_debt_a_bots_engine_is_not_priced`
+pins this. What would close it: price the engine where it is created, not where a worker
+claims. With the
+operator's switches off a session weighs one slot (a Bot pinned to KAS included); a
+session on another harness weighs one slot, as before. `in_use`
+is the sum of the weights; a claim is admitted while `in_use` plus its own weight
+fits the limit read as above, so the free reading and the machine ceiling price a
+lean holder at its own cost and a held-but-not-grown lean slot is still bounded by
+the ceiling. With no lean holder every decision is the whole-slot one. A person's
+claim and a conductor's own are never lean; a person overdraws when a person's slot
+(weight 1) does not fit. Where no free reading stands behind the ceiling (the macOS
+branch, an unread reading while `HOST_MEMORY` is lifted) a lean claim weighs 1: the
+price was measured on Linux. The record read rides the claim's one thread hop
+(`turn_class.classify_claim`), cold or with the class cached: a persistent session
+has no in-memory carrier, so the record is read from its durable metadata line each
+time. That hop runs on the default executor: alone a cached lean claim took 0.18 ms
+median (0.30 ms p95), and a burst of 1000 at once took 369 ms of wall time on a
+32-thread executor, about 0.4 ms a claim, while one other hop waited 225 ms behind
+it (measured on a desktop with a one-off script; the same burst on a cold class without this change
+takes 210-250 ms median a claim). Lean only for a session bound to a work item: the
+binding the turn class reads. What rules lean out is decided on the loop first and takes no hop for it: a
+conductor's own class, a key that is not a dashboard chat slot's (only the
+`chat-N-T` slot key, bare or `dashboard:`/`dashboard_`-prefixed, can be lean: a
+workflow step, a task, a sub-agent or any key form not recognised weighs one slot,
+even when it carries a worker's record) and a backend override that is not KAS. A
+kept class with no binding may predate the bind (a dispatch creates, then binds,
+then seeds), so the hop reads the binding again and refreshes the kept entry, which
+also hands the fair share the binding sooner. A worker-template session with no
+item (a `session_create` worker no dispatch bound) weighs one slot, though its record
+carries the same empty selection: any session's `kirocrew-worker` child that names no
+server records one (`takes_default`), so the record alone does not tell the two
+apart and the item binding does. On a 32 GB test host (default
+settings) the whole-slot width stopped 1000 dispatched lean workers at 230; the lean
+price admits them (model: lowest MemAvailable 10.4-13.2 GB). The person burst:
+a lean claim takes the lean price only while it fits under `min(machine ceiling,
+slots held at the reading + free - PERSON_BURST_SLOTS)` (34 slots, 4352 MB: the
+largest measured person burst, a probe set of three new chats with every server, an
+MCP call and a browser read that raised the working set 4312 MB in about 30 s);
+past that line the same claim weighs 1 and is decided as a whole-slot claim, so it
+is never refused what a 128 MB claim would be given, and a machine whose free
+reading never holds the burst (8 GB) decides exactly as before. A claim that weighs
+more than one slot (an engine of its own, or a sharing claim that keeps every server)
+fits that same line, not the limit, while a free reading stands (`AgentBudget._line`,
+read by `_fits`), floored at `MIN_SLOTS` and never above the limit: background claims
+with an engine of their own or every server leave the person burst free in the
+reading. Every claim of one slot or less, every person's claim and every conductor's
+own claim (neither ever carries a heavy weight) decides against the limit as before.
+With no free reading (macOS, an unread host while lifted) a heavy claim fits the limit,
+the machine's size there; on a host whose reading never holds the burst it fits
+half the limit, at least `MIN_SLOTS` (on an 8 GB host 3 engines of their own at once in
+registry mode and 5 every-server claims where chats share, against 6 and 13 before this
+line, model), so heavy claims still run beside other work. A heavy waiter held only by its line
+(it fits the limit) never holds back a waiter of one slot or less behind it that fits, as a
+throttled or capped waiter does not, and a waiter the walk leaves in line never ends it:
+a child behind it whose parent has a slot to lend still starts (`AgentBudget._wake`, one walk that asks each waiter's
+price once a wake, plus once more for a fairest pick that is not the head, which is judged by its own throttle and limit); claims heavier than a slot keep their order among themselves, and
+waiters full at the limit keep theirs. A claim heavier than the limit itself (a 3 GB
+process on a 4 GB host) runs alone: it is granted once nothing else is held
+(`AgentBudget._fits`), and holds nobody back until then. So it
+waits while lighter claims hold `in_use` above its line less its weight, with no bound:
+lighter claims that keep arriving keep passing it. On the 32 GB host in registry mode
+(`memory.high` 23,667 MiB, about 380 MB an engine) this holds 41 engines at once instead
+of 52, and a person's claim then fits without an overdraft; with sharing (only
+`memory.max` 25,245 MiB, 198 MB a Bot worker) 87 every-server claims instead of 109, and
+107 instead of 115 after a reading 5 GB too low (model,
+`test_agent_budget_heavy_line.py`). On a 16 GB host
+(scaled from the 32 GB host, model) the line holds 382 lean workers with MemAvailable at
+2.9 GB at the worst sample, where without it 677 took the host to -0.9 GB. A slot's
+weight is fixed when it is granted and given back as granted. The `queued` line
+keeps `(in use N of M, K waiting)` in whole numbers (`in_use` rounded up, the limit
+rounded down) and appends `weight W, lean L` after it. Limits that remain: a person's burst larger than the measured
+one, and non-lean memory that arrives after admission (a per-chat server copy a
+gateway starts at its first call, 341 MB for puppeteer), are not covered; after a
+grant is dropped the record reads lean again while the per-chat copy can live until
+the session closes; the readiness answer is as old as the last KAS start, so claims
+admitted between an engine going unshareable and the next start recording it are
+charged 20 MB and land on engines of their own (about 257 MB each at rest); a start
+whose engine turns out to queue chats (`runtime_spawn_entry.spawn`: the harness's
+`spawn_engine_shares_chats` not True after a fallback) is placed after its claim and
+keeps an engine of its own too. The 32 GB rows founded 3 worker engines for 1000
+workers. After a gateway restart the readiness answer does not exist until the first
+KAS start records it, and that start runs after its own claim: the first wave of
+claims (up to the whole-slot width) is granted whole-slot and stays so until those
+turns end, since a held slot is never re-priced; a claim still waiting when the
+answer is recorded is weighed lean at the next pass of the line. No wake is added
+for the answer: a claim waits only while a whole slot does not fit, and a lean slot
+then fits under the lean line only once a slot ends or a reading raises the limit,
+each of which already passes the line. Not lean by the record or the config: a non-persistent memory mode, a
+Bot, chat sharing stored off, KAS machine mode (its readiness answer is False). The free reading sees each such session's memory at the next
+reading. On macOS the available reading is not used on any backend, lifted
+`limits_off.HOST_MEMORY` or not, since it read a Mac with memory to spare as nearly
+full (a Claude or Codex gateway's background work was held near 4 at a time) and
+counts a running session's pages as available; the width there is `machine_slots`
+(per machine size, and what else bounds a batch there with no CPU class:
+[resource-protection](../../architecture/resource-protection.md), row `macOS memory (none)`),
+and main's own guards on such a gateway still read it. Linux and Windows readings size it on every backend. A reading that
+could not be taken (`agent_budget.NOT_READ`: no probe on the platform, a failed
+read, a reader that raised) is not a low one: while `HOST_MEMORY` is lifted the
+width is then `machine_slots`, or no width limit when the machine cannot be read
+either, and a cgroup level whose usage is unreadable is left out of the reading
+(`measured_only`) instead of counted as zero headroom. Where chats do not share
+(`HOST_MEMORY` not lifted) an unread host holds the line at `MIN_SLOTS`, as before.
+A measured reading, however low, sizes it. The line is a person's work
+(FOREGROUND) first, then a conductor's own turns, then a person's own sub-agents
+(`PRIORITY_PERSON_CHILD`), then the sub-agents of any other parent that holds a slot when they join
+the line (`PRIORITY_RUNNING_CHILD`: a lean worker lends no slot, and its turn may be waiting for that
+child), then other children, then background work. A person's
+own sub-agent is one a person's turn spawned, depth 1: `agent_budget.person_child`
+reads, at the spawn's first entry, that the parent is no sub-agent, the budget is
+on, and the turn holding the parent's permit (the one asking) made its own claim
+as a person's turn (`session_parts.claims.person_turn_holds`: each claim records
+its class on the claiming task, which is the permit's `turn_owner`). A key flag is
+not read, so a wake that claimed while a person's turn ran reads its own class when
+it runs, and a person's message that claimed while a wake held the chat reads a
+person's. The answer is written once, by `SubagentInfo.person_child`'s default,
+which reads the latch `agent_budget.admitting` holds on the admitting thread for
+the synchronous `spawn_impl` call only; a task, callback or thread that call starts
+reads False. Every re-entry (queue drain, the store's accept, a claim, a memory
+read, a restart survivor, a Retry) carries it; the durable row carries the key
+only when it is true, and a row without it reads False and is never read again
+from the parent. A cron, reminder, monitor or report wake of the same chat, a
+conductor's or a Bot's own turn, a spawn no turn holds the permit for, a
+sub-agent's own sub-agent and a workflow step are not a person's. A person's sub-agent is
+agent work like any child: the learned cap and a throttle hold it, it never
+overdraws, and the first borrows its parent's slot. A person never waits on
+a full budget: up to `PERSON_OVERDRAFT` (8) person turns run past the limit at
+once on slots no running turn gives up, so nothing is interrupted, and an
+overdraft slot that ends frees no room for the line. A message cron run's session is
+not held by a full budget either, as on main: cron runs get their first `CRON_SEATS`
+(8) slots, all runs together and in weight, whatever the line holds
+(`cron_wake_fabric.take_seat`). Those slots count in `in_use`, so the line waits for
+their room and no holder is ended; with a person's overdraft they are at most
+`RESERVE_MB`. A run past them waits in the ordinary line, at or below the danger line
+a run that came due waits `LOW_HOLD_SECS` like other background work, one someone asked for
+now ("Run now", `kirocrew cron trigger`) starts at once, as on main, and a throttle holds
+both; none of that wait counts against its wake deadline
+([learn-cron-dashboard](learn-cron-dashboard.md), *Queue time and the wake deadline*).
+Background work that has
+waited `BACKGROUND_PROMOTE_SECS` (120 s) is served as a child's, so a stream of
+children cannot starve it; it stays behind the sub-agents of parents that hold a slot. Who is a person is the start's own source
+(`StartPriority`): a message the user sent in the dashboard or a channel, or an
+approval the user answered; a worker a conductor seeded with `session_send` is
+background, the conductor's own reply to its user is not. The same order reaches
+the gateway's CPU (`kiro_crew/cpu_lane.py`): the turn-build admission
+(`executors_fabric.PriorityAdmission`, `EMBED_ADMISSION_WIDTH` wide: 6, or fewer on a host whose embed pool is smaller) and the session-start projection lane
+(`cpu_lane.to_thread`, 4 wide) serve a waiter whose work a person waits on first,
+(in the turn-build admission a background build in line for `executors_fabric.BACKGROUND_TURN_SECS`,
+5 s, takes the next slot, and the next late one only once everyone it passed is served, so
+a person waits for one more build at most, `test_runtime_fabric_priority_admission.py`),
+and a person's start projection does not wait in the start lane at all: the lane
+only bounds how many background projections share the interpreter with it. While a person waits on a turn's claim and prompt build (a dashboard turn at FOREGROUND, counted from `_turn_admit` to the `prompt_built` mark in `_run_chat`, or a channel message a person sent, `cpu_lane.person_turn`, from its admission by the Shared Crew gate (`channel_fair_admission.run_admitted`; the wait there is not counted) until `cpu_lane.end_person_window` right after `build_message` in `messaging/dispatch.py`), no new background build on either of those paths, or on the memory and recall admissions, starts, nor does a new `work_dispatch` batch start (`BACKGROUND_WIDTH_UNDER_PERSON` is 0, `cpu_lane.background_place`). The window ends before the stream, so a person's own sub-agents and workflow steps, which start mid-stream, are not held. A second window, from the same admission of a FOREGROUND dashboard turn to its stream's first event (`cpu_lane.person_frame_open` / `person_frame_close`), holds only the sliced slot-list pass, at most `THREAD_HOLD_MAX_SECS` per list sent ([learn-cron-dashboard](learn-cron-dashboard.md), `state_parts/slots_push.py`). Beside 300 starting workers a person's new-chat claim took 0.59-1.47 s and its prompt build 0.27-0.54 s at width 2, and 0.20-0.47 s and 0.05-0.09 s at width 0 (alone 0.15 s and 0.05 s); a 64-step workflow and 64 sub-agents started beside a person sending a turn every 5 s finished within 1% of width 2, and 300 workers within 2%: every runnable thread takes an equal share of the interpreter lock, the event loop's included, so every background build beside the person's slows it. A background build takes its place BEFORE anything a person's build also takes: `executors._run_admitted` and `acquire_embed_admission` wait at the gate first and take the memory, recall or background admission slot after, and a task holding a reserved slot is not held at either gate until it hands the slot to its build (`cpu_lane.hold_unheld`). Taking the slot first made six worker builds hold all six memory slots while waiting for the person, whose build waited 60 s for a slot and failed `memory_unavailable` (1 conductor and 300 workers). The wait at this gate ends at `THREAD_HOLD_MAX_SECS` (2 s), as a held thread call's does. Builds already running finish; with the runtime fabric off there is no CPU lane. The loop's default executor applies the same width (`cpu_lane.ThreadGate`, `executors.configure_default_executor`): while that window is open for a person's or a conductor's turn (a conductor's opens once its claim raises it to FOREGROUND, `_turn_admit`, so it covers its prompt build), a call submitted from a task marked background (`cpu_lane.set_priority`: a background turn, a session open, a batch start) waits until the window ends or a place frees, in order, holding no pool thread, and never past `THREAD_HOLD_MAX_SECS` (2 s). One piece of background work (what one `set_priority` marks, its child tasks included) is held at both gates for `THREAD_HOLD_TOTAL_SECS` (5 s) in all: a start makes 30 to 70 such calls one after another, and with 64 busy chats some window is always open, so a cron's session took 180 s to open against 40 s on main. Each start of a `work_dispatch` batch is one such piece (`work_dispatch_batch.start_items` marks it as it begins), and its worker's session claims and first turn are pieces of their own: a start makes about 48 such calls, so one mark for a batch of 200 is used up within ten seconds of the batch's beginning, and the calls of every later start then run beside the person. While 200 workers started on four CPUs a person's first word took 1.7 s in an open chat and 4.1 s in a new one on average with a mark for each start, against 2.7 s and 8.8 s with one for the batch, and the last worker began 2% later; with ten conductors dispatching 20 workers each it began 6 to 9% later. A start is held while it has its board's lock and its turn among that board's reports too, and the reports behind it yield with it (18 s the longest seen, of the 30 s a worker waits for its answer): with one conductor's 200, starts that waited for the person before those two and then wrote unheld made a person's first word 21% slower in an open chat and 41% slower in a new one, for a last worker that began 2% sooner. A task nobody marked (an HTTP request from the person's own browser) is never held. Neither gate holds the start of a chat its owner just opened or cleared (`cpu_lane.PERSON_PLACEMENT`), nor a background start a person's message has joined (`_wait_for_joined_start` calls `cpu_lane.person_waits_on`): the turn that would hold it is the one waiting for it, and a start makes about thirty such calls in a row, so a message sent 2 s into its chat's own pre-warm waited 64 s against 3.4 s on main. Such a start keeps its BACKGROUND place in every queue. An engine's reader and its exit watch carry no class at all, nor does work on an engine that the first to ask starts and every chat there waits for, such as the watch that ends a stuck one ([acp-client](acp-client.md), `cpu_lane.outliving_task`). Nor does the cron timer's next tick, which a finished run's own task arms (`wake_timer._arm_timer`): a tick that waits starts its due jobs late. A session-control audit row a background turn writes is held at neither gate (`caller_access._sel_off_loop`, `cpu_lane.run_unheld`): it names the time it is written at. Other work nobody waits for keeps its turn's class: the audit row of a request an engine session refused, declined or let through by itself (`session_handle_permissions._audit_handle_reject`, `session_handle_elicitation._audit_elicitation_decision`, `kas_approve_for_me._spawn_audit`) and of a channel session unbound (`SessionMap._emit_unbind_audit`) is written up to `THREAD_HOLD_MAX_SECS` late, and an auto-nudge loop that a background turn armed (`autonudge_service.timers._arm_timer`) wakes its own slot late by what is left of that turn's 5 s. The account check before a claim keeps the class of the turn that began it (`account_identity._check_before_acquire`), so a person who joins one a background turn began can wait up to about 2 s for it. Neither gate holds a call made while its task holds a lock a person's claim also takes (`cpu_lane.ClaimPathLock`, the session registry lock `SessionRegistryState.lock`): a background start registers its session under that lock and awaits thread calls inside it (the scratch-tree record, the start crumb), so a held call there made the person's claim wait on the lock for up to the hold bound (300 workers: claims of 3.9-4.1 s against 0.15 s alone). Beside 300 dispatched workers (no model) the pool threads held 58% of the gateway's lock; with the gate a person's turn on an open chat took 0.38 s against 1.02 s.
+
+**A person's build takes a free slot where it stands.** With the Runtime Fabric on it takes
+no place at the background gate above, and when a slot is free and nobody waits for one it
+takes that slot in the step it asks in, with no task and no return to the event loop
+(`executors_fabric._free_slot`): each return costs it 10 to 30 ms while the gateway is busy.
+One that has to wait is counted in line from that step, so a later one never passes it.
+
+**A turn waits for a free descriptor.** With the Runtime Fabric on, `_turn_admit` looks whether
+the gateway can open four more files before it reads anything for the turn
+(`dashboard/fd_room_fabric.py`), and waits at most a minute while it cannot. One shared
+engine that dies of a descriptor shortage sends all its chats back at once, and each of them
+could fail on its first file with "send again" (7 to 20 turns in a one-minute shortage with 64
+chats, 0 to 10 with the wait: a turn past the check can still meet it).
+
+**Turns sent to one engine together are prepared one after another.** With the Runtime Fabric on,
+`_turn_admit` lets a turn a person sent wait for its place in the order of its chat's engine
+(`dashboard/turn_order_fabric.py`), because preparing it is work for the event loop's one thread: of
+thirty turns prepared side by side even the first is ready late. The engine takes `BUSY_TURNS` (4)
+side by side, as many as share one when chats are opened together, and those that come then go in
+one by one, the chat with the least history first; one with a MiB of history or more yields only to
+those that come within `YIELD_SECS` (10 s) of it. Preparation runs from the save of the message and
+its in-flight mark until the prompt is built, before the person's hooks (`_person_wait_over`); a
+turn that stands still holds the others up for `HOLD_SECS` (1 s) at most, a Stop ends its wait at
+once, and the end of the engine ends it for all. A turn that still waits when a stopping gateway
+closes memory ends as one whose claim comes too late (`SessionClosingError`): without an error row,
+so the next start says that the restart interrupted it. No order begins while more than
+`OTHER_TURNS` (25) turns run on the gateway's engines, and when a turn comes, every turn goes that
+waits for an engine with less than two thirds (`MOST`) of those in preparation and in wait: then the event loop's thread is
+what all of them wait for, and it gets through them sooner side by side. A background turn, one that
+waited in its chat's own queue and one whose claim has to open its session take no part, and no
+second queue stands in front of an engine, which keeps up with the prompts once it adds a history in
+one pass. Measured with such an engine, the median and the slowest first word: 30 chats of 2,000
+rounds 5.4 and 6.0 s side by side, 3.4 and 4.8 s in order; 30 chats of 20 rounds 3.9 and 4.5 s, then
+2.5 and 4.3 s; a short chat that comes 2.5 s after 30 long ones 3.4 s, then 1.7 s.
+
+**A turn's start reads in one trip.** With the Runtime Fabric on, `_turn_admit` asks what the start
+of a turn has to know from disk in one hand-over to a worker thread (`turn_facts_fabric.prepare`):
+the agent's bindings, the chat's execution record and saved sandbox floor, the default model, who is
+signed in, and the hooks of the open session. Each later step takes its own answer through
+`turn_facts_fabric.ask`. It takes one only for the same question with the same arguments, in the
+turn's own task, while the session and the chat's memory mode stand as they were read, and until the
+turn waits for anything; in every other case it reads for itself, as with the fabric off. So what a
+person changes while a turn waits counts for that turn, and no answer is kept from one message to
+the next. A turn that waited for its session, or claims another one, reads what it still asks in one
+trip more (`look_again`); one that has to write the chat's record does so in the trip that reads what
+comes after it (`record`). Only the store the turn's text is written from is the one it was admitted
+on, however long it waited (`as_admitted`), for a switch of agents is refused while a turn runs.
+After a quiet minute the claim waits for a reading of the host (`AGENT_BUDGET.fresh_reading`), so the
+turn waits for that one before its trip.
+
+The trips run on threads of their own (`mc-turn-facts`), because a project's disk can hang: twelve of
+people's turns and four of background ones at once; the others wait in line and hold no thread. A
+person's trip never stands behind a background one (`executors_fabric.run_admitted_on`). What several
+questions of one trip need is read once for them (`turn_facts_fabric.once`): the decision about the
+folder's hooks with its scan, the person's own hook files, and one walk of the agents folder. That
+walk is made before the agent's file is read, so a file saved after it counts as changed and a hook
+from it widens nothing (`hook_event_governance.hook_origin`).
+
+**The steps of a turn's start that read no file stay on the loop.** With the Runtime Fabric on, a step
+that reads no file and takes no lock is not handed to a worker thread, which would hold the
+interpreter for as long and answer later: the judgement of the chat's name (up to 64 characters), the
+reply language, the message as a linked channel is shown it (up to 4,000 characters), the prompt's
+time limit, and the blocks of a prompt that names no picture and no stored upload
+(`turn_facts_fabric.names_no_file`). The reply language and the time limit follow the config the
+gateway runs on (`config.live.snapshot`). Pinned by `test_turn_facts_in_place_fabric.py`.
+
+**What a message to an open chat still waits for.** Four hand-overs to a worker thread: the save of
+the person's row with the mark that its turn runs (`turn_marker`), the trip, the text
+(`_turn_build_prompt`), and what of the machine's memory the engines may take
+(`batch_guard.refresh_feeding`). A private chat has five (its record is in memory alone and each turn
+writes it) and a Bot's eight (its harness notice, and a memory of its own that is opened in two). A
+turn after a quiet minute, or one that waited for its session, has one more. Pinned by
+`test_turn_facts_trips_fabric.py`.
+
+**The start projection.** A KAS session start's projection lives in `acp/harness/kas_projection.project`, a function of a `ProjectionRequest` and the data home. `KasHarness.session_extras` runs it in a worker thread through the start lane (`cpu_lane.to_thread`, above), inside one `build_reuse.in_one_build`.
+Whose work it is travels in `cpu_lane.PRIORITY`, set by the turn from its
+`StartPriority` and by a session open from its own; anything else is background.
+Nested work cannot
+deadlock: a key recorded under a parent (`note_parent`: a sub-agent under its
+chat, a task step under its run) is that key's child (nothing else is: a task
+holding one key that takes another takes a slot of its own), and a parent lends each slot it holds to one child at
+a time, and a borrower lends on its borrowed slot to one child of its own, so every
+waiting parent, at any depth, always has a child running. A slot that weighs lean (a
+dispatched worker at `LEAN_SESSION_COST_MB`) lends nothing, because its price covers its
+own session only: its children take claims of their own and wait in line ahead of other children and of aged
+background work (`PRIORITY_RUNNING_CHILD`), so a lean parent that waits on a queued child holds its slot
+until the next one frees. A borrower whose lender
+ends first takes the borrowed slot as its own (over the limit if need be), so a turn
+that spawns a sub-agent and ends cannot run sub-agents on no slot. A Crew workflow run
+takes one slot at start (`WorkflowRunner.run`, key `wf-run:{run_id}`; see
+[workflows](workflows.md)), as the child of the session that launched it. Its step
+and worker keys are its children: one borrows its slot, the rest take their own. A key
+recorded under a run stays the run's child when it opens on its chat's process
+(`claims_fabric.open_task_session` notes the chat; `note_parent` keeps the run). A KAS
+engine's own sub-agents and a KAS workflow's steps run inside their parent's turn
+and slot.
+A reading never hands out the same room twice: each slot granted and each engine founding in the last
+`WARM_SECS` (120 s, the spawn gate's settle window `_SETTLE_AFTER_SECS`) is taken off the free memory a reading
+shows, because until its memory is resident the reading counts it free again (width is rebuilt as in use plus
+free; on an 8 GB host 20 restarts took 20 of 21 slots and then founded 10 engines on the same room). A grant's
+charge goes with its release. The cost: a grant already resident is charged twice until its window ends (32 GB,
+1,000 lean workers: about 1.7 GB against a lowest free of 8.6-10 GB, no start held; 8 GB: 20 whole claims take the
+whole room for up to 120 s, so a ramp there is slower). The free figure the budget keeps, and so `report()`'s
+`free_mb`, the resource-status budget line and the forecast, is the reading less this warm charge. Engine
+foundings draw on the same room ([runtime-ownership](runtime-ownership.md), "A founding priced on the agent
+budget's room"), and `report()`, `forecast()` and the grant path read the same net figure.
+`agent_budget.hold(key, *, parent, priority, lean, own_engine)` holds a key's slot for a block:
+parent link, lean price, acquire, and release on exit, a raise or a cancel. While the budget is
+disabled it does nothing. The budget runs only with the runtime fabric on; it has no switch of
+its own.
+
+**When a chat's early start leaves the session to its turn**
+(`claims_fabric.get_or_create`, fabric on only). An early start (`chat_turn.eager_spawn`) is let in wherever a
+claim is let in at once, past whoever waits for a throttle, a cap or a heavy claim's own line. Where it would
+wait in the line it raises `SpeculativeResumeRefused` (`AgentBudget.acquire`'s `or_raise`), which counts as no
+failed start, and the chat's turn opens the session. Two kinds of `speculative` claim wait there all the same: a
+start a person is about to wait on (FOREGROUND, or `focus_resume`), and one that is no early start (a
+compaction's restart, a Run click), since no turn would open the session in its place. An early start that has
+its place and finds the chat's turn claiming the session ends the same way (`_turn_claims`, asked right before
+each allocation, also the second one after a shared engine's death). A turn that claims after that look joins
+the early start, except a person's turn on a fresh BACKGROUND start: that turn opens a session of its own, as
+with the fabric off. `waiting` in `state()`, `report()` and both log lines of the line counts sessions, each once
+however many claims it has there.
+
+**What a start waits for** (`kiro_crew/start_waits_fabric.py`, fabric on only). Each wait notes itself on
+`AgentBudget.waits` for as long as it lasts: `slot`, `memory` or `rate_limit` in the budget's line
+(`budget_wait`, asked at each read), `engine` in the lease table's `_park`, `seat` for a ledger dispatch at
+its conductor's session cap (`work_dispatch_batch._wait_for_a_seat`). The chat's slot row carries it as
+`start_wait`, absent while nothing waits and always with the fabric off; the sidebar row and the open chat
+show a sentence for it where "Thinking" would stand. `seat` is the exception: the dispatched starts wait on
+their own task while the conductor's turn may be working, so a wait of its own start wins the field, and the
+dashboard says `seat` only on an idle chat's row, never over a running turn's status. For every other kind the
+turn is in flight but has not started (`sessionLane.ownStartWait`), so no surface shows or counts it as running:
+a conductor's worker says what it waits for (see [crew-mode](crew-mode.md)). It stays live work for the board
+lane, the close gate and Pause all, as a turn in fair admission does. A waiting sub-agent has no row, so it counts in its
+parent row's `subagents_queued` with main's own reasons. A wait that opens or ends pushes the slot list
+(`dashboard/start_waits_push_fabric.py`). A `seat` wait ends on the close that frees the seat, not on a
+timer: `_close_slot`, a returned seat and any slot list whose keys changed wake it, and
+`SEAT_RECHECK_SECS` (30 s) covers only a cap raised in the settings.
+
+The budget is also the one central memory report: `AgentBudget.report()` is `state()`
+plus the last reading's `free_mb` (what agent starts may still use above `RESERVE_MB`,
+in whole slots; not available memory), `read_age_s`, `lean_line`, `lean_room`,
+`lean_priced` and `held_by`. `lean_room` is what the grant path itself admits at once
+for new parentless lean background claims (`_fit_now`, the rule `reserve` grants by).
+While a learned cap is on it gives no number (`lean_room`, and the forecast's `fit` and
+`wait`, are `None`; `held_by` is `learned_cap`): each wake re-reads the cap, sweeping
+parked turns and admitting waiters and resumers, which a read-only forecast cannot follow.
+Otherwise none while any account's throttle holds (a forecast names no account, so one
+account's hold forecasts none for all; the grant asks the claim's own) or anyone waits; else each at its price,
+lean under the lean line and a whole slot above it, up to the limit.
+`lean_priced` is false where a lean claim weighs a whole slot (no free reading, or no
+lean claim has yet found an engine that shares chats); then the room is not called lean
+starts. `held_by` is the first hold the rule meets past the room (`throttle`, `width`),
+not the only one, and `None` while room is left; `learned_cap` says only that a cap is on. One `_fit_now` call builds a
+report, and `forecast(n)` derives its figures from that report. No line names what a
+waiting start waits for or what ends the wait: they run in turn. Not foreseen:
+a reading older than `LIMIT_TTL_SECS` that the claim re-reads; the forecast says 0 while
+a heavier start waits, though a lean claim may pass it (the line's fair share and aged
+promotion reorder it too); a parent's lent slot (a sub-agent's first child); a
+person's or conductor's claim; the sub-agent manager's count cap (`subagent_auto_max`,
+or `max_subagents`), which queues starts past it whatever the budget's room; and the
+batch start lane (`work_dispatch_batch.BATCH_START_WIDTH` starts at once, each begun once no
+person's turn is being built). The forecast line says it is
+the agent budget's room and that those two are separate and may queue some starts. It is built from what the last `limit()` left and reads
+no host file, so any thread may build it; only loop code refreshes the reading (an
+acquire, the re-check while the line waits, and `GET /api/spawn/adaptive`, which
+returns the report as `budget`). The `[RESOURCES]` line reads it on every context
+build, and the `resource_status` tool prints it with its age from that route's fetch,
+beside every host line and guidance its own probe prints
+([context-management](../../architecture/context-management.md)). `forecast(n)` answers
+by the same rule how many of *n* lean starts asked for now fit and how many will wait
+(the tool's line says heavier starts fit fewer); `POST /api/spawn` and
+`POST /api/work-ledger/dispatch` add it to a reply only when the request sent
+`forecast_n`, which a start tool does on a wave's first request only
+([subagent](subagent.md), [session-control](session-control.md)).
 
 **Parallel step throttling**: TaskRunner bounds concurrent step sessions with a
 semaphore sized from `taskrunner.max_parallel_steps` (default `0` = automatic,

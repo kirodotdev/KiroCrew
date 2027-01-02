@@ -191,6 +191,8 @@ def run_steps(
             m.delenv("KIROCREW_PROJECT_DIR", raising=False)
             m.setenv("KIROCREW_SEL_CLIENT_PID", "1")  # so that undo takes out what a run sets
             m.delenv("KIROCREW_SEL_CLIENT_PID")
+            m.setenv("KIROCREW_RUNTIME_FABRIC", "1")  # as above
+            m.delenv("KIROCREW_RUNTIME_FABRIC")
             m.setattr(sys, "argv", ["kirocrew", "gateway", "--no-open"])
             before = dict(os.environ)
             path()

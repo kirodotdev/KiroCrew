@@ -90,6 +90,7 @@ from kiro_crew.constants import (
     DENY_CAUSE_UNREADABLE_IDENTITY,
 )
 from kiro_crew.deny_notice import DENY_CAUSE_NO_ALLOW_OFFERED, host_reject_kwargs
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.platform.guest_paths import runs_in_session_shell
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.security.deny_waiver import child_calls_marked
@@ -1681,6 +1682,11 @@ def _build_permission_event(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent | 
     # for a call another process runs (an MCP server's, a remote workspace's).
     if runs_in_session_shell(event.is_shell, event.mcp_server_name, event.raw_tool_params):
         event.scratch_binding = str(getattr(self, "work_scratch_dir", None) or "")
+        if runtime_fabric_on():
+            # The chat's own folder inside that directory, where it has one.
+            from kiro_crew.session_scratch_fabric import binding  # noqa: PLC0415
+
+            event.scratch_binding = binding(self._session_key or "", event.scratch_binding)
     # Whether the mark above can be trusted for this backend. ``None`` when the
     # attribute is unset, never ``""``: that is Kiro CLI's id.
     event.child_calls_marked = child_calls_marked(

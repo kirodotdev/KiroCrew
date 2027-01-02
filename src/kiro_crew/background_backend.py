@@ -21,15 +21,18 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Callable
-from typing import Any
+from typing import Any, TypeVar
 
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKENDS_ACP_RUNTIME,
     ACP_BACKENDS_SESSION_EVICTION,
     selectable_backends,
 )
+from kiro_crew.edition_locks import runtime_fabric_on
 
 logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
 
 #: The backends whose background work runs on a shared multiplexed runtime, before
 #: selectability (``session_parts.policy._bg_runtime_backends``). An answer must sit on
@@ -105,3 +108,20 @@ def background_backend_for(agent: Any, configured: str) -> str:
         )
         return configured
     return configured
+
+
+def note_in_use(background: Any, held: _T) -> _T:
+    """*held* itself. When it says that *background*'s runtime holds a session, or is about
+    to hold one, the runtime's empty time starts over."""
+    if held and runtime_fabric_on():
+        background._bg_empty_since = None
+    return held
+
+
+def empty_reason(background: Any, runtime: Any) -> str | None:
+    """The reason to retire *runtime* for being empty (``session_background_fabric``), or ``None``."""
+    if not runtime_fabric_on():
+        return None
+    from kiro_crew.session_background_fabric import empty_long_enough  # noqa: PLC0415 -- on only
+
+    return empty_long_enough(background, runtime)

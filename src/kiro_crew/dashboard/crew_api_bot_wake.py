@@ -101,7 +101,7 @@ from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY, LAST_CHECK_KEY
 from kiro_crew.dashboard.crew_api_stream_pool import StreamBusy, stream_ask, stream_write
 from kiro_crew.dashboard.handlers.members import WAKE_REF_CHARS, is_wake_ref
 from kiro_crew.dashboard.openai_compat import _TurnOutcome
-from kiro_crew.dashboard.state import MAX_LIVE_SLOTS
+from kiro_crew.dashboard.state import MAX_LIVE_SLOTS, live_slot_cap
 from kiro_crew.dashboard.turn_dispatch import TurnTimeoutError, spawn_guarded_turn
 from kiro_crew.shared_crew.admission_gate import actor_budget
 from kiro_crew.shared_crew.turn_gate import initiated_by
@@ -765,7 +765,9 @@ def _no_room(
     limited = wakes.over_limit(caller, bot, _now())
     if limited is not None:
         return _limited(request_id, *limited)
-    if (caller, bot) not in wakes.pairs and state.live_slot_count() >= MAX_LIVE_SLOTS:
+    if (caller, bot) not in wakes.pairs and state.live_slot_count() >= live_slot_cap(
+        MAX_LIVE_SLOTS
+    ):
         return contract_error(
             429,
             "concurrency_limit",

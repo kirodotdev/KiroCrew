@@ -1056,6 +1056,14 @@ keeps showing that run with Stop, and where it is false asks for no run.
   inside the wait moves the one pass to the same delay after it. A teardown the gateway chose, an idle expiry
   included, sends nothing, nor does anything while the gateway stops or with the
   switch off.
+  With the runtime fabric on, the dead engine's other chats are back on new engines before
+  that pass, and one of those has claimed the run (seen with 11 chats of one project on
+  three new engines: the run stayed parked and its own chat was refused). So before the
+  reconnect turn the pass reads the claimer from the run's `run.beat`
+  (`kas_workflow_reconnect_fabric.aim`), and the chat's start is placed on that engine. A
+  chat that already sits on another engine is refused there, so the pass runs once more
+  `CLAIM_LAPSE_SECS` (180 s) later (a second `_death_listener`), when KAS reads the unrenewed claim as stale (135 s) and
+  any engine may take the run; a chat whose run has a process again gets no second turn.
 - A chat's approval-mode change (`POST /api/chat/mode`, and the Trust, Trust reads
   and YOLO presses on a chat's permission request) judges the held step approvals
   again (`recheck_pending`, through `kas_workflow_triggers.recheck_step_approvals`)
@@ -1134,6 +1142,7 @@ same module instead, which reads rows 1, 3, 4, 10 and 11 and changes nothing.
 | 4 | The session cap: `_eager_spawn` returns while `_eager_spawn_sem` is held | Has no cap: its claim waits in the session manager's start queue at the turn's priority | Takes the turn's step: the claim waits in the same start queue at the owner's start priority (`owner_start_priority(request)`). `_eager_spawn_sem` is not read: it bounds speculative handshakes, and this start is a person's |
 | 5 | The backoff after failed starts: `schedule_eager_spawn` returns while `_eager_spawn_held_off(slot)` | Starts the agent whatever the failure count; a claim that succeeds clears the count (`_clear_eager_spawn_failures`), and a failed one is not counted | Takes the turn's step: the count is cleared when the claim succeeds and not counted when it fails, and a failed start is the no-session refusal |
 | 6 | The unprimed config watcher: `schedule_eager_spawn` returns when `live.snapshot()` is None or `session.eager_spawn` is off | Loads the config off the loop and never reads `session.eager_spawn` | Takes the turn's step: the arguments come from the config loaded off the loop, and neither the watcher nor `session.eager_spawn` is read |
+| 7 | The agent budget's line, with the Runtime Fabric on: an early start that would wait there with no person about to wait on it ends, and so does one that finds another claim opening the chat's session (`claims_fabric.get_or_create`, [session](session.md) § Resource Budget) | Waits in the line at its class | Takes the turn's step: its claim is no early start, so it waits in the line and is not refused there |
 
 The other stand-downs before the claim are settled by the same rule:
 

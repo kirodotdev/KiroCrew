@@ -183,7 +183,9 @@ The sequence:
      `"soft"`.
    - `"no_turn"`: return `"idle"`.
    - `"timeout"` or `"error"`: fall through and escalate.
-4. Hard kill: push an abort frame to gatewayd for the session's runtime PIDs, then
+4. Hard kill: push an abort frame to gatewayd for the session's runtime PIDs (with
+   the session's stub token, so on a process other chats share gatewayd cancels
+   only this session's calls), then
    `reset(key)`, then fire a background respawn, then await `on_hard`, and return
    `"hard"`.
 
@@ -489,7 +491,9 @@ the backend's state.
 
 **`context.build_cancelled_turn_preamble`** scans backwards for a `stop_event`
 marker, takes the user message that opened the turn plus any assistant text in
-between, caps each at 2000 characters, and renders the block below. Its row read,
+between, caps each at 2000 characters, and renders the block below. With Runtime Fabric on
+the cap keeps the end of that text
+([session](../../system-specs/modules/session.md#interrupted-turn-context-restore)). Its row read,
 `context_assembly/cancelled_turn_rows.py`, keeps at least the newest 20 rows, and
 further back (at most `CANCELLED_TURN_MAX_ROWS`, 1000) until they hold the stopped
 turn's opener, so a turn whose tool calls wrote many rows still reaches its request.

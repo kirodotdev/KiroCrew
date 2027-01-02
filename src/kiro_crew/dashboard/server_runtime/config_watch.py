@@ -167,10 +167,11 @@ def _register_config_watch(
         # conversations: reset each once no turn holds it, so no running turn is
         # cut. Best-effort: the specs are written, so a failed reset must not make
         # the watcher rebuild them again.
-        from kiro_crew.session import BACKGROUND_KEY, CONSOLIDATE_KEY
+        from kiro_crew.consolidation_gate import keys
+        from kiro_crew.session import BACKGROUND_KEY
 
         try:
-            await state.sessions.reset_after_turns((BACKGROUND_KEY, CONSOLIDATE_KEY))
+            await state.sessions.reset_after_turns((BACKGROUND_KEY, *keys()))
         except Exception:
             logger.warning("background sessions not reset for the new model", exc_info=True)
 

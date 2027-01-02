@@ -29,6 +29,7 @@ import sys
 import tempfile
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, AsyncIterator
 from unittest.mock import AsyncMock, MagicMock
 
@@ -49,7 +50,7 @@ from kiro_crew.mcp_gateway.rewriter_overlay import (
     resolve_overlay_dir,
 )
 from kiro_crew.testing.ids import unallocatable_pids
-from kiro_crew.testing.wait import finished, until_parked
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, finished, until_parked
 
 pytestmark = [
     pytest.mark.xdist_group("mcp_gateway"),
@@ -703,25 +704,28 @@ def test_the_daemon_binding_table_evicts_dead_sessions_before_a_live_one(monkeyp
     assert list(gw._AGENT_BINDINGS) == ["tok-live-old", "tok-live-new"]
 
 
-def test_the_daemon_binding_table_drops_the_oldest_live_one_with_a_warning(
-    monkeypatch, caplog
-) -> None:
-    """When every entry over the cap is live, the oldest goes and a WARNING says so."""
+@pytest.mark.usefixtures("runtime_fabric_on")
+def test_the_daemon_binding_table_keeps_every_live_one_and_warns_once(monkeypatch, caplog) -> None:
+    """When every entry over the cap is live, all are kept and one WARNING says so."""
     from kiro_crew.mcp_gateway.daemon import identity as identity_mod
 
     monkeypatch.setattr(identity_mod, "_MAX_TOKEN_BINDINGS", 2)
     monkeypatch.setattr(identity_mod.platform_compat, "pid_exists", lambda _pid: True)
+    from kiro_crew.mcp_gateway import live_bound
+
+    monkeypatch.setattr(live_bound, "_OVER_LOGGED", set())
     gw._AGENT_BINDINGS.clear()
-    for token in ("tok-a", "tok-b", "tok-c"):
-        gw._bind_agents(token, frozenset({OWN_AGENT}), RUNTIME_PID)
-    caplog.clear()  # tok-c's bind already evicted tok-a
     with caplog.at_level("WARNING"):
-        gw._bind_agents("tok-d", frozenset({OWN_AGENT}), RUNTIME_PID)
-    assert list(gw._AGENT_BINDINGS) == ["tok-c", "tok-d"]
-    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
-    assert len(warnings) == 1
-    assert identity_mod._mount_key("tok-b")[:16] in warnings[0]
-    assert "tok-b" not in warnings[0], "the bearer token itself is never logged"
+        for token in ("tok-a", "tok-b", "tok-c", "tok-d"):
+            gw._bind_agents(token, frozenset({OWN_AGENT}), RUNTIME_PID)
+    assert list(gw._AGENT_BINDINGS) == ["tok-a", "tok-b", "tok-c", "tok-d"]
+    warnings = [
+        r.getMessage()
+        for r in caplog.records
+        if r.levelname == "WARNING" and r.name == live_bound.logger.name
+    ]
+    assert len(warnings) == 1 and "agent bindings" in warnings[0]
+    assert not any(t in warnings[0] for t in ("tok-a", "tok-d")), "no bearer token is logged"
 
 
 @pytest.mark.parametrize(
@@ -1153,3 +1157,68 @@ def test_forget_agent_binding_drops_only_that_session(monkeypatch) -> None:
     assert "a" not in claim_mod._BOUND_AGENTS
     assert "b" in claim_mod._BOUND_AGENTS
     claim_mod.forget_agent_binding("")  # no-op, no raise
+
+
+# With the runtime fabric off: main's own test, as main has it.
+def test_the_daemon_binding_table_drops_the_oldest_live_one_with_a_warning(
+    monkeypatch, caplog
+) -> None:
+    """When every entry over the cap is live, the oldest goes and a WARNING says so."""
+    from kiro_crew.mcp_gateway.daemon import identity as identity_mod
+
+    monkeypatch.setattr(identity_mod, "_MAX_TOKEN_BINDINGS", 2)
+    monkeypatch.setattr(identity_mod.platform_compat, "pid_exists", lambda _pid: True)
+    gw._AGENT_BINDINGS.clear()
+    for token in ("tok-a", "tok-b", "tok-c"):
+        gw._bind_agents(token, frozenset({OWN_AGENT}), RUNTIME_PID)
+    caplog.clear()  # tok-c's bind already evicted tok-a
+    with caplog.at_level("WARNING"):
+        gw._bind_agents("tok-d", frozenset({OWN_AGENT}), RUNTIME_PID)
+    assert list(gw._AGENT_BINDINGS) == ["tok-c", "tok-d"]
+    warnings = [
+        r.getMessage()
+        for r in caplog.records
+        if r.levelname == "WARNING" and r.name == identity_mod.logger.name
+    ]
+    assert len(warnings) == 1
+    assert identity_mod._mount_key("tok-b")[:16] in warnings[0]
+    assert "tok-b" not in warnings[0], "the bearer token itself is never logged"
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on")
+async def test_a_replaced_backend_no_handshake_reached_leaves_its_start_place(monkeypatch) -> None:
+    """Its replacement waits at the same gate: held, the place would keep it out for 30 s."""
+    from kiro_crew.mcp_gateway import connection_fabric
+    from kiro_crew.mcp_gateway.admission import SpawnGate
+
+    gate, exited = SpawnGate(capacity=1), asyncio.Event()
+    permit = await gate.acquire(label="old")
+    gate.watch_initialize(
+        permit,
+        init_done=asyncio.Event(),
+        init_state=lambda: "unsent",
+        process_exited=exited.wait,
+        timeout=FALLBACK_TIMEOUT_SECS * 10,  # flake-ok: never waited out
+    )
+    freed: list[str] = []
+
+    class _Pool:
+        async def release_exclusive(self, stub: str) -> None:
+            freed.append(stub)
+
+        def spawn_shutdown(self, _backend: Any) -> None:
+            exited.set()
+
+    pool: Any = _Pool()
+    for old in (
+        SimpleNamespace(exclusive_token="", _init_state="unsent"),  # shared: others use it
+        SimpleNamespace(exclusive_token="u", _init_state="ready"),  # may still answer a call
+    ):
+        await connection_fabric.free_start_place(pool, old, "u")
+    assert freed == [] and not exited.is_set()
+    old = SimpleNamespace(exclusive_token="u", _init_state="unsent")
+    await connection_fabric.free_start_place(pool, old, "u")
+    assert freed == ["u"]
+    replacement = await finished(gate.acquire(label="new"), "the replacement's place")
+    replacement.release()

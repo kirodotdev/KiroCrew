@@ -27,6 +27,11 @@ class _ControlledSessions:
     def set_continuable_fallback(self, _fallback) -> None:
         pass
 
+    def get_provider(self, _session_key: str) -> None:
+        # The run reads the parent's runtime before the budget acquire;
+        # this parent has no provider, so there is no runtime to share.
+        return None
+
     async def reset(self, session_key: str) -> None:
         self.reset_calls.append(session_key)
         self.reset_entered.set()

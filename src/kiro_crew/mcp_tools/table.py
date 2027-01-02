@@ -41,6 +41,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.mcp_shared import call_tool_with_logging
 from kiro_crew.mcp_tool_titles import with_titles
 from kiro_crew.mcp_tools.dashboard_client import (
@@ -228,6 +229,13 @@ class ToolTable:
     def validate(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         """``args`` checked against ``name``'s registered schema, or as sent."""
         schema = self._validators.get(name)
+        # A fabric tool's schema is not in main's registry: ``schema_of`` answers it,
+        # on only. Off, and for a name this table has a row for, ``fabric_fields`` does
+        # not load (main's path; the helper budget).
+        if not schema and name not in self._by_name and runtime_fabric_on():
+            from kiro_crew.fabric_fields import schema_of  # noqa: PLC0415 -- on only
+
+            schema = schema_of(name)
         if schema:
             return validate_tool_args(args, schema)
         return args
@@ -238,6 +246,13 @@ class ToolTable:
         A body's exceptions propagate, exactly as the stdio loop has always
         received them.
         """
+        if runtime_fabric_on():  # the runtime fabric's table serves main's, on only
+            from kiro_crew.fabric_fields import table_served  # noqa: PLC0415 -- on only
+
+            if (served := table_served(self)) is not None:
+                return served.call(name, args, ctx)
+        # Off, a fabric tool is unknown as on main: only the fabric's own table, built
+        # with it on (``dashboard_tools_fabric.table_on``), holds such a row.
         tool = self._by_name.get(name)
         session_key = ctx.caller.attribution() or self.server
 

@@ -258,7 +258,14 @@ def _remember_session_fold(key: "tuple[str, str]", memo: _SessionMemo) -> None:
     whole ceiling is not stored (a cold fold costs time, never an answer), and insertion
     order is advance order because a cell is never edited in place.
     """
+    from kiro_crew.edition_locks import runtime_fabric_on
+
     ceiling = session_fold_cache_bytes()
+    if runtime_fabric_on() and memo.weight <= ceiling:
+        from kiro_crew.crew_log import warm_weight_fabric  # noqa: PLC0415 -- on only
+
+        warm_weight_fabric.keep_session_cell(key, memo, ceiling)
+        return
     with _session_memo_guard:
         _session_memos.pop(key, None)
         if memo.weight > ceiling:

@@ -100,11 +100,12 @@ def _ruled(file_bar, verdict: str) -> str:
     return item_id
 
 
-def test_a_done_ruled_fail_and_handed_back_is_not_judged_again(conductor):
+def test_a_done_ruled_fail_and_handed_back_is_not_judged_again(conductor, monkeypatch):
     """Item A's ``done`` was ruled ``fail`` and handed back; item B's worker then says
     ``done``. The patrol's no-argument call judges B alone: A's worker has not said
     ``done`` since the ruling, so A's bar (already true here, as a first fix commit
     can make it) must not come back as a ``pass`` the conductor would close A on."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     file_bar, handed = conductor
     retry = _ruled(file_bar, "fail")
     fresh = file_bar("chat-worker-b")
@@ -124,8 +125,9 @@ def test_a_done_ruled_fail_and_handed_back_is_not_judged_again(conductor):
     ]
 
 
-def test_naming_the_ruled_item_still_judges_it(conductor):
+def test_naming_the_ruled_item_still_judges_it(conductor, monkeypatch):
     """The conductor asked for this item by id, so it is judged as asked."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     file_bar, handed = conductor
     retry = _ruled(file_bar, "fail")
 
@@ -135,8 +137,9 @@ def test_naming_the_ruled_item_still_judges_it(conductor):
     assert [(r["id"], r["verdict"]) for r in out["results"]] == [(retry, "pass")]
 
 
-def test_the_retrys_own_done_is_judged(conductor):
+def test_the_retrys_own_done_is_judged(conductor, monkeypatch):
     """The worker's next ``done`` clears the ``fail``, so the retry is judged again."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     file_bar, handed = conductor
     retry = _ruled(file_bar, "fail")
     wl.apply_worker_report(CONDUCTOR, retry, status="done", summary="retry finished")
@@ -148,9 +151,10 @@ def test_the_retrys_own_done_is_judged(conductor):
 
 
 @pytest.mark.parametrize("verdict", ["pending", "error", "refused"])
-def test_only_a_fail_hands_the_done_back(conductor, verdict):
+def test_only_a_fail_hands_the_done_back(conductor, verdict, monkeypatch):
     """``pending`` asks for a recheck of the same ``done``; ``error`` and ``refused``
     name a bar the conductor fixes. Each is judged again as before."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     file_bar, handed = conductor
     ruled = _ruled(file_bar, verdict)
 

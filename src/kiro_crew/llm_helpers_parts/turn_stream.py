@@ -46,6 +46,7 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import (
     ends_text,
     timed_out_continuation,
 )
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.hooks import fire_tool_hooks, get_global_hook_store, unattended_turn
 from kiro_crew.llm_helpers_parts.backend_errors import (
     _PROMPT_BUSY_DELAY,
@@ -327,6 +328,16 @@ async def retry_refused_model(
         raise refusal from exc
 
 
+async def _close_stream(events: Any) -> None:
+    """Close the turn's event stream on this task. Never raises ``Exception``."""
+    aclose = getattr(events, "aclose", None)
+    if aclose is not None:
+        try:
+            await aclose()
+        except Exception:  # noqa: BLE001 - a close never replaces the outcome
+            logger.debug("stream_and_collect: closing the stream failed", exc_info=True)
+
+
 async def stream_and_collect(
     provider: LLMProvider,
     message: str,
@@ -340,9 +351,11 @@ async def stream_and_collect(
     on_compaction: Callable[[LLMEvent], None] | None = None,
     on_tool_gate: Callable[..., None] | None = None,
     retry_transient: bool = True,
+    transient_retries: int = _TRANSIENT_RETRIES,
     prompt_gate: Callable[[], None] | None = None,
     max_turns: int | None = None,
     session_key: str = "",
+    budget_key: str = "",
     agent: str = "",
     app: str = "",
     app_run: tuple[str, str] = ("", ""),
@@ -442,6 +455,9 @@ async def stream_and_collect(
             retried in-place with bounded backoff. Set False from callers that
             already own an outer transient-retry loop, so the inner arm doesn't
             compound their attempts (retry-layer amplification).
+        transient_retries: How many in-place transient retries a prompt gets
+            (``_TRANSIENT_RETRIES`` by default). A step of a wide fan-out passes
+            ``WIDE_FANOUT_TRANSIENT_RETRIES``: hundreds of steps throttle at once.
         prompt_gate: Optional synchronous check passed to ``provider.stream``.
             The provider calls it under its write lock immediately before the
             prompt frame is written. Whatever it raises propagates unchanged.
@@ -449,6 +465,10 @@ async def stream_and_collect(
             the event loop breaks and returns whatever text has been collected.
             None (default) means no limit. A prompt sent for *request_limit_continue*
             counts on from the one it continues.
+        budget_key: The key the turn holds its agent-budget slot under, when it is
+            not *session_key* (a workflow step): a throttled attempt teaches the
+            learned throttle cap under it, and its retry sleep stops counting
+            against that cap.
         session_key: Calling surface's session key, forwarded to the PreToolUse
             gate. Empty (default) preserves every existing caller's behavior.
         agent: Calling agent name, forwarded to the gate alongside *session_key*.
@@ -685,6 +705,7 @@ async def stream_and_collect(
         # it stands now: a retry installs a fresh one, so without a per-attempt
         # baseline an attempt that was billed and then failed is invisible.
         attempt_stats_before = _billing_stats(provider)
+        events: Any = None
         try:
             message = continuation or _active_line.current()
             gated: dict[str, Any] = {} if prompt_gate is None else {"prompt_gate": prompt_gate}
@@ -939,6 +960,11 @@ async def stream_and_collect(
                     if unfinished is not None:
                         raise unfinished
                     break
+            # Closed on this task at each way out of the loop, so its own ``aclosing``
+            # blocks unwind here. Left to the collector, the finalizer closes it from
+            # wherever the collection happened. Off, main leaves it to the finalizer.
+            if runtime_fabric_on():
+                await _close_stream(events)
             settle_echo_hold()
             if waits_after is not None and late is not None:
                 # Off during the wait: a turn a deadline ends there ends as any other.
@@ -961,7 +987,17 @@ async def stream_and_collect(
 
             return strip_steering_markers(_join_continued(continued_text, result_text, heading))
         except AcpError as exc:
+            if runtime_fabric_on():
+                await _close_stream(events)
             msg = str(exc)
+            if acp_error_is_transient(exc) and runtime_fabric_on():
+                # A throttled attempt teaches the agent budget's learned cap; the
+                # step keeps its place while it sleeps before the retry below.
+                from kiro_crew.learned_throttle_cap import account_of, teach_from_throttle
+
+                teach_from_throttle(
+                    exc, key=budget_key or session_key, account=account_of(provider)
+                )
             if is_context_overflow_error(exc):
                 # Left on the provider for ``recycle_background``: a caller that
                 # swallows this error (history consolidation does) still has its
@@ -1069,7 +1105,7 @@ async def stream_and_collect(
                 and not (result_text or refusal.kept)
                 and not _turn_tool_activity
                 and acp_error_is_transient(exc)
-                and transient_attempts < _TRANSIENT_RETRIES
+                and transient_attempts < transient_retries
             ):
                 transient_attempts += 1
                 # Exponential backoff with per-process jitter (see _JITTER_RNG):
@@ -1083,11 +1119,19 @@ async def stream_and_collect(
                 logger.warning(
                     "Transient backend error (attempt %d/%d), retrying in %.1fs: %s",
                     transient_attempts,
-                    _TRANSIENT_RETRIES,
+                    transient_retries,
                     delay,
                     exc,
                 )
-                await asyncio.sleep(delay)
+                if runtime_fabric_on():
+                    # Asleep before its retry, the turn has no model call in flight.
+                    # Imported here: an MCP server imports this module before it lists.
+                    from kiro_crew.agent_budget import AGENT_BUDGET  # noqa: PLC0415
+
+                    async with AGENT_BUDGET.off_cap(budget_key or session_key):
+                        await asyncio.sleep(delay)
+                else:
+                    await asyncio.sleep(delay)
                 await _discard_failed_prompt(provider)
                 retrying = True
                 continue
@@ -1116,8 +1160,10 @@ async def stream_and_collect(
                 and not _turn_tool_activity
                 and _fb_state is not None
                 and acp_error_is_transient(exc)
-                and transient_attempts >= _TRANSIENT_RETRIES
+                and transient_attempts >= transient_retries
                 and getattr(exc, "user_rate_limit", False) is not True
+                # Nor does a swap end another program's hold on the session.
+                and not (runtime_fabric_on() and getattr(exc, "held_elsewhere", False) is True)
             ):
                 if _fb_state.should_retry_active():
                     # Final attempt on the current candidate — the shared
@@ -1211,6 +1257,8 @@ async def stream_and_collect(
             setattr(exc, TOOL_ACTIVITY_ATTR, _turn_tool_activity)
             raise
         finally:
+            if runtime_fabric_on():
+                await _close_stream(events)
             # Runs before the value reaches the caller on success, and before the exception
             # propagates on failure, so the acknowledgement always precedes the cleanup that
             # would otherwise requeue the question.

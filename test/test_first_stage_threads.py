@@ -13,6 +13,7 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 from chat_test_helpers import _make_state
@@ -154,7 +155,10 @@ print("SAID " + json.dumps(asyncio.run(main())))
 
 @pytest.fixture(scope="module")
 def said(tmp_path_factory: pytest.TempPathFactory) -> dict:
-    top = tmp_path_factory.mktemp("first_stage_threads")
+    return _asked(tmp_path_factory.mktemp("first_stage_threads"))
+
+
+def _asked(top: Path, **switch: str) -> dict:
     home, dist = top / "home", top / "dist"
     for name, text in BUILD.items():
         (dist / name).parent.mkdir(parents=True, exist_ok=True)
@@ -184,7 +188,7 @@ def said(tmp_path_factory: pytest.TempPathFactory) -> dict:
     store.write(path, loaded_rules_marker(), Saved(rows, directory))
     done = subprocess.run(
         [sys.executable, "-c", _PROBE, str(dist)],
-        env=_child_env(top, **{k: v for k, v in os.environ.items() if k == "SYSTEMROOT"}),
+        env=_child_env(top, **{k: v for k, v in os.environ.items() if k == "SYSTEMROOT"}, **switch),
         cwd=str(top),
         capture_output=True,
         timeout=FALLBACK_TIMEOUT_SECS,
@@ -207,6 +211,10 @@ def test_the_probe_asked_everything_and_was_answered(said: dict) -> None:
 
 def test_only_the_loops_thread_imports(said: dict) -> None:
     assert said["elsewhere"] == []
+
+
+def test_only_the_loops_thread_imports_with_the_runtime_fabric_on(tmp_path: Path) -> None:
+    assert _asked(tmp_path, KIROCREW_RUNTIME_FABRIC="1")["elsewhere"] == []
 
 
 def test_the_first_answers_load_no_other_part_of_the_gateway(said: dict) -> None:

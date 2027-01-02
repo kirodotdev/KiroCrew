@@ -203,6 +203,12 @@ async def _resolved_birth_bindings(
 async def api_chat_slot_create(request: web.Request) -> web.Response:
     """POST /api/chat/slots — create a new chat slot."""
     state: DashboardState = request.app["state"]
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():  # a person's first message comes right behind this request
+        from kiro_crew.dashboard.cautious_boot_fabric import new_chat
+
+        new_chat(request)
     body, body_err = await read_bounded_json(request, allow_absent=True)
     if body_err is not None:
         return body_err
@@ -812,27 +818,29 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
             _rate = _service.check_session_create(admission_gate.actor_budget(request))
             if _rate is not None:
                 return _rate.refusal_response()
+        from kiro_crew.dashboard.state import mint_scope
         from kiro_crew.dashboard.transcript_binding import agent_holders, joined_agent_holder
 
         held = agent_holders(state)
         try:
-            slot = state.get_or_create_slot(
-                name,
-                agent=agent,
-                workspace=workspace,
-                model=model,
-                reasoning_effort=reasoning_effort,
-                mode=_mode,
-                memory_mode=memory_mode,
-                ephemeral=body.get("ephemeral"),
-                app=request.get("app", ""),
-                origin=request_slot_origin(request.get("app", ""), cron_creator=cron_creator),
-                # Human request-layer path: the dashboard new-chat tab. The
-                # origin conjunct in state_parts/slot_directory.py still excludes app-token callers.
-                # A slot an attested cron opens is not a person's and is not
-                # counted.
-                count_user_session=not cron_creator,
-            )
+            with mint_scope():
+                slot = state.get_or_create_slot(
+                    name,
+                    agent=agent,
+                    workspace=workspace,
+                    model=model,
+                    reasoning_effort=reasoning_effort,
+                    mode=_mode,
+                    memory_mode=memory_mode,
+                    ephemeral=body.get("ephemeral"),
+                    app=request.get("app", ""),
+                    origin=request_slot_origin(request.get("app", ""), cron_creator=cron_creator),
+                    # Human request-layer path: the dashboard new-chat tab. The
+                    # origin conjunct in state_parts/slot_directory.py still excludes app-token callers.
+                    # A slot an attested cron opens is not a person's and is not
+                    # counted.
+                    count_user_session=not cron_creator,
+                )
         except ValueError as exc:
             if request_app:
                 return _app_acquisition_conflict(

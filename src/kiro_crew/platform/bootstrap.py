@@ -826,6 +826,13 @@ def bootstrap_context(cfg: "KiroCrewConfig") -> PlatformContext:
     the registrations a booted process runs once (edition ACP backends, the
     ``agent_backend`` narrowing, publish providers) and the edition's STT re-read.
     """
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        from kiro_crew.config import shared_config_fabric  # noqa: PLC0415 -- on only
+
+        # The STT re-read and the narrowing below write into it.
+        cfg = shared_config_fabric.own_copy(cfg)
     ctx, duplex = _composed_and_checked(cfg)
     # Here alone: a composition for its policy gives its process no provider.
     from kiro_crew.speech_providers import keep_duplex_providers

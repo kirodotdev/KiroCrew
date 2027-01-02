@@ -543,9 +543,27 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
             info._deadline_captured = True
         # This run's turns sit under the spawn that admitted it, in the parent's
         # trace (tracing/subagents.py). ``asyncio.timeout`` runs the body in this task.
+        from kiro_crew.edition_locks import runtime_fabric_on
         from kiro_crew.tracing import subagents as trace_subagents
         from kiro_crew.tracing import turns as trace_turns
 
+        # With the runtime fabric on, the run holds its agent-budget slot from here to
+        # its last turn (``admission.start_backend.run_held``). Outside the deadline: a
+        # wait in line is not run time.
+        queue_hold = None
+        if runtime_fabric_on():
+            import contextlib  # noqa: PLC0415 -- on only
+
+            from kiro_crew.request_limit_level_fabric import run_level  # noqa: PLC0415 -- on only
+            from kiro_crew.subagent_manager.admission.start_backend import (  # noqa: PLC0415
+                run_held,
+            )
+
+            _request_limit_gate.set_task_priority(await run_level(info))
+            queue_hold = contextlib.AsyncExitStack()
+            await queue_hold.enter_async_context(
+                run_held(self._manager, info, session_key, parent_key)
+            )
         _trace_root = trace_subagents.bind_child(info)
         # Before the session starts: a KAS session states background jobs on, and the
         # run reads the turns its jobs' ends start before it ends
@@ -563,6 +581,8 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
             background_settle.release(session_key)
             info._exec_timeout = None
             trace_turns.release_turn_root(_trace_root)
+            if queue_hold is not None:
+                await queue_hold.aclose()
         if info._reap_started and not info.done:
             # Returned with no ending while a reap is in flight -- the tail
             # records nothing for a whole answer a reap got to first: the
@@ -864,6 +884,19 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
                 info.error = append_fallback_story(
                     _describe_exception(exc), exc, budget=MAX_ERROR_DETAIL_LEN
                 )
+                from kiro_crew.edition_locks import runtime_fabric_on
+
+                if runtime_fabric_on():
+                    from kiro_crew.subagent_shared_death_fabric import (  # noqa: PLC0415
+                        name_shared_death,
+                    )
+
+                    info.error = name_shared_death(
+                        info.error,
+                        exc,
+                        info._shared_provider or self._manager._sessions.get_provider(session_key),
+                        budget=MAX_ERROR_DETAIL_LEN,
+                    )
                 info.done = True
                 # Same synchronous flip+arm as the timeout arm above
                 # (the failure-path window).

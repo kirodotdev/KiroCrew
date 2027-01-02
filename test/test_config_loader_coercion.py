@@ -902,14 +902,14 @@ class TestSecurityBoundClamping:
             cfg = _load_from_dict(
                 {
                     "agent": {
-                        "subagent_auto_max": 32,
+                        "subagent_auto_max": 24,
                         "max_subagents": 8,
                         "subagent_stall_idle_secs": 150,
                     },
                     "session": {"pool_size": 4},
                 }
             )
-        assert cfg.agent.subagent_auto_max == 32
+        assert cfg.agent.subagent_auto_max == 24
         assert cfg.agent.max_subagents == 8
         assert cfg.agent.subagent_stall_idle_secs == 150
         assert cfg.session.pool_size == 4

@@ -64,7 +64,7 @@ from kiro_crew.apps.manager import (
     holds_app_record_locks,
 )
 from kiro_crew.atomic_write import atomic_write, fsync_dir
-from kiro_crew.edition_locks import LOCKED_BY_POLICY
+from kiro_crew.edition_locks import LOCKED_BY_POLICY, runtime_fabric_on
 from kiro_crew.extension_governance import developer_mode_permitted
 from kiro_crew.security import is_sensitive_path, path_contains_sensitive
 from kiro_crew.sel import sel
@@ -824,11 +824,22 @@ async def _watch_loop(broadcast_fn: Callable[[str, dict], None]) -> None:
     sentinel_sig: tuple[float, int] | None = None
     was_permitted: bool | None = None
     dev_apps: set[str] = set()
+    fabric = runtime_fabric_on()
+    if fabric:
+        from kiro_crew.gateway_rest_fabric import until  # noqa: PLC0415 -- on only
+
+        named = False  # whether the sentinel names an app
     while True:
         try:
             await asyncio.sleep(POLL_INTERVAL_SECS)
+            if fabric:
+                await until(lambda dashboard: dashboard._ws_clients)  # else nobody to reload
             # Cheap change-detection: stat one small file off the event loop.
             sig = await asyncio.to_thread(_stat_sentinel)
+            if fabric and sig != sentinel_sig:
+                named = bool(await asyncio.to_thread(_read_dev_sentinel))
+            elif fabric and not named:
+                continue  # no app is in developer mode, whoever permits it
             # A governance change re-reads the dev-app set too: the set is
             # filtered by ``capabilities.app_dev_mode`` (``_load_dev_apps``).
             permitted = await asyncio.to_thread(developer_mode_permitted)

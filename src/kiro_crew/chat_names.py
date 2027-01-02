@@ -10,6 +10,8 @@ from urllib.parse import unquote
 
 from aiohttp import web
 
+from kiro_crew.edition_locks import runtime_fabric_on
+
 CODE = "slot_name_holds_credential"
 MESSAGE = (
     "This name looks like it holds a password or key. Use another, or open its chat from History."
@@ -83,7 +85,13 @@ async def usable(
 
     if isinstance(name, ClearedName):
         return name
-    if not await asyncio.to_thread(holds_credential, name, app):
+    if runtime_fabric_on():
+        from kiro_crew.turn_facts_fabric import here  # noqa: PLC0415 -- on only
+
+    # A name as long as a chat's key gets is judged sooner than a worker thread would answer.
+    if not await (here if runtime_fabric_on() and len(name) <= 64 else asyncio.to_thread)(
+        holds_credential, name, app
+    ):
         return ClearedName(name)
     key = key or fold(name)
     if app and not transcript:

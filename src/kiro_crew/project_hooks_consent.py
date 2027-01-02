@@ -48,6 +48,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from kiro_crew.config.loader_locations import project_hooks_consent_path
+from kiro_crew.edition_locks import runtime_fabric_on
 
 logger = logging.getLogger(__name__)
 
@@ -596,6 +597,11 @@ def _decide(
     folder: str | os.PathLike[str] | None, seen: list[_Scanned] | None
 ) -> tuple[bool, str, str | None]:
     """:func:`_enabled` and the Crew choice it read (``None`` for none)."""
+    if runtime_fabric_on():
+        from kiro_crew.turn_facts_fabric import decided_once  # noqa: PLC0415 -- on only
+
+        if (said := decided_once(_decide, folder, seen)) is not None:
+            return said
     key = folder_key(folder)
     choice = None if key is None else _crew_choice(key, seen)
     if choice == ON:

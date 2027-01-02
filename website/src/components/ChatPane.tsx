@@ -21,6 +21,7 @@ import { RunInTerminalOriginSlot } from './runInTerminalScope'
 import type { VirtualTranscriptHandle } from '../app-sdk/ChatMessageList'
 import { EdgeFade, JumpToBottomButton } from '../app-sdk/ChatScrollChrome'
 import { createTranscriptVersioner } from '../chat-core/transcript/transcriptVersion'
+import { startWaitStatus } from '../pages/chat/startWait'
 import { useAnswerAtEnd } from '../decisionCards/useAnswerAtEnd'
 import { DOCK_CLEARANCE_PX, useComposerDockMetrics } from '../pages/chat/composerDockMetrics'
 import ChatInput from './ChatInput'
@@ -1415,7 +1416,7 @@ export default function ChatPane({
                   : (
                     <>
                     <ChatFooter
-                      statusLabel={paneEnvironmentStart}
+                      statusLabel={paneEnvironmentStart ?? startWaitStatus(paneSlot)}
                       running={running || !!paneSlot?.running}
                       admissionQueued={!!paneSlot?.admission_queued}
                       sessionStarting={!!paneSlot?.session_starting}

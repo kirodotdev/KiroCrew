@@ -119,13 +119,23 @@ def record_activity(
             # The scan is UNBOUNDED on purpose: the whole log is loaded either
             # way, so a limit saves no I/O and only misses a session resumed
             # after many later events, writing a duplicate record.
-            recent = svc.history(slug, before=None, limit=None)
-            for ev in recent:
-                if ev.get("type") != ACTIVITY_RECORD:
-                    continue
-                rec = ev.get("data") or {}
-                if rec.get("session") == session_key and rec.get("member") == member:
+            from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+            if runtime_fabric_on():
+                # The service answers from its index of the log's entries
+                # (``eventlog.activity_index``), the same answer as the scan.
+                from kiro_crew.eventlog.activity_index import recorded_in
+
+                if recorded_in(svc, slug, session_key, member):
                     return False
+            else:
+                recent = svc.history(slug, before=None, limit=None)
+                for ev in recent:
+                    if ev.get("type") != ACTIVITY_RECORD:
+                        continue
+                    rec = ev.get("data") or {}
+                    if rec.get("session") == session_key and rec.get("member") == member:
+                        return False
         svc.append(slug, ACTIVITY_RECORD, entry)
         return True
     except Exception as exc:

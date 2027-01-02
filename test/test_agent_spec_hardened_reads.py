@@ -1056,15 +1056,11 @@ class TestProjectFilesDenialAttribution:
 _EXPECTED_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
     # The pin target check of ``kirocrew agent pin`` and the dashboard's pin routes,
     # and the listing of contested names both surfaces show.
-    "kiro_crew/agent_spec_pin_ops.py": [
-        ("agent_spec_pin", "cli"),
-        ("agent_spec_pin", "dashboard"),
-    ],
+    "kiro_crew/agent_spec_pin_ops.py": [("agent_spec_pin", s) for s in ("cli", "dashboard")],
     # One read: the launch loop reads each authored spec to project it. Alias
     # reclaim is keyed on lease liveness and reads no authored source.
-    "kiro_crew/acp/skill_projection_parts/preparation.py": [
-        ("native_skill_projection", "acp"),
-    ],
+    "kiro_crew/acp/skill_projection_parts/preparation.py": [("native_skill_projection", "acp")],
+    "kiro_crew/acp/kas_deferral_share_fabric.py": [("kas_agent_projection", "unknown")],
     # The zero-tool confirmation reads the published alias file the harness loaded
     # after start; a link or an oversized file at the alias reads as unconfirmed.
     # A claude session's pinned spec, read for the prompt its envelope carries.
@@ -1101,7 +1097,7 @@ _EXPECTED_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
         # (project scope shadows the user level, as `list_agents` resolves it),
         # so it names the hint read rather than forwarding: a refused checkout
         # spec is attributed to the greeting, not to whichever surface asked.
-        ("agent_welcome_message", "unknown"),
+        *[("agent_welcome_message", "unknown")] * 2,  # the second with the fabric on
         ("forward:operation", "forward:source"),
         ("list_agents", "unknown"),
         ("list_agents", "unknown"),
@@ -1271,6 +1267,7 @@ _EXPECTED_PROJECT_NAMES_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
     ],
     "kiro_crew/config/loader_snapshots.py": [("project_declares_agent", "unknown")],
     "kiro_crew/dashboard/handlers/agents.py": [("api_kirocrew_agents", "dashboard")],
+    "kiro_crew/turn_facts_fabric.py": [("chat_turn", "unknown")],
 }
 
 
@@ -1390,7 +1387,10 @@ _EXPECTED_PARSED_SPECS_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
     # Which declared names two or more specs claim, so their view's source is the
     # declared-name resolver's answer with ``agent.spec_pins`` applied.
     "kiro_crew/acp/skill_projection_parts/preparation.py": [("native_skill_projection", "acp")],
+    # A start with the Runtime Fabric on: whether an agent's hook or grant needs the tool lists.
+    "kiro_crew/acp/fabric_kas_hook_coverage.py": [("hook_tool_lists", "unknown")],
     "kiro_crew/agent_discovery_parts/skill_scope.py": [("agent_skill_globs", "unknown")],
+    "kiro_crew/agent_discovery_parts/agent_roster.py": [("agent_welcome_message", "unknown")],
     # ``cached_agent_specs`` is the on-loop face of the same snapshot: it
     # forwards its caller's labels into the pool-side refresh, so the surface
     # that asked still owns the denial. Pinned as forwarding, like the wrapper.
@@ -1549,6 +1549,7 @@ _EXPECTED_DECLARED_ENTRY_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
 
 
 _EXPECTED_DECLARED_CLAIM_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
+    "kiro_crew/acp/kas_deferral_share_fabric.py": [("kas_agent_projection", "unknown")],
     # The KAS session start's held-file refusal, under the projection's label.
     "kiro_crew/acp/kas_agents.py": [("kas_agent_projection", "unknown")],
     # The kiro-cli view's source for a contested name, and the launch refusal for

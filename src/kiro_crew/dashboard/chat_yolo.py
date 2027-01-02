@@ -1291,8 +1291,15 @@ def sweep() -> None:
 
 async def watch() -> None:
     """Run :func:`sweep` every :data:`WATCH_SECS` until cancelled (the dashboard's task)."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
     while True:
-        await asyncio.sleep(WATCH_SECS)
+        if runtime_fabric_on() and not _store.grants:
+            from kiro_crew.poll_clock_fabric import next_look  # noqa: PLC0415 -- on only
+
+            await asyncio.sleep(next_look(WATCH_SECS))  # no grant that could end
+        else:
+            await asyncio.sleep(WATCH_SECS)
         sweep()
 
 

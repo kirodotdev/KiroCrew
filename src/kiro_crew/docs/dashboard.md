@@ -688,6 +688,10 @@ in a pop-out window or in a chat inside an app, some of it does not apply.
 - **ACP runtime sharing**: On a harness that is on in its list, new chats can share one background
   program to save memory. They can reply at the same time. If the program stops, it interrupts all
   its chats. On a harness that is off, each new chat runs its own program.
+- **Runtime Fabric**: Automatic sessions (a conductor's workers, cron runs, sub-agents) and dashboard
+  chats share a few agent engines, with limits and defaults sized for that. If a shared engine
+  stops, it interrupts all its sessions. While it is on, ACP runtime sharing is on too. Takes effect
+  after you restart Kiro Crew.
 - **Kiro Agent sub-agents**: In Kiro Agent chats, the agent can run quick sub-agents inside its
   turn. A sub-agent runs without approval only what its chat runs without approval. A
   `denyByDefault` list still applies when the shell is pre-approved. In a chat started with this

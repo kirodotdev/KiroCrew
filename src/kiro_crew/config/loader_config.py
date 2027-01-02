@@ -787,7 +787,14 @@ class KiroCrewConfig:
         # read, so a concurrent newer load cannot be overwritten by this one
         # finishing later (see publish_autocompact_pct) and this method adds no
         # filesystem I/O of its own on the event loop.
-        cfg, _autocompact_ticket, _content_digest = cls._load_resolved()
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        if runtime_fabric_on():
+            from kiro_crew.config import shared_config_fabric  # noqa: PLC0415 -- on only
+
+            cfg, _autocompact_ticket, _content_digest = shared_config_fabric.resolved(cls)
+        else:
+            cfg, _autocompact_ticket, _content_digest = cls._load_resolved()
         # Push the MCP search-path setting to its consumer. It is PUSHED rather
         # than read there because kiro_crew.env.mcp_search_path is reached from
         # the event loop by every MCP probe and by the agent-config resolver, so
@@ -1009,6 +1016,7 @@ class KiroCrewConfig:
         # run, so the fill-only rule reads the final truth and a captured copy
         # can only ever FILL a gap, never overwrite a live value or undo a
         # deliberate deletion.
+        _resolution.drop_fabric_fields(d)
         _resolution.restore_extra_section_keys(d, extra_keys)
         return d
 

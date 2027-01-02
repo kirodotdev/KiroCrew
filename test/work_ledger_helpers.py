@@ -41,5 +41,5 @@ def _bytes_on_disk(item_id: str) -> tuple[bytes, bytes]:
 
 def _lift_goal_cap() -> None:
     """Raise the goal's concurrency cap to its ceiling, so a test of the store's own
-    open cap reaches it on a board that recorded a goal."""
-    wl.apply_conductor_action(CONDUCTOR, "goal", concurrency_cap=wl.MAX_GOAL_CONCURRENCY_CAP)
+    open cap reaches it on a board that recorded a goal (the ceiling in force)."""
+    wl.apply_conductor_action(CONDUCTOR, "goal", concurrency_cap=wl.max_goal_concurrency_cap())

@@ -98,6 +98,19 @@ with no row here.
    * - ``ACP_BACKENDS_SHARED_RUNTIME_ONLY_FOR_CHATS``
      - pre-session registry query (which chat-sharing members take the shared
        runtime only for a chat that shares, and keep their own process otherwise)
+   * - ``ACP_BACKENDS_SAME_NAME_MCP_PER_SESSION``
+     - pre-session registry query (fabric only: whether one process keeps two
+       sessions' same-named MCP servers apart)
+   * - ``ACP_BACKENDS_SHARED_UNATTENDED_SESSIONS``
+     - pre-session registry query (fabric only: whether unattended runs may share too)
+   * - ``ACP_BACKENDS_SCOPED_LAZY_MCP``
+     - driver-internal (fabric only: whether stdio MCP servers start at first use)
+   * - ``ACP_BACKENDS_IDLE_HIBERNATION``
+     - pre-session registry query (fabric only: whether an idle session leaves early)
+   * - ``ACP_BACKENDS_WARM_SPARE``
+     - pre-session registry query (fabric only: whether an emptied process is kept)
+   * - ``ACP_BACKENDS_BOT_SHARED_RUNTIME``
+     - pre-session registry query (fabric only: whether Bots share one process)
    * - ``ACP_BACKENDS_MEMBER_CAPABILITIES``
      - pre-session registry query (whether enrolled members can load a full saved spec)
    * - ``ACP_BACKENDS_MEMBER_TOOL_LIMITS``
@@ -246,6 +259,9 @@ with no row here.
    * - ``ACP_BACKENDS_AGENT_STARTED_TURNS``
      - driver-internal (whether ``AcpClient`` reads stdout between turns and hands a
        turn the agent started on its own to its ``on_agent_turn`` callback)
+   * - ``ACP_BACKENDS_REQUEST_STARTED_TURNS``
+     - driver-internal (whether a session's queue opens an agent-started turn on a
+       permission request that arrives while no turn reads, ending it on a quiet poll)
    * - ``ACP_BACKENDS_KIRO_SLASH_COMMANDS``
      - semantic question (``SessionCapabilities.effort_via_slash_command``), and
        driver-internal everywhere else (whether ``_kiro.dev/commands/execute`` exists)
@@ -320,6 +336,9 @@ with no row here.
      - driver-internal (whether ``initialize`` carries ``_meta.kiro.settings``)
    * - ``ACP_BACKENDS_MCP_CONFIG_HOT_RELOAD``
      - pre-session registry query (whether the dashboard may skip a session reset)
+   * - ``ACP_BACKENDS_HTTP_CREW_MCP``
+     - driver-internal (whether Kiro Crew's own servers reach the session as
+       loopback HTTP elements instead of stub processes)
    * - ``ACP_BACKENDS_MCP_WIRE_REINJECT``
      - pre-session registry query (whether the dashboard may skip a session reset
        because Crew re-sends the projection at the next turn boundary)
@@ -338,6 +357,10 @@ with no row here.
        not own is refused while the file's grants exceed the ceiling)
    * - ``ACP_BACKENDS_STRUCTURED_REFUSAL``
      - driver-internal (whether the metadata refusal parser is consulted)
+   * - ``ACP_BACKENDS_LEARNED_THROTTLE_CAP``
+     - pre-session registry query (whether the gateway's configured harness reports
+       the per-user rate reason the agent budget's learned throttle cap learns from;
+       the session handle also asks it of its runtime before reporting a parked turn)
    * - ``ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR``
      - driver-internal (whether an adapter-authored text chunk that ends a turn
        is the turn's provider failure rather than an answer)
@@ -1372,6 +1395,7 @@ from kiro_crew.agent_sdk.backends_mcp import (  # noqa: E402,F401 - re-exported 
     ACP_BACKENDS_DEFAULT_CREW_SERVERS_IN_ARRAY,
     ACP_BACKENDS_EFFORT_OVERLAY,
     ACP_BACKENDS_HONOR_ZERO_TOOL_BAN,
+    ACP_BACKENDS_HTTP_CREW_MCP,
     ACP_BACKENDS_MARKDOWN_AGENT_SPECS,
     ACP_BACKENDS_MCP_CONFIG_HOT_RELOAD,
     ACP_BACKENDS_MCP_FAILURE_ENDS_START,
@@ -1496,21 +1520,28 @@ from kiro_crew.agent_sdk.backends_routing import (  # noqa: E402,F401 - re-expor
 from kiro_crew.agent_sdk.backends_sessions import (  # noqa: E402,F401 - re-exported vocabulary
     ACP_BACKENDS_ACP_CLIENT_SPAWNABLE,
     ACP_BACKENDS_ACP_RUNTIME,
+    ACP_BACKENDS_BOT_SHARED_RUNTIME,
     ACP_BACKENDS_CHAT_RUNTIME_SHARING,
     ACP_BACKENDS_CLIENT_NEW_CONVERSATION,
     ACP_BACKENDS_CREW_NAMES_SESSION,
     ACP_BACKENDS_CWD_BOUND_SESSIONS,
     ACP_BACKENDS_FORK_AT_MESSAGE,
     ACP_BACKENDS_HARNESS_OWNED_SESSIONS,
+    ACP_BACKENDS_IDLE_HIBERNATION,
     ACP_BACKENDS_LOAD_WITHOUT_MODES,
     ACP_BACKENDS_RELOAD_DISPOSED_SESSION,
     ACP_BACKENDS_RESUME_WITHOUT_LOAD,
+    ACP_BACKENDS_SAME_NAME_MCP_PER_SESSION,
+    ACP_BACKENDS_SCOPED_LAZY_MCP,
     ACP_BACKENDS_SERIAL_SESSION_STARTS,
     ACP_BACKENDS_SESSION_EVICTION,
     ACP_BACKENDS_SESSION_SHARING,
     ACP_BACKENDS_SHARED_RUNTIME_ONLY_FOR_CHATS,
+    ACP_BACKENDS_SHARED_UNATTENDED_SESSIONS,
     ACP_BACKENDS_SUBAGENT_CONTINUATION,
+    ACP_BACKENDS_WARM_SPARE,
     CHAT_RUNTIME_SHARING_HARNESSES,
+    CHAT_SHARING_MIN_VERSIONS,
     can_restore_session,
 )
 from kiro_crew.agent_sdk.backends_turns import (  # noqa: E402,F401 - re-exported vocabulary
@@ -1529,6 +1560,7 @@ from kiro_crew.agent_sdk.backends_turns import (  # noqa: E402,F401 - re-exporte
     ACP_BACKENDS_INLINE_COMPACTION,
     ACP_BACKENDS_KIRO_FAMILY,
     ACP_BACKENDS_KIRO_SLASH_COMMANDS,
+    ACP_BACKENDS_LEARNED_THROTTLE_CAP,
     ACP_BACKENDS_LOCAL_CLEAR,
     ACP_BACKENDS_LOCAL_HARNESS_COMMANDS,
     ACP_BACKENDS_NATIVE_CHILD_CANCEL,
@@ -1538,6 +1570,7 @@ from kiro_crew.agent_sdk.backends_turns import (  # noqa: E402,F401 - re-exporte
     ACP_BACKENDS_RAW_SDK_TASKS,
     ACP_BACKENDS_READ_PATH_ARG,
     ACP_BACKENDS_REPORT_USAGE,
+    ACP_BACKENDS_REQUEST_STARTED_TURNS,
     ACP_BACKENDS_SENT_IMAGE_RECORD,
     ACP_BACKENDS_SETTLED_TOOL_CALL,
     ACP_BACKENDS_STEER,

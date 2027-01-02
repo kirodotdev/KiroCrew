@@ -685,6 +685,26 @@ def windows_lineage_tree_pids(pid: int) -> Iterator[set[int] | None]:
         close_process_handle(root_handle)
 
 
+def leave_own_console() -> bool:
+    """Free this process's console when no other process is attached to it.
+
+    Windows keeps a ``conhost.exe`` (about 6 MB) for as long as a console has a process,
+    also the hidden one of a child started with ``CREATE_NO_WINDOW``. A console shared
+    with another process stays: leaving it would end no host, and a Ctrl+C typed there
+    still belongs to both. Standard handles that are pipes or files are not touched. A
+    console program started afterwards gets a console of its own, so its spawn passes
+    ``_SUBPROCESS_NO_WINDOW``. Returns whether the console was freed; ``False`` off Windows.
+    """
+    if not IS_WINDOWS:
+        return False
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        attached = kernel32.GetConsoleProcessList((wintypes.DWORD * 2)(), 2)
+        return attached == 1 and bool(kernel32.FreeConsole())
+    except (AttributeError, OSError):
+        return False
+
+
 # ---------------------------------------------------------------------------
 # Windows Job objects — the cgroup-v2-scope analogue
 # ---------------------------------------------------------------------------

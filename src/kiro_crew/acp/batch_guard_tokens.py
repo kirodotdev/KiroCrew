@@ -17,6 +17,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from kiro_crew.edition_locks import runtime_fabric_on
+
 __all__ = [
     "MAX_SCANNED_TEXT_CHARS",
     "is_hex",
@@ -135,6 +137,10 @@ def _plain(text: str) -> str:
 def _pieces(text: str) -> list[str]:
     """*text* split on every character that cannot be part of a token. A piece
     keeps the joiners ``-``, ``/`` and ``#``."""
+    if runtime_fabric_on():
+        from kiro_crew.acp import batch_guard_fabric  # noqa: PLC0415 -- on only
+
+        text = batch_guard_fabric.token_text(text)
     pieces = []
     for piece in text.translate(_SPLIT).split():
         if piece.isascii():

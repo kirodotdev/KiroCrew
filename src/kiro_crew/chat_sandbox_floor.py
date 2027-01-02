@@ -21,6 +21,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.memory_stores import UnknownMemoryStore
 
 UNKNOWN_SANDBOX = "unknown_sandbox"
@@ -278,7 +279,12 @@ async def restore_saved_floor(session_key: str) -> None:
 
     try:
         async with open_lock(session_key):
-            saved = await asyncio.to_thread(read)
+            if runtime_fabric_on():
+                from kiro_crew.turn_facts_fabric import ask, saved_floor  # noqa: PLC0415 -- on only
+
+                saved = await ask(saved_floor, session_key)
+            else:
+                saved = await asyncio.to_thread(read)
             if saved:
                 note_floor(session_key, saved)
             else:

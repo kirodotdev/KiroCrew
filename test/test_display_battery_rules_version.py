@@ -40,6 +40,10 @@ NOT_RULES: dict[str, str] = {
     "kiro_crew.atomic_write": "the owner-view switch writer; never reached from the battery",
     "kiro_crew._facade_mirror": "mirror facade glue: runs at import and on attribute access only",
     "kiro_crew.metrics.provider": "the fail-closed counter; it records a count, never a verdict",
+    "kiro_crew.edition_locks": "the Runtime Fabric switch; it is no part of what a rule reads",
+    "kiro_crew.security.clean_text_fabric": (
+        "answers for a text these rules have found nothing in; it lives no longer than they do"
+    ),
     "kiro_crew.security.shell_normalizer_walk": (
         "the deny gate's shell lexer; known_key calls _iter_shell_chars from it only under "
         "ESCAPED_QUOTES (a cron's run text), never on the battery's reading"
@@ -151,6 +155,8 @@ def test_the_battery_executes_only_rule_sources(tmp_path: Path) -> None:
     # credential VALUE in it is left as written too: no URL is replaced whole.
     assert res["changed"] >= 5, "the probes must actually make the redactors fire"
     listed = {p for p in display_battery.RULE_SOURCES if p.endswith(".py")}
+    # The Runtime Fabric switch is asked, and is off in this interpreter.
+    listed |= {"edition_locks.py", "edition.py"}
     assert set(res["files"]) <= listed, sorted(set(res["files"]) - listed)
     # The credential pass and its structured detectors are actually reached, so
     # the check above is not vacuous.

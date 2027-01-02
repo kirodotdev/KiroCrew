@@ -32,8 +32,12 @@ NEVER_AN_ANSWER = {
     ("dashboard/completion_steer.py", "_consumed"),
     ("dashboard/chat_turn/steer_queue.py", "_drop_stale_resource_wakes"),
     ("dashboard/chat_turn/steer_queue.py", "_drop_stale_health_notices"),
+    # A finished sub-agent's queued announcement, taken by the running turn as a steer.
+    ("dashboard/completion_steer.py", "_consumed"),
     # Takes back only the system notice it queued itself just before.
     ("dashboard/crash_wake.py", "wake_for_notices"),
+    # Takes back only the MCP grant notices it queued itself (an automation notice).
+    ("dashboard/handlers/work_grant_mcp.py", "_take_back"),
     ("dashboard/messaging_api/run_control.py", "_settle_collected_on_slot"),
     ("dashboard/webhook_queue.py", "_drop"),
     ("slack/gateway_runtime/subagent_wiring.py", "_health_notify"),

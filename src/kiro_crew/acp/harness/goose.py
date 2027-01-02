@@ -21,6 +21,7 @@ import logging
 import os
 import shutil
 from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -443,13 +444,24 @@ class GooseHarness(MembershipHarness):
         hidden = await launch_mod._run_preflight_bounded(
             launch_mod._sandbox_preflight, self.backend, ctx.sandbox_mode
         )
-        return SpawnPlan(
+        plan = SpawnPlan(
             argv=[*argv, _GOOSE_BUILTIN_ARG, _GOOSE_BUILTIN_DEVELOPER],
             spawn_label=spawn_label,
             stderr_label=stderr_label,
             extra_hidden_dirs=hidden,
             extra_expose_files=acp_tool_gate.adapter_expose_files(self.backend, hidden),
         )
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        if runtime_fabric_on():
+            from kiro_crew.acp.goose_session_fabric import build_shared_goose_home
+
+            return replace(
+                plan,
+                private_state_env=_ENV_GOOSE_PATH_ROOT,
+                private_state_build=build_shared_goose_home,
+            )
+        return plan
 
     def apply_spawn_env(
         self,
@@ -468,6 +480,8 @@ class GooseHarness(MembershipHarness):
         ``ACP_BACKENDS_ACP_RUNTIME`` before this process gets one too
         (``test_goose_session_home``).
         """
+        # With the runtime fabric on it gets one: the plan's ``private_state_build``
+        # (:meth:`resolve_spawn`) runs after this and replaces ``GOOSE_PATH_ROOT``.
         from kiro_crew.config import loader as loader_mod
 
         loader_mod.strip_kiro_cli_api_key(env)
@@ -537,7 +551,30 @@ class GooseHarness(MembershipHarness):
                 "a goose Side Chat session needs a goose home of its own, which a "
                 "shared goose process cannot give it; it runs on a process of its own."
             )
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        if runtime_fabric_on():
+            from kiro_crew.acp.goose_session_fabric import FabricGooseSession
+
+            return FabricGooseSession(session_key, agent=agent, work_dir=work_dir)
         return _GooseSession()
+
+    async def adopt_session_spec(
+        self, state: Any, spec: dict[str, Any] | None, *, crew_wrapped: bool = False
+    ) -> None:
+        """Read the spec's shell and write allowlists, which goose itself never reads.
+
+        Only a session of the runtime fabric keeps them; main's marker takes nothing.
+        """
+        adopt = getattr(state, "adopt_allowlist_spec", None)
+        if adopt is not None:
+            await adopt(spec)
+
+    def bind_session_handle(self, state: Any, handle: Any) -> None:
+        """Hand the handle the allowlists :meth:`adopt_session_spec` read, for its requests."""
+        stamp = getattr(state, "stamp_handle", None)
+        if stamp is not None:
+            stamp(handle)
 
     def session_meta(
         self,

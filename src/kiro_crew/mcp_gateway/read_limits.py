@@ -114,3 +114,15 @@ def read_buffer_limit_from_flag(flag_value: Optional[int]) -> int:
     if flag_value is not None and flag_value >= 1024:
         return flag_value
     return resolve_read_buffer_limit()
+
+
+def _config_readable_at_import() -> bool:
+    """Whether the two ceilings below may read config while this module is imported.
+
+    Reading config resolves its path, which creates the data home, and importing the
+    gateway must create nothing. A home that does not exist yet holds no config, so
+    there the environment and the built-in default decide.
+    """
+    from kiro_crew.config.paths import peek_data_home
+
+    return peek_data_home().is_dir()

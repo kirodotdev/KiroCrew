@@ -27,6 +27,7 @@ from subagent_turn_resilience_helpers import (  # noqa: F401 -- the autouse fixt
 )
 
 from kiro_crew.acp.transport_errors import AcpError
+from kiro_crew.fabric_engine_capacity import ANYONE
 from kiro_crew.llm_helpers import TRANSIENT_RETRIES
 from kiro_crew.providers.base import EVENT_COMPLETE
 from kiro_crew.subagent import (
@@ -1233,6 +1234,64 @@ async def test_throttle_on_a_run_with_no_task_row_waits_on_the_coordinator():
     assert calls == ["built_message", "built_message"]
 
 
+async def _held_manager(refusals: int) -> tuple[SubagentManager, list[object], list[str]]:
+    """A run whose session another program holds for its first *refusals* prompts."""
+    from kiro_crew.acp.held_elsewhere_fabric import SessionHeldElsewhere
+
+    calls: list[str] = []
+
+    def stream_factory(msg: str, *a, **kw):
+        calls.append(msg)
+
+        async def _gen():
+            if len(calls) <= refusals:
+                raise SessionHeldElsewhere("sess-1", " (pid 4242)", {"message": "held"})
+            yield _text_event("finished after the hold")
+            yield _complete_event()
+
+        return _gen()
+
+    mgr, parks = await _queued_manager(stream_factory)
+    provider = mgr._sessions._provider
+    provider.available_models = MagicMock(return_value=[{"modelId": "fb-1"}])
+    provider.served_model = provider._model = "primary-model"
+    return mgr, parks, calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on")  # the error is the fabric's; main has none
+async def test_a_held_session_keeps_a_run_with_no_task_row_on_its_model():
+    """No other model clears that hold. The run makes its short retries and fails on the
+    engine's own reason: no swap, and no line that says a model was throttled."""
+    mgr, parks, calls = await _held_manager(refusals=99)
+
+    with patch("kiro_crew.subagent.configured_fallback_chain", return_value=("fb-1",)):
+        info = await _spawn_with_queue(mgr, _memory_mode="temporary")
+
+    assert mgr._admission.taskq_store().get(info.id) is None, "premise: no row"
+    assert parks == [None] * (1 + TRANSIENT_RETRIES), parks
+    assert calls == ["built_message"] * (1 + TRANSIENT_RETRIES)
+    mgr._sessions._provider.set_model.assert_not_awaited()
+    assert "open in another program (pid 4242)" in info.error
+    assert "throttled" not in info.error
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on")
+async def test_a_held_session_makes_a_run_with_a_task_row_wait_on_the_coordinator():
+    """The hold took nothing of the prompt, so the same one goes again after the wait."""
+    mgr, parks, calls = await _held_manager(refusals=2)
+    (await mgr.dependency_coordinator_async())._backoff = backoff(0.01, 0.02)
+
+    with patch("kiro_crew.subagent.configured_fallback_chain", return_value=("fb-1",)):
+        info = await _spawn_with_queue(mgr)
+
+    assert parks == [True, True], parks
+    assert (info.error, calls) == ("", ["built_message"] * 3)
+    assert "finished after the hold" in info.result
+    mgr._sessions._provider.set_model.assert_not_awaited()
+
+
 @pytest.mark.asyncio
 async def test_throttle_on_a_run_with_a_task_row_waits_on_the_coordinator():
     """A persistent run still parks on the coordinator's schedule and resumes from it."""
@@ -1305,3 +1364,66 @@ async def test_a_throttle_on_a_row_that_already_ended_stops_the_run():
     assert "throttling" in info.error
     assert calls == ["built_message"]  # no in-turn retry
     assert mgr._taskq.state_of(info.id) == "cancelled"
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on")  # the learned cap is the fabric's; main has none
+async def test_a_subagent_turn_teaches_from_its_own_retry(monkeypatch):
+    """A sub-agent's throttle teaches the agent budget's learned cap (one shared call)."""
+    from kiro_crew import learned_throttle_cap
+    from kiro_crew.acp.transport_errors import AcpError
+
+    taught: list[str] = []
+    monkeypatch.setattr(
+        learned_throttle_cap,
+        "teach_from_throttle",
+        lambda exc, *, key="", account="", signal=None: taught.append(key) or True,
+    )
+    err = AcpError("ThrottlingException: too many requests", transient=True)
+    err.throttle = True
+    err.user_rate_limit = True
+
+    calls: list[str] = []
+
+    def stream_factory(msg: str, *a, **kw):
+        calls.append(msg)
+
+        async def _gen():
+            if len(calls) == 1:
+                raise err
+            yield _text_event("done")
+            yield _complete_event()
+
+        return _gen()
+
+    mgr = _manager(_mock_sessions(stream_factory))
+    with patch("kiro_crew.subagent.transient_retry_delay", return_value=0.0):
+        info = await _spawn_and_wait(mgr)
+    assert "done" in info.result
+    assert len(taught) == 1 and taught[0]
+
+
+@pytest.mark.asyncio
+async def test_a_subagent_parked_on_the_coordinator_is_off_the_learned_cap(monkeypatch):
+    """A run parked by the dependency coordinator has no model call in flight: it
+    stops counting against the agent budget's learned cap while it waits."""
+    from kiro_crew import agent_budget
+
+    budget = agent_budget.AgentBudget(read_free=lambda: 64, floor=0, cap_enabled=lambda: True)
+    learned = budget._learn(budget.capacity.throttle(ANYONE))
+    learned.cap = learned.level = 5  # a cap learned just now
+    learned._throttle_at = time.monotonic()
+    monkeypatch.setattr(agent_budget, "AGENT_BUDGET", budget)
+    calls, stream_factory = _throttle_first_prompt()
+    mgr = _manager(_mock_sessions(stream_factory))
+    await wait_taskq_open(mgr)
+    seen: list[int] = []
+
+    async def _park(info, signal):
+        seen.append(budget.agent_in_flight)
+        return True
+
+    mgr._yield_for_dependency = _park
+    info = await _spawn_with_queue(mgr)
+    assert info.error == ""
+    assert seen == [0]  # the parked run is not an agent turn in flight

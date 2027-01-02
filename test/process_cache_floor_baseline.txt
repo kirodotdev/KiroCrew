@@ -144,7 +144,6 @@ computer_use/overlay.py::_shared_overlay
 computer_use/service.py::_shared_service
 computer_use/windows_ffi_com.py::_libs
 config/live.py::_WATCH
-config/load_memo.py::_memo
 config/loader_credentials.py::_boot_raw_env
 config/loader_credentials.py::_boot_raw_env_path
 config/loader_credentials.py::_warned_unresolved_env_refs
@@ -389,7 +388,6 @@ embeddings_download.py::_download_manager
 embeddings_download.py::_download_task
 embeddings_model.py::_model_verification_thread
 embeddings_settings.py::_backlog_boost
-embeddings_settings.py::_small_host_cache
 embeddings_shared.py::_backend_factory
 embeddings_shared.py::_shared_embedder
 embeddings_shared.py::_sync_embed_cache
@@ -467,7 +465,6 @@ mcp_gateway/daemon/identity.py::_CONN_INDEX
 mcp_gateway/daemon/identity.py::_SESSION_MOUNTS
 mcp_gateway/daemon/identity.py::_SESSION_MOUNTS_EVICTED
 mcp_gateway/daemon/identity.py::_TOKEN_BINDINGS
-mcp_gateway/folder_scope.py::_FOLDERS
 mcp_gateway/footprint_probe.py::_reading
 mcp_gateway/gatewayd.py::_AGENT_BINDING_EVENT
 mcp_gateway/gatewayd.py::_OWNER_PORT_EVENT
@@ -583,7 +580,6 @@ sandbox_cgroup.py::_CGROUP_SCOPE_PROBE
 sandbox_cgroup.py::_CGROUP_SCOPE_PROBE_SESSION
 sandbox_cgroup.py::_CPU_DELEGATED
 sandbox_slice.py::_SLICE_OOM_SEEN
-sandbox_slice.py::_SLICE_RECLAIM_LAST_AT
 sandbox_slice.py::_SLICE_THROTTLE_EDGE_AT
 sandbox_slice.py::_SLICE_THROTTLE_PROBE_SEEN
 sandbox_spawn.py::_NAMESPACE_LAUNCHERS
@@ -758,7 +754,6 @@ wecom/attachments.py::_INGEST_GATE
 whatsapp/media.py::_DERIVED_CARRIERS
 work_ledger_store.py::_LISTING_MEMO
 work_ledger_store.py::_READ_MEMO
-work_ledger_store.py::_RESOLVED_MEMO
 work_ledger_store.py::_change_marks
 work_ledger_undelivered.py::_cleared_at
 work_ledger_undelivered.py::_pending

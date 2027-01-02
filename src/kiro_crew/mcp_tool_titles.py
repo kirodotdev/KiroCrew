@@ -15,6 +15,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from kiro_crew.edition_locks import runtime_fabric_on
+
 _TABLE_FILE = Path(__file__).resolve().parent / "data" / "mcp_tool_titles.json"
 
 
@@ -25,6 +27,10 @@ def _table() -> dict[str, dict[str, str]]:
 
 def declared_tool_title(server: str, tool: str) -> str:
     """The declared title of *tool* on *server*, or ``""`` when none is declared."""
+    if runtime_fabric_on():
+        from kiro_crew.fabric_fields_on import tool_title  # noqa: PLC0415 -- on only
+
+        return tool_title(server, tool)
     return _table().get(server, {}).get(tool, "")
 
 

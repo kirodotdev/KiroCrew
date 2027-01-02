@@ -38,6 +38,7 @@ from kiro_crew.acp.session_handle import (
     AcpRuntimeOverloaded,
 )
 from kiro_crew.acp.types import ACP_BACKEND_KAS
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.start_priority import START_QUEUE_ADMISSION, StartPriority, notify_start_queue
 
 if TYPE_CHECKING:
@@ -99,6 +100,10 @@ async def spawn(
             self.chat_joinable = (
                 verdict is True and getattr(self, "defers_mcp_tools", False) is not True
             )
+            if runtime_fabric_on():
+                # Its placement keys what it was sent, and closes one sent anything else
+                # (``chat_share_fabric``, ``kas_deferral_share_fabric``).
+                self.chat_joinable = verdict is True
         else:
             await self._spawn_admitted_rederiving_once()
         outcome = "ready"

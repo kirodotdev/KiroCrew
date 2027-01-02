@@ -129,6 +129,7 @@ from kiro_crew.dashboard.chat_api import slot_lifecycle as _owner_slot_lifecycle
 from kiro_crew.dashboard.chat_api import slot_model as _owner_slot_model
 from kiro_crew.dashboard.chat_api import slot_nest_parent as _owner_slot_nest_parent
 from kiro_crew.dashboard.chat_api import slot_note as _owner_slot_note
+from kiro_crew.dashboard.chat_api import slot_ownership as _owner_slot_ownership
 from kiro_crew.dashboard.chat_api import slot_repair as _owner_slot_repair
 from kiro_crew.dashboard.chat_api import slot_settings as _owner_slot_settings
 from kiro_crew.dashboard.chat_api import slot_summary as _owner_slot_summary
@@ -437,8 +438,6 @@ from kiro_crew.dashboard.chat_api.slot_lifecycle import (  # noqa: F401
     _restore_slot_nudge_loop,
     _retire_resource_subscriptions,
     _retire_slot_nudge_loop,
-    _session_still_live,
-    _slot_still_ours,
     _timed_close_stage,
     api_chat_slot_delete,
     api_chat_slots_cleanup,
@@ -479,6 +478,10 @@ from kiro_crew.dashboard.chat_api.slot_note import (  # noqa: F401
     api_chat_slot_note,
     deliver_note,
     write_slot_note,
+)
+from kiro_crew.dashboard.chat_api.slot_ownership import (  # noqa: F401
+    _session_still_live,
+    _slot_still_ours,
 )
 from kiro_crew.dashboard.chat_api.slot_repair import (  # noqa: F401
     api_chat_slot_repair_images,
@@ -1718,6 +1721,7 @@ _facade_compose(
         _owner_slot_model,
         _owner_slot_nest_parent,
         _owner_slot_note,
+        _owner_slot_ownership,
         _owner_slot_repair,
         _owner_slot_settings,
         _owner_slot_summary,

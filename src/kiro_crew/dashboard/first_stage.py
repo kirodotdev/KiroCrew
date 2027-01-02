@@ -69,6 +69,7 @@ from kiro_crew.config.loader import KiroCrewConfig  # noqa: F401
 from kiro_crew.config.loader_credentials import CRED_OWNER_ID
 from kiro_crew.config.paths import data_home
 from kiro_crew.dashboard import (
+    agent_ipc,
     first_stage_list,
     leftover_app_backends,
     page_files,
@@ -218,6 +219,7 @@ from kiro_crew.dashboard.token_auth import (  # noqa: F401
     warm_auth_singletons,
 )
 from kiro_crew.dashboard.urls import _DEFAULT_PORT, is_local_only, parse_dashboard_url  # noqa: F401
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.executors import static_asset_executor  # noqa: F401
 from kiro_crew.executors import (
     configure_default_executor,
@@ -363,6 +365,11 @@ class FirstStage:
         # Below the listener guards, which hand on to it what is not theirs.
         crash_guard.install_loop_handler(loop)
         configure_default_executor()
+        if runtime_fabric_on():  # on this thread: the work below asks for them off the loop
+            from kiro_crew import execution_context_fabric  # noqa: F401, PLC0415
+            from kiro_crew import resolved_pass_fabric  # noqa: F401, PLC0415
+            from kiro_crew.crew_log import tree_checkpoint_fabric  # noqa: F401, PLC0415
+            from kiro_crew.dashboard import listen_backlog  # noqa: F401, PLC0415
         # Nobody waits for the list yet, and the page asks for it before anything else.
         self._list = self._keep(self._read_list(), "first-stage-list")
         credentials = loop.run_in_executor(
@@ -410,7 +417,7 @@ class FirstStage:
                 self._application(), mine=self._mine, max_field_size=_MAX_HEADER_FIELD_SIZE
             )
             await self.runner.setup()
-            self.site = web.SockSite(self.runner, self.sock)
+            self.site = web.SockSite(self.runner, self.sock, **agent_ipc.fabric_backlog())
             await self.site.start()
             # At once: one failed accept() on Windows closes a listener for good.
             _arm_listener_guard(self.state, self.runner, self.site)

@@ -24,6 +24,7 @@ import asyncio
 
 import pytest
 
+from kiro_crew.testing.wait import await_until
 from kiro_crew.workflows.registry import STATUS_FAILED, RunRegistry
 from kiro_crew.workflows.runner import WorkflowRunner
 
@@ -55,11 +56,14 @@ SCRIPT_TWO_THEN_HANG = (
 )
 
 
-def _hang_on(marker: str):
-    """Agent stub that answers normally until it sees ``marker``, then blocks."""
+def _hang_on(marker: str, reached: asyncio.Event | None = None):
+    """Agent stub that answers normally until it sees ``marker``, then sets
+    ``reached`` and blocks."""
 
     async def _agent(prompt: str, opts: dict):
         if marker in prompt:
+            if reached is not None:
+                reached.set()
             await asyncio.Event().wait()  # only cancellation breaks this
         return f"echo:{prompt}"
 
@@ -82,13 +86,14 @@ async def test_ceiling_returns_completed_agent_results() -> None:
 
 
 async def test_cancellation_returns_completed_agent_results() -> None:
-    run_coro = _runner(agent_fn=_hang_on("never-returns"), timeout_secs=3600).run(
+    third_started = asyncio.Event()
+    agent_fn = _hang_on("never-returns", third_started)
+    run_coro = _runner(agent_fn=agent_fn, timeout_secs=3600).run(
         SCRIPT_TWO_THEN_HANG, run_id="wf_cancel", now=NOW
     )
     task = asyncio.ensure_future(run_coro)
-    # Let the two quick agents land before cancelling the run out from under it.
-    for _ in range(50):
-        await asyncio.sleep(0)
+    # The third call starts only once the two quick agents have landed; cancel then.
+    await await_until(third_started, what="the third agent's start")
     task.cancel()
     res = await task
     assert res.error == "cancelled"

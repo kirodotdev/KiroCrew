@@ -212,6 +212,9 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     # engine this host's Crew sign-in (access tokens only) while it is on.
     "pod_host_sign_in",
     "remote_crew_chat",
+    # Has server behavior: read once at gateway start and frozen for the process
+    # (kiro_crew.edition_locks.freeze_runtime_fabric), so it is a restart field.
+    "runtime_fabric",
     "session_environments",
     "session_harness",
     # Has server behavior: kiro_crew.channel_host.boot starts the Slack v2 servers
@@ -226,6 +229,11 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     # dashboard_save (schema, tool and save route) and the guide agents read.
     "widgets",
 )
+
+
+#: Mirrors ``edition_locks.RUNTIME_FABRIC``; written out so this config module does not
+#: import the edition layer.
+RUNTIME_FABRIC_PREVIEW = "runtime_fabric"
 
 
 @dataclass
@@ -514,22 +522,37 @@ class DashboardConfig:
         default_factory=lambda: dict.fromkeys(FEATURE_PREVIEW_DEFAULT_ON, True),
         metadata=_meta(
             "Feature previews",
-            "Which unreleased dashboard features are turned on under Settings > "
-            "Developer > Feature previews, by name, each true or false. Kept here "
-            "so a switch stays as set on every browser, device and dashboard "
-            "address of this gateway. A name that is absent reads as off, except "
-            "installed_app_crew_api, which reads as on until set false. "
-            "The dashboard reads a change on its next read; a preview the "
-            "gateway reads at start (bot_messaging, slack_v2, mcp_events, "
-            "channel_servers) starts or stops only after a gateway restart.",
+            (
+                "Which unreleased dashboard features are turned on under Settings > "
+                "Developer > Feature previews, by name, each true or false. Kept here "
+                "so a switch stays as set on every browser, device and dashboard "
+                "address of this gateway. A name that is absent reads as off, except "
+                "installed_app_crew_api, which reads as on until set false. "
+                "The dashboard reads a change on its next read; a preview the "
+                "gateway reads at start (bot_messaging, slack_v2, mcp_events, "
+                "channel_servers) starts or stops only after a gateway restart."
+            ),
             properties={
                 name: {
                     "type": "boolean",
                     "default": name in FEATURE_PREVIEW_DEFAULT_ON,
-                    "x-meta": {
-                        "label": f"Feature preview: {name}",
-                        "help": f"Turn on the '{name}' feature preview.",
-                    },
+                    "x-meta": (
+                        {
+                            "label": "Feature preview: Runtime Fabric",
+                            "help": (
+                                "Many automated sessions share a few Kiro Agent engines, "
+                                "with the limits and defaults sized for that. Off "
+                                "keeps one process per chat. Takes effect after a "
+                                "gateway restart."
+                            ),
+                            "restart": True,
+                        }
+                        if name == RUNTIME_FABRIC_PREVIEW
+                        else {
+                            "label": f"Feature preview: {name}",
+                            "help": f"Turn on the '{name}' feature preview.",
+                        }
+                    ),
                 }
                 for name in FEATURE_PREVIEW_FLAGS
             },
@@ -713,6 +736,20 @@ class DashboardConfig:
             "over 8 MiB is skipped; each prompt shows at most 3 files, 20 columns "
             "each, with cells cut to 40 characters. Off by default: the agent then "
             "gets the path alone. Takes effect on the next message; no restart.",
+        ),
+    )
+    session_create_rate: int = field(
+        default=20,
+        metadata=_meta(
+            "Session Create Rate",
+            "Sessions one caller may create per 5 minutes (0-10000). A create past "
+            "it waits up to a minute for room, then fails, and a work_dispatch create for an "
+            "item on the caller's own work ledger is not counted. 0 turns the window "
+            "off. Takes effect on the next create; no restart. Read only with the "
+            "runtime_fabric feature preview on; with it off the window is a fixed 20, "
+            "every create counts, and a create past it is refused.",
+            min=0,
+            max=10_000,
         ),
     )
     import_agent_files: bool = field(

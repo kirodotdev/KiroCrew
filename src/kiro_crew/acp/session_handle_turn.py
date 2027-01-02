@@ -104,7 +104,7 @@ from kiro_crew.acp.session_handle_runtime_contract import (
     AcpRuntimeError,
     host_checks_sessions,
 )
-from kiro_crew.acp.session_handle_watchdog import _WORKING_NEVER_LOGGED
+from kiro_crew.acp.session_handle_watchdog import _WORKING_NEVER_LOGGED, turn_opens
 from kiro_crew.acp.stale_compaction import consume_stale_compaction_status
 from kiro_crew.acp.types import (
     ACP_BACKEND_KAS,
@@ -142,6 +142,7 @@ from kiro_crew.agent_sdk.backends import ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR
 from kiro_crew.computer_use.live_source import PromptStart
 from kiro_crew.context_assembly.mcp_servers import sign_in_started_block
 from kiro_crew.deny_notice import DENY_CAUSE_UNROUTABLE, host_reject_reason
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.metrics.chat_runtime_share import (
     chat_leases_on,
     on_shared_process,
@@ -325,14 +326,20 @@ async def prompt(
         # MAX_IMAGE_BYTES each) and base64-encodes them. Inline, that
         # blocking I/O runs on the gateway loop and pauses every other
         # session's streaming for the duration.
-        prompt_blocks = await asyncio.to_thread(
-            build_prompt_blocks,
-            message,
-            allow_image=allow_image,
-            agent_accepts_image=self._runtime.supports_image_prompt,
-            model=self._resolved_model_id or self._model,
-            sent_images=staged,
-        )
+        if runtime_fabric_on():
+            from kiro_crew.turn_facts_fabric import names_no_file  # noqa: PLC0415 -- on only
+        if runtime_fabric_on() and names_no_file(message):
+            # Text alone: nothing to read, to attach or to note as sent.
+            prompt_blocks = build_prompt_blocks(message, allow_image=False)
+        else:
+            prompt_blocks = await asyncio.to_thread(
+                build_prompt_blocks,
+                message,
+                allow_image=allow_image,
+                agent_accepts_image=self._runtime.supports_image_prompt,
+                model=self._resolved_model_id or self._model,
+                sent_images=staged,
+            )
         # Content-free outbound STRUCTURE diagnostics: one
         # line per turn build recording block counts, per-type counts, and
         # the serialized byte size — NEVER any block text or bytes — so an
@@ -677,6 +684,7 @@ async def _run_turn(
     self._tool_dispatched = False
     self._report_evicted_attributions()
     self._tool_tracker.clear()
+    turn_opens(self)
     self._reset_tool_silence()
     # A new turn starts a new batch window (``acp.batch_guard``).
     batch_window = getattr(self, "_batch_window", None)
@@ -1168,6 +1176,10 @@ async def _run_turn(
         # offer takes the runtime's one consent-URL slot first, and a
         # re-attempt never needs it.
         self._reattempt_failed_mcp_servers()
+        if runtime_fabric_on() and observe_idle is None and not agent_started:
+            from kiro_crew.acp.mcp_front_hold_fabric import hold_front_reconnects
+
+            await hold_front_reconnects(self)
         # Build the request FIRST (for prompts, the slow, cancellable
         # image-encoding part — see prompt()'s _build), then mark the turn
         # active immediately before the write: a child permission frame

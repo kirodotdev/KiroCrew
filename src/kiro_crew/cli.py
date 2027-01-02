@@ -297,6 +297,17 @@ def main() -> None:
         gateway_entry.start(args)
         return
 
+    # A command no gateway started reads the stored switch once, so the whole process and
+    # its children give one answer. Between a stored change and the gateway's restart it
+    # follows the stored value, the gateway its frozen one. An MCP server asks first
+    # whether a gateway launched it.
+    from kiro_crew.edition_locks import adopt_stored_runtime_fabric, read_stored_runtime_fabric
+
+    if (args.command or "").startswith("mcp-"):
+        adopt_stored_runtime_fabric()
+    else:
+        read_stored_runtime_fabric()
+
     # The mcp-* stdio servers run one per agent session, so a gateway hosts
     # dozens. If any import reaches numpy, OpenBLAS/OpenMP start one spinning
     # thread per core. Cap both at one before anything below imports the

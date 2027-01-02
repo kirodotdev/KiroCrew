@@ -302,6 +302,13 @@ def _schedule_checkpoint(self: SessionTreeProjection) -> None:
         target = _checkpoint_path()
         root = self._root or _current_root()
     try:
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        if runtime_fabric_on():
+            from kiro_crew.crew_log import tree_checkpoint_fabric
+
+            if tree_checkpoint_fabric.save_later(self, target, epoch, root):
+                return
         from kiro_crew.executors import maintenance_executor
 
         self._pending_write = maintenance_executor().submit(

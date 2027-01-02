@@ -607,6 +607,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "(self, runner: 'web.AppRunner', state: 'DashboardState', port: 'int') -> 'None'",
         ),
         ("_take_starting_server", "method", "(self) -> 'None'"),
+        ("_keep_mcp_handshakes", "async method", "(self, *, restarting: 'bool') -> 'None'"),
         ("_CUT_AGAIN_SECS", "value", "'float'"),
     ),
     "heartbeat_turns": (

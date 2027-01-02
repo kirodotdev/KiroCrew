@@ -6736,7 +6736,8 @@ same way they follow a symlink.
   app earlier reloads when it next opens it.
 - **CLI — `kirocrew app dev <name> [--off] [--confirm-out-of-install-root]`**:
   toggles the flag out-of-process; the gateway watcher picks up the change
-  within one poll interval, so no gateway restart is needed.
+  within one poll interval (with Runtime Fabric on, of a page being connected),
+  so no gateway restart is needed.
 
 ### The operator grant record
 
@@ -6831,7 +6832,10 @@ in-memory mirror) listing the app names currently in dev mode. The watcher
 `stat()`s only that one file each second and walks a `ui/` tree solely for apps
 in the set — so a gateway with no dev apps pays one `stat()` per second and
 never invokes the heavier `list_apps()` walk; the in-memory mirror lets the
-UI-serving hot path decide the cache header with no per-request disk IO. This
+UI-serving hot path decide the cache header with no per-request disk IO. With
+Runtime Fabric on, the watcher stands still while no page is connected, because
+only a page can reload: an edit or a toggle made meanwhile reaches the first
+page that connects, within one poll interval. This
 sentinel is a derived cache and **not** part of the App Kit contract: its path,
 name, and format are internal implementation details, may change without
 notice, and must not be read or written by app or third-party tooling — treat

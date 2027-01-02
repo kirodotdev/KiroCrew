@@ -93,6 +93,7 @@ from typing import Any, Final, NamedTuple
 
 from kiro_crew.config import paths as _paths
 from kiro_crew.crew_log.errors import CrewLogError
+from kiro_crew.edition_locks import runtime_fabric_on
 
 logger = logging.getLogger(__name__)
 
@@ -644,7 +645,15 @@ def _run() -> None:
             # :func:`_publish_fold`'s fan-out, so this loop names none of them.
             with _fold_gate:
                 try:
-                    _fold_coalesced(batch, closers)
+                    if runtime_fabric_on():
+                        from kiro_crew.projection import (  # noqa: PLC0415 -- on only
+                            checked_view_fabric,
+                        )
+
+                        with checked_view_fabric.one_render():
+                            _fold_coalesced(batch, closers)
+                    else:
+                        _fold_coalesced(batch, closers)
                 except Exception:  # pragma: no cover - the loop outlives one bad batch
                     _log_exc(logging.WARNING, "crew log eager fold batch failed")
         finally:
@@ -719,7 +728,9 @@ def _await_wake() -> "_Wake | None":
         _stopping.wait(_POLL_SECONDS)
         return None
     try:
-        taken = pending.get(timeout=_POLL_SECONDS)
+        # With the fabric on nothing is polled for: an append and a stop both put something
+        # on the queue.
+        taken = pending.get(timeout=None if runtime_fabric_on() else _POLL_SECONDS)
     except queue.Empty:
         return None
     if taken is _STOP_SENTINEL:
@@ -897,6 +908,13 @@ def _fold_batch(
             # render would be for no one. The read path folds it when someone reads.
             continue
         _advance(slot, name)
+    if runtime_fabric_on():
+        from kiro_crew.crew_log import unwatched_folds_fabric  # noqa: PLC0415 -- on only
+
+        # While no open tab watches a board, some of the cells skipped above are folded all
+        # the same: a first fold, and one whose next savepoint is due.
+        for slot, name in unwatched_folds_fabric.owed(work, newest, closed):
+            _advance(slot, name)
     # Every woken unit, once: its session folds share one pass over its one file, and
     # ``status`` and ``class`` read every type, so any wake moves at least one of them.
     for unit_id, seq in newest.items():
@@ -1292,6 +1310,12 @@ def reset_published_for_tests() -> None:
 def _slot_of(unit_id: str) -> str:
     """*unit_id*'s slot, or ``""`` when its header does not prove one."""
     try:
+        if runtime_fabric_on():
+            from kiro_crew.crew_log import fabric_store_units  # noqa: PLC0415 -- on only
+
+            listed = fabric_store_units.listed_unit(unit_id)
+            if listed is not None:
+                return listed[0]
         return str(_projection().slot_of_session(unit_id) or "")
     except Exception:  # pragma: no cover - an unreadable header
         _log_exc(logging.DEBUG, "crew log eager wake could not resolve %s's slot", unit_id)

@@ -49,9 +49,10 @@ import threading
 import time
 from collections import OrderedDict
 from datetime import datetime
-from typing import Callable, Protocol
+from typing import Any, Callable, Protocol
 
 from kiro_crew import irq, ledger_wake, work_ledger, work_preview, worker_ended
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.probes import ledger_floor_check
 from kiro_crew.session_ledger_layout import ledger_key
 from kiro_crew.work_vocab import (
@@ -177,6 +178,18 @@ def _never_looping(_session_key: str) -> bool:
     stall wake, so an unknown answer must not be able to.
     """
     return False
+
+
+def _repeats_status(previous: Any, event: Any) -> bool:
+    """``ledger_wake.repeats_status`` for two events; with the runtime fabric on, a
+    gateway death report never repeats (``ledger_wake_fabric.repeats_status``)."""
+    if runtime_fabric_on():
+        from kiro_crew.ledger_wake_fabric import repeats_status  # noqa: PLC0415 -- on only
+
+        return repeats_status(
+            previous.kind, previous.status, event.status, event.text, previous.text
+        )
+    return ledger_wake.repeats_status(previous.kind, previous.status, event.status)
 
 
 class WakeBudget(Protocol):
@@ -360,6 +373,10 @@ class WorkLedgerProbe(irq.Probe):
             return irq.Tick(epoch=epoch, observations=[_finished(items)])
 
         observations: list[irq.Observation] = self._posture_observations(key, items)
+        if runtime_fabric_on():
+            from kiro_crew.undelivered_look_fabric import Listed  # noqa: PLC0415 -- on only
+
+            self._listed: Any = Listed()
         for item in items:
             if item.is_terminal:
                 continue
@@ -541,9 +558,7 @@ class WorkLedgerProbe(irq.Probe):
                     watcher=self._watcher,
                 ):
                     continue
-            elif previous is not None and ledger_wake.repeats_status(
-                previous.kind, previous.status, event.status
-            ):
+            elif previous is not None and _repeats_status(previous, event):
                 # Same status as the report just before: the conductor already woke
                 # on that one (``ledger_wake.repeats_status``).
                 continue
@@ -576,7 +591,9 @@ class WorkLedgerProbe(irq.Probe):
                 )
             )
 
-        undelivered = work_ledger.read_undelivered(conductor_key, item)
+        undelivered = (self._listed if runtime_fabric_on() else work_ledger).read_undelivered(
+            conductor_key, item
+        )
         if undelivered is not None:
             # The worker tried to report and the harness never delivered the call, so
             # there is no report event to wake on and the silence would otherwise read
@@ -623,7 +640,9 @@ class WorkLedgerProbe(irq.Probe):
         # item, so its silence is not the worker's to explain. The board's own
         # ``stale`` flag is left alone, and a closed worker session still raises.
         waits_on_person = bool(item.ask) and not closed
-        not_started = work_ledger.not_started_at(conductor_key, item)
+        not_started = (self._listed if runtime_fabric_on() else work_ledger).not_started_at(
+            conductor_key, item
+        )
         if not waits_on_person and work_ledger.is_stale(
             item,
             worker_running=running,

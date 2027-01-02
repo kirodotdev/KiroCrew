@@ -31,6 +31,7 @@ from kiro_crew.acp.types import (
     METHOD_MCP_SERVER_INITIALIZED,
     JsonRpcMessage,
 )
+from kiro_crew.edition_locks import runtime_fabric_on
 
 if TYPE_CHECKING:
     from kiro_crew.acp.runtime import AcpRuntime
@@ -183,6 +184,15 @@ async def deliver_mid_session_consent(self: AcpRuntime, params: dict[str, Any], 
     """
     server_name: str = params["serverName"]
     session_id, refusal = lone_holder(self, server_name)
+    if runtime_fabric_on() and not session_id:
+        # Chats share one engine by default with the fabric on: when every lease on it is
+        # in the gateway's one sharing pool, a chat of that pool gets the link (the
+        # caller's first), and a later link of the same flow stays with it.
+        from kiro_crew.acp import kas_mcp_lazy_sign_in_fabric
+
+        session_id, refusal = kas_mcp_lazy_sign_in_fabric.turn_holder(
+            self, server_name, refusal, _flow_id(params)
+        )
     if session_id and _slot_session(self, server_name) not in ("", session_id):
         session_id, refusal = "", "more than one session may hold that MCP server"
     queue = self._session_queues.get(session_id) if session_id else None
@@ -287,9 +297,28 @@ async def settle_mid_session_sign_in(self: AcpRuntime, params: Any) -> None:
     if params.get("success") is True:
         frame = JsonRpcMessage(method=METHOD_MCP_SERVER_INITIALIZED, params=frame_params)
         self._fold_mcp_frame(flow.session_id, frame)
+        if runtime_fabric_on():
+            from kiro_crew.acp import kas_mcp_lazy_sign_in_fabric
+
+            kas_mcp_lazy_sign_in_fabric.signed_in(self, flow.server_name)
     else:
         frame = JsonRpcMessage(
             method=METHOD_MCP_SERVER_INIT_FAILURE,
             params={**frame_params, "error": _FAILED_SIGN_IN},
+        )
+        if runtime_fabric_on():
+            # Chats share one engine by default with the fabric on, and an engine keeps the
+            # client it registered: one whose sign-in a chat was shown did not finish takes
+            # no new chat, so a new chat's own engine registers again.
+            from kiro_crew.acp import kas_mcp_lazy_sign_in_fabric
+
+            if kas_mcp_lazy_sign_in_fabric.close_after_failed_sign_in(self, flow):
+                frame.params["error"] = kas_mcp_lazy_sign_in_fabric.SIGN_IN_IN_NEW_CHAT
+    if runtime_fabric_on():
+        # The chat that shows the card may be idle, and no turn reads its queue then.
+        from kiro_crew.acp import kas_mcp_lazy_sign_in_fabric
+
+        kas_mcp_lazy_sign_in_fabric.tell_ended(
+            self, flow.session_id, flow.server_name, frame.params.get("error")
         )
     await queue.put(frame)

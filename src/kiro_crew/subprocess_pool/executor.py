@@ -585,6 +585,8 @@ class _Child:
         first killed it -- a child that missed a microsecond-scale budget is wedged
         in the kernel, and its pipe is not known to be in frame.
         """
+        from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415 -- not at import
+
         with self._lock:
             proc = self.proc
             if proc is None or proc.poll() is not None:
@@ -645,6 +647,12 @@ class _Child:
                 raise SubprocessPoolUnavailable(
                     f"child transport failed: {type(exc).__name__}"
                 ) from exc
+            except Exception:
+                if runtime_fabric_on():
+                    # An error no arm above names leaves the pipe mid-frame, so the child
+                    # is never reused; the caller sees the error as before.
+                    self._kill_locked()
+                raise
             finally:
                 self.busy_since = None
             if response[4] != STATUS_OK:
@@ -717,13 +725,20 @@ def _read_exactly(
     whose header has arrived, before or after the deadline
     (see ``_ANSWERED_FRAME_DRAIN_SECS``).
     """
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415 -- not at import
+
     chunks: list[bytes] = []
     remaining = count
     fileno = stream.fileno()
     while remaining:
         if deadline is not None and _CAN_SELECT_PIPES:
             left = max(deadline - time.monotonic(), drain_secs)
-            ready, _, _ = select.select([fileno], [], [], left)
+            if runtime_fabric_on():
+                from kiro_crew.platform_compat_fdwait import wait_readable  # noqa: PLC0415
+
+                ready = wait_readable([fileno], left)
+            else:
+                ready, _, _ = select.select([fileno], [], [], left)
             if not ready:
                 raise _ChildTimeout
         chunk = stream.read(remaining)
@@ -920,8 +935,12 @@ class SubprocessPoolExecutor(Executor):
         neither the fork/exec nor the reap of a wedged process lands inside a caller's
         budget.  Runs every 0.5 s and at once when woken.
         """
+        from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415 -- not at import
+
+        fabric = runtime_fabric_on()
         while True:
-            self._wake.wait(0.5)
+            # A dormant pool has no child to watch: the next lease, or the shutdown, wakes it.
+            self._wake.wait(None if fabric and self._dormant else 0.5)
             self._wake.clear()
             if self._shutdown.is_set():
                 break  # never respawn a child ``shutdown`` has just killed

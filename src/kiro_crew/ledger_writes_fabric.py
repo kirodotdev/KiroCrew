@@ -1,0 +1,101 @@
+"""The work-ledger writer's runtime-fabric part, loaded only with the switch on.
+
+:mod:`kiro_crew.work_ledger_writes` keeps main's admission and main's id minting; its
+on-only helper (``_admit_create_on``) is called only with
+``edition_locks.runtime_fabric_on()`` true. Here: whether the open-item caps are lifted,
+the report a settle write was judged for, and which of a caller's ledger writes the replay
+table lets go at that caller's limit. It imports nothing of the store's family, which
+reaches the product through its two named modules only.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Mapping, MutableMapping, Sequence
+from typing import Any
+
+from kiro_crew import limits_off
+
+#: What a worker's report writes on its item: together, which report it is.
+_REPORT_FIELDS = (
+    "status",
+    "reason",
+    "wake_at",
+    "summary",
+    "artifacts",
+    "pr",
+    "discussion",
+    "deliverables",
+    "last_report_at",
+    "received_at",
+)
+
+
+def report_identity(row: Mapping[str, Any]) -> str:
+    """One id for the report *row* (an item's stored dict, or its read row) holds.
+
+    Its whole content, since stamps have whole-second resolution: a correction filed in
+    the same second is another report.
+    """
+    held = {name: row.get(name) or None for name in _REPORT_FIELDS}
+    return hashlib.sha256(json.dumps(held, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+#: The replay table's ops that write a work ledger.
+_LEDGER_OPS = frozenset({"work_report", "work_ledger_record"})
+
+
+def make_room(kept: MutableMapping[tuple[str, str, str], Any], caller: str, most: int) -> None:
+    """When *caller* holds *most* replies of the replay table (*kept*,
+    ``session_control_replay``), let its ledger write that finished first go.
+
+    Of a caller's own writes that one is the least likely to be sent again. Nothing of the
+    kind is known of another caller's, so no reply of another caller goes, and neither does
+    a running write or a session control reply.
+    """
+    own = [(key, reply) for key, reply in kept.items() if key[1] == caller]
+    finished = [
+        (reply.finished_at, key)
+        for key, reply in own
+        if key[0] in _LEDGER_OPS and reply.finished_at is not None
+    ]
+    if len(own) >= most and finished:
+        del kept[min(finished)[1]]
+
+
+def newest_events(events: Sequence[Any], cap: int) -> list[Any]:
+    """The newest *cap* of *events*, and a person's steer no decision has answered yet
+    in place of the oldest of them, however many reports came after it. The store's log
+    and the crew-log fold (events as dicts) both cut by it, so a rebuild agrees."""
+
+    def kind(event: Any) -> str:
+        return str(event["kind"] if isinstance(event, dict) else event.kind)
+
+    kept = list(events[-cap:])
+    asks = [event for event in events if kind(event) in ("steer", "decision")]
+    if asks and kind(asks[-1]) == "steer" and asks[-1] not in kept:
+        kept[0] = asks[-1]
+    return kept
+
+
+class JudgedBar(dict[str, Any]):
+    """The ``acceptance`` of a settle's verdict or close, with the report it was judged for.
+
+    The bar the evaluator measured, plus the :func:`report_identity` of the ``done`` it
+    answered. The record route builds it (``record_settle``) and the store reads it
+    under the item lock (:meth:`report_replaced`); to everything between it is the bar.
+    """
+
+    def __init__(self, bar: dict[str, Any], report: str) -> None:
+        super().__init__(bar)
+        self.report = report
+
+    def report_replaced(self, item: Any) -> bool:
+        """Whether *item*'s worker reported again after that ``done``."""
+        return item.status != "done" or report_identity(item.to_dict()) != self.report
+
+
+def ledger_items_lifted() -> bool:
+    """Whether the open-item caps are lifted (``limits_off.LEDGER_ITEMS``)."""
+    return limits_off.lifted(limits_off.LEDGER_ITEMS)

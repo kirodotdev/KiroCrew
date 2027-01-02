@@ -19,7 +19,7 @@ import { switchSlot, selectSidebarWorkflowActive, selectAutomationForSlot, selec
 import { api } from '../../api/client'
 import { recencyTintShadow } from '../../utils/recencyTint'
 import { resolveSessionColor } from '../../utils/sessionColors'
-import { slotStatusText } from './slotStatusText'
+import { queuedStatusText, slotStatusText } from './slotStatusText'
 import { IconButton, IconButtonGroup } from '../../components/ui'
 import { useSimplifiedToolNames } from '../../hooks/useSimplifiedToolNames'
 import { useLanguage } from '../../i18n/LanguageProvider'
@@ -37,6 +37,7 @@ import type { ChatTag } from '../../types'
 import { hasLiveSessionWork, hasRunningWork } from '../chat/sessionLane'
 import { crewWorkCounts, useCrewWorkClock } from '../../lib/crewWork'
 import { attentionGlyph } from '../../lib/attentionIcon'
+import { seatWaitRow, seatWaitText } from './SeatWaitLine'
 import { isMemoryWait, queuedWaitText } from '../chat/subagentQueuedReason'
 import { focusSiblingSessionRow } from '../chat/sessionRowNav'
 import { RowStartNow } from './RowStartNow'
@@ -707,13 +708,13 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
     // status still shows, and between cycles it falls back to the last message.
     // Reads the RAW `s.running`, not `runningSet`: the widened flag includes this
     // very loop, and an idle-between-cycles row must show its last message.
-    const queuedForAdmission = !!s.running && !!s.admission_queued
+    const queuedLabel = queuedStatusText(s)
     const goalLoopDetail = wfActive
       ? wfActive.label
       : subagentCount > 0
         ? subagentLabel
         : s.running
-          ? slotStatusText(statusDetail, compacting, simplifiedToolNames, uiLang, queuedForAdmission)
+          ? slotStatusText(statusDetail, compacting, simplifiedToolNames, uiLang, queuedLabel)
           : snapshotOnlyLiveWork
             ? snapshotLiveWorkLabel
             : (s.last_message || '')
@@ -877,6 +878,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
           </div>
         ),
       },
+      seatWaitRow(s, ROW_STATUS_LINE_MUTED_CLS, ROW_ICON_PX),
       {
         // Idle, but every open item's worker waits in its own loop (`crew_work` `looping`,
         // e.g. on CI): the crew runs. A still radar, not a spinner: no turn is in flight.
@@ -1003,18 +1005,18 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
         // A spinner, not a pulsing dot: "actively working" is the one state
         // with a definite direction, and rotation reads as progress where a
         // fading dot reads as a mere marker.
-        key: queuedForAdmission ? 'admission_queued' : 'running',
+        key: queuedLabel ? 'admission_queued' : 'running',
         when: isRunning && (!monitorOwnsRunning || s.running),
         build: () => {
-          const text = slotStatusText(statusDetail, compacting, simplifiedToolNames, uiLang, queuedForAdmission)
+          const text = slotStatusText(statusDetail, compacting, simplifiedToolNames, uiLang, queuedLabel)
           // `title` because this is the one status text that is unbounded — a tool
           // phase can name a long command — and the line truncates. The gutter
           // glyph used to carry that tooltip, so it has to move with it, or a
           // truncated tool status becomes unreadable rather than abbreviated.
           return (
             <div className={ROW_STATUS_LINE_ACCENT_CLS} title={text}>
-              {queuedForAdmission ? <Clock size={ROW_ICON_PX} className="shrink-0" aria-hidden /> : <Loader size={ROW_ICON_PX} className="shrink-0 text-accent animate-spin" aria-hidden />}{text}
-              {queuedForAdmission && <RowStartNow slotKey={s.key} workId={s.admission_work_id} />}
+              {queuedLabel ? <Clock size={ROW_ICON_PX} className="shrink-0" aria-hidden /> : <Loader size={ROW_ICON_PX} className="shrink-0 text-accent animate-spin" aria-hidden />}{text}
+              {s.running && s.admission_queued && <RowStartNow slotKey={s.key} workId={s.admission_work_id} />}
             </div>
           )
         },
@@ -1114,7 +1116,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
         case 'subagents': return subagentLabel
         case 'snapshot_live_work': return snapshotLiveWorkLabel
         case 'running': return slotStatusText(statusDetail, compacting, simplifiedToolNames, uiLang)
-        case 'admission_queued': return i18nT('sharedCrew.queued_send')
+        case 'admission_queued': case 'seat_wait': return queuedLabel ?? seatWaitText(s)
         default: return ''
       }
     }

@@ -151,6 +151,8 @@ def _report_kas_bundle(issues: list[str]) -> None:
     print(f"  engine:      {installed.acp_server}")
     print(f"  node:        {installed.node_bin}")
     print(f"  spawn:       {' '.join(kas_bundle.bundle_spawn_argv(installed))}")
+    if edits := kas_bundle.engine_edits_line(installed):
+        print(f"  edits:       {edits}")
     try:
         from kiro_crew.auth.bridge import (
             api_key_off_for_unread_config,

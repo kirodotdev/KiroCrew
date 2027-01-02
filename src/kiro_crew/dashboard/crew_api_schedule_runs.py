@@ -86,7 +86,7 @@ from kiro_crew.dashboard.crew_api_responses import (
     parse_request,
 )
 from kiro_crew.dashboard.crew_api_stream_pool import stream_write
-from kiro_crew.dashboard.state import MAX_LIVE_SLOTS
+from kiro_crew.dashboard.state import MAX_LIVE_SLOTS, live_slot_cap
 from kiro_crew.dashboard.turn_dispatch import spawn_guarded_turn
 from kiro_crew.shared_crew import admission_gate
 from kiro_crew.shared_crew.admission import OperationKind
@@ -498,7 +498,7 @@ async def _turn(
                 prompt = await asyncio.to_thread(_continued_prompt, parsed, messages)
             except OSError:
                 raise Refusal(503, "instance_unavailable", "the records cannot be read") from None
-        if state.live_slot_count() >= MAX_LIVE_SLOTS:
+        if state.live_slot_count() >= live_slot_cap(MAX_LIVE_SLOTS):
             raise Refusal(429, "concurrency_limit", "too many sessions are live")
         suffix = response_id.removeprefix("resp_")
         if grant is None:

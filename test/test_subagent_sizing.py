@@ -94,7 +94,8 @@ class TestTheSubagentAutoCapIsACountCeiling:
     """
 
     @pytest.mark.parametrize("avail_gb", [2.0, 8.0, 16.0, 174.7])
-    def test_host_memory_does_not_size_it(self, patch_host, avail_gb) -> None:
+    def test_host_memory_does_not_size_it(self, patch_host, avail_gb, monkeypatch) -> None:
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
         patch_host(avail_gb, 8)
         assert compute_max_subagents(_cfg(mem_cost=0.5, hard_cap=32, pool_size=5)) == 32
 
@@ -116,7 +117,8 @@ class TestTheSubagentAutoCapIsACountCeiling:
         assert compute_max_subagents(cfg) == 12
         assert compute_max_subagents(cfg) == compute_memory_sized_parallel_cap(cfg)
 
-    def test_an_enabled_floor_keeps_the_ceiling(self, patch_host) -> None:
+    def test_an_enabled_floor_keeps_the_ceiling(self, patch_host, monkeypatch) -> None:
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
         patch_host(8.0, 8)
         cfg = _cfg(mem_cost=0.5, hard_cap=32)
         cfg.agent.spawn_min_memory_gb = 4.0
@@ -822,6 +824,7 @@ class TestQueuedIdentityRoundTrip:
         The spawn guards (empty task, low memory, bad cwd, governance, bad agent name) re-run
         at drain time, so a queued spawn can still be refused.
         """
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
         import time as _t
 
         import kiro_crew.subagent as sub

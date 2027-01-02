@@ -275,6 +275,8 @@ async def continue_slot_turn(
     dispatch_guard: Callable[[], AbstractContextManager[Any]] | None = None,
     extra_meta: dict[str, Any] | None = None,
     replaced: Callable[[], bool] | None = None,
+    resume_body: str | None = None,
+    count_start_failures: bool = True,
     below_wakes: bool = False,
     person_asked: bool | None = None,
 ) -> str:
@@ -322,6 +324,12 @@ async def continue_slot_turn(
     (``cut_turn.cut_turn_end``); every other caller goes on with the newest turn.
     ``person_asked`` says whether a person pressed Resume, for the words of the body
     only; left out, it is ``directive_user_origin``.
+
+    ``resume_body`` replaces the interrupted pick-up's text (the worker recovery
+    names why the turn stopped); a never-delivered message is still re-sent
+    verbatim instead. ``count_start_failures=False`` skips the
+    ``session_start_repeat`` refusal: the worker recovery bounds its own retries
+    of a failed start (``dashboard/worker_recovery.py``).
     """
     async with slot._lock:
         # Same-name registration can change while the lock or child probe waits.
@@ -492,7 +500,7 @@ async def continue_slot_turn(
         # message is still allowed -- a user row ends the streak, so a typed
         # retry that fails once gets its Resume back. The first failure keeps
         # today's behaviour exactly: one Resume, same continuation, same words.
-        failures = session_start_failure_streak(slot.messages)
+        failures = session_start_failure_streak(slot.messages) if count_start_failures else 0
         if failures >= _SESSION_START_REPEAT_REFUSAL_AT:
             raise SlotContinueRefusal(
                 f"the agent session failed to start {failures} times in a "
@@ -536,7 +544,7 @@ async def continue_slot_turn(
         resume = _MANUAL_CONTINUE_MSG
         if interrupted:
             asked = directive_user_origin if person_asked is None else person_asked
-            resume = _MANUAL_RESUME_MSG if asked else _AUTO_RESUME_MSG
+            resume = resume_body or (_MANUAL_RESUME_MSG if asked else _AUTO_RESUME_MSG)
         resume_payload = ""
         resend_meta: dict[str, Any] = {}
         unsent = unsent_resend(turn_rows, slot._unsent_resends) if interrupted else None

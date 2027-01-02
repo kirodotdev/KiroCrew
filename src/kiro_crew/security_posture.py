@@ -175,6 +175,15 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # The held Claude settings row's text and command rows, redacted before the row
         # is handed to `append_and_surface`; the transcript broadcast is the registered sink.
         "dashboard/claude_project_settings_notice.py",
+        # The server and chat names of the runtime fabric's sign-in rows, redacted before the
+        # row is handed to `append_and_surface`; the transcript broadcast is the registered sink.
+        "dashboard/mcp_sign_in_elsewhere_fabric.py",
+        # The name of the program that holds a chat's session, redacted before its notice row
+        # is appended; the transcript broadcast is the registered sink.
+        "dashboard/chat_recovery_fabric.py",
+        # Masks an engine's id of a call only to find the call's row, which is stored under
+        # the masked id; it emits nothing.
+        "dashboard/cut_commands_fabric.py",
         # `kirocrew project-settings status`: values and hook commands, redacted before
         # they are printed to the owner's own terminal.
         "project_settings_cli.py",
@@ -211,6 +220,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # before it keeps it for the Bot page; it emits nothing. The egress is
         # `dashboard/handlers/crew_workers.py`, the registered sink that serves it.
         "dashboard/crew_api_bot_wake_view.py",
+        # The bundled audit hook's own run: it redacts its error text, as the hook runner
+        # does for every hook, and hands the result to that runner, which logs and shows it.
+        "hook_audit_fabric.py",
         # Input, not output: `_clean` redacts a webhook message before the chat keeps it
         # and the agent reads it. What the chat then shows leaves through its own sinks.
         "dashboard/webhook_delivery.py",
@@ -352,6 +364,8 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # (``batch_guard.audit_refusal``), through permission_floor's helpers: a
         # local SEL record and a gateway log line, not an egress.
         "acp/batch_guard.py",
+        # A line the engine's preload printed about its own changes, for the gateway log.
+        "acp/kas_engine_edits_fabric.py",
         # Transfer-side log hygiene: both redact a URL down to scheme+host before it
         # reaches a gateway log line ("Downloading %s from %s", a fetch failure, a
         # manifest that overran its byte bound). The url is operator- or
@@ -968,6 +982,7 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "dashboard/chat_turn/pre_tool_gate.py",
         "dashboard/chat_turn/prompt_assembly.py",
         "dashboard/chat_turn/prompt_file_notice.py",
+        "dashboard/chat_turn/prompt_mentions.py",
         "dashboard/chat_turn/queue_drain.py",
         "dashboard/chat_turn/recipient.py",
         "dashboard/chat_turn/session_events.py",
@@ -979,6 +994,7 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "dashboard/chat_turn/tool_results.py",
         "dashboard/chat_turn/tool_rows.py",
         "dashboard/chat_turn/turn_admission.py",
+        "dashboard/chat_turn/turn_channel_pin.py",
         "dashboard/chat_turn/turn_entry.py",
         "dashboard/chat_turn/turn_failures.py",
         "dashboard/chat_turn/turn_ledgers.py",
@@ -1070,6 +1086,8 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "dashboard/state_parts/slot_directory.py",
         "dashboard/state_parts/slot_turns.py",
         "dashboard/state_parts/slots_frame.py",
+        # The fabric's sliced pass reads the redaction stamp only to rebuild rows.
+        "fabric_slots_push.py",
         "dashboard/state_parts/transcript_rows.py",
         # A closed chat's waiting message that is longer than one note: redacted before it
         # is cut, so no secret is split. Each note is redacted again by the bell it goes to.
@@ -1244,6 +1262,7 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # RESULTS and agent-authored names before they are persisted or returned,
         # but the egress boundary itself is the transport the result crosses, not
         # these modules.
+        "dispatch_batch_tool_fabric.py",
         "mcp_dashboard_folder_runs.py",
         "mcp_dashboard_references.py",
         "mcp_dashboard_session_runs.py",
@@ -1316,6 +1335,7 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "workflows/agent_exec.py",
         "workflows/agent_pool.py",
         "workflows/runner.py",
+        "workflows/runner_errors.py",
         "workflows/store.py",
         "apps/event_bus.py",
         "suggestions.py",
@@ -1329,6 +1349,7 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "task_status_file.py",
         "transcribe.py",
         "metrics/schema.py",
+        "metrics/schema_fabric.py",
         # Egresses, but carries NO redactable content: the payload is a fixed
         # five-key allowlist built by beacon.payload() (random install id,
         # release, Python minor, distribution channel, first-run bit).
@@ -1635,6 +1656,12 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # is redacted here and nothing leaves; the sink that honours the switch is
         # `dashboard/handlers/files.py`, already registered.
         "config/loader_locations.py",
+        # Cleans the titles and first messages of a started batch before they are written
+        # to its file in the data home; what a person or an agent reads of it goes out
+        # through the ledger and the chats, whose sinks redact it.
+        "dashboard/work_dispatch_batch.py",
+        # A one-item dispatch is stored as a batch of one, through that module's redactor.
+        "dashboard/dispatch_handover_fabric.py",
         # Owner-gated GET/PUT for the credential-redaction switch. The identifiers
         # (`api_credential_redaction_*`, `redaction_switch.set_enabled`) match the
         # scan, but the handler redacts nothing: it reads and writes a boolean on

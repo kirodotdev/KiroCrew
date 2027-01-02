@@ -497,18 +497,21 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             )
     if changed := _ss.changed_before_mint(request, state):
         return changed
+    from kiro_crew.dashboard.state import mint_scope
+
     try:
-        slot = state.get_or_create_slot(
-            slot_name,
-            app=request.get("app", ""),
-            origin=request_slot_origin(request.get("app", ""), cron_creator=cron_creator),
-            mode=requested_mode,
-            memory_mode=requested_memory_mode,
-            # Human request-layer path: a person sending a chat message. The
-            # origin conjunct in state_parts/slot_directory.py still excludes app-token callers. A
-            # slot an attested cron opens is not a person's and is not counted.
-            count_user_session=_person_send,
-        )
+        with mint_scope():
+            slot = state.get_or_create_slot(
+                slot_name,
+                app=request.get("app", ""),
+                origin=request_slot_origin(request.get("app", ""), cron_creator=cron_creator),
+                mode=requested_mode,
+                memory_mode=requested_memory_mode,
+                # Human request-layer path: a person sending a chat message. The
+                # origin conjunct in state_parts/slot_directory.py still excludes app-token callers. A
+                # slot an attested cron opens is not a person's and is not counted.
+                count_user_session=_person_send,
+            )
     except ValueError as exc:
         sel().log_api_access(
             caller=request.get("app", ""),
@@ -1161,6 +1164,10 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         if _sender_outside:
             outside_text.note_queued(slot, qid)
         _send_race.commit_request(request, message_id=qid)
+        from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+        if runtime_fabric_on():
+            logger.info("chat send: queued a send on slot %s as %s", slot.key, qid)  # no text
         # The admission await (a config refresh included, even when admission
         # turns out off) may have outlived the running turn's handoff: the
         # guarded drain starts the entry if the slot went idle meanwhile.

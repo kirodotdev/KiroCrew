@@ -81,7 +81,8 @@ def _join_node_compile_prewarm(join_secs: float) -> "BaseException | None":
     test's prewarm. The tag prune's thread carries the same name and is joined too;
     its "one prune at a time" flag and the "linked cache logged once" flag go back
     to False, so a prune or a log line one test reached does not silence the next
-    test's. The module is looked up, never imported, so a run that does not
+    test's. What an engine said of its compiled code (``kas_engine_start_fabric``) is
+    forgotten too. The module is looked up, never imported, so a run that does not
     spawn the engine pays nothing. Each thread gets *join_secs* (the conftest passes
     its own ``_EXECUTOR_JOIN_SECS``, which tests patch there); one still alive after
     that is RETURNED as the failure to raise after the yield.
@@ -98,6 +99,10 @@ def _join_node_compile_prewarm(join_secs: float) -> "BaseException | None":
         mod._prewarm_started.clear()
         mod._prune_running = False
         mod._linked_cache_logged = False
+    fabric = sys.modules.get("kiro_crew.acp.kas_engine_start_fabric")
+    if fabric is not None:
+        fabric._missed_at = 0.0
+        fabric._made_again.clear()
     still_alive = [t.name for t in workers if t.is_alive()]
     if not still_alive:
         return None
@@ -206,6 +211,11 @@ def _forget_crew_log_slot_index() -> None:
     store_units._SLOT_INDEX_TRUST[0] = None
     store_units._PROVED_ROWS[0] = None
     store_units._SLOT_INDEX_LISTED[0] = None
+    # A test that left a listing marked running would make every later miss wait for
+    # ever; the counters stay, so a later caller's generation is still ahead of them.
+    with store_units._SLOT_SCAN_DONE:
+        store_units._SLOT_SCAN_STATE["running"] = False
+        store_units._SLOT_SCAN_DONE.notify_all()
 
 
 #: How long the executor join waits before giving up on a wedged job. Long enough for
@@ -732,6 +742,64 @@ def _restore_boot_wired_globals():
         module = sys.modules.get(entry[0])
         if module is not None:
             setattr(module, entry[1], before.get(entry))
+
+
+#: What the agent budget is told the host has free unless a test says otherwise, in GB.
+_BUDGET_FREE_GB = 64.0
+
+
+@floor_guard
+def _reset_agent_budget():
+    """Give each test the gateway's one agent budget empty, on a host with memory to spare.
+
+    A test that claims a session and never releases it would otherwise hand the next
+    test a budget with a slot already held, or a line someone is still waiting in.
+
+    The budget admits by the free memory of the machine the suite runs on, and a claim
+    waits while it is short. A loaded CI runner had under 1 GB free, so every test that
+    started a session with the fabric on waited there until its timeout. A test about
+    memory patches the reading (``subagent._available_memory_gb`` or
+    ``check_memory_available``) or the budget's own reader, and that answer is used;
+    ``healthy_host_memory``, which only says the host has room, keeps the fixed one.
+    Imported here, once per worker: the first test to claim is pinned too. So is
+    ``claims_fabric``, which binds the budget by name: first imported while a test stands
+    a fake budget in, it would keep that fake for the worker's life.
+    """
+    from kiro_crew import agent_budget, claims_fabric, fabric_engine_capacity  # noqa: F401
+
+    budget = agent_budget.AGENT_BUDGET
+    capacity = budget.capacity
+
+    def patched() -> bool:
+        from kiro_crew import subagent
+        from kiro_crew.subagent_parts import host_memory
+
+        check = subagent.check_memory_available
+        return subagent._available_memory_gb is not host_memory._available_memory_gb or (
+            check is not host_memory.check_memory_available
+            and not getattr(check, "host_is_healthy", False)
+        )
+
+    def read_free() -> int:
+        return (
+            agent_budget._read_free() if patched() else agent_budget.free_slots_for(_BUDGET_FREE_GB)
+        )
+
+    def read_available_mb() -> float | None:
+        return fabric_engine_capacity._read_available_mb() if patched() else _BUDGET_FREE_GB * 1024
+
+    readers = budget._read_free, capacity._read_available_mb
+    budget._read_free, capacity._read_available_mb = read_free, read_available_mb
+    try:
+        yield
+    finally:
+        budget._read_free, capacity._read_available_mb = readers
+        budget._reset_for_tests()
+        # The paging start pause too: a test that drives the loop watchdog's paging path
+        # pauses new starts for 30 s, and the next test to claim a session would wait it out.
+        pause = sys.modules.get("kiro_crew.start_pause")
+        if pause is not None:
+            pause.reset_for_tests()
 
 
 # ── the adoption pin table's caches are re-filled after a test changes them ──

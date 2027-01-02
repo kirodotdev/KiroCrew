@@ -76,6 +76,18 @@ async def test_a_deleted_workers_open_item_is_released_and_a_reused_key_is_not_i
 
 
 @pytest.mark.asyncio
+async def test_a_release_ends_the_worker_keys_quiet_note(monkeypatch, runtime_fabric_on):
+    _real_units(monkeypatch)
+    await _board()
+    state = _state()
+    state._work_bound_slots = {WORKER}
+
+    assert await release_deleted_worker(state, HISTORY_KEY) is None
+
+    assert state._work_bound_slots == set()
+
+
+@pytest.mark.asyncio
 async def test_a_rebuild_after_the_release_does_not_bind_the_deleted_worker_again(monkeypatch):
     _real_units(monkeypatch)
     item_id = await _board()

@@ -17,6 +17,7 @@ from typing import Any, NamedTuple
 from urllib.parse import quote
 
 from kiro_crew.conductor_patrol import reply_line
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.mcp_dashboard_caller_scope import (
     CREW_MODE_FOLDER_NOTE,
     _caller_app_scope,
@@ -353,6 +354,10 @@ def _create_session(
         payload["message"] = args["message"]
     if args.get("skills") is not None:
         payload["skills"] = args["skills"]
+    if runtime_fabric_on():
+        from kiro_crew.dashboard_tools_fabric import add_create_fields  # noqa: PLC0415 -- on only
+
+        add_create_fields(payload, args)
     for switch in ("include_memory", "include_lessons"):
         # Only a False is sent: an absent or true switch keeps its group, and a
         # body without the key is the one this call always sent.
@@ -423,6 +428,8 @@ def _create_session(
         return _Created(None, "", made_note, f"Error: {_refused(refused, made_note)}", refused)
     if created.resent_unprotected:
         made_note += f" Warning: {possible_double('a second session may have been opened')}; check session_status."
+    if runtime_fabric_on() and created.resp.get("dispatch_note"):
+        made_note += f" Warning: {created.resp['dispatch_note']}"
     if fld_id and str(created.resp.get("folder_id") or "") != fld_id:
         # The route filed it elsewhere (a Bot's home) or nowhere: name no folder.
         folder_label = ""
@@ -437,6 +444,12 @@ def _run_session_create(args: dict[str, Any], ctx: ToolContext) -> str:
         return preview_off
     if args.get("requires") is not None and "crew" not in args and not args.get("work_item"):
         return "Error: requires is taken only with crew or work_item."
+    if runtime_fabric_on():
+        from kiro_crew.dashboard_tools_fabric import create_refusal  # noqa: PLC0415 -- on only
+
+        refused_here = create_refusal(args)
+        if refused_here:
+            return refused_here
     if args.get("work_item") and "crew" not in args:
         from kiro_crew.remote_dispatch import remote_dispatch_enabled
 
@@ -511,7 +524,17 @@ def _run_session_create(args: dict[str, Any], ctx: ToolContext) -> str:
         )
         + reply_line(resp)
         + _worker_capabilities_line(resp)
+        + _mcp_receipt_line(resp)
     )
+
+
+def _mcp_receipt_line(resp: dict[str, Any]) -> str:
+    """The worker MCP receipt with the runtime fabric on; off, nothing, as on main."""
+    if runtime_fabric_on():
+        from kiro_crew.worker_mcp_selection import receipt_line  # noqa: PLC0415 -- on only
+
+        return receipt_line(resp)
+    return ""
 
 
 def _first_message_line(
@@ -649,6 +672,9 @@ def _run_session_stop(args: dict[str, Any], ctx: ToolContext) -> str:
         # "nothing to stop" would read as an idle target. Worded as
         # ``session_run_queued`` words the same decline.
         return f"\u2139\ufe0f `{target}` is compacting its context, so nothing was stopped."
+    # ``worker_recovery.RETRY_DROPPED``, which this process does not import.
+    if runtime_fabric_on() and info == "held retry dropped":
+        return f"\U0001f6d1 `{target}` was between turns: its held automatic retry was dropped."
     if info:
         # Two different facts share this reply and must not read alike. A
         # target that was never running has nothing to stop; one whose
@@ -1587,6 +1613,15 @@ def _run_session_summary(args: dict[str, Any], ctx: ToolContext) -> str:
 _WORK_RECORD_ROUTE = "/api/work-ledger/record"
 
 
+def _dispatch_create_fields(args: dict[str, Any], item_id: str) -> dict[str, Any]:
+    """The runtime fabric's fields of work_dispatch's create; off, none, as on main."""
+    if runtime_fabric_on():
+        from kiro_crew.dashboard_tools_fabric import dispatch_create_fields  # noqa: PLC0415
+
+        return dispatch_create_fields(args, item_id)
+    return {}
+
+
 def _dispatch_outcome(refused: DashboardError) -> tuple[str, str]:
     """``(outcome, code)`` of a failed step: a lost reply is never a refusal.
 
@@ -1598,7 +1633,12 @@ def _dispatch_outcome(refused: DashboardError) -> tuple[str, str]:
 
 
 def _dispatch_cleanup(
-    ctx: ToolContext, step: str, item_id: str, target: str, deadline: float
+    ctx: ToolContext,
+    step: str,
+    item_id: str,
+    target: str,
+    deadline: float,
+    error: object = "",
 ) -> list[str]:
     """Close the session, then the item, best effort; one line per action.
 
@@ -1613,6 +1653,10 @@ def _dispatch_cleanup(
         )
     if item_id:
         decision = f"work_dispatch failed at step {step}; nothing was sent."
+        if runtime_fabric_on():
+            from kiro_crew.dashboard_tools_fabric import cleanup_decision  # noqa: PLC0415
+
+            decision = cleanup_decision(step, redact(str(error)) if error else "")
         body = {"action": "close", "item_id": item_id, "state": "abandoned", "decision": decision}
         actions.append((f"close item `{item_id}` as abandoned", _WORK_RECORD_ROUTE, body))
     for label, route, body in actions:
@@ -1657,6 +1701,12 @@ def _run_work_dispatch(args: dict[str, Any], ctx: ToolContext) -> str:
     preview_off = mcp_refusal(args) or worker_guidance.mcp_refusal(args)
     if preview_off is not None:
         return preview_off
+    if runtime_fabric_on() and (args.get("items") is not None or args.get("retry_unbound")):
+        from kiro_crew.dispatch_batch_tool_fabric import (  # noqa: PLC0415 -- on only
+            run_work_dispatch_batch,
+        )
+
+        return run_work_dispatch_batch(args, ctx)
     # The create and the seed wait only for what the call has left, so a slow create
     # cannot push the seed's wait past the end of the MCP call.
     deadline = call_deadline()
@@ -1709,6 +1759,7 @@ def _run_work_dispatch(args: dict[str, Any], ctx: ToolContext) -> str:
                 if args.get(k)
             },
             **({"skills": args["skills"]} if args.get("skills") is not None else {}),
+            **_dispatch_create_fields(args, item_id),
         },
         ctx,
         keep_walk=True,
@@ -1727,7 +1778,12 @@ def _run_work_dispatch(args: dict[str, Any], ctx: ToolContext) -> str:
         if stopped is not None:
             outcome, code = _dispatch_outcome(stopped)
         error = opened.error.removeprefix("Error: ") or "the reply named no session key"
-        cleanup = _dispatch_cleanup(ctx, "session_create", item_id, "", deadline)
+        if runtime_fabric_on() and opened.refused and opened.refused.body.get("transport_error"):
+            from kiro_crew.dashboard_tools_fabric import lost_create_note  # noqa: PLC0415
+
+            cleanup = [lost_create_note(item_id)]
+        else:
+            cleanup = _dispatch_cleanup(ctx, "session_create", item_id, "", deadline, error)
         tail = [look if outcome == "outcome_unknown" else not_sent, *created_notes, *cleanup]
         return _dispatch_failed("session_create", outcome, code, error, (item_id, ""), tail)
 
@@ -1739,12 +1795,17 @@ def _run_work_dispatch(args: dict[str, Any], ctx: ToolContext) -> str:
         )
     except DashboardError as refused:
         outcome, code = _dispatch_outcome(refused)
-        cleanup = _dispatch_cleanup(ctx, "bind", item_id, target, deadline)
-        tail = [not_sent, *created_notes, *cleanup]
-        return _dispatch_failed("bind", outcome, code, refused.error, (item_id, target), tail)
+        if runtime_fabric_on() and code == "worker_already_dispatched":
+            bound = {}  # this session is new: only the gateway's hand-over can have bound it
+        else:
+            cleanup = _dispatch_cleanup(ctx, "bind", item_id, target, deadline, refused.error)
+            tail = [not_sent, *created_notes, *cleanup]
+            return _dispatch_failed("bind", outcome, code, refused.error, (item_id, target), tail)
 
     # Step 4: seed. Only reached once the bind succeeded.
     seed = {"target": target, "message": args["seed"], "steer": False}
+    if runtime_fabric_on():
+        seed["ledger_item_id"] = item_id  # the gateway sends one item's seed once
     try:
         seeded = _post_once(ctx, "/api/session-control/send", seed, deadline=deadline)
     except DashboardError as refused:
@@ -1770,7 +1831,10 @@ def _run_work_dispatch(args: dict[str, Any], ctx: ToolContext) -> str:
     return redact(
         f"\U0001f4cc Dispatched item `{item_id}` to `{target}`{filed}: created, opened, "
         f"bound, and seeded ({delivery}).{opened.made_note}\n"
-        f"item_id={item_id} worker_session_key={target}" + reply_line(bound) + caps
+        f"item_id={item_id} worker_session_key={target}"
+        + reply_line(bound)
+        + caps
+        + _mcp_receipt_line(created)
     )
 
 

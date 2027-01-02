@@ -294,6 +294,10 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 ("handlers/crew_pause.py", "_hand_back"),
                 # A stop that was refused counts only while the slot still has a turn.
                 ("handlers/crew_pause.py", "_pause"),
+                # Worker recovery retries a stopped worker's turn, or starts its
+                # held retry, only on a slot no turn has reserved.
+                ("worker_recovery.py", "_Recovery._release_hold"),
+                ("worker_recovery.py", "_Recovery._resume"),
                 # The held-queue drain Resume and a member's Continue share starts
                 # a turn only on an unreserved slot, under its lock.
                 ("handlers/crew_pause.py", "drain_held_queue"),
@@ -375,6 +379,10 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # own dashboard turn from the moment a send reserves the slot.
                 ("session_control_parts/model_switch.py", "land_model_pick_after_channel_turn"),
                 ("state_parts/session_events.py", "wire_session_release_listener"),
+                # The idle sweep keeps a session whose turn was admitted onto it and
+                # has not yet taken it, and only while the slot's turn is running, so
+                # a marker a failed teardown left keeps nothing.
+                ("state_parts/session_events.py", "wire_session_recycle_callback"),
                 ("openai_compat.py", "api_completions"),
                 # A session the engine refused is retracted through
                 # _retract_failed_newborn, which leaves a reserved one alone.
@@ -425,6 +433,9 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 ("command_pictures.py", "hand"),
                 # A conductor's close asks whether the turn that runs answers the person.
                 ("person_message_open.py", "person_message_running"),
+                # An accepted worker's close waits for the turn that executes. A
+                # reservation alone has no task to wait for, so it is looked at again.
+                ("worker_closes_fabric.py", "_close"),
                 # Health tells whether a turn runs. A reservation alone has no turn to
                 # describe.
                 ("crew_api_owner_bot_health.py", "_turn"),
@@ -507,10 +518,16 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # A worker's report asks whether a background job's turn runs now,
                 # through the same snapshot's `turn` kind.
                 ("handlers/work_ledger_worker.py", "_in_job_wake_turn"),
+                # The sign-in poll waits while the canary's turn is admitted but not
+                # running yet; a running turn is the test.
+                ("worker_recovery.py", "_Recovery._canary_out"),
                 ("session_activity.py", "session_activity_for_key"),
                 # A conductor's close preview asks the same snapshot whether the
                 # workers its close takes still own work.
                 ("chat_api/conductor_close.py", "_workers_busy"),
+                # An accepted worker's chat is not closed over a reserved turn or one
+                # that executes, and only the second has a start its time counts from.
+                ("worker_closes_fabric.py", "_turn_left"),
                 # The desktop agent's report reads the snapshot's workflow, sub-agent and
                 # loop kinds only: a running turn it takes from the row, as the sidebar.
                 ("desktop_agent_sessions_state.py", "session_states"),

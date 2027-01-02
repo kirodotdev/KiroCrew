@@ -24,6 +24,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from mcp_pong_helpers import pong_mode_fields
 
 from kiro_crew import code_fingerprint as _cf
 from kiro_crew.mcp_gateway import gatewayd as gw
@@ -645,11 +646,8 @@ class TestAdoptedDriftRecheck:
 
         monkeypatch.setattr(manager, "_liveness_probe_loop", _never)
         # A fit incumbent holds the socket: drift is empty, so the gate adopts.
-        monkeypatch.setattr(
-            manager,
-            "_ping_payload",
-            AsyncMock(return_value={"type": "pong", "targets": ["CORE"], "fingerprint": _fp()}),
-        )
+        fit = {"type": "pong", "targets": ["CORE"], "fingerprint": _fp(), **pong_mode_fields()}
+        monkeypatch.setattr(manager, "_ping_payload", AsyncMock(return_value=fit))
         seen: list[float] = []
 
         async def _capture(frame: dict) -> bool:

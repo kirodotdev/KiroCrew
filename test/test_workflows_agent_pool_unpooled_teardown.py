@@ -91,7 +91,7 @@ class _FakeScope:
     def worker_key(self, label: str) -> str:
         return f"wf-worker:run:{label}"
 
-    async def prepare(self, context, key: str) -> str:
+    async def prepare(self, context, key: str, **_step) -> str:
         return ""
 
     async def prompt(self, context, key, prompt, **kwargs) -> str:

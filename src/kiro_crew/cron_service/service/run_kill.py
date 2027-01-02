@@ -22,6 +22,7 @@ from contextlib import ExitStack
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.cron_service.claims import _RunClaim
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.process_identity import (
     ProcessHandle,
     add_handle,
@@ -356,6 +357,10 @@ async def _reset_and_kill_once(
     if not self._sessions:
         return None, []
     handles = self._handles_of(pairs)
+    if runtime_fabric_on():
+        from kiro_crew.cron_service import run_kill_fabric
+
+        commands = await run_kill_fabric.read_commands(pairs, session_key)
     reset_kwargs, popped = teardown_capture(self._sessions, session_key)
     seen = [session for session, _handle in pairs]
     failure: str | None = None
@@ -384,14 +389,35 @@ async def _reset_and_kill_once(
     else:
         targets, missing = kill_set(handles, popped, seen=seen)
         # Off the loop: the scan walks every recorded child.
-        survivors = [handle for handle in targets if await process_survived_async(handle)]
+        if runtime_fabric_on():
+            # A process another session still leases is a shared one this reset left
+            # on purpose: it outlives this run's session, and is no kill failure. The
+            # run's own lease (a teardown still before its shutdown) spares nothing.
+            survivors = [
+                handle
+                for handle in targets
+                if not _leased_by_another_tenant(handle, session_key)
+                and await process_survived_async(handle)
+            ]
+        else:
+            survivors = [handle for handle in targets if await process_survived_async(handle)]
         if survivors:
             logger.warning(
                 "%s: process survived the reset for cron %s, attempting SIGKILL", who, job_id
             )
             failure = await self._sigkill_sessions(session_key, survivors, who=who, popped=popped)
         failure = join_failures(failure, missing)
+    if runtime_fabric_on():
+        failure = join_failures(failure, await run_kill_fabric.end_commands(commands))
     return failure, [session for session, _handle in popped]
+
+
+def _leased_by_another_tenant(handle: ProcessHandle, session_key: str) -> bool:
+    """Whether *handle*'s process is a shared runtime a session other than *session_key* leases."""
+    from kiro_crew.runtime_ownership import table
+
+    pid = getattr(handle, "pid", None)
+    return isinstance(pid, int) and bool(table().lease_keys_on_pid(pid) - {session_key})
 
 
 async def _sigkill_sessions(

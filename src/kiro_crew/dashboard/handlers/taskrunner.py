@@ -10,7 +10,7 @@ import re
 import uuid
 from collections import OrderedDict
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from aiohttp import web
 
@@ -32,6 +32,11 @@ from kiro_crew.dashboard.handlers.taskrunner_app_agent import (
     _foreign_agent_refusal,
     _kept_agent,
     _not_own_agent,
+)
+from kiro_crew.dashboard.handlers.taskrunner_run_names import (
+    _canonical_task_reference,
+    _completion_identity,
+    parse_run_name,
 )
 from kiro_crew.dashboard.host_sandbox_refusal import plan_error_text
 from kiro_crew.dashboard.inbox_settle import settle_paused_run
@@ -61,9 +66,6 @@ from kiro_crew.task_planner import plan_to_yaml
 from kiro_crew.taskrunner import WorkflowInitializing
 from kiro_crew.taskrunner_switch import task_runner_off
 from kiro_crew.workflow_memory import capture_admission_execution
-
-if TYPE_CHECKING:
-    from kiro_crew.taskrunner import TaskRunner
 
 logger = logging.getLogger(__name__)
 
@@ -152,14 +154,6 @@ async def _foreign_refine_refusal(request: web.Request) -> web.Response | None:
     return None
 
 
-def _canonical_task_reference(runner: TaskRunner, reference: str, *, first: bool = False) -> str:
-    runs = runner._runs
-    if reference in runs:
-        return reference
-    matches = [run for run in runs.values() if run.name == reference]
-    return matches[0 if first else -1].task_id if matches else reference
-
-
 #: ``DashboardState`` attribute mapping a run completion to the key of the chat slot
 #: opened for it, or to an ``asyncio.Event`` while that slot is being opened.
 _RESULT_SLOTS_ATTR = "_task_result_slots"
@@ -169,24 +163,6 @@ _RESULT_SLOTS_MAX = 512
 #: The ask the plan chat opens with, ahead of the plan, so the agent's first turn
 #: helps refine the plan before it runs instead of summarizing or starting it.
 PLAN_CHAT_ASK = "Review this plan and suggest improvements before it runs."
-
-
-#: Statuses a run passes through on its way to the one it settles on during cleanup.
-_SETTLING_STATUS = {"cancelling": "cancelled", "pausing": "paused"}
-
-
-def _completion_identity(run, branch: str) -> tuple[str, float, str, str]:
-    """One run attempt in one state: executing, resuming and retrying each stamp a new start.
-
-    The status separates a click while the run is still going from a click on its
-    outcome, so the outcome's results and prompt reach a chat of their own. A
-    status the run settles out of during cleanup counts as the one it settles on.
-    The finish time is not part of it: the runner announces a completion and then
-    stamps the finish time again once its sessions are cleaned up, so a click on
-    either side of that cleanup is still the same attempt.
-    """
-    status = _SETTLING_STATUS.get(run.status, run.status)
-    return (run.task_id, run.started_at, status, branch)
 
 
 async def _open_result_slot(state: DashboardState, task_id: str, execution):
@@ -638,6 +614,15 @@ async def api_taskrunner_start(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "spec must be a string", "code": "invalid_field_type"}, status=400
         )
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    scope = None  # The servers of the run's steps; off, ``mcp_servers`` is ignored.
+    if runtime_fabric_on():
+        from kiro_crew.dashboard.handlers.taskrunner_fabric import step_scope
+
+        scope, refused = step_scope(body)
+        if refused is not None:
+            return refused
 
     # The spec as the calling chat read it, with its real path, which only names the run.
     sent = body.get("content")
@@ -695,6 +680,7 @@ async def api_taskrunner_start(request: web.Request) -> web.Response:
             body.get("auto_approve") is True,
             include_memory,
             memory_default,
+            *(scope.identity() if scope else ()),
         ),
     )
     if run_admission.rejected:
@@ -743,6 +729,9 @@ async def api_taskrunner_start(request: web.Request) -> web.Response:
         run_id = "" if run_principal is None else str(runner.mint_task_id(spec_path))
         if run_id and not await link_run(run_admission, run_id):
             raise _RunNotLinked
+        optional: dict[str, Any] = scope.start_arguments() if scope else {}
+        optional |= {"input_content": inline_content} if inline_content is not None else {}
+        optional |= {"task_id": run_id} if run_id else {}
         with principal_scope(run_principal), owner_grants.dispatching(withheld):
             task_id = await state.task_runner.start_background(
                 spec_path,
@@ -755,8 +744,7 @@ async def api_taskrunner_start(request: web.Request) -> web.Response:
                 execution_context=execution,
                 include_memory=include_memory,
                 memory_default=memory_default,
-                **({"input_content": inline_content} if inline_content is not None else {}),
-                **({"task_id": run_id} if run_id else {}),
+                **optional,
             )
     except BaseException as exc:
         await run_admission.abandon()
@@ -792,6 +780,8 @@ async def api_taskrunner_start(request: web.Request) -> web.Response:
             return _not_linked_response()
         if isinstance(exc, WorkflowInitializing):
             return web.json_response({"error": str(exc), "code": exc.code}, status=503)
+        if scope and (stale := scope.refusal(exc)) is not None:
+            return stale
         return web.json_response({"error": str(exc)}, status=400)
     # The run's workers use ``taskrunner:<id>:...`` keys, which inherit this binding.
     await run_admission.attach_child(
@@ -806,6 +796,7 @@ async def api_taskrunner_start(request: web.Request) -> web.Response:
             # What the run was started for, seldom the spec's folder. In a git repository the
             # steps work at the top of a checkout made later (``git_coord.init_workspace``).
             **({"work_dir": started.work_dir} if started is not None else {}),
+            **(await scope.reply(source, execution, agent, started) if scope else {}),
         }
     )
 
@@ -922,16 +913,6 @@ async def api_taskrunner_delete(request: web.Request) -> web.Response:
     except WorkflowInitializing as exc:
         return web.json_response({"error": str(exc), "code": exc.code}, status=503)
     return web.json_response({"ok": True})
-
-
-def parse_run_name(value: object) -> tuple[str | None, str | None]:
-    """Return ``(value.strip(), None)`` for a string run name, else ``(None, error)``.
-
-    The trimmed name may be empty; each caller keeps its own rule for that.
-    """
-    if not isinstance(value, str):
-        return None, "name must be a string"
-    return value.strip(), None
 
 
 async def api_taskrunner_rename(request: web.Request) -> web.Response:

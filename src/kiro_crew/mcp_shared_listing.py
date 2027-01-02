@@ -89,6 +89,10 @@ class StdioServer(NamedTuple):
     error_prefix_is_error: bool = False
     reports_inflight: bool = False
     instructions: str = ""
+    #: Every call runs off the tool thread (``run_mcp_stdio_loop(offload_calls=)``),
+    #: with the runtime fabric on. It does not opt the server into the in-flight
+    #: report: only :attr:`reports_inflight` does, as on main.
+    offload_calls: bool = False
     #: A step this server owes before it reads its first request, or ``None``. Run
     #: wherever that first read happens; it must be safe to run more than once.
     before_first_request: Callable[[], None] | None = None
@@ -104,6 +108,7 @@ class StdioServer(NamedTuple):
             "error_prefix_is_error": self.error_prefix_is_error,
             "reports_inflight": self.reports_inflight,
             "instructions": self.instructions,
+            "offload_calls": self.offload_calls,
         }
         return {name: value for name, value in options.items() if value}
 
@@ -161,6 +166,12 @@ def caller_tool_policy(caller: CallerContext | None, *, applies_policy: bool) ->
     """
     if not applies_policy:
         return ToolPolicy(frozenset(), "")
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on() and caller is not None and caller.tenant_nonce:
+        from kiro_crew import mcp_shared_policy_fabric  # noqa: PLC0415 -- on only
+
+        return mcp_shared_policy_fabric.session_rules(caller)
     return _resolve_tool_policy(
         caller.session_key if caller else "",
         caller_token=caller.session_token if caller else "",
@@ -178,6 +189,12 @@ def _listing_policy(
     exclusions, without the tool.
     """
     if applies_policy and server_name == "kirocrew-mate":
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        if runtime_fabric_on() and caller is not None and caller.tenant_nonce:
+            from kiro_crew import mcp_shared_policy_fabric  # noqa: PLC0415 -- on only
+
+            return mcp_shared_policy_fabric.listed_rules(caller)
         policy = _resolve_tool_policy(
             caller.session_key if caller else "",
             caller_token=caller.session_token if caller else "",

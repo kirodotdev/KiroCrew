@@ -14,7 +14,28 @@ import json
 import unittest.mock
 from pathlib import Path
 
+import pytest
+
+from kiro_crew.config.integration_sections import MANAGED_STUB_FOLLOWERS, MANAGED_STUB_LEADER
 from kiro_crew.config.loader import KiroCrewConfig, _resolve_stub_servers
+
+_CONTROL_PLANE = [MANAGED_STUB_LEADER, *MANAGED_STUB_FOLLOWERS]
+
+
+@pytest.fixture
+def added(fabric_off_and_on) -> list[str]:
+    """What sharing adds to the operator's servers: Kiro Crew's own on, nothing off."""
+    return _CONTROL_PLANE if fabric_off_and_on else []
+
+
+def _resolve_unshared(data):
+    """The resolver with sharing off unless *data* says otherwise.
+
+    With sharing on (the default) the control plane and its followers join the
+    set; these tests are about the roster and the operator's decisions, so they
+    state sharing off and the control-plane rule is tested on its own.
+    """
+    return _resolve_stub_servers({"enabled": False, **data} if isinstance(data, dict) else data)
 
 
 def _load_from_dict(data: object, tmp_path: Path) -> KiroCrewConfig:
@@ -36,7 +57,7 @@ class TestResolver:
     """The pure decision, isolated from config loading."""
 
     def test_the_new_key_wins_when_present(self) -> None:
-        assert _resolve_stub_servers(
+        assert _resolve_unshared(
             {"stub_servers": ["alpha-mcp"], "poolable_servers": ["beta-mcp"]}
         ) == ["alpha-mcp"]
 
@@ -47,16 +68,16 @@ class TestResolver:
         "falsy, so try the old key" would re-stub every server they had just
         turned off — the exact default this change exists to remove.
         """
-        assert _resolve_stub_servers(
+        assert _resolve_unshared(
             {"stub_servers": [], "poolable_servers": ["beta-mcp", "gamma-mcp"]}
         ) == []
 
-    def test_the_deprecated_key_is_read_only_when_the_new_one_is_absent(self) -> None:
+    def test_the_deprecated_key_is_read_only_when_the_new_one_is_absent(self, added) -> None:
         """An existing install keeps its behaviour: a pooled server already ran
         behind a stub, since pooling was only reachable through one."""
-        assert _resolve_stub_servers(
+        assert _resolve_unshared(
             {"enabled": True, "poolable_servers": ["beta-mcp"]}
-        ) == ["beta-mcp"]
+        ) == ["beta-mcp", *added]
 
     def test_a_disabled_gateway_migrates_to_nothing(self) -> None:
         """The other direction of the same guarantee, and the one that bites.
@@ -67,48 +88,48 @@ class TestResolver:
         daemon plus a stub process per server on upgrade, which is exactly the
         unrequested topology change this design removes.
         """
-        assert _resolve_stub_servers(
+        assert _resolve_unshared(
             {"enabled": False, "poolable_servers": ["beta-mcp", "gamma-mcp"]}
         ) == []
 
     def test_an_absent_enabled_key_counts_as_disabled(self) -> None:
         """``enabled`` defaults to false, so an allowlist with no ``enabled`` was
         also inert and must not be migrated."""
-        assert _resolve_stub_servers({"poolable_servers": ["beta-mcp"]}) == []
+        assert _resolve_unshared({"poolable_servers": ["beta-mcp"]}) == []
 
-    def test_an_explicit_new_key_ignores_enabled_entirely(self) -> None:
+    def test_an_explicit_new_key_ignores_enabled_entirely(self, added) -> None:
         """Once the operator writes ``stub_servers`` there is nothing to migrate,
-        so the sharing switch has no say in what is stubbed -- the two layers are
-        independent by design."""
-        assert _resolve_stub_servers(
+        so the sharing switch has no say over the operator's own servers; it adds
+        only Kiro Crew's control plane."""
+        assert _resolve_unshared(
             {"enabled": False, "stub_servers": ["alpha-mcp"]}
         ) == ["alpha-mcp"]
-        assert _resolve_stub_servers(
+        assert _resolve_unshared(
             {"enabled": True, "stub_servers": ["alpha-mcp"]}
-        ) == ["alpha-mcp"]
+        ) == ["alpha-mcp", *added]
 
     def test_a_fresh_install_stubs_nothing(self) -> None:
-        assert _resolve_stub_servers({}) == []
+        assert _resolve_unshared({}) == []
 
     def test_junk_entries_are_dropped_rather_than_carried(self) -> None:
-        assert _resolve_stub_servers(
+        assert _resolve_unshared(
             {"stub_servers": ["ok-mcp", "", None, 7, {"a": 1}, "also-ok"]}
         ) == ["ok-mcp", "also-ok"]
 
     def test_a_non_list_value_is_not_trusted(self) -> None:
-        assert _resolve_stub_servers({"stub_servers": "alpha-mcp"}) == []
-        assert _resolve_stub_servers({"poolable_servers": {"alpha-mcp": True}}) == []
+        assert _resolve_unshared({"stub_servers": "alpha-mcp"}) == []
+        assert _resolve_unshared({"poolable_servers": {"alpha-mcp": True}}) == []
 
 
 class TestThroughTheLoader:
     """The resolver wired into ``KiroCrewConfig.load``, which is what ships."""
 
-    def test_a_legacy_config_arrives_as_stub_servers(self, tmp_path) -> None:
+    def test_a_legacy_config_arrives_as_stub_servers(self, tmp_path, added) -> None:
         cfg = _load_from_dict(
             {"mcp_gateway": {"enabled": True, "poolable_servers": ["legacy-mcp"]}},
             tmp_path,
         )
-        assert cfg.mcp_gateway.stub_servers == ["legacy-mcp"]
+        assert cfg.mcp_gateway.stub_servers == ["legacy-mcp", *added]
 
     def test_a_legacy_config_with_the_gateway_off_arrives_empty(self, tmp_path) -> None:
         """Nothing was running, so nothing starts running."""
@@ -119,7 +140,7 @@ class TestThroughTheLoader:
         assert cfg.mcp_gateway.stub_servers == []
         assert cfg.mcp_gateway.enabled is False
 
-    def test_a_cleared_list_survives_the_load(self, tmp_path) -> None:
+    def test_a_cleared_list_survives_the_load(self, tmp_path, added) -> None:
         cfg = _load_from_dict(
             {
                 "mcp_gateway": {
@@ -130,9 +151,10 @@ class TestThroughTheLoader:
             },
             tmp_path,
         )
-        assert cfg.mcp_gateway.stub_servers == []
+        assert cfg.mcp_gateway.stub_servers == added
 
-    def test_the_shipped_default_is_empty(self, tmp_path) -> None:
-        """No mcp_gateway section at all — the state of a fresh install."""
+    def test_the_shipped_default_is_empty(self, tmp_path, added) -> None:
+        """No mcp_gateway section at all — the state of a fresh install: no server
+        of the operator's is stubbed, and Kiro Crew's own only where sharing is on."""
         cfg = _load_from_dict({}, tmp_path)
-        assert cfg.mcp_gateway.stub_servers == []
+        assert cfg.mcp_gateway.stub_servers == added

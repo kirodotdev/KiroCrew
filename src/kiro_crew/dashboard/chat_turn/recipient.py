@@ -18,6 +18,7 @@ from kiro_crew.dashboard.chat_utils import (
 )
 from kiro_crew.dashboard.session_notice_marks import _session_notice_is_new
 from kiro_crew.dashboard.slack_reconnect_wait import wait_for_slack_reconnect
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.messaging.display_safety import redact_for_display
 from kiro_crew.messaging.egress import channel_egress_parts, send_channel_parts
 from kiro_crew.messaging.link import (
@@ -1243,7 +1244,13 @@ async def _mirror_echo_text(turn: Any, message: str) -> str:
     files = (getattr(turn, "_attachment_meta", None) or {}).get(
         "files", getattr(turn, "_attachments", ())
     )
-    return await asyncio.to_thread(_name_local_attachments, message, tuple(files or ()))
+    if runtime_fabric_on():
+        from kiro_crew.turn_facts_fabric import here  # noqa: PLC0415 -- on only
+
+    # A worst case of this length, image after image, takes 4 ms; a page of prose 0.01 ms.
+    return await (here if runtime_fabric_on() and len(message) <= 4_000 else asyncio.to_thread)(
+        _name_local_attachments, message, tuple(files or ())
+    )
 
 
 _MIRROR_ECHO_LIMIT = 500

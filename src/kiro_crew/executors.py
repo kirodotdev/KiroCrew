@@ -73,6 +73,12 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, TypeVar
 
 from kiro_crew.config.paths import data_home, run_with_data_home
 from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
+from kiro_crew.executor_timeouts import (
+    CronGateTimeout,
+    CronGateWorkTimeout,
+    CronQueueTimeout,
+    EmbedAdmissionTimeout,
+)
 from kiro_crew.subprocess_pool import SubprocessPoolExecutor
 
 if TYPE_CHECKING:
@@ -207,6 +213,16 @@ _MAX_RELAY_VIEWER_WORKERS = 4
 # run_in_embed_pool admits work before submission, so a burst waits as cancellable
 # coroutines instead of growing ThreadPoolExecutor's unbounded work-item queue.
 _MAX_EMBED_WORKERS = 8
+# The fabric's width; ``executors_fabric`` says why this number.
+_FABRIC_EMBED_WORKERS = max(8, min(32, (os.cpu_count() or 8) // 2))
+
+
+def _embed_workers() -> int:
+    """The embed and recall pools' width, asked when a pool is made."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    return _FABRIC_EMBED_WORKERS if runtime_fabric_on() else _MAX_EMBED_WORKERS
+
 
 # History consolidation (minutes on the memory database) and the embedding
 # backfill (walks the whole store) get their own small pool, so a few of them
@@ -448,6 +464,7 @@ _MAX_UPDATE_WORKERS = 1
 _lock = threading.Lock()
 _pool: ThreadPoolExecutor | None = None
 _subprocess_pool: ThreadPoolExecutor | None = None
+_liveness_pool: ThreadPoolExecutor | None = None  # process-cache-ok: a pool, no per-test data
 _kiro_spawn_pool: ThreadPoolExecutor | None = None
 _mcp_probe_pool: ThreadPoolExecutor | None = None
 _cron_pool: ThreadPoolExecutor | None = None
@@ -499,6 +516,13 @@ def configure_default_executor() -> None:
     It does NOT keep the default executor free for the loop's own I/O: most
     blocking call sites still route onto it.
     """
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        from kiro_crew.executors_fabric import configure_default_executor_on  # noqa: PLC0415
+
+        configure_default_executor_on()
+        return
     loop = asyncio.get_running_loop()
     from kiro_crew.start_lane import StartLanePool
 
@@ -1095,7 +1119,7 @@ def embed_executor() -> ThreadPoolExecutor:
         with _lock:
             if _embed_pool is None:
                 _embed_pool = EnqueueOnlyThreadPoolExecutor(
-                    max_workers=_MAX_EMBED_WORKERS,
+                    max_workers=_embed_workers(),
                     thread_name_prefix="mc-embed",
                 )
                 atexit.register(shutdown_maintenance_executor)
@@ -1309,56 +1333,6 @@ async def run_in_tool_gate_pool(
             exc.waited,
         )
         return on_queue_timeout(exc.waited)
-
-
-class CronQueueTimeout(asyncio.TimeoutError):
-    """A cron job never got a worker slot before its queue budget ran out.
-
-    Subclasses :class:`asyncio.TimeoutError` on purpose: a caller that has not
-    been taught about the queue phase still lands in its existing timeout
-    handling rather than raising something nothing catches.  Callers that DO
-    distinguish the two must order ``except CronQueueTimeout`` first.
-    """
-
-    def __init__(self, waited: float) -> None:
-        # Short waits get decimals: `:.0f` would show a 0.3s wait as "queued 0s",
-        # which reads as "did not wait at all".
-        shown = f"{waited:.2f}" if waited < 10 else f"{waited:.0f}"
-        super().__init__(f"queued {shown}s, never ran")
-        self.waited = waited
-
-
-class CronGateTimeout(CronQueueTimeout):
-    """A fire-time gate exhausted its own EXECUTION bound without a verdict.
-
-    Subclasses :class:`CronQueueTimeout` deliberately.  The gate's two bounds
-    mean the same thing to a caller -- no verdict was reached, so the run never
-    got to its dispatch decision -- and the callers already translate
-    ``CronQueueTimeout`` into the ``run_never_started`` retention marker.  Making
-    this a subclass is what reaches that handler WITHOUT widening it to every
-    :class:`asyncio.TimeoutError`, which would also swallow
-    :class:`CronGateWorkTimeout` below and retain a job that did reach its
-    decision.
-    """
-
-    def __init__(self, waited: float) -> None:
-        shown = f"{waited:.2f}" if waited < 10 else f"{waited:.0f}"
-        # Deliberately NOT the "queued ..., never ran" wording: this call DID get
-        # a worker, so reporting it as queued would misdescribe the fault.
-        Exception.__init__(self, f"ran {shown}s without a verdict")
-        self.waited = waited
-
-
-class CronGateWorkTimeout(asyncio.TimeoutError):
-    """The gate's own work raised a timeout -- it reached its work and failed there.
-
-    Still an :class:`asyncio.TimeoutError` so any caller that already handles
-    timeouts is unaffected, but deliberately NOT a :class:`CronQueueTimeout`: the
-    gate got a worker and ran, so this is a failed dispatch DECISION, not a run
-    that never started.  Marking it never-started would retain a job whose gate
-    did execute, which is the opposite error to the one
-    :class:`CronGateTimeout` fixes.
-    """
 
 
 async def run_in_cron_pool(
@@ -1599,7 +1573,7 @@ def recall_executor() -> ThreadPoolExecutor:
         with _lock:
             if _recall_pool is None:
                 _recall_pool = EnqueueOnlyThreadPoolExecutor(
-                    max_workers=_MAX_EMBED_WORKERS, thread_name_prefix="mc-recall"
+                    max_workers=_embed_workers(), thread_name_prefix="mc-recall"
                 )
                 atexit.register(shutdown_maintenance_executor)
     return _recall_pool
@@ -1638,17 +1612,6 @@ async def run_with_recall_deadline(awaitable: Awaitable[_T]) -> _T:
         embedding_work.reset(token)
 
 
-class EmbedAdmissionTimeout(asyncio.TimeoutError):
-    """The memory-admission semaphore did not free a slot within a caller's deadline.
-
-    Raised by :func:`acquire_embed_admission` and a bounded :func:`run_in_embed_pool`
-    when a pre-prompt build a person is waiting on (the dashboard's, a chat channel's)
-    could not enter the embed pool in time, so the caller can surface its message, a
-    retryable reply, instead of waiting unbounded. Subclasses
-    :class:`asyncio.TimeoutError` so a caller that only handles timeouts catches it.
-    """
-
-
 #: How long a chat-channel turn waits to ENTER the pool for its prompt build.
 TURN_BUILD_ADMISSION_TIMEOUT_SECS = 60.0
 #: :class:`EmbedAdmissionTimeout`'s message, which a chat surface shows as is.
@@ -1666,6 +1629,12 @@ def _loop_admission(loop: asyncio.AbstractEventLoop, admission_key: str, workers
     """
     admission = getattr(loop, admission_key, None)
     if admission is None:
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        if runtime_fabric_on():
+            from kiro_crew.executors_fabric import new_loop_admission  # noqa: PLC0415 -- on only
+
+            return new_loop_admission(loop, admission_key, workers)
         from kiro_crew.embed_admission_wait import Admission  # lazy: MCP listing budget
 
         admission = Admission(workers)
@@ -1741,6 +1710,12 @@ async def acquire_embed_admission(timeout: float) -> _AdmissionSlot:
     leaves nothing to restore. ``release`` is synchronous, so a caller can settle
     the slot from a suspension-free cleanup path.
     """
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        from kiro_crew.executors_fabric import acquire_embed_admission_on  # noqa: PLC0415
+
+        return await acquire_embed_admission_on(timeout)
     from kiro_crew.embed_admission_wait import acquire  # lazy: MCP listing budget
 
     sem = _memory_admission(asyncio.get_running_loop())
@@ -1845,6 +1820,14 @@ async def _run_admitted(
     happens (an error before submit) an unreserved call releases the slot it took;
     a *held* slot is NOT handed off and stays with its owner's cleanup path.
     """
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        from kiro_crew.executors_fabric import run_admitted_on  # noqa: PLC0415 -- on only
+
+        return await run_admitted_on(
+            executor_of, admission_key, workers, context, call, held=held, timeout=timeout
+        )
     loop = asyncio.get_running_loop()
     if held is None:
         from kiro_crew.embed_admission_wait import acquire  # lazy: MCP listing budget
@@ -1900,11 +1883,13 @@ def shutdown_maintenance_executor() -> None:
     global _path_resolve_pool
     global _path_probe_pool, _path_transfer_pool, _office_parse_pool
     global _crew_log_pool, _kiro_spawn_pool, _mcp_probe_pool, _update_pool
+    global _liveness_pool
     global _result_check_pool, _crew_stream_pool, _crew_revoke_pool
     with _lock:
         pool, _pool = _pool, None
         subprocess_pool, _subprocess_pool = _subprocess_pool, None
         kiro_spawn_pool, _kiro_spawn_pool = _kiro_spawn_pool, None
+        liveness_pool, _liveness_pool = _liveness_pool, None
         mcp_probe_pool, _mcp_probe_pool = _mcp_probe_pool, None
         cron_pool, _cron_pool = _cron_pool, None
         discovery_pool, _discovery_pool = _discovery_pool, None
@@ -1938,6 +1923,8 @@ def shutdown_maintenance_executor() -> None:
         subprocess_pool.shutdown(wait=False, cancel_futures=True)
     if kiro_spawn_pool is not None:
         kiro_spawn_pool.shutdown(wait=False, cancel_futures=True)
+    if liveness_pool is not None:
+        liveness_pool.shutdown(wait=False, cancel_futures=True)
     if mcp_probe_pool is not None:
         mcp_probe_pool.shutdown(wait=False, cancel_futures=True)
     if cron_pool is not None:
