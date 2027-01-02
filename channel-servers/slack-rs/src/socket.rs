@@ -347,6 +347,10 @@ struct Journal {
     /// Quiet while the journal loads: its old roots are dropped from the thread
     /// set as a matter of course, not lost by this run.
     loading: bool,
+    /// The rows this process read from Slack itself (`SocketFeed::take`: off the
+    /// socket, or Slack's history on a backfill), by `update_id`, until the inbox has
+    /// them. Kept here only: a row loaded from the journal file is not one.
+    live: HashSet<i64>,
     seq: i64,
 }
 
@@ -517,6 +521,7 @@ impl SocketFeed {
             full_types: BTreeSet::new(),
             conv_types: HashMap::new(),
             loading: true,
+            live: HashSet::new(),
             seq: start_seq,
         };
         if let Some(m) = &marks_path
@@ -591,7 +596,9 @@ impl SocketFeed {
     /// Journal one message unless its key was seen. `Ok(true)` when it was new;
     /// `Err` when the journal could not be written (nothing is then acked).
     ///
-    /// *via* (socket or backfill) is kept in the journal row only, for audits.
+    /// *via* (socket or backfill) is kept in the journal row only, for audits. Every
+    /// row taken is live for as long as this process runs: each caller hands over what
+    /// it read from Slack itself.
     pub fn take(&self, key: &str, message: Value, via: &str) -> Result<bool, String> {
         let mut j = self.j.lock().unwrap();
         if j.keys.contains(key) {
@@ -616,6 +623,8 @@ impl SocketFeed {
             }
         }
         j.seq += 1;
+        let id = j.seq;
+        j.live.insert(id);
         j.remember(row);
         drop(j);
         self.arrived.notify_waiters();
@@ -760,13 +769,20 @@ impl SocketFeed {
         self.rows_from(offset)
     }
 
+    /// Each row from *offset* on, with `live`: this process read it from Slack.
     pub fn rows_from(&self, offset: i64) -> Vec<Value> {
         let mut j = self.j.lock().unwrap();
+        // Rows before *offset* are never asked for again.
+        j.live.retain(|id| *id >= offset);
         let out: Vec<Value> = j
             .rows
             .iter()
-            .filter(|r| r["update_id"].as_i64().unwrap_or(0) >= offset)
-            .map(|r| json!({"update_id": r["update_id"], "message": r["message"]}))
+            .filter_map(|r| {
+                let id = r["update_id"].as_i64().filter(|id| *id >= offset)?;
+                Some(
+                    json!({"update_id": id, "message": r["message"], "live": j.live.contains(&id)}),
+                )
+            })
             .collect();
         if j.rows.len() > COMPACT_AT {
             self.compact(&mut j, offset);
@@ -1396,6 +1412,29 @@ mod tests {
                 "{key}"
             );
         }
+    }
+
+    /// Live is this process's memory of what it read from Slack: a row the journal
+    /// file gave back is not, and a message's own word is not read.
+    #[test]
+    fn only_a_row_taken_in_this_process_is_live() {
+        let d = tmp("live");
+        let lives = |feed: &SocketFeed, from: i64| -> Vec<Value> {
+            let rows = feed.rows_from(from);
+            rows.iter().map(|r| r["live"].clone()).collect()
+        };
+        let said = |n: &str| json!({"message_id": n, "conversation": "C1", "live": true});
+        let feed = feed_at(&d, "http://127.0.0.1:9/api", "T1");
+        feed.take("message:C1:1", said("1.0"), "socket").unwrap();
+        feed.take("message:C1:2", said("2.0"), "backfill").unwrap();
+        assert_eq!(lives(&feed, 1), [true, true]);
+        assert_eq!(lives(&feed, 2), [true]);
+        drop(feed);
+        let again = feed_at(&d, "http://127.0.0.1:9/api", "T1");
+        assert!(!again.take("message:C1:2", said("2.0"), "backfill").unwrap());
+        again.take("message:C1:3", said("3.0"), "socket").unwrap();
+        assert_eq!(lives(&again, 1), [false, false, true]);
+        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]

@@ -5,9 +5,9 @@ over HTTP on the protocol era the Events extension needs (``2026-07-28``), as th
 channel host does. Every answer is checked against the pinned copy of the official
 schema (``test/fixtures/mcp_events_schema/schema.json``), plus this server's own
 rules: only the events key is offered the extension, a cursor a poll or a stream
-opens with is the ack, ``message.stop`` acks nothing, and every occurrence is
-marked not live (this build hands the host no secret, so it proves nothing). Last,
-Kiro Crew's line for one person: its own key writes it, and no bot reads or edits it.
+opens with is the ack, ``message.stop`` acks nothing, a message the server read
+itself is marked live and a Stop is not, and a request with no host nonce gets no MAC.
+Last, Kiro Crew's line for one person: its own key writes it, and no bot reads or edits it.
 
 Run with the Rust build (``SERVER_COMMAND`` is its argv as a JSON list):
 
@@ -300,8 +300,8 @@ def _run(ev: Wire, port: int, base: str, checks: dict[str, Any]) -> None:
         and res["hasMore"] is False
         and res["nextPollMs"] == 1000
     )
-    checks["poll_not_live_ok"] = all(
-        e["_meta"]["io.kirocrew/live"] is False and "io.kirocrew/mac" not in e["_meta"]
+    checks["poll_live_unsigned_ok"] = all(
+        e["_meta"]["io.kirocrew/live"] is True and "io.kirocrew/mac" not in e["_meta"]
         for e in res["events"]
     ) and "io.kirocrew/mac" not in (res.get("_meta") or {})
     after_hello = res["cursor"]
@@ -371,7 +371,7 @@ def _run(ev: Wire, port: int, base: str, checks: dict[str, Any]) -> None:
         and clean[0]["params"]["heartbeatMs"] == 1000
         and [e["params"]["data"]["text"] for e in events] == ["push"]
         and all(m["params"]["_meta"][SUB_ID] == rid for m in clean)
-        and all(e["params"]["_meta"]["io.kirocrew/live"] is False for e in events)
+        and all(e["params"]["_meta"]["io.kirocrew/live"] is True for e in events)
         and all(e["params"]["_meta"]["io.kirocrew/read"] >= 1 for e in events)
         and all("io.kirocrew/mac" not in m["params"]["_meta"] for m in clean)
         and clean[-1]["method"] == "notifications/events/heartbeat"

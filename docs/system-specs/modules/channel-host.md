@@ -1212,8 +1212,8 @@ chat app -> server queue (cursor, sender allow list) --events/stream--> events s
   message), it is a plain message, and the running Slack server read it from Slack
   itself: off its socket, or from Slack's history when it reads what was said
   while no socket was open (a backfill). The
-  Slack server is the Python one: with the Rust build no message is proven live, on
-  any system. The proof works on Linux, macOS and Windows and covers less on the last
+  Python server and its Rust build prove it alike. The proof works on Linux, macOS and
+  Windows and covers less on the last
   two (What the proof covers on each system, below). Anything else, a message the
   server journaled before a restart included, still arrives, as an untrusted
   turn (Delivery, below).
@@ -1259,9 +1259,10 @@ chat app -> server queue (cursor, sender allow list) --events/stream--> events s
     long as that runs. The secret is never in an environment, a file or an answer. A
     sandboxed chat on Linux shares the process table and could open another process's
     pipe through `/proc`, but not its sockets, so the channel there stays a socket pair.
-    A failed `prctl`, a short or long write, an end left open (Linux and macOS), any
-    other system, and the Rust build (the descriptor is closed before the `exec`) leave
-    the start without a secret.
+    The Rust Slack server does the same itself (`slack-rs/src/proof.rs`): its starter
+    leaves the end open across the `exec`, which makes a program dumpable again. A failed
+    `prctl`, a short or long write, an end left open (Linux and macOS) and any other
+    system leave the start without a secret.
   - **MAC.** A stream opened to a server that handed over a secret carries a
     fresh 32-hex nonce in the request's `params._meta["io.kirocrew/nonce"]` and every notification carries
     `_meta["io.kirocrew/mac"]` = `shim.frame_mac(secret, nonce, n, method, params)`:
@@ -1313,7 +1314,7 @@ chat app -> server queue (cursor, sender allow list) --events/stream--> events s
 
   So a message read back from the journal or `inbox.json` after a server
   restart, and every event of a server that
-  hands over no secret (the Rust build) starts an
+  hands over no secret starts an
   untrusted turn. So does an entry that does not talk to the chat app itself
   (no `CHANNEL_REAL=1`): one pointed at a loopback stand-in hears whatever
   answers on that port. A post an app made under a person's own id is a bot's

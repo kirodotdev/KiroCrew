@@ -60,7 +60,6 @@ class TestBundledBinary:
         monkeypatch.setattr(launcher, "BUNDLED_BINARY", _binary(tmp_path))
         monkeypatch.setenv("SLACK_RUST_SERVER", "1")
         monkeypatch.setenv("CHANNEL_STATE_DIR", str(state))
-        monkeypatch.setattr(launcher, "close_proof_fd", lambda: None)
         ran: list[str] = []
 
         class Execd(Exception):

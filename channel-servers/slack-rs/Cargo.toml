@@ -22,6 +22,8 @@ serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = { version = "=1.0.157", features = ["preserve_order", "raw_value"] }
 futures-util = { version = "=0.3.34", default-features = false, features = ["sink", "std"] }
 url = "=2.5.9"
+# The crypto rustls already brings (its `aws_lc_rs` feature): the proof's MAC and secret.
+aws-lc-rs = { version = "=1.20.0", default-features = false }
 libc = "=0.2.191"
 # The ASCII-only IDNA back end: Slack's hosts are ASCII, and the default one pulls
 # in ICU4X (Unicode-3.0), which the dependency license gate does not accept.

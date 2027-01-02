@@ -48,22 +48,30 @@ struct Pending {
     /// When the message was posted (`timestamp`), for `maxAgeMs`.
     ts: f64,
     raw: Box<RawValue>,
+    /// This process built it from a message the feed read from Slack itself. Never a
+    /// Stop, and kept here only: `save` writes `raw`, so no file can supply it.
+    live: bool,
 }
 
+/// An event as a page hands it out, and whether it is live (`Pending::live`).
+pub type Row = (Box<RawValue>, bool);
+
 impl Pending {
-    fn new(event: &Value) -> Self {
+    fn new(event: &Value, live: bool) -> Self {
         let raw = RawValue::from_string(event.to_string()).expect("event JSON");
         let data = &event["data"];
+        let is_stop = data["kind"].as_str() == Some("stop");
         Pending {
             cursor: event["cursor"]
                 .as_str()
                 .and_then(|c| c.parse().ok())
                 .unwrap_or(0),
             user: data["user_id"].as_str().unwrap_or("").into(),
-            is_stop: data["kind"].as_str() == Some("stop"),
+            is_stop,
             event_id: event["eventId"].as_str().unwrap_or("").into(),
             ts: event["timestamp"].as_str().map(stamp_secs).unwrap_or(0.0),
             raw,
+            live: live && !is_stop,
         }
     }
 
@@ -127,7 +135,7 @@ impl Inbox {
                 }
             }
             if let Some(p) = v["pending"].as_array() {
-                st.events = p.iter().map(Pending::new).collect();
+                st.events = p.iter().map(|e| Pending::new(e, false)).collect();
                 restored = p.clone();
             }
         }
@@ -177,7 +185,8 @@ impl Inbox {
                     log("dropped_sender", json!({"eventId": event["eventId"]}));
                     continue;
                 }
-                st.events.push(Pending::new(&event));
+                st.events
+                    .push(Pending::new(&event, u["live"] == Value::Bool(true)));
                 added.push(event);
             }
             if st.events.len() > MAX_PENDING {
@@ -319,7 +328,7 @@ impl Inbox {
 
     /// Up to *limit* events after *after* this bot hears, and the last row looked at
     /// (the cursor stops at the last event returned).
-    pub fn page(&self, bot: &str, after: i64, limit: usize) -> (Vec<Box<RawValue>>, i64) {
+    pub fn page(&self, bot: &str, after: i64, limit: usize) -> (Vec<Row>, i64) {
         let st = self.st.lock().unwrap();
         let empty = HashSet::new();
         let allowed = self.allow.get(bot).unwrap_or(&empty);
@@ -334,7 +343,7 @@ impl Inbox {
                 if out.len() == limit {
                     break;
                 }
-                out.push(e.raw.clone());
+                out.push((e.raw.clone(), e.live));
             } else {
                 log(
                     "dropped_sender",
@@ -401,7 +410,7 @@ mod tests {
                 .unwrap(),
         )
         .unwrap();
-        crate::events::poll(inbox, bot, &s)
+        crate::events::poll(inbox, "T1", bot, &s)
     }
 
     fn allow(pairs: &[(&str, &[&str])]) -> HashMap<String, Vec<String>> {

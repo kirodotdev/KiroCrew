@@ -15,12 +15,7 @@ import sys
 from collections.abc import Mapping
 from pathlib import Path
 
-from kirocrew_channel_kit.owner import (
-    close_proof_fd,
-    exit_with_parent,
-    hold_state_dir,
-    host_secret,
-)
+from kirocrew_channel_kit.owner import exit_with_parent, hold_state_dir, host_secret
 
 #: Where a platform wheel puts the Rust build, relative to this package.
 BUNDLED_BINARY = Path(__file__).resolve().parent / "bin" / "kirocrew-channel-slack"
@@ -59,9 +54,8 @@ def main() -> None:
             # Only while no server holds the folder: a running one keeps its own word.
             with hold_state_dir(state_dir), contextlib.suppress(FileNotFoundError):
                 (state_dir / STATUS_FILE).unlink()
-        # shortcut: the Rust build hands the host no secret, so no message it
-        # brings is the owner's; give it the hand-over to change that.
-        close_proof_fd()
+        # The host's channel (``owner.PROOF_FD_ENV``) stays open for it: the Rust build
+        # makes the secret itself, since an exec undoes what this process would close.
         sys.stdout.flush()
         sys.stderr.flush()
         os.execv(binary, [str(binary)])  # never returns on success

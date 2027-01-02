@@ -17,6 +17,7 @@ mod inbox;
 mod markdown;
 mod names;
 mod owner;
+mod proof;
 mod server;
 mod slack;
 mod socket;
@@ -35,6 +36,7 @@ use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, Stream
 use serde_json::{Value, json};
 
 use crate::gate::{LineGate, Posture, Scrub};
+use crate::proof::Proof;
 use crate::server::{App, Handler, INSTRUCTIONS, ReplyGrants};
 use crate::slack::{REAL_BASE, Slack};
 use crate::socket::SocketFeed;
@@ -112,6 +114,8 @@ fn vet_base(base: &str, real: bool) -> Result<String, String> {
 }
 
 fn main() {
+    // First: no other thread exists yet, and the host waits for it.
+    let secret = proof::hand_over_secret();
     let env: HashMap<String, String> = std::env::vars().collect();
     let port: u16 = env
         .get("CHANNEL_PORT")
@@ -140,10 +144,10 @@ fn main() {
         .enable_all()
         .build()
         .unwrap_or_else(|e| die(e));
-    rt.block_on(run(env, port));
+    rt.block_on(run(env, port, secret));
 }
 
-async fn run(env: HashMap<String, String>, port: u16) {
+async fn run(env: HashMap<String, String>, port: u16, secret: Option<[u8; 32]>) {
     let get = |k: &str| env.get(k).cloned().unwrap_or_default();
     let real = get("CHANNEL_REAL") == "1";
     if real && get("CHANNEL_TYPE") != CHANNEL_MEMBER {
@@ -316,8 +320,15 @@ async fn run(env: HashMap<String, String>, port: u16) {
                 ""
             },
         );
+    // The organization, else the workspace, this token signed in to.
+    let workspace = ["enterprise_id", "team_id"]
+        .into_iter()
+        .map(|k| util::py_str(auth.get(k)))
+        .find(|id| !id.is_empty())
+        .unwrap_or_default();
     let app = Arc::new(App {
         slack: slack.clone(),
+        proof: Proof::new(secret, workspace),
         token,
         reply_only,
         instructions,
@@ -382,7 +393,17 @@ async fn inbox_loop(app: Arc<App>, slack: Slack, feed: Option<Arc<SocketFeed>>) 
                     .call("events.poll", obj! {"offset" => offset, "timeout_s" => 20})
                     .await
                 {
-                    Ok(r) => r["updates"].as_array().cloned().unwrap_or_default(),
+                    // The fake Slack's own answer, so live as a socket's row is.
+                    Ok(r) => r["updates"]
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|mut u| {
+                            u["live"] = json!(true);
+                            u
+                        })
+                        .collect(),
                     Err(_) => {
                         tokio::time::sleep(Duration::from_secs(1)).await;
                         Vec::new()
