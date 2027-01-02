@@ -20,6 +20,7 @@ from itertools import chain
 from typing import Any
 
 from kiro_crew import mcp_tool_names_store
+from kiro_crew import project_hooks_consent as consent
 from kiro_crew.acp.kas_hook_coverage import (
     _MCP_PREFIX,
     _cached_tool_names,
@@ -49,20 +50,27 @@ def a_rule_reads_tool_lists() -> bool:
     (``operator_deny_grants.sibling_tool_grants``). A chat keeps the rules it began with, and
     each call they hold back can be a card.
 
-    The matchers are the Hooks page's, the user's hook files' and every agent file's; the
-    stored lists only tell which servers there are and whether a matcher names a tool.
+    The matchers are the Hooks page's, the user's hook files', every user-level agent file's
+    and those of each project folder whose own hooks run: the folders Crew recorded as on, and
+    the Bots' workspaces, which kiro-cli's trust alone may turn on. The stored lists only tell
+    which servers there are and whether a matcher names a tool.
     ``True`` too when they cannot be read: such a start waits. BLOCKING.
     """
     from kiro_crew.acp.kas_agents import pre_tool_hook_matchers
     from kiro_crew.agent import declares_pre_tool_use_hook
     from kiro_crew.agent_discovery import parsed_agent_specs
+    from kiro_crew.config import KiroCrewConfig, live
+    from kiro_crew.config.loader_locations import usable_workspace_dir_from_entry
     from kiro_crew.platform.governance import withheld_by_auto_deny_tools
     from kiro_crew.platform.tool_names import expand_kiro_cli_allowed_tools
 
     try:
         stored = mcp_tool_names_store._load()
         withheld = {ref for ref in map("@{}".format, stored) if withheld_by_auto_deny_tools(ref)}
-        matchers = {*pre_tool_hook_matchers("", {})}
+        folders = {f for f, v in consent._load().get("folders", {}).items() if v == consent.ON}
+        spaces = (live.snapshot() or KiroCrewConfig.load()).workspaces
+        folders |= {str(usable_workspace_dir_from_entry(w, n)) for n, w in spaces.items()}
+        matchers = {m for f in (None, *folders) for m in pre_tool_hook_matchers("", {}, checkout=f)}
         for spec, _path in parsed_agent_specs(operation="hook_tool_lists", source="unknown"):
             granted = expand_kiro_cli_allowed_tools(
                 spec.get("allowedTools") or [], spec.get("mcpServers")

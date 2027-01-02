@@ -46,6 +46,9 @@ logger = logging.getLogger(__name__)
 #: longest wait for a first word measured on a busy machine (9.1 s): the handshake costs
 #: that turn most in its second half, and a bound of 3 s made the word later than no hold.
 HELD_MAX_SECS = 10.0
+#: The longest the start waits to learn whether its chats need the answers. The check reads the
+#: hooks of project folders, and one can lie on a network drive that does not answer.
+CHECK_MAX_SECS = 5.0
 #: How long a chat just made counts as a message on its way. A person's first message comes
 #: up to 1.5 s behind the create while the start still runs.
 NEW_CHAT_SECS = 3.0
@@ -75,7 +78,7 @@ class _Round:
 
     async def _may_be_held(self) -> None:
         """Lasts as long as a server may be held: not at all where a chat needs the answers."""
-        if not await asyncio.to_thread(chats_need_the_answers):
+        if await chats_can_do_without():
             await shutdown_event.wait()
 
     def left(self) -> float:
@@ -113,6 +116,17 @@ def chats_need_the_answers() -> bool:
     from kiro_crew.agent_sdk.kas_bundle import kas_selected_for_every_role
 
     return not kas_selected_for_every_role() or a_rule_reads_tool_lists()
+
+
+async def chats_can_do_without() -> bool:
+    """Not :func:`chats_need_the_answers`, off the loop. ``False`` as well when that is not known
+    after :data:`CHECK_MAX_SECS`: the start then waits for the answers, as with the switch off."""
+    try:
+        check = asyncio.to_thread(chats_need_the_answers)
+        return not await asyncio.wait_for(check, CHECK_MAX_SECS)
+    except TimeoutError:
+        logger.warning("a hook or agent folder does not answer; the start waits for the MCP round")
+        return False
 
 
 async def person_goes_first(

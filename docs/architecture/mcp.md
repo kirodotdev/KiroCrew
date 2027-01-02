@@ -1591,7 +1591,9 @@ one (`test/test_mcp_probe_stale_error.py`).
       the data home). With the Runtime Fabric on, so do two readers a chat asks as it
       begins (`fabric_kas_hook_coverage.known_tool_names`): the grants a PreToolUse
       hook's `ask` holds back (security.md, "Batch-guard grant") and the `neverDefer`
-      list below. No other reader of the probe cache uses that file.
+      list below. The tool lists' own look at what runs without a card, and Ask on one
+      tool, fall back to these names as well (`dashboard/agent_spec_grants.py`). No
+      other reader of the probe cache uses that file.
     - The substitution is logged at **WARNING**, once per server: `ok` here means
       "this package declares these tools", not "the server answered", and the
       default log level is WARNING, so at info it would be invisible on exactly the

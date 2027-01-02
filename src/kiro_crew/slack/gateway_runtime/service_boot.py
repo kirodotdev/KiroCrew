@@ -1612,9 +1612,9 @@ async def run(self: GatewayOrchestrator) -> None:
             # Nothing below waits for the round the page's own task runs: a person's first
             # word can hold it (``cautious_boot_fabric``), and the servers a session starts
             # with come from the share pass. Only a start whose chats need its answers does.
-            from kiro_crew.dashboard.cautious_boot_fabric import chats_need_the_answers
+            from kiro_crew.dashboard.cautious_boot_fabric import chats_can_do_without
 
-            if not await asyncio.to_thread(chats_need_the_answers):
+            if await chats_can_do_without():
                 return
         # self._cfg is the config this boot already loaded: re-reading it here
         # would pay a deepcopy plus a full nested-dataclass rebuild for one scalar.

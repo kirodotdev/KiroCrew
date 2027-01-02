@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import threading
 from collections.abc import Iterator
 from types import SimpleNamespace
 
@@ -25,7 +26,7 @@ from kiro_crew.dashboard.handlers import mcp as mcp_mod
 from kiro_crew.hooks import ScriptHookStore
 from kiro_crew.mcp_discovery import PROBE_MAX_CONCURRENCY, McpServerInfo
 from kiro_crew.mcp_tool_names_store import record_tool_names
-from kiro_crew.testing.wait import async_wait_until, await_until, finished
+from kiro_crew.testing.wait import async_wait_until, await_until, default_timeout, finished
 
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
@@ -312,6 +313,27 @@ async def test_a_start_whose_chats_need_the_answers_holds_nothing(
         start.run("alpha", "beta")
         await start.over()
     assert sorted(start.asked) == ["alpha", "beta"]
+
+
+@pytest.mark.asyncio
+async def test_a_hook_folder_that_does_not_answer_keeps_no_start_waiting_for_it(
+    start: _Start, monkeypatch, caplog
+) -> None:
+    """One on a network drive that hangs: the start goes on as one whose chats need the answers."""
+    answers = threading.Event()
+    monkeypatch.setattr(
+        fabric, "chats_need_the_answers", lambda: not answers.wait(default_timeout())
+    )
+    monkeypatch.setattr(fabric, "CHECK_MAX_SECS", 0.01)
+    try:
+        assert not await fabric.chats_can_do_without()
+        with _person_waits():
+            start.run("alpha", "beta")
+            await start.over()
+    finally:
+        answers.set()
+    assert sorted(start.asked) == ["alpha", "beta"]
+    assert "does not answer" in caplog.text
 
 
 @pytest.mark.asyncio

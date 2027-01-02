@@ -40,6 +40,7 @@ from kiro_crew.agent_sdk.tool_search import ToolSearchSettings
 from kiro_crew.config import live
 from kiro_crew.config.loader import config_path
 from kiro_crew.hooks import TOOL_ALLOW, TOOL_AUTO_APPROVE, ScriptHookStore
+from kiro_crew.project_hooks_consent import set_choice
 
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
@@ -218,6 +219,16 @@ class _Hooks:
     def in_an_agent_file(self, matcher: str, event: str = "preToolUse") -> None:
         self.agent(hooks={event: [{"matcher": matcher, "command": "true"}]})
 
+    def in_a_project_folder(self, matcher: str, on: bool = True) -> None:
+        set_choice(self.project(matcher), on)
+
+    def project(self, matcher: str) -> Path:
+        folder = self._home / "repo"
+        (folder / ".kiro" / "hooks").mkdir(parents=True)
+        text = json.dumps({"version": "v1", "hooks": [self._document(matcher)]})
+        (folder / ".kiro" / "hooks" / "guard.json").write_text(text, encoding="utf-8")
+        return folder
+
     def in_an_agent_file_as_a_document(self, matcher: str) -> None:
         self.agent(hooks=[self._document(matcher)])
 
@@ -257,7 +268,13 @@ def test_a_start_waits_for_the_answers_exactly_where_they_change_what_a_hook_hol
 
 @pytest.mark.parametrize(
     "where",
-    ["on_the_hooks_page", "in_a_hook_file", "in_an_agent_file", "in_an_agent_file_as_a_document"],
+    [
+        "on_the_hooks_page",
+        "in_a_hook_file",
+        "in_an_agent_file",
+        "in_an_agent_file_as_a_document",
+        "in_a_project_folder",
+    ],
 )
 def test_a_start_waits_wherever_such_a_hook_is_written(names, hooks, where):
     names.stored(TOOLS)
@@ -266,8 +283,23 @@ def test_a_start_waits_wherever_such_a_hook_is_written(names, hooks, where):
     assert a_rule_reads_tool_lists()
 
 
+def test_a_start_waits_for_a_hook_in_a_bots_folder_that_only_kiro_cli_trusts(
+    names, hooks, monkeypatch
+):
+    """A Slack channel bound to that Bot works in the folder, and no record of Crew names it."""
+    folder = hooks.project("@git/push")
+    monkeypatch.setattr(live, "snapshot", lambda: None)
+    config_path().write_text(json.dumps({"workspaces": {"repo": {"dir": str(folder)}}}), "utf-8")
+    names.stored(TOOLS)
+    assert not a_rule_reads_tool_lists()
+    trusts = "kiro_crew.kiro_cli_workspace_trust.kiro_cli_trusts_folder"
+    monkeypatch.setattr(trusts, lambda _folder: True)
+    assert a_rule_reads_tool_lists()
+
+
 def test_a_hook_that_holds_no_call_back_keeps_no_start_waiting(names, hooks):
     names.stored(TOOLS)
+    hooks.in_a_project_folder("@git/push", on=False)
     hooks.on_the_hooks_page("@git/push", event="PostToolUse")
     hooks.on_the_hooks_page("@git/commit", enabled=False)
     hooks.in_an_agent_file("@git/push", event="postToolUse")

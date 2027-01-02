@@ -142,11 +142,12 @@ lack something for its life (`chats_need_the_answers`):
   a card for each call to them.
 
 `acp/fabric_kas_hook_coverage.a_rule_reads_tool_lists` decides the last two over the hooks of the
-Hooks page and of the user's hook files and over every agent file. It does not see a hook on a
-server no start has heard from, nor one in a project folder's own `.kiro/hooks`: a channel chat
-that works in such a folder can still begin too early. The grants a hook holds back and the tools
-a chat keeps loaded need no wait: until a server has answered, they come from its stored names
-(`known_tool_names`).
+Hooks page, of the user's hook files and of the project folders whose own hooks run (the folders
+Crew recorded as on, and the Bots' workspaces), and over every agent file at the user level. It
+does not see a hook on a server no start has heard from. A folder on a network drive that does
+not answer costs the start `CHECK_MAX_SECS` (5 s), and it then waits for the round as well
+(`chats_can_do_without`). The grants a hook holds back and the tools a chat keeps loaded need no
+wait: until a server has answered, they come from its stored names (`known_tool_names`).
 `test_cautious_boot_person_first_fabric.py`, `test_gateway_start_mcp_round_fabric.py` and
 `test_kas_tool_names_before_probe_fabric.py` pin this.
 
