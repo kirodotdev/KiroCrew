@@ -15,14 +15,14 @@ import json
 import time
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from test_mcp_gateway_wedge_ping_gate import _make_backend
 
 from kiro_crew.mcp_caller import INFLIGHT_CAPABILITY_KEY, INFLIGHT_NOTIFICATION
 from kiro_crew.mcp_gateway import backend as backend_mod
-from kiro_crew.mcp_gateway import hazards
+from kiro_crew.mcp_gateway import backend_caller_scope, hazards
 from kiro_crew.mcp_gateway.backend import (
     HARD_WEDGE_CEILING_SECS,
     HEARTBEAT_TIMEOUT_SECS,
@@ -438,3 +438,132 @@ async def test_unknown_notification_still_records_a_hazard(tmp_path, monkeypatch
     )
     assert ledger.codes_for_name("shared-mcp") == (hazards.HAZARD_UNATTRIBUTABLE_NOTIFICATION,)
     await asyncio.sleep(0)
+
+
+class TestGatewayCancelMarking:
+    """The gateway's own cancel (an ``abort`` frame, a stub disconnect)
+    marks the entry as a forwarded cancel does, and answers the stub, so an
+    abort that reaches a stub that stays attached (a shared chat runtime) does
+    not leave its call to age a healthy backend into the ceiling."""
+
+    @pytest.mark.asyncio
+    async def test_gateway_cancel_marks_answers_and_does_not_reach_the_ceiling(self):
+        now = time.monotonic()
+        backend = _make_backend(
+            pending={"gw-9999-1": _pending(10, now)}, last_ping_response_mono=now - 5
+        )
+        backend.reports_inflight = True
+        assert await backend.cancel_in_flight_for_stub("stub-A") == ["gw-9999-1"]
+        entry = backend._pending_requests["gw-9999-1"]
+        assert entry.cancelled
+        assert backend_mod.has_recyclable_in_flight(backend._pending_requests, "stub-A")
+        assert backend._test_inbox.qsize() == 1, "the cancelled call's caller got no answer"
+        reply = json.loads(backend._test_inbox.get_nowait())
+        assert reply["id"] == 1 and reply["error"]["code"] == -32800
+        entry.t_start_ms = (now - PROGRESS_WEDGE_CEILING_SECS - 1) * 1000.0
+        assert await backend._heartbeat_once(now=now) == "alive"
+
+    @pytest.mark.asyncio
+    async def test_a_late_answer_after_a_gateway_cancel_is_not_delivered_twice(self):
+        backend = _make_backend(pending={"gw-9999-1": _pending(10, time.monotonic())})
+        await backend.cancel_in_flight_for_stub("stub-A")
+        backend._test_inbox.get_nowait()
+        await backend._route_backend_line(b'{"jsonrpc": "2.0", "id": "gw-9999-1", "result": {}}\n')
+        assert "gw-9999-1" not in backend._pending_requests
+        assert backend._test_inbox.empty()
+
+    @pytest.mark.asyncio
+    async def test_backend_gone_after_a_gateway_cancel_is_not_delivered_twice(self):
+        backend = _make_backend(pending={"gw-9999-1": _pending(10, time.monotonic())})
+        await backend.cancel_in_flight_for_stub("stub-A")
+        backend._test_inbox.get_nowait()
+        await backend._broadcast_backend_gone("test")
+        assert backend._test_inbox.empty()
+
+    @pytest.mark.asyncio
+    async def test_a_gateway_cancelled_subscribe_is_left_to_the_servers_verdict(self):
+        pending = _pending(10, time.monotonic())
+        pending.method = "resources/subscribe"
+        pending.resource_uri = "file:///x"
+        backend = _make_backend(pending={"gw-9999-1": pending})
+        await backend.cancel_in_flight_for_stub("stub-A")
+        assert not pending.cancelled and not pending.answered
+        assert backend._test_inbox.empty()
+
+    @pytest.mark.asyncio
+    async def test_a_lost_session_answer_does_not_retry_a_call_the_gateway_cancelled(self):
+        pending = _pending(10, time.monotonic())
+        pending.retry_frame = {"jsonrpc": "2.0", "id": "gw-9999-1", "method": "tools/call"}
+        backend = _make_backend(pending={"gw-9999-1": pending})
+        backend._retry_after_rehandshake = AsyncMock(return_value=True)
+        await backend.cancel_in_flight_for_stub("stub-A")
+        backend._test_inbox.get_nowait()
+        await backend._route_backend_line(
+            b'{"jsonrpc": "2.0", "id": "gw-9999-1", "error": '
+            b'{"code": -32602, "message": "Invalid request parameters", "data": ""}}\n'
+        )
+        backend._retry_after_rehandshake.assert_not_awaited()
+        assert "gw-9999-1" not in backend._pending_requests
+        assert backend._test_inbox.empty()
+
+    @pytest.mark.asyncio
+    async def test_a_queued_call_the_gateway_cancels_is_answered(self, monkeypatch):
+        """A call still queued at the call gate is dropped from the table and never
+        reaches the server; its caller still gets the cancelled answer."""
+        backend = _make_backend(pending={"gw-9999-1": _pending(10, time.monotonic())})
+
+        def _dropped(self: Any, fid: str) -> bool:
+            self._pending_requests.pop(fid, None)
+            return True
+
+        monkeypatch.setattr(backend_caller_scope, "cancel_gated", _dropped)
+        assert await backend.cancel_in_flight_for_stub("stub-A") == []
+        backend.stdin.write.assert_not_called()
+        assert backend._test_inbox.qsize() == 1, "the queued call's caller got no answer"
+        reply = json.loads(backend._test_inbox.get_nowait())
+        assert reply["id"] == 1 and reply["error"]["code"] == -32800
+
+    @pytest.mark.asyncio
+    async def test_a_lost_session_answer_racing_the_cancel_write_is_not_retried(self):
+        """The answer is claimed before the cancel write awaits, so a
+        not-initialized error that arrives mid-write is not retried."""
+        pending = _pending(10, time.monotonic())
+        pending.retry_frame = {"jsonrpc": "2.0", "id": "gw-9999-1", "method": "tools/call"}
+        backend = _make_backend(pending={"gw-9999-1": pending})
+        backend._retry_after_rehandshake = AsyncMock(return_value=True)
+
+        async def _drain_with_reply() -> None:
+            await backend._route_backend_line(
+                b'{"jsonrpc": "2.0", "id": "gw-9999-1", "error": '
+                b'{"code": -32602, "message": "Invalid request parameters", "data": ""}}\n'
+            )
+
+        backend.stdin.drain = _drain_with_reply
+        await backend.cancel_in_flight_for_stub("stub-A")
+        backend._retry_after_rehandshake.assert_not_awaited()
+        assert backend._test_inbox.qsize() == 1, "expected exactly one answer"
+        assert json.loads(backend._test_inbox.get_nowait())["error"]["code"] == -32800
+
+    @pytest.mark.asyncio
+    async def test_a_local_answer_after_a_gateway_cancel_is_not_delivered(self):
+        pending = _pending(10, time.monotonic())
+        pending.answered = True
+        backend = _make_backend(pending={"gw-9999-1": pending})
+        await backend_caller_scope._answer_locally(backend, "gw-9999-1", pending, text="closed")
+        assert "gw-9999-1" not in backend._pending_requests
+        assert backend._test_inbox.empty()
+
+    @pytest.mark.asyncio
+    async def test_an_answered_reply_still_applies_its_state_effects(self, monkeypatch):
+        """A tab close the server confirms after a gateway cancel still updates
+        the caller's tab bookkeeping, with no second reply."""
+        seen: list[Any] = []
+        monkeypatch.setattr(
+            backend_caller_scope, "scope_reply", lambda self, p, m: seen.append(m["id"]) or m
+        )
+        backend = _make_backend(pending={"gw-9999-1": _pending(10, time.monotonic())})
+        await backend.cancel_in_flight_for_stub("stub-A")
+        backend._test_inbox.get_nowait()
+        await backend._route_backend_line(b'{"jsonrpc": "2.0", "id": "gw-9999-1", "result": {}}\n')
+        assert seen == ["gw-9999-1"]
+        assert backend._test_inbox.empty()
