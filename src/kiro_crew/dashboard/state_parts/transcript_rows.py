@@ -451,7 +451,8 @@ def is_turn_interrupted(messages: list[dict]) -> bool:
     # A tool row met AFTER the quiet end (later in time): the model broke the
     # contract and kept working, so the quiet-end row is not the turn's last
     # act and must not close it -- a gateway that died in that later work
-    # would otherwise hide behind it.
+    # would otherwise hide behind it. A turn that settled after such work says
+    # so on its newest tool row (``turn_settle._mark_quiet_end_settled``).
     saw_later_tool = False
     # A drained sub-agent completion (role ``subagent``) opens a turn of its own,
     # so a refused-model card older than it settles only its own turn.
@@ -480,6 +481,13 @@ def is_turn_interrupted(messages: list[dict]) -> bool:
             if not saw_later_tool:
                 return False
         elif role == "tool":
+            if (
+                meta.get("quiet_end_settled") is True
+                and not saw_later_tool
+                and not saw_later_opener
+                and not saw_trailing_error
+            ):
+                return False
             saw_later_tool = True
         if is_system_notice(role, meta):
             # Remember a compaction RESULT row on the newest turn. Skipping the
