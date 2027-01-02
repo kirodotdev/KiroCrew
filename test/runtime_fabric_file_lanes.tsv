@@ -548,3 +548,5 @@ src/kiro_crew/acp/kas_file_servers_fabric.py	L1
 src/kiro_crew/providers/chat_share_fabric.py	L1b
 src/kiro_crew/acp/front_upgrade_fabric.py	L6a
 src/kiro_crew/fabric_session_verdict.py	L2
+src/kiro_crew/mcp_gateway/daemon/launch.py	L5a
+src/kiro_crew/acp/kas_start_agent_fabric.py	L3
