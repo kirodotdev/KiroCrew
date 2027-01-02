@@ -9,9 +9,10 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from mcp.server.mcpserver.exceptions import ToolError
 from test_channel_slack_channel_list import (  # noqa: F401 - ``slack`` is a fixture
     BOT_USER,
     Running,
@@ -21,6 +22,7 @@ from test_channel_slack_channel_list import (  # noqa: F401 - ``slack`` is a fix
 
 from kiro_crew.channel_host import message_gate
 from kiro_crew.channel_host.mcp_http import ChannelServerError, McpHttpClient
+from kiro_crew.channel_host.private_line import without_lines
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 from kirocrew_channel_slack import private_line
 from kirocrew_channel_slack.socket_feed import SocketFeed
@@ -48,9 +50,11 @@ def test_the_host_calls_this_tool() -> None:
     assert message_gate.LINE_TOOL == private_line.TOOL
 
 
-def test_the_rust_server_knows_the_mark() -> None:
+def test_the_rust_server_writes_the_same_message() -> None:
     server = Path(__file__).parents[2] / "channel-servers/slack-rs/src/server.rs"
-    assert f'const PRIVATE_LINE: &str = "{private_line.MARK}";' in server.read_text("utf-8")
+    code = server.read_text("utf-8")
+    assert f'const PRIVATE_LINE: &str = "{private_line.MARK}";' in code
+    assert f'const STAND_IN: &str = "{private_line.STAND_IN}";' in code
 
 
 @pytest.mark.asyncio
@@ -107,6 +111,46 @@ async def test_the_bot_cannot_read_the_line_back_out_of_a_direct_message(
             assert theirs == ([] if tool == "search" else [LINE])
 
 
+@pytest.mark.asyncio
+async def test_the_bot_cannot_edit_the_line(slack: Running) -> None:  # noqa: F811
+    """Slack lets the app edit it, since the app posted it. The Bot's own posts stay editable."""
+    root = slack.fake.post("D1", "alice", "hi")["ts"]
+    await _call(slack.url, "ui", conversation="D1", text=LINE)
+    await _call(slack.url, "ui", conversation="D1", text=LINE, thread_id=root)
+    lines = slack.fake.messages[1:]
+    async with McpHttpClient(slack.url, "ev") as client:
+        await client.call_tool("set_posting", {"allowed": True}, timeout=FALLBACK_TIMEOUT_SECS)
+    async with McpHttpClient(slack.url, "act") as client:
+
+        async def use(tool: str, **args: str) -> dict[str, Any]:
+            return await client.call_tool(
+                tool, {"conversation": "D1", **args}, timeout=FALLBACK_TIMEOUT_SECS
+            )
+
+        for message in lines:
+            with pytest.raises(ChannelServerError, match="Kiro Crew wrote that message"):
+                await use("update_message", message_id=message["ts"], text="press this instead")
+        # A reply of its own under the line, and a post that names the mark.
+        for own in (
+            await use("reply_in_thread", thread_id=lines[0]["ts"], text="one"),
+            await use("send_message", text=f"two {private_line.MARK}"),
+        ):
+            await use("update_message", message_id=own["message_id"], text="edited")
+    assert [_line(m) for m in lines] == [LINE, LINE]
+    assert [m["text"] for m in slack.fake.messages[3:]] == ["edited", "edited"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shown", [[], ["1.0"]], ids=["nothing", "the thread's first message"])
+async def test_an_edit_of_a_message_slack_does_not_show_is_refused(shown: list[str]) -> None:
+    """The id is free text: one that Slack reads another way must not pass the check."""
+    web_call = AsyncMock(return_value={"messages": [{"ts": ts, "text": "hi"} for ts in shown]})
+    with pytest.raises(ToolError, match="shows no message with that message_id"):
+        await private_line.check_edit(web_call, "D1", "1.00")
+    await private_line.check_edit(web_call, "C1", "1.00")  # no history there holds a line
+    web_call.assert_awaited_once()
+
+
 #: The line's block, as Slack gives it back.
 MARKED = {"type": "section", "block_id": private_line.MARK, "text": {"text": LINE}}
 
@@ -125,16 +169,17 @@ def test_the_servers_journal_has_no_line_in_it(tmp_path: Path) -> None:
 def test_a_message_that_carries_the_line_loses_only_the_line() -> None:
     line = {"user": BOT_USER, "text": private_line.STAND_IN, "blocks": [MARKED]}
     quote = {"text": private_line.STAND_IN, "message_blocks": [{"message": line}]}
-    other = {"type": "section", "block_id": "b1", "text": {"text": "hi"}}
+    other = {"type": "section", "block_id": "b1", "text": {"text": private_line.MARK}}
+    about = {"title": "A review", "text": f"renames {private_line.MARK}", "blocks": [other]}
     said = {
         # A person who writes the mark hides nothing of what they said.
-        "message": {"text": private_line.MARK, "blocks": [other], "attachments": [quote]},
+        "message": {"text": private_line.MARK, "blocks": [other], "attachments": [quote, about]},
         # A reply a person also sent to the channel carries its thread's first message.
         "root": line,
     }
-    assert private_line.without_lines([said]) == [
+    assert without_lines([said]) == [
         {
-            "message": {"text": private_line.MARK, "blocks": [other], "attachments": []},
+            "message": {"text": private_line.MARK, "blocks": [other], "attachments": [about]},
             "root": {**line, "blocks": []},
         }
     ]

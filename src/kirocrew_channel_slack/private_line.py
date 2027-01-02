@@ -10,50 +10,50 @@ text scrub, which would cut the link in it.
 The line is never public. In a one-to-one direct message it is a plain message, which stays
 in the history there, is found by a search and comes back as an event. The Bot must not get
 it, so the line is in one block named :data:`MARK`, and the message's ``text``, which a
-search, a notification and an event row carry, is :data:`STAND_IN`. :func:`without_lines`
-takes the block out of what the read tools answer. It goes by the block's name, never by
-what the line looks like. Slack opens no link in the line for a preview, which could use up
-a one-time link, and takes up to 3,000 characters in such a block. Anywhere else it is
-``chat.postEphemeral``, which only the named person sees and no history holds, and with
-nobody named it is refused. The Guard asks the policy about ``conversation`` first, as for
-every tool.
+search, a notification and an event row carry, is :data:`STAND_IN`.
+:func:`kiro_crew.channel_host.private_line.without_lines` takes the block out of what the
+read tools answer and out of the relay's journal, and :func:`check_edit` keeps the Bot from
+editing the message, which has the same Slack author as its own posts. Both go by the
+block's name, never by what the line looks like. Slack opens no link in the line for a
+preview, which could use up a one-time link, and takes up to 3,000 characters in such a
+block. Anywhere else it is ``chat.postEphemeral``, which only the named person sees and no
+history holds, and with nobody named it is refused. The Guard asks the policy about
+``conversation`` first, as for every tool.
 """
 
 from __future__ import annotations
 
-import json
 from collections.abc import Awaitable, Callable
 from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
+from kiro_crew.channel_host.private_line import MARK, holds_line
 from kirocrew_channel_kit.guard import AUDIENCE, AUDIENCE_UI, Keys, request_headers
 
 TOOL = "post_private_line"
-#: The ``block_id`` of the line. The Rust server (``channel-servers/slack-rs``) has it too.
-MARK = "kirocrew_private_line"
 #: What the message says anywhere its blocks are not shown.
 STAND_IN = "Kiro Crew sent you a private message."
 
 
-def without_lines(said: Any) -> Any:
-    """*said*, messages as Slack answers them, with no private line in it.
+async def check_edit(
+    web_call: Callable[..., Awaitable[Any]], conversation: str, message_id: str
+) -> None:
+    """Refuse a bot's edit of a line. Slack is asked, so a restart forgets none.
 
-    A marked block goes, and so does an attachment that holds one: a message that quotes
-    the line. All other text stays, so nobody can hide a message by writing the mark."""
-    if isinstance(said, list):
-        return [without_lines(item) for item in said]
-    if not isinstance(said, dict):
-        return said
-    return {
-        name: (
-            [item for item in part if MARK not in json.dumps(item)]
-            if name in ("blocks", "attachments") and isinstance(part, list)
-            else without_lines(part)
-        )
-        for name, part in said.items()
-    }
+    Only a direct message's history holds one. Its id starts with ``D``, and
+    ``chat.update`` takes no user id in its place. Slack answers the id of a message in a
+    thread with that message alone, and the first message's with its thread. An answer
+    without exactly *message_id* does not show what the edit would change: refused too."""
+    if not conversation.startswith("D"):
+        return
+    r = await web_call("conversations.replies", channel=conversation, ts=message_id, limit=1)
+    said = [m for m in r.get("messages", []) if m.get("ts") == message_id]
+    if not said:
+        raise ToolError("Slack shows no message with that message_id here, so it was not edited")
+    if holds_line(said):
+        raise ToolError("Kiro Crew wrote that message, so this bot cannot edit it")
 
 
 def register(mcp: MCPServer[Any], keys: Keys, web_call: Callable[..., Awaitable[Any]]) -> None:

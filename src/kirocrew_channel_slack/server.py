@@ -85,6 +85,7 @@ from slack_sdk.http_retry.builtin_handlers import (
 from slack_sdk.web import WebClient
 
 from kiro_crew.channel_host import listening
+from kiro_crew.channel_host.private_line import without_lines
 from kirocrew_channel_kit import files as kit_files
 from kirocrew_channel_kit.events import ChannelEvents
 from kirocrew_channel_kit.guard import AUDIENCE_HARNESS, Guard, Keys, Posting, request_headers
@@ -779,6 +780,10 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
     ) -> dict[str, Any]:
         bot = bot_of(ctx)
         _check(bot, "edit", conversation, message_id)
+        await private_line.check_edit(api.web_call, conversation, message_id)
+        if not await posting.may_write(bot, conversation):
+            # Kiro Crew revoked posting while Slack was asked about the message.
+            raise ToolError(_REVOKED)
         try:
             body = slack_md.update_body(text, format)
         except ValueError as exc:
@@ -806,7 +811,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         r = await api.web_call(
             "conversations.history", channel=conversation, limit=max(1, min(limit, 200))
         )
-        return {"messages": private_line.without_lines(r.get("messages", []))}
+        return {"messages": without_lines(r.get("messages", []))}
 
     @mcp.tool(description="Read the messages of one Slack thread, oldest first.")
     async def read_thread(
@@ -819,7 +824,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
             ts=thread_id,
             limit=max(1, min(limit, 200)),
         )
-        return {"messages": private_line.without_lines(r.get("messages", []))}
+        return {"messages": without_lines(r.get("messages", []))}
 
     def folder_of(bot: str) -> Path:
         folder = file_dirs.get(bot)
@@ -948,7 +953,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         bot_of(ctx)
         r = await api.web_call("search.messages", query=query, count=max(1, min(limit, 100)))
         matches = (r.get("messages") or {}).get("matches", [])
-        return {"messages": private_line.without_lines(matches)}
+        return {"messages": without_lines(matches)}
 
     async def set_session_status(
         ctx: Context, conversation: str, thread_id: str, status: str, title: str = ""

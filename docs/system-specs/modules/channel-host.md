@@ -945,7 +945,7 @@ that audience, `list_joined_channels` (`channel_list.py`) and `post_private_line
 (`private_line.py`, the edition's message gate under Inbound): no model tool, no
 harness tool such as `set_posting`, and no `events/*`. A bot's action or events key
 neither lists nor calls a UI tool, and a server started without `CHANNEL_UI_KEYS`
-takes no UI caller.
+takes no UI caller. The Rust build takes the UI key for `post_private_line` only.
 
 One Slack server owns its state directory: it holds an exclusive lock on
 `<state dir>/server.lock` for its life and refuses to start while another holds it
@@ -1148,14 +1148,21 @@ chat app -> server queue (cursor, sender allow list) --events/stream--> events s
   `block_id` is `kirocrew_private_line`, up to Slack's 3,000 characters, with link previews
   off, and the message's `text`, which a search, a notification and `socket-journal.jsonl`
   (a sandboxed chat can read it) carry, only says that there is a private message.
-  `private_line.without_lines` takes a marked block, and an attachment that holds one, out
-  of what `read_history`, `read_thread` and the stand-in's search answer. It goes by the
-  name of the block, so no form of link passes it. The Rust build leaves the same block out
-  of its reads, since it may take over the same direct message. The relay carries no direct
-  message, so its journal never holds a line. The public default answers `PROCESS`, so
-  nothing here refuses or posts.
-  `shortcut:` the Rust build of the server has no UI tools, so the line is not posted
-  there and the message stays refused; give it the tool if an edition with a gate ships it.
+  `without_lines` takes a marked block, and an attachment that holds one, out of what
+  `read_history`, `read_thread` and the stand-in's search answer. It is in
+  `channel_host/private_line.py`, since the relay below uses it too and `kiro_crew` never
+  imports the server's package. It goes by the block's exact name, so no form of link passes
+  it, and a message that only mentions the name stays whole. The relay carries no direct
+  message, but a person can forward the line into a channel it does carry, so
+  `BotRelay.take` takes it out before the relay's journal (an agent can read that file) gets
+  the event. Slack lets an app edit whatever the app
+  posted, the line included, so for a direct message `update_message` first asks Slack for
+  that message (`private_line.check_edit`) and refuses a marked one, or an answer without
+  exactly that id; the Bot's own posts stay editable. Posting can be turned off during that
+  read, so the grant is asked again before the edit. Nothing is remembered for this, so it
+  holds after a restart and when the other server takes over. The Rust build has the same
+  tool, reads and refusals. The public default answers `PROCESS`, so nothing here refuses or
+  posts.
 - **Waiting messages start one turn together** (`channel_servers.join_waiting_messages`,
   off by default; [the RFC](../../request-for-change/rfc-slack-v2-busy-chat-messages.md)).
   On a Slack entry, a stream the shim opens at its start or after a held message
