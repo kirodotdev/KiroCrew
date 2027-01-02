@@ -17,7 +17,12 @@ import time
 from pathlib import Path
 from typing import Any
 
-from kiro_crew.atomic_write import atomic_write, on_event_loop
+from kiro_crew.atomic_write import (
+    discard_replacement,
+    on_event_loop,
+    replace_with_retry_checked,
+    stage_replacement,
+)
 from kiro_crew.config.paths import kiro_home
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes
 from kiro_crew.security import _PATH_RESOLVE_TIMEOUT_SECS
@@ -48,19 +53,13 @@ _SETTINGS_READ_RETRY_PAUSES: tuple[float, ...] = (0.0, _PATH_RESOLVE_TIMEOUT_SEC
 _settings_read_sleep = time.sleep
 
 
-def _settings(path: Path, *, may_pause: bool = True) -> dict[str, Any]:
-    """Read one Kiro ``cli.json`` through the credential gate; absence reads ``{}``.
+def _read_settings_snapshot(
+    path: Path, *, may_pause: bool = True
+) -> tuple[dict[str, Any], bytes | None]:
+    """Read one Kiro ``cli.json`` and the raw bytes that produced the settings.
 
-    Off the event loop a refused read is retried on
-    :data:`_SETTINGS_READ_RETRY_PAUSES`: one immediate re-check, then one pause
-    and a final attempt. Every attempt re-runs the whole gate, so a path that
-    stays refused still raises. On a thread running an event loop exactly one
-    attempt runs, because each attempt is several bounded path resolutions and a
-    pause there stalls every session the gateway serves.
-
-    ``may_pause=False`` keeps the immediate re-check but drops the pause, for a
-    caller holding a cross-process lock whose contenders give up after the same
-    2 s: sleeping there would make a concurrent spawn lose its lock instead.
+    Absence reads ``({}, None)``. The snapshot is those same bytes, so a later
+    publication can refuse to replace a file that changed after this read.
     """
 
     def read_once() -> bytes | object | None:
@@ -82,11 +81,78 @@ def _settings(path: Path, *, may_pause: bool = True) -> dict[str, Any]:
         raise ValueError(f"Cannot read Kiro settings at {path}")
     if not isinstance(raw, bytes):
         # The absence sentinel: the file does not exist.
-        return {}
+        return {}, None
     data = json.loads(raw)
     if not isinstance(data, dict):
         raise ValueError(f"Kiro settings must be an object: {path}")
+    return data, raw
+
+
+def _settings(path: Path, *, may_pause: bool = True) -> dict[str, Any]:
+    """Read one Kiro ``cli.json`` through the credential gate; absence reads ``{}``.
+
+    Off the event loop a refused read is retried on
+    :data:`_SETTINGS_READ_RETRY_PAUSES`: one immediate re-check, then one pause
+    and a final attempt. Every attempt re-runs the whole gate, so a path that
+    stays refused still raises. On a thread running an event loop exactly one
+    attempt runs, because each attempt is several bounded path resolutions and a
+    pause there stalls every session the gateway serves.
+
+    ``may_pause=False`` keeps the immediate re-check but drops the pause, for a
+    caller holding a cross-process lock whose contenders give up after the same
+    2 s: sleeping there would make a concurrent spawn lose its lock instead.
+    """
+    data, _snapshot = _read_settings_snapshot(path, may_pause=may_pause)
     return data
+
+
+def _reread_settings_bytes(path: Path) -> bytes | None:
+    """Current ``cli.json`` bytes, or ``None`` when the file is absent.
+
+    A failed re-read raises ``OSError``, never ``PermissionError``, so a rename
+    retry stops instead of treating the refusal as another sharing hold.
+    """
+    try:
+        path.stat()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise OSError(f"Cannot re-read Kiro settings at {path}") from exc
+    try:
+        raw = safe_read_file_bytes(str(path))
+    except (OSError, FileTooLargeError) as exc:
+        raise OSError(f"Cannot re-read Kiro settings at {path}") from exc
+    if isinstance(raw, bytes):
+        return raw
+    try:
+        path.stat()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise OSError(f"Cannot re-read Kiro settings at {path}") from exc
+    raise OSError(f"Cannot re-read Kiro settings at {path}")
+
+
+def _require_settings_snapshot(path: Path, snapshot: bytes | None) -> None:
+    """Abort unless *path* still holds the bytes the replacement was built from."""
+    current = _reread_settings_bytes(path)
+    if current != snapshot:
+        raise OSError(f"Kiro settings at {path} changed before publication")
+
+
+def _publish_settings(path: Path, local: dict[str, Any], snapshot: bytes | None) -> None:
+    """Stage *local* and rename it over *path* only while the snapshot still matches.
+
+    The check runs before every rename attempt. A save that lands during the
+    backoff leaves the new bytes in place and raises, so projection falls back
+    to the authored agents.
+    """
+    staged = stage_replacement(path, json.dumps(local, indent=2))
+    try:
+        replace_with_retry_checked(staged, path, lambda: _require_settings_snapshot(path, snapshot))
+    except BaseException:
+        discard_replacement(staged)
+        raise
 
 
 def _previous_inheritance(settings: dict[str, Any]) -> Any:
@@ -197,7 +263,7 @@ def inherits_default_resources(work_dir: str | os.PathLike[str] | None) -> bool:
     return default_resources_opt_out(work_dir) is None
 
 
-def _restore_inheritance(path: Path, local: dict[str, Any]) -> None:
+def _restore_inheritance(path: Path, local: dict[str, Any], snapshot: bytes | None) -> None:
     """Undo only our overlay; a changed or removed native setting wins."""
     inherited = local.get(_MANAGED_SETTING)
     source = local.get(_INHERIT_SOURCE)
@@ -217,4 +283,4 @@ def _restore_inheritance(path: Path, local: dict[str, Any]) -> None:
             local.pop(_INHERIT_SETTING, None)
     for key in (_MANAGED_SETTING, _INHERIT_SOURCE, _PREVIOUS_INHERITANCE):
         local.pop(key, None)
-    atomic_write(path, json.dumps(local, indent=2))
+    _publish_settings(path, local, snapshot)

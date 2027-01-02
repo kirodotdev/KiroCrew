@@ -15,7 +15,10 @@ bounded, gated to Windows, and gated off the event loop.
 from __future__ import annotations
 
 import asyncio
+import errno
 import logging
+import os
+from contextlib import ExitStack
 
 import pytest
 from windows_sim import replace_sharing_violation, unlink_sharing_violation
@@ -385,3 +388,108 @@ def test_autonudge_state_write_survives_the_rename_window(tmp_path, monkeypatch)
     assert svc._path.exists()
     assert sim["n"] == 3
     assert _tmp_leftovers(svc._path.parent) == []
+
+
+def _hold_wsl_rename(monkeypatch, stage, target, *, persistent):
+    calls = []
+    original_replace = os.replace
+
+    def held(src, dst, *args, **kwargs):
+        if os.fspath(src) == str(stage) and os.fspath(dst) == str(target):
+            calls.append(dst)
+            if persistent or len(calls) == 1:
+                raise PermissionError(errno.EACCES, "held")
+        return original_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(os, "replace", held)
+    return calls
+
+
+@pytest.mark.parametrize("other", ["source", "destination", "dir-fds"])
+def test_wsl_rename_hold_forwards_other_saves(tmp_path, monkeypatch, other):
+    """A save between refusal and retry must land without consuming an attempt."""
+    stage = tmp_path / "stage"
+    target = tmp_path / "cli.json"
+    stage.write_bytes(b"staged")
+    calls = _hold_wsl_rename(monkeypatch, stage, target, persistent=False)
+    with pytest.raises(PermissionError):
+        os.replace(stage, target)  # rename-ok: exercise the injected refusal directly
+
+    if other == "dir-fds":
+        if os.rename not in os.supports_dir_fd:
+            pytest.skip("directory-relative rename unavailable")
+        incoming = tmp_path / "incoming"
+        incoming.mkdir()
+        empty = tmp_path / "empty"
+        empty.mkdir()
+        monkeypatch.chdir(empty)
+        source = incoming / "stage"
+        source.write_bytes(b"other")
+        with ExitStack() as stack:
+            src_fd = os.open(incoming, os.O_RDONLY)
+            stack.callback(os.close, src_fd)
+            dst_fd = os.open(tmp_path, os.O_RDONLY)
+            stack.callback(os.close, dst_fd)
+            os.replace("stage", "cli.json", src_dir_fd=src_fd, dst_dir_fd=dst_fd)
+        destination = target
+    else:
+        source = tmp_path / "other" if other == "source" else stage
+        destination = tmp_path / "other" if other == "destination" else target
+        source.write_bytes(b"other")
+        os.replace(source, destination)  # rename-ok: simulate a foreign writer
+
+    assert calls == [target]
+    assert destination.read_bytes() == b"other"
+    assert not source.exists()
+    stage.write_bytes(b"staged")
+    os.replace(stage, target)  # rename-ok: verify the very next attempt is forwarded
+    assert calls == [target, target]
+    assert target.read_bytes() == b"staged"
+
+
+@pytest.mark.parametrize("persistent", [False, True])
+@pytest.mark.parametrize("budget", [None, 0.0])
+@pytest.mark.parametrize(
+    "filesystem,retries",
+    [
+        ("drvfs disk rw", True),
+        ("9p disk rw,aname=drvfs;path=C:", True),
+        ("ext4 disk rw", False),
+        ("9p share rw", False),
+    ],
+)
+def test_wsl_rename_retries_only_on_windows_mount(
+    tmp_path, monkeypatch, filesystem, retries, budget, persistent
+):
+    import sys
+    from pathlib import Path
+
+    from kiro_crew import sandbox_probe
+
+    if sys.platform != "linux":
+        pytest.skip("Linux mount device numbers")
+    monkeypatch.setattr(sandbox_probe, "is_wsl", lambda: True)
+    device = tmp_path.stat().st_dev
+    row = f"12 1 {os.major(device)}:{os.minor(device)} / /project rw - {filesystem} "
+    original = Path.read_bytes
+    monkeypatch.setattr(
+        Path,
+        "read_bytes",
+        lambda p: row.encode() if str(p) == "/proc/self/mountinfo" else original(p),
+    )
+    stage = tmp_path / "stage"
+    target = tmp_path / "cli.json"
+    stage.write_text("staged", encoding="utf-8")
+    target.write_text("old", encoding="utf-8")
+    calls = _hold_wsl_rename(monkeypatch, stage, target, persistent=persistent)
+    if retries and not persistent:
+        aw.replace_with_retry(stage, target, budget_s=budget)
+        assert target.read_text(encoding="utf-8") == "staged"
+    else:
+        with pytest.raises(PermissionError):
+            aw.replace_with_retry(stage, target, budget_s=budget)
+        assert target.read_text(encoding="utf-8") == "old"
+    expected = 2 if retries else 1
+    if persistent and retries and budget is None:
+        expected = aw._REPLACE_MAX_ATTEMPTS
+    assert len(calls) == expected

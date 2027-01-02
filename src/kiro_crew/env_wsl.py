@@ -16,6 +16,7 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Iterable
+from pathlib import Path
 
 # shortcut: matches WSL's default automount root ``/mnt``; a distro whose
 # ``/etc/wsl.conf`` sets another ``[automount] root`` keeps its drive entries.
@@ -41,3 +42,34 @@ def path_without_windows_drives(path: str | None = None) -> str:
     if path is None:
         path = os.environ.get("PATH", os.defpath)  # as shutil.which does when PATH is unset
     return os.pathsep.join(without_windows_drives(path.split(os.pathsep)))
+
+
+def on_drvfs_parent(path: Path | str) -> bool:
+    """Whether the rename's parent lies on a Windows filesystem mounted by WSL."""
+    from kiro_crew import sandbox_probe
+
+    if not sandbox_probe.is_wsl():
+        return False
+    try:
+        # stat follows parent links, including relative paths, but not the rename leaf.
+        device = Path(path).parent.stat().st_dev
+        number = f"{os.major(device)}:{os.minor(device)}".encode()
+        rows = Path("/proc/self/mountinfo").read_bytes().splitlines()
+    except OSError:
+        return False
+    for row in rows:
+        fields, _, filesystem = row.partition(b" - ")
+        if fields.split()[2:3] != [number]:
+            continue
+        tail = filesystem.split()
+        if len(tail) >= 3 and (
+            tail[0] == b"drvfs"
+            or (
+                tail[0] == b"9p"
+                and any(
+                    option.split(b";", 1)[0] == b"aname=drvfs" for option in tail[2].split(b",")
+                )
+            )
+        ):
+            return True
+    return False

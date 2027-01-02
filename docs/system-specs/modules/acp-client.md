@@ -587,9 +587,15 @@ identity and session state, so it is not used for this overlay. Every in-product
 workspace `cli.json` writer—projection, effort, Tool Search, and the built-in
 review pool—takes the same verified `.kirocrew-cli-settings.lock` sidecar and
 reads the file only after acquiring it. Projection holds that lock from the
-fresh read through alias publication and settings commit, so a concurrent writer
-cannot be replaced by a stale pre-enumeration snapshot. Lock identity changes or
-a two-second acquisition timeout fail closed without writing the settings file.
+fresh read through alias publication and settings commit, so a concurrent
+in-product writer cannot be replaced by a stale pre-enumeration snapshot.
+Overlay publication and restoration stage the replacement and rename it with
+`replace_with_retry_checked`, which re-reads `cli.json` before every attempt and
+leaves the file alone when those bytes differ from the read that built the
+replacement. If a concurrent save exceeds the read limit, publication and
+restoration leave that save intact and fall back to the authored agents.
+Lock identity changes or a two-second acquisition timeout fail closed without
+writing the settings file.
 So does a `.kiro` or `.kiro/settings` link into a kiro home's own settings
 folder (`KIRO_HOME`'s, or `~/.kiro`'s), checked before anything is created,
 because that folder holds the user's own kiro-cli defaults. Every other link,

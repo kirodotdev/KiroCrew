@@ -26,7 +26,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal, TypeVar
 
-from kiro_crew import macos_acl, platform_compat, windows_acl
+from kiro_crew import env_wsl, macos_acl, platform_compat, windows_acl
 from kiro_crew.owner_only_files import (
     OWNER_ONLY_FILE_MODE,
     is_owner_only_target,
@@ -228,7 +228,7 @@ _default_mode: int | None = None
 # raises ``PermissionError`` when ANY other handle is open on either path, and a
 # just-created temp file is exactly what a Search-indexer or AV scanner reaches
 # for, so the rename can fail with WinError 5 / 32 / 33 while nothing is wrong.
-# POSIX imposes no such restriction, so the retry is Windows-only: a
+# Native POSIX filesystems impose no such restriction: a
 # PermissionError there is a genuine permission fault and must surface at once
 # rather than after a second of sleeping.
 #
@@ -489,20 +489,10 @@ def replace_with_retry(src: Path | str, dst: Path | str, *, budget_s: float | No
     payload for reasons unrelated to the caller. Retry a bounded number of times
     so the transient resolves instead of propagating.
 
-    On POSIX this is a plain ``os.replace``: the OS permits replacing an open
-    file, so a ``PermissionError`` means the caller genuinely cannot write there
-    and is re-raised immediately rather than slept over.
-
-    The retry sleeps, so it is gated on there being no running event loop in
-    this thread. A caller reached from the gateway loop gets the plain
-    ``os.replace`` semantics it had before this retry existed: the
-    ``PermissionError`` propagates on the first attempt rather than pausing the
-    single loop for the whole budget (``no-blocking-call-on-event-loop``). This
-    is a property of this function, so it holds no matter how many sync helpers
-    sit between a coroutine and this call. Callers wanting the retry on a
-    loop-driven path offload the write (``asyncio.to_thread`` /
-    ``run_in_executor``), as ``AutoNudgeService`` already does; the worker has no
-    loop of its own, so the retry applies there.
+    WSL also retries EACCES on Windows mounts. Other POSIX filesystems permit
+    replacing an open file, so permission errors there surface immediately.
+    Both retries require a worker thread with no running event loop. Async
+    callers can offload the write with asyncio.to_thread.
 
     The final attempt sits OUTSIDE the retry loop on purpose. With it inside,
     a budget of 0 would skip the body entirely and return having renamed
@@ -522,10 +512,7 @@ def replace_with_retry(src: Path | str, dst: Path | str, *, budget_s: float | No
     touch, so an elapsed-time bound covers it where an attempt count cannot. On
     exhaustion the budget arm logs one WARNING with the path, the destination's
     size, the attempts made and the elapsed time (the count arm stays silent,
-    as before, since its callers' comments already own that trade-off). The
-    POSIX and on-loop re-raises are unchanged: both arms re-raise at once
-    there, so neither waits for a budget on a path where a ``PermissionError``
-    is genuine or the single loop must not sleep.
+    as before, since its callers' comments already own that trade-off). The same filesystem and event-loop checks apply to both arms.
     """
     if budget_s is not None:
         _replace_with_budget(src, dst, budget_s)
@@ -597,6 +584,12 @@ def _clear_read_only_destination(dst: Path | str) -> bool:
     return False
 
 
+def _retryable_rename_error(exc: PermissionError, dst: Path | str) -> bool:
+    return platform_compat.IS_WINDOWS or (
+        exc.errno == errno.EACCES and not on_event_loop() and env_wsl.on_drvfs_parent(dst)
+    )
+
+
 def _retry_sharing_window(
     rename: Callable[[str, str], None],
     src: Path | str,
@@ -614,10 +607,10 @@ def _retry_sharing_window(
         try:
             rename(str(src), str(dst))
             return
-        except PermissionError:
-            if not platform_compat.IS_WINDOWS:
+        except PermissionError as exc:
+            if not _retryable_rename_error(exc, dst):
                 raise
-            if clear_read_only and _clear_read_only_destination(dst):
+            if platform_compat.IS_WINDOWS and clear_read_only and _clear_read_only_destination(dst):
                 continue
             if on_event_loop():
                 logger.debug(
@@ -662,12 +655,12 @@ def _replace_with_budget(
         try:
             move(str(src), str(dst))
             return
-        except PermissionError:
+        except PermissionError as exc:
             attempts += 1
-            if not platform_compat.IS_WINDOWS:
+            if not _retryable_rename_error(exc, dst):
                 raise
             # Once: a cleared attribute that comes back is left to the budget.
-            if not cleared and _clear_read_only_destination(dst):
+            if platform_compat.IS_WINDOWS and not cleared and _clear_read_only_destination(dst):
                 cleared = True
                 continue
             if on_event_loop():

@@ -32,7 +32,13 @@ from kiro_crew.agent_spec_format import (  # noqa: F401
     skill_view_ceiling,
     volatile_env_keys,
 )
-from kiro_crew.atomic_write import atomic_write, on_event_loop  # noqa: F401
+from kiro_crew.atomic_write import (  # noqa: F401
+    atomic_write,
+    discard_replacement,
+    on_event_loop,
+    replace_with_retry_checked,
+    stage_replacement,
+)
 from kiro_crew.config.paths import (  # noqa: F401
     data_home,
     kiro_agents_dir,
@@ -115,6 +121,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _global_native,
         _inheritance_preference,
         _previous_inheritance,
+        _publish_settings,
+        _read_settings_snapshot,
+        _require_settings_snapshot,
+        _reread_settings_bytes,
         _restore_inheritance,
         _settings,
         _settings_read_sleep,
