@@ -361,6 +361,20 @@ PRIORITY_BULK = 2  # corpus loops: backfill, migration, ingestion, consolidation
 # Shutdown outranks everything so close() is not stuck behind a queued sweep.
 _PRIORITY_SENTINEL = -1
 
+
+def _priority_label(priority: int) -> str:
+    """The scheduling class an embed was asked at, as a bounded metric label.
+
+    Read the way the queue reads it (at or below ``PRIORITY_INTERACTIVE``, at or
+    above ``PRIORITY_BULK``, normal between), so no int adds a fourth value.
+    """
+    if priority <= PRIORITY_INTERACTIVE:
+        return "interactive"
+    if priority >= PRIORITY_BULK:
+        return "bulk"
+    return "normal"
+
+
 # Embed roles. A document is embedded as given. A query is prefixed with the
 # instruction below, the asymmetric form Qwen3-Embedding was trained with: on the
 # session recall sets it lifts vector R@1 from 0.556 to 0.722. Only session
