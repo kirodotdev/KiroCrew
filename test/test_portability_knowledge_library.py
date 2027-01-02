@@ -17,7 +17,7 @@ import subprocess
 import sys
 import zipfile
 from collections.abc import Iterator
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path, PurePath
 
 import pytest
@@ -439,6 +439,9 @@ def test_a_database_folder_listing_failure_is_not_silent(
 
     with monkeypatch.context() as mp:
         mp.setattr(os, "scandir", scan)
+        # The export locks the stores before it lists anything, and Python 3.14 lists
+        # them for that through ``os.scandir`` too. The listing under test comes after.
+        mp.setattr(portability_stream, "hold_stores_for_read", lambda _root: nullcontext())
         if missing:
             portability.plan_export(include_sessions=True)
         else:
