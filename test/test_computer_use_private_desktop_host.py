@@ -246,7 +246,16 @@ def test_a_host_off_linux_is_refused(host, fake: FakeHost, monkeypatch) -> None:
 
 def test_a_kernel_without_pidfd_is_refused(host, fake: FakeHost, monkeypatch) -> None:
     monkeypatch.setattr(supervised_tree, "can_stop_a_tree", lambda: False)
+    monkeypatch.setattr(supervised_tree, "pidfd_refused_by_policy", lambda: False)
     assert fake.check().refusal == host.REFUSED_NO_PIDFD
+
+
+def test_a_filtered_pidfd_open_is_refused_for_what_it_is(host, fake: FakeHost, monkeypatch) -> None:
+    monkeypatch.setattr(supervised_tree, "can_stop_a_tree", lambda: False)
+    monkeypatch.setattr(supervised_tree, "pidfd_refused_by_policy", lambda: True)
+    result = fake.check()
+    assert (result.refusal, result.reason) == (host.REFUSED_PIDFD_BLOCKED, host.ERR_PIDFD_BLOCKED)
+    assert result.permanent
 
 
 @pytest.mark.skipif(
