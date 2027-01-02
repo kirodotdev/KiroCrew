@@ -24750,6 +24750,24 @@
     "type_reply": "Escrever resposta",
     "typed_placeholder": "Sua resposta…",
     "viewing": "Vendo",
-    "your_reply": "Sua resposta"
+    "your_reply": "Sua resposta",
+    "command_allow_title": "Permitir este comando?",
+    "command_allowed": "Permitido",
+    "command_hidden": "Comando, segredos ocultos",
+    "command_lines": "{{n}} linhas",
+    "command_locked": "Comando exato",
+    "command_more": "Mais {{n}} em espera",
+    "command_more_below": "Continua abaixo",
+    "command_open_chat": "Abrir chat",
+    "command_reading": "Lendo esta solicitação",
+    "command_rejected": "Rejeitado",
+    "command_said": "{{name}} diz: <words/>",
+    "command_trusted": "Confiável",
+    "tool_allow_title": "Permitir esta chamada de ferramenta?",
+    "tool_locked": "Solicitação exata",
+    "tool_request": "Solicitação",
+    "command_asks": "{{name}} quer executar",
+    "tool_asks": "{{name}} quer fazer",
+    "tool_hidden": "Solicitação, segredos ocultos"
   }
 }

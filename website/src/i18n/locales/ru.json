@@ -25296,6 +25296,24 @@
     "type_reply": "Написать ответ",
     "typed_placeholder": "Твой ответ…",
     "viewing": "Ты смотришь",
-    "your_reply": "Твой ответ"
+    "your_reply": "Твой ответ",
+    "command_allow_title": "Разрешить эту команду?",
+    "command_allowed": "Разрешено",
+    "command_hidden": "Команда, секреты скрыты",
+    "command_lines": "Строк: {{n}}",
+    "command_locked": "Точная команда",
+    "command_more": "Ещё ожидает: {{n}}",
+    "command_more_below": "Ниже есть ещё",
+    "command_open_chat": "Открыть чат",
+    "command_reading": "Запрос читается",
+    "command_rejected": "Отклонено",
+    "command_said": "{{name}} говорит: <words/>",
+    "command_trusted": "Доверенное",
+    "tool_allow_title": "Разрешить этот вызов инструмента?",
+    "tool_locked": "Точный запрос",
+    "tool_request": "Запрос",
+    "command_asks": "{{name}} хочет выполнить",
+    "tool_asks": "{{name}} хочет сделать",
+    "tool_hidden": "Запрос, секреты скрыты"
   }
 }

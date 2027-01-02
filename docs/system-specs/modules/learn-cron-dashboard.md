@@ -7485,7 +7485,23 @@ an empty held list, so held cards never pass for fresh ones. The refusal lines e
 composer draft may be open above. A tray that fails to render says so in its place. With the
 preview off nothing is read and nothing is drawn.
 
-**Leaving the list.** A card leaves when it is answered on the card, when its Bot
+**Command cards.** The tray also shows a tool call that waits for the owner's yes
+(`useCommandCards.ts`, `CommandCardBody.tsx`). Such a card is no stored decision card: it is a
+second view of the approval on the chat's row (`pending_approval_info`), one card for a chat, with
+the chat card's own choices and answer path. One rule says when it stands (`stands`): while the
+row lists the request. The card says "exact request" only for an input known to be whole (`input_whole`, given while
+nothing in it was hidden or left out, and shown unchanged), else "request"; a start of a sub-agent or a workflow that the gateway itself asks about always says "request". A press on the card keeps it until its answer is back, and a request the
+gateway said is over does not come back with an older list. What the card can no longer say, a "Remember this"
+that was not saved or an answer that was not taken while the card was closed or behind another one, stands in the tray's own notice
+until it is dismissed. `GET /api/command-cards/{slot}/face` (the owner's
+dashboard, as the list; `404 decision_cards_preview_off` with the preview off) gives the Bot's page colours and, by
+`?picture=<id>`, the picture. A Bot gives that picture with `command_picture`, listed beside the
+tools above only where a call of it needs no approval (`docs/architecture/mcp.md`), which posts to
+`POST /api/agent-decision/command-picture` (strict, as the Bot's other tools): it is held in memory, and drawn only on a
+request for that exact command in that turn (`dashboard/command_pictures.py`), the one that runs as the request comes
+in. When that turn ends or is stopped before the picture is checked, it is refused (`409 turn_over`) and replaces nothing.
+
+**Leaving the list.** A decision card leaves when it is answered on the card, when its Bot
 withdraws it, or after seven days. A message the person types into the thread leaves
 every card open: the Bot reads that message and withdraws a card the message settles.
 A card answered on the card leaves the list as soon as it

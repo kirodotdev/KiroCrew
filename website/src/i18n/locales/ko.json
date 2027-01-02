@@ -23658,6 +23658,24 @@
     "type_reply": "답장 입력",
     "typed_placeholder": "내 답장…",
     "viewing": "보는 중",
-    "your_reply": "내 답장"
+    "your_reply": "내 답장",
+    "command_allow_title": "이 명령을 허용할까요?",
+    "command_allowed": "허용됨",
+    "command_hidden": "명령, 비밀 정보 숨김",
+    "command_lines": "{{n}}줄",
+    "command_locked": "명령 원문",
+    "command_more": "{{n}}개 더 대기 중",
+    "command_more_below": "아래에 더 있음",
+    "command_open_chat": "채팅 열기",
+    "command_reading": "요청을 읽는 중",
+    "command_rejected": "거부됨",
+    "command_said": "{{name}}의 말: <words/>",
+    "command_trusted": "신뢰됨",
+    "tool_allow_title": "이 도구 호출을 허용할까요?",
+    "tool_locked": "요청 원문",
+    "tool_request": "요청",
+    "command_asks": "{{name}}이(가) 실행하려 합니다",
+    "tool_asks": "{{name}}이(가) 하려는 작업",
+    "tool_hidden": "요청, 비밀 정보 숨김"
   }
 }

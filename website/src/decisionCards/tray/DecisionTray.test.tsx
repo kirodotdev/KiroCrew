@@ -454,6 +454,20 @@ describe('DecisionTray', () => {
     expect(document.activeElement).toBe(within(article).getByRole('radio', { name: 'Delete' }))
   })
 
+  it('leaves Escape to a menu open over the card', async () => {
+    flags.add(PREVIEW_DECISION_CARDS)
+    listing([card()])
+    mount()
+    await openCard()
+    const menu = document.body.appendChild(document.createElement('div'))
+    menu.setAttribute('role', 'menu')
+    // fireEvent returns false for a press the tray took.
+    expect(fireEvent.keyDown(menu, { key: 'Escape' })).toBe(true)
+    expect(screen.getByRole('radiogroup', { name: 'Which page?' })).toBeInTheDocument()
+    menu.remove()
+    expect(fireEvent.keyDown(document, { key: 'Escape' })).toBe(false)
+  })
+
   it('Escape closes the card while its title holds focus', async () => {
     flags.add(PREVIEW_DECISION_CARDS)
     listing([card({ answers: unpicked })])
@@ -641,6 +655,18 @@ describe('DecisionTray', () => {
     await waitFor(() => expect(get.mock.calls.length).toBeGreaterThan(1))
     expect(screen.queryByRole('alert')).toBeNull()
     expect(labels()).toEqual(['Second card'])
+  })
+
+  it.each(['command_refused', 'command_over'])('says an answer a Bot called %s was sent, as any other', async id => {
+    flags.add(PREVIEW_DECISION_CARDS)
+    listing([card({ answers: [{ id, label: 'Go', send: 'Go' }] }), second()])
+    mount()
+    fireEvent.click(within(await openCard()).getByRole('button', { name: 'Go' }))
+    const face = await screen.findByTestId('decision-done-face')
+    expect(face).toHaveTextContent('Sent to ada')
+    expect(within(face).getByTestId('decision-done-tick')).toBeInTheDocument()
+    expect(screen.getByTestId('decision-tray-said')).toHaveTextContent('Sent to ada')
+    await waitFor(() => expect(sentId()).toBe(id))
   })
 
   it('is on its way in the press\'s own frame, and the count with it, whatever the gateway does', async () => {

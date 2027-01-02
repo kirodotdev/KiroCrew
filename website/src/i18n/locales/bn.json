@@ -24204,6 +24204,24 @@
     "type_reply": "উত্তর লেখো",
     "typed_placeholder": "তোমার উত্তর…",
     "viewing": "এখন দেখছ",
-    "your_reply": "তোমার উত্তর"
+    "your_reply": "তোমার উত্তর",
+    "command_allow_title": "এই কমান্ডটি চালাতে দেবে?",
+    "command_allowed": "অনুমতি দেওয়া হয়েছে",
+    "command_hidden": "কমান্ড, গোপন তথ্য লুকানো",
+    "command_lines": "{{n}}টি লাইন",
+    "command_locked": "হুবহু কমান্ড",
+    "command_more": "আরও {{n}}টি অপেক্ষায়",
+    "command_more_below": "নিচে আরও আছে",
+    "command_open_chat": "চ্যাট খোলো",
+    "command_reading": "অনুরোধটি পড়া হচ্ছে",
+    "command_rejected": "প্রত্যাখ্যাত",
+    "command_said": "{{name}} বলছে: <words/>",
+    "command_trusted": "বিশ্বস্ত",
+    "tool_allow_title": "এই টুল কলের অনুমতি দেবে?",
+    "tool_locked": "হুবহু অনুরোধ",
+    "tool_request": "অনুরোধ",
+    "command_asks": "{{name}} এটি চালাতে চায়",
+    "tool_asks": "{{name}} এটি করতে চায়",
+    "tool_hidden": "অনুরোধ, গোপন তথ্য লুকানো"
   }
 }

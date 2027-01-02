@@ -153,6 +153,11 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/agent-decision/{card_id}/withdraw"): RouteAccess(
         "decision_cards.withdraw", UNSTABLE
     ),
+    # The tray's command cards: a Bot's picture for its own command, and the owner's read of it.
+    ("POST", "/api/agent-decision/command-picture"): RouteAccess(
+        "decision_cards.command_picture", UNSTABLE
+    ),
+    ("GET", "/api/command-cards/{slot}/face"): RouteAccess("decision_cards.face.read", UNSTABLE),
     ("POST", "/api/agent-decision/list"): RouteAccess("decision_cards.list_own", UNSTABLE),
     # A pod's own gateway process on this gateway's unix socket, while the
     # pod_host_sign_in preview is on (handlers/pod_host_sign_in.py).

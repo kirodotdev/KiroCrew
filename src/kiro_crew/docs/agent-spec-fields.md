@@ -1726,7 +1726,11 @@ take back and list the Bot's own decision cards, listed only while the
 `decision_cards` Feature Preview is on: a card asks the person nothing by itself and
 spends nothing, and its answer arrives later as a message in the Bot's chat). An existing spec gains
 the ref and those grants once
-(`mate_platform_granted.json`). Every tool acts on the calling Bot alone
+(`mate_platform_granted.json`). A spec that took them before `command_picture`
+shipped gains that one grant once, only where `decision_card` is still granted
+(`command_picture_granted.json`); the tool stores one picture beside a waiting
+command, runs nothing and answers nothing. Without the grant, and on a harness that
+does not read `allowedTools`, the tool is not listed and the card has no picture. Every tool acts on the calling Bot alone
 and refuses outside its own dashboard turn. A Bot created on a template
 that lacks the server still has it: its conductor and its worker are built by
 the gateway with it, so nothing is written into the Bot's own file
@@ -1827,6 +1831,7 @@ fence requirement, the JSON-twin precedence, and which backends run the form.
 | the default spec's locked write | `src/kiro_crew/agent_materialization/default_spec_commit.py` |
 | derived specs — lite, guest, knowledge, research; the conductors; the worker | `src/kiro_crew/agent_materialization/service_agents.py`, `conductor_agents.py`, `worker_agent.py`; their prompts and grant tuples live in `src/kiro_crew/agent_parts/spec_prompts.py` and `spec_grants.py` (the knowledge and research prompts stay in `src/kiro_crew/agent.py`), and the heartbeat installer in `src/kiro_crew/agent_parts/spec_rebuild.py` |
 | the one-time guide grant, and the one-time ref for a newly supplied edition server, on an existing default spec | `src/kiro_crew/agent_materialization/guide_platform.py` |
+| the one-time `command_picture` grant on an existing default spec | `src/kiro_crew/command_picture_grant.py` |
 | the first Bot, created once | `src/kiro_crew/agent_materialization/first_crewmate.py` |
 | the fork refresh | `src/kiro_crew/agent_materialization/fork_refresh.py` |
 | writing a spec file: the atomic write, the spec lock, the agents directory and the specs it must hold | `src/kiro_crew/agent_parts/spec_files.py` |

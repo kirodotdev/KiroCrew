@@ -470,6 +470,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_batch_rejected_cause": ("value", "''"),
     "_background_waits": ("value", "0"),
     "_billed_usage": ("value", "None"),
+    "_command_pictures": ("value", "{}"),
     "_max_credits": ("value", "None"),
     "_credit_stopped": ("value", "False"),
     "_request_credits": ("value", "0.0"),

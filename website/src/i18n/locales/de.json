@@ -24204,6 +24204,24 @@
     "type_reply": "Antwort schreiben",
     "typed_placeholder": "Deine Antwort …",
     "viewing": "Angezeigt wird",
-    "your_reply": "Deine Antwort"
+    "your_reply": "Deine Antwort",
+    "command_allow_title": "Diesen Befehl erlauben?",
+    "command_allowed": "Erlaubt",
+    "command_hidden": "Befehl, Geheimnisse verborgen",
+    "command_lines": "{{n}} Zeilen",
+    "command_locked": "Genauer Befehl",
+    "command_more": "{{n}} weitere warten",
+    "command_more_below": "Unten geht es weiter",
+    "command_open_chat": "Chat öffnen",
+    "command_reading": "Anfrage wird gelesen",
+    "command_rejected": "Abgelehnt",
+    "command_said": "{{name}} sagt: <words/>",
+    "command_trusted": "Vertraut",
+    "tool_allow_title": "Diesen Tool-Aufruf erlauben?",
+    "tool_locked": "Genaue Anfrage",
+    "tool_request": "Anfrage",
+    "command_asks": "{{name}} möchte ausführen",
+    "tool_asks": "{{name}} möchte Folgendes tun",
+    "tool_hidden": "Anfrage, Geheimnisse verborgen"
   }
 }
