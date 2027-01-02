@@ -1200,7 +1200,10 @@ async def api_workflow_engine(request: web.Request) -> web.Response:
     ``kas`` reports only when the surfaces should actually render; the raw
     ``backend``, the ``kas_workflows`` switch value and ``kas_backend`` (whether
     the backend COULD serve KAS workflows) ride along so the settings UI can
-    explain whether the switch has any effect on this backend.
+    explain whether the switch has any effect on this backend. ``kas_held_runs``
+    says a run started before the switch went off has not ended, so the chat page
+    keeps reading the runs and offering Stop, which those routes still serve
+    (``handlers.kas_workflows._refusal``).
     """
     from kiro_crew.config import KiroCrewConfig
     from kiro_crew.kas_workflows.engine import (
@@ -1208,6 +1211,7 @@ async def api_workflow_engine(request: web.Request) -> web.Response:
         ENGINE_KAS,
         backend_brings_kas_workflows,
         kas_workflows_enabled,
+        unfinished_run_held_while_off,
     )
 
     config = await asyncio.to_thread(KiroCrewConfig.load)
@@ -1224,6 +1228,8 @@ async def api_workflow_engine(request: web.Request) -> web.Response:
             # The single opt-in's stored value (``agent.kas_workflows``): the
             # settings toggle reflects this even off a Kiro Agent backend.
             "kas_workflows": bool(getattr(config.agent, "kas_workflows", False)),
+            # The switch is off and a run has not ended: view and Stop only.
+            "kas_held_runs": unfinished_run_held_while_off(config),
         }
     )
 

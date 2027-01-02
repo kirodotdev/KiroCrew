@@ -45,7 +45,8 @@ from kiro_crew.dashboard.handlers.usage import (
     rank_spend,
     spend_key_for_slot,
 )
-from kiro_crew.usage_rows import slot_rows
+from kiro_crew.usage_row_tail import tail_slot_rows
+from kiro_crew.usage_rows import TimedRow
 
 #: A dashboard chat key names the second it was opened: ``chat-<seq>-<epoch>``.
 _CHAT_KEY_EPOCH_RE = re.compile(r"^chat-\d+-(\d{9,11})$")
@@ -62,6 +63,18 @@ _MAX_SLOT_CHARS = 256
 #: The four token counts summed per turn, as the Usage page's token chart sums them.
 _TOKEN_FIELDS = ("input", "output", "cache_create", "cache_read")
 
+#: Every field of a row :func:`chat_spend` reads, itself or through the Spend tab's helpers.
+_ROW_FIELDS = (
+    "slot",
+    "surface",
+    "model",
+    "provider",
+    "agent",
+    "credits",
+    "cost",
+    *_TOKEN_FIELDS,
+)
+
 
 def _start_epoch(slot: str) -> float | None:
     """The second a dashboard chat was opened, read off its key, or ``None``."""
@@ -69,34 +82,36 @@ def _start_epoch(slot: str) -> float | None:
     return float(match.group(1)) if match else None
 
 
+def _linked_key(linked: str) -> str:
+    """*linked* as a session key: a bare chat name resolved, a namespaced key as it is."""
+    from kiro_crew.dashboard.chat_utils import slot_transcript_key
+
+    return slot_transcript_key(linked) if linked and ":" not in linked else linked
+
+
+def _cron_run_prefix(linked: str) -> str:
+    """What the keys of a linked cron job's runs start with, or ``""`` for another link."""
+    return linked + ":" if linked.startswith("cron:") and linked.count(":") == 1 else ""
+
+
 def _row_keys(slot: str, linked: str, *, transcript: str = "") -> Callable[[dict[str, Any]], bool]:
     """Match the conversation's persisted transcript, with slot keys for older rows.
 
     *transcript* is the live slot's ``slot_history_key``. Only when it is absent does
-    name-only resolution use ``slot_transcript_key``; a linked named chat needs that
-    normalization too, while a key already carrying a namespace is kept as is.
-    Cron runs shown in their own tab belong only to that conversation.
+    name-only resolution use ``slot_transcript_key``. *linked* is a session key
+    (:func:`_linked_key`).
+    A linked job's runs are all matched here; :func:`_without_own_tab_runs` takes out the
+    ones shown in their own tab, which can change between two reads of the same row.
     """
     from kiro_crew.dashboard.chat_utils import slot_transcript_key
 
-    if linked and ":" not in linked:
-        linked = slot_transcript_key(linked)
     transcripts = {transcript or slot_transcript_key(slot), linked} - {""}
-    cron_prefix = linked + ":" if linked.startswith("cron:") and linked.count(":") == 1 else ""
-    # One ownership read per run, not per row: a run writes one row per turn.
-    run_has_tab: dict[str, bool] = {}
+    cron_prefix = _cron_run_prefix(linked)
 
     def keep(obj: dict[str, Any]) -> bool:
         key = str(obj.get("slot") or "")
         if cron_prefix and key.startswith(cron_prefix):
-            if key not in run_has_tab:
-                try:
-                    run_has_tab[key] = cron_run_has_tab(key)
-                except OSError:
-                    # An unreadable marker must not end the shard walk; the run
-                    # stays with the job, as a run with no marker does.
-                    run_has_tab[key] = False
-            return not run_has_tab[key]
+            return True
         # A row that names its transcript is judged by it alone: a tab name can be
         # reused by a later, unrelated chat, a transcript cannot.
         transcript = obj.get("transcript")
@@ -107,6 +122,28 @@ def _row_keys(slot: str, linked: str, *, transcript: str = "") -> Callable[[dict
         return bool(linked and key and spend_key_for_slot(key) == linked)
 
     return keep
+
+
+def _without_own_tab_runs(rows: list[TimedRow], linked: str) -> list[TimedRow]:
+    """*rows* less the linked cron job's runs that have a tab, so a conversation, of their own."""
+    cron_prefix = _cron_run_prefix(linked)
+    if not cron_prefix:
+        return rows
+    # One ownership read per run, not per row: a run writes one row per turn.
+    run_has_tab: dict[str, bool] = {}
+
+    def own_tab(key: str) -> bool:
+        if not key.startswith(cron_prefix):
+            return False
+        if key not in run_has_tab:
+            try:
+                run_has_tab[key] = cron_run_has_tab(key)
+            except OSError:
+                # The run stays with the job, as a run with no marker does.
+                run_has_tab[key] = False
+        return run_has_tab[key]
+
+    return [row for row in rows if not own_tab(str(row[1].get("slot") or ""))]
 
 
 def _amount(obj: dict[str, Any], key: str) -> float | None:
@@ -158,8 +195,17 @@ def chat_spend(
     # One day before the key's second, so a host whose clock moved since does not
     # drop the first shard.
     days = (now - start) / 86400 + 1 if start is not None and start < now else _NO_START_DAYS
-    rows = slot_rows(
-        _row_keys(slot, linked, transcript=transcript), days, list_shards=_shards_in_window, now=now
+    linked = _linked_key(linked)
+    rows = _without_own_tab_runs(
+        tail_slot_rows(
+            (slot, linked, transcript),
+            _row_keys(slot, linked, transcript=transcript),
+            _ROW_FIELDS,
+            days,
+            list_shards=_shards_in_window,
+            now=now,
+        ),
+        linked,
     )
     saw_credits = any(_billed(obj, "credits") for _ts, obj in rows)
     saw_cost = any(_billed(obj, "cost") for _ts, obj in rows)

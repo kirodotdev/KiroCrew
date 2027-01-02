@@ -1373,6 +1373,7 @@ class SlotQueueRepository:
                 CARRIED_USER_SEGMENT_META_KEY,
                 DECISION_CARD_ID_META_KEY,
                 GATEWAY_PROMPT_INJECT_KINDS,
+                KAS_MARKER_META_KEY,
                 MENTION_TYPED_WORDS_META_KEY,
                 RESOURCE_WAKE_KIND,
                 TEXT_INJECTED_META_KEY,
@@ -1412,7 +1413,8 @@ class SlotQueueRepository:
             prune_quote_meta(item.get("meta"), item["content"])
             # Replacement words belong to the editor, not the automation that
             # queued them, nor the peer session whose ``session_send`` did (its
-            # ``relay`` would draw the editor's words as that session's message).
+            # ``relay`` would draw the editor's words as that session's message),
+            # nor the workflow router (its mark would draw them as its notice).
             # Keep actor and authority provenance unchanged; False is a sound-only
             # override that can add a chime but cannot silence one.
             meta = item.get("meta")
@@ -1422,6 +1424,7 @@ class SlotQueueRepository:
             if isinstance(meta, dict):
                 meta.pop(AUTOMATION_STEER_META, None)
                 meta.pop("relay", None)
+                meta.pop(KAS_MARKER_META_KEY, None)
                 if directive_user_origin:
                     meta[SOUND_AUTOMATION_META_KEY] = False
                 # The label summarized the old text; an edited row shows its own.

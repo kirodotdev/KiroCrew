@@ -33,6 +33,11 @@ function enString(path: string): string {
  * cannot creep back.
  */
 const FEATURE_NAME_KEYS = [
+  'apps.workflows.kas.empty_hint',
+  'components.slashCommandMenu.desc_workflow_run',
+  'components.slashCommandMenu.desc_workflow_resume',
+  'components.slashCommandMenu.desc_workflow_status',
+  'components.slashCommandMenu.desc_workflow_cancel',
   'pages.developer.featurePreviewsTab.kas_workflows',
 ] as const
 
@@ -50,6 +55,12 @@ describe('KAS workflows — one feature name "Kiro Workflows"', () => {
   it('names the feature "Kiro Workflow(s)" in those strings', () => {
     const missing = FEATURE_NAME_KEYS.filter(k => !/Kiro Workflow/.test(enString(k)))
     expect(missing).toEqual([])
+  })
+
+  it('tells /workflow-run from /workflow: it names the engine, and never says "recipe"', () => {
+    const run = enString('components.slashCommandMenu.desc_workflow_run')
+    expect(run).toMatch(/Kiro Agent/)
+    expect(run).not.toMatch(/recipe/i)
   })
 
   it('names the feature alone in the switch label, and the engine in what it waits for', () => {

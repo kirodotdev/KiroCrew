@@ -663,6 +663,28 @@ describe('slotIsRemoteBound', () => {
   })
 })
 
+describe('selectTurnInterrupted after a workflow turn with no reply', () => {
+  // Mirrors `is_workflow_no_reply_row` in `state_parts/transcript_rows.py`.
+  const noReply = msg('notice', 'Kiro Agent did not reply to the workflow in this chat.', { kind: 'empty_turn_notice', notice: 'workflow_no_reply' })
+
+  it('reads the row as the end of that turn', () => {
+    expect(selectTurnInterrupted(state({ messages: [msg('user', 'Observe workflow'), noReply] }))).toBe(false)
+  })
+
+  it.each([
+    ['a later unanswered message', [msg('user', 'again')], true],
+    ['a later sub-agent completion', [msg('subagent', '[sub-agent completion]')], true],
+    ['an error after it', [msg('error', 'Connection lost')], true],
+    ['a later answered message', [msg('user', 'again'), msg('assistant', 'ok')], false],
+  ])('%s decides for itself', (_name, later, want) => {
+    expect(selectTurnInterrupted(state({ messages: [msg('user', 'Observe workflow'), noReply, ...later] }))).toBe(want)
+  })
+
+  it('another notice does not end a turn', () => {
+    expect(selectTurnInterrupted(state({ messages: [msg('user'), msg('notice', 'Throttling cleared', { notice: 'throttle_cleared' })] }))).toBe(true)
+  })
+})
+
 describe('selectTurnInterrupted on a model the backend refused', () => {
   // The terminal card a spent ladder leaves on a capacity/rollout refusal
   // settles the turn: Resume would send it to the same refused model. Mirrors

@@ -60,3 +60,27 @@ def kas_workflows_enabled(config: Any) -> bool:
     return backend_brings_kas_workflows(
         getattr(agent, "acp_backend", "")
     ) and not local_enable_locked("feature_previews")
+
+
+def unfinished_run_held_while_off(config: Any) -> bool:
+    """Whether the opt-in is off while the router still holds a run that has not ended.
+
+    A run keeps going when the operator turns ``agent.kas_workflows`` off, and on
+    a Kiro Agent backend its reads and its Stop stay served
+    (``dashboard.handlers.kas_workflows._refusal``). This tells the dashboard to
+    keep asking for it, so a gateway nobody ran a workflow on gets no such
+    request. Builds no router: one nothing built holds no run.
+    """
+    agent = getattr(config, "agent", None)
+    if kas_workflows_enabled(config) or not backend_brings_kas_workflows(
+        getattr(agent, "acp_backend", "")
+    ):
+        return False
+    from kiro_crew.agent_sdk.kas_workflows_driver import existing_router
+
+    router = existing_router()
+    if router is None:
+        return False
+    from kiro_crew.kas_workflows.wire import TERMINAL_RUN_STATUSES
+
+    return any(row.get("status") not in TERMINAL_RUN_STATUSES for row in router.rows())

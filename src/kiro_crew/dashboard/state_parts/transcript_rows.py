@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew.dashboard.gateway_notice import (
     GATEWAY_NOTICE_DECISION_CARD_SAVE_FAILED,
     GATEWAY_NOTICE_META_KEY,
+    GATEWAY_NOTICE_WORKFLOW_NO_REPLY,
 )
 from kiro_crew.dashboard.system_notices import (
     is_gateway_subagent_card,
@@ -394,6 +395,21 @@ def is_model_unavailable_row(m: dict) -> bool:
     return isinstance(meta, dict) and meta.get("kind") == _MODEL_UNAVAILABLE_KIND
 
 
+def is_workflow_no_reply_row(m: dict) -> bool:
+    """True when *m* says Kiro Agent sent no reply to a workflow in this chat.
+
+    The row a workflow's own turn ends on when it read nothing
+    (``GATEWAY_NOTICE_WORKFLOW_NO_REPLY``). That turn sent no prompt, so it is
+    complete and there is nothing to resume.
+    """
+    meta = m.get("meta")
+    return (
+        m.get("role") == "notice"
+        and isinstance(meta, dict)
+        and meta.get(GATEWAY_NOTICE_META_KEY) == GATEWAY_NOTICE_WORKFLOW_NO_REPLY
+    )
+
+
 def is_turn_interrupted(messages: list[dict]) -> bool:
     """True when the transcript shows a turn that ended without a reply.
 
@@ -422,7 +438,9 @@ def is_turn_interrupted(messages: list[dict]) -> bool:
     A third shape settles the turn the same way: the terminal card a spent ladder
     leaves when the backend refused the selected model for capacity or a rollout
     (:func:`is_model_unavailable_row`). Resume would send the same turn to the
-    same refused model, so the card offers the model picker instead.
+    same refused model, so the card offers the model picker instead. So does the
+    row a workflow's turn ends on when Kiro Agent sent no reply to it
+    (:func:`is_workflow_no_reply_row`): that turn asked for nothing.
 
     A sub-agent card under the assistant role is looked through. After a restart
     the cards of the runs it cut land below the parent turn's interruption row, and
@@ -505,6 +523,8 @@ def is_turn_interrupted(messages: list[dict]) -> bool:
             ):
                 saw_compaction_result = True
             continue
+        if is_workflow_no_reply_row(m) and not saw_later_opener:
+            return saw_trailing_error
         if is_gateway_subagent_card(m):
             continue
         if role == "inject" and m.get("content") and _is_turn_inject(meta):

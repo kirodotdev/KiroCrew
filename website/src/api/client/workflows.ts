@@ -71,6 +71,9 @@ export interface WorkflowEngineInfo {
   kas_backend?: boolean
   /** `agent.kas_workflows`: the single opt-in into Kiro Agent's native workflows. */
   kas_workflows?: boolean
+  /** The opt-in is off and a run started before it went off has not ended: the
+   *  gateway still serves the runs' reads and Stop. */
+  kas_held_runs?: boolean
 }
 
 /** One plan node, as KAS describes it before a run (`NodeDescriptor.to_payload`). */
