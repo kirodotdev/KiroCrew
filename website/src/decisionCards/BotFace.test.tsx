@@ -1,6 +1,6 @@
 /** A Bot has one face: whatever a decision card draws for it is what the Bots page draws. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
@@ -28,6 +28,7 @@ import { agentPath } from '../api/agentPath'
 import { POSE_IDS } from '../lib/avatarPoses'
 import { memberProjectionStore } from '../state/memberProjectionStore'
 import { store } from '../store'
+import { useBots } from './BotFace'
 import DecisionTray from './tray/DecisionTray'
 import { DecisionBarSlot } from './tray/barSlot'
 
@@ -69,6 +70,14 @@ async function mount(avatar: unknown, roster: () => Promise<unknown>) {
 describe('the face of a Bot on its decision cards', () => {
   beforeEach(() => { get.mockReset(); localStorage.clear(); memberProjectionStore.clear() })
   afterEach(() => { localStorage.clear(); memberProjectionStore.clear() })
+
+  it('calls an ordinary chat by its title, also when that is a Bot\'s slug', async () => {
+    members.mockImplementation(async () => ({ members: [bot()] }))
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } }), cards = [{ owner_name: SLUG, owner_kind: 'bot', slot: `member-${SLUG}` }, { owner_name: SLUG, owner_kind: 'chat', slot: 'chat-1' }]
+    const { result } = renderHook(() => useBots(cards), { wrapper: ({ children }) => <Provider store={store}><QueryClientProvider client={qc}>{children}</QueryClientProvider></Provider> })
+    await waitFor(() => expect(result.current(cards[0]).name).toBe(SHOWN))
+    expect(result.current(cards[1])).toEqual({ seed: SLUG, name: SLUG })
+  })
 
   const traits = seededTraits('someone-else')
   it.each([

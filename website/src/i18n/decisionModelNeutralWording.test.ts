@@ -18,7 +18,6 @@ const PROVIDER_ENTRY_KEYS = new Set([
   `${TAB}decisions_api_key_label`,
   `${TAB}decisions_custom_loopback_no_key`,
   `${TAB}decisions_provider_jev`,
-  `${TAB}decisions_provider_measured`,
   `${TAB}decisions_provider_quality`,
 ])
 

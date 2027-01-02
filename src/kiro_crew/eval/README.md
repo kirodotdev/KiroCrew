@@ -101,6 +101,23 @@ can be gated on a saved run of all of them. So is a scenario this run ran that t
 baseline holds but did not evaluate (its row's `not_evaluated`):
 `Not compared: alpha (not evaluated in the baseline)`.
 
+`--paired` (with `--baseline`) adds one section after those lines. It pairs the scenarios both
+runs scored and prints the mean pass-rate difference (`runs_passed / runs`, this run minus the
+baseline), a percentile-bootstrap interval of it (fixed seed; the same under any scenario
+names), an exact two-sided sign-test p (ties dropped; `no pair differs` when all are tied) and
+a verdict: `improved` or `regressed` only when the interval lies above or below 0, p is below
+0.05 and most of the scenarios that differ moved that way, else `inconclusive`. The interval
+aims at 95% and is too narrow below about 20 scenarios (with 6, an unchanged difference fell
+outside it in up to 12.5% of simulated comparisons), so the verdict never rests on it alone.
+Both runs need the same `--repeat`, 2 or more. The verdict reads the unrounded figures, so a
+bound printed as 0.00 can lie above 0. Each name counts as an independent scenario, a copy of
+another scenario included. The section cannot tell whether both runs used the same model,
+scenario text or settings, and never changes the exit code, the JSON summary or the JUnit file.
+Fewer than 6 scenarios scored in both runs, a name one run scored twice, a paired row without
+usable `runs` and `runs_passed`, a paired scenario with a different `runs` on each side, or no
+`--baseline` gives one `--paired ignored` warning that says which, and no section; an unusable
+baseline gives only its own warning.
+
 `--junit PATH` writes one test case per scenario, with a failure for each failed
 scenario and a `<skipped>` for each one that checked nothing; a regression's failure
 carries its `score fell from ... to ...` (or `not evaluated; ...`) line, and any
@@ -401,3 +418,5 @@ kirocrew eval            CLI entry point — scenario selection, output
 ```
 
 Key design: each session creates a **new provider instance**, simulating a user closing and reopening Kiro Crew. Cross-session context must come from persisted memory, not conversation history.
+
+Between two sessions the runner consolidates the finished one. A later session's lessons block is read from the store that consolidation wrote, and its context reads that store's preference records (`pref.*`), each within the budget a session's context gives it, unless the scenario seeds `seed.lessons`: a session's lessons come from one place, so such a scenario reads its seeded lessons file in every later session and not that store.

@@ -1,5 +1,6 @@
 ---
 title: Conductor context cap -- the gateway trims a goal conductor's KAS chat to 150K tokens at a turn start
+summary: "Phase 1 shipped in [#22718](https://github.com/kirodotdev/KiroCrew/pull/22718) with its landing fix [#27024](https://github.com/kirodotdev/KiroCrew/pull/27024), and the owner's cold-only amendment (Rule B is the only trim; a warm cache is never trimmed) in [#29388](https://github.com/kirodotdev/KiroCrew/pull/29388). Re-audited 2026-11-20 against `0c5d8bd5f3`."
 status: implemented
 author: iamwhatever, with kirocrew-worker
 created: 2026-10-19
@@ -310,7 +311,7 @@ checks again.
 | a `reset_conversation` is already queued on the slot | it lands at this turn's end and drops more |
 | a question card or tool approval is pending in the slot (`_slot_has_pending_interaction`) | the answer would reach a chat that no longer holds the question |
 | sub-agents are attached: running, queued or delivering a result (`subagents_attached_async`) | the teardown releases the runtime they run on |
-| a Bot's live session runs a background job, holds a job's unread wake, or awaits one (a job ended under `WAKE_GRACE_SECS`, 30 s, ago and no wake started since) (`jobs_held`) | the job ends with its session, and its wake would be read by nobody |
+| the live session runs a background job, or has a job's result still to tell (`background_tasks.jobs_keep_session`) | the job ends with its session, and the turn that tells its result would be read by nobody. A job has a time limit, so the trim waits for a while only, unless each result's turn starts the next job |
 | another turn holds the session, such as a channel turn on a linked session | `discard_conversation(..., skip_if_busy=True)` refuses under the same lock that pops the session, so a probe and a teardown cannot be split by a turn that starts in between |
 | neither rule holds, or the damping guard holds | nothing to trim |
 

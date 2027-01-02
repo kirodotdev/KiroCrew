@@ -47,20 +47,26 @@ def _current_slot_saver() -> SlotSaver:
 
 def persistent_tabs(owner: Any) -> list[tuple[str, Any]]:
     """The open tabs a restart brings back, as ``(slot key, slot)``. Any thread."""
+    from kiro_crew.dashboard.crew_api_app_chats import door_grant
+
+    slots = list(owner._slots.items())
+    # After the copy: one that is made meanwhile is on record before its slot is there.
     ready = unlisted_ready_workers(owner)
     return [
         (name, slot)
-        for name, slot in list(owner._slots.items())
+        for name, slot in slots
         # Incognito, temporary, and future non-persistent modes must never
-        # be resurrected by a later gateway process.
-        if getattr(slot, "memory_mode", "persistent") == "persistent"
+        # be resurrected by a later gateway process, except an app's own chat:
+        # its memory setting governs what memory learns, not whether it stays.
+        if (getattr(slot, "memory_mode", "persistent") == "persistent" or bool(door_grant(slot)))
         # A slot still under construction is not yet a session; leaving it
         # out of the restart-restore set means a crash mid-build does not
         # resurrect a half-hydrated slot. Its constructor adds it on the
         # normal flush once construction ends.
         and name not in getattr(owner, "_slots_under_construction", ())
-        # An untaken ready worker is no tab yet: a restart does not reopen it.
-        and name not in ready
+        # An untaken ready worker is no tab yet: a restart does not reopen it. Nor one
+        # that was closed, and so left the record, since the copy.
+        and name not in ready and owner._slots.get(name) is slot
     ]
 
 

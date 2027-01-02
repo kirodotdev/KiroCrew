@@ -1,5 +1,6 @@
 # A turn the person did not write re-sends lessons ranked by their last request
 
+Summary: When the first turn after a compaction is one the person did not write and that matches no skill (a runner continuation, a sub-agent report), the preferences and lessons it re-sends are ranked by the last request a person sent in that session (on a dashboard slot or from a Slack door, never a trusted bot's Slack post; an `@prompt` turn keeps the prompt body, which session start ranks), kept in memory, or by nothing when none is kept; a wake or another producer's turn ranks by its own text and is not kept, and a turn that matches skills, the per-message read, the session-start query and the resume re-send are unchanged.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-18
 

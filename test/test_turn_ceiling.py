@@ -413,6 +413,22 @@ def test_the_gate_admits_a_turn_last() -> None:
     assert calls == ["inner", "admitted", "inner"]
 
 
+def test_the_gate_tells_of_a_persons_message_as_its_turn_starts() -> None:
+    """Not of one that is refused, of a program's text, or of a turn nobody wrote."""
+    told: list[str] = []
+    turn_ceiling.set_person_message_sink(told.append)
+    ceiling = _ceiling(max_turns=2)
+    gate("slack:C1:T1", ceiling=ceiling, person=False)()
+    with turn_ceiling.generated_turn():
+        gate("slack:C1:T1", ceiling=ceiling)()
+    assert told == []
+    gate("slack:C1:T1", ceiling=ceiling)()
+    assert told == ["slack:C1:T1"]
+    with pytest.raises(TurnCeilingExceeded):
+        gate("slack:C1:T1", ceiling=ceiling)()
+    assert told == ["slack:C1:T1"]
+
+
 def test_a_turn_the_channel_refuses_is_never_admitted() -> None:
     class Closing(Exception):
         pass

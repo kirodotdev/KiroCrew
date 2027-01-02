@@ -1,5 +1,6 @@
 ---
 title: Idle session pressure recycle — free memory when many small idle chats fill it together
+summary: "Accepted 2026-12-30 by maintainer bolichen97 in [the decision on #62907](https://github.com/kirodotdev/KiroCrew/pull/62907#pullrequestreview-6564699685), off by default and opt-in. Nothing built on main; tracks [#62528](https://github.com/kirodotdev/KiroCrew/issues/62528). An opt-in pass that recycles the oldest idle chats, one per pass, when the host memory guard's pressure trigger holds for a minute and the guard found no tool tree to stop; it skips workers bound to an open work-ledger item and leaves held notes on the slot. Verified at `7cce5a961d`."
 status: accepted
 kind: change
 author: rnoack1 (drafted with an agent session)
@@ -134,6 +135,8 @@ A session is a candidate only when:
 - it is idle: no turn in flight, starting or queued, and no injection in progress;
 - it has been idle for at least `session.pressure_recycle_min_idle_secs`;
 - it is not persistent and not a channel session (the same skips as
+  `_rss_threshold_check`);
+- its recorded pid is provably still its own runtime (the same check as
   `_rss_threshold_check`);
 - its harness launched no background work recently (the same check as
   `_rss_threshold_check`);

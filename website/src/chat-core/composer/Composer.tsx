@@ -225,6 +225,8 @@ export interface ComposerHandle {
   voice: () => ComposerVoice | null
   /** `text`, the draft as it is sent, when every part of it is the person's (`ownDraft.ts`). */
   ownText: OwnDraft['of']
+  /** `text`, when every part of it was typed (`ownDraft.ts`). */
+  typedText: OwnDraft['typedOf']
 }
 
 const ComposerRoot = forwardRef<ComposerHandle, ComposerProps>(function Composer(
@@ -244,7 +246,7 @@ const ComposerRoot = forwardRef<ComposerHandle, ComposerProps>(function Composer
   const voiceOn = capabilities?.voice !== false
   const caps = useMemo<ComposerCapabilities>(() => (voiceOn ? ALL_CAPABILITIES : { voice: false }), [voiceOn])
   const [own] = useState(newOwnDraft)
-  useImperativeHandle(ref, () => ({ voice: () => voiceSlot.get()?.controls ?? null, ownText: own.of }), [voiceSlot, own])
+  useImperativeHandle(ref, () => ({ voice: () => voiceSlot.get()?.controls ?? null, ownText: own.of, typedText: own.typedOf }), [voiceSlot, own])
   const ctx = useMemo<ComposerContextValue>(() => ({
     slotKey,
     editor: { onChange, inputRef, draft: draftStore, own },

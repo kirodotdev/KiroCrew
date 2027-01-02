@@ -53,15 +53,30 @@ describe('useChatPaneDraft across a page reload', () => {
     expect(pane('member-a').result.current.quote.pendingQuote).toBeNull()
   })
 
-  it('a Split View pane whose page lent no draft parks its text and not its quote', () => {
-    const host: PaneDraftHost = { lend: () => null, keep: () => ({ shown: null, stored: false }), drop: () => false, ownsPark: () => null, restore: () => false }
-    const { result, unmount } = renderHook(() => {
+  it.each([
+    ['lent no draft', false, 'typed'],
+    ['lent its draft, which takes the text back', true, ''],
+  ])('a Split View pane keeps its quote for its next visit when the page %s', (_what, lends, parkedText) => {
+    let page = ''
+    const host: PaneDraftHost = {
+      lend: () => (lends ? { text: page, files: [], pastes: [] } : null),
+      keep: (_slot, draft) => { page = draft.text; return { shown: null, stored: true } },
+      drop: () => false, ownsPark: () => null, restore: () => false,
+    }
+    const pane = () => renderHook(() => {
       const draft = useChatPaneDraft('chat-1', host)
       return { draft, quote: useMessageQuote({ slot: 'chat-1', parked: draft.quoteRef }) }
     })
-    act(() => { result.current.draft.setInput('typed'); result.current.quote.quoteMessage('assistant', 'the reply') })
-    unmount()
-    expect(readPaneDraft('chat-1')).toEqual({ text: 'typed', files: [], pastes: [] })
+    const first = pane()
+    act(() => { first.result.current.draft.setInput('typed'); first.result.current.quote.quoteMessage('assistant', 'the reply') })
+    first.unmount()
+    expect(readPaneDraft('chat-1')).toEqual({ text: parkedText, files: [], pastes: [], quote: { role: 'assistant', text: 'the reply' } })
+    const again = pane()
+    expect(again.result.current.draft.input).toBe('typed')
+    expect(again.result.current.quote.pendingQuote?.text).toBe('the reply')
+    act(() => { again.result.current.quote.clearQuote() })
+    again.unmount()
+    expect(readPaneDraft('chat-1').quote).toBeUndefined()
   })
 
   it('a page restored from the back/forward cache keeps one copy of the text', () => {

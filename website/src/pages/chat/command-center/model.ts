@@ -461,14 +461,14 @@ export function buildCommandCenter(source: CommandCenterSources, now = Date.now(
     // request must not reconcile onto a card whose decision already landed.
     // An override card is answered only in its session (Allow once / for this
     // session / Reject), so it is listed as one with no buttons here.
-    if (keys.has(slot) && approval.deny_override_rule) addAttention({ id: `session-approval:${slot}`, slot, kind: 'approval',
+    if (keys.has(slot) && approval.deny_override_rule) addAttention({ id: `session-approval:${slot}`, slot, kind: 'approval', safety_flagged: approval.safety_flagged,
       approvalMode: effectiveApprovalMode(source.approvalMode || 'normal', slots.find(s => s.key === slot)) })
     else if (keys.has(slot)) addAttention({ id: `approval:${slot}:${approval.id}:${approval.instance || ''}`, slot, kind: 'approval', native: false, approval,
       approvalMode: effectiveApprovalMode(source.approvalMode || 'normal', slots.find(s => s.key === slot)) })
   }
   for (const s of slots) {
     if (s.pending_approval && !attention.some(a => a.slot === s.key && a.kind === 'approval')) {
-      addAttention({ id: `session-approval:${s.key}`, slot: s.key, kind: 'approval',
+      addAttention({ id: `session-approval:${s.key}`, slot: s.key, kind: 'approval', safety_flagged: s.pending_approval_info?.safety_flagged,
         approvalMode: effectiveApprovalMode(source.approvalMode || 'normal', s) })
     }
     if (s.needs_input && !attention.some(a => a.slot === s.key && !a.question?.ledger_ask)) {

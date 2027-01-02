@@ -124,6 +124,13 @@ def save_all_slots_to_history(state: DashboardState) -> None:
                 "occupant's window is restored from disk state at next startup",
                 key,
             )
+    # A chat started ahead of its use, and never used, is no conversation to come back to.
+    from kiro_crew.dashboard import ready_worker
+
+    try:
+        ready_worker.forget_unused(state)
+    except Exception:
+        logger.debug("Shutdown: an unused chat's record was kept", exc_info=True)
     # Snapshot the open-tab set so the next startup restores them. This is
     # belt-and-braces vs the periodic flush snapshot — it ensures graceful
     # shutdown captures the very latest state, including tabs whose

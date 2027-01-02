@@ -8,11 +8,13 @@ inspector and the element counts answer. ``test_browser_frame_sites.py`` and
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from kiro_crew.browser_harness import frame_check, ops
+from kiro_crew.browser_harness.frames import FrameOps, FrameRegistry
 
 pytestmark = pytest.mark.asyncio
 
@@ -20,6 +22,31 @@ APP = "https://app.example/"
 OTHER = "https://other.example/"
 DOWN = RuntimeError("the browser did not answer")
 FIELD = {"focused": True, "tag": "input", "ref": "e7"}
+
+
+@pytest.mark.parametrize(("where", "count"), [(None, None), (("TOP", 1), 0), (("CHILD", 1), 1)])
+async def test_the_frame_with_focus_is_asked_for_its_closed_roots_or_it_is_not_known(
+    monkeypatch: pytest.MonkeyPatch, where: Any, count: int | None
+) -> None:
+    box = {"nodeName": "INPUT", "attributes": ["type", "password"]}
+    root = {"nodeName": "#document-fragment", "shadowRootType": "closed", "children": [box]}
+    document = {"root": {"nodeName": "DIV", "shadowRoots": [root]}}
+
+    async def send(method: str, params: Any, sid: str) -> Any:
+        return document
+
+    async def looked_up(frame: str) -> Any:
+        return where
+
+    async def none(ctx: Any) -> int:
+        return 0
+
+    frames = FrameOps(SimpleNamespace(send=send), "TOP", FrameRegistry(), "walker")
+    monkeypatch.setattr(frames, "where", looked_up)
+    monkeypatch.setattr(ops, "_closed_secrets", none)
+    ctx = SimpleNamespace(frames=lambda: frames)
+    assert await frame_check.closed_secrets(ctx, {"focused": True, "at": "F"}) == count
+    assert await frame_check.closed_secrets(ctx, {"focused": True}) == 0
 
 
 class _Frames:
@@ -155,6 +182,8 @@ async def test_focus_in_the_page_itself_is_answered_as_the_page_told_it() -> Non
         # A closed root: what surrounds the frame is unknown.
         ({"tag": "div"}, {"secretish": True}),
         ({"tag": ""}, {"secretish": True}),
+        # Focus is in a frame of the page's own site that a secret field holds.
+        ({"tag": "", "secret": True}, {"secretish": True, "secret": True}),
     ],
 )
 async def test_a_field_in_a_frame_is_marked_by_what_the_page_around_it_knows(

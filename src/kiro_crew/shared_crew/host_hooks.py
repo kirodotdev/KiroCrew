@@ -194,7 +194,8 @@ async def _deliver(state: Any, item: _Note) -> bool:
             "unknown_outcome" if item.text == NOTE_UNKNOWN else "cancelled",
         )
         return False
-    if item.prompt and not _holds_user_row(slot, item.prompt, item.send_id):
+    rebuilt = bool(item.prompt) and not _holds_user_row(slot, item.prompt, item.send_id)
+    if rebuilt:
         # Every mark the live row was written with comes back, so the rebuilt row
         # reads as that row to regenerate, titling and the card checks.
         meta: dict[str, Any] = dict(item.row_meta or {})
@@ -210,12 +211,22 @@ async def _deliver(state: Any, item: _Note) -> bool:
             from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
 
             meta[CARD_ORIGIN_META_KEY] = True
-        slot.append("user", item.prompt, _USER_CLS, meta=meta or None)
+        # The teammate's own client drew the row before the restart; an open chat
+        # here is sent the rebuilt one now, above the note that follows it.
+        from kiro_crew.dashboard.state import append_and_surface
+
+        append_and_surface(
+            state, slot, "user", item.prompt, _USER_CLS, meta=meta or None, broadcast_user=True
+        )
     elif item.text == NOTE_UNKNOWN and _restart_row_follows(slot, item.send_id):
         # The restore already told this send's turn that the restart cut it,
         # with the Resume the session offers; a second note would say it again.
         return True
     slot.append("error", item.text, _ERROR_CLS)
+    if rebuilt:
+        # An open chat takes a pushed user row as a turn start, and no turn follows
+        # this one, so the slots push tells it the session is idle.
+        state.push_slots_update()
     return True
 
 

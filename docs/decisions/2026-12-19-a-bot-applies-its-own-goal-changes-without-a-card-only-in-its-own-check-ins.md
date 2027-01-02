@@ -1,5 +1,6 @@
 # A Bot applies its own goal changes without a card only in its own check-ins
 
+Summary: A Bot applies its own goal text or milestone change without the owner's card only when the owner lists `goal` or `key_results` in `agents.<name>.self_apply` in `config.json`, and only in one of its own check-ins (the Heartbeat, or a daily, weekly or monthly check-in) that no other text was steered into; every other turn keeps the card, and `capabilities.bot_self_apply` (on outside LTS, off in the LTS baseline) can turn it off.
 Decided by: Ray Xu (maintainer, @buluoray)
 Date: 2026-12-19
 

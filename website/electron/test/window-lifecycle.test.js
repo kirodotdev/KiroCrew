@@ -17,7 +17,12 @@ const {
   HEADER_CSS_PX,
   createWindowLifecycle,
 } = require("../window-lifecycle");
-const { createCaptureTrust, registerCaptureSurface, registeredOrigin } = require("../capture-trust");
+const {
+  createCaptureTrust,
+  registerCaptureSurface,
+  registeredOrigin,
+  suspendCaptureSurfaceWhile,
+} = require("../capture-trust");
 const { setRemoteHostConfig } = require("../host-config");
 const {
   WIN_CAPTION_RESERVE_CSS_PX,
@@ -227,7 +232,7 @@ function securityHarness() {
     electron,
     platform: "win32",
   }));
-  return { calls, lifecycle, dashboardMain, paneFrame };
+  return { calls, lifecycle, dashboardMain, dashboardWc, paneFrame };
 }
 
 describe("session security registration", () => {
@@ -314,6 +319,55 @@ describe("session security registration", () => {
     );
     assert.deepEqual(strangerResult, {});
     assert.equal(calls.getSources, 1);
+  });
+
+  it("hands no screen to a surface its owner suspends during the wait for the sources", async () => {
+    // Through the handler configureSession registered, so this test also runs the
+    // isSuspendedRequest line of session-security.js.
+    const { calls, lifecycle, dashboardMain, dashboardWc } = securityHarness();
+    lifecycle.security.configureSession();
+    let off = false;
+    assert.equal(suspendCaptureSurfaceWhile(dashboardWc, () => off), true);
+
+    let result = "no answer yet";
+    const done = calls.display[0].handler({ frame: dashboardMain }, (r) => { result = r; });
+    off = true;
+    await done;
+    assert.deepEqual(result, {});
+
+    off = false;
+    let later = null;
+    await calls.display[0].handler({ frame: dashboardMain }, (r) => { later = r; });
+    assert.deepEqual(later, { video: { id: "screen:0", name: "Screen" } });
+  });
+
+  it("logs no line for a switch refusal at the gate or once the sources are here, and one not-registered line for an unregistered requester", async () => {
+    const { calls, lifecycle, dashboardMain, dashboardWc } = securityHarness();
+    lifecycle.security.configureSession();
+    let off = true;
+    suspendCaptureSurfaceWhile(dashboardWc, () => off);
+    const lines = [];
+    const warn = console.warn;
+    console.warn = (...args) => { lines.push(args.join(" ")); };
+    try {
+      // Refused at the gate, then refused once the sources are here.
+      let atGate = null;
+      await calls.display[0].handler({ frame: dashboardMain }, (r) => { atGate = r; });
+      off = false;
+      let inFlight = null;
+      const done = calls.display[0].handler({ frame: dashboardMain }, (r) => { inFlight = r; });
+      off = true;
+      await done;
+      assert.deepEqual([atGate, inFlight], [{}, {}]);
+      assert.deepEqual(lines, []);
+
+      // A requester that is not a registered surface still gets the line.
+      await calls.display[0].handler({ frame: { parent: null, url: `${DASH_ORIGIN}/chat` } }, () => {});
+      assert.equal(lines.length, 1);
+      assert.match(lines[0], /requester is not a registered capture surface/);
+    } finally {
+      console.warn = warn;
+    }
   });
 });
 

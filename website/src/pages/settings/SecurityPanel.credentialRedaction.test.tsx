@@ -63,6 +63,7 @@ async function renderRedaction(state: CredentialRedactionState) {
 }
 
 const LABEL = 'Redact credentials'
+const LINE = 'Hides keys, tokens and passwords in chats, file previews and logs.'
 
 /** The one switch of the section, found by its accessible name. */
 function toggle(): HTMLElement {
@@ -111,12 +112,12 @@ describe('SecurityPanel - credential redaction toggle', () => {
     expect(screen.queryByTestId('credential-redaction-locked')).toBeNull()
   })
 
-  it('has a keyboard-reachable switch whose one sentence sits behind the info tip, as on Settings > Browser', async () => {
+  it('has a keyboard-reachable switch with one visible line and no info icon', async () => {
     await renderRedaction(OFF)
     expect(toggle().tabIndex).toBeGreaterThanOrEqual(0)
-    // No line of prose under the label: the sentence is the info tip's text.
-    expect(screen.queryByText(/keys, tokens and passwords/i)).toBeNull()
-    expect(screen.getByTitle(/^Hides keys, tokens and passwords in chat, messaging channels/)).toBeTruthy()
+    expect(screen.getByText(LINE)).toBeInTheDocument()
+    expect(toggle()).toHaveAccessibleDescription(LINE)
+    expect(screen.queryByRole('button', { name: /more information/i })).toBeNull()
   })
 
   it('says the edition keeps redaction on when no policy can lift the lock', async () => {
@@ -129,11 +130,11 @@ describe('SecurityPanel - credential redaction toggle', () => {
     await renderRedaction(LOCKED)
     expect(toggle()).toHaveAttribute('aria-checked', 'true')
     expect(toggle()).toHaveAttribute('aria-disabled', 'true')
-    // Out of the tab order, and the switch's description is the locked line.
+    // Out of the tab order, and the switch's description ends with the locked line.
     expect(toggle().tabIndex).toBe(-1)
     const line = screen.getByTestId('credential-redaction-locked')
     expect(line.textContent).toBe(LOCKED_LINE)
-    expect(toggle().getAttribute('aria-describedby')).toBe(line.id)
+    expect(toggle()).toHaveAccessibleDescription(`${LINE} ${LOCKED_LINE}`)
     // Neither the switch nor its row writes anything.
     fireEvent.click(toggle())
     fireEvent.click(screen.getByText(LABEL))
@@ -145,7 +146,7 @@ describe('SecurityPanel - credential redaction toggle', () => {
   it('is not locked when policy allows it', async () => {
     await renderRedaction(ON)
     expect(toggle().hasAttribute('aria-disabled')).toBe(false)
-    expect(toggle().hasAttribute('aria-describedby')).toBe(false)
+    expect(toggle()).toHaveAccessibleDescription(LINE)
     expect(screen.queryByTestId('credential-redaction-locked')).toBeNull()
   })
 

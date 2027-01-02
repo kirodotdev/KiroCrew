@@ -686,7 +686,8 @@ If you switch `slack.transport` back to `socket`, a connection saved over the re
 no tokens to run on: the gateway does not start it and logs
 `not starting slack-<bot>: no Slack bot and app token`, and the Bots page shows
 **Needs a bot token and an app token for Socket Mode**. Open the connection, paste
-both tokens and save, then restart.
+both tokens and save: if the channel host is already running in Socket Mode, the
+save applies at once; otherwise restart Kiro Crew.
 
 ---
 

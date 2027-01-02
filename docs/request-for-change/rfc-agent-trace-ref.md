@@ -1,5 +1,6 @@
 ---
 title: An agent tags its own trace with one external reference, and reads its trace context
+summary: "Nothing built; it changes no code. Answers [#53583](https://github.com/kirodotdev/KiroCrew/issues/53583) (`tier:T3`, parked); design sign-off requested from a maintainer. Verified at `ca1ea2bd7d`: every span attribute must be named in `ALLOWED_KEYS` (`tracing/correlation.py`), a Crew session key leaves the host only as a keyed hash, and an inbound `traceparent` (`telemetry.accept_traceparent`, `tracing/inbound.py`) is the only way to set a turn's trace, which the running agent never sees. Proposes `trace_context_get` (read-only) and `trace_annotate`, which sets one reference value on the session under one new fixed key, `kirocrew.external_ref`, behind a default-off `telemetry.agent_ref` switch, inherited by spawned runs."
 status: draft
 author: bholland-bh
 created: 2026-12-15

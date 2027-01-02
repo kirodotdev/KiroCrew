@@ -649,9 +649,14 @@ async def stop_slot_turn(
         from sys import modules as _loaded
 
         _webhook_inbox = _loaded.get("kiro_crew.dashboard.webhook_inbox")
+        # Also the ones in the chat's wake inbox, also before its reader started
+        # (``channel_servers.webhook_wake_inbox``).
+        from kiro_crew.dashboard import webhook_wake_inbox_boot as _wake_webhooks
+
         _webhook_cutoff = pressed_at or _clock.now().timestamp()
         if _webhook_inbox is not None:
             _webhook_inbox.note_hard_stop(slot.key, _webhook_cutoff)
+        _wake_webhooks.note_hard_stop(slot.key, _webhook_cutoff)
         # A drop reported while the settle below suspends must find no take-back,
         # or Queue instead would queue text this kill already discarded.
         from kiro_crew.dashboard import steer_retract
@@ -814,6 +819,8 @@ async def stop_slot_turn(
         webhooks_cleared = _webhook_inbox is None or await _webhook_inbox.on_hard_stop(
             slot.key, _webhook_cutoff
         )
+        if not await _wake_webhooks.on_hard_stop(slot.key, _webhook_cutoff):
+            webhooks_cleared = False
         unsaved = await unsaved_removal_warning(state, slot, _removal)
         if not webhooks_cleared:
             warning = (
@@ -918,10 +925,11 @@ async def stop_slot_turn(
             # The turn may have ended while the press was on its way: its open cards still
             # belong to the work the person stops.
             _reject_pending_approvals(slot, open_cards_only=True)
-            from kiro_crew.dashboard import failed_job_turns
+            from kiro_crew.dashboard import browser_continue, failed_job_turns
             from kiro_crew.dashboard.crew_api_structured_output import claim_stop
 
             failed_job_turns.drop(state, name)
+            browser_continue.forget(name)
             # The Crew API's own stops mark the request itself (``STOP_ASKED``).
             if source != "crew_api" and claim_stop(slot):
                 # Between the two attempts of a request that wants its answer as data: the

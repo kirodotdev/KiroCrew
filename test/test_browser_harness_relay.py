@@ -54,8 +54,11 @@ class FakeBrowser:
         self.focus_seen = asyncio.Event()
         #: Set to hold each ``Target.createTarget`` reply until the event is set.
         self.hold_create: asyncio.Event | None = None
-        #: What a ``Runtime.evaluate`` answers: whether the page plays audible media.
-        self.playing = False
+        #: The document tree of a target, and the numbers of the node in one that says yes, of the
+        #: one whose page breaks the question and of the one that is not found.
+        self.documents: dict[str, dict[str, Any]] = {}
+        self.target_of: dict[str, str] = {}
+        self.says_yes = self.breaks = self.lost = 0
         self.create_held = asyncio.Event()
         self.ws_url = ""
         self._runner: web.AppRunner | None = None
@@ -105,6 +108,7 @@ class FakeBrowser:
         if method == "Target.attachToTarget":
             self.sessions += 1
             result["sessionId"] = f"S{self.sessions}"
+            self.target_of[result["sessionId"]] = msg["params"]["targetId"]
             self.attached.add(result["sessionId"])
         elif method == "Target.detachFromTarget":
             self.attached.discard(msg["params"]["sessionId"])
@@ -116,9 +120,17 @@ class FakeBrowser:
             self.focus_seen.set()
         elif method == "Target.createBrowserContext":
             result["browserContextId"] = next(self.context_ids)
-        elif method == "Runtime.evaluate":
-            result = {"result": {"type": "boolean", "value": self.playing}}
-        elif method == "Fail.me":
+        elif method == "DOM.resolveNode":
+            node = msg["params"]["backendNodeId"]
+            result = {} if node == self.lost else {"object": {"objectId": f"N{node}"}}
+        elif method == "Runtime.callFunctionOn":
+            node = msg["params"]["objectId"]
+            result = {"result": {"type": "boolean", "value": node == f"N{self.says_yes}"}}
+            if node == f"N{self.breaks}":
+                result = {"result": {"type": "object"}, "exceptionDetails": {"text": "Uncaught"}}
+        elif method == "DOM.getDocument" and self.target_of[msg["sessionId"]] in self.documents:
+            result = {"root": self.documents[self.target_of[msg["sessionId"]]]}
+        elif method in ("Fail.me", "DOM.getDocument"):
             return {"id": msg["id"], "error": {"code": -32000, "message": "nope"}}
         reply: dict[str, Any] = {"id": msg["id"], "result": result}
         if "sessionId" in msg:
@@ -1335,20 +1347,110 @@ async def test_a_reply_set_as_the_wait_times_out_still_reaches_the_late_handler(
     await relay.close()
 
 
+def _document(node: int, *children: dict[str, Any]) -> dict[str, Any]:
+    # As Chromium does it: a document's own element names the frame that the document is in.
+    html = {"nodeName": "HTML", "nodeType": 1, "frameId": f"F{node}", "children": list(children)}
+    return {"nodeName": "#document", "nodeType": 9, "backendNodeId": node, "children": [html]}
+
+
+def _frame(frame: str, inside: dict[str, Any] | None = None) -> dict[str, Any]:
+    owner: dict[str, Any] = {"nodeName": "IFRAME", "nodeType": 1, "frameId": frame}
+    return {**owner, "contentDocument": inside} if inside else owner
+
+
 @pytest.mark.asyncio
-async def test_media_playing_reads_an_agent_tab_on_the_relays_own_session(
+async def test_every_document_of_an_agent_tab_is_asked_on_sessions_that_are_let_go(
     relay: CdpRelay, browser: FakeBrowser
 ) -> None:
+    """Closed roots and other sites' frames too: a frame of another process on its own session."""
     target = await relay.open_agent_tab()
-    assert await relay.media_playing(target) is False
-    browser.playing = True
-    assert await relay.media_playing(target) is True
-    evaluates = [m for m in browser.seen if m.get("method") == "Runtime.evaluate"]
-    assert evaluates and all(m.get("sessionId") for m in evaluates)
-    assert {m["params"]["expression"] for m in evaluates} == {relay_mod._MEDIA_PLAYING_JS}
-    # A tab the agent did not open is never read.
-    assert await relay.media_playing("T-person") is False
-    assert len([m for m in browser.seen if m.get("method") == "Runtime.evaluate"]) == 2
+    root = {"nodeName": "#document-fragment", "nodeType": 11, "backendNodeId": 2}
+    host = {"nodeName": "DIV", "nodeType": 1, "shadowRoots": [{**root, "shadowRootType": "closed"}]}
+    other = _document(4, _frame("F-inner"))
+    top = _document(1, host, _frame("F-same", _document(3)), _frame("F-other"))
+    browser.documents = {target: top, "F-other": other, "F-inner": _document(5)}
+    held = set(browser.attached)
+    asked = (
+        (relay.media_playing, relay_mod._MEDIA_PLAYING_JS),
+        (relay.holds_unsent, relay_mod._UNSENT_JS),
+    )
+    for ask, function in asked:
+        browser.seen.clear()
+        browser.says_yes = 0
+        assert await ask(target) is False
+        calls = [m["params"] for m in browser.seen if m["method"] == "Runtime.callFunctionOn"]
+        assert sorted(c["objectId"] for c in calls) == ["N1", "N2", "N3", "N4", "N5"]
+        assert all(c["functionDeclaration"] == function for c in calls)
+        for browser.says_yes in (1, 2, 3, 4, 5):
+            assert await ask(target) is True
+        # A tab the agent did not open is never read.
+        browser.seen.clear()
+        assert await ask("T-person") is False and browser.seen == []
+    await _until(lambda: browser.attached == held)
+    # A document that gives no answer is no "no", and takes nothing from another's yes.
+    for browser.breaks, browser.lost in ((1, 0), (0, 1), (0, 5)):
+        for ask, _function in asked:
+            browser.says_yes = 4
+            assert await ask(target) is True
+            browser.says_yes = 0
+            with pytest.raises(relay_mod.CdpError):
+                await ask(target)
+    browser.breaks = browser.lost = 0
+    top["children"][0]["children"].append(_frame("F-silent"))
+    for ask, _function in asked:
+        browser.says_yes = 3
+        assert await ask(target) is True
+        browser.says_yes = 0
+        with pytest.raises(relay_mod.CdpError):
+            await ask(target)
+
+
+def _page_says(relay: CdpRelay, event: str, **params: Any) -> None:
+    relay._observe_page(f"Page.{event}", params)
+
+
+def _goes_to(relay: CdpRelay, tab: str, url: str, loader: str) -> None:
+    way = {"navigationType": "differentDocument", "url": url}
+    _page_says(relay, "frameStartedNavigating", frameId=tab, loaderId=loader, **way)
+    _page_says(relay, "frameNavigated", frame={"id": tab, "loaderId": loader, "url": url})
+
+
+@pytest.mark.asyncio
+async def test_what_goes_into_one_tab_is_noted_for_its_whole_window() -> None:
+    """A popup's text counts for the page that opened it, whichever of them the chat had then."""
+    relay = CdpRelay()
+    relay._agent_targets += ["T-page", "T-popup", "T-its-popup", "T-second", "T-other-chat"]
+    relay._openers |= {"T-popup": "T-page", "T-its-popup": "T-popup", "T-other-chat": "T-person"}
+    window = ["T-page", "T-popup", "T-its-popup", "T-second"]
+    relay.note_input(["T-page", "T-second"])
+    assert [t for t in relay._agent_targets if relay.noted(t)] == window
+    assert not any(relay.noted(t, person=True) for t in window)
+    relay.note_input(["T-page", "T-second"], person=True)
+    relay.note_input(["T-page", "T-second"])
+    assert all(relay.noted(t, person=True) for t in window), "the agent's takes nothing of it"
+    # Each tab goes to other pages by itself, and a tab that is gone leaves nothing.
+    for loader, url in (("L1", "http://a/1"), ("L2", "http://a/2")):
+        _goes_to(relay, "T-popup", url, loader)
+    relay.forget_target("T-second")
+    assert [t for t in window if relay.noted(t)] == ["T-page", "T-its-popup"]
+    assert set(relay._noted) | set(relay._address) | set(relay._coming) <= {*window} - {"T-second"}
+
+
+@pytest.mark.asyncio
+async def test_a_page_on_its_way_that_was_not_the_one_that_came_drops_no_note() -> None:
+    relay = CdpRelay()
+    relay._agent_targets.append("T")
+    _goes_to(relay, "T", "http://a/1", "L1")
+    relay.note_input(["T"])
+    way = {"navigationType": "differentDocument", "url": "http://a/2"}
+    _page_says(relay, "frameStartedNavigating", frameId="T", loaderId="L2", **way)
+    assert relay.noted("T"), "a download, or a page that never came"
+    _page_says(relay, "frameNavigated", frame={"id": "T", "loaderId": "L9", "url": "http://a/9"})
+    assert relay.noted("T"), "nobody saw how that one came"
+    _page_says(relay, "frameNavigated", frame={"id": "F", "loaderId": "L3", "url": "http://a/3"})
+    assert relay.noted("T"), "a frame in the page"
+    _goes_to(relay, "T", "http://a/4", "L4")
+    assert not relay.noted("T")
 
 
 @pytest.mark.asyncio

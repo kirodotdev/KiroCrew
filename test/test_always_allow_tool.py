@@ -259,6 +259,10 @@ async def test_tool_list_adds_lists_and_removes_one_grant(state, tmp_path, no_re
             "askLocked": [],
             "askLockedBy": [],
             "askRefusal": "",
+            "askLater": None,
+            "laterAllowedBy": [],
+            "laterAllowedIn": [],
+            "choicesUnreadable": False,
         }
         assert _stored(tmp_path) == [REF] and _legacy(tmp_path) == []
         removed = await client.post("/api/security/tool-grants/remove", json={"ref": REF})

@@ -149,6 +149,8 @@ class TestRule1RemovingAGitTreeClearsTheReadOnlyBit:
     def test_a_pod_home_goes_with_the_clones_its_gateway_adopted_apps_from(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, read_only_objects: None
     ) -> None:
+        # A Windows host is never also macOS, whose reclaim takes a POSIX directory lock.
+        monkeypatch.setattr(pod_runtime, "IS_MACOS", False)
         monkeypatch.setenv("KIROCREW_POD_ROOT", str(tmp_path / "pods"))
         cfg = PodConfig.load()
         home = cfg.home_dir("served")
@@ -297,7 +299,7 @@ _GIT_TREE_SITES = [
     ("apps/registry_pipeline/install_rollback.py", "_unpoison_rejected_checkout", "pkg_dir"),
     ("apps/registry_pipeline/install_clone.py", "_clone_build_app_locked", "pkg_dir"),
     ("apps/routes_uninstall.py", "_run_uninstall", "ws_dir"),
-    ("dashboard/handlers/themes.py", "_do_install", "tmp_root"),
+    ("dashboard/handlers/themes_install.py", "_do_install", "tmp_root"),
     # A restored component tree can hold a git checkout (`workspace/` usually does).
     ("snapshot_restore.py", "_clear_store_directories", "entry"),
     ("snapshot_restore.py", "_do_replace_mutations", "d"),

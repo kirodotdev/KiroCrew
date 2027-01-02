@@ -1,5 +1,6 @@
 # The first-run Get Kiro CLI card says only that Kiro CLI isn't installed, never that it is the default agent
 
+Summary: While Kiro CLI is not installed, the first-run Get Kiro CLI card says "Kiro CLI isn't installed on this host yet." and never calls Kiro CLI the default agent; the card stays whatever agent is configured.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-14
 

@@ -28,7 +28,7 @@ import { flushSync } from 'react-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ThemeProvider } from '../hooks/useTheme'
 import chatReducer, { createSlot, switchSlot, endLocalTurn, setQuestionCard, setQuestionDraft, setFolderSuggestion, pendingQuestionFor, resolveQuestionCard } from '../store/chatSlice'
-import dashboardReducer, { markSlotUnread, sseConnected, sseDisconnected, sseSlots, updateSlot } from '../store/dashboardSlice'
+import dashboardReducer, { fetchSlots, markSlotUnread, sseConnected, sseDisconnected, sseSlots, updateSlot } from '../store/dashboardSlice'
 import notificationsReducer from '../store/notificationsSlice'
 import { PREFILL_STORAGE_KEY, applyNavIntentInMain } from '../utils/navIntent'
 import { DRAFTS_KEY, saveDrafts, setDraft, __resetForTests as resetDrafts } from '../utils/chatDrafts'
@@ -1222,6 +1222,21 @@ describe('App SDK chat launch intent', () => {
       await act(async () => { await store.dispatch(switchSlot('chat-old')) })
       await waitFor(() => expect(discardChatSlot).toHaveBeenCalledWith(NEW_SLOT))
       expect(isListed(store)).toBe(false)
+    })
+
+    // Typing in another window reaches this one only as `owner_drafting` on the
+    // rows of `GET /api/chat/slots`, and the discard route does not check it.
+    it.each([false, true])('keeps the session while the session list says somebody is drafting in it (a frame overtook the list: %s)', async (overtaken) => {
+      const store = await openDraft({ memoryMode: 'persistent' })
+      const listed = store.getState().dashboard.slots
+      await act(async () => {
+        store.dispatch(fetchSlots.pending('read', undefined))
+        if (overtaken) store.dispatch(sseSlots(listed.map(s => ({ ...s, process: 'live' as const }))))
+        store.dispatch(fetchSlots.fulfilled(listed.map(s => ({ ...s, owner_drafting: s.key === NEW_SLOT })), 'read', undefined))
+      })
+      await act(async () => { await store.dispatch(switchSlot('chat-old')) })
+      expect(discardChatSlot).not.toHaveBeenCalled()
+      expect(isListed(store)).toBe(true)
     })
 
     // A pop-out window keeps its own staged files and session references, which

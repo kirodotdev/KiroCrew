@@ -187,6 +187,12 @@ describe('crewmateRunPosition', () => {
     expect(crewmateRunPosition(rows, 1)).toBe('single')
   })
 
+  it('the count of what an ended credential dropped is drawn, the notice of the pause is not', () => {
+    const row = (role: string, meta: object): ChatMessage => ({ role, content: 'x', cls: '', ts: iso(0), meta: { kind: 'crew_paused_notice', bot: true, ...meta } })
+    expect(isCrewmateChatRow(row('card', { dropped: 2 }))).toBe(true)
+    expect(isCrewmateChatRow(row('notice', { credential_ended: true }))).toBe(false)
+  })
+
   it("a change card joins the reply that explains it, so it sits under the mate's avatar", () => {
     const card: ChatMessage = { role: 'card', content: 'Shorter replies', cls: 'msg msg-card', ts: iso(5_000) }
     // Drawn: user, card, reply. The tool step that proposed the card is filtered.

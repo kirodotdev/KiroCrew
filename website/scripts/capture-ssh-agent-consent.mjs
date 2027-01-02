@@ -42,7 +42,8 @@ const STANDARD_FORWARDS = ['claude', 'kas', 'kiro']
 
 /** The GET's real shape. `granted_at` is null for a hand-written grant;
  *  `configured` defaults to the shipped setup (both role settings run KAS). */
-const consent = ({ granted = false, grantedAt = null, socketPresent = true, tierForwards = false, someForward = [], configured = ['kas'] } = {}) => ({
+const consent = ({ granted = false, grantedAt = null, socketPresent = true, tierForwards = false, someForward = [], configured = ['kas'], coder } = {}) => ({
+  ...(coder ? { coder_agent_env: coder } : {}),
   granted,
   granted_at: granted ? grantedAt : null,
   socket_present: socketPresent,
@@ -51,6 +52,8 @@ const consent = ({ granted = false, grantedAt = null, socketPresent = true, tier
   harness_labels: HARNESS_LABELS,
   configured_harnesses: configured,
 })
+
+const SAVE_FAILED_CODER = 'Could not save the Coder token setting.'
 
 async function main() {
   // serve-dist serves whatever is on disk, so a UI-only change shot against a
@@ -102,9 +105,10 @@ async function main() {
     } else {
       await page.getByTestId('ssh-agent-row').waitFor({ timeout: 8000 })
       if (failWrite) {
-        await page.getByTestId('ssh-agent-allow').click()
-        await page.getByText('Could not save the SSH agent setting.').waitFor({ timeout: 8000 })
+        await page.getByTestId(state.coder_agent_env ? 'coder-token-allow' : 'ssh-agent-allow').click()
+        await page.getByText(state.coder_agent_env ? SAVE_FAILED_CODER : 'Could not save the SSH agent setting.').waitFor({ timeout: 8000 })
       }
+      if (state.coder_agent_env) await page.getByTestId('coder-token').waitFor({ timeout: 5000 })
       if (!state.socket_present) await page.getByTestId('ssh-agent-no-socket').waitFor({ timeout: 5000 })
       if (state.forwarded_without_consent) await page.getByTestId('ssh-agent-tier-forwards').waitFor({ timeout: 5000 })
       else if (state.forwarded_harnesses.length) {
@@ -137,6 +141,12 @@ async function main() {
     // A crewmate pinned to Codex, whose sandbox hides ~/.ssh: named where Allow decides.
     await shoot('some-forward-codex', { state: consent({ someForward: STANDARD_FORWARDS, configured: ['codex', 'kas'] }) })
     await shoot('some-forward-allowed', { state: consent({ granted: true, grantedAt: '2026-10-09T07:40:00+00:00', someForward: STANDARD_FORWARDS, configured: ['codex', 'kas'] }) })
+    // Inside a Coder workspace: the grant that keeps its token in agents.
+    for (const theme of ['dark', 'light']) {
+      await shoot(`coder-not-allowed-${theme}`, { theme, state: consent({ tierForwards: true, coder: { present: true, granted: false } }) })
+      await shoot(`coder-allowed-${theme}`, { theme, state: consent({ tierForwards: true, coder: { present: true, granted: true } }) })
+    }
+    await shoot('coder-save-failed', { state: consent({ tierForwards: true, coder: { present: true, granted: false } }), failWrite: true })
     await shoot('save-failed', { state: consent(), failWrite: true })
     await shoot('read-failed', { failRead: true })
     await shoot('owner-only', { ownerOnly: true })

@@ -40,6 +40,7 @@ import { coordinatorTarget, nativeTarget } from '../../types/approvalTarget'
 import { ApprovalInputText } from '../../components/ApprovalInputText'
 import { COMMAND_WRAP, CuedScrollBox } from '../../components/chat-input/CuedScrollBox'
 import { SoftConfirmWarning } from '../../components/chat-input/SoftConfirmCard'
+import { SafetyFlagLine } from '../../components/SafetyFlagLine'
 import { allowLabel, asNamed } from '../../components/chat-input/sessionAllow'
 import { Btn } from '../../components/ui'
 import MateSessionsList, { MATE_SESSIONS_POLL_MS, MateSessionRecap, mateRecapQueryKey, recapGone, useMateSessionWorkers } from './MateSessionsList'
@@ -57,6 +58,10 @@ export interface BotSessionsPanelTabProps {
   onOpenKey: (key: string | null) => void
   /** Leave for the chat page on that session. */
   onOpenInChat: (key: string) => void
+  /** See `MateSessionsListProps.taskSlot`. */
+  taskSlot?: string
+  /** See `MateSessionsListProps.onStopFailed`. */
+  onStopFailed?: (message: string, slot: string) => void
   /** Whether the open session's pane holds focus, so the host can hand it the
    *  page's one dictation key and take it from the Bot thread. */
   onPaneFocusChange?: (focused: boolean) => void
@@ -77,7 +82,7 @@ export interface BotSessionsPanelTabProps {
   onOpenCapabilities?: (member: string, fix: CapabilityFix) => void
 }
 
-export default function BotSessionsPanelTab({ root, mateName, liveSlots, slotsLoaded, openKey, onOpenKey, onOpenInChat, onPaneFocusChange, panelHidden = false, header, onWatchBrowser, linkKey = null, onLinkSettled, onOpenCapabilities }: BotSessionsPanelTabProps) {
+export default function BotSessionsPanelTab({ root, taskSlot, onStopFailed, mateName, liveSlots, slotsLoaded, openKey, onOpenKey, onOpenInChat, onPaneFocusChange, panelHidden = false, header, onWatchBrowser, linkKey = null, onLinkSettled, onOpenCapabilities }: BotSessionsPanelTabProps) {
   const { t } = useTranslation()
   // Read only while a link waits; the list and the open session share this answer.
   const { listed, workers } = useMateSessionWorkers(linkKey ? root : '', liveSlots)
@@ -131,7 +136,7 @@ export default function BotSessionsPanelTab({ root, mateName, liveSlots, slotsLo
   )
   return (
     <div className="h-full min-h-0 overflow-y-auto p-3" data-testid="bot-sessions-panel">
-      <MateSessionsList root={root} mateName={mateName} liveSlots={liveSlots} slotsLoaded={slotsLoaded}
+      <MateSessionsList root={root} taskSlot={taskSlot} hidden={panelHidden} onStopFailed={onStopFailed} mateName={mateName} liveSlots={liveSlots} slotsLoaded={slotsLoaded}
         onOpen={w => onOpenKey(w.key)} header={header}
         onWatch={onWatchBrowser ? w => onWatchBrowser(w.key) : undefined}
         notice={linkNotice}
@@ -430,6 +435,7 @@ function WakeApproval({ sessionKey, app, approval }: { sessionKey: string; app: 
         </CuedScrollBox>
       )}
       {softConfirm && <SoftConfirmWarning why={approval.soft_confirm_why} sessionAllow={approval.session_allow} />}
+      <SafetyFlagLine flagged={approval.safety_flagged} />
       {!approvable && <p className="m-0 text-[12px] text-muted" data-testid="bot-session-wake-blocked">{t('pages.membersPage.sessions_panel_wake_blocked', { app })}</p>}
       {/* No hand-off: the Members page holds unsaved Profile, schedule and crew-editor drafts. */}
       <StatusNotice tone="info" message={settled ? t('components.approvalCard.approval_no_longer_pending') : null} />

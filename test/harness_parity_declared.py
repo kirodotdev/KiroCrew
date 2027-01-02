@@ -103,6 +103,16 @@ _DECLARED_IDENTITY_TESTS: dict[tuple[str, str], str] = {
     "reads (it hands the text to the model); every other harness must be sent the bare "
     "reject, so a positive identity test keeps the key off their wire.",
     (
+        "src/kiro_crew/acp/runtime_host_requests.py",
+        "_answer_unroutable_permission",
+    ): "As ``reject_tool``: only the KAS engine reads ``_meta.kiro.rejectionReason``, here "
+    "on the Deny of a request no open session reads, so the key stays off every other wire.",
+    (
+        "src/kiro_crew/acp/session_handle_turn.py",
+        "_run_turn",
+    ): "As ``reject_tool``: only the KAS engine reads ``_meta.kiro.rejectionReason``, here "
+    "on the Deny of a request drained before the turn, so the key stays off every other wire.",
+    (
         "src/kiro_crew/acp/session_handle_permissions.py",
         "_build_permission_event",
     ): "``_meta.kiro.consent`` on a permission request is KAS's own vocabulary (toolId "

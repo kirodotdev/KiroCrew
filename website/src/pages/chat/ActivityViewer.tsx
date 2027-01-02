@@ -68,7 +68,10 @@ import { pollWhileVisible } from '../../lib/pollWhileVisible'
 import { fmtCredits } from '../../i18n/format'
 import { formatCost } from '../../utils/formatCost'
 import MarkdownRenderer from '../../components/MarkdownRenderer'
+import { extractSteeringAcks } from '../../app-sdk/protocol/steering'
 import { sanitizeLlmOutput } from '../../utils/sanitize'
+import { KasChatRuns } from '../../components/workflows/kas/kasChatParts'
+import { useKasSidebarActivity, useKasWorkflowsEnabled } from '../../components/workflows/kas/useKasWorkflows'
 import { showInvisible } from '../../utils/invisibleText'
 import { findReport, type ErrorReport } from '../../utils/errorReport'
 
@@ -118,7 +121,7 @@ function DiskLoader({ id, slot, autoLoad }: { id: string; slot: string; autoLoad
     api.spawnStatus(id, { signal: ctrl.signal })
       .then(d => {
         if (ctrl.signal.aborted) return
-        setText(d.result || '(no output)')
+        setText(extractSteeringAcks(d.result || '').cleaned || '(no output)')
         if (d.tool_calls?.length) dispatch(fillSubagentToolCalls({ slot, id, calls: d.tool_calls }))
       })
       .catch(() => { if (!ctrl.signal.aborted) setError(true) })
@@ -184,6 +187,7 @@ function SubagentPane({ a, slot, onClick, selected }: { a: SubagentActivity; slo
     if (isDone && !wasDone.current) { const t = setTimeout(() => setCollapsed(true), 2000); wasDone.current = true; return () => clearTimeout(t) }
   }, [isDone])
   const isRunning = a.status === 'running' || a.status === 'tool'
+  const output = collapsed ? '' : extractSteeringAcks(a.streaming || a.result || '', { hidePartial: isRunning }).cleaned
 
   // Approval handling for pending subagents
   const dispatch = useAppDispatch()
@@ -518,7 +522,7 @@ function SubagentPane({ a, slot, onClick, selected }: { a: SubagentActivity; slo
             the way the transcript's completion card does. `streaming` holds a
             half-typed fence until it closes. */}
         <div ref={bodyRef} onScroll={onScroll} data-testid="subagent-output-body" className="px-2.5 py-2 bg-bg rounded-md text-[12px] break-words max-h-[240px] overflow-y-auto text-muted/80 leading-relaxed">
-          {(a.streaming || a.result) ? <MarkdownRenderer content={a.streaming || a.result || ''} streaming={isRunning && !!a.streaming} softBreaks readOnlyCode /> : (isDone ? (a.engine ? <span className="text-muted/70 italic">{i18nT('pages.chat.activityViewer.engine_no_output')}</span> : isNative ? <span className="text-muted/30 italic">{i18nT('pages.chat.activityViewer.output_shown_in_chat')}</span> : isNeverStarted(a.error) ? <span className="text-muted/70 italic">{i18nT('pages.chat.activityViewer.no_output_never_started')}</span> : <DiskLoader id={a.id} slot={slot} autoLoad={selected} />) : <span className="text-muted/30 italic">{i18nT('pages.chat.activityViewer.waiting_for_output')}</span>)}
+          {output ? <MarkdownRenderer content={output} streaming={isRunning && !!a.streaming} softBreaks readOnlyCode /> : (isDone ? (a.engine ? <span className="text-muted/70 italic">{i18nT('pages.chat.activityViewer.engine_no_output')}</span> : isNative ? <span className="text-muted/30 italic">{i18nT('pages.chat.activityViewer.output_shown_in_chat')}</span> : isNeverStarted(a.error) ? <span className="text-muted/70 italic">{i18nT('pages.chat.activityViewer.no_output_never_started')}</span> : <DiskLoader id={a.id} slot={slot} autoLoad={selected} />) : <span className="text-muted/30 italic">{i18nT('pages.chat.activityViewer.waiting_for_output')}</span>)}
           {a.lastTool && !a.toolCalls?.length && <div className="text-accent mt-1 font-mono"><Wrench className="lucide-inline" /> {sanitizeLlmOutput(a.lastTool)}</div>}
         </div>
       </div>}
@@ -1105,7 +1109,7 @@ function ArtifactListRow({ row, busy, onOpen, onSave }: {
   )
 }
 
-export default function ActivityViewer({ subagents, toolLog, open, onToggle, slot, onFileOpen, onFolderOpen, onArtifactOpen, navLinks, navResolving, view, sources, selectedSourceUrl, onSelectSource, onReconcileSource, onDismissSource, issues, selectedIssueUrl, onSelectIssue, onReconcileIssue, onAddToChat, pins, pinsLoading, onJumpToPin, onPutPinInComposer, onUnpin, slotTitle, chatMode, remoteEnvironmentName }: {
+export default function ActivityViewer({ subagents, toolLog, open, onToggle, slot, onFileOpen, onFolderOpen, onArtifactOpen, navLinks, navResolving, view, sources, selectedSourceUrl, onSelectSource, onReconcileSource, onDismissSource, issues, selectedIssueUrl, onSelectIssue, onReconcileIssue, onAddToChat, pins, pinsLoading, pinsLoadFailed, onJumpToPin, onPutPinInComposer, onUnpin, slotTitle, chatMode, remoteEnvironmentName, coversChat }: {
   /** Set when the session runs on a remote environment: the Git view then
    *  shows the guest's checkout instead of the gateway's local one. */
   remoteEnvironmentName?: string
@@ -1123,11 +1127,14 @@ export default function ActivityViewer({ subagents, toolLog, open, onToggle, slo
    *  `slotTitle` / `chatMode` only shape the copyable deep link. */
   pins?: ChatPin[]
   pinsLoading?: boolean
+  pinsLoadFailed?: boolean
   onJumpToPin?: (messageTs: string, mid?: string) => void
   onPutPinInComposer?: (messageTs: string, mid?: string) => boolean | void
   onUnpin?: (id: string) => void
   slotTitle?: string
   chatMode?: string
+  /** The panel covers the chat's composer, so the Workflows tab answers a run's requests itself. */
+  coversChat?: boolean
   /** When set, render ONLY this view and hide the internal SegmentedControl.
    *  Used by SidePanel, which owns the top-level tab strip. */
   view?: 'changes' | 'issues' | 'subagents' | 'logs' | 'crewlog' | 'context' | 'links' | 'artifacts' | 'side' | 'workflows' | 'git' | 'summary' | 'pins'
@@ -1244,7 +1251,11 @@ export default function ActivityViewer({ subagents, toolLog, open, onToggle, slo
     refetchIntervalInBackground: false,
   })
   const wfRunsForSlot = wfRuns.filter(r => runBelongsToSlot(r.session_key, slot, linkedSessionKey))
-  const wfRunningCount = wfRunsForSlot.filter(r => r.status === 'running').length
+  // The tab's badge counts this chat's live KAS runs too (like the IDE's
+  // "Workflows 1"); inert unless the KAS workflows preview is on.
+  const kasLive = useKasSidebarActivity(slot ?? '')
+  const { enabled: kasEnabled } = useKasWorkflowsEnabled()
+  const wfRunningCount = wfRunsForSlot.filter(r => r.status === 'running').length + (kasLive?.count ?? 0)
 
   // Subagent events are subscribed eagerly at WS connect time — no need to toggle here.
 
@@ -1461,17 +1472,27 @@ export default function ActivityViewer({ subagents, toolLog, open, onToggle, slo
           {wfRunsError && (
             <ErrorNotice message={i18nT('pages.chat.activityViewer.workflow_runs_load_failed')} askAgent />
           )}
-          {wfRunsForSlot.length === 0 ? (
-            <div className="flex flex-col items-center justify-center h-full text-muted/30 gap-2">
-              <span className="text-[24px]"><Workflow className="lucide-inline" /></span>
-              <span className="text-[13px]">{i18nT('pages.chat.activityViewer.no_workflow_runs')}</span>
-              <span className="text-[11px] text-center px-4">
-                {i18nT('pages.chat.activityViewer.ask_me_to_use_a_dynamic_workflow_to_runs_from_th')}
-              </span>
-            </div>
-          ) : (
-            wfRunsForSlot.map(r => <WorkflowSidebarRow key={r.run_id} row={r} />)
-          )}
+          {/* KAS runs this chat parents, above the Crew runs (only while the KAS
+              workflows preview is on, the backend is KAS, and runs exist). */}
+          <KasChatRuns slotKey={slot} coversChat={coversChat}>
+            {hasKasRuns =>
+              wfRunsForSlot.length === 0 ? (
+                hasKasRuns ? null : (
+                  <div className="flex flex-col items-center justify-center h-full text-muted/30 gap-2">
+                    <span className="text-[24px]"><Workflow className="lucide-inline" /></span>
+                    <span className="text-[13px]">{i18nT('pages.chat.activityViewer.no_workflow_runs')}</span>
+                    <span className="text-[11px] text-center text-muted px-4">
+                      {kasEnabled
+                        ? i18nT('apps.workflows.kas.empty_hint')
+                        : i18nT('pages.chat.activityViewer.ask_me_to_use_a_dynamic_workflow_to_runs_from_th')}
+                    </span>
+                  </div>
+                )
+              ) : (
+                wfRunsForSlot.map(r => <WorkflowSidebarRow key={r.run_id} row={r} />)
+              )
+            }
+          </KasChatRuns>
         </div>
       )}
 
@@ -1521,6 +1542,7 @@ export default function ActivityViewer({ subagents, toolLog, open, onToggle, slo
           <PinnedMessagesPanel
             pins={pins ?? []}
             loading={!!pinsLoading}
+            loadFailed={!!pinsLoadFailed}
             slotKey={slot}
             slotTitle={slotTitle}
             mode={chatMode}

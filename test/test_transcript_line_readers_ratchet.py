@@ -47,8 +47,7 @@ KNOWN = {
     "dashboard/handlers/crew_worker_recap.py::read": SKIPS,
     "dashboard/handlers/member_usage.py::_read_shard": NO_CHAT,
     "dashboard/handlers/usage_context.py::context_occupancy": NO_CHAT,
-    "dashboard/handlers/usage_cost.py::_window_rows": NO_CHAT,
-    "dashboard/handlers/usage_cost.py::cost_breakdown": NO_CHAT,
+    "dashboard/handlers/usage_cost.py::_shard_rows": NO_CHAT,
     "dashboard/handlers/usage_history.py::_parse_token_history": NO_CHAT,
     "dashboard/handlers/usage_sessions.py::_count_transcript": NO_CHAT,
     "dashboard/handlers/usage_sessions.py::_shard_sessions": NO_CHAT,
@@ -82,7 +81,6 @@ KNOWN = {
     "messaging/sessions_view.py::_rank_by_human_activity": READS,
     "slack/interactions.py::_handle_resume_choice": SKIPS,
     "usage_model_outcomes.py::read_rows": NO_CHAT,
-    "usage_rows.py::slot_rows": NO_CHAT,
 }
 
 

@@ -82,6 +82,7 @@ REFUSED = {
     "cron_secrets.grant": ("GET", "/api/crons/j1/secrets"),
     "start_now.use": ("POST", "/api/chat/slots/tab-1/start-now"),
     "crew_backup.transfer": ("GET", "/api/portability/export"),
+    "web_push.subscribe": ("POST", "/api/notifications/push/subscribe"),
     "terminal.use": ("POST", "/api/terminal/sessions"),
     "managed_environments.use": ("GET", "/api/managed-environments/list"),
     "hosts.attach": ("GET", "/api/hosts/attached"),
@@ -132,8 +133,12 @@ OPEN = (
     # A tool grant: a teammate writes it for the whole machine (a maintainer's ruling).
     ("POST", "/api/security/tool-grants"),
     ("POST", "/api/security/tool-grants/remove"),
+    ("POST", "/api/security/tool-grants/later"),
     # A steer stays open; only the steered run's chat mode is the owner's (its row).
     ("POST", "/api/spawn/run-1/steer"),
+    # Web Push: storing a subscription is the owner's (its row); these two are not.
+    ("GET", "/api/notifications/push/vapid-public-key"),
+    ("POST", "/api/notifications/push/unsubscribe"),
 )
 
 
@@ -252,6 +257,27 @@ def test_the_questions_of_a_chat_have_a_row_their_handler_holds(method: str, pat
     assert rule.action in owner_only_actions()
 
 
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("GET", "/v1/crew/owner/decision-cards"),
+        ("HEAD", "/v1/crew/owner/decision-cards"),
+        ("GET", "/v1/crew/owner/decision-cards/c1"),
+        ("HEAD", "/v1/crew/owner/decision-cards/c1"),
+        ("GET", "/v1/crew/owner/decision-cards/c1/pictures/p.webp"),
+        ("POST", "/v1/crew/owner/decision-cards/c1/answer"),
+    ],
+)
+def test_the_decision_cards_of_the_crew_api_have_a_row_their_handler_holds(
+    method: str, path: str
+) -> None:
+    """The refusal itself: ``test_crew_api_decision_cards.py``."""
+    rule = owner_rule_for(method, path)
+    assert rule is not None and rule.action == "decision_cards_api.answer"
+    assert rule.held_in == "kiro_crew.dashboard.crew_api_decision_cards"
+    assert rule.action in owner_only_actions()
+
+
 @pytest.mark.parametrize("method", ["GET", "PATCH"])
 def test_the_gateway_settings_have_a_row_their_handler_holds(method: str) -> None:
     """The refusal itself: ``test_crew_api_owner_settings.py``, for every kind of teammate."""
@@ -324,6 +350,8 @@ def test_a_similar_path_is_not_covered() -> None:
         ("agent.deepseek_env", "config.security"),
         ("agent.strands_env", "config.security"),
         ("agent.strands_providers", "config.security"),
+        ("channel_servers.webhook_wake_inbox", "config.security"),
+        ("channel_servers.missed_minute_at_start", "config.security"),
         ("telemetry.enabled", "data_sharing.consent"),
         ("telemetry.beacon_enabled", "data_sharing.consent"),
         ("dashboard.feature_previews.workflows", None),
@@ -660,6 +688,31 @@ def test_the_loops_on_schedule_switch_is_the_owners() -> None:
     """Off, new loops arm on the old engine, whose wakes take the chat's mode: which
     rights the Crew's wakes run with is the owner's to choose."""
     rule = owner_rule_for_config_key("channel_servers.loops_on_schedule")
+    assert rule is not None and rule.action == "config.security"
+
+
+def test_the_slack_listen_rules_switch_is_the_owners() -> None:
+    """Whom a Bot's own Slack connection hears, and whether its replies ask first, is the
+    owner's to choose."""
+    rule = owner_rule_for_config_key("channel_servers.slack_listen_rules")
+    assert rule is not None and rule.action == "config.security"
+
+
+def test_the_wake_policy_at_claim_switch_is_the_owners() -> None:
+    """When a schedule's wake is judged against policy is the owner's to choose."""
+    rule = owner_rule_for_config_key("channel_servers.wake_policy_at_claim")
+    assert rule is not None and rule.action == "config.security"
+
+
+def test_the_missed_minute_at_start_switch_is_the_owners() -> None:
+    """Whether a schedule missed just before a start still wakes its chat is the owner's."""
+    rule = owner_rule_for_config_key("channel_servers.missed_minute_at_start")
+    assert rule is not None and rule.action == "config.security"
+
+
+def test_the_patrol_wake_outbox_switch_is_the_owners() -> None:
+    """Whether a conductor's patrol wake waits on disk and is sent after a restart."""
+    rule = owner_rule_for_config_key("channel_servers.patrol_wake_outbox")
     assert rule is not None and rule.action == "config.security"
 
 

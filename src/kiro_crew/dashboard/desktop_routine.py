@@ -33,6 +33,8 @@ WAIT_SECS = LATE_ROUTINE_SECS
 #: How often one that waits looks whether it may start.
 _WAIT_LOOK_SECS = 5.0
 _LOOK_SECS = 1.0
+#: How long until a line that a full disk kept from the history is written again.
+_RETRY_SECS = 30.0
 #: How long after a Stop of the person a routine that waited starts at the earliest.
 STOP_QUIET_SECS = 60.0
 #: How long an ask counts as a request while its words are on their way.
@@ -89,8 +91,16 @@ _NO_PANEL = "Ask Kiro Crew did not open. It needs the Kiro Crew app, with Ask Ki
 _MISSED = "the Mac was asleep, or Kiro Crew was not running, at that time"
 _TOO_LONG = " for longer than a routine waits"
 #: A card nobody answered that outlives its turn, such as a command's: it stays open with the run.
-#: Said so that it is true once it was answered, too: the history keeps the line.
-CARD_WAITS = "A step needed your OK. Answer in the Ask Kiro Crew panel and it goes on."
+#: Said so that it is true after a restart, too, which closes the card: the history keeps the line.
+CARD_WAITS = (
+    "A step needed your OK. While its card is in the Ask Kiro Crew panel, answer there and it "
+    "goes on."
+)
+#: What the history has instead once it was allowed, and once it was not (:func:`_goes_on_later`).
+_WENT_ON = "A step needed an OK and got it later. Its chat says how it went."
+_NOT_ALLOWED = "A step was not allowed. Its chat says how it went from there."
+_NO_ANSWER = "The routine ended with no answer"
+_LOST = "Not finished: Kiro Crew lost track of its helpers"
 #: One that does not, such as a click's: by then the screen can show something else.
 _NOBODY = "Not done: a step needed your OK. Run it again when you are here."
 
@@ -286,7 +296,7 @@ async def fire(
     from kiro_crew.cron_service import run_mode
     from kiro_crew.cron_service.approval_modes import NORMAL
     from kiro_crew.cron_service.fields import current_job, take_owner_edits
-    from kiro_crew.dashboard.desktop_run_end import helpers_at_work, run_at_card
+    from kiro_crew.dashboard.desktop_run_end import _track, helpers_at_work, run_at_card
     from kiro_crew.dashboard.handlers import computer_use_desktop_agent as desk
     from kiro_crew.dashboard.state import load_window_off_loop
 
@@ -371,7 +381,11 @@ async def fire(
             return ends(SKIPPED, "Kiro Crew was stopping")
         agent.last_rows[run.run_id] = None
         try:
-            return await _ended(agent, slot, run, began)
+            end = await _ended(agent, slot, run, began)
+            if end == (FAILED, CARD_WAITS):
+                later = _goes_on_later(state, agent, slot, run, claim, slot._cards_refused)
+                _track(state, later)
+            return end
         except asyncio.CancelledError:
             now = agent.hold.snapshot()
             # What the person asked for in its chat meanwhile is theirs, with no time limit.
@@ -401,16 +415,17 @@ def _mode(state: Any, agent: Any, run: Any, job: Any) -> Callable[[], str]:
     Normal once the run is stopped or over, or the job is no routine any more."""
     from kiro_crew.computer_use.desktop_agent.hold import RUN_PAUSED, RUN_RUNNING
     from kiro_crew.cron_service.approval_modes import NORMAL
-    from kiro_crew.cron_service.fields import current_job, effective_job_approval_mode
+    from kiro_crew.cron_service.fields import effective_job_approval_mode
+    from kiro_crew.cron_service.run_mode import JobMode
 
-    def mode() -> str:
-        now, record = agent.hold.snapshot(), current_job(state.crons, job)
+    def mode(record: Any) -> str:
+        now = agent.hold.snapshot()
         ours = now.run_id == run.run_id and now.state in (RUN_RUNNING, RUN_PAUSED)
         if not ours or record is None or not record.works_in_apps:
             return NORMAL
         return effective_job_approval_mode(record.approval_mode)
 
-    return mode
+    return JobMode(state.crons, job, mode)
 
 
 async def _missing(agent: Any, facts: Any, its: Any) -> str:
@@ -470,11 +485,11 @@ def _screen_locked() -> bool:
         return True
 
 
-def _name(job: Any) -> str:
-    """*job*'s name, which a model wrote, as it may be shown and kept."""
+def _shown(words: str) -> str:
+    """*words* of a model, such as a job's name, as they may be shown and kept."""
     from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
-    return redact_credentials(redact_exfiltration_urls(job.name)[0])[0]
+    return redact_credentials(redact_exfiltration_urls(words)[0])[0]
 
 
 def _its_chat(agent: Any, job: Any) -> Any:
@@ -520,7 +535,7 @@ def _new_chat(agent: Any, job: Any) -> Any:
 
     slot = agent.state.get_or_create_slot(None, origin=SlotOrigin.DESKTOP_AGENT)
     slot._created_by = _creator(job)
-    slot.title, slot._titled = _name(job), True  # the person may give it another one
+    slot.title, slot._titled = _shown(job.name), True  # the person may give it another one
     return slot
 
 
@@ -529,7 +544,7 @@ def _start_turn(state: Any, slot: Any, job: Any) -> "dict[str, Any] | None":
     from kiro_crew.dashboard.mate_welcome import dispatch_hidden_turn
     from kiro_crew.dashboard.state import append_and_surface
 
-    name = _name(job)
+    name = _shown(job.name)
     row = (f"Routine: {name}", "msg msg-info")
     began = append_and_surface(state, slot, "notice", *row, meta={"routine": name})
     prompt = (
@@ -575,13 +590,27 @@ async def _ended(agent: Any, slot: Any, run: Any, began: Any) -> tuple[str, str]
         await asyncio.sleep(_LOOK_SECS)
     if now.run_id != run.run_id and agent.hold.is_open(run.run_id):
         return FAILED, CARD_WAITS  # and another routine went before it between two looks
+    if outcome := _outcome(agent, slot, run, began):
+        return outcome
+    if now.run_id != run.run_id:
+        return STOPPED, _STOPPED  # by the request that is going now
+    return FAILED, _NO_ANSWER
+
+
+def _outcome(agent: Any, slot: Any, run: Any, began: Any) -> "tuple[str, str] | None":
+    """How *run*, which is over, ended, by its hold and the rows after *began*. ``None``: they
+    do not say."""
+    from kiro_crew.computer_use.desktop_agent import hold as hold_mod
+    from kiro_crew.dashboard import host_sandbox_refusal as host_refusal
+
+    now = agent.hold.snapshot()
     if now.run_id == run.run_id and now.state == hold_mod.RUN_STOPPED:
         off = now.reason == hold_mod.REASON_COMPUTER_USE_OFF
         return STOPPED, "Stopped: Computer Use was turned off" if off else _STOPPED
     if now.run_id != run.run_id and agent.stopped_run == run.run_id:
         return STOPPED, _STOPPED  # and the request that is going now came right after
-    if now.run_id == run.run_id and now.reason == hold_mod.REASON_UNREADABLE:
-        return FAILED, "Not finished: Kiro Crew lost track of its helpers"
+    if agent.hold.was_lost(run.run_id):
+        return FAILED, _LOST
     # The next request in this chat can have been answered already.
     last = agent.last_rows.get(run.run_id)
     ended = not any(row is last for row in slot.messages)
@@ -594,11 +623,58 @@ async def _ended(agent: Any, slot: Any, run: Any, began: Any) -> tuple[str, str]
         if '"stop_event"' in str(row.get("cls") or ""):
             return STOPPED, _STOPPED  # on the chat page, after what it said before
         if row.get("role") in ("assistant", "error"):
-            said = str(row.get("content") or "")
-            return (DONE, said or "Done") if row["role"] == "assistant" else (FAILED, said)
-    if now.run_id != run.run_id:
-        return STOPPED, _STOPPED  # by the request that is going now
-    return FAILED, "The routine ended with no answer"
+            # Teammates read the history too: of a host that starts no chat it has what they see
+            # of the row, and the chat keeps why, for the owner.
+            said = str(host_refusal.for_non_owner(row).get("content") or "")
+            said = said.removeprefix(f"{host_refusal.HOST_SANDBOX_UNAVAILABLE}: ")
+            # A line of Kiro Crew's own that says it is not done is an assistant's row, too.
+            done = row["role"] == "assistant" and not (row.get("meta") or {}).get("ending")
+            return (DONE, said or "Done") if done else (FAILED, said)
+    return None
+
+
+async def _goes_on_later(
+    state: Any, agent: Any, slot: Any, run: Any, claim: Any, refused: int
+) -> None:
+    """The scheduler filed *run* at its open card, when *refused* of *slot*'s cards had got no yes:
+    its history says how it goes from there. Of a gateway that ends before it does, the line
+    stays as it is then."""
+    from kiro_crew.dashboard.deferred_approvals import has_open_card
+    from kiro_crew.dashboard.desktop_run_end import waits_at_card
+    from kiro_crew.dashboard.interrupted_job_turns import _stop_began
+
+    began, filed = slot.messages[-1], CARD_WAITS
+    agent.last_rows[run.run_id] = None
+    try:
+        while agent.hold.is_open(run.run_id) and not _stop_began(state):
+            if waits_at_card(slot):  # perhaps at a further one: what follows its answer counts
+                began = slot.messages[-1]
+            waits = slot._deferred_approvals or slot._cards_refused != refused
+            line = CARD_WAITS if waits else _WENT_ON
+            if line != filed and await state.crons.file_later_end(claim, line, time.time()):
+                filed = line
+            await asyncio.sleep(_LOOK_SECS if line == filed else _RETRY_SECS)
+        if _stop_began(state):
+            return  # it closes the card and cuts the turn
+        # What the turn that heard the yes said, and no other answer in the chat. One so long that
+        # the chat's window (``_MAX_SLOT_MESSAGES``) lost its start is all that is left there.
+        at = next((at for at, row in enumerate(slot.messages) if row is began), -1)
+        rows = slot.messages[at + 1 :]
+        heard = [r for r in rows if (r.get("meta") or {}).get("injectKind") == "approval_answered"]
+        since = heard[-1] if heard else began if at < 0 else slot.messages[-1]
+        how, said = _outcome(agent, slot, run, since) or (FAILED, _NO_ANSWER)
+        if has_open_card(slot) and said != _LOST:
+            return  # Computer Use went off, and the card still waits in its chat
+    finally:
+        agent.last_rows.pop(run.run_id, None)
+    if how != STOPPED and slot._cards_refused != refused:
+        how, said = FAILED, _NOT_ALLOWED
+    status = {DONE: "success", STOPPED: "stopped"}.get(how, "failure")
+    ended_at = time.time()  # not when a full disk lets the line be written
+    while not await state.crons.file_later_end(claim, _shown(said), ended_at, status):
+        await asyncio.sleep(_RETRY_SECS)
+    while how == DONE and not await state.crons.take_later_success(claim, _shown(said), ended_at):
+        await asyncio.sleep(_RETRY_SECS)
 
 
 def _open_cards(slot: Any) -> "list[asyncio.Future[Any]]":

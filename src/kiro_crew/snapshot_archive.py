@@ -328,7 +328,17 @@ def _chain_is_link_free(root: Path, rel_parts: tuple[str, ...]) -> bool:
     if not pinned_fs.supports_pinned_walk():
         return True
     try:
-        fd = pinned_fs.open_dir_pinned(root, what="database source root")
+        try:
+            # A folder above *root* may allow passing through but not listing (a 0711 `/home`).
+            fd = pinned_fs.open_dir_pinned(root, what="database source root", traverse_only=True)
+        except PermissionError:
+            # macOS has no `O_PATH`, so such a folder refuses the pinned walk there. Its
+            # `O_NOFOLLOW_ANY` opens *root* by name and refuses a link anywhere on that path,
+            # so *root* is used as given, never resolved again. Elsewhere the refusal stands.
+            no_link_at_all = getattr(os, "O_NOFOLLOW_ANY", 0)
+            if not no_link_at_all:
+                return False
+            fd = os.open(root, _dir_flags_nofollow() & ~os.O_NOFOLLOW | no_link_at_all)
     except OSError:
         # Gone or unopenable, like an intermediate component below: unverifiable. A root lost
         # to a concurrent rename arrives as `FileNotFoundError`, which `_build_snapshot`'s try
@@ -533,6 +543,16 @@ def _copy_database_consistently(
             src_conn.backup(dst_conn)
             if immutable_from is not None:
                 _refuse_if_changed_since(src, immutable_from, dst)
+            # The copy is complete and checked, so the lock is released before the
+            # checkpoint below: a source write during it is not the copy's, and must
+            # neither wait on this lock nor refuse the copy.
+            reader_lock.close()
+            # A destination the tree walk placed carries the store's WAL mode, so the
+            # backup landed in its -wal, and the close below would write that log back
+            # into the file: seconds for a large store, inside a close that pysqlite3
+            # runs holding the GIL, so every gateway thread stops. Done here instead, in
+            # a statement SQLite steps with the GIL released; a no-op without a WAL.
+            dst_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
     except _facade().sqlite3.Error as e:
         raise DatabaseCopyFailed(src, e) from e
     if require_database:

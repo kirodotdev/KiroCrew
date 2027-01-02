@@ -265,7 +265,7 @@ describe('Start now on the queued line', () => {
     const line = 'Runs your message now, ahead of the limit. Other waiting messages keep their place.'
     expect(document.getElementById(button.getAttribute('aria-describedby') ?? '')).toHaveTextContent(line)
     expect(screen.getByTestId('queued-send-start-now-cost')).toHaveTextContent(line)
-    expect(document.body).not.toHaveTextContent('Runs this turn over the limit it waits on')
+    expect(document.body).not.toHaveTextContent('Up to two can start early at once.')
     expect(within(button.parentElement as HTMLElement).queryByRole('button', { name: 'More information' })).toBeNull()
   })
 
@@ -405,6 +405,16 @@ describe('Start now on the queued line', () => {
     expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull()
   })
 
+  it('shows the plain capacity error while the admission work has not loaded', async () => {
+    workRead.mockReturnValue(new Promise(() => {}))
+    vi.mocked(api.sharedCrewCapacity).mockRejectedValue(new Error('capacity read failed'))
+    mount({ admissionQueued: true, admissionWorkId: admissionQueued.work_id })
+    const notice = await findQueueState('queued-send-capacity-error')
+    expect(within(notice).getByText('Could not check how many turns can start early.')).toBeVisible()
+    expect(notice).not.toHaveTextContent('Start now may still work.')
+    expect(screen.queryByTestId('start-now')).toBeNull()
+  })
+
   it('hides the action when an older gateway supplies no admission work id', async () => {
     mount({ admissionWorkId: undefined })
     await findQueueState('queued-send')
@@ -445,13 +455,18 @@ describe('Start now on the queued line', () => {
     await waitFor(() => expect(button).toHaveAttribute('aria-disabled', 'true'), QUEUE_READ_TIMEOUT)
     vi.mocked(api.sharedCrewCapacity).mockRejectedValue(new Error('capacity read failed'))
     fireEvent.click(button)
-    await findQueueState('queued-send-capacity-error')
+    const notice = await findQueueState('queued-send-capacity-error')
+    // Beside Start now, a plain line with its next step, not the read's own error.
+    expect(notice).toHaveTextContent('Could not check how many turns can start early. Start now may still work.')
+    expect(notice).not.toHaveTextContent('capacity read failed')
     expect(screen.getByTestId('start-now')).not.toHaveAttribute('aria-disabled')
     expect(screen.getByTestId('start-now')).not.toHaveClass('opacity-60')
     const line = screen.getByTestId('queued-send-start-now-cost')
-    expect(line).toHaveTextContent('Start now may still be refused')
+    expect(line).toHaveTextContent('May be refused: the number of early starts is not known. If refused, this turn stays in the queue. Otherwise it runs over the limit it waits on, using one early start. Other queued turns keep their place.')
     expect(line).not.toHaveTextContent('Runs your message now')
-    expect(document.getElementById(screen.getByTestId('start-now').getAttribute('aria-describedby') ?? '')).toHaveTextContent('Start now may still be refused')
+    expect(document.getElementById(screen.getByTestId('start-now').getAttribute('aria-describedby') ?? '')).toHaveTextContent('May be refused: the number of early starts is not known. If refused, this turn stays in the queue. Otherwise it runs over the limit it waits on, using one early start. Other queued turns keep their place.')
+    // The chat adds no retry control: the line keeps Queued, Cancel and Start now only.
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
   })
 
   it('says nothing about a free start beside a limit refusal when the refresh then fails', async () => {
@@ -463,7 +478,9 @@ describe('Start now on the queued line', () => {
     await waitFor(() => expect(button).toHaveAttribute('aria-disabled', 'true'), QUEUE_READ_TIMEOUT)
     vi.mocked(api.sharedCrewCapacity).mockRejectedValue(new Error('capacity read failed'))
     fireEvent.click(button)
-    await findQueueState('queued-send-capacity-error')
+    const notice = await findQueueState('queued-send-capacity-error')
+    expect(within(notice).getByText('Could not check how many turns can start early.')).toBeVisible()
+    expect(notice).not.toHaveTextContent('Start now may still work.')
     expect(screen.getByTestId('start-now-refusal')).toHaveTextContent('Until then, Start now is refused.')
     expect(screen.queryByTestId('queued-send-start-now-cost')).toBeNull()
     expect(screen.getByTestId('start-now')).not.toHaveAttribute('aria-disabled')

@@ -16,12 +16,16 @@
  * session to reach; a half-stubbed shell renders its error boundary instead.
  *
  * `theme` and `q` come from the query string: ?theme=light&q=ops. An empty `q`
- * lists the whole catalog.
+ * lists the whole catalog. `app=off` switches off the app that brings `grill`
+ * after the list was read once.
  */
 import { createRoot } from 'react-dom/client'
 import { useRef } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { Provider } from 'react-redux'
 import SkillPickerMenu from '../src/components/SkillPickerMenu'
+import { useWebSocket } from '../src/hooks/useWebSocket'
+import { store } from '../src/store'
 import { api } from '../src/api/client'
 import { initI18n } from '../src/i18n/all'
 import '../src/index.css'
@@ -43,7 +47,22 @@ const SKILLS = [
   { key: 'ops/oncall/escalation', name: 'ops-oncall-escalation', description: 'Page the on-call and hand over context', source: 'kirocrew' },
   { key: 'grill', name: 'grill', description: 'Structured questioning before action', source: 'kirocrew' },
 ]
-api.skills = async () => SKILLS
+let off = false
+const ws = { readyState: 1, send() {}, close() {}, onmessage(_: { data: string }) {} }
+/** The gateway's word that the app is off, right after the list was read once. */
+const switchOff = () => { off = true; ws.onmessage({ data: JSON.stringify({ type: 'app_state', data: { app: 'grill-app', enabled: false, seq: 1, boot: 'b' } }) }) }
+api.skills = async () => {
+  if (params.get('app') === 'off' && !off) setTimeout(switchOff, 100)
+  return SKILLS.filter(s => !off || s.key !== 'grill')
+}
+// The two reads the socket hook makes as it mounts, answered here.
+api.notificationDnd = async () => ({ until: null, manual: false })
+api.monitorContract = async () => ({})
+function AppOff() {
+  useWebSocket()
+  return null
+}
+if (params.get('app') === 'off') Object.defineProperty(window, 'WebSocket', { value: function () { return ws } })
 
 /** The anchor the chat composer would be: bottom of the viewport, so the menu
  *  opens upward exactly as it does in the dashboard. */
@@ -58,7 +77,7 @@ function Scene() {
       >
         ${query}
       </div>
-      <SkillPickerMenu query={query} anchorRef={anchor} open onSelect={() => {}} onClose={() => {}} />
+      <SkillPickerMenu query={query} project="/workspace/demo" anchorRef={anchor} open onSelect={() => {}} onClose={() => {}} />
     </div>
   )
 }
@@ -67,6 +86,6 @@ initI18n('en')
 const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 createRoot(document.getElementById('root')!).render(
   <QueryClientProvider client={qc}>
-    <Scene />
+    <Provider store={store}>{params.get('app') === 'off' && <AppOff />}<Scene /></Provider>
   </QueryClientProvider>,
 )

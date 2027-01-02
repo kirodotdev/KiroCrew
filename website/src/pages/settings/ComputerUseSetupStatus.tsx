@@ -180,19 +180,19 @@ export function useGrantAsk(grant: AskableGrant, onAsked?: () => void): { asking
  *  app that started" Kiro Crew otherwise. `button` is the label of the button
  *  that asked, which `no_click` names. `handoff` is the host's decision, as for
  *  its other notices. */
-export function GrantAnswerLine({ answer, handoff, testId, className = '', button, holder = '' }: { answer: GrantAnswer; handoff: boolean; testId: string; className?: string; button: string; holder?: string }) {
+export function GrantAnswerLine({ answer, handoff, testId, className = '', button, holder = '', quiet = false }: { answer: GrantAnswer; handoff: boolean; /** Told by no live region now. */ quiet?: boolean; testId: string; className?: string; button: string; holder?: string }) {
   const text = answer === 'not_owner' && holder
     ? i18nT('pages.settings.computerUseSetup.grant_not_owner_named', { app: holder })
     : i18nT(GRANT_ANSWER_KEY[answer], { button })
   if (grantAnswerFailed(answer)) {
     return (
       <div className={className} data-testid={testId} data-answer={answer}>
-        <ErrorNotice variant="inline" askAgent={handoff} askAgentTone="neutral" message={text} />
+        <ErrorNotice variant="inline" askAgent={handoff} askAgentTone="neutral" announce={!quiet} message={text} />
       </div>
     )
   }
   return (
-    <p className={`m-0 text-text ${className}`} role="status" data-testid={testId} data-answer={answer}>
+    <p className={`m-0 text-text ${className}`} role={quiet ? undefined : 'status'} data-testid={testId} data-answer={answer}>
       {text}
     </p>
   )

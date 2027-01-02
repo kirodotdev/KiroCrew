@@ -1,5 +1,6 @@
 # A Liquid Glass pane does not change on focus; the caret is the only focus indicator on a glass input
 
+Summary: A Liquid Glass pane does not change on focus; the caret is the only focus indicator on a glass input, and a glass button keeps the `:focus-visible` ring.
 Decided by: Zezhen Xu (maintainer, @CrysisDeu)
 Date: 2026-09-29
 

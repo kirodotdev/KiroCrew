@@ -1,5 +1,6 @@
 # A small machine does not warm the headless browser at gateway start and may end idle chats at critical
 
+Summary: On a machine with 16 GiB of RAM or less, the headless browser is not warmed at gateway start and starts at the first `browser` call, and an idle chat (as the RFC in #50821 §3.4 defines it) may have its runtime ended at `critical`; larger machines keep the warm start from #26950 and gain only the 30-minute idle stop.
 Decided by: buluoray (maintainer), owner of the small-machine work
 Date: 2026-12-16
 

@@ -1,5 +1,6 @@
 ---
 title: Return-triggered warm task brief — replace the immediate warm resume
+summary: "Accepted by maintainer iamwhatever on 2026-10-14. The decision shipped in [#20422](https://github.com/kirodotdev/KiroCrew/pull/20422) and every dated amendment after it shipped in the PRs in its `implementation-prs`, the last in [#38307](https://github.com/kirodotdev/KiroCrew/pull/38307); the warm brief draws as `components/chat/WarmBriefCard.tsx`. Re-audited 2026-11-20 against `0c5d8bd5f3`."
 status: implemented
 author: zejiangg
 created: 2026-10-14

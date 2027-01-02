@@ -6,7 +6,7 @@ import type { ChatMessage } from '../../types'
 import type { ChatState } from './state'
 import { messageAuthor, queueEntryAuthor } from '../../api/sharedCrewUi'
 import { quoteBlock } from '../../chat-core/composer/messageQuote'
-import { isUnsafeKey, queueEntryAttachments, queueEntryBanner, queueEntryDecisionCard, queueEntryDecisionStrip, queueEntryKnowledgeEnvelope, queueEntryPastes, queueEntryQuote, queueEntryRelay, queueEntrySendId, safeKey, type QueueEntryAttachments, type SlotQueueItem } from './wire'
+import { isUnsafeKey, queueEntryAttachments, queueEntryBanner, queueEntryDecisionCard, queueEntryDecisionStrip, queueEntryKasMarker, queueEntryKnowledgeEnvelope, queueEntryPastes, queueEntryQuote, queueEntryRelay, queueEntrySendId, safeKey, type QueueEntryAttachments, type SlotQueueItem } from './wire'
 import type { PasteBlock } from '../../utils/pasteTokens'
 import { secureRandomId } from '../../utils/secureId'
 import { resourceSteerRowMid } from '../../pages/chat/groupDisplayItems'
@@ -202,7 +202,7 @@ export const queueReducers = {
       // messageAuthor validates and normalizes the server-stamped principal
       // before it reaches the rebuilt row.
       const author = messageAuthor(meta)
-      const rowMeta: Record<string, unknown> = { ...queueEntryAttachments(queued?.meta), ...queueEntryQuote(queued?.meta), ...queueEntryBanner(queued?.meta), ...queuedRowPastes(queued?.meta), ...queueEntryKnowledgeEnvelope(queued?.meta), ...queueEntryDecisionCard(queued?.meta), ...queueEntryDecisionCard(meta), ...queueEntryAttachments(meta), ...queueEntryQuote(meta), ...queueEntryBanner(meta), ...queueEntryDecisionStrip(meta), ...queueEntrySendId(meta), ...queueEntryRelay(meta), ...(author ? { author } : {}) }
+      const rowMeta: Record<string, unknown> = { ...queueEntryAttachments(queued?.meta), ...queueEntryQuote(queued?.meta), ...queueEntryBanner(queued?.meta), ...queuedRowPastes(queued?.meta), ...queueEntryKnowledgeEnvelope(queued?.meta), ...queueEntryDecisionCard(queued?.meta), ...queueEntryDecisionCard(meta), ...queueEntryAttachments(meta), ...queueEntryQuote(meta), ...queueEntryBanner(meta), ...queueEntryDecisionStrip(meta), ...queueEntrySendId(meta), ...queueEntryRelay(meta), ...queueEntryKasMarker(meta), ...(author ? { author } : {}) }
       if (queue_id && sendId) rowMeta.queueId = queue_id
       if (at >= 0 && clientTs) rowMeta.clientTs = clientTs
       delete rowMeta.optimistic

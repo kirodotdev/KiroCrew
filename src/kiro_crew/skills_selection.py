@@ -64,7 +64,8 @@ _FAMILY_LINE_MAX_LABELS = 6
 _SHORT_DESC_CHARS = 300
 # A skill whose file mtime is within this window gets a recency boost in the
 # ranking so a freshly-added, never-used skill still surfaces instead of being
-# starved by the rich-get-richer usage ordering.
+# starved by the rich-get-richer usage ordering. For the user's own skills the
+# file's change time counts too, so a copy that kept an old mtime is still new.
 _NEW_SKILL_BOOST_WINDOW_SECS = 7 * 24 * 60 * 60
 # The startup pointer names this many skills; the ranked index's head is the
 # same width so both variants agree on which rows are "the front".

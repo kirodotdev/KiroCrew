@@ -17,7 +17,7 @@ import sys
 import threading
 from collections import deque
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -346,6 +346,77 @@ async def test_kill_ends_a_member_that_joins_the_group_after_the_sigterm(monkeyp
     assert tree == [rt.platform_compat.SIGTERM]
     assert spawn_group == [(54321, rt.platform_compat.SIGKILL, "inst-abc")]
     runtime_group.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("root", ["ends", "holds-its-pipes", "was-gone"])
+@pytest.mark.parametrize("stays", [False, True], ids=["reaped", "stays"])
+async def test_kill_waits_until_a_member_it_ended_is_reaped(monkeypatch, root: str, stays: bool):
+    """Until then its number still reads as alive. One that stays is no confirmed end and gets
+    a record, also when no scan had listed it. The root ends on the SIGTERM, or it does and the
+    member keeps its pipes open until the SIGKILL, or it was gone before the kill."""
+    from kiro_crew.acp import runtime_tree_kill
+
+    r = _bare_runtime()
+    held, sigkill = root == "holds-its-pipes", rt.platform_compat.SIGKILL
+    monkeypatch.setattr(rt.AcpRuntime, "_KILL_TERM_TIMEOUT", 0.0 if held else 0.01)
+    monkeypatch.setattr(
+        rt.AcpRuntime, "_KILL_REAP_TIMEOUT", 0.01 if stays else FALLBACK_TIMEOUT_SECS
+    )
+    monkeypatch.setattr(rt.platform_compat, "IS_POSIX", True)
+    identity = "someone-else" if root == "was-gone" else "root-start"
+    monkeypatch.setattr(rt.platform_compat, "get_process_start_id", lambda _pid: identity)
+    reads_to_go: list[int] = []  # filled by the SIGKILL: how long the group still reads as there
+    member = {777: "s777"}
+
+    async def _exits_on_the_sigterm() -> int:
+        r._process.returncode = -15
+        return -15
+
+    def _group_there(_pgid: int) -> bool:
+        return stays or not reads_to_go or bool(reads_to_go.pop())
+
+    def _signalled(sig: int) -> dict[int, str]:
+        if sig == sigkill and not reads_to_go:
+            reads_to_go.extend([0, 1, 1])
+        return dict(member)
+
+    def _spawn_group(_pgid: int, sig: int, _instance: str, **_kw: object):
+        # One that the first SIGKILL ended is no live member any more, unless it stays.
+        gone = held and not stays
+        return ({}, {}) if gone else (_signalled(sig), dict(member))
+
+    r._process.wait = _exits_on_the_sigterm
+    r._child_pids = {} if stays else {777: MagicMock()}
+    recorded: list[object] = []
+    monkeypatch.setattr(
+        runtime_tree_kill, "_track_child_pids", lambda *a: recorded.append(a), raising=False
+    )
+    monkeypatch.setattr(
+        rt.platform_compat, "kill_process_tree_pinned", lambda _p, _s, sig: bool(_signalled(sig))
+    )
+    monkeypatch.setattr(
+        rt, "_signal_orphaned_runtime_group", lambda _p, sig, _i, **_kw: _signalled(sig)
+    )
+    monkeypatch.setattr(rt.platform_compat, "pgroup_exists", _group_there)
+    monkeypatch.setattr(rt.platform_compat, "pid_exists", lambda _pid: False)
+    monkeypatch.setattr(rt, "_untrack_pid", lambda _pid: None)
+    monkeypatch.setattr(rt, "_untrack_session_pid", lambda _pid: None)
+    monkeypatch.setattr(rt, "signal_orphaned_spawn_group", _spawn_group, raising=False)
+    left: list[int] = []
+
+    def _prune(saved: dict[int, object]) -> list[int]:
+        left.append(len(reads_to_go))
+        return [777] if stays else []
+
+    monkeypatch.setattr(rt, "_prune_dead_descendants", _prune)
+
+    await r.kill()
+
+    assert stays or left == [0]
+    assert r._process_tree_confirmed_dead is not stays
+    assert r._unreaped_pids == ((777,) if stays else ())
+    assert recorded == ([(member, 54321)] if stays else [])
 
 
 @pytest.mark.asyncio
@@ -704,6 +775,38 @@ async def test_kill_cancelled_inside_the_grace_still_escalates(monkeypatch):
         await r.kill()
 
     assert signalled == [rt.platform_compat.SIGTERM, rt.platform_compat.SIGKILL]
+
+
+@pytest.mark.asyncio
+async def test_a_member_whose_signal_was_refused_is_no_confirmed_end(monkeypatch):
+    """The signal reached nobody, so only a second read of the group names the member."""
+    from kiro_crew.acp import runtime_tree_kill
+
+    r = _bare_runtime()
+    r._child_pids = {}
+    r._process.wait = AsyncMock(return_value=-9)
+    r._process.returncode = -9
+    monkeypatch.setattr(rt.AcpRuntime, "_KILL_TERM_TIMEOUT", 0.01)
+    monkeypatch.setattr(rt.platform_compat, "IS_POSIX", True)
+    monkeypatch.setattr(rt.platform_compat, "get_process_start_id", lambda _pid: "someone-else")
+    monkeypatch.setattr(rt.platform_compat, "pid_exists", lambda _pid: False)
+    monkeypatch.setattr(rt, "_signal_orphaned_runtime_group", lambda *_a, **_kw: {})
+    monkeypatch.setattr(
+        runtime_tree_kill,
+        "_marked_group_members",
+        lambda pgid, instance: {777: "s777"} if (pgid, instance) == (54321, "inst-abc") else {},
+        raising=False,
+    )
+    monkeypatch.setattr(rt, "_untrack_pid", lambda _pid: None)
+    monkeypatch.setattr(rt, "_untrack_session_pid", lambda _pid: None)
+    monkeypatch.setattr(rt, "_prune_dead_descendants", list)
+    recorded: list[object] = []
+    monkeypatch.setattr(runtime_tree_kill, "_track_child_pids", lambda *a: recorded.append(a))
+
+    await r.kill()
+
+    assert recorded == [({777: "s777"}, 54321)]
+    assert not r._process_tree_confirmed_dead and r._unreaped_pids == (777,)
 
 
 @pytest.mark.asyncio
@@ -1267,6 +1370,7 @@ async def test_kill_ends_a_job_the_root_left_in_its_session_outside_its_group(mo
             off_loop=True,
             describe=lambda: f"session job {job} still running after kill()",
         )
+        assert r._process_tree_confirmed_dead is True and r._unreaped_pids == ()
         assert _still_running(other.pid, other_start), "another runtime was signalled"
         assert _still_running(other_job, other_job_start), "another session's job was ended"
     finally:
@@ -1278,6 +1382,65 @@ async def test_kill_ends_a_job_the_root_left_in_its_session_outside_its_group(mo
                 # The root leads its own group, so its number is still ours to signal.
                 os.killpg(root.pid, signal.SIGKILL)
             await await_until(asyncio.ensure_future(root.wait()), what=f"root {root.pid}'s exit")
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the leftover read is Linux-only")
+@pytest.mark.parametrize("attempt", ["signals-nothing", "raises"])
+@pytest.mark.xdist_group(name=_REAL_TREE_GROUP)
+@pytest.mark.asyncio
+async def test_a_session_job_that_could_not_be_ended_leaves_the_stop_unconfirmed(
+    monkeypatch, attempt: str
+):
+    """The kill of a job it found failed: the stop names the job until the job is gone."""
+    from kiro_crew.acp import runtime_tree_kill
+    from kiro_crew.acp.runtime_session_registry import _tree_confirmed_dead_now
+
+    asked: list[int] = []
+
+    def _end(pid: int, _leftovers: object, *, only_if_root_gone: bool) -> int:
+        asked.append(pid)
+        if attempt == "raises":
+            raise OSError("no pidfd")
+        return 0
+
+    monkeypatch.setattr(runtime_tree_kill, "end_session_leftovers", _end)
+    proc, job, job_start = await _start_root_with_session_job()
+    try:
+        r = _bare_runtime(pid=proc.pid)
+        r._process = proc
+        r._start_time = platform_compat.get_process_start_id(proc.pid)
+        for name in ("kill_process_tree", "kill_process_tree_pinned", "pid_exists"):
+            monkeypatch.setattr(rt.platform_compat, name, getattr(platform_compat, name))
+        monkeypatch.setattr(rt.AcpRuntime, "_KILL_TERM_TIMEOUT", FALLBACK_TIMEOUT_SECS)
+        monkeypatch.setattr(rt.AcpRuntime, "_KILL_REAP_TIMEOUT", FALLBACK_TIMEOUT_SECS)
+        monkeypatch.setattr(rt, "_untrack_pid", lambda pid: None)
+        monkeypatch.setattr(rt, "_untrack_session_pid", lambda pid: None)
+
+        await r.kill()
+
+        assert asked == [proc.pid] and _still_running(job, job_start)
+        assert r._process_tree_confirmed_dead is False, "a known process of it still runs"
+        assert r._unreaped_pids == (job,)
+        assert await _tree_confirmed_dead_now(r) is False
+
+        os.kill(job, signal.SIGKILL)
+        await async_wait_until(
+            lambda: not _still_running(job, job_start),
+            off_loop=True,
+            describe=lambda: f"session job {job} still runs",
+        )
+        # A job reaped between the two questions of one check reads as not gone yet.
+        await async_wait_until(
+            lambda: _tree_confirmed_dead_now(r),
+            describe=lambda: "the job is gone, so the tree is",
+        )
+    finally:
+        if _still_running(job, job_start):
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(job, signal.SIGKILL)
+        if proc.returncode is None:
+            os.killpg(proc.pid, signal.SIGKILL)
+        await await_until(asyncio.ensure_future(proc.wait()), what=f"root {proc.pid}'s exit")
 
 
 @pytest.mark.asyncio
@@ -1306,7 +1469,73 @@ async def test_a_cancel_during_the_leftover_read_still_runs_the_kill(monkeypatch
     monkeypatch.setattr(runtime_tree_kill, "_end_root_leftovers", _end)
 
     with pytest.raises(asyncio.CancelledError):
-        await runtime_tree_kill.kill_ending_session_leftovers(4242, "root-start", _kill)
+        await runtime_tree_kill.kill_ending_session_leftovers(
+            4242, "root-start", _kill, lambda pids: None
+        )
+    assert killed == [True]
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_during_the_leftover_read_still_names_the_job_it_finds(monkeypatch):
+    """The read is finished while the root lives, so no confirmed stop hides a running job."""
+    from kiro_crew.acp import runtime_tree_kill
+    from kiro_crew.session_pid_rss import Leftover, SessionLeftovers
+
+    steps: list[object] = []
+    reading, release = asyncio.Event(), asyncio.Event()
+
+    async def _read(pid: int, start_id: str) -> SessionLeftovers:
+        reading.set()
+        await release.wait()
+        steps.append("read")
+        return SessionLeftovers(start_id, [Leftover(777, "s777", 1, "job")])
+
+    async def _kill() -> None:
+        steps.append("kill")
+
+    async def _end(pid: int, leftovers: object) -> tuple[int, ...]:
+        raise AssertionError("nothing read may be ended after a cancel")
+
+    monkeypatch.setattr(runtime_tree_kill.platform_compat, "IS_LINUX", True)
+    monkeypatch.setattr(runtime_tree_kill, "_read_root_leftovers", _read)
+    monkeypatch.setattr(runtime_tree_kill, "_end_root_leftovers", _end)
+
+    stop = asyncio.ensure_future(
+        runtime_tree_kill.kill_ending_session_leftovers(4242, "root-start", _kill, steps.append)
+    )
+    await await_until(reading, what="the leftover read")
+    stop.cancel()
+    asyncio.get_running_loop().call_soon(release.set)
+    with pytest.raises(asyncio.CancelledError):
+        await stop
+    assert steps == ["read", "kill", (777,)]
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_read_that_never_ends_does_not_hold_up_the_kill(monkeypatch):
+    from kiro_crew.acp import runtime_tree_kill
+
+    reading = asyncio.Event()
+    killed: list[bool] = []
+
+    async def _read(pid: int, start_id: str) -> None:
+        reading.set()
+        await asyncio.Event().wait()
+
+    async def _kill() -> None:
+        killed.append(True)
+
+    monkeypatch.setattr(runtime_tree_kill.platform_compat, "IS_LINUX", True)
+    monkeypatch.setattr(runtime_tree_kill, "_read_root_leftovers", _read)
+    monkeypatch.setattr(runtime_tree_kill, "_CANCELLED_READ_WAIT_SECS", 0)
+
+    stop = asyncio.ensure_future(
+        runtime_tree_kill.kill_ending_session_leftovers(4242, "root-start", _kill, print)
+    )
+    await await_until(reading, what="the leftover read")
+    stop.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await await_until(stop, what="the stop")
     assert killed == [True]
 
 
@@ -1315,11 +1544,14 @@ async def test_a_cancel_during_the_kill_still_ends_what_was_read(monkeypatch):
     """A cancel that lands in the kill does not leave the leftovers it read running.
 
     The kill finishes its signals on a cancel and then re-raises, so the root is gone
-    by then; what was read is still ended, and the cancel then propagates.
+    by then; what was read is still ended, and the cancel then propagates. What was
+    read is named before the attempt, in case a second cancel lands in that.
     """
     from kiro_crew.acp import runtime_tree_kill
+    from kiro_crew.session_pid_rss import Leftover, SessionLeftovers
 
-    read = object()
+    read = SessionLeftovers("root-start", [Leftover(777, "s777", 1, "job")])
+    noted: list[tuple[int, ...]] = []
     ended: list[tuple[int, object]] = []
 
     async def _read(pid: int, start_id: str) -> object:
@@ -1328,16 +1560,55 @@ async def test_a_cancel_during_the_kill_still_ends_what_was_read(monkeypatch):
     async def _cancelled_kill() -> None:
         raise asyncio.CancelledError
 
-    async def _end(pid: int, leftovers: object) -> None:
+    async def _end(pid: int, leftovers: object) -> tuple[int, ...]:
+        assert noted == [(777,)]
         ended.append((pid, leftovers))
+        return ()
 
     monkeypatch.setattr(runtime_tree_kill.platform_compat, "IS_LINUX", True)
     monkeypatch.setattr(runtime_tree_kill, "_read_root_leftovers", _read)
     monkeypatch.setattr(runtime_tree_kill, "_end_root_leftovers", _end)
 
     with pytest.raises(asyncio.CancelledError):
-        await runtime_tree_kill.kill_ending_session_leftovers(4242, "root-start", _cancelled_kill)
+        await runtime_tree_kill.kill_ending_session_leftovers(
+            4242, "root-start", _cancelled_kill, noted.append
+        )
     assert ended == [(4242, read)]
+    assert noted == [(777,), ()]
+
+
+@pytest.mark.parametrize("judged", [True, False])
+@pytest.mark.asyncio
+async def test_only_a_judged_tree_is_confirmed_by_its_leftovers_ending(monkeypatch, judged: bool):
+    """A kill cut short before it checked the descendants leaves nothing a retry can confirm."""
+    from kiro_crew.acp import runtime_tree_kill
+    from kiro_crew.acp.runtime_session_registry import _tree_confirmed_dead_now
+    from kiro_crew.session_pid_rss import Leftover, SessionLeftovers
+
+    async def _read(pid: int, start_id: str) -> SessionLeftovers:
+        return SessionLeftovers(start_id, [Leftover(777, "s777", 1, "job")])
+
+    async def _end(pid: int, leftovers: object) -> tuple[int, ...]:
+        return (777,)
+
+    r = _bare_runtime()
+
+    async def _kill_inner(**_kw: object) -> None:
+        if not judged:
+            raise asyncio.CancelledError
+        r._process_tree_confirmed_dead = True
+
+    monkeypatch.setattr(runtime_tree_kill.platform_compat, "IS_LINUX", True)
+    monkeypatch.setattr(runtime_tree_kill, "_read_root_leftovers", _read)
+    monkeypatch.setattr(runtime_tree_kill, "_end_root_leftovers", _end)
+    monkeypatch.setattr("kiro_crew.session_pid._pid_has_exited", lambda pid: True)
+    r._kill_inner = _kill_inner
+    with contextlib.nullcontext() if judged else pytest.raises(asyncio.CancelledError):
+        await r.kill()
+
+    assert r._unreaped_pids == ((777,) if judged else ())
+    assert r._process_tree_confirmed_dead is False
+    assert await _tree_confirmed_dead_now(r) is judged, "777 has exited by now"
 
 
 @pytest.mark.asyncio

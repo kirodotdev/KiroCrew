@@ -46,13 +46,15 @@ def _renames_when_not_dumpable(tmp: Path) -> bool:
     """The Slack server turns dumping off before it saves its inbox (``owner.host_secret``);
     some agent sandboxes refuse every rename after that."""
     if sys.platform != "linux":
-        return False
+        return True
     return (
         subprocess.run([sys.executable, "-c", _RENAME_PROBE, str(tmp)], check=False).returncode == 0
     )
 
 
-pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="the proof secret is Linux only")
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32", reason="the fake agent backend is started by a shell script"
+)
 
 
 def _waited(pred: Any) -> bool:
@@ -67,9 +69,12 @@ def _lines(path: Path) -> list[dict[str, Any]]:
     return [json.loads(x) for x in path.read_text().splitlines()] if path.exists() else []
 
 
+@pytest.mark.parametrize("rules", [False, True], ids=["allow_senders", "listen"])
 def test_a_reply_where_the_message_came_from_goes_out_and_a_post_elsewhere_asks(
-    tmp_path: Path,
+    tmp_path: Path, rules: bool
 ) -> None:
+    """With *rules*, the Bot's entry holds listening rules (``listen``) and the switch
+    is on: a message they delivered carries the reply mark with no sender list."""
     if not _renames_when_not_dumpable(tmp_path):
         pytest.skip("a rename after PR_SET_DUMPABLE=0 is refused here (an agent sandbox)")
     from e2e.test_gateway_boot_matrix import _Client
@@ -89,6 +94,19 @@ def test_a_reply_where_the_message_came_from_goes_out_and_a_post_elsewhere_asks(
         f'exec {shlex.quote(sys.executable)} {shlex.quote(str(agent))} "$@"\n'
     )
     launcher.chmod(0o755)
+
+    grant: dict[str, Any] = {"bot": BOT, "allow_senders": ["alice"]}
+    if rules:
+        grant = {
+            "bot": BOT,
+            "allow_senders": [],
+            "allow_conversations": [f"listen:{BOT}"],
+            "listen": {
+                "v": 1,
+                "direct_messages": "nobody",
+                "channels": [{"channel": SAME, "hear": "all_messages"}],
+            },
+        }
 
     def before_spawn(env: dict[str, str], _cwd: Path) -> None:
         home = Path(env["KIROCREW_HOME"])
@@ -117,10 +135,12 @@ def test_a_reply_where_the_message_came_from_goes_out_and_a_post_elsewhere_asks(
                         str(HERE / "slack_loopback_server.py"),
                         fake.base + "/api",
                     ],
-                    "bots": {BOT: {"bot": BOT, "allow_senders": ["alice"]}},
+                    "bots": {BOT: grant},
                 }
             },
         }
+        if rules:
+            cfg["channel_servers"]["slack_listen_rules"] = True
         (home / "config.json").write_text(json.dumps(cfg))
         # The fake checks one token on every call, so both are that one.
         SecretVault(home).set_many_sync({"probe-bot": fake.token, "probe-app": fake.token})

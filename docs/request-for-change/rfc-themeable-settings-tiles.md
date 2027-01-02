@@ -1,5 +1,6 @@
 ---
 title: Themeable Settings icon tiles — a theme pack opts its tiles into palette roles it already sets
+summary: "An installed theme pack may recolour the icons of the Settings sections by setting `\"settingsTiles\": \"palette\"` in its `theme.json`. On main since [#28765](https://github.com/kirodotdev/KiroCrew/pull/28765)."
 status: implemented
 author: leozhad
 created: 2026-11-02

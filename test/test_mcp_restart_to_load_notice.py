@@ -200,6 +200,21 @@ class TestRestartToLoad:
 
 
 @pytest.mark.asyncio
+async def test_a_chat_in_no_list_gets_no_row(sandbox, rows: list) -> None:
+    """A row is what makes a chat started ahead of its use look like one in use."""
+    read, ahead = _Provider(), _Provider()
+    state = _state({"chat-read": read, "chat-ahead": ahead})
+    state._ready_workers = {"": SimpleNamespace(key="chat-ahead", before=frozenset())}
+    client = await _client(state)
+    try:
+        await client.post("/api/mcp/custom", json={"servers": {"weather": _STDIO}, "enable": True})
+    finally:
+        await client.close()
+    assert [row["slot"] for row in rows] == ["chat-read"]
+    assert _restart_to_load(read) == _restart_to_load(ahead) == ["weather"]
+
+
+@pytest.mark.asyncio
 async def test_an_unchanged_save_tells_no_one(sandbox, rows: list) -> None:
     codex = _Provider()
     client = await _client(_state({"chat-codex": codex}))

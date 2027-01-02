@@ -37,19 +37,19 @@ import SpeakMenuItem from './SpeakMenuItem'
 import ForkWorktreeChangedLine from './ForkWorktreeChangedLine'
 import ThinkingBlock from './ThinkingBlock'
 import { SpeakerHeadingText } from './shared-crew/MessageByline'
-import { extractInlineThinking } from '../../app-sdk/protocol/inlineThinking'
 import type { FileChipStyle } from './ChatSettings'
 import { loadChatConfig } from './ChatSettings'
 import { useSmoothStream } from '../../hooks/useSmoothStream'
 import { usePagerFocus } from '../../hooks/usePagerFocus'
 import type { PlanStepInput } from '../../api/client'
-import { extractSteeringAcks, parseOptions, stripPartialOptionMarker } from '../../app-sdk/protocol'
-import { grillKey, parseGrill, stripPartialGrillMarker } from '../../app-sdk/protocol/grillMarker'
+import { readReply } from '../../app-sdk/protocol/readReply'
+import { grillKey } from '../../app-sdk/protocol/grillMarker'
 import GrillCard from '../../components/chat/GrillCard'
 import { i18nT } from '../../i18n/t'
 import { ROUTING_PREFIX_RE } from '../../providers/modelRegistry'
 import { fmtCredits, fmtCurrency, fmtElapsed } from '../../i18n/format'
 import { formatCost } from '../../utils/formatCost'
+import { shownRedactions } from '../../utils/shownRedactions'
 import ErrorNotice from '../../components/ErrorNotice'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import { useChatSetting } from '../../hooks/useChatSetting'
@@ -295,15 +295,11 @@ const AssistantMessage = memo(function AssistantMessage({ content, isStreaming, 
   // Applied state impossible to reach. setApplied is stable.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => { if (applied) setApplied(false) }, [effectiveContent])
-  // An inline `<thinking>` block (a model with no separate reasoning stream)
-  // leaves the prose for the same collapsed row the streamed kind uses. It runs
-  // first, so nothing downstream (options, Copy, Quote, Speak) reads the
-  // scratchpad as the answer.
-  const { cleaned: thinkingCleaned, thinking: inlineThinking } = useMemo(() => extractInlineThinking(effectiveContent, { hidePartial: isStreaming }), [effectiveContent, isStreaming])
-  // A `[GRILL:]` discussion card leaves the prose before the options do, so
-  // nothing downstream (Copy, Quote, Speak) reads its JSON as the answer.
-  const { text: grillCleaned, grill } = useMemo(() => parseGrill(thinkingCleaned), [thinkingCleaned])
-  const { text: parsedText } = parseOptions(grillCleaned)
+  const { thinking: inlineThinking, grill, text, cleaned: steerCleaned, acks: steerAcks } = useMemo(() => readReply(effectiveContent, isStreaming), [effectiveContent, isStreaming])
+  const drawnRedactions = useMemo(
+    () => shownRedactions(effectiveContent, effectiveRedactions, stored => readReply(stored, isStreaming).cleaned),
+    [effectiveContent, effectiveRedactions, isStreaming],
+  )
   // The chat the card answers (its own pane's, in a split view).
   const grillSlot = slotKey ?? redactionSlot
   const grillRow = grillRowId ?? messageTs
@@ -314,16 +310,6 @@ const AssistantMessage = memo(function AssistantMessage({ content, isStreaming, 
   const grillVersionMid = hasVariants ? variants[activeIdx]?.mid : grillMid
   const grillWireKey = grill ? grillKey(grillVersionMid) : undefined
   const grillAnswered = !!grillWireKey && !!grillSent && grillSent.split('\n').includes(grillWireKey)
-  // While the marker line is still arriving it has no closing `]`, so
-  // OPTION_MARKER_RE can't match it yet and the raw `[OPTIONS: …` would type
-  // itself out as prose before flipping to pills at turn end. Suppress the
-  // growing tail — streaming only, so a finished message still renders an
-  // unterminated marker (prose about the syntax, or a truncated turn) as written.
-  const text = isStreaming ? stripPartialOptionMarker(stripPartialGrillMarker(parsedText)) : parsedText
-  // Pull kiro-cli's [STEERING …] acknowledgments out of the prose; render them as
-  // chips instead of raw markers. Feed the cleaned text (marker removed) to the
-  // stream so the raw tag never renders.
-  const { cleaned: steerCleaned, acks: steerAcks } = useMemo(() => extractSteeringAcks(text), [text])
   const [smooth] = useState(() => loadChatConfig().streamMode !== 'immediate')
   // 1x = ~0.4s constant lag behind the live edge (see useSmoothStream's
   // LAG_SECS). The constant-latency controller bounds the lag for ANY model
@@ -504,7 +490,7 @@ const AssistantMessage = memo(function AssistantMessage({ content, isStreaming, 
   // A fork entry's second line sizes the menu to its one-line width, past a phone's edge,
   // unless the menu caps its width so the line wraps.
   const forkHintsShown = forkWithHistory || worktreeForkInMenu
-  const hasSpeak = !!onSpeak && text.trim().length > 0
+  const hasSpeak = !!onSpeak && steerCleaned.trim().length > 0
   // A crewmate's chat offers "Reply in thread" as a ROW button -- the one action
   // a thread starts from, so it stays visible. The row's cap is two peer
   // controls (the max-two-buttons rule): Reply takes one seat and More the
@@ -683,7 +669,7 @@ const AssistantMessage = memo(function AssistantMessage({ content, isStreaming, 
               </span>
             </DropdownMenuItem>
           )}
-          {hasSpeak && <SpeakMenuItem onSelect={() => onSpeak?.(extractInlineThinking(content).cleaned)} />}
+          {hasSpeak && <SpeakMenuItem onSelect={() => onSpeak?.(steerCleaned)} />}
           {/* Opened after the menu has closed: once the dialog is loaded it would
               mount while the menu still holds the page's click lock, and put that
               lock back when it closes. */}
@@ -940,7 +926,7 @@ const AssistantMessage = memo(function AssistantMessage({ content, isStreaming, 
       : { overflowWrap: 'anywhere', wordBreak: 'break-word', fontSize: 'var(--mc-message-font-size, 14px)' }}>
       {body ?? <MessageErrorBoundary rawContent={smoothedText}>
         {/* softBreaks: a reply written one item per line keeps its lines, as the user's own message does. */}
-        <MarkdownRenderer content={smoothedText} softBreaks claimChatLinks streaming={isStreaming || draining} onFileOpen={onFileOpen} onFolderOpen={onFolderOpen} onArtifactOpen={onArtifactOpen} onSessionOpen={onSessionOpen} sessions={sessions} activeSession={activeSession} rawMode={rawMode} messageTs={messageTs} slotKey={slotKey} glow={isStreaming} smooth={smooth} linkPreviews={linkPreviews && !draining} textPreviews textPreviewsPaused={isStreaming || draining} collapseDiffs mdCardToggle runYourselfCards blockedLinks={effectiveBlockedLinks} redactions={effectiveRedactions} redactionCoach={showRedactionCoach} redactionSlot={redactionSlot} />
+        <MarkdownRenderer content={smoothedText} softBreaks claimChatLinks streaming={isStreaming || draining} onFileOpen={onFileOpen} onFolderOpen={onFolderOpen} onArtifactOpen={onArtifactOpen} onSessionOpen={onSessionOpen} sessions={sessions} activeSession={activeSession} rawMode={rawMode} messageTs={messageTs} slotKey={slotKey} glow={isStreaming} smooth={smooth} linkPreviews={linkPreviews && !draining} textPreviews textPreviewsPaused={isStreaming || draining} collapseDiffs mdCardToggle runYourselfCards blockedLinks={effectiveBlockedLinks} redactions={drawnRedactions} redactionCoach={showRedactionCoach} redactionSlot={redactionSlot} />
       </MessageErrorBoundary>}
       {!body && !isStreaming && grill && <GrillCard key={`${grillSlot}:${grillRow}:${activeIdx}`} grill={grill} slotKey={grillSlot} stateKey={grillSlot && grillRow ? `${grillSlot}:${grillRow}:${activeIdx}` : undefined} wireKey={grillWireKey} answered={grillAnswered} />}
       {/* Render the steer ack the moment kiro-cli emits the [STEERING …] marker

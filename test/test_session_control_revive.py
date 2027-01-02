@@ -864,6 +864,7 @@ def test_revive_raises_every_target_side_code_authorize_target_raises():
         # caller checks are shared helpers (pinned above), and the live-slot
         # lookup refusals are replaced by ``_resolve_archived_target``'s own.
         "self_target",
+        "remote_credential_caller",
         "target_not_found",
         "target_unresolved",
         "ambiguous_target",

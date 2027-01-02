@@ -382,7 +382,7 @@ class TestRun:
         """A key the redactors leave sits across the clip that bounds a retained input."""
         monkeypatch.setattr(point, "MAX_FIELD_CHARS", 60)
         rows = transcript(calls=9)
-        rows[3] = tool_row(1, inp="w " * 20 + "sk-" + "a1B2c3D4e5" * 3 + " tail")
+        rows[3] = tool_row(1, inp="w " * 20 + "sk-ant-" + "a1B2c3D4e5" * 3 + " tail")
         cut = point.build_transcript(rows).calls[1]
         assert cut.raw_input == "w " * 20 + "\u2026" and not cut.pinned
         self._enable(monkeypatch)

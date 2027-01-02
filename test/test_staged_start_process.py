@@ -30,7 +30,7 @@ from test_mcp_slim_entry import SRC
 from kiro_crew import platform_compat
 from kiro_crew.kept_grants import USER_STOP_FILE, kept_dir
 from kiro_crew.testing.fake_kas_engine import fake_kas_engine_env
-from kiro_crew.testing.harness import harness_environment
+from kiro_crew.testing.harness import READY_PREFIX, harness_environment, parse_ready_line
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
 pytestmark = [pytest.mark.xdist_group(name="staged_start_process"), pytest.mark.timeout(300)]
@@ -68,7 +68,10 @@ class _Gateway:
     """The child, and a client on its listener. *first* runs in it ahead of the start."""
 
     def __init__(self, top: Path, first: str = "") -> None:
-        self.home, self.go_on, self.said = top / "home", top / "go-on", top / "out.txt"
+        self.home, self.go_on = top / "home", top / "go-on"
+        # Apart: each stream is written by a thread of its own (``console_streams``), so in
+        # one file a log record can land between a printed line and its newline.
+        self.said, self.logged = top / "out.txt", top / "err.txt"
         self.dist = dist = top / "dist"
         for name, text in BUILD.items():
             (dist / name).parent.mkdir(parents=True, exist_ok=True)
@@ -80,7 +83,7 @@ class _Gateway:
         (self.home / "open_slots.json").write_text(json.dumps(registry), encoding="utf-8")
         env = harness_environment(self.home, Path(SRC))
         env.update(fake_kas_engine_env(top / "engine"), HOME=str(top), USERPROFILE=str(top))
-        self.out = self.said.open("wb")
+        self.out, self.err = self.said.open("wb"), self.logged.open("wb")
         with unblocked_signals():
             self.process = subprocess.Popen(
                 [sys.executable, "-c", f"FIRST = {first!r}\n{_CHILD}", str(self.go_on), str(dist)],
@@ -88,7 +91,7 @@ class _Gateway:
                 cwd=str(top),
                 stdin=subprocess.DEVNULL,
                 stdout=self.out,
-                stderr=subprocess.STDOUT,
+                stderr=self.err,
             )
         try:
             self.port, self.secret = self._published()
@@ -108,7 +111,18 @@ class _Gateway:
         return wait_until(found, describe=self.output, ignoring=(OSError,))
 
     def output(self) -> str:
-        return self.said.read_text(encoding="utf-8", errors="replace")
+        """What the child printed, then what it logged."""
+        return "".join(
+            path.read_text(encoding="utf-8", errors="replace") for path in (self.said, self.logged)
+        )
+
+    def ready(self) -> dict[str, Any] | None:
+        """The ready line's payload, once all of the line is printed."""
+        printed = self.said.read_text(encoding="utf-8", errors="replace")
+        for line in printed.splitlines(keepends=True):
+            if line.startswith(READY_PREFIX) and line.endswith("\n"):
+                return parse_ready_line(line)
+        return None
 
     def ask(self, path: str, *, method: str = "GET", **headers: str) -> tuple[int, Any, bytes]:
         connection = http.client.HTTPConnection(
@@ -140,6 +154,7 @@ class _Gateway:
             self.process.kill()
             self.process.wait(timeout=FALLBACK_TIMEOUT_SECS)
         self.out.close()
+        self.err.close()
 
 
 @pytest.fixture
@@ -196,14 +211,10 @@ def test_the_page_comes_first_and_the_gateway_takes_over(gateway: _Gateway) -> N
     )
     waits.start()
     gateway.go_on.touch()
-    wait_until(
-        lambda: "KIROCREW_READY:" in gateway.output(),
-        describe=lambda: gateway.output()[-4000:],
-    )
+    ready = wait_until(gateway.ready, describe=lambda: gateway.output()[-4000:])
     waits.join(timeout=FALLBACK_TIMEOUT_SECS)
     assert waited == [200]
-    line = next(li for li in gateway.output().splitlines() if li.startswith("KIROCREW_READY:"))
-    assert json.loads(line.partition(":")[2])["port"] == gateway.port
+    assert ready["port"] == gateway.port
     assert gateway.ask("/api/ready")[0] == 200
     status, headers, _ = gateway.ask("/api/chat/short-list", Cookie=cookie)
     assert (status, headers.get("X-Crew-Start")) == (200, None)

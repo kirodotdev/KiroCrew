@@ -72,6 +72,30 @@ describe('sseSlotPatch', () => {
     expect(after.slots).toBe(before.slots)
   })
 
+  it.each([0, 1, 30, 100])('finds each row without walking the list for it, %i of 100 rows changed', changed => {
+    // A sub-agent patch names every row, whether its counts moved or not. Here from
+    // the last to the first, so a walk would pass rows nothing has written yet.
+    const keys = Array.from({ length: 100 }, (_, i) => `s${i}`)
+    const running = keys.map((_, i) => i >= keys.length - changed)
+    let reads = 0
+    const slots = keys.map(key => Object.defineProperty(row(key, { subagents_running: false }), 'key', {
+      enumerable: true, get: () => { reads += 1; return key },
+    }))
+    const before = { ...loaded(), slots }
+    const after = reducer(before, sseSlotPatch({ slots: keys.map((key, i) => ({ key, subagents_running: running[i] })).reverse() }))
+    expect(reads).toBeLessThan(5 * keys.length)
+    expect(after.slots.map(s => s.subagents_running)).toEqual(running)
+    expect(after.slots.filter((s, i) => s === slots[i])).toHaveLength(keys.length - changed)
+    expect(after.slots === before.slots).toBe(!changed)
+  })
+
+  it('applies a key named twice in one frame in the order it was named', () => {
+    const after = reducer(loaded(), sseSlotPatch({
+      slots: [{ key: 'a', pinned: true }, { key: 'a', pinned: false }, { key: 'b', title: 'x' }, { key: 'b', title: 'y' }],
+    }))
+    expect(after.slots.map(s => [s.pinned, s.title])).toEqual([[false, 'a'], [false, 'y'], [false, 'c']])
+  })
+
   it('protects the patched value from an HTTP list that was already in flight', () => {
     let state = loaded()
     state = reducer(state, fetchSlots.pending('req-1', undefined))

@@ -131,6 +131,7 @@ async def test_an_unreadable_retry_record_skips_only_its_own_key(consolidator, m
     for key in keys:
         consolidator._last_activity[key] = old
     consolidator._last_activity["dashboard:chat-live"] = time.time()  # not idle: not examined
+    consolidator._busy_check_at["dashboard:chat-live"] = float("inf")  # nor due as a busy chat
 
     consolidator.check_idle_sessions()
     await _probed(consolidator)

@@ -66,7 +66,7 @@ describe('RemoteCrewPanel with remote crew management off', () => {
     })
     renderWithProviders(<RemoteCrewPanel />)
     expect(await screen.findByTestId('remote-crews-owner-only')).toHaveTextContent("Only the Crew's owner can manage remote crews.")
-    expect(screen.queryByRole('button', { name: /Enable remote crew management/i })).not.toBeInTheDocument()
+    expect(screen.queryByRole('switch', { name: /Use Remote Crew/i })).not.toBeInTheDocument()
     expect(await screen.findByTestId('shared-crews-card')).toBeInTheDocument()
   })
 
@@ -76,7 +76,7 @@ describe('RemoteCrewPanel with remote crew management off', () => {
       error: 'failed to read config file', code: 'config_unreadable',
     })))
     renderWithProviders(<RemoteCrewPanel />)
-    fireEvent.click(await screen.findByRole('button', { name: /Enable remote crew management/i }))
+    fireEvent.click(await screen.findByRole('switch', { name: /Use Remote Crew/i }))
     expect(await screen.findByText("Failed to save. config.json can't be read.")).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Open the note in Notifications' })).toBeInTheDocument()
     expect(screen.queryByText(/failed to read config file/)).toBeNull()

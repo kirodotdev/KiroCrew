@@ -1,5 +1,6 @@
 ---
 title: A Crew Mode chat's side panel opens on the Crew tab
+summary: "Shipped in [#25936](https://github.com/kirodotdev/KiroCrew/pull/25936): `website/src/pages/chat/SidePanel.tsx` passes `crewFirst` for Crew Mode chats, behind the `crew_mode` preview. Re-audited 2026-11-14 against `1d08e941b3`."
 status: implemented
 author: iamwhatever, with kirocrew-worker
 created: 2026-10-30

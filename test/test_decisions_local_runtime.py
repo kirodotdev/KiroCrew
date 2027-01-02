@@ -470,15 +470,15 @@ class TestSupervision:
         assert len(set(secrets_seen)) == len(secrets_seen) == lr.MAX_FAILURES
 
     def test_a_crash_after_running_restarts_it(self, tmp_path, free_port, linux):
-        procs = iter([_Proc(dies_after=0.2), _Proc()])
+        first = _Proc()
+        procs = iter([first, _Proc()])
         h = _Harness(tmp_path, proc_factory=lambda: next(procs))
         told: list[str] = []
         h.runtime.on_serving_change = lambda: told.append(h.runtime.status()["state"])
         h.runtime.activate(_model(), 41021)
-        _wait_for(h.runtime, "running")
-        wait_until(
-            lambda: len(h.spawns) >= 2, timeout=5, describe=lambda: f"spawns={len(h.spawns)}"
-        )
+        wait_until(lambda: told == ["running"], describe=lambda: f"told={told}")
+        first._exit()  # only now: a timer could end it before it was seen running
+        wait_until(lambda: len(h.spawns) >= 2, describe=lambda: f"spawns={len(h.spawns)}")
         assert len(h.spawns) == 2
         _wait_for(h.runtime, "running")
         # Told when it starts to answer and when it stops, not at the steps between.

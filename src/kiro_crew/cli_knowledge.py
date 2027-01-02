@@ -30,6 +30,7 @@ from kiro_crew.messaging.tables import display_width
 from kiro_crew.sel import sel
 from kiro_crew.session import SessionManager
 from kiro_crew.skills import SkillsLoader
+from kiro_crew.terminal_safe import safe_terminal_line
 
 # The facade's logger, by name: records from here carry ``kiro_crew.cli``.
 logger = logging.getLogger("kiro_crew.cli")
@@ -166,6 +167,15 @@ def _knowledge(args) -> int:
         )
         print("Knowledge Library is not configured (no knowledge.db). Ingest documents first.")
         return 1
+    if apply and (wait := knowledge_store.waits_for_restart(str(db_path))):
+        sel().log_tool_invocation(
+            session_key="cli",
+            source="cli",
+            tool_name="knowledge_dedup",
+            outcome="waits_for_restart",
+        )
+        print(f"Nothing was deleted: {wait}")
+        return 1
     store: KnowledgeStore | None = None
     try:
         if apply:
@@ -219,9 +229,12 @@ def _knowledge(args) -> int:
         return 0
     verb = "Deleted" if apply else "Would delete"
     print(f"[{mode}] {len(results)} duplicate document(s):\n")
+    # A stored file name can carry terminal control codes, so each printed value
+    # is confined to one line with none live.
     for r in results:
-        print(f"  {verb}: {r['loser']}  ({r['items_deleted']} chunks)")
-        print(f"      keep: {r['winner']}   [{r['reason']}]")
+        loser, winner = safe_terminal_line(str(r["loser"])), safe_terminal_line(str(r["winner"]))
+        print(f"  {verb}: {loser}  ({r['items_deleted']} chunks)")
+        print(f"      keep: {winner}   [{safe_terminal_line(str(r['reason']))}]")
     return 0
 
 

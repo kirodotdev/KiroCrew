@@ -1,5 +1,6 @@
 # Kiro Crew runs only its own KAS engine and drops kiro-cli
 
+Summary: Every Kiro session runs Kiro Crew's own KAS engine and sign-in, never the kiro-cli relay; nothing installs or spawns kiro-cli, the Kiro CLI harness is removed, and a stored `"kiro"` backend resolves to KAS with a one-time notice. Supersedes the 2026-10-28 and 2026-10-30 kiro-cli entries.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-17
 Supersedes: 2026-10-28-a-kiro-cli-choice-runs-on-kas.md; 2026-10-30-choosing-kas-runs-kiro-crews-own-engine-when-kiro-cli-cannot.md

@@ -69,7 +69,9 @@ For DMs only, no guild permissions are required. For server threads, grant:
   in a thread opened from your message)
 
 Once the bot is connected, Settings -> Messaging Channels -> Discord shows both invite
-links (DMs only, and with thread access) with your application id filled in.
+links (DMs only, and with thread access) with your application id filled in. The first asks
+for no server permissions. Pick the second if the bot should also read and reply in server
+threads. Either way, the agent runs only where the allow-lists let it.
 A manual thread-capable install URL is:
 
 ```text
@@ -239,6 +241,14 @@ again; the save reconnects with the thread intents.
 ## Usage
 
 Send a DM or message an approved thread. Replies stream in place and long answers split across messages.
+
+**Settings → Messaging Channels → Discord** has three switches for what you see of a turn. With
+`reactions_enabled`, an emoji on your message shows the agent's phase (queued, thinking,
+coding, done). With `show_thinking`, the bot can post a preview of the model's reasoning as
+its own small note. With `show_timing_footer`, a line under the reply can show the turn's time
+and context use, such as `Finished in 12s · ctx 8%`. Choice buttons still post when it is off.
+At `soft_threshold_pct`, the bot can suggest `!compact` or `!new`, on a harness that can
+compact.
 
 Discord ingests incoming attachments and can upload local image references from completed replies. Outbound uploads are limited to 10 files, 10 MiB per file, and 25 MiB total per reply.
 

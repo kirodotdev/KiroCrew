@@ -107,9 +107,9 @@ def switch_model(state: Any, slot: Any, model: str, *, app: str) -> str:
     whether or not the model moves; and when the model moves, or a fallback model is
     serving the session so the wire model differs from an equal pin, ``slot.model`` is
     written, the pick generation bumped (so the model-fallback restore does not undo it
-    and a person's later pick still reads as theirs) and the deferred reset armed
-    (``arm_model_switch_reset``, so the next turn resumes the conversation on the new
-    model and the running session is not cut). Any change marks the slot for the next
+    and a person's later pick still reads as theirs) and the switch owed to the next turn
+    (``owe_model_switch``, so that turn resumes the conversation on the new model, and
+    neither the running session nor a background job of it is cut). Any change marks the slot for the next
     save and pushes the slot list. The same model with no routing and no fallback is
     ``""`` with nothing written.
     """
@@ -144,7 +144,7 @@ def switch_model(state: Any, slot: Any, model: str, *, app: str) -> str:
         generation = getattr(slot, "_model_pick_gen", None)
         if isinstance(generation, int) and not isinstance(generation, bool):
             slot._model_pick_gen = generation + 1
-        _host(_SESSION_CONTROL, "arm_model_switch_reset")(state, slot)
+        _host(_SESSION_CONTROL, "owe_model_switch")(state, slot)
     slot._dirty = True
     push = getattr(state, "push_slots_update", None)
     if callable(push):

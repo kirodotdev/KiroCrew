@@ -20,9 +20,11 @@ import { Btn, IconButton } from '../../components/ui'
 import { desktopAgentBridge } from '../../hooks/useDesktopAgent'
 import { formatAcceleratorKeys } from '../../lib/globalHotkey'
 import { isMac } from '../../utils/platform'
+import { firstClickCounts } from '../../components/pressArm'
 import { i18nT } from '../../i18n/t'
 import type { DesktopAgentPanel } from './useDesktopAgentPanel'
-import { actAs, type Act } from './desktopAgentActs'
+import type { KeysStillHere } from './useKeysBack'
+import { actAs, GRIP_ATTR, type Act } from './desktopAgentActs'
 
 /** How long the pointer or a keyboard's focus is on the button before its line shows. */
 export const HIDE_TIP_MS = 500
@@ -34,27 +36,98 @@ const HIDE_SELECTOR = '[data-desktop-agent-face] [data-desktop-agent-hide]'
  *  on: hide the panel, or one of *acts*, which only open or give the field the keys. */
 export type FirstActs = Partial<Record<Act, () => void>>
 
+/** The control at a place and the name it shows, or what else is there. */
+function controlAt(x: number, y: number) {
+  const at = document.elementFromPoint(x, y)
+  const el = at?.closest('button, a, input, textarea, summary, [role]')
+  return { el: el ?? at, name: el && (el.getAttribute('aria-label') ?? el.textContent) }
+}
+/** All that one press of the pointer sends the page. */
+const PRESS_EVENTS = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'] as const
+
 /** The click that activated the panel's window hides the panel or does one of *acts*, and
  *  nothing else, when it went down and came up on what does that: the page gets
  *  no event of it, only the two places. *actAt*: what the control the person sees at a
- *  place does. */
-export function useFirstClick(actAt: (x: number, y: number) => string | null, acts: FirstActs): void {
+ *  place does. When the keys were not elsewhere (*keysStillHere*), or on a card that the person
+ *  had in sight and went to (`firstClickCounts`), the app sends the page
+ *  the click itself instead, and it does what any click does, unless another control came
+ *  to that place meanwhile (Resume where Pause was, the next card's Deny) or Send sends other words, also while the app sent it. A later press or key on the panel drops
+ *  a click that still waits to be told which of the two it is. One that went down on a
+ *  control in the time it takes no press in stays without effect, and one on the icon's grip is
+ *  the grip's. */
+export function useFirstClick(actAt: (x: number, y: number) => string | null, acts: FirstActs, keysStillHere?: KeysStillHere): void {
   const bridge = desktopAgentBridge()
   const does = useRef(acts)
   does.current = acts
   useEffect(() => {
     let pressed: string | null = null
+    let whole: Promise<boolean> | null = null
+    /** The presses and keys on the panel so far, and which of them the first click was. */
+    let presses = 0
+    let mine = 0
+    /** The click the app was asked to send, until it comes. */
+    let sent: { x: number; y: number; same: () => boolean } | null = null
+    /** The press under way is that click, and what it was for is gone. */
+    let astray = false
+    const later = () => { presses += 1 }
+    const came = (e: MouseEvent) => {
+      if (e.type === 'pointerdown') {
+        const due = sent && Math.abs(e.clientX - sent.x) < 1 && Math.abs(e.clientY - sent.y) < 1 ? sent : null
+        if (due) sent = null
+        astray = due !== null && !due.same()
+        later()
+      }
+      // A key's click (no detail) has no press before it.
+      if (!astray || (e.type === 'click' && e.detail === 0)) return
+      e.stopImmediatePropagation()
+      e.preventDefault()
+    }
     const own = (act: string | null) => does.current[act as Act]
-    return bridge?.onFirstClick?.(({ down, x, y }) => {
+    const perform = (act: string) => {
+      if (act !== 'hide') own(act)?.()
+      else document.querySelector<HTMLElement>(HIDE_SELECTOR)?.click()
+    }
+    for (const type of PRESS_EVENTS) window.addEventListener(type, came, true)
+    window.addEventListener('keydown', later, true)
+    const off = bridge?.onFirstClick?.(({ down, x, y, when }) => {
       const act = actAt(x, y)
       const on = act === 'hide' || own(act) ? act : null
-      if (!down && on && pressed === on) {
-        if (on !== 'hide') own(on)?.()
-        else document.querySelector<HTMLElement>(HIDE_SELECTOR)?.click()
+      if (down) {
+        // No event of the page tells of this press, and it is a later one to a click that waits.
+        later()
+        const press = presses
+        mine = press
+        pressed = on
+        const waits = document.elementFromPoint(x, y)?.closest(`[aria-disabled="true"], [${GRIP_ATTR}]`)
+        const here = waits ? null : firstClickCounts(x, y, when) ? Promise.resolve(true) : keysStillHere?.() ?? null
+        const was = controlAt(x, y)
+        const same = () => {
+          const now = controlAt(x, y)
+          return presses === press && now.el === was.el && now.name === was.name && actAt(x, y) === act
+        }
+        const send = async () => {
+          if (!same() || !bridge.pressAgain) return false
+          const click = sent = { x, y, same }
+          const made = await bridge.pressAgain().catch(() => false)
+          if (!made && sent === click) sent = null
+          return made
+        }
+        whole = here && here.then(yes => yes && send()).catch(() => false)
+        return
       }
-      pressed = down ? on : null
+      if (on && pressed === on) {
+        const press = mine
+        if (whole) void whole.then(made => { if (!made && presses === press) perform(on) })
+        else perform(on)
+      }
+      pressed = null
     })
-  }, [bridge, actAt])
+    return () => {
+      for (const type of PRESS_EVENTS) window.removeEventListener(type, came, true)
+      window.removeEventListener('keydown', later, true)
+      off?.()
+    }
+  }, [bridge, actAt, keysStillHere])
 }
 
 export interface HideTip {
@@ -70,10 +143,12 @@ export interface HideTip {
   /** Where the pill's top stands while the line may come, so the button stays under the
    *  pointer as the pill grows for it; null leaves the pill centered on the icon. */
   top: number | null
+  /** The icon has another size, so the pill is centered on it again. */
+  center: () => void
 }
 
 /** Given by the page to every face. */
-export const HideTipContext = createContext<HideTip>({ shown: false, shortcut: '', menuBar: false, works: false, top: null })
+export const HideTipContext = createContext<HideTip>({ shown: false, shortcut: '', menuBar: false, works: false, top: null, center: () => {} })
 
 /** When the line shows, while a person sees the button (*on*) and the panel is on
  *  one *face*; a button that goes takes its hover with it. The
@@ -88,6 +163,7 @@ export function useHideTip(on: boolean, face: string): HideTip {
   const [ways, setWays] = useState<DesktopAgentConfig | null>(null)
   const [works, setWorks] = useState(false)
   const [top, setTop] = useState<number | null>(null)
+  const center = useCallback(() => setTop(null), [])
   const reads = useRef(0)
   const bridge = desktopAgentBridge()
   const read = useCallback(() => {
@@ -142,7 +218,7 @@ export function useHideTip(on: boolean, face: string): HideTip {
     }
   }, [on, face, read])
   const shortcut = formatAcceleratorKeys(ways?.registered ?? '', isMac).join(isMac ? '' : '+')
-  return { shown: shown && on, shortcut, menuBar: ways?.menuBarIcon === true, works, top }
+  return { shown: shown && on, shortcut, menuBar: ways?.menuBarIcon === true, works, top, center }
 }
 
 /** What a press on the button does, during a run that it goes on, then one way back that works now: the
@@ -150,7 +226,7 @@ export function useHideTip(on: boolean, face: string): HideTip {
  *  second sentence. During a run the shortcut stops it, so the menu bar comes first, and
  *  the shortcut is named for what it does; while only sub-agents work it opens the panel. */
 function hideWords(panel: DesktopAgentPanel, { shortcut, menuBar }: HideTip): string {
-  const does = i18nT(panel.listening || panel.speaking ? 'desktopAgent.panel.stop_and_hide' : 'desktopAgent.panel.hide_only')
+  const does = i18nT(panel.handsFree.talk ? 'desktopAgent.talk.end_and_hide' : panel.listening || panel.speaking ? 'desktopAgent.panel.stop_and_hide' : 'desktopAgent.panel.hide_only')
   const stops = panel.stoppable && !panel.helpersOnly
   const fromMenu = menuBar ? i18nT('desktopAgent.panel.reopen_menu_bar') : ''
   const withKeys = shortcut ? i18nT(stops ? 'desktopAgent.panel.stop_run_shortcut' : 'desktopAgent.panel.reopen_shortcut', { shortcut }) : ''
@@ -172,7 +248,7 @@ export function HideButton({ panel }: { panel: DesktopAgentPanel }) {
     <>
       <Button
         type="button"
-        aria-label={i18nT('desktopAgent.panel.hide')}
+        aria-label={i18nT(panel.handsFree.talk && !panel.live ? 'desktopAgent.talk.end' : 'desktopAgent.panel.hide')}
         aria-describedby={said}
         // No hint of the page or of macOS over the line.
         title=""

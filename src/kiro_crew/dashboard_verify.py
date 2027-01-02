@@ -146,6 +146,7 @@ import base64
 import dataclasses
 import json
 import logging
+import math
 import os
 import re
 import selectors
@@ -1181,6 +1182,42 @@ class Shot:
 _SHOT_PIXELS: Final[int] = 2
 _SHOT_HEIGHT_MAX: Final[int] = 1200
 
+#: The narrowest and widest view a snapshot can ask for, in CSS pixels: a small phone,
+#: and a wide desktop window.
+VIEW_WIDTH_MIN: Final[int] = 320
+VIEW_WIDTH_MAX: Final[int] = 1600
+
+#: The tallest a whole-page snapshot is drawn, in CSS pixels; a longer page is cut here.
+FULL_PAGE_HEIGHT_MAX: Final[int] = 8000
+
+#: The most device pixels one snapshot picture may hold for its reply to fit
+#: ``dashboard_page_image.MAX_REPLY_BYTES`` whatever the page draws: the 1280 by 800 view
+#: that cap was sized for (``test_the_largest_viewport_png_fits_the_pictures_reply_cap``).
+REPLY_SAFE_PIXELS: Final[int] = 1280 * 800
+
+
+def reply_safe_scale(viewport: tuple[int, int], pixels: int = 1) -> float:
+    """The largest scale, at most 1, at which a picture of *viewport* holds no more than
+    :data:`REPLY_SAFE_PIXELS` device pixels, so its reply fits the picture's reply cap."""
+    width, height = viewport
+    drawn = width * height * pixels * pixels
+    if drawn <= REPLY_SAFE_PIXELS:
+        return 1.0
+    # Rounded down, so the rounding can never put the picture over the bound.
+    return int((REPLY_SAFE_PIXELS / drawn) ** 0.5 * 1000) / 1000
+
+
+@dataclasses.dataclass(frozen=True)
+class View:
+    """How a snapshot of the page in force frames it: *width* CSS pixels wide, in *scheme*
+    (``light`` or ``dark``, emulated as the reader's ``prefers-color-scheme``), and with
+    *full_page* as tall as the page, up to :data:`FULL_PAGE_HEIGHT_MAX`, rather than the
+    first 800 pixels. The default is the picture a snapshot has always taken."""
+
+    width: int = 1280
+    scheme: str = "light"
+    full_page: bool = False
+
 
 class _Run:
     """One page load: the request filter, the event stream and the settle wait."""
@@ -1193,15 +1230,23 @@ class _Run:
         *,
         capture: bool = False,
         shot: Shot | None = None,
+        view: View | None = None,
     ) -> None:
         self._pipe = pipe
         self._document = document
         self._deadline = deadline
         self._capture = capture
         self._shot = shot
+        self._view = view
         self._viewport = dict(_VIEWPORT)
         if shot is not None:
             self._viewport.update(width=shot.width, deviceScaleFactor=_SHOT_PIXELS)
+        if view is not None:
+            self._viewport.update(width=view.width)
+        #: The height of the page drawn past the viewport for a whole-page snapshot, and how
+        #: much of the page that is (``dashboard_page_image.EXTENT_*``).
+        self._page_height: int | None = None
+        self._extent = dashboard_page_image.EXTENT_FIRST_SCREEN
         self._session = ""
         self._served = False
         #: Set once the browser has answered a command.
@@ -1271,6 +1316,7 @@ class _Run:
             ("Runtime.enable", {}),
             ("Log.enable", {}),
             ("Emulation.setDeviceMetricsOverride", self._viewport),
+            *self._media(),
             ("Runtime.addBinding", {"name": dashboard_verify_handled.BINDING}),
             ("Page.addScriptToEvaluateOnNewDocument", {"source": _NO_EGRESS_JS}),
             ("Page.addScriptToEvaluateOnNewDocument", {"source": _REPORT_CALLBACK_THROW_JS}),
@@ -1307,11 +1353,49 @@ class _Run:
                 )
             )
         if self._capture and collector.loaded and not collector.crashed:
+            if self._view is not None and self._view.full_page:
+                self._measure_page()
             # After the oversize count above, so the picture's own large reply is never
             # mistaken for a message the page made the browser send.
             collector.image = self._picture()
             collector.text = self._read_text()
         return collector
+
+    def _media(self) -> tuple[tuple[str, Mapping[str, Any]], ...]:
+        """A snapshot view's ``prefers-color-scheme``, so a page that reads the media query
+        draws the scheme its body is marked with. Any other run leaves the browser's own."""
+        if self._view is None:
+            return ()
+        feature = {"name": "prefers-color-scheme", "value": self._view.scheme}
+        return (("Emulation.setEmulatedMedia", {"features": [feature]}),)
+
+    def _measure_page(self) -> None:
+        """Size the picture to the settled page, up to the whole-page cap.
+
+        The height is the browser's own layout measure, not one the page's script reports.
+        The viewport keeps its size: the picture is drawn past it, so a section sized to
+        the viewport (``100vh``) keeps its height and pushes nothing below the picture.
+        A failed measure keeps the first screen: the picture is then the top of the page,
+        which is what a snapshot draws without the option. A timeout or a dead browser is
+        left to the picture to report, so it is never named a load timeout."""
+        try:
+            metrics = self._pipe.call(
+                "Page.getLayoutMetrics", {}, session=self._session, deadline=self._deadline
+            )
+        except (_CdpError, _TimedOut, _BrowserGone):
+            return
+        size = metrics.get("cssContentSize") or metrics.get("contentSize") or {}
+        height = size.get("height") if isinstance(size, Mapping) else None
+        if not isinstance(height, (int, float)) or isinstance(height, bool) or height < 1:
+            return
+        whole = math.ceil(height)
+        self._extent = (
+            dashboard_page_image.EXTENT_CUT
+            if whole > FULL_PAGE_HEIGHT_MAX
+            else dashboard_page_image.EXTENT_WHOLE_PAGE
+        )
+        if whole > self._viewport["height"]:
+            self._page_height = min(FULL_PAGE_HEIGHT_MAX, whole)
 
     def _fit(self, shot: Shot) -> Mapping[str, Any]:
         """The document's own sizes, with the viewport made as tall as it says it is."""
@@ -1343,10 +1427,24 @@ class _Run:
 
         pipe.max_message_bytes = dashboard_page_image.MAX_REPLY_BYTES
         try:
-            view = self._viewport
-            return dashboard_page_image.capture(
-                call, (view["width"], view["height"]), view["deviceScaleFactor"]
+            beyond = self._page_height is not None
+            height = (
+                self._page_height if self._page_height is not None else self._viewport["height"]
             )
+            area = (self._viewport["width"], height)
+            pixels = self._viewport["deviceScaleFactor"]
+            if self._view is None:
+                return dashboard_page_image.capture(call, area, pixels)
+            # A snapshot's view can be larger than the reply cap was sized for, so it is
+            # drawn small enough to arrive. The card's own pictures keep their scale.
+            image = dashboard_page_image.capture(
+                call,
+                area,
+                pixels,
+                first_scale=reply_safe_scale(area, pixels),
+                beyond_viewport=beyond,
+            )
+            return dataclasses.replace(image, extent=self._extent) if image.png else image
         except _TimedOut:
             reason = "the check reached its time limit before the picture was taken"
         except _BrowserGone:
@@ -1376,6 +1474,7 @@ def _drive(
     deadline: float,
     capture: bool = False,
     shot: Shot | None = None,
+    view: View | None = None,
 ) -> _Collector:
     """Load the document in *browser* and collect what the page raises, and with
     *capture* a picture of it.
@@ -1408,7 +1507,7 @@ def _drive(
         release(commands_read)
         release(replies_write)
         pipe = _Pipe(commands_write, replies_read)
-        run = _Run(pipe, document, deadline, capture=capture, shot=shot)
+        run = _Run(pipe, document, deadline, capture=capture, shot=shot, view=view)
         return run.execute()
     except _BrowserGone as exc:
         reason = _exit_reason(proc, profile) if proc is not None else ""
@@ -1623,6 +1722,7 @@ def _run_in_slot(
     end: float,
     capture: bool = False,
     real_record: bool = False,
+    view: View | None = None,
 ) -> Verification:
     """The check proper, while this thread holds the slot."""
     data = DATA_RECORD if real_record else DATA_SYNTHETIC
@@ -1656,7 +1756,7 @@ def _run_in_slot(
     if len(document.html.encode("utf-8")) > _MAX_DOCUMENT_BYTES:
         return _skipped("the page and its data are too large to run here", started)
     try:
-        collector = _drive(python, browser, document, end, capture)
+        collector = _drive(python, browser, document, end, capture, view=view)
     except _TimedOut:
         return Verification(
             STATUS_TIMED_OUT,
@@ -1680,6 +1780,7 @@ def verify_page(
     deadline: float | None = None,
     capture: bool = False,
     real_record: bool = False,
+    view: View | None = None,
 ) -> Verification:
     """Run *page_html* once over a synthetic copy of *read* and report what it raised.
 
@@ -1701,7 +1802,8 @@ def verify_page(
 
     *capture* also takes a picture of the settled page (:attr:`Verification.image`; see
     "A picture of the page" above). *real_record* hands the page *read* itself instead of
-    a copy; only a snapshot of the page in force asks for that.
+    a copy; only a snapshot of the page in force asks for that. *view* frames that
+    snapshot's picture (:class:`View`); without it the run uses the 1280x800 viewport.
 
     Blocking: it reads, copies, starts a process and waits on it, so a caller on the event
     loop offloads it to a thread. Never raises.
@@ -1734,7 +1836,16 @@ def verify_page(
             return _skipped(_BUSY, started)
         try:
             verdict = _run_in_slot(
-                page_html, read, model, browser, python, started, end, capture, real_record
+                page_html,
+                read,
+                model,
+                browser,
+                python,
+                started,
+                end,
+                capture,
+                real_record,
+                view,
             )
         finally:
             _SLOT.release()

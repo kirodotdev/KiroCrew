@@ -183,7 +183,7 @@ class TestTheEffectLine:
         _show(page, _switch("Night mode", False))
         assert _effect(_click()) == (
             'Effect: no change seen in this window (checkbox 1 "Night mode" is still off): the '
-            "action did nothing, or something that does not show here."
+            "action did nothing yet, or something that does not show here."
         )
 
     def test_of_two_radio_buttons_the_one_that_is_on_now_is_named(self, page, monkeypatch):
@@ -206,8 +206,8 @@ class TestTheEffectLine:
     def test_nothing_different_is_said_too(self, page):
         _show(page, FakeNode(role="AXButton", title="Submit registration", actions=_PRESS))
         assert _effect(_click()) == (
-            "Effect: no change seen in this window: the action did nothing, or something that "
-            "does not show here."
+            "Effect: no change seen in this window: the action did nothing yet, or something "
+            "that does not show here."
         )
 
     def test_a_menu_and_a_dialog_that_open(self, page, monkeypatch):
@@ -298,6 +298,25 @@ class TestWhatIsNotKnownIsNotSaid:
         assert watch.words(after) == (True, "the selected text changed")
         back = wc.Watch(after, field, waits=False)
         assert back.words(before) == (False, "") and back.unsure(before)
+
+    @pytest.mark.parametrize(
+        "now, said",
+        [((40, 0), "the caret moved"), ((40, 5), "the selection moved"), ((3, 0), ""), (None, "")],
+    )
+    def test_a_caret_at_another_place_is_a_change(self, wc, now, said):
+        """A click in a text changes nothing else in the tree."""
+        field = ElementRec(0, "AXTextArea", title="Body", value="hello", focused=True)
+        before, after = (replace(_snap(field), caret=at) for at in ((3, 0), now))
+        watch = wc.Watch(before, None, waits=True)
+        assert watch.settled(after, took=0.0) is bool(said)
+        assert watch.words(after) == (bool(said), said)
+
+    def test_a_caret_is_not_named_beside_what_moved_it(self, wc):
+        field = ElementRec(0, "AXTextArea", title="Body", value="hello", focused=True)
+        typed = replace(field, value="hello you")
+        before, after = replace(_snap(field), caret=(5, 0)), replace(_snap(typed), caret=(9, 0))
+        said = wc.Watch(before, field, waits=False).words(after)[1]
+        assert said and "caret" not in said
 
 
 class TestTheWordsAreRight:
@@ -504,6 +523,35 @@ class TestTheWordsAreRight:
             True,
             "another entry is selected",
         )
+
+    def test_the_entries_of_a_list_that_opens_are_new_rows(self, wc):
+        """Windows has them in the tree only while it is open. The one that is selected then
+        was the choice before too, so nothing else is selected."""
+        box = ElementRec(0, "ComboBox", title="Colour", value="Red", traits=(TRAIT_EDITABLE,))
+        arrow = ElementRec(1, "Button", title="Open", depth=1, actions=("press",))
+        red, blue = (
+            ElementRec(n, "ListItem", title=t, depth=2, actions=("press", "select"))
+            for n, t in ((2, "Red"), (3, "Blue"))
+        )
+        names = ElementRec(1, "List", title="Colour", depth=1)
+        rows = (box, names, replace(red, traits=(TRAIT_SELECTED,)), blue)
+        opened = wc.Watch(_snap(box, arrow), arrow, waits=False)
+        assert opened.words(_snap(*rows)) == (True, "2 rows are new")
+        picked = wc.Watch(_snap(*rows), blue, waits=False)
+        assert picked.words(_snap(replace(box, value="Blue"), arrow)) == (
+            True,
+            "the text in combobox 0 changed; 2 rows are gone",
+        )
+
+    @pytest.mark.parametrize(
+        ("role", "actions"), [("ListItem", ()), ("listitem", ("select",))], ids=["text", "Linux"]
+    )
+    def test_any_other_row_inside_a_field_is_no_new_row(self, wc, role, actions):
+        """A list that somebody writes in an editor, and the entries of a list on Linux."""
+        field = ElementRec(0, "ComboBox", title="Colour", value="Red", traits=(TRAIT_EDITABLE,))
+        row = ElementRec(1, role, title="Red", depth=1, actions=actions)
+        before = wc.Watch(_snap(field), field, waits=False)
+        assert before.words(_snap(field, row)) == (True, "a text inside a field changed")
 
     def test_of_several_boxes_with_one_name_the_pressed_one_is_waited_for(self, wc):
         a, b = (ElementRec(n, "AXCheckBox", title="Done", on=False) for n in (0, 1))
@@ -989,6 +1037,9 @@ class TestABrowserWindow:
             kept = tuple(rec for rec in whole.elements if rec.index != left_out)
             cut = replace(whole, elements=kept, walked=whole.elements, narrowed=True)
             assert wc.drawn(whole.elements[9], cut).index == 13
+        # The same row, also when its two records differ in more than the name.
+        named = replace(whole.elements[9], described=True, traits=())
+        assert named != whole.elements[9] and wc.drawn(named, whole).index == 13
         # A state read since, with another item in that place, is not the one that was shown.
         moved = replace(whole.elements[9], value="Glass")
         assert wc.drawn(moved, whole) is moved

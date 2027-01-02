@@ -256,16 +256,16 @@ def test_coverage_names_the_fallback_exactly_when_branch_arcs_are_asked_for(expo
     def warn(message: str, slug: str | None = None, once: bool = False) -> None:
         warned.append(f"{message} ({slug})")
 
-    core = Core(warn=warn, config=cov.config, dynamic_contexts=False, metacov=False)
+    core = Core(warn=warn, debug=None, config=cov.config, dynamic_contexts=False)
     if exported:
         assert core.tracer_class.__name__ == "SysMonitor" and not warned
     else:
         assert core.tracer_class.__name__ != "SysMonitor"
         assert [coverage_core.FALLBACK_MARK in message for message in warned] == [True]
-    # The mark is the slug in the parentheses coverage.py's warning ends with.
+    # The mark is the slug, in parentheses, that coverage.py puts after a warning's text.
     with pytest.warns(CoverageWarning) as caught:
         cov._warn("probe", slug=coverage_core.FALLBACK_MARK.strip("()"))
-    assert str(caught[0].message).endswith(coverage_core.FALLBACK_MARK)
+    assert str(caught[0].message).startswith(f"probe {coverage_core.FALLBACK_MARK}")
 
 
 # ── The check fails closed ─────────────────────────────────────────────────

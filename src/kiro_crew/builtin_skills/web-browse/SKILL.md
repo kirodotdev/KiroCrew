@@ -25,8 +25,8 @@ such as `alt` still carry words), then
 (replace a field's value with real key presses when `type` is ignored) /
 `paste` / `press_key` / `dispatch_key` / `hover` / `drag` / `scroll` /
 `select_option` / `upload` (local files, folders or globs into a `[file]`
-field, a button's file picker with `via: chooser`, or a drop zone with
-`via: drop`) / `wait_for` /
+field, also one with a frame ref like `f1e2`, a button's file picker with
+`via: chooser`, or a drop zone with `via: drop`) / `wait_for` /
 `wait_for_element` / `wait_for_network_idle` / `back` / `console` /
 `screenshot` / `tabs` (list, switch or close the tabs you opened) / `dialog` /
 `set_appearance` (light, dark or reset) / `resize` (viewport width and
@@ -87,8 +87,8 @@ has **no** fallback: say that browsing is disabled by policy.
   action-shaped URLs (`/logout`, anything carrying a token) that you found
   rather than the user asked for.
 - `localhost` carries no third-party session, so the untrusted-page rules above
-  do not apply to it. It is still not a `browser` target unless the user listed
-  that exact origin.
+  do not apply to it. It is still not a `browser` target unless the owner wrote
+  that exact `host:port` in this chat or listed it.
 
 ## Passwords, CAPTCHAs, 2FA: the user takes over
 
@@ -98,7 +98,8 @@ irreversible click, use the `ask` op (kinds `credentials`, `text`, `otp`,
 `human_check`, `confirm`; the tool's description lists its args): the user
 answers on the live card. Otherwise say so in one line and ask the user to
 **take over**: they click the live card, do the step, and hand the browser back. While they hold it, your next op waits until they
-hand back (up to 10 minutes) and then runs; `snapshot` and carry on. The
+hand back (up to 10 minutes) and then runs; `snapshot` and carry on. Past that, say you are
+waiting and end your turn: you are started again once they hand it back. The
 **browser-auth** skill has the details.
 
 ## Each chat browses in its own window
@@ -106,7 +107,9 @@ hand back (up to 10 minutes) and then runs; `snapshot` and carry on. The
 Each chat browses in a browser window of its own, at the same time as other
 chats; the steps of one chat still run in order. A subagent gets its own window
 too: its parent's `tabs list` shows that window's tabs under `reporting`,
-read-only, and never switches to or drives them.
+read-only, and never switches to or drives them. A window stays open for as long as
+its chat; only one that nobody needs closes earlier, to make room. When there is no
+room, the answer says what frees a place: pass that on to the user.
 
 ## Steps
 

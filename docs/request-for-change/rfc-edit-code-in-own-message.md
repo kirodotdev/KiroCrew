@@ -1,5 +1,6 @@
 ---
 title: Edit a code block in your own message, in a code editor inside Edit & resend
+summary: "The one-pager [#44637](https://github.com/kirodotdev/KiroCrew/issues/44637) (`tier:T3`) asks for; accepted by maintainer bolichen97 on [#44691](https://github.com/kirodotdev/KiroCrew/pull/44691). Built in [#44709](https://github.com/kirodotdev/KiroCrew/pull/44709), merged 2026-12-02. Verified at `f6b999609c`: the message's Edit button opens each code block of a message that holds code as a code editor inside Edit & resend (`EditResendCodeView` in `pages/chat/EditResendCodeView.tsx`), with a Code view and Plain text switch back to the single text box; `splitDraft` / `joinDraft` in `pages/chat/editDraftParts.ts` split and rejoin the draft."
 status: implemented
 author: amadsalmon, with Kiro Crew
 created: 2026-11-29

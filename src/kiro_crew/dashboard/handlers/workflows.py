@@ -577,14 +577,34 @@ async def api_workflow_definition_remove(request: web.Request) -> web.Response:
     expected_id, id_err = _expected_id(request.query.get("expected_id"))
     if id_err is not None:
         return id_err
+    from kiro_crew.dashboard.handlers import undo_identity_guard as undo_guard
+    from kiro_crew.workflows.guarded_remove import remove_if_unchanged
+
+    # A card's Undo removes the workflow only at the revision its save made.
+    expected = undo_guard.expected_fingerprint(request)
     try:
-        out = await asyncio.to_thread(svc.remove_definition, workflow_ref, expected_id=expected_id)
+        if expected is None:
+            out = await asyncio.to_thread(
+                svc.remove_definition, workflow_ref, expected_id=expected_id
+            )
+        else:
+            out = await asyncio.to_thread(
+                lambda: remove_if_unchanged(
+                    svc,
+                    workflow_ref,
+                    expected_id=expected_id,
+                    still=lambda d: undo_guard.workflow_fingerprint(d) == expected,
+                )
+            )
     except Exception:
         logger.exception("workflow definition remove failed")
         _audit_authorization(
             request, _OP_DEFINITION_REMOVE, "failed", error="workflow definition remove failed"
         )
         return _error("could not remove workflow", "workflow_definition_write_failed", 500)
+    if out.get("changed"):
+        _audit_authorization(request, _OP_DEFINITION_REMOVE, "denied", error="changed_since_apply")
+        return undo_guard.changed_since_apply()
     if out.get("conflict"):
         return _error(
             _redact_obj(out.get("error") or "workflow revision conflict"),
@@ -1167,7 +1187,10 @@ async def api_workflow_engine(request: web.Request) -> web.Response:
     ``kas`` reports only when the surfaces should actually render; the raw
     ``backend``, the ``kas_workflows`` switch value and ``kas_backend`` (whether
     the backend COULD serve KAS workflows) ride along so the settings UI can
-    explain whether the switch has any effect on this backend.
+    explain whether the switch has any effect on this backend. ``kas_held_runs``
+    says a run started before the switch went off has not ended, so the chat page
+    keeps reading the runs and offering Stop, which those routes still serve
+    (``handlers.kas_workflows._refusal``).
     """
     from kiro_crew.config import KiroCrewConfig
     from kiro_crew.kas_workflows.engine import (
@@ -1175,6 +1198,7 @@ async def api_workflow_engine(request: web.Request) -> web.Response:
         ENGINE_KAS,
         backend_brings_kas_workflows,
         kas_workflows_enabled,
+        unfinished_run_held_while_off,
     )
 
     config = await asyncio.to_thread(KiroCrewConfig.load)
@@ -1191,6 +1215,8 @@ async def api_workflow_engine(request: web.Request) -> web.Response:
             # The single opt-in's stored value (``agent.kas_workflows``): the
             # settings toggle reflects this even off a Kiro Agent backend.
             "kas_workflows": bool(getattr(config.agent, "kas_workflows", False)),
+            # The switch is off and a run has not ended: view and Stop only.
+            "kas_held_runs": unfinished_run_held_while_off(config),
         }
     )
 

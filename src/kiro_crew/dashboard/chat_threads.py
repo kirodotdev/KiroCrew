@@ -39,6 +39,7 @@ from kiro_crew.agent_sdk.drivers.acp import (
     claude_adapter_honours_session_options,
     goose_side_home_supported,
 )
+from kiro_crew.agent_sdk.drivers.acp_vocab import ends_text
 from kiro_crew.agent_sdk.host_auth import signs_in_separately
 from kiro_crew.channel_spec_hooks import SessionSpecGate
 from kiro_crew.config.loader import KiroCrewConfig, rescan_before_refusal, resolve_agent_bindings
@@ -52,6 +53,7 @@ from kiro_crew.dashboard.chat_utils import (
 from kiro_crew.dashboard.handlers._shared import read_bounded_json
 from kiro_crew.dashboard.request_priority import owner_start_priority
 from kiro_crew.dashboard.restored_rows import chained_older
+from kiro_crew.dashboard.side_model_pick import chat_model_pick
 from kiro_crew.dashboard.side_readonly_spec import ReadOnlySpecError, publish_readonly_spec
 from kiro_crew.dashboard.side_turn_usage import persist_side_turn_usage
 from kiro_crew.dashboard.slot_ownership import deny_app_slot_access, slot_not_found
@@ -73,6 +75,7 @@ from kiro_crew.llm_helpers import (
     stream_and_collect,
 )
 from kiro_crew.members import DM_SLOT_MODE
+from kiro_crew.messaging.driver import _SteeringMarkerFilter
 from kiro_crew.security import StreamRedactor, redact
 from kiro_crew.sel import sel
 from kiro_crew.session_directive import strip_quoted_markers
@@ -1122,13 +1125,24 @@ async def _thread_turn_body(
     # redaction alone misses a secret split across chunk boundaries.
     wsred = StreamRedactor()
 
-    def _on_chunk(text: str) -> None:
+    # The backend's note on a message it took mid-turn is no part of what is said. Cut
+    # open, it would take in the interruption marker or the next model's answer.
+    notes = _SteeringMarkerFilter()
+
+    def _said(text: str) -> None:
         chunks.append(text)
         safe = wsred.feed(text)
         if safe:
             broadcast_thread_reply(
                 state, slot_key=slot.key, mid=mid, run_id=run_id, role=ROLE_ASSISTANT, content=safe
             )
+
+    def _on_chunk(text: str) -> None:
+        _said("".join(said for kind, said in notes.feed(text) if kind == "text"))
+
+    async def _on_event(event: Any) -> None:
+        if ends_text(event):
+            _said(notes.finish())
 
     def _final(
         content: str, *, is_error: bool = False, reply: dict[str, Any] | None = None
@@ -1163,6 +1177,7 @@ async def _thread_turn_body(
         project: str | None = slot.project or None
         slot_agent: str | None = slot.agent or None
         kiro_agent: str | None = None
+        cfg: KiroCrewConfig | None = None
         hooks: HookManager | None = (
             state.context_builder.hooks if state.context_builder is not None else None
         )
@@ -1241,6 +1256,9 @@ async def _thread_turn_body(
             # Memory withheld as in the incognito or temporary parent (on claude,
             # Claude Code's auto-memory off), as on a Side Chat.
             session_kwargs["include_memory"] = False
+        # The chat's own model and effort, as on a Side Chat.
+        model_pick = await chat_model_pick(state, slot, cfg)
+        session_kwargs.update(model_pick.start_kwargs())
 
         # A thread turn never reuses a session: the one it acquires is destroyed
         # in the finally below, so every reply cold-starts under the agent, the
@@ -1255,6 +1273,7 @@ async def _thread_turn_body(
             **session_kwargs,
         )
         acquired_key = session_key
+        await model_pick.settle(provider, session_key)
         threads = await asyncio.to_thread(log.read_threads, history_key)
         # A shell read runs only when its program name can be vouched for. While
         # the environment refuses every name (a PowerShell profile, an inherited
@@ -1285,6 +1304,7 @@ async def _thread_turn_body(
                 agent=slot_agent or "kirocrew",
                 app=slot._app or "",
                 on_chunk=_on_chunk,
+                on_event=_on_event,
                 # The spec PreToolUse hooks, asked first as on a Side Chat turn.
                 spec_hooks=SessionSpecGate(provider, session_key),
             )
@@ -1302,7 +1322,7 @@ async def _thread_turn_body(
             return
         # The returned text, not the streamed chunks: a prompt-busy retry starts its
         # text over, so chunks from an earlier attempt can stand beside an empty answer.
-        if not response_text:
+        if not response_text.strip():
             response_text = (
                 _NO_TEXT_FALLBACK_TOOLS if tools_available else _NO_TEXT_FALLBACK_NO_TOOLS
             )
@@ -1359,6 +1379,7 @@ async def _thread_turn_body(
         # cancel landed on the final write and the whole answer committed: the
         # thread already holds it, and a row saying it was interrupted would lie.
         if not answer_committed:
+            chunks.append(notes.finish())
             await _persist_interrupted(state, slot, mid, history_key, chunks, identity)
         raise
     except ThreadStoreUnreadable:

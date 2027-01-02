@@ -1,5 +1,6 @@
 # The agent continues by itself when a terminal command the user ran from a chat ends
 
+Summary: In every chat except a Bot's own, when a command the user ran from the chat ends (the run-it-yourself card, a code block's Run button, or `!`), the agent continues by itself with one new turn that carries the output, in the chat's own approval mode; no turn after Stop, at a usage limit, in a closed chat, after a restart, or when its terminal tab was closed first.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-24
 

@@ -1,5 +1,6 @@
 # A Bot's page snapshot also hands back the whole page's text; it does not read a person's open tab
 
+Summary: `dashboard_snapshot` also returns the rendered text of the whole applied page, with its bound values and the frame's own marks; it does not read a person's open tab.
 Decided by: Bolin Chen (@bolichen97), maintainer
 Date: 2026-11-14
 

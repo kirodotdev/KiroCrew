@@ -42,6 +42,8 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.agent_sdk.drivers.acp_kas_spec import kas_session_spec
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection
     from contextlib import AbstractContextManager
@@ -887,19 +889,6 @@ def crew_added_server_entries(agent: str, spec: dict[str, Any]) -> tuple[dict[st
         return {}, None
 
 
-def kas_session_spec(agent: str, spec: dict[str, Any]) -> dict[str, Any]:
-    """*agent*'s user-level *spec* as a KAS spawn hands it to the session.
-
-    For a read-only check that must agree with the KAS spawn, such as whether the
-    session lists any tool. Never raises: see
-    :func:`kiro_crew.acp.default_crew_servers.session_spec_on`.
-    """
-    from kiro_crew.acp.default_crew_servers import session_spec_on
-    from kiro_crew.acp_backends import ACP_BACKEND_KAS
-
-    return session_spec_on(ACP_BACKEND_KAS, agent, spec)
-
-
 def default_crew_servers_pass() -> AbstractContextManager[None]:
     """:func:`kiro_crew.acp.default_crew_servers.one_pass`, for a check that walks many agents."""
     from kiro_crew.acp.default_crew_servers import one_pass
@@ -1356,16 +1345,16 @@ def codex_adapter_resolves() -> bool:
 
 
 def host_codex_resolves() -> bool:
-    """Whether the host's own ``codex`` CLI resolves, through the spawn's resolver.
+    """Whether the host has a ``codex`` CLI, through the spawn's own lookup.
 
     For the install row only, which names it when the adapter is what is missing.
     It says nothing about which Codex a session runs: the spawn decides that against
     the adapter's bundled version (``acp/harness/codex.py``). Blocking (one bounded
     ``mise`` call and a PATH walk).
     """
-    from kiro_crew.acp.harness.codex import _resolve_host_codex
+    from kiro_crew.acp.harness.codex import _find_host_codex
 
-    return bool(_resolve_host_codex())
+    return bool(_find_host_codex())
 
 
 def codex_adapter_disk_install() -> tuple[str, str]:
@@ -1624,18 +1613,21 @@ def pi_components_resolve() -> tuple[bool, bool]:
     return bool(adapter_argv), bool(pi_bin)
 
 
-def pi_too_old() -> tuple[str, str]:
-    """``(found, floor)`` for a pi on disk that the launch would refuse, else two ``""``.
+def pi_too_old(adapter: bool = True) -> tuple[str, str, str, str]:
+    """``(found, floor, command, steps)`` for a pi the launch would refuse, else four ``""``.
 
-    The launch's own floor and manifest read; an unreadable release passes. Blocking.
+    The launch's own floor, manifest read and message; an unreadable release passes. Blocking.
     """
-    from kiro_crew.acp.client import PI_MIN_VERSION, _pi_installed_version, _resolve_pi_bin
+    from kiro_crew.acp import client as _client
+    from kiro_crew.acp.harness.pi import pi_min_version
 
-    pi_bin, _searched = _resolve_pi_bin()
-    installed = _pi_installed_version(pi_bin) if pi_bin else None
-    if installed is None or installed[0] >= PI_MIN_VERSION:
-        return "", ""
-    return ".".join(map(str, installed[0])), ".".join(map(str, PI_MIN_VERSION))
+    pi_bin, _searched = _client._resolve_pi_bin()
+    installed = _client._pi_installed_version(pi_bin) if pi_bin else None
+    if not pi_bin or installed is None or installed[0] >= pi_min_version():
+        return "", "", "", ""
+    steps = _client._pi_version_issue(pi_bin, adapter=adapter)
+    fix = ("", steps) if installed[1] != _client.PI_NPM_PKG else (_client.PI_INSTALL_COMMAND, "")
+    return ".".join(map(str, installed[0])), ".".join(map(str, pi_min_version())), *fix
 
 
 def pi_cached_negative() -> bool:

@@ -1087,16 +1087,33 @@ async def api_denied_command_user_delete(request: web.Request) -> web.Response:
     if rule_id not in await _user_rule_ids_async():
         _audit(request, operation=op, outcome="denied", resources=f"{rule_id}=unknown")
         return web.json_response({"error": "unknown user rule"}, status=404)
+    from kiro_crew.dashboard.handlers import undo_identity_guard as undo_guard
+    from kiro_crew.security.deny_scope import scope_map
+
+    # A card's Undo deletes the rule only as its apply left it, read under the lock.
+    expected = undo_guard.expected_fingerprint(request)
 
     def _mutate(denied: dict) -> None:
         current = denied.get("user_added", [])
         if not isinstance(current, list):
             current = []
+        scope = scope_map(denied).get(rule_id, "")
+        if expected is not None and not any(
+            isinstance(e, dict)
+            and e.get("id") == rule_id
+            and undo_guard.denied_rule_fingerprint(e, scope) == expected
+            for e in current
+        ):
+            raise undo_guard.UndoTargetChanged(rule_id)
         denied["user_added"] = [
             e for e in current if not (isinstance(e, dict) and e.get("id") == rule_id)
         ]
 
-    err = await _apply_mutation(request, op, _mutate)
+    try:
+        err = await _apply_mutation(request, op, _mutate)
+    except undo_guard.UndoTargetChanged:
+        _audit(request, operation=op, outcome="denied", resources=f"{rule_id}=changed_since_apply")
+        return undo_guard.changed_since_apply()
     if err is not None:
         return err
     _audit(request, operation=op, outcome="ok", resources=rule_id)

@@ -1043,6 +1043,7 @@ def remove_retired_conductor_skill() -> bool:
                     root_fd,
                     parent.name,
                     expect=parent_identity,
+                    held_fd=dir_fd,
                 )
         except OSError:
             pass

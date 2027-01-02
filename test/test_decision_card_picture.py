@@ -284,11 +284,16 @@ def _order(html: str) -> str:
 
 
 @pytest.mark.parametrize("best", [0, 1, None])
-def test_the_recommended_one_of_two_stands_last_as_on_the_card(best):
-    answers = [{"id": str(i), "label": f"Say {i}", "recommended": i == best} for i in range(3)]
-    for count, shown in ((2, "10" if best == 0 else "01"), (3, "012")):
+def test_the_answers_stand_in_the_order_they_were_sent_as_on_the_card(best):
+    answers = [{"id": str(i), "label": f"Say {i}", "recommended": i == best} for i in range(4)]
+    for count, shown in ((2, "01"), (3, "012"), (4, "0123")):
         html = decision_card_picture.compose("Bot", _card(answers=answers[:count]))
         assert _order(html) == shown
+        # The border that marks the recommended one is the pair's alone.
+        assert ".pair>.on{border-color:var(--accent)}" in html
+        assert ('<div class="pair">' in html) == (count == 2)
+        if count == 2 and best is not None:
+            assert f"<span class=on>Say {best}</span>" in html
     # One that cannot be taken back is picked, not pressed: both stand in their order.
     final = [{**answers[0], "final": True}, {**answers[1], "effect": "Gone for good."}]
     html = decision_card_picture.compose("Bot", _card(answers=final))

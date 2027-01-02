@@ -296,6 +296,11 @@ def register_bench_parser(sub: argparse._SubParsersAction) -> None:
         "--fill", type=non_negative_int, default=0, help="Filler lessons written first (default: 0)"
     )
     le.add_argument("--seed", type=int, default=0, help="Seed of the filler (default: 0)")
+    le.add_argument(
+        "--knowledge",
+        action="store_true",
+        help="Also teach the file's stale and contradicting lessons and report its labelled pairs",
+    )
 
     sr = bench_sub.add_parser(
         "session-recall",
@@ -762,7 +767,7 @@ def _lesson_effect(args: argparse.Namespace) -> int:
     """Run the lesson effect bench; a lazy import, like ``_lesson_recall``."""
     from kiro_crew.eval.bench.lesson_effect import lesson_effect_report
 
-    print(lesson_effect_report(args.fill, seed=args.seed))
+    print(lesson_effect_report(args.fill, seed=args.seed, knowledge=args.knowledge))
     return 0
 
 

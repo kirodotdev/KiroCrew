@@ -1,5 +1,6 @@
 ---
 title: The goal conductor reads each open worker's new transcript lines on every patrol turn and steers drift
+summary: "Shipped in [#36302](https://github.com/kirodotdev/KiroCrew/pull/36302) (the drift read in `goal-conductor/SKILL.md`'s patrol) and [#36618](https://github.com/kirodotdev/KiroCrew/pull/36618) (item-level re-plan on a drift finding). Re-audited 2026-11-14 against `1d08e941b3`. Amended 2026-12-14 to match [#52138](https://github.com/kirodotdev/KiroCrew/pull/52138): re-plans at any level no longer wait for the round boundary."
 status: implemented
 author: kirocrew agent session, directed by the repository owner
 created: 2026-11-13
@@ -107,7 +108,7 @@ item" looks like the same check. It is not enough:
 
 1. **It screens quiet ticks only.** On a monitor-backed loop the judge is asked
    only when the probe reads QUIET (the `irq.Outcome.QUIET` branch of
-   `_monitor_tick_is_quiet` in `autonudge_service/gate.py`); a report wake is delivered
+   `_monitor_tick_is_quiet` in `autonudge_service/gated_observe.py`); a report wake is delivered
    without it. The turns the owner named (a wake) are exactly the ones it never
    screens.
 2. **It cannot see the bar.** The judge reads two criteria of at most

@@ -42,6 +42,7 @@ from kiro_crew.constants import md_link_destination, strip_control_comments
 from kiro_crew.deploy.engine import resolve_aws_bin
 from kiro_crew.emoji_list import STANDARD_EMOJIS
 from kiro_crew.kiro_cli_bundle import powershell_single_quoted
+from kiro_crew.messaging.steer_ack import strip_steering_acks
 from kiro_crew.platform.context import redact_log_via_context, redact_via_context
 from kiro_crew.platform_compat import IS_MACOS, IS_WINDOWS, trusted_system_bin
 from kiro_crew.sandbox import (
@@ -399,9 +400,23 @@ def _speak_links(text: str) -> str:
     return "".join(spoken)
 
 
+def _speak_item_number(line: str) -> str:
+    """*line* with a comma after a list item's number: ``1. Boil the water`` as
+    ``1, Boil the water``. A voice makes a full stop there a sentence of its own, and the
+    pause after it lets a microphone in the room take the number for a person's words."""
+    number, _, item = line.partition(".")
+    digits = number.lstrip(" \t#*_>-")
+    numbered = len(digits) <= 3 and digits.isascii() and digits.isdigit()
+    if numbered and item.strip() and item[0] in " \t":
+        return f"{number},{item}"
+    return line
+
+
 def strip_markdown(text: str) -> str:
     """Strip Slack mrkdwn / markdown to plain speakable text."""
-    t = text
+    # The backend's note on a mid-turn message, which the chat draws as a chip. First: a
+    # link or code in its summary goes with it.
+    t = strip_steering_acks(text)
     # Replace fenced code blocks with spoken placeholder
 
     def _code_block(m):
@@ -468,6 +483,7 @@ def strip_markdown(text: str) -> str:
     # Diff blocks: lines starting with +/- only inside fenced blocks are
     # already removed above; catch stray unified-diff hunks.
     t = re.sub(r"^@@[^@]+@@.*$", "", t, flags=re.MULTILINE)
+    t = "\n".join(map(_speak_item_number, t.split("\n")))
     # Collapse blank-line runs
     t = re.sub(r"\n{3,}", "\n\n", t)
     # Re-run redaction on the STRIPPED text. Every strip above can make two
@@ -647,10 +663,12 @@ def text_to_ssml(
 
 
 def _cut_at_sentence_end(clean: str, limit: int) -> str:
-    """The text before ``limit``, cut after its last sentence end."""
-    head = clean[:limit]
-    end = max(head.rfind(mark) for mark in _LATIN_SENTENCE_ENDS + _SPACELESS_SENTENCE_ENDS)
-    return head[: end + 1] if end > 0 else head + "."
+    """The text before ``limit``, cut after its last sentence end or line, so that a list
+    whose items have no stop keeps every item that fits. With neither in its second half, a
+    heading over one long line say, it is cut at ``limit``, so most of it is still spoken."""
+    marks = _LATIN_SENTENCE_ENDS + _SPACELESS_SENTENCE_ENDS
+    end = max(clean.rfind("\n", 0, limit + 1), *(clean.rfind(mark, 0, limit) for mark in marks))
+    return clean[: end + 1].rstrip() if end > limit // 2 else clean[:limit] + "."
 
 
 def _wrap_ssml(clean: str, rate: str, pitch: str, engine: str) -> str:

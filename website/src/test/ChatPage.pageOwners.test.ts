@@ -159,7 +159,6 @@ describe('pages/chat/page owners', () => {
       'useEndJumpOnScroll',
       'useReaderScrollBy',
       'useTranscriptJumps',
-      'useReplyUnreadMark',
       'useTranscriptRendering',
       'useSessionsDrawer',
       'useChatPanelTrackpadSwipe',

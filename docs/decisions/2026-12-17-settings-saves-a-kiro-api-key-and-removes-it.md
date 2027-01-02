@@ -1,5 +1,6 @@
 # Settings saves a Kiro API key, lets it come first, and removes it
 
+Summary: With Kiro Agent as the harness, the owner's Settings > Kiro account saves `KIRO_API_KEY` to `.env`, turns on `agent.kas_api_key_sign_in`, and with **Use this key instead of my sign-in** (`agent.kas_api_key_first`) puts the key before a stored sign-in; no part of the key is shown, a saved key gets Replace key and Remove key, and a launch key gets Stop using key. Supersedes the Settings half of the 2026-11-29 no-sign-out entry.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-17
 Supersedes: 2026-11-29-a-kiro-api-key-sign-in-has-no-sign-out-and-shows-no-balance.md (the Settings half only: the card's line to set `agent.kas_api_key_sign_in` to false and restart)

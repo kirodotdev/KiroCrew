@@ -1378,7 +1378,10 @@ async def _fire(
                     # class. The hook store already calls every nonzero
                     # non-2 exit an error (``last_status = "error"``); this
                     # branch gives the gate the matching direction.
-                    injected.append(f"BLOCKED:{r.hook_name}:{detail}")
+                    from kiro_crew.deny_notice import DENY_CAUSE_CHECK_FAILED, HostSaid
+
+                    marker = f"BLOCKED:{r.hook_name}:{detail}"
+                    injected.append(HostSaid(marker, DENY_CAUSE_CHECK_FAILED))
                     logger.error(
                         "Hook %s could not deliver a verdict (%s) - blocking tool",
                         r.hook_name,
@@ -1460,7 +1463,7 @@ def _bounded_input(value: Any, cap: int, budget: list[int], depth: int = 0) -> t
 
 
 def _record_stop_hook_call(
-    turn: _ChatTurn, tool_name: str, tool_input: dict | None, output: str
+    turn: _ChatTurn, tool_name: str, tool_input: dict | None, output: str, *, notice: str = ""
 ) -> None:
     """Keep one finished call for the turn's ``Stop`` ``turn_transcript``, bounded as it is kept.
 
@@ -1471,7 +1474,8 @@ def _record_stop_hook_call(
     loaded credential policy, whatever the redaction setting; then the output is cut
     as its ``PostToolUse`` hook's is, the title to the same 2,000 characters, and the
     input by :func:`_bounded_input`. ``tool_name_truncated`` and
-    ``tool_input_truncated`` say when either was cut.
+    ``tool_input_truncated`` say when either was cut. *notice* is the notice of a result
+    the ACP reader dropped as oversize: the output holds only part of it.
     """
     from kiro_crew.hook_output import HOOK_OUTPUT_CHAR_CAP, bounded_hook_output
 
@@ -1483,7 +1487,7 @@ def _record_stop_hook_call(
     entry: dict[str, Any] = {"type": "tool"}
     with always_scan():
         title = redact_via_context(tool_name)
-        response = bounded_hook_output(redact_via_context(output))
+        response = bounded_hook_output(redact_via_context(output), notice=notice)
         if tool_input is not None:
             entry["tool_input"], input_cut = _bounded_input(
                 tool_input, HOOK_OUTPUT_CHAR_CAP, [_TRANSCRIPT_INPUT_CHAR_CAP]

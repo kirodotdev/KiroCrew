@@ -325,6 +325,9 @@ async def test_refine_drops_the_notices_steer_acknowledgement_from_the_spec(refi
     assert texts_at_reset == ["# Task: T"]
     assert state._refine_status == "done"
     assert state.broadcast_ws.call_args.args[1]["text"] == "# Task: T"
+    # Nor does any push on the way show a piece of it.
+    pushed = {c.args[1]["text"] for c in state.broadcast_ws.call_args_list}
+    assert pushed == {"", "# Task: T"}
 
 
 # ── The new cause's wording ──────────────────────────────────────────────────

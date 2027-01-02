@@ -1,10 +1,9 @@
-"""An app's kept ``data/`` moves aside and back by rename, never by a copy.
+"""An install over kept data and a keep-data uninstall need no rename of ``data/``.
 
 Windows refuses to rename a folder while a file in it is open in another process
-(WinError 5). A copy fallback then deletes the original up to the held file, so most
-of ``data/`` survives only in the hidden ``.<name>-data-tmp`` copy. These cases fake
-that refusal and check the lifecycle step fails with ``data/`` whole and no copy made.
-A reinstall that fails after the move aside puts the kept data back at ``data/``.
+(WinError 5), so these cases fake that refusal for ``data/`` and both steps still work.
+An older version set ``data/`` aside as ``.<name>-data-tmp``; a copy one of its killed
+steps left there goes back by rename, never by a copy, and a refused one stays whole.
 """
 
 from __future__ import annotations
@@ -18,57 +17,76 @@ from app_manager_helpers import _make_app_source
 
 from kiro_crew import atomic_write
 from kiro_crew.apps.manager import get_app, install_app, uninstall_app
+from kiro_crew.apps.manager_records import UPDATE_STAGING_DIRNAME
 
 
-def _refuse_moving_data_aside(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Make every rename onto ``.test-app-data-tmp`` fail as a held folder does on Windows."""
+def _refuse_renaming_data(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make every rename from or to ``data`` fail as a held folder does on Windows."""
     monkeypatch.setattr(atomic_write, "_REPLACE_BACKOFF_SECONDS", 0)
-    real_rename = os.rename
+    for fn in ("rename", "replace"):
+        real = getattr(os, fn)
 
-    def refused_rename(src, dst, *args, **kwargs):
-        if Path(dst).name == ".test-app-data-tmp":
-            exc = PermissionError(13, "Access is denied", str(src))
-            exc.winerror = 5  # type: ignore[attr-defined]
-            raise exc
-        return real_rename(src, dst, *args, **kwargs)
+        def refused(src, dst, *args, _real=real, **kwargs):
+            if "data" in (Path(src).name, Path(dst).name):
+                exc = PermissionError(13, "Access is denied", str(src))
+                exc.winerror = 5  # type: ignore[attr-defined]
+                raise exc
+            return _real(src, dst, *args, **kwargs)
 
-    monkeypatch.setattr(os, "rename", refused_rename)
+        monkeypatch.setattr(os, fn, refused)
 
 
-@pytest.mark.parametrize("reinstall", [False, True])
-def test_kept_data_stays_whole_when_it_cannot_be_moved_aside(
-    tmp_path, app_home, monkeypatch, reinstall
+def test_data_held_open_stops_neither_the_uninstall_nor_the_reinstall(
+    tmp_path, app_home, monkeypatch
 ):
-    """A keep-data uninstall, and a reinstall over kept data, fail with data/ untouched."""
     src = _make_app_source(tmp_path)
-    install_app(src)
-    data = app_home / "apps" / "test-app" / "data"
-    for i in range(3):
-        (data / f"note{i}.txt").write_text("keep me", encoding="utf-8")
-    if reinstall:
+    assert install_app(src).ok
+    note = app_home / "apps" / "test-app" / "data" / "note.txt"
+    note.write_text("keep me", encoding="utf-8")
+    _refuse_renaming_data(monkeypatch)
+
+    result = uninstall_app("test-app", keep_data=True)
+    assert result.ok, result.error
+    assert note.read_text(encoding="utf-8") == "keep me"
+    result = install_app(src)
+    assert result.ok, result.error
+    assert note.read_text(encoding="utf-8") == "keep me"
+    assert get_app("test-app") is not None
+
+
+@pytest.mark.parametrize("step", ["install", "uninstall"])
+@pytest.mark.parametrize("refused", [False, True])
+def test_data_an_older_version_left_aside_goes_back_or_stays_whole(
+    tmp_path, app_home, monkeypatch, step, refused
+):
+    src = _make_app_source(tmp_path)
+    assert install_app(src).ok
+    dest = app_home / "apps" / "test-app"
+    (dest / "data" / "note.txt").write_text("keep me", encoding="utf-8")
+    aside = dest.parent / ".test-app-data-tmp"
+    if step == "install":
         assert uninstall_app("test-app", keep_data=True).ok
-    _refuse_moving_data_aside(monkeypatch)
+    atomic_write.rename_with_retry(dest / "data", aside)
 
-    result = install_app(src) if reinstall else uninstall_app("test-app", keep_data=True)
+    with monkeypatch.context() as patch:
+        if refused:
+            _refuse_renaming_data(patch)
+        result = install_app(src) if step == "install" else uninstall_app("test-app")
 
-    expected = "cannot move the kept data aside" if reinstall else "Stop the app's backend"
-    assert not result.ok
-    assert expected in result.error
-    notes = [(data / f"note{i}.txt").read_text(encoding="utf-8") for i in range(3)]
-    assert notes == ["keep me"] * 3
-    assert not (app_home / "apps" / ".test-app-data-tmp").exists()
-    # A failed uninstall keeps the app installed; a failed reinstall installs nothing.
-    assert (get_app("test-app") is None) == reinstall
+    assert result.ok is not refused, result.error
+    holds = aside if refused else dest / "data"
+    assert (holds / "note.txt").read_text(encoding="utf-8") == "keep me"
+    assert aside.exists() is refused
+    # A failed uninstall keeps the app installed; a failed install installs nothing.
+    assert (get_app("test-app") is not None) is ((step == "install") is not refused)
 
 
 @pytest.mark.skipif(
     hasattr(os, "geteuid") and os.geteuid() == 0, reason="root removes read-only entries"
 )
-def test_a_failed_reinstall_clears_read_only_entries_and_puts_the_kept_data_back(
-    tmp_path, app_home
-):
+def test_a_failed_reinstall_clears_read_only_entries_and_leaves_the_kept_data(tmp_path, app_home):
     """A read-only entry the source shipped under data/ fails the reinstall, and the
-    cleanup must clear it so the kept data goes back to data/, not stay set aside."""
+    cleanup must clear it from the staging folder, with the kept data untouched."""
     assert install_app(_make_app_source(tmp_path)).ok
     data = app_home / "apps" / "test-app" / "data"
     (data / "note.txt").write_text("keep me", encoding="utf-8")
@@ -88,4 +106,4 @@ def test_a_failed_reinstall_clears_read_only_entries_and_puts_the_kept_data_back
     assert not result.ok
     assert "failed to copy app files" in result.error, result.error
     assert (data / "note.txt").read_text(encoding="utf-8") == "keep me"
-    assert not (app_home / "apps" / ".test-app-data-tmp").exists()
+    assert list((app_home / "apps" / UPDATE_STAGING_DIRNAME).iterdir()) == []

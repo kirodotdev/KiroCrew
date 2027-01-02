@@ -360,6 +360,34 @@ export function sanitizeCredentials(text: string): string {
   return out
 }
 
+/** `text` with each credential that lies across one of `joins` covered: the places, rising,
+ *  where something between two stretches was taken out. The gateway covered each stretch
+ *  as it stood, so only what the cut put together is looked for. */
+export function coverJoinedCredentials(text: string, joins: readonly number[]): string {
+  if (!joins.length) return text
+  const scan = new CredentialScan(text)
+  const found: [number, number][] = []
+  for (let pos = 0; pos < text.length; pos++) {
+    const end = scan.endAt(pos)
+    if (end !== -1) found.push([pos, end])
+  }
+  for (const m of text.matchAll(B64_CHUNK)) if (decodeB64Safe(m[0])) found.push([m.index, m.index + m[0].length])
+  found.sort((a, b) => a[0] - b[0])
+  let out = ''
+  let last = 0
+  let next = 0
+  for (const [start, end] of found) {
+    while (joins[next] <= start) next++
+    if (next === joins.length) break
+    const value = text.slice(start, end)
+    // The URL pattern runs through prose up to a later `@`, and a tag is covered already.
+    if (joins[next] >= end || end <= last || value.includes('[REDACTED: ') || (value.startsWith('http') && /\s/.test(value))) continue
+    out += text.slice(last, Math.max(start, last)) + (start < last ? '' : '[REDACTED]')
+    last = end
+  }
+  return out + text.slice(last)
+}
+
 /** The sanitizer for model-authored text shown outside the transcript: masks
  *  credential values, and leaves every URL as written. */
 export function sanitizeLlmOutput(text: string): string {

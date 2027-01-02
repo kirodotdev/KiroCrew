@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from kiro_crew import kas_registry_loopback
 from kiro_crew.acp import kas_mcp_apps as _kas_mcp_apps
+from kiro_crew.acp.kas_hung_start import session_answered
 from kiro_crew.acp.mcp_session_report import McpSessionReport
 from kiro_crew.acp.runtime_start import _split_init_frames
 from kiro_crew.acp.session_frame_queue import set_parked
@@ -491,9 +492,9 @@ async def _tree_confirmed_dead_now(runtime: AcpRuntime) -> bool:
     pids = tuple(getattr(runtime, "_unreaped_pids", ()) or ())
     if not pids:
         return False
-    from kiro_crew.session_pid_tracking import _pid_gone_or_unmanaged
+    from kiro_crew.session_pid_tracking import _pid_has_exited
 
-    if await asyncio.to_thread(lambda: all(_pid_gone_or_unmanaged(p) for p in pids)):
+    if await asyncio.to_thread(lambda: all(_pid_has_exited(p) for p in pids)):
         runtime._process_tree_confirmed_dead = True
         runtime._unreaped_pids = ()
         return True
@@ -1012,7 +1013,11 @@ def _fold_mcp_frame(self: AcpRuntime, session_id: Any, msg: JsonRpcMessage) -> N
 
 
 def _finish_session_init(self: AcpRuntime, session_id: str) -> list[JsonRpcMessage]:
-    """Take staged init frames for one session and close its init scope."""
+    """Take staged init frames for one session and close its init scope.
+
+    *session_id* is empty for a request that failed."""
+    if session_id:
+        session_answered(self)
     matched, self._pending_init_notifications = _split_init_frames(
         self._pending_init_notifications, session_id
     )

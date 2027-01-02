@@ -128,6 +128,24 @@ async def read(state: Any, request: Any) -> tuple[Start, Asked]:
         return Start(), asked
 
 
+async def model_now(state: Any, request: Any, start: Start) -> tuple[str, str] | None:
+    """The model and effort that :func:`opening` would give now, when they are not *start*'s:
+    for a chat made ahead of its first ask, whose account's list came in since. The model is
+    ``""`` when that list lacks the one the person set. ``None``: the same, or no list to say
+    so. For a *start* that :func:`still_holds`, in a chat whose model the person did not pick.
+    It reads what is recorded and waits for no session. Never raises.
+    """
+    try:
+        asked, _mode_then = await asyncio.to_thread(_read_blocking)
+        model, effort = await _model_and_effort(state, request, asked)
+    except Exception:
+        logger.warning("the panel chat keeps the model it was made with", exc_info=True)
+        return None
+    # With none set by the person, no model is also the answer of a list that is not there.
+    known = bool(model or asked.model)
+    return (model, effort) if known and (model, effort) != (start.model, start.effort) else None
+
+
 async def _model_and_effort(state: Any, request: Any, asked: Asked) -> tuple[str, str]:
     """The model and effort of a new chat. Never raises."""
     from kiro_crew.agent_sdk.drivers.acp import resolve_usable_model

@@ -890,6 +890,15 @@ describe('uiPrefs', () => {
       expect(lastPatch(spy2)[child('showTimestamps')]).toBe('true')
     })
 
+    it('reads a blob that still holds a setting this build no longer has, and never uploads it', () => {
+      localStorage.setItem(CFG, JSON.stringify({ historyExpanded: false, showTimestamps: false }))
+      const cfg = loadChatConfig()
+      expect(cfg.showTimestamps).toBe(false)
+      cfg.pinLastPrompt = false
+      expect(saveChatConfig(cfg)).toBe(true)
+      expect(JSON.parse(localStorage.getItem('mc-chat-config-dirty') || '[]')).toEqual(['pinLastPrompt'])
+    })
+
     it('does NOT mark default-filled fields dirty on an unrelated edit of a partial blob (c428 GPT/Opus F1)', () => {
       // F1: the stored blob is routinely PARTIAL -- restore writers merge only
       // host-held fields, and a build upgrade adds fields the old blob lacks.

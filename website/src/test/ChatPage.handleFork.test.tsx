@@ -291,7 +291,8 @@ describe('handleFork surfaces its failure on the shared action-error notice', ()
     ...readdirSync(resolve(__dirname, '../pages')).filter(f => /^useChatPage/.test(f) && isSource(f)).sort().map(f => read(`../pages/${f}`)),
   ].join('\n')
   const turnActions = read('../pages/chat/page/turnActions.ts')
-  const notices = read('../pages/chat/page/ChatPaneNotices.tsx')
+  // The pin notices in that stack are drawn from pinNotices.tsx, which a Bot's chat shares.
+  const notices = read('../pages/chat/page/ChatPaneNotices.tsx') + read('../pages/chat/pinNotices.tsx')
   const drafts = read('../pages/chat/page/composerDrafts.ts')
   const helper = read('../utils/forkFailure.ts')
   const handler = src.slice(

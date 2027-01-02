@@ -10,7 +10,8 @@ and a patch of the method on the class or on an instance reaches every caller.
 Instance fields written: ``_claude_exclusion_keeps_auto_pending``,
 ``_claude_inline_project_asks``, ``_claude_inline_settings``,
 ``_claude_local_settings_excluded``,
-``_claude_project_tier_by_hold``, ``_claude_rules_past_budget``, ``_claude_settings_authored``,
+``_claude_project_tier_by_hold``, ``_claude_rules_files``, ``_claude_rules_past_budget``,
+``_claude_settings_authored``,
 ``_claude_settings_claim_unrevoked``, ``_claude_settings_dir_identity``, ``_claude_settings_shared``,
 ``_claude_settings_written``, ``_claude_tools_withheld_reason``, ``_permission_surface_share_validated``,
 ``claude_mode_pinned_notice``.
@@ -671,6 +672,7 @@ def _write_claude_local_settings(self: ClaudeAcpClient) -> None:
     )
     self._claude_tools_withheld_reason = None
     self._claude_rules_past_budget = False
+    self._claude_rules_files = ()
     if not _claude_settings_usable(local_settings):
         # A symlink, or a sensitive resolved target: creating the file would
         # follow the link and write Crew's settings through it. Left entirely

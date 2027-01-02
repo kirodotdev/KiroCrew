@@ -328,7 +328,9 @@ Durable tiers only:
    readers keep the plain UTF-8 read.
 2. **Narrative knowledge → episodic memory.** Prose and notes that are not
    directives: `MEMORY.md`, `USER.md`, `memories/*.md`, project-local memory
-   dirs. Chunked by `_memory_chunks` (paragraph-packed, ≤2000 chars),
+   dirs. A file's own UTF-8 byte-order mark is dropped from the stored text but
+   kept in the item's key and looked for in the store, so a memory imported with
+   its mark before is not added twice. Chunked by `_memory_chunks` (paragraph-packed, ≤2000 chars),
    `importance=0.5`, `tags=["imported", <source_id>]`, `source="import"`.
    Written with **`defer_embedding=True`** — see "Deferred embedding" below.
 3. **Key-value facts → semantic memory.** Only where a source already stores

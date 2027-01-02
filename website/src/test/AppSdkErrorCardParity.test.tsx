@@ -1,8 +1,11 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import type { ChatMessage } from '../types'
 import { ErrorCard } from '../pages/chat/ErrorCard'
 import { defaultMessageRenderers, resolveRenderer } from '../app-sdk/messageRenderers'
+
+// The app loads the error card on first use (lazyErrorCard.tsx); these specs read the loaded card.
+vi.mock('../pages/chat/lazyErrorCard', async () => ({ ErrorCard: (await import('../pages/chat/ErrorCard')).ErrorCard }))
 
 /**
  * Parity pin for issue #6209: the app-sdk `error` registry entry must render the

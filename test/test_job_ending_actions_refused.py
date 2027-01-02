@@ -18,6 +18,8 @@ from chat_slot_switch_atomicity_helpers import _mock_state
 from chat_test_helpers import _make_state
 
 from kiro_crew.agent_sdk import background_tasks as bt
+from kiro_crew.agent_sdk import held_job_notices
+from kiro_crew.dashboard import background_tasks as dash_bt
 from kiro_crew.dashboard import chat_regenerate, chat_rewind
 from kiro_crew.dashboard.session_directive_apply_slot import _set_project
 from kiro_crew.dashboard.state import _ChatSlot
@@ -158,3 +160,26 @@ async def test_an_edited_message_goes_once_the_job_ended(chat, path, body):
     status, _data = await _post(app, path, body)
     assert status == 200
     assert slot.messages[0]["content"] == "edited"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("opened_again", [False, True], ids=["open", "opened-again"])
+@pytest.mark.parametrize("path, body", _EDITS)
+async def test_an_edited_message_is_not_told_a_result_the_cut_part_left_unread(
+    chat, path, body, opened_again
+):
+    """The job was started for what the edit cut, so its result does not open the edited turn."""
+    slot, app = chat
+    state = app["state"]
+    provider = state.sessions.get_provider("")
+    _job(bt.STATUS_COMPLETED)
+    dash_bt.watch(state, slot, provider)
+    held_job_notices.note_wake(_SID, "n1", "<job>42</job>", job_id="job-1")
+    if opened_again:
+        # Another chat's turn forgot the closed tab, and no turn ran here since.
+        dash_bt._registry(state)["sid_by_slot"].clear()
+    status, _data = await _post(app, path, body)
+    assert status == 200
+    provider.session_id = "sid-edited"
+    dash_bt.watch(state, slot, provider)
+    assert held_job_notices.carry_owed("sid-edited") == []

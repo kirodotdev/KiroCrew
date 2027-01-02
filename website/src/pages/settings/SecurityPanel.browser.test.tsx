@@ -52,9 +52,9 @@ describe('SecurityPanel - browser', () => {
     const row = await screen.findByTestId('browser-local-network-row')
     expect(screen.getAllByText('Browser').length).toBeGreaterThan(0)
     expect(within(row).getByText('Let the agent’s browser reach your local network')).toBeTruthy()
-    // Both sides of the trade-off are visible, each on its own line.
+    // What the open switch reaches is said in the open, not in a tip.
     expect(within(row).getByText(
-      'Turn this off if the agent browses sites you don’t trust. Internal sites that load data from your network will then stop loading.',
+      'Any page the agent opens can then reach your network. Turn it off for sites you don’t trust.',
     )).toBeTruthy()
     expect(within(row).getByText('Applies the next time the agent’s browser starts.')).toBeTruthy()
     expect(row.querySelector('[data-setting-key="browser.local_network_access"]')).not.toBeNull()

@@ -320,6 +320,9 @@ def worker_loop_will_fire(nudge_service: Any, session_key: str) -> bool:
         nudge_service,
         session_key,
         lambda loop: _loop_can_fire(loop) and not getattr(loop, "waiting_on_person", False),
+        # A gated watch on MCP events fires turns as its loop does, so the heartbeat
+        # skips its chat too; every other reader here keeps to the chat's own loop.
+        watches=True,
     )
 
 
@@ -340,8 +343,11 @@ def worker_loop_can_report(nudge_service: Any, session_key: str) -> bool:
     )
 
 
-def _any_loop(nudge_service: Any, session_key: str, fires: Callable[[Any], bool]) -> bool:
-    """Whether a loop under one of *session_key*'s spellings satisfies *fires*."""
+def _any_loop(
+    nudge_service: Any, session_key: str, fires: Callable[[Any], bool], *, watches: bool = False
+) -> bool:
+    """Whether a loop under one of *session_key*'s spellings satisfies *fires*; with
+    *watches*, a watch on MCP events there too (``event_bridge.slot_or_watch``)."""
     if nudge_service is None or not session_key:
         return False
     getter = getattr(nudge_service, "get_by_slot", None)
@@ -349,13 +355,26 @@ def _any_loop(nudge_service: Any, session_key: str, fires: Callable[[Any], bool]
         return False
     for candidate in _loop_keys(session_key):
         try:
-            loop = getter(candidate)
+            loops = [getter(candidate)]
+            if watches:
+                # Beside the chat's own loop, each on its own: one hides no other.
+                loops += _gated_watches(nudge_service, candidate)
         except Exception:
             logger.debug("wake gate: loop lookup failed for %s", candidate, exc_info=True)
             return False
-        if loop is not None and fires(loop):
+        if any(loop is not None and fires(loop) for loop in loops):
             return True
     return False
+
+
+def _gated_watches(nudge_service: Any, slot_key: str) -> list[Any]:
+    """Every gated watch on MCP events in *slot_key*'s chat. A typed watch fires no turn
+    on a clock, so it is not one."""
+    from kiro_crew.autonudge_service import event_bridge
+
+    bridge = event_bridge.bridge_of(nudge_service)
+    views = bridge.views() if bridge is not None else []
+    return [view for view in views if view.slot_key == slot_key and view.gate]
 
 
 def worker_loop_failing(nudge_service: Any, session_key: str) -> bool:

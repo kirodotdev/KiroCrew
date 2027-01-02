@@ -1,5 +1,6 @@
 # A failed cloud launch says what it left in AWS, and says "removed" only for a stack that existed
 
+Summary: After a failed provision the dashboard says a stack that never existed "was never created, so it is not billing" (still deleting first), and `kirocrew cloud launch` names the stack a failed deploy left, whether it bills, and the `cloud destroy --tag … --region …` line that removes it.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-10
 

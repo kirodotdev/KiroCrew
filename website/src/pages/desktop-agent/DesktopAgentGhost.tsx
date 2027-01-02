@@ -267,7 +267,7 @@ export function OrbRing({ ring, level = 0, still }: { ring: OrbRingKind; level?:
   const plays: RingMotion = still ? 'still' : ring
   const scope = useMotionPlays<HTMLSpanElement, RingMotion>(ringPlays, plays)
   if (ring === 'none') return null
-  const style = ring === 'hearing' ? ({ '--da-ring-w': `${hearingWidth(level)}px` } as CSSProperties) : undefined
+  const style = ring === 'hearing' || ring === 'speaking' ? ({ '--da-ring-w': `${hearingWidth(level)}px` } as CSSProperties) : undefined
   // The done ring starts open, so its first frame does not show it closed
   // before it draws: its circle takes the offset from the box.
   return (

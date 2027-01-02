@@ -104,7 +104,7 @@ describe('Default harness', () => {
     expect(await within(section()).findByText('Saved.')).toBeInTheDocument()
     expect(mockApi.patchConfig).toHaveBeenCalledWith('agent.acp_backend', 'claude')
     expect(row('Claude Code')).toHaveAttribute('aria-current', 'true')
-    await waitFor(() => expect(shows('atlas')).toBe('Use default (Claude Code)'))
+    await waitFor(() => expect(shows('atlas')).toBe('Default (Claude Code)'))
     expect(shows('nova')).toBe('OpenAI Codex')
   })
 
@@ -167,7 +167,7 @@ describe('Default harness', () => {
 describe('Bot harnesses', () => {
   it('saves a pick at once and says so on that row', async () => {
     await ready()
-    expect(shows('atlas')).toBe('Use default (Kiro Agent)')
+    expect(shows('atlas')).toBe('Default (Kiro Agent)')
     pickFor('atlas', 'codex')
     const atlas = screen.getByTestId('bot-row-atlas')
     expect(await within(atlas).findByText('Saved.')).toBeInTheDocument()
@@ -197,7 +197,7 @@ describe('Bot harnesses', () => {
     pickFor('nova', '\u0000simple-select-empty')
     await waitFor(() => expect(mockApi.updateKirocrewAgent).toHaveBeenCalledWith('nova', { acp_backend: '' }))
     expect(screen.queryByRole('dialog')).toBeNull()
-    await waitFor(() => expect(shows('nova')).toBe('Use default (Claude Code)'))
+    await waitFor(() => expect(shows('nova')).toBe('Default (Claude Code)'))
   })
 
   it("shows the server's reason for a refused pick and keeps the old one", async () => {
@@ -225,7 +225,7 @@ describe('Bot harnesses', () => {
     ])
   })
 
-  it('keeps a model the gateway accepts, "Use default" included', async () => {
+  it('keeps a model the gateway accepts, "Default" included', async () => {
     mockApi.members.mockResolvedValue({ members: [bot('atlas'), bot('nova', { model: 'gpt-x' })] })
     await ready()
     pickFor('nova', '\u0000simple-select-empty')
@@ -260,21 +260,21 @@ describe('Bot harnesses', () => {
     expect(names()).toHaveLength(4)
   })
 
-  it('says so when the older setting for all bots decides, never "Use default"', async () => {
+  it('says so when the older setting for all bots decides, never "Default"', async () => {
     readout = { ...readout, harness: 'claude', source: 'legacy' }
     await ready()
     expect(screen.getByTestId('bots-harness-legacy')).toHaveTextContent(
-      'An older setting for all bots decides what bots without one of their own use: Claude Code. It wins over the default above.',
+      "Bots without their own choice don't use the default above yet, because your config file sets Claude Code for them. To use the default, remove member_acp_backend from config.json or config.local.json.",
     )
-    expect(shows('atlas')).toBe('Set for all bots (Claude Code)')
-    expect(within(picker('atlas')).queryByText(/Use default/)).toBeNull()
+    expect(shows('atlas')).toBe('Inherited from your config file (Claude Code)')
+    expect(within(picker('atlas')).queryByText(/^Default/)).toBeNull()
   })
 
   it('names what each bot really gets, and keeps a pick that cannot run here', async () => {
     saved = 'claude'
     readout = { ...readout, harness: 'claude', settings_harness: 'claude', kept_on_kas: ['atlas'], inherits_kas: ['atlas'], pins: { nova: 'goose' } }
     await ready()
-    expect(shows('atlas')).toBe('Use default (Kiro Agent)')
+    expect(shows('atlas')).toBe('Default (Kiro Agent)')
     expect(shows('nova')).toBe('goose (unavailable)')
   })
 
@@ -285,21 +285,21 @@ describe('Bot harnesses', () => {
       crewmate_harness: readout,
     }))
     await ready()
-    expect([...picker('atlas').options].map(o => o.textContent)).toEqual(['Use default (Kiro Agent)', 'Claude Code', 'Kiro Agent'])
+    expect([...picker('atlas').options].map(o => o.textContent)).toEqual(['Default (Kiro Agent)', 'Claude Code', 'Kiro Agent'])
     expect(shows('nova')).toBe('OpenAI Codex (unavailable)')
   })
 
-  it('says what "Use default" would give a bot that has a pick', async () => {
+  it('says what "Default" would give a bot that has a pick', async () => {
     readout = { ...readout, harness: 'claude', settings_harness: 'claude', inherits_kas: ['nova'] }
     await ready()
-    expect(picker('nova').options[0]).toHaveTextContent('Use default (Kiro Agent)')
-    expect(picker('atlas').options[0]).toHaveTextContent('Use default (Claude Code)')
+    expect(picker('nova').options[0]).toHaveTextContent('Default (Kiro Agent)')
+    expect(picker('atlas').options[0]).toHaveTextContent('Default (Claude Code)')
   })
 
   it('reads a bot name that is also an object property as no pick', async () => {
     mockApi.members.mockResolvedValue({ members: [bot('atlas'), bot('constructor')] })
     await ready()
-    expect(shows('constructor')).toBe('Use default (Kiro Agent)')
+    expect(shows('constructor')).toBe('Default (Kiro Agent)')
   })
 
   it('says the older setting decides with no bot to list', async () => {

@@ -27,6 +27,11 @@ _REASON_NO_WINDOW_OPEN = (
     "'{app}' is running and has no window open, so there is nothing to read or to act on. "
     "computer_launch_app opens one in most apps; else ask the user to open the window"
 )
+#: Ends the answer to a launch of an app that is open and not in front.
+LAUNCH_STAYED = (
+    " It was not brought to the front. If the user asked to open it, to see it or to go back to "
+    "it, run AXRaise on its window with computer_perform_action."
+)
 # Keyboard input whose addressed element could not be focused. ACTIONABLE on purpose
 # (it names the fix) because the alternative — typing into whatever the app happened
 # to have focused — is how a keystroke reaches a password field that
@@ -114,6 +119,26 @@ def _click_text(req: ClickRequest, app: AppRef) -> str:
 _POSTED_BEHIND = (
     ". Some apps, Office pages among them, ignore this click while another app is in front. If "
     'nothing changed, click the same point with click_method "sky_click"'
+)
+
+#: After an ``auto`` click that found no control to press and went to the app as an event. It says
+#: nothing of the last state: an app that did not answer in time was not looked at.
+_POSTED_NO_CONTROL = (
+    ". No single control to press was found at that point, so the click was sent to the app as an "
+    "event, and many apps ignore one. If nothing changed, click the same point with click_method "
+    '"sky_click"'
+)
+
+#: After an ``auto`` click that went on to its second step.
+_SECOND_STEP = (
+    ". Nothing at that point can be pressed as a control, so the click was made with sky_click"
+)
+
+#: Where a control is that changed since: no way to press it before it is read.
+_POSTED_ANOTHER = (
+    ". The control at that point is not as the last computer_get_state showed it: it appeared, "
+    "moved or changed since. So the click was sent to the app as an event, and many apps ignore "
+    "one. Call computer_get_state before you click there again"
 )
 
 

@@ -1,5 +1,6 @@
 # Conductors hand work to sessions; elsewhere the engine's sub-agent runs the agent spawn_run would
 
+Summary: Behind the default-off `kas_subagents` preview, a conductor's own chat and a Bot's own thread get no engine sub-agent tool and hand work to separate sessions as before; in the sessions they create and in ordinary chats, the engine's sub-agent replaces `spawn_run` and runs the agent `spawn_run` would, with that agent's tools and third-party MCP servers under the parent's denies, but no Kiro Crew tool, no sub-agent of its own and no per-run model, folder or turn limit. Supersedes the 2026-11-24 conductor entry whole.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-24
 Supersedes: 2026-11-24-a-conductor-gets-the-engines-sub-agents-under-the-kas-subagents-preview.md (whole: a conductor's own chat and a Bot's own thread get no engine sub-agent tool and draw no engine sub-agent card; the 2026-10-17 crewmate-chat entry and the 2026-11-04 conductor entry hold unchanged with the preview on, as they do with it off)

@@ -1,5 +1,6 @@
 # Closing a chat that a scheduled job reports to asks first and names the job
 
+Summary: Closing a dashboard chat that owns an enabled scheduled job whose results land in that chat asks first, even with "Confirm Before Closing Session" off, and names the jobs; a history-row delete says they are released to the Schedule page; the folder and stale-session cleanup panels note them; only a script job's results land in that chat, so only script jobs ask (an agent job's results go to its own tab and the bell), and a close never waits on the network.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-02
 

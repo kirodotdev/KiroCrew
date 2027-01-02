@@ -5,7 +5,6 @@ import { AlertTriangle, ExternalLink } from 'lucide-react'
 
 import { DiscordIcon } from '../../components/DiscordIcon'
 import ErrorNotice from '../../components/ErrorNotice'
-import InfoTip from '../../components/InfoTip'
 import { api } from '../../api/client'
 import { i18nT } from '../../i18n/t'
 import { BotChannelPanel, type BotChannelSpec } from './BotChannelPanel'
@@ -42,31 +41,28 @@ function discordSpec(): BotChannelSpec {
     logo: <DiscordIcon size={20} />,
     host: 'discord.com',
     setupGuide: SETUP_GUIDE,
-    // One key for the whole passage rather than a key per clause: `Bot`,
-    // `Message Content Intent` and `bot` are Discord's own Developer Portal
-    // names (never translated), and splitting the sentence around them pinned
-    // every locale to English word order and left the connectives as
-    // untranslatable fragments. `<mono>` maps to the code-style span.
-    guideBody: (
-      <Trans
-        i18nKey="pages.settings.discordPanel.guide_body"
-        components={{ mono: <span className="font-mono" /> }}
-      />
-    ),
+    guideBody: i18nT('pages.settings.discordPanel.guide_body'),
     guideLink: {
       label: i18nT('pages.settings.discordPanel.open_developer_portal'),
       href: 'https://discord.com/developers/applications',
     },
     tokenLabel: i18nT('pages.settings.discordPanel.token_label'),
-    tokenDescription: i18nT('pages.settings.discordPanel.token_description'),
     tokenPlaceholder: i18nT('pages.settings.discordPanel.token_placeholder'),
-    allowlistDescription: i18nT('pages.settings.discordPanel.allowlist_description'),
     allowlistPlaceholder: '123456789012345678',
-    thresholdDescription: i18nT('pages.settings.discordPanel.threshold_description'),
+    // One key, for the same reason as `thread_help` below.
+    allowlistHelp: (
+      <Trans
+        i18nKey="pages.settings.discordPanel.allowlist_help"
+        components={{ mono: <span className="font-mono" /> }}
+      />
+    ),
+    thresholdDescription: i18nT('pages.settings.channels.threshold_description', {
+      compact: '!compact',
+      new: '!new',
+    }),
     emptyAllowlistHint: i18nT('pages.settings.discordPanel.empty_allowlist_hint'),
     threadAllowlist: {
       label: i18nT('pages.settings.discordPanel.allowed_server_thread_ids'),
-      description: i18nT('pages.settings.discordPanel.thread_allowlist_description'),
       placeholder: '123456789012345678',
       // One key: `Copy Channel ID` is the Discord context-menu item verbatim,
       // and the tail clause cannot be reordered by a translator on its own.
@@ -80,7 +76,6 @@ function discordSpec(): BotChannelSpec {
     },
     sharedChannels: {
       label: i18nT('pages.settings.discordPanel.allowed_server_channel_ids'),
-      description: i18nT('pages.settings.discordPanel.channel_allowlist_description'),
       placeholder: '123456789012345678',
       // One key, for the same reason as `thread_help` above.
       help: (
@@ -91,19 +86,15 @@ function discordSpec(): BotChannelSpec {
       ),
       warning: <>{i18nT('pages.settings.discordPanel.channel_warning')}</>,
       autoThreadLabel: i18nT('pages.settings.discordPanel.auto_thread_label'),
-      autoThreadDescription: i18nT('pages.settings.discordPanel.auto_thread_description'),
       autoThreadConfigKey: 'discord.auto_thread',
       autoThreadOffHint: i18nT('pages.settings.discordPanel.auto_thread_off_hint'),
     },
     progressDisplay: {
       reactionsLabel: i18nT('pages.settings.discordPanel.reactions_label'),
-      reactionsDescription: i18nT('pages.settings.discordPanel.reactions_description'),
       reactionsConfigKey: 'discord.reactions_enabled',
       thinkingLabel: i18nT('pages.settings.discordPanel.thinking_label'),
-      thinkingDescription: i18nT('pages.settings.discordPanel.thinking_description'),
       thinkingConfigKey: 'discord.show_thinking',
       footerLabel: i18nT('pages.settings.discordPanel.footer_label'),
-      footerDescription: i18nT('pages.settings.discordPanel.footer_description'),
       footerConfigKey: 'discord.show_timing_footer',
     },
     guideExtra: <><MessageContentStatus /><InviteLinks /></>,
@@ -205,10 +196,7 @@ function InviteLinks() {
   const ready = threads.startsWith(AUTHORIZE_PREFIX) && dmOnly.startsWith(AUTHORIZE_PREFIX)
   return (
     <div className="border-t border-border mt-3 pt-3" data-testid="discord-invite-links">
-      <div className="flex items-center gap-1.5">
-        <p className="text-[13px] font-medium text-text-strong m-0">{i18nT('pages.settings.discordPanel.invite_title')}</p>
-        {ready && <InfoTip text={i18nT('pages.settings.discordPanel.invite_body')} placement="top" />}
-      </div>
+      <p className="text-[13px] font-medium text-text-strong m-0">{i18nT('pages.settings.discordPanel.invite_title')}</p>
       {ready ? (
         <>
           <div className="flex items-center gap-4 mt-2 flex-wrap">

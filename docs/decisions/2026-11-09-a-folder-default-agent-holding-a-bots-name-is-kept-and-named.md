@@ -1,5 +1,6 @@
 # A folder Default agent that holds a bot's name is kept as saved and named once in a notice, never rewritten
 
+Summary: A folder whose Default agent is exactly one bot's label is kept as saved and named once in a bell notice, so the person picks the bot where it was meant; it is never rewritten, and folders the rewrite shipped in v0.12.1 and lts-v0.1.0 already moved keep that change.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-09
 

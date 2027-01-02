@@ -48,7 +48,7 @@ logger = logging.getLogger(__name__)
 #: No cycle cap: the patrol runs until every item is closed and the conductor's turn
 #: is over (the gateway then ends it), or until the conductor or a person stops it. Its one bound is the runaway backstop
 #: :func:`patrol_max_runtime_secs`, measured from the ledger's last activity
-#: (``firing._extend_for_open_ledger``, ``rfc-permanent-patrol.md``).
+#: (``tick_bounds._extend_for_open_ledger``, ``rfc-permanent-patrol.md``).
 PATROL_INTERVAL_SECS = 300
 PATROL_MAX_CYCLES = 0
 

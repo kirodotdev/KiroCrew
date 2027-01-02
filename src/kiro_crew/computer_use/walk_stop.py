@@ -5,8 +5,8 @@ model should do next depends on why. A full ``max_tree_nodes`` budget is lifted 
 larger one. An app too slow to answer the walk within its time limit is not: a larger
 budget only makes the next walk longer. The macOS and Windows walks record one code
 from here on ``Snapshot.walk_stop`` through :func:`reason`, and the renderer ends the
-tree with :func:`truncated_note`. A walk that records no code keeps the plain
-:data:`TRUNCATED_NOTE`.
+tree with :func:`truncated_note`. The Linux walk records :data:`UNSEEN` and
+:data:`UNCHECKED` alone. A walk that records no code keeps the plain :data:`TRUNCATED_NOTE`.
 
 Pure: no ctypes, no I/O, no platform calls.
 """
@@ -32,6 +32,11 @@ UNREAD = "unread"
 ROWS = "rows"
 #: Only the depth limit cut the walk, which :data:`DEPTH_NOTE` already says.
 DEPTH = "depth"
+#: Parts that may be in view were left out of a whole walk, and no password field is among them
+#: (``atspi_unseen``): the one code with which the window's picture can be taken.
+UNSEEN = "unseen"
+#: Not every part of a window that was walked as a whole could be checked for a password field.
+UNCHECKED = "unchecked"
 
 _NODES_NOTE = "[tree truncated at {count} nodes: the max_tree_nodes budget is full{remedy}]"
 _NODES_REMEDY = ". computer_get_state with a larger max_tree_nodes, up to {limit}, shows more"
@@ -56,6 +61,14 @@ _NOTES = {
         "element, so they are not shown. A new read may reach them]"
     ),
     ROWS: "",
+    UNSEEN: (
+        "[some parts in view may not be listed: the app reports them as out of view, or a list "
+        "holds more than one read takes. A screenshot, where one is given, shows them]"
+    ),
+    UNCHECKED: (
+        "[tree truncated at {count} nodes: parts of the window could not be checked for a "
+        "password field. A larger max_tree_nodes does not help]"
+    ),
 }
 #: Its note, after that of any other cut.
 ROWS_NOTE = (

@@ -41,7 +41,7 @@ import { isPeerRow, sessionRowIdentity } from './rowIdentity'
 import type { ChatSlot } from '../../types'
 import { crewApprovalDecidableHere } from '../../lib/crewMode'
 import { offeredReplyOptions } from '../chat/command-center/model'
-import { parseOptions } from '../../app-sdk/protocol'
+import { extractSteeringAcks, parseOptions } from '../../app-sdk/protocol'
 import { approvalKey, collectAsks, lastAssistantText, slotNeedsMe, type CardQuestion, type NeedsMeAsk } from './needsMeCard'
 import { pickRecap } from '../../types/sessionSummary'
 import { allowLabel, asNamed, isIrreversible, sessionAllowLabel } from '../../components/chat-input/sessionAllow'
@@ -255,7 +255,7 @@ function NeedsMeCard({ identity, drafts, inFlight, row, focusReply, cardRef, dra
   const [outcomes, setOutcomes] = useState<Record<string, Outcome>>({})
   const settled = useMemo(() => new Set(Object.keys(outcomes)), [outcomes])
   // The options list is drawn under the text, so the marker line is stripped as the chat bubble strips it.
-  const reply = useMemo(() => options.length ? { text: parseOptions(lastAssistantText(detail.data?.messages ?? [])).text, options } : undefined, [options, detail.data])
+  const reply = useMemo(() => options.length ? { text: extractSteeringAcks(parseOptions(lastAssistantText(detail.data?.messages ?? [])).text).cleaned, options } : undefined, [options, detail.data])
   // The one crew rule: a Crew Mode worker's approval is decided on its conductor's card only.
   const decidable = crewApprovalDecidableHere(slot, 'sidebar_hover_card')
   const asks = useMemo(

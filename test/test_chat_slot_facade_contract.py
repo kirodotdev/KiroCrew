@@ -68,6 +68,8 @@ _TO_DICT_KEYS = (
     # Epoch seconds the running turn started, for the chat's live clock.
     "turn_started_ts",
     "wake_starting",
+    # The running turn waits for a slow session start.
+    "session_starting",
     # Turn identity beside `running`: the slot's monotonic turn counter and the
     # gateway process generation it is comparable within. The dashboard uses the
     # pair to match an idle row to its `chat_done` and history reply.

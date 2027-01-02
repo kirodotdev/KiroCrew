@@ -442,6 +442,7 @@ _HARD_CONTENT = {
     "openai-legacy-key": "<pre>OPENAI_API_KEY=sk-"
     f"{synth(20, seed=18)}T3Blbk"
     f"FJ{synth(20, seed=19)}</pre>",
+    "openai-plain-key": "<pre>OPENAI_API_KEY=sk-" f"{synth(48, seed=26)}</pre>",
     "pypi-token": "<pre>password = py" f"pi-AgEIcHlwaS5vcmc{synth(150, _B64URL, seed=20)}</pre>",
     # A Hugging Face token body is 34 ASCII letters, with no digit.
     "huggingface-token": "<pre>HF_TOKEN=hf" f"_{synth(34, string.ascii_letters, seed=21)}</pre>",

@@ -6,6 +6,9 @@ VARIANT and BSTR marshalling and the property reads built on it, including the f
 (:func:`create_cache_request`, :func:`walk_bounded`, :func:`cached_prop`) with the budgets
 that bound it.
 
+Each write asks ``served_call.check`` right before its native call, after its own reads: a
+read can wait for the app, and a person can press Stop meanwhile.
+
 :mod:`kiro_crew.computer_use.windows_ffi` stays the import path and the patch surface for
 every name defined here.
 """
@@ -18,13 +21,14 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator, Sequence
 
-from kiro_crew.computer_use import walk_stop
+from kiro_crew.computer_use import served_call, walk_stop
 from kiro_crew.computer_use.types import ComputerUseError, ComputerUseUnsupported
 from kiro_crew.computer_use.windows_ffi_com import (
     E_ACCESSDENIED,
     S_OK,
     UIA_E_TIMEOUT,
     VARIANT,
+    VT_ARRAY_I4,
     VT_ARRAY_R8,
     VT_BOOL,
     VT_BSTR,
@@ -55,6 +59,7 @@ from kiro_crew.computer_use.windows_ffi_com import (
     UIA_LegacyIAccessiblePatternId,
     UIA_NamePropertyId,
     UIA_NativeWindowHandlePropertyId,
+    UIA_RuntimeIdPropertyId,
     UIA_ScrollPatternId,
     UIA_ScrollPatternNoScroll,
     UIA_SelectionItemIsSelectedPropertyId,
@@ -84,9 +89,10 @@ class UiaTimedOut(ComputerUseError):
     Raised by the reads an action or a walk makes BEFORE it sends anything: resolving
     the window, a cache refresh, a live property, a pattern lookup, a point click's hit
     test and its climb, and the read-only, enabled and scroll-position pre-reads. The
-    caller refuses the call as not responding, because nothing was sent. The one read
-    after an action that can raise it, a scroll's position read after its pages, is
-    caught by the scroll, which reports that the app stopped answering. An action's own
+    caller refuses the call as not responding, because nothing was sent. The reads after
+    an action that can raise it are caught by their callers: a scroll's position after
+    its pages, which reports that the app stopped answering, what a drop-down shows after
+    a write, and whether a field masks its value once it has the focus. An action's own
     HRESULT is never raised: an action that times out may have landed, so its
     ``UIA_E_TIMEOUT`` is returned like any other verdict.
     """
@@ -140,7 +146,9 @@ def variant_value(var: VARIANT) -> Any:
         return bstr_value(var.u.bstrVal)
     if vt == VT_ARRAY_R8:
         # BoundingRectangle. The SAFEARRAY* lives in the union's pointer slot.
-        return _safearray_doubles(var.u.punkVal)
+        return _safearray_numbers(var.u.punkVal, ctypes.c_double)
+    if vt == VT_ARRAY_I4:
+        return _safearray_numbers(var.u.punkVal, ctypes.c_int32)
     if vt == VT_UNKNOWN:
         return var.u.punkVal
     if vt in (VT_EMPTY, VT_NULL):
@@ -148,8 +156,12 @@ def variant_value(var: VARIANT) -> Any:
     return None
 
 
-def _safearray_doubles(arr: Any) -> "list[float] | None":
-    """Copy a ONE-dimensional SAFEARRAY of doubles into a Python list.
+#: The most numbers one property gives. A rectangle has 4, and a runtime id a handful.
+MAX_NUMBERS = 64
+
+
+def _safearray_numbers(arr: Any, kind: Any) -> "list[Any] | None":
+    """Copy a ONE-dimensional SAFEARRAY of *kind*, its C number type, into a Python list.
 
     The array's own RANK and bounds are both queried rather than assumed to be a
     ``[0, 3]`` vector: a provider that returns a differently-shaped array must
@@ -164,6 +176,9 @@ def _safearray_doubles(arr: Any) -> "list[float] | None":
     ``S_OK`` on a 2-D array, so they bound the element COUNT while the RANK is what
     is wrong.
 
+    An array of more than :data:`MAX_NUMBERS` is ``None`` too, before any of it is copied: the
+    provider is another program, and what it answers can be kept while a card is open.
+
     Ownership stays with the VARIANT — ``VariantClear`` frees the array — so nothing
     is released here.
     """
@@ -177,8 +192,10 @@ def _safearray_doubles(arr: Any) -> "list[float] | None":
         return None
     if libs["oleaut32"].SafeArrayGetUBound(arr, 1, ctypes.byref(upper)) != S_OK:
         return None
-    out: list[float] = []
-    value = ctypes.c_double()
+    if upper.value - lower.value >= MAX_NUMBERS:
+        return None
+    out: list[Any] = []
+    value = kind()
     for i in range(lower.value, upper.value + 1):
         index = ctypes.c_long(i)
         if (
@@ -186,7 +203,7 @@ def _safearray_doubles(arr: Any) -> "list[float] | None":
             != S_OK
         ):
             return None
-        out.append(float(value.value))
+        out.append(value.value)
     return out
 
 
@@ -221,6 +238,15 @@ def prop_value_ex(elem: Any, prop_id: int) -> "tuple[int, int, Any]":
         )
         _answered(hr, "a property read")
         return hr, int(var.vt), (variant_value(var) if hr == S_OK else None)
+
+
+def runtime_id(elem: Any) -> "tuple[int, ...] | None":
+    """What UI Automation tells *elem* from every other element by, now, or ``None``.
+
+    Raises :class:`UiaTimedOut` when the provider does not answer in time.
+    """
+    _hr, vt, value = prop_value_ex(elem, UIA_RuntimeIdPropertyId)
+    return tuple(value) if vt == VT_ARRAY_I4 and value else None
 
 
 def is_secure_element(elem: Any) -> bool:
@@ -351,6 +377,7 @@ def pattern_action(elem: Any, pattern_id: int, iface: str, method: str) -> "int 
     if pat is None:
         return None
     try:
+        served_call.check()
         return int(vcall(pat, iface, method)(pat))
     finally:
         release(pat)
@@ -428,6 +455,7 @@ def set_element_value(elem: Any, value: str) -> "int | None":
         if not bstr:
             raise ComputerUseUnsupported("SysAllocString failed (out of memory)")
         try:
+            served_call.check()
             return int(vcall(pat, "IUIAutomationValuePattern", "SetValue")(pat, bstr))
         finally:
             libs["oleaut32"].SysFreeString(bstr)
@@ -496,6 +524,7 @@ def scroll_element(elem: Any, *, horizontal: int, vertical: int) -> "int | None"
         _answered(hr, "the scroll position read")
         if hr == S_OK and percent.value == UIA_ScrollPatternNoScroll:
             return E_ACCESSDENIED
+        served_call.check()
         return int(vcall(pat, "IUIAutomationScrollPattern", "Scroll")(pat, horizontal, vertical))
     finally:
         release(pat)
@@ -573,6 +602,7 @@ def set_element_focus(elem: Any) -> int:
     gesture that did not require it. It exists for the keyboard verbs, which have
     no focus-free route on Windows at all.
     """
+    served_call.check()
     return int(vcall(elem, "IUIAutomationElement", "SetFocus")(elem))
 
 

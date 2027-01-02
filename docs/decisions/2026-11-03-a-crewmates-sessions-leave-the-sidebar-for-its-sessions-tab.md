@@ -1,5 +1,6 @@
 # A crewmate's sessions are grouped by lineage stamps and leave the person's session list for the mate's Sessions tab
 
+Summary: A crewmate's sessions are grouped by lineage stamps, not the mate home folder: dispatched sessions leave the person's session lists for the mate's Sessions tab (in-place crew-log recap), and Crew Mode and mate conductors lose their folder tools; supersedes the sidebar clause of the 2026-10-17 crewmate hand-off entry once the mate-worker preview flag is on by default.
 Decided by: Joe Guo (maintainer, @iamwhatever)
 Date: 2026-11-03
 Supersedes: 2026-10-17-crewmate-chat-hands-off-to-worker-sessions.md

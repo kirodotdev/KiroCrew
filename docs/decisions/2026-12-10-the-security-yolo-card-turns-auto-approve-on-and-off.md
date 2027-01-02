@@ -1,5 +1,6 @@
 # The Security YOLO card turns auto-approve on and off
 
+Summary: Settings > Security's YOLO card turns auto-approve on (after the chat picker's own confirmation, honouring its *Don't show again*; disabled while a policy forbids YOLO) and off for every session (a config or launch-option YOLO too, until the next start), leaving each chat's own Normal, Reads or Trust; the chat picker is unchanged.
 Decided by: Bolin Chen (@bolichen97, maintainer)
 Date: 2026-12-10
 

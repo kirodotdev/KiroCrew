@@ -13,6 +13,7 @@ from kiro_crew.dashboard.live_voice_words import (
     WAIT,
     adds_nothing,
     is_bare_stop,
+    is_chinese,
     says_finished,
     stop_level,
 )
@@ -124,3 +125,12 @@ def test_only_finished_is_told_as_done() -> None:
     """A task that was stopped was told as written, in 6 of 10 runs of the real model."""
     assert "Only the state finished means that a task is done." in INSTRUCTIONS
     assert "Stopped: it is not done" in INSTRUCTIONS and "Failed: it is not done" in INSTRUCTIONS
+
+
+def test_a_question_about_work_is_no_wish_to_do_it_again() -> None:
+    """Asked how a cut-off request went, the real model started it anew in 8 of 60 runs."""
+    assert "say how it is and begin nothing, also when the work was broken off" in INSTRUCTIONS
+
+
+def test_japanese_is_not_chinese() -> None:
+    assert is_chinese("运行测试") and not is_chinese("テストを実行してください")

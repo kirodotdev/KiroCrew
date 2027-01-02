@@ -28,6 +28,7 @@ import { useGuardedLeave, useMayLeaveForNavigation } from '../components/Navigat
 import StatusNotice from '../components/StatusNotice'
 import { RadioChipGroup, radioChip } from '../components/RadioChipGroup'
 import { pollWhileVisible } from '../lib/pollWhileVisible'
+import KasTaskRunnerSection from '../components/workflows/kas/KasTaskRunnerSection'
 import { safeGetSessionItem, safeRemoveSessionItem, safeSetSessionItem } from '../utils/safeStorage'
 import { smartNotificationOn } from '../utils/smartNotification'
 type Mode = 'compose' | 'spec' | 'yaml'
@@ -233,6 +234,11 @@ export default function ProjectsPage() {
     if (isMobile) rail.collapse()
     return true
   }, [isMobile, rail, selectedRun?.task_id, confirm])
+  // A run picked in the rail replaces the new-task page, whose Kiro Agent launch form asks first.
+  const pickRun = (run: ProjectRun) => {
+    if (selectedRun) void selectRun(run)
+    else guardedLeave(() => { void selectRun(run) })
+  }
   const selectRunRef = useRef(selectRun)
   selectRunRef.current = selectRun
   // A run that opens with no press on it: one a link leads to, or a plan that is ready.
@@ -541,8 +547,8 @@ export default function ProjectsPage() {
             tabIndex={0}
             aria-label={i18nT('pages.projectsPage.open_project', { name })}
             className={`flex items-center gap-2 px-3 py-2 rounded-lg cursor-pointer transition-all ${isActive ? 'bg-accent/15 border border-accent/40' : 'hover:bg-bg-elevated border border-transparent'}`}
-            onClick={() => selectRun(r)}
-            onKeyDown={e => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); selectRun(r) } }}
+            onClick={() => pickRun(r)}
+            onKeyDown={e => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); pickRun(r) } }}
           >
             <span className="text-[14px]">{icon}</span>
             <div className="flex-1 min-w-0">
@@ -699,6 +705,9 @@ export default function ProjectsPage() {
         <TextInputPanel text={yamlText} setText={setYamlText} rows={8} placeholder={i18nT('pages.projectsPage.paste_yaml_workflow_or_upload_a_yaml_file')} accept=".yaml,.yml" onUpload={handleYamlUpload} onRun={() => handleRun(yamlText, 'yaml')} onPlan={() => generatePlan(yamlText, 'yaml')} disabled={anyPlanning} isPlanning={isPlanning} onCancel={cancelPlan} planError={planError}
           banner={<div className="rounded-md border bg-bg-elevated px-3 py-2 text-[12px] text-text" style={{ borderColor: 'color-mix(in srgb, var(--accent) 40%, transparent)' }}><Settings className="lucide-inline" /> <Trans i18nKey="pages.projectsPage.yaml_workflows_hard_dag" components={{ field: <code>{i18nT('pages.projectsPage.depends_on')}</code> }} /></div>} />
       )}
+      {/* Kiro Agent's own workflows, below the three modes and independent of
+          them. Renders nothing unless KAS owns workflows and its preview is on. */}
+      <KasTaskRunnerSection />
     </div>
   )
 

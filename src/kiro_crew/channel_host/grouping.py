@@ -12,8 +12,9 @@ credential but not the rest stay apart, with a warning. The values are compared
 as keyed digests held in this process's memory; no log line, state file or
 server name is made from one.
 
-A group whose bots would take one conversation twice (two list the same one, or
-two list none) is not started, and the Bots page says why.
+A group whose bots would take one conversation twice (two list the same one, two
+list none, two take what nobody names or two take direct messages, each bot read in
+its own shape: ``settings.claim_conflict``) is not started, and the Bots page says why.
 
 A group's server has a name of its own, made from its entries' names, so its
 inbox and cursors are never an entry's. An entry that joins or leaves a group
@@ -198,7 +199,12 @@ def group_servers(
             ", ".join(entries),
             labels[id(conflict.first)],
             labels[id(conflict.second)],
-            conflict.conversation or "every conversation no bot lists",
+            conflict.conversation
+            or (
+                "direct messages"
+                if conflict.code == "shared_direct_messages"
+                else "every conversation no bot lists"
+            ),
         )
         for member in serving:
             mine = {id(b) for b in member.bots}
@@ -213,6 +219,43 @@ def group_servers(
                 other=labels[id(other)],
                 conversation=conflict.conversation,
             )
+    for spec in specs:
+        # One entry of several bots under listening rules routes as a shared server
+        # does (``ServerSpec.routes``), so a clash of its own bots is refused the same way.
+        conflict = (
+            claim_conflict(spec.bots)
+            if spec.name not in placed and spec.name not in state and spec.routes
+            else None
+        )
+        if conflict is None:
+            continue
+        first = conflict.first.crew_bot or f"{spec.name}/{conflict.first.name}"
+        second = conflict.second.crew_bot or f"{spec.name}/{conflict.second.name}"
+        logger.warning(
+            "channel host: server %r: %r and %r would both take %s; not started",
+            spec.name,
+            first,
+            second,
+            conflict.conversation
+            or (
+                "direct messages"
+                if conflict.code == "shared_direct_messages"
+                else "every conversation no bot names"
+            ),
+        )
+        placed[spec.name] = None
+        state[spec.name] = {
+            "server": spec.name,
+            "entries": [],
+            "with": [],
+            "direct": "",
+            "refused": conflict.code,
+            "other": first,
+            "second": second,
+            # Each of the pair reads the other as the Bot it clashes with.
+            "others": {first: second, second: first},
+            "conversation": conflict.conversation,
+        }
     _warn_part_shared(specs, identities)
     run: list[ServerSpec] = []
     for spec in specs:

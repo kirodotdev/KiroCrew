@@ -1,4 +1,4 @@
-"""``kiro_crew.gc_tuning``: off by default; on, one threshold change and one freeze after warm-up."""
+"""``kiro_crew.gc_tuning``: the gen-2 threshold always; the switch adds one freeze after warm-up."""
 
 from __future__ import annotations
 
@@ -27,6 +27,59 @@ def _isolated_collector(_floor_monkeypatch):
         gc_tuning.reset_for_tests()
 
 
+def _record_threshold_requests(monkeypatch) -> list[tuple[int, ...]]:
+    """Record every ``gc.set_threshold`` call, still passing it to the real collector."""
+    real = gc.set_threshold
+    calls: list[tuple[int, ...]] = []
+
+    def spy(*args: int) -> None:
+        calls.append(args)
+        real(*args)
+
+    monkeypatch.setattr(gc, "set_threshold", spy)
+    return calls
+
+
+def _fake_collector(monkeypatch, *, honours_gen2: bool) -> list[tuple[int, ...]]:
+    """A collector that keeps, or ignores, the third threshold. Returns the requests."""
+    state = [700, 10, 10 if honours_gen2 else 0]
+    calls: list[tuple[int, ...]] = []
+
+    def set_threshold(*args: int) -> None:
+        calls.append(args)
+        state[0], state[1] = args[0], args[1]
+        if honours_gen2:
+            state[2] = args[2]
+
+    monkeypatch.setattr(gc, "set_threshold", set_threshold)
+    monkeypatch.setattr(gc, "get_threshold", lambda: tuple(state))
+    return calls
+
+
+class TestThreshold:
+    def test_requests_gen2_and_keeps_the_younger_two(self, monkeypatch) -> None:
+        gc.set_threshold(700, 10, 10)
+        calls = _record_threshold_requests(monkeypatch)
+        honoured = gc_tuning.apply_threshold()
+        assert calls == [(700, 10, gc_tuning.GEN2_THRESHOLD)]
+        # What this interpreter's collector kept: the third value only where it is honoured.
+        assert gc.get_threshold()[:2] == (700, 10)
+        assert honoured is (gc.get_threshold()[2] == gc_tuning.GEN2_THRESHOLD)
+
+    def test_a_collector_that_keeps_gen2_reads_it_back(self, monkeypatch) -> None:
+        calls = _fake_collector(monkeypatch, honours_gen2=True)
+        assert gc_tuning.apply_threshold() is True
+        assert calls == [(700, 10, gc_tuning.GEN2_THRESHOLD)]
+        assert gc.get_threshold() == (700, 10, gc_tuning.GEN2_THRESHOLD)
+
+    def test_a_collector_that_ignores_gen2_says_so(self, monkeypatch) -> None:
+        # CPython 3.14's incremental collector reads the third threshold back as 0.
+        calls = _fake_collector(monkeypatch, honours_gen2=False)
+        assert gc_tuning.apply_threshold() is False
+        assert calls == [(700, 10, gc_tuning.GEN2_THRESHOLD)]
+        assert gc.get_threshold() == (700, 10, 0)
+
+
 class TestSwitchOff:
     def test_unset_is_off(self) -> None:
         assert gc_tuning.enabled() is False
@@ -36,10 +89,12 @@ class TestSwitchOff:
         monkeypatch.setenv(gc_tuning.SWITCH_ENV, value)
         assert gc_tuning.enabled() is False
 
-    def test_thresholds_untouched(self) -> None:
-        before = gc.get_threshold()
-        assert gc_tuning.apply_threshold() is False
-        assert gc.get_threshold() == before
+    def test_gen2_threshold_still_requested_and_younger_kept(self, monkeypatch) -> None:
+        gc.set_threshold(700, 10, 10)
+        calls = _record_threshold_requests(monkeypatch)
+        gc_tuning.apply_threshold()
+        assert calls == [(700, 10, gc_tuning.GEN2_THRESHOLD)]
+        assert gc.get_threshold()[:2] == (700, 10)
 
     @pytest.mark.asyncio
     async def test_no_freeze_after_warm_up(self, _isolated_collector) -> None:
@@ -60,10 +115,12 @@ class TestSwitchOn:
         monkeypatch.setenv(gc_tuning.SWITCH_ENV, value)
         assert gc_tuning.enabled() is True
 
-    def test_gen2_threshold_applied_and_younger_kept(self) -> None:
+    def test_gen2_threshold_requested_and_younger_kept(self, monkeypatch) -> None:
         gc.set_threshold(700, 10, 10)
-        assert gc_tuning.apply_threshold() is True
-        assert gc.get_threshold() == (700, 10, gc_tuning.GEN2_THRESHOLD)
+        calls = _record_threshold_requests(monkeypatch)
+        gc_tuning.apply_threshold()
+        assert calls == [(700, 10, gc_tuning.GEN2_THRESHOLD)]
+        assert gc.get_threshold()[:2] == (700, 10)
 
     @pytest.mark.asyncio
     async def test_freezes_only_after_warm_up_and_only_once(self, _isolated_collector) -> None:

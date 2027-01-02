@@ -15,6 +15,13 @@ import { browserLiveStore } from '../hooks/useBrowserLive'
 import type { DecodedBrowserFrame } from '../hooks/useBrowserLive.frame'
 import { browserStageStore } from '../hooks/useBrowserLive.stage'
 
+// The app loads the live cards on first use (lazyLiveCards.tsx); these specs read the loaded card.
+vi.mock('../pages/chat/lazyLiveCards', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../pages/chat/lazyLiveCards')>()),
+  BrowserLiveCard: (await import('../pages/chat/BrowserLiveCard')).default,
+  ComputerUseLiveCard: (await import('../pages/chat/ComputerUseLiveCard')).default,
+}))
+
 const openExternal = vi.fn()
 vi.mock('../hooks/useFrameOpenLink', async (orig) => ({ ...(await orig<object>()), openExternal: (u: string) => openExternal(u) }))
 

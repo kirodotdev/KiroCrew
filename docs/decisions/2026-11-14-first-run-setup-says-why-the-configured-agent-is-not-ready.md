@@ -1,5 +1,6 @@
 # First-run setup says why the configured agent is not ready, with no Sign in button of its own
 
+Summary: When first-run setup says the configured agent isn't ready on this host, it names the reason the setup check found, in the agent list's wording for that reason, and carries no Sign in button of its own.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-14
 

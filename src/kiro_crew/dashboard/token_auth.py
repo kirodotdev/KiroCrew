@@ -43,8 +43,8 @@ from kiro_crew.dashboard.origin import (
 from kiro_crew.dashboard.refresh_tokens import (  # noqa: F401  # REFRESH_COOKIE_PATH: re-export
     MAX_REFRESH_TTL_SECS,
     REFRESH_COOKIE_PATH,
+    _refresh_cookie_path_hidden,
     bind_chain_peer,
-    cookie_jar_needs_pruning,
     foreign_port_cookies,
     generate_refresh_token,
     prunable_foreign_port_cookies,
@@ -786,12 +786,11 @@ def token_auth_middleware(
                     # loopback caller (kiro-cli / MCP) authenticated" from "no
                     # auth ran at all".
                     request["internal_auth"] = True
-                    # A call that names NO session reads as the person, which an app
-                    # backend and a sandboxed process are not. Asked before any other
-                    # check, so nothing else answers for one: an app backend reaches its
-                    # own app's paths only, as that app; a caller whose process cannot be
-                    # identified is refused; a sandboxed one is logged, or refused when
-                    # enforced.
+                    # An app backend reaches its own app's paths only, as that app,
+                    # whatever session it names. A call naming NO session reads as the
+                    # person, so there a caller whose process cannot be identified is
+                    # refused and a sandboxed one is logged, or refused when enforced.
+                    # Asked before any other check, so nothing else answers for them.
                     _refused, _backend_app = await sessionless_internal_call_verdict(
                         request, path, capability_granted=_ipc_granted
                     )
@@ -831,7 +830,8 @@ def token_auth_middleware(
                     # so writing ``""`` here would turn their refusal of this
                     # transport into an admission. Absence keeps those exactly
                     # as they were; presence makes the app-ownership guards bite.
-                    _derived_app = _derive_internal_caller_app(request)
+                    # An app backend's own attribution above outranks its declared key.
+                    _derived_app = _backend_app or _derive_internal_caller_app(request)
                     if _derived_app:
                         request["app"] = _derived_app
                         # POSITIVE non-dashboard-user signal for the WS scope
@@ -942,7 +942,7 @@ def token_auth_middleware(
                     error=f"cookie auth failed: {_reason}",
                 )
                 _log_auth(request, "internal", "denied", f"cookie auth failed: {_reason}")
-                return _deny(request, "Forbidden")
+                return _deny(request, "Forbidden", no_session=not _tok)
             # Session-pin enforcement (RFC §3). Internal paths validate the
             # cookie, and skipping the pin here would let a peer-pinned session
             # be replayed against /api/chat, /api/spawn and friends from a
@@ -1069,7 +1069,7 @@ def token_auth_middleware(
                         "denied",
                         f"mixed non-loopback cookie auth failed: {_reason}",
                     )
-                    return _deny(request, "Forbidden")
+                    return _deny(request, "Forbidden", no_session=not _tok)
                 # Session-pin enforcement (RFC §3) — same rationale as the
                 # loopback branch above.
                 _pin_ok, _pin_mismatch = _check_pin(_tok)
@@ -1221,7 +1221,7 @@ def token_auth_middleware(
                 _log_auth(request, "", "shell_unauth", "SPA shell served (no token, cold-start)")
                 return await spa_shell_handler(request)  # type: ignore[operator]
             _log_auth(request, "", "denied", "Token required")
-            return _deny(request, "Token required")
+            return _deny(request, "Token required", no_session=True)
 
         # Off the loop: the app-token check reads the app's install record.
         if bearer is not None:
@@ -1605,21 +1605,6 @@ def token_auth_middleware(
             # Clean up legacy cookie from pre-port-specific era
             resp.set_cookie("mc_token", "", max_age=0, path="/")
 
-            # Trim other-port auth cookies from the shared 127.0.0.1 jar so it
-            # can't grow past aiohttp's header limit (see
-            # refresh_tokens.prunable_foreign_port_cookies). Gated on jar size,
-            # longest-unissued ports first, so live co-existing gateways keep
-            # their sessions while dead ports are trimmed. This page request
-            # only carries other-port ACCESS cookies (path "/"); other-port
-            # refresh cookies (path "<prefix>/api/auth") are trimmed on the next
-            # refresh call.
-            for _stale_name, _stale_path in prunable_foreign_port_cookies(
-                request.cookies,
-                _cookie_port_from_host(request, port),
-                refresh_cookie_path(request),
-            ):
-                resp.set_cookie(_stale_name, "", max_age=0, path=_stale_path)
-
             # Initial mint via token URL: also attach a refresh cookie so
             # the user does not have to re-mint via URL every ~20h. Inlined
             # here (rather than calling handlers.auth_refresh) to keep the
@@ -1766,6 +1751,19 @@ def token_auth_middleware(
                         _refresh_err,
                     )
 
+            refresh_path = refresh_cookie_path(request)
+            for name, cookie_path in prunable_foreign_port_cookies(
+                request.cookies,
+                _cookie_port_from_host(request, port),
+                refresh_path,
+                header_bytes=len(
+                    request.headers.get("Cookie", "").encode("utf-8", "surrogateescape")
+                ),
+                response_cookies=resp.cookies,
+                refresh_path_hidden=_refresh_cookie_path_hidden(request, refresh_path),
+            ):
+                resp.set_cookie(name, "", max_age=0, path=cookie_path)
+
         _log_auth(request, _audit_uid(user_id), "ok", "")
         return resp  # type: ignore[return-value]
 
@@ -1872,6 +1870,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _audit,
         _caller_on_host,
         _caller_placement,
+        _named_session_app,
         _names_no_session,
         _platform_has_sandbox,
         _row_due,
@@ -1938,6 +1937,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         fsync_dir,
         retry_read_sharing_window,
     )
+    from kiro_crew.dashboard import app_backend_pass  # noqa: F401
     from kiro_crew.dashboard.app_scope_refusal import (  # noqa: F401
         GrantFacts,
         ScopeRefusal,

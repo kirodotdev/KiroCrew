@@ -68,6 +68,7 @@ def _stored(world: SimpleNamespace, record: Any) -> Any:
         get_job=lambda _id: record,
         raise_if_store_unreadable=lambda: None,
         list_jobs_async=AsyncMock(return_value=[]),
+        **{"get_job_async": AsyncMock(return_value=record), "file_later_end": AsyncMock()},
     )
     return record
 
@@ -843,7 +844,8 @@ async def test_a_card_has_no_time_of_the_routines_own(world, monkeypatch, whose:
 
 def _went_on_without_it(world: SimpleNamespace, slot: _ChatSlot) -> SimpleNamespace:
     """The turn waited as long as any chat's does and ended with the card still open."""
-    card = SimpleNamespace(future=_card(world, slot, "its own"))
+    row = slot.append("permission", "", '{"request_id": "r1"}')
+    card = SimpleNamespace(request_id="r1", future=_card(world, slot, "its own"), row=row)
     slot._deferred_approvals["r1"] = card
     slot._task = None
     world.hold.turn_left_helpers(world.hold.snapshot().run_id)

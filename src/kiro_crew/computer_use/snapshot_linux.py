@@ -32,10 +32,13 @@ from collections.abc import Callable
 from dataclasses import replace
 from typing import Protocol
 
-from kiro_crew.computer_use.atspi_actions import vocabulary
+from kiro_crew.computer_use.atspi_actions import says_disabled, vocabulary
 from kiro_crew.computer_use.atspi_tree import (
     CONDITIONAL_TEXT_ROLES,
     ELIDABLE_ROLES,
+    FIELD_ROLES,
+    IFACE_EDITABLE_TEXT,
+    IFACE_TEXT,
     ROLE_ALERT,
     ROLE_CHECK_BOX,
     ROLE_CHECK_MENU_ITEM,
@@ -85,18 +88,17 @@ from kiro_crew.computer_use.atspi_tree import (
     ROLE_WINDOW,
     STATE_CHECKED,
     STATE_EDITABLE,
-    STATE_ENABLED,
     STATE_EXPANDED,
     STATE_FOCUSED,
     STATE_PRESSED,
     STATE_READ_ONLY,
     STATE_SELECTED,
-    STATE_SENSITIVE,
     TEXT_INPUT_ROLES,
     Node,
     Walk,
     WalkRefs,
     extents_are_window_relative,
+    takes_typing,
 )
 from kiro_crew.computer_use.types import (
     SURFACE_NATIVE,
@@ -165,6 +167,8 @@ ROLE_COMPACT: dict[int, str] = {
 
 #: ``ATSPI_STATE_INDETERMINATE``, which only this walk reads.
 STATE_INDETERMINATE = 32
+#: Where GTK 3 says a part is that it takes to be out of view.
+NO_PLACE = -(2**31)
 
 #: Roles whose value is their on or off state.
 TOGGLE_ROLES: frozenset[int] = frozenset(
@@ -258,7 +262,7 @@ def _frame(node: Node, origin: tuple[int, int]) -> Frame | None:
     if node.extents is None:
         return None
     ex, ey, ew, eh = node.extents
-    if ew <= 0 or eh <= 0:
+    if ew <= 0 or eh <= 0 or ex == NO_PLACE:
         return None
     return (float(ex - origin[0]), float(ey - origin[1]), float(ew), float(eh))
 
@@ -297,10 +301,11 @@ def _record(
     index: int,
     depth: int,
     *,
+    toolkit: tuple[str, str],
     focused: bool,
     place: Callable[[Node], Frame | None],
 ) -> ElementRec:
-    enabled = STATE_ENABLED in node.states or STATE_SENSITIVE in node.states
+    enabled = not says_disabled(node.states, toolkit)
     role = compact_role(node)
     if node.secure:
         return ElementRec(
@@ -313,14 +318,14 @@ def _record(
             focused=focused,
         )
     value = _value(node)
-    # A label whose text is its name would print the same words twice. A text
-    # field keeps it: there the text is what the field holds.
-    if (
-        node.text
-        and value == node.name
-        and node.role not in TEXT_INPUT_ROLES
-        and node.role not in TOGGLE_ROLES
-    ):
+    typed_in = takes_typing(node)
+    # What can be edited can have its contents as its name. Only a text that was read tells the
+    # two apart, and only of a field is the name read again after it.
+    editable = STATE_EDITABLE in node.states or IFACE_EDITABLE_TEXT in node.interfaces
+    unread = node.text_unread if typed_in and IFACE_TEXT in node.interfaces else editable
+    # A label whose text is its name would print the same words twice. What takes
+    # typed text keeps it: there the text is what it holds.
+    if node.text and value == node.name and not typed_in and node.role not in TOGGLE_ROLES:
         value = ""
     return ElementRec(
         index=index,
@@ -335,6 +340,7 @@ def _record(
         frame=place(node),
         traits=_traits(node),
         focused=focused,
+        unread=unread or (typed_in and node.text_unread),
     )
 
 
@@ -380,22 +386,27 @@ def build_snapshot(
             focus_at = at
     place = _placement(win, walk, frame_extents)
     elements = tuple(
-        _record(node, at, depth, focused=at == focus_at, place=place)
+        _record(node, at, depth, toolkit=walk.toolkit, focused=at == focus_at, place=place)
         for at, (node, depth) in enumerate(kept)
     )
-    focused_secure = focus_at >= 0 and kept[focus_at][0].secure
+    # What is selected in a field that hides its text, or that did not give it, is not told.
+    at_focus = kept[focus_at][0] if focus_at >= 0 else None
+    untold = at_focus is not None and (
+        at_focus.secure or (at_focus.role in FIELD_ROLES and at_focus.text_unread)
+    )
     bx, by, bw, bh = win.bounds
     snap = Snapshot(
         app=app,
         elements=elements,
         window_title=win.title,
         captured_at=captured_at,
-        truncated=walk.truncated,
+        truncated=walk.truncated or bool(walk.stop),
         depth_truncated=walk.depth_truncated,
-        has_secure=any(rec.secure for rec in elements),
+        walk_stop=walk.stop,
+        has_secure=walk.saw_secure or any(rec.secure for rec in elements),
         window_bounds=(float(bx), float(by), float(bw), float(bh)),
-        selected_text="" if focused_secure else walk.selected_text,
-        selected_from="" if focused_secure else walk.selected_from,
+        selected_text="" if untold else walk.selected_text,
+        selected_from="" if untold else walk.selected_from,
         walk_budget=req,
     )
     refs = WalkRefs(
