@@ -54,14 +54,17 @@ def unindexed_chats(sessions: Path) -> list[str]:
     path = sessions / HISTORY_INDEX
     if path.is_file():
         uri = f"{path.as_uri()}?mode=ro"
-        conn = sqlite3.connect(uri, uri=True, timeout=5)  # flake-ok: the poll retries a lock
+        try:
+            conn = sqlite3.connect(uri, uri=True, timeout=5)  # flake-ok: the poll retries a lock
+        except sqlite3.Error:
+            return sorted(files)  # not openable yet: the next poll asks again
         try:
             for key, mtime_ns, size in conn.execute(
                 "SELECT session_key, mtime_ns, size FROM session_entry"
             ):
                 rows[key] = (mtime_ns, size)
-        except sqlite3.OperationalError:
-            rows = {}  # no table yet: the index is still being created
+        except sqlite3.Error:
+            rows = {}  # no table yet, or a file mid-write: the next poll asks again
         finally:
             conn.close()
     return sorted(key for key, stamp in files.items() if rows.get(key) != stamp)

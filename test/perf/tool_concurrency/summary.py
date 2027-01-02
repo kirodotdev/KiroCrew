@@ -68,7 +68,7 @@ def table(results: list[dict[str, Any]], listed: set[str]) -> tuple[str, list[st
     #: Per run, each tool's p95 at 20 callers.
     runs: list[dict[str, float]] = []
     errors: list[str] = []
-    #: Per tool, each run's slowest first call (the warm round: 20 sessions at once).
+    #: Per tool, each run's slowest first call (the warm round: every session at once).
     first: dict[str, list[float]] = {}
     for result in results:
         runs.append({})
@@ -148,8 +148,8 @@ def table(results: list[dict[str, Any]], listed: set[str]) -> tuple[str, list[st
         "found only keyword rows, so it can be off either way. Saves without vector "
         "count the learn_add saves still without a vector after the level's last round, "
         "a lowest count. These three count calls (all the x20 calls of a run), not ms. "
-        "First call: the slowest of 20 sessions' first call of the tool, all at once; "
-        "no line judges it.",
+        "First call: the slowest first call of the tool when every session calls it at "
+        "once, the median over the runs; no line judges it.",
         "",
         "| tool | p50 x1 | p50 x20 | p95 x1 | p95 x5 | p95 x20 | x20 spread | first call "
         "| ratio | timeouts | refused | no-vector notices x20 "
