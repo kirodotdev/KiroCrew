@@ -515,6 +515,9 @@ async def _start_dashboard_wake_turn(
     completion_hook = self._monitor_completion_hook(loop)
     if wake_message is not None and completion_hook is None:
         return MonitorDispatchResult.UNAVAILABLE
+    if runtime_fabric_on():
+        if patrol and loop.monitor is not None:
+            loop.monitor.followup_ticks = 0  # the turn starting here pays for a refused fire
     assert self.dashboard_state is not None and slot is not None
     dashboard_state = self.dashboard_state
     turn_slot = slot

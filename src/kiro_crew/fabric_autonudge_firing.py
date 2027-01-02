@@ -129,14 +129,12 @@ async def patrol_tick_is_quiet(svc: AutoNudgeService, loop: NudgeLoop) -> bool:
     if monitor is None or not (reads_first and refused_fire_owed(svc, loop)):
         return await svc._monitor_tick_is_quiet(loop)
     svc._pushed_running.add(loop.id)
-    try:
-        if await svc._monitor_tick_is_quiet(loop) and not await asyncio.to_thread(
-            _still_waits, svc, monitor.target, told
-        ):
-            return True
-    except Exception:
-        monitor.followup_ticks = 0  # the caller fires on a defect, and that turn pays too
-        raise
+    if await svc._monitor_tick_is_quiet(loop) and not await asyncio.to_thread(
+        _still_waits, svc, monitor.target, told
+    ):
+        return True
+    # A dashboard chat's turn pays as it starts (``_start_dashboard_wake_turn``). A patrol on
+    # a channel chat fires another way, and pays here.
     if not _slot_turn_running(svc, loop.slot_key):
         monitor.followup_ticks = 0
     return False

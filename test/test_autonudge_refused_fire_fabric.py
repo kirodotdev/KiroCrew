@@ -268,6 +268,28 @@ async def test_a_tick_that_reads_nothing_pays_with_one_turn_too(
         assert desk.loop.active and desk.arms[-1] > PATROL_INTERVAL_SECS / 2
 
 
+@pytest.mark.parametrize("by_the_last_report", [True, False], ids=["unread", "counted-as-told"])
+@pytest.mark.asyncio
+async def test_a_chat_freed_between_the_look_and_the_fire_pays_once_too(
+    tmp_path, monkeypatch, runtime_fabric_on, by_the_last_report
+):
+    """The look still met the turn that ends; its fire meets a free chat and starts a turn."""
+    async with _desk(tmp_path, monkeypatch) as desk:
+        await desk.cut_a_reading(by_the_last_report=by_the_last_report)
+        fire = desk.orch._fire_dashboard_nudge
+
+        async def freed_first(loop):
+            desk.slot.running = False
+            return await fire(loop)
+
+        desk.orch._fire_dashboard_nudge = freed_first
+        for _ in range(3):
+            desk.slot.running = True
+            desk.svc.notify_turn_complete(CONDUCTOR)
+            await desk.at_rest()
+        _told_once(desk)
+
+
 @pytest.mark.asyncio
 async def test_a_person_who_talks_on_is_left_alone(tmp_path, monkeypatch, runtime_fabric_on):
     """The refusing turn took the finished items, and a third worker goes on. The end of

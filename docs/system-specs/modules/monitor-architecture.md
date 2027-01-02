@@ -512,8 +512,8 @@ conductor starts a turn right after it. A tick that a turn's end or a push broug
 that still holds the refused fire's text, reads the board before it spends that mark
 (`patrol_tick_is_quiet`; an owed floor turn fires unread, as always): news fires as
 always, and with nothing new it fires if the `[needs you]` list names an item, or, with
-the text held, if any item is open. The turn it starts spends the mark, also where the
-board could not be read; a wake steered into a running turn names its own news alone, so
+the text held, if any item is open. The patrol's turn spends the mark as it starts, also
+where the board could not be read or the chat came free only after the look; a wake steered into a running turn names its own news alone, so
 the mark stands and the end of that turn looks again. A board with nothing for the
 conductor gets no turn, and a gateway that dies after the refusal pays at its boot
 replay. Any other tick (the back-off, the deadline) spends the mark without reading, as
