@@ -246,6 +246,16 @@ class TestTurn:
 # Tests: commands
 
 
+def _honour_owned_by(sessions: FakeSessions) -> None:
+    """Make the fake's ``clear_queue`` apply the predicate, as ``SessionManager``'s does."""
+
+    def _clear(key, owned_by=None, **kw):
+        sessions.cleared.append(key)
+        sessions.queued[:] = [e for e in sessions.queued if owned_by and not owned_by(e[2])]
+
+    sessions.clear_queue = _clear
+
+
 class TestCommands:
     @pytest.mark.asyncio
     async def test_new_bumps_gen_and_acks(self) -> None:
@@ -258,6 +268,64 @@ class TestCommands:
         assert client.sent == [("ROOM", "✅ Started a fresh conversation.")]
         assert d._conv.current_gen(_EMAIL) == 1  # generation bumped
         assert sessions.successes == []  # no LLM turn
+
+    @pytest.mark.asyncio
+    async def test_new_mid_turn_drops_this_route_s_queue_and_keeps_others(self) -> None:
+        """What the sender's route queued before ``/new`` is dropped, from any thread,
+        and its receipt finished; a line another person queued on a shared (unified)
+        key stays. So the old turn's drain has nothing of the sender's to replay."""
+        sessions = FakeSessions(FakeProvider([]))
+        client = FakeClient()
+        d = _dispatcher(sessions, FakeCtx(), client)
+        key = d._session_key(_EMAIL)
+        sessions._busy = True
+        top = _inbound("also delete the build folder")
+        thread = WebexInbound(
+            person_email=_EMAIL,
+            room_id="ROOM",
+            parent_id="THREAD",
+            text="and the cache",
+            room_type="direct",
+        )
+        other = WebexInbound(
+            person_email="other@example.com", room_id="ROOM-B", text="mine", room_type="direct"
+        )
+        for queued in (top, thread, other):
+            await d._enqueue_with_receipt(key, queued.text, queued)
+
+        _honour_owned_by(sessions)
+
+        await d.handle_message(_inbound("/new"))
+
+        assert sessions.cleared == [key]
+        assert [text for _ts, text, _kw in sessions.queued] == ["mine"]
+        assert d._conv.current_gen(_EMAIL) == 1
+        assert client.sent[-1][1] == "✅ Started a fresh conversation."
+
+    @pytest.mark.asyncio
+    async def test_new_from_the_root_finishes_a_bubble_opened_in_a_thread(self) -> None:
+        """The receipt is finished through the place its lines arrived at, so a
+        bubble opened in a thread is written as Cancelled by a ``/new`` sent at the
+        room root instead of being left on Queued."""
+        sessions = FakeSessions(FakeProvider([]))
+        client = FakeClient()
+        d = _dispatcher(sessions, FakeCtx(), client)
+        key = d._session_key(_EMAIL)
+        sessions._busy = True
+        thread = WebexInbound(
+            person_email=_EMAIL,
+            room_id="ROOM",
+            parent_id="THREAD",
+            text="and the cache",
+            room_type="direct",
+        )
+        await d._enqueue_with_receipt(key, thread.text, thread)
+        _honour_owned_by(sessions)
+
+        await d.handle_message(_inbound("/new"))
+
+        assert sessions.queued == []
+        assert any("Cancelled" in body for _mid, _room, body in client.edits)
 
     @pytest.mark.asyncio
     async def test_help_command(self) -> None:

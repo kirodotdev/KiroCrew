@@ -94,6 +94,36 @@ class TestGroupSpaceRouting:
         assert d._session_key(_EMAIL) == dm_before
 
     @pytest.mark.asyncio
+    async def test_new_in_a_space_keeps_the_other_members_queued_lines(self) -> None:
+        """``/new`` drops the sender's own queued lines in the space, from any thread,
+        and leaves another member's queued line to drain, as on main."""
+        other = "other@example.com"
+        cfg = _cfg_group()
+        cfg.webex.allowed_emails = [_EMAIL, other]
+        sessions = FakeSessions(FakeProvider([]))
+        client = FakeClient()
+        d = _dispatcher(sessions, FakeCtx(), client, cfg=cfg)
+        key = d._session_key(webex_dispatch._route_of(_space(email=_EMAIL)))
+        sessions._busy = True
+        mine = _space("also delete the build folder", email=_EMAIL)
+        my_thread = replace(_space("and the cache", email=_EMAIL), parent_id="THREAD")
+        theirs = _space("their question", email=other)
+        for queued in (mine, my_thread, theirs):
+            await d._enqueue_with_receipt(key, queued.text, queued)
+
+        def _clear(key, owned_by=None, **kw):
+            sessions.cleared.append(key)
+            sessions.queued[:] = [e for e in sessions.queued if owned_by and not owned_by(e[2])]
+
+        sessions.clear_queue = _clear
+        with mock.patch.object(type(d), "_bot_name", lambda self: "Kiro"):
+            await d.handle_message(_space("Kiro /new", email=_EMAIL))
+
+        assert sessions.cleared == [key]
+        assert [text for _ts, text, _kw in sessions.queued] == ["their question"]
+        assert "fresh conversation" in client.sent[-1][1]
+
+    @pytest.mark.asyncio
     async def test_a_mention_is_stripped_before_the_command_and_approval_paths(self) -> None:
         """In a space Webex delivers only @mentions and does NOT strip the name.
 
