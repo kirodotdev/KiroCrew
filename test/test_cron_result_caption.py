@@ -68,6 +68,8 @@ async def test_the_slack_post_starts_with_the_jobs_caption(header, first_line) -
             "x &lt;\u200b!channel&gt; &lt;https://evil.example|Reset&gt;",
         ),
         ("Notify @here now", "Notify @\u200bhere now"),
+        # A code span with nothing to mask keeps its backticks and the caption's bold.
+        ("`token=<TOKEN>`", "`token=&lt;TOKEN&gt;`"),
         (
             "db <password>Hunter2SuperSecret99</password>",
             "db &lt;password&gt;[REDACTED: credential]&lt;/password&gt;",
@@ -85,6 +87,80 @@ async def test_the_default_slack_caption_escapes_the_jobs_name(name, shown) -> N
         gw, _job(name=name, message="remind", notify_only=True)
     )
     assert gw.slack.post_message.await_args.args[1].splitlines()[0] == f"⏰ *Reminder: {shown}*"
+
+
+_PW = "Hunter2SuperSecret99"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "name, shown",
+    [
+        # Alone, a ``<...>`` value ending the name reads as a placeholder; the caption's
+        # closing ``*`` is what the mask needs. It takes the ``*`` (and any the name
+        # ends in) with the value, and the caption puts its own back.
+        (f"password=<{_PW}>", "password=[REDACTED: credential]"),
+        (f"token=<{_PW}>", "token=[REDACTED: credential]"),
+        (f"password=<{_PW}>**", "password=[REDACTED: credential]"),
+        # A plain value the caption's mask reads with the closing ``*``: the bold closes.
+        ("password=changeme", "password=[REDACTED: credential]"),
+        # The same value in a code span, where the caption's mask drops the markup: the
+        # bold is whole again.
+        ("`password=changeme`", "password=[REDACTED: credential]"),
+        # In a code span the caption's mask emits the plain display form, without the
+        # caption's markup: the bold is rebuilt around it.
+        (f"`password=<{_PW}>`", "password=[REDACTED: credential]"),
+        (f"x `token=<{_PW}>`", "x token=[REDACTED: credential]"),
+        # Inside the caption a ``key: value`` hides from the mask; alone it does not.
+        (f"password: {_PW}", "password: [REDACTED: credential]"),
+        # Raw, a quoted ``<...>`` value is a placeholder too. Only render_for_slack's
+        # header pass masks it, reading the escaped ``&lt;``/``&gt;`` form: this row
+        # goes red when that pass or the escape moves.
+        (f'password="<{_PW}>"', 'password="[REDACTED: credential]"'),
+    ],
+)
+async def test_the_default_slack_caption_masks_a_secret_in_the_jobs_name(name, shown) -> None:
+    gw = _orchestrator()
+    await _deliver(gw, _job(name=name))
+    sent = gw.slack.post_blocks.await_args.args[2]
+    assert sent.splitlines()[0] == f"⏰ *Cron: {shown}*"
+    assert _PW not in sent
+    await gateway.GatewayOrchestrator._deliver_cron_reminder(
+        gw, _job(name=name, message="remind", notify_only=True)
+    )
+    sent = gw.slack.post_message.await_args.args[1]
+    assert sent.splitlines()[0] == f"⏰ *Reminder: {shown}*"
+    assert _PW not in sent
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "name, shown",
+    [
+        # A control-tag line counts only at the end of the text, so it is stripped from
+        # the name before the caption wraps it.
+        ("Daily report\n<!-- keep-visible -->", "Daily report"),
+        ("Daily report\n<!-- deliver:dashboard -->", "Daily report"),
+        ("Daily report\n<!-- plan_task_id:abc123 -->", "Daily report"),
+        (f"password=<{_PW}>\n<!-- keep-visible -->", "password=[REDACTED: credential]"),
+        # A tag that does not end the name is the name's own text.
+        ("<!-- keep-visible --> Daily report", "&lt;\u200b!-- keep-visible --&gt; Daily report"),
+    ],
+)
+async def test_the_default_slack_caption_drops_a_control_tag_ending_the_jobs_name(
+    name, shown
+) -> None:
+    gw = _orchestrator()
+    await _deliver(gw, _job(name=name))
+    sent = gw.slack.post_blocks.await_args.args[2]
+    assert sent.split("\n\n")[0] == f"⏰ *Cron: {shown}*"
+    assert _PW not in sent
+    await gateway.GatewayOrchestrator._deliver_cron_reminder(
+        gw, _job(name=name, message="remind", notify_only=True)
+    )
+    sent = gw.slack.post_message.await_args.args[1]
+    assert sent.split("\n\n")[0] == f"⏰ *Reminder: {shown}*"
+    assert _PW not in sent
 
 
 @pytest.mark.asyncio
