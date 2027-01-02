@@ -92,6 +92,65 @@ def test_a_vendor_key_at_the_end_of_a_stream_is_hidden_by_the_flush() -> None:
     assert token not in out
 
 
+def _marked(token: str, marks: str) -> dict[str, str]:
+    """One token between equal runs of underscores, as chat markup writes italics and bold."""
+    inside = f"{marks}{token}{marks}"
+    return {
+        "alone": inside,
+        "in-a-sentence": f"the key is {inside} and the run carried on",
+        "text-start": f"{inside} was read",
+        "text-end": f"the file held {inside}",
+        "punctuation": f"({inside}).",
+    }
+
+
+_MARKS = ["_", "__", "___"]
+
+
+@pytest.mark.parametrize("marks", _MARKS)
+@pytest.mark.parametrize("where", sorted(_marked("x", "_")))
+def test_a_key_between_marks_is_hidden_and_its_marks_stay(where: str, marks: str) -> None:
+    token = vendor_key()
+    text = _marked(token, marks)[where]
+    assert security.redact(text) == text.replace(token, "[REDACTED: credential]")
+
+
+@pytest.mark.parametrize("length", [48, 255, 256])
+@pytest.mark.parametrize("marks", _MARKS)
+def test_a_key_between_marks_is_hidden_at_every_two_chunk_split(marks: str, length: int) -> None:
+    token = vendor_key(length)
+    for text in (f"see {marks}{token}{marks} now", f"{marks}{token}{marks}"):
+        for cut in range(1, len(text)):
+            stream = security.StreamRedactor()
+            out = stream.feed(text[:cut]) + stream.feed(text[cut:]) + stream.flush()
+            assert out == text.replace(token, "[REDACTED: credential]"), (cut, out)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "my_{token}_name",
+        "my_{token}_ end",
+        "my__{token}__ end",
+        "see _{token}_name",
+        "see __{token}__name",
+        "see _{token} end",
+        "see {token}_ end",
+        "see __{token}_ end",
+        "see _{token}__ end",
+        "see ___{token}__ end",
+        "see ____{token}____ end",
+    ],
+)
+def test_underscores_that_are_not_a_pair_of_marks_change_nothing(text: str) -> None:
+    written = text.format(token=vendor_key())
+    assert security.redact(written) == written
+    for cut in range(1, len(written)):
+        stream = security.StreamRedactor()
+        out = stream.feed(written[:cut]) + stream.feed(written[cut:]) + stream.flush()
+        assert out == written, (cut, out)
+
+
 def test_the_warning_names_a_credential_without_carrying_it() -> None:
     token = vendor_key()
     cleaned, credential_warnings, _urls = security.redact_with_findings(f"key {token}")
