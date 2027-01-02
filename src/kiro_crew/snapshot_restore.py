@@ -1078,7 +1078,8 @@ def _discard_partial_rollback(*dirs: Path | None) -> None:
         if d is None:
             continue
         try:
-            shutil.rmtree(str(d))
+            d.lstat()
+            _rmtree_or_raise(d)
             print(f"  Removed partial rollback copy: {d}/ (nothing was changed)")
         except FileNotFoundError:
             pass

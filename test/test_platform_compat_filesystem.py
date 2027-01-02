@@ -1291,6 +1291,24 @@ class TestUnlinkPathIfIdentity:
         assert pc.unlink_path_if_identity(r"C:\skill\entry", _EXPECTED_IDENTITY, directory=False)
         assert seams.calls == [(_FILE_BASIC_INFO, cleared), (_FILE_DISPOSITION_INFO, None)]
 
+    def test_a_refused_delete_sets_the_read_only_bit_again(self, monkeypatch):
+        attributes = pc._WIN_FILE_ATTRIBUTE_READONLY | _FILE_ATTRIBUTE_ARCHIVE
+        seams = _native_windows_unlink_seams(
+            monkeypatch,
+            attributes=attributes,
+            identity=_EXPECTED_IDENTITY,
+            results={_FILE_DISPOSITION_INFO: False},
+        )
+
+        assert not pc.unlink_path_if_identity(
+            r"C:\skill\entry", _EXPECTED_IDENTITY, directory=False
+        )
+        assert seams.calls == [
+            (_FILE_BASIC_INFO, _FILE_ATTRIBUTE_ARCHIVE),
+            (_FILE_DISPOSITION_INFO, None),
+            (_FILE_BASIC_INFO, attributes),
+        ]
+
     def test_a_refused_readonly_clear_leaves_the_entry(self, monkeypatch):
         seams = _native_windows_unlink_seams(
             monkeypatch,

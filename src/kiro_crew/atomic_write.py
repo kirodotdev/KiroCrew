@@ -579,7 +579,7 @@ def _clear_read_only_destination(dst: Path | str) -> bool:
     result on both. On Windows ``st_mode`` lacks ``S_IWRITE`` exactly when the
     attribute is set, and ``os.chmod`` only toggles that attribute, so the file's
     ACL is untouched and a refusal the ACL makes still fails the next attempt.
-    A link or other name surrogate is left alone, as ``rmtree_force`` leaves it.
+    A link or other name surrogate is never chmodded, as ``rmtree_force`` never chmods one.
     """
     try:
         info = os.lstat(dst)
