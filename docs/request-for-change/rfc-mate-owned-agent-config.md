@@ -167,6 +167,12 @@ lives.
 - The conductor and the worker's base — system prompt, tools, MCP servers AND
   skills — stay 100% source-defined and are not user-editable; the disk file is
   strictly *additional* config layered on top of the worker's source base.
+  - Exception (amendment, 2027-01-02, accepted by maintainer buluoray on 2027-01-02, as recorded in https://github.com/kirodotdev/KiroCrew/pull/64075#issuecomment-8310655641, not built): the machine owner may replace one Bot's working
+    instructions and tool list through the Crew API field `behavior`, with tools of the owner's MCP servers and
+    named sub-agents in it. This is also an exception to the bullet on user-configured MCP servers below and to
+    what §5.0 says the spec enforces, and to §5.1, §5.4 and §8 where they say that nothing from the file
+    reaches the conductor, and which of its fields count. Kiro Crew's safety text and its checks stay
+    source-defined. See [RFC: Crew API](rfc-crew-api.md#a-bot-that-works-by-the-owners-instructions).
 - The conductor stays responsive: it plans, dispatches and reports. Work its
   tool set excludes (a write, a shell, a user server) it cannot run inline;
   the rest it hands off as a best-effort prompt rule (§5.0).
