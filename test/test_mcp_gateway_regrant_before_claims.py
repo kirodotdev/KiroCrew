@@ -28,6 +28,8 @@ from kiro_crew.mcp_gateway import manager as manager_mod
 
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
+#: Written as this system writes it: grants are looked up by the text of their socket path.
+_SOCKET = Path("/sock")
 ME = os.getpid()
 SESSIONS = 2000
 CLAIM_ANSWER_SECS = 0.01
@@ -73,7 +75,7 @@ async def test_a_request_held_at_listen_gets_its_re_grant_behind_a_slow_claim_re
     monkeypatch.setattr(claim_mod, "_SENT_CLAIMS", claims)
     # Lean sessions, fully served on the front by Crew's control plane: their claims
     # may wait beside the re-grants (``http_session.claim_may_wait``).
-    lean = {token: http_session._Granted("/sock", {}, 0, ME) for token in claims}
+    lean = {token: http_session._Granted(str(_SOCKET), {}, 0, ME) for token in claims}
     for record in lean.values():
         record.claim_may_wait = True
     monkeypatch.setattr(http_session, "_GRANTED", lean)
@@ -99,7 +101,7 @@ async def test_a_request_held_at_listen_gets_its_re_grant_behind_a_slow_claim_re
     monkeypatch.setattr(claim_mod, "_send_claim_frame", _slow_claim)
     monkeypatch.setattr(http_session, "regrant_after_restart", _regrant)
     mgr = manager_mod.GatewayManager.__new__(manager_mod.GatewayManager)
-    mgr._spec = SimpleNamespace(socket_path=Path("/sock"))
+    mgr._spec = SimpleNamespace(socket_path=_SOCKET)
     monkeypatch.setattr(mgr, "_wait_for_socket", _socket_is_up)
     try:
         await mgr._replay_bindings_when_ready()

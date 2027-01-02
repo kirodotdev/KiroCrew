@@ -111,7 +111,8 @@ class Gatewayd:
             register = http_front._register_for("db", self.argv(launch), os.getpid(), "")
             if PoolKey.from_register(register) == key:
                 args = [str(launch.script), str(launch.port)]
-                return sys.executable, args, {}, str(self.folder)
+                # As gatewayd's own resolver gives it: Windows opens no socket without SYSTEMROOT.
+                return sys.executable, args, dict(os.environ), str(self.folder)
         raise AssertionError(f"no launch of this test: {key}")
 
     async def stub(self, launch: Launch) -> asyncio.subprocess.Process:
