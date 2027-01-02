@@ -1943,7 +1943,12 @@ before the number skipped, with a valued option's value); times are not tokens; 
 plain string checks, not regular expressions: the text is split on characters
 that cannot be part of a token and each piece is tested with `startswith`,
 `isdigit` and a fixed hex set, and a `"pr"` field is also read with `json.loads`
-when the text is JSON). Seen means in
+when the text is JSON; the words of a token are ASCII, so a character of any
+other script next to an id ends it just as a blank does, which also makes
+`docs/issues/2026` followed by ideographs read as issue 2026; JSON's `\n`, `\r`,
+`\t`, `\"` and `\uXXXX` are decoded first, so the digits of an escape never join
+the id behind it; a PR number behind `gh pr` options must still be the whole
+word, so one that runs on in ideographs is taken for a branch name). Seen means in
 `BatchWindow.seen` (a `SeenTokens`, insertion-ordered, at most `MAX_SEEN_TOKENS`
 keys, each text read to its first 256 KiB, kept across turns) or in another
 member's own arguments. Matching is one way: a seen hex token is stored with
@@ -1964,7 +1969,9 @@ that carries output, `settled` for the terminal one, which alone ends the call)
 and the model's streamed text (`note_text`). A non-terminal update's text is
 cumulative, so `printed` reads only the part after what it already read, with a
 64-character overlap (and the two characters before it, a separator's or an
-escape's context) so a token split there is read whole. Times are read from
+escape's context, or up to five more when those would cut a `\uXXXX` escape) so
+a token split there is read whole. `note_text` carries the same stretch over from
+one chunk of the model's text to the next. Times are read from
 there, a `:` in front refusing one at its first character, whose left neighbour
 the cut lost, since a time can be glued to a word (`..._at_12:34:56`). Word
 tokens are read from past a word cut at the overlap's front, so its tail is not
