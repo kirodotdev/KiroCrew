@@ -1,0 +1,68 @@
+name: WSL 2 trial (one branch only)
+
+# One-off measurement. Runs only when this branch is pushed, holds no secret,
+# writes nothing to the repository, and is not meant to merge.
+on:
+  push:
+    branches: ["trial/wsl2-profile-sandbox"]
+
+permissions:
+  contents: read
+
+jobs:
+  wsl2:
+    name: WSL 2 on windows-2025
+    runs-on: windows-2025
+    timeout-minutes: 35
+    env:
+      WSL_UTF8: "1"
+      PYTHONUTF8: "1"
+      PYTHONUNBUFFERED: "1"
+      DISTRO: Ubuntu-24.04
+    steps:
+      - name: Keep LF in the checkout
+        shell: bash
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+
+      - name: Install the distro
+        shell: pwsh
+        timeout-minutes: 8
+        run: |
+          wsl --version
+          wsl --install -d $env:DISTRO --no-launch --web-download
+          New-Item -ItemType Directory -Force C:\trial | Out-Null
+          Copy-Item trial\* C:\trial\
+          wsl -d $env:DISTRO -u root -e sh /mnt/c/trial/user.sh
+          wsl --terminate $env:DISTRO
+          wsl -l -v
+          wsl -d $env:DISTRO -e sh -c "id; uname -r; grep ' /mnt/c ' /proc/mounts"
+
+      - name: Put the code and its imports in WSL
+        shell: bash
+        timeout-minutes: 8
+        run: |
+          git log --format='%h %s' -3
+          deps="aiohttp>=3.9,<4 httpx[http2]==0.28.1 yarl multidict jsonschema>=4.26,<5 markdown-it-py>=3,<5 pathspec croniter>=2,<3 cron-descriptor websockets>=12,<16 packaging tzdata tqdm snowballstemmer jinja2 pyyaml numpy>=1.21,<3 slack-sdk>=3.27,<4 botocore"
+          mkdir -p C:/trial/head C:/trial/base
+          python -m pip install -q --disable-pip-version-check --target C:/trial/deps --only-binary=:all: \
+            --platform manylinux_2_28_x86_64 --platform manylinux2014_x86_64 --platform manylinux_2_17_x86_64 \
+            --python-version 3.12 --implementation cp $deps
+          python -m pip install -q --disable-pip-version-check $deps truststore==0.10.4 tzlocal
+          # HEAD is the trial commit, HEAD~1 the change, HEAD~2 main.
+          git archive HEAD~1 src/kiro_crew | tar -x -C C:/trial/head
+          git archive HEAD~2 src/kiro_crew | tar -x -C C:/trial/base
+          MSYS_NO_PATHCONV=1 wsl -d "$DISTRO" -e sh /mnt/c/trial/copy.sh
+
+      - name: Measure
+        shell: pwsh
+        timeout-minutes: 15
+        run: C:\trial\measure.ps1
