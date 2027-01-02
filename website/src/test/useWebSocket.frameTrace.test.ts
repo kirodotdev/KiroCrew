@@ -1456,6 +1456,7 @@ const EXPECTED_FRAMES: Record<string, string[]> = {
   "subagent status and text dispatch nothing": [],
   "app_reload": [
     'event mc:app-reload {"app":"notes"}',
+    'query invalidateQueries ["skills"] {"cancelRefetch":false}',
   ],
   "wave markers and heartbeat": [],
   "workflow_run_event progress and a terminal status": [
@@ -1743,6 +1744,7 @@ const EXPECTED_LIFECYCLE: Record<string, string[]> = {
     'action dashboard/triggerRefresh undefined',
     'action dashboard/triggerCronRefresh undefined',
     'event mc:apps-changed',
+    'query invalidateQueries ["skills"] {"cancelRefetch":false}',
     'query invalidateQueries ["autonudge-loops"]',
     'query fetchQuery ["automation-seed","legacy"] {"staleTime":0,"retry":false}',
     'query fetchQuery ["automation-seed","structured"] {"staleTime":0,"retry":false}',
@@ -1848,6 +1850,7 @@ const EXPECTED_LIFECYCLE: Record<string, string[]> = {
     'action dashboard/triggerRefresh undefined',
     'action dashboard/triggerCronRefresh undefined',
     'event mc:apps-changed',
+    'query invalidateQueries ["skills"] {"cancelRefetch":false}',
     'query invalidateQueries ["autonudge-loops"]',
     'query fetchQuery ["automation-seed","legacy"] {"staleTime":0,"retry":false}',
     'query fetchQuery ["automation-seed","structured"] {"staleTime":0,"retry":false}',

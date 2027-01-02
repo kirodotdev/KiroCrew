@@ -324,6 +324,16 @@ describe('useWebSocket frame router', () => {
     }
   })
 
+  it.each([
+    ['an app was updated', (ws: MockWebSocket) => ws.simulateMessage({ type: 'app_reload', data: { app: 'bvtest', ts: 1 } })],
+    ['this window removed an app', () => window.dispatchEvent(new Event('mc:apps-changed'))],
+  ])("marks an open chat's skill list stale when %s", (_what, change) => {
+    const { ws } = mount()
+    testQueryClient.setQueryData(['skills', ACTIVE], [])
+    act(() => { change(ws) })
+    expect(testQueryClient.getQueryState(['skills', ACTIVE])?.isInvalidated).toBe(true)
+  })
+
   it('keeps an All-tab search whole when app_state frames overtake its first skills read, and reads the list again', async () => {
     const { ws } = mount()
     const queryKey = ['skills', ACTIVE]
