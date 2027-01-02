@@ -11175,6 +11175,19 @@
         "wants_browser": "{{productName}} şunu kullanmak istiyor: {{browser}}",
         "you_are_in_control": "Denetim sizde"
       },
+      "browserLiveEdit": {
+        "copy": "Kopyala",
+        "copy_failed": "Kopyalanamadı. Tarayıcınız bu sayfanın panoyu kullanmasına izin vermiyor olabilir.",
+        "copy_too_long": "Kopyalamak için çok uzun: en fazla {{max}} karakter. Daha kısa bir bölüm seçin.",
+        "label": "Sayfayı düzenle",
+        "nothing_selected": "Hiçbir şey seçili değil",
+        "not_taken": "Sayfa metni kabul etmedi",
+        "nothing_to_paste": "Yapıştırılacak metin yok",
+        "paste": "Yapıştır",
+        "paste_here": "Buraya yapıştırın",
+        "select_all": "Tümünü seç",
+        "too_long": "Yapıştırmak için çok uzun: en fazla {{max}} karakter. Daha kısa bir bölüm yapıştırın."
+      },
       "browserLiveHandback": {
         "choice_didnt_work": "İşe yaramadı",
         "choice_done": "Bitti",

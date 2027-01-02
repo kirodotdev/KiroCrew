@@ -26,7 +26,7 @@ import { LiveBadge } from './liveCardShell'
 import { BrowserLiveHandbackBar } from './BrowserLiveHandback'
 import { BrowserLiveLoopLine } from './BrowserLiveLoop'
 import { QuickAskZoom } from './quickAsk/QuickAskParts'
-import { useQuickAsk } from './quickAsk/useQuickAsk'
+import { clipboardAllowed, useQuickAsk } from './quickAsk/useQuickAsk'
 
 /**
  * The three faces of BrowserLiveCard. Each is the INSIDE of the card's one
@@ -429,6 +429,7 @@ export function BrowserLiveLiveView({ turn, onScreen, canvasRef, onClaim, onRele
               turnId={turn.turnId}
               visible={onScreen}
               interactive={inControl || quick.scoped}
+              clipboard={clipboardAllowed(turn.ask)}
               onHandBack={() => onRelease()}
               onClaim={inControl || quick.scoped || !canClaim ? undefined : onClaim}
               onFrameSize={setFrameSize}

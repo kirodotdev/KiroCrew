@@ -115,6 +115,8 @@ export interface SocketConnection {
   /** Send `payload` on the live socket; dropped while it is not OPEN. */
   sendIfOpen(payload: object): void
   isClosing(): boolean
+  /** The sign-in this tab holds was refused: only the health probe may try again. */
+  sessionEnded(): boolean
   /** Mount: allow connecting again (a StrictMode re-mount follows an unmount). */
   resume(): void
   /** Unmount, first step: refuse reconnects and cancel a pending one. */
@@ -356,6 +358,9 @@ export function useSocketConnection(): SocketConnection {
     },
     isClosing() {
       return closingRef.current
+    },
+    sessionEnded() {
+      return causeRef.current === 'session_ended'
     },
     resume() {
       closingRef.current = false  // reset for StrictMode re-mount

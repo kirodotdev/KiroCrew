@@ -14,10 +14,13 @@
  */
 
 import { BACKSPACE_KEY } from '../components/domDeleteKeys'
+import { isMac } from '../utils/platform'
 
 /** The wire body. `action` tells a mouse down from up from move, a key down from up. */
 export interface BrowserInputEvent {
-  type: 'mouse' | 'wheel' | 'key'
+  /** `paste`: `text` as a clipboard paste. `cut`: delete the selection named `id`, if it is
+   *  still the one selected. `focus`: focus the field at `x`,`y`, clicking nothing. */
+  type: 'mouse' | 'wheel' | 'key' | 'paste' | 'cut' | 'focus'
   action?: 'down' | 'up' | 'move' | 'press'
   x?: number
   y?: number
@@ -30,8 +33,13 @@ export interface BrowserInputEvent {
   code?: string
   /** Printable text for a key down, when the key produces one. */
   text?: string
+  /** `focus` gives the field this name, and a `paste` that carries it goes nowhere else. */
+  id?: string
   /** CDP modifier bitmask: Alt 1, Ctrl 2, Meta 4, Shift 8. */
   modifiers?: number
+  /** A chord on this computer's shortcut key (Cmd on a Mac, Ctrl elsewhere): the
+   *  gateway sends it as the shortcut key of the computer the browser runs on. */
+  primary?: boolean
   /** Width of the frame `x`/`y` were mapped against. Frames differ in width
    *  (each quality rung, the sharp still), so the gateway scales by THIS frame,
    *  not by whichever frame it captured last. */
@@ -206,6 +214,44 @@ export interface KeyLike extends ModifierSource {
   code: string
 }
 
+/** Whether a chord is held on this computer's shortcut key alone (Shift may ride along). */
+function isPrimaryChord(e: ModifierSource): boolean {
+  return !e.altKey && (isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey)
+}
+
+/** The letter of a chord, lower case. A layout with no Latin letters (Russian, Greek)
+ *  names its own letter, and there the key's place says which shortcut it is. */
+function chordLetter(e: KeyLike): string {
+  const own = e.key.toLowerCase()
+  return own.length === 1 && own > '\u007f' && e.code.startsWith('Key') ? e.code.slice(3).toLowerCase() : own
+}
+
+/**
+ * The person's own paste keys. Never a key for the page: its browser's clipboard is
+ * not theirs. Left to the browser, they raise a `paste` event that carries the text,
+ * which needs no permission and works on a plain-HTTP dashboard too.
+ */
+export function isPasteChord(e: KeyLike): boolean {
+  if (isPrimaryChord(e)) return chordLetter(e) === 'v'
+  return !isMac && e.key === 'Insert' && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey
+}
+
+/** The person's own copy and cut keys: the page's selection goes to THEIR clipboard. */
+export function copyChord(e: KeyLike): 'copy' | 'cut' | null {
+  if (isPrimaryChord(e) && !e.shiftKey) {
+    const letter = chordLetter(e)
+    if (letter === 'c' || (!isMac && letter === 'insert')) return 'copy'
+    return letter === 'x' ? 'cut' : null
+  }
+  return !isMac && e.key === 'Delete' && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey ? 'cut' : null
+}
+
+/** Select all in the page, as a down and an up. */
+export function selectAllEvents(): BrowserInputEvent[] {
+  const down: BrowserInputEvent = { type: 'key', action: 'down', key: 'a', code: 'KeyA', modifiers: MOD_CTRL, primary: true }
+  return [down, keyUpFor(down)]
+}
+
 /** A key that stands for itself when typed. */
 function printable(key: string): boolean {
   return key.length === 1
@@ -219,6 +265,11 @@ export function keyToEvent(action: 'down' | 'up', e: KeyLike): BrowserInputEvent
   const modifiers = modifiersOf(e)
   const out: BrowserInputEvent = { type: 'key', action, key: e.key, code: e.code, modifiers }
   if (action === 'down' && printable(e.key) && !(modifiers & (MOD_CTRL | MOD_META))) out.text = e.key
+  if ((printable(e.key) || e.key === 'Enter') && isPrimaryChord(e)) {
+    out.primary = true
+    // The other computer knows a shortcut by its Latin letter.
+    if (e.key > '\u007f') out.key = chordLetter(e)
+  }
   return out
 }
 
@@ -231,6 +282,8 @@ export function keyToEvent(action: 'down' | 'up', e: KeyLike): BrowserInputEvent
 
 /** How far (CSS px) a finger may wander and still be a tap. */
 export const TAP_SLOP_PX = 8
+/** How long (ms) a still finger rests before it is a long press. */
+export const LONG_PRESS_MS = 500
 
 export interface Pt { x: number; y: number }
 
@@ -291,6 +344,12 @@ export function keyboardHints(focus: FieldFocus): { inputMode: string; enterKeyH
 
 /** The wire caps typed text at 64 characters an event (`takeover.MAX_TEXT_CHARS`). */
 export const TEXT_CHUNK = 64
+
+/** The longest paste the gateway takes, in characters (`takeover.MAX_PASTE_CHARS`). */
+export const MAX_PASTE_CHARS = 100_000
+/** The longest selection the gateway reads out (`page_edit.MAX_COPY_CHARS`); `id` says so for more. */
+export const MAX_COPY_CHARS = 1_000_000
+export const TOO_LONG_ID = 'too_long'
 
 /** Committed text as keyless text events (`Input.insertText`), split to the wire cap. */
 export function textToEvents(text: string): BrowserInputEvent[] {
@@ -394,7 +453,7 @@ export function desktopProxyKeyIsForwarded(e: ProxyKeyLike): boolean {
 
 /** The release of a key the page saw pressed (no text: a release types nothing). */
 export function keyUpFor(down: BrowserInputEvent): BrowserInputEvent {
-  return { type: 'key', action: 'up', key: down.key, code: down.code, modifiers: down.modifiers }
+  return { type: 'key', action: 'up', key: down.key, code: down.code, modifiers: down.modifiers, ...(down.primary ? { primary: true } : {}) }
 }
 
 /** Keys the card keeps for itself while the person is in control. */

@@ -597,6 +597,7 @@ PANE_ALLOW_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/browser/input/claim"),
         ("POST", "/api/browser/input/event"),
         ("POST", "/api/browser/input/release"),
+        ("POST", "/api/browser/input/selection"),
         ("POST", "/api/browser/install"),
         ("POST", "/api/browser/live/ack"),
         ("POST", "/api/browser/live/close"),

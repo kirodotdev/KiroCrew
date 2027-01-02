@@ -63,6 +63,8 @@ class RouteAccess:
 # * "Machine owner only": the host owner (``is_host_owner_dashboard_request``). A
 #   Shared Crew teammate is refused.
 ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
+    # Owner dashboard only. What the person selected on the page during a takeover.
+    ("POST", "/api/browser/input/selection"): RouteAccess("browser.input.selection.read", UNSTABLE),
     ("GET", "/api/automations"): RouteAccess("automations.read", UNSTABLE),
     # Owner dashboard only (handlers/mcp_apps.py): the render payload of a tool row
     # whose MCP App was claimed, after the claim names that row.

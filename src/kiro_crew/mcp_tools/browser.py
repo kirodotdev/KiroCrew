@@ -886,7 +886,7 @@ _ASK_OUTCOME_TEXT = {
     "submitted": "the user's sign-in was typed into each screen of the site and submitted; "
     "you never see it. Take a snapshot: a code, a check or an error may follow.",
     "declined": "the user declined. Do not ask for the same thing again this turn.",
-    "passed": "the user took over the page and the ask is over. Passed does not mean the "
+    "passed": "the user took over the page, or it stopped asking, and the ask is over. Passed does not mean the "
     "sign-in succeeded, or that they entered, submitted or finished anything. Take a "
     "snapshot and check the page (e.g. their name in the top bar, not 'Sign in') before "
     "you say they are signed in.",

@@ -12135,6 +12135,19 @@
         "stop_until": "Modalità rapida terminata: è comparsa la fine attesa.",
         "stop_user_in_control": "Modalità rapida fermata perché hai preso il controllo."
       },
+      "browserLiveEdit": {
+        "copy": "Copia",
+        "copy_failed": "Copia non riuscita. Forse il tuo browser non consente a questa pagina di usare gli appunti.",
+        "copy_too_long": "Troppo lungo da copiare: massimo {{max}} caratteri. Seleziona una parte più breve.",
+        "label": "Modifica la pagina",
+        "nothing_selected": "Nessuna selezione",
+        "not_taken": "La pagina non ha accettato il testo",
+        "nothing_to_paste": "Nessun testo da incollare",
+        "paste": "Incolla",
+        "paste_here": "Incolla qui",
+        "select_all": "Seleziona tutto",
+        "too_long": "Troppo lungo da incollare: massimo {{max}} caratteri. Incolla una parte più breve."
+      },
       "browserLiveHandback": {
         "choice_didnt_work": "Non ha funzionato",
         "choice_done": "Fatto",
