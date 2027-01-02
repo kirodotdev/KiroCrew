@@ -5011,6 +5011,7 @@
       }
     },
     "onboardingChapterShell": {
+      "chapter_load_failed": "No se pudo cargar la configuración. Comprueba la conexión con el gateway y vuelve a intentarlo.",
       "end_not_saved": "Lo que elegiste en la configuración está guardado, pero no se pudo marcar la configuración como terminada. Recarga la página para volver a intentarlo.",
       "kiro_crew": "{{productName}}",
       "skip_all": "Omitir todo",
@@ -6520,6 +6521,7 @@
       "deployment_available_under_feature_previews": "El despliegue está disponible en Ajustes → Desarrollador → Vistas previas de funciones."
     },
     "webPreviewPanel": {
+      "panel_load_failed": "No se pudo cargar la vista previa local. Comprueba la conexión con el gateway y vuelve a intentarlo.",
       "back": "Atrás",
       "browser_live": "Navegador: en directo",
       "can_t_preview_this_dashboard_here": "Aquí no se puede ver la vista previa de este panel",

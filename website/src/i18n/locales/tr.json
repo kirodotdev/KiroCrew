@@ -6246,6 +6246,7 @@
       }
     },
     "onboardingChapterShell": {
+      "chapter_load_failed": "Kurulum yüklenemedi. Ağ geçidi bağlantısını kontrol edip yeniden deneyin.",
       "end_not_saved": "Kurulumda yaptığınız seçimler kaydedildi, ancak kurulum tamamlandı olarak işaretlenemedi. Yeniden denemek için sayfayı yeniden yükleyin.",
       "kiro_crew": "{{productName}}",
       "owner_check_failed": "Bunun sizin Crew'unuz olduğu doğrulanamadı. Yeniden dene'ye basın.",
@@ -8488,6 +8489,7 @@
       "will_provision": "Oluşturulacak kaynaklar"
     },
     "webPreviewPanel": {
+      "panel_load_failed": "Yerel önizleme yüklenemedi. Ağ geçidi bağlantısını kontrol edip yeniden deneyin.",
       "allow_origin": "{{origin}} için izin ver",
       "allow_origin_failed": "Önizleme kaynağı kaydedilemedi.",
       "annotate": "Not ekle",

@@ -3011,6 +3011,7 @@
       }
     },
     "onboardingChapterShell": {
+      "chapter_load_failed": "Setup couldn't load. Check the connection to the gateway, then try again.",
       "end_not_saved": "Your setup choices are saved, but setup couldn't be marked as done. Reload the page to try again."
     },
     "onboardingFlow": {
@@ -3547,6 +3548,7 @@
       "tearing_down": "Tearing down..."
     },
     "webPreviewPanel": {
+      "panel_load_failed": "Local preview couldn't load. Check the connection to the gateway, then try again.",
       "exit_expanded_preview": "Collapse",
       "expand_preview": "Expand preview",
       "expand_preview_hide_nav_sessions": "Expand (hide nav and sessions)",

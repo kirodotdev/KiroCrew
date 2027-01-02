@@ -4825,6 +4825,7 @@
       }
     },
     "onboardingChapterShell": {
+      "chapter_load_failed": "无法加载安装设置。请检查与网关的连接，然后重试。",
       "end_not_saved": "你的安装设置选择已保存，但无法将安装设置标为已完成。请重新加载页面后重试。",
       "kiro_crew": "{{productName}}",
       "skip_all": "全部跳过",
@@ -6286,6 +6287,7 @@
       "deployment_available_under_feature_previews": "部署功能位于“设置 → 开发者 → 功能预览”。"
     },
     "webPreviewPanel": {
+      "panel_load_failed": "无法加载本地预览。请检查与网关的连接，然后重试。",
       "back": "后退",
       "browser_live": "浏览器 — 实时",
       "can_t_preview_this_dashboard_here": "无法在此预览此仪表板",

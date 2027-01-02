@@ -3,7 +3,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { screen, fireEvent, act, waitFor } from '@testing-library/react'
 
 import { renderWithProviders } from './helpers'
-import WebPreviewPanel from '../components/WebPreviewPanel'
+import WebPreviewPanel from '../components/WebPreviewPanelView'
 
 /**
  * The preview frame says why it may be blank (#2134).

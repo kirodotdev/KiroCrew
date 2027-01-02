@@ -5011,6 +5011,7 @@
       }
     },
     "onboardingChapterShell": {
+      "chapter_load_failed": "Não foi possível carregar a configuração. Verifique a conexão com o gateway e tente novamente.",
       "end_not_saved": "Suas escolhas de configuração estão salvas, mas não foi possível marcar a configuração como concluída. Recarregue a página para tentar novamente.",
       "kiro_crew": "{{productName}}",
       "skip_all": "Ignorar tudo",
@@ -6520,6 +6521,7 @@
       "deployment_available_under_feature_previews": "A implantação está disponível em Configurações → Desenvolvedor → Prévias de recursos."
     },
     "webPreviewPanel": {
+      "panel_load_failed": "Não foi possível carregar a visualização local. Verifique a conexão com o gateway e tente novamente.",
       "back": "Voltar",
       "browser_live": "Navegador — ao vivo",
       "can_t_preview_this_dashboard_here": "Não é possível visualizar este painel aqui",

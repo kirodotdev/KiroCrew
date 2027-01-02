@@ -4825,6 +4825,7 @@
       }
     },
     "onboardingChapterShell": {
+      "chapter_load_failed": "セットアップを読み込めませんでした。ゲートウェイへの接続を確認してから、もう一度お試しください。",
       "end_not_saved": "セットアップで選んだ内容は保存されていますが、セットアップを完了にできませんでした。ページを再読み込みしてもう一度お試しください。",
       "kiro_crew": "{{productName}}",
       "skip_all": "すべてをスキップ",
@@ -6286,6 +6287,7 @@
       "deployment_available_under_feature_previews": "デプロイは「設定 → 開発者 → 機能プレビュー」から利用できます。"
     },
     "webPreviewPanel": {
+      "panel_load_failed": "ローカルプレビューを読み込めませんでした。ゲートウェイへの接続を確認してから、もう一度お試しください。",
       "back": "戻る",
       "browser_live": "ブラウザー — ライブ",
       "can_t_preview_this_dashboard_here": "このダッシュボードはここでプレビューできません",

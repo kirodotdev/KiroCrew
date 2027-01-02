@@ -4918,6 +4918,7 @@
       }
     },
     "onboardingChapterShell": {
+      "chapter_load_failed": "Die Einrichtung konnte nicht geladen werden. Prüfe die Verbindung zum Gateway und versuche es dann erneut.",
       "end_not_saved": "Deine Auswahl ist gespeichert, aber die Einrichtung konnte nicht als abgeschlossen markiert werden. Lade die Seite neu, um es erneut zu versuchen.",
       "kiro_crew": "{{productName}}",
       "skip_all": "Alle überspringen",
@@ -6403,6 +6404,7 @@
       "deployment_available_under_feature_previews": "Die Bereitstellung ist unter Einstellungen → Entwickler → Funktionsvorschauen verfügbar."
     },
     "webPreviewPanel": {
+      "panel_load_failed": "Die lokale Vorschau konnte nicht geladen werden. Prüfe die Verbindung zum Gateway und versuche es dann erneut.",
       "back": "Zurück",
       "browser_live": "Browser — live",
       "can_t_preview_this_dashboard_here": "Dieses Dashboard kann hier nicht in der Vorschau angezeigt werden",

@@ -5011,6 +5011,7 @@
       }
     },
     "onboardingChapterShell": {
+      "chapter_load_failed": "Impossibile caricare la configurazione. Controlla la connessione al gateway, poi riprova.",
       "end_not_saved": "Le tue scelte di configurazione sono salvate, ma non è stato possibile segnare la configurazione come completata. Ricarica la pagina per riprovare.",
       "kiro_crew": "{{productName}}",
       "skip_all": "Salta tutto",
@@ -6520,6 +6521,7 @@
       "deployment_available_under_feature_previews": "La distribuzione è disponibile in Impostazioni → Sviluppatore → Anteprime delle funzionalità."
     },
     "webPreviewPanel": {
+      "panel_load_failed": "Impossibile caricare l’anteprima locale. Controlla la connessione al gateway, poi riprova.",
       "back": "Indietro",
       "browser_live": "Browser — in diretta",
       "can_t_preview_this_dashboard_here": "Impossibile visualizzare l'anteprima di questa dashboard qui",

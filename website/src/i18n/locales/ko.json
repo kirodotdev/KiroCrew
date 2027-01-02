@@ -4825,6 +4825,7 @@
       }
     },
     "onboardingChapterShell": {
+      "chapter_load_failed": "설정을 불러오지 못했습니다. 게이트웨이 연결을 확인한 후 다시 시도하세요.",
       "end_not_saved": "설정에서 선택한 내용은 저장되었지만, 설정을 완료로 표시하지 못했습니다. 페이지를 새로고침해 다시 시도하세요.",
       "kiro_crew": "{{productName}}",
       "skip_all": "모두 건너뛰기",
@@ -6286,6 +6287,7 @@
       "deployment_available_under_feature_previews": "배포는 설정 → 개발자 → 기능 미리 보기에서 사용할 수 있습니다."
     },
     "webPreviewPanel": {
+      "panel_load_failed": "로컬 미리 보기를 불러오지 못했습니다. 게이트웨이 연결을 확인한 후 다시 시도하세요.",
       "back": "뒤로",
       "browser_live": "브라우저 — 라이브",
       "can_t_preview_this_dashboard_here": "이 대시보드는 여기에서 미리 볼 수 없습니다",
