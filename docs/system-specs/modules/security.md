@@ -7095,6 +7095,12 @@ the call, a channel bot's turn included: it runs the PreToolUse hooks
 (`messaging/tool_hooks.py`) but its gate is not told, so a hook meant to veto a call
 is never replaced by an unprompted run. A glob grant is recorded for the server tools
 the MCP probe cache lists; on a server it lists none for, the call still prompts.
+With the Runtime Fabric on, the names of a server that has listed none since the
+gateway started are the ones its last successful probe stored
+(`mcp_tool_names_store`). Each is judged by the two policies above, so a wrong name
+grants nothing they do not. The agent's file tools can write that file, so the
+hook's own `ask` is never narrowed by it: it names one tool only once the server
+itself has listed it.
 
 The same row answers a spec's `toolsSettings.shell.allowedCommands`, and the
 `match` globs of a `permissions` `shell` `allow` with no `exclude`: `*` is

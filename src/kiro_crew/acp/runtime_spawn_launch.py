@@ -1693,7 +1693,12 @@ def _known_server_tool_names(server: str) -> list[str] | None:
     then leaves that server to KAS's own deferral.
     """
     from kiro_crew.acp.kas_permissions import cached_mcp_tool_names
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
 
+    if runtime_fabric_on():  # else the stored list: data, so still nothing is imported
+        from kiro_crew.acp.fabric_kas_hook_coverage import known_tool_names  # noqa: PLC0415
+
+        return known_tool_names(server)
     return cached_mcp_tool_names(server)
 
 

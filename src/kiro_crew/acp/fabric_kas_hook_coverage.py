@@ -1,7 +1,12 @@
-"""The runtime fabric's answer cache for :func:`kiro_crew.acp.kas_hook_coverage.hook_held_grants`.
+"""The runtime fabric's side of :mod:`kiro_crew.acp.kas_hook_coverage` (fabric only).
 
-Fabric-only: ``hook_held_grants`` reaches it from its switch branch; with the switch
-off every call matches afresh, as on main.
+What a PreToolUse hook covers follows from the tools each MCP server lists, and a chat works
+it out once, as it begins. A start of the gateway knows no server's tools until it has asked
+each one, and it lets a person's first word go first (``dashboard.cautious_boot_fabric``). So
+a chat begun before that reads the stored lists where a wrong name does no harm
+(:func:`known_tool_names`).
+
+With the switch off nothing here is read: every call matches afresh, over the live lists alone.
 """
 
 from __future__ import annotations
@@ -10,7 +15,19 @@ import hashlib
 import json
 from typing import Any
 
-from kiro_crew.acp.kas_hook_coverage import _MCP_PREFIX
+from kiro_crew import mcp_tool_names_store
+from kiro_crew.acp.kas_hook_coverage import _MCP_PREFIX, _cached_tool_names
+
+
+def known_tool_names(server: str) -> list[str] | None:
+    """*server*'s tools as it listed them since this start, else as its last probe before did.
+
+    For a reader that judges each name by the owner's own rules, or that a wrong name costs
+    nothing: the agent's file tools can write the stored list. So no hook's ask is narrowed by
+    it: ``withhold_hook_gated_auto_approval`` reads the live list alone.
+    """
+    return _cached_tool_names(server) or mcp_tool_names_store.remembered_tool_names(server) or None
+
 
 #: :func:`held_grants` answers by the digest of (allow rules, held rules, candidates).
 _HELD_GRANTS: dict[bytes, tuple[str, ...]] = {}

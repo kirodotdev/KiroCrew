@@ -1588,7 +1588,10 @@ one (`test/test_mcp_probe_stale_error.py`).
       holds no list (`operator_deny_grants.sibling_tool_grants`, governance.md).
       For a user's server the stand-ins read the names its last successful probe
       listed before a restart (`mcp_tool_names_store`, `mcp-tool-names.json` under
-      the data home); no other reader of the probe cache uses that file.
+      the data home). With the Runtime Fabric on, so do two readers a chat asks as it
+      begins (`fabric_kas_hook_coverage.known_tool_names`): the grants a PreToolUse
+      hook's `ask` holds back (security.md, "Batch-guard grant") and the `neverDefer`
+      list below. No other reader of the probe cache uses that file.
     - The substitution is logged at **WARNING**, once per server: `ok` here means
       "this package declares these tools", not "the server answered", and the
       default log level is WARNING, so at info it would be invisible on exactly the
@@ -8364,7 +8367,8 @@ thresholds and defers every MCP tool not on its `toolSearch.neverDefer` list, so
 agent whose `tools` grants no `tool_search`, and for every agent while `agent.tool_search`
 is off, Crew sends that list with each of the
 agent's MCP tools as `<server>::<tool>`, expanding `@server` grants from the tool names
-it already holds; a server it holds none for stays deferred, except
+it already holds (with the Runtime Fabric on, also those the server listed before a
+restart); a server it holds none for stays deferred, except
 `kirocrew-core::mcp_server_wait`, which a spec that mounts it always lists
 (`loaderless_never_defer_ids`): the still-starting note tells the turn to call it, and an app
 agent with no probed list would otherwise find it behind the loader. A deferred tool costs a name
