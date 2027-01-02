@@ -146,7 +146,7 @@ def _start_gateway_log_after_lock() -> None:
 
     The records this start wrote before the lock stay at the end of the file that
     becomes ``gateway.log.prev``; the restart relay
-    (``cli_server_restart._gateway_log_lines_since``) already reads them there.
+    (``cli_server_restart_log._gateway_log_lines_since``) already reads them there.
 
     The file handler's lock is held across the rotation, so its listener thread
     writes nothing meanwhile, and its stream is closed first: Windows cannot rename

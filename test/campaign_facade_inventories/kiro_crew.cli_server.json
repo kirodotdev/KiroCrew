@@ -72,7 +72,7 @@
   "tcp_verified_urlopen",
   "unix_socket_urlopen"
  ],
- "note": "cli_server.py keeps the gateway and run commands; the gateway peer proof lives in cli_server_peer, the token, logout and update-approve requests in cli_server_requests, status in cli_server_status, stop, restart and update in cli_server_stop, cli_server_restart and cli_server_update, and service, sandbox and logs in cli_server_service, owners served through kiro_crew._facade_mirror.",
+ "note": "cli_server.py keeps the gateway and run commands; the gateway peer proof lives in cli_server_peer, the token, logout and update-approve requests in cli_server_requests, status in cli_server_status, stop, restart and update in cli_server_stop, cli_server_restart and cli_server_update, restart's gateway.log relay in cli_server_restart_log, and service, sandbox and logs in cli_server_service, owners served through kiro_crew._facade_mirror.",
  "rebound": {
   "ContextBuilder": "kiro_crew.context",
   "ConversationLog": "kiro_crew.history",

@@ -2,9 +2,9 @@
 
 ``kiro_crew.cli_server`` is a mirror facade (:mod:`kiro_crew._facade_mirror`) over the owners
 in its ``_OWNERS``, lowest layer first: ``cli_server_peer``, ``cli_server_requests``,
-``cli_server_status``, ``cli_server_stop``, ``cli_server_restart``, ``cli_server_update`` and
-``cli_server_service``. It keeps the gateway and run commands itself, and
-every name an owner defines still resolves as ``kiro_crew.cli_server.<name>``.
+``cli_server_status``, ``cli_server_stop``, ``cli_server_restart_log``, ``cli_server_restart``,
+``cli_server_update`` and ``cli_server_service``. It keeps the gateway and run commands
+itself, and every name an owner defines still resolves as ``kiro_crew.cli_server.<name>``.
 
 ``test/test_facade_mirror_guards.py`` holds every mirrored facade to the shared rules. These
 tests pin what is particular to this one: every name the test trees patch through it reaches
