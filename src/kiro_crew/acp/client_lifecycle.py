@@ -743,15 +743,21 @@ def _reset_state(self: AcpClient) -> None:
         from kiro_crew.acp.harness.pi import reset_pi_mcp_handoff
 
         reset_pi_mcp_handoff(handoff_path)
-    # The Copilot CLI launch MCP config of a spawn that never reached initialize
-    # (a spawn error after resolve_spawn wrote it): one unlink.
+    # The Copilot CLI launch MCP config still on the session (a spawn error after
+    # resolve_spawn wrote it, or a held delete): one unlink, and the path stays
+    # until it succeeds.
     copilot_config = getattr(self, "_copilot_mcp_config_path", "")
-    self._copilot_mcp_config_path = ""
-    if copilot_config:
-        try:
+    removed = True
+    try:
+        if copilot_config:
             os.remove(copilot_config)
-        except OSError:
-            pass
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        removed = False
+        logger.warning("could not remove the launch MCP config %s: %s", copilot_config, exc)
+    if removed and getattr(self, "_copilot_mcp_config_path", "") == copilot_config:
+        self._copilot_mcp_config_path = ""
     # A backend that seeds a per-session settings file drops its in-memory claim
     # here; the disk half went with ``_discard_settings_seed`` before this ran.
     self._reset_settings_seed_state()
