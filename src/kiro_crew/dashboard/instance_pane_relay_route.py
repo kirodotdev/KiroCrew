@@ -206,6 +206,7 @@ _APP_RESPONSE_HEADERS = (
     "X-Request-ID",
     "X-Guide-Id",
     "X-Kirocrew-Agents-Folder",
+    "X-Kirocrew-Import-Max-Bytes",
     "X-Kirocrew-Sessions-Skipped-Size",
     "X-Kirocrew-Unbundled-Apps",
     "X-Kirocrew-Unbundled-Templates",

@@ -15984,6 +15984,8 @@
         "chats_count": "Chat: {{chats}}",
         "archive_has_no_chats": "Questo archivio non contiene chat. Per portarle, esporta di nuovo con «Includi la cronologia delle chat» selezionato.",
         "export_chats_skipped_size": "Chat meno recenti escluse perché non entravano in questo archivio: {{chats}}.",
+        "export_over_import_limit": "«Importa la configurazione» accetta file fino a {{limit}} e non può ripristinare questo backup da {{size}}. Usa invece kirocrew snapshot e kirocrew restore in un terminale. Non includono le chat né i modelli di agente.",
+        "export_over_import_limit_memory": "«Importa la configurazione» accetta file fino a {{limit}} e non può ripristinare questa esportazione della memoria da {{size}}.",
         "import_chats_result": "Chat aggiunte: {{added}}. Già presenti in questa installazione: {{existing}}.",
         "import_chats_withheld": "Chat non importate perché Incognito, Temporanee o illeggibili: {{withheld}}.",
         "import_chats_folder_missing": "Chat importate la cui cartella non esiste su questo computer: {{cleared}}. Si aprono invece nello spazio di lavoro predefinito.",

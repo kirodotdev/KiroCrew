@@ -576,6 +576,16 @@ total stays under 64 GiB and at most 100 times the archive's own size, and the
 disk has room for it twice plus 1 GiB. When one is refused, the message names
 its biggest folders.
 
+The archive file itself may be at most 2 GiB, however much it unpacks to:
+preview and import stop reading an upload once it passes that, before they open
+it as an archive. Media, archives and model weights barely compress, so a
+workspace holding more than about 2 GiB of them exports a larger file. When the download is over the limit, the export
+says so with both sizes. Move such an install with `kirocrew snapshot` and
+`kirocrew restore` instead, or move the biggest folders out of the workspace
+folder and export again, then copy those folders over yourself. A snapshot
+carries neither chat history nor agent templates, so take the second way when
+they must come along.
+
 #### Known limitation: the knowledge database is not row-merged
 
 `workspace/knowledge/knowledge.db` follows the file rule above rather than the

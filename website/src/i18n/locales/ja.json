@@ -15188,6 +15188,8 @@
         "chats_count": "チャット: {{chats}}",
         "archive_has_no_chats": "このアーカイブにはチャットが含まれていません。チャットを移すには、「チャット履歴を含める」にチェックを入れて、もう一度エクスポートしてください。",
         "export_chats_skipped_size": "このアーカイブに収まらず除外された古いチャット: {{chats}}",
+        "export_over_import_limit": "「設定をインポート」で扱えるファイルは {{limit}} までのため、この {{size}} のバックアップは復元できません。代わりに、ターミナルで kirocrew snapshot と kirocrew restore を使用してください。ただし、この 2 つのコマンドにはチャット履歴とエージェントテンプレートは含まれません。",
+        "export_over_import_limit_memory": "「設定をインポート」で扱えるファイルは {{limit}} までのため、この {{size}} のメモリのエクスポートは復元できません。",
         "import_chats_result": "追加したチャット: {{added}}。このインストールに既にあるもの: {{existing}}。",
         "import_chats_withheld": "「プライベート」「一時的」または読み取れないためインポートしなかったチャット: {{withheld}}。",
         "import_chats_folder_missing": "このコンピューターにフォルダーがないインポート済みチャット: {{cleared}}。代わりに既定のワークスペースで開きます。",

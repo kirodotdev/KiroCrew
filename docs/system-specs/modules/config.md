@@ -2320,6 +2320,14 @@ unzipped and compressed again with Finder imports like the original. Both rules
 are `portability._skipped_on_import`, which the size check, the manifest lookup
 and the extraction share.
 
+Before any of that, the upload itself is capped: `_read_upload_file` refuses a
+`file` part over `_MAX_IMPORT_BYTES` (2 GiB of archive, however much it unpacks
+to) with `import_archive_too_large`, for preview and import alike. Data that
+barely compresses can make a whole-install export larger than that, and its size
+is known only once it has streamed, so the export names the cap in
+`X-Kirocrew-Import-Max-Bytes` and the card compares the finished download with it
+(see learn-cron-dashboard, Portability).
+
 **Preview counts.** The preview's `contents.workspace_files`, `skill_count`,
 `plan_memory_files` and `session_count` are counted from the archive's members, never
 read from its manifest, so a hand-built or edited archive previews what it holds

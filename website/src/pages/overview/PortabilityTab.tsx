@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef } from 'react'
+import { useEffect, useState, useRef, type Ref } from 'react'
 import { Link } from 'react-router-dom'
 import { Download, Upload, FileArchive, AlertCircle, CheckCircle, Loader2 } from 'lucide-react'
 import { Card, CardTitle } from '../../components/ui'
@@ -246,6 +246,18 @@ export function skippedChats(header: string | null): number {
   return header && /^\d{1,9}$/.test(header) ? Number(header) : 0
 }
 
+/**
+ * The export's `X-Kirocrew-Import-Max-Bytes` header: the largest archive Import
+ * accepts. The archive's size is known only once it has downloaded, so the tab
+ * compares the two then. A relayed pane gets the header from the remote, so only
+ * a bare count of at most 15 digits above zero is read; anything else reads as 0,
+ * which warns about nothing.
+ */
+function importLimitBytes(header: string | null): number {
+  const limit = header && /^[0-9]{1,15}$/.test(header) ? Number(header) : 0
+  return Number.isSafeInteger(limit) && limit > 0 ? limit : 0
+}
+
 /** A bounded list of names, with the left-out count as "N more". */
 function joinWithMore(names: string[], more: number): string {
   return fmtList([...names, ...(more ? [i18nT('app.n_more', { count: more })] : [])])
@@ -371,10 +383,10 @@ export function chatImportLines(summary: Record<string, unknown>): string[] {
 }
 
 /** A status line for a warning the call still succeeded through. */
-function WarnLine({ msg, testId }: { msg: ImportWarning; testId: string }) {
+function WarnLine({ msg, testId, lineRef }: { msg: ImportWarning; testId: string; lineRef?: Ref<HTMLDivElement> }) {
   if (!msg) return null
   return (
-    <div role="status" data-testid={testId} className="mt-3 text-[12px] inline-flex items-start gap-1 text-warn [overflow-wrap:anywhere]">
+    <div ref={lineRef} role="status" data-testid={testId} className="mt-3 text-[12px] inline-flex items-start gap-1 text-warn [overflow-wrap:anywhere]">
       <AlertCircle size={12} className="mt-0.5 shrink-0" />
       {typeof msg === 'string' ? msg : (
         <span>
@@ -400,6 +412,7 @@ export default function PortabilityTab({ held = false }: { held?: boolean }) {
   const [exportWarning, setExportWarning] = useState('')
   const [exportAppsWarning, setExportAppsWarning] = useState('')
   const [exportChatsSkipped, setExportChatsSkipped] = useState('')
+  const [exportTooLarge, setExportTooLarge] = useState('')
   const [importWarnings, setImportWarnings] = useState<ImportWarning[]>(carried?.warnings ?? [])
   const [importErrors, setImportErrors] = useState<string[]>(carried?.errors ?? [])
   const [preview, setPreview] = useState<Manifest | null>(null)
@@ -428,6 +441,13 @@ export default function PortabilityTab({ held = false }: { held?: boolean }) {
     dropCarriedImportResult()
   }, [])
 
+  const sizeLine = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    // The line renders under the export button, which can sit at the bottom edge of
+    // the window. Optional call: jsdom has no scrollIntoView.
+    if (exportTooLarge) sizeLine.current?.scrollIntoView?.({ block: 'nearest' })
+  }, [exportTooLarge])
+
   const handleExport = async () => {
     // A memory-only export exists to be handed to someone else, and nothing in it
     // is redacted: the user sees what it holds and says yes before it is built.
@@ -452,6 +472,7 @@ export default function PortabilityTab({ held = false }: { held?: boolean }) {
     setExportWarning('')
     setExportAppsWarning('')
     setExportChatsSkipped('')
+    setExportTooLarge('')
     const withChats = includeChats && !memoryOnly
     const withTemplates = includeTemplates && !memoryOnly
     try {
@@ -473,6 +494,15 @@ export default function PortabilityTab({ held = false }: { held?: boolean }) {
       const m = cd.match(/filename="?([^"]+)"?/)
       downloadBlob(blob, m ? m[1] : 'kirocrew-export.zip')
       setExportStatus({ type: 'ok', msg: i18nT('pages.overview.portabilityTab.download_started') })
+      const limit = importLimitBytes(resp.headers.get('X-Kirocrew-Import-Max-Bytes'))
+      if (limit && blob.size > limit) {
+        // A memory export is made to be shared, and a snapshot is unredacted and carries
+        // files that export leaves out, so its line names no terminal route.
+        const sizes = { size: fmtBytes(blob.size), limit: fmtBytes(limit) }
+        setExportTooLarge(memoryOnly
+          ? i18nT('pages.overview.portabilityTab.export_over_import_limit_memory', sizes)
+          : i18nT('pages.overview.portabilityTab.export_over_import_limit', sizes))
+      }
       const { names, more } = unbundledTemplates(resp.headers.get('X-Kirocrew-Unbundled-Templates'))
       if (names.length || more) {
         const leftBehind = { names: joinWithMore(names, more), folder: agentsFolderHeader(resp.headers.get('X-Kirocrew-Agents-Folder')) }
@@ -839,6 +869,7 @@ export default function PortabilityTab({ held = false }: { held?: boolean }) {
         {exportStatus.type === 'error' && (
           <ErrorNotice variant="inline" message={exportStatus.msg} className="mt-3" testId="portability-export-error" />
         )}
+        <WarnLine msg={exportTooLarge} testId="portability-export-too-large" lineRef={sizeLine} />
         <WarnLine msg={exportWarning} testId="portability-export-warning" />
         <WarnLine msg={exportAppsWarning} testId="portability-export-apps-warning" />
         <WarnLine msg={exportChatsSkipped} testId="portability-export-chats-skipped" />

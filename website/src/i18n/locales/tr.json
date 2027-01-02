@@ -17527,6 +17527,8 @@
         "download_started": "İndirme başladı.",
         "export_apps_not_included": "Bu dışa aktarım şu uygulamaları ve verilerini içermez: {{names}}. Diğer makinede bunları yeniden yükleyin veya yeniden açın; verileri bu makinede kalır.",
         "export_chats_skipped_size": "Bu arşive sığmadığı için dışarıda bırakılan eski sohbetler: {{chats}}.",
+        "export_over_import_limit": "“Yapılandırmayı İçe Aktar” en fazla {{limit}} boyutundaki dosyaları kabul eder ve bu {{size}} yedeği geri yükleyemez. Bunun yerine bir terminalde kirocrew snapshot ve kirocrew restore komutlarını kullanın. Bu komutlar sohbet geçmişini ve ajan şablonlarını içermez.",
+        "export_over_import_limit_memory": "“Yapılandırmayı İçe Aktar” en fazla {{limit}} boyutundaki dosyaları kabul eder ve bu {{size}} bellek dışa aktarımını geri yükleyemez.",
         "export_configuration": "Yapılandırmayı Dışa Aktar",
         "export_memory_only": "Yalnızca belleği dışa aktar",
         "export_memory_only_hint": "Ajanın öğrendiklerini başka biriyle paylaşın.",

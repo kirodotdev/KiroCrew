@@ -96,8 +96,11 @@ def _abort_connection(request: web.Request) -> None:
 
 
 #: Ceiling for an uploaded state archive. An import accepts more than this once
-#: unpacked (`portability.import_size_problem`), and an export compresses a few
-#: times, so a backup that unpacks to several GB still uploads under it.
+#: unpacked (`portability.import_size_problem`), and text and databases compress
+#: a few times, so a backup that unpacks to several GB of them still uploads under
+#: it. Media, archives and model weights barely compress, so a backup of them can
+#: come out over it. The export names this ceiling in `IMPORT_MAX_BYTES_HEADER`,
+#: and the card warns when the download is larger.
 #:
 #: A tighter ceiling (512 MB, say) is a NEW restriction rather than a restored
 #: one -- the upload streams to disk, so nothing downstream needs it -- and it
@@ -124,6 +127,12 @@ UNBUNDLED_APPS_HEADER = "X-Kirocrew-Unbundled-Apps"
 #: Export response header: how many chats were left out so the archive stays within
 #: what import accepts (`portability_export._plan_sessions`). A bare non-negative integer.
 SESSIONS_SKIPPED_SIZE_HEADER = "X-Kirocrew-Sessions-Skipped-Size"
+
+#: Export response header: the largest archive the import upload takes
+#: (`_MAX_IMPORT_BYTES`), as a bare integer. How far an export compresses is known
+#: only once the archive has streamed, after the head is sent, so the card compares
+#: the finished download with this number and warns when it is larger.
+IMPORT_MAX_BYTES_HEADER = "X-Kirocrew-Import-Max-Bytes"
 
 
 def _sel():
@@ -354,7 +363,10 @@ async def api_portability_export(request: web.Request) -> web.StreamResponse:
     if not isinstance(skipped_size, int) or isinstance(skipped_size, bool) or skipped_size < 0:
         skipped_size = 0
 
-    headers = {"Content-Disposition": f'attachment; filename="{filename}"'}
+    headers = {
+        "Content-Disposition": f'attachment; filename="{filename}"',
+        IMPORT_MAX_BYTES_HEADER: str(_MAX_IMPORT_BYTES),
+    }
     # The body is the archive, so the warning rides a header: the agent templates
     # the crews name that the bundle does not carry. JSON with ASCII escapes, so
     # a hand-edited name cannot break the header line. Computed from the plan's

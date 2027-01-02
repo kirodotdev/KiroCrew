@@ -12,6 +12,7 @@ import asyncio
 import importlib
 import io
 import json
+import random
 import threading
 import zipfile
 from pathlib import Path, PurePath
@@ -659,6 +660,42 @@ async def test_export_reports_chats_left_out_for_size(
         assert "sessions_skipped_size" not in event["resources"]
     else:
         assert f",sessions_skipped_size={audit}" in event["resources"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("compressible", [False, True])
+async def test_export_names_the_upload_limit_its_archive_is_held_to(
+    monkeypatch, tmp_path, compressible
+) -> None:
+    """The export states the largest archive the import takes, so the card can warn
+    when the download is bigger. Both homes hold the same bytes on disk, more than
+    the limit; only the archive, whose size is known once it is written, tells them
+    apart."""
+    module = _handler_module()
+    monkeypatch.setattr(module, "_sel", lambda: _AuditLog())
+    limit = 64 * 1024
+    monkeypatch.setattr(module, "_MAX_IMPORT_BYTES", limit)
+    size = 96 * 1024
+    data = b"0123456789abcdef" * (size // 16) if compressible else random.Random(0).randbytes(size)
+    mc = tmp_path / "home"
+    (mc / "workspace").mkdir(parents=True)
+    (mc / "config.json").write_text("{}")
+    (mc / "workspace" / "media.bin").write_bytes(data)
+    monkeypatch.setenv("KIROCREW_HOME", str(mc))
+
+    async with TestClient(TestServer(_make_app(module))) as client:
+        export = await client.get("/api/portability/export", headers={"X-Test-User": "owner"})
+        archive = await export.read()
+        upload = FormData()
+        upload.add_field("file", archive, filename="export.zip")
+        preview = await client.post(
+            "/api/portability/preview", data=upload, headers={"X-Test-User": "owner"}
+        )
+
+    assert export.status == 200
+    assert export.headers.get("X-Kirocrew-Import-Max-Bytes") == str(limit)
+    assert (len(archive) > limit) is not compressible
+    assert preview.status == (200 if compressible else 413)
 
 
 @pytest.mark.asyncio

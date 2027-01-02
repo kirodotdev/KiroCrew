@@ -15586,6 +15586,8 @@
         "chats_count": "Unterhaltungen: {{chats}}",
         "archive_has_no_chats": "Dieses Archiv enthält keine Unterhaltungen. Um sie mitzunehmen, exportiere erneut mit aktiviertem „Chatverlauf einschließen“.",
         "export_chats_skipped_size": "Ältere Unterhaltungen, die nicht in dieses Archiv gepasst haben und weggelassen wurden: {{chats}}.",
+        "export_over_import_limit": "„Konfiguration importieren“ nimmt Dateien bis {{limit}} an und kann diese Sicherung mit {{size}} nicht wiederherstellen. Verwende stattdessen kirocrew snapshot und kirocrew restore in einem Terminal. Sie enthalten keinen Chatverlauf und keine Agentenvorlagen.",
+        "export_over_import_limit_memory": "„Konfiguration importieren“ nimmt Dateien bis {{limit}} an und kann diesen Gedächtnis-Export mit {{size}} nicht wiederherstellen.",
         "import_chats_result": "Hinzugefügte Chats: {{added}}. Bereits in dieser Installation: {{existing}}.",
         "import_chats_withheld": "Nicht importierte Chats, weil sie Inkognito, temporär oder unlesbar sind: {{withheld}}.",
         "import_chats_folder_missing": "Importierte Chats, deren Ordner es auf diesem Computer nicht gibt: {{cleared}}. Sie öffnen sich stattdessen im Standard-Workspace.",

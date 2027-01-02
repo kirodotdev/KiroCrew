@@ -15984,6 +15984,8 @@
         "chats_count": "Discussions : {{chats}}",
         "archive_has_no_chats": "Cette archive ne contient aucune discussion. Pour les emporter, exporte à nouveau en cochant « Inclure l’historique des discussions ».",
         "export_chats_skipped_size": "Discussions plus anciennes laissées de côté faute de place dans cette archive : {{chats}}.",
+        "export_over_import_limit": "« Importer la configuration » accepte les fichiers jusqu’à {{limit}} et ne peut pas restaurer cette sauvegarde de {{size}}. Utilise plutôt kirocrew snapshot et kirocrew restore dans un terminal. Ils n’incluent ni les discussions ni les modèles d’agent.",
+        "export_over_import_limit_memory": "« Importer la configuration » accepte les fichiers jusqu’à {{limit}} et ne peut pas restaurer cet export de la mémoire de {{size}}.",
         "import_chats_result": "Discussions ajoutées : {{added}}. Déjà dans cette installation : {{existing}}.",
         "import_chats_withheld": "Discussions non importées car Incognito, Temporaire ou illisibles : {{withheld}}.",
         "import_chats_folder_missing": "Discussions importées dont le dossier n'existe pas sur cet ordinateur : {{cleared}}. Elles s'ouvrent à la place dans l'espace de travail par défaut.",
