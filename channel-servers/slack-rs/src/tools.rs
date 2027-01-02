@@ -6,6 +6,7 @@ use serde_json::{Map, Value, json};
 pub const AUDIENCE: &str = "io.kirocrew/audience";
 pub const MODEL: &str = "model";
 pub const HARNESS: &str = "harness";
+pub const UI: &str = "ui";
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Ty {
@@ -183,6 +184,17 @@ pub fn catalog(reply_only: bool, file_max: u64, real: bool, has_assistant: bool)
             default: None,
         }],
         audience: HARNESS,
+    });
+    out.push(ToolDef {
+        name: "post_private_line",
+        description: "Kiro Crew only: write one line that only one person sees.".into(),
+        params: vec![
+            conv(),
+            p("text", "Text"),
+            opt("user", "User", Ty::Str, json!("")),
+            opt("thread_id", "Thread Id", Ty::Str, json!("")),
+        ],
+        audience: UI,
     });
     out
 }

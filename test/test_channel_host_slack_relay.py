@@ -21,6 +21,7 @@ from slack_sdk.web import WebClient
 
 from kiro_crew.channel_host import boot
 from kiro_crew.channel_host.host import ServerProcess
+from kiro_crew.channel_host.private_line import MARK
 from kiro_crew.channel_host.settings import BotSpec, ServerSpec
 from kiro_crew.channel_host.slack_relay import (
     KEY_ENV,
@@ -138,6 +139,26 @@ async def test_a_relayed_message_reaches_the_bot_that_lists_its_channel(
     assert relay.journals["slack-momo"].rows == []
     # The built-in Slack gets only the channel no Bot lists.
     assert [p["event"]["channel"] for _k, p in dispatched] == ["C0BUILTIN"]
+
+
+@pytest.mark.asyncio
+async def test_a_private_line_a_person_forwards_is_not_kept(
+    tmp_path: Path, dispatched: list[tuple]
+) -> None:
+    """A Bot's shell can read the journal, which is where a relayed message goes first."""
+    relay = BotRelay([_entry("slack-momo", ["C0MOMO"])], tmp_path, client=_Relay)
+    door = SlackRelayDoor(
+        SimpleNamespace(slack=object(), sessions=None, _bot_slack_relay=relay), SeenCache()
+    )
+    block = {"type": "section", "block_id": MARK, "text": {"type": "mrkdwn", "text": "one-time"}}
+    forward = {"is_share": True, "message_blocks": [{"message": {"blocks": [block]}}]}
+    body, other = _event("C0MOMO", text="look"), {"text": "a link's preview"}
+    body["event"]["attachments"] = [forward, other]
+    assert await door(_request(body, "C0MOMO")) == 200
+
+    (row,) = relay.journals["slack-momo"].path.read_text("utf-8").splitlines()
+    body["event"]["attachments"] = [other]
+    assert json.loads(row)["body"] == body
 
 
 @pytest.mark.asyncio
