@@ -74,6 +74,8 @@ class Credential:
     bearer: str = field(repr=False)
     sign_in: str = ""
     profile_arn: str = ""
+    #: The sign-in's login nonce, which a refresh keeps ("" for a token that has none).
+    login: str = ""
 
 
 class SandboxError(Exception):
@@ -87,8 +89,9 @@ class SandboxError(Exception):
         self.kind = kind
         self.status = status
         self.message = message
-        #: The sign-in id the failed call went out with ("" when none was sent).
+        #: The ids the failed call went out with ("" when none was sent).
         self.sign_in = ""
+        self.login = ""
 
     @property
     def not_found(self) -> bool:
@@ -149,8 +152,8 @@ class SandboxClient:
 
     def _call(
         self, op: str, body: dict, *, ignore_backoff: bool = False, known: Optional[str] = None
-    ) -> tuple[dict, str]:
-        """:meth:`call`, plus the sign-in id the call was sent with."""
+    ) -> tuple[dict, Credential]:
+        """:meth:`call`, plus the credential the call was sent with."""
         with self._lock:
             try:
                 endpoint = self._settings().service_endpoint()
@@ -172,9 +175,9 @@ class SandboxClient:
             self._guard.note_reply(op, status, kind, cred.sign_in)
             if status != 200:
                 err = self._error(op, status, kind, reply, cred.bearer)
-                err.sign_in = cred.sign_in
+                err.sign_in, err.login = cred.sign_in, cred.login
                 raise err
-            return reply, cred.sign_in
+            return reply, cred
 
     def _post(self, op: str, body: dict, endpoint: str, cred: Credential) -> tuple[int, dict, str]:
         headers = {
@@ -252,8 +255,8 @@ class SandboxClient:
         entries: list[dict] = []
         seen: set[str] = set()
         for _ in range(LIST_MAX_PAGES):
-            out, sign_in = self._call("ListSandboxes", body)
-            seen.add(sign_in)
+            out, cred = self._call("ListSandboxes", body)
+            seen.add(cred.sign_in)
             page = out.get("sandboxes") or []
             if not isinstance(page, list):
                 raise SandboxError("ListSandboxes", "bad_reply", message="sandboxes is not a list")
@@ -274,7 +277,7 @@ class SandboxClient:
         self._guard.ledger()
         self._guard.begin_create(display_name)
         try:
-            out, sign_in = self._call("CreateSandbox", {"displayName": display_name})
+            out, cred = self._call("CreateSandbox", {"displayName": display_name})
         except GuardRefused:
             self._guard.end_create()  # refused before anything was sent
             raise
@@ -286,7 +289,7 @@ class SandboxClient:
             elif e.kind not in LOST_REPLY_KINDS:
                 self._guard.end_create()  # not_configured / no_token: nothing was sent
             raise
-        self._guard.record_created(out, display_name, sign_in)  # keeps the attempt on failure
+        self._guard.record_created(out, display_name, cred.sign_in, cred.login)  # kept on failure
         self._guard.end_create()
         return _summary("CreateSandbox", out)
 
@@ -359,7 +362,9 @@ class SandboxClient:
         under the sign-in id the row was created under (or the row is already marked).
         Under another one (another person, a new sign-in, a refresh that rotated the
         token) or for a row with no sign-in id, the service may just not show the
-        environment to this sign-in, so nothing is marked and the call is refused."""
+        environment to this sign-in, so nothing is marked and the call is refused. A
+        Delete under the login nonce the row was created under also marks it: a refresh
+        that rotates the token keeps that nonce."""
         sid = exec_environment_id
         self._guard.require_own(sid, deleted=True)
         try:
@@ -369,7 +374,9 @@ class SandboxClient:
         except SandboxError as e:
             if not e.not_found:
                 raise
-            if not self._guard.is_deleted(sid) and not self._guard.created_under(sid, e.sign_in):
+            if not self._guard.is_deleted(sid) and not self._guard.created_under(
+                sid, e.sign_in, e.login
+            ):
                 raise GuardRefused("not_found_unconfirmed", NOT_FOUND_UNCONFIRMED) from None
             out = {"execEnvironmentId": exec_environment_id, "status": "DELETED", "gone": True}
         self._guard.record_deleted(exec_environment_id)
