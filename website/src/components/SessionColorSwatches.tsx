@@ -1,13 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
-import { useMutation } from '@tanstack/react-query'
-import { store, useAppDispatch, useAppStore } from '../store'
+import { useAppDispatch, useAppStore } from '../store'
+import { setAgentSwitchNotice } from '../store/chatSlice'
 import { useConnected, useGatewayConnecting } from '../hooks/useConnected'
-import { sseSlotColor } from '../store/dashboardSlice'
 import { api } from '../api/client'
 import { useSessionPalette } from '../hooks/useSessionPalette'
+import { useSlotPick } from '../hooks/useSlotPick'
+import type { SlotValue } from '../store/dashboard/slotPicks'
 import { colorName, paletteSlot } from '../utils/sessionColors'
 import { offlineProps } from '../utils/offline'
 import { safeGetItem, safeSetItem } from '../utils/safeStorage'
+import { errMessage } from '../utils/thunkError'
 
 import { i18nT } from '../i18n/t'
 import { useImeGuard } from '../hooks/useImeGuard'
@@ -36,8 +38,8 @@ function readRecent(): string[] {
  * horizontal row of swatch buttons, not a focusable list), so key events are
  * stopped to avoid tripping Radix's typeahead/auto-close.
  *
- * Two write paths, both `useMutation` with optimistic `sseSlotColor` and a
- * guarded rollback (cf. `pinMutation` in useSessionActions):
+ * Two write paths, both through `useSlotPick`, each setting both colour fields
+ * of the row as the backend does:
  * - palette swatch → `color_index` (backend clears any custom hex);
  * - custom cell → `color_hex` via the native colour input + hex field
  *   (backend clears the index). The "no colour" cell clears both fields in
@@ -62,6 +64,7 @@ export default function SessionColorSwatches({ slotKey, colorIndex, colorHex, on
 }) {
   const ime = useImeGuard()
   const dispatch = useAppDispatch()
+  const { mutate: pickColor } = useSlotPick()
   const { paletteColors } = useSessionPalette()
   // The stored index wraps into the active palette, as the row and headers show it.
   const selected = paletteSlot(colorIndex, paletteColors.length)
@@ -73,10 +76,6 @@ export default function SessionColorSwatches({ slotKey, colorIndex, colorHex, on
   // focusing the hex field and clicking away would silently paint the session
   // the seeded placeholder color.
   const dirtyRef = useRef(false)
-  // Rollback identity. The value guards below cannot tell two in-flight writes
-  // that target the SAME value apart, so a late failure of the first would roll
-  // back over the second's success. Only the latest write may roll back.
-  const writeGenRef = useRef(0)
   // Read once and recorded on unmount: the open row never reflows under the
   // pointer, and a wheel drag that commits at every pause adds one colour.
   const [recent] = useState(readRecent)
@@ -94,61 +93,16 @@ export default function SessionColorSwatches({ slotKey, colorIndex, colorHex, on
   const connecting = useGatewayConnecting()
   const boundStore = useAppStore()
 
-  const readSlot = () => store.getState().dashboard.slots.find(s => s.key === slotKey)
-
-  const colorMutation = useMutation({
-    // idx === null is the "no colour" cell: clear BOTH fields in one PATCH.
-    mutationFn: (idx: number | null) =>
-      idx === null ? api.clearSlotColor(slotKey) : api.setSlotColor(slotKey, idx),
-    onMutate: (idx) => {
-      const s = readSlot()
-      const prev = { color_index: s?.color_index ?? null, color_hex: s?.color_hex ?? null }
-      const gen = ++writeGenRef.current
-      dispatch(idx === null
-        ? sseSlotColor({ key: slotKey, color_index: null, color_hex: null })
-        : sseSlotColor({ key: slotKey, color_index: idx }))
-      return { prev, gen }
-    },
-    onError: (_err, idx, ctx) => {
-      if (!ctx) return
-      // A superseded write never rolls back: a later pick (even one targeting
-      // the same value, which the checks below cannot distinguish) owns the
-      // state now.
-      if (ctx.gen !== writeGenRef.current) return
-      // Guarded rollback: only revert if the store still shows the value this
-      // pick set — a superseding pick (rapid clicks) must not be clobbered
-      // (same guard as useMoveSlotToFolder).
-      const s = readSlot()
-      if (idx === null) {
-        // Clear rollback: a later custom-hex pick also leaves color_index
-        // null, so checking the index alone would clobber it — require BOTH
-        // fields to still be null (i.e. the clear is still the latest state).
-        if ((s?.color_index ?? null) === null && (s?.color_hex ?? null) === null) {
-          dispatch(sseSlotColor({ key: slotKey, ...ctx.prev }))
-        }
-        return
-      }
-      const current = s?.color_index ?? null
-      if (current === idx) dispatch(sseSlotColor({ key: slotKey, ...ctx.prev }))
-    },
+  const write = (patch: SlotValue, send: () => Promise<unknown>) => pickColor({
+    key: slotKey,
+    patch,
+    send,
+    // The colour goes back on the row. The menu can be closed by then, so the shell banner
+    // says why.
+    onRefused: err => dispatch(setAgentSwitchNotice({ title: i18nT('pages.chat.sessionColorPicker.save_failed'), message: errMessage(err), error: true })),
   })
 
-  const hexMutation = useMutation({
-    mutationFn: (hex: string) => api.setSlotColorHex(slotKey, hex),
-    onMutate: (hex) => {
-      const s = readSlot()
-      const prev = { color_index: s?.color_index ?? null, color_hex: s?.color_hex ?? null }
-      const gen = ++writeGenRef.current
-      dispatch(sseSlotColor({ key: slotKey, color_hex: hex }))
-      return { prev, gen }
-    },
-    onError: (_err, hex, ctx) => {
-      if (!ctx) return
-      if (ctx.gen !== writeGenRef.current) return
-      const current = readSlot()?.color_hex ?? null
-      if (current === hex) dispatch(sseSlotColor({ key: slotKey, ...ctx.prev }))
-    },
-  })
+  const writeHex = (hex: string) => write({ color_index: null, color_hex: hex }, () => api.setSlotColorHex(slotKey, hex))
 
   const pick = (idx: number | null) => {
     if (!connected) return
@@ -157,14 +111,15 @@ export default function SessionColorSwatches({ slotKey, colorIndex, colorHex, on
     // click would let the delayed hex PATCH run last and persist stale color.
     if (commitTimerRef.current) clearTimeout(commitTimerRef.current)
     lastHexRef.current = appliedHexRef.current
-    colorMutation.mutate(idx)
+    // The "no colour" cell clears BOTH fields in one PATCH.
+    write({ color_index: idx, color_hex: null }, () => idx === null ? api.clearSlotColor(slotKey) : api.setSlotColor(slotKey, idx))
     onPicked?.()
   }
 
   const pickHex = (hex: string) => {
     if (!connected) return
     if (commitTimerRef.current) clearTimeout(commitTimerRef.current)
-    hexMutation.mutate(hex)
+    writeHex(hex)
     lastHexRef.current = appliedHexRef.current = hex
     onPicked?.()
   }
@@ -177,7 +132,7 @@ export default function SessionColorSwatches({ slotKey, colorIndex, colorHex, on
     if (commitTimerRef.current) clearTimeout(commitTimerRef.current)
     dirtyRef.current = false
     const hex = value.toLowerCase()
-    hexMutation.mutate(hex)
+    writeHex(hex)
     lastHexRef.current = appliedHexRef.current = hex
   }
 

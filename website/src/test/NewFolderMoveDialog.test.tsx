@@ -32,7 +32,7 @@ import { NewFolderMoveProvider, useNewFolderMove } from '../hooks/useNewFolderMo
 import { seedCreatedChatFolder } from '../api/chatFoldersWrite'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from '../components/ui/dropdown-menu'
 import { store } from '../store'
-import { sseSlots, sseConnected, sseDisconnected, sseSlotsPartial } from '../store/dashboardSlice'
+import { sseSlots, sseSlotPatch, sseConnected, sseDisconnected, sseSlotsPartial } from '../store/dashboardSlice'
 import { clearSlotReveal } from '../store/chatSlice'
 
 const SLOT = 'chat-nfm-1'
@@ -96,6 +96,8 @@ beforeEach(() => {
   mocks.createChatFolder.mockReset()
   mocks.setSlotFolder.mockReset().mockResolvedValue({})
   mocks.chatFolders.mockReset().mockResolvedValue(folders)
+  // The store outlives a test, and a chat that stays keeps its last move over the next list.
+  store.dispatch(sseSlotPatch({ removed: [SLOT] }))
   store.dispatch(sseConnected())
 })
 

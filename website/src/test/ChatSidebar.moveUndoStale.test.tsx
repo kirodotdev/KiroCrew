@@ -30,7 +30,7 @@ import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
 import { createTestStore } from './helpers'
 import { useAppSelector } from '../store'
-import { updateSlotFolder } from '../store/dashboardSlice'
+import { sseSlotPatch } from '../store/dashboardSlice'
 import { ThemeProvider } from '../hooks/useTheme'
 import type { ChatTag, TagColumn, ChatFolder, Slot } from '../types'
 import type { RootState } from '../store'
@@ -149,8 +149,8 @@ describe('a retired undo offer is inert', () => {
     dropSessionOnArchive(container)
     await waitFor(() => expect(mocks.lastOnUndo.current).toBeTruthy())
     const staleUndo = mocks.lastOnUndo.current!
-    // Retire the offer: the session moves on from another surface.
-    act(() => { store.dispatch(updateSlotFolder({ key: SLOT_KEY, folderId: OTHER })) })
+    // Retire the offer: the session moves on from another client.
+    act(() => { store.dispatch(sseSlotPatch({ slots: [{ key: SLOT_KEY, folder_id: OTHER }] })) })
     await act(async () => { await Promise.resolve() })
     mocks.setSlotFolder.mockClear()
     // The exiting instance's button/chord would call exactly this.

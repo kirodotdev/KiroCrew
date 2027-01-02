@@ -75,7 +75,7 @@ import MobileTopBar from '../pages/chat/page/MobileTopBar'
 import { i18nT } from '../i18n/t'
 import { requestSlotReveal } from '../store/chatSlice'
 import { crewModeView, mateThreadsHidingSessions } from '../lib/crewMode'
-import { sseSlotTitle } from '../store/dashboardSlice'
+import { updateSlot } from '../store/dashboardSlice'
 import type { ChatSlot } from '../types'
 
 // Placeholder Slack thread timestamps (the link builder needs ``\d{10}.\d{6}``);
@@ -226,7 +226,7 @@ describe('session menu actions', () => {
     expect(apiMock.generateTitle).toHaveBeenCalledWith('slot-a')
     expect(p.setActionError).toHaveBeenCalledWith(null)
     await act(async () => { resolve({ title: 'Shipping plan' }) })
-    expect(p.dispatch).toHaveBeenCalledWith(sseSlotTitle({ key: 'slot-a', title: 'Shipping plan' }))
+    expect(p.dispatch).toHaveBeenCalledWith(updateSlot({ key: 'slot-a', title: 'Shipping plan' }))
   })
 
   it('auto-title narrates a failure through the page, titled', async () => {

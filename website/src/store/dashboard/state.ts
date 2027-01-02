@@ -5,13 +5,14 @@ import type { CloseHold } from './closeHold'
 import type { UnreadFrom } from './unread'
 import type { CloseWatchState } from './closeWatch'
 import type { ShortListState } from './shortList'
+import type { SlotPicksState } from './slotPicks'
 
 /**
  * The shape of the dashboard slice's state. `../dashboardSlice` owns the
  * reducers that write it and re-exports this type, so callers import
  * `DashboardState` from there.
  */
-export interface DashboardState extends CloseWatchState, ShortListState {
+export interface DashboardState extends CloseWatchState, ShortListState, SlotPicksState {
   status: StatusData | null
   /** The ad-hoc auto-approve duration this tab last saved in Settings, or
    *  undefined when it has saved none. Applied over every status write: the
@@ -45,8 +46,6 @@ export interface DashboardState extends CloseWatchState, ShortListState {
   manualOrderRev?: number
   pendingManualOrder?: string[] | null
   manualOrderError?: string
-  /** Per-key optimistic/reconciliation pin writes, independent of other slot fields. */
-  slotPinGenerations: Record<string, number>
   /** Last failed mute toggle, one record for both user-owned mute flags
    *  (`mutes_opened` and `muted`), keyed by `muteFlagErrorKey(flag, slot)`.
    *  Kept so the menu can render it through ErrorNotice even after the kebab

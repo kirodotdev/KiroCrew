@@ -4,28 +4,24 @@
 import { useState, useRef, useCallback, useEffect } from 'react'
 import { measureAutoGrowTextarea, useAutoGrowTextarea } from '../../hooks/useAutoGrowTextarea'
 import { useMenuOpensDialog } from '../../hooks/useMenuOpensDialog'
-import { sseSlotTitle } from '../../store/dashboardSlice'
 import { api } from '../../api/client'
 import { generateSlotTitle } from '../../hooks/slotTitleGeneration'
+import { useSlotPick } from '../../hooks/useSlotPick'
 import { errMessage } from '../../utils/thunkError'
 import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
 import { useConnected } from '../../hooks/useConnected'
 import { i18nT } from '../../i18n/t'
 import type { AppDispatch, RootState } from '../../store'
 import type { Store } from '@reduxjs/toolkit'
-import type { QueryClient } from '@tanstack/react-query'
 
 /** Max height (px) of the inline session-rename <textarea> before it scrolls.
  *  ~6 lines at the row's `ROW_TITLE_CLS` type. Shared by the auto-grow hook
  *  (grows while typing) and the open effect (sizes on every open). */
 const RENAME_MAX_H = 120
 
-/** Session-row rename state, its refused-rename recovery, and menu focus restore. */
-export function useSessionRename({ dispatch, store, queryClient }: {
-  dispatch: AppDispatch
-  store: Store<RootState>
-  queryClient: QueryClient
-}) {
+/** Session-row rename state and menu focus restore. */
+export function useSessionRename({ store }: { store: Store<RootState> }) {
+  const { mutate: pickTitle } = useSlotPick()
   const [renamingSlot, setRenamingSlot] = useState<string | null>(null)
   // In board view a multi-tag chat renders once per matching column, so
   // `renamingSlot === s.key` alone is true in every copy at once — the rename
@@ -36,8 +32,8 @@ export function useSessionRename({ dispatch, store, queryClient }: {
   const [renameScope, setRenameScope] = useState<string | null>(null)
   const [renameValue, setRenameValue] = useState('')
   // Set when the server refuses a rename; rendered through the sidebar-root
-  // ErrorNotice cluster so the revert (below) never happens silently. Carries
-  // the refused name, because the notice sits away from the row.
+  // ErrorNotice cluster so the title never goes back silently. Carries the
+  // refused name, because the notice sits away from the row.
   const [renameError, setRenameError] = useState<{ key: string; refused: string; reason: string } | null>(null)
   const [renameAnnouncement, setRenameAnnouncement] = useState('')
   // An offline refusal is NOT a failure: no PATCH was sent, so it is announced
@@ -63,17 +59,6 @@ export function useSessionRename({ dispatch, store, queryClient }: {
   // follows) can distinguish an Enter commit from a pointer-blur commit and
   // restore focus to the session row accordingly.
   const slotRenameEnterRef = useRef(false)
-  // Per-slot rename recovery state, keyed by slot. `gen` is a monotonic attempt
-  // counter: a refused rename's delayed recovery may apply ONLY while its own
-  // generation is still the latest (`rec.gen === myGen`). This defeats the
-  // refuse-X -> rename-back-to-X-succeeds race, where a stale recovery of the
-  // first attempt would otherwise restore the old server title over the newer
-  // accepted one. `inflight` tracks the values still awaiting a server answer so
-  // the entry is only dropped once the last one settles. Mirrors the proven
-  // ChatPage inline-rename recovery (renameRecoveryRef there).
-  const renameRecoveryRef = useRef(
-    new Map<string, { baseline: string; inflight: Set<string>; gen: number }>()
-  )
   const renameInputRef = useRef<HTMLTextAreaElement | null>(null)
   // The rename field is a wrapping, auto-growing <textarea> (not a single-line
   // <input>) so a long session title is fully visible while editing instead of
@@ -157,8 +142,7 @@ export function useSessionRename({ dispatch, store, queryClient }: {
     // Re-checked here, not only where the editor opens: the gateway can drop
     // while a row editor is open. Return BEFORE `setRenamingSlot(null)` so the
     // editor and the typed name survive, instead of firing a PATCH whose
-    // recovery read would discard the draft. Mirrors the folder
-    // `renameCommit`.
+    // refusal would discard the draft. Mirrors the folder `renameCommit`.
     //
     // A name equal to the slot's own title is NOT held: there is no draft to
     // lose, so keeping the editor open would leave a click-away unable to
@@ -174,65 +158,16 @@ export function useSessionRename({ dispatch, store, queryClient }: {
     }
     if (!cancelRenameRef.current && value.trim() && connected) {
       const refused = value.trim()
-      // Take a generation for THIS attempt before any async work. A later
-      // rename on the same slot bumps `rec.gen`, so a delayed recovery of an
-      // earlier attempt sees `rec.gen !== myGen` and yields -- this is what
-      // defeats the refuse-X -> rename-back-to-X race, where reverting the
-      // first attempt's server title would otherwise stomp the newer accepted
-      // one even though the store title equals `refused` in both.
-      const rec = renameRecoveryRef.current.get(key) ?? { baseline: '', inflight: new Set<string>(), gen: 0 }
-      rec.inflight.add(refused)
-      rec.gen++
-      const myGen = rec.gen
-      renameRecoveryRef.current.set(key, rec)
-      const settle = () => {
-        rec.inflight.delete(refused)
-        if (rec.inflight.size === 0 && rec.gen === myGen) renameRecoveryRef.current.delete(key)
-      }
       setRenameAnnouncement('')
       // The notice names a title, so it must not outlive a newer attempt on its
       // own session; another session's notice stays.
       setRenameError(prev => (prev?.key === key ? null : prev))
-      dispatch(sseSlotTitle({ key, title: refused }))
-      // Recovery on a refused rename must go through Redux: slot titles live in
-      // the dashboard slice (written by `sseSlots` / `fetchSlots.fulfilled`),
-      // and no React Query is registered on a plain ['chat-slots'] key, so an
-      // invalidateQueries there is a no-op that leaves the optimistic
-      // `sseSlotTitle` value on screen.
-      //
-      // Recover the ONE refused slot, not the whole list: `fetchSlots()` runs
-      // `applySlots`, a whole-list replace that would overwrite a fresher
-      // `sseSlotTitle` frame for ANY OTHER slot that arrived while the recovery
-      // read was in flight (crash-data-loss anchor). We fetch the server list,
-      // take only this slot's server title, and write it back via `sseSlotTitle`.
-      //
-      // The write is a compare-and-set gated on BOTH the generation and the
-      // store title: recover only while this attempt is still the latest
-      // (`rec.gen === myGen`) AND the store title is STILL the refused
-      // optimistic value. If a newer rename bumped the generation, or an
-      // authoritative frame (`sseSlots` / `sseSlotTitle`) changed this slot's
-      // title, we yield to that newer truth instead of stomping it. Mirrors the
-      // proven ChatPage inline-rename recovery.
-      const mayRecover = () =>
-        rec.gen === myGen &&
-        store.getState().dashboard.slots.find(s => s.key === key)?.title === refused
-      api.renameSlot(key, refused).then(() => { settle(); setRenameAnnouncement(i18nT('pages.chatPage.session_renamed_to', { title: refused })) }, async e => {
-        if (rec.gen === myGen) setRenameError({ key, refused: sessionDisplayTitle({ key, title: refused }), reason: errMessage(e) || i18nT('pages.chatPage.unknown_error') })
-        try {
-          const server = (await queryClient.fetchQuery({
-            queryKey: ['chat-slots'], queryFn: () => api.chatSlots(), staleTime: 0, gcTime: 0,
-          })).find((s: { key: string; title?: string }) => s.key === key)
-          if (server?.title !== undefined && mayRecover()) {
-            dispatch(sseSlotTitle({ key, title: server.title }))
-          }
-        } catch {
-          // The recovery read itself failed (e.g. transport down). Leave the
-          // optimistic title in place rather than guessing; the failure is
-          // already surfaced via ErrorNotice, and the next authoritative frame
-          // reconciles it. See the transport-failure note in the PR body.
-        } finally {
-          settle()
-        }
+      pickTitle({
+        key,
+        patch: { title: refused },
+        send: () => api.renameSlot(key, refused),
+        onSaved: () => setRenameAnnouncement(i18nT('pages.chatPage.session_renamed_to', { title: refused })),
+        onRefused: e => setRenameError({ key, refused: sessionDisplayTitle({ key, title: refused }), reason: errMessage(e) || i18nT('pages.chatPage.unknown_error') }),
       })
     }
     cancelRenameRef.current = false
@@ -244,7 +179,7 @@ export function useSessionRename({ dispatch, store, queryClient }: {
         targetRow?.focus({ preventScroll: true })
       })
     }
-  }, [dispatch, queryClient, store, connected, renameScope])
+  }, [pickTitle, store, connected, renameScope])
   // Input modality tracker for menu-close focus handling: true while the most
   // recent interaction was a keyboard press. Capture-phase listeners so Radix's
   // own handlers can't reorder around us.

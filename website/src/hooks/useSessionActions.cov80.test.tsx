@@ -6,7 +6,7 @@
  * `store.getState()` directly) and assert both the optimistic write and the
  * rollback.
  */
-import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
+import { describe, expect, it, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -15,7 +15,6 @@ import type { ReactNode } from 'react'
 const apiMock = vi.hoisted(() => ({
   forkChatSlot: vi.fn(),
   setSlotPin: vi.fn(),
-  chatSlots: vi.fn(),
 }))
 vi.mock('../api/client', () => ({ api: apiMock }))
 
@@ -42,7 +41,8 @@ vi.mock('../store/chatSlice', async (importOriginal) => {
 })
 
 import { store } from '../store'
-import { sseSlots, markSlotUnread, markSlotRead, setSidebarOrder, updateSlot, updateSlotPin } from '../store/dashboardSlice'
+import { sseSlotPatch, sseSlots, markSlotUnread, markSlotRead, setSidebarOrder, updateSlot } from '../store/dashboardSlice'
+import { PICK_MAX_MS, slotPicksDue } from '../store/dashboard/slotPicks'
 import type { ChatSlot } from '../types'
 import { pinMutationKeysInFlight, useSessionActions } from './useSessionActions'
 import { stubAppConfirm } from '../test/appConfirmStub'
@@ -71,7 +71,6 @@ beforeEach(() => {
   localStorage.clear()
   apiMock.forkChatSlot.mockReset().mockResolvedValue({ ok: true, key: 'zzq-forked' })
   apiMock.setSlotPin.mockReset().mockResolvedValue({ ok: true })
-  apiMock.chatSlots.mockReset().mockImplementation(async () => store.getState().dashboard.slots)
   copySessionLink.mockClear()
   moveSlotToFolder.mockClear()
   deleteSlot.mockClear()
@@ -146,7 +145,6 @@ describe('togglePin', () => {
 
   it('rolls the pin back when the write fails', async () => {
     apiMock.setSlotPin.mockRejectedValue(new Error('zzq offline'))
-    apiMock.chatSlots.mockRejectedValue(new Error('zzq snapshot offline'))
     slots({ pinned: false })
     const { result } = harness()
     act(() => result.current.togglePin(KEY))
@@ -159,7 +157,6 @@ describe('togglePin', () => {
   it('rolls back a rejected pin after an unrelated slot update', async () => {
     let rejectPin: (reason?: unknown) => void = () => undefined
     apiMock.setSlotPin.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectPin = reject }))
-    apiMock.chatSlots.mockRejectedValue(new Error('zzq snapshot offline'))
     slots({ pinned: false, title: 'before' })
     const { result } = harness()
 
@@ -172,7 +169,7 @@ describe('togglePin', () => {
     expect(slot()?.title).toBe('after')
   })
 
-  it('commits overlapping outcomes atomically when success arrives before failure', async () => {
+  it('puts back only the chat whose write was refused when another one was taken', async () => {
     const other = 'zzq-slot-2'
     let rejectFirst: (reason?: unknown) => void = () => undefined
     let resolveSecond: (value: { ok: boolean }) => void = () => undefined
@@ -184,10 +181,6 @@ describe('togglePin', () => {
       { key: other, messages: 0, running: false, pinned: true } as ChatSlot,
     ]))
     store.dispatch(setSidebarOrder([KEY, other]))
-    apiMock.chatSlots.mockResolvedValue([
-      { key: KEY, messages: 0, running: false, pinned: true } as ChatSlot,
-      { key: other, messages: 0, running: false, pinned: false } as ChatSlot,
-    ])
     const { result } = harness()
 
     act(() => {
@@ -209,14 +202,10 @@ describe('togglePin', () => {
     expect(store.getState().dashboard.slots.find(s => s.key === other)?.pinned).toBe(false)
   })
 
-  it('appends an authoritative partial-success pin instead of reviving stale rank', async () => {
+  it('goes back to pinned when the unpin right after a taken pin is refused', async () => {
     apiMock.setSlotPin
       .mockResolvedValueOnce({ ok: true })
       .mockRejectedValueOnce(new Error('zzq unpin rejected'))
-    apiMock.chatSlots.mockResolvedValue([
-      { key: 'a', messages: 0, running: false, pinned: true } as ChatSlot,
-      { key: KEY, messages: 0, running: false, pinned: true } as ChatSlot,
-    ])
     store.dispatch(sseSlots([
       { key: 'a', messages: 0, running: false, pinned: true } as ChatSlot,
       { key: KEY, messages: 0, running: false, pinned: false } as ChatSlot,
@@ -239,9 +228,6 @@ describe('togglePin', () => {
     apiMock.setSlotPin
       .mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectFirst = reject }))
       .mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectSecond = reject }))
-    apiMock.chatSlots.mockResolvedValue([
-      { key: KEY, messages: 0, running: false, pinned: false } as ChatSlot,
-    ])
     slots({ pinned: false })
     const { result } = harness()
 
@@ -262,143 +248,87 @@ describe('togglePin', () => {
     await waitFor(() => expect(slot()?.pinned).toBe(false))
   })
 
-  it('keeps the newer successful toggle when its snapshot resolves first', async () => {
-    let resolveOlderSnapshot: (slots: ChatSlot[]) => void = () => undefined
-    apiMock.chatSlots
-      .mockImplementationOnce(() => new Promise(resolve => { resolveOlderSnapshot = resolve }))
-      .mockResolvedValueOnce([
-        { key: KEY, messages: 0, running: false, pinned: false } as ChatSlot,
-      ])
+  it('keeps the second of two toggles over a list from between them', async () => {
     slots({ pinned: false })
     const { result } = harness()
 
-    act(() => result.current.togglePin(KEY))
-    await waitFor(() => expect(apiMock.chatSlots).toHaveBeenCalledTimes(1))
-
-    act(() => result.current.togglePin(KEY))
-    await waitFor(() => expect(apiMock.chatSlots).toHaveBeenCalledTimes(2))
-    await waitFor(() => expect(slot()?.pinned).toBe(false))
-
-    await act(async () => {
-      resolveOlderSnapshot([
-        { key: KEY, messages: 0, running: false, pinned: true } as ChatSlot,
-      ])
-      await Promise.resolve()
+    act(() => {
+      result.current.togglePin(KEY)
+      result.current.togglePin(KEY)
     })
+    await waitFor(() => expect(apiMock.setSlotPin).toHaveBeenLastCalledWith(KEY, false))
+    await waitFor(() => expect(pinMutationKeysInFlight()).toEqual([]))
+
+    act(() => slots({ pinned: true }))
 
     expect(slot()?.pinned).toBe(false)
   })
 
-  it('retries reconciliation when an authoritative slots frame arrives in flight', async () => {
-    let resolveSnapshot: (slots: ChatSlot[]) => void = () => undefined
-    apiMock.chatSlots.mockImplementationOnce(() => new Promise(resolve => { resolveSnapshot = resolve }))
-    slots({ pinned: false })
+  it.each([['pin', true], ['unpin', false]])('keeps a %s over a list from before it, until and after the answer', async (_name, pinned) => {
+    let answer: (value: { ok: boolean }) => void = () => undefined
+    apiMock.setSlotPin.mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+    slots({ pinned: !pinned })
     const { result } = harness()
 
     act(() => result.current.togglePin(KEY))
-    await waitFor(() => expect(apiMock.chatSlots).toHaveBeenCalled())
+    await waitFor(() => expect(apiMock.setSlotPin).toHaveBeenCalledWith(KEY, pinned))
+    act(() => slots({ pinned: !pinned }))
+    expect(slot()?.pinned).toBe(pinned)
+    await act(async () => { answer({ ok: true }); await Promise.resolve() })
+    await waitFor(() => expect(pinMutationKeysInFlight()).toEqual([]))
+    act(() => slots({ pinned: !pinned }))
 
-    act(() => store.dispatch(sseSlots([
-      { key: KEY, messages: 0, running: false, pinned: false } as ChatSlot,
-    ])))
-    await act(async () => {
-      resolveSnapshot([{ key: KEY, messages: 0, running: false, pinned: true } as ChatSlot])
-      await Promise.resolve()
-    })
-
-    expect(apiMock.chatSlots).toHaveBeenCalledTimes(2)
-    expect(slot()?.pinned).toBe(false)
+    expect(slot()?.pinned).toBe(pinned)
   })
 
-  it('bounds snapshot retries under continuous authoritative slot frames', async () => {
-    apiMock.chatSlots.mockImplementation(async () => {
-      store.dispatch(sseSlots([
-        { key: KEY, messages: 0, running: false, pinned: false } as ChatSlot,
-      ]))
-      return [{ key: KEY, messages: 0, running: false, pinned: true } as ChatSlot]
-    })
-    slots({ pinned: false })
-    const { result } = harness()
-
-    act(() => result.current.togglePin(KEY))
-
-    await waitFor(() => expect(apiMock.chatSlots).toHaveBeenCalledTimes(3))
-    await waitFor(() => expect(slot()?.pinned).toBe(false))
-  })
-
-  it('uses snapshot membership after a delayed pre-mutation slots frame', async () => {
-    let resolveUnpin: (value: { ok: boolean }) => void = () => undefined
-    apiMock.setSlotPin.mockImplementationOnce(() => new Promise(resolve => { resolveUnpin = resolve }))
-    apiMock.chatSlots.mockResolvedValue([
-      { key: KEY, messages: 0, running: false, pinned: false } as ChatSlot,
-    ])
-    slots({ pinned: true })
-    const { result } = harness()
-
-    act(() => result.current.togglePin(KEY))
-    await waitFor(() => expect(apiMock.setSlotPin).toHaveBeenCalledWith(KEY, false))
-    // A delayed frame captured before the mutation must not masquerade as a
-    // newer writer and restore stale membership/rank.
-    act(() => store.dispatch(sseSlots([
-      { key: KEY, messages: 0, running: false, pinned: true } as ChatSlot,
-    ])))
-    await act(async () => { resolveUnpin({ ok: true }); await Promise.resolve() })
-
-    await waitFor(() => expect(slot()?.pinned).toBe(false))
-  })
-
-  it('keeps a newer authoritative unpin when an older pin completion arrives later', async () => {
+  it('ends on a newer unpin by another window when its own answer arrives later', async () => {
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
+    onTestFinished(() => { vi.useRealTimers() })
     let resolvePin: (value: { ok: boolean }) => void = () => undefined
     apiMock.setSlotPin.mockImplementationOnce(() => new Promise(resolve => { resolvePin = resolve }))
-    apiMock.chatSlots.mockResolvedValue([
-      { key: KEY, title: 'stale title', messages: 0, running: false, pinned: false } as ChatSlot,
-    ])
     slots({ pinned: false, title: 'original title' })
     const { result } = harness()
 
     act(() => result.current.togglePin(KEY))
     await waitFor(() => expect(apiMock.setSlotPin).toHaveBeenCalledWith(KEY, true))
-    // A newer cross-tab/server broadcast wins before the older request completes.
+    // One list brings what both windows did. All but the pin shows at once: that one reads as
+    // it did before this window's pin, so the list can be older than the pin.
     act(() => store.dispatch(sseSlots([
       { key: KEY, title: 'newer title', messages: 0, running: false, pinned: false } as ChatSlot,
       { key: 'zzq-newer-slot', messages: 0, running: false, pinned: false } as ChatSlot,
     ])))
     await act(async () => { resolvePin({ ok: true }); await Promise.resolve() })
 
-    await waitFor(() => expect(apiMock.chatSlots).toHaveBeenCalled())
-    expect(slot()?.pinned).toBe(false)
-    expect(slot()?.title).toBe('newer title')
+    await waitFor(() => expect(pinMutationKeysInFlight()).toEqual([]))
+    expect(slot()).toMatchObject({ title: 'newer title', pinned: true })
     expect(store.getState().dashboard.slots.some(slot => slot.key === 'zzq-newer-slot')).toBe(true)
+    vi.setSystemTime(Date.now() + PICK_MAX_MS)
+    act(() => store.dispatch(slotPicksDue()))
+    expect(slot()?.pinned).toBe(false)
   })
 
-  it('keeps an authoritative matching broadcast when PATCH and snapshot responses fail', async () => {
+  it('stays pinned when a list carries the pin and only its answer is lost', async () => {
     let rejectPin: (reason?: unknown) => void = () => undefined
     apiMock.setSlotPin.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectPin = reject }))
-    apiMock.chatSlots.mockRejectedValue(new Error('zzq snapshot offline'))
     slots({ pinned: false })
     const { result } = harness()
 
     act(() => result.current.togglePin(KEY))
     await waitFor(() => expect(apiMock.setSlotPin).toHaveBeenCalledWith(KEY, true))
-    // The server committed and broadcast the pin, but the PATCH response is lost.
-    // The equal value is not enough to identify this as our optimistic object.
-    act(() => store.dispatch(sseSlots([
-      { key: KEY, messages: 0, running: false, pinned: true } as ChatSlot,
-    ])))
+    act(() => slots({ pinned: true }))
     await act(async () => { rejectPin(new Error('zzq response lost')); await Promise.resolve() })
 
-    await waitFor(() => expect(apiMock.chatSlots).toHaveBeenCalled())
+    await waitFor(() => expect(store.getState().chat.agentSwitchNotice?.message).toBe('zzq response lost'))
     expect(slot()?.pinned).toBe(true)
   })
 
-  it('rolls back an owned failure when another key was superseded', async () => {
+  it('puts back a refused pin while another chat follows another window', async () => {
     const other = 'zzq-slot-2'
     let resolveFirst: (value: { ok: boolean }) => void = () => undefined
     let rejectSecond: (reason?: unknown) => void = () => undefined
     apiMock.setSlotPin
       .mockImplementationOnce(() => new Promise(resolve => { resolveFirst = resolve }))
       .mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectSecond = reject }))
-    apiMock.chatSlots.mockRejectedValue(new Error('zzq snapshot offline'))
     store.dispatch(sseSlots([
       { key: KEY, messages: 0, running: false, pinned: false } as ChatSlot,
       { key: other, messages: 0, running: false, pinned: false } as ChatSlot,
@@ -410,7 +340,9 @@ describe('togglePin', () => {
       result.current.togglePin(other)
     })
     await waitFor(() => expect(apiMock.setSlotPin).toHaveBeenCalledTimes(2))
-    act(() => store.dispatch(updateSlotPin({ key: KEY, pinned: false })))
+    act(() => {
+      for (const pinned of [true, false]) store.dispatch(sseSlotPatch({ slots: [{ key: KEY, pinned }] }))
+    })
     await act(async () => {
       resolveFirst({ ok: true })
       rejectSecond(new Error('zzq rejected'))
@@ -420,34 +352,11 @@ describe('togglePin', () => {
     await waitFor(() => expect(store.getState().dashboard.slots.find(s => s.key === other)?.pinned).toBe(false))
     expect(slot()?.pinned).toBe(false)
   })
-
-  it('does not fallback-roll back a newer broadcast when the snapshot refetch fails', async () => {
-    let resolvePin: (value: { ok: boolean }) => void = () => undefined
-    apiMock.setSlotPin.mockImplementationOnce(() => new Promise(resolve => { resolvePin = resolve }))
-    apiMock.chatSlots.mockRejectedValue(new Error('zzq snapshot offline'))
-    slots({ pinned: false })
-    const { result } = harness()
-
-    act(() => result.current.togglePin(KEY))
-    await waitFor(() => expect(apiMock.setSlotPin).toHaveBeenCalledWith(KEY, true))
-    act(() => store.dispatch(sseSlots([
-      { key: KEY, messages: 0, running: false, pinned: false } as ChatSlot,
-    ])))
-    await act(async () => { resolvePin({ ok: true }); await Promise.resolve() })
-
-    await waitFor(() => expect(apiMock.chatSlots).toHaveBeenCalled())
-    expect(slot()?.pinned).toBe(false)
-  })
 })
 
   it('preserves manual rank when an optimistic unpin is rejected', async () => {
     const other = 'zzq-slot-2'
     apiMock.setSlotPin.mockRejectedValue(new Error('zzq offline'))
-    apiMock.chatSlots.mockResolvedValue([
-      { key: 'before', messages: 0, running: false, pinned: true } as ChatSlot,
-      { key: KEY, messages: 0, running: false, pinned: true } as ChatSlot,
-      { key: other, messages: 0, running: false, pinned: true } as ChatSlot,
-    ])
     store.dispatch(sseSlots([
       { key: 'before', messages: 0, running: false, pinned: true } as ChatSlot,
       { key: KEY, messages: 0, running: false, pinned: true } as ChatSlot,

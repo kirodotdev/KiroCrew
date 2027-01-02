@@ -31,7 +31,7 @@ vi.mock('../hooks/useSessionPalette', () => ({
 }))
 
 import { store } from '../store'
-import { sseConnected } from '../store/dashboardSlice'
+import { sseConnected, sseSlots } from '../store/dashboardSlice'
 import SessionColorSwatches from '../components/SessionColorSwatches'
 
 const SLOT = 'chat-color-1'
@@ -43,13 +43,16 @@ const wrap = (ui: ReactNode) => {
 }
 
 beforeEach(() => {
+  vi.resetAllMocks()
   palette.colors = DEFAULT_PALETTE
   store.dispatch(sseConnected())
   mocks.setSlotColor.mockResolvedValue({})
   mocks.setSlotColorHex.mockResolvedValue({})
   mocks.clearSlotColor.mockResolvedValue({})
 })
-afterEach(() => vi.clearAllMocks())
+afterEach(() => {
+  store.dispatch(sseSlots([]))
+})
 
 describe('SessionColorSwatches', () => {
   it('renders a No-color button plus palette swatches', () => {
@@ -226,28 +229,24 @@ describe('SessionColorSwatches', () => {
     expect(mocks.setSlotColorHex).not.toHaveBeenCalled()
   })
 
+  const seedColour = () => store.dispatch(sseSlots([{ key: SLOT, color_index: 2, color_hex: null } as never]))
+
   it('failed clear does not roll back over a custom hex that landed afterwards', async () => {
-    // Blocker regression: clear PATCH fails slowly; a custom-hex PATCH
-    // succeeds in between. Both color fields being (index=null, hex=set), the
-    // late clear rollback must NOT restore the pre-clear color: after the
-    // dust settles the store must show the custom hex, not the old index.
-    const { sseSlots, sseSlotColor } = await import('../store/dashboardSlice')
-    // Seed the slot: sseSlotColor (and the component's rollback guard reading
-    // the store) both no-op unless the slot exists in dashboard.slots.
-    store.dispatch(sseSlots([{ key: SLOT, color_index: 2, color_hex: null } as never]))
-    store.dispatch(sseSlotColor({ key: SLOT, color_index: 2, color_hex: null }))
+    // The clear fails slowly, with a custom hex typed meanwhile. A clear and a hex both
+    // leave the index null, so the late failure must not bring the old index back.
+    seedColour()
     let rejectClear: (e: Error) => void = () => {}
     mocks.clearSlotColor.mockImplementation(() => new Promise((_r, rej) => { rejectClear = rej }))
     const { qc } = wrap(<SessionColorSwatches slotKey={SLOT} colorIndex={2} />)
     fireEvent.click(screen.getByLabelText('No color'))
-    // Superseding custom pick lands while the clear is in flight.
+    await waitFor(() => expect(mocks.clearSlotColor).toHaveBeenCalledWith(SLOT))
     fireEvent.click(screen.getByLabelText('Custom color'))
     const hexInput = screen.getByLabelText('Hex color code') as HTMLInputElement
     fireEvent.change(hexInput, { target: { value: '#a1b2c3' } })
     fireEvent.keyDown(hexInput, { key: 'Enter' })
-    await waitFor(() => expect(mocks.setSlotColorHex).toHaveBeenCalledWith(SLOT, '#a1b2c3'))
     await act(async () => { rejectClear(new Error('boom')) })
-    // Barrier: the failed clear has settled (its rollback, if any, has run).
+    await waitFor(() => expect(mocks.setSlotColorHex).toHaveBeenCalledWith(SLOT, '#a1b2c3'))
+    // Barrier: both writes have settled, so a rollback, if any, has run.
     await waitFor(() => expect(qc.isMutating()).toBe(0))
     const slot = store.getState().dashboard.slots.find(s => s.key === SLOT)
     expect(slot?.color_hex).toBe('#a1b2c3')
@@ -255,18 +254,11 @@ describe('SessionColorSwatches', () => {
   })
 
   it('a superseded hex write does not roll back over a later write of the SAME value', async () => {
-    // Blocker regression: two PATCHes target the same hex. The first fails
-    // slowly, the second succeeds. A value-only guard cannot tell them apart
-    // (the store shows exactly that hex either way), so the late failure would
-    // revert a successful write. Only the LATEST write may roll back.
-    const { sseSlots, sseSlotColor } = await import('../store/dashboardSlice')
-    store.dispatch(sseSlots([{ key: SLOT, color_index: 2, color_hex: null } as never]))
-    store.dispatch(sseSlotColor({ key: SLOT, color_index: 2, color_hex: null }))
-    const rejects: Array<(e: Error) => void> = []
-    const resolves: Array<(v: unknown) => void> = []
-    mocks.setSlotColorHex.mockImplementation(
-      () => new Promise((res, rej) => { resolves.push(res); rejects.push(rej) }),
-    )
+    // Two writes of one hex: the first fails slowly, the second succeeds. The row shows
+    // that hex either way, so only which write it was says that the failure is stale.
+    seedColour()
+    let rejectFirst: (e: Error) => void = () => {}
+    mocks.setSlotColorHex.mockImplementationOnce(() => new Promise((_r, rej) => { rejectFirst = rej }))
     const { qc } = wrap(<SessionColorSwatches slotKey={SLOT} colorIndex={2} />)
     fireEvent.click(screen.getByLabelText('Custom color'))
     const hexInput = screen.getByLabelText('Hex color code') as HTMLInputElement
@@ -274,10 +266,10 @@ describe('SessionColorSwatches', () => {
     fireEvent.keyDown(hexInput, { key: 'Enter' })
     // Second commit of the same value while the first is still in flight.
     fireEvent.keyDown(hexInput, { key: 'Enter' })
+    await waitFor(() => expect(mocks.setSlotColorHex).toHaveBeenCalledTimes(1))
+    await act(async () => { rejectFirst(new Error('boom')) })
     await waitFor(() => expect(mocks.setSlotColorHex).toHaveBeenCalledTimes(2))
-    await act(async () => { resolves[1]({}) })
-    await act(async () => { rejects[0](new Error('boom')) })
-    // Barrier: both hex writes have settled, so the late rollback (if any) has run.
+    // Barrier: both hex writes have settled, so a rollback, if any, has run.
     await waitFor(() => expect(qc.isMutating()).toBe(0))
     const after = store.getState().dashboard.slots.find(s => s.key === SLOT)
     expect(after?.color_hex).toBe('#a1b2c3')

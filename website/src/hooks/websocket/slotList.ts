@@ -21,6 +21,7 @@ import { applyServerReads } from './serverReads'
 import { resendKeptReads } from '../../lib/readOutbox'
 import { resendSlotRead } from '../../lib/slotReadRelay'
 import { awaitsShortList } from '../../store/dashboard/shortList'
+import { boundSlotPicks } from '../../store/dashboard/slotPicks'
 import { badgeShortListWith, boundHeldList } from '../../store/shortList'
 
 // A short list is badged as the socket's own lists are.
@@ -286,6 +287,7 @@ export function useSlotListSync(
         [slot, store.getState().dashboard.slots.find(s => s.key === slot)?.queue_held_depth ?? 0] as const))
       dispatch(sseSlots(data))
       boundHeldList(dispatch)
+      boundSlotPicks(dispatch, store.getState)
       lastSlotsArrayRef.current = store.getState().dashboard.slots
       runServerReads(lastSlotsArrayRef.current)
       // localStorage is a side effect, so the orphan sweep runs here, after the
@@ -575,6 +577,7 @@ export function useSlotListSync(
         dispatch(reconcileSubagentQueuedFromSlots(patchRows))
       }
       dispatch(sseSlotPatch(frame))
+      boundSlotPicks(dispatch, store.getState)
       noteAppSlotRows(frame.slots)
       notifyAppsSlotsChanged()
     }

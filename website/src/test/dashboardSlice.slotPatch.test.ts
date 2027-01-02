@@ -42,7 +42,7 @@ describe('sseSlotPatch', () => {
     // Untouched rows keep their identity, so no other sidebar row re-renders.
     expect(after.slots[0]).toBe(before.slots[0])
     expect(after.slots[2]).toBe(before.slots[2])
-    // Not a full snapshot: the pin reconciler's generation stays put.
+    // Not a full snapshot, so it does not count as one.
     expect(after.slotsGeneration).toBe(before.slotsGeneration)
   })
 

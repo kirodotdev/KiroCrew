@@ -4,15 +4,16 @@
  * tinted only when colorIndex actually addresses a palette entry (an
  * out-of-range or negative index must fall back to the untinted dot rather than
  * inline an `undefined` colour), and picking writes optimistically to the store
- * AND persists through api.setSlotColor.
+ * AND persists through the api.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import type { ReactNode } from 'react'
 import { i18nT } from '../i18n/t'
 
-const mocks = vi.hoisted(() => ({ setSlotColor: vi.fn() }))
+const mocks = vi.hoisted(() => ({ setSlotColor: vi.fn(), clearSlotColor: vi.fn() }))
 vi.mock('../api/client', () => ({
   SEARCH_MIN_CHARS: 2,
   api: new Proxy(mocks as Record<string, unknown>, {
@@ -29,13 +30,13 @@ import { store } from '../store'
 import SessionColorPicker from '../pages/chat/SessionColorPicker'
 
 const SLOT = 'chat-picker-zzq'
-const wrap = (ui: ReactNode) => render(<Provider store={store}>{ui}</Provider>)
+const wrap = (ui: ReactNode) => render(<QueryClientProvider client={new QueryClient()}><Provider store={store}>{ui}</Provider></QueryClientProvider>)
 const openPicker = () => fireEvent.click(screen.getByLabelText(i18nT('pages.chat.sessionColorPicker.session_color')))
 
 // NB: braces, not a concise arrow body — `mockResolvedValue` RETURNS the mock,
 // and vitest treats a function returned from a hook as a teardown callback,
 // which would invoke the mock (a phantom no-arg call) after each test.
-beforeEach(() => { mocks.setSlotColor.mockResolvedValue({}) })
+beforeEach(() => { mocks.setSlotColor.mockResolvedValue({}); mocks.clearSlotColor.mockResolvedValue({}) })
 afterEach(() => vi.clearAllMocks())
 
 describe('SessionColorPicker', () => {
@@ -79,10 +80,10 @@ describe('SessionColorPicker', () => {
     await waitFor(() => expect(screen.queryByRole('radiogroup')).not.toBeInTheDocument())
   })
 
-  it('persists null when No color is picked', async () => {
+  it('clears the index and a custom hex when No color is picked', async () => {
     wrap(<SessionColorPicker slotKey={SLOT} colorIndex={2} />)
     openPicker()
     fireEvent.click(screen.getByLabelText(i18nT('pages.chat.sessionColorPicker.no_color')))
-    await waitFor(() => expect(mocks.setSlotColor).toHaveBeenCalledWith(SLOT, null))
+    await waitFor(() => expect(mocks.clearSlotColor).toHaveBeenCalledWith(SLOT))
   })
 })

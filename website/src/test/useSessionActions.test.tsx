@@ -8,13 +8,14 @@
  *
  * Priority: the two behaviors whose state source matters —
  *   - toggleRead reads store.getState().dashboard.unreadSlots
- *   - pin rollback reads store.getState().dashboard.slots[].pinned
+ *   - togglePin reads store.getState().dashboard.slots[].pinned, and a refused write
+ *     puts back what the server said last
  *
  * Pattern mirrors ChatSidebar.moveToFolder.test.tsx: renderHook wrapped in a
  * Provider over the app's singleton store (so the hook's store.getState() reads
  * the seeded state) plus a QueryClientProvider for the useMutation calls.
  */
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, onTestFinished, vi } from 'vitest'
 import { renderHook, act, waitFor } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -22,7 +23,7 @@ import type { ReactNode } from 'react'
 import type { ChatSlot } from '../types'
 import enManual from '../i18n/locales/en.manual.json'
 
-const mocks = vi.hoisted(() => ({ setSlotPin: vi.fn(), forkChatSlot: vi.fn(), chatSlots: vi.fn(), dashboardConfig: vi.fn(), chatSlotReload: vi.fn() }))
+const mocks = vi.hoisted(() => ({ setSlotPin: vi.fn(), forkChatSlot: vi.fn(), dashboardConfig: vi.fn(), chatSlotReload: vi.fn() }))
 // The client mock re-exports the real ApiError, so the hook's instanceof check
 // and apiErrorCode's both see the refusals these tests build.
 vi.mock('../api/client', async () => {
@@ -43,7 +44,8 @@ vi.mock('../pages/chat/ChatSettings', () => cfgMock)
 
 import { store } from '../store'
 import { ApiError, statusErrText } from '../api/apiError'
-import { sseSlots, sseSlotPatch, markSlotUnread, markSlotUnreadFrom, updateSlotPin } from '../store/dashboardSlice'
+import { sseSlots, sseSlotPatch, markSlotUnread, markSlotUnreadFrom } from '../store/dashboardSlice'
+import { PICK_MAX_MS, slotPicksDue } from '../store/dashboard/slotPicks'
 import { setAgentSwitchNotice } from '../store/chatSlice'
 import { useSessionActions, pinMutationKeysInFlight } from '../hooks/useSessionActions'
 import { recordError, __resetErrorJournalForTests } from '../utils/errorReport'
@@ -54,10 +56,10 @@ const refusal = (status: number, body: string, message: string) => new ApiError(
 
 const SLOT = 'chat-actions-1'
 
+/** A full list of the gateway. */
 function seed(pinned = false) {
-  const slot: ChatSlot = { key: SLOT, title: SLOT, messages: 0, running: false, folder_id: '' }
+  const slot: ChatSlot = { key: SLOT, title: SLOT, messages: 0, running: false, folder_id: '', pinned }
   store.dispatch(sseSlots([slot]))
-  store.dispatch(updateSlotPin({ key: SLOT, pinned }))
 }
 const slotOf = () => store.getState().dashboard.slots.find(s => s.key === SLOT)
 const unread = () => store.getState().dashboard.unreadSlots.includes(SLOT)
@@ -73,7 +75,6 @@ function renderActions() {
 beforeEach(() => {
   mocks.setSlotPin.mockResolvedValue({})
   mocks.forkChatSlot.mockResolvedValue({ ok: true, key: 'forked' })
-  mocks.chatSlots.mockResolvedValue([])
   mocks.dashboardConfig.mockResolvedValue({})
   cfgMock.loadChatConfig.mockReturnValue({ confirmCloseSession: false })
   vi.stubGlobal('confirm', vi.fn(() => true))
@@ -273,9 +274,6 @@ describe('useSessionActions', () => {
     ['unpin', true, 'Could not unpin this session'],
   ])('togglePin takes a refused %s back and says so', async (_verb, was, title) => {
     mocks.setSlotPin.mockRejectedValueOnce(new Error('boom'))
-    mocks.chatSlots.mockResolvedValue([
-      { key: SLOT, title: SLOT, messages: 0, running: false, folder_id: '', pinned: was } as ChatSlot,
-    ])
     seed(was)
     const a = renderActions()
     act(() => a.current.togglePin(SLOT))
@@ -287,9 +285,6 @@ describe('useSessionActions', () => {
   })
 
   it('togglePin persists when setSlotPin succeeds', async () => {
-    mocks.chatSlots.mockResolvedValue([
-      { key: SLOT, title: SLOT, messages: 0, running: false, folder_id: '', pinned: true } as ChatSlot,
-    ])
     seed(false)
     const a = renderActions()
     act(() => a.current.togglePin(SLOT))
@@ -298,67 +293,49 @@ describe('useSessionActions', () => {
     expect(slotOf()?.pinned).toBe(true)                        // no rollback
   })
 
-  it('togglePin reconciles from the PATCH answer without re-reading the slot list', async () => {
-    mocks.setSlotPin.mockResolvedValue({ ok: true, pinned: true })
+  /** A pin whose request waits for *answer*. */
+  async function pinOnItsWay() {
+    let answer: (value: unknown) => void = () => {}
+    mocks.setSlotPin.mockReturnValue(new Promise(resolve => { answer = resolve }))
     seed(false)
     const a = renderActions()
     act(() => a.current.togglePin(SLOT))
     await waitFor(() => expect(mocks.setSlotPin).toHaveBeenCalledWith(SLOT, true))
-    await waitFor(() => expect(slotOf()?.pinned).toBe(true))
-    await new Promise(resolve => setTimeout(resolve, 20))
-    expect(mocks.chatSlots).not.toHaveBeenCalled()
+    return async () => {
+      await act(async () => { answer({ ok: true, pinned: true }) })
+      await waitFor(() => expect(pinMutationKeysInFlight()).toEqual([]))
+    }
+  }
+
+  it('togglePin stays over a list written before the pin, whenever it lands', async () => {
+    const answered = await pinOnItsWay()
+    act(() => seed(false))
+    expect(slotOf()?.pinned).toBe(true)
+    await answered()
+    act(() => seed(false))
+    expect(slotOf()?.pinned).toBe(true)
   })
 
-  it('togglePin re-reads the slot list after a stale full frame reverts the row', async () => {
-    let answer: (value: unknown) => void = () => {}
-    mocks.setSlotPin.mockReturnValue(new Promise(resolve => { answer = resolve }))
-    mocks.chatSlots.mockResolvedValue([
-      { key: SLOT, title: SLOT, messages: 0, running: false, folder_id: '', pinned: true } as ChatSlot,
-    ])
-    seed(false)
-    const a = renderActions()
-    act(() => a.current.togglePin(SLOT))
-    await waitFor(() => expect(mocks.setSlotPin).toHaveBeenCalled())
-    // A list serialized before the PATCH committed lands while it is in flight.
-    act(() => { store.dispatch(sseSlots([{ key: SLOT, title: SLOT, messages: 0, running: false, folder_id: '', pinned: false }])) })
+  it('togglePin keeps a later unpin by another window over its own answer', async () => {
+    const answered = await pinOnItsWay()
+    // With no pinned order stored, each of the two goes out as a changed row of its own.
+    for (const pinned of [true, false]) act(() => { store.dispatch(sseSlotPatch({ slots: [{ key: SLOT, pinned }] })) })
     expect(slotOf()?.pinned).toBe(false)
-    await act(async () => { answer({ ok: true, pinned: true }) })
-    await waitFor(() => expect(mocks.chatSlots).toHaveBeenCalled())
-    await waitFor(() => expect(slotOf()?.pinned).toBe(true))
-  })
-
-  it('togglePin keeps a later full-frame unpin over the PATCH answer', async () => {
-    let answer: (value: unknown) => void = () => {}
-    mocks.setSlotPin.mockReturnValue(new Promise(resolve => { answer = resolve }))
-    mocks.chatSlots.mockResolvedValue([
-      { key: SLOT, title: SLOT, messages: 0, running: false, folder_id: '', pinned: false } as ChatSlot,
-    ])
-    seed(false)
-    const a = renderActions()
-    act(() => a.current.togglePin(SLOT))
-    await waitFor(() => expect(mocks.setSlotPin).toHaveBeenCalled())
-    // Another tab's full snapshot unpins after this tab's PATCH committed.
-    act(() => { store.dispatch(sseSlots([{ key: SLOT, title: SLOT, messages: 0, running: false, folder_id: '', pinned: false }])) })
-    await act(async () => { answer({ ok: true, pinned: true }) })
-    await waitFor(() => expect(mocks.chatSlots).toHaveBeenCalled())
-    await waitFor(() => expect(slotOf()?.pinned).toBe(false))
-  })
-
-  it('togglePin keeps a newer single-row write over its own answer', async () => {
-    let answer: (value: unknown) => void = () => {}
-    mocks.setSlotPin.mockReturnValue(new Promise(resolve => { answer = resolve }))
-    seed(false)
-    const a = renderActions()
-    act(() => a.current.togglePin(SLOT))
-    await waitFor(() => expect(mocks.setSlotPin).toHaveBeenCalled())
-    // Another tab unpinned after this PATCH committed; its slot_patch arrives
-    // before this tab's HTTP answer.
-    act(() => { store.dispatch(sseSlotPatch({ slots: [{ key: SLOT, pinned: false }] })) })
-    await act(async () => { answer({ ok: true, pinned: true }) })
-    // The pin batch closes only after the answer is reconciled, and a list re-read would be issued before it closes.
-    await waitFor(() => expect(pinMutationKeysInFlight()).toEqual([]))
+    await answered()
     expect(slotOf()?.pinned).toBe(false)
-    expect(mocks.chatSlots).not.toHaveBeenCalled()
+  })
+
+  it('togglePin ends on a later unpin by another window when one list brings both', async () => {
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
+    onTestFinished(() => { vi.useRealTimers() })
+    const answered = await pinOnItsWay()
+    // The list says what the row showed before the pin, so it can be older than the pin.
+    act(() => seed(false))
+    await answered()
+    expect(slotOf()?.pinned).toBe(true)
+    vi.setSystemTime(Date.now() + PICK_MAX_MS)
+    act(() => { store.dispatch(slotPicksDue()) })
+    expect(slotOf()?.pinned).toBe(false)
   })
 
   it('a reload refused for attached sub-agents names each one in its alert', async () => {

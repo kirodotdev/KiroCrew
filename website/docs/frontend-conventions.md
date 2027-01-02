@@ -1179,6 +1179,18 @@ slices:
 Server data belongs in React Query, not in a slice. Reach for Redux only when the
 state is shell-wide and not a cached server read.
 
+## A value a person just set for a session
+
+Write it through `useSlotPick` (`src/hooks/useSlotPick.ts`) when the row shows it before the
+server has it, and through `updateSlot` when it comes with the answer. Both hold it on the row
+until the server's list carries it, so a list that was already on its way cannot bring the old
+value back. Do not give such a value an action, a rollback or a second read of the list of its
+own. A refused write takes the value off the row by itself, so say why in `onRefused`: on the
+shell banner when the menu it was made in can be closed by then. The rule for when the server's
+word wins is in
+[learn-cron-dashboard](../../docs/system-specs/modules/learn-cron-dashboard.md), "A value a person
+just set for a session".
+
 ## Live-updating collections: merge, don't replace
 
 A slice holding a collection the server re-broadcasts **in full** must merge the

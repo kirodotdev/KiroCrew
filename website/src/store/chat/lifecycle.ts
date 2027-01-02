@@ -64,18 +64,13 @@ type NewChatConfig = { default_memory_mode?: unknown; new_chat_crew_mode?: unkno
  * chat at load) is read here first, so that create is not taken for one on a gateway
  * without Crew Mode. `config` is the read the memory mode already made; a create that
  * skipped it reads it now. Any failed read or switch leaves the plain chat.
- *
- * The create broadcast often lists the plain row before the switch answers, and
- * `createSlot.fulfilled` skips a row already listed, so the switch is also
- * patched onto that row (`updateSlot`): a socket that drops before the switch
- * broadcast would otherwise leave the row showing the plain agent.
  */
 // Resolves `true` only when the switch to the conductor was sent and refused (it
 // rejected, or answered no agent) and the caller asked for it outright
 // (`requested`), so that caller can say conductor mode did not start. Every exit
 // before the switch is sent (not eligible, no edition lock, no catalog) leaves
 // the chat plain and resolves `false`, as the New chat default does.
-async function startNewChatInCrewMode(slot: ChatSlot, config: NewChatConfig | undefined, publish: (patch: Partial<ChatSlot> & { key: string }) => void, requested = false): Promise<boolean> {
+async function startNewChatInCrewMode(slot: ChatSlot, config: NewChatConfig | undefined, requested = false): Promise<boolean> {
   if (!slot?.key || (crewModeEnabled() === false && featurePreviewLockKnown())) return false
   let conductor: string | null
   try {
@@ -104,7 +99,6 @@ async function startNewChatInCrewMode(slot: ChatSlot, config: NewChatConfig | un
     slot.agent = switched.agent
     slot.agent_kind = switched.agent_kind || 'template'
     if (switched.workspace) slot.workspace = switched.workspace
-    publish({ key: slot.key, agent: slot.agent, agent_kind: slot.agent_kind, ...(switched.workspace ? { workspace: slot.workspace } : {}) })
     return false
   } catch {
     return requested
@@ -114,7 +108,7 @@ async function startNewChatInCrewMode(slot: ChatSlot, config: NewChatConfig | un
 export const createSlot = createAsyncThunk<
   ChatSlot,
   { agent?: string; agent_kind?: 'member' | 'template'; appAgentOwner?: string; model?: string; reasoning_effort?: string; mode?: string; memory_mode?: string; folder_id?: string | null; title?: string; color_index?: number | null; color_hex?: string | null; project?: string | null; projectAtCreate?: boolean; activate?: boolean; sessionFolder?: boolean; defaultFolder?: boolean; crewModeDefault?: boolean; startModeDefault?: boolean; previousProject?: boolean; conductor?: boolean; prefill?: string; prefillExternal?: boolean; automatic?: boolean; projectFromSlot?: string; sessionCreateItem?: { app: string; id: string } } | string | undefined,
-  { fulfilledMeta: Required<OriginMeta> & { activate: boolean; prefillStaged?: boolean; automatic?: boolean; conductorFailed?: boolean } }
+  { fulfilledMeta: Required<OriginMeta> & { activate: boolean; prefillStaged?: boolean; automatic?: boolean; conductorFailed?: boolean; created?: ChatSlot } }
 >(
   'chat/createSlot',
   async (opts, { getState, dispatch, fulfillWithValue }) => {
@@ -202,6 +196,9 @@ export const createSlot = createAsyncThunk<
       ? [projectArgs[0], projectArgs[1], sessionCreateItem, reasoningEffort]
       : sessionCreateItem ? [projectArgs[0], projectArgs[1], sessionCreateItem] : projectArgs
     const slot = await api.createChatSlot(undefined, agent, model, mode, memory_mode, title, undefined, folderId || undefined, agentKind, skipSessionFolder, appAgentOwner, useDefaultFolder, typeof opts === 'string' ? undefined : opts?.projectFromSlot, startModeDefault, ...tailArgs)
+    // The chat as the server made it: the list that announces it can be older than what
+    // is set on it below (`holdNewChat`, store/dashboard/slotPicks.ts).
+    const created = { ...slot }
     // `crewModeDefault` is OPT-IN like `defaultFolder`: only the person's own New
     // chat entry points pass it, so an app's launch or a hand-off never lands on
     // the conductor.
@@ -209,9 +206,10 @@ export const createSlot = createAsyncThunk<
     // configured conductor (`newChatCrewModeAgent`), with the same eligibility.
     // `conductorFailed` rides the fulfilled meta so that caller can tell the person.
     const conductorFailed = typeof opts === 'object' && (opts.crewModeDefault === true || opts.conductor === true)
-      ? await startNewChatInCrewMode(slot, config, patch => dispatch(updateSlot(patch)), opts.conductor === true)
+      ? await startNewChatInCrewMode(slot, config, opts.conductor === true)
       : false
     const dashState = (getState() as RootState).dashboard
+    let defaultColorRefused = false
     // An explicit color (e.g. carried from a slot being recreated on a
     // mode switch) wins; otherwise fall back to the default-color policy.
     // A carried custom hex outranks both: the fields are mutually exclusive
@@ -261,7 +259,14 @@ export const createSlot = createAsyncThunk<
             }
           }
         } else {
-          api.setSlotColor(slot.key, ci).catch(() => {})
+          // Nobody waits for it. Refused before the chat joins the list, it joins without the
+          // color; refused later, its row loses the color, unless the person has picked
+          // another one by then.
+          api.setSlotColor(slot.key, ci).catch(() => {
+            defaultColorRefused = true
+            const now = (getState() as RootState).dashboard.slots.find(row => row.key === slot.key)
+            if (now?.color_index === ci) dispatch(updateSlot({ key: slot.key, color_index: created.color_index }))
+          })
         }
       }
     }
@@ -316,7 +321,8 @@ export const createSlot = createAsyncThunk<
     // caller can fall back to another channel.
     const prefill = typeof opts === 'string' ? undefined : opts?.prefill
     const prefillStaged = !!prefill && writePrefill(slot.key, prefill, typeof opts !== 'string' && opts?.prefillExternal === true)
-    return fulfillWithValue(slot, { ...originMeta(origin), activate, prefillStaged, automatic, conductorFailed })
+    if (defaultColorRefused) slot.color_index = created.color_index
+    return fulfillWithValue(slot, { ...originMeta(origin), activate, prefillStaged, automatic, conductorFailed, created })
   },
 )
 

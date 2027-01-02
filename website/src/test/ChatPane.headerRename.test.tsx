@@ -124,8 +124,8 @@ describe('ChatPane header — rename and regenerate controls (#9727)', () => {
     act(() => { fireEvent.change(input, { target: { value: 'Renamed in pane' } }) })
     act(() => { fireEvent.keyDown(input, { key: 'Enter' }) })
     act(() => { fireEvent.blur(input) })
-    expect(api.renameSlot).toHaveBeenCalledWith(SLOT, 'Renamed in pane')
     expect(storeTitle(store)).toBe('Renamed in pane')
+    await waitFor(() => expect(api.renameSlot).toHaveBeenCalledWith(SLOT, 'Renamed in pane'))
     expect(await screen.findByRole('button', { name: 'Renamed in pane (rename session)' })).toBeTruthy()
   })
 
@@ -150,35 +150,18 @@ describe('ChatPane header — rename and regenerate controls (#9727)', () => {
     expect(await screen.findByText('Generated title')).toBeTruthy()
   })
 
-  it('a failed rename re-pulls the server title and shows the in-pane error notice', async () => {
-    vi.mocked(api.renameSlot).mockRejectedValueOnce(new Error('offline'))
-    vi.mocked(api.chatSlots).mockResolvedValue([{ key: SLOT, title: TITLE, messages: 0, running: false, mode: '', agent: 'default', model: 'auto' }])
+  it('a failed rename puts the previous title back and shows the in-pane error notice', async () => {
+    vi.mocked(api.renameSlot).mockRejectedValueOnce(new Error('gateway down'))
     const { store } = renderPane()
     act(() => { fireEvent.click(screen.getByText(TITLE)) })
     const input = screen.getByDisplayValue(TITLE) as HTMLInputElement
     act(() => { fireEvent.change(input, { target: { value: 'Never lands' } }) })
     act(() => { fireEvent.blur(input) })
+    expect(storeTitle(store)).toBe('Never lands')
     const notice = await screen.findByTestId('chat-pane-title-error')
     expect(notice.textContent).toContain("Couldn't rename the session to “Never lands”")
-    await waitFor(() => expect(storeTitle(store)).toBe(TITLE))
-    expect(await screen.findByRole('button', { name: RENAME })).toBeTruthy()
-  })
-
-  it('when the rename AND the recovery re-read both fail, the pane reverts locally and still shows the notice', async () => {
-    // Offline / expired auth takes both requests down (#10203): the pane must
-    // not keep the refused title on screen, and the failure must stay visible.
-    vi.mocked(api.renameSlot).mockRejectedValueOnce(new Error('gateway down'))
-    vi.mocked(api.chatSlots).mockRejectedValueOnce(new Error('gateway down'))
-    const { store } = renderPane()
-    act(() => { fireEvent.click(screen.getByText(TITLE)) })
-    const input = screen.getByDisplayValue(TITLE) as HTMLInputElement
-    act(() => { fireEvent.change(input, { target: { value: 'Refused offline' } }) })
-    act(() => { fireEvent.blur(input) })
-    expect(storeTitle(store)).toBe('Refused offline')
-    const notice = await screen.findByTestId('chat-pane-title-error')
-    expect(notice.textContent).toContain("Couldn't rename the session to “Refused offline”")
     expect(notice.textContent).toContain('gateway down')
-    await waitFor(() => expect(storeTitle(store)).toBe(TITLE))
+    expect(storeTitle(store)).toBe(TITLE)
     expect(await screen.findByRole('button', { name: RENAME })).toBeTruthy()
   })
 

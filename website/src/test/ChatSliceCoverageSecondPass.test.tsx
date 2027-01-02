@@ -1910,7 +1910,7 @@ describe('chatSlice thunks', () => {
     expect(result.meta.requestStatus).toBe('fulfilled')
     expect(apiMock.deleteChatSlot).not.toHaveBeenCalled()
     const created = store.getState().dashboard.slots.find(sl => sl.key === 'fresh')
-    expect(created?.color_index).toBeNull()
+    expect(created?.color_index ?? null).toBeNull()
   })
 
   it('still removes the new session when the carried colour fails for another reason', async () => {

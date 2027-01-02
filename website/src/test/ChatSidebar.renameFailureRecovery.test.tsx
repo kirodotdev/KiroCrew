@@ -1,25 +1,9 @@
 /**
- * Regression for #10151: a server-refused sidebar rename left the optimistic
- * title on screen forever.
- *
- * The commit path dispatches `sseSlotTitle` optimistically, then calls
- * `api.renameSlot`. The old `.catch` recovered with
- * `queryClient.invalidateQueries({ queryKey: ['chat-slots'] })` -- a no-op,
- * because no React Query is registered on a plain ['chat-slots'] key (the only
- * matching keys are one-shot `fetchQuery` calls with `gcTime: 0` in
- * useSessionActions). Slot titles live in the Redux dashboard slice.
- *
- * Recovery reconciles ONLY the refused slot, not the whole list: it fetches the
- * server slot list, takes this slot's server title, and writes it back via
- * `sseSlotTitle` under a compare-and-set (revert only while the store title is
- * still the refused optimistic value). A whole-list `dispatch(fetchSlots())`
- * would run `applySlots` and could overwrite a fresher `sseSlotTitle` frame for
- * ANY OTHER slot that arrived during the recovery read -- the WS-clobber test
- * below pins exactly that, and reddens if recovery reverts to a full-list apply.
+ * A rename the server refuses does not stay on the sidebar row: the title the server
+ * stated last comes back, a notice names the refused one, and no other row changes.
  *
  * The test drives the real inline-rename UI (double-click -> textarea -> blur
- * commits), rejects `api.renameSlot`, and asserts the store title snaps back
- * to the server value delivered by `api.chatSlots`.
+ * commits) and reads the titles from the store, which every surface shows.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { act, fireEvent, render, waitFor, within } from '@testing-library/react'
@@ -72,18 +56,14 @@ vi.mock('../pages/chat/ChatSettings', () => ({
 const SERVER_TITLE = 'Server Title'
 const SLOT_KEY = 'chat-rename-recovery-1'
 
-const { renameSlotMock, chatSlotsMock } = vi.hoisted(() => ({
-  renameSlotMock: vi.fn(),
-  chatSlotsMock: vi.fn(),
-}))
+const renameSlotMock = vi.hoisted(() => vi.fn())
 
-// Every other api method resolves empty; the two named mocks drive the test.
+// Every other api method resolves empty; the named mock drives the test.
 vi.mock('../api/client', () => ({
   SEARCH_MIN_CHARS: 2,
   api: new Proxy({} as Record<string, unknown>, {
     get: (_t, prop: string) => {
       if (prop === 'renameSlot') return renameSlotMock
-      if (prop === 'chatSlots') return chatSlotsMock
       return vi.fn().mockResolvedValue([])
     },
   }),
@@ -160,14 +140,12 @@ function commitRename(container: HTMLElement, draft: string, key = SLOT_KEY, ser
   fireEvent.blur(currentTextarea(container, key))
 }
 
-const titleInStore = (store: ReturnType<typeof createTestStore>) =>
-  store.getState().dashboard.slots.find(s => s.key === SLOT_KEY)?.title
+const titleInStore = (store: ReturnType<typeof createTestStore>, key = SLOT_KEY) =>
+  store.getState().dashboard.slots.find(s => s.key === key)?.title
 
 beforeEach(() => {
   localStorage.clear()
   renameSlotMock.mockReset()
-  chatSlotsMock.mockReset()
-  chatSlotsMock.mockResolvedValue([slot])
 })
 afterEach(() => vi.clearAllMocks())
 
@@ -190,28 +168,32 @@ describe('sidebar rename editor surface', () => {
   })
 })
 
-describe('sidebar rename failure recovery (#10151)', () => {
-  it('snaps the title back to the server value when the rename is refused', async () => {
-    renameSlotMock.mockRejectedValue(new Error('rename refused'))
+describe('sidebar rename failure recovery', () => {
+  const OTHER_KEY = 'chat-rename-recovery-2'
+  const otherSlot = { key: OTHER_KEY, title: 'Other Server Title', running: false, tags: [], created: '', last_ts: '' } as unknown as ChatSlot
+  const notice = (container: HTMLElement) => container.querySelector('[data-testid="rename-error"]')
+
+  /** The next rename waits for the returned function, which refuses it. */
+  function nextRenameWaits() {
+    let refuse: (e: Error) => void = () => {}
+    renameSlotMock.mockImplementationOnce(() => new Promise((_res, rej) => { refuse = rej }))
+    return () => act(async () => { refuse(new Error('rename refused')) })
+  }
+
+  it('puts the previous title back and names the refused one', async () => {
+    renameSlotMock.mockRejectedValue(new Error('gateway unreachable'))
     const { store, container } = renderSidebar()
 
     commitRename(container, 'Optimistic Draft')
 
-    // Optimistic write lands first (this is the value that used to stick forever).
     expect(titleInStore(store)).toBe('Optimistic Draft')
-    expect(renameSlotMock).toHaveBeenCalledWith(SLOT_KEY, 'Optimistic Draft')
-
-    // Recovery: the .catch fetches the server slot list and writes back only
-    // this slot's server title via sseSlotTitle, restoring the authoritative value.
-    await waitFor(() => expect(chatSlotsMock).toHaveBeenCalled())
     await waitFor(() => expect(titleInStore(store)).toBe(SERVER_TITLE))
-
-    // The revert is not silent: the failure renders through ErrorNotice
-    // (errors-use-error-notice), so the user sees why the title snapped back.
-    await waitFor(() => expect(container.querySelector('[data-testid="rename-error"]')).toBeTruthy())
+    expect(renameSlotMock).toHaveBeenCalledWith(SLOT_KEY, 'Optimistic Draft')
+    await waitFor(() => expect(notice(container)?.textContent).toContain('Couldn\'t rename the session to “Optimistic Draft”'))
+    expect(notice(container)?.textContent).toContain('gateway unreachable')
   })
 
-  it('keeps the optimistic title and never refetches when the rename succeeds', async () => {
+  it('keeps the new title when the rename succeeds', async () => {
     renameSlotMock.mockResolvedValue({})
     const { store, container } = renderSidebar()
 
@@ -221,199 +203,68 @@ describe('sidebar rename failure recovery (#10151)', () => {
     await waitFor(() => expect(renameSlotMock).toHaveBeenCalledWith(SLOT_KEY, 'Accepted Title'))
     // The rows re-mount once the lane's first population has painted.
     await settleSidebarRowAnim()
-    // Let the resolved promise settle: no recovery refetch may fire on success.
-    await new Promise(resolve => setTimeout(resolve, 0))
-    expect(chatSlotsMock).not.toHaveBeenCalled()
+    await waitFor(() => expect(container.querySelector('[data-testid="slot-rename-status"]')?.textContent).toBe('Session renamed to Accepted Title'))
     expect(titleInStore(store)).toBe('Accepted Title')
   })
 
-  // WS-clobber protection: recovery reconciles ONLY the refused slot. A newer
-  // sseSlotTitle frame for a DIFFERENT slot that arrives while the recovery read
-  // is in flight must survive. A whole-list dispatch(fetchSlots()) recovery
-  // reddens this test, because applySlots would replace the other slot with the
-  // (older) server payload, discarding the WS title. This is the crash-data-loss
-  // anchor GPT's blocking finding named.
-  it('does not clobber another slot\'s newer WS title during recovery', async () => {
-    const OTHER_KEY = 'chat-rename-recovery-2'
-    const otherSlot = { key: OTHER_KEY, title: 'Other Server Title', running: false, tags: [], created: '', last_ts: '' } as unknown as ChatSlot
-    const WS_TITLE = 'Other Live WS Title'
-
-    renameSlotMock.mockRejectedValue(new Error('rename refused'))
-    // The server list is stale for the other slot: it carries the OLD title,
-    // while the live WS frame (dispatched below) carries the new one.
-    let resolveChatSlots: (v: unknown) => void = () => {}
-    chatSlotsMock.mockImplementation(() => new Promise(res => { resolveChatSlots = res }))
-
+  it('leaves the newer titles that landed while the refused rename was on its way', async () => {
+    const refuse = nextRenameWaits()
     const { store, container } = renderSidebar([otherSlot])
 
     commitRename(container, 'Optimistic Draft')
-    expect(titleInStore(store)).toBe('Optimistic Draft')
-
-    // The recovery read has been issued (renameSlot rejected -> chatSlots called).
-    await waitFor(() => expect(chatSlotsMock).toHaveBeenCalled())
-
-    // A live WS update for the OTHER slot lands while the recovery read is in flight.
-    act(() => { store.dispatch(sseSlotTitle({ key: OTHER_KEY, title: WS_TITLE })) })
-
-    // Now the stale server list resolves (other slot still on its OLD title).
-    await act(async () => {
-      resolveChatSlots([
-        { key: SLOT_KEY, title: SERVER_TITLE },
-        { key: OTHER_KEY, title: 'Other Server Title' },
-      ])
+    await waitFor(() => expect(renameSlotMock).toHaveBeenCalledWith(SLOT_KEY, 'Optimistic Draft'))
+    act(() => {
+      store.dispatch(sseSlotTitle({ key: SLOT_KEY, title: 'Newer Title' }))
+      store.dispatch(sseSlotTitle({ key: OTHER_KEY, title: 'Other Newer Title' }))
     })
-
-    // The renamed slot snaps back to its server truth...
-    await waitFor(() => expect(titleInStore(store)).toBe(SERVER_TITLE))
-    // ...and the other slot KEEPS its newer WS title, not the stale server one.
-    const otherTitle = () => store.getState().dashboard.slots.find(s => s.key === OTHER_KEY)?.title
-    expect(otherTitle()).toBe(WS_TITLE)
-  })
-
-  // Compare-and-set: if a newer authoritative frame changes the RENAMED slot's
-  // title while the recovery read is in flight, recovery must yield to it rather
-  // than stomp it back to the (now-stale) server value.
-  it('yields to a newer frame on the renamed slot instead of reverting', async () => {
-    const NEWER_TITLE = 'Newer Authoritative Title'
-    renameSlotMock.mockRejectedValue(new Error('rename refused'))
-    let resolveChatSlots: (v: unknown) => void = () => {}
-    chatSlotsMock.mockImplementation(() => new Promise(res => { resolveChatSlots = res }))
-
-    const { store, container } = renderSidebar()
-
-    commitRename(container, 'Optimistic Draft')
     expect(titleInStore(store)).toBe('Optimistic Draft')
-    await waitFor(() => expect(chatSlotsMock).toHaveBeenCalled())
+    await refuse()
 
-    // A newer frame changes THIS slot's title mid-recovery: the store title is
-    // no longer the refused optimistic value, so the compare-and-set must skip.
-    act(() => { store.dispatch(sseSlotTitle({ key: SLOT_KEY, title: NEWER_TITLE })) })
-    await act(async () => { resolveChatSlots([{ key: SLOT_KEY, title: SERVER_TITLE }]) })
-
-    // Give the recovery continuation a tick to run; it must NOT overwrite NEWER_TITLE.
-    await new Promise(resolve => setTimeout(resolve, 0))
-    expect(titleInStore(store)).toBe(NEWER_TITLE)
+    await waitFor(() => expect(titleInStore(store)).toBe('Newer Title'))
+    expect(titleInStore(store, OTHER_KEY)).toBe('Other Newer Title')
   })
 
-  // Generation guard (GPT F1): the refuse-X -> rename-back-to-X-succeeds race.
-  // A first rename to X is refused; its recovery read is still in flight when a
-  // SECOND rename to the same string X is committed and SUCCEEDS. The store
-  // title equals the refused value X in both attempts, so the title-only
-  // compare-and-set would FALSELY match and restore the first attempt's stale
-  // server title over the newer accepted one. Only the per-slot generation
-  // counter (rec.gen !== myGen once the second attempt bumps it) catches this.
-  // Removing the generation guard reddens this test.
-  it('does not let a stale earlier recovery stomp a later identical rename', async () => {
+  it('sends the same name again after a refusal, and its notice goes when the retry starts', async () => {
     const X = 'Same Title X'
-    // First rename rejects; second (identical) resolves.
-    renameSlotMock
-      .mockRejectedValueOnce(new Error('rename refused'))
-      .mockResolvedValueOnce({})
-    // Hold the first recovery read open so the second rename lands first.
-    let resolveChatSlots: (v: unknown) => void = () => {}
-    chatSlotsMock.mockImplementation(() => new Promise(res => { resolveChatSlots = res }))
-
-    const { store, container } = renderSidebar()
-
-    // Attempt 1: commit X, server refuses, recovery read issued (and parked).
-    commitRename(container, X)
-    expect(titleInStore(store)).toBe(X)
-    await waitFor(() => expect(renameSlotMock).toHaveBeenNthCalledWith(1, SLOT_KEY, X))
-    await waitFor(() => expect(chatSlotsMock).toHaveBeenCalled())
-
-    // Attempt 2: commit the SAME string X again; this one succeeds. It bumps
-    // the slot's rename generation, so attempt 1's parked recovery is now stale.
-    await waitFor(() => expect(container.querySelector('[data-testid="rename-error"]')).toBeTruthy())
-    commitRename(container, X)
-    await waitFor(() => expect(renameSlotMock).toHaveBeenNthCalledWith(2, SLOT_KEY, X))
-    // Attempt 1's notice names X, so it goes when the retry starts (#31286).
-    expect(container.querySelector('[data-testid="rename-error"]')).toBeNull()
-
-    // Now the first attempt's stale recovery read resolves with an OLD server
-    // title. The generation guard must reject it: the store keeps X.
-    resolveChatSlots([{ key: SLOT_KEY, title: SERVER_TITLE }])
-    await new Promise(resolve => setTimeout(resolve, 0))
-    expect(titleInStore(store)).toBe(X)
-  })
-
-  // Both-reject / transport-down (bolichen97 review item): when renameSlot AND
-  // the recovery chatSlots read BOTH reject -- e.g. the gateway is unreachable
-  // -- there is no authoritative server truth to revert to. The optimistic
-  // title deliberately STAYS (guessing a revert value while offline would
-  // assert an authority we do not have; the failure is already visible via
-  // ErrorNotice, and the next live frame reconciles it). This pins that
-  // deliberate behaviour rather than a rollback.
-  it('keeps the optimistic title and shows the notice when the recovery read also fails', async () => {
-    renameSlotMock.mockRejectedValue(new Error('rename refused'))
-    chatSlotsMock.mockRejectedValue(new Error('gateway unreachable'))
-    const { store, container } = renderSidebar()
-
-    commitRename(container, 'Optimistic Draft')
-    expect(titleInStore(store)).toBe('Optimistic Draft')
-
-    // Recovery read is attempted and also fails.
-    await waitFor(() => expect(chatSlotsMock).toHaveBeenCalled())
-    // The failure is surfaced through ErrorNotice...
-    await waitFor(() => expect(container.querySelector('[data-testid="rename-error"]')).toBeTruthy())
-    // ...naming the refused title and claiming nothing about the current one
-    // (#31286): the row keeps the refused title here.
-    const text = container.querySelector('[data-testid="rename-error"]')?.textContent
-    expect(text).toContain('Couldn\'t rename the session to “Optimistic Draft”')
-    expect(text).not.toContain('previous title')
-    // ...and the optimistic title is deliberately left in place (no guess).
-    await new Promise(resolve => setTimeout(resolve, 0))
-    expect(titleInStore(store)).toBe('Optimistic Draft')
-  })
-
-  // After a refusal whose recovery read also failed, the row keeps the refused
-  // name. Saving that same name again is a retry and must reach the gateway,
-  // whose own check (not the row) decides whether the title changed.
-  it('retries a same-name save after the refusal and its recovery read both failed', async () => {
-    const X = 'Kept Draft X'
     renameSlotMock.mockRejectedValueOnce(new Error('rename refused')).mockResolvedValueOnce({})
-    chatSlotsMock.mockRejectedValue(new Error('gateway unreachable'))
     const { store, container } = renderSidebar()
 
     commitRename(container, X)
-    await waitFor(() => expect(container.querySelector('[data-testid="rename-error"]')).toBeTruthy())
-    await waitFor(() => expect(chatSlotsMock).toHaveBeenCalled())
-    await new Promise(resolve => setTimeout(resolve, 0))
-    expect(titleInStore(store)).toBe(X)
-
+    await waitFor(() => expect(notice(container)).toBeTruthy())
     commitRename(container, X)
+    expect(notice(container)).toBeNull()
+
     await waitFor(() => expect(renameSlotMock).toHaveBeenNthCalledWith(2, SLOT_KEY, X))
+    await waitFor(() => expect(container.querySelector('[data-testid="slot-rename-status"]')?.textContent).toBe(`Session renamed to ${X}`))
+    expect(titleInStore(store)).toBe(X)
   })
 
-  // #31286: a notice naming a title must not outlive a newer attempt. Two
-  // attempts at the same name, the second accepted: a late refusal of the
-  // first would name the very title the row now holds as saved.
+  // A notice naming a title must not outlive a newer attempt. Two attempts at
+  // the same name, the second accepted: a late refusal of the first would name
+  // the very title the row now holds as saved.
   it('drops the late refusal of an attempt a newer rename superseded', async () => {
     const X = 'Same Draft X'
-    let rejectFirst: (e: Error) => void = () => {}
-    renameSlotMock
-      .mockImplementationOnce(() => new Promise((_res, rej) => { rejectFirst = rej }))
-      .mockResolvedValueOnce({})
-    const { container } = renderSidebar()
+    const refuse = nextRenameWaits()
+    renameSlotMock.mockResolvedValueOnce({})
+    const { store, container } = renderSidebar()
 
     commitRename(container, X)
     await waitFor(() => expect(renameSlotMock).toHaveBeenNthCalledWith(1, SLOT_KEY, X))
     commitRename(container, X)
-    await waitFor(() => expect(renameSlotMock).toHaveBeenNthCalledWith(2, SLOT_KEY, X))
+    await refuse()
 
-    await act(async () => { rejectFirst(new Error('rename refused')) })
-    await waitFor(() => expect(chatSlotsMock).toHaveBeenCalled())
-    expect(container.querySelector('[data-testid="rename-error"]')).toBeNull()
+    await waitFor(() => expect(renameSlotMock).toHaveBeenNthCalledWith(2, SLOT_KEY, X))
+    await waitFor(() => expect(container.querySelector('[data-testid="slot-rename-status"]')?.textContent).toBe(`Session renamed to ${X}`))
+    expect(notice(container)).toBeNull()
+    expect(titleInStore(store)).toBe(X)
   })
 
-  // #31286: one notice covers every row, so only a newer attempt on the
+  // One notice covers every row, so only a newer attempt on the
   // session it names retires it.
   it('keeps a refused session\'s notice while another session is renamed', async () => {
-    const OTHER_KEY = 'chat-rename-recovery-2'
-    const otherSlot = { key: OTHER_KEY, title: 'Other Server Title', running: false, tags: [], created: '', last_ts: '' } as unknown as ChatSlot
     renameSlotMock
       .mockRejectedValueOnce(new Error('rename refused'))
       .mockResolvedValueOnce({})
-    chatSlotsMock.mockRejectedValue(new Error('gateway unreachable'))
     const { container } = renderSidebar([otherSlot])
 
     commitRename(container, 'Optimistic Draft')

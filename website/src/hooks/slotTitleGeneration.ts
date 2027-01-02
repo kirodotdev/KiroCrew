@@ -6,7 +6,7 @@
  *  offers Undo. */
 import { useSyncExternalStore } from 'react'
 import { api } from '../api/client'
-import { sseSlotTitle } from '../store/dashboardSlice'
+import { updateSlot } from '../store/dashboardSlice'
 import type { AppDispatch } from '../store'
 
 const inFlight = new Set<string>()
@@ -22,7 +22,7 @@ export function generateSlotTitle(slot: string, dispatch: AppDispatch): Promise<
   if (!call) return null
   return call.then(r => {
     /* title is redacted server-side via redact_exfiltration_urls + redact_credentials */
-    if (r.title) dispatch(sseSlotTitle({ key: slot, title: r.title }))
+    if (r.title) dispatch(updateSlot({ key: slot, title: r.title }))
   })
 }
 

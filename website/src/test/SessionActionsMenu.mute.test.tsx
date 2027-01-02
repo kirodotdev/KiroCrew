@@ -26,7 +26,7 @@ vi.mock('../api/client', () => ({
 
 import SessionActionsMenu from '../components/SessionActionsMenu'
 import { store } from '../store'
-import { sseSlots, sseConnected, sseDisconnected } from '../store/dashboardSlice'
+import { sseSlots, sseSlotPatch, sseConnected, sseDisconnected } from '../store/dashboardSlice'
 import { setActiveSlot } from '../store/chatSlice'
 import { openSessionSubmenu } from './helpers'
 
@@ -65,7 +65,8 @@ function renderMenu(muted: boolean, connected = true) {
 
 describe('SessionActionsMenu per-row Mute', () => {
   beforeEach(() => { setSlotMuted.mockReset() })
-  afterEach(() => { store.dispatch(sseSlots([])); store.dispatch(setActiveSlot(null)) })
+  // Removed, so no row keeps its last choice over the next test's list.
+  afterEach(() => { store.dispatch(sseSlotPatch({ removed: ['chat-active', 'chat-row'] })); store.dispatch(setActiveSlot(null)) })
 
   it('Mute writes the row it was opened on, not the active tab', async () => {
     setSlotMuted.mockResolvedValue({ ok: true, muted: true, changed: true })
@@ -108,6 +109,10 @@ describe('SessionActionsMenu per-row Mute', () => {
     const errors = store.getState().dashboard.slotMuteFlagError
     expect(errors['muted:chat-row']).toBe('nope')
     expect(errors['mutes_opened:chat-row']).toBeUndefined()
+    // The next try takes the message away before the server has answered it.
+    setSlotMuted.mockReturnValue(new Promise(() => {}))
+    fireEvent.click(screen.getByText('Unmute this session'))
+    expect(store.getState().dashboard.slotMuteFlagError).toEqual({})
   })
 
   it('refuses the write while offline, dimmed and named, and writes when connected', async () => {
