@@ -182,6 +182,31 @@ def test_an_unknown_field_refusal_names_the_accepted_fields(schema, args, field,
     assert set(accepted) <= set(listed.split(", "))
 
 
+@pytest.mark.parametrize(
+    "args", [{"b": "x"}, {"a": None, "b": "x", "c": None}], ids=["left-out", "null"]
+)
+def test_a_missing_field_refusal_names_the_tool_and_every_missing_field(args) -> None:
+    schema = ToolSchema(
+        tool_name="t",
+        fields=[
+            FieldSpec("a", str, required=True),
+            FieldSpec("b", str),
+            FieldSpec("c", str, required=True),
+        ],
+    )
+    with pytest.raises(ValidationError) as exc:
+        validate_tool_args(args, schema)
+    assert exc.value.field == "a"
+    assert exc.value.message == "required by tool 't'; also missing: c; accepted fields: a, b, c"
+
+
+def test_a_missing_field_in_a_list_item_names_the_item_schema() -> None:
+    with pytest.raises(ValidationError) as exc:
+        validate_tool_args({"tasks": [{"model": "m"}]}, SPAWN_RUN_SCHEMA)
+    assert exc.value.field == "tasks[0].task"
+    assert exc.value.message.startswith("required by tool 'spawn_run.tasks[]'; accepted fields: ")
+
+
 @pytest.mark.parametrize("field", ["include_memory", "include_lessons", "include_project"])
 def test_a_call_level_field_inside_a_task_names_where_it_goes(field) -> None:
     with pytest.raises(ValidationError) as exc:
