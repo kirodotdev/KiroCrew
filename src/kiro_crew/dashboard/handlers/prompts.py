@@ -156,6 +156,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.agent_discovery import session_skill_globs  # noqa: F401
     from kiro_crew.config.loader import KiroCrewConfig  # noqa: F401
     from kiro_crew.config.memory_sections import memory_writes_off_key  # noqa: F401
+    from kiro_crew.constants import WINDOWS_DEVICE_STEMS  # noqa: F401
     from kiro_crew.dashboard.body_numbers import body_int  # noqa: F401
     from kiro_crew.dashboard.chat_folders_paths import _share_as_drive  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import _capability_manager  # noqa: F401

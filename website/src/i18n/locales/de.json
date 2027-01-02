@@ -15652,6 +15652,7 @@
         "invoke_prompts_in_chat": "Im Chat aufrufen: <sop/> oder <get/>. Prompts werden bei Bedarf geladen — sie verbrauchen keinen Kontext, bis sie aufgerufen werden.",
         "name_too_long_hint": "Der Dateiname darf höchstens {{max}} Bytes lang sein, und dieser Name ergibt einen längeren. Kürze den Namen.",
         "invalid_name_hint": "Ein Prompt-Dateiname darf nur Kleinbuchstaben, Ziffern und Bindestriche enthalten, und dieser Name enthält keine davon. Füge mindestens einen Buchstaben von a bis z oder eine Ziffer hinzu.",
+        "reserved_name_hint": "Windows reserviert diesen Namen für ein Gerät, daher kann er kein Prompt-Dateiname sein. Wähle einen anderen Namen.",
         "form_name_placeholder": "mein-prompt-name",
         "form_scope": "Geltungsbereich",
         "loading_content": "Prompt wird geladen…",

@@ -178,6 +178,23 @@ describe('PromptsTab authoring', () => {
     expect(screen.queryByText('invalid prompt name')).not.toBeInTheDocument()
   })
 
+  it('translates a 400 reserved_name instead of the empty-name hint', async () => {
+    mockApi.createPrompt.mockRejectedValue(new StubApiError(
+      400,
+      'reserved prompt name',
+      JSON.stringify({ error: 'reserved prompt name', code: 'reserved_name' }),
+    ))
+    renderTab()
+    fireEvent.click(await screen.findByText('Create New Prompt'))
+    fireEvent.change(screen.getByPlaceholderText('my-prompt-name'), { target: { value: 'con' } })
+    fireEvent.change(screen.getByPlaceholderText(/markdown the agent receives/), { target: { value: 'b' } })
+    fireEvent.click(screen.getByText('Create'))
+
+    await waitFor(() => expect(screen.getByText(/reserves this name/)).toBeInTheDocument())
+    expect(screen.queryByText(/has none of them/)).not.toBeInTheDocument()
+    expect(screen.queryByText('reserved prompt name')).not.toBeInTheDocument()
+  })
+
   it('surfaces a failed create instead of closing the dialog', async () => {
     mockApi.createPrompt.mockRejectedValue(new Error("prompt 'p' already exists"))
     renderTab()

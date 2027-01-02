@@ -14,6 +14,7 @@ client could switch on. This suite pins the contract each branch keeps now:
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -166,6 +167,16 @@ _CASES: list[tuple[str, str, str, dict[str, Any], Any, int, str, str]] = [
         409,
         "'a.md' already exists",
         "steering_exists",
+    ),
+    (
+        "create-opened-a-device",
+        "post",
+        "/api/steering",
+        {"json": {"name": "c.md", "content": "x", "source": "user"}},
+        _patch("_create_file_blocking", ("invalid_name", "")),
+        400,
+        "invalid steering path",
+        "invalid_steering_path",
     ),
     (
         "create-write-failed",
@@ -368,3 +379,94 @@ async def test_withheld_read_answers_the_unknown_key_body(
         )
         withheld = await (await client.get("/api/steering/user/a.md")).json()
     assert withheld == unknown
+
+
+def test_a_create_that_opens_a_device_is_not_reported_as_written(tmp_path, monkeypatch) -> None:
+    device = os.stat(os.devnull)
+    monkeypatch.setattr(steering_mod, "_DIR_FD_SUPPORTED", False)
+    monkeypatch.setattr(steering_mod.os, "fstat", lambda _fd: device)
+    err, _display = steering_mod._create_file_blocking(tmp_path / "a.md", "x")
+    assert err == "invalid_name"
+    assert (tmp_path / "a.md").read_bytes() == b""
+
+
+def test_a_failed_device_probe_closes_the_created_descriptor(tmp_path, monkeypatch) -> None:
+    real_open, real_fstat = os.open, os.fstat
+    target = tmp_path / "a.md"
+    opened: list[tuple[int, os.stat_result]] = []
+
+    def _open(path: Any, *args: Any, **kwargs: Any) -> int:
+        fd = real_open(path, *args, **kwargs)
+        if os.fspath(path) == os.fspath(target):
+            opened.append((fd, real_fstat(fd)))
+        return fd
+
+    def _fstat(_fd: int) -> os.stat_result:
+        raise OSError(5, "probe failed")
+
+    monkeypatch.setattr(steering_mod, "_DIR_FD_SUPPORTED", False)
+    monkeypatch.setattr(steering_mod.os, "open", _open)
+    monkeypatch.setattr(steering_mod.os, "fstat", _fstat)
+    err, _display = steering_mod._create_file_blocking(target, "x")
+    leaked = []
+    for fd, created in opened:
+        try:
+            held = real_fstat(fd)
+        except OSError:
+            continue
+        if os.path.samestat(held, created):
+            leaked.append(fd)
+            os.close(fd)
+    assert err == "writefailed"
+    assert opened
+    assert leaked == []
+    assert target.read_bytes() == b""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "windows", "refused"),
+    [
+        ("COM9", True, True),
+        ("nul .md", True, True),
+        ("con.txt", True, True),
+        ("nul.tar.gz", True, True),
+        ("aux/notes.md", True, True),
+        ("aux /notes.md", True, True),
+        ("Lpt1.md", True, True),
+        pytest.param("con." + "x" * 200, True, True, id="device-past-length-bound"),
+        ("com10", True, False),
+        ("console.md", True, False),
+        ("con-1", True, False),
+        ("con.md", False, False),
+    ],
+)
+async def test_windows_refuses_a_device_named_create_before_touching_the_disk(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, name: str, windows: bool, refused: bool
+) -> None:
+    resolved: list[str] = []
+    audit = MagicMock()
+
+    def _resolve(key: str, *_a: Any) -> None:
+        resolved.append(key)
+        return None
+
+    monkeypatch.setattr(steering_mod, "_IS_WINDOWS", windows)
+    monkeypatch.setattr(steering_mod, "_resolve_blocking", _resolve)
+    monkeypatch.setattr(steering_mod, "_sel", lambda: audit)
+    async with TestClient(TestServer(_app())) as client:
+        resp = await client.post(
+            "/api/steering", json={"name": name, "content": "x", "source": "user"}
+        )
+        assert resp.status == 400
+        body = await resp.json()
+    assert body == {"error": "invalid steering path", "code": "invalid_steering_path"}
+    assert bool(resolved) is not refused
+    assert sorted(p.name for p in (fake_home / ".kiro" / "steering").iterdir()) == ["a.md"]
+    if refused:
+        kwargs = audit.log_api_access.call_args.kwargs
+        assert kwargs["operation"] == "steering.create"
+        assert kwargs["outcome"] == "denied"
+        assert kwargs["resources"] == f"user/{steering_mod._safe_rel_name(name)}"
+    else:
+        audit.log_api_access.assert_not_called()

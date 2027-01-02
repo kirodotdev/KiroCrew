@@ -25,7 +25,7 @@ from sandbox_absent_ceiling_seal_helpers import (  # noqa: F401 -- fixtures are 
     crew_home_fixture,
 )
 
-from kiro_crew import sandbox, sandbox_plan
+from kiro_crew import platform_compat, sandbox, sandbox_plan
 from kiro_crew.apps import credential_masks
 from kiro_crew.apps.manifest import AppManifest
 
@@ -157,6 +157,14 @@ class TestManifest:
         manifest = self._manifest(credentialMasks=["../other/data/secrets.json"])
         assert any("credentialMasks[0]" in error for error in manifest.validate())
         assert manifest.credentialMasks == []
+
+    def test_windows_accepts_a_device_name_in_either_declaration(self, monkeypatch):
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        masks = ["nul", "con.json", "aux .json", "tokens/COM1.txt", "lpt9/"]
+        manifest = self._manifest(credentialMasks=masks, agentReadOnlyDirs=["con", "Com2"])
+        assert manifest.validate() == []
+        assert manifest.credentialMasks == masks
+        assert manifest.agentReadOnlyDirs == ["con", "Com2"]
 
     def test_the_signature_covers_a_declaration_and_no_other_manifest_changes(self):
         bare = self._manifest()

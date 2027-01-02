@@ -17640,6 +17640,7 @@
         "form_name_preview": "Küçük harfler, rakamlar ve kısa çizgiler. {{filename}} olarak kaydedilir.",
         "form_scope": "Kapsam",
         "invalid_name_hint": "İstem dosya adında yalnızca küçük harfler, rakamlar ve kısa çizgiler kullanılabilir; bu adda bunların hiçbiri yok. a ile z arasında en az bir harf veya bir rakam ekleyin.",
+        "reserved_name_hint": "Windows bu adı bir aygıt için ayırır, bu yüzden bu ad istem dosya adı olarak kullanılamaz. Başka bir ad seçin.",
         "invoke_prompts_in_chat": "Sohbette çağırın: <sop/> veya <get/>. İstemler gerektiğinde yüklenir; çağrılana kadar bağlam tüketmez.",
         "loading_content": "İstem yükleniyor…",
         "loading_prompts": "İstemler yükleniyor…",

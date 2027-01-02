@@ -16050,6 +16050,7 @@
         "invoke_prompts_in_chat": "Invoque dans la conversation : <sop/> ou <get/>. Les prompts sont chargés à la demande — ils ne consomment pas de contexte avant d’être invoqués.",
         "name_too_long_hint": "Le nom de fichier ne peut pas dépasser {{max}} octets et ce nom en produit un plus long. Raccourcis le nom.",
         "invalid_name_hint": "Le nom de fichier d’un prompt ne peut contenir que des minuscules, des chiffres et des tirets, et ce nom n’en a aucun. Ajoute au moins une lettre de a à z, ou un chiffre.",
+        "reserved_name_hint": "Windows réserve ce nom à un périphérique, il ne peut donc pas servir de nom de fichier pour un prompt. Choisis un autre nom.",
         "form_name_placeholder": "mon-nom-de-prompt",
         "form_scope": "Portée",
         "loading_content": "Chargement du prompt…",

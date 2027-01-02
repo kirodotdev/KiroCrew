@@ -15254,6 +15254,7 @@
         "invoke_prompts_in_chat": "在聊天中调用：<sop/> 或 <get/>。提示词按需加载 — 调用前不占用上下文。",
         "name_too_long_hint": "文件名最多 {{max}} 字节，而这个名称会超出。请把名称改短一些。",
         "invalid_name_hint": "提示词文件名仅限小写字母、数字和连字符，而这个名称里没有任何一个。请至少加入一个 a 到 z 的字母或一个数字。",
+        "reserved_name_hint": "Windows 将这个名称保留给设备，因此不能用作提示词文件名。请换一个名称。",
         "form_name_placeholder": "my-prompt-name",
         "form_scope": "作用范围",
         "loading_content": "正在加载提示词…",

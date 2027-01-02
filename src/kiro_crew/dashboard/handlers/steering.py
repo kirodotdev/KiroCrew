@@ -52,6 +52,7 @@ from kiro_crew.atomic_write import (
     open_access_control_source,
     pinned_parent_replace_supported,
 )
+from kiro_crew.constants import WINDOWS_DEVICE_STEMS
 from kiro_crew.context import steering_target_admissible, steering_target_refusal
 from kiro_crew.dashboard.chat_folders_paths import _share_as_drive
 from kiro_crew.dashboard.handlers.prompts_authoring import _utf8_or_none
@@ -1020,6 +1021,8 @@ def _create_file_blocking(target: Path, content: str) -> tuple[str | None, str]:
             # Windows newline translation on every save would accumulate carriage
             # returns (CRLF -> CR CR LF -> ...). Write exactly what was sent.
             with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+                if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                    return "invalid_name", display
                 f.write(content)
         except FileExistsError:
             return "exists", display
@@ -1485,6 +1488,20 @@ async def api_steering_create(request: web.Request) -> web.Response:
     rel = _safe_rel_name(str(body.get("name", "")))
     if not rel:
         return web.json_response({"error": "name is required", "code": "name_required"}, status=400)
+    if _IS_WINDOWS and any(
+        seg.split(".", 1)[0].rstrip(" ").casefold() in WINDOWS_DEVICE_STEMS
+        for seg in rel.split(_STEERING_NAME_SEP)
+    ):
+        _sel().log_api_access(
+            caller=request.get("user", "dashboard"),
+            operation="steering.create",
+            outcome="denied",
+            source="dashboard",
+            resources=f"{source}/{rel}",
+        )
+        return web.json_response(
+            {"error": "invalid steering path", "code": "invalid_steering_path"}, status=400
+        )
     if len(rel.encode("utf-8")) > MAX_STEERING_NAME_BYTES:
         # Bound the name before the write: the host would otherwise refuse a
         # long name, and a coded 400 lets the dashboard tell the user to shorten
@@ -1518,6 +1535,17 @@ async def api_steering_create(request: web.Request) -> web.Response:
     if err == "exists":
         return web.json_response(
             {"error": f"'{rel}' already exists", "code": "steering_exists"}, status=409
+        )
+    if err == "invalid_name":
+        _sel().log_api_access(
+            caller=request.get("user", "dashboard"),
+            operation="steering.create",
+            outcome="denied",
+            source="dashboard",
+            resources=key,
+        )
+        return web.json_response(
+            {"error": "invalid steering path", "code": "invalid_steering_path"}, status=400
         )
     if err == "pathtoolong":
         # The name passed its own bound, but joined onto this project's folder the
