@@ -29,6 +29,8 @@ Environment (all set by the channel host):
   On real Slack it must be ``slack``: an entry named otherwise would be asked of
   another member's policy, outside an administrator's Slack deny and posture.
 * ``CHANNEL_ACTION_KEYS`` / ``CHANNEL_EVENT_KEYS``: JSON ``{key: bot}``.
+* ``CHANNEL_UI_KEYS``: JSON ``{key: label}``, the host's keys for the tool only
+  Kiro Crew itself calls (``private_line``); unset, there is none.
 * ``CHANNEL_ALLOW_SENDERS``: JSON ``{bot: [slack user id, ...]}``; deny by default.
 * ``CHANNEL_CONVERSATIONS``: shared servers only, JSON ``{bot: [conversation id, ...]}``;
   an empty list takes conversations no bot lists. Unset leaves admission sender-only.
@@ -73,6 +75,7 @@ from slack_sdk.http_retry.builtin_handlers import (
 )
 from slack_sdk.web import WebClient
 
+from kiro_crew.channel_host.private_line import without_lines
 from kirocrew_channel_kit import files as kit_files
 from kirocrew_channel_kit.events import ChannelEvents
 from kirocrew_channel_kit.guard import AUDIENCE_HARNESS, Guard, Keys, Posting, request_headers
@@ -90,6 +93,7 @@ from kirocrew_channel_kit.harness import (
 )
 from kirocrew_channel_kit.inbox import Inbox, _hears
 from kirocrew_channel_kit.posture import PostureGate
+from kirocrew_channel_slack import private_line
 from kirocrew_channel_slack import files as slack_files
 from kirocrew_channel_slack import markdown as slack_md
 from kirocrew_channel_slack.events import InboxSource
@@ -379,7 +383,11 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
     # (slack/scope_probe.py): auth.test's x-oauth-scopes header.
     headers = {str(k).lower(): str(v) for k, v in (auth.headers or {}).items()}
     scopes = frozenset(s.strip() for s in headers.get("x-oauth-scopes", "").split(",") if s.strip())
-    keys = Keys(json_env(env, "CHANNEL_ACTION_KEYS"), json_env(env, "CHANNEL_EVENT_KEYS"))
+    keys = Keys(
+        json_env(env, "CHANNEL_ACTION_KEYS"),
+        json_env(env, "CHANNEL_EVENT_KEYS"),
+        json_env(env, "CHANNEL_UI_KEYS"),
+    )
     posting = Posting(
         redactor(real, "Slack"),
         # Every conversation a bot names on real Slack is asked of the posture's
@@ -638,6 +646,10 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
     ) -> dict[str, Any]:
         bot = bot_of(ctx)
         _check(bot, "edit", conversation, message_id)
+        await private_line.check_edit(api.web_call, conversation, message_id)
+        if not await posting.may_write(bot, conversation):
+            # Kiro Crew revoked posting while Slack was asked about the message.
+            raise ToolError(_REVOKED)
         try:
             body = slack_md.update_body(text, format)
         except ValueError as exc:
@@ -665,7 +677,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         r = await api.web_call(
             "conversations.history", channel=conversation, limit=max(1, min(limit, 200))
         )
-        return {"messages": r.get("messages", [])}
+        return {"messages": without_lines(r.get("messages", []))}
 
     @mcp.tool(description="Read the messages of one Slack thread, oldest first.")
     async def read_thread(
@@ -678,7 +690,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
             ts=thread_id,
             limit=max(1, min(limit, 200)),
         )
-        return {"messages": r.get("messages", [])}
+        return {"messages": without_lines(r.get("messages", []))}
 
     def folder_of(bot: str) -> Path:
         folder = file_dirs.get(bot)
@@ -773,7 +785,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         bot_of(ctx)
         r = await api.web_call("search.messages", query=query, count=max(1, min(limit, 100)))
         matches = (r.get("messages") or {}).get("matches", [])
-        return {"messages": matches}
+        return {"messages": without_lines(matches)}
 
     async def set_session_status(
         ctx: Context, conversation: str, thread_id: str, status: str, title: str = ""
@@ -808,6 +820,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         mcp.tool(description="Search Slack messages the workspace lets this bot search.")(search)
 
     add_set_posting(mcp, keys, posting)
+    private_line.register(mcp, keys, api.web_call)
 
     if relay:
         # The relay carries no file: no tool that would always fail.

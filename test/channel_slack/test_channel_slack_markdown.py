@@ -325,6 +325,25 @@ def test_a_refused_block_is_not_retried_once_posting_is_revoked(
     assert _posted(fake) == []
 
 
+def test_an_edit_is_not_sent_once_posting_is_revoked_during_its_lookup(
+    slack, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In a direct message the server asks Slack about the message before the edit."""
+    fake, mcp = slack
+    own = _call(mcp, "send_message", conversation="D1", text="one")["message_id"]
+    real_api = fake.api
+
+    def revoke_on_lookup(method: str, a: dict[str, Any]) -> dict[str, Any]:
+        if method == "conversations.replies":
+            _set_posting(mcp, False)
+        return real_api(method, a)
+
+    monkeypatch.setattr(fake, "api", revoke_on_lookup)
+    with pytest.raises(Exception, match="does not let this bot use this channel now"):
+        _call(mcp, "update_message", conversation="D1", message_id=own, text="two")
+    assert [m["text"] for m in _posted(fake)] == ["one"]
+
+
 def test_a_cut_fence_goes_out_exactly_as_cut_with_no_prose_rewrite(slack) -> None:
     fake, mcp = slack
     fence = '```json\n{"k": "' + "v" * 13000 + '"}\n**kw** ~~x~~ [a](https://a.example)\n```\n'

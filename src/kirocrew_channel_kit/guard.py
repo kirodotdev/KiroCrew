@@ -1,11 +1,13 @@
 """Who is calling, what they may list, and what they may pass.
 
-Three kinds of caller, told apart by the bearer key on each HTTP request:
+The kinds of caller, told apart by the bearer key on each HTTP request:
 
 * a bot's action key: the model tools only (send, read, react, search);
 * a bot's events key: Kiro Crew's own tools and the Events extension
   (``events/*``, :mod:`kirocrew_channel_kit.events`), held by Kiro Crew's events
   shim, never by the model;
+* a UI key (``CHANNEL_UI_KEYS``): the tools marked for Kiro Crew itself only, held by
+  the channel host, never by a bot;
 * anything else: nothing.
 
 :class:`Guard` is SDK middleware, so it runs before the SDK looks a tool up. It
@@ -30,17 +32,25 @@ from kirocrew_channel_kit.events import gate as events_gate
 AUDIENCE = "io.kirocrew/audience"
 AUDIENCE_MODEL = "model"
 AUDIENCE_HARNESS = "harness"
+AUDIENCE_UI = "ui"
 
 
 class Keys:
-    """Bearer key -> (bot, audience)."""
+    """Bearer key -> (bot, audience). For a UI key, *bot* is a label only."""
 
-    def __init__(self, action: Mapping[str, str], events: Mapping[str, str]):
+    def __init__(
+        self,
+        action: Mapping[str, str],
+        events: Mapping[str, str],
+        ui: Mapping[str, str] | None = None,
+    ):
         self._by_key: dict[str, tuple[str, str]] = {}
         for key, bot in action.items():
             self._by_key[key] = (bot, AUDIENCE_MODEL)
         for key, bot in events.items():
             self._by_key[key] = (bot, AUDIENCE_HARNESS)
+        for key, label in (ui or {}).items():
+            self._by_key[key] = (label, AUDIENCE_UI)
 
     def lookup(self, headers: Mapping[str, str] | None) -> tuple[str, str] | None:
         raw = ""
