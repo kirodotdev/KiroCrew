@@ -1665,9 +1665,9 @@ async def _run_chat(
                     _clear_is_ours = await _on_clear_status(turn, event)
                     if _clear_is_ours:
                         from kiro_crew.dashboard import (
-                          failed_job_turns,
-                          stop_report_hold,
-                         terminal_run_output,
+                            failed_job_turns,
+                            stop_report_hold,
+                            terminal_run_output,
                         )
 
                         # The sub-agent reports a Stop held go with the cleared conversation,

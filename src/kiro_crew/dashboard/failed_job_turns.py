@@ -45,9 +45,7 @@ def _waiting(state: Any) -> dict[str, Any]:
 
 def _discards(state: Any) -> dict[str, int]:
     """How many times each chat's waiting hidden turn has been dropped, by slot key."""
-    discards: dict[str, int] = dash_bt._registry(state).setdefault(
-        "failed_job_turn_discards", {}
-    )
+    discards: dict[str, int] = dash_bt._registry(state).setdefault("failed_job_turn_discards", {})
     return discards
 
 
