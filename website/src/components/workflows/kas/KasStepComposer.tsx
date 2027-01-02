@@ -24,6 +24,7 @@ import { Bot, MessageSquareReply } from 'lucide-react'
 
 import ChatInput from '../../ChatInput'
 import ErrorNotice from '../../ErrorNotice'
+import { STEP_REPLY_BOX } from '../../otherConversationBox'
 import { Composer, type ComposerHandle, type ComposerVoiceOptions } from '../../../chat-core/composer/Composer'
 import { effortLabel } from '../../../lib/effort'
 import { useConnected } from '../../../hooks/useConnected'
@@ -213,7 +214,7 @@ export function KasStepComposer({
       className="shrink-0 -mx-3 pt-1"
       data-testid="kas-step-reply"
       data-can-reply={canReply ? 'true' : 'false'}
-      {...{ [PANEL_BOTTOM_BAR]: '' }}
+      {...{ [PANEL_BOTTOM_BAR]: '', [STEP_REPLY_BOX]: '' }}
     >
       {canReply ? (
         <p className="m-0 px-4 pb-1.5 flex items-start gap-1.5 text-[12px] text-text" data-testid="kas-step-reply-target">

@@ -1559,7 +1559,8 @@ leads to shows no run then.
   row (`KasWorkflowLaunchRow.tsx`), after Sketch and the collapse, on a phone and a
   touch screen too, while the chat's `selection-capabilities` read carries
   `workflow_launch` ("Use workflows, per chat", above), and nothing in its place
-  otherwise; a step's composer has no + menu. The row shows the title and the
+  otherwise; a step's composer has no + menu, and the Side Chat's + menu has no such
+  row, since a pick there would change the chat beside it. The row shows the title and the
   chat's value under it; a click unfolds the offered values in place as a radio
   group, each with its label and subtitle, the current one checked. A pick of
   another value posts it through this chat (`useKasWorkflowLaunch`) and is what new
@@ -1657,6 +1658,13 @@ leads to shows no run then.
   only from a parked step, and the run has one Stop), the automation, Crew Mode,
   environment, app session controls and memory chips, follow-ups, and the context
   meter (the gateway keeps no context reading for a step session).
+- The step's box is not the chat's: its wrapper carries `STEP_REPLY_BOX`
+  (`components/otherConversationBox.ts`), as the Side Chat's carries
+  `data-side-chat-input`. Everything that puts the caret back into the chat's box
+  (`queryComposer`: a model pick, a quote, the focus chord, the jump pill) skips both,
+  an error row that opens the chat's model picker opens it on the chat's own chip
+  (`composerChip` in `turnRecovery.ts`), and the reject chord pressed in either box
+  answers nothing of the chat.
 - A reply being written belongs to its step instance (`kasStepDrafts.ts`, keyed by
   run and runtime path, in memory for the life of the page). The text, a send on
   its way and a refusal stay with that instance while the person looks at another

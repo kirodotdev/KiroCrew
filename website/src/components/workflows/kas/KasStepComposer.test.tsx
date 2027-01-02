@@ -3,6 +3,7 @@ import { forwardRef, isValidElement, useImperativeHandle, type ReactElement } fr
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 
 import { api } from '../../../api/client'
+import { queryComposer } from '../../../pages/chat/composerFocus'
 import { createConnectedTestStore, renderWithProviders } from '../../../test/helpers'
 import { sseDisconnected } from '../../../store/dashboardSlice'
 
@@ -92,6 +93,12 @@ describe('KasStepComposer', () => {
     expect(seen.slot?.startsWith('kas-step:')).toBe(true)
     expect(got.autoFocusKey).toBe(seen.slot)
     expect(typeof got.connected).toBe('boolean')
+  })
+
+  it("is never taken for the chat's own box", () => {
+    renderComposer()
+    expect(screen.getByTestId('chat-input-stub')).toHaveAttribute('data-composer-input')
+    expect(queryComposer()).toBeNull()
   })
 
   it("names the step, not its agent, in the box's placeholder", () => {

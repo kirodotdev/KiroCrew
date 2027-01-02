@@ -23,6 +23,7 @@ import { join } from 'node:path'
 import { describe, it, expect, afterEach } from 'vitest'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { JumpToBottomButton } from '../app-sdk/ChatScrollChrome'
+import { STEP_REPLY_BOX } from '../components/otherConversationBox'
 import ElicitationCard, { type ElicitationField } from '../pages/chat/ElicitationCard'
 import type { ChatMessage } from '../types'
 
@@ -90,12 +91,12 @@ describe('jump-to-latest pill hands focus off when it leaves', () => {
     expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'Message' }))
   })
 
-  it('never lands in the side chat when the main composer is collapsed', () => {
+  it.each([['the side chat', 'data-side-chat-input'], ["a workflow step's reply box", STEP_REPLY_BOX]])('never lands in %s when the main composer is collapsed', (_, mark) => {
     render(
       <div>
-        {/* The main page: no pane edge, so only the side-chat skip holds. */}
+        {/* The main page: no pane edge, so only the skip of other conversations holds. */}
         <div className="relative"><SideFreeDock /></div>
-        <div data-side-chat-input="">
+        <div {...{ [mark]: '' }}>
           <textarea aria-label="Side message" data-composer-input="" />
         </div>
       </div>,

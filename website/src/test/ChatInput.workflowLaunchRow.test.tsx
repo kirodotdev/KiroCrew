@@ -34,11 +34,11 @@ beforeEach(() => {
   mockApi.chatSlotWorkflowLaunch.mockReset()
 })
 
-function Host({ collapsible = false }: { collapsible?: boolean }) {
+function Host({ collapsible = false, typedCommandMenus }: { collapsible?: boolean; typedCommandMenus?: boolean }) {
   const [val, setVal] = useState('')
   return (
     <SlotProvider slotId="chat-1">
-      <ChatInput value={val} onChange={setVal} onSend={vi.fn()} onUploadFiles={vi.fn()} collapsible={collapsible} />
+      <ChatInput value={val} onChange={setVal} onSend={vi.fn()} onUploadFiles={vi.fn()} collapsible={collapsible} typedCommandMenus={typedCommandMenus} />
     </SlotProvider>
   )
 }
@@ -78,6 +78,16 @@ describe('ChatInput "+" menu, Use workflows row', () => {
     // Then: the pick is sent for this chat and the row shows it
     await waitFor(() => expect(mockApi.chatSlotWorkflowLaunch).toHaveBeenCalledWith('chat-1', 'delegate-all'))
     expect(await screen.findByRole('button', { name: /Use workflows/ })).toHaveTextContent('As much as possible')
+  })
+
+  it("holds no row in the Side Chat's box, where a pick would change the chat beside it", async () => {
+    // The Side Chat's box sits under its parent chat's slot, with the typed command menus off.
+    mockApi.chatSlotSelectionCapabilities.mockResolvedValue({ known: true, workflow_launch: { value: 'when-asked', options: [{ value: 'when-asked', name: 'When asked' }] } })
+    renderWithProviders(<Host typedCommandMenus={false} />)
+    fireEvent.click(screen.getByLabelText('Add files & options'))
+    await screen.findByText('Upload file')
+    expect(mockApi.chatSlotSelectionCapabilities).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('kas-workflow-launch-row')).not.toBeInTheDocument()
   })
 
   it('holds no row for a chat that offers no option', async () => {

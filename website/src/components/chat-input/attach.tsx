@@ -202,7 +202,8 @@ export function AttachMenu({ plus, onUploadFiles, uploading = false, openPicker,
   /** The prompt-stash rows the "+" menu hosts (null when the stash is off). */
   stashMenuRows?: ReactNode
   /** The chat whose Use workflows row the "+" menu hosts, or null for a host with
-   *  no chat of this gateway, e.g. one whose chat runs on a connected gateway. */
+   *  no chat of this gateway, e.g. one whose chat runs on a connected gateway, and for
+   *  a box that writes to another conversation (the Side Chat's). */
   workflowLaunchSlot?: string | null
 }) {
   const paneOnline = usePaneOnline()

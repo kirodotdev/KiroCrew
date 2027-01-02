@@ -581,7 +581,8 @@ export interface ChatInputProps {
    * rows in the plus menu. Defaults on. A host whose sends bypass command
    * handling (the side panel's isolated Q&A turns treat text literally)
    * turns this off so the menus cannot offer commands that would be sent as
-   * plain text.
+   * plain text. The plus menu's Use workflows row goes with them: it sets how
+   * the chat's own model starts workflows, which no such turn reads.
    */
   typedCommandMenus?: boolean
   /** Slash commands this host refuses, left out of the '/' menu so it never

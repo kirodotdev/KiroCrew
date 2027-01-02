@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { render, fireEvent, screen } from '@testing-library/react'
+import { render, fireEvent, screen, waitFor } from '@testing-library/react'
 import '../i18n/all'
 
 import MarkdownRenderer from '../components/MarkdownRenderer'
@@ -30,14 +30,15 @@ describe('workflow run chip', () => {
     expect(chip).toHaveAttribute('data-chip-action', 'navigate')
   })
 
-  it('copies the id on Ctrl/Cmd+click instead of opening the run', () => {
+  it('copies the id on Ctrl/Cmd+click instead of opening the run', async () => {
     // Given: the same chip, and a clipboard that takes the write
     const writeText = vi.fn(async () => {})
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
     const onRunOpen = renderWith(`Running as \`${RUN}\`.`)
     // When: the person Ctrl+clicks it
     fireEvent.click(screen.getByRole('button', { name: /Open build-and-verify-run-12/ }), { ctrlKey: true })
-    // Then: nothing opens
+    // Then: the id is copied and nothing opens
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(RUN))
     expect(onRunOpen).not.toHaveBeenCalled()
   })
 
