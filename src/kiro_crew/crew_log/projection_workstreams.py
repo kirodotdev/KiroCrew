@@ -116,6 +116,9 @@ WORKSTREAMS_EVENT_BUDGET: Final[int] = 400
 #: whole text has the conductor's own board for it.
 WORKSTREAMS_DECISION_LIMIT: Final[int] = 400
 
+#: Wake refs kept, the ones that had work last. A ref with an open item is kept past it.
+WORKSTREAMS_WAKE_LIMIT: Final[int] = 200
+
 # The entry types this fold reads are :data:`WORKSTREAMS_TYPES`, declared beside the
 # ``usage`` fold's billing table because they are spelled FROM it.
 
@@ -191,6 +194,18 @@ def _workstreams_start() -> dict[str, Any]:
         # rather than a cost it assigns to a task that did not incur it.
         "spend_unattributed": 0.0,
         "spend_unattributed_reported": 0,
+        # What the workers of each of the owner's wakes used, by ref, the one that had work
+        # last at the end: ``credits`` over ``reported`` closers, ``unreported`` closers
+        # without a figure, and the ``open`` items of this slot's own board. Apart from
+        # ``boards``, so a task let go takes nothing from it. Never rendered: a page any
+        # dashboard caller reads is minted from the render, and this is the owner's.
+        "wakes": {},
+        "wakes_omitted": 0,
+        # The charges of no row: work for no wake, and what a dropped ref had.
+        "no_wake_credits": 0.0,
+        "no_wake_reported": 0,
+        # The generation of this slot's own board the ``open`` items are of.
+        "wake_board": "",
         # THE NEWEST ENTRY THIS FOLD APPLIED, which is how the page tells "nothing is
         # happening" from "nothing is reaching me". A gateway that died mid-run leaves
         # every number on the page intact and correct as of a time the page cannot
@@ -491,9 +506,67 @@ def _workstreams_let_go_task(state: dict[str, Any], board: dict[str, Any]) -> bo
     return True
 
 
+def _workstreams_wake_row(state: dict[str, Any], ref: str) -> dict[str, Any]:
+    """*ref*'s row, moved last, as a copy the step may edit: :func:`_workstreams_copy`
+    copies the map alone. Lets the oldest ref with no open item go past the limit."""
+    wakes = state["wakes"]
+    row = wakes.pop(ref, None) or {"credits": 0.0, "reported": 0, "unreported": 0, "open": []}
+    row = wakes[ref] = {**row, "open": list(row["open"])}
+    if len(wakes) > WORKSTREAMS_WAKE_LIMIT:
+        old = next((key for key, held in wakes.items() if not held["open"] and key != ref), None)
+        if old is not None:
+            gone = wakes.pop(old)
+            state["wakes_omitted"] += 1
+            state["no_wake_credits"] += gone["credits"]
+            state["no_wake_reported"] += gone["reported"]
+    return row
+
+
+def _workstreams_wake_item(state: dict[str, Any], data: Mapping[str, Any]) -> None:
+    """Keep each wake's open items in step with one work record."""
+    own = data.get("slot") == state["slot"]
+    generation = _as_str(data.get("generation"))
+    if own and generation and generation != state["wake_board"]:
+        # Another board under this slot: nothing closes the items of the one before it.
+        state["wake_board"] = generation
+        for ref, row in state["wakes"].items():
+            if row["open"]:
+                state["wakes"][ref] = {**row, "open": []}
+    ref, item_id = _as_str(data.get("wake_ref")), _as_id(data.get("item_id"))
+    action = data.get("action")
+    opens = action == "create" or data.get("baseline") is True
+    if own and item_id and action == "close" and not ref:
+        # An older gateway that wrote the item in between took the ref off it.
+        ref = next((key for key, row in state["wakes"].items() if item_id in row["open"]), "")
+    # A close brings no row back: only a new item does, for a ref that was let go.
+    if not ref or not item_id or not (opens or (action == "close" and ref in state["wakes"])):
+        return
+    row = _workstreams_wake_row(state, ref)
+    if item_id in row["open"]:
+        row["open"].remove(item_id)
+    if own and action != "close" and data.get("state") in (None, "open"):
+        row["open"].append(item_id)
+
+
+def _workstreams_wake_charge(state: dict[str, Any], ref: str, billed: "float | None") -> None:
+    """Add one worker closer to its wake, or to the charges of no wake."""
+    if ref not in state["wakes"]:
+        if billed is not None and math.isfinite(state["no_wake_credits"] + billed):
+            state["no_wake_credits"] += billed
+            state["no_wake_reported"] += 1
+        return
+    row = _workstreams_wake_row(state, ref)
+    if billed is None:
+        row["unreported"] += 1
+    elif math.isfinite(row["credits"] + billed):
+        row["credits"] += billed
+        row["reported"] += 1
+
+
 def _workstreams_work(state: dict[str, Any], entry: Entry) -> None:
     """Apply one work record to the board it names."""
     data = entry.data
+    _workstreams_wake_item(state, data)
     board = _workstreams_board_of(state, entry)
     if board is None:
         return
@@ -670,6 +743,7 @@ def _workstreams_charged(state: dict[str, Any], entry: Entry) -> None:
         seen.pop(next(iter(seen)))
     billed = _credit_charge(data.get("credits"))
     measured = _as_int(data.get("duration_ms"))
+    _workstreams_wake_charge(state, _as_str(data.get("wake_ref")), billed)
     if billed is None and not measured:
         return
     _workstreams_bill(state, by, billed, measured, entry.time)
@@ -772,6 +846,8 @@ def _workstreams_copy(state: dict[str, Any]) -> dict[str, Any]:
         # after it is appended -- an event is a line of record, written once.
         "events": list(state["events"]),
         "charged": dict(state["charged"]),
+        # A row is replaced, never edited (:func:`_workstreams_wake_row`).
+        "wakes": dict(state["wakes"]),
         "spend": {
             slot: {
                 **row,
@@ -1123,6 +1199,7 @@ def _workstreams_rows(state: Mapping[str, Any]) -> int:
         + _rows_in(state.get("order"))
         + _rows_in(state.get("events"))
         + _rows_in(state.get("charged"))
+        + _rows_in(state.get("wakes"))
     )
     if isinstance(boards, dict):
         for board in boards.values():

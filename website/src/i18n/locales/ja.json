@@ -20424,6 +20424,7 @@
       "roster_load_failed": "Bot を読み込めませんでした。",
       "roster_load_failed_ask": "{{productName}} に聞く（チャットが開きます）",
       "roster_load_retry": "もう一度試す",
+      "roster_refresh_failed": "Bot を更新できませんでした。これは最後に読み込んだ一覧です。",
       "search_members": "Bot を検索…",
       "add_member": "新しい Bot",
       "import_from_file": "ファイルからインポート",

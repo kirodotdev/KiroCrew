@@ -913,7 +913,9 @@ def _note_owner_wake_end(
 ) -> None:
     """Tell the owner's wake that ran as this turn, if one did, how it ended."""
     try:
-        from kiro_crew.dashboard import crew_api_owner_bot_wake
+        from kiro_crew.dashboard import crew_api_owner_bot_wake, wake_lineage
+
+        wake_lineage.note_turn_end(state, slot, actor=turn_exit.actor, turn_id=turn_exit.turn_id)
 
         crew_api_owner_bot_wake.note_turn_end(
             state,

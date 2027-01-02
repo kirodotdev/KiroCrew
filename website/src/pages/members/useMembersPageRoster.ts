@@ -13,9 +13,9 @@
  */
 import { useCallback, useMemo } from 'react'
 import { api, type MemberRosterRow } from '../../api/client'
-import { membersRosterQuery } from '../../api/membersQuery'
+import { membersRosterQuery, rosterIsLast } from '../../api/membersQuery'
 import { AUTONUDGE_LOOPS_QUERY_KEY } from '../../components/autoNudgeLoop'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { shallowEqual } from 'react-redux'
 import { useAppSelector } from '../../store'
 import { selectAutomationForSlot } from '../../store/chatSlice'
@@ -51,6 +51,7 @@ export function useMembersPageRoster() {
   // states, kept apart the way every block on this page keeps them: not yet
   // answered, answered, failed with no answer to fall back on — a refetch
   // error after a good read keeps showing the last roster.
+  const queryClient = useQueryClient()
   const rosterQuery = useQuery(membersRosterQuery)
   const rows = rosterQuery.data ?? EMPTY_ROSTER
   // The raw roster's keys and shown names (not the filtered/projected list):
@@ -66,6 +67,9 @@ export function useMembersPageRoster() {
   const readFailed = queryReadFailed(rosterQuery)
   const loaded = rosterQuery.data !== undefined || readFailed
   const loadError = rosterQuery.data === undefined && readFailed
+  // The rows are the gateway's last ones and the read that was to replace them failed: they
+  // stay, and so does the open chat, with the failure said above them.
+  const rowsUnconfirmed = rosterQuery.data !== undefined && readFailed && rosterIsLast(queryClient)
   // ONE source of truth for the roster fields the page derives from (starred
   // count, the Starred filter, search, sort, source chips): the react-query
   // rows merged with each member's pushed `roster` projection, projection
@@ -156,7 +160,7 @@ export function useMembersPageRoster() {
   )
 
   return {
-    rosterQuery, rows, existingNames, loaded, loadError, collidingSlugs, projectionSlug, members,
+    rosterQuery, rows, existingNames, loaded, loadError, rowsUnconfirmed, collidingSlugs, projectionSlug, members,
   }
 }
 
