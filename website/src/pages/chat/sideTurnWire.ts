@@ -18,7 +18,9 @@
  *                                 `demoted`, `still_queued`) through untouched.
  * - `ApiError` from either call -> resolved `{ ok: false }` whose body carries
  *                                 the error's friendly message, i.e. `refused`
- *                                 with the reason the panel already displayed.
+ *                                 with the reason the panel already displayed,
+ *                                 and its `code`, by which `sendTurn` asks again
+ *                                 for a chat that is still loading.
  *                                 `j()` has run, so auth handling and error
  *                                 recording happened exactly as before.
  * - `/side/turn` 2xx, body unreadable
@@ -62,13 +64,12 @@
  * view.
  */
 import { api } from '../../api/client'
-import { ApiError, AcceptedBodyUnreadable } from '../../api/apiError'
-import { indeterminate, settleUnderSignal, type SendWire } from '../../chat-core/transport/sendTurn'
+import { ApiError, AcceptedBodyUnreadable, apiErrorCode } from '../../api/apiError'
+import { indeterminate, settleUnderSignal, sideConversationWire, type SendWire } from '../../chat-core/transport/sendTurn'
 import type { SendResponseLike } from '../../utils/sendDelivery'
 
 function refusal(err: ApiError): SendResponseLike {
-  const error = err.message
-  return { ok: false, json: () => Promise.resolve({ error }) }
+  return { ok: false, json: () => Promise.resolve({ error: err.message, code: apiErrorCode(err) }) }
 }
 
 /** The deadline fired before `/side/turn` was ever sent (a stalled
@@ -82,7 +83,9 @@ const preTurnTimeout = () => new Error()
 /** `steer` injects into the running turn instead of queueing. It rides the
  *  wire, not the transport contract: only this endpoint family understands it. */
 export function sideTurnWire(slot: string, steer?: boolean): SendWire {
-  return (payload, signal) => {
+  // A side question, not a message in the slot's own chat (`sendTurn` keeps
+  // that chat's roster stamp and steer note for sends into it).
+  return sideConversationWire((payload, signal) => {
     let turnStarted = false
     return settleUnderSignal<SendResponseLike>(
       signal,
@@ -128,5 +131,5 @@ export function sideTurnWire(slot: string, steer?: boolean): SendWire {
       // (`response-late`).
       () => (turnStarted ? indeterminate() : preTurnTimeout()),
     )
-  }
+  })
 }

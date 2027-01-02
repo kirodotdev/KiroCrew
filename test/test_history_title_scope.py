@@ -25,9 +25,13 @@ from kiro_crew.history import ConversationLog
 from kiro_crew.history_search import SessionCatalogProjection
 from kiro_crew.history_search_query import TitleScope, split_title_scope
 
+#: Hand-set stamps count from this moment in 2023. A volume that stores no date before
+#: 1980 keeps every earlier stamp as that first date, so stamps set in 1970 all tie there.
+_EPOCH = 1_700_000_000
+
 
 def _session(base: Path, key: str, title: str, content: str, mtime: int) -> None:
-    """One transcript titled *title* holding one user message, modified at *mtime*."""
+    """One transcript titled *title* holding one user message, modified *mtime* s after ``_EPOCH``."""
     path = base / f"{key}.jsonl"
     path.write_text(
         json.dumps({"_type": "metadata", "title": title})
@@ -36,7 +40,7 @@ def _session(base: Path, key: str, title: str, content: str, mtime: int) -> None
         + "\n",
         encoding="utf-8",
     )
-    os.utime(path, (mtime, mtime))
+    os.utime(path, (_EPOCH + mtime, _EPOCH + mtime))
 
 
 def _keys(rows: list[dict]) -> list[str]:
@@ -136,7 +140,7 @@ class TestTitleOnlySearch:
 
     def test_respects_limit(self, tmp_path: Path) -> None:
         for i in range(4):
-            _session(tmp_path, f"s{i}", f"parity {i}", "x", 1000 + i)
+            _session(tmp_path, f"s{i}", f"parity {i}", "x", 1000 + 2 * i)
         rows = ConversationLog(base_dir=tmp_path).search_sessions("title:parity", limit=2)
         assert _keys(rows) == ["s3", "s2"]
 

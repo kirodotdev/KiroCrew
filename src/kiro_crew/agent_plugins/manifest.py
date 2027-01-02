@@ -1,9 +1,11 @@
-"""Validate ``plugin.json`` (Agent Plugins 1.0.0, §5).
+"""Validate ``plugin.json`` (Agent Plugins 1.0.0 and 1.1.0, §5).
 
-The manifest schema is closed. An unknown top-level field and a non-object
-``extensions`` are reported and ignored (§5.2, §8.1); every other violation
-rejects the whole plugin. The schema is never fetched: only identifiers this
-module lists are recognised.
+The manifest schema is closed, and its ``$schema`` picks the rules. An unknown
+top-level field is reported and ignored under both versions (§5.2). A
+non-object ``extensions`` is reported and ignored under 1.0.0 (§8.1), and from
+1.1.0 it rejects the plugin, as does a namespace value that is not an object.
+Every other violation rejects the whole plugin. The schema is never fetched:
+only identifiers this module lists are recognised.
 """
 
 from __future__ import annotations
@@ -18,17 +20,24 @@ from kiro_crew.user_json import loads_user_json
 
 MANIFEST_FILE = "plugin.json"
 SCHEMA_PREFIX = "https://agent-plugins.org/schemas/"
+#: Supported Agent Plugins versions. Each canonical identifier is recognised
+#: exactly; no other version, patch releases included, is mapped onto these
+#: rules (§5.2: a client maps only versions it explicitly knows are compatible).
+SPEC_VERSIONS = ("1.0.0", "1.1.0")
 #: Supported Agent Plugins version -> its canonical manifest schema identifier.
-MANIFEST_SCHEMAS = {"1.0.0": f"{SCHEMA_PREFIX}1.0.0/plugin.schema.json"}
+MANIFEST_SCHEMAS = {v: f"{SCHEMA_PREFIX}{v}/plugin.schema.json" for v in SPEC_VERSIONS}
+#: Manifest schema identifier -> the Agent Plugins version it names.
+VERSION_FOR = {schema: version for version, schema in MANIFEST_SCHEMAS.items()}
 #: Manifest schema identifier -> the matching ``mcp.json`` schema identifier.
 MCP_SCHEMA_FOR = {
-    MANIFEST_SCHEMAS["1.0.0"]: f"{SCHEMA_PREFIX}1.0.0/mcp.schema.json",
+    schema: f"{SCHEMA_PREFIX}{version}/mcp.schema.json"
+    for version, schema in MANIFEST_SCHEMAS.items()
 }
 
 #: A manifest larger than this is refused unread; real manifests are a few KB.
 MAX_MANIFEST_BYTES = 256 * 1024
 
-_ALLOWED_FIELDS = frozenset(
+_FIELDS_1_0 = frozenset(
     {
         "$schema",
         "name",
@@ -42,7 +51,20 @@ _ALLOWED_FIELDS = frozenset(
         "extensions",
     }
 )
+#: 1.1.0 adds presentation and publisher-policy metadata (§5.2, §5.4).
+_FIELDS_1_1_ADDED = ("displayName", "privacyPolicyUrl", "termsOfServiceUrl")
+#: Version -> the closed set of top-level fields it permits.
+_ALLOWED_FIELDS = {
+    "1.0.0": _FIELDS_1_0,
+    "1.1.0": _FIELDS_1_0 | frozenset(_FIELDS_1_1_ADDED),
+}
 _STRING_FIELDS = ("version", "description", "homepage", "repository", "license")
+#: Manifest key -> ``Manifest`` attribute, for the 1.1.0 string fields.
+_ADDED_ATTRS = {
+    "displayName": "display_name",
+    "privacyPolicyUrl": "privacy_policy_url",
+    "termsOfServiceUrl": "terms_of_service_url",
+}
 _AUTHOR_FIELDS = frozenset({"name", "email", "url"})
 # §5.5: 1-64 lowercase alphanumerics, hyphens and periods; alphanumeric at both ends.
 _NAME_ENDS = frozenset(string.ascii_lowercase + string.digits)
@@ -67,6 +89,21 @@ def is_valid_plugin_name(name: object) -> bool:
     if not all(char in _NAME_CHARS for char in name):
         return False
     return "--" not in name and ".." not in name
+
+
+def check_extensions(raw: Any, error: type[Exception]) -> dict[str, object]:
+    """An Agent Plugins 1.1.0 ``extensions`` value (§8.1), or raise *error*.
+
+    It must be an object whose member values are objects. Those values are kept
+    as written and never looked into: §8.1 forbids validating a namespace the
+    client does not implement, and Kiro Crew implements none.
+    """
+    if not isinstance(raw, dict):
+        raise error("extensions must be an object")
+    for namespace, value in raw.items():
+        if not isinstance(value, dict):
+            raise error(f"extensions[{namespace!r}] must be an object")
+    return dict(raw)
 
 
 def load_manifest(root_real: str) -> tuple[Manifest, list[Issue]]:
@@ -123,7 +160,8 @@ def parse_manifest(data: Any) -> tuple[Manifest, list[Issue]]:
             "start and end with a letter or digit, and not repeat - or ."
         )
 
-    for key in sorted(set(data) - _ALLOWED_FIELDS):
+    version = VERSION_FOR[schema]
+    for key in sorted(set(data) - _ALLOWED_FIELDS[version]):
         issues.append(Issue("manifest", f"unknown field ignored: {key}"))
 
     values: dict[str, Any] = {}
@@ -132,6 +170,12 @@ def parse_manifest(data: Any) -> tuple[Manifest, list[Issue]]:
             if not isinstance(data[key], str):
                 raise ManifestError(f"{key} must be a string")
             values[key] = data[key]
+    if version != "1.0.0":
+        for key, attr in _ADDED_ATTRS.items():
+            if key in data:
+                if not isinstance(data[key], str):
+                    raise ManifestError(f"{key} must be a string")
+                values[attr] = data[key]
 
     author = data.get("author")
     if "author" in data:
@@ -154,10 +198,13 @@ def parse_manifest(data: Any) -> tuple[Manifest, list[Issue]]:
     extensions: dict[str, object] = {}
     if "extensions" in data:
         raw_ext = data["extensions"]
-        if isinstance(raw_ext, dict):
-            extensions = dict(raw_ext)
+        if version == "1.0.0":
+            if isinstance(raw_ext, dict):
+                extensions = dict(raw_ext)
+            else:
+                issues.append(Issue("manifest", "extensions is not an object, ignored"))
         else:
-            issues.append(Issue("manifest", "extensions is not an object, ignored"))
+            extensions = check_extensions(raw_ext, ManifestError)
 
     return (
         Manifest(schema=schema, name=name, keywords=keywords, extensions=extensions, **values),

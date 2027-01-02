@@ -31,6 +31,7 @@ if TYPE_CHECKING:
         config_local_path,
         default_template,
         discovery_executor,
+        dispatch_kiro_agent,
         is_internal_agent_spec,
         kiro_agents_dir_path,
         list_agents,
@@ -253,10 +254,15 @@ async def api_default_agent(request: web.Request) -> web.Response:
     overridden = await asyncio.to_thread(_overlay_kiro_agent) is not None
     # Two defaults, two fields. `default_template` is what an agent-less session,
     # cron or slot RUNS, so the surfaces that label one (the Schedule page's
-    # agent column) read it here rather than the alias.
+    # agent column) read it here rather than the alias. `default_template_stamp`
+    # is the name an agent-less slot is stamped with: the template as its spec
+    # declares it, which differs when `agent.default_agent` spells a file stem.
+    # Resolved off the loop, as the create's own stamp is, so a cold snapshot warms.
+    template = default_template(cfg)
     response: dict[str, object] = {
         "default_agent": cfg.default_agent,
-        "default_template": default_template(cfg),
+        "default_template": template,
+        "default_template_stamp": await asyncio.to_thread(dispatch_kiro_agent, template),
         "overridden": overridden,
     }
     if overridden and owner_view_for_request(request):

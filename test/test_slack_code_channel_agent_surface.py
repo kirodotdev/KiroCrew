@@ -1500,6 +1500,7 @@ def test_a_click_on_a_fenced_unrecorded_archive_retries_instead_of_answering_don
     asyncio.run(first_click())
     assert not env.store.get_binding(CH).archived_at and tree.is_dir()
     assert "remove it by hand" in env.notified[-1][0][2]
+    assert env.notified[-1][1]["waits_on_person"] is True
 
     async def second_click() -> None:
         assert await wrapup.handle_archive_click(env.orch, _click(OWNER, ts))

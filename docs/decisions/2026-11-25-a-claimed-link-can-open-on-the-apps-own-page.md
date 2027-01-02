@@ -1,5 +1,6 @@
 # A claimed link can open on the app's own page: a `linkOpen` entry may declare `page` instead of `entry`
 
+Summary: A `contributes.linkOpen` entry may declare `page: { param }` instead of `entry`: choosing the app opens its own page (or reloads its pop-out) at `?<param>=<link>` with no dialog and no new tab, after the page on screen agrees to be left; on an app's page, or Projects or Channels, the click stays an ordinary link.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-25
 

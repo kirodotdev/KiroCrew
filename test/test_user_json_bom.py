@@ -292,8 +292,8 @@ class TestDeniedCommandsKeystone:
 
     @pytest.mark.parametrize(
         "raw",
-        [b"{not json", "{}".encode("utf-16"), b"[1, 2]"],
-        ids=["corrupt_json", "utf16", "non_object_root"],
+        [b"{not json", "{}".encode("utf-16")[:-1], b"[1, 2]"],
+        ids=["corrupt_json", "utf16_cut_short", "non_object_root"],
     )
     def test_an_unusable_file_keeps_built_ins_and_says_so(
         self, denied_file: Path, raw: bytes, caplog: pytest.LogCaptureFixture

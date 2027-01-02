@@ -123,6 +123,8 @@ def test_synthetic_recovery_messages_carry_a_known_marker() -> None:
         # posttoken labels above.
         "continued_by_you",
         "sent_without_a_new_instruction",
+        # The same continuation when nobody pressed anything.
+        "continued_automatically",
         # The Stop-hook continuation card. Its own pair because the turn
         # completed: reusing an interruption label would report an event that
         # did not happen.

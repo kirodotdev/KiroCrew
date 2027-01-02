@@ -17,16 +17,18 @@ import kiro_crew.sel as sel_mod
 from kiro_crew.hooks import ToolHookResult
 from kiro_crew.llm_helpers import ToolApprovalPolicy, _resolve_permission, stream_and_collect
 from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_PERMISSION_REQUEST, LLMEvent
-from kiro_crew.slack.gateway import _GateTally
+from kiro_crew.slack.gateway import _annotate_partial_block, _GateTally
 
 _GUARD_REASON = "Blocked by the batch guard: the file write in this same step has not finished."
 
 
-def _event(request_id: str) -> LLMEvent:
-    params = {"path": "notes.txt"}
+def _event(
+    request_id: str, path: str = "notes.txt", tool: str = "artifact_list", **extra: str
+) -> LLMEvent:
+    params = {"path": path, **extra}
     return LLMEvent(
         kind=EVENT_PERMISSION_REQUEST,
-        title="@kirocrew-core/artifact_list",
+        title=f"@kirocrew-core/{tool}",
         request_id=request_id,
         tool_kind="other",
         tool_input=json.dumps(params),
@@ -34,7 +36,7 @@ def _event(request_id: str) -> LLMEvent:
         raw_params_trusted=True,
         mcp_identity_trusted=True,
         mcp_server_name="kirocrew-core",
-        tool_name="artifact_list",
+        tool_name=tool,
     )
 
 
@@ -95,6 +97,45 @@ async def test_a_deferral_retried_next_step_reports_no_security_block() -> None:
     assert tally.refused_calls == []
     assert not tally.partially_blocked
     assert not tally.all_blocked
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("events", "unresolved"),
+    [
+        ([_event("r1"), _event("r2")], 1),
+        ([_event("r1", "notes-<guessed>.txt"), _event("r2", "notes-0042.txt")], 1),
+        ([_event("r1", tool="send_message"), _event("r2", tool="memory_recall")], 1),
+        (
+            [
+                _event("r1", "x.md", "write_file", content="<guessed>"),
+                _event("r2", "y.md", "write_file", content="<guessed>"),
+                _event("r3", "y.md", "write_file", content="0042"),
+            ],
+            2,
+        ),
+    ],
+    ids=["identical-resend", "resend-with-a-new-path", "another-tool", "one-of-two-resent"],
+)
+async def test_a_deferral_beside_an_approved_call_is_counted_but_not_named(
+    events: list[LLMEvent], unresolved: int
+) -> None:
+    """Whether a later call is a deferral's resend cannot be told from the
+    request, so every deferral is counted, and a clean run's line names none:
+    it would name a call that may have run, or the wrong one."""
+    deferred = {f"r{n}" for n in range(1, len(events))}
+    provider = _Provider(refused=deferred, deferred=deferred, events=events)
+    tally = await _run_cron_turn(provider)
+    assert provider.approved == [f"r{len(events)}"]
+    assert (tally.approved, tally.unresolved, tally.refused) == (1, unresolved, 0)
+    assert _annotate_partial_block("done", tally) == "done"
+
+
+@pytest.mark.asyncio
+async def test_a_deferral_never_retried_is_still_counted() -> None:
+    provider = _Provider(refused={"r1"}, deferred={"r1"}, events=[_event("r1")])
+    tally = await _run_cron_turn(provider)
+    assert (tally.approved, tally.unresolved, tally.refused) == (0, 1, 0)
 
 
 @pytest.mark.asyncio

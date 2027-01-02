@@ -5,8 +5,8 @@
  * eventually overflow the ~5 MB origin quota, white-screening the app.
  *
  * Entry point: `gcOrphanedStorage(liveIds)` removes keys for sessions that no
- * longer exist. Runs at boot, and again when a complete live slot list drops a
- * key (`utils/slotStorageSweep.ts`).
+ * longer exist. Runs on the first complete slot list the gateway pushes, and
+ * again when a later one drops a key (`utils/slotStorageSweep.ts`).
  */
 
 /** Prefixes that are scoped per-session and should be cleaned up.
@@ -23,7 +23,7 @@ const SESSION_PREFIXES = [
   'vc_seen_',
   // The pre-version-bump anchor prefixes. `ScrollAnchorCache` reaps these
   // outright when it loads, but that only happens once the chat virtualizer is
-  // on screen — so the boot sweep keeps owning them for a user who never opens a
+  // on screen, so the first sweep of a page load owns them for a user who never opens a
   // chat. Dropping a line when the prefix was bumped would leave those keys
   // uncollectable for exactly the sessions that are already gone.
   'vc_anchor2_',

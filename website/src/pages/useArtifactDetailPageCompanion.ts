@@ -17,7 +17,9 @@ import { useMutation } from '@tanstack/react-query'
 import { shallowEqual } from 'react-redux'
 import { useAppSelector, useAppStore } from '../store'
 import { deleteSlot, switchSlot } from '../store/chatSlice'
-import { fetchSlots, addSlotOptimistic, removeSlotOptimistic, armConfirmedCloseHold } from '../store/dashboardSlice'
+import {
+  fetchSlots, addSlotOptimistic, removeSlotOptimistic, armConfirmedCloseHold, selectSlotListMayBeShort,
+} from '../store/dashboardSlice'
 import { api } from '../api/client'
 import { isUntouchedSession } from '../lib/untouchedSession'
 import { appPathname } from '../lib/basePath'
@@ -118,10 +120,11 @@ export function useArtifactDetailPageCompanion({
     (s) => (s.dashboard.slots ?? []).filter((x) => x.artifact === slug),
     shallowEqual,
   )
-  // The slots list is `[]` BOTH before the first fetch and when nothing is bound,
-  // so an empty `boundSlots` alone cannot be read as "no bound session" — see
-  // openCompanionChat.
-  const slotsLoaded = useAppSelector((s) => s.dashboard.slotsLoaded)
+  // The slots list is `[]` BOTH before the first fetch and when nothing is bound, and
+  // a restarted gateway lists its sessions while it still restores the rest, so an
+  // empty `boundSlots` alone cannot be read as "no bound session": see findBoundSlot.
+  // A list read over HTTP whose socket closed before its own list is not complete either.
+  const slotListComplete = useAppSelector((s) => s.dashboard.slotsLoaded && !selectSlotListMayBeShort(s))
   const boundSlot = useMemo(() => pickBoundSlot(boundSlots, slug), [boundSlots, slug])
   const [chatCreating, setChatCreating] = useState(false)
   // Gateway connection flag: the chat send path refuses silently while it is
@@ -140,10 +143,53 @@ export function useArtifactDetailPageCompanion({
   // archive it (the second 404s and proceeds by design), and both create a
   // replacement. That yields two active bound sessions for one artifact, the
   // exact invariant the archive-then-create ordering exists to protect.
-  const sessionOpBusyRef = useRef(false)
+  // 'lookup' while `findBoundSlot` waits for the list: the chat can still be closed then.
+  const sessionOpBusyRef = useRef<boolean | 'lookup'>(false)
   // MEMORY ONLY, and scoped to this page's lifetime. A resolved POST is not a durable-write
   // acknowledgment, so a claim that outlived the page could skip a nudge for a lost entry.
   const injectedVersionRef = useRef<Map<string, number>>(new Map())
+  const chatLeftRef = useRef(false)
+  const checkWaitRef = useRef<() => void>(() => {})
+  useEffect(() => {
+    if (panel !== 'chat') return
+    return () => { chatLeftRef.current = true; checkWaitRef.current() }
+  }, [panel, slug])
+  /** The bound session, or null once the list is sure there is none: it reads the list
+   *  if none has landed, then waits while the gateway may still be restoring this one.
+   *  Undefined when the chat panel or the artifact was left first: create nothing then. */
+  const findBoundSlot = useCallback(async (): Promise<ChatSlot | null | undefined> => {
+    chatLeftRef.current = false
+    sessionOpBusyRef.current = 'lookup'
+    setChatCreating(true)
+    try {
+      if (!appStore.getState().dashboard.slotsLoaded) {
+        try {
+          // Leaving ends the wait for the read too, so the next press is not lost.
+          const left = new Promise<null>((resolve) => { checkWaitRef.current = () => resolve(null) })
+          const list = await Promise.race([dispatch(fetchSlots()).unwrap(), left])
+          if (chatLeftRef.current || !list) return undefined
+          const found = pickBoundSlot(list, slug)
+          if (found) return found
+        } catch { /* a failed read must not wedge the button */ }
+      }
+      return await new Promise<ChatSlot | null | undefined>((resolve) => {
+        const check = () => {
+          const state = appStore.getState()
+          const found = pickBoundSlot(state.dashboard.slots, slug)
+          if (!chatLeftRef.current && !found && selectSlotListMayBeShort(state)) return
+          unsubscribe()
+          resolve(chatLeftRef.current ? undefined : found)
+        }
+        // A frame's label is dispatched just before its rows: look once both are in.
+        const unsubscribe = appStore.subscribe(() => queueMicrotask(check))
+        checkWaitRef.current = check
+        check()
+      })
+    } finally {
+      sessionOpBusyRef.current = true
+      setChatCreating(false)
+    }
+  }, [appStore, dispatch, slug])
   /** Drop the claim after a rejected POST, so the next open retries. Guarded on the
    *  version: a stale rejection must not delete a newer request's claim. */
   const releaseInjectedVersion = useCallback((slotKey: string, version: number) => {
@@ -275,6 +321,8 @@ export function useArtifactDetailPageCompanion({
     if (sessionOpBusyRef.current) return
     sessionOpBusyRef.current = true
     try {
+      // None listed yet is not none: a session still being restored is shown, not doubled.
+      if (boundSlots.length === 0 && !slotListComplete && await findBoundSlot() !== null) return
       // Archive every slot bound to this slug, not just the resolved winner.
       for (const slot of boundSlots) {
         try {
@@ -303,7 +351,7 @@ export function useArtifactDetailPageCompanion({
     } finally {
       sessionOpBusyRef.current = false
     }
-  }, [boundSlots, createBoundSession, dispatch, setSaveError])
+  }, [boundSlots, slotListComplete, findBoundSlot, createBoundSession, dispatch, setSaveError])
 
   /** Close the session the way the sidebar's × does and delete its history row: an
    *  untouched session has nothing to resume, but its pinned title keeps the row
@@ -417,7 +465,7 @@ export function useArtifactDetailPageCompanion({
   }, [boundSlot, sendNav])
 
   return {
-    sendNav, slotsLoaded, boundSlot, chatCreating, connected, gatewayConnecting, sessionOpBusyRef, injectedVersionRef,
+    sendNav, slotListComplete, findBoundSlot, boundSlot, chatCreating, connected, gatewayConnecting, sessionOpBusyRef, injectedVersionRef,
     injectContextMut, createBoundSession, newCompanionChat, pendingComments, pendingCommentIds,
     submittingComments, submitCommentsToChat, openChatFull,
   }

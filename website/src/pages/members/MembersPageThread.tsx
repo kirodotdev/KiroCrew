@@ -9,16 +9,12 @@
  * `MembersPageThreadColumn` renders the column: its notices, the team view,
  * the empty hero, the header and the `ChatPane`.
  *
- * CAPTURED: Settings > Developer > Feature Previews shows a screenshot of the
- * Crewmates page in its "See what it looks like" dialog. A visible change here
- * makes that picture stale — re-shoot with `scripts/capture-feature-previews.mjs`.
- *
  * The `MembersPage` facade calls each hook here at the point its code sits in
  * the page's hook order, which `MembersPage.owners.test.tsx` pins: React runs
  * a component's effects in registration order, so moving one is a behaviour
  * change even when every test of the moved code still passes.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type Dispatch, type SetStateAction, type RefObject } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject, type Dispatch, type SetStateAction, type RefObject } from 'react'
 import { type NavigateFunction, type Location, type SetURLSearchParams } from 'react-router-dom'
 import { RotateCw } from 'lucide-react'
 import { useReducedMotion } from 'framer-motion'
@@ -30,29 +26,38 @@ import { ApiError, isPermissionRefusal } from '../../api/apiError'
 import { crewDisplayName } from '../../components/AgentSelector'
 import { hasOtherMates, isAssistantMember } from '../../lib/assistantMember'
 import { useFirstGreeting } from './useFirstGreeting'
+import { rememberBotChat } from '../../api/earlyBots'
 import { MEMBERS_ROSTER_QUERY_KEY, memberThreadQueryKey, type MemberThreadOutcome } from '../../api/membersQuery'
 import { useMutation, type QueryClient } from '@tanstack/react-query'
 import { timeAgo } from '../../utils/timeAgo'
 import { findReport, type ErrorReport } from '../../utils/errorReport'
 import { useAppDispatch, useAppSelector } from '../../store'
+import { hasMessageJumpFor, requestMessageJump } from '../../lib/pendingMessageJump'
 import { selectSlotStreamState } from '../../store/chatSlice'
 import { markSlotRead, confirmOrphanUnread } from '../../store/dashboardSlice'
+import { localCovered } from '../../store/instancesSlice'
+import { sheetHoldsRead, subscribeSheetCover } from '../../lib/sheetCover'
 import { selectSlotLastTs } from '../../store/slotLastTs'
 import { emitSlotRead, flushSlotRead } from '../../lib/slotReadRelay'
 import { setViewedThreadSlot, clearViewedThreadSlot } from '../../lib/viewedThread'
 import { setMountedMemberThreadSlot, clearMountedMemberThreadSlot } from '../../lib/mountedMemberThread'
 import { PILL_ACTIVITY_KEY, type PillActivityKind } from './pillActivity'
 import { useSlotActivity } from './useSlotActivity'
+import { useRunningBotTasks } from './BotTaskRows'
 import { AWAITING_REPLY_ACTIVITY } from '../../components/chat/useCrewmateAwaitingReply'
 import ChatPane from '../../components/ChatPane'
+import { ClosedSessionCtx } from '../../components/markdown/contexts'
 import MateEntrance from './MateEntrance'
 import CrewmateImportDialog from './CrewmateImportDialog'
 import CrewComposer from './CrewComposer'
 import ErrorBoundary from '../../components/ErrorBoundary'
-import ErrorNotice from '../../components/ErrorNotice'
+import ErrorNotice, { HiddenWhileWaiting } from '../../components/ErrorNotice'
 import { useConfirm } from '../../components/ConfirmDialog'
 import { useConnected } from '../../hooks/useConnected'
+import { closeAppTabs } from '../../hooks/usePanelTabs'
 import { hasNoCrewmates } from './rosterFilter'
+import { useNoticeHidden } from '../../hooks/useOutageStand'
+import { getTransportOutage, subscribeTransportOutage } from '../../api/transportHealth'
 import { useShellSlot } from '../../hooks/useShellSlot'
 import { useMeasuredHeight } from '../../hooks/useMeasuredHeight'
 import TeamView from './TeamView'
@@ -63,6 +68,7 @@ import { type MembersPageSidePanelState } from './MembersPageSidePanel'
 import { MembersPageThreadHeader } from './MembersPageThreadHeader'
 import { createDraftFromHref, type GoneNotice, type PostCreateFailure, type ProfileCardOpen, type TFn } from './membersPageModel'
 import { type MembersPageCrewEditing } from './useMembersPageCrewEditor'
+import { type useMembersPageAppPanel } from './useMembersPageAppPanel'
 import { type MembersPageDrawers } from './useMembersPageDrawers'
 import { type MembersPageLayout } from './useMembersPageLayout'
 import { type MembersPageNavigation } from './useMembersPageNavigation'
@@ -70,6 +76,10 @@ import { type MembersPageRosterRead, type MembersPageRosterSignals } from './use
 import { type MembersPageTeamsRead, type MembersPageTeamView } from './useMembersPageTeams'
 import { slotRowByKey } from '../../store/slotIndex'
 import { showsSubagentWork } from '../chat/sessionLane'
+import { CREW_GROUP_LABEL_KEY, isWakeOf } from '../../lib/crewWorkers'
+import { BotMessagingColumn } from './botMessaging/BotMessagingColumn'
+import { useOpenChannel } from './botMessaging/useBotMessaging'
+import { useMoveToBackgroundShortcut } from '../chat/backgroundTasks/moveAllToBackground'
 
 /** The notice for a refused Fresh start, by the route's refusal code: queued
  *  work says to wait, a turn that would not stop says to stop it first. */
@@ -253,6 +263,13 @@ export function useMembersPageThread({
       queryClient.setQueryData<MemberThreadOutcome>(memberThreadQueryKey(name), update),
     [queryClient],
   )
+  // A refused thread's apps stop, also when the person has left that Bot. Called
+  // before the outcome is written: the cached key is the one the tabs hang off.
+  const stopApps = useCallback(
+    (name: string, rosterSlot = '') =>
+      closeAppTabs(queryClient.getQueryData<MemberThreadOutcome>(memberThreadQueryKey(name))?.slot_key || rosterSlot),
+    [queryClient],
+  )
   // Per-member sequence of thread POSTs. Within ONE member only the LATEST
   // request may write its verdict back: an older answer arriving after a newer
   // one (a re-click on a slow link) is dropped whole, because letting a stale
@@ -288,11 +305,13 @@ export function useMembersPageThread({
         // The slug's thread belongs to another crew (lossy-slug collision,
         // first-bound-wins). Mounting it would be a silent misroute — the
         // defining failure for a page whose premise is identity.
+        stopApps(m.name)
         setThreadOutcome(m.name, () => ({ slot_key: '', collision: r.member }))
         if (pendingOpens.current.delete(m.name)) releaseFollowUp(m.name)
         return
       }
       setThreadOutcome(m.name, () => ({ slot_key: r.slot_key }))
+      rememberBotChat(m.name, r.slot_key)
       // The crewmate created moments ago has its chat: the follow-up is over.
       if (pendingOpens.current.delete(m.name)) releaseFollowUp(m.name)
       if (m.slot_key !== r.slot_key) {
@@ -308,6 +327,7 @@ export function useMembersPageThread({
       // still owed, so its next successful open (the re-click repair gesture,
       // the reconnect re-POST) asks for it then.
       if (pendingOpens.current.delete(m.name)) releaseFollowUp(m.name)
+      stopApps(m.name, m.slot_key)
       setThreadOutcome(m.name, (prev) => ({
         slot_key: prev?.slot_key ?? '',
         failed: true,
@@ -331,11 +351,24 @@ export function useMembersPageThread({
   const hadConnectionRef = useRef(false)
   const activeRowRef = useRef<MemberRosterRow | undefined>(undefined)
   activeRowRef.current = active
+  const threadFailedRef = useRef(false)
+  // An owner-only refusal is an answer, not an outage: the return does not resend it.
+  threadFailedRef.current = activeThreadFailed && !threadOutcome?.ownerOnly
   useEffect(() => {
     if (!connected) return
-    if (hadConnectionRef.current && activeRowRef.current) postThread(activeRowRef.current)
+    if (hadConnectionRef.current && activeRowRef.current) {
+      threadFailedRef.current = false
+      postThread(activeRowRef.current)
+    }
     hadConnectionRef.current = true
   }, [connected, postThread])
+  // An open that failed while the gateway was away is sent again when it is back,
+  // also when the socket never dropped or this is the page's first connect. The
+  // reconnect above clears the flag, so one return sends one.
+  const gatewayAway = useSyncExternalStore(subscribeTransportOutage, getTransportOutage) !== null
+  useEffect(() => {
+    if (!gatewayAway && threadFailedRef.current && activeRowRef.current) postThread(activeRowRef.current)
+  }, [gatewayAway, postThread])
 
   // The member whose thread POST is IN FLIGHT — the mutation's own pending
   // reading, which follows the LATEST call: a fast re-click (two POSTs out)
@@ -459,6 +492,12 @@ export function useMembersPageThreadView({
     ? Math.max(0, threadHeaderH + PHONE_STACK_TOP_PX - (topbarSlot?.offsetHeight ?? 0))
     : threadHeaderH
   const [betweenHeaderRef, betweenHeaderH] = useMeasuredHeight<HTMLDivElement>()
+  // The ConnectionBanner starts at the page's top edge: tell it how far the stack hangs.
+  const barHang = headerInBar ? headerInset : 0
+  useEffect(() => {
+    document.documentElement.style.setProperty('--bar-hang', `${barHang}px`)
+    return () => { document.documentElement.style.removeProperty('--bar-hang') }
+  }, [barHang])
   const pillStreamState = useAppSelector((s) => (pillSlotKey ? selectSlotStreamState(s, pillSlotKey) : 'idle'))
   const pillLiveSlot = useAppSelector((s) => (pillSlotKey ? slotRowByKey(s.dashboard.slots, pillSlotKey) : undefined))
   const pillQueued = useAppSelector((s) => (pillSlotKey ? (s.chat.subagentQueued?.[pillSlotKey] ?? 0) > 0 : false))
@@ -467,22 +506,48 @@ export function useMembersPageThreadView({
     delegatedOnly: (showsSubagentWork(pillLiveSlot) || pillQueued) && !pillLiveSlot?.running,
     stopping: !!pillLiveSlot?.stopping,
   })
+  // A turn an app woke this Bot in runs on a session of its own (`isWakeOf`):
+  // while the thread itself rests, the pill says what that turn is doing.
+  const pillBot = pillLiveSlot?.mode === 'member' ? pillLiveSlot.agent || '' : ''
+  const pillWake = useAppSelector((s) => (pillBot
+    ? s.dashboard.slots.find((r) => isWakeOf(r, pillBot) && r.running && r.pending_approval)
+      ?? s.dashboard.slots.find((r) => isWakeOf(r, pillBot) && r.running)
+    : undefined))
+  const pillWakeAct = useSlotActivity(pillWake?.key || '', { running: !!pillWake, stopping: !!pillWake?.stopping })
   // Preparation outside a turn reads as working, never as the last turn's status.
-  const pillAct = pillTurnAct.kind === 'idle' && pillLiveSlot?.preparing ? AWAITING_REPLY_ACTIVITY : pillTurnAct
+  const pillAct = pillTurnAct.kind === 'idle' && pillLiveSlot?.preparing
+    ? AWAITING_REPLY_ACTIVITY
+    : pillTurnAct.kind === 'idle' && pillWake ? pillWakeAct : pillTurnAct
   // A resting pill's line carries its age ("Idle · 6m ago"), and the age's
   // clock lives in `PillIdleLine`: a tick re-renders that text, never this
   // page. A separate clock from the Schedules card, because it runs under a
   // different condition.
   const pillResting = !!active && !isRunning(active) && pillStreamState === 'idle'
   const pillLastActive = (activeView ?? active)?.last_active_ts
+  const pillPaused = activeView?.paused === true
+  // The Bot rests while a job it started still runs: the pill says so, on every
+  // width and with the side panel closed.
+  const pillTasks = useRunningBotTasks(thread.confirmedSlot || '').length
+  // The pill names no app: it reads only the live slot's state, never app labels.
+  const pillWakeKey = pillAct === pillWakeAct && pillWake ? pillWake.key : ''
   const pillActivity = useMemo(() => {
-    const label = pillAct.text !== undefined
+    const label = pillAct.kind === 'tool' && pillAct.text !== undefined && !(pillWakeKey && pillWake?.pending_approval)
       ? pillAct.text
-      : pillAct.kind === 'idle' && pillResting && pillLastActive
-        ? <PillIdleLine since={pillLastActive} />
-        : t(PILL_ACTIVITY_KEY[pillAct.kind as Exclude<PillActivityKind, 'tool' | 'thinking'>])
+      : pillWakeKey
+        // A woken turn's other phases read as working, or as waiting on an approval.
+        ? pillWake?.pending_approval ? t(CREW_GROUP_LABEL_KEY.approval) : t(PILL_ACTIVITY_KEY.working)
+        : pillAct.text !== undefined
+          ? pillAct.text
+          : pillAct.kind === 'idle' && pillPaused
+            // It answers nothing until Resume; the roster row's own word.
+            ? t('pages.membersPage.bot_paused')
+            : pillAct.kind === 'idle' && pillTasks > 0
+              ? t('pages.membersPage.pill_tasks_running', { count: pillTasks })
+            : pillAct.kind === 'idle' && pillResting && pillLastActive
+              ? <PillIdleLine since={pillLastActive} />
+              : t(PILL_ACTIVITY_KEY[pillAct.kind as Exclude<PillActivityKind, 'tool' | 'thinking'>])
     return { kind: pillAct.kind, label }
-  }, [pillAct, t, pillResting, pillLastActive])
+  }, [pillAct, t, pillResting, pillPaused, pillLastActive, pillWakeKey, pillWake?.pending_approval, pillTasks])
   // Reactive document visibility AND focus, so the read effect below re-runs
   // when the user returns to a hidden tab or focuses the window — a plain
   // document.hidden read would leave the effect settled and the reveal
@@ -500,11 +565,15 @@ export function useMembersPageThreadView({
       window.removeEventListener('blur', onVis)
     }
   }, [])
-  // The New crewmate card hides the chat while it stays mounted, and a relay
-  // Crew tab covers the whole page: hidden is not viewed, so it neither reads
-  // nor suppresses.
-  const relayCovered = useAppSelector(s => s.instances?.relayActive != null)
-  const threadShown = pageVisible && !createOpen && !relayCovered
+  // The New crewmate card hides the chat while it stays mounted, and a remote
+  // Crew in front (an SSH Crew or a relay Crew tab) covers the whole page, and
+  // the detail card a banner tap opened over it the thread: hidden is not viewed,
+  // so it neither reads nor suppresses, and the read effect below reads once the cover goes.
+  const crewCovered = useAppSelector(localCovered)
+  const sheetCovers = useSyncExternalStore(subscribeSheetCover, sheetHoldsRead)
+  // A bot messaging channel open over the column covers the thread too.
+  const channelCovers = useOpenChannel() !== null
+  const threadShown = pageVisible && !createOpen && !crewCovered && !sheetCovers && !channelCovers
   // What the PANE may count as seen: the thread is shown AND nothing floats
   // over the chat. An overlay side panel (full width on a phone, a desktop overlay
   // under its scrim), a floating Profile card and the phone roster drawer all
@@ -513,6 +582,29 @@ export function useMembersPageThreadView({
   // purpose: the roster's read marking above keeps its own meaning of a viewed
   // thread.
   const chatUncovered = threadShown && !(layout.panelVisible && !layout.beside) && !profileFloating && !rosterDrawerMounted
+  // Mark unread on a reply here is held from the moment it is set in the open
+  // thread until the thread is opened again, as in a Sessions chat. Opening
+  // the thread lands on the marked reply, and the read effect below reads it.
+  // A layout effect, so it runs before that read in the same commit.
+  const markedReply = useAppSelector((s) => (activeSlot ? s.dashboard.unreadFrom?.[activeSlot] : undefined))
+  const markHeld = useRef(false)
+  const openedSlot = useRef<string | null>(null)
+  useLayoutEffect(() => {
+    if (!activeSlot) {
+      // No Bot open (a team view): the next Bot opened is a fresh open.
+      openedSlot.current = null
+      markHeld.current = false
+      return
+    }
+    if (openedSlot.current !== activeSlot) {
+      openedSlot.current = activeSlot
+      markHeld.current = false
+      // A link to one of its messages, still waiting, lands there instead.
+      if (markedReply && !hasMessageJumpFor(activeSlot)) requestMessageJump({ slotKey: activeSlot, ...markedReply })
+    } else {
+      markHeld.current = !!markedReply
+    }
+  }, [activeSlot, markedReply])
   useEffect(() => {
     // Viewing the thread is the read — but only a VISIBLE view is a view. A
     // hidden member tab neither clears its own badge nor relays one; on
@@ -522,7 +614,7 @@ export function useMembersPageThreadView({
     // lit, and a visible view here retires that too. Throttled per slot by
     // the relay module; watermarked at the slot's newest known message ts.
     if (activeSlot && threadShown) {
-      if (activeSlotUnread) {
+      if (activeSlotUnread && !markHeld.current) {
         dispatch(markSlotRead(activeSlot))
         void dispatch(confirmOrphanUnread(activeSlot))
       }
@@ -576,6 +668,7 @@ interface MembersPageThreadColumnProps {
   rosterView: MembersPageRosterView
   thread: MembersPageThreadState
   sidePanel: MembersPageSidePanelState
+  appPanel: ReturnType<typeof useMembersPageAppPanel>
   threadView: MembersPageThreadView
   rosterSignals: MembersPageRosterSignals
   profileFlight: MembersPageProfileFlight
@@ -610,18 +703,23 @@ interface MembersPageThreadColumnProps {
 
 /** The page's main column: the thread, the team view, or an empty state. */
 export function MembersPageThreadColumn({
-  rosterRead, crewEditing, teamsRead, layout, profileCard, drawers, rosterView, thread, sidePanel, threadView,
+  rosterRead, crewEditing, teamsRead, layout, profileCard, drawers, rosterView, thread, sidePanel, appPanel, threadView,
   rosterSignals, profileFlight, navigation, teamView, navigate, location, activeName, setSearchParams,
   editingCrew, profile, gone, openCreate, openAdvanced, openQuick, threadColumnRef, postCreateError,
   setPostCreateError, postCreateDismissable, createHeld, importHeld, ownerCheckFailed, threadOutcome, slotsLoaded, active, leftCreateFailure,
   setLeftCreateFailure, retryPostCreate,
 }: MembersPageThreadColumnProps) {
   const { t } = useTranslation()
-  const { rosterQuery, loaded, loadError, members } = rosterRead
+  // A bot messaging channel open with no Bot picked still needs the column on a phone.
+  const channelOpen = useOpenChannel() !== null
+  const { rosterQuery, loaded, loadError, rowsUnconfirmed, members } = rosterRead
+  // Its row goes with it while the connection banner speaks: no blank strip above the chat.
+  const rosterNoticeHidden = useNoticeHidden(rowsUnconfirmed ? t('pages.membersPage.roster_refresh_failed') : null, true)
+  const rosterNoticeShown = rowsUnconfirmed && !rosterNoticeHidden
   const { crewAgentsQuery, closeCrewEditor, openCrewDangerZone, profileRegistryQuery } = crewEditing
   const { teamsNoticeShown, dismissTeamsNotice, activeTeam, setTeamDialog } = teamsRead
   const { rosterPinned, landingPending } = layout
-  const { openRosterDrawer, rosterDrawerAvailable } = drawers
+  const { openRosterDrawer, rosterDrawerAvailable, rosterDrawerMounted } = drawers
   const { activeRoster, crewmateIdentity, setStarError, starError } = rosterView
   const {
     activeSlot, freshStarts, freshStartError, setFreshStartError, activeCollision, activeThreadFailed,
@@ -647,11 +745,21 @@ export function MembersPageThreadColumn({
   // cannot stream in under the entrance; it fades back as the face lands.
   const entranceOnStage = !!entrance && entrance.phase === 'stage'
   const {
-    openMemberSideChat, openCrewWorkLog, sessionRoster, retryThreadsFlag, threadsFlagFailed,
+    openMemberSideChat, openMemberPins, hostPinError, openCrewWorkLog, sessionRoster, retryThreadsFlag, threadsFlagFailed,
     threadsFlagRetrying, threadsOn, threadsQuery, threadHooks, actionError, setActionError, actionInfo,
-    openFileGuarded, openFolderGuarded, openSessionGuarded,
+    openFileGuarded, openFolderGuarded, openSessionGuarded, closedSessionActions, openBotCapabilities,
   } = sidePanel
   const { headerInset, betweenHeaderH, betweenHeaderRef } = threadView
+  // Opening the picked Bot's chat is a request the page makes and repeats when
+  // the gateway is back, so while the ConnectionBanner is up the column says it is opening.
+  const threadOpenFailure = activeThreadFailed && !threadOutcome?.ownerOnly
+    ? t(activeSlot ? 'pages.membersPage.thread_repair_failed' : 'pages.membersPage.thread_open_failed')
+    : null
+  const threadOpenHidden = useNoticeHidden(threadOpenFailure, true)
+  // The thread answers the move-to-background chord on its dictation key's
+  // terms (`pushToTalk` below): its pane is not `focused`, and the Crew
+  // composer has no stop key, so neither answers it there.
+  useMoveToBackgroundShortcut(thread.confirmedSlot && threadView.chatUncovered && !sidePanel.panelSessionFocused ? thread.confirmedSlot : null)
   const { patrol } = rosterSignals
   const { openMember, openArtifactInThread } = navigation
   const { closeTeamView, teamMembers } = teamView
@@ -696,13 +804,13 @@ export function MembersPageThreadColumn({
       </Btn>
     </div>
   )
-  return (
+  const column = (
     <section
             // Below md the column shows only while a chat or a team view is open —
             // except while a ROSTER post-create notice is up: a failed re-read
             // opens no chat, and hiding the column would hide the one place the
             // failure and its retry are said.
-            className={`${activeName || activeTeam || postCreateError ? 'flex' : 'hidden md:flex'} flex-1 min-w-0 flex-col min-h-0 relative`}
+            className={`${activeName || activeTeam || channelOpen || postCreateError ? 'flex' : 'hidden md:flex'} flex-1 min-w-0 flex-col min-h-0 relative`}
             ref={threadColumnRef}
             // The page's main column: the thread (or the team view, or an empty
             // state), and never the side panel, which is a sibling of this section.
@@ -803,9 +911,10 @@ export function MembersPageThreadColumn({
                   </div>
                 )}
                 {teamsNoticeShown && (
-                  <div className="px-4 pt-3 md:hidden">
+                  <div className="px-4 pt-3 md:hidden empty:hidden">
                     <ErrorNotice
                       message={t('pages.membersPage.teams_load_failed')}
+                      read
                       variant="inline"
                       askAgent
                       onDismiss={dismissTeamsNotice}
@@ -874,17 +983,41 @@ export function MembersPageThreadColumn({
                     is visible and this wrapper steps aside; below md the roster is
                     hidden regardless of the pin. No hand-off: the Profile card may
                     hold an unsaved schedule draft, and Ask the agent navigates away. */}
-                {(patrol.failed || teamsNoticeShown || starError || ownerCheckFailed) && (
+                {(rosterNoticeShown || patrol.failed || teamsNoticeShown || starError || ownerCheckFailed) && (
                   <div
-                    className={`${rosterPinned ? 'md:hidden' : ''} flex flex-col gap-2 px-4 pb-2`}
+                    className={`${rosterPinned ? 'md:hidden' : ''} flex flex-col gap-2 px-4 pb-2 empty:hidden`}
                     data-testid="member-main-roster-errors"
                   >
+                    {/* To the right at md and up: the unread column's pills float over
+                        the left edge here. */}
+                    {rosterNoticeShown && (
+                      <div className="flex flex-wrap items-center gap-2 pt-2 md:self-end md:pt-0 md:pl-32">
+                        <ErrorNotice
+                          message={t('pages.membersPage.roster_refresh_failed')}
+                          read
+                          variant="inline"
+                          askAgent={false}
+                          testId="member-main-roster-load-error"
+                        />
+                        <HiddenWhileWaiting message={t('pages.membersPage.roster_refresh_failed')} read>
+                          <Btn
+                            onClick={() => { if (!rosterQuery.isFetching) void rosterQuery.refetch() }}
+                            aria-disabled={rosterQuery.isFetching || undefined}
+                            className="aria-disabled:opacity-30 aria-disabled:cursor-not-allowed"
+                            data-testid="member-main-roster-retry"
+                          >
+                            {t('pages.membersPage.roster_load_retry')}
+                          </Btn>
+                        </HiddenWhileWaiting>
+                      </div>
+                    )}
                     {/* The owner check behind Import from file failed: the roster
                         says so, and this is its copy while the roster is folded,
                         so the switcher's missing Import is explained. */}
                     {ownerCheckFailed && (
                       <ErrorNotice
                         message={t('pages.membersPage.owner_check_failed')}
+                        read
                         variant="inline"
                         askAgent={false}
                         testId="member-thread-owner-check-error"
@@ -893,6 +1026,7 @@ export function MembersPageThreadColumn({
                     {patrol.failed && (
                       <ErrorNotice
                         message={t('pages.membersPage.patrol_error_roster')}
+                        read
                         variant="inline"
                         askAgent={false}
                         testId="member-main-patrol-error"
@@ -901,6 +1035,7 @@ export function MembersPageThreadColumn({
                     {teamsNoticeShown && (
                       <ErrorNotice
                         message={t('pages.membersPage.teams_load_failed')}
+                        read
                         variant="inline"
                         askAgent={false}
                         onDismiss={dismissTeamsNotice}
@@ -937,6 +1072,10 @@ export function MembersPageThreadColumn({
                     className="mx-4 mb-2"
                     testId="member-fresh-start-error"
                   />
+                )}
+                {/* No hand-off: the ChatPane below holds the DM composer draft. */}
+                {appPanel.settingUnread && (
+                  <ErrorNotice message={t('components.kiroSignInNotice.config_unavailable')} askAgent={false} variant="inline" className="mx-4 mb-2" testId="member-app-panel-error" />
                 )}
                 {actionError && (
                   <ErrorNotice
@@ -987,7 +1126,7 @@ export function MembersPageThreadColumn({
                      The agent name is the roster's `kiro_agent`, a value (it
                      may be the server's mask, or empty); never a file path,
                      since the file can live in more than one folder. */
-                  <div className="flex items-center gap-3 px-4 py-2 text-[13px] text-warn" role="status" data-testid="member-agent-missing-notice">
+                  <div className="flex items-center gap-3 pl-rail-offset-4 pr-rail-offset-4 py-2 text-[13px] text-warn" role="status" data-testid="member-agent-missing-notice">
                     <div className="min-w-0 flex-1">
                       <p>{active.kiro_agent ? t('pages.membersPage.agent_missing_notice', { agent: active.kiro_agent }) : t('pages.membersPage.agent_missing_notice_unnamed')}</p>
                       <p className="text-muted">
@@ -1035,22 +1174,25 @@ export function MembersPageThreadColumn({
                      a cached value the last reading stands; either way the user
                      can ask for the read again in place. No hand-off: the DM
                      composer below holds an unsaved draft. */
-                  <div className="px-4 py-2 flex items-start gap-2" data-testid="member-threads-flag-error-row">
+                  <div className="px-4 py-2 flex items-start gap-2 empty:hidden" data-testid="member-threads-flag-error-row">
                     <ErrorNotice
                       message={t('pages.chat.thread.err_flag_failed')}
+                      read
                       variant="inline"
                       className="flex-1 min-w-0"
                       testId="member-threads-flag-error"
                     />
-                    <Btn
-                      disabled={threadsFlagRetrying}
-                      onClick={retryThreadsFlag}
-                      className="shrink-0"
-                      data-testid="member-threads-flag-retry"
-                    >
-                      <RotateCw className="lucide-inline" aria-hidden />
-                      {t('pages.chat.thread.retry')}
-                    </Btn>
+                    <HiddenWhileWaiting message={t('pages.chat.thread.err_flag_failed')} read>
+                      <Btn
+                        disabled={threadsFlagRetrying}
+                        onClick={retryThreadsFlag}
+                        className="shrink-0"
+                        data-testid="member-threads-flag-retry"
+                      >
+                        <RotateCw className="lucide-inline" aria-hidden />
+                        {t('pages.chat.thread.retry')}
+                      </Btn>
+                    </HiddenWhileWaiting>
                   </div>
                 )}
                 {threadsOn && threadsQuery.isError && (
@@ -1059,22 +1201,25 @@ export function MembersPageThreadColumn({
                      missing (the footers) and offers the read again in place. No
                      hand-off, for the reason the notices around it give: the DM
                      composer below holds an unsaved draft. */
-                  <div className="px-4 py-2 flex items-start gap-2" data-testid="member-threads-error-row">
+                  <div className="px-4 py-2 flex items-start gap-2 empty:hidden" data-testid="member-threads-error-row">
                     <ErrorNotice
                       message={t('pages.chat.thread.err_summary_failed')}
+                      read
                       variant="inline"
                       className="flex-1 min-w-0"
                       testId="member-threads-error"
                     />
-                    <Btn
-                      disabled={threadsQuery.isFetching}
-                      onClick={() => { void threadsQuery.refetch() }}
-                      className="shrink-0"
-                      data-testid="member-threads-retry"
-                    >
-                      <RotateCw className="lucide-inline" aria-hidden />
-                      {t('pages.chat.thread.retry')}
-                    </Btn>
+                    <HiddenWhileWaiting message={t('pages.chat.thread.err_summary_failed')} read>
+                      <Btn
+                        disabled={threadsQuery.isFetching}
+                        onClick={() => { void threadsQuery.refetch() }}
+                        className="shrink-0"
+                        data-testid="member-threads-retry"
+                      >
+                        <RotateCw className="lucide-inline" aria-hidden />
+                        {t('pages.chat.thread.retry')}
+                      </Btn>
+                    </HiddenWhileWaiting>
                   </div>
                 )}
                 {activeThreadFailed && threadOutcome?.ownerOnly && (
@@ -1090,7 +1235,7 @@ export function MembersPageThreadColumn({
                     />
                   </div>
                 )}
-                {activeThreadFailed && !threadOutcome?.ownerOnly && (
+                {threadOpenFailure && !threadOpenHidden && (
                   /* No hand-off while a cached thread is mounted under this line:
                      its DM composer still holds whatever the user typed (ChatPane
                      keeps that draft in local state), and the hand-off navigates
@@ -1104,11 +1249,7 @@ export function MembersPageThreadColumn({
                         conversation the user is looking at — it is the REPAIR
                         that failed, and the copy says so. */}
                     <ErrorNotice
-                      message={t(
-                        activeSlot
-                          ? 'pages.membersPage.thread_repair_failed'
-                          : 'pages.membersPage.thread_open_failed',
-                      )}
+                      message={threadOpenFailure}
                       report={threadOutcome?.errorReport}
                       variant="inline"
                       askAgent={!activeSlot}
@@ -1164,6 +1305,7 @@ export function MembersPageThreadColumn({
 
                           The crewmate identity opts this pane into a normal Send
                           at every runtime state; the gateway owns prioritization. */}
+                      <ClosedSessionCtx.Provider value={closedSessionActions}>
                       <ChatPane
                         slotKey={activeSlot}
                         agentLocked
@@ -1199,11 +1341,19 @@ export function MembersPageThreadColumn({
                         crewmate={crewmateIdentity}
                         crewmateShown={threadView.chatUncovered}
                         onOpenCrewWorkLog={openCrewWorkLog}
+                        // An unconfirmed thread's cached rows show, but start no app.
+                        appInPanel={activeThreadFailed ? 'refused' : appPanel.appInPanel || (thread.confirmedSlot ? false : 'pending')}
+                        onOpenApp={appPanel.revealAppInPanel}
+                        onOpenCapabilities={openBotCapabilities}
                         // The roster row, already in memory, says whether this
                         // thread holds a message; absent (an older gateway)
                         // reads as no, so a first open stays as it is.
                         historyKnown={active?.has_dm_message === true}
                         openSideChat={openMemberSideChat}
+                        // Pin and Mark unread only on the slot the gateway confirmed
+                        // for this Bot: a cached key kept through a refusal is shown, never written.
+                        onShowPins={thread.confirmedSlot === activeSlot ? openMemberPins : undefined}
+                        hostPinError={hostPinError}
                         threads={threadHooks}
                         onFileOpen={openFileGuarded}
                         onFolderOpen={openFolderGuarded}
@@ -1213,10 +1363,11 @@ export function MembersPageThreadColumn({
                         activeSession={activeSlot}
                         appSessionControls
                       />
+                      </ClosedSessionCtx.Provider>
                     </ErrorBoundary>
                   </div>
                 ) : (
-                  !activeCollision && !activeThreadFailed && (
+                  !activeCollision && (!activeThreadFailed || threadOpenHidden) && (
                     <div className="flex-1 flex items-center justify-center text-xs text-muted">
                       {t('pages.membersPage.opening_thread')}
                     </div>
@@ -1226,4 +1377,9 @@ export function MembersPageThreadColumn({
             )}
           </section>
   )
+  // Bot messaging: mounted with no Bot picked too (a team view), so a channel or
+  // New channel opened from the roster always has its pane.
+  // `bot` is the slug: bot messaging names every Bot by it, not by its display name.
+  // The phone roster drawer covers an open channel as it covers the chat: no read marks under it.
+  return <BotMessagingColumn bot={active?.slug ?? ''} botLabel={active ? crewDisplayName(active) : ''} covered={rosterDrawerMounted}>{column}</BotMessagingColumn>
 }

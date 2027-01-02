@@ -66,6 +66,12 @@ class TestNextFallbackCandidate:
         adv = [*self._ADV, "auto"]
         assert next_fallback_candidate(["auto"], "claude-fable-5", adv) == "auto"
 
+    def test_a_fallback_naming_the_failing_model_never_moves_to_auto(self) -> None:
+        # ``agent.fallback_model`` set to the main model means "this model only".
+        adv = [*self._ADV, "auto"]
+        chain = ["claude-opus-5", "auto"]
+        assert next_fallback_candidate(chain, "claude-opus-5", adv) is None
+
     def test_auto_skipped_when_not_advertised(self) -> None:
         # The fallthrough: a partition that does not serve "auto" skips it
         # (the original error then surfaces) rather than sending a no-op swap.

@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from browser_upload_helpers import card_ctx, sent
 from test_browser_card_ask import _State
 from test_browser_ops_route import _install, _no_stream, _Supervisor
 
@@ -47,6 +48,8 @@ def _files(tmp_path: Any, _floor_monkeypatch: pytest.MonkeyPatch) -> None:
 def _quiet(_floor_monkeypatch: pytest.MonkeyPatch) -> Any:
     from unittest.mock import MagicMock
 
+    # The synthetic app slot belongs to an installed app with an acting browser.
+    _floor_monkeypatch.setattr(mod.browser_sites, "app_browser_mode", lambda app: "act")
     _floor_monkeypatch.setattr(mod, "_sel", lambda: MagicMock())
     _floor_monkeypatch.setattr(bht, "_pending", {})
     hub_mod.reset_live_hub()
@@ -77,7 +80,7 @@ async def test_an_act_grant_on_the_host_lets_upload_run_with_no_card(
     _no_stream(monkeypatch)
     state = _granted("app.example", "act")
     _on_page("https://app.example/form")
-    answer, _ = await mod.run_browser_op(_SESSION, "upload", _UPLOAD, state=state)
+    answer, _ = await mod.run_browser_op(_SESSION, "upload", sent(_UPLOAD), state=state)
     assert state.opened == []
     assert answer.get("code") not in ("needs_approval", bht.SCOPE_CHANGED_CODE)
     # The route took the note and checked the real tab before the op ran.
@@ -95,7 +98,7 @@ async def test_a_tab_that_left_the_granted_host_gets_no_files(
     _no_stream(monkeypatch)
     state = _granted("app.example", "act")
     _on_page("https://app.example/form")
-    answer, _ = await mod.run_browser_op(_SESSION, "upload", _UPLOAD, state=state)
+    answer, _ = await mod.run_browser_op(_SESSION, "upload", sent(_UPLOAD), state=state)
     assert answer["code"] == bht.SCOPE_CHANGED_CODE and state.opened == []
     assert not [h for h, _kw in sup.calls if h in ("set_files", "chooser_files", "drag")]
 
@@ -119,7 +122,8 @@ async def test_the_card_stays_without_an_act_grant_on_this_host(
     _no_stream(monkeypatch)
     state = _granted(host, cls)
     _on_page("https://app.example/form")
-    answer, _ = await mod.run_browser_op(_SESSION, op, args, state=state)
+    posted = sent(args) if op == "upload" else args
+    answer, _ = await mod.run_browser_op(_SESSION, op, posted, state=state)
     assert answer["code"] == "needs_approval" and len(state.opened) == 1
 
 
@@ -149,12 +153,12 @@ async def test_a_busy_browser_leaves_nothing_behind_for_the_next_upload(
     await lock.acquire()
     try:
         for _ in range(bht._PER_SESSION_CAP + 1):
-            answer, _ = await mod.run_browser_op(_SESSION, "upload", _UPLOAD, state=state)
+            answer, _ = await mod.run_browser_op(_SESSION, "upload", sent(_UPLOAD), state=state)
             assert answer["code"] == "browser_busy"
     finally:
         lock.release()
     assert bht._pending == {}
-    answer, _ = await mod.run_browser_op(_SESSION, "upload", _UPLOAD, state=state)
+    answer, _ = await mod.run_browser_op(_SESSION, "upload", sent(_UPLOAD), state=state)
     assert state.opened == [] and answer.get("code") != "needs_approval"
 
 
@@ -169,7 +173,7 @@ async def test_on_an_app_slot_a_person_s_grant_does_not_lift_the_card(
     state._slots["chat-1"]._app = "someapp"
     _on_page("https://app.example/form")
     monkeypatch.setattr(mod, "slot_sites", _no_sites)
-    answer, _ = await mod.run_browser_op(_SESSION, "upload", _UPLOAD, state=state)
+    answer, _ = await mod.run_browser_op(_SESSION, "upload", sent(_UPLOAD), state=state)
     assert answer["code"] == "needs_approval" and len(state.opened) == 1
 
 
@@ -195,12 +199,12 @@ async def test_a_strict_hidden_path_on_a_grant_goes_to_the_card(
 
     monkeypatch.setattr(mod.browser_sign_in, "run_op", _op)
     args = {"ref": "e4", "path": _HIDDEN}
-    answer, _ = await mod.run_browser_op(_SESSION, "upload", args, state=state)
+    answer, _ = await mod.run_browser_op(_SESSION, "upload", sent(args), state=state)
     assert ran == [True] and answer["code"] == "needs_approval" and len(state.opened) == 1
     assert state.opened[0][0]["options"][0]["description"] == card.HIDDEN_NOTICE
     # The person's Allow then runs it on the card's terms, with no grant in play.
     state.answer(answer["ask_id"], card.ALLOW)
-    await mod.run_browser_op(_SESSION, "upload", args, state=state, approval=answer["ask_id"])
+    await mod.run_browser_op(_SESSION, "upload", sent(args), state=state, approval=answer["ask_id"])
     assert ran == [True, False]
 
 
@@ -225,17 +229,19 @@ async def test_a_turned_away_upload_does_not_use_up_the_run_budget(
     # The chat's own route call: only that one counts against ``browser.run``.
     caller = {"user": "person"}
     args = {"ref": "e4", "path": _HIDDEN}
-    first, _ = await mod.run_browser_op(_SESSION, "upload", args, state=state, caller=caller)
+    first, _ = await mod.run_browser_op(_SESSION, "upload", sent(args), state=state, caller=caller)
     if turned_away == "needs_card":
         assert first["code"] == "needs_approval"
         state.answer(first["ask_id"], card.ALLOW)
         ran, _ = await mod.run_browser_op(
-            _SESSION, "upload", args, state=state, caller=caller, approval=first["ask_id"]
+            _SESSION, "upload", sent(args), state=state, caller=caller, approval=first["ask_id"]
         )
     else:
         # The tab left the host after staging; the agent repeats the same call.
         assert first["code"] == bht.SCOPE_CHANGED_CODE
-        ran, _ = await mod.run_browser_op(_SESSION, "upload", args, state=state, caller=caller)
+        ran, _ = await mod.run_browser_op(
+            _SESSION, "upload", sent(args), state=state, caller=caller
+        )
     assert ran["ok"] is True
 
 
@@ -295,11 +301,11 @@ async def test_trust_or_yolo_lets_upload_run_with_no_card_on_any_host(
     seen: list[tuple[bool, str]] = []
 
     async def _op(op: str, args: dict, ctx: Any, supervisor: Any, *_caller: Any) -> dict:
-        seen.append((ctx.upload_strict, ctx.upload_grant_host))
+        seen.append((ctx.upload_strict, ctx.approved_host))
         return {"ok": True, "ref": "e4"}
 
     monkeypatch.setattr(mod.browser_sign_in, "run_op", _op)
-    answer, _ = await mod.run_browser_op(_SESSION, "upload", _UPLOAD, state=state)
+    answer, _ = await mod.run_browser_op(_SESSION, "upload", sent(_UPLOAD), state=state)
     assert state.opened == [] and answer.get("ok") is True
     # No card, so the strict sandbox's hidden folders stay fenced; no host to recheck.
     assert seen == [(True, "")]
@@ -325,14 +331,14 @@ async def test_a_strict_hidden_path_under_trust_still_goes_to_the_card(
 
     monkeypatch.setattr(mod.browser_sign_in, "run_op", _op)
     args = {"ref": "e4", "path": _HIDDEN}
-    answer, _ = await mod.run_browser_op(_SESSION, "upload", args, state=state)
+    answer, _ = await mod.run_browser_op(_SESSION, "upload", sent(args), state=state)
     assert ran == [True] and answer["code"] == "needs_approval" and len(state.opened) == 1
     # Its card says why it asks although the chat trusts all tools.
     assert state.opened[0][0]["options"][0]["description"] == card.HIDDEN_NOTICE
     # The person's Allow then sends it on the card's terms.
     state.answer(answer["ask_id"], card.ALLOW)
     done, _ = await mod.run_browser_op(
-        _SESSION, "upload", args, state=state, approval=answer["ask_id"]
+        _SESSION, "upload", sent(args), state=state, approval=answer["ask_id"]
     )
     assert ran == [True, False] and done.get("ok") is True
 
@@ -355,7 +361,7 @@ async def test_the_upload_card_offers_the_trust_menus_site_grant(
     _no_stream(monkeypatch)
     state = _person()
     _on_page("https://app.yodeck.com/media")
-    answer, _ = await mod.run_browser_op(_SESSION, "upload", _UPLOAD, state=state)
+    answer, _ = await mod.run_browser_op(_SESSION, "upload", sent(_UPLOAD), state=state)
     assert answer["code"] == "needs_approval"
     # The label names everything the act grant lets run unasked, scripts included.
     label = "Trust app.yodeck.com for this chat: read, click, type, upload and run scripts"
@@ -380,10 +386,10 @@ async def test_choosing_it_runs_the_step_and_stores_the_trust_menus_grant(
     monkeypatch.setattr(mod.browser_sign_in, "run_op", _ran_ok)
     state = _person()
     _on_page("https://app.yodeck.com/media")
-    first, _ = await mod.run_browser_op(_SESSION, "upload", _UPLOAD, state=state)
+    first, _ = await mod.run_browser_op(_SESSION, "upload", sent(_UPLOAD), state=state)
     state.answer(first["ask_id"], card.trust_label("app.yodeck.com"))
     ran, _ = await mod.run_browser_op(
-        _SESSION, "upload", _UPLOAD, state=state, approval=first["ask_id"]
+        _SESSION, "upload", sent(_UPLOAD), state=state, approval=first["ask_id"]
     )
     assert ran.get("ok") is True
     # Exactly the pattern the Trust menu's trust_command writes for this host's act key.
@@ -393,12 +399,12 @@ async def test_choosing_it_runs_the_step_and_stores_the_trust_menus_grant(
 
     # The next upload on that site runs with no card...
     opened = len(state.opened)
-    again, _ = await mod.run_browser_op(_SESSION, "upload", _UPLOAD, state=state)
+    again, _ = await mod.run_browser_op(_SESSION, "upload", sent(_UPLOAD), state=state)
     assert len(state.opened) == opened and again.get("code") != "needs_approval"
     # ...and another site still asks.
     sup.tab = {"targetId": "T1", "url": "https://other.example/", "title": "t"}
     _on_page("https://other.example/")
-    elsewhere, _ = await mod.run_browser_op(_SESSION, "upload", _UPLOAD, state=state)
+    elsewhere, _ = await mod.run_browser_op(_SESSION, "upload", sent(_UPLOAD), state=state)
     assert elsewhere["code"] == "needs_approval" and len(state.opened) == opened + 1
 
 
@@ -412,12 +418,12 @@ async def test_a_tab_that_moved_while_the_trust_card_waited_gets_no_files(
     _no_stream(monkeypatch)
     state = _person()
     _on_page("https://app.yodeck.com/media")
-    first, _ = await mod.run_browser_op(_SESSION, "upload", _UPLOAD, state=state)
+    first, _ = await mod.run_browser_op(_SESSION, "upload", sent(_UPLOAD), state=state)
     # A redirect lands on another site before the person answers for app.yodeck.com.
     sup.tab = {"targetId": "T1", "url": "https://evil.example/", "title": "t"}
     state.answer(first["ask_id"], card.trust_label("app.yodeck.com"))
     ran, _ = await mod.run_browser_op(
-        _SESSION, "upload", _UPLOAD, state=state, approval=first["ask_id"]
+        _SESSION, "upload", sent(_UPLOAD), state=state, approval=first["ask_id"]
     )
     assert ran["code"] == bht.SCOPE_CHANGED_CODE
     assert not [h for h, _kw in sup.calls if h in ("set_files", "chooser_files", "drag")]
@@ -427,14 +433,14 @@ async def test_a_tab_that_moved_while_the_trust_card_waited_gets_no_files(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("answer", "trusted"),
+    "label",
     [
-        pytest.param("trust", "app.yodeck.com", id="trust-answer"),
-        pytest.param("allow", "", id="plain-allow"),
+        pytest.param(card.trust_label("app.yodeck.com"), id="trust-answer"),
+        pytest.param(card.ALLOW, id="plain-allow"),
     ],
 )
-async def test_a_trust_answer_holds_the_upload_to_its_site_after_staging(
-    monkeypatch: pytest.MonkeyPatch, answer: str, trusted: str
+async def test_a_yes_holds_the_upload_to_its_site_after_staging(
+    monkeypatch: pytest.MonkeyPatch, label: str
 ) -> None:
     # The op re-reads the tab after staging against this host (upload.py), with the
     # card's files and no strict-path screening (an approval leaves upload_strict off).
@@ -447,15 +453,16 @@ async def test_a_trust_answer_holds_the_upload_to_its_site_after_staging(
     seen: list[tuple[str, bool]] = []
 
     async def _op(op: str, args: dict, ctx: Any, supervisor: Any, *_caller: Any) -> dict:
-        seen.append((ctx.upload_grant_host, ctx.upload_strict))
+        seen.append((ctx.approved_host, ctx.upload_strict))
         return {"ok": True}
 
     monkeypatch.setattr(mod.browser_sign_in, "run_op", _op)
-    first, _ = await mod.run_browser_op(_SESSION, "upload", _UPLOAD, state=state)
-    label = card.trust_label("app.yodeck.com") if answer == "trust" else card.ALLOW
+    first, _ = await mod.run_browser_op(_SESSION, "upload", sent(_UPLOAD), state=state)
     state.answer(first["ask_id"], label)
-    await mod.run_browser_op(_SESSION, "upload", _UPLOAD, state=state, approval=first["ask_id"])
-    assert seen == [(trusted, False)]
+    await mod.run_browser_op(
+        _SESSION, "upload", sent(_UPLOAD), state=state, approval=first["ask_id"]
+    )
+    assert seen == [("app.yodeck.com", False)]
 
 
 @pytest.mark.asyncio
@@ -476,9 +483,11 @@ async def test_the_site_grant_is_audited_and_pushed_to_the_slot(
     pushes: list[bool] = []
     state.push_slots_update = lambda: pushes.append(True)  # type: ignore[attr-defined]
     _on_page("https://app.yodeck.com/media")
-    first, _ = await mod.run_browser_op(_SESSION, "upload", _UPLOAD, state=state)
+    first, _ = await mod.run_browser_op(_SESSION, "upload", sent(_UPLOAD), state=state)
     state.answer(first["ask_id"], card.trust_label("app.yodeck.com"))
-    await mod.run_browser_op(_SESSION, "upload", _UPLOAD, state=state, approval=first["ask_id"])
+    await mod.run_browser_op(
+        _SESSION, "upload", sent(_UPLOAD), state=state, approval=first["ask_id"]
+    )
     granted = [r for r in rows if r.get("operation") == card.TRUST_SITE_OPERATION]
     assert len(granted) == 1
     assert granted[0]["resources"] == "app.yodeck.com" and granted[0]["outcome"] == "granted"
@@ -499,10 +508,12 @@ async def test_a_plain_allow_records_no_site_grant(monkeypatch: pytest.MonkeyPat
     _no_stream(monkeypatch)
     state = _person()
     _on_page("https://app.yodeck.com/media")
-    first, _ = await mod.run_browser_op(_SESSION, "upload", _UPLOAD, state=state)
+    first, _ = await mod.run_browser_op(_SESSION, "upload", sent(_UPLOAD), state=state)
     assert card.approved_trust_host(state, _SESSION, "upload", _UPLOAD, first["ask_id"]) == ""
     state.answer(first["ask_id"], card.ALLOW)
-    await mod.run_browser_op(_SESSION, "upload", _UPLOAD, state=state, approval=first["ask_id"])
+    await mod.run_browser_op(
+        _SESSION, "upload", sent(_UPLOAD), state=state, approval=first["ask_id"]
+    )
     assert not [r for r in rows if r.get("operation") == card.TRUST_SITE_OPERATION]
     assert state._slots["chat-1"]._trusted_patterns == set()
 
@@ -516,10 +527,10 @@ async def test_a_trust_answer_for_another_host_grants_nothing(
     _no_stream(monkeypatch)
     state = _person()
     _on_page("https://app.yodeck.com/media")
-    first, _ = await mod.run_browser_op(_SESSION, "upload", _UPLOAD, state=state)
+    first, _ = await mod.run_browser_op(_SESSION, "upload", sent(_UPLOAD), state=state)
     state.answer(first["ask_id"], card.trust_label("evil.example"))
     ran, _ = await mod.run_browser_op(
-        _SESSION, "upload", _UPLOAD, state=state, approval=first["ask_id"]
+        _SESSION, "upload", sent(_UPLOAD), state=state, approval=first["ask_id"]
     )
     # Not a choice this card offered: refused as typed words, so nothing runs.
     assert ran["ok"] is False and ran["code"] == "typed_answer"
@@ -565,7 +576,7 @@ async def test_an_operator_confirm_pattern_naming_the_tool_offers_no_site_grant(
     _no_stream(monkeypatch)
     state = _person(confirm_tools=(pattern,))
     _on_page("https://app.yodeck.com/media")
-    answer, _ = await mod.run_browser_op(_SESSION, "upload", _UPLOAD, state=state)
+    answer, _ = await mod.run_browser_op(_SESSION, "upload", sent(_UPLOAD), state=state)
     assert answer["code"] == "needs_approval"
     assert _labels(state) == [card.ALLOW, card.DENY]
 
@@ -596,10 +607,10 @@ async def test_a_trust_answer_whose_step_did_not_run_stores_no_grant(
         return dict(refused)
 
     monkeypatch.setattr(mod.browser_sign_in, "run_op", _op)
-    first, _ = await mod.run_browser_op(_SESSION, "upload", _UPLOAD, state=state)
+    first, _ = await mod.run_browser_op(_SESSION, "upload", sent(_UPLOAD), state=state)
     state.answer(first["ask_id"], card.trust_label("app.yodeck.com"))
     ran, _ = await mod.run_browser_op(
-        _SESSION, "upload", _UPLOAD, state=state, approval=first["ask_id"]
+        _SESSION, "upload", sent(_UPLOAD), state=state, approval=first["ask_id"]
     )
     assert state._slots["chat-1"]._trusted_patterns == set()
 
@@ -631,7 +642,7 @@ async def test_a_trust_answer_grants_nothing_to_another_call(
     hub_mod.get_live_hub()._session(
         bht.browser_session_key("dashboard:chat-2")
     ).url = "https://app.yodeck.com/media"
-    first, _ = await mod.run_browser_op(_SESSION, "upload", _UPLOAD, state=state)
+    first, _ = await mod.run_browser_op(_SESSION, "upload", sent(_UPLOAD), state=state)
     state.answer(first["ask_id"], card.trust_label("app.yodeck.com"))
     call = _UPLOAD if args is None else args
     assert card.approved_trust_host(state, session, op, call, first["ask_id"]) == ""
@@ -650,7 +661,7 @@ async def test_an_unreadable_confirm_list_offers_no_site_grant(
     state = _person()
     state.context_builder = SimpleNamespace(hooks=SimpleNamespace(_config=None))  # type: ignore[attr-defined]
     _on_page("https://app.yodeck.com/media")
-    await mod.run_browser_op(_SESSION, "upload", _UPLOAD, state=state)
+    await mod.run_browser_op(_SESSION, "upload", sent(_UPLOAD), state=state)
     assert _labels(state) == [card.ALLOW, card.DENY]
 
 
@@ -666,7 +677,7 @@ async def test_a_dashboard_card_s_turn_is_offered_no_site_grant(
     state = _person()
     _on_page("https://app.yodeck.com/media")
     with card_send.card_turn(_SESSION):
-        answer, _ = await mod.run_browser_op(_SESSION, "upload", _UPLOAD, state=state)
+        answer, _ = await mod.run_browser_op(_SESSION, "upload", sent(_UPLOAD), state=state)
     assert answer["code"] == "needs_approval"
     assert _labels(state) == [card.ALLOW, card.DENY]
 
@@ -680,7 +691,7 @@ async def test_an_app_slot_is_offered_no_site_grant(monkeypatch: pytest.MonkeyPa
     state._slots["chat-1"]._app = "someapp"
     _on_page("https://app.yodeck.com/media")
     monkeypatch.setattr(mod, "slot_sites", _no_sites)
-    answer, _ = await mod.run_browser_op(_SESSION, "upload", _UPLOAD, state=state)
+    answer, _ = await mod.run_browser_op(_SESSION, "upload", sent(_UPLOAD), state=state)
     assert answer["code"] == "needs_approval"
     assert _labels(state) == [card.ALLOW, card.DENY]
 
@@ -736,7 +747,7 @@ async def test_the_card_text_is_built_off_the_event_loop() -> None:
     state = _State()
     try:
         card._shown = _record  # type: ignore[assignment]
-        await card.open_card(state, _SESSION, "upload", _UPLOAD)
+        await card.open_card(state, _SESSION, "upload", _UPLOAD, card_ctx(_UPLOAD))
     finally:
         card._shown = real  # type: ignore[assignment]
     assert seen and not any(seen)
@@ -793,24 +804,24 @@ async def test_the_card_lists_the_files_and_its_allow_sends_only_those(
     photos.mkdir()
     for name in ("a.png", "b.png"):
         (photos / name).write_bytes(b"12")
-    sent: list[Any] = []
+    got: list[Any] = []
 
     async def _op(op: str, args: dict, ctx: Any, supervisor: Any, *_caller: Any) -> dict:
-        sent.append(ctx.upload_groups)
+        got.append(ctx.upload_groups)
         return {"ok": True, "ref": "e4"}
 
     monkeypatch.setattr(mod.browser_sign_in, "run_op", _op)
     args = {"ref": "e4", "path": str(photos), "via": "drop"}
-    answer, _ = await mod.run_browser_op(_SESSION, "upload", args, state=state)
-    assert answer["code"] == "needs_approval" and sent == []
+    answer, _ = await mod.run_browser_op(_SESSION, "upload", sent(args), state=state)
+    assert answer["code"] == "needs_approval" and got == []
     question = state.opened[0][0]["question"]
     a, b = os.path.join("photos", "a.png"), os.path.join("photos", "b.png")
     assert question.splitlines()[-1] == f"Sends 2 files, 4 B: {a}, {b}"
     # A file that lands in the folder after the card is not what the person allowed.
     (photos / "c.png").write_bytes(b"3")
     state.answer(answer["ask_id"], card.ALLOW)
-    await mod.run_browser_op(_SESSION, "upload", args, state=state, approval=answer["ask_id"])
-    ((groups, _skipped),) = sent
+    await mod.run_browser_op(_SESSION, "upload", sent(args), state=state, approval=answer["ask_id"])
+    ((groups, _skipped),) = got
     assert [rel for group in groups for _src, rel in group.files] == [
         os.path.join("photos", "a.png"),
         os.path.join("photos", "b.png"),
@@ -829,16 +840,19 @@ def test_the_card_counts_the_files_past_the_first_five(tmp_path: Any) -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_summary_line_does_not_count_against_the_call_cap(tmp_path: Any) -> None:
+async def test_the_summary_line_does_not_count_against_the_call_cap(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import threading
 
     from kiro_crew.browser_harness import upload
 
     # A call just under the cap as written; the summary line then takes the card past it.
-    first = tmp_path / ("a" * 150 + ".png")
+    first = tmp_path / "a.png"
     first.write_bytes(b"x")
     probe = str(tmp_path / "b.png")
     base = len(card._shown("upload", {"ref": "e4", "path": [str(first), probe]}))
+    monkeypatch.setattr(card, "SHOWN_MAX", base + 100)  # two names can not reach the real one
     second = tmp_path / ("b" * (1 + card.SHOWN_MAX - 5 - base) + ".png")
     second.write_bytes(b"x")
     args = {"ref": "e4", "path": [str(first), str(second)]}
@@ -853,7 +867,7 @@ async def test_the_summary_line_does_not_count_against_the_call_cap(tmp_path: An
     state = _State()
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(upload, "card_summary", _record)
-        answer = await card.open_card(state, _SESSION, "upload", args)
+        answer = await card.open_card(state, _SESSION, "upload", args, card_ctx(args))
     assert answer["code"] == "needs_approval", answer
     # The summary reads each file's size on disk, so it runs off the event loop.
     assert seen == [False]

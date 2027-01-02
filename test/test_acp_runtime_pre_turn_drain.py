@@ -759,3 +759,59 @@ async def test_pre_turn_drain_cancels_a_stranded_elicitation_request():
         await _bounded(gen.__anext__(), what="the first prompt event")
     await gen.aclose()
     assert any(c.args == (77, {"action": "cancel"}) for c in rt.send_response.await_args_list)
+
+
+@pytest.mark.asyncio
+async def test_a_wake_the_drain_discards_whole_is_not_the_typed_turns(caplog):
+    """A job's wake that started and ended before the drain, its frames all dropped.
+
+    The job store still counted it, but no frame of it reaches the typed turn, so
+    that turn's cards are its own: the drain reports the dropped ``turn_end``
+    (``kas_background_jobs.note_drained``). A wake whose end the drain did not drop
+    may still reach the turn's stream and keeps counting.
+    """
+    from kiro_crew.acp import kas_background_jobs as jobs
+    from kiro_crew.acp.session_handle_agent_turns import KasJobsFrameQueue
+    from kiro_crew.agent_sdk import background_tasks as bt
+
+    def _end() -> JsonRpcMessage:
+        return JsonRpcMessage.from_dict(
+            {
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "sJ",
+                    "update": {
+                        "sessionUpdate": "session_info_update",
+                        "_meta": {"kiro": {"kind": "turn_end", "stopReason": "end_turn"}},
+                    },
+                },
+            }
+        )
+
+    def _wake() -> None:
+        bt.STORE.upsert("sJ", bt.BACKEND_KAS, "job-1", status=bt.STATUS_COMPLETED)
+        bt.STORE.note_wake_notification("sJ", "job-1")
+        assert bt.STORE.note_wake_start("sJ") is True
+
+    rt, _, _ = _make_runtime()
+    queue = KasJobsFrameQueue()
+    rt._session_queues["sJ"] = queue
+    handle = AcpSessionHandle("sJ", queue, rt)
+    rt.send_request = AsyncMock(return_value=9)
+    try:
+        mark = bt.STORE.wake_mark("sJ", ended_taken=True)
+        # After the typed turn's mark, before its drain: a wake starts and ends.
+        _wake()
+        end = _end()
+        jobs.observe_frame("sJ", end)
+        queue.put_nowait(end)
+        assert bt.STORE.wakes_unread_since("sJ", mark) is True
+        await _drain_records(handle, caplog)
+        assert bt.STORE.wakes_unread_since("sJ", mark) is False
+        # One whose end arrives after the drain reaches the stream: still counted.
+        _wake()
+        jobs.observe_frame("sJ", _end())
+        assert bt.STORE.wakes_unread_since("sJ", mark) is True
+    finally:
+        bt.STORE.forget("sJ")

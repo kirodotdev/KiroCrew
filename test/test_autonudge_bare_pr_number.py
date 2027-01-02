@@ -40,7 +40,7 @@ def fake_log(monkeypatch):
             raise history.TranscriptWithheld("restricted")
         return list(state.rows)
 
-    monkeypatch.setattr(history.ConversationLog, "derive_messages", _derive)
+    monkeypatch.setattr(history.ConversationLog, "derive_messages_full", _derive)
     return state
 
 

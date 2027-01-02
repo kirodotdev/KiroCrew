@@ -172,7 +172,7 @@ describe('ChatSidebar – source chip overflow expand', () => {
     await userEvent.click(screen.getByTestId('session-source-overflow'))
 
     await waitFor(() => expect(screen.getByTestId('session-issue-chip-91')).toBeInTheDocument())
-    expect(chatSlotSourceLinks).toHaveBeenCalledWith('s1')
+    expect(chatSlotSourceLinks).toHaveBeenCalledWith('s1', expect.any(AbortSignal))
     // The link that was behind "+2" renders with its full decoration.
     const revealed = screen.getByTitle(`Open ${PR(4)} in the side panel (Ctrl+click to open it in the browser)`)
     expect(revealed).toHaveTextContent('#4')

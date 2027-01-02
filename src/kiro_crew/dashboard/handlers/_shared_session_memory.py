@@ -235,14 +235,32 @@ async def closed_dashboard_session_blocks_reads(state: DashboardState, request: 
     read, so an unreadable or ambiguous header withholds. A key with no
     transcript keeps its answer.
     """
+    exists, mode = await _closed_dashboard_session_mode(state, request)
+    return exists and mode not in {"persistent", "incognito"}
+
+
+async def closed_dashboard_session_keeps_nothing(state: DashboardState, request: "Any") -> bool:
+    """Whether a ``dashboard:`` key whose slot is gone names a session that learns nothing.
+
+    The write-side twin of :func:`closed_dashboard_session_blocks_reads`: only a
+    ``persistent`` transcript may keep what the session adds, so an unreadable or
+    ambiguous header withholds too. A key with no transcript keeps its answer.
+    """
+    exists, mode = await _closed_dashboard_session_mode(state, request)
+    return exists and mode != "persistent"
+
+
+async def _closed_dashboard_session_mode(
+    state: DashboardState, request: "Any"
+) -> tuple[bool, str | None]:
+    """``(transcript_exists, memory_mode)`` for a ``dashboard:`` key whose slot is gone."""
     sk = _read_session_key(request)
     if not sk.startswith("dashboard:") or sk == "dashboard:ui":
-        return False
+        return False, None
     slot_name = sk.split(":", 1)[1]
     if slot_name in state._slots:
-        return False
-    exists, mode = await asyncio.to_thread(_probe_persisted_session, slot_name)
-    return exists and mode not in {"persistent", "incognito"}
+        return False, None
+    return await asyncio.to_thread(_probe_persisted_session, slot_name)
 
 
 # Byte ceiling for the session-metadata head read, shared with the whole-install
@@ -433,3 +451,32 @@ def _probe_persisted_session(slot_name: str) -> tuple[bool, str | None]:
     if len(modes) != 1:
         return True, None
     return True, modes.pop()
+
+
+def _probe_full_key_transcript(session_key: str) -> tuple[bool, str | None]:
+    """``(file_exists, memory_mode_or_None)`` for the transcript of the FULL *session_key*.
+
+    :func:`_probe_persisted_session` gets the key with its namespace stripped, so
+    a key with a second colon (a stateless cron run ``cron:<job>:<run>``, a
+    sequence step ``cron:<job>:<agent>``) reaches it still holding a colon and
+    is refused there. The transcript such a session writes is named by
+    :func:`kiro_crew.history.transcript_stem`, which folds every character
+    outside ``[\\w\\-.]`` to ``_``: no separator, colon or NUL survives it, and
+    the leading-dot guard of :func:`_persisted_session_paths` is kept here.
+    Exactly one name is probed, so no other session's file can answer.
+
+    Blocking I/O, like :func:`_probe_persisted_session`.
+    """
+    from kiro_crew.history import transcript_stem
+
+    stem = transcript_stem(session_key)
+    if not stem or stem.startswith("."):
+        return False, None
+    path = config_dir() / "sessions" / f"{stem}.jsonl"
+    try:
+        exists = path.exists()
+    except OSError:  # a name past the filesystem's limit names no session
+        return False, None
+    if not exists:
+        return False, None
+    return True, _read_memory_mode(path)

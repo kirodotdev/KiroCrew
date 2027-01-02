@@ -77,6 +77,7 @@ from kiro_crew.agent_switch_command import (
     LiveDefaultAgent,
     handle_channel_agent_command,
 )
+from kiro_crew.approval_mode_live import ApprovalModeSource, LiveApprovalMode
 from kiro_crew.config import live
 from kiro_crew.config.sections import _normalize_threshold_pair
 from kiro_crew.history import _redact_at_write_boundary, mint_row_mid, transcript_stem
@@ -93,6 +94,7 @@ from kiro_crew.messaging.commands import (
     note_user_stop,
     recycle_backend,
     recycle_warning_should_send,
+    start_compaction,
 )
 from kiro_crew.messaging.conversation import reserve_new_generation
 from kiro_crew.messaging.dispatch import (
@@ -227,6 +229,8 @@ class WebexDispatcher:
     _handle_yolo = _commands._handle_yolo
     _handle_dashboard = _commands._handle_dashboard
 
+    approval_mode = LiveApprovalMode()
+
     def __init__(
         self,
         *,
@@ -235,7 +239,7 @@ class WebexDispatcher:
         cfg: "KiroCrewConfig",
         agent: str | None = None,
         conv_log: "ConversationLog | None" = None,
-        approval_mode: str = APPROVAL_INTERACTIVE,
+        approval_mode: ApprovalModeSource = APPROVAL_INTERACTIVE,
     ) -> None:
         self.sessions = sessions
         self.ctx_builder = ctx_builder
@@ -1492,10 +1496,7 @@ class WebexDispatcher:
         """
         self._compacting.add(session_key)
         try:
-            await asyncio.wait_for(
-                provider.compact(focus) if focus else provider.compact(),
-                timeout=_COMPACT_TIMEOUT_S,
-            )
+            await start_compaction(provider, focus, timeout=_COMPACT_TIMEOUT_S)
             result = await provider.wait_for_compaction(
                 timeout=self.sessions.compact_wait_budget_secs()
             )

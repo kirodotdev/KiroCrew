@@ -55,7 +55,6 @@ export function DoNotDisturbRow() {
       <SettingsSelect
         label={i18nT('pages.settings.notificationsPanel.do_not_disturb')}
         description={i18nT('pages.settings.notificationsPanel.do_not_disturb_exceptions')}
-        hint={i18nT('pages.settings.notificationsPanel.do_not_disturb_description')}
         value={loadFailed ? UNKNOWN : on ? MUTED_NOW : 'off'}
         options={loadFailed ? [UNKNOWN] : [...(on ? [MUTED_NOW] : []), ...DND_CHOICES]}
         optionLabels={loadFailed ? [i18nT('pages.settings.notificationsPanel.dnd_state_unknown')] : [

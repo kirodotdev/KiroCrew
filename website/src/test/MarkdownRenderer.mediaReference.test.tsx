@@ -48,6 +48,11 @@ describe('markdown media references', () => {
     expect(video.style.width).toBe('420px')
     expect(video.style.height).toBe('236px')
     expect(video.className).not.toContain('mc-img-reserve')
+    // Only a pressed chat attachment starts itself; a markdown reference never does.
+    expect(video.autoplay).toBe(false)
+    // The pressed-attachment player's black, letterboxed look stays out of markdown.
+    expect(video.className).toContain('bg-bg-elevated')
+    expect(video.className).not.toContain('bg-black')
 
     Object.defineProperty(video, 'videoWidth', { configurable: true, value: 1280 })
     Object.defineProperty(video, 'videoHeight', { configurable: true, value: 720 })
@@ -75,6 +80,45 @@ describe('markdown media references', () => {
     expect(video.className).not.toContain('mc-img-reserve')
     expect(video.style.width).toBe('')
     expect(video.style.height).toBe('')
+  })
+
+  it.each([
+    ['a non-ASCII name', '/home/user/shots/演示-前后.mp4'],
+    ['a name with brackets', '/home/user/shots/clip[1].mp4'],
+    ['a bare percent sign', '/home/user/shots/100%.mp4'],
+    ['a typed %XX beside a non-ASCII character', '/home/user/shots/演示%20copy.mp4'],
+    ['a typed non-ASCII %XX', '/home/user/shots/%E6%BC%94.mp4'],
+  ])('streams the file as named: %s', (_what, path) => {
+    const { container } = render(<MarkdownRenderer content={`![Demo](${path})`} />)
+    expect(container.querySelector('video')?.getAttribute('src')).toBe(streamUrl(path))
+  })
+
+  it('reads a non-ASCII name from a reference definition and from an image', () => {
+    const { container } = render(
+      <MarkdownRenderer content={'![Clip][c] ![Shot](/home/user/shots/演示.png)\n\n[c]: /home/user/shots/演示%20copy.mp4'} />,
+    )
+    expect(container.querySelector('video')?.getAttribute('src')).toBe(streamUrl('/home/user/shots/演示%20copy.mp4'))
+    expect(container.querySelector('img')?.getAttribute('src'))
+      .toBe(`/api/file-raw?path=${encodeURIComponent('/home/user/shots/演示.png')}`)
+  })
+
+  it.each([
+    ['a reference image whose alt holds a link', '![Clip from [notes](notes.md)][c]\n\n[c]: /home/user/shots/demo%20copy.mp4'],
+    ['an image inside a link', '[![Clip](/home/user/shots/demo%20copy.mp4)](notes.md)'],
+    ['an image with a title', '![Clip](/home/user/shots/demo%20copy.mp4 "Demo")'],
+  ])('keeps a typed %XX: %s', (_what, content) => {
+    const { container } = render(<MarkdownRenderer content={content} />)
+    expect(container.querySelector('video')?.getAttribute('src')).toBe(streamUrl('/home/user/shots/demo%20copy.mp4'))
+  })
+
+  it('decodes a non-ASCII character next to a typed %XX that is not UTF-8', () => {
+    const { container } = render(<MarkdownRenderer content={'![Clip](/home/user/clips/café%80.mp4)'} />)
+    expect(container.querySelector('video')?.getAttribute('src')).toBe(streamUrl('/home/user/clips/café%80.mp4'))
+  })
+
+  it('an encoded backslash is never decoded into a UNC path', () => {
+    const { container } = render(<MarkdownRenderer content={'![Clip](/\\\\host/演示.mp4)'} />)
+    expect(container.querySelector('video')?.getAttribute('src')).toBe(streamUrl('/%5Chost/演示.mp4'))
   })
 
   it('a local audio reference renders an audio player', () => {

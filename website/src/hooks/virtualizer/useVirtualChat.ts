@@ -133,6 +133,7 @@ export function useVirtualChat<T>(
     heightScopeKey,
     canMeasure,
     estimatedHeight = DEFAULT_ESTIMATED,
+    rowHeightModel,
     overscan = DEFAULT_OVERSCAN,
     followOutput = true,
     initialPlacement = 'bottom',
@@ -178,6 +179,8 @@ export function useVirtualChat<T>(
   // Live items array (lets imperative callbacks read current state).
   const itemsRef = useRef(items)
   itemsRef.current = items
+  const rowHeightModelRef = useRef(rowHeightModel)
+  rowHeightModelRef.current = rowHeightModel
   const getKeyRef = useRef(getKey)
   getKeyRef.current = getKey
 
@@ -283,7 +286,7 @@ export function useVirtualChat<T>(
     shift.rebasedInRenderRef.current = true
     if (windowRange.start !== target.start || windowRange.end !== target.end) setWindowRange(() => target)
   }
-  useTailAppendMount({ items, getKey, itemCount, overscan, sessionId, windowRange, setWindowRange, resolveWindowRange, scrollerRef, shift, follow })
+  useTailAppendMount({ itemCount, overscan, sessionId, windowRange, setWindowRange, resolveWindowRange, scrollerRef, shift, follow })
   // The committed-window mirror advances at COMMIT, right after the shift
   // capture's own baseline mirror and for the same reason: a discarded
   // concurrent attempt advancing it in render made the committing attempt's
@@ -308,7 +311,7 @@ export function useVirtualChat<T>(
   // geometry this render reads. Its store subscription registers the first
   // passive effects after the option-ref sync above.
   const heights = useHeightOwner({
-    sessionId, heightScopeKey, itemCount, estimatedHeight, itemsRef, getKeyRef, windowRange, shift,
+    sessionId, heightScopeKey, itemCount, estimatedHeight, itemsRef, getKeyRef, rowHeightModelRef, windowRange, shift,
   })
   const { heightIndexRef, heightIndex, getH, offsetIndex, heightCommit, totalHeight, offsetBefore, offsetAfter, paintedHeightsRef } = heights
 
@@ -399,7 +402,7 @@ export function useVirtualChat<T>(
       // something this refactor should quietly change.
       const cached = heightIndex.readMeasured(i)
       const height = cached !== undefined ? Math.max(cached, 1) : estimatedHeight
-      out.push({ data: it, index: i, key, mounted: true, height })
+      out.push({ data: it, index: i, key, mounted: true, height, ...(i < start || i >= end ? { offWindow: true as const } : undefined) })
     }
     if (!isSticky) {
       // Fast path: only the contiguous mounted window.
@@ -532,8 +535,10 @@ export function useVirtualChat<T>(
 
   return {
     farmIsMeasured: measurement.farmIsMeasured,
+    farmScope: heightScopeKey ?? sessionId,
     farmRecord: measurement.farmRecord,
     farmRowMounted: measurement.farmRowMounted,
+    farmInReach: measurement.farmInReach,
     scrollerRef,
     contentRef,
     topSentinelRef,

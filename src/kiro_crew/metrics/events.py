@@ -72,10 +72,42 @@ CHILD_PERMISSION_ROUTED = "kirocrew.acp.child_permission.routed"
 #: Unroutable ACP frames per method class. ``method_class=permission`` is the
 #: hang signature and MUST stay ~0 — any nonzero
 #: value is a routing regression alarm. ``method_class=replay`` counts the
-#: turns replayed for a ``session/load`` that asked for its replay (the KAS
-#: resume) before its session is registered, which
+#: turns replayed for a ``session/load`` (the KAS resume, the MCP re-injection
+#: reload) before its session is registered, which
 #: it drops by design, so they stay out of ``update``.
 DROPPED_FRAMES = "kirocrew.acp.dropped_frames"
+
+#: One per request Kiro limited, on any session of this process. ``cause`` is a
+#: ``KIRO_LIMIT_CAUSE_*``. ``outcome`` says who met it: ``retrying`` is a wait the
+#: engine announced and absorbs itself (``acp/kas_wait_notices.py``), ``failed`` a
+#: prompt that ended on the limit (``acp/user_rate_limit_errors.py``). One prompt can
+#: count under both. ``in_flight`` is :func:`in_flight_bucket` of the prompts this
+#: process had with Kiro at that moment, so the counts show at what load the limit
+#: answers without a number for it anywhere in the code.
+KIRO_LIMITED_REQUESTS = "kirocrew.acp.kiro_limited_requests"
+
+#: The user's own rate limit, shared by every model and session.
+KIRO_LIMIT_CAUSE_USER_LIMIT = "user_limit"
+#: The model is short of capacity.
+KIRO_LIMIT_CAUSE_MODEL_LOAD = "model_load"
+#: The organization's own gateway in front of Kiro.
+KIRO_LIMIT_CAUSE_GATEWAY = "gateway"
+
+KIRO_LIMIT_OUTCOME_RETRYING = "retrying"
+KIRO_LIMIT_OUTCOME_FAILED = "failed"
+
+#: Every value ``in_flight`` can carry, by its lowest count; ``unknown`` with no gate
+#: installed to count prompts.
+_IN_FLIGHT_BUCKETS = ((20, "20+"), (10, "10-19"), (5, "5-9"), (2, "2-4"), (0, "0-1"))
+IN_FLIGHT_UNKNOWN = "unknown"
+
+
+def in_flight_bucket(count: int | None) -> str:
+    """The closed-set bucket of *count* prompts in flight; ``unknown`` for None."""
+    if count is None:
+        return IN_FLIGHT_UNKNOWN
+    return next((name for low, name in _IN_FLIGHT_BUCKETS if count >= low), IN_FLIGHT_UNKNOWN)
+
 
 #: One point per ``session/set_mode`` that did not land on the freshly prepared
 #: skill-view alias on the first try (``acp/runtime_mode_activation.py::_activate_mode_bracketed``).
@@ -298,6 +330,11 @@ CONTEXT_COMPACTIONS = "kirocrew.context.compactions"
 #: is daemon instability that sessions are absorbing silently.
 MCP_RECONNECTS = "kirocrew.mcp.reconnects"
 
+#: One per session the gateway daemon names because its claim still matched no
+#: stub connection past the session start budget, though the gateway handed the
+#: session stubs: a chat whose MCP servers never came. No attributes.
+MCP_GATEWAY_UNMATCHED_CLAIMS = "kirocrew.mcp_gateway.claims.unmatched"
+
 #: One per tool-approval decision from the per-surface gate
 #: (``hooks.HookManager.on_tool_call``), which every surface consults before a
 #: tool runs. ``decision`` is the gate's own bounded action: ``auto_approve``
@@ -322,6 +359,10 @@ APPROVAL_DECISIONS = "kirocrew.approval.decisions"
 #: cap values themselves grow with the host and belong in the state snapshot,
 #: never in a series key.
 ADAPTIVE_DECISIONS = "kirocrew.adaptive.decisions"
+
+#: One per Start now attempt, granted or refused; every attribute is a closed set
+#: (``admission_start_now.record_attempt``).
+SHARED_CREW_START_NOW = "kirocrew.shared_crew.start_now"
 
 
 # ---------------------------------------------------------------------------

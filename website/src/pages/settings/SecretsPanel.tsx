@@ -746,7 +746,7 @@ function ConnectionsPane({ secret }: { secret: ManagedSecret }) {
     <div className="flex h-full flex-col gap-4">
       <DetailHeader icon={<ShieldCheck aria-hidden />} title={secret.name} />
       <Link
-        to={settingsPath({ tab: 'connections', highlight: secret.host ? connectionsOAuthClientEntryId(secret.host) : undefined })}
+        to={settingsPath({ tab: 'connections', sub: 'connections', highlight: secret.host ? connectionsOAuthClientEntryId(secret.host) : undefined })}
         className="self-start text-[13px] text-accent hover:underline"
       >
         {i18nT('settings.secrets.connections_client_secret_manage')}

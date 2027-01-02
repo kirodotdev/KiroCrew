@@ -78,6 +78,7 @@ def _clean_windows() -> Iterator[None]:
 @pytest.fixture
 def tab(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Tab]:
     t = _Tab()
+    monkeypatch.setattr(ops_route.browser_sites, "app_browser_read_only", lambda app: False)
     monkeypatch.setattr(ops_route, "app_browser_sites", lambda app: SITES)
     monkeypatch.setattr(browser_media, "_running_supervisor", lambda: SimpleNamespace())
     monkeypatch.setattr(browser_media, "_run", t.run)
@@ -312,6 +313,18 @@ async def test_back_to_back_polls_with_a_free_browser_run_at_once(tab: _Tab) -> 
         assert (await _get(client))[1]["media"]["paused"] is True
     assert len(tab.runs) == 22
     assert not browser_media.media_gate(KEY).locked()
+
+
+@pytest.mark.asyncio
+async def test_a_click_makes_it_another_page_and_a_read_does_not(tab: _Tab) -> None:
+    """A late yes to an agent's click is for the page as it was (``LiveHub.page_mark``)."""
+    async with TestClient(TestServer(_app([KEY]))) as client:
+        hub = hub_mod.get_live_hub()
+        before = hub.page_mark(KEY)
+        await _get(client)
+        assert hub.page_mark(KEY) == before
+        await _post(client, "play")
+        assert hub.page_mark(KEY) != before
 
 
 @pytest.mark.asyncio

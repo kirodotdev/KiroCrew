@@ -1,10 +1,11 @@
 /**
  * The pieces every background-task surface shares: the kind icon, the status
- * badge, the run-time figure, the small action buttons, and the Stop action.
+ * badge, the run-time figure, the small action buttons, the Stop action, and
+ * a shell task's whole command with the hover title that carries it.
  * The dock section above the composer, the side panel's list and the tool row
  * draw a task with these, so a task reads the same wherever it appears.
  */
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { AlertCircle, Bot, CheckCircle, CircleDashed, CircleSlash, Clock, Loader2, PauseCircle, Square, TerminalSquare, Wrench } from 'lucide-react'
 import { api } from '../../../api/client'
@@ -12,12 +13,17 @@ import type { BackgroundTask, BackgroundTaskList } from '../../../api/client/bac
 import { Btn } from '../../../components/ui'
 import { i18nT } from '../../../i18n/t'
 import { fmtElapsed, fmtTime } from '../../../i18n/format'
-import type { AppDispatch } from '../../../store'
-import { openActivityPanel } from '../../../store/chatSlice'
+import { useAppSelector, type AppDispatch } from '../../../store'
+import { openActivityPanel, selectSlotMessages, selectSlotToolLog, selectSlotTurnRunning } from '../../../store/chatSlice'
+import type { ChatMessage, ToolActivity } from '../../../types'
 import { openPanelView } from '../../../hooks/usePanelTabs'
 import { focusTaskOutput } from './taskFocus'
 import { sanitizeLlmOutput } from '../../../utils/sanitize'
-import { isEndUnknown, isTaskRunning, useBgQueryClient } from './backgroundTasksData'
+import { shellCommandOf } from '../../../utils/toolCallTitle'
+import { showInvisible } from '../../../utils/invisibleText'
+import { selectToolRowIndex, type ToolRowIndex } from '../toolRowIndex'
+import { isEndUnknown, isTaskRunning, useBgQueryClient, useLiveWakeTurn } from './backgroundTasksData'
+import { turnIsWake } from './wakeTurns'
 
 export function TaskKindIcon({ kind, size = 13 }: { kind: BackgroundTask['kind']; size?: number }) {
   if (kind === 'subagent') return <Bot size={size} className="shrink-0 text-accent" />
@@ -32,6 +38,40 @@ export function taskLabel(t: BackgroundTask): string {
   if (t.kind === 'subagent') return i18nT('pages.chat.backgroundTasks.kind_subagent')
   if (t.kind === 'tool') return i18nT('pages.chat.backgroundTasks.kind_tool')
   return i18nT('pages.chat.backgroundTasks.kind_shell')
+}
+
+/** The whole command a shell task runs, which its name may not show: the
+ *  gateway folds a name to one line of 200 characters. Read from the input of
+ *  the call's tool row: the live log entry, else the newest saved row from
+ *  which a command parses, as a live copy cut past its size limit does not
+ *  parse. Masked as the name is, being text shown outside the transcript. Null
+ *  when the chat holds neither, as for a call older than the loaded history. */
+export function taskCommand(rows: ToolRowIndex, task: BackgroundTask): string | null {
+  if (task.kind !== 'shell' || !task.tool_call_id) return null
+  const saved = rows.toolMsgsById.get(task.tool_call_id)?.findLast(m => shellCommandOf({ rawInput: m.meta?.input }) !== undefined)
+  const command = shellCommandOf({ rawInput: rows.logById.get(task.tool_call_id)?.input }) ?? shellCommandOf({ rawInput: saved?.meta?.input })
+  return command ? sanitizeLlmOutput(command) : null
+}
+
+const NO_MESSAGES: ChatMessage[] = []
+const NO_TOOL_LOG: ToolActivity[] = []
+
+/** Each task's whole command (`taskCommand`) by task id, read from the chat's
+ *  tool rows once per transcript or list change, not on each second the run
+ *  time ticks. */
+export function useTaskCommands(slot: string | null, tasks: readonly BackgroundTask[]): ReadonlyMap<string, string | null> {
+  const messages = useAppSelector(s => (slot ? selectSlotMessages(s, slot) : NO_MESSAGES))
+  const toolLog = useAppSelector(s => (slot ? selectSlotToolLog(s, slot) : NO_TOOL_LOG))
+  return useMemo(() => {
+    const rows = selectToolRowIndex(messages, toolLog)
+    return new Map(tasks.map(t => [t.id, taskCommand(rows, t)]))
+  }, [messages, toolLog, tasks])
+}
+
+/** A task's native hover title: its whole name and, on the next line, the
+ *  whole command when the chat holds it, hidden characters drawn as codes. */
+export function taskTitle(task: BackgroundTask, command: string | null | undefined): string {
+  return command ? `${taskLabel(task)}\n${showInvisible(command)}` : taskLabel(task)
 }
 
 /** One word for the task's state. */
@@ -59,6 +99,8 @@ export function taskStopCause(t: BackgroundTask): string | null {
     case 'shutdown': return i18nT('pages.chat.backgroundTasks.stopped_shutdown')
     case 'memory_watchdog': return i18nT('pages.chat.backgroundTasks.stopped_memory')
     case 'trust_expired': return i18nT('pages.chat.backgroundTasks.stopped_trust_expired')
+    case 'time_limit': return i18nT('pages.chat.backgroundTasks.stopped_time_limit')
+    case 'run_deadline': return i18nT('pages.chat.backgroundTasks.stopped_run_deadline')
     default: return null
   }
 }
@@ -133,19 +175,60 @@ export function TaskRunFigure({ task, now }: { task: BackgroundTask; now: number
 
 export const smallBtn = 'shrink-0 gap-1 text-[11px] px-1.5 py-0.5 rounded'
 
-/** Stop one task. The `cancelled` end arrives on the live channel; until then
- *  the button reads as asked. */
+/** Stop one task. Each request retains its failure callback, also once the
+ *  caller has unmounted. The `cancelled` end arrives on the live channel. */
 export function useStopTask(slot: string) {
   const client = useBgQueryClient()
-  // Held here, not read off the mutation: a second Stop pressed before the
-  // first settles replaces the observed mutation, and its success would hide
-  // the first one's failure.
+  // Requests settle independently, even after another Stop becomes the newest mutation.
+  const pending = useRef(new Set<string>())
+  const [pendingIds, setPendingIds] = useState<ReadonlySet<string>>(new Set())
   const [failed, setFailed] = useState(false)
-  const m = useMutation({ mutationFn: (taskId: string) => api.backgroundTaskCancel(slot, taskId), onError: () => setFailed(true) }, client)
-  const stop = useCallback((taskId: string) => m.mutate(taskId), [m])
+  const m = useMutation({
+    mutationFn: async ({ taskId }: { taskId: string; onFailed?: () => void }) => assertStopConfirmed(await api.backgroundTaskCancel(slot, taskId)),
+    onError: (_e, { onFailed }) => { setFailed(true); onFailed?.() },
+    onSettled: (_data, _error, { taskId }) => {
+      pending.current.delete(taskId)
+      setPendingIds(new Set(pending.current))
+    },
+  }, client)
+  const stop = useCallback((taskId: string, onFailed?: () => void) => {
+    if (pending.current.has(taskId)) return
+    pending.current.add(taskId)
+    setPendingIds(new Set(pending.current))
+    m.mutate({ taskId, onFailed })
+  }, [m])
   const { reset: resetMutation } = m
   const reset = useCallback(() => { setFailed(false); resetMutation() }, [resetMutation])
-  return { stop, pendingId: m.isPending ? m.variables ?? null : null, failed, reset }
+  return { stop, pendingIds, failed, reset }
+}
+
+/** Stop every task of the chat at once (one `cancel-all` call, which also stops
+ *  a task the list has not shown yet), and with *wake* the turn the agent
+ *  started for a finished task: what the person asked to stop is the
+ *  background work. The ends arrive on the live channel. */
+export async function stopAllTasks(slot: string, wake: boolean): Promise<void> {
+  // One request: the gateway stops the agent's turn only while it is the one
+  // running, so a queued prompt that took over is left alone, and never as a
+  // second (hard) Stop.
+  assertStopConfirmed(await api.backgroundTaskCancelAll(slot, wake))
+}
+
+/** Throw unless the engine confirmed the stop: an engine that did not answer in
+ *  time (`timed_out`), or a job it found running and could not confirm stopped,
+ *  is told through the stop error notice, not taken as done. */
+export function assertStopConfirmed(answer: unknown): void {
+  const a = (answer ?? {}) as { timed_out?: unknown; results?: unknown }
+  if (a.timed_out === true) throw new Error('stop not answered')
+  const rows = Array.isArray(a.results) ? (a.results as { was_running?: unknown; confirmed?: unknown }[]) : []
+  if (rows.some(r => r?.was_running === true && r?.confirmed !== true)) throw new Error('stop not confirmed')
+}
+
+/** Whether the chat runs a turn the agent started for a finished task now. */
+export function useWakeRunning(slot: string, messages: readonly ChatMessage[]): boolean {
+  // The active chat's turn state lives outside `slotRun`; this selector reads both.
+  const slotRunning = useAppSelector(s => selectSlotTurnRunning(s, slot))
+  const live = useLiveWakeTurn(slot)
+  return slotRunning && turnIsWake(messages, live)
 }
 
 export function StopTaskBtn({ task, onStop, pending, iconOnly = false }: { task: BackgroundTask; onStop: (id: string) => void; pending: boolean; iconOnly?: boolean }) {

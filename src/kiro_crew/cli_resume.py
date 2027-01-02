@@ -45,6 +45,13 @@ _clock = time.monotonic
 _sleep = time.sleep
 
 
+#: Said after the last stop's chats: its record names only the ones cut mid-turn.
+_WAITING_CHATS = (
+    "   A chat that only waited for a sub-agent or a background job is not resumed. "
+    "Send it a message to go on."
+)
+
+
 class GatewayNotReady(NoGateway):
     """The gateway answers but has not reported ready (``/api/ready`` is not 200)."""
 
@@ -150,6 +157,8 @@ def _report(answer: dict[str, Any], asked: int | None) -> None:
             f"{'   ' if total else 'Nothing to resume: '}{asked - total} of the {asked} chat(s) "
             "asked for were left alone: running, resumed, closed, left to its conductor, or cut too long ago."
         )
+    if asked is not None:
+        print(_WAITING_CHATS)
 
 
 def _failure(exc: Exception) -> str:
@@ -175,6 +184,7 @@ def resume_cmd(args: argparse.Namespace) -> None:
             sys.exit(1)
         if not names:
             print("No chats were cut by the last stop: nothing to resume.")
+            print(_WAITING_CHATS)
             return
         body = {"crew_mode": True, "slots": names}
         asked = len(names)

@@ -48,7 +48,6 @@ from kiro_crew.computer_use import service as cu_service
 from kiro_crew.computer_use import snapshot_macos
 from kiro_crew.computer_use import tools as cu_tools
 from kiro_crew.computer_use.backend import ComputerUseBackend, UnsupportedBackend
-from kiro_crew.computer_use.driver_runtime.backend import CuaBackend
 from kiro_crew.computer_use.linux_driver import LinuxBackend
 from kiro_crew.computer_use.types import (
     CLICK_METHOD_ACCESSIBILITY,
@@ -215,7 +214,6 @@ _BACKENDS: tuple[type[ComputerUseBackend], ...] = (
     LinuxBackend,
     macos_driver.MacOSBackend,
     WindowsBackend,
-    CuaBackend,
     FakeComputerUseBackend,
 )
 

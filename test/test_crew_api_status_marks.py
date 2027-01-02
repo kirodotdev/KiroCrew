@@ -5,7 +5,9 @@ gateway serves it:
 
 * ``x-crew-status: available``. An operation without it is planned.
 * ``x-crew-available-to``: the callers the gateway serves it to, ``owner`` alone or the
-  list ``owner``, ``app``.
+  list ``owner``, ``app``, with ``teammate`` added on the routes a Shared Crew teammate
+  is served (``crew_api_teammate.ROUTES``); ``embed`` alone on the route that takes only
+  the embed credential.
 
 These tests hold both marks equal to the gateway: the routes a default startup
 registers under the Crew API's contract (``crew_api_errors.is_crew_api_path``), and for
@@ -27,7 +29,7 @@ from typing import Any
 import pytest
 import yaml
 
-from kiro_crew.dashboard import crew_api_auth
+from kiro_crew.dashboard import crew_api_auth, crew_api_teammate
 from kiro_crew.dashboard.crew_api_errors import is_crew_api_path, is_owner_path
 
 SPEC_DIR = (
@@ -39,6 +41,7 @@ STATUSES = frozenset({AVAILABLE, "planned"})
 OWNER = frozenset({"owner"})
 OWNER_AND_APP = frozenset({"owner", "app"})
 APP = frozenset({"app"})
+EMBED = frozenset({"embed"})
 _METHODS = frozenset({"get", "put", "post", "delete", "patch", "head", "options", "trace"})
 
 Route = tuple[str, str]
@@ -81,6 +84,8 @@ def _callers_served(
     """
     if route in crew_api_auth.SECRET_EXCHANGE_ROUTES:
         return APP
+    if route in crew_api_auth.EMBED_ROUTES:
+        return EMBED
     if route in app_served:
         # A route whose entitlement only an installed App's grant holds has no owner
         # caller: its handler answers a first-party session 404.
@@ -98,10 +103,29 @@ def _installed_only(app_served: Collection[Route]) -> set[Route]:
     return {r for r in app_served if r in ROUTES and set(ROUTES[r].entitlements) & held}
 
 
+def _grant_reachable(app_served: Collection[Route]) -> set[Route]:
+    """The app-served routes some grant can reach. A row that only ``chats:write`` opens,
+    which no consent and no installed App gives yet, serves the owner alone: every app is
+    refused it by tier (``crew_api_scopes.refusal_for``)."""
+    from kiro_crew.dashboard.crew_api_app_chats import SCOPE
+    from kiro_crew.dashboard.crew_api_scopes import ROUTES
+
+    return {
+        route
+        for route in app_served
+        if route not in ROUTES or ROUTES[route].scopes != frozenset({SCOPE})
+    }
+
+
 def _gateway_callers(route: Route) -> frozenset[str] | None:
-    return _callers_served(
-        route, crew_api_auth.OWNER_ONLY_PUBLIC_ROUTES, crew_api_auth.APP_SERVED_ROUTES
+    callers = _callers_served(
+        route,
+        crew_api_auth.OWNER_ONLY_PUBLIC_ROUTES,
+        _grant_reachable(crew_api_auth.APP_SERVED_ROUTES),
     )
+    if callers is not None and route in crew_api_teammate.ROUTES:
+        return callers | {"teammate"}
+    return callers
 
 
 def _order(route: Route) -> tuple[str, str]:

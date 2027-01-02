@@ -34,7 +34,8 @@ function deferred<T>() {
   return { promise, resolve, reject }
 }
 
-function openSettings() {
+/** Renders the modal and waits for its lazily loaded chunk. */
+async function openSettings() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const update = vi.fn().mockResolvedValue(WORK)
   const setFolderModal = vi.fn()
@@ -48,6 +49,9 @@ function openSettings() {
       {renderFolderModal(shell, { mode: 'edit', folderId: 'f1' })}
     </QueryClientProvider>,
   )
+  // FolderConfigModal is a lazy import (folderModal.tsx): wait past the
+  // default 1 s for its chunk on a loaded worker.
+  await screen.findByTestId('folder-config-icon', {}, { timeout: 5000 })
   return { update, setFolderModal }
 }
 
@@ -59,7 +63,7 @@ describe('Folder settings: Auto-generate previews the icon', () => {
 
   it('puts the generated emoji in the field before Save, and Save stores it', async () => {
     mocks.previewChatFolderIcon.mockResolvedValueOnce({ icon: '💼' })
-    const { update } = openSettings()
+    const { update } = await openSettings()
     fireEvent.click(autoGenerate())
     await waitFor(() => expect(iconInput().value).toBe('💼'))
     expect(mocks.previewChatFolderIcon).toHaveBeenCalledWith('f1', 'Work', ['📁'])
@@ -75,7 +79,7 @@ describe('Folder settings: Auto-generate previews the icon', () => {
     mocks.previewChatFolderIcon
       .mockResolvedValueOnce({ icon: '💼' })
       .mockResolvedValueOnce({ icon: '🗂️' })
-    openSettings()
+    await openSettings()
     fireEvent.click(autoGenerate())
     await waitFor(() => expect(iconInput().value).toBe('💼'))
     fireEvent.click(autoGenerate())
@@ -86,7 +90,7 @@ describe('Folder settings: Auto-generate previews the icon', () => {
   it('shows a spinner on the button while it runs', async () => {
     const pending = deferred<{ icon: string }>()
     mocks.previewChatFolderIcon.mockReturnValueOnce(pending.promise)
-    openSettings()
+    await openSettings()
     fireEvent.click(autoGenerate())
     expect(await screen.findByTestId('folder-config-icon-generating')).toBeInTheDocument()
     expect(autoGenerate()).toBeDisabled()
@@ -98,7 +102,7 @@ describe('Folder settings: Auto-generate previews the icon', () => {
 
   it('says so in the modal when it fails, and keeps the old icon', async () => {
     mocks.previewChatFolderIcon.mockRejectedValueOnce(new Error('502'))
-    openSettings()
+    await openSettings()
     fireEvent.click(autoGenerate())
     expect(await screen.findByTestId('folder-config-icon-generate-error')).toBeInTheDocument()
     expect(iconInput().value).toBe('📁')
@@ -106,7 +110,7 @@ describe('Folder settings: Auto-generate previews the icon', () => {
 
   it('Cancel keeps the old icon: nothing is saved', async () => {
     mocks.previewChatFolderIcon.mockResolvedValueOnce({ icon: '💼' })
-    const { update, setFolderModal } = openSettings()
+    const { update, setFolderModal } = await openSettings()
     fireEvent.click(autoGenerate())
     await waitFor(() => expect(iconInput().value).toBe('💼'))
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
@@ -117,7 +121,7 @@ describe('Folder settings: Auto-generate previews the icon', () => {
   it('holds Save while the pick runs, so Save never closes before it lands', async () => {
     const pending = deferred<{ icon: string }>()
     mocks.previewChatFolderIcon.mockReturnValueOnce(pending.promise)
-    openSettings()
+    await openSettings()
     fireEvent.click(autoGenerate())
     expect(screen.getByTestId('folder-config-submit')).toBeDisabled()
     await act(async () => { pending.resolve({ icon: '💼' }); await pending.promise })
@@ -128,7 +132,7 @@ describe('Folder settings: Auto-generate previews the icon', () => {
   it('a rename while it runs drops the pick made for the old name', async () => {
     const pending = deferred<{ icon: string }>()
     mocks.previewChatFolderIcon.mockReturnValueOnce(pending.promise)
-    openSettings()
+    await openSettings()
     fireEvent.click(autoGenerate())
     fireEvent.change(screen.getByTestId('folder-config-name'), { target: { value: 'Holidays' } })
     // Save is free again, and the button waits for the request to settle.
@@ -142,7 +146,7 @@ describe('Folder settings: Auto-generate previews the icon', () => {
   it('an emoji typed while it runs wins over the late result', async () => {
     const pending = deferred<{ icon: string }>()
     mocks.previewChatFolderIcon.mockReturnValueOnce(pending.promise)
-    openSettings()
+    await openSettings()
     fireEvent.click(autoGenerate())
     fireEvent.change(iconInput(), { target: { value: '🧪' } })
     await act(async () => { pending.resolve({ icon: '💼' }); await pending.promise })

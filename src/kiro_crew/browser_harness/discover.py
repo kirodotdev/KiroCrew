@@ -6,9 +6,13 @@ another name on a Windows machine without a usable Chrome, unless Edge's own
 ``RemoteDebuggingAllowed`` policy is off; Kiro's own Chromium, headless, is for a host
 with no display, a gateway reached from another machine, or a Chrome whose
 ``RemoteDebuggingAllowed`` policy is off. A snap-packaged Chromium is skipped because
-snap confinement breaks the debugging port.
+snap confinement breaks the debugging port. A gateway inside WSL is a Linux host: it
+looks for a Linux Chrome only and never drives the Windows Chrome or Edge, so when it
+falls back to Kiro's Chromium the choice carries a reason that says so.
 
-Every probe is a ``stat``, a directory listing or a policy-file read, never a launch.
+Every probe is a ``stat``, a directory listing or a policy-file read, never a launch of
+a browser. On Linux, a gateway whose environment names no display also asks the user's
+systemd manager for the desktop session (:mod:`.desktop_session`).
 A probe that cannot run answers "not found" rather than raising: the caller is a
 status line, and a wrong guess there costs one Settings click while an exception
 costs the page.
@@ -16,14 +20,18 @@ costs the page.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
+import re
 import shutil
 import sys
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
+
+from kiro_crew.browser_harness import desktop_session
 
 BrowserKind = Literal["user_chrome", "edge", "kiro_chromium"]
 
@@ -34,19 +42,24 @@ CHOICE_KIRO_CHROMIUM = "kiro_chromium"
 CHOICE_HEADLESS = "headless"
 CHOICES: tuple[str, ...] = (CHOICE_AUTO, CHOICE_USER_CHROME, CHOICE_KIRO_CHROMIUM, CHOICE_HEADLESS)
 
-#: Chrome's user-data directories, relative to the home (or ``%LOCALAPPDATA%`` on
-#: Windows), per platform key. The debugging port file lives in the first one that
-#: exists.
-_CHROME_PROFILES: Mapping[str, tuple[str, ...]] = {
-    "darwin": ("Library/Application Support/Google/Chrome",),
-    "linux": (".config/google-chrome", ".config/chromium"),
-    "win32": ("Google/Chrome/User Data",),
+#: Each browser's user-data directory per platform key, relative to the platform's
+#: base directories (:func:`_profile_roots`). The debugging port file lives in one
+#: that exists; the supervisor finds which by its live port.
+_CHROME_PROFILES: Mapping[str, str] = {
+    "darwin": "Library/Application Support/Google/Chrome",
+    "linux": "google-chrome",
+    "win32": "Google/Chrome/User Data",
 }
-_EDGE_PROFILES: Mapping[str, tuple[str, ...]] = {
-    "darwin": ("Library/Application Support/Microsoft Edge",),
-    "linux": (".config/microsoft-edge",),
-    "win32": ("Microsoft/Edge/User Data",),
+_CHROMIUM_PROFILES: Mapping[str, str] = {"linux": "chromium"}
+_EDGE_PROFILES: Mapping[str, str] = {
+    "darwin": "Library/Application Support/Microsoft Edge",
+    "linux": "microsoft-edge",
+    "win32": "Microsoft/Edge/User Data",
 }
+
+#: The variables that move a Chromium browser's config directory on Linux, in the
+#: order the browser reads them (Chromium's own "User Data Directory" doc).
+_LINUX_CONFIG_ENVS: tuple[str, ...] = ("CHROME_CONFIG_HOME", "XDG_CONFIG_HOME")
 
 #: Where a branded Chrome binary is looked for when ``PATH`` does not name one.
 _CHROME_MAC_APP = "Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
@@ -63,6 +76,8 @@ _EDGE_LINUX_BINS: tuple[str, ...] = ("microsoft-edge", "microsoft-edge-stable")
 _CHROME_WIN_TAIL = Path("Google") / "Chrome" / "Application" / "chrome.exe"
 _EDGE_WIN_TAIL = Path("Microsoft") / "Edge" / "Application" / "msedge.exe"
 _WIN_INSTALL_ROOTS: tuple[str, ...] = ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA")
+#: Where an installer tells Windows the full path of its program, in any folder.
+_WIN_APP_PATHS_KEY = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths"
 
 #: Where system-wide installs are looked for. A module seam so a test can point it at
 #: a temporary tree instead of reading whatever the test host has installed.
@@ -82,9 +97,12 @@ _WIN_POLICY_KEY = r"SOFTWARE\Policies\Google\Chrome"
 #: Edge reads the same policy under its own key; it rules out Edge, never Chrome.
 _WIN_EDGE_POLICY_KEY = r"SOFTWARE\Policies\Microsoft\Edge"
 
-#: The display variables a Linux desktop session carries. Absent both, there is no
-#: window to show a headed browser in.
-_DISPLAY_ENVS: tuple[str, ...] = ("DISPLAY", "WAYLAND_DISPLAY")
+#: The reason a WSL gateway gives when it falls back to Kiro's Chromium: the Windows
+#: browsers under ``/mnt/c`` are another host's programs and are never driven from here.
+WSL_REASON = (
+    "This gateway runs inside WSL, which uses a Linux Chrome only: "
+    "the Windows Chrome and Edge are not used."
+)
 
 
 @dataclass(frozen=True)
@@ -95,9 +113,17 @@ class BrowserChoice:
     executable: Path | None
     headless: bool
     user_data_dir: Path | None
+    #: Other existing directories it may use instead, checked after ``user_data_dir``.
+    more_data_dirs: tuple[Path, ...] = ()
+    #: Why the order fell back to Kiro's Chromium when that is not obvious from the
+    #: host, in words the status shows as is; ``None`` when there is nothing to say.
+    reason: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
-        return {"kind": self.kind, "headless": self.headless}
+        out: dict[str, Any] = {"kind": self.kind, "headless": self.headless}
+        if self.reason:
+            out["reason"] = self.reason
+        return out
 
 
 @dataclass(frozen=True)
@@ -106,12 +132,14 @@ class HostFacts:
 
     chrome: Path | None = None
     chrome_profile: Path | None = None
+    chrome_more_profiles: tuple[Path, ...] = ()
     edge: Path | None = None
     edge_profile: Path | None = None
     has_display: bool = True
     policy_off: bool = False
     edge_policy_off: bool = False
     chrome_is_snap: bool = False
+    wsl: bool = False
 
 
 def platform_key(system: str | None = None) -> str:
@@ -132,15 +160,22 @@ def probe_host(
     home = home if home is not None else Path.home()
     env = env if env is not None else os.environ
     chrome = _find_chrome(key, home, env)
+    # The other product's directory is never read: its running browser is not this one.
+    is_chromium = key == "linux" and chrome is not None and _is_chromium(chrome)
+    table = _CHROMIUM_PROFILES if is_chromium else _CHROME_PROFILES
+    chrome_dirs = _existing(_profile_roots(table, key, home, env))
+    edge_dirs = _existing(_profile_roots(_EDGE_PROFILES, key, home, env))
     return HostFacts(
         chrome=chrome,
-        chrome_profile=_first_existing(_profile_roots(_CHROME_PROFILES, key, home, env)),
+        chrome_profile=next(iter(chrome_dirs), None),
+        chrome_more_profiles=tuple(chrome_dirs[1:]),
         edge=_find_edge(key, home, env),
-        edge_profile=_first_existing(_profile_roots(_EDGE_PROFILES, key, home, env)),
+        edge_profile=next(iter(edge_dirs), None),
         has_display=_has_display(key, env),
         policy_off=_policy_off(key),
         edge_policy_off=_edge_policy_off(key),
         chrome_is_snap=chrome is not None and str(chrome).startswith(_SNAP_PREFIX),
+        wsl=key == "linux" and _is_wsl(),
     )
 
 
@@ -178,54 +213,77 @@ def choose_browser(
         return kiro_headless
     if choice == CHOICE_KIRO_CHROMIUM:
         return BrowserChoice("kiro_chromium", kiro_chromium, not facts.has_display, kiro_profile)
+    has_chrome = facts.chrome is not None and not facts.chrome_is_snap
+    # A WSL gateway that found no Linux browser says so, with or without a display and
+    # under a Linux Chrome policy: a Windows Chrome or Edge may be installed, and the
+    # person would otherwise expect it.
+    wsl_fallback = (
+        dataclasses.replace(kiro_headless, reason=WSL_REASON)
+        if facts.wsl and not has_chrome
+        else kiro_headless
+    )
     if not facts.has_display or facts.policy_off:
-        return kiro_headless
+        return wsl_fallback
     if choice != CHOICE_AUTO:
         refused = frozenset()
-    has_chrome = facts.chrome is not None and not facts.chrome_is_snap
     if has_chrome and "user_chrome" not in refused:
-        return BrowserChoice("user_chrome", facts.chrome, False, facts.chrome_profile)
+        return BrowserChoice(
+            "user_chrome", facts.chrome, False, facts.chrome_profile, facts.chrome_more_profiles
+        )
     if choice == CHOICE_USER_CHROME:
         # Asked for Chrome, none found: the fallback is the only thing that works.
-        return kiro_headless
+        return wsl_fallback
     has_edge = key == "win32" and facts.edge is not None
     if has_edge and "edge" not in refused and not facts.edge_policy_off:
         return BrowserChoice("edge", facts.edge, False, facts.edge_profile)
     if has_chrome or has_edge:
         # The person's browser is here but refused: they are at a display, so a window.
         return BrowserChoice("kiro_chromium", kiro_chromium, False, kiro_profile)
-    return kiro_headless
+    return wsl_fallback
 
 
 # ── probes ──
 
 
 def _profile_roots(
-    table: Mapping[str, tuple[str, ...]], key: str, home: Path, env: Mapping[str, str]
+    table: Mapping[str, str], key: str, home: Path, env: Mapping[str, str]
 ) -> list[Path]:
+    """Where the browser of *table* may keep its user-data directory, likeliest first.
+
+    On Linux ``~/.config`` stays last even when a variable is set: a browser started
+    from the desktop does not see what only the gateway's shell exported.
+    """
+    rel = table.get(key)
+    if rel is None:
+        return []
     if key == "win32":
         local = env.get("LOCALAPPDATA", "").strip()
-        base = Path(local) if local else home / "AppData" / "Local"
+        bases = [Path(local) if local else home / "AppData" / "Local"]
+    elif key == "linux":
+        moved = [env.get(name, "") for name in _LINUX_CONFIG_ENVS]
+        bases = [*(Path(value) for value in moved if os.path.isabs(value)), home / ".config"]
     else:
-        base = home
-    return [base / rel for rel in table.get(key, ())]
+        bases = [home]
+    return [base / rel for base in bases]
 
 
-def _first_existing(paths: list[Path]) -> Path | None:
-    for path in paths:
+def _existing(paths: list[Path]) -> list[Path]:
+    """The directories among *paths*, in order, each once."""
+    found: list[Path] = []
+    for path in dict.fromkeys(paths):
         try:
             if path.is_dir():
-                return path
+                found.append(path)
         except OSError:
             continue
-    return None
+    return found
 
 
 def _find_chrome(key: str, home: Path, env: Mapping[str, str]) -> Path | None:
     if key == "darwin":
         return _first_file([_SYSTEM_ROOT / _CHROME_MAC_APP, home / _CHROME_MAC_APP])
     if key == "win32":
-        return _first_file(_windows_candidates(_CHROME_WIN_TAIL, env))
+        return _find_on_windows(_CHROME_WIN_TAIL, env)
     if key == "linux":
         for name in _CHROME_LINUX_BINS:
             found = shutil.which(name)
@@ -235,17 +293,100 @@ def _find_chrome(key: str, home: Path, env: Mapping[str, str]) -> Path | None:
     return None
 
 
+def _is_chromium(chrome: Path) -> bool:
+    """Whether the Linux binary *chrome* is Chromium rather than Google Chrome.
+
+    ``google-chrome`` may be a link to Chromium, and both products' programs may be called
+    plain ``chrome``. So the name nearest the program that tells the product decides: the
+    program's own, its folder's, then each link's on the way back to *chrome*.
+    """
+    links = [str(chrome)]
+    for _ in range(40):  # the kernel's own limit on a chain of links
+        try:
+            links.append(os.path.join(os.path.dirname(links[-1]), os.readlink(links[-1])))
+        except OSError:
+            break
+    real = Path(os.path.realpath(chrome))
+    in_google = real.parts[-3:-1] == ("google", "chrome")
+    folder = "google-chrome" if in_google else real.parent.name
+    for name in (real.name, folder, *(os.path.basename(link) for link in reversed(links))):
+        if "chromium" in name:
+            return True
+        if name.startswith("google-chrome"):
+            return False
+    return False
+
+
 def _find_edge(key: str, home: Path, env: Mapping[str, str]) -> Path | None:
     if key == "darwin":
         return _first_file([_SYSTEM_ROOT / _EDGE_MAC_APP, home / _EDGE_MAC_APP])
     if key == "win32":
-        return _first_file(_windows_candidates(_EDGE_WIN_TAIL, env))
+        return _find_on_windows(_EDGE_WIN_TAIL, env)
     if key == "linux":
         for name in _EDGE_LINUX_BINS:
             found = shutil.which(name)
             if found:
                 return Path(found)
     return None
+
+
+def windows_programs(kind: BrowserKind) -> Iterator[Path]:
+    """Every file on this Windows host that discovery takes for the person's browser *kind*: it
+    uses the first, and a copy in another place of an install uses the same profile.
+    A folder of ``PATH`` counts only where discovery itself finds the browser there, since a
+    program of that name in a later folder need not be the browser; and it is not looked at
+    before, since it can be on a server that takes long to answer."""
+    tail = _CHROME_WIN_TAIL if kind == "user_chrome" else _EDGE_WIN_TAIL
+    installed = False
+    for path in _windows_places(tail, {**os.environ, "PATH": ""}):
+        if _first_file([path]):
+            installed = True
+            yield path
+    first = None if installed else _find_on_windows(tail, os.environ)
+    if first:
+        yield first
+
+
+def _find_on_windows(tail: Path, env: Mapping[str, str]) -> Path | None:
+    return _first_file(_windows_places(tail, env))
+
+
+def _windows_places(tail: Path, env: Mapping[str, str]) -> list[Path]:
+    """The browser whose usual place is *tail*: there, where Windows has its program
+    registered, or on ``PATH``.
+
+    Not ``shutil.which``: on Windows it looks in the working directory first. A path that
+    names no drive depends on that directory too, so only a full one counts.
+    """
+    # A folder in quotes may hold the separator.
+    folders = re.findall(rf'(?:"[^"]*"|[^"{os.pathsep}])+', env.get("PATH", ""))
+    found = [
+        *_windows_candidates(tail, env),
+        *map(Path, _app_paths(tail.name)),
+        *(Path(folder.replace('"', "").strip()) / tail.name for folder in folders),
+    ]
+    return [path for path in found if path.is_absolute()]
+
+
+def _app_paths(program: str) -> list[str]:
+    """What the ``App Paths`` registry key names for *program*, the machine's entry first."""
+    try:
+        import winreg
+    except ImportError:
+        return []
+    reg: Any = winreg  # as in ``_windows_policy_off``
+    out: list[str] = []
+    for hive in (reg.HKEY_LOCAL_MACHINE, reg.HKEY_CURRENT_USER):
+        try:
+            with reg.OpenKey(hive, rf"{_WIN_APP_PATHS_KEY}\{program}") as handle:
+                value, kind = reg.QueryValueEx(handle, "")
+                if kind == reg.REG_EXPAND_SZ:
+                    value = reg.ExpandEnvironmentStrings(value)
+        except OSError:
+            continue
+        if isinstance(value, str):
+            out.append(value.strip().strip('"'))
+    return out
 
 
 def _windows_candidates(tail: Path, env: Mapping[str, str]) -> list[Path]:
@@ -270,7 +411,16 @@ def _first_file(paths: list[Path]) -> Path | None:
 def _has_display(key: str, env: Mapping[str, str]) -> bool:
     if key != "linux":
         return True
-    return any(env.get(name, "").strip() for name in _DISPLAY_ENVS)
+    return desktop_session.names_display(desktop_session.with_session(env))
+
+
+def _is_wsl() -> bool:
+    try:
+        from kiro_crew.sandbox_probe import is_wsl
+
+        return is_wsl()
+    except Exception:  # noqa: BLE001 - a probe that cannot run answers "not WSL"
+        return False
 
 
 def _policy_off(key: str) -> bool:

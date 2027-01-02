@@ -18,7 +18,7 @@ function renderMutations(columnsReady: boolean) {
   )
   return renderHook(() => useBoardColumnMutations({
     queryClient, setBoardError: vi.fn(), orderedColumns: [], rawColumns: [], columnsReady,
-    paintedWidthRef: { current: 260 }, widenForBoard: vi.fn(), setSeedError: vi.fn(),
+    paintedWidthRef: { current: 260 }, widenForBoard: vi.fn(), setSeedError: vi.fn(), setSeedErrorReport: vi.fn(),
   }), { wrapper })
 }
 

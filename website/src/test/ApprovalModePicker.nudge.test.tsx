@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
 
 vi.mock("@radix-ui/react-dropdown-menu", async () => await import("./__mocks__/@radix-ui/react-dropdown-menu"))
 vi.mock('../api/client', () => ({
@@ -85,6 +85,21 @@ describe('ApprovalModePicker nudge (B2)', () => {
     expect(dialog.textContent).toContain('without asking first')
     expect(screen.getByText('See options')).toBeInTheDocument()
     expect(screen.getByText('Got it')).toBeInTheDocument()
+  })
+
+  it('closing by itself leaves the caret of a person who is typing', async () => {
+    const field = document.body.appendChild(document.createElement('textarea'))
+    onTestFinished(() => field.remove())
+    field.focus()
+    const { rerender } = renderPicker({ nudge: true })
+    expect(field).toHaveFocus()
+    const close = vi.spyOn(screen.getByLabelText('Approval mode: Normal'), 'focus')
+    rerender({ nudge: false })
+    // Radix hands focus back in a timer after the callout unmounts.
+    await act(async () => { await new Promise(done => setTimeout(done, 0)) })
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(close).not.toHaveBeenCalled()
+    expect(field).toHaveFocus()
   })
 
   it('does not render the callout when nudge is unset', () => {

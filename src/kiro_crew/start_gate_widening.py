@@ -27,6 +27,7 @@ import asyncio
 import logging
 from typing import Any, Awaitable, Callable
 
+from kiro_crew.cold_start_sizing import describe_cold_start_limits
 from kiro_crew.session_start_sizing import (
     cached_session_start_concurrency,
     is_auto,
@@ -51,6 +52,7 @@ async def reread_host_and_widen(agent: Any, sessions: Any) -> bool:
     """
     configured = agent.session_start_concurrency
     before = cached_session_start_concurrency(configured)
+    cold_before = _cached_cold_start_widths(agent)
     try:
         await asyncio.to_thread(refresh_host_capacity)
     except Exception:
@@ -67,7 +69,22 @@ async def reread_host_and_widen(agent: Any, sessions: Any) -> bool:
             sessions.widen_cold_start_queues()
         except Exception:
             logger.warning("Cold-start queue widening failed", exc_info=True)
+        else:
+            # The boot line names the widths before any widening: log the ones
+            # in force whenever this widening moved them.
+            cold_after = _cached_cold_start_widths(agent)
+            if cold_after is not None and cold_after != cold_before:
+                logger.info("Cold-start concurrency widened: %s", cold_after)
     return True
+
+
+def _cached_cold_start_widths(agent: Any) -> str | None:
+    """The cold-start widths the cached reading gives, or ``None`` if unreadable."""
+    try:
+        return describe_cold_start_limits(agent, probe=False)
+    except Exception:
+        logger.warning("Cold-start concurrency sizing failed", exc_info=True)
+        return None
 
 
 async def widen_start_gates_as_memory_frees(
@@ -79,8 +96,9 @@ async def widen_start_gates_as_memory_frees(
     """Re-read the host every :data:`HOST_REREAD_INTERVAL_SECS` until the cores set the width.
 
     Returns at once when ``agent.session_start_concurrency`` is an explicit
-    integer: that setting is ``restart=True`` and the cold-start widths follow
-    it. *sleep* is the wait between re-reads.
+    integer at boot: the widths then follow the setting alone, and a later
+    switch to ``"auto"`` is sized from the host reading cached by then, with no
+    further re-read. *sleep* is the wait between re-reads.
     """
     if not is_auto(agent.session_start_concurrency):
         return

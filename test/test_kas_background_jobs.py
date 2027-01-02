@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import os
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -24,6 +26,7 @@ from kiro_crew.acp.types import (
     METHOD_SESSION_UPDATE,
 )
 from kiro_crew.agent_sdk import background_tasks as bt
+from kiro_crew.dashboard import background_job_relief as relief
 from kiro_crew.dashboard import background_tasks as dash_bt
 from kiro_crew.dashboard.ws_event_scope import _SLOT_SCOPED_EVENTS
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
@@ -38,6 +41,47 @@ def test_the_setting_is_stated_on_or_off_never_left_out():
         "universalBackgroundTool": {"enabled": True, "autoMoveToBackground": True}
     }
     assert jobs.jobs_settings(False) == {"universalBackgroundTool": {"enabled": False}}
+    # The person's Auto background switch off: jobs on, nothing moves on its own.
+    assert jobs.jobs_settings(True, auto_move=False) == {
+        "universalBackgroundTool": {"enabled": True, "autoMoveToBackground": False}
+    }
+    assert jobs.jobs_settings(False, auto_move=False) == {
+        "universalBackgroundTool": {"enabled": False}
+    }
+
+
+@pytest.mark.parametrize(
+    "stored,run,expected",
+    [
+        (True, False, True),
+        (False, False, False),
+        # A cron run or a sub-agent has no person to move its calls.
+        (False, True, True),
+    ],
+)
+def test_auto_background_follows_the_switch_except_for_a_run(monkeypatch, stored, run, expected):
+    monkeypatch.setattr(jobs, "run_reads_jobs", lambda _key: run)
+    cfg = SimpleNamespace(agent=SimpleNamespace(kas_auto_background=stored))
+    assert jobs.auto_background_on("dashboard:chat-1", cfg) is expected
+
+
+def test_auto_background_is_on_when_the_config_cannot_be_read(monkeypatch):
+    monkeypatch.setattr(jobs, "run_reads_jobs", lambda _key: False)
+    assert jobs.auto_background_on("dashboard:chat-1", SimpleNamespace()) is True
+
+
+def test_the_settings_switch_can_save_the_auto_background_key():
+    """The Settings row PATCHes this key; with no rule the route answers 400."""
+    from kiro_crew.dashboard.core_config_schema import _editable_config_spec
+
+    assert _editable_config_spec("agent.kas_auto_background") == {"type": "bool"}
+
+
+def test_the_auto_background_config_key_defaults_on_and_reads_false():
+    from kiro_crew.config.loader_builders import _agent_section_fields
+
+    assert _agent_section_fields({}).kas_auto_background is True
+    assert _agent_section_fields({"kas_auto_background": False}).kas_auto_background is False
 
 
 @pytest.mark.parametrize(
@@ -46,20 +90,31 @@ def test_the_setting_is_stated_on_or_off_never_left_out():
         ("dashboard:chat-1", "default", True),
         ("dashboard_chat-1", "kirocrew", True),
         ("cron:nightly", "default", False),
+        # A native Slack thread no typed turn recorded as unbound: a channel's session.
         ("slack:123.4", "default", False),
         ("subagent:abc", "default", False),
-        ("dashboard:chat-1", "kirocrew-worker", False),
+        ("dashboard:chat-1", "kirocrew-worker", True),
+        ("dashboard:member-ada", "kirocrew", False),
     ],
 )
-def test_only_a_plain_dashboard_chat_gets_jobs(key, agent, expected):
-    assert jobs.is_plain_chat(key, agent) is expected
+def test_a_plain_chat_a_worker_and_a_conductor_get_jobs(key, agent, expected):
+    # Every kind of chat: test_kas_background_jobs_workers.py and
+    # test_kas_background_jobs_one_classifier.py.
+    assert jobs.chat_gets_jobs(key, agent) is expected
 
 
-def test_a_conductor_chat_gets_no_jobs(monkeypatch):
+def test_a_native_slack_thread_its_typed_turn_ran_unbound_gets_jobs(monkeypatch):
+    monkeypatch.setattr(bt, "_SLACK_BINDINGS", {})
+    bt.note_slack_binding("slack:123.4", bound=False)
+    assert jobs.chat_kind("slack:123.4", "default") == jobs.CHAT_SLACK_THREAD
+    assert jobs.chat_gets_jobs("slack:123.4", "default") is True
+
+
+def test_a_conductor_chat_gets_jobs(monkeypatch):
     import kiro_crew.crew_mode as crew_mode
 
     monkeypatch.setattr(crew_mode, "conductor_agents", lambda: frozenset({"kirocrew-conductor"}))
-    assert jobs.is_plain_chat("dashboard:chat-1", "kirocrew-conductor") is False
+    assert jobs.chat_gets_jobs("dashboard:chat-1", "kirocrew-conductor") is True
 
 
 def test_the_engine_must_list_all_three_job_methods():
@@ -77,8 +132,6 @@ def test_the_kiro_cli_floor_says_nothing_for_an_unknown_version():
 
 
 def test_a_relay_below_the_floor_states_jobs_off(monkeypatch):
-    monkeypatch.setattr(bt, "preview_on", lambda cfg=None: True)
-    monkeypatch.setattr(jobs, "preview_on", lambda cfg=None: True)
     monkeypatch.setattr(jobs, "started_turns_on", lambda cfg=None: True)
     runtime = SimpleNamespace(
         _agent_capabilities=_CAPS, _harness=SimpleNamespace(jobs_floor_met=False)
@@ -88,14 +141,8 @@ def test_a_relay_below_the_floor_states_jobs_off(monkeypatch):
     assert asyncio.run(jobs.kas_jobs_on(runtime, "dashboard:chat-1", "default")) is True
 
 
-def test_with_the_preview_off_no_session_gets_jobs(monkeypatch):
-    monkeypatch.setattr(jobs, "preview_on", lambda cfg=None: False)
-    assert jobs.session_gets_jobs("dashboard:chat-1", "default", _CAPS) is False
-
-
 def test_with_agent_started_turns_off_no_session_gets_jobs(monkeypatch):
     # Off, nothing reads the turn a job's end starts, so no session may start jobs.
-    monkeypatch.setattr(jobs, "preview_on", lambda cfg=None: True)
     monkeypatch.setattr(jobs, "started_turns_on", lambda cfg=None: False)
     assert jobs.session_gets_jobs("dashboard:chat-1", "default", _CAPS) is False
 
@@ -140,20 +187,32 @@ def test_wake_reason_reads_only_agent_initiated_chunks():
     assert jobs.wake_reason(chunk()) is None
 
 
+_HEX = "0123456789abcdef" * 2
+
+
+@pytest.mark.parametrize(
+    ("key", "backend", "decision"),
+    [
+        # A pooled KAS session stated jobs off for no session key; a plain chat
+        # cold-starts so its own start states them on.
+        ("chat-1", "kas", "bypass_kas_jobs"),
+        # An API turn gets no jobs, but its result tool is on its own session's list only.
+        (f"resp-{_HEX}", "kas", "bypass_one_turn"),
+        (f"resp-g-{_HEX}", "kas", "bypass_one_turn"),
+        (f"resp-r-{_HEX}", "kas", "bypass_one_turn"),
+        (f"oai-chatcmpl-{_HEX}", "kas", "bypass_one_turn"),
+        (f"resp-{_HEX}", "claude", "bypass_one_turn"),
+    ],
+)
 @pytest.mark.asyncio
-@pytest.mark.parametrize("preview", [False, True])
-async def test_a_kas_chat_that_gets_jobs_skips_the_warm_pool(monkeypatch, preview):
-    # A pooled KAS session stated jobs off for no session key; with the preview on a
-    # plain chat cold-starts so its own start states them on. Off, the pool is used.
+async def test_a_chat_the_warm_pool_cannot_serve_skips_it(monkeypatch, key, backend, decision):
     from test_aws_project_profiles import _cfg, _recording_factory
 
-    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
     from kiro_crew.session import SessionManager
 
-    monkeypatch.setattr(bt, "preview_on", lambda cfg=None: preview)
     monkeypatch.setattr(jobs, "started_turns_on", lambda cfg=None: True)
     cfg = _cfg({}, pool_size=2)
-    cfg.agent.acp_backend = ACP_BACKEND_KAS
+    cfg.agent.acp_backend = backend
     manager = SessionManager(cfg, provider_factory=_recording_factory([]))
     claim = AsyncMock(return_value=None)
     manager._drain_and_claim = claim
@@ -161,16 +220,16 @@ async def test_a_kas_chat_that_gets_jobs_skips_the_warm_pool(monkeypatch, previe
     decisions: list[str] = []
     manager._record_pool_decision = lambda decision, _key: decisions.append(decision)
     try:
-        await manager.get_or_create("dashboard:chat-1")
+        await manager.get_or_create(f"dashboard:{key}")
     finally:
         await manager.close_all()
-    assert decisions == (["bypass_kas_jobs"] if preview else ["miss_empty"])
-    assert claim.await_count == (0 if preview else 1)
+    assert decisions == [decision]
+    assert claim.await_count == 0
 
 
 @pytest.mark.asyncio
 async def test_a_start_and_a_load_build_their_queue_from_the_value_they_stated(monkeypatch):
-    # The preview switched off between the request and the queue: the queue still
+    # The setting changed between the request and the queue: the queue still
     # follows the request, so a session KAS runs jobs on keeps a reader for them.
     from test_kas_workflows_off_switch_wire import _frames, _settings
 
@@ -273,7 +332,6 @@ def test_busy_keys_name_only_bound_sessions_with_a_running_task():
     store.bind("a", "dashboard:a", None)
     store.bind("b", "dashboard:b", None)
     assert store.busy_session_keys() == frozenset({"dashboard:a"})
-    assert store.running_count(bt.BACKEND_KAS) == 1
 
 
 def test_runtime_exit_ends_that_engines_jobs_as_outcome_unknown():
@@ -311,6 +369,60 @@ def test_the_record_is_bounded_and_drops_ended_tasks_first():
     assert len(ids) == bt.MAX_TASKS_PER_SESSION and "live" in ids
 
 
+def test_a_running_kas_jobs_row_is_never_dropped(caplog):
+    # Its row is what stops the job, holds its chat and times it.
+    store = _store()
+    with caplog.at_level(logging.INFO, logger=bt.logger.name):
+        for n in range(bt.MAX_TASKS_PER_SESSION + 3):
+            store.upsert("s", bt.BACKEND_KAS, f"j{n}", status=bt.STATUS_RUNNING)
+    assert len(store.running("s")) == bt.MAX_TASKS_PER_SESSION + 3
+    assert caplog.text.count("jobs run in one chat") == 1
+    # Once they end, the bound holds again.
+    for n in range(bt.MAX_TASKS_PER_SESSION + 3):
+        store.upsert("s", bt.BACKEND_KAS, f"j{n}", status=bt.STATUS_COMPLETED)
+    store.upsert("s", bt.BACKEND_KAS, "next", status=bt.STATUS_RUNNING)
+    assert len(store.tasks("s")) == bt.MAX_TASKS_PER_SESSION
+    assert store.get("s", "next") is not None
+
+
+@pytest.mark.parametrize("ends_by", ["upsert", "end_running"])
+def test_the_bound_holds_once_jobs_past_it_end_with_no_new_job(ends_by):
+    """Rows past the bound that end are dropped as they end, not at the next new job."""
+    store = _store()
+    heard: list[str] = []
+    store.bind("s", "dashboard:s", lambda _sid, task: heard.append(task.id))
+    over = bt.MAX_TASKS_PER_SESSION + 3
+    for n in range(over):
+        store.upsert("s", bt.BACKEND_KAS, f"j{n}", status=bt.STATUS_RUNNING)
+    heard.clear()
+    if ends_by == "upsert":
+        for n in range(over):
+            store.upsert("s", bt.BACKEND_KAS, f"j{n}", status=bt.STATUS_COMPLETED)
+            assert store.get("s", f"j{n}") is not None  # its end's turn is still to be read
+    else:
+        assert len(store.end_running("s", bt.STATUS_OUTCOME_UNKNOWN)) == over
+    assert len(store.tasks("s")) == bt.MAX_TASKS_PER_SESSION
+    assert heard == [f"j{n}" for n in range(over)]  # each ended row was heard first
+
+
+def test_a_claude_row_whose_end_is_unseen_is_dropped_past_the_bound_and_logged(caplog):
+    store = _store()
+    with caplog.at_level(logging.INFO, logger=bt.logger.name):
+        for n in range(bt.MAX_TASKS_PER_SESSION + 1):
+            store.upsert("s", bt.BACKEND_CLAUDE, f"t{n}", status=bt.STATUS_LAUNCHED)
+    assert len(store.tasks("s")) == bt.MAX_TASKS_PER_SESSION and store.get("s", "t0") is None
+    assert "t0" in caplog.text
+
+
+def test_a_session_dropped_with_running_jobs_is_logged(monkeypatch, caplog):
+    monkeypatch.setattr(bt, "MAX_SESSIONS", 1)
+    store = _store()
+    store.upsert("old", bt.BACKEND_KAS, "j", status=bt.STATUS_RUNNING)
+    with caplog.at_level(logging.WARNING, logger=bt.logger.name):
+        store.upsert("new", bt.BACKEND_KAS, "j", status=bt.STATUS_RUNNING)
+    assert store.tasks("old") == [] and "with 1 running jobs" in caplog.text
+
+
 def test_wake_origin_names_the_job_whose_notification_came_before_the_wake():
     store = _store()
     store.note_wake_notification("s", "j")
@@ -326,7 +438,7 @@ def test_wake_origin_names_the_job_whose_notification_came_before_the_wake():
     assert store.wake_origin("s") == {"reason": "check_in", "task_id": None}
 
 
-def test_an_engine_turn_with_no_job_notification_right_before_it_is_no_wake():
+def test_an_engine_turn_with_no_job_notification_waiting_is_no_wake():
     store = _store()
     store.upsert("s", bt.BACKEND_KAS, "done", status=bt.STATUS_COMPLETED)
     store.upsert("s", bt.BACKEND_KAS, "live", status=bt.STATUS_RUNNING)
@@ -334,14 +446,12 @@ def test_an_engine_turn_with_no_job_notification_right_before_it_is_no_wake():
     # A running job alone is no reason: a workflow step's turn would pass.
     assert store.note_wake_start("s", frame) is False
     assert store.is_job_wake("s", frame) is False
-    # A notification with another frame after it is no reason either.
-    store.note_wake_notification("s", "done")
-    store.disarm_wake("s")
-    assert store.note_wake_start("s", frame) is False
     store.note_wake_notification("s", "done")
     assert store.note_wake_start("s", frame) is True
     assert store.is_job_wake("s", frame) is True
     assert store.is_job_wake("s", frame) is False  # read once
+    # One notification gives one wake: the engine's next turn is no wake.
+    assert store.note_wake_start("s", object()) is False
 
 
 def test_a_job_the_model_stopped_arms_no_wake():
@@ -745,17 +855,16 @@ async def test_a_turn_the_engine_starts_with_no_job_behind_it_stays_unread(_fres
 
 @pytest.mark.asyncio
 async def test_a_turn_started_while_a_job_runs_with_no_notification_stays_unread(_fresh_store):
-    # Only the frame right after a job's notification opens a wake: a running job
-    # alone does not, or a workflow step's turn would take the chat's Trust.
+    # Only a job's notification opens a wake: a running job alone does not, or a
+    # workflow step's turn would take the chat's Trust.
     rt, reader, proc, handle, task = await _session(KasJobsFrameQueue())
     calls: list[str] = []
     try:
         handle.watch_agent_turns(lambda: calls.append("turn"))
         _feed(reader, _job_update("running"))
-        _feed(reader, _notification())
-        _feed(reader, _card())  # another frame between the notification and the turn
+        _feed(reader, _card())
         _feed(reader, _info("turn_start", turnStart=True))
-        await async_wait_until(lambda: handle._queue.qsize() >= 4, describe=lambda: "4 queued")
+        await async_wait_until(lambda: handle._queue.qsize() >= 3, describe=lambda: "3 queued")
     finally:
         await _stop(task)
     assert calls == [] and not handle.agent_turn_pending()
@@ -851,7 +960,9 @@ async def test_a_wake_turn_a_queued_send_takes_over_from_says_it_ended(
     # A reader holds the queue, as the dashboard does; with none a turn's end empties it.
     with _patch_stats(), slot.pending_consumer():
         await _run_agent_turn(state, slot)
-    # Once, and before the parked send's turn runs.
+    # Once, and before the parked send's turn runs. A chat's first session also asks
+    # the dashboard to read its list again (``watch``); that frame is not this test's.
+    sent = [s for s in sent if s[0] != dash_bt.WS_TASKS_RESET]
     assert [kind for kind, _d in sent] == [
         dash_bt.WS_WAKE_TURN,
         dash_bt.WS_WAKE_TURN_END,
@@ -866,7 +977,7 @@ def test_a_wake_whose_origin_was_dropped_says_so_in_its_chat(monkeypatch, _fresh
     slot = _slot()
     state = _State(slot)
     notices: list[str] = []
-    monkeypatch.setattr(dash_bt, "_notice", lambda _s, _k, text: notices.append(text))
+    monkeypatch.setattr(dash_bt, "_notice", lambda _s, _k, text, _meta=None: notices.append(text))
     monkeypatch.setattr(bt, "provider_session", lambda _p: ("sid-1", bt.BACKEND_KAS))
     monkeypatch.setattr(bt, "provider_jobs_on", lambda _p: True)
     monkeypatch.setattr(dash_bt, "wake_allowed", lambda _s, _k: True)
@@ -884,7 +995,7 @@ def test_wake_cap_pauses_waking_and_says_so_once(monkeypatch):
     slot = _slot()
     state = _State(slot)
     notices: list[str] = []
-    monkeypatch.setattr(dash_bt, "_notice", lambda _s, _k, text: notices.append(text))
+    monkeypatch.setattr(dash_bt, "_notice", lambda _s, _k, text, _meta=None: notices.append(text))
     allowed = [dash_bt.wake_allowed(state, slot.key) for _ in range(dash_bt.WAKE_CAP + 2)]
     assert allowed == [True] * dash_bt.WAKE_CAP + [False, False]
     assert len(notices) == 1
@@ -892,20 +1003,46 @@ def test_wake_cap_pauses_waking_and_says_so_once(monkeypatch):
     assert [k for k, _p in state.frames] == [dash_bt.WS_WAKE_STATE]
 
 
-def test_a_wake_in_a_shared_or_written_chat_takes_no_trust(monkeypatch):
+def test_a_wake_follows_the_chats_mode_for_a_deny_rule_unless_a_teammate_may_exist(monkeypatch):
     import kiro_crew.shared_crew.preview as shared
+    from kiro_crew.dashboard import deny_override
 
+    def chat(others_wrote: bool, foreign: bool) -> SimpleNamespace:
+        return SimpleNamespace(
+            key="chat-1",
+            linked_session_key="",
+            _others_wrote=others_wrote,
+            _wake_foreign_wrote=foreign,
+        )
+
+    def opens(slot: SimpleNamespace) -> tuple[bool, bool]:
+        """Whether a wake here follows the chat's mode, and whether it takes no grant."""
+        deny_override.note_turn_opener(slot, "agent", False, background=True)
+        return slot._turn_mode_opener, dash_bt.wake_withholds_grants(slot)
+
+    # No teammate exists: the wake follows whoever wrote here, a third chat, a cron or
+    # the chat's own creator, since all of them are the owner's crew at work.
     monkeypatch.setattr(shared, "preview_enabled", lambda: False)
-    assert dash_bt.wake_follows_chat_mode(SimpleNamespace(_others_wrote=False)) is True
-    assert dash_bt.wake_follows_chat_mode(SimpleNamespace(_others_wrote=True)) is False
+    for others_wrote, foreign in ((False, False), (True, True), (True, False)):
+        assert opens(chat(others_wrote, foreign)) == (True, False)
+    # Under the Shared Crew preview a teammate can reach the chat: a deny rule on the wake
+    # asks. The chat's plain grants go too once someone but its creator wrote here.
     monkeypatch.setattr(shared, "preview_enabled", lambda: True)
-    assert dash_bt.wake_follows_chat_mode(SimpleNamespace(_others_wrote=False)) is False
+    assert opens(chat(False, False)) == (False, False)
+    assert opens(chat(True, False)) == (False, False)
+    assert opens(chat(True, True)) == (False, True)
+
+    def unreadable() -> bool:
+        raise OSError("no switch")
+
+    # A switch that cannot be read reads as on.
+    monkeypatch.setattr(shared, "preview_enabled", unreadable)
+    assert opens(chat(True, True)) == (False, True)
 
 
 def test_rss_relief_stops_the_oldest_job_when_no_job_could_be_measured(monkeypatch, _fresh_store):
     slot = _slot()
     state = _State(slot)
-    monkeypatch.setattr(bt, "preview_on", lambda cfg=None: True)
     stopped: list[tuple[str, str]] = []
     monkeypatch.setattr(
         dash_bt,
@@ -919,20 +1056,6 @@ def test_rss_relief_stops_the_oldest_job_when_no_job_could_be_measured(monkeypat
     assert relief("dashboard:chat-1", 6000, 4000) is True
     assert stopped == [("old", bt.STOP_MEMORY_WATCHDOG)]
     assert relief("dashboard:other", 6000, 4000) is False
-
-
-def test_the_running_job_cap_stops_the_job_past_it(monkeypatch, _fresh_store):
-    slot = _slot()
-    state = _State(slot)
-    stopped: list[str] = []
-    monkeypatch.setattr(
-        dash_bt, "crew_stop", lambda _s, _sid, task, reason, _n: stopped.append(reason) or True
-    )
-    monkeypatch.setattr(dash_bt, "_timed_grant_active", lambda: False)
-    _fresh_store.add_global_listener(dash_bt._on_any_change(state))
-    for n in range(bt.MAX_RUNNING_JOBS + 1):
-        _fresh_store.upsert(f"s{n}", bt.BACKEND_KAS, f"j{n}", status=bt.STATUS_RUNNING)
-    assert stopped == [bt.STOP_JOB_CAP]
 
 
 def test_a_job_under_a_timed_grant_stops_when_the_grant_ends(monkeypatch, _fresh_store):
@@ -998,12 +1121,19 @@ def test_a_kas_wake_opens_as_a_background_turn_and_marks_no_foreign_input(monkey
     from kiro_crew.dashboard import deny_override
 
     monkeypatch.setattr(deny_override, "_crew_is_owners_alone", lambda: True)
-    slot = SimpleNamespace(_others_wrote=False)
+    slot = SimpleNamespace(_others_wrote=False, _wake_foreign_wrote=False)
     deny_override.note_turn_opener(slot, "agent", False, background=True)
-    assert slot._turn_mode_opener is True and slot._others_wrote is False
-    # A plain agent-started turn (not a job's wake) still marks the chat, as on main.
+    assert slot._turn_mode_opener is True
+    assert slot._others_wrote is False and slot._wake_foreign_wrote is False
+    # A plain agent-started turn (not a job's wake) follows the chat's mode too; it marks
+    # the chat for the wakes a teammate may later stand behind.
     deny_override.note_turn_opener(slot, "agent", False)
-    assert slot._others_wrote is True
+    assert slot._turn_mode_opener is True
+    assert slot._others_wrote is False and slot._wake_foreign_wrote is True
+    # Where a teammate may exist it follows none and marks the chat.
+    monkeypatch.setattr(deny_override, "_crew_is_owners_alone", lambda: False)
+    deny_override.note_turn_opener(slot, "agent", False)
+    assert slot._turn_mode_opener is False and slot._others_wrote is True
     deny_override.note_turn_opener(slot, "agent", False, background=True)
     assert slot._turn_mode_opener is False
 
@@ -1012,7 +1142,7 @@ def test_a_stop_that_fails_puts_the_job_back_in_every_limit(monkeypatch, _fresh_
     slot = _slot()
     state = _State(slot)
     notices: list[str] = []
-    monkeypatch.setattr(dash_bt, "_notice", lambda _s, _k, text: notices.append(text))
+    monkeypatch.setattr(dash_bt, "_notice", lambda _s, _k, text, _meta=None: notices.append(text))
     monkeypatch.setattr(dash_bt, "_provider_for", lambda _s, _sid: object())
 
     async def refused(_provider: Any, _task_id: str) -> Any:
@@ -1023,42 +1153,13 @@ def test_a_stop_that_fails_puts_the_job_back_in_every_limit(monkeypatch, _fresh_
     task = _fresh_store.get("sid-1", "j")
 
     async def scenario() -> None:
-        assert dash_bt.crew_stop(state, "sid-1", task, bt.STOP_JOB_CAP, "stopping it") is True
-        assert _fresh_store.running_count(bt.BACKEND_KAS) == 0
+        assert dash_bt.crew_stop(state, "sid-1", task, bt.STOP_TIME_LIMIT, "stopping it") is True
+        assert _fresh_store.get("sid-1", "j").stop_reason == bt.STOP_TIME_LIMIT
         await asyncio.gather(*list(state._background_tasks))
 
     asyncio.run(scenario())
     assert _fresh_store.get("sid-1", "j").stop_reason is None
-    assert _fresh_store.running_count(bt.BACKEND_KAS) == 1
     assert len(notices) == 2 and "could not stop" in notices[1]
-
-
-def test_a_failed_cap_stop_is_not_retried_by_its_own_rollback(monkeypatch, _fresh_store):
-    slot = _slot()
-    state = _State(slot)
-    calls: list[str] = []
-    monkeypatch.setattr(dash_bt, "_notice", lambda *_a: None)
-    monkeypatch.setattr(dash_bt, "_provider_for", lambda _s, _sid: object())
-    monkeypatch.setattr(dash_bt, "_timed_grant_active", lambda: False)
-
-    async def refused(_provider: Any, task_id: str) -> Any:
-        calls.append(task_id)
-        raise bt.JobCallError("The engine refused it.")
-
-    monkeypatch.setattr(dash_bt, "cancel_job", refused)
-    _fresh_store.add_global_listener(dash_bt._on_any_change(state))
-
-    async def scenario() -> None:
-        for n in range(bt.MAX_RUNNING_JOBS + 1):
-            _fresh_store.upsert(f"s{n}", bt.BACKEND_KAS, f"j{n}", status=bt.STATUS_RUNNING)
-        for _ in range(20):
-            await asyncio.sleep(0)
-            pending = [t for t in state._background_tasks if not t.done()]
-            if pending:
-                await asyncio.gather(*pending)
-
-    asyncio.run(scenario())
-    assert calls == [f"j{bt.MAX_RUNNING_JOBS}"]
 
 
 def test_rss_relief_gives_way_to_the_recycle_after_a_failed_stop_or_past_the_hard_bound(
@@ -1066,7 +1167,6 @@ def test_rss_relief_gives_way_to_the_recycle_after_a_failed_stop_or_past_the_har
 ):
     slot = _slot()
     state = _State(slot)
-    monkeypatch.setattr(bt, "preview_on", lambda cfg=None: True)
     monkeypatch.setattr(dash_bt, "crew_stop", lambda *_a: True)
     _fresh_store.upsert("sid-1", bt.BACKEND_KAS, "j", status=bt.STATUS_RUNNING)
     _fresh_store.bind("sid-1", "dashboard:chat-1", None)
@@ -1080,26 +1180,9 @@ def test_rss_relief_gives_way_to_the_recycle_after_a_failed_stop_or_past_the_har
     assert relief("dashboard:chat-1", 6000, 4000) is False
 
 
-def test_the_cap_stops_the_job_that_crossed_it(monkeypatch, _fresh_store):
-    # Judged once, by the crossing upsert itself: no clock, so tied start times
-    # cannot make it stop another job.
-    slot = _slot()
-    state = _State(slot)
-    stopped: list[str] = []
-    monkeypatch.setattr(
-        dash_bt, "crew_stop", lambda _s, _sid, task, _r, _n: stopped.append(task.id) or True
-    )
-    monkeypatch.setattr(dash_bt, "_timed_grant_active", lambda: False)
-    _fresh_store.add_global_listener(dash_bt._on_any_change(state))
-    for n in range(bt.MAX_RUNNING_JOBS + 1):
-        _fresh_store.upsert(f"s{n}", bt.BACKEND_KAS, f"j{n}", status=bt.STATUS_RUNNING)
-    assert stopped == [f"j{bt.MAX_RUNNING_JOBS}"]
-
-
-def test_a_running_job_keeps_its_hold_after_the_preview_goes_off(monkeypatch, _fresh_store):
+def test_a_running_job_holds_its_chat(monkeypatch, _fresh_store):
     from kiro_crew.session_parts import sweeps
 
-    monkeypatch.setattr(bt, "preview_on", lambda cfg=None: False)
     manager = SimpleNamespace(_fold_key=lambda key: key)
     state = SimpleNamespace(
         sessions=SimpleNamespace(
@@ -1198,6 +1281,95 @@ def test_a_card_a_timed_yolo_answered_ties_its_job_to_the_grant(monkeypatch, _fr
     assert stopped == ["req-yolo"]
 
 
+def _chat_yolo_left(monkeypatch, left: dict[str, int]) -> None:
+    """Chat *key*'s own YOLO has ``left[key]`` seconds (-1: until shutdown); no gateway grant."""
+    monkeypatch.setattr(dash_bt, "_chat_yolo_left", lambda key: left.get(key, 0))
+    monkeypatch.setattr(dash_bt, "_timed_grant_active", lambda: False)
+    monkeypatch.setattr(dash_bt, "_permanent_grant_active", lambda: False)
+
+
+def test_a_card_a_chats_own_yolo_answered_keeps_its_job_running(monkeypatch, _fresh_store):
+    """A card the chat's own timed YOLO swept is that grant's, not an ended gateway grant's."""
+    slot = _slot()
+    slot.messages = [
+        {"role": "permission", "cls": json.dumps({"request_id": "req", "resolved": "yolo"})}
+    ]
+    state = _State(slot)
+    stopped: list[str] = []
+    monkeypatch.setattr(
+        dash_bt, "crew_stop", lambda _s, _sid, task, _r, _n: stopped.append(task.id) or True
+    )
+    _chat_yolo_left(monkeypatch, {"dashboard:chat-1": 120})
+    _fresh_store.add_global_listener(dash_bt._on_any_change(state))
+    dash_bt.note_card_call(SimpleNamespace(tool_call_id="c", request_id="req"), slot.key)
+    _fresh_store.upsert("s", bt.BACKEND_KAS, "job", status=bt.STATUS_RUNNING)
+    _fresh_store.bind("s", "dashboard:chat-1", None)
+    _fresh_store.upsert("s", bt.BACKEND_KAS, "job", tool_call_id="c")
+    assert stopped == []
+    assert [t.id for _sid, t in _fresh_store.under_timed_grant()] == ["job"]
+
+
+@pytest.mark.asyncio
+async def test_a_job_a_chats_own_yolo_approved_stops_when_that_yolo_ends(monkeypatch, _fresh_store):
+    """The call the chat's own YOLO approved ties its job to that grant; its end stops it."""
+    from kiro_crew.dashboard import chat_yolo
+
+    state = _State(_slot())
+    stopped: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        dash_bt,
+        "crew_stop",
+        lambda _s, _sid, task, reason, _n: stopped.append((task.id, reason)) or True,
+    )
+    left = {"dashboard:chat-1": 120}
+    _chat_yolo_left(monkeypatch, left)
+    dash_bt.install(state)
+    try:
+        _fresh_store.add_global_listener(dash_bt._on_any_change(state))
+        dash_bt.note_timed_grant_call(SimpleNamespace(tool_call_id="c"), True, "dashboard:chat-1")
+        _fresh_store.upsert("s", bt.BACKEND_KAS, "job", status=bt.STATUS_RUNNING)
+        _fresh_store.bind("s", "dashboard:chat-1", None)
+        _fresh_store.upsert("s", bt.BACKEND_KAS, "job", tool_call_id="c")
+        dash_bt._on_chat_yolo_change(state)  # a change that leaves the grant on stops nothing
+        assert stopped == []
+        left.clear()
+        chat_yolo._notify()
+        await async_wait_until(lambda: bool(stopped))
+        assert stopped == [("job", bt.STOP_TRUST_EXPIRED)]
+    finally:
+        dash_bt.uninstall()
+
+
+def test_a_timed_yolo_replaced_by_one_with_no_end_keeps_its_job(monkeypatch, _fresh_store):
+    """A chat's timed YOLO, then the whole gateway's until-shutdown one: YOLO never
+    stopped holding the job, so neither the scope move nor a late call id stops it."""
+    state = _State(_slot())
+    stopped: list[str] = []
+    monkeypatch.setattr(
+        dash_bt, "crew_stop", lambda _s, _sid, task, _r, _n: stopped.append(task.id) or True
+    )
+    left = {"dashboard:chat-1": 120}
+    _chat_yolo_left(monkeypatch, left)
+    _fresh_store.add_global_listener(dash_bt._on_any_change(state))
+    dash_bt.note_timed_grant_call(SimpleNamespace(tool_call_id="c"), True, "dashboard:chat-1")
+    dash_bt.note_timed_grant_call(SimpleNamespace(tool_call_id="late"), True, "dashboard:chat-1")
+    _fresh_store.upsert("s", bt.BACKEND_KAS, "job", status=bt.STATUS_RUNNING)
+    _fresh_store.bind("s", "dashboard:chat-1", None)
+    _fresh_store.upsert("s", bt.BACKEND_KAS, "job", tool_call_id="c")
+    # Whole gateway, until shutdown: the gateway grant is armed, then the chat's ends.
+    monkeypatch.setattr(dash_bt, "_permanent_grant_active", lambda: True)
+    left.clear()
+    dash_bt._on_chat_yolo_change(state)
+    # A job whose call id arrives only now, after the replacement.
+    _fresh_store.upsert("s", bt.BACKEND_KAS, "job2", status=bt.STATUS_RUNNING)
+    _fresh_store.upsert("s", bt.BACKEND_KAS, "job2", tool_call_id="late")
+    assert stopped == []
+    # With no YOLO left at all, the job the timed grant approved stops.
+    monkeypatch.setattr(dash_bt, "_permanent_grant_active", lambda: False)
+    dash_bt._on_chat_yolo_change(state)
+    assert stopped == ["job"]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("deny_keys", [[], ["chmod 777.*"]], ids=["plain", "deny-override"])
 async def test_every_card_a_yolo_can_answer_notes_its_call(tmp_path, monkeypatch, deny_keys):
@@ -1231,12 +1403,15 @@ def test_rss_relief_stops_the_heaviest_job_even_when_it_is_the_newer_one(monkeyp
     monkeypatch.setattr(
         dash_bt, "crew_stop", lambda _s, _sid, task, _r, _n: stopped.append(task.id) or True
     )
+    # Each job's call is named, as KAS names it at once: a job whose call is not
+    # named yet matches no group (``relief.job_start``).
     _fresh_store.upsert(
         "sid-1",
         bt.BACKEND_KAS,
         "small",
         status=bt.STATUS_RUNNING,
         started_at="2026-12-16T10:00:00.000Z",
+        tool_call_id="call-small",
     )
     _fresh_store.upsert(
         "sid-1",
@@ -1244,23 +1419,24 @@ def test_rss_relief_stops_the_heaviest_job_even_when_it_is_the_newer_one(monkeyp
         "heavy",
         status=bt.STATUS_RUNNING,
         started_at="2026-12-16T10:05:00.000Z",
+        tool_call_id="call-heavy",
     )
     _fresh_store.bind("sid-1", "dashboard:chat-1", lambda _sid, _task: None)
-    base = dash_bt._epoch("2026-12-16T10:00:00.000Z")
+    base = relief._epoch("2026-12-16T10:00:00.000Z")
     asked: list[int] = []
 
-    def groups(pid: int) -> list[tuple[float, int]]:
+    def groups(pid: int) -> list[relief.JobGroup]:
         asked.append(pid)
         # Each job's process group starts just after the job: 10 MiB, then 2059 MiB.
-        return [(base + 0.4, 10), (base + 300.3, 2059)]
+        return [(base + 0.4, 10, 10), (base + 300.3, 2059, 2059)]
 
-    monkeypatch.setattr(dash_bt, "_process_groups", groups)
+    monkeypatch.setattr(relief, "job_groups", groups)
 
     async def scenario() -> None:
-        relief = dash_bt._rss_relief(state)
-        assert relief("dashboard:chat-1", 2100, 2000, 4242) is True
+        relieve = dash_bt._rss_relief(state)
+        assert relieve("dashboard:chat-1", 2100, 2000, 4242) is True
         # A tick while the pick runs off the loop stops nothing more.
-        assert relief("dashboard:chat-1", 2100, 2000, 4242) is True
+        assert relieve("dashboard:chat-1", 2100, 2000, 4242) is True
         await asyncio.gather(*list(state._background_tasks))
 
     asyncio.run(scenario())
@@ -1271,7 +1447,9 @@ def test_a_gateway_stop_ends_running_jobs_and_says_so_in_the_chat(monkeypatch, _
     slot = _slot()
     state = _State(slot)
     notices: list[tuple[str, str]] = []
-    monkeypatch.setattr(dash_bt, "_notice", lambda _s, key, text: notices.append((key, text)))
+    monkeypatch.setattr(
+        dash_bt, "_notice", lambda _s, key, text, _meta=None: notices.append((key, text))
+    )
     monkeypatch.setattr(bt, "provider_session", lambda p: (p, bt.BACKEND_KAS))
     dash_bt.watch(state, slot, "sid-1")
     _fresh_store.upsert("sid-1", bt.BACKEND_KAS, "j", status=bt.STATUS_RUNNING)
@@ -1283,7 +1461,9 @@ def test_a_gateway_stop_ends_running_jobs_and_says_so_in_the_chat(monkeypatch, _
     job = _fresh_store.get("sid-1", "j")
     assert job is not None and job.status == bt.STATUS_OUTCOME_UNKNOWN and job.notice
     assert _fresh_store.get("sid-1", "done").status == bt.STATUS_COMPLETED
-    assert [key for key, _text in notices] == ["chat-1"] and "1 background job" in notices[0][1]
+    assert [key for key, _text in notices] == ["chat-1"]
+    assert "1 background job" in notices[0][1]
+    assert "send a message to go on" in notices[0][1]
 
 
 def _bound(monkeypatch: Any, provider: Any = None) -> tuple[Any, Any]:
@@ -1302,7 +1482,6 @@ def test_a_new_session_resets_the_chats_list_and_closed_chats_are_dropped(
     slot = _slot()
     state = _State(slot)
     monkeypatch.setattr(bt, "provider_session", lambda p: (p, bt.BACKEND_KAS))
-    monkeypatch.setattr(dash_bt, "preview_on", lambda: True)
     dash_bt.watch(state, slot, "sid-1")
     _fresh_store.upsert("sid-1", bt.BACKEND_KAS, "j", status=bt.STATUS_COMPLETED)
     assert state.frames[-1][0] == dash_bt.WS_TASK_UPDATE
@@ -1322,11 +1501,13 @@ def test_a_new_session_resets_the_chats_list_and_closed_chats_are_dropped(
 
 def test_crew_stop_asks_kas_and_a_failed_stop_puts_the_job_back(monkeypatch, _fresh_store):
     answers: list[Any] = [{"jobs": []}, None]
-    asked: list[tuple[str, dict]] = []
+    asked: list[str] = []
 
     class _Provider:
         async def kas_job_call(self, method: str, params: dict, _t: float) -> Any:
-            asked.append((method, params))
+            if method == bt.METHOD_STEER:
+                return {"queued": True, "messageId": params["messageId"]}
+            asked.append(params["jobId"])
             return answers.pop(0)
 
     state, _slot_ = _bound(monkeypatch, _Provider())
@@ -1345,11 +1526,12 @@ def test_crew_stop_asks_kas_and_a_failed_stop_puts_the_job_back(monkeypatch, _fr
         await asyncio.gather(*list(state._background_tasks))
 
     asyncio.run(scenario())
-    assert [params["jobId"] for _m, params in asked] == ["ok", "bad"]
+    assert asked == ["ok", "bad"]
     assert _fresh_store.get("sid-1", "ok").stop_reason == bt.STOP_TRUST_EXPIRED
     assert _fresh_store.get("sid-1", "bad").stop_reason is None  # it counts again
     assert rows[:2] == ["stop ok", "stop bad"] and "could not stop" in rows[2]
-    state._slots.clear()  # the chat is gone: nothing to ask
+    state._slots.clear()
+    state.provider = None  # the chat and its session are gone: nothing to ask
     assert dash_bt.crew_stop(state, "sid-1", _fresh_store.get("sid-1", "ok"), "x", "y") is False
 
 
@@ -1369,14 +1551,18 @@ def test_a_kas_wake_slot_is_a_kas_session_that_started_with_jobs(monkeypatch):
 def test_an_engine_exit_tells_each_chat_that_lost_jobs(monkeypatch, _fresh_store):
     state, slot = _bound(monkeypatch, object())
     notices: list[tuple[str, str]] = []
-    monkeypatch.setattr(dash_bt, "_notice", lambda _s, key, text: notices.append((key, text)))
+    monkeypatch.setattr(
+        dash_bt, "_notice", lambda _s, key, text, _meta=None: notices.append((key, text))
+    )
     runtime = object()
     _fresh_store.upsert(
         "sid-1", bt.BACKEND_KAS, "j", status=bt.STATUS_RUNNING, runtime_tag=bt.runtime_tag(runtime)
     )
     dash_bt._on_runtime_death(state)(runtime, None)
     assert _fresh_store.get("sid-1", "j").status == bt.STATUS_OUTCOME_UNKNOWN
-    assert [key for key, _t in notices] == [slot.key] and "1 background job" in notices[0][1]
+    assert [key for key, _t in notices] == [slot.key]
+    assert "1 background job" in notices[0][1]
+    assert "send a message to go on" in notices[0][1]
 
 
 def test_install_holds_busy_chats_and_uninstall_lets_go(_fresh_store):
@@ -1406,31 +1592,257 @@ def test_a_wake_pause_ends_when_its_window_does():
     )
 
 
-def test_process_groups_sums_each_job_group_under_the_engine(monkeypatch):
-    import sys
+def test_jobs_a_gateway_stop_interrupted_are_listed_again_after_the_restart(
+    monkeypatch, tmp_path, _fresh_store
+):
+    slot = _slot()
+    state = _State(slot)
+    monkeypatch.setattr(dash_bt, "_notice", lambda *_a: None)
+    monkeypatch.setattr(dash_bt, "_interrupted_path", lambda: tmp_path / "interrupted.json")
+    monkeypatch.setattr(bt, "provider_session", lambda p: (p, bt.BACKEND_KAS))
+    dash_bt.watch(state, slot, "sid-1")
+    _fresh_store.upsert(
+        "sid-1", bt.BACKEND_KAS, "j", status=bt.STATUS_RUNNING, description="npm test"
+    )
+    assert dash_bt.gateway_stopping(state) == 1
+    dash_bt.save_interrupted()
+    # The next gateway: a new, empty record, and a new engine session for the chat.
+    monkeypatch.setattr(bt, "STORE", bt.BackgroundTaskStore())
+    assert bt.STORE.interrupted("dashboard:chat-1") == []
+    assert dash_bt.load_interrupted() == 1
+    [row] = bt.STORE.interrupted("dashboard:chat-1")
+    assert row.id == "j" and row.status == bt.STATUS_OUTCOME_UNKNOWN
+    assert row.description == "npm test" and row.notice
+    # A second stop keeps them for the start after that.
+    dash_bt.save_interrupted()
+    monkeypatch.setattr(bt, "STORE", bt.BackgroundTaskStore())
+    assert dash_bt.load_interrupted() == 1
+    # A dashboard that read the list before the load ended reads it again.
+    other = _slot("chat-2")
+    state._slots[other.key] = other
+    state.frames.clear()
+    dash_bt.interrupted_loaded(state)
+    assert state.frames == [(dash_bt.WS_TASKS_RESET, {"slot": slot.key})]
 
-    import kiro_crew.platform_compat as compat
-    import kiro_crew.session_pid as session_pid
-    from kiro_crew.platform_compat_proctable import ProcStat
 
-    monkeypatch.setattr(sys, "platform", "linux")
-    stats = {
-        100: ProcStat(pgrp=100, start_ticks=1),  # the engine
-        101: ProcStat(pgrp=101, start_ticks=2),  # a job's group leader
-        102: ProcStat(pgrp=101, start_ticks=3),  # its child, in the same group
-        103: ProcStat(pgrp=100, start_ticks=4),  # the engine's own helper
-        104: ProcStat(pgrp=104, start_ticks=None),  # unreadable
+def test_a_chats_first_session_after_a_restart_has_its_list_read_again(monkeypatch, _fresh_store):
+    """A list read before the chat had a session offered no action: with only the
+    rows a gateway stop left, or with none. The chat's first session must make the
+    dashboard read it again, or Move to background never shows."""
+    slot = _slot()
+    state = _State(slot)
+    monkeypatch.setattr(bt, "provider_session", lambda p: (p, bt.BACKEND_KAS))
+    dash_bt.watch(state, slot, "sid-0")  # a new chat, no interrupted rows
+    other = _slot("chat-2")
+    state._slots[other.key] = other
+    row = {"id": "j", "backend": bt.BACKEND_KAS, "kind": bt.KIND_SHELL}
+    _fresh_store.restore_interrupted({"dashboard:chat-2": [row]})
+    dash_bt.watch(state, other, "sid-1")
+    dash_bt.watch(state, other, "sid-1")  # the same session again: nothing new
+    assert state.frames == [
+        (dash_bt.WS_TASKS_RESET, {"slot": slot.key}),
+        (dash_bt.WS_TASKS_RESET, {"slot": other.key}),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pending", [True, False], ids=["before-the-read", "after-the-read"])
+async def test_a_stop_before_the_start_read_the_saved_jobs_keeps_the_file(
+    monkeypatch, tmp_path, _fresh_store, pending
+):
+    """A stop while this start still reads the last stop's file must not erase it
+    with a snapshot that holds none of its rows; once read, the stop writes."""
+    from unittest.mock import patch
+
+    from test_slack_gateway_more_coverage import _make_orchestrator, _mock_dashboard_state
+
+    path = tmp_path / "state" / "interrupted.json"
+    path.parent.mkdir()
+    path.write_text('{"dashboard:chat-1": [{"id": "old"}]}', encoding="utf-8")
+    monkeypatch.setattr(dash_bt, "_interrupted_path", lambda: path)
+    _fresh_store.restore_interrupted(
+        {"dashboard:chat-2": [{"id": "new", "backend": bt.BACKEND_KAS, "kind": bt.KIND_SHELL}]}
+    )
+    orch = _make_orchestrator()
+    orch.cron_svc = orch.heartbeat_svc = orch.subagent_mgr = orch.sessions = None
+    orch._dashboard_runner = None
+    ds = _mock_dashboard_state()
+    ds._loop_watchdog = ds._loop_heartbeat = None
+    ds._interrupted_restore_pending = pending
+    orch.dashboard_state = ds
+    orch._stop_mcp_broker = AsyncMock()
+    with patch("kiro_crew.dashboard.chat.save_all_slots_to_history"):
+        await orch._shutdown()
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert list(saved) == (["dashboard:chat-1"] if pending else ["dashboard:chat-2"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stopping", [False, True], ids=["start", "stop-during-the-read"])
+async def test_the_start_marks_the_saved_jobs_unread_until_it_has_read_them(monkeypatch, stopping):
+    """The file is read off the loop and the record takes it on the loop, the loop
+    being the record's only writer; until then a stop keeps the file."""
+    import threading
+
+    from kiro_crew.dashboard import kas_workflow_triggers
+    from kiro_crew.dashboard.handlers import kas_workflows
+    from kiro_crew.dashboard.server_runtime import workflow_startup
+    from kiro_crew.kas_workflows import router
+
+    loop_thread = threading.get_ident()
+    state = SimpleNamespace(workflow_startup_stopping=stopping)
+    reads: list[bool] = []
+    loads: list[tuple[Any, bool]] = []
+
+    def read() -> Any:
+        reads.append(state._interrupted_restore_pending)
+        return {"dashboard:chat-1": []}
+
+    def load(saved: Any = None) -> int:
+        loads.append((saved, threading.get_ident() == loop_thread))
+        return 0
+
+    monkeypatch.setattr(dash_bt, "read_interrupted", read)
+    monkeypatch.setattr(dash_bt, "load_interrupted", load)
+    monkeypatch.setattr(dash_bt, "install", lambda _s: None)
+    monkeypatch.setattr(kas_workflows, "observe_turn_starter", lambda _s: None)
+    monkeypatch.setattr(kas_workflows, "start_kas_boot_recovery", lambda _s: None)
+    monkeypatch.setattr(kas_workflow_triggers, "install_kas_workflow_triggers", lambda _s: None)
+    monkeypatch.setattr(router, "install_turn_starter", lambda _f: None)
+    await workflow_startup._install_kas_workflow_hooks(state)
+    assert reads == [True]
+    if stopping:
+        assert loads == [] and state._interrupted_restore_pending is True
+    else:
+        assert loads == [({"dashboard:chat-1": []}, True)]
+        assert state._interrupted_restore_pending is False
+
+
+@pytest.mark.parametrize("restored_first", [True, False], ids=["restore-then-load", "load-first"])
+def test_a_restored_job_its_session_loads_again_stays_that_sessions(restored_first):
+    """Once a session of the chat names the job, the restored row is gone for good:
+    forgetting that session later does not bring back its old ``outcome_unknown``."""
+    row = {"id": "j", "backend": bt.BACKEND_KAS, "kind": bt.KIND_SHELL}
+    store = bt.BackgroundTaskStore()
+    if restored_first:
+        store.restore_interrupted({"dashboard:chat-1": [row]})
+    store.upsert("sid-1", bt.BACKEND_KAS, "j", status=bt.STATUS_COMPLETED)
+    store.bind("sid-1", "dashboard:chat-1", lambda _sid, _task: None)
+    if not restored_first:
+        assert store.restore_interrupted({"dashboard:chat-1": [row]}) == 0
+    assert store.interrupted("dashboard:chat-1") == []
+    store.forget("sid-1")  # a reset conversation, or the session evicted
+    assert store.interrupted("dashboard:chat-1") == []
+    assert "dashboard:chat-1" not in store.interrupted_snapshot()
+    # A job the session names after it was bound settles the row too.
+    store.restore_interrupted({"dashboard:chat-1": [dict(row, id="k")]})
+    store.bind("sid-2", "dashboard:chat-1", lambda _sid, _task: None)
+    store.upsert("sid-2", bt.BACKEND_KAS, "k", status=bt.STATUS_COMPLETED)
+    assert store.interrupted("dashboard:chat-1") == []
+
+
+def test_the_jobs_and_chats_the_bounds_leave_out_are_counted_across_restarts():
+    store = bt.BackgroundTaskStore()
+    store.bind("sid-1", "dashboard:chat-1", lambda _sid, _task: None)
+    for n in range(bt.INTERRUPTED_PER_CHAT + 1):
+        store.upsert("sid-1", bt.BACKEND_CLAUDE, f"t{n}", status=bt.STATUS_OUTCOME_UNKNOWN)
+    saved = store.interrupted_snapshot()
+    assert len(saved["dashboard:chat-1"]) == bt.INTERRUPTED_PER_CHAT
+    assert saved[bt.OMITTED_KEY] == {"chats": {"dashboard:chat-1": 1}, "dropped_chats": 0}
+    # The next start, and the stop after it, keep the count.
+    after = bt.BackgroundTaskStore()
+    assert after.restore_interrupted(saved) == bt.INTERRUPTED_PER_CHAT
+    assert after.interrupted_omitted("dashboard:chat-1") == 1
+    assert after.interrupted_snapshot()[bt.OMITTED_KEY]["chats"] == {"dashboard:chat-1": 1}
+    # Chats past the chat bound are counted too.
+    row = {"id": "j", "backend": bt.BACKEND_KAS, "kind": bt.KIND_SHELL}
+    many = {f"dashboard:c{n}": [row] for n in range(bt.INTERRUPTED_CHATS + 2)}
+    wide = bt.BackgroundTaskStore()
+    assert wide.restore_interrupted(many) == bt.INTERRUPTED_CHATS
+    assert wide.interrupted_snapshot()[bt.OMITTED_KEY]["dropped_chats"] == 2
+    # Nothing left out: no entry.
+    assert bt.OMITTED_KEY not in bt.BackgroundTaskStore().interrupted_snapshot()
+
+
+def test_saving_or_restoring_past_a_bound_says_so_in_the_log(
+    monkeypatch, tmp_path, caplog, _fresh_store
+):
+    import logging
+
+    monkeypatch.setattr(dash_bt, "_interrupted_path", lambda: tmp_path / "state" / "i.json")
+    caplog.set_level(logging.WARNING, logger=dash_bt.logger.name)
+    left_out = {"chats": {"dashboard:chat-1": 2}, "dropped_chats": 1}
+    row = {"id": "j", "backend": bt.BACKEND_KAS, "kind": bt.KIND_SHELL}
+
+    def warned() -> list[str]:
+        found = [
+            r.getMessage()
+            for r in caplog.records
+            if r.levelno == logging.WARNING and r.name == dash_bt.logger.name
+        ]
+        caplog.clear()
+        return found
+
+    dash_bt.save_interrupted({"dashboard:chat-1": [row]})  # nothing left out: no warning
+    assert warned() == []
+    dash_bt.save_interrupted({"dashboard:chat-1": [row], bt.OMITTED_KEY: left_out})
+    [saved] = warned()
+    assert "saved" in saved and "2 job(s)" in saved and "1 chat(s)" in saved
+    assert dash_bt.load_interrupted() == 1
+    [restored] = warned()
+    assert "restored" in restored and "2 job(s)" in restored
+
+
+def test_chats_with_nothing_interrupted_do_not_push_a_saved_row_out():
+    row = {"id": "j", "backend": bt.BACKEND_KAS, "kind": bt.KIND_SHELL}
+    store = bt.BackgroundTaskStore()
+    store.restore_interrupted({"dashboard:chat-1": [row]})
+    for n in range(bt.INTERRUPTED_CHATS + 5):  # chats used since, none interrupted
+        store.bind(f"sid-{n}", f"dashboard:other-{n}", lambda _sid, _task: None)
+    assert [r["id"] for r in store.interrupted_snapshot()["dashboard:chat-1"]] == ["j"]
+
+
+def test_a_saved_interrupted_row_that_is_not_one_is_dropped():
+    store = bt.BackgroundTaskStore()
+    saved = {
+        "dashboard:chat-1": [
+            {"id": "ok", "backend": bt.BACKEND_KAS, "kind": bt.KIND_SHELL},
+            {"id": "x", "backend": "other", "kind": bt.KIND_SHELL},
+            {"id": "y\nz", "backend": bt.BACKEND_KAS, "kind": bt.KIND_SHELL},
+            "not a row",
+        ],
+        "": [{"id": "k", "backend": bt.BACKEND_KAS, "kind": bt.KIND_SHELL}],
     }
-    mib = (1024 * 1024) // session_pid._PAGE_SIZE
-    rss = {101: 100 * mib, 102: 50 * mib}
-    monkeypatch.setattr(compat, "read_proc_stat", stats.get)
-    age = lambda _ticks: 30.0  # noqa: E731 -- each group leader's age, not a wait
-    monkeypatch.setattr(compat, "process_age_secs", age)  # flake-ok: a fixed age, not a wait
-    monkeypatch.setattr(session_pid, "_build_child_map", lambda: {100: [101, 103, 104], 101: [102]})
-    monkeypatch.setattr(session_pid, "_read_rss_pages", lambda pid: rss.get(pid, 0))
-    # The subject's own clock binding, never the shared stdlib module.
-    monkeypatch.setattr(dash_bt, "time", SimpleNamespace(time=lambda: 1000.0))
-    assert dash_bt._process_groups(100) == [(970.0, 150)]
-    assert dash_bt._process_groups(1) == []
-    monkeypatch.setattr(compat, "read_proc_stat", lambda _pid: None)
-    assert dash_bt._process_groups(100) == []
+    assert store.restore_interrupted(saved) == 1
+    assert [t.id for t in store.interrupted("dashboard:chat-1")] == ["ok"]
+    assert store.restore_interrupted("garbage") == 0
+
+
+def test_a_job_interrupted_twice_is_kept_once(_fresh_store):
+    """A restored job its chat's session loads again is that session's: the next stop
+    keeps it once, and a file that already holds it twice loads it once."""
+    row = {"id": "j", "backend": bt.BACKEND_KAS, "kind": bt.KIND_SHELL}
+    store = bt.BackgroundTaskStore()
+    assert store.restore_interrupted({"dashboard:chat-1": [row, dict(row), dict(row, id="k")]}) == 2
+    assert [t.id for t in store.interrupted("dashboard:chat-1")] == ["j", "k"]
+    # The chat's session loads and KAS's card names j again; the gateway stops.
+    store.bind("sid-1", "dashboard:chat-1", lambda _sid, _task: None)
+    store.upsert("sid-1", bt.BACKEND_KAS, "j", status=bt.STATUS_OUTCOME_UNKNOWN)
+    snapshot = store.interrupted_snapshot()
+    assert [r["id"] for r in snapshot["dashboard:chat-1"]] == ["k", "j"]
+    # Loaded again and ended at that load: its session's own row, not an interrupted one.
+    store.upsert("sid-1", bt.BACKEND_KAS, "j", status=bt.STATUS_COMPLETED)
+    assert [r["id"] for r in store.interrupted_snapshot()["dashboard:chat-1"]] == ["k"]
+
+
+def test_a_gateway_stop_with_no_interrupted_job_writes_nothing(monkeypatch, tmp_path, _fresh_store):
+    path = tmp_path / "state" / "interrupted.json"
+    monkeypatch.setattr(dash_bt, "_interrupted_path", lambda: path)
+    dash_bt.save_interrupted({})
+    assert not path.parent.exists()
+    dash_bt.save_interrupted({"dashboard:chat-1": [{"id": "j"}]})
+    assert path.is_file()
+    if os.name == "posix":  # Windows reports no POSIX permission bits
+        assert (path.parent.stat().st_mode & 0o077) == 0
+    dash_bt.save_interrupted({})
+    assert not path.exists()

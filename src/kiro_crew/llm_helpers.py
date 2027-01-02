@@ -80,12 +80,14 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         SESSION_NOT_FOUND_GIVE_UP_TEXT,
         SESSION_NOT_FOUND_NOT_REPLAYED_TEXT,
         SESSION_NOT_FOUND_RETRY_NOTICE,
+        SIGN_IN_RENEWED_RETRY_NOTICE,
         THROTTLE_RETRY_BASE_DELAY,
         TOOL_ACTIVITY_ATTR,
         TRANSIENT_RETRIES,
         PromptBusyExhaustedError,
         _is_transient_acp_error,
         _kas_gateway_worded,
+        _signed_in_refusal,
         acp_error_after_tool_activity,
         acp_error_is_capacity_or_throttle,
         acp_error_is_connection_failure,
@@ -100,6 +102,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         connection_retry_delay,
         credential_give_up_detail,
         credential_give_up_text,
+        credential_retry_notice,
         is_context_overflow_error,
         is_prompt_busy,
         is_transient_backend_error,
@@ -120,6 +123,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _lite_rewrites,
         _lite_spec_refusal,
         _lite_spec_unconfirmed,
+        _lite_start_models,
         _member_pass,
         _MemberPassRuntime,
         _raise_if_unfinished,
@@ -128,6 +132,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _retire_member_call,
         _rewrite_lite_spec,
         _start_fresh_conversation,
+        background_session_model,
         background_turn,
         begin_member_consolidation_pass,
         end_member_consolidation_pass,
@@ -171,21 +176,29 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         provider_model_pin_refused,
         provider_raw_model,
         reactive_model_candidate,
+        refused_model_notice,
         resolve_substitute_set_model,
         route_baseline_latch,
         slot_switch_session_lock,
         swap_landed_before_cancel,
+        swap_refused_model,
     )
     from kiro_crew.llm_helpers_parts.tool_approval import (  # noqa: F401
+        WAITING_FOR_APPROVAL,
         ToolApprovalPolicy,
+        _answer_for,
         _approval_expired,
+        _ask_person,
         _body_field_link_origin,
+        _HostCauses,
         _orphan_reject_done,
         _orphan_rejects,
+        _ReadsAwareGate,
         _resolve_permission,
         _steer_host_deny,
         approval_expiry_watch,
         note_approval_expired,
+        note_host_declined,
         tool_input_screen,
     )
     from kiro_crew.llm_helpers_parts.tool_input_denials import (  # noqa: F401
@@ -200,36 +213,51 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _title_denial,
     )
     from kiro_crew.llm_helpers_parts.turn_results import (  # noqa: F401
+        _CUT_UNICODE_ESCAPE,
+        _CUTTABLE_TOKENS,
         _JSON_DECODER,
         _extract_json_of_type,
+        _is_cut_off,
         _parse_llm,
         parse_llm_json,
         parse_llm_json_list,
+        read_llm_flag,
         save_conversation_turn,
         save_conversation_turn_off_loop,
     )
     from kiro_crew.llm_helpers_parts.turn_stream import (  # noqa: F401
+        _TURN_ACTED_KINDS,
         _UNFINGERPRINTED,
         _UNFINISHED_TURN_STOP_REASONS,
         _call_fingerprint,
         _discard_failed_prompt,
+        _ended_well,
         _join_continued,
+        _paragraph_break,
         _without_retried_stalls,
+        retry_refused_model,
         stream_and_collect,
         stream_and_collect_json,
         unfinished_turn_error,
     )
     from kiro_crew.llm_helpers_parts.turn_usage import (  # noqa: F401
         _BILLING_STAT_HOLDERS,
+        _ENGINE_COUNTS,
         _NO_PRIOR_STATS,
+        _TOKEN_KEYS,
         _TURN_BILLED_ATTR,
         _TURN_BILLED_SO_FAR_ATTR,
         _WRAPPER_WALK_MAX_NODES,
         _attempt_usage,
         _billing_stat_holders,
         _billing_stats,
+        _interaction_request_fields,
+        _is_count,
         _provider_label,
         _sum_usage,
+        crew_api_usage,
+        good_amount,
+        good_usage,
         provider_last_turn_usage,
         record_interaction_event,
         turn_usage_so_far,
@@ -247,6 +275,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.agent_sdk.backends import ACP_BACKENDS_MODEL_AT_LAUNCH  # noqa: F401
     from kiro_crew.agent_sdk.drivers.acp import (  # noqa: F401
+        model_is_unusable,
         provider_error_client,
         resolve_pin_spelling_on,
     )
@@ -264,15 +293,24 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         LLMProvider,
         TurnUsage,
         advertised_model_ids,
+        merge_request_ids,
         resolve_billing_stats,
     )
     from kiro_crew.agent_sdk.drivers.acp_vocab import (  # noqa: F401
+        EVENT_ELICITATION_REQUEST,
         EVENT_SUBAGENT_ACTIVITY,
+        EVENT_THINKING_CHUNK,
+        EVENT_TODO_UPDATE,
+        EVENT_TOOL_CALL_FACTS,
+        EVENT_TOOL_CALL_UPDATE,
+        PROMPT_ANSWER_EVENTS,
+        STOP_REASON_CANCELLED,
         STOP_REASON_STALE_RECOVER,
         STOP_REASON_TIMEOUT,
         STOP_RECOVERY_MAX_RETRIES,
         AcpTimeoutError,
         RefusalHopText,
+        ends_text,
         engine_served_model,
         same_model,
         timed_out_continuation,
@@ -289,12 +327,19 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         DENY_CAUSE_SURFACE_POLICY,
         DENY_CAUSE_UNREADABLE_IDENTITY,
     )
+    from kiro_crew.credential_cut import cut_head  # noqa: F401
     from kiro_crew.credential_errors import (  # noqa: F401
+        KIRO_REFUSED_TEXT,
         is_credential_propagation_delay,
     )
+    from kiro_crew.credit_math import add_credits  # noqa: F401
     from kiro_crew.deny_notice import (  # noqa: F401
+        DENY_CAUSE_APPROVAL_DEFERRED,
+        DENY_CAUSE_TURN_ENDED,
+        host_decline_why,
         host_reject_kwargs,
         steer_refusal_notice,
+        told_cause,
         unreadable_identity_clause,
     )
     from kiro_crew.executors import (  # noqa: F401
@@ -317,6 +362,11 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.image_refs import (  # noqa: F401
         strip_image_refs,
     )
+    from kiro_crew.late_approvals import (  # noqa: F401
+        ApprovalDeferred,
+        LateApprovals,
+        persons_yes_watch,
+    )
     from kiro_crew.messaging.alternation_echo import (  # noqa: F401
         could_be_echo,
         echo_prefix_len,
@@ -325,6 +375,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.messaging.link import (  # noqa: F401
         canonical_key,
     )
+    from kiro_crew.messaging.steer_ack import close_open_ack  # noqa: F401
     from kiro_crew.metrics.usage_attrs import (  # noqa: F401
         TRIGGER_SYSTEM,
     )

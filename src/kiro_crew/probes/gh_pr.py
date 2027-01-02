@@ -48,15 +48,18 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import random
 import re
 import sys
 import time
-from dataclasses import dataclass, field
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlparse
 
+from kiro_crew.credential_cut import MARK, cut_head, cut_head_noting, hides, without_credentials
 from kiro_crew.github_runner import run_gh
 from kiro_crew.irq import Probe, Tick, sanitize_label
 from kiro_crew.monitoring.models import (
@@ -226,46 +229,42 @@ def _bounded_check_identity(identity: str) -> str:
 
     The suffix is what keeps clipping from COLLIDING: two workflow names sharing a
     long prefix would otherwise clip to the same string and read as one lane, which
-    is the failure a bound is supposed to avoid rather than introduce.
+    is the failure a bound is supposed to avoid rather than introduce. A credential is
+    replaced before the digest is taken, as in ``irq.sanitize_label``.
     """
+    identity = without_credentials(identity)
     if len(identity) <= MAX_MONITOR_CHECK_IDENTITY_CHARS:
         return identity
     digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:16]
-    return f"{identity[: MAX_MONITOR_CHECK_IDENTITY_CHARS - len(digest) - 1]}#{digest}"
+    kept = cut_head(identity, MAX_MONITOR_CHECK_IDENTITY_CHARS - len(digest))
+    return f"{kept.removesuffix(MARK)}#{digest}"
 
 
-def _sanitized_body_with_clip(value: object, limit: int = _MAX_BODY_CHARS) -> tuple[str, bool, str]:
-    """*value* as bounded plain text, whether the CLIP shortened it, and its whole digest.
+def _clipped_body(value: object, limit: int = _MAX_BODY_CHARS) -> tuple[str, bool, str, bool]:
+    """*value* as bounded plain text, whether the CLIP shortened it, its whole digest, and
+    whether a credential was left out of it by the clip or hidden in it by the cleaning.
 
     The normalisation shortens as well: a CRLF pair becomes one newline, runs of blank
     lines collapse, and surrounding whitespace goes. So a length comparison against
     what the forge returned marks any comment written in a web editor as truncated,
     and that flag is durable -- it rides in the facts and renders to the judge as a
-    clipped body. Only the final slice truncates, so only the final slice sets it.
+    clipped body. Only the final cut truncates, so only the final cut sets it. A remark
+    is a third party's text, not redacted, so the cut is ``credential_cut.cut_head``.
 
-    The digest is taken from the WHOLE normalised text, before the slice, and only the
+    The digest is taken from the WHOLE normalised text, before the cut, and only the
     digest leaves here -- never the text beyond the clip. A digest of the kept prefix
     would be blind to an edit past the clip boundary, which is exactly the edit that
     asks for something in a long comment.
     """
     if not isinstance(value, str) or not value:
-        return "", False, ""
-    text = _CONTROL_RE.sub(" ", value.replace("\r\n", "\n").replace("\r", "\n"))
+        return "", False, "", False
+    lines = value.replace("\r\n", "\n").replace("\r", "\n")
+    text = _CONTROL_RE.sub(" ", lines)
+    # A control character inside a key becomes a space, and no scan reads the two parts.
+    hidden = text != lines and hides(lines, text)
     text = re.sub(r"\n{3,}", "\n\n", text).strip()
-    return text[:limit], len(text) > limit, _body_digest(text)
-
-
-def _sanitize_body(value: object, limit: int = _MAX_BODY_CHARS) -> str:
-    """*value* as bounded plain text, or ``""``.
-
-    Control characters go, runs of blank lines collapse, and the result is clipped
-    to *limit*. The judge's own per-item scrub is what decides whether a body may
-    be sent; this only makes it safe to hold, log and render. Private because the
-    module's own remark sites read :func:`_sanitized_body_with_clip`, which also
-    says whether the clip fired; this delegates to it so the normalisation has one
-    implementation, and exists so the normalisation can be asserted on its own.
-    """
-    return _sanitized_body_with_clip(value, limit)[0]
+    kept, credential_cut = cut_head_noting(text, limit)
+    return kept, len(text) > limit, _body_digest(text), credential_cut or hidden
 
 
 def _age_secs(raw: object, clock: float | None = None) -> float | None:
@@ -299,12 +298,15 @@ class CheckRow:
         bare: The name GitHub's own interface shows.
         bucket: One of :data:`BUCKETS`.
         started_at: The row's start time, or ``""``.
+        mark: What tells this row from another publishing the same name
+            (:func:`_mark_of`, :func:`_lane_mark`), or ``""`` when the name alone does.
     """
 
     name: str
     bare: str
     bucket: str
     started_at: str = ""
+    mark: str = ""
 
 
 @dataclass(frozen=True)
@@ -327,6 +329,9 @@ class Remark:
             digest of the clipped text could not: editing a long comment past the
             clip boundary leaves the kept prefix byte-identical, so the reading
             would match and the wake it asks for would be suppressed.
+        credential_cut: True when a clip left a credential out of *body*, or a control
+            character taken out hides one in it. The judge's screen counts it as a
+            refusal: nothing in the kept text shows it.
     """
 
     kind: str
@@ -338,6 +343,7 @@ class Remark:
     body: str = ""
     clipped: bool = False
     whole_body_digest: str = ""
+    credential_cut: bool = False
 
 
 @dataclass(frozen=True)
@@ -425,6 +431,19 @@ class PrObservation:
     def bucket(self, name: str) -> tuple[str, ...]:
         """The check identities in one bucket, sorted for a stable reading."""
         return tuple(sorted(row.name for row in self.checks if row.bucket == name))
+
+    def _failed_identities(self) -> list[str]:
+        """The failing rows as a watch remembers them: each name, with its mark.
+
+        Empty when no failing row is marked, since the names already say it all.
+        """
+        failing = sorted((row.name, row.mark) for row in self.checks if row.bucket == "failing")
+        if not any(mark for _, mark in failing):
+            return []
+        return [
+            f"{_bounded_check_identity(name)}{mark}"
+            for name, mark in failing[:MAX_MONITOR_CHECK_IDENTITIES_PER_BUCKET]
+        ]
 
     def _bounded_buckets(self) -> dict[str, list[str]]:
         """The buckets as RETAINED, bounded the way the canonical writer bounds them.
@@ -532,11 +551,16 @@ class PrObservation:
                     # already says the body was cut.
                     "body_digest": remark.whole_body_digest,
                     "clipped": remark.clipped,
+                    # Present only when set, so the record of every other remark, and the
+                    # reading-digest over it, stays as it is.
+                    **({"credential_cut": True} if remark.credential_cut else {}),
                 }
                 for remark in self.remarks
             ],
             "remarks_total": self.remarks_total,
         }
+        if identities := self._failed_identities():
+            facts["failed_identities"] = identities
         if self.draft is not None:
             facts["draft"] = self.draft
         if self.incomplete:
@@ -599,6 +623,8 @@ class _Transport:
     def __init__(self, host: str = "", *, budget_secs: float = _TICK_BUDGET_SECS) -> None:
         self.host = host
         self.deadline = time.monotonic() + max(1.0, budget_secs)
+        #: How many requests went out, retries included.
+        self.requests = 0
         self.rate_limit_remaining: int | None = None
         self.rate_limit_reset: float | None = None
 
@@ -701,6 +727,7 @@ class _Transport:
             if remaining <= 0:
                 last = _Response(rc=1, stderr="tick budget spent before the attempt")
                 break
+            self.requests += 1
             try:
                 proc = run_gh(
                     [resolve_monitor_gh(), *args],
@@ -751,13 +778,19 @@ class _Transport:
         return self.call(["api", "--include", "-H", "Accept: application/vnd.github+json", target])
 
 
+def _raw_name(item: dict) -> str:
+    """The check's name as the forge spells it, for a key in this process only."""
+    name = item.get("name") or item.get("context") or ""
+    return name if isinstance(name, str) else ""
+
+
 def _bucket(item: dict) -> tuple[str, str]:
     """``(check name, bucket)`` for one check-run or commit-status row.
 
     Tolerant across both shapes: a check run carries ``status``/``conclusion``, a
     commit status carries ``state``.
     """
-    name = sanitize_label(item.get("name") or item.get("context") or "")
+    name = sanitize_label(_raw_name(item))
     conclusion = str(item.get("conclusion") or item.get("state") or "").upper()
     status = str(item.get("status") or "").upper()
     if status and status != "COMPLETED" and not conclusion:
@@ -828,7 +861,7 @@ def _ambiguous_runs(rows: list[dict]) -> set[str]:
         run_id = _run_id_of(item)
         if not run_id:
             continue
-        by_name.setdefault(sanitize_label(item.get("name") or ""), set()).add(run_id)
+        by_name.setdefault(_raw_name(item), set()).add(run_id)
     return {run for runs in by_name.values() if len(runs) > 1 for run in runs}
 
 
@@ -838,14 +871,47 @@ def _ambiguous_runs(rows: list[dict]) -> set[str]:
 #: answer is kept, so an unreadable run is asked about again on the next tick.
 #: shortcut: emptied whole at the cap; keep the newest entries instead if one gateway
 #: ever watches enough runs for the cap to churn.
-_RUN_WORKFLOWS: dict[tuple[str, str, str], str] = {}
+_RUN_WORKFLOWS: dict[tuple[str, str, str], tuple[str, str]] = {}
+#: When each failing run GitHub did not name may be asked about again for its mark, by the
+#: same key: a token that cannot read Actions runs would fail the same way on every tick.
+_RUN_ASK_AGAIN: dict[tuple[str, str, str], float] = {}
+_RUN_ASK_AGAIN_SECS = 15 * 60.0
 _RUN_WORKFLOWS_MAX = 2048
 
 
+#: Keys a digest of a value that holds a credential (:func:`_lane_of`, :func:`_mark_of`).
+#: Random per process and written nowhere, so such a digest cannot be checked against a
+#: guessed credential. A restart changes it, so a still-red check whose workflow or name
+#: holds a credential wakes once more after one.
+_MARK_KEY = os.urandom(32)
+
+
+def _secret_digest(value: str) -> str:
+    """A digest of *value* under :data:`_MARK_KEY`: 16 hex characters."""
+    encoded = value.encode("utf-8", "surrogatepass")
+    return hashlib.blake2b(encoded, key=_MARK_KEY, digest_size=8).hexdigest()
+
+
+def _lane_of(value: object) -> tuple[str, str]:
+    """A workflow's or an app's label, and a digest of it as the forge spells it.
+
+    Rows are matched on the digest, so two that read the same once a label is cut or has
+    a credential replaced stay two lanes. A value holding a credential is digested under
+    :data:`_MARK_KEY`, so no digest a mark is made from can be checked against a guess at
+    the credential; any other value is digested plainly, so it is the same after a
+    restart."""
+    if not isinstance(value, str) or not value:
+        return "", ""
+    if without_credentials(value) != value:
+        return sanitize_label(value), _secret_digest(value)
+    digest = hashlib.sha256(value.encode("utf-8", "surrogatepass")).hexdigest()[:16]
+    return sanitize_label(value), digest
+
+
 def _resolve_workflows(
-    transport: _Transport, repo: str, rows: list[dict]
-) -> tuple[dict[str, str], bool]:
-    """``({run id: workflow label}, every needed run resolved)``.
+    transport: _Transport, repo: str, run_ids: set[str]
+) -> tuple[dict[str, tuple[str, str]], bool]:
+    """``({run id: its workflow (_lane_of)}, every needed run resolved)``.
 
     The workflow's identity is what a shared job name needs and the check-runs
     payload does not carry: every Actions row wears the same app slug, so the slug
@@ -855,9 +921,9 @@ def _resolve_workflows(
     together. The workflow's PATH is the label because it is unique, while two
     workflow files may share a display name.
     """
-    resolved: dict[str, str] = {}
+    resolved: dict[str, tuple[str, str]] = {}
     whole = True
-    for run_id in sorted(_ambiguous_runs(rows)):
+    for run_id in sorted(run_ids):
         key = (transport.host, repo, run_id)
         known = _RUN_WORKFLOWS.get(key)
         if known is not None:
@@ -875,12 +941,12 @@ def _resolve_workflows(
         if not isinstance(payload, dict):
             whole = False
             continue
-        label = sanitize_label(str(payload.get("path") or payload.get("name") or ""))
+        workflow = _lane_of(str(payload.get("path") or payload.get("name") or ""))
         workflow_id = payload.get("workflow_id")
-        if label:
-            resolved[run_id] = label
+        if workflow[0]:
+            resolved[run_id] = workflow
         elif isinstance(workflow_id, int):
-            resolved[run_id] = f"workflow {workflow_id}"
+            resolved[run_id] = _lane_of(f"workflow {workflow_id}")
         else:
             whole = False
             continue
@@ -890,8 +956,35 @@ def _resolve_workflows(
     return resolved, whole
 
 
-def _workflow_of(item: dict, resolved: dict[str, str] | None = None) -> str:
-    """The identity qualifier for one row, so same-named checks stay distinct.
+def _workflows_for_marks(
+    transport: _Transport, repo: str, run_ids: set[str]
+) -> dict[str, tuple[str, str]]:
+    """The workflows of *run_ids* that GitHub names, one it was asked about and did not name
+    left alone for :data:`_RUN_ASK_AGAIN_SECS`."""
+    now = time.monotonic()
+    due = {
+        run
+        for run in run_ids
+        # One another watch got named meanwhile costs no request.
+        if (transport.host, repo, run) in _RUN_WORKFLOWS
+        or _RUN_ASK_AGAIN.get((transport.host, repo, run), 0.0) <= now
+    }
+    if len(_RUN_ASK_AGAIN) >= _RUN_WORKFLOWS_MAX:
+        _RUN_ASK_AGAIN.clear()
+    named: dict[str, tuple[str, str]] = {}
+    for run in sorted(due):
+        before = transport.requests
+        named.update(_resolve_workflows(transport, repo, {run})[0])
+        # Not a run the tick had no time to ask about: the next one asks. One that took the
+        # rest of the tick is left alone, or it would keep the others from being asked about.
+        if run not in named and transport.requests > before:
+            _RUN_ASK_AGAIN[(transport.host, repo, run)] = now + _RUN_ASK_AGAIN_SECS
+    return named
+
+
+def _workflow_of(item: dict, resolved: dict[str, tuple[str, str]] | None = None) -> tuple[str, str]:
+    """The identity qualifier for one row (:func:`_lane_of`), so same-named checks stay
+    distinct.
 
     An Actions row is qualified by the workflow its run belongs to, and by nothing
     when that is unresolved: the app slug every Actions row carries would be a false
@@ -900,22 +993,22 @@ def _workflow_of(item: dict, resolved: dict[str, str] | None = None) -> str:
     which does separate apps; one carrying neither is discriminated by the stable
     prefix of its details URL -- host plus first path segment.
     """
-    named = sanitize_label(item.get("workflowName") or "")
-    if named:
+    named = _lane_of(item.get("workflowName"))
+    if named[0]:
         return named
-    slug = sanitize_label((item.get("app") or {}).get("slug") or "")
+    slug = _lane_of((item.get("app") or {}).get("slug"))
     run_id = _run_id_of(item)
     if run_id:
-        return (resolved or {}).get(run_id, "")
-    if slug:
+        return (resolved or {}).get(run_id, ("", ""))
+    if slug[0]:
         return slug
     details = _details_of(item)
     if not details:
-        return ""
+        return "", ""
     parsed = urlparse(details)
     path = parsed.path.strip("/")
     segment = path.split("/", 1)[0] if path else ""
-    return sanitize_label(f"{parsed.netloc}/{segment}" if segment else parsed.netloc)
+    return _lane_of(f"{parsed.netloc}/{segment}" if segment else parsed.netloc)
 
 
 #: Which bucket survives when duplicate rows for one identity cannot be ordered by
@@ -945,8 +1038,66 @@ def _family_of(item: dict) -> str:
     return "check"
 
 
+def _mark_of(key: tuple[str, str, str], name: str) -> str:
+    """The mark of the row at fold *key* published as *name*, or ``""``.
+
+    A mark starts with ``|``, which :func:`sanitize_label` folds out of every name, so
+    a marked identity never reads the same as another row's plain name.
+
+    ``workflow / name`` does not say where the name starts when the name holds
+    `` / `` itself, or when a workflow is named like its job, so those are marked
+    with the boundary.
+
+    A watch remembers a delivered failure by name, and two rows can publish one: a
+    label replaces a credential and folds characters, and a commit status can be named
+    like a check run. The mark is decided by the row alone, never by what else is on
+    the board, so the same row is remembered the same way on every reading and head.
+
+    Any other published name, one folded or clipped, is marked with a digest of *key*.
+    The digest is plain, so it is the same after a restart, unless the name as the
+    forge spells it holds a credential: then it is taken under :data:`_MARK_KEY`, so a
+    guess at the credential cannot be checked against it. The key's lane holds no
+    credential a guess could be checked against either (:func:`_lane_of`).
+    """
+    family, lane, raw = key
+    # Either the name alone or "workflow / name". A job name may hold " / " itself.
+    workflow = name.removesuffix(f" / {raw}")
+    as_spelled = name == raw or (workflow != name and _lane_of(workflow)[1] == lane)
+    if as_spelled and _bounded_check_identity(name) == name:
+        boundary = ""
+        if " / " in raw:
+            boundary = f"|{len(raw)}"
+        elif name == raw and lane:
+            boundary = "|0"
+        return f"|status{boundary}" if family == "status" else boundary
+    joined = "\0".join(key)
+    if without_credentials(raw) != raw:
+        return f"|{_secret_digest(joined)[:8]}"
+    return f"|{hashlib.sha256(joined.encode('utf-8', 'surrogatepass')).hexdigest()[:8]}"
+
+
+#: Opens the mark of a failing Actions job: a digest of the job's name follows, then ``-``
+#: and a digest of its workflow, or nothing while that is unknown, then what
+#: :func:`_mark_of` makes of the row. No mark of that function starts so.
+_LANE_MARK = "|w"
+
+
+def _lane_mark(lane: str, raw: str) -> str:
+    """The mark of the Actions job the forge names *raw* in workflow *lane* (:func:`_lane_of`).
+
+    Two workflows can name a job alike and run on different commits, where no board shows
+    both. The published name holds the workflow only while another run on the board has
+    the same job name, so these digests are what a watch compares
+    (``gated_rules._was_delivered``), and a namesake coming or going does not change them.
+    The name's is keyed when *raw* holds a credential (:func:`_lane_of`).
+    """
+    return f"{_LANE_MARK}{_lane_of(raw)[1]}-{lane}"
+
+
 def _collapse(
-    rows: list, resolved: dict[str, str] | None = None
+    rows: list,
+    resolved: dict[str, tuple[str, str]] | None = None,
+    identify: Callable[[set[str]], dict[str, tuple[str, str]]] | None = None,
 ) -> tuple[tuple[CheckRow, ...], int, tuple[str, ...]]:
     """Fold raw rows into one :class:`CheckRow` per identity, newest per name.
 
@@ -964,29 +1115,35 @@ def _collapse(
     resolved are not, so those take the conservative path below rather than letting
     the later row stand for the earlier one. A check run and a commit status sharing
     a name never share a key: :func:`_family_of` is part of it, so they stay two rows.
+
+    *identify* answers the workflow of each failing run *resolved* does not name. It goes
+    into the row's mark alone (:func:`_lane_mark`), never into its name or the fold.
     """
+    # Keyed on the workflow and the name as the forge spells them: two can read the same
+    # once a label has a credential replaced or a character folded, and stay two lanes.
     per_key: dict[tuple[str, str, str], CheckRow] = {}
     unordered: set[tuple[str, str, str]] = set()
     undated: set[tuple[str, str, str]] = set()
     runs: dict[tuple[str, str, str], str] = {}
+    kept_run: dict[tuple[str, str, str], str] = {}
     seen = 0
     for item in rows:
         if not isinstance(item, dict):
             continue
         seen += 1
         name, bucket = _bucket(item)
-        workflow = _workflow_of(item, resolved)
+        workflow, lane = _workflow_of(item, resolved)
         started = str(
             item.get("startedAt") or item.get("started_at") or item.get("created_at") or ""
         )
         bare = name or "(unnamed check)"
         qualified = f"{workflow} / {bare}" if workflow and workflow != bare else bare
-        key = (_family_of(item), workflow, bare)
+        key = (_family_of(item), lane, _raw_name(item))
         run_id = _run_id_of(item)
         previous = per_key.get(key)
         if previous is None:
             per_key[key] = CheckRow(qualified, bare, bucket, started)
-            runs[key] = run_id
+            runs[key] = kept_run[key] = run_id
             continue
         if not workflow and run_id and runs.get(key) not in ("", run_id):
             # Two rows under one identity are one lane only where that identity is a
@@ -997,6 +1154,7 @@ def _collapse(
         if key not in unordered and started and previous.started_at:
             if started >= previous.started_at:
                 per_key[key] = CheckRow(qualified, bare, bucket, started)
+                kept_run[key] = run_id
             continue
         # Recency cannot arbitrate -- either row is undated, or the identity is not
         # known to be one lane. Keep the more conservative bucket. Where the rows
@@ -1007,6 +1165,22 @@ def _collapse(
             undated.add(key)
         if _UNDATED_RANK.get(bucket, 0) > _UNDATED_RANK.get(previous.bucket, 0):
             per_key[key] = CheckRow(qualified, bare, bucket, started or previous.started_at)
+            kept_run[key] = run_id
+    # A commit status can link to an Actions run too, and is not that run's job.
+    failing = {
+        key: kept_run[key]
+        for key, row in per_key.items()
+        if row.bucket == "failing" and key[0] == "check"
+    }
+    unknown = {run_id for key, run_id in failing.items() if run_id and not key[1]}
+    lanes = identify(unknown) if identify is not None and unknown else {}
+    for key, row in per_key.items():
+        mark = _mark_of(key, row.name)
+        if run_id := failing.get(key, ""):
+            # The plain mark stays at the end: a delivery from before the digests holds
+            # the name and that mark alone.
+            mark = _lane_mark(key[1] or lanes.get(run_id, ("", ""))[1], key[2]) + mark
+        per_key[key] = replace(row, mark=mark)
     chosen = tuple(sorted(per_key[key].name for key in undated - unordered))
     return tuple(per_key.values()), seen, chosen
 
@@ -1031,7 +1205,7 @@ def _remarks(data: dict, clock: float) -> tuple[tuple[Remark, ...], int]:
         total += 1
         if age > DEFAULT_REMARK_HORIZON_SECS:
             continue
-        body, body_clipped, body_digest = _sanitized_body_with_clip(raw.get("body"))
+        body, body_clipped, body_digest, credential_cut = _clipped_body(raw.get("body"))
         collected.append(
             Remark(
                 kind="comment",
@@ -1042,6 +1216,7 @@ def _remarks(data: dict, clock: float) -> tuple[tuple[Remark, ...], int]:
                 body=body,
                 clipped=body_clipped,
                 whole_body_digest=body_digest,
+                credential_cut=credential_cut,
             )
         )
     for raw in data.get("reviews") or []:
@@ -1054,7 +1229,7 @@ def _remarks(data: dict, clock: float) -> tuple[tuple[Remark, ...], int]:
         total += 1
         if age > DEFAULT_REMARK_HORIZON_SECS:
             continue
-        body, body_clipped, body_digest = _sanitized_body_with_clip(raw.get("body"))
+        body, body_clipped, body_digest, credential_cut = _clipped_body(raw.get("body"))
         collected.append(
             Remark(
                 kind="review",
@@ -1066,6 +1241,7 @@ def _remarks(data: dict, clock: float) -> tuple[tuple[Remark, ...], int]:
                 body=body,
                 clipped=body_clipped,
                 whole_body_digest=body_digest,
+                credential_cut=credential_cut,
             )
         )
     collected.sort(key=lambda remark: remark.age_s)
@@ -1078,6 +1254,9 @@ def _remarks(data: dict, clock: float) -> tuple[tuple[Remark, ...], int]:
             # dropped: who said something and when is the part a consumer cannot
             # reconstruct, and a review carrying a verdict and no room for its prose
             # is still the signal that a review arrived.
+            body, credential_cut = cut_head_noting(remark.body, room)
+            if body == MARK and not credential_cut:
+                body = ""  # Cut to nothing by the budget, not by a key.
             remark = Remark(
                 remark.kind,
                 remark.ident,
@@ -1085,13 +1264,14 @@ def _remarks(data: dict, clock: float) -> tuple[tuple[Remark, ...], int]:
                 remark.at,
                 remark.age_s,
                 remark.verdict,
-                remark.body[:room],
+                body,
                 True,
                 # Carried, not recomputed: this is the SECOND clip on the same body and
                 # the digest has to keep describing the whole one. Recomputing it here
                 # would make the budget's own pressure look like an edited comment, and
                 # taking it from the twice-clipped text would hide a real edit.
                 remark.whole_body_digest,
+                remark.credential_cut or credential_cut,
             )
         spent += len(remark.body)
         kept.append(remark)
@@ -1294,7 +1474,8 @@ def fetch(message: object, *, budget_secs: float = _TICK_BUDGET_SECS) -> PrObser
     check_rows, declared, complete, note = _fetch_checks(transport, repo, head)
     if note:
         incomplete.append(note)
-    workflows, workflows_whole = _resolve_workflows(transport, repo, check_rows)
+    shared = _ambiguous_runs(check_rows)
+    workflows, workflows_whole = _resolve_workflows(transport, repo, shared)
     if not workflows_whole:
         # Without a workflow identity two same-named lanes cannot be told apart, so
         # the fold below keeps the conservative row and the reading says it is short
@@ -1303,7 +1484,13 @@ def fetch(message: object, *, budget_secs: float = _TICK_BUDGET_SECS) -> PrObser
     status_rows, status_declared, statuses_ok, status_note = _fetch_statuses(transport, repo, head)
     if status_note:
         incomplete.append(status_note)
-    checks, folded, chosen = _collapse([*check_rows, *status_rows], workflows)
+    checks, folded, chosen = _collapse(
+        [*check_rows, *status_rows],
+        workflows,
+        # The tick's last calls, so they take no budget from a read above. One that fails
+        # leaves the reading whole: every row was read, and the mark says what is unknown.
+        lambda runs: _workflows_for_marks(transport, repo, runs - shared),
+    )
     if chosen:
         # Every row was read, so the board is complete; what is short is the
         # ordering. The bucket kept is the conservative one, and the note says it

@@ -1,6 +1,10 @@
 import type { ChatMessage } from '../../types'
 import type { CrewTeam, MemberRosterRow } from '../../api/client'
+import { extractInlineThinking } from '../../app-sdk/protocol/inlineThinking'
 import { parseOptions } from '../../app-sdk/protocol/options'
+import { extractSteeringAcks } from '../../app-sdk/protocol/steering'
+import { isNoteRow } from '../../lib/noteContract'
+import { isHiddenInvisibleAssistantRow } from '../../utils/invisibleText'
 import { isStopEvent } from '../../lib/stopEvent'
 import { isSystemNoticeKind } from '../../lib/systemNotice'
 
@@ -130,21 +134,30 @@ const CONVERSATIONAL_ROLES = new Set(['user', 'assistant'])
  * session reload): it is a status report, not the crewmate's last word, and
  * reading it as one would hide the question before it -- the same skip every
  * other backward scan for the assistant's last word runs (`lib/systemNotice`).
+ * And so is a reply that is only a steering note, as the chat's own choices
+ * pass over it (`deriveFollowUpOptions`). They take a posted note's choices as the
+ * newest offer; no question is read here then, and the chat shows those choices.
  */
 export function unansweredQuestion(messages: readonly ChatMessage[]): OpenQuestion | null {
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i]
     if (isStopEvent(m)) continue
     if (isSystemNoticeKind(m.kind ?? (m.meta?.kind as string | undefined))) continue
+    const content = typeof m.content === 'string' ? m.content : ''
+    // A posted note, as the chat's own chips read it: one a `note=` chip wrote is the
+    // person's answer, and one with choices replaces the offer before it.
+    if (m.role === 'inject' && isNoteRow(m) && (m.meta?.optionAction === 'note' || parseOptions(content).options.length > 0)) return null
+    // A queued message is the person's answer too, only not sent yet.
+    if (m.role === 'queued') return null
     if (!CONVERSATIONAL_ROLES.has(m.role)) continue
     if (m.role === 'user') return null
-    const content = typeof m.content === 'string' ? m.content : ''
-    if (!content.trim()) continue
-    const parsed = parseOptions(content)
-    const text = parsed.text.trim()
-    const asks = parsed.options.length > 0 || /[?？]\s*$/.test(text)
+    if (!content.trim() || isHiddenInvisibleAssistantRow(m, { steerChip: false })) continue
+    // Read in the bubble's order: reasoning, choices, steering note.
+    const { text: prose, options } = parseOptions(extractInlineThinking(content).cleaned)
+    const text = extractSteeringAcks(prose).cleaned.trim()
+    const asks = options.length > 0 || /[?？]\s*$/.test(text)
     if (!asks) return null
-    return { text, options: parsed.options, ts: m.ts ?? '' }
+    return { text, options, ts: m.ts ?? '' }
   }
   return null
 }

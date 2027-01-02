@@ -33,8 +33,10 @@ registered in **Settings → Remote Crew**.
    port — see [the port gotcha](#porttunnel-mismatch-the-common-one)):
 
    ```bash
-   ssh -N -L 5476:localhost:5476 <user>@<ec2-host>
+   ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:5476:127.0.0.1:5476 -L "[::1]:5476:127.0.0.1:5476" <user>@<ec2-host>
    ```
+
+   These commands reach a gateway on `127.0.0.1`. If it holds only `[::1]`, use the command `kirocrew doctor` prints on that host.
 
    Then open `http://localhost:5476`. Run `kirocrew token` on the box to mint the
    sign-in URL. (Full details, including a non-default port, in
@@ -112,6 +114,10 @@ ARN; a shared-crew teammate uses the policy in the linked section instead):
 `ssm:StartSession` opens the shell and the tunnel. **Connect** mints its dashboard
 token over `ssm:SendCommand` and `ssm:GetCommandInvocation`, and a failed connection
 reads `ssm:DescribeInstanceInformation` to check that the box's SSM agent is online.
+The token comes back over a short port forward, so it never shows in the account's
+command history. That hand-over needs a Python on the box: with none, **Connect**
+says "This host has no Python to hand the token over safely.", closes the tunnel
+it opened, and opens no dashboard.
 Keep the launcher profile for `kirocrew cloud` commands.
 
 ## EC2 gotchas / troubleshooting
@@ -191,7 +197,9 @@ property of the launch, not of whichever `kiro-cli login` happens to run:
   dashboard form offers the same choice. If `kiro-cli whoami` fails to run on the
   launching computer (it hangs, errors out, or the binary cannot be resolved), the
   identity is unknown and the launch refuses rather than guessing Builder ID — pass
-  one of those two forms. A computer with no kiro-cli at all has no sign-in to
+  one of those two forms. A computer signed in with a Work account is refused the
+  same way, because a new crew cannot sign in with one. A computer with no
+  kiro-cli at all has no sign-in to
   inherit and gets the Builder ID flow.
 - **Durable.** The target is stored with the launch job and used on every start
   *and* resume of the device flow, so a gateway restart or an expired device code
@@ -226,7 +234,7 @@ port:
 
 ```bash
 # service has KIROCREW_PORT=7777 → tunnel 7777, not 5476:
-ssh -N -L 7777:localhost:7777 <ec2-host>
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:7777:127.0.0.1:7777 -L "[::1]:7777:127.0.0.1:7777" <ec2-host>
 # then open http://localhost:7777
 ```
 
@@ -257,7 +265,13 @@ gateway started from the Dock or Finder has a minimal `PATH`.
   that binary. If you did not install the plugin from AWS yourself, or are not
   sure, reinstall it from
   [AWS's install page](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html)
-  first, then run the command. `kirocrew cloud doctor` reports the same.
+  first, then run the command. The row offers it only when every file and folder
+  the check refuses is inside that install folder and refused because another
+  account owns it. When a folder outside it is refused too, such as a
+  `/usr/local/bin` that belongs to the same account, the row offers no command and
+  gives the step of "belongs to another user account" below; once nothing outside
+  that folder is refused, re-check, and the row offers the command.
+  `kirocrew cloud doctor` reports the same.
 - **"Ask the administrator of the computer that runs Kiro Crew to stop other
   accounts from changing `<folder>` …"** The plugin is installed and passes the
   check, but its folder fails the folder check, or holds another refused program,
@@ -312,9 +326,15 @@ gateway started from the Dock or Finder has a minimal `PATH`.
   then re-check: Kiro Crew looks in `/opt/homebrew/bin` and then `/usr/local/bin`,
   and runs the first copy that, with every folder above it, belongs to root or to
   Kiro Crew's own account. If the plugin row then offers the `chown` command above,
-  run it. If the new copy's reason starts `executable parent`, a folder above it
-  belongs to the other account (on an Intel Mac whose Homebrew a second account
-  runs, that is `/usr/local/bin`). Clearing that means making root the folder's
+  run it. While the first copy is refused too, the row reports the link
+  `/usr/local/bin/session-manager-plugin` into AWS's install folder, and
+  `kirocrew cloud doctor` and the connect error also name the other paths the
+  check refuses. If the new copy's reason starts `executable parent`, a folder
+  above it belongs to the other account (on an Intel Mac whose Homebrew a second
+  account runs, that is `/usr/local/bin`). While that link is refused, also when
+  it is the only refused copy, `kirocrew cloud connect` and `kirocrew cloud launch`
+  do not offer to install AWS's package: the install puts the link back in that
+  same folder. Clearing that means making root the folder's
   owner and only writer, and that is a decision for the computer's administrator,
   because of what it changes. Kiro Crew adds a folder that passes this check to
   the `PATH` of the programs it starts that can reach your AWS credentials (`ssh`

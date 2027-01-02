@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING
 from kiro_crew import cron_script, platform_compat
 from kiro_crew.cron_history import CronRunRecord
 from kiro_crew.cron_service.claims import _RunClaim
-from kiro_crew.cron_service.execution import run_parks_one_shot
+from kiro_crew.cron_service.execution import routine_changed, run_parks_one_shot
 from kiro_crew.cron_service.model import _JOB_TIMEOUT_SECS
 from kiro_crew.cron_service.service.run_kill import without_fenced_start
 from kiro_crew.executors import subprocess_executor
@@ -134,7 +134,8 @@ async def _reaper_loop(self: CronService) -> None:
                 continue
             # A claim cancel() or an earlier reap has taken is theirs to
             # finish, so a sweep inside their kill awaits never reaps it twice.
-            if claim.taken:
+            # One that waits for the app that owns the job has begun nothing.
+            if claim.taken or claim.waits_for_app:
                 continue
             # A done() task whose claim is still here never reached
             # _run_job_isolated's finally, so the job still reads as running.
@@ -294,7 +295,7 @@ async def _force_reap(
             # of the job resets ``ran``'s runtime-only fields during the awaits below.
             ending_run = copy.copy(ran)
             park_one_shot = taken.started_monotonic is not None and run_parks_one_shot(ran)
-            if park_one_shot:
+            if park_one_shot and not routine_changed(ran, job):
                 job.enabled = False
             # A reaped run that started counts toward auto-pause, like the
             # deadline wait's timeout arm; one that never started does not. The same
@@ -535,7 +536,7 @@ async def cancel(self: CronService, job_id: str, *, job_removed: bool = False) -
             # failed-run auto-pause only reaches a run whose payload started,
             # so a cancel that lands before that would leave it due.
             park_one_shot = job.schedule.kind == "at"
-            if park_one_shot:
+            if park_one_shot and not routine_changed(claim.job, job):
                 job.enabled = False
             # Why the park was not saved, or None once a store write that
             # holds it has returned (the merge's own answer).
@@ -600,7 +601,9 @@ async def cancel(self: CronService, job_id: str, *, job_removed: bool = False) -
                         park_failure = seams._PARK_NEWER_CHOICE
             if park_one_shot and park_failure is not None:
                 if live is not None and (
-                    live.run_generation > generation or live.schedule.kind != "at"
+                    live.run_generation > generation
+                    or live.schedule.kind != "at"
+                    or routine_changed(claim.job, live)
                 ):
                     live.enabled = not (live.user_paused or live.auto_paused)
                 elif live is not None and live.run_generation < generation:
@@ -664,12 +667,12 @@ async def cancel(self: CronService, job_id: str, *, job_removed: bool = False) -
                     # touches, or when step 2 raised.
                     "session_keys": ended,
                     "elapsed": int(elapsed),
-                    # Named for what the return now MEANS, not for what it used
-                    # to. kill_running_process returns True either because it
-                    # signalled a live child OR because it recorded the cancel
-                    # against a spawn still in flight, where there is no child to
-                    # signal yet. Auditing that second case as
-                    # "killed_subprocess" asserted a kill that never happened.
+                    # Named for what the return means: kill_running_process
+                    # returns True either because it signalled a live child OR
+                    # because it recorded the cancel against a spawn still in
+                    # flight, where there is no child to signal yet, so a
+                    # "killed_subprocess" key would assert a kill that never
+                    # happened.
                     "cancellation_accepted": killed_proc,
                     **(
                         {"kill_failed": kill_failed[:MAX_ERROR_DETAIL_LEN]}

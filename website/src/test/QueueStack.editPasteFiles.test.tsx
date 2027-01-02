@@ -9,7 +9,7 @@ import type { ChatMessage } from '../types'
  * must say so instead of doing nothing, and keep the typed edit.
  */
 
-const REFUSED = "Files can't be added to a queued message, so the pasted file was not added. To send it, paste it in the message box."
+const REFUSED = "Files can't be added to a queued message. Paste the file in the message box to send it."
 
 function queued(content: string, queueId = 'q1'): ChatMessage {
   return { role: 'queued', content, cls: 'msg msg-queued', ts: '', meta: { queueId } } as ChatMessage

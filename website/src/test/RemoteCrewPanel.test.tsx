@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { Provider } from 'react-redux'
+import { MemoryRouter } from 'react-router-dom'
 import { createConnectedTestStore, renderWithProviders } from './helpers'
 import { RemoteCrewPanel } from '../pages/settings/RemoteCrewPanel'
 import { copyToClipboard } from '../utils/clipboard'
@@ -158,6 +161,7 @@ beforeEach(() => {
   // selected provisioner is known to be the built-in one). The stock single-row
   // answer is the default; a test that cares overrides it.
   vi.mocked(api.cloudProvisioners).mockResolvedValue({ provisioners: [AWS_EC2_ROW] })
+  vi.mocked(api.cloudIdentity).mockReset() // a queued one-shot answer would reach the next test
   vi.mocked(api.cloudIdentity).mockResolvedValue({ identity: { account_type: "BuilderId" }, suggested_target: { license: "", start_url: "", region: "" } })
 })
 
@@ -888,7 +892,7 @@ describe('RemoteCrewPanel', () => {
     vi.mocked(api.cloudLaunches).mockResolvedValue({ jobs: [] })
     renderWithProviders(<RemoteCrewPanel />)
     expect(await screen.findByText('Remote Crew is off')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /Enable remote crew management/i })).toBeInTheDocument()
+    expect(screen.getByRole('switch', { name: /Use Remote Crew/i })).toBeInTheDocument()
   })
 
   it('does not flash the tabbed UI before showing the disabled state', async () => {
@@ -906,7 +910,7 @@ describe('RemoteCrewPanel', () => {
     expect(screen.getByText(/Loading/i)).toBeInTheDocument()
     expect(screen.queryByRole('region', { name: 'My Crews' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Add Crew' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /Enable remote crew management/i })).not.toBeInTheDocument()
+    expect(screen.queryByRole('switch', { name: /Use Remote Crew/i })).not.toBeInTheDocument()
 
     // After the 403 resolves: transitions directly to the disabled card.
     rejectInstances(new ApiError(403, 'instances feature is disabled', JSON.stringify({ error: 'instances feature is disabled', code: 'instances_disabled' })))
@@ -1281,7 +1285,7 @@ describe('RemoteCrewPanel', () => {
     const u = userEvent.setup()
     renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
     await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
-    const notice = await screen.findByText(/signed in through Identity Center, but its portal address could not be read/i)
+    const notice = await screen.findByText(/signs in through Identity Center, but its portal address could not be read/i)
     expect(notice.textContent).not.toMatch(/did not answer/)
     expect(screen.getByRole('radio', { name: /^Builder ID$/i })).not.toBeChecked()
     expect(screen.getByRole('radio', { name: /Company SSO/i })).not.toBeChecked()
@@ -1291,6 +1295,89 @@ describe('RemoteCrewPanel', () => {
     await u.click(screen.getByRole('radio', { name: /Company SSO/i }))
     expect(screen.getByRole('radio', { name: /Company SSO/i })).toBeChecked()
     expect(screen.getByRole('textbox', { name: /start URL/i })).toBeInTheDocument()
+  })
+
+  it('says a new Crew cannot use this computer\'s Work account, until the user picks', async () => {
+    vi.mocked(api.listInstances).mockResolvedValue({ active: true, warm_set_cap: 5, instances: [] })
+    vi.mocked(api.cloudLaunches).mockResolvedValue({ jobs: [] })
+    vi.mocked(api.cloudPreflight).mockResolvedValue(PREFLIGHT_OK)
+    vi.mocked(api.cloudIdentity).mockResolvedValue({
+      identity: { account_type: 'ExternalIdP' }, suggested_target: null, discovery: 'unknown',
+    })
+    const u = userEvent.setup()
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
+    await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
+    expect(await screen.findByText("A new Crew can't use a Work account. Choose Company SSO (IAM Identity Center) or Builder ID (personal account).")).toBeInTheDocument()
+    expect(screen.queryByText(/did not answer/i)).toBeNull()
+    expect(screen.getByRole('radio', { name: /^Builder ID$/i })).not.toBeChecked()
+    expect(screen.getByRole('button', { name: /^Launch$/ })).toBeDisabled()
+    await u.click(screen.getByRole('radio', { name: /^Builder ID$/i }))
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Launch$/ })).not.toBeDisabled())
+    // The sign-in was read, so no "could not be read" line follows the pick.
+    expect(screen.queryByText(/Work account|could not be read/i)).toBeNull()
+  })
+
+  it('asks again when the form is opened again, so an account change is not missed', async () => {
+    vi.mocked(api.listInstances).mockResolvedValue({ active: true, warm_set_cap: 5, instances: [] })
+    vi.mocked(api.cloudLaunches).mockResolvedValue({ jobs: [] })
+    vi.mocked(api.cloudPreflight).mockResolvedValue(PREFLIGHT_OK)
+    vi.mocked(api.cloudIdentity).mockResolvedValueOnce({
+      identity: { account_type: 'BuilderId' }, suggested_target: { license: '', start_url: '', region: '' }, discovery: 'read',
+    }).mockResolvedValue({
+      identity: { account_type: 'ExternalIdP' }, suggested_target: null, discovery: 'unknown',
+    })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const u = userEvent.setup()
+    const open = async () => {
+      const view = render(
+        <QueryClientProvider client={client}>
+          <Provider store={createConnectedTestStore()}><MemoryRouter><RemoteCrewPanel /></MemoryRouter></Provider>
+        </QueryClientProvider>,
+      )
+      await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
+      return view
+    }
+    const first = await open()
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Launch$/ })).not.toBeDisabled())
+    first.unmount()
+    await open()
+    expect(await screen.findByText(/can't use a Work account/i)).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: /^Builder ID$/i })).not.toBeChecked()
+    expect(screen.getByRole('button', { name: /^Launch$/ })).toBeDisabled()
+  })
+
+  it('switches an untouched Company SSO suggestion to Builder ID after a personal-account refetch', async () => {
+    localStorage.setItem('mc-company-sign-in-url', 'https://example.awsapps.com/start')
+    localStorage.setItem('mc-company-sign-in-region', 'us-west-2')
+    vi.mocked(api.listInstances).mockResolvedValue({ active: true, warm_set_cap: 5, instances: [] })
+    vi.mocked(api.cloudLaunches).mockResolvedValue({ jobs: [] })
+    vi.mocked(api.cloudPreflight).mockResolvedValue(PREFLIGHT_OK)
+    vi.mocked(api.cloudLaunch).mockResolvedValue(RUNNING_JOB)
+    vi.mocked(api.cloudLaunchStatus).mockResolvedValue(RUNNING_JOB)
+    vi.mocked(api.cloudIdentity).mockResolvedValue({
+      identity: { account_type: 'IamIdentityCenter', start_url: 'https://example.awsapps.com/start' },
+      suggested_target: { license: 'pro', start_url: 'https://example.awsapps.com/start', region: '' }, discovery: 'read',
+    })
+    const u = userEvent.setup()
+    const { queryClient } = renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
+    await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
+    await waitFor(() => expect(screen.getByRole('radio', { name: /Company SSO/i })).toBeChecked())
+    expect(screen.getByRole('textbox', { name: /Identity Center start URL/i })).toHaveValue('https://example.awsapps.com/start')
+    expect(screen.getByRole('textbox', { name: /Identity Center region/i })).toHaveValue('us-west-2')
+    const launch = screen.getByRole('button', { name: /^Launch$/ })
+    await waitFor(() => expect(launch).toBeEnabled())
+
+    vi.mocked(api.cloudIdentity).mockResolvedValue({
+      identity: { account_type: 'BuilderId' }, suggested_target: { license: '', start_url: '', region: '' }, discovery: 'read',
+    })
+    await act(async () => { await queryClient.refetchQueries({ queryKey: ['cloud-identity'] }) })
+    await waitFor(() => expect(screen.getByRole('radio', { name: /^Builder ID$/i })).toBeChecked())
+    expect(screen.getByRole('radio', { name: /Company SSO/i })).not.toBeChecked()
+    await waitFor(() => expect(launch).toBeEnabled())
+    await u.click(launch)
+    await waitFor(() =>
+      expect(api.cloudLaunch).toHaveBeenCalledWith({ provider_id: 'aws_ec2', profile: '', region: 'us-east-1', size_key: 'balanced' }),
+    )
   })
 
   describe('the chained-crew announce and a crew with no dashboard', () => {
@@ -1484,6 +1571,69 @@ describe('RemoteCrewPanel', () => {
       await waitFor(() => expect(api.removeInstance).toHaveBeenCalled())
       await waitFor(() => expect(screen.queryByText(/c1: Remote dashboard down/i)).toBeNull())
       expect(screen.queryByText(/Remove only takes it off this list/)).toBeNull()
+    })
+
+    it('drops the diagnosis note once that crew shows Connected, with no Connect pressed', async () => {
+      sessionStorage.clear()
+      ;vi.mocked(api.listInstances).mockResolvedValue({ active: true, warm_set_cap: 5, instances: [BROKEN] } as never)
+      ;vi.mocked(api.instanceStatus).mockResolvedValue(DIAGNOSED as never)
+      const u = userEvent.setup()
+      const { queryClient } = renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
+      await screen.findByText('Nimbus')
+      await openRowMenu(u)
+      await u.click(await screen.findByRole('button', { name: /Diagnose Nimbus/i }))
+      await screen.findByText(/c1: Remote dashboard down/i)
+      // Another crew connecting is not this crew connecting.
+      const OTHER = {
+        id: 'c2', name: 'Stratus', connection_method: 'ssh', ssh_host: 'stratus-alias', remote_port: 5477,
+        status: { instance_id: 'c2', state: 'connected', local_port: 53702 },
+      }
+      ;vi.mocked(api.listInstances).mockResolvedValue({ active: true, warm_set_cap: 5, instances: [BROKEN, OTHER] } as never)
+      await act(async () => { await queryClient.invalidateQueries({ queryKey: ['instances'] }) })
+      await screen.findByText('Stratus')
+      expect(screen.getByTestId('remote-crew-diagnosis')).toBeInTheDocument()
+      // Auto-connect brings the crew up and the shared list refetches.
+      const CONNECTED = { ...BROKEN, status: { instance_id: 'c1', state: 'connected', local_port: 53701 } }
+      ;vi.mocked(api.listInstances).mockResolvedValue({ active: true, warm_set_cap: 5, instances: [CONNECTED, OTHER] } as never)
+      await act(async () => { await queryClient.invalidateQueries({ queryKey: ['instances'] }) })
+      await waitFor(() => expect(screen.queryByTestId('remote-crew-diagnosis')).toBeNull())
+      expect(api.connectInstance).not.toHaveBeenCalled()
+    })
+
+    it('keeps a verdict that finds the crew down while the cached list still says Connected', async () => {
+      sessionStorage.clear()
+      const CONNECTED = { ...BROKEN, status: { instance_id: 'c1', state: 'connected', local_port: 53701 } }
+      ;vi.mocked(api.listInstances).mockResolvedValue({ active: true, warm_set_cap: 5, instances: [CONNECTED] } as never)
+      ;vi.mocked(api.instanceStatus).mockResolvedValue(DIAGNOSED as never)
+      const u = userEvent.setup()
+      renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
+      await screen.findByText('Nimbus')
+      // The tunnel dropped since the list was fetched: only the verdict knows it yet,
+      // and the list's refetch is still in flight when the verdict renders.
+      let landList: (v: unknown) => void = () => {}
+      const refetched = new Promise(resolve => { landList = resolve })
+      ;vi.mocked(api.listInstances).mockReturnValue(refetched as never)
+      await openRowMenu(u)
+      await u.click(await screen.findByRole('button', { name: /Diagnose Nimbus/i }))
+      await screen.findByText(/c1: Remote dashboard down/i)
+      expect(screen.getByTestId('remote-crew-diagnosis')).toBeInTheDocument()
+      await act(async () => { landList({ active: true, warm_set_cap: 5, instances: [BROKEN] }) })
+      expect(screen.getByTestId('remote-crew-diagnosis')).toBeInTheDocument()
+    })
+
+    it('keeps a failing verdict that was taken on an already connected crew', async () => {
+      sessionStorage.clear()
+      const CONNECTED = { ...BROKEN, status: { instance_id: 'c1', state: 'connected', local_port: 53701 } }
+      ;vi.mocked(api.listInstances).mockResolvedValue({ active: true, warm_set_cap: 5, instances: [CONNECTED] } as never)
+      ;vi.mocked(api.instanceStatus).mockResolvedValue({ ...DIAGNOSED, state: 'connected', error: undefined } as never)
+      const u = userEvent.setup()
+      renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
+      await screen.findByText('Nimbus')
+      await openRowMenu(u)
+      await u.click(await screen.findByRole('button', { name: /Diagnose Nimbus/i }))
+      await screen.findByText(/c1: Remote dashboard down/i)
+      await waitFor(() => expect(api.listInstances).toHaveBeenCalledTimes(2))
+      expect(screen.getByTestId('remote-crew-diagnosis')).toBeInTheDocument()
     })
 
     it('keeps the typed add-form values across that hand-off', async () => {

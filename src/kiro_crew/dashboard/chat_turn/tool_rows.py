@@ -6,12 +6,20 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import inspect
+import json
+from dataclasses import fields, is_dataclass, replace
+from sys import getsizeof
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import redaction_seams
+from kiro_crew.agent_sdk.drivers.acp_vocab import STOP_REASON_CANCEL_UNACKED
+from kiro_crew.agent_sdk.elicitation import ELICITATION_CANCEL
 from kiro_crew.agent_sdk.spec_hooks import post_tool_identity
+from kiro_crew.constants import MAX_SHORT_STRING
 from kiro_crew.dashboard.chat_utils import (
     _tool_identity_fields,
+    folder_round_row_id,
     open_construct_at_end,
     restore_replacement_if_handover_did_not_land,
     slack_mirror_is_paused,
@@ -19,9 +27,13 @@ from kiro_crew.dashboard.chat_utils import (
     tighten_replacement_to_restricted_original,
 )
 from kiro_crew.dashboard.engine_fallback import hook_session_model
+from kiro_crew.dashboard.engine_subagent_cards import SHOWN_LOOKAHEAD
+from kiro_crew.dashboard.session_directive_apply import TERMINAL_DIRECTIVES
 from kiro_crew.dashboard.slack_reconnect_wait import wait_for_slack_reconnect
 from kiro_crew.dashboard.state import row_mid
+from kiro_crew.dashboard.steer_wire_origin import person_pending_steers
 from kiro_crew.hook_output import keep_post_tool_input
+from kiro_crew.hooks import hook_tool_input
 from kiro_crew.memory_stores import UnknownMemoryStore
 from kiro_crew.slack.step_labels import slack_step_label
 from kiro_crew.slack.stream_window import message_landed_since, messages_noted
@@ -32,22 +44,43 @@ from kiro_crew.wakatime.heartbeats import is_coding_event
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import (
         _MAX_TOOL_PURPOSE,
+        EVENT_COMPLETE,
+        EVENT_ELICITATION_REQUEST,
+        EVENT_PERMISSION_REQUEST,
+        EVENT_SUBAGENT_ACTIVITY,
+        EVENT_TODO_UPDATE,
+        EVENT_TOOL_CALL_FACTS,
+        EVENT_TOOL_CALL_UPDATE,
+        EVENT_TOOL_RESULT,
+        STOP_REASON_CANCELLED,
+        AcpAuthRequired,
+        AcpError,
+        AcpProcessDied,
         LLMEvent,
         _git_repo_touches,
+        _on_complete,
         _redact_tool_field,
         capabilities_of,
+        chat_tool_data,
         crew_log_emit,
         fire_tool_hooks,
         logger,
+        note_engine_end,
+        provider_last_turn_usage,
         redact_credentials,
         redact_exfiltration_urls,
         save_slot_off_loop,
         sel,
         session_directive,
     )
-    from kiro_crew.dashboard.chat_turn.decisions_hooks import _tool_risk_meta
-    from kiro_crew.dashboard.chat_turn.deny_chokepoints import _redact_display_text
-    from kiro_crew.dashboard.chat_turn.file_change_shapes import _client_cwd, _snapshot_tool_writes
+    from kiro_crew.dashboard.chat_turn.deny_chokepoints import (
+        _redact_display_text,
+        _reject_after_cancel,
+    )
+    from kiro_crew.dashboard.chat_turn.file_change_shapes import (
+        _client_cwd,
+        _snapshots_before_write,
+    )
     from kiro_crew.dashboard.chat_turn.file_changes import (
         _failed_write_entries,
         _record_turn_snapshot,
@@ -66,6 +99,12 @@ if TYPE_CHECKING:
         _retire_mirror_thinking,
         cross_surface_withheld,
         slack_publication_withheld,
+    )
+    from kiro_crew.dashboard.chat_turn.session_events import _on_todo_update
+    from kiro_crew.dashboard.chat_turn.tool_results import (
+        _dispatch_subagent_activity,
+        _on_tool_progress,
+        _release_quiet_call,
     )
     from kiro_crew.dashboard.chat_turn.turn_ledgers import _report_consumed
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
@@ -158,6 +197,27 @@ def _tcid_identity_key(tcid: str | None) -> str:
     return hashlib.sha256(canonical.encode("utf-8", "replace")).hexdigest()[:16]
 
 
+def _redact_tool_call_id(turn: _ChatTurn, event: LLMEvent) -> None:
+    """Record collisions before the wire id is lost, including during cancellation."""
+    raw = getattr(event, "tool_call_id", "")
+    if not raw:
+        return
+    tcid, _ = redact_exfiltration_urls(raw)
+    event.tool_call_id, _ = redact_credentials(tcid)
+    key = _tcid_identity_key(event.tool_call_id)
+    if not key or key in turn._tcid_collapsed:
+        return
+    # An unchanged id can itself be a redaction tag. Record both sources,
+    # leaving over-cap keys unrecorded so they never identify a call.
+    digest = hashlib.sha256(raw.encode("utf-8", "replace")).hexdigest()[:16]
+    sources = turn._tcid_first_source
+    if key not in sources:
+        if len(sources) < _MAX_TCID_SOURCES:
+            sources[key] = digest
+    elif sources[key] != digest:
+        turn._tcid_collapsed.add(key)
+
+
 def _sel_label_digest(text: str) -> str:
     """Fixed-size stand-in for a model-authored title or kind; ``""`` stays ``""``."""
     return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest() if text else ""
@@ -186,7 +246,7 @@ def _note_sel_tool_label(turn: _ChatTurn, tool_call_id: str | None, title: str, 
     return True
 
 
-def _tool_meta(event: "LLMEvent") -> dict[str, str] | None:
+def _tool_meta(event: "LLMEvent", *, refusal: bool = False) -> dict[str, str] | None:
     """Build the meta dict persisted on a tool message — `tool_call_id`,
     `purpose`, and the full redacted `input`. Output is appended later by the
     EVENT_TOOL_RESULT handler. The inline detail panel is the only source of
@@ -202,7 +262,7 @@ def _tool_meta(event: "LLMEvent") -> dict[str, str] | None:
     redact `event.tool_call_id` before matching against the stored value."""
     if not event.tool_call_id:
         return None
-    return {
+    meta: dict[str, Any] = {
         "tool_call_id": _redact_tool_field(event.tool_call_id),
         "purpose": _redact_tool_field(event.tool_purpose, limit=_MAX_TOOL_PURPOSE),
         "input": _redact_tool_field(event.tool_input),
@@ -222,6 +282,14 @@ def _tool_meta(event: "LLMEvent") -> dict[str, str] | None:
         # the input under that name, so a live row and a replayed one preview alike.
         **_read_path_fields(event),
     }
+    if getattr(event, "folder_round", False) is True and not refusal:
+        # KAS's folder round of a shell call gets a row of its own, done once drawn: a
+        # result or patch keyed on the call id stays on the command's row. A refusal
+        # row (``refusal=True``) keeps the command's id: the folder round draws no row
+        # of its own, and the command's row is the one the refusal stopped.
+        meta["tool_call_id"] = folder_round_row_id(meta["tool_call_id"])
+        meta["done"] = True
+    return meta
 
 
 def _read_path_fields(event: "LLMEvent") -> dict[str, str]:
@@ -327,6 +395,33 @@ def _withdraw_read_path_arg(state: Any, slot: Any, tcid: str, keep_mids: frozens
             # The stored row is already unmarked; a client reconciles from slot
             # detail on its next fetch.
             logger.debug("read mark withdrawal broadcast failed", exc_info=True)
+
+
+def _mark_call_failed(
+    state: Any, slot: Any, tcid: str, keep_mids: frozenset[str], before: frozenset[str]
+) -> None:
+    """Mark the tool rows of call *tcid* as not having done what was asked, stored and live.
+
+    ``meta.done`` says only that the call returned, and its output is content nobody can tell
+    an error by. Each row is patched by its own ``ts``, so the mark holds whichever frame
+    closes the call, and reaches the drawn ``Tool:`` row and its ``Approved:`` sibling alike.
+    A row of another call that holds the same id keeps none: one another session appended
+    (*keep_mids*), and one the turn started with (*before*).
+    """
+    for row in slot.messages:
+        meta = row.get("meta") if row.get("role") == "tool" else None
+        if not isinstance(meta, dict) or meta.get("tool_call_id") != tcid:
+            continue
+        ts = str(row.get("ts") or "")
+        if row_mid(row) in keep_mids or ts in before or meta.get("tool_failed"):
+            continue
+        meta["tool_failed"] = True
+        try:
+            patch = {"slot": slot.key, "ts": ts, "meta": {"tool_failed": True}}
+            state.broadcast_ws("chat_message_update", patch)
+        except Exception:
+            # The stored row has it; a client reads it with its next fetch of the chat.
+            logger.debug("failed call broadcast failed", exc_info=True)
 
 
 def _refine_approved_call_row(
@@ -531,8 +626,278 @@ async def _refine_mirror_step(turn: _ChatTurn, event: Any) -> None:
             logger.debug("Mirror tool task rename failed", exc_info=True)
 
 
+def _may_repeat_quiet_end(turn: _ChatTurn, tcid: str) -> bool:
+    # A person can step in between the announcement and the tool's result.
+    return (
+        turn._terminal_directive_applied
+        and tcid not in turn._native_child_tc
+        and not turn._person_steered_turn
+        and not person_pending_steers(turn.slot)
+    )
+
+
+def _note_directive_frame(turn: _ChatTurn, event: LLMEvent, *, initial: bool) -> str:
+    """Keep the directive selector even while its call has no row.
+
+    Only the initial trusted core pair admits a marker. A wire title or a
+    later Claude stamp can select a parked record, never grant that trust.
+    """
+    tcid = event.tool_call_id
+    server, name = event.mcp_server_name or "", event.tool_name or ""
+    stamp = event.claude_mcp_tool_name
+    if initial:
+        # A reused call id must not inherit a previous call's selector or trust.
+        turn._pending_dir_for_digest.pop(tcid, None)
+        turn._pending_input_digest.pop(tcid, None)
+        trusted = session_directive.directive_tool_for(server, name)
+        if trusted:
+            turn._pending_dir_tool[tcid] = trusted
+        else:
+            turn._pending_dir_tool.pop(tcid, None)
+            turn._seen_tool_identity[tcid] = (server, name)
+    selectors = turn._pending_dir_for_digest
+    tool = selectors.get(tcid, "")
+    if tcid not in selectors or (stamp and tcid not in turn._pending_dir_tool):
+        resolved = session_directive.directive_tool_from_call(
+            server, name, event.wire_title or "", claude_mcp_tool_name=stamp
+        )
+        if tool != resolved:
+            turn._pending_input_digest.pop(tcid, None)
+        tool = resolved
+        # Cache even an empty verdict for a stamped frame: it supersedes a title.
+        if tool or stamp:
+            selectors[tcid] = tool
+    if tool and event.raw_tool_params is not None:
+        # A refinement can carry the first complete input.
+        turn._pending_input_digest[tcid] = session_directive.event_input_digest(
+            tool, event.raw_tool_params, server, name
+        )
+    return tool
+
+
+def _unnamed_call(event: LLMEvent) -> bool:
+    return not event.claude_mcp_tool_name and all(
+        (name or "").lower() in ("", "tool") for name in (event.tool_name, event.wire_title)
+    )
+
+
+def _quiet_frame_input(event: LLMEvent) -> dict | None:
+    if event.raw_tool_params is None and event.tool_facts:
+        return event.tool_facts.raw_input
+    return event.raw_tool_params
+
+
+def _quiet_frame_digest(tool: str, event: LLMEvent) -> str:
+    raw = _quiet_frame_input(event)
+    if raw is None:
+        return ""
+    return session_directive.event_input_digest(tool, raw, event.mcp_server_name, event.tool_name)
+
+
+# Allow the transport its cancel grace and a read poll. A provider without a
+# grace timer must not keep the slot busy forever.
+_QUIET_CANCEL_DRAIN_SECS = 15.0
+
+
+async def _cancel_quiet_repeat(turn: _ChatTurn) -> None:
+    cancel = getattr(turn.client, "cancel", None)
+    if not callable(cancel):
+        return
+    # A failure inside cancel must never retry recovery as a person's Stop.
+    signature = inspect.signature(cancel)
+    try:
+        signature.bind(recovery=True)
+    except TypeError:
+        await cancel()
+    else:
+        await cancel(recovery=True)
+
+
+async def _drain_sibling(turn: _ChatTurn, event: LLMEvent) -> None:
+    await chat_tool_data.note(turn, event)
+    if event.kind == EVENT_SUBAGENT_ACTIVITY:
+        await _dispatch_subagent_activity(turn, event)
+    elif event.kind == EVENT_TOOL_CALL_FACTS:
+        chat_tool_data.stamp(turn, event)
+    else:
+        await _on_tool_progress(turn, event)
+
+
+async def _quiet_cancel_response(
+    turn: _ChatTurn, repeat_id: str = "", repeat_tool: str = ""
+) -> LLMEvent:
+    """Finish open calls and answer requests while waiting for the prompt response."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + _QUIET_CANCEL_DRAIN_SECS
+    try:
+        async with asyncio.timeout_at(deadline) as timer:
+            try:
+                await _cancel_quiet_repeat(turn)
+            except (AcpAuthRequired, AcpProcessDied):
+                raise
+            except Exception:
+                logger.warning("Quiet end cancel failed for %s", turn.slot.key, exc_info=True)
+            last_result = ""
+            async for event in turn._event_stream:
+                # A terminal result retires the pending id before the same
+                # wire update can supply its final title or purpose.
+                refining = last_result if event.kind == EVENT_TOOL_CALL_UPDATE else ""
+                last_result = ""
+                if event.kind == EVENT_COMPLETE:
+                    if event.stop_reason == STOP_REASON_CANCEL_UNACKED:
+                        break
+                    return event
+                if event.kind == EVENT_ELICITATION_REQUEST:
+                    await turn.client.answer_elicitation(
+                        event.request_id, ELICITATION_CANCEL, None, person=False
+                    )
+                elif event.kind == EVENT_PERMISSION_REQUEST:
+                    await _reject_after_cancel(turn, event)
+                elif event.kind == EVENT_TODO_UPDATE:
+                    await _on_todo_update(turn, event)
+                elif event.kind in (
+                    EVENT_SUBAGENT_ACTIVITY,
+                    EVENT_TOOL_CALL_FACTS,
+                    EVENT_TOOL_CALL_UPDATE,
+                    EVENT_TOOL_RESULT,
+                ):
+                    _redact_tool_call_id(turn, event)
+                    tcid = event.tool_call_id
+                    if tcid and tcid == repeat_id:
+                        # The name can arrive before the arguments. Only the
+                        # digest belongs to this call, never a row or a hook.
+                        if repeat_tool and (digest := _quiet_frame_digest(repeat_tool, event)):
+                            turn._pending_input_digest[tcid] = digest
+                    # KAS reports a child's entire call as activity. Its id
+                    # never enters the parent's pending tools.
+                    elif event.kind == EVENT_SUBAGENT_ACTIVITY or (
+                        tcid
+                        and (
+                            tcid in turn._pending_tools
+                            or tcid == refining
+                            or (event.kind == EVENT_TOOL_CALL_FACTS and tcid in turn._tool_data)
+                        )
+                    ):
+                        # The cancel deadline bounds the wait for the provider.
+                        # It must not split a finished call from its hooks.
+                        remaining = deadline - loop.time()
+                        timer.reschedule(None)
+                        await _drain_sibling(turn, event)
+                        if event.kind == EVENT_TOOL_RESULT:
+                            last_result = tcid
+                        deadline = loop.time() + remaining
+                        timer.reschedule(deadline)
+                # An already buffered stream need never suspend for the timer.
+                if loop.time() >= deadline:
+                    break
+    except (AcpAuthRequired, AcpProcessDied):
+        raise
+    except (TimeoutError, AcpError):
+        logger.debug("No quiet end response for %s", turn.slot.key, exc_info=True)
+    return LLMEvent(
+        kind=EVENT_COMPLETE,
+        stop_reason=STOP_REASON_CANCELLED,
+        synthetic_completion=True,
+        usage=provider_last_turn_usage(turn.client, since=turn._turn_stats0, consume=False),
+    )
+
+
+async def _end_repeated_terminal_directive(turn: _ChatTurn, tool: str, tcid: str) -> None:
+    logger.warning(
+        "Slot %s: %s was called again after the quiet end already applied; ending the turn",
+        turn.slot.key,
+        tool,
+    )
+    event = await _quiet_cancel_response(turn, tcid, tool)
+    turn._quiet_repeat = True
+    note_engine_end(turn, event)
+    if not event.synthetic_completion:
+        await chat_tool_data.note(turn, event)
+    await _on_complete(turn, event)
+
+
+# Only the short gap between an announcement and its name needs buffering.
+# An unnamed call might need its full input for hooks and file snapshots.
+_MAX_HELD_QUIET_CALLS = 8
+_MAX_HELD_QUIET_FRAMES = 4
+_MAX_HELD_QUIET_BYTES = 64 * 1024
+
+
+def _quiet_frame_fits(event: LLMEvent) -> bool:
+    """Charge nested input, diffs and hook output without serializing a second copy."""
+    remaining = _MAX_HELD_QUIET_BYTES
+    stack: list[Any] = [event]
+    while stack:
+        value = stack.pop()
+        remaining -= getsizeof(value)
+        if remaining < 0:
+            return False
+        if isinstance(value, dict):
+            stack.extend(value)
+            stack.extend(value.values())
+        elif isinstance(value, (list, tuple, frozenset)):
+            stack.extend(value)
+        elif is_dataclass(value):
+            stack.extend(getattr(value, field.name) for field in fields(value))
+    return True
+
+
+def _quiet_input_preview(event: LLMEvent) -> str:
+    """Keep the note as valid JSON so the row and both hooks read the same preview."""
+    raw = _quiet_frame_input(event)
+    note = raw.get("note") if raw else None
+    if not isinstance(note, str):
+        return ""
+    # Scan past the tool's own note limit so the cut cannot split a credential.
+    window = note[: MAX_SHORT_STRING + SHOWN_LOOKAHEAD]
+    safe = hook_tool_input({"note": window}, None)
+    if not safe or not isinstance(safe.get("note"), str):
+        return ""
+    text = safe["note"]
+    if len(text) > MAX_SHORT_STRING or len(window) < len(note):
+        text = text[:MAX_SHORT_STRING] + "…"
+    return json.dumps({"note": text}, ensure_ascii=False)
+
+
+def _quiet_frame_to_hold(turn: _ChatTurn, tool: str, event: LLMEvent) -> LLMEvent | None:
+    if _quiet_frame_fits(event):
+        return event
+    if tool not in TERMINAL_DIRECTIVES:
+        return None
+    # A long note is valid. Keep the identity and digest while child
+    # ownership is pending, without retaining the unbounded input.
+    if event.raw_tool_params is None and (digest := _quiet_frame_digest(tool, event)):
+        turn._pending_input_digest[event.tool_call_id] = digest
+    small = replace(
+        event, tool_input=_quiet_input_preview(event), raw_tool_params=None, tool_facts=None
+    )
+    if _quiet_frame_fits(small):
+        return small
+    small.tool_input = ""
+    return small if _quiet_frame_fits(small) else None
+
+
 async def _on_tool_call(turn: _ChatTurn, event) -> None:
-    """A tool call the stream announces: count it, row it and open its card."""
+    """Wait for child attribution before publishing a possible repeat."""
+    turn.leave_quiet_end()
+    tcid = event.tool_call_id
+    tool = _note_directive_frame(turn, event, initial=True) if tcid else ""
+    if (
+        tcid
+        and _may_repeat_quiet_end(turn, tcid)
+        and (tool in TERMINAL_DIRECTIVES or (not tool and _unnamed_call(event)))
+        and (frame := _quiet_frame_to_hold(turn, tool, event)) is not None
+    ):
+        held = turn._held_quiet_calls
+        if len(held) >= _MAX_HELD_QUIET_CALLS:
+            await _release_quiet_call(turn, next(iter(held)))
+        held[tcid] = [frame]
+        return
+    await _write_tool_call(turn, event)
+
+
+async def _write_tool_call(turn: _ChatTurn, event) -> None:
+    """Count a tool call, write its row and open its card."""
     _activity_after_terminal = turn._activity_after_terminal
     _crew_log_sid = turn._crew_log_sid
     _crew_log_turn_no = turn._crew_log_turn_no
@@ -545,12 +910,8 @@ async def _on_tool_call(turn: _ChatTurn, event) -> None:
     _native_card_output = turn._native_card_output
     _native_card_output_len = turn._native_card_output_len
     _native_tc_card = turn._native_tc_card
-    _pending_dir_for_digest = turn._pending_dir_for_digest
-    _pending_dir_tool = turn._pending_dir_tool
-    _pending_input_digest = turn._pending_input_digest
     _pending_tools = turn._pending_tools
     _repeat_loop = turn._repeat_loop
-    _seen_tool_identity = turn._seen_tool_identity
     _shell_tool_calls = turn._shell_tool_calls
     _tcid_collapsed = turn._tcid_collapsed
     _tcid_first_source = turn._tcid_first_source
@@ -561,7 +922,6 @@ async def _on_tool_call(turn: _ChatTurn, event) -> None:
     _wt_pending_dropped = turn._wt_pending_dropped
     client = turn.client
     in_tool_group = turn.in_tool_group
-    message = turn.message
     session_key = turn.session_key
     slot = turn.slot
     state = turn.state
@@ -656,9 +1016,7 @@ async def _on_tool_call(turn: _ChatTurn, event) -> None:
     # flushed to assistant message meta in _flush_file_changes on turn end.
     # Prefer the in-band diff_old_text from the ACP content block
     # (authoritative) over a disk read which races with the write.
-    # Offloaded: strReplace reconstruction reads the file from
-    # disk, and a slow/hung filesystem must not stall the loop.
-    _file_snapshots = await asyncio.to_thread(_snapshot_tool_writes, event, _client_cwd(client))
+    _file_snapshots = await _snapshots_before_write(event, _client_cwd(client))
     for _file_snapshot in _file_snapshots:
         _record_turn_snapshot(
             slot,
@@ -680,24 +1038,7 @@ async def _on_tool_call(turn: _ChatTurn, event) -> None:
         diff_path=event.diff_path or "",
         is_shell=bool(event.is_shell),
     )
-    # AFTER the live ``tool_call`` broadcast above and BEFORE the
-    # row is appended: the pill the open tab draws is not delayed by
-    # the annotation, and the record reaches both doors -- the
-    # ``chat_message`` frame ``append`` broadcasts from inside the
-    # call, and the persisted transcript line -- from one write.
-    # Returns None for every session this seam is off or unsampled
-    # for, which is every session by default.
     _tool_row_meta: dict[str, Any] | None = _tool_meta(event)
-    _risk_meta = await _tool_risk_meta(
-        state,
-        slot,
-        event,
-        session_key=session_key,
-        message=message,
-        calls_this_turn=_turn_tool_calls,
-    )
-    if _risk_meta:
-        _tool_row_meta = {**(_tool_row_meta or {}), **_risk_meta}
     if _file_snapshots:
         # The turn's changed-files card records this write, so the
         # dashboard may fold the row's diff card (rfc-fold-recorded-edit-cards).
@@ -739,42 +1080,6 @@ async def _on_tool_call(turn: _ChatTurn, event) -> None:
             turn._pending_tool_ids[event.tool_call_id] = _post_identity
         # Fired below or not, the PreToolUse input; its permission request may replace it.
         keep_post_tool_input(turn._pending_tool_inputs, event)
-        # The claim key binds the tool to the arguments of the call that
-        # parked the record. Use identities from the wire, before rendering.
-        _claude_stamp = event.claude_mcp_tool_name
-        _dir_for_digest = session_directive.directive_tool_from_call(
-            event.mcp_server_name or "",
-            event.tool_name or "",
-            event.wire_title or "",
-            claude_mcp_tool_name=_claude_stamp,
-        )
-        if _dir_for_digest or _claude_stamp:
-            _pending_dir_for_digest[event.tool_call_id] = _dir_for_digest
-        if _dir_for_digest:
-            if event.raw_tool_params is not None:
-                _pending_input_digest[event.tool_call_id] = session_directive.event_input_digest(
-                    _dir_for_digest,
-                    event.raw_tool_params,
-                    event.mcp_server_name,
-                    event.tool_name,
-                )
-        # Forgery gate: record the directive-tool name ONLY
-        # from the trusted _meta.kiro identity — never the title.
-        # The single shared predicate (also used by the messaging
-        # TurnDriver) requires Kiro Crew's OWN core MCP server and a
-        # canonical directive-tool name; a shell tool (no
-        # mcp_server_name, canonical tool_name "execute_bash") or a
-        # third-party server exposing a same-named tool can never
-        # register here. Recorded at EVENT_TOOL_CALL only (the
-        # UPDATE refinement rewrites titles).
-        _cannon = session_directive.directive_tool_for(event.mcp_server_name, event.tool_name)
-        if _cannon:
-            _pending_dir_tool[event.tool_call_id] = _cannon
-        else:
-            _seen_tool_identity[event.tool_call_id] = (
-                event.mcp_server_name or "",
-                event.tool_name or "",
-            )
         from kiro_crew import undelivered_call_watch
         from kiro_crew.dashboard import session_send_receipts
 
@@ -923,8 +1228,6 @@ async def _on_tool_call(turn: _ChatTurn, event) -> None:
 async def _on_tool_call_update(turn: _ChatTurn, event) -> None:
     """An update to a tool call already on the turn."""
     _failed_write_calls = turn._failed_write_calls
-    _pending_dir_for_digest = turn._pending_dir_for_digest
-    _pending_input_digest = turn._pending_input_digest
     _pending_tools = turn._pending_tools
     _repeat_loop = turn._repeat_loop
     _shell_tool_calls = turn._shell_tool_calls
@@ -951,36 +1254,9 @@ async def _on_tool_call_update(turn: _ChatTurn, event) -> None:
             event.title,
             wire_title=event.wire_title or "",
         )
-    _dir_refresh = _pending_dir_for_digest.get(event.tool_call_id, "")
-    _claude_stamp = event.claude_mcp_tool_name
-    if event.tool_call_id not in _pending_dir_for_digest or (
-        _claude_stamp and event.tool_call_id not in turn._pending_dir_tool
-    ):
-        # A Claude stamp can first arrive on a refinement and supersede the
-        # initial wire title. Cache even an empty verdict for a stamped frame.
-        _resolved = session_directive.directive_tool_from_call(
-            event.mcp_server_name or "",
-            event.tool_name or "",
-            event.wire_title or "",
-            claude_mcp_tool_name=_claude_stamp,
-        )
-        if _resolved != _dir_refresh:
-            _pending_input_digest.pop(event.tool_call_id, None)
-        _dir_refresh = _resolved
-        if _dir_refresh or _claude_stamp:
-            _pending_dir_for_digest[event.tool_call_id] = _dir_refresh
     from kiro_crew.dashboard import session_send_receipts
 
     session_send_receipts.note_call(turn._send_receipt_selectors, event, initial=False)
-    if _dir_refresh and event.raw_tool_params is not None:
-        # The refinement carries the COMPLETE params; the initial
-        # tool_call may have streamed none. Same digest the tool took.
-        _pending_input_digest[event.tool_call_id] = session_directive.event_input_digest(
-            _dir_refresh,
-            event.raw_tool_params,
-            event.mcp_server_name,
-            event.tool_name,
-        )
     try:
         _tcid_upd = _redact_tool_field(event.tool_call_id)
         _title_upd = ""
@@ -1002,11 +1278,8 @@ async def _on_tool_call_update(turn: _ChatTurn, event) -> None:
         # taken there; this is the first event with the file path.
         # Prefer the in-band diff_old_text from the ACP content
         # block (authoritative) over a disk read which races with
-        # the write. Offloaded: reconstruction reads from disk and
-        # a slow/hung filesystem must not stall the loop.
-        _file_snapshots_upd = await asyncio.to_thread(
-            _snapshot_tool_writes, event, _client_cwd(turn.client)
-        )
+        # the write.
+        _file_snapshots_upd = await _snapshots_before_write(event, _client_cwd(turn.client))
         for _file_snapshot_upd in _file_snapshots_upd:
             _record_turn_snapshot(
                 slot,

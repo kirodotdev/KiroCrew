@@ -1706,10 +1706,16 @@ class TestMountSourceCandidateRoots:
         real = sandbox_sweep_original("_mount_source_candidate_roots")
         roots = real()
 
+        stage_parents = [
+            parent
+            for parent in program._STAGE_PARENT_DIRS
+            if parent != _tempfile.gettempdir() and os.path.isdir(parent)
+        ]
         assert roots == [
             f"/run/user/{os.getuid()}",
             "/dev/shm",
             _tempfile.gettempdir(),
+            *stage_parents,
         ]
 
 
@@ -1723,6 +1729,7 @@ import importlib.util, os, sys
 spec = importlib.util.spec_from_file_location("launcher_under_test", sys.argv[1])
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
+module._STAGE_PARENT_DIRS = (sys.argv[3],)
 
 
 class _Libc:
@@ -1757,7 +1764,9 @@ class TestLauncherStagingSitesArePrefixed:
 
     @staticmethod
     def _run_over_every_staging_site(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        request: pytest.FixtureRequest,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> tuple[program.Launch, list[str], dict[str, list[str]]]:
         """A whole child run over a tree that reaches every staging site.
 
@@ -1788,6 +1797,7 @@ class TestLauncherStagingSitesArePrefixed:
         ssh.mkdir()
         (ssh / "known_hosts").write_text("host ssh-ed25519 AAAA\n", encoding="utf-8")
         root = tmp_path / "stand-ins"
+        request.addfinalizer(lambda: shutil.rmtree(root, ignore_errors=True))
         plan = payload(
             sensitive_dirs=[str(keys), str(apps), str(nested)],
             private_dirs=[str(window)],
@@ -1816,6 +1826,8 @@ class TestLauncherStagingSitesArePrefixed:
         run.tmpfs_src = None  # chosen by the run itself, from the plan's stand-in roots
         run.nondumpable = True
         with monkeypatch.context() as patched:
+            # The stage directories' parent too, so every name lands on this one root.
+            patched.setattr(program, "_STAGE_PARENT_DIRS", (str(root),))
             patched.setattr(program.tempfile, "mkdtemp", _mkdtemp)
             patched.setattr(program.tempfile, "mkstemp", _mkstemp)
             program.run_child(run, ["/bin/agent"])
@@ -1855,9 +1867,12 @@ class TestLauncherStagingSitesArePrefixed:
         return run, created, roles
 
     def test_every_staging_site_names_its_source_with_the_pid_prefix(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self,
+        request: pytest.FixtureRequest,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
     ):
-        run, _, roles = self._run_over_every_staging_site(tmp_path, monkeypatch)
+        run, _, roles = self._run_over_every_staging_site(request, tmp_path, monkeypatch)
 
         # The run reached all six staging sites: per-dir empties, the nested re-mask that
         # re-hides a masked leaf sitting INSIDE a window after the window is bound,
@@ -1872,7 +1887,10 @@ class TestLauncherStagingSitesArePrefixed:
                 assert os.path.basename(name).startswith(prefix), (role, name)
 
     def test_every_tempfile_call_has_a_known_staging_role(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self,
+        request: pytest.FixtureRequest,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
     ):
         """Closed over EVERY name ``tempfile`` creates during a run, however called.
 
@@ -1883,7 +1901,7 @@ class TestLauncherStagingSitesArePrefixed:
         pid-bearing prefix, or be the root's probe, which carries its own sibling prefix
         and is gone again.
         """
-        run, created, roles = self._run_over_every_staging_site(tmp_path, monkeypatch)
+        run, created, roles = self._run_over_every_staging_site(request, tmp_path, monkeypatch)
 
         root = str(tmp_path / "stand-ins")
         assert created, "the run created nothing on the stand-in root"
@@ -1944,7 +1962,16 @@ class TestLauncherStagingSitesArePrefixed:
         script.write_text(sandbox_launcher.render_namespace_launcher(plan), encoding="utf-8")
 
         done = subprocess.run(
-            [sys.executable, "-I", "-S", "-c", _PREFIX_DRIVER, str(script), "/proc"],
+            [
+                sys.executable,
+                "-I",
+                "-S",
+                "-c",
+                _PREFIX_DRIVER,
+                str(script),
+                "/proc",
+                str(tmp_path),
+            ],
             capture_output=True,
             encoding="utf-8",
             timeout=60,

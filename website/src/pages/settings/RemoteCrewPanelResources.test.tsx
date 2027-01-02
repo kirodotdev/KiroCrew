@@ -19,6 +19,8 @@ vi.mock('../../api/client', () => ({
 }))
 
 import { RemoteCrewUsageRow, USAGE_POLL_MS, WarmCapSetting } from './RemoteCrewPanelResources'
+import { ApiError } from '../../api/apiError'
+import { InAppLinksProvider } from '../../components/InAppLinks'
 
 function renderRow(ui: React.ReactElement, store = createTestStore()) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
@@ -123,6 +125,20 @@ describe('WarmCapSetting', () => {
     await screen.findByText(/^Set to 3$/)
     fireEvent.click(screen.getByRole('button', { name: 'Decrease' }))
     expect(await screen.findByTestId('warm-cap-error')).toBeInTheDocument()
+  })
+
+  it('names an unreadable config.json in the save error and links its note', async () => {
+    mocks.kirocrewConfig.mockResolvedValue({ instances: { warm_set_cap: 3 } })
+    mocks.patchConfig.mockRejectedValue(new ApiError(500, 'failed to read config file', JSON.stringify({
+      error: 'failed to read config file', code: 'config_unreadable',
+    })))
+    renderRow(<InAppLinksProvider><WarmCapSetting /></InAppLinksProvider>)
+    await screen.findByText(/^Set to 3$/)
+    fireEvent.click(screen.getByRole('button', { name: 'Decrease' }))
+    const notice = await screen.findByTestId('warm-cap-error')
+    expect(notice).toHaveTextContent("Failed to save. config.json can't be read.")
+    expect(screen.getByRole('link', { name: 'Open the note in Notifications' })).toBeInTheDocument()
+    expect(notice).not.toHaveTextContent('failed to read config file')
   })
 })
 

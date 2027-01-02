@@ -117,7 +117,7 @@ def test_logs_zero_lines_reaches_tail_as_zero(
     with pytest.raises(_Exec):
         cli_server._logs_cmd(args)
 
-    assert seen == [["tail", "-n", "0", "-f", str(tmp_path / "gateway.log")]]
+    assert seen == [["tail", "-n", "0", "-F", str(tmp_path / "gateway.log")]]
 
 
 def _cron_parser() -> argparse.ArgumentParser:

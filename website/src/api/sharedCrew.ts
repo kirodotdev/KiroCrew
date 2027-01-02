@@ -261,6 +261,10 @@ export interface CapacityResponse {
   retry_after_seconds: number | null
   queue_expiry_seconds: number | null
   run_deadline_seconds: number | null
+  /** Turns the owner started ahead of fair admission; absent from an older gateway. */
+  start_now?: { in_use: number; max: number }
+  /** `crew_concurrency` is set, so people share one Crew limit. */
+  crew_concurrency_set?: boolean
 }
 
 /** Refusal / conflict body: the dashboard's `{error, code}` envelope plus context. */

@@ -11,7 +11,7 @@ of the method on the class or on an instance reaches every caller.
 Instance fields written: ``_last_activity``, ``_next_id``, ``_pending_requests``,
 ``_prompt_request_ids``, ``_routed_requests``, ``_stdin_lock``, ``_workflow_sink``.
 
-Instance fields read: ``_acp_backend``, ``_agent``, ``_dead``, ``_harness_pin``,
+Instance fields read: ``_acp_backend``, ``_agent``, ``_dead``, ``_governance_scope``, ``_harness_pin``,
 ``_launch_agent``, ``_native_skill_projection``,
 ``_one_at_a_time_sent``, ``_process``, ``_session_queues``, ``_stderr_lines``,
 ``recording_allowed``.
@@ -305,6 +305,7 @@ async def _write_response_bounded(
     *,
     before_write: Callable[[], None] | None = None,
     withdrawal_check: Callable[[], None] | None = None,
+    on_written: Callable[[bytes], None] | None = None,
 ) -> None:
     """Write a response/error frame under the write lock and a no-progress bound.
 
@@ -341,6 +342,7 @@ async def _write_response_bounded(
         data,
         bound_secs=_RESPONSE_WRITE_BOUND_SECS,
         before_write=checks,
+        on_written=on_written,
     ):
         return
     safe_id = _loggable_request_id(request_id)
@@ -402,6 +404,13 @@ async def _write_request_bounded(
     the lock after the dead-runtime check.
     """
     assert self._process is not None and self._process.stdin is not None
+    from kiro_crew.acp.launch import refuse_moved_workspace_on_open
+
+    # Every send path's request frame passes here, so a session-open frame
+    # checks its bound working directory last, with nothing written yet.
+    await refuse_moved_workspace_on_open(
+        method, (getattr(self, "_governance_scope", None) or ("",))[0]
+    )
 
     def checks() -> None:
         self._refuse_write_if_dead()
@@ -585,6 +594,7 @@ async def send_response(
     *,
     before_write: Callable[[], None] | None = None,
     withdrawal_check: Callable[[], None] | None = None,
+    on_written: Callable[[bytes], None] | None = None,
 ) -> None:
     """Send a JSON-RPC response (for server→client requests like permission).
 
@@ -592,7 +602,8 @@ async def send_response(
     written, after the dead-runtime check, and may raise to abort the write
     with nothing written. ``withdrawal_check`` runs under the same lock ahead
     of the dead-runtime check and may raise the same way: a frame its caller
-    withdrew is not written, whatever the pipe's state.
+    withdrew is not written, whatever the pipe's state. ``on_written`` runs once
+    ``stdin.write`` took the frame, before the drain.
     """
     if not self._process or not self._process.stdin:
         raise AcpRuntimeDead("process not running")
@@ -608,6 +619,7 @@ async def send_response(
             request_id,
             before_write=before_write,
             withdrawal_check=withdrawal_check,
+            on_written=on_written,
         )
     except (BrokenPipeError, ConnectionResetError) as exc:
         self._mark_dead(f"pipe broken: {exc}")

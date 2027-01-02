@@ -9,11 +9,40 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import time
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 from kiro_crew.owner_only_files import owner_only_opener
+
+#: The record layout of every ``gateway.log`` writer.
+GATEWAY_LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s [PID %(process)d]: %(message)s"
+#: What follows each line break inside a ``gateway.log`` message. Blanks only: the
+#: support bundle's name rules (``diagnostics_bundle_names``) read a break plus blanks
+#: as the gap inside a record, so any other character would split a credential's
+#: name from its value there.
+GATEWAY_LOG_CONTINUATION = "    "
+#: Every break ``str.splitlines`` counts, ``\r\n`` as one.
+_LINE_BREAK = re.compile("\r\n|[\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029]")
+
+
+class GatewayLogFormatter(logging.Formatter):
+    """Marks every line of a record after its first with ``GATEWAY_LOG_CONTINUATION``.
+
+    A logged value (a provider body, an ACP tool title, an exception's message or
+    note) can hold a line break, and the line after it must not read as a record
+    Kiro Crew wrote: a physical line that starts with a time stamp is always one.
+    The traceback and stack lines are marked too, since an exception's text can
+    hold the same break. A record without a break is written as it always was, and
+    only the returned text changes: ``record.exc_text``, which every handler
+    shares, is the one ``logging.Formatter`` caches. Redaction ran at record
+    creation, so it saw the value before this.
+    """
+
+    def format(self, record: logging.LogRecord) -> str:
+        return _LINE_BREAK.sub(r"\g<0>" + GATEWAY_LOG_CONTINUATION, super().format(record))
+
 
 #: Older gateway boots kept behind ``gateway.log.prev``, in ``boot_log_dir``.
 BOOT_LOG_GENERATIONS = 3
@@ -86,10 +115,28 @@ def _open_owner_only(handler: logging.FileHandler):  # type: ignore[no-untyped-d
     log carries prompts, tool calls and paths, so it follows the data home's
     owner-only policy. Only the creation mode changes; an existing file keeps its
     mode (the startup sweep tightens one an older version created).
+
+    On Windows an append opens through :func:`open_append_only` first, because
+    several processes append to ``gateway.log`` at once and the C runtime's own
+    append can write one record over another. That handle shares delete, so a
+    record being written meanwhile never makes the gateway's rename fail.
     """
     # The stdlib's own handle on ``open`` (it survives interpreter teardown),
     # read through getattr because typeshed does not declare it.
     open_func = getattr(handler, "_builtin_open", open)
+    if "a" in handler.mode:
+        from kiro_crew.owner_only_files import open_append_only
+
+        stream = open_append_only(
+            handler.baseFilename,
+            handler.mode,
+            open_func=open_func,
+            share_delete=True,
+            encoding=handler.encoding,
+            errors=handler.errors,
+        )
+        if stream is not None:
+            return stream
     return open_func(
         handler.baseFilename,
         handler.mode,
@@ -168,8 +215,10 @@ class _AppendOnlyLogFileHandler(logging.FileHandler):
     a file while any other process has it open, so a child that kept its own
     handle on ``gateway.log`` for its whole lifetime made every one of the
     gateway's size rollovers fail, and the gateway's file log then dropped
-    every later record until restart. The gateway is the only rotator, and the
-    only window in which a child can block a rename is the write of one record.
+    every later record until restart. The gateway is the only rotator. The
+    append-only handle :func:`_open_owner_only` gives on Windows also shares
+    delete, so not even the write of one record blocks a rename; only the
+    fallback open, the C runtime's own, still does for that one write.
 
     The constructor opens the file once and closes it, so a log path the
     process may not write (a sandbox deny) still raises at setup, where

@@ -75,9 +75,12 @@ def _visit(monkeypatch, *, backlog, load, turn):
     return seen
 
 
-def _host(monkeypatch, *, load=1.0, turn=False, tight=False):
-    """A 4-core host: *load* runnable tasks, a chat turn or not, memory tight or ample."""
-    host = SimpleNamespace(load=load, turn=turn, tight=tight)
+def _host(monkeypatch, *, load=1.0, turn=False, tight=False, cap_low=False):
+    """A 4-core host: *load* runnable tasks, a chat turn or not, memory tight or ample.
+
+    *cap_low*: the gateway's own cgroup cap is low while agent memory is ample.
+    """
+    host = SimpleNamespace(load=load, turn=turn, tight=tight, cap_low=cap_low)
     monkeypatch.setattr("os.getloadavg", lambda: (host.load,) * 3, raising=False)
     monkeypatch.setattr("os.cpu_count", lambda: 4)
     monkeypatch.setattr("kiro_crew.memory_dream.person_turn_running", lambda gateway: host.turn)
@@ -87,6 +90,7 @@ def _host(monkeypatch, *, load=1.0, turn=False, tight=False):
             decision_posture="tight" if host.tight else "ample",
             under_pressure=host.tight,
             memory_pressure_held=False,
+            gateway_cap_low=host.cap_low,
         ),
     )
     return host
@@ -291,15 +295,22 @@ def test_a_backlog_loaded_model_is_handed_back_when_a_turn_starts(env, monkeypat
 
 
 @pytest.mark.parametrize(
-    ("fresh", "turn", "tight", "stops"),
+    ("fresh", "turn", "tight", "cap_low", "stops"),
     [
-        (False, False, True, True),  # memory pressure stops the backlog
-        (False, True, False, False),  # on a model loaded for others a turn preempts inference
-        (True, True, True, False),  # queued fresh rows keep going
+        (False, False, True, False, True),  # memory pressure stops the backlog
+        (False, False, False, True, True),  # so does a low cap on the gateway's own cgroup
+        (
+            False,
+            True,
+            False,
+            False,
+            False,
+        ),  # on a model loaded for others a turn preempts inference
+        (True, True, True, False, False),  # queued fresh rows keep going
     ],
 )
-def test_which_sweeps_stop_between_rows(monkeypatch, fresh, turn, tight, stops):
-    _host(monkeypatch, turn=turn, tight=tight)
+def test_which_sweeps_stop_between_rows(monkeypatch, fresh, turn, tight, cap_low, stops):
+    _host(monkeypatch, turn=turn, tight=tight, cap_low=cap_low)
     store = SimpleNamespace(embed_fn=lambda text: None, has_pending_embeddings=lambda: True)
     seen = []
     store.backfill_missing_embeddings = lambda **kw: seen.append(kw["should_stop"]())

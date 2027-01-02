@@ -12,6 +12,7 @@ import pytest
 
 from kiro_crew import suggestions, tips
 from kiro_crew.context import ContextBuilder
+from kiro_crew.dashboard.stale_wake import MANAGED_KEY
 
 
 class _FakeMemory:
@@ -81,6 +82,21 @@ def test_a_closed_exchange_reaches_the_model_with_its_reply(memory: _FakeMemory)
 
     assert "User: when I click Copy ID it gives me 123 456 7890" in context
     assert "Assistant: That confirms the meeting number. Task finished." in context
+
+
+def test_the_gateways_own_job_is_not_named(memory: _FakeMemory) -> None:
+    state = _state()
+    own = SimpleNamespace(name="Dashboard: wake Bots", managed_by=MANAGED_KEY)
+    state.crons = SimpleNamespace(list_jobs=lambda: [own])
+
+    assert "Active Cron Jobs" not in suggestions._build_context(state)  # type: ignore[arg-type]
+
+    mine = SimpleNamespace(name="Morning report", managed_by="")
+    state.crons = SimpleNamespace(list_jobs=lambda: [own, mine])
+    context = suggestions._build_context(state)  # type: ignore[arg-type]
+
+    assert "## Active Cron Jobs\n- Morning report" in context
+    assert own.name not in context
 
 
 def test_the_closing_reply_is_cut_like_a_user_message(memory: _FakeMemory) -> None:

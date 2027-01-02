@@ -195,6 +195,13 @@ def _snapshot() -> Snapshot:
     )
 
 
+@pytest.fixture(autouse=True)
+def _the_title_of_the_window_passes(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """These cases are about the capture; ``test_computer_use_other_space_macos.py`` has the title."""
+    elsewhere = capture_macos.other_space_macos
+    _floor_monkeypatch.setattr(elsewhere, "target_may_be_driven", lambda *_: True)
+
+
 class TestMacosCapture:
     def test_a_steady_window_is_attached_after_reading_its_own_id_twice(
         self, ci, spool, encodes, monkeypatch

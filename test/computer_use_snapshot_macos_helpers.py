@@ -73,6 +73,32 @@ def fakes_fixture(monkeypatch: pytest.MonkeyPatch):
     macos_ffi.reset_frameworks()
 
 
+def _name_no_window(fake: _Fakes) -> None:
+    """The app names no focused window either, as when it has none or cannot answer."""
+    fake.ax.attrs.pop((_H_ELEMENT, "AXFocusedWindow"), None)
+
+
+@pytest.fixture(name="keys")
+def keys_fixture(fakes: _Fakes) -> None:
+    """The target's window has the keys and no title, for a test that stages no window."""
+    _give_keys(fakes, fakes.new_element())
+
+
+def _give_keys(fake: _Fakes, window: int, window_id: int = _APP.window_id) -> None:
+    """The app says that *window*, with this CoreGraphics id, is its focused one: keys go there."""
+
+    others = getattr(fake.ax, "_AXUIElementGetWindow", None)
+
+    def get_window(elem, out_ref) -> int:
+        if fake.ax._id(elem) != window:
+            return others(elem, out_ref) if others is not None else -25201
+        out_ref._obj.value = window_id
+        return 0
+
+    fake.ax.attrs[(_H_ELEMENT, "AXFocusedWindow")] = window
+    fake.ax._AXUIElementGetWindow = _FakeFn(get_window)
+
+
 def _frame(fake: _Fakes, handle: int, x: float, y: float, w: float, h: float) -> None:
     """Give *handle* an ``AXPosition``/``AXSize`` pair, as real AX does.
 
@@ -107,6 +133,7 @@ def _stage_window(
     fake.ax.attrs[(app_handle, "AXWindows")] = fake.new_array([window])
     fake.ax.attrs[(window, "AXRole")] = fake.new_string("AXWindow")
     fake.ax.attrs[(window, "AXTitle")] = fake.new_string("Fixture Window")
+    _give_keys(fake, window)
     if bounds is not None:
         _frame(fake, window, *bounds)
 

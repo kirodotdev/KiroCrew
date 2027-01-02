@@ -1,5 +1,6 @@
 ---
 title: Remove the Piper text-to-speech provider -- unpinned install and model downloads, and a GPL engine, are risks the project will not carry
+summary: "Decisions 1, 2 and 4 shipped in [#23189](https://github.com/kirodotdev/KiroCrew/pull/23189) (`51cbe7a0c8`): `piper_runtime.py` and `piper_worker.py` are deleted, `REMOVED_PROVIDERS = frozenset({\"piper\"})` is in `src/kiro_crew/speech_providers.py`, and a saved `piper` speaks with `system`. Decision 3 is still open: the dev_fleet `feature-demo-recording` skill (`SKILL.md`, `references/narrate.py`, `references/deps.py`) and the `dev-fleet` spec still offer `piper` and have `auto` pick it. Re-audited 2026-11-14 against `1d08e941b3`."
 status: partial
 author: iamwhatever, with kirocrew-worker
 created: 2026-10-22

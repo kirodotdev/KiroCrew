@@ -116,6 +116,12 @@ async def test_a_row_edited_outside_the_gateway_is_counted_as_unverified(rec, tm
     data = json.loads(store.read_text())
     data["loops"][0]["message"] = "edited by hand while the gateway was down"
     store.write_text(json.dumps(data))
+    # A record without sealed copies, as a build before the seal wrote it: nothing to
+    # restore the edited row from, so it loads stopped.
+    record = tmp_path / ".vault" / "autonudge-row-digests.json"
+    sealed = json.loads(record.read_text())
+    sealed.pop("rows", None)
+    record.write_text(json.dumps(sealed))
 
     rec.counters.clear()
     restarted = AutoNudgeService(base_dir=tmp_path)

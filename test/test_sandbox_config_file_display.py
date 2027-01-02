@@ -170,12 +170,12 @@ def _doctor(monkeypatch, capsys, config_state: str) -> str:
         ),
         pytest.param(
             lambda mp, _c, _l: _launcher(mp, "no-prctl"),
-            "agent.sandbox_allow_unsandboxed_exec=true in {}.",
+            "agent.sandbox='off' in {}.",
             marks=_LINUX_ONLY,
         ),
         pytest.param(
             lambda mp, _c, _l: _launcher(mp, "no-seccomp-table"),
-            "agent.sandbox_allow_unsandboxed_exec=true in {}.",
+            "agent.sandbox='off' in {}.",
             marks=_LINUX_ONLY,
         ),
     ],
@@ -208,3 +208,21 @@ def test_the_ui_prefs_posture_row_names_no_fixed_data_home() -> None:
         if label == "Host-side UI preference backup"
     ]
     assert "`ui-prefs.json`" in detail and "~/.kiro/crew" not in detail
+
+
+@pytest.mark.parametrize(
+    ("content", "says"),
+    [
+        ('{"agent": {}}'.encode("utf-16"), "UTF-16"),
+        (b'{"agent": ', "config.json"),
+    ],
+    ids=["utf-16", "cut-off"],
+)
+def test_the_refusal_says_why_the_config_was_not_read(monkeypatch, tmp_path, content, says):
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    (tmp_path / "config.json").write_bytes(content)
+    text = _refusal(monkeypatch, config_state=sb.CONFIG_UNREADABLE)
+    assert "refuses unsandboxed execution" in text
+    assert says in text
+    assert "To fix it: " in text
+    assert "Make the file readable, valid JSON" not in text

@@ -13,6 +13,8 @@ import stat
 from collections.abc import Callable
 from pathlib import Path
 
+from kiro_crew.platform_compat import resolve_refusing_loops
+
 from . import pinned as _pinned
 from . import scan as _scan
 from . import sensitive as _sensitive
@@ -53,7 +55,8 @@ def _resolve_prompt_path(raw: str, agents_dir: Path, *, resolved_root: Path | No
     # reached before either branch below runs: measured, a two-link cycle at ``agents/``
     # raised RuntimeError out of the CLI for a relative target and an absolute one alike.
     # ``resolve()`` reports a loop as OSError(ELOOP) on some libcs and RuntimeError on
-    # others, so both are caught.
+    # others, so both are caught. From Python 3.13 it reports none and returns the loop, so
+    # every resolution here goes through ``resolve_refusing_loops``.
     # ONE reading of the tree, and the caller may own it. Resolving here as well as in the
     # caller gave the two of them separate answers, and a writable agents directory replaced
     # between the two made both answers self-consistent about DIFFERENT trees: the
@@ -64,7 +67,7 @@ def _resolve_prompt_path(raw: str, agents_dir: Path, *, resolved_root: Path | No
         agents_root = resolved_root
     else:
         try:
-            agents_root = agents_dir.resolve()
+            agents_root = resolve_refusing_loops(agents_dir)
         except (OSError, RuntimeError) as exc:
             raise ExportRefused(
                 f"the agents directory {agents_dir} cannot be resolved ({exc}), so a prompt "
@@ -130,7 +133,7 @@ def _resolve_prompt_path(raw: str, agents_dir: Path, *, resolved_root: Path | No
         # hands it.
         _pinned._refuse_redirects_in_chain(agents_dir, target)
         try:
-            path = (agents_dir / target).resolve()
+            path = resolve_refusing_loops(agents_dir / target)
         except (OSError, RuntimeError) as exc:
             raise ExportRefused(
                 f"prompt reference {raw!r} cannot be resolved ({exc}). Point it at the "
@@ -253,7 +256,7 @@ def _resolve_prompt_path(raw: str, agents_dir: Path, *, resolved_root: Path | No
     # the case it was tested on and wrong about this one: the cycle test it came with used a
     # relative target, so the chain walk answered first and the guard looked dead.
     try:
-        resolved = path.resolve()
+        resolved = resolve_refusing_loops(path)
     except (OSError, RuntimeError):
         raise ExportRefused(
             f"prompt URI {raw!r} cannot be resolved: its path leads through a symlink "
@@ -400,7 +403,7 @@ def _inline_prompt(spec: dict, crew_name: str, agents_dir: Path, notes: list[str
     # below, and ``resolve()`` reports a loop as OSError(ELOOP) on some libcs and
     # RuntimeError on others, so both are caught here.
     try:
-        agents_root = agents_dir.resolve()
+        agents_root = resolve_refusing_loops(agents_dir)
     except (OSError, RuntimeError) as exc:
         raise ExportRefused(
             f"the agents directory {agents_dir} cannot be resolved ({exc}), so a prompt "

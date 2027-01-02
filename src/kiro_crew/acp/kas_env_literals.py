@@ -23,27 +23,12 @@ _RELAYABLE_BOOLEANS = frozenset({"true", "false"})
 #: leaves alone is printed; any other name is counted.
 _PLAIN_WORD = re.compile(r"[A-Za-z0-9._-]{1,256}")
 
-#: A camelCase boundary (``accessKey`` -> ``access_Key``), so a credential word
-#: joined by case alone still ends a segment for the shared class.
-_CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
-_NON_ALNUM = re.compile(r"[^A-Za-z0-9]+")
-
 
 def _credential_shaped_env_key(key: str) -> bool:
-    """Whether the env KEY *key* names a credential.
+    """Whether the env KEY *key* names a credential (``rewriter_env.credential_shaped_env_key``)."""
+    from kiro_crew.mcp_gateway.rewriter_env import credential_shaped_env_key
 
-    The one shared answer, ``config.sections_agent_env.AGENT_ENV_CREDENTIAL_CLASS``,
-    on the name split at punctuation and camelCase (``encryptionKey`` reads as
-    ``ENCRYPTION_KEY``), plus the gateway's own credential prefixes.
-    """
-    from kiro_crew.config.sections_agent_env import AGENT_ENV_CREDENTIAL_CLASS
-    from kiro_crew.mcp_gateway.hashing import is_secret_env_key
-    from kiro_crew.mcp_gateway.manager import is_credential_env_key
-
-    normal = _NON_ALNUM.sub("_", _CAMEL_BOUNDARY.sub("_", key)).upper()
-    if is_secret_env_key(normal) or is_credential_env_key(normal):
-        return True
-    return bool(AGENT_ENV_CREDENTIAL_CLASS.search(normal))
+    return credential_shaped_env_key(key)
 
 
 def _relayable_literal(key: str, value: Any) -> bool:

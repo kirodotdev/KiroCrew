@@ -144,6 +144,29 @@ def effective_cpus(affinity: int | None, quota: float | None) -> int | None:
     return capped if affinity is None else min(affinity, capped)
 
 
+def quota_capped_cpus(cpus: int | None, *, namespace_root: bool = False) -> int | None:
+    """*cpus* capped by the cgroup v2 ``cpu.max`` quota, as :func:`effective_cpus` caps it.
+
+    The one quota rule every CPU-derived size goes through: a sizer passes the count
+    it already reads (:func:`affinity_cpu_count`, or ``os.cpu_count``) and gets it
+    back capped by the quota this process's own reading (:func:`host_capacity`)
+    holds, the one the session-start width uses, so no call after the first reads
+    a file. *namespace_root* reads only the quota on each cgroup v2 mount's root,
+    the limit a container sets, which binds every process inside it: the size an
+    agent child runs at, since a wrapped child runs in the agents slice, beside
+    and not under this process's own unit. With no quota, no cgroup v2 or nothing
+    readable, *cpus* comes back unchanged.
+    """
+    if not namespace_root:
+        return effective_cpus(cpus, host_capacity().quota_cpus)
+    try:
+        roots = [(mount, mount) for _leaf, mount in _cgroup_v2_roots()]
+    except Exception:
+        logger.debug("cgroup root probe failed", exc_info=True)
+        return cpus
+    return effective_cpus(cpus, cgroup_cpu_quota(roots))
+
+
 @dataclass(frozen=True)
 class HostCapacity:
     """What this process may use: cores and available memory, ``None`` if unread."""

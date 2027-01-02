@@ -31,12 +31,14 @@ from session_handle_helpers import bare_session_handle
 
 from kiro_crew.acp import kas_host_auth, runtime_session_load, session_handle_mcp
 from kiro_crew.acp.kas_host_auth import HostAuthCallbackError, answer_get_access_token
+from kiro_crew.acp.kas_transport import METHOD_KAS_AUTH_GET_ACCESS_TOKEN
 from kiro_crew.acp.mcp_session_report import McpSessionReport
 from kiro_crew.acp.runtime import AcpRuntime
 from kiro_crew.acp.session_handle import AcpSessionHandle
 from kiro_crew.acp.session_handle_mcp import KasGovernanceOffError
 from kiro_crew.acp.transport_errors import AcpAuthRequired
 from kiro_crew.acp.types import ACP_BACKEND_KAS, JsonRpcMessage
+from kiro_crew.auth import refresh as refresh_module
 from kiro_crew.auth.refresh import RefreshRejected
 from kiro_crew.auth.store import KasToken, TokenStore
 from kiro_crew.llm_helpers import acp_error_is_transient
@@ -281,24 +283,16 @@ class TestAFailClosedStart:
         assert acp_error_is_transient(raised.value) is False
 
     @pytest.mark.asyncio
-    async def test_a_refused_sign_in_names_this_runtimes_route(
-        self, runtime, data_home, monkeypatch
-    ):
-        """The prompt names the route THIS runtime was spawned on, even when another
-        chat's spawn has since moved the process-wide one."""
+    async def test_a_refused_sign_in_names_crews_own_engine(self, runtime, data_home):
+        """The prompt names Kiro Crew's own engine, the only route a KAS runtime runs."""
         from kiro_crew.acp import kas_route
         from kiro_crew.acp.harness.kas import KasHarness
         from kiro_crew.agent_sdk import host_auth
 
-        own = kas_route.KasRoute(bundle=True, reason=kas_route.REASON_NO_KIRO_CLI)
+        own = kas_route.OWN_ENGINE
         harness = KasHarness()
         harness.spawn_route = own
         runtime._harness_resolved = harness
-        monkeypatch.setattr(
-            kas_route,
-            "_LAST_SPAWN_ROUTE",
-            kas_route.KasRoute(bundle=False, reason=kas_route.REASON_KIRO_CLI_LAUNCHER),
-        )
         TokenStore(data_home).save(_token())
         with _refresh(RefreshRejected("social refresh failed: HTTP 401")):
             with pytest.raises(AcpAuthRequired) as raised:
@@ -314,6 +308,68 @@ class TestAFailClosedStart:
                 await runtime._wait_managed_mcp(_governance_off_handle(), _PARAMS, _AGENT, 30.0, 0)
         assert acp_error_is_transient(raised.value) is True
         assert TokenStore(data_home).resolve().access_token == _NEW
+
+    @pytest.mark.asyncio
+    async def test_a_start_with_no_renewed_token_says_so(self, runtime, data_home):
+        from kiro_crew.agent_sdk import host_auth
+        from kiro_crew.dashboard.chat_turn.recovery import _terminal_error_meta
+
+        TokenStore(data_home).save(_token(expires_in=-60))
+        runtime._kas_sign_in_not_renewed = True
+        with _refresh(_dns_error()):
+            with pytest.raises(KasGovernanceOffError) as raised:
+                await runtime._wait_managed_mcp(_governance_off_handle(), _PARAMS, _AGENT, 30.0, 0)
+        assert str(raised.value) == host_auth.KAS_SIGN_IN_NOT_RENEWED
+        assert _terminal_error_meta(raised.value) == {"notice": "sign_in_not_renewed"}
+        assert acp_error_is_transient(raised.value) is True
+
+    @pytest.mark.asyncio
+    async def test_a_start_whose_live_token_cannot_be_renewed_names_the_rule(
+        self, runtime, data_home
+    ):
+        from kiro_crew.auth.organization_block import ORGANIZATION_BLOCKED_TEXT
+        from kiro_crew.auth.refresh import RefreshBlockedByOrganization
+        from kiro_crew.dashboard.chat_turn.recovery import _terminal_error_meta
+
+        TokenStore(data_home).save(_token())
+        with _refresh(RefreshBlockedByOrganization("blocked", status=400)):
+            with pytest.raises(KasGovernanceOffError) as raised:
+                await runtime._wait_managed_mcp(_governance_off_handle(), _PARAMS, _AGENT, 30.0, 0)
+        assert str(raised.value) == ORGANIZATION_BLOCKED_TEXT
+        assert _terminal_error_meta(raised.value) == {"notice": "organization_blocked"}
+
+    @pytest.mark.asyncio
+    async def test_a_block_before_a_dropped_line_does_not_name_the_rule(
+        self, runtime, data_home, no_backoff
+    ):
+        from kiro_crew.agent_sdk import host_auth
+        from kiro_crew.auth.refresh import RefreshBlockedByOrganization
+        from kiro_crew.dashboard.chat_turn.recovery import _terminal_error_meta
+
+        TokenStore(data_home).save(_token(expires_in=-60))
+        runtime.send_error = AsyncMock()
+        with _refresh(RefreshBlockedByOrganization("blocked", status=400), _dns_error()) as renew:
+            await runtime._answer_host_request(1, METHOD_KAS_AUTH_GET_ACCESS_TOKEN, {})
+            assert runtime._kas_organization_blocked is True
+            refresh_module._held_failures.clear()  # Its hold has passed.
+            with pytest.raises(KasGovernanceOffError) as raised:
+                await runtime._wait_managed_mcp(_governance_off_handle(), _PARAMS, _AGENT, 30.0, 0)
+        assert renew.await_count == 2
+        assert str(raised.value) == host_auth.KAS_SIGN_IN_NOT_RENEWED
+        assert _terminal_error_meta(raised.value) == {"notice": "sign_in_not_renewed"}
+
+    @pytest.mark.parametrize("other_session", [False, True])
+    @pytest.mark.asyncio
+    async def test_a_new_start_reads_again_only_when_the_process_ends_with_this_one(
+        self, runtime, data_home, other_session
+    ):
+        runtime._kas_host_auth = False
+        runtime._session_queues[_SID] = asyncio.Queue()
+        if other_session:
+            runtime._session_queues["sess-other"] = asyncio.Queue()
+        with pytest.raises(KasGovernanceOffError) as raised:
+            await runtime._wait_managed_mcp(_governance_off_handle(), _PARAMS, _AGENT, 30.0, 0)
+        assert raised.value.new_start_reads_again is not other_session
 
     @pytest.mark.asyncio
     async def test_a_cli_owned_runtime_is_not_checked(self, runtime, data_home):

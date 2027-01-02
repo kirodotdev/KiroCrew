@@ -2,7 +2,7 @@
 
 ``_reconcile_orphans`` tombstones each untracked folder as a ``gateway_restart``
 (``result_available``, ``partial_result`` or ``notification_pending``) and kills a live PID
-only while ``pid_recorded_at`` says it is still the run's. Also covers the orphan notice,
+only while its record says it is still the run's. Also covers the orphan notice,
 ``prune_stale_tombstones`` (7-day age) and ``spawn_status`` from the folder. The
 ``agent_root`` fixture is in ``subagent_persistence_helpers.py``.
 """
@@ -379,6 +379,120 @@ class TestOrphanReconciliation:
         finally:
             child.kill()
             child.wait(timeout=30)
+
+    @pytest.mark.asyncio
+    @pytest.mark.skipif(not Path("/proc/self/stat").is_file(), reason="reads /proc")
+    @pytest.mark.parametrize(
+        "step, own", [(3600, True), (-3600, False)], ids=["forward-own", "back-reused-pid"]
+    )
+    async def test_a_wall_clock_step_does_not_change_whose_process_it_is(
+        self, agent_root, monkeypatch, step, own
+    ):
+        """The recorded identity decides, however far the wall clock moved since the record."""
+        import os
+        import time
+        from unittest.mock import AsyncMock, MagicMock, patch
+
+        from kiro_crew import platform_compat
+        from kiro_crew.subagent import SubagentManager
+        from kiro_crew.subagent_persistence import update_state
+
+        pid = os.getpid()
+        monkeypatch.setattr(platform_compat, "_linux_boot_id", lambda: "boot-a")
+        identity = platform_compat.process_incarnation_id(pid) if own else "1:an-earlier-process"
+        manager = SubagentManager(sessions=MagicMock(), ctx_builder=MagicMock())
+        create_agent_folder("stepped", task="stuck task")
+        update_state(
+            "stepped", pid=pid, pid_recorded_at=time.time() - step, pid_incarnation=identity
+        )
+
+        # The pid is this process, so the kill is a double.
+        with patch.object(manager, "_kill_orphan_pid", new=AsyncMock(return_value=None)) as kill:
+            await manager._reconcile_orphans()
+
+        assert [c.args for c in kill.await_args_list] == ([(pid,)] if own else [])
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "platform, recorded, current, held",
+        [
+            ("linux", "7:boot-a", None, True),
+            ("linux", None, "7:boot-a", True),
+            ("linux", "7:", None, True),
+            ("linux", ":boot-a", "7:boot-a", True),
+            ("win32", "7:boot-a", "7:boot-a", False),
+        ],
+        ids=["unreadable", "unreadable-at-record", "ticks-only", "boot-only", "windows"],
+    )
+    async def test_a_pid_whose_identity_is_not_confirmed_is_never_signalled(
+        self, agent_root, monkeypatch, platform, recorded, current, held
+    ):
+        """On Linux an unreadable identity keeps the hold, and the run is not resumed beside it.
+
+        Elsewhere no writer records an identity, so a matching one confirms nothing.
+        """
+        import os
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, MagicMock
+
+        from kiro_crew import platform_compat, subagent_restart_resume
+        from kiro_crew.subagent import SubagentManager
+        from kiro_crew.subagent_manager import pid_record
+        from kiro_crew.subagent_persistence import read_tombstone, update_state, write_tombstone
+
+        monkeypatch.setattr(pid_record, "sys", SimpleNamespace(platform=platform))
+        monkeypatch.setattr(platform_compat, "process_incarnation_id", lambda _pid: current)
+        monkeypatch.setattr(platform_compat, "process_start_time", lambda _pid: "7")
+        # The record's time alone would confirm the pid.
+        monkeypatch.setattr(SubagentManager, "_is_orphan_process", lambda _self, _pid, _at: True)
+        for run in ("orphan", "leaked"):
+            create_agent_folder(run, task="stuck task")
+            update_state(run, pid=os.getpid(), pid_incarnation=recorded)
+        write_tombstone("leaked", cause="error", recovery_action="none", leaked_process=True)
+        manager = SubagentManager(sessions=MagicMock(), ctx_builder=MagicMock())
+        kill, resume = AsyncMock(return_value=None), AsyncMock(return_value=False)
+        monkeypatch.setattr(manager, "_kill_orphan_pid", kill)
+        monkeypatch.setattr(subagent_restart_resume, "resume_and_settle", resume)
+        monkeypatch.setattr(
+            subagent_restart_resume, "take_for_boot", AsyncMock(return_value={"orphan"})
+        )
+
+        await manager._reconcile_orphans()
+
+        kill.assert_not_awaited()
+        assert resume.await_count == (0 if held else 1)
+        for run in ("orphan", "leaked"):
+            assert (read_tombstone(run) or {}).get("leaked_process", False) is held, run
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("error", ["PermissionError", None], ids=["kill-failed", "killed"])
+    async def test_an_orphan_whose_kill_failed_is_held_and_not_resumed(
+        self, agent_root, monkeypatch, error
+    ):
+        """A process the kill left standing keeps its conversation; an ended one frees it."""
+        import os
+        from unittest.mock import AsyncMock, MagicMock
+
+        from kiro_crew import subagent_restart_resume
+        from kiro_crew.subagent import SubagentManager
+        from kiro_crew.subagent_persistence import read_tombstone, update_state
+
+        create_agent_folder("orphan", task="stuck task")
+        update_state("orphan", pid=os.getpid())
+        manager = SubagentManager(sessions=MagicMock(), ctx_builder=MagicMock())
+        kill, resume = AsyncMock(return_value=error), AsyncMock(return_value=False)
+        monkeypatch.setattr(manager, "_is_orphan_process", lambda _pid, _at: True)
+        monkeypatch.setattr(manager, "_kill_orphan_pid", kill)
+        monkeypatch.setattr(subagent_restart_resume, "resume_and_settle", resume)
+        monkeypatch.setattr(
+            subagent_restart_resume, "take_for_boot", AsyncMock(return_value={"orphan"})
+        )
+
+        await manager._reconcile_orphans()
+
+        kill.assert_awaited_once_with(os.getpid())
+        assert resume.await_count == (0 if error else 1)
+        assert (read_tombstone("orphan") or {}).get("leaked_process", False) is bool(error)
 
     @pytest.mark.asyncio
     async def test_reconcile_uses_pid_recorded_at(self, agent_root):

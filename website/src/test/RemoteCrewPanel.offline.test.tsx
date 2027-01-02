@@ -6,7 +6,9 @@
  * nothing. Save changes on a row's edit form and Add remote crew on the add
  * form refuse the same way, while opening either form stays live. Launch and
  * Launch another crew on the Set up a new Crew form refuse the same way. Online
- * the same row's writes go through.
+ * the same row's writes go through. While the page's first socket is still
+ * opening, the same controls refuse and keep their names, but say what the top
+ * bar says (#53269).
  *
  * The panel runs real against a mocked api, so a refused click is proven by
  * the api mock never being called.
@@ -14,11 +16,12 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { createConnectedTestStore, renderWithProviders } from './helpers'
+import { createConnectedTestStore, createTestStore, renderWithProviders } from './helpers'
 import { RemoteCrewPanel } from '../pages/settings/RemoteCrewPanel'
 import { __resetErrorJournalForTests } from '../utils/errorReport'
 import { __resetInstanceFailuresForTests } from '../utils/instanceFailureReport'
 import { sseDisconnected } from '../store/dashboardSlice'
+import en from '../i18n/locales/en.manual.json'
 
 vi.mock('../api/client', () => {
   class ApiError extends Error {
@@ -61,6 +64,13 @@ import { api } from '../api/client'
 
 const OFFLINE_TITLE = 'Gateway offline — reconnect to manage remote crews'
 const offlineName = (label: string) => `${label} disabled — gateway offline`
+
+/** A socket that opened and dropped: the outage wording, not the first-socket "Connecting" one (#53269). */
+function droppedStore() {
+  const s = createTestStore()
+  s.dispatch(sseDisconnected())
+  return s
+}
 
 const HAND = 'build box'
 // A machine the user added by hand, not connected: Connect is its main action.
@@ -135,7 +145,7 @@ function expectRefused(button: HTMLElement) {
 
 describe('a crew row while the gateway is offline', () => {
   it('refuses Connect, the switch and the armed Remove on a hand-added crew', async () => {
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: droppedStore() })
     const row = await openRow(HAND)
 
     expectRefused(within(row).getByRole('button', { name: offlineName('Connect') }))
@@ -158,7 +168,7 @@ describe('a crew row while the gateway is offline', () => {
   })
 
   it('refuses Disconnect, Stop, Start and the armed Delete on a cloud crew', async () => {
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: droppedStore() })
     const row = await openRow(CLOUD)
 
     expectRefused(within(row).getByRole('button', { name: offlineName('Disconnect') }))
@@ -178,7 +188,7 @@ describe('a crew row while the gateway is offline', () => {
 
 describe('the edit and add forms while the gateway is offline', () => {
   it('refuses Save changes on a crew row\'s edit form, while Cancel stays live', async () => {
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: droppedStore() })
     const row = await openRow(HAND)
 
     // Opening the editor writes nothing, so it stays live; its Save refuses.
@@ -193,7 +203,7 @@ describe('the edit and add forms while the gateway is offline', () => {
   })
 
   it('refuses Add remote crew on the add form', async () => {
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: droppedStore() })
     await screen.findByText(HAND)
 
     // Opening the add form writes nothing, so it stays live; its Add refuses.
@@ -205,6 +215,68 @@ describe('the edit and add forms while the gateway is offline', () => {
     expectRefused(form.getByRole('button', { name: offlineName('Add remote crew') }))
 
     await act(async () => {})
+    expect(api.addInstance).not.toHaveBeenCalled()
+  })
+})
+
+describe('the same writes while the first socket opens', () => {
+  /** Refused and named as online, with the top bar's sentence in its tooltip. */
+  function expectConnecting(control: HTMLElement) {
+    expect(control).toHaveAttribute('aria-disabled', 'true')
+    expect(control).toHaveAttribute('title', en.app.gateway_connecting)
+    fireEvent.click(control)
+  }
+
+  it('a crew row\'s Connect, switch, Disconnect, Stop, Start and armed Remove and Delete say connecting', async () => {
+    renderWithProviders(<RemoteCrewPanel />)
+    const hand = await openRow(HAND)
+    expectConnecting(within(hand).getByRole('button', { name: 'Connect' }))
+    const toggle = within(hand).getByRole('switch', { name: `${HAND} enabled` })
+    expect(toggle).toHaveAttribute('aria-disabled', 'true')
+    expect(toggle.parentElement).toHaveAttribute('title', en.app.gateway_connecting)
+    fireEvent.click(toggle)
+    fireEvent.click(within(hand).getByRole('button', { name: `Remove ${HAND}` }))
+    // Online and connecting, the armed confirm in the row's header shares its
+    // name with the details' Remove that armed it.
+    const confirms = within(hand).getAllByRole('button', { name: `Remove ${HAND}` })
+      .filter(b => !b.closest('[data-testid="crew-row-details"]'))
+    expect(confirms).toHaveLength(1)
+    expectConnecting(confirms[0])
+
+    const cloud = await openRow(CLOUD)
+    expectConnecting(within(cloud).getByRole('button', { name: 'Disconnect' }))
+    expectConnecting(within(cloud).getByRole('button', { name: `Stop ${CLOUD}` }))
+    expectConnecting(within(cloud).getByRole('button', { name: `Start ${CLOUD}` }))
+    fireEvent.click(within(cloud).getByRole('button', { name: `Delete ${CLOUD}` }))
+    expectConnecting(within(cloud).getByRole('button', { name: `Confirm deleting “${CLOUD}”` }))
+
+    await act(async () => {})
+    expect(api.connectInstance).not.toHaveBeenCalled()
+    expect(api.updateInstance).not.toHaveBeenCalled()
+    expect(api.removeInstance).not.toHaveBeenCalled()
+    expect(api.disconnectInstance).not.toHaveBeenCalled()
+    expect(api.cloudStop).not.toHaveBeenCalled()
+    expect(api.cloudStart).not.toHaveBeenCalled()
+    expect(api.cloudDestroy).not.toHaveBeenCalled()
+  })
+
+  it('Save changes on the edit form and Add remote crew on the add form say connecting', async () => {
+    renderWithProviders(<RemoteCrewPanel />)
+    const row = await openRow(HAND)
+    fireEvent.click(within(row).getByRole('button', { name: 'Edit settings' }))
+    const edit = within(await screen.findByRole('group', { name: `Edit ${HAND}` }))
+    fireEvent.change(edit.getByRole('textbox', { name: 'Name' }), { target: { value: 'renamed box' } })
+    expectConnecting(edit.getByRole('button', { name: 'Save changes' }))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add Crew' }))
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Add a Crew' })).getByRole('button', { name: /Connect a machine you have/ }))
+    const add = within(screen.getByRole('dialog', { name: 'Connect a machine you have' }))
+    fireEvent.change(await add.findByRole('textbox', { name: 'Name' }), { target: { value: 'new box' } })
+    fireEvent.change(add.getByRole('textbox', { name: 'SSH host / alias' }), { target: { value: 'new.example' } })
+    expectConnecting(add.getByRole('button', { name: 'Add remote crew' }))
+
+    await act(async () => {})
+    expect(api.updateInstance).not.toHaveBeenCalled()
     expect(api.addInstance).not.toHaveBeenCalled()
   })
 })
@@ -238,10 +310,23 @@ describe('the launch form while the gateway is offline', () => {
   }
 
   it('refuses Launch on the Set up a new Crew form', async () => {
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: droppedStore() })
     await openSetup()
 
     expectRefused(screen.getByRole('button', { name: offlineName('Launch') }))
+
+    await act(async () => {})
+    expect(api.cloudLaunch).not.toHaveBeenCalled()
+  })
+
+  it('says connecting on Launch while the first socket opens', async () => {
+    renderWithProviders(<RemoteCrewPanel />)
+    await openSetup()
+
+    const launch = screen.getByRole('button', { name: 'Launch' })
+    expect(launch).toBeDisabled()
+    expect(launch).toHaveAttribute('title', en.app.gateway_connecting)
+    fireEvent.click(launch)
 
     await act(async () => {})
     expect(api.cloudLaunch).not.toHaveBeenCalled()

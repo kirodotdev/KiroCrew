@@ -305,6 +305,35 @@ class TestClientTracking:
         assert client.last_prompt_stats.cost_usd == 0.0
         assert client.last_prompt_stats.cost_session_usd == 0.0
 
+    def test_the_last_answers_model_is_kept_for_its_turn_alone(self):
+        client = _bare_client()
+        for meta in ({"_claude/model": "model-a"}, {"_claude/model": "model-b"}, {}):
+            client._track_usage_update(_Msg({"sessionUpdate": "usage_update", "_meta": meta}))
+        assert client.last_prompt_stats.answered_by == "model-b"
+        assert client.last_prompt_stats.carry_over().answered_by is None
+
+    @pytest.mark.parametrize("model", ["", " ", None, 7, "m" * 257])
+    def test_an_unusable_model_clears_the_step_before_it(self, model):
+        """Kept, the earlier step's name would stand for an answer it did not give."""
+        client = _bare_client()
+        for name in ("model-a", model):
+            client._track_usage_update(
+                _Msg({"sessionUpdate": "usage_update", "_meta": {"_claude/model": name}})
+            )
+        assert client.last_prompt_stats.answered_by == ""
+
+    def test_the_longest_model_id_is_kept_whole(self):
+        client = _bare_client()
+        meta = {"_claude/model": "m" * 256}
+        client._track_usage_update(_Msg({"sessionUpdate": "usage_update", "_meta": meta}))
+        assert client.last_prompt_stats.answered_by == "m" * 256
+
+    @pytest.mark.parametrize("meta", [None, "x"])
+    def test_a_malformed_meta_names_none(self, meta):
+        client = _bare_client()
+        client._track_usage_update(_Msg({"sessionUpdate": "usage_update", "_meta": meta}))
+        assert client.last_prompt_stats.answered_by is None
+
     def test_prompt_usage_folds_tokens(self):
         client = _bare_client()
         client._track_prompt_usage(

@@ -27,13 +27,21 @@ running on the slot, and the send came from the dashboard's own authenticated
 human rather than an app token, an integration or a cron. Consent and the
 sampling bucket are ``decide``'s own gates.
 
-Everything is a refusal back to STEER
--------------------------------------
-:func:`steer_or_queue` returns ``None`` for: the seam is off, the session is not
-sampled, the answer is outside the two options, the transport failed, or the
-budget expired. ``None`` means "take the path a manual Steer would have taken",
-which is what the composer's own default has always done, so the fallback is the
-shipped behaviour rather than a third outcome. The caller needs no try/except.
+A request sent with no answer QUEUES; every other refusal STEERS
+----------------------------------------------------------------
+When the gate called the provider and got no usable answer (a timeout, a provider
+error, plain or ``provider:<word>``, an answer outside the two options:
+:data:`NO_ANSWER_ERRORS` plus the ``provider:`` prefix),
+:func:`steer_or_queue` returns :data:`CHOICE_QUEUE` with that ``error`` and no
+``turn_id``, so no outcome row is written and no strip is stamped. A wrong queue
+can be dismissed and sent again as a steer; a wrong steer cannot be taken back
+once the running turn has read it.
+
+It returns ``None`` when the seam is off, the session is not sampled, the gate
+refused, scrubbed or failed to build the request before calling the provider, or
+the provider refused it in one word (``refused:<word>``).
+``None`` means "take the path a manual Steer would have taken", which is what the
+composer's own default has always done. The caller needs no try/except.
 
 The running turn's text is prior conversation, and is capped as such
 -------------------------------------------------------------------
@@ -81,7 +89,17 @@ import uuid
 from typing import Any, Mapping, Sequence
 
 from kiro_crew import decisions as core
+from kiro_crew.credential_cut import cut_tail
 from kiro_crew.decisions import log as _log
+from kiro_crew.decisions.gate import (
+    ERROR_INVALID_RESULT,
+    ERROR_PROVIDER,
+    ERROR_PROVIDER_PREFIX,
+    ERROR_TIMEOUT,
+)
+from kiro_crew.decisions.points import clip_message
+from kiro_crew.decisions.pool import off_loop
+from kiro_crew.decisions.scan_text import redact_readings
 from kiro_crew.decisions.types import Answer, Choice, Question
 
 logger = logging.getLogger(__name__)
@@ -104,6 +122,8 @@ CHOICES: tuple[str, ...] = (CHOICE_STEER, CHOICE_QUEUE)
 #: sites: it is the composer's shipped default, and the row's own comparison arm.
 BASELINE = CHOICE_STEER
 
+NO_ANSWER_ERRORS = frozenset({ERROR_TIMEOUT, ERROR_PROVIDER, ERROR_INVALID_RESULT})
+
 #: Characters of the new message sent with the question -- the SAME bound
 #: ``skills.select`` applies, because it is the same kind of text answering a
 #: question about the same turn, and two different excerpt sizes would mean the
@@ -120,15 +140,6 @@ MAX_ACTIVITY_CHARS = 1500
 #: is what bounds egress; this bounds the READ, so a long-running turn that has
 #: printed thousands of rows cannot turn one send into a whole-list scan.
 MAX_ACTIVITY_ROWS = 40
-
-#: Characters a crossing row keeps PAST its share of the activity budget, so a
-#: shape the GATE matches and the redactors do not -- its table carries a bare
-#: ``sk-`` form -- is whole for the gate when it straddles the cut the budget
-#: itself makes. Neither table expresses a maximum (``JWT_MULTI_SEGMENT`` is
-#: ``eyJ[A-Za-z0-9_-]+``; every vendor form is ``{16,}`` or wider), so the size is
-#: measured: the longest shape ``test_decisions_gate.py`` asserts on is 83
-#: characters, plus 8.
-SCAN_MARGIN_CHARS = 91
 
 #: Longest running request the redactors read. A longer one is left out of the
 #: excerpt entirely (see :func:`running_turn_excerpts`).
@@ -205,23 +216,33 @@ def redacted(text: str, limit: int) -> str:
     quoting an env file would silently stop the decision. Cleaning keeps it
     available, and the gate still scans the cleaned result and refuses a miss.
 
+    Text that quotes JSON is also read with its escapes undone
+    (``scan_text.redact_readings``). It runs under ``redaction_switch.always_scan``: the
+    decision model is not the owner, so a caller inside a chat turn's seam gets the same
+    result.
+
     Redaction runs over the WHOLE text and the tail is taken AFTER it, never
     before: a cut placed inside a secret leaves a fragment neither redactor
     matches, and that fragment is what would go on the wire. The clip is a tail
     rather than a head because the newest text is the part the decision is about.
     Never raises: a redactor that fails yields nothing rather than unredacted
     text, which is the only safe direction for text about to leave the machine.
+
+    The tail is ``credential_cut.cut_tail``: a key the redactors leave and only the gate
+    reads (a bare ``sk-`` key) is kept whole or not at all.
     """
     if not text or limit <= 0:
         return ""
     try:
         from kiro_crew.security import redact_with_findings
+        from kiro_crew.security.redaction_switch import always_scan
 
-        cleaned, _, _ = redact_with_findings(str(text))
+        with always_scan():
+            cleaned = redact_readings(str(text), lambda value: redact_with_findings(value)[0])
     except Exception:
         logger.debug("message.steer: redaction failed; sending no turn text", exc_info=True)
         return ""
-    return cleaned[-limit:]
+    return cut_tail(cleaned, limit)
 
 
 def running_turn_excerpts(rows: Sequence[Mapping[str, Any]], budget: int) -> tuple[str, str]:
@@ -271,23 +292,13 @@ def running_turn_excerpts(rows: Sequence[Mapping[str, Any]], budget: int) -> tup
         # :func:`redacted` FIRST, which cleans the whole row and then takes the tail,
         # so no cut can halve a secret into a fragment the redactors miss. That
         # ordering, not the cut, covers secrets spanning whitespace (a PEM body).
-        #
-        # The cut then moves to the first whitespace in the margin (the row is dropped
-        # when there is none): the GATE's table also has a bare ``sk-`` form, and no
-        # shape in it contains whitespace.
         room_left = activity_room - spent
         if len(content) > room_left:
             # Too long to scan in one bounded pass: skipped, for the reason the
             # request is dropped below.
             if len(content) > MAX_ROW_SCAN_CHARS:
                 continue
-            content = redacted(content, room_left + SCAN_MARGIN_CHARS)
-            if len(content) > room_left:
-                margin = content[:SCAN_MARGIN_CHARS]
-                cut = next((i + 1 for i, ch in enumerate(margin) if ch.isspace()), None)
-                if cut is None:
-                    continue
-                content = content[cut:]
+            content = redacted(content, room_left)
         if not content:
             continue
         pieces.append(content)
@@ -322,7 +333,7 @@ def build_state(
     every consented owner. At the shipped ceiling of 0 the request is therefore the
     new message alone.
     """
-    state: dict[str, Any] = {"message": (text or "")[:MAX_MESSAGE_CHARS]}
+    state: dict[str, Any] = {"message": clip_message(text, MAX_MESSAGE_CHARS)}
     running: dict[str, Any] = {}
     if running_message:
         running["message"] = running_message
@@ -370,7 +381,9 @@ async def steer_or_queue(
     Returns the outcome the caller applies and the strip renders:
     ``{turn_id, choice, p, latency_ms, baseline}``, ``choice`` in :data:`CHOICES`.
     No answer is ``None``, not :data:`BASELINE`, so a decision with a receipt stays
-    distinct from nothing asked.
+    distinct from nothing asked. A request the provider was called with that gave
+    no answer is ``{choice: queue, error}`` instead, with no ``turn_id``, since
+    nothing was decided (:data:`NO_ANSWER_ERRORS`, or any ``provider:<word>`` error).
 
     *rows* is the live transcript list: sliced and read off the loop, never
     written, so callers need not copy it.
@@ -382,13 +395,14 @@ async def steer_or_queue(
     # Bound before the try so the latency is always measurable, including when the
     # excerpt work itself was what took the time.
     started = time.monotonic()
+    receipt: dict[str, Any] = {}
     try:
         # The ceiling FIRST, off the loop: it reads the keystone as well as the
         # config, and at the shipped default of 0 there is nothing for the walk
         # and the redaction to contribute.
-        budget = await asyncio.to_thread(turn_budget)
+        budget = await off_loop(turn_budget)
         if budget > 0:
-            running_message, activity = await asyncio.to_thread(running_turn_excerpts, rows, budget)
+            running_message, activity = await off_loop(running_turn_excerpts, rows, budget)
         else:
             running_message, activity = "", ""
         state = build_state(text, running_message=running_message, activity=activity)
@@ -403,6 +417,7 @@ async def steer_or_queue(
             session_key=session_key,
             config=config,
             extra=extra,
+            receipt=receipt,
             unclipped=text,
         )
     except asyncio.CancelledError:
@@ -415,6 +430,12 @@ async def steer_or_queue(
     latency_ms = int((time.monotonic() - started) * 1000)
     choice = read_choice(answers)
     if not choice:
+        error = receipt.get("error")
+        if receipt.get("sent") and (
+            error in NO_ANSWER_ERRORS
+            or (isinstance(error, str) and error.startswith(ERROR_PROVIDER_PREFIX))
+        ):
+            return {"choice": CHOICE_QUEUE, "error": error}
         return None
     return {
         "turn_id": turn_id,

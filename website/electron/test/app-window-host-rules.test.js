@@ -341,3 +341,15 @@ test("a native key press spells its chord from the key's position and its charac
   const [chord] = keyPressChords(down({ code: "KeyM", key: "M", meta: true, shift: true }), "darwin");
   assert.strictEqual(chord, pressedChord("Shift+CmdOrCtrl+M", "darwin"));
 });
+
+test("a row whose block the gateway left out is named once a newer desktop app is needed", () => {
+  const { WINDOW_LEVEL } = require("../app-window-host-rules");
+  const row = (needs) => ({ name: "pets", enabled: true, manifest: { name: "pets" }, desktopLeftOut: { needsWindowLevel: needs, desktop: {} } });
+  const lines = [];
+  assert.strictEqual(desktopDeclarations([row(WINDOW_LEVEL + 1)], (l) => lines.push(l)).size, 0);
+  assert.deepStrictEqual(lines, [`app-window-host: pets: its windows need a newer desktop app (level ${WINDOW_LEVEL + 1})`]);
+  for (const needs of [undefined, null, "x", WINDOW_LEVEL]) desktopDeclarations([row(needs)], (l) => lines.push(l));
+  assert.strictEqual(lines.length, 1);
+  // Shell code of that app keeps its windows: no block, so the host does not own them.
+  assert.strictEqual(hostOwnsAppWindows([row(WINDOW_LEVEL + 1)], "pets"), false);
+});

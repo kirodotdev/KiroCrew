@@ -3,8 +3,10 @@
 The directive applier (:mod:`kiro_crew.dashboard.session_directive_apply`)
 refuses these directives on a turn no person sent. The per-turn prompt guidance
 (:mod:`kiro_crew.context_assembly.turn`) reads the same gate, so it never offers
-a tool the applier will refuse. Prompt building must not import the dashboard
-package, so the gate lives here, and the dashboard re-exports these objects.
+a tool the applier will refuse, and ``build_message`` binds that paragraph in its
+own send-once slot, so a turn the gate refuses leaves the rest of the rules'
+digest unchanged. Prompt building must not import the dashboard package, so the
+gate lives here, and the dashboard re-exports these objects.
 """
 
 from __future__ import annotations

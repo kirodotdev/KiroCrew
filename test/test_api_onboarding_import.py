@@ -394,6 +394,18 @@ async def test_apply_runs_off_thread_with_state_dependencies(monkeypatch) -> Non
                     "item_hash": "b" * 64,
                     "outcome": "deduplicated",
                 },
+                {
+                    "source_id": "claude_code",
+                    "category_id": "instructions",
+                    "item_hash": "c" * 64,
+                    "outcome": "accepted",
+                },
+                {
+                    "source_id": "codex",
+                    "category_id": "instructions",
+                    "item_hash": "d" * 64,
+                    "outcome": "rejected",
+                },
             ],
         }
 
@@ -425,6 +437,7 @@ async def test_apply_runs_off_thread_with_state_dependencies(monkeypatch) -> Non
             # unresolvable — the UI must not offer a retry that cannot help.
             "resolvable_conflicts": 0,
         },
+        "came_over": {"skills": 1, "instructions": ["claude_code"]},
     }
     assert received == {
         "selection": [
@@ -444,7 +457,12 @@ async def test_apply_runs_off_thread_with_state_dependencies(monkeypatch) -> Non
     item_events = [
         event for event in audit.events if event["operation"] == "onboarding.import.item"
     ]
-    assert [event["outcome"] for event in item_events] == ["accepted", "deduplicated"]
+    assert [event["outcome"] for event in item_events] == [
+        "accepted",
+        "deduplicated",
+        "accepted",
+        "rejected",
+    ]
     assert item_events[0]["resources"] == f"claude_code:skills:{'a' * 64}"
     assert audit.events[-1]["outcome"] == "completed"
 

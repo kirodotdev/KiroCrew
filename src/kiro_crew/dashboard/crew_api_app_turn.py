@@ -61,10 +61,23 @@ def app_row_replay_refused(slot: Any, row: Any) -> bool:
     )
 
 
+def app_request_replay_refused(slot: Any, marks: Any) -> bool:
+    """:func:`app_row_replay_refused` for a Continue, which runs a whole request again: the
+    prompt that opened its turn and every steer that joined it (``RequestMarks``).
+
+    When that prompt was not found, a session whose key is a grant's that is gone refuses;
+    any other session does not.
+    """
+    return marks.app or bool(not marks.opened and not grant_of(slot) and gone_grant_claim(slot.key))
+
+
 def app_row_replay_refusal(slot: Any, row: Any) -> web.Response | None:
     """The dashboard's 409 for stored app text outside a grant's session."""
-    if not app_row_replay_refused(slot, row):
-        return None
+    return app_replay_response() if app_row_replay_refused(slot, row) else None
+
+
+def app_replay_response() -> web.Response:
+    """That 409."""
     return web.json_response(
         {"error": APP_ROW_REPLAY_MESSAGE, "code": APP_ROW_REPLAY_CODE}, status=409
     )
@@ -84,7 +97,8 @@ async def runs_listed_bot(slot: Any, bindings: Any, config: Any) -> bool:
     True only for a member selection whose name the grant may run now
     (``LocalAuthorization.bots_a_turn_may_run``; for a wake's session, the Bots the
     grant may wake, ``crew_api_bot_wake.bots_a_wake_may_run``) and, when the session already has an
-    execution record, whose record holds that Bot's member id. A session of no
+    execution record, whose record holds that Bot's member id. A session that works in a folder
+    of its grant runs only while the grant still gives that folder. A session of no
     grant, a config that was not read and a grant record that cannot be read answer
     False, so the caller refuses.
     """
@@ -96,10 +110,24 @@ async def runs_listed_bot(slot: Any, bindings: Any, config: Any) -> bool:
     name = str(getattr(bindings, "resolved_alias", "") or "")
     if not name:
         return False
-    from kiro_crew.dashboard import crew_api_bot_wake
+    from kiro_crew import session_mounts
+    from kiro_crew.dashboard import crew_api_app_chats, crew_api_bot_wake, crew_api_grant_turn
     from kiro_crew.dashboard import local_authorization as la
+    from kiro_crew.dashboard.chat_utils import session_key_for
+
+    workspace = session_mounts.workspace_of(session_key_for(slot.key, ""))
+
+    door = slot.key.startswith(crew_api_app_chats.KEY_PREFIX)
+    if door:
+        # Which refusal the owner sees in an app's own chat (``crew_api_app_chats.refusal``),
+        # set fresh for every turn from the saved record.
+        slot._grant_stop = ""
 
     def may_run(now_is: Any) -> list[str]:
+        if door:
+            slot._grant_stop = crew_api_app_chats.grant_stop(grant_id)
+        if workspace is not None and not crew_api_grant_turn.gives_folder(grant_id, workspace):
+            return []
         if crew_api_bot_wake.is_grant_wake_slot(slot.key):
             return crew_api_bot_wake.bots_a_wake_may_run(grant_id, now_is)
         return la.gateway_local_authorization().bots_a_turn_may_run(grant_id, now_is)
@@ -149,10 +177,16 @@ def session_memory_mode(setting: str) -> str:
     return _SESSION_MODES.get(setting, "temporary")
 
 
+def is_grants(app: str) -> bool:
+    """Whether *app*, the app a session, a stored job or a hook names, is a local grant's
+    claim. What such a session may not leave behind is refused by this one test."""
+    return app.startswith(LOCAL_GRANT_APP_PREFIX)
+
+
 def grant_of_request(request: Any) -> str:
     """The grant id an internal request's calling session belongs to, or ``""``."""
     owner = str(request.get("app") or "")
-    if not owner.startswith(LOCAL_GRANT_APP_PREFIX):
+    if not is_grants(owner):
         return ""
     return owner[len(LOCAL_GRANT_APP_PREFIX) :]
 
@@ -171,14 +205,13 @@ def _refused(tool_name: str, grant_id: str, code: str, message: str) -> web.Resp
     return web.json_response({"error": message, "code": code}, status=403)
 
 
-async def knowledge_document_refusal(request: Any) -> web.Response | None:
-    """Refuse a document a local grant's session adds, unless its grant says ``read_write``.
-
-    ``None`` for any other caller. A grant that cannot be read is refused.
-    """
+async def grant_allows_knowledge_change(request: Any) -> bool:
+    """Whether the calling session may change the knowledge library: it is no local
+    grant's, or its grant's memory setting is ``read_write``. A grant that cannot be
+    read may not."""
     grant_id = grant_of_request(request)
     if not grant_id:
-        return None
+        return True
     from kiro_crew.dashboard import local_authorization as la
 
     try:
@@ -186,15 +219,29 @@ async def knowledge_document_refusal(request: Any) -> web.Response | None:
             lambda: la.gateway_local_authorization().memory_setting(grant_id)
         )
     except Exception:
-        setting = "none"
-    if setting == "read_write":
+        return False
+    return setting == "read_write"
+
+
+async def knowledge_document_refusal(
+    request: Any,
+    tool_name: str = "knowledge.agent_document.add",
+    change: str = "add a document to",
+) -> web.Response | None:
+    """Refuse a knowledge change a local grant's session makes, unless its grant says ``read_write``.
+
+    *tool_name* and *change* name the change in the audit line and the refusal:
+    adding a document by default, removing a source for ``knowledge_remove_source``.
+    ``None`` for any other caller. A grant that cannot be read is refused.
+    """
+    if await grant_allows_knowledge_change(request):
         return None
     return _refused(
-        "knowledge.agent_document.add",
-        grant_id,
+        tool_name,
+        grant_of_request(request),
         "grant_memory_read_only",
         "This conversation was started by an app whose grant does not let it change "
-        "the Bot's memory, so it cannot add a document to the knowledge library.",
+        f"the Bot's memory, so it cannot {change} the knowledge library.",
     )
 
 

@@ -49,6 +49,7 @@ class _FakeRequest:
         self.app = app
         self._body = body
         self.path = "/api/kas-login"
+        self.headers = {}
         # is_owner_dashboard_request reads request["app"] (the app-scope claim, ""
         # for the dashboard owner) and request.get("user"); a local-owner subject
         # with an empty app scope is the owner.
@@ -360,7 +361,9 @@ async def test_logout_retires_running_identity_store_runtimes():
             self.calls = 0
             self.fail = fail
 
-        async def retire_kiro_identity_sessions(self):
+        async def retire_kiro_identity_sessions(self, *, fingerprint="", spare_children=False):
+            assert fingerprint == ""
+            assert spare_children is False
             self.calls += 1
             if self.fail:
                 raise RuntimeError("sweep exploded")
@@ -765,16 +768,6 @@ async def test_wait_for_callback_accepts_signin_path():
     await _hit(port, "/signin/callback", {"login_option": "github", "code": "c2", "state": "st-2"})
     result = await await_until(task, timeout=5)
     assert result["path"] == "/signin/callback"
-
-
-@pytest.mark.asyncio
-async def test_wait_for_callback_without_state_raises():
-    sock, port = _bound_loopback()
-    task = asyncio.create_task(wait_for_callback(sock, port, "expected", _echo, timeout_secs=10))
-    await asyncio.sleep(0.05)
-    await _hit(port, "/oauth/callback", {"login_option": "google", "code": "c"})
-    with pytest.raises(PortalAuthError, match="carried no state"):
-        await await_until(task, timeout=5)
 
 
 @pytest.mark.asyncio

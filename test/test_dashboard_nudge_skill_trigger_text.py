@@ -36,7 +36,8 @@ from kiro_crew.skills import SkillsLoader
 from kiro_crew.slack import gateway as gw
 from kiro_crew.testing.wait import finished
 
-pytestmark = pytest.mark.usefixtures("close_skills_loaders")
+# No test here is about durability, and the turns they wait on fsync many times.
+pytestmark = pytest.mark.usefixtures("close_skills_loaders", "no_disk_sync")
 
 #: The skill body; its presence in the prompt means the skill was selected.
 _BODY = "BUDGET PLAYBOOK: renew before the cap."

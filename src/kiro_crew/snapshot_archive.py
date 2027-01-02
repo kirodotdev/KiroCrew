@@ -41,7 +41,8 @@ from kiro_crew.snapshot_components import (
 )
 from kiro_crew.sqlite_uri import read_only_uri
 
-_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
+#: The last range is what Python reads a name that is not valid UTF-8 as: no terminal takes it.
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\ud800-\udfff]")
 
 
 def _escape_one(ch: str) -> str:
@@ -327,7 +328,17 @@ def _chain_is_link_free(root: Path, rel_parts: tuple[str, ...]) -> bool:
     if not pinned_fs.supports_pinned_walk():
         return True
     try:
-        fd = pinned_fs.open_dir_pinned(root, what="database source root")
+        try:
+            # A folder above *root* may allow passing through but not listing (a 0711 `/home`).
+            fd = pinned_fs.open_dir_pinned(root, what="database source root", traverse_only=True)
+        except PermissionError:
+            # macOS has no `O_PATH`, so such a folder refuses the pinned walk there. Its
+            # `O_NOFOLLOW_ANY` opens *root* by name and refuses a link anywhere on that path,
+            # so *root* is used as given, never resolved again. Elsewhere the refusal stands.
+            no_link_at_all = getattr(os, "O_NOFOLLOW_ANY", 0)
+            if not no_link_at_all:
+                return False
+            fd = os.open(root, _dir_flags_nofollow() & ~os.O_NOFOLLOW | no_link_at_all)
     except OSError:
         # Gone or unopenable, like an intermediate component below: unverifiable. A root lost
         # to a concurrent rename arrives as `FileNotFoundError`, which `_build_snapshot`'s try
@@ -532,6 +543,16 @@ def _copy_database_consistently(
             src_conn.backup(dst_conn)
             if immutable_from is not None:
                 _refuse_if_changed_since(src, immutable_from, dst)
+            # The copy is complete and checked, so the lock is released before the
+            # checkpoint below: a source write during it is not the copy's, and must
+            # neither wait on this lock nor refuse the copy.
+            reader_lock.close()
+            # A destination the tree walk placed carries the store's WAL mode, so the
+            # backup landed in its -wal, and the close below would write that log back
+            # into the file: seconds for a large store, inside a close that pysqlite3
+            # runs holding the GIL, so every gateway thread stops. Done here instead, in
+            # a statement SQLite steps with the GIL released; a no-op without a WAL.
+            dst_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
     except _facade().sqlite3.Error as e:
         raise DatabaseCopyFailed(src, e) from e
     if require_database:
@@ -1307,6 +1328,14 @@ def _records_omission_of(skips: frozenset[PurePath] | None, rel: str) -> bool:
     return any(path == skip or skip in path.parents for skip in skips)
 
 
+def _could_not_carry(snap: Path, rel: str) -> bool:
+    """Whether the EXTRACTED bundle *snap* lacks the file *rel* and lists it as skipped.
+
+    A replace keeps the live document then: the absence says nothing about it.
+    """
+    return not (snap / rel).is_file() and _records_omission_of(_recorded_skips(snap), rel)
+
+
 def _bundle_lacks_all(bundle: Path, paths: list[str]) -> bool:
     """Whether the published *bundle* is known to hold nothing at or under any of *paths*.
 
@@ -1389,6 +1418,29 @@ def _bundle_carries_named_stores(snap: Path) -> bool:
     return version >= _FIRST_VERSION_WITH_NAMED_STORES
 
 
+def _count_bundle_trees(root: Path) -> dict[str, int]:
+    """Count the files and folders *root*, a bundle's own tree, actually holds.
+
+    The export writes these counts into the manifest and the restore printout shows
+    them, so both use this one rule: a hand-built or edited bundle shows what it holds,
+    never what its manifest claims.
+    """
+
+    def files(tree: str) -> int:
+        return sum(1 for p in (root / tree).rglob("*") if p.is_file())
+
+    def folders(tree: str) -> int:
+        d = root / tree
+        return sum(1 for p in d.iterdir() if p.is_dir()) if d.is_dir() else 0
+
+    return {
+        "workspace_files": files("workspace"),
+        "plan_memory_files": files("plan_memory"),
+        "skill_count": folders("skills"),
+        "memory_store_count": folders(MEMORY_STORES_DIR_NAME),
+    }
+
+
 def _print_manifest(snap: Path) -> None:
     mf = snap / "MANIFEST.json"
     if not mf.is_file():
@@ -1416,12 +1468,15 @@ def _print_manifest(snap: Path) -> None:
             print(f"  Components: {rendered}")
         print(f"  Memory DB: {c.get('memory_db', 0) // 1024} KB")
         print(f"  Crons: {c.get('crons_json', 0) // 1024} KB")
-        print(f"  Workspace files: {c.get('workspace_files', 0)}")
-        print(f"  Skills: {c.get('skill_count', 0)}")
+        # Counted from the extracted bundle, not read from `c`: a hand-built or edited
+        # manifest can claim any number, and these are what a restore has to write.
+        held = _count_bundle_trees(snap)
+        print(f"  Workspace files: {held['workspace_files']}")
+        print(f"  Skills: {held['skill_count']}")
         print(f"  Notifications: {c.get('notifications_jsonl', 0) // 1024} KB")
-        print(f"  Plan memory files: {c.get('plan_memory_files', 0)}")
-        if "memory_store_count" in c:
-            print(f"  Named memory stores: {c.get('memory_store_count', 0)}")
+        print(f"  Plan memory files: {held['plan_memory_files']}")
+        if "memory_store_count" in c or held["memory_store_count"]:
+            print(f"  Named memory stores: {held['memory_store_count']}")
         # Both of these are the record that makes an incomplete or weaker archive
         # visible. A value written but never displayed is only findable by untarring
         # the archive by hand, which is not a reader -- so they are shown here, where

@@ -1,7 +1,7 @@
 # Agent Plugins
 
 Owner: `kiro_crew.agent_plugins`. Tests: `test/test_agent_plugins_discovery.py`,
-`test/test_agent_plugins_mcp.py`, and `test/test_agent_plugins_conformance.py`,
+`test/test_agent_plugins_mcp.py`, `test/test_agent_plugins_hooks.py`, and `test/test_agent_plugins_conformance.py`,
 which pins the loader's verdict on the official conformance suite's own fixtures
 (vendored in `test/fixtures/agent_plugins_conformance/`). Design:
 [rfc-agent-plugins-standard.md](../../request-for-change/rfc-agent-plugins-standard.md).
@@ -9,7 +9,7 @@ Decision:
 [2026-11-07-installed-kiro-powers-are-listed-not-loaded-until-the-plugin-rulings.md](../../decisions/2026-11-07-installed-kiro-powers-are-listed-not-loaded-until-the-plugin-rulings.md).
 
 Kiro Crew's client for the [Agent Plugins](https://agent-plugins.org/) 1.0.0
-standard. This module discovers and validates plugins. It never activates one:
+and 1.1.0 standard. This module discovers and validates plugins. It never activates one:
 turning a plugin on and handing its skills and MCP servers to sessions are later
 phases of the RFC, held until the rulings that decision names (§6). Its one
 runtime caller is the owner's read-only list (§6), which only reads.
@@ -39,7 +39,7 @@ could not be read also says so in `index_error` (§2).
 
 | State | When |
 |---|---|
-| `invalid` | The folder is missing or cannot be read, or `plugin.json` cannot be read or fails a fatal rule. No component of it is used |
+| `invalid` | The folder is missing or cannot be read, `plugin.json` cannot be read or fails a fatal rule, or `hooks.json` rejects it (§3). No component of it is used |
 | `not-a-plugin` | No `plugin.json`; a `POWER.md`-only power is named as such in `reason` |
 | `off` | A valid plugin. Its skills, servers and per-component issues are filled in |
 
@@ -64,14 +64,23 @@ missing, malformed or oversized index lists nothing and has none.
 ## 3. Rules applied
 
 Written from the spec text, which wins over the published schemas. Schemas are
-never fetched; only the 1.0.0 identifiers are recognised.
+never fetched; only the 1.0.0 and 1.1.0 identifiers are recognised, each
+exactly. No other identifier, a 1.1.x patch or a 1.2.0 included, is mapped
+onto their rules (§5.2 lets a client map only versions it knows are
+compatible), so it is "unsupported Agent Plugins version: <id>". The
+manifest's `$schema` picks the rules for the plugin, and `mcp.json` must
+declare the matching version (§10.1).
 
-- **Manifest (§5).** `$schema` must be the 1.0.0 manifest identifier; another
-  `agent-plugins.org` identifier is "unsupported version". `name` follows §5.5.
-  Unknown top-level fields and a non-object `extensions` are reported and
-  ignored; every other type violation (including an `author` field outside
-  `name`/`email`/`url`) rejects the plugin. `extensions` values are kept
-  unvalidated (§8.1).
+- **Manifest (§5).** `$schema` must be the 1.0.0 or 1.1.0 manifest identifier;
+  another `agent-plugins.org` identifier is "unsupported Agent Plugins
+  version". `name` follows §5.5. Unknown top-level fields are reported and
+  ignored under both versions; every other type violation (including an
+  `author` field outside `name`/`email`/`url`) rejects the plugin. A non-object
+  `extensions` is reported and ignored under 1.0.0, and from 1.1.0 rejects the
+  plugin, as does a namespace whose value is not an object. Namespace contents
+  are kept unvalidated (§8.1). 1.1.0 adds the string fields `displayName`,
+  `privacyPolicyUrl` and `termsOfServiceUrl`, checked by type only (§5.4); in a
+  1.0.0 manifest they are unknown fields.
 - **Containment (§4.1).** Every package path is tested on its resolved target, so
   a link may point anywhere inside the plugin root and nowhere outside it.
 - **Skills (§7.1).** Only immediate children of `skills/` holding a regular-file
@@ -101,9 +110,40 @@ never fetched; only the 1.0.0 identifiers are recognised.
     tokens, values hold no control characters, and no name repeats under
     different casing.
   - Any other `type`, including `http`, is unknown.
+  - From 1.1.0 any entry may carry `extensions`, held to the manifest's 1.1.0
+    rule: an object of objects, contents kept unvalidated. A malformed value
+    skips that entry. In a 1.0.0 `mcp.json` it is an unknown field, so the
+    entry is skipped.
 
 Valid entries are stored as written. Placeholder expansion needs the data
 directory and belongs to the launcher.
+
+- **Hooks (§7.3.1).** Kiro Crew runs no plugin hook, and a hook may be a
+  plugin's own control over its skills and servers, so `hooks.json` never
+  disables only itself: any problem with it rejects the whole plugin. That is
+  stricter than §7.3.2, which skips only the bad file, event or handler, and it
+  is the rule KAS applies to the same tree. A plugin is `invalid` when:
+  - it targets 1.0.0 and anything named `hooks.json` is at its root (1.0.0 has
+    no hooks);
+  - `hooks.json` resolves outside the plugin, is not a regular file, is over
+    256 KiB, is not UTF-8, is not JSON or not an object, has a field other than
+    `$schema` and `hooks`, lacks either, or declares a version other than the
+    manifest's;
+  - a `hooks` member is not one of `SessionStart`, `UserPromptSubmit`,
+    `PreToolUse`, `PostToolUse` and `Stop`, or its value is not a nonempty
+    list;
+  - a handler is not an object, has a field other than `command`, `args` and
+    `extensions`, has a `command` that breaks the stdio server's rule above,
+    `args` that is not a list of strings, or `extensions` that breaks the
+    manifest's 1.1.0 rule;
+  - or every rule holds and at least one handler is declared, with the reason
+    "the plugin declares hooks, which Kiro Crew does not run yet".
+
+  A broken rule gives the reason "hooks.json is not valid" and one `hooks`
+  issue per problem, naming its event when it has one; every problem is listed.
+  A `hooks.json` that cannot be read is a `failed` read named in `reason`. A
+  missing file, or one whose `hooks` is `{}`, declares nothing and the plugin
+  loads. Handlers are read as written; `args` placeholders are not expanded.
 
 ## 4. Converting client-specific plugins
 
@@ -182,7 +222,7 @@ caller uses it yet; the install flow (RFC Phase 4) will. Tests:
 
 Conversion writes only under its staging folder and `dest`. Discovery reads files only: it does not create `data/<name>/`, write any
 index, start a process or add a skill root. Each read is of a regular file and
-size-bounded (`plugin.json` and `mcp.json` 256 KiB, `SKILL.md` 1 MiB,
+size-bounded (`plugin.json`, `mcp.json` and `hooks.json` 256 KiB, `SKILL.md` 1 MiB,
 `installed.json` 1 MiB); an `installed.json` that is a pipe or a device lists nothing.
 
 ## 6. The read-only list, and what is held
@@ -196,7 +236,9 @@ the dashboard half is `website/src/pages/overview/KiroPowersTab.tsx` with
   `{"plugins": [...], "index_error": ...}`, one entry per `discover()` record in
   its order: `name`, `state`, `reason`, `failed` (the `reason` reports a failed
   read, §2), `legacy_power` (a `not-a-plugin` whose folder holds a `POWER.md`),
-  `loaded`, `version`, `description`, `servers` (`name`, `type`, and `command`
+  `loaded`, `version`, `display_name` (a 1.1.0 `displayName`, `null` when
+  absent or only whitespace, which §5.4 lets a client fall back from),
+  `description`, `servers` (`name`, `type`, and `command`
   or `url`), `skills` (`name`, `description`) and `issues` (`component`,
   `entry`, `message`, `failed`). `index_error` is why `installed.json` could not
   be read, else `null`. `loaded` is `false` for every record: nothing reaches a
@@ -209,7 +251,8 @@ the dashboard half is `website/src/pages/overview/KiroPowersTab.tsx` with
 - **Dashboard.** Customize > Kiro Powers lists every record with a "Not loaded"
   mark and a plain reason: a legacy `POWER.md` Power, a folder that is not an
   Agent Plugin, an invalid plugin (with discovery's own reason), or a valid
-  plugin that Kiro Crew does not load yet. It shows what a valid plugin would
+  plugin that Kiro Crew does not load yet. A plugin with a `display_name` is
+  titled by it, with its installed name beside it. It shows what a valid plugin would
   contribute and every reported issue. A failed read (`failed` on a record or
   an issue) is an error notice that names the plugin and hands the failure to
   the agent instead; a broken rule stays plain text. An `index_error` is the

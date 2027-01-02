@@ -747,10 +747,11 @@ class TestOverflowIsCountedNotHidden:
     def test_overflow_counts_only_admissible_records(self, agent_root):
         """A folder past the cap that would have been skipped is not overflow."""
         moment = time.time()
-        write_record(agent_root, "keep01", mtime=moment - 1)
-        write_record(agent_root, "keep02", mtime=moment - 2)
-        write_record(agent_root, "private", memory_mode="incognito", mtime=moment - 3)
-        write_record(agent_root, "noowner", parent_session="", mtime=moment - 4)
+        # Two seconds apart, so the order also holds on a volume that stores two-second stamps.
+        write_record(agent_root, "keep01", mtime=moment - 2)
+        write_record(agent_root, "keep02", mtime=moment - 4)
+        write_record(agent_root, "private", memory_mode="incognito", mtime=moment - 6)
+        write_record(agent_root, "noowner", parent_session="", mtime=moment - 8)
         result = read_panel_records(keep=2, max_age_secs=DAY)
         assert ids(result.records) == ["keep01", "keep02"]
         assert result.overflow == 0
@@ -804,7 +805,8 @@ class TestOverflowIsCountedNotHidden:
 
         moment = time.time()
         for index in range(4):
-            write_record(agent_root, f"rs{index:04d}", result="payload", mtime=moment - index)
+            # Two seconds apart, so the order also holds on a volume that stores two-second stamps.
+            write_record(agent_root, f"rs{index:04d}", result="payload", mtime=moment - 2 * index)
         reads: list[str] = []
         real = subagent_persistence._panel_result_text
         monkeypatch.setattr(

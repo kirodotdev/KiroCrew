@@ -140,7 +140,7 @@ describe('NeedsMeHoverCard', () => {
     expect(screen.getByTestId('needs-me-recap').textContent).toBe('Ready to push.')
     expect(screen.queryByRole('button', { name: /^open/i })).toBeNull()
     expect(screen.getByTestId('needs-me-purpose').textContent).toBe('Run the auth tests, then show the last commits')
-    expect(screen.getByText('Replies go to the chat. Use Approve or Deny above.')).toBeTruthy()
+    expect(screen.getByText('Replies go to the chat. To decide, use the buttons above.')).toBeTruthy()
     expect(screen.getByTestId('needs-me-decision-hint').textContent).toBe('Approve lets the agent do this once. Deny skips it.')
   })
 
@@ -312,7 +312,7 @@ describe('NeedsMeHoverCard', () => {
   it('shows no card for a session that is only blocked by a safety rule', async () => {
     mount()
     hover('blocked')
-    await waitFor(() => expect(api.chatSlotDetail).toHaveBeenCalledWith('blocked', 80))
+    await waitFor(() => expect(api.chatSlotDetail).toHaveBeenCalledWith('blocked', 80, undefined, expect.any(AbortSignal)))
     await act(async () => { await Promise.resolve() })
     expect(screen.queryByTestId('needs-me-card')).toBeNull()
   })
@@ -330,6 +330,45 @@ describe('NeedsMeHoverCard', () => {
     expect(api.resolveApproval).not.toHaveBeenCalled()
     expect(api.approveChatSlot).not.toHaveBeenCalled()
     expect(screen.queryByRole('button', { name: 'Approve Shell' })).toBeNull()
+  })
+
+  it('names what a yes covers for the rest of the session', async () => {
+    api.chatSlotDetail.mockResolvedValue({
+      key: 'gate', running: true, total: 1, has_more: false, next_before: 0, messages: [permission({ session_allow: 'aws ec2' })],
+    })
+    mount()
+    hover('gate')
+    const allow = await screen.findByRole('button', { name: 'Allow for this session: all aws ec2 commands Shell' })
+    // Not the filled button, and never without the line that it cannot be undone.
+    expect(allow).not.toHaveClass('bg-ok')
+    expect(screen.getByTestId('high-risk-line')).toBeInTheDocument()
+    // No line beside it says the yes is for once.
+    expect(screen.queryByTestId('needs-me-decision-hint')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Approve Shell' })).toBeNull()
+    fireEvent.click(allow)
+    await waitFor(() => expect(api.decideApproval).toHaveBeenCalledWith(expect.objectContaining({ scope: 'session' }), 'approve', expect.any(String)))
+  })
+
+  it('warns on a cloud command that cannot be undone outside Trust too', async () => {
+    api.chatSlotDetail.mockResolvedValue({
+      key: 'gate', running: true, total: 1, has_more: false, next_before: 0, messages: [permission({ soft_confirm: 'aws-s3-rb' })],
+    })
+    mount()
+    hover('gate')
+    expect(await screen.findByRole('button', { name: 'Allow once Shell' })).not.toHaveClass('bg-ok')
+    expect(screen.getByTestId('high-risk-line')).toBeInTheDocument()
+    // No line beside it names an Approve button.
+    expect(screen.queryByTestId('needs-me-decision-hint')).toBeNull()
+  })
+
+  it.each([['1', 1], [undefined, 0]])('says beside the buttons whether the safety check flagged the call (%s)', async (safety_flagged, shown) => {
+    api.chatSlotDetail.mockResolvedValue({
+      key: 'gate', running: true, total: 1, has_more: false, next_before: 0, messages: [permission({ safety_flagged })],
+    })
+    mount()
+    hover('gate')
+    await screen.findByRole('button', { name: 'Approve Shell' })
+    expect(screen.queryAllByTestId('safety-flag')).toHaveLength(shown)
   })
 
   it('a press refused as no longer pending shows the refusal as status, not the muted expired label (#18203)', async () => {
@@ -415,7 +454,7 @@ describe('NeedsMeHoverCard', () => {
     mount()
     hover('ask')
     await screen.findByText('Which tone should the notes use for the release?')
-    await waitFor(() => expect(api.sessionSummary).toHaveBeenCalledWith('ask'))
+    await waitFor(() => expect(api.sessionSummary).toHaveBeenCalledWith('ask', expect.any(AbortSignal)))
     // No approval is pending, so the transcript is never fetched.
     expect(api.chatSlotDetail).not.toHaveBeenCalled()
     const q = screen.getAllByTestId('needs-me-ask').find(el => el.dataset.kind === 'question')!
@@ -458,7 +497,7 @@ describe('NeedsMeHoverCard', () => {
     const box = await screen.findByTestId('needs-me-reply')
     fireEvent.change(box, { target: { value: 'my take' } })
     fireEvent.keyDown(box, { key: 'Enter' })
-    await screen.findByText('Someone else replied first, so this reply was not sent.')
+    await screen.findByText('Your reply was not sent. Someone else replied first.')
     // The composer's notice would offer to send the composer's draft instead: none is published.
     expect(sendRaceNoticeFor('gate')).toBeNull()
     expect((box as HTMLTextAreaElement).value).toBe('my take')
@@ -549,7 +588,7 @@ describe('NeedsMeHoverCard', () => {
     container.firstElementChild!.dispatchEvent(new PointerEvent('pointerleave', { relatedTarget: card }))
     await act(async () => { vi.advanceTimersByTime(OPEN_DELAY_MS + CLOSE_GRACE_MS) })
     expect(screen.getByTestId('needs-me-card')).toBe(card)
-    expect(api.chatSlotDetail).not.toHaveBeenCalledWith('ask', expect.anything())
+    expect(api.chatSlotDetail).not.toHaveBeenCalledWith('ask', 80, undefined, expect.any(AbortSignal))
   })
 
   describe('closing leaves nothing on screen', () => {
@@ -603,7 +642,7 @@ describe('NeedsMeHoverCard', () => {
   it('renders the ask body as markdown, the way the chat does', async () => {
     api.chatSlotDetail.mockResolvedValue({
       key: 'choice', running: false, total: 1, has_more: false, next_before: 0,
-      messages: [{ role: 'assistant', cls: '', content: 'Choose a target:\nprod first\n\nPick **one**:\n\n| Plan | Cost |\n| --- | --- |\n| Upgrade both | 2h |\n\nSee [the notes](https://example.com/notes).\n\n[OPTIONS: Upgrade both | Pin until next week]' } as ChatMessage],
+      messages: [{ role: 'assistant', cls: '', content: 'Choose a target:\nprod first\n\nPick **one**:\n\n| Plan | Cost |\n| --- | --- |\n| Upgrade both | 2h |\n\nSee [the notes](https://example.com/notes).\n\nNot [OPTIONS: Now | Later] [STEERING steer-398b: I asked first.]\n\n[OPTIONS: Upgrade both | Pin until next week]' } as ChatMessage],
     })
     mount()
     hover('choice')
@@ -612,11 +651,24 @@ describe('NeedsMeHoverCard', () => {
     expect(body.querySelector('td')?.textContent).toBe('Upgrade both')
     expect(body.querySelector('strong')?.textContent).toBe('one')
     expect(body.querySelector('a')?.getAttribute('href')).toBe('https://example.com/notes')
-    expect(body.textContent).not.toContain('|')
+    expect(body.textContent?.replace('[OPTIONS: Now | Later]', '')).not.toContain('|')
     expect(body.textContent).not.toContain('**')
-    expect(body.textContent).not.toContain('[OPTIONS')
+    // The bubble keeps a marker that a note follows on its line as text, so the card does too.
+    expect(body.textContent).toContain('Not [OPTIONS: Now | Later]')
+    expect(body.textContent).not.toContain('Pin until')
+    expect(body.textContent).not.toContain('STEERING')
     // A single line break stays a break, as in the plain text this replaced.
     expect(body.querySelector('p')?.innerHTML).toMatch(/Choose a target:<br\s*\/?>/)
+  })
+
+  it('covers a credential that a steering note stood inside', async () => {
+    api.chatSlotDetail.mockResolvedValue({
+      key: 'choice', running: false, total: 1, has_more: false, next_before: 0,
+      messages: [{ role: 'assistant', cls: '', content: 'Use AKIAIOSF[STEERING steer-1a: ok]ODNN7EXAMPLE?\n\n[OPTIONS: Upgrade both | Pin until next week]' } as ChatMessage],
+    })
+    mount()
+    hover('choice')
+    await waitFor(() => expect(screen.getByTestId('needs-me-ask-body').textContent?.trim()).toBe('Use [REDACTED]?'))
   })
 })
 
@@ -629,6 +681,11 @@ describe('needsMeCard model', () => {
     ], undefined, { settled: new Set(['mine\u0000m-mine']) })
     expect(asks).toHaveLength(1)
     expect(asks[0]).toMatchObject({ kind: 'approval', requestId: 'mine' })
+  })
+
+  it('shows the command of a card whose exact command cannot be granted', () => {
+    const [ask] = collectAsks([permission({ full_command: undefined, shown_command: './build.sh', tool_input: '{"command":"./build.sh"}' })], undefined)
+    expect(ask).toMatchObject({ kind: 'approval', command: './build.sh' })
   })
 
   it('never parses the display title for the tool name', () => {

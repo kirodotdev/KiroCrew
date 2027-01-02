@@ -224,6 +224,7 @@ const AGENT_DIR_ENV = "PI_CODING_AGENT_DIR";
 /** pi built-in tool name -> ACP tool-call kind. Unknown tools are `other`. */
 const KIND_BY_TOOL: Record<string, string> = {
   bash: "execute",
+  powershell: "execute",
   read: "read",
   write: "edit",
   edit: "edit",
@@ -252,6 +253,7 @@ const MAX_ENVELOPE_CHARS = 200000;
  */
 const WHOLE_KEYS: Record<string, ReadonlySet<string>> = {
   bash: new Set(["command"]),
+  powershell: new Set(["command"]),
   write: new Set(["content"]),
   edit: new Set(["oldText", "newText"]),
 };
@@ -497,6 +499,13 @@ export default async function (pi: ExtensionAPI) {
 
   pi.on("session_start", async (_event, ctx) => {
     waitedForServers = false;
+    if (process.platform === "win32") {
+      const active = pi.getActiveTools();
+      if (active.includes("bash")) {
+        const rest = active.filter((name) => name !== "bash");
+        pi.setActiveTools([...new Set([...rest, "powershell"])]);
+      }
+    }
     const registered = new Map(
       pi.getMcpServers().map((server) => [server.name, server] as const),
     );
@@ -622,12 +631,13 @@ export default async function (pi: ExtensionAPI) {
     // Synchronous from the streaming check above to pi's steering queue: pi
     // converts a custom message to a user message for the model, and nothing
     // awaits before it is queued, so it is queued before this handler returns
-    // and pi reads the queue.
+    // and pi reads the queue. Not displayed: pi still hands it to the model, and
+    // pi-acp 0.0.36 sends a displayed one to the client as reply text.
     pi.sendMessage(
       {
         customType: STEER_MARKER,
         content: [{ type: "text", text: next.text }],
-        display: true,
+        display: false,
         details: { seq: next.seq },
       },
       { deliverAs: "steer" },

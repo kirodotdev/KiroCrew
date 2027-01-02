@@ -55,8 +55,8 @@ def test_a_field_added_after_approval_holds_the_server_again(home, tmp_path, ext
 
 @pytest.mark.parametrize(
     "extra",
-    [{"disabledTools": ["write"]}, {"autoApprove": ["read"]}, {"timeout": 60000}],
-    ids=["disabledTools", "autoApprove", "timeout"],
+    [{"disabledTools": ["write"]}, {"timeout": 60000}],
+    ids=["disabledTools", "timeout"],
 )
 def test_a_tool_switch_or_start_budget_keeps_the_approval(home, tmp_path, extra):
     folder = _approved(tmp_path)
@@ -81,7 +81,14 @@ def test_the_card_names_the_added_field(home, tmp_path):
     out: dict[str, Any] = {}
     build_preview(params, server_snapshot(params), out)
     rows = {row["label"]: row for row in out["changes"]}
-    assert rows["headersHelper"] == {"label": "headersHelper", "after": "print-token"}
+    # A headersHelper is a command the bridge runs: a launch row, shown in full.
+    import os
+
+    if os.name != "nt":
+        assert rows["Runs for headers"] == {
+            "label": "Runs for headers",
+            "after": "/bin/sh -c print-token",
+        }
     # The launch rows that did not change say nothing new.
     assert "URL" not in rows and "type" not in rows
 

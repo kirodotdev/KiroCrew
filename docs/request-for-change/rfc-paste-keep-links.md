@@ -1,5 +1,6 @@
 ---
 title: Keep link URLs when pasting rich text into the chat composer
+summary: "Nothing built on main; it changes no code. Answers the link part of [#41800](https://github.com/kirodotdev/KiroCrew/issues/41800) and [#46841](https://github.com/kirodotdev/KiroCrew/issues/46841); acceptance requested from a maintainer. Verified at `f8e25d96e1`: the textarea and Lexical paste handlers read only the plain-text copy (`pasteEditor.ts`, `LexicalComposerInput.tsx`), so a pasted link loses its URL. Proposes writing each `http(s)` or `mailto` link's text as `[text](url)` at paste time, leaving the rest of the paste unchanged; raw paste and code fences stay plain."
 status: draft
 author: smeyffret, with Kiro Crew
 created: 2026-12-08

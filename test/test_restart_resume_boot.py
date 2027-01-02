@@ -4,15 +4,16 @@ Pins the record a planned restart writes and the next boot reads once: the boot
 resumes the chats it names through ``start_resume_all`` and clears it, a Bot thread
 (slot mode ``member``) among them, with no resumed turn counted as one the person
 sent; a record older than a restart takes, an empty record and a crash boot with no
-record resume nothing; a recorded chat the run refuses is reported by its code; and
-the dashboard boot schedules the pass once ready, never awaiting it.
+record resume nothing, and a too-old record that names chats is logged; a recorded chat the run refuses is reported by its code; and
+the dashboard boot schedules the pass once every saved chat is back, never awaiting it.
 """
 
 from __future__ import annotations
 
-import ast
 import asyncio
 import inspect
+import logging
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -24,7 +25,8 @@ from chat_test_helpers import _make_state
 
 from kiro_crew.dashboard import chat_handlers as ch
 from kiro_crew.dashboard import chat_resume_all as mod
-from kiro_crew.dashboard.chat_utils import _MANUAL_RESUME_MSG
+from kiro_crew.dashboard import chat_utils
+from kiro_crew.testing.clock import ManualClock
 
 
 def _record(monkeypatch, tmp_path, names: list[str] | None) -> Path:
@@ -69,6 +71,43 @@ def test_a_planned_restart_resumes_only_the_chats_it_recorded_once(
     dispatched.started.assert_awaited_once()
 
 
+@pytest.mark.parametrize("asked", ["2020-01-01T00:00:00Z", ""], ids=["old", "fresh"])
+def test_a_planned_restart_goes_on_with_the_wake_up_it_cut_not_with_an_older_turn(
+    tmp_path, dispatched, monkeypatch, asked
+):
+    """A request that a crash cut waits for the person, also below a cut wake-up."""
+    cut = {"kind": "gateway_restart_interruption"}
+
+    def _chat(state):
+        slot = state.get_or_create_slot("chat")
+        slot.append("user", "count the files", "msg", asked, meta={"mid": "m-count"})
+        slot.append("error", "The gateway restarted", "msg", asked, meta=cut)
+        slot.append("user", "note RED", "msg", meta={"inboxDeliveryId": "sch_a_1"})
+        slot.append("error", "The gateway restarted", "msg", meta=cut)
+        return slot
+
+    state = _make_state(tmp_path)
+    slot = _chat(state)
+    _record(monkeypatch, tmp_path, ["chat"])
+    ((_event, outcome),) = [c.args for c in _boot(state).call_args_list]
+
+    assert outcome["resumed"] == ["chat"]
+    (entry,) = list(slot._queue)
+    assert "cutTurn" not in entry["meta"]
+
+    if not asked:  # an old one is left to the Resume of its own chat
+        pressed = _make_state(tmp_path)
+        slot = _chat(pressed)
+
+        async def _press() -> None:
+            assert mod.start_resume_all(pressed, {"app": ""})[0] == 202
+            await _drain(pressed)
+
+        asyncio.run(_press())
+        (entry,) = list(slot._queue)
+        assert entry["meta"]["cutTurn"]
+
+
 def _lineage_from_these_slots(monkeypatch) -> None:
     """The Crew Mode lineage from the test's own slots, as the shared count
     fixture builds it, so no root a test sees is remembered past it."""
@@ -98,7 +137,7 @@ def test_a_planned_restart_resumes_a_bot_thread_it_recorded_once(tmp_path, dispa
     ((_event, outcome),) = [c.args for c in _boot(state).call_args_list]
 
     assert sorted(outcome["resumed"]) == ["chat", "dm"]
-    assert [e["content"] for e in dm._queue] == [_MANUAL_RESUME_MSG]
+    assert [e["content"] for e in dm._queue] == [chat_utils._AUTO_RESUME_MSG]
     assert not path.exists()
     assert dispatched.started.await_count == 2
     _boot(state)
@@ -151,7 +190,7 @@ def test_a_planned_restart_resumes_no_chat_as_a_turn_the_person_sent(
 
     for slot in (chat, dm):
         (entry,) = list(slot._queue)
-        assert entry["content"] == _MANUAL_RESUME_MSG
+        assert entry["content"] == chat_utils._AUTO_RESUME_MSG
         assert entry.get("_directive_user_origin") is not True, slot.key
 
 
@@ -175,7 +214,7 @@ def test_a_planned_restart_resumes_a_bot_threads_workers_and_a_listed_roots(
     ((_event, outcome),) = [c.args for c in _boot(state).call_args_list]
 
     assert sorted(outcome["resumed"]) == ["bot-worker", "conductor", "crew-worker", "dm"]
-    assert [e["content"] for e in crew_worker._queue] == [_MANUAL_RESUME_MSG]
+    assert [e["content"] for e in crew_worker._queue] == [chat_utils._AUTO_RESUME_MSG]
 
 
 def _approval_pending(state, slot) -> None:
@@ -249,6 +288,40 @@ def test_a_record_left_by_a_restart_that_never_happened_resumes_nothing(
     assert not path.exists()
 
 
+@pytest.mark.parametrize(
+    ("record", "age_min", "resumed", "warned"),
+    [
+        (b'["cut-a", "cut-b"]', 31, [], True),
+        (b'["cut-a", "cut-b"]', 29, ["cut-a", "cut-b"], False),
+        (b"[]", 31, [], False),
+    ],
+    ids=["too-old", "fresh", "too-old-and-empty"],
+)
+def test_a_record_too_old_to_resume_logs_its_age_and_how_many_chats_it_named(
+    tmp_path, monkeypatch, caplog, record, age_min, resumed, warned
+):
+    """Without the line, the chats stay interrupted and nothing in the log says why."""
+    from kiro_crew.dashboard import restart_resume
+
+    path = _record(monkeypatch, tmp_path, None)
+    path.write_bytes(record)
+    clock = ManualClock()
+    clock.install(monkeypatch, restart_resume)
+    then = clock.time() - age_min * 60
+    os.utime(path, (then, then))
+
+    with caplog.at_level(logging.WARNING, logger=restart_resume.__name__):
+        assert restart_resume.take_intent_ordered() == resumed
+
+    lines = [r.getMessage() for r in caplog.records if r.name == restart_resume.__name__]
+    expected = (
+        "Resume after restart: 2 chat(s) not resumed: the restart's record is "
+        "31 min old, over the 30 min limit"
+    )
+    assert lines == ([expected] if warned else [])
+    assert not path.exists()
+
+
 def test_a_planned_restart_with_no_running_chat_clears_an_earlier_record(tmp_path, monkeypatch):
     """An empty record removes a stale one, so it cannot outlive this restart."""
     from kiro_crew.dashboard import restart_resume
@@ -294,24 +367,27 @@ def test_a_recorded_chat_waiting_on_an_approval_is_refused_and_cleared(
 
 
 def test_the_dashboard_boot_schedules_the_resume_once_ready_and_never_awaits_it():
-    """Off the boot path: one call after ``state.ready`` is set, not awaited."""
+    """Off the boot path: one call behind ``state.ready`` and the last chat, not awaited."""
     from kiro_crew.dashboard import server
 
-    tree = ast.parse(inspect.getsource(server.start_dashboard))
-    calls = [
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id == "schedule_resume_after_restart"
-    ]
-    ready = [
-        node.lineno
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Assign)
-        and any(isinstance(t, ast.Attribute) and t.attr == "ready" for t in node.targets)
-    ]
-    awaited = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Await)}
-    assert len(calls) == 1 and ready
-    assert calls[0].lineno > max(ready)
-    assert id(calls[0]) not in awaited
+    after = inspect.getsource(server._start_after_tabs)
+    assert after.count("schedule_resume_after_restart(state)") == 1
+    # A plain function awaits nothing.
+    assert not inspect.iscoroutinefunction(server._start_after_tabs)
+    start = inspect.getsource(server.start_dashboard)
+    assert start.index("state.ready = True") < start.index("_start_after_tabs")
+
+
+@pytest.mark.parametrize("taken", [True, False])
+def test_the_chats_step_of_the_restore_ends_once_both_records_are_taken(
+    tmp_path, dispatched, monkeypatch, taken
+):
+    from kiro_crew.dashboard import crash_marks, restart_resume
+
+    steps: list[str] = []
+    monkeypatch.setattr(crash_marks, "restore_step_ended", steps.append)
+    _record(monkeypatch, tmp_path, ["cut"])
+    if not taken:
+        monkeypatch.setattr(restart_resume, "take_intent_ordered", MagicMock(side_effect=OSError))
+    _boot(_make_state(tmp_path))
+    assert steps == (["chats"] if taken else [])

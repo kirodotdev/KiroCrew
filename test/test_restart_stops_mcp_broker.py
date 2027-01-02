@@ -14,15 +14,19 @@ every stubbed server falls back to per-session exec and a daemon on the previous
 code keeps its pooled backends running.
 
 These tests pin the ordering (sessions closed, broker stopped,
-exec), that a refused or deferred restart leaves the broker serving, and that a
+exec), that a refused or deferred restart leaves the broker serving, that a
 broker which will not stop cannot strand a gateway whose sessions are already
-closed.
+closed, and the line the stop logs on how the daemon ended.
 """
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import os
+import re
 import shutil
+import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
@@ -32,6 +36,7 @@ from kiro_crew import platform_compat
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard.handlers import updates
 from kiro_crew.slack.gateway import GatewayOrchestrator
+from kiro_crew.testing.wait import default_timeout, finished
 
 
 def _executable(tmp_path) -> str:
@@ -120,7 +125,7 @@ class TestTheDashboardRestart:
 
     @pytest.mark.asyncio
     async def test_a_restart_with_no_interpreter_ends_the_deferral(self, monkeypatch, tmp_path):
-        """The pruned tree took the bundle too; the watchdog's exit is what relaunches."""
+        """The pruned tree took the bundle too, so the watchdog's restart notice must not wait."""
         from kiro_crew import update_ownership
 
         seen: list[str] = []
@@ -229,3 +234,172 @@ class TestTheDaemonThisGatewayOwns:
         manager.shutdown.assert_awaited_once_with()
         assert orch._mcp_gateway_manager is None
         assert seen == ["close_all", "shutdown", "exec"]
+
+
+class _Daemon:
+    """The spawned gatewayd as ``_terminate_process`` drives it."""
+
+    pid = 4242
+
+    def __init__(self, *, drains: bool) -> None:
+        self.returncode: int | None = None
+        self._drains = drains
+        self._exited = asyncio.Event()
+
+    def _exit(self, code: int) -> None:
+        self.returncode = code
+        self._exited.set()
+
+    def send_signal(self, _sig) -> None:
+        if self._drains:
+            self._exit(0)
+
+    def kill(self) -> None:
+        self._exit(-platform_compat.SIGKILL)
+
+    async def wait(self) -> int | None:
+        await self._exited.wait()
+        return self.returncode
+
+
+def _broker_stop_lines(caplog) -> list[str]:
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "kiro_crew.slack.gateway"
+        and r.levelno == logging.INFO
+        and r.getMessage().startswith("mcp-gateway: broker pid=")
+    ]
+
+
+class TestTheBrokerStopSaysHowTheDaemonEnded:
+    """The stop logs one line on how the daemon it spawned ended, so a slow restart
+    step says what it waited on."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("drains", "ended"),
+        [(True, "exited with code 0"), (False, "SIGKILLed")],
+    )
+    async def test_one_info_line_names_the_outcome_the_time_and_the_recorded_backends(
+        self, monkeypatch, tmp_path, caplog, drains, ended
+    ):
+        from kiro_crew.mcp_gateway import manager as manager_module
+        from kiro_crew.mcp_gateway.manager import GatewayManager, GatewaySpec
+
+        if not drains:
+            # An expired grace: a daemon that ignores SIGTERM is SIGKILLed at once.
+            monkeypatch.setattr(manager_module, "_SHUTDOWN_GRACE_SECS", 0)
+        # The manager's own reap unlinks the record while the line's read may still
+        # be running beside the stop, so it is held off: the read always finds it.
+        monkeypatch.setattr(manager_module.GatewayManager, "_reap_orphaned_backends", AsyncMock())
+        (tmp_path / "gateway.sock.backends").write_text(
+            "9999991 start-a\n9999992 start-b\n", encoding="utf-8"
+        )
+        manager = GatewayManager(GatewaySpec(socket_path=tmp_path / "gateway.sock"))
+        manager._process = _Daemon(drains=drains)  # type: ignore[assignment]
+        orch = _real_orchestrator()
+        orch._mcp_gateway_manager = manager
+
+        with caplog.at_level(logging.INFO, logger="kiro_crew.slack.gateway"):
+            await orch._stop_mcp_broker()
+
+        lines = _broker_stop_lines(caplog)
+        assert len(lines) == 1, lines
+        assert re.fullmatch(
+            rf"mcp-gateway: broker pid=4242 {ended} in \d+\.\ds; "
+            r"2 backends on record at the stop",
+            lines[0],
+        ), lines[0]
+
+    @pytest.mark.asyncio
+    async def test_a_record_read_that_stalls_does_not_hold_the_stop(
+        self, monkeypatch, tmp_path, caplog
+    ):
+        """A read stuck on storage costs the line its count, not the daemon its
+        SIGTERM: the stop still reaches ``shutdown()``."""
+        from kiro_crew.mcp_gateway import backend_record
+
+        release = threading.Event()
+
+        def _stalled_read(*_args, **_kwargs) -> str:
+            assert release.wait(default_timeout()), "the stalled record read was never released"
+            return "9999991 start-a\n"
+
+        monkeypatch.setattr(
+            backend_record, "record_path", lambda _socket: SimpleNamespace(read_text=_stalled_read)
+        )
+        daemon = _Daemon(drains=True)
+        manager = MagicMock()
+        manager.socket_path = tmp_path / "gateway.sock"
+        manager._process = daemon
+        manager.shutdown = AsyncMock(
+            side_effect=lambda: daemon.send_signal(platform_compat.SIGTERM)
+        )
+        orch = _real_orchestrator()
+        orch._mcp_gateway_manager = manager
+
+        try:
+            with caplog.at_level(logging.INFO, logger="kiro_crew.slack.gateway"):
+                await finished(orch._stop_mcp_broker(), "the stop past a stalled record read")
+        finally:
+            release.set()
+
+        manager.shutdown.assert_awaited_once_with()
+        assert orch._mcp_gateway_manager is None
+        lines = _broker_stop_lines(caplog)
+        assert len(lines) == 1, lines
+        assert re.fullmatch(
+            r"mcp-gateway: broker pid=4242 exited with code 0 in \d+\.\ds; "
+            r"an unknown number of backends on record at the stop",
+            lines[0],
+        ), lines[0]
+
+    @pytest.mark.asyncio
+    async def test_the_stop_sends_sigterm_while_the_record_read_is_still_pending(
+        self, monkeypatch, tmp_path, caplog
+    ):
+        """The exit budget can cancel the stop at any await, so none comes before the
+        SIGTERM: the record read finishes only once the stop has reached
+        ``shutdown()``, and the line still counts its backends."""
+        from kiro_crew.mcp_gateway import backend_record
+
+        reached = threading.Event()
+
+        def _read_after_the_sigterm(*_args, **_kwargs) -> str:
+            assert reached.wait(default_timeout()), "the stop never reached shutdown()"
+            return "9999991 start-a\n"
+
+        monkeypatch.setattr(
+            backend_record,
+            "record_path",
+            lambda _socket: SimpleNamespace(read_text=_read_after_the_sigterm),
+        )
+        daemon = _Daemon(drains=True)
+
+        def _sigterm() -> None:
+            reached.set()
+            daemon.send_signal(platform_compat.SIGTERM)
+
+        manager = MagicMock()
+        manager.socket_path = tmp_path / "gateway.sock"
+        manager._process = daemon
+        manager.shutdown = AsyncMock(side_effect=_sigterm)
+        orch = _real_orchestrator()
+        orch._mcp_gateway_manager = manager
+
+        try:
+            with caplog.at_level(logging.INFO, logger="kiro_crew.slack.gateway"):
+                await finished(orch._stop_mcp_broker(), "the stop past a pending record read")
+        finally:
+            reached.set()
+
+        manager.shutdown.assert_awaited_once_with()
+        assert orch._mcp_gateway_manager is None
+        lines = _broker_stop_lines(caplog)
+        assert len(lines) == 1, lines
+        assert re.fullmatch(
+            r"mcp-gateway: broker pid=4242 exited with code 0 in \d+\.\ds; "
+            r"1 backends on record at the stop",
+            lines[0],
+        ), lines[0]

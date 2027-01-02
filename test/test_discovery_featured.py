@@ -1,4 +1,4 @@
-"""The featured starting list of the Add Skill / Add Server dialogs.
+"""The featured starting list of the Add Skill dialog and the MCP Browse view.
 
 Instead of an empty "Type at least 2 characters to search" screen, with
 ``featured=1`` and no query the discover routes return a bundled list,
@@ -17,6 +17,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from kiro_crew import discovery_featured
 from kiro_crew.dashboard.handlers.mcp_discover import _derive_install_name
+from kiro_crew.mcp_discovery_server_info import McpServerInfo
 
 
 @pytest.fixture(autouse=True)
@@ -229,7 +230,8 @@ async def _mcp_client(monkeypatch, provider, configured=()):
     registry = ProviderRegistry()
     registry.register(provider)
     monkeypatch.setattr(mod, "_registry", registry)
-    monkeypatch.setattr(mod, "_configured_server_names", lambda: set(configured))
+    servers = {name: McpServerInfo(name=name) for name in configured}
+    monkeypatch.setattr(mod, "_configured_servers", lambda: servers)
     monkeypatch.setattr(mod, "sel", lambda: MagicMock())
     app = web.Application()
     app.router.add_get("/api/mcp/discover", mod.api_mcp_discover)

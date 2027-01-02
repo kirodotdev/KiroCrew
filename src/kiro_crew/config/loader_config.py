@@ -17,13 +17,19 @@ from typing import TYPE_CHECKING
 import kiro_crew.config.resolution as _resolution
 from kiro_crew import model_registry, model_scope, platform_compat
 from kiro_crew.agent_sdk.backends import (
+    ACP_BACKENDS_DEFAULT_PSEUDO_MODEL,
     ACP_BACKENDS_EFFORT_AT_LAUNCH,
     ACP_BACKENDS_EFFORT_FROM_ADVERTISED_OPTION,
     effort_config_option_clear_value,
     launch_effort_supported,
     resolve_cc_permission_mode,
 )
-from kiro_crew.agent_sdk.capabilities import MODEL_NAMESPACE_ACP, capabilities_for
+from kiro_crew.agent_sdk.capabilities import (
+    MODEL_NAMESPACE_ACP,
+    MODEL_NAMESPACE_CLAUDE_CODE,
+    SubagentRun,
+    capabilities_for,
+)
 from kiro_crew.config.integration_sections import (
     AppSettingsConfig,
     AppUpdatesConfig,
@@ -42,8 +48,10 @@ from kiro_crew.config.loader_credentials import (
     _shadow_checked_env_keys,
     _warned_env_keys,
     adopt_env_owned_keys_from_reexec,
+    drop_unexported_credentials,
     enforce_env_permissions,
     env_path,
+    is_unexported_credential,
     note_env_owned_key,
     parse_env_lines,
     read_env_text,
@@ -53,9 +61,10 @@ from kiro_crew.config.loader_credentials import (
 )
 from kiro_crew.config.loader_document import (
     ConfigReadError,
+    ConfigWriteRefused,
     _bind_content_digest,
-    _config_write_lock,
     _invalidate_config_cache,
+    _locked_target,
     _notify_live_watch,
     _raw_agent_section,
     read_config_for_update,
@@ -88,6 +97,7 @@ from kiro_crew.config.sections import (
     BACKGROUND_WORKER_AGENTS,
     DEFAULT_MODEL,
     AgentConfig,
+    AppHostsConfig,
     BrowserConfig,
     ChannelConfig,
     ChannelServersConfig,
@@ -99,6 +109,7 @@ from kiro_crew.config.sections import (
     DiscordConfig,
     ExternalRegistryConfig,
     FeishuConfig,
+    FilesConfig,
     HeartbeatConfig,
     IMessageConfig,
     InstancesConfig,
@@ -110,6 +121,7 @@ from kiro_crew.config.sections import (
     MemoryStoreConfig,
     MessagingConfig,
     MonitoringConfig,
+    PodsConfig,
     PowerConfig,
     PublishConfig,
     ResourceLimitsConfig,
@@ -133,10 +145,11 @@ from kiro_crew.config.sections import (
     WorkLedgerConfig,
     WorkspaceConfig,
     _meta,
+    background_cc_model,
     coerce_effort,
     normalize_agent_model,
 )
-from kiro_crew.effort import is_valid_effort, model_supports_effort
+from kiro_crew.effort import is_valid_effort, model_effort_known, model_supports_effort
 
 if TYPE_CHECKING:
     from kiro_crew.required_harness import StartableRequiredPick
@@ -244,6 +257,10 @@ class KiroCrewConfig:
             "sessions start with.",
         ),
     )
+    pods: PodsConfig = field(
+        default_factory=PodsConfig,
+        metadata=_meta("Pods", "How the pods 'kirocrew pod up' starts sign in to Kiro."),
+    )
     mcp_gateway: McpGatewayConfig = field(
         default_factory=McpGatewayConfig,
         metadata=_meta("MCP Gateway", "Sidecar MCP broker that shares backends across sessions."),
@@ -282,6 +299,22 @@ class KiroCrewConfig:
             "chat. Settings -> Browser edits every key; nothing here is gated by it.",
         ),
     )
+    app_hosts: AppHostsConfig = field(
+        default_factory=AppHostsConfig,
+        metadata=_meta(
+            "App hosts",
+            "Limits on the remote hosts an app launches through its hosts grant: how "
+            "many at once, how long each stands, and which sizes.",
+        ),
+    )
+    files: FilesConfig = field(
+        default_factory=FilesConfig,
+        metadata=_meta(
+            "Files",
+            "Disk budgets of the file viewer: its diff cache, and whole copies of "
+            "large files a chat turn changed, for the Files tab's complete diff.",
+        ),
+    )
     decisions: DecisionsConfig = field(
         default_factory=DecisionsConfig,
         metadata=_meta(
@@ -303,7 +336,10 @@ class KiroCrewConfig:
     )
     power: PowerConfig = field(
         default_factory=PowerConfig,
-        metadata=_meta("Power", "What Knowledge Library sweeps do while on battery."),
+        metadata=_meta(
+            "Power",
+            "What Knowledge Library sweeps do while on battery, and the low-battery note.",
+        ),
     )
     resource_limits: ResourceLimitsConfig = field(
         default_factory=ResourceLimitsConfig,
@@ -394,11 +430,11 @@ class KiroCrewConfig:
         metadata=_meta(
             "Hooks",
             "Script hook definitions keyed by hook ID.",
-            # Declared so the schema can carry the restart mark: the gate follows
-            # a change at once, but the static grants it withholds are written
-            # when the agent spec is rebuilt, so a saved change reports that a
-            # restart is needed instead of claiming it applied. The field stays a
-            # plain dict, so every other hooks key still round-trips untouched.
+            # Declared so the schema can describe the confirm list: the gate
+            # follows a change at once, and the dashboard's applier rebuilds the
+            # agent spec whose static grants it withholds
+            # (``server_runtime/config_watch.py``). The field stays a plain dict,
+            # so every other hooks key still round-trips untouched.
             properties={
                 "confirm_tools": {
                     "type": "array",
@@ -410,11 +446,10 @@ class KiroCrewConfig:
                             "ask before running. A matching MCP server stays mounted but "
                             "loses its blanket auto-approve grant, and a match outranks an "
                             "auto_approve_tools or auto_approve_tool_identities grant at the "
-                            "gate. The gate follows a change "
-                            "at once; a grant already in the agent spec is withdrawn at the "
-                            "next restart, when the spec is rebuilt."
+                            "gate. The gate follows a change at once, and the agent config "
+                            "is rewritten with it; an open chat that applies MCP changes "
+                            "live drops a withdrawn grant at its next message."
                         ),
-                        "restart": True,
                     },
                 },
                 "batch_write_guard": {
@@ -549,12 +584,12 @@ class KiroCrewConfig:
             deprecated=True,
         ),
     )
-    #: A new key, not a rename of ``auto_update``: an install that turned the old
-    #: switch off still gets the overnight update (the maintainer's ruling), and only
-    #: a false written to this key turns it off. Parsed like the old key: absent is
-    #: ON, an unreadable value is OFF.
+    #: A new key, not a rename of ``auto_update``: the old switch's value never
+    #: carries over. Off by default (the maintainer's ruling, recorded in
+    #: docs/decisions): only a true written to this key turns the overnight
+    #: restart on. Absent is OFF, and an unreadable value is OFF.
     overnight_update: bool = field(
-        default=True,
+        default=False,
         metadata=_meta(
             "Update overnight",
             "When an update is ready, Kiro Crew restarts onto it shortly after midnight "
@@ -615,6 +650,8 @@ class KiroCrewConfig:
     #: Sections discarded by this load alone, without process-wide sticky observations.
     #: None denotes a manually constructed snapshot without read provenance.
     _read_degraded_sections: frozenset[str] | None = field(default=None, repr=False, compare=False)
+    #: Which of those this load discarded whole (``resolution.whole_discards``).
+    _read_whole_discards: frozenset[str] | None = field(default=None, repr=False, compare=False)
 
     #: True when the load that built this instance found ``config.json`` present
     #: but unparseable, so every base setting here is a DEFAULT, not the user's.
@@ -623,11 +660,33 @@ class KiroCrewConfig:
     #: since, because publishing it would still replace the repaired settings.
     _base_unreadable: bool = field(default=False, repr=False, compare=False)
 
+    #: True for an instance read from ``config.json``, or saved to it since. False for one built
+    #: in memory, or loaded while that file was absent: :meth:`save` creates a missing file from
+    #: such an instance but never replaces an existing one. Never serialized.
+    _base_read: bool = field(default=False, repr=False, compare=False)
+    #: The ``config.json`` text this was loaded from (LF, no BOM), for the kept versions; ``None``
+    #: when none were read. They can hold a secret, as the settings themselves can.
+    _base_bytes: bytes | None = field(default=None, repr=False, compare=False)
+    #: The modification time of that file, ``None`` when there was none.
+    _base_since: float | None = field(default=None, repr=False, compare=False)
+
     #: True when the load that built this instance found ``config.local.json``
     #: present but unparseable, so nothing the overlay sets is here. Describes this
     #: read, like ``_base_unreadable``; never serialized. ``degraded_sections`` cannot
     #: answer this for one load: its whole-config marker lasts the process.
     _overlay_unreadable: bool = field(default=False, repr=False, compare=False)
+
+    #: True when the host was too short of descriptors or memory to read one of the files
+    #: this load, so the next read can succeed with the file unchanged. Describes this
+    #: read; never serialized.
+    _host_shortage: bool = field(default=False, repr=False, compare=False)
+
+    #: True when ``config.json`` or ``config.local.json`` exists as a name but read as
+    #: absent this load (a link whose target is gone). Describes this read; never
+    #: serialized. A default-on Feature Preview (``edition_locks._previews_unread``)
+    #: and ``agent.kas_api_key_sign_in`` (``auth.bridge._read_whole``) read it as
+    #: off: every other setting loads as for an absent file.
+    _config_layer_unread: bool = field(default=False, repr=False, compare=False)
 
     @property
     def degraded_sections(self) -> frozenset[str]:
@@ -648,7 +707,7 @@ class KiroCrewConfig:
         metadata=_meta(
             "Snapshot Directory",
             "Directory for kirocrew snapshot output. "
-            "Defaults to ~/.kiro/crew/snapshots if empty.",
+            "Empty = snapshots in the data directory (~/.kiro/crew/snapshots by default).",
         ),
     )
     registries: list[ExternalRegistryConfig] = field(
@@ -811,6 +870,9 @@ class KiroCrewConfig:
         doc = read_config_document()
         cfg = build_config(doc, cls)
         persist_write_back(cfg, doc)
+        cfg._base_read = doc.base_read
+        cfg._base_bytes = doc.base_bytes
+        cfg._base_since = doc.base_stat[4] / 1e9 if len(doc.base_stat) == 7 else None
         return cfg, doc.ticket, doc.content_digest
 
     def to_dict(self, *, live: bool = False) -> dict:
@@ -862,6 +924,7 @@ class KiroCrewConfig:
             "stt": asdict(self.stt),
             "computer_use": asdict(self.computer_use),
             "aws": asdict(self.aws),
+            "pods": asdict(self.pods),
             "instances": asdict(self.instances),
             "mcp_gateway": asdict(self.mcp_gateway),
             "mcp": asdict(self.mcp),
@@ -878,6 +941,8 @@ class KiroCrewConfig:
             "monitoring": asdict(self.monitoring),
             "decisions": asdict(self.decisions),
             "browser": asdict(self.browser),
+            "app_hosts": asdict(self.app_hosts),
+            "files": asdict(self.files),
             "skills": asdict(self.skills),
             "session_summary": asdict(self.session_summary),
             "session_environments": asdict(self.session_environments),
@@ -983,6 +1048,8 @@ class KiroCrewConfig:
         **Fails closed on an unreadable file.** If ``config.json`` exists but does
         not parse, this raises :class:`ConfigReadError` and writes nothing: an
         instance loaded from such a file holds defaults, not the user's settings.
+        :class:`ConfigWriteRefused` when the file exists and this object was not read
+        from one, or when the write would remove every Bot (``config/bot_loss.py``).
 
         **Async callers must offload.** A contended POSIX ``flock`` blocks
         the calling thread for as long as the holder keeps it, which on the
@@ -1012,9 +1079,8 @@ class KiroCrewConfig:
         # reader about one host. On a fresh install there is no file yet, which reads
         # as undeclared and is exactly right: the document this call creates should
         # not contain the key at all.
-        # ``agent.kas_bundle`` is stripped the same way: undeclared, it resolves
-        # to ``False`` and the build prefers the engine per spawn
-        # (``acp.kas_build_default``); writing the ``False`` would turn that off.
+        # ``agent.kas_bundle`` (ignored) and ``agent.kas_api_key_sign_in`` (unset
+        # has its own meaning) are stripped the same way while undeclared.
         strip_undeclared_resolved_defaults(d)
         # Same rule for ``telemetry.enabled``: its absence is load-bearing too.
         # The default is on, and ``metrics.provider.outbound_consented`` reads a
@@ -1022,7 +1088,7 @@ class KiroCrewConfig:
         # permits export. A whole-document save (the boot default-config write,
         # a CLI one-shot) would otherwise freeze the default in as that opt-in.
         # Absent stays absent until someone writes the key through a delta
-        # writer (Settings, the Privacy chapter, ``kirocrew telemetry``).
+        # writer (Settings, ``kirocrew telemetry``).
         # The base file only: an overlay value is not in config.json, and keeping
         # the snapshot's default there would invent an opt-in under the overlay.
         # A stored value that is not a bool goes back as stored, so the next load
@@ -1034,16 +1100,6 @@ class KiroCrewConfig:
                 telemetry_section.pop("enabled", None)
             elif not isinstance(base_telemetry["enabled"], bool):
                 telemetry_section["enabled"] = base_telemetry["enabled"]
-        # The harness fields go back to disk exactly as ``config.json`` stores
-        # them, never from the in-memory value, which is RESOLVED: "no choice"
-        # (absent or "") reads as today's default, and a pick this deployment
-        # cannot serve (a policy-denied ``kas``) reads as the Kiro CLI floor.
-        # Publishing it would turn no choice into a choice, or overwrite the
-        # user's pick with the floor. ``to_dict()`` keeps the resolved value for
-        # every reader (``config get``, the dashboard response, the live
-        # watcher); a pick reaches disk through the delta writers (``config
-        # set``, the dashboard PATCH).
-        _restore_stored_harness_fields(d)
         # A stored edition STT provider this snapshot degraded to ``off`` (it was
         # loaded before the edition registered it) is written back as stored.
         _restore_stored_stt_provider(d)
@@ -1076,24 +1132,17 @@ class KiroCrewConfig:
                     }
                 # Renamed keys compare under the name save() emits.
                 overlay_owned = _canonical_renamed_keys(raw_local)
-        except (json.JSONDecodeError, UnicodeDecodeError, OSError):
+        except (ValueError, RecursionError, OSError):
             pass
 
         # Atomic + mode-preserving: a concurrent reader must never observe a
         # half-written config, and the write must not widen who can read a file
         # that may hold inline credentials. See write_config_atomically.
         #
-        # Resolve a symlinked config BEFORE locking (same logic as
-        # update_config_locked) so the sidecar sits beside the ACTUAL file the
-        # rename will replace — a lock beside the symlink would not serialize
-        # against a writer that resolved first.
-        p = config_path()
-        try:
-            if p.is_symlink():
-                p = p.resolve()
-        except OSError:
-            pass
-        with _config_write_lock(p):
+        # Locked beside the ACTUAL file the rename will replace, as
+        # update_config_locked does: a lock beside a symlink would not serialize
+        # against it.
+        with _locked_target(config_path()) as p:
             # Never publish over a file that does not parse. load() answers such a
             # file with DEFAULTS, so this snapshot would replace every setting the
             # user has with them -- silently, and with the endpoint reporting
@@ -1104,8 +1153,21 @@ class KiroCrewConfig:
                     f"refusing to save over {p}: this snapshot was loaded while the "
                     "file did not parse, so it holds defaults, not the saved settings"
                 )
+            # Nor from an instance that never saw the file: it holds defaults, plus
+            # what its caller set, in place of every setting the file has.
+            if not self._base_read and p.exists():
+                raise ConfigWriteRefused(
+                    f"refusing to save over {p}: these settings were not loaded from "
+                    "a config.json, so saving them would replace the ones it holds"
+                )
+            from kiro_crew.config.bot_loss import holdings  # only a save needs it
+
             # No exists() check: a deleted file reads as its endorsed copy, else {}.
             stored = read_config_for_update(p)
+            # The harness fields stay exactly as ``config.json`` stores them. In memory
+            # they are RESOLVED ("no choice" is today's default, a policy-denied pick is
+            # the Kiro CLI floor), so publishing them would invent or overwrite a choice.
+            _restore_stored_harness_fields(d, stored)
             if overlay_owned is not None:
                 # What config.json stores keeps its own value under an
                 # overlay-owned leaf, so dropping the overlay later still finds it.
@@ -1114,8 +1176,9 @@ class KiroCrewConfig:
                 # back under that spelling.
                 _restore_stored_renamed_spellings(d, stored, overlay_owned)
                 # An equal overlay value must not erase a choice the base file owns.
-                _restore_stored_harness_fields(d)
-            write_config_atomically(p, stamp_config_meta(d))
+                _restore_stored_harness_fields(d, stored)
+            write_config_atomically(p, stamp_config_meta(d), prior=holdings(stored))
+            self._base_read = True
         # Drop the validated-data cache so the next load() re-reads this write.
         # mtime-keying already detects the change; this makes it immediate even
         # if the filesystem mtime resolution is coarse.
@@ -1148,7 +1211,7 @@ class KiroCrewConfig:
                 model = bundled_data.get("model", "")
                 if model:
                     return model
-            except (json.JSONDecodeError, UnicodeDecodeError, OSError):
+            except (ValueError, RecursionError, OSError):
                 pass
         return DEFAULT_MODEL
 
@@ -1168,8 +1231,10 @@ class KiroCrewConfig:
 
         Precedence: ``model_override`` (an explicit caller model or the value
         the session layer resolved) > a named agent's own kiro ``model`` pin
-        (``kirocrew`` itself and the no-agent case use the global directly) >
-        the collapsed global. ``global_model`` lets the factory pass its
+        (``kirocrew`` itself and the no-agent case use the global directly; on
+        ``claude_code`` a background worker whose spec pins nothing takes
+        :func:`background_cc_model` first, and its caller's ``auto`` is no pin)
+        > the collapsed global. ``global_model`` lets the factory pass its
         build-time collapsed ``agent.model``; when omitted it is recomputed
         the same way (``agent.model``, collapsed through
         :meth:`_resolve_agent_model` when it is the ``auto`` sentinel).
@@ -1199,6 +1264,22 @@ class KiroCrewConfig:
         docstring. ``""`` means nothing is pinned anywhere: the backend resolves
         the model itself and the effort overlay cannot be keyed.
         """
+        return self.acp_model_selection(agent, model_override, global_model, namespace)[0]
+
+    def acp_model_selection(
+        self,
+        agent: str | None,
+        model_override: str | None,
+        global_model: str | None = None,
+        namespace: str | None = None,
+    ) -> tuple[str, str]:
+        """:meth:`acp_effective_model`'s answer, with the override it scoped out.
+
+        ``(model, scoped_out)``: *scoped_out* is *model_override* when the selection
+        judged it another harness's model and fell to a lower tier, else ``""``. A
+        start that hands *model* on records *scoped_out*, so a caller that pinned
+        the override can tell it was never sent.
+        """
         if global_model is None:
             global_model = self.agent.model
             if global_model == DEFAULT_MODEL:
@@ -1206,27 +1287,42 @@ class KiroCrewConfig:
         # Kiro's namespace is ``acp``, so a supplied member route is unambiguous.
         if namespace is None:
             namespace = capabilities_for(self.agent.acp_backend).model_id_namespace
+        # Claude Code cannot resolve ``auto``, so a background agent there names the
+        # Background model's Claude Code spelling instead of falling to the chat
+        # model or Claude Code's own (costly) default. Computed from the settings in
+        # memory: this runs on the event loop.
+        background_cc = (
+            namespace == MODEL_NAMESPACE_CLAUDE_CODE and agent in BACKGROUND_WORKER_AGENTS
+        )
         candidates: list[tuple[str, str]] = []
-        if model_override:
+        # A background caller's ``auto`` means "the Background model", not a pin.
+        if model_override and not (background_cc and model_override == DEFAULT_MODEL):
             candidates.append((model_override, "model_override"))
         if agent and agent != "kirocrew":
             candidates.append((template_model_pin(self, agent), f"templates.{agent}.model"))
-            candidates.append((self._resolve_named_agent_model(agent), f"agent spec {agent}"))
+            spec_model = self._resolve_named_agent_model(agent)
+            if background_cc and spec_model in ("", DEFAULT_MODEL):
+                cc_model = background_cc_model(self.agent.resolve_model("background"))
+                candidates.append((cc_model, "agent.role_models.background (claude_code)"))
+            candidates.append((spec_model, f"agent spec {agent}"))
         candidates.append((global_model, "agent.model"))
         # A pin says WHAT was picked, never for WHICH harness, so a backend switch
         # hands the next session a model the new harness never served. Scope each
         # precedence tier to the namespace that will run it and let an out-of-scope
         # tier defer to the next candidate. The surviving pin is scoped BEFORE
         # translation because translating a foreign id can make it look native.
+        scoped_out = ""
         for candidate, pin_source in candidates:
             m = model_scope.scoped_pin(candidate, namespace, source=pin_source)
             if m:
                 break
+            if pin_source == "model_override":
+                scoped_out = candidate
         else:
-            return ""
+            return "", scoped_out
         if m == DEFAULT_MODEL:
             # The empty string is the nothing-pinned spelling every tier below reads.
-            return ""
+            return "", scoped_out
         # ``to_acp_id``, not ``to_provider_id``, is the kiro-family choice because
         # kiro serves the registry aliases as distinct real models.
         translated = (
@@ -1240,8 +1336,8 @@ class KiroCrewConfig:
         # outranks a substitution they cannot see. A namespace the registry does
         # not model answers identically, so it re-points nothing.
         if translated != m and not model_registry.namespace_vocabulary(m, namespace):
-            return m
-        return translated
+            return m, scoped_out
+        return translated, scoped_out
 
     def crew_pinned_effort(self, agent: str | None, crew_agent: str | None = None) -> str:
         """The reasoning effort THIS CREW pins, or ``""`` when it pins none.
@@ -1375,14 +1471,15 @@ class KiroCrewConfig:
         picked = pick_spec_row(rows, agent)
         return (picked.get("model") or "") if isinstance(picked, dict) else ""
 
-    def load_credentials(self, *, propagate: bool = True) -> dict[str, str]:
+    def load_credentials(self, *, propagate: bool = True, resolve: bool = True) -> dict[str, str]:
         """Load credentials from ~/.kiro/crew/.env and environment variables.
 
         .env format: KEY=VALUE (one per line, # comments, no quotes required).
         Environment variables override .env values. A credential whose value is
         a ``secret://NAME`` reference comes back as the vault secret it names
         (:func:`resolve_env_credentials`); one that cannot be resolved is left
-        out, so it reads as unset.
+        out, so it reads as unset. With *resolve* off no vault is opened, and a
+        reference comes back as it is written.
         """
         creds: dict[str, str] = {}
         ep = env_path()
@@ -1411,6 +1508,7 @@ class KiroCrewConfig:
                 k
                 for k in set(creds) - set(CREDENTIAL_KEYS) - _warned_env_keys
                 if not platform_compat.env_key_allowed(k, ("PATH",))
+                and not is_unexported_credential(k)
             }
             if unknown:
                 _warned_env_keys.update(unknown)
@@ -1435,13 +1533,17 @@ class KiroCrewConfig:
             # until the gateway is stopped and started. Exempt:
             # - a PATH line, which extends the PATH instead;
             # - a ``secret://`` reference, because comparing it would take a
-            #   vault read on this path and its secret may equal the variable.
+            #   vault read on this path and its secret may equal the variable;
+            # - an unexported credential: its own reader opens .env, and the
+            #   process environment's copy is dropped below, so no child
+            #   inherits either value.
             unchecked = {
                 k: v
                 for k, v in creds.items()
                 if v
                 and k not in _shadow_checked_env_keys
                 and not platform_compat.env_key_allowed(k, ("PATH",))
+                and not is_unexported_credential(k)
             }
             _shadow_checked_env_keys.update(unchecked)
             shadowed = {
@@ -1480,7 +1582,7 @@ class KiroCrewConfig:
 
         for key in CREDENTIAL_KEYS:
             val = os.environ.get(key)
-            if val:
+            if val and not is_unexported_credential(key):
                 creds[key] = val
 
         # Propagate credentials into the process environment so spawned children
@@ -1509,8 +1611,11 @@ class KiroCrewConfig:
             # fresh boot (no marker).
             adopt_env_owned_keys_from_reexec()
             scrubbed = bool(os.environ.get("_KIROCREW_CREDS_SCRUBBED"))
+            # Read from .env by their own readers only, and never inherited from
+            # the launch: no helper this process starts gets a copy.
+            drop_unexported_credentials()
             for k, v in creds.items():
-                if not v:
+                if not v or is_unexported_credential(k):
                     continue
                 if scrubbed and (k in CREDENTIAL_KEYS or _JIRA_TOKEN_RE.match(k)):
                     continue
@@ -1538,17 +1643,21 @@ class KiroCrewConfig:
         # Resolve AFTER propagating: a child inherits the ``.env`` line as
         # written, so a ``secret://`` reference reaches os.environ as the
         # reference and the vault secret stays in this process.
-        return resolve_env_credentials(creds, home=ep.parent)
+        # An unexported credential's own reader opens .env; nobody receives it here.
+        received = {k: v for k, v in creds.items() if not is_unexported_credential(k)}
+        return resolve_env_credentials(received, home=ep.parent) if resolve else received
 
     def create_provider_factory(self) -> Callable:
         """Return a factory that creates LLMProvider instances from config.
 
         Kiro Crew is KiroACP-only: the sole provider is the ACP adapter driving
-        the kiro-cli backend. The factory accepts an optional ``session_key`` to
+        the harness ``agent.acp_backend`` selects (KAS when it holds no
+        choice). The factory accepts an optional ``session_key`` to
         create a per-session subdirectory under ``workspace_root()``.
         """
         from kiro_crew.agent_sdk.drivers.acp import build_acp_provider
         from kiro_crew.agent_sdk.tool_gate import harness_sandbox_mode
+        from kiro_crew.chat_sandbox_floor import session_tier
         from kiro_crew.mcp_gateway.session_confinement import PER_CHAT_ENV, uses_shared_backends
         from kiro_crew.session_work_dir import is_disposable_session_key
 
@@ -1621,6 +1730,10 @@ class KiroCrewConfig:
             # same reason: swallowed, its claude session would load and write
             # Claude Code's auto-memory.
             include_memory: bool = True,
+            # The kind of sub-agent run (``turn_session.subagent_run_kind``). NAMED for
+            # the same reason: swallowed, its claude session would mount built-ins it has
+            # no use for.
+            subagent_run: SubagentRun = "",
             # A Default the dashboard slot recorded with no live clear. NAMED for
             # the same reason: swallowed, the start would read back the level the
             # slot's earlier pick left in the workspace cli.json.
@@ -1703,7 +1816,7 @@ class KiroCrewConfig:
             # harness runs a backend the config does not name, so keying either
             # on the configured field judges the pin for a namespace that
             # session never reaches.
-            m = self.acp_effective_model(
+            m, scoped_out_pin = self.acp_model_selection(
                 agent,
                 model_override,
                 global_model=model,
@@ -1755,7 +1868,15 @@ class KiroCrewConfig:
                 _launch_ok = launch_effort_supported(_backend, _eff)
             else:
                 _launch_ok = False
-            _registry_ok = _launch_ok or (is_valid_effort(_eff) and model_supports_effort(m))
+            # On claude a model id nothing in Crew knows (an operator's own, served
+            # through ANTHROPIC_BASE_URL) is judged by the effort option the adapter
+            # builds for it at ``session/new`` (``acp_model_effort._effort_option_answers``).
+            _option_judges = (
+                _backend in ACP_BACKENDS_DEFAULT_PSEUDO_MODEL and model_effort_known(m) is None
+            )
+            _registry_ok = _launch_ok or (
+                is_valid_effort(_eff) and (_option_judges or model_supports_effort(m))
+            )
             # With nothing pinned there is no model id to key the level under
             # yet: the backend picks the model and reports it on ``session/new``.
             # The level is carried unkeyed and the provider binds it to the
@@ -1795,7 +1916,10 @@ class KiroCrewConfig:
                         session_key or "?",
                         m,
                     )
-            _tier = harness_sandbox_mode(_backend, sandbox, harness_sandbox)
+            # Raised to the chat's own floor, when an app opened it with one.
+            _tier = session_tier(
+                harness_sandbox_mode(_backend, sandbox, harness_sandbox), session_key
+            )
             if _gw_overlay is not None and not uses_shared_backends(_backend, _tier):
                 # Fenced tighter than a shared backend: its stubs run every server per chat.
                 extra_env = {**(extra_env or {}), PER_CHAT_ENV: "1"}
@@ -1813,6 +1937,7 @@ class KiroCrewConfig:
                 acp_backend=_backend,
                 # The pin the selection above used, for KAS's route rule 2.
                 harness_pin=route_pin(self, session_key, backend_override),
+                model_pin_scoped_out=scoped_out_pin,
                 effort_per_model=_eff_per_model,
                 unbound_effort=_unbound_effort,
                 inherited_effort=_inherited_effort,
@@ -1830,6 +1955,7 @@ class KiroCrewConfig:
                 on_gate_queued=on_gate_queued,
                 side_read_only=side_read_only,
                 include_memory=include_memory,
+                subagent_run=subagent_run,
                 clear_effort_overlay=clear_effort_overlay,
                 # Only a work dir DERIVED from a one-run key is the provider's
                 # to reclaim at shutdown; an explicit ``cwd`` is the caller's

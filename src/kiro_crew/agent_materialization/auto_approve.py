@@ -9,8 +9,8 @@ decision, so each filter leaves the same ``mcp_auto_approve_withheld`` SEL recor
 
 KAS reads auto-approval as a ``permissions`` block derived from the filtered
 ``allowedTools``; :func:`_write_derived_permissions` is its one version-gated writer,
-and :func:`_spec_permissions_accepted` the gate: the installed kiro-cli's version on
-the relay route, the installed engine bundle's with ``agent.kas_bundle`` on.
+and :func:`_spec_permissions_accepted` the gate: the installed engine bundle's
+version, and the installed kiro-cli's whenever one is installed.
 
 :func:`govern_spec` is the tail every generated spec writer runs: it pins the global
 ``mcp.json`` merge off, applies the ceiling, strips ungoverned ``autoApprove`` and sets
@@ -19,11 +19,15 @@ the KAS block, and :func:`write_governed_spec` runs it and writes the file.
 
 from __future__ import annotations
 
+import collections.abc
+import contextlib
+import threading
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from kiro_crew import agent as agent_mod
 from kiro_crew.agent_files import AGENT_FILENAME
+from kiro_crew.build_reuse import drop_if_moved, reuse
 from kiro_crew.mcp_utils import mcp_server_alias
 from kiro_crew.platform.governance import may_skip_gate_now, strip_ungoverned_auto_approve
 from kiro_crew.platform.operator_deny_grants import sibling_tool_grants, stand_in_note
@@ -82,61 +86,46 @@ def _strip_ungoverned_auto_approve(
 
 
 def _bundled_engine_accepts_permissions() -> bool:
-    """Whether the installed engine bundle accepts a spec ``permissions`` block.
+    """Whether the engine that will read the specs accepts a spec ``permissions`` block.
 
     The engine's version comes from its install record (``installed_bundle``),
     never from a spawn, and goes through the pin's gate
-    (``engine_spec_permissions_supported``). No installed engine is an unknown
-    version, which the gate reads as "do not write the field", the answer
-    kiro-cli's gate gives for a binary it cannot probe.
+    (``engine_spec_permissions_supported``). With no engine installed yet, the
+    reader is the release's pinned engine, which the first KAS spawn installs
+    (``acp/kas_engine_install.py``), so its version answers: a spec written before
+    that first install keeps the operator's deny and ask rules.
     """
     from kiro_crew.agent_sdk import kas_bundle  # noqa: PLC0415 - boot path
 
     installed = kas_bundle.installed_bundle()
     return kas_bundle.engine_spec_permissions_supported(
-        installed.version if installed is not None else None
+        installed.version if installed is not None else kas_bundle.pinned_version()
     )
-
-
-def _kiro_cli_accepts_permissions() -> bool:
-    """kiro-cli's own gate: the pinned binary's version against its floor."""
-    from kiro_crew.kiro_cli import (  # noqa: PLC0415 - boot path
-        installed_kiro_cli_version,
-        spec_permissions_supported,
-    )
-
-    return spec_permissions_supported(installed_kiro_cli_version())
 
 
 def _spec_permissions_accepted() -> bool:
     """The one version gate every generated spec writer shares.
 
-    The block is written only when EVERY program that may read the specs accepts
-    it. kiro-cli validates specs with serde ``deny_unknown_fields``, so a release
-    whose schema predates ``permissions`` refuses the WHOLE spec and drops every
-    Crew MCP server. With ``agent.kas_bundle`` off, KAS is kiro-cli's relay and
-    kiro-cli is the one reader. With the switch on, the bundled ``@kiro/agent``
-    reads the specs too, so the installed engine must pass its floor -- and
-    kiro-cli still must pass its own whenever it is installed, because the switch
-    changes only the kas backend and kiro-cli reads the same files for everything
-    else. A host with no kiro-cli at all gets the block from the engine alone,
-    which is what the route is for. ``kirocrew doctor`` reports the same verdict
-    from the same predicates.
+    The block is written when the program that reads the specs accepts it. KAS
+    runs Crew's own ``@kiro/agent`` engine, so the engine's version alone decides
+    (:func:`_bundled_engine_accepts_permissions`). No harness runs kiro-cli (the
+    Kiro CLI harness is removed), so a kiro-cli still installed on the host is
+    not a reader and its version does not withhold the block, which would drop
+    the operator's own deny and ask rules from a spec KAS reads.
+    ``kirocrew doctor`` reports the same verdict from the same predicate.
 
     Function-local imports on a boot path, and routed through the agent-sdk
     boundary: ``drivers.acp`` is the one layer permitted to import
     ``kiro_crew.acp``.
-    """
-    from kiro_crew.agent_sdk.backend_install import (  # noqa: PLC0415 - boot path
-        _kas_bundle_route,
-    )
-    from kiro_crew.kiro_cli import kiro_cli_installed  # noqa: PLC0415 - boot path
 
-    if not _kas_bundle_route():
-        return _kiro_cli_accepts_permissions()
-    if not _bundled_engine_accepts_permissions():
-        return False
-    return not kiro_cli_installed() or _kiro_cli_accepts_permissions()
+    Answered once per rebuild (``spec_rebuild_memo.QUESTIONS``): every spec of one
+    rebuild is written for the same installed engine.
+    """
+    return reuse(
+        ("agent.spec_permissions_accepted",),
+        _bundled_engine_accepts_permissions,
+        weight=lambda _: 1,
+    )
 
 
 def _write_derived_permissions(
@@ -264,6 +253,7 @@ def govern_spec(
             f"kas_policy 'none' is for a spec that mounts nothing, and {agent_filename} "
             "mounts or grants tools"
         )
+    drop_if_moved()
     inherited = config.get("permissions")
     config.pop("useLegacyMcpJson", None)
     config["includeMcpJson"] = False
@@ -317,6 +307,38 @@ def _audit_inherited_permissions(
         agent_mod.logger.debug("SEL audit unavailable for withheld permissions", exc_info=True)
 
 
+#: Set while this thread holds :func:`spec_writer_locks`, so a nested governed write
+#: does not wait on the ``kirocrew.json`` writer lock it already holds.
+_SPEC_WRITER_LOCKS = threading.local()
+
+
+@contextlib.contextmanager
+def spec_writer_locks() -> collections.abc.Iterator[None]:
+    """Hold the agent-spec lock and ``kirocrew.json``'s writer lock, in that order.
+
+    The locks every governed spec write and the kept-spec re-filter
+    (``_refilter_kept_specs``) take, so neither lands between the other's read and
+    write. Reentrant within a thread: an installer that already holds them (the
+    worker's critical section) or holds the agent-spec lock alone (the conductor
+    installers) does not wait on itself.
+    """
+    from kiro_crew.apps.bridges import _mcp_lock  # noqa: PLC0415 - boot path
+
+    if getattr(_SPEC_WRITER_LOCKS, "held", False):
+        yield
+        return
+    agents_dir = agent_mod.kiro_agents_dir_path()
+    # The lock file lives there; a spec written elsewhere (the mate specs) can be the
+    # first write of a fresh install.
+    agents_dir.mkdir(parents=True, exist_ok=True)
+    with agent_mod.agents_spec_lock(agents_dir), _mcp_lock():
+        _SPEC_WRITER_LOCKS.held = True
+        try:
+            yield
+        finally:
+            _SPEC_WRITER_LOCKS.held = False
+
+
 def write_governed_spec(
     path: Path,
     config: dict[str, Any],
@@ -330,17 +352,24 @@ def write_governed_spec(
     The one way a generated agent spec reaches disk. Taking the write as well as the
     passes is what makes omitting a pass impossible: a writer that calls this cannot
     write a spec the tail has not governed, and a structural test pins that no writer
-    in ``agent_materialization`` reaches the write primitive any other way.
+    in ``agent_materialization`` reaches the write primitive any other way. The passes
+    and the write run under :func:`spec_writer_locks`.
 
     *before_write*, when given, is called with the governed config after the passes
     and before the write, so a writer that records the bytes it is about to land (an
     ownership digest) records exactly those bytes. An exception from it aborts the
     write.
     """
-    govern_spec(config, agent_filename=path.name, source=source, kas_policy=kas_policy)
-    if before_write is not None:
-        before_write(config)
-    agent_mod._atomic_json_write(path, config)
+    # The passes read the governance ceiling, so they run under the locks too: a
+    # re-filter cannot land between this write's ceiling read and its write.
+    with spec_writer_locks():
+        govern_spec(config, agent_filename=path.name, source=source, kas_policy=kas_policy)
+        if before_write is not None:
+            before_write(config)
+        from kiro_crew import host_import_ledger
+
+        with host_import_ledger.spec_imports(path, config):
+            agent_mod._atomic_json_write(path, config)
 
 
 def _seed_kas_permissions(config: dict[str, Any]) -> None:
@@ -535,6 +564,7 @@ def final_ceiling_pass(config: dict) -> None:
     # ceiling is silent about is kept (the predicate returns True), and an
     # ungoverned host keeps everything. `tools` is deliberately left intact —
     # mounting a tool is not auto-approving it.
+    drop_if_moved()
     allowed = config.get("allowedTools")
     if isinstance(allowed, list):
         kept: list[str] = []

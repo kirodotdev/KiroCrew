@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -85,8 +86,9 @@ def is_plan_handoff(harness_tool_id: str) -> bool:
     (``update_workflow`` with a ``workflowRef``); KAS then asks the chat to
     approve the plan, stamping the request ``_meta.kiro.toolId:
     "update_workflow"`` (read into ``AcpEvent.harness_tool_id``). Approving a
-    plan is the person deciding what the run does next, so no approval mode,
-    Trust included, answers it for them.
+    plan is the person deciding what the run does next, so an interactive or
+    read-only approval mode asks them. Under YOLO, ``auto`` or Trust the plan goes
+    ahead like any other request (:func:`kiro_crew.person_ask.held_past_trust`).
     """
     from kiro_crew.kas_workflows import wire
 
@@ -118,29 +120,41 @@ def _chat_id(session_key: str) -> str:
 
 
 async def wants_workflows(session_key: str) -> bool:
-    """Whether a KAS session owned by *session_key* starts with workflows on.
+    """Whether a KAS session owned by *session_key* asks to start with workflows on.
 
-    Also records the answer for :func:`has_kas_workflows`, so Crew's own
-    workflow tool knows which chats' models hold KAS's instead. Async because
-    the config fallback reads disk: the caller is on the event loop, inside a
-    session start. A session that starts while the gateway installs the router's
-    turn starter waits for that install first (:func:`note_dashboard_wiring`).
+    Records nothing: the session start decides whether its runtime can route the
+    runs and records what the session got (:func:`record_session_workflows`).
+    Async because the config fallback reads disk: the caller is on the event loop,
+    inside a session start. A session that starts while the gateway installs the
+    router's turn starter waits for that install first (:func:`note_dashboard_wiring`).
     """
     if not is_chat_session_key(session_key):
         return False
     wiring = _DASHBOARD_WIRING
     if wiring is not None and not wiring.done():
         await asyncio.wait({wiring})
-    enabled = await asyncio.to_thread(chat_workflows_enabled)
+    return await asyncio.to_thread(chat_workflows_enabled)
+
+
+def record_session_workflows(session_key: str, enabled: bool) -> None:
+    """Record whether the KAS session starting for *session_key* was sent the workflow tools.
+
+    Called by a session start or load with what it sent (``kas_workflows_on``, after
+    the sink check), so a session the router could not be built for is recorded
+    without them, and :func:`has_kas_workflows` answers as each session start or load
+    sent it. A warm pool claim keeps the chat's earlier record, and an MCP re-inject
+    that keeps the running session still rewrites it, so on those two paths the record
+    can differ from what the chat's model holds. A key that names no dashboard chat
+    records nothing.
+    """
+    if not is_chat_session_key(session_key):
+        return
     chat_id = _chat_id(session_key)
+    _ENABLED_CHATS.pop(chat_id, None)
     if enabled:
-        _ENABLED_CHATS.pop(chat_id, None)
         _ENABLED_CHATS[chat_id] = None
         while len(_ENABLED_CHATS) > _MAX_ENABLED_CHATS:
             _ENABLED_CHATS.pop(next(iter(_ENABLED_CHATS)))
-    else:
-        _ENABLED_CHATS.pop(chat_id, None)
-    return enabled
 
 
 def has_kas_workflows(session_key: str) -> bool:
@@ -207,6 +221,31 @@ def workflow_settings(enabled: bool) -> dict[str, Any]:
     would keep a value saved while the switch was on.
     """
     return {"workflows": {"enabled": enabled}}
+
+
+async def start_setting(
+    session_key: str,
+    agents: list[dict[str, Any]] | None,
+    active_agent: str,
+    routes_runs: Callable[[], bool],
+) -> tuple[bool, list[dict[str, Any]] | None, dict[str, Any] | None]:
+    """What a ``session/new`` for *session_key* sends: ``(on, agents, setting)``.
+
+    *on* is recorded as what the session was sent (:func:`record_session_workflows`).
+    *routes_runs* says whether the runtime can route the runs the chat would start
+    (``workflow_sink.routes_runs``). It builds the router for a runtime that has none yet,
+    so it is asked only for a chat that wants workflows, and a router that fails to build
+    leaves the setting off. *agents* names the workflow tools for *active_agent* when it is
+    on (:func:`with_workflow_tools`). A dashboard chat's start states the setting, on or
+    off: KAS saves it on the session record and keeps it on any later load that states
+    none. Any other session states nothing (``None``).
+    """
+    on = await wants_workflows(session_key) and routes_runs()
+    record_session_workflows(session_key, on)
+    if on:
+        agents = with_workflow_tools(agents, active_agent)
+    setting = workflow_settings(on) if is_chat_session_key(session_key) else None
+    return on, agents, setting
 
 
 # ── Editing an earlier message while a run is live (gap 3) ──
@@ -299,6 +338,14 @@ def runs_since(slot_key: str, message_ts: Any) -> tuple[list[dict[str, Any]], li
     return live, ended
 
 
+def has_unsettled_launch(slot_key: str) -> bool:
+    """Whether a launch from *slot_key* may have left a run that :func:`runs_since` cannot name."""
+    from kiro_crew.kas_workflows import router as router_mod
+
+    router = getattr(router_mod, "_ROUTER", None)
+    return router is not None and router.has_unsettled_launch(_chat_id(slot_key))
+
+
 def rewind_refusal(slot_key: str, message_ts: Any) -> dict[str, Any] | None:
     """The 409 body refusing a history rewind from *message_ts*, or None to allow it.
 
@@ -340,8 +387,10 @@ __all__ = [
     "chat_workflows_enabled",
     "dashboard_wired",
     "has_kas_workflows",
+    "has_unsettled_launch",
     "note_dashboard_wiring",
     "is_chat_session_key",
+    "record_session_workflows",
     "runs_since",
     "wants_workflows",
     "with_workflow_tools",

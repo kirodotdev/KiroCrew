@@ -69,6 +69,8 @@ async def api_chat_slots(request: web.Request) -> web.Response:
         is_owner_dashboard_request,
         schedule_visibility_refresh,
     )
+    from kiro_crew.dashboard.owner_identity import owner_view_for_request
+    from kiro_crew.dashboard.run_yourself_fence import without_field
     from kiro_crew.dashboard.slot_list_pass import shared_slot_list
     from kiro_crew.dashboard.source_providers.chip_refresh import schedule_tiered_check_refresh
 
@@ -87,6 +89,9 @@ async def api_chat_slots(request: web.Request) -> web.Response:
     payloads = await shared_slot_list(
         state, include_check_status=include_check_status, dashboard_user=is_dashboard_user
     )
+    if not owner_view_for_request(request):
+        # A teammate reads the owner's list, without the commands its chats hand to the owner.
+        payloads = without_field(payloads)
     # A crew-member caller admitted here (the chat gate stamped its verified
     # principal) sees ONLY the sessions it owns or created -- the same set the
     # folder tree read shows it -- so admitting the session list for its folder
@@ -640,6 +645,51 @@ def _durable_prefix_counter(slot: "_ChatSlot") -> int:
     return -1 if value is None else int(value)
 
 
+def _bounded_page_suffix(
+    conversation_log: Any,
+    slot: "_ChatSlot",
+    history_key: str,
+    *,
+    snapshot: tuple[int, list[dict]],
+    durable_prefix_count: int,
+    rotated: bool = False,
+) -> tuple[Any, int, list[dict]]:
+    """The disk half of a bounded page: its revision, prefix length and disk suffix.
+
+    ``_bounded_slot_page`` composes the page from this and a window captured AFTER
+    it, the order the full reader reads in, so rows a turn adds meanwhile land in
+    the page instead of spending it.
+
+    The suffix is the window's own rows while an unrotated file is the slot's last
+    save and each of those rows has its own id (``slot_saved_suffix``). Else it is
+    the on-disk suffix, a pending rewrite included: the full
+    reader keeps the pre-rewind rows until the rewrite flushes, and the same
+    reconciliation walk resolves them here, so both paths index one corpus and a
+    ``before`` cursor from either response addresses the same rows.
+    """
+    disk_older_count, _window = snapshot
+    # The base also counts the rows size rotation moved out of the live files.
+    rotated_rows = int(getattr(slot, "_disk_older_rotated_rows", 0) or 0)
+    if disk_older_count + rotated_rows != durable_prefix_count:
+        # Deterministic for this snapshot (both counters are slot state, not file
+        # state), so retrying re-reads nothing new: hand over to the full reader.
+        raise _DurablePrefixMismatch("raw and durable history prefix counters differ")
+
+    # ``limit=0`` is the projection's total/revision probe: it stats and indexes
+    # the chain but decodes no rows.
+    total_probe = conversation_log.read_messages_chained_page(history_key, limit=0)
+    prefix_total = min(disk_older_count, total_probe.total)
+
+    # Imported here, not at module scope: this function runs on the handlers
+    # module's globals.
+    from kiro_crew.dashboard.slot_saved_suffix import suffix_rows
+
+    disk_suffix = suffix_rows(
+        conversation_log, slot, history_key, snapshot, total_probe, prefix_total, rotated=rotated
+    )
+    return total_probe.revision, prefix_total, disk_suffix
+
+
 def _bounded_slot_page(
     conversation_log: Any,
     slot: "_ChatSlot",
@@ -649,6 +699,7 @@ def _bounded_slot_page(
     before: int | None,
     snapshot: tuple[int, list[dict]],
     durable_prefix_count: int,
+    disk: tuple[Any, int, list[dict]] | None = None,
     prompt_above: bool = False,
     rotated: bool = False,
 ) -> tuple[list[dict], int, bool, int, Any]:
@@ -659,10 +710,8 @@ def _bounded_slot_page(
     oracle there, and fetches only the older range intersecting the requested
     page. Unlimited callers keep using the complete-reader path.
 
-    The on-disk suffix is always read, a pending rewrite included: the full
-    reader keeps the pre-rewind rows until the rewrite flushes, and the same
-    reconciliation walk resolves them here, so both paths index one corpus and a
-    ``before`` cursor from either response addresses the same rows.
+    *disk* is ``_bounded_page_suffix``'s read when *snapshot* is the window captured
+    after it, over the same frozen prefix; without it the read is made here.
 
     With *prompt_above*, the fifth value is the scan plan for the newest prompt
     above the page (``kiro_crew.dashboard.prompt_above.composed_scan_plan``):
@@ -670,29 +719,14 @@ def _bounded_slot_page(
     With *rotated* (the transcript has archived rows), the page is composed only
     when the window starts on disk where its row count says (``archived_prefix``).
     """
-    disk_older_count, _window = snapshot
-    if disk_older_count != durable_prefix_count:
-        # Deterministic for this snapshot (both counters are slot state, not file
-        # state), so retrying re-reads nothing new: hand over to the full reader.
-        raise _DurablePrefixMismatch("raw and durable history prefix counters differ")
-
-    # ``limit=0`` is the projection's total/revision probe: it stats and indexes
-    # the chain but decodes no rows.
-    total_probe = conversation_log.read_messages_chained_page(history_key, limit=0)
-    durable_total = total_probe.total
-    revision = total_probe.revision
-    prefix_total = min(disk_older_count, durable_total)
-
-    suffix_count = durable_total - prefix_total
-    disk_suffix = (
-        conversation_log.read_messages_chained_page(
-            history_key,
-            limit=suffix_count,
-            before=durable_total,
-            expected_revision=revision,
-        ).messages
-        if suffix_count > 0
-        else []
+    _disk_older_count, _window = snapshot
+    revision, prefix_total, disk_suffix = disk or _bounded_page_suffix(
+        conversation_log,
+        slot,
+        history_key,
+        snapshot=snapshot,
+        durable_prefix_count=durable_prefix_count,
+        rotated=rotated,
     )
     if rotated:
         from kiro_crew.dashboard.archived_prefix import window_starts_on_disk
@@ -812,6 +846,8 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
         ``cursor.from`` naming the first row sent. Only a reader that pages
         older with ``before=next_before`` sends it (the dashboard store); the
         app-sdk embed does not, so its window is not cut.
+      - ``identity``: 404 unless the slot shows this conversation
+        (``desktop_agent_sessions.slot_identity``), for a link that names one.
 
     Either param being a non-integer is a 400, not an uncaught 500 out of the
     handler.
@@ -819,7 +855,12 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
     By default (no limit), reads the full chained history from disk across
     gateway restarts. Pagination params are retained for backwards compatibility.
     """
-    state: DashboardState = request.app["state"]
+    return await _slot_detail(request, request.app["state"])
+
+
+async def _slot_detail(request: web.Request, state: DashboardState) -> web.Response:
+    """:func:`api_chat_slot_detail` on *state*. ``first_stage_chat`` calls it too, while the
+    application that serves *request* has not got its state yet."""
     name = request.match_info["slot"]
     slot = state._slots.get(name)
     if not slot:
@@ -827,7 +868,9 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
     denied = deny_app_slot_access(request.get("app", ""), slot, name, "slot_detail")
     if denied is not None:
         return denied
-    _note_owner_focus(request, state, name)
+    identity = request.query.get("identity", "")
+    if not identity:
+        _note_owner_focus(request, state, name)
 
     limit_raw = request.query.get("limit")
     before_raw = request.query.get("before")
@@ -878,6 +921,7 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
     # applies to the next read instead of to half of this one. Only a ``cron:`` line
     # carries one. Imported here like ``slot_detail_delta`` above.
     from kiro_crew.dashboard.display_floor import clip_to_floor, read_display_floor
+    from kiro_crew.dashboard.restored_rows import chained_older, read_noted
 
     floor_key = slot_history_key(slot)
     floor = (
@@ -892,21 +936,31 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
     # slice boundary (set at restore/resume, never drifts with new messages).
     if limit_raw is None and before_raw is None and not cursor_mode:
         mem_msgs = list(slot.messages)
-        if slot._disk_older_count > 0 and state.conversation_log:
+        # What a rotation moves, noted before the reads below: the older rows it took
+        # off the slot's count, and the file's generation.
+        older_state: tuple[int, int] | None = None
+
+        def rotation_state(of: "_ChatSlot") -> tuple[int, int]:
+            log = state.conversation_log
+            generation = log.rotation_generation(slot_history_key(of)) if log else 0
+            return of._disk_older_rotated_rows, generation
+
+        if chained_older(slot) > 0 and state.conversation_log:
             history_key = slot_history_key(slot)
             try:
+                older_state = await asyncio.to_thread(rotation_state, slot)
                 disk_msgs = await asyncio.to_thread(
                     state.conversation_log.read_messages_chained, history_key
                 )
             except Exception:
                 logger.warning("read_messages_chained failed for %s", history_key, exc_info=True)
                 disk_msgs = []
-            older = disk_msgs[: slot._disk_older_count] if disk_msgs else []
+            older = disk_msgs[: chained_older(slot)] if disk_msgs else []
             # Re-read the tail after the await: that suspension point lets a message
             # land mid-read, and the client replaces its list with this response.
             messages = older + list(slot.messages)
         elif state.conversation_log:
-            # _disk_older_count == 0: the window is supposed to be the whole
+            # No older rows: the window is supposed to be the whole
             # session. But disk can grow beyond the window (a concurrent writer,
             # a foreign append, or a persistence race). Detect and include any
             # rows the in-memory window is missing.
@@ -924,7 +978,7 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
                 history_key = slot_history_key(slot)
                 try:
                     disk_msgs = await asyncio.to_thread(
-                        state.conversation_log.read_messages_chained, history_key
+                        read_noted, slot, state.conversation_log, history_key
                     )
                 except Exception:
                     logger.warning(
@@ -1030,7 +1084,9 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
         # head count would walk past it forever — those rows would simply be
         # unreachable, and a fork index computed against the true corpus
         # would name a different row than the one rendered. That shape is
-        # served from the true chained corpus below instead.
+        # served from the true chained corpus below instead, and so is a chat
+        # that rotated during the reads above: its rows, their count and the
+        # archive would each describe another state of the file.
         next_before = 0
         if state.conversation_log:
             try:
@@ -1056,6 +1112,9 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
                             state.conversation_log.chain_mid_rotation,
                             slot_history_key(slot),
                         )
+                        if older_state is not None and not mid_rotation:
+                            now_state = await asyncio.to_thread(rotation_state, slot)
+                            mid_rotation = older_state != now_state
                     except Exception:
                         # A failed probe leaves `mid_rotation` False, which sends
                         # the request down the prefix-cursor path -- correct ONLY
@@ -1080,7 +1139,8 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
                         messages = full_msgs
                         total = len(messages)
                     except Exception:
-                        # FAIL CLOSED. This branch runs only when
+                        # FAIL CLOSED. This branch runs when the chat rotated
+                        # during the read, so no cursor is known, or when
                         # `chain_mid_rotation` is true, and that predicate means
                         # a chain member AFTER the first has archive segments --
                         # so the archived block is SANDWICHED, not the corpus's
@@ -1116,16 +1176,28 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
         except Exception:
             logger.warning("rotated-archive read failed for %s", history_key, exc_info=True)
             return history_corpus_unreadable()
-        requires_full_reader = archived_prefix.reaches(archived, before, read_limit)
-        live_before = before - archived if before is not None and archived else before
+        # A page wholly in the archived rows reads only its own rows from the archive;
+        # the live chain is then read for its newest row only, to place the total.
+        in_archive = archived_prefix.in_archive(archived, before)
+        page_limit, page_prompt = (1, False) if in_archive else (read_limit, want_prompt_above)
+        requires_full_reader = not in_archive and archived_prefix.reaches(
+            archived, before, read_limit
+        )
+        live_before = (
+            None if in_archive else before - archived if before is not None and archived else before
+        )
 
         # A sidebar row whose window has not loaded holds no rows in memory, so
         # its page is read straight from disk and the window stays unloaded:
         # opening a restored tab reads the page it shows, not its whole window.
+        # A chat that owes the "not saved" row gets it with its window, so it loads.
+        from kiro_crew.dashboard import unsaved_notice
+
         if (
             state.conversation_log
             and not requires_full_reader
             and getattr(slot, "window_pending", False) is True
+            and not unsaved_notice.waits_for_rows(slot)
         ):
             from kiro_crew.dashboard import slot_window_tail as _window_tail
 
@@ -1133,7 +1205,7 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
                 _window_tail.read_row_page,
                 state.conversation_log,
                 history_key,
-                limit=read_limit,
+                limit=page_limit,
                 before=live_before,
             )
             # A load that landed during the read may have appended rows the
@@ -1145,7 +1217,7 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
 
                 row_plan = (
                     (None, row_page[3], _prompt_above.PROMPT_ABOVE_SCAN_ROWS)
-                    if want_prompt_above and row_page[2]
+                    if page_prompt and row_page[2]
                     else None
                 )
                 bounded_page = (*row_page, row_plan)
@@ -1162,6 +1234,7 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
                 SlotView,
                 SnapshotUnstable,
                 read_consistent_transcript,
+                window_dropped_rows,
             )
 
             # A local the closure can close over as non-optional: mypy does not
@@ -1171,20 +1244,38 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
             async def _read_page(
                 view: SlotView,
             ) -> tuple[list[dict], int, bool, int, Any]:
-                tail_snapshot = _snapshot_slot_window(paged_slot)
                 try:
+                    first_snapshot = _snapshot_slot_window(paged_slot)
+                    disk = await asyncio.to_thread(
+                        _bounded_page_suffix,
+                        state.conversation_log,
+                        paged_slot,
+                        history_key,
+                        snapshot=first_snapshot,
+                        # The count the PAGE witness holds, so the read is measured
+                        # against the observation it is checked against.
+                        durable_prefix_count=view.durable_older,
+                        rotated=bool(archived),
+                    )
+                    # Captured after the disk read, on the loop: a row added during it
+                    # is in this window. A trim moved the prefix the read was cut at, and
+                    # a row removed since is still in the read: both go again.
+                    tail_snapshot = _snapshot_slot_window(paged_slot)
+                    if tail_snapshot[0] != view.older or window_dropped_rows(
+                        first_snapshot[1], tail_snapshot[1]
+                    ):
+                        raise RetryRead
                     return await asyncio.to_thread(
                         _bounded_slot_page,
                         state.conversation_log,
                         paged_slot,
                         history_key,
-                        limit=read_limit,
+                        limit=page_limit,
                         before=live_before,
                         snapshot=tail_snapshot,
-                        # The count the PAGE witness holds, so the read is measured
-                        # against the observation it is checked against.
                         durable_prefix_count=view.durable_older,
-                        prompt_above=want_prompt_above,
+                        disk=disk,
+                        prompt_above=page_prompt,
                         rotated=bool(archived),
                     )
                 except (
@@ -1267,11 +1358,34 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
             # ``None`` sends the request to the archive-including full reader.
             try:
                 bounded_page = await archived_prefix.settle(
-                    state.conversation_log, history_key, bounded_page, archived
+                    state.conversation_log,
+                    history_key,
+                    bounded_page,
+                    archived,
+                    total_only=in_archive,
                 )
             except Exception:
                 logger.warning("rotated-archive re-probe failed for %s", history_key, exc_info=True)
                 return history_corpus_unreadable()
+            if bounded_page is not None and in_archive and before is not None:
+                # The settled newest page places the total; the page itself is
+                # read by row offset from the archive. ``None`` (the archive
+                # moved, or an index disagrees with its record) is the full reader's.
+                try:
+                    bounded_page = await archived_prefix.archive_page(
+                        state.conversation_log,
+                        history_key,
+                        bounded_page,
+                        archived,
+                        before=before,
+                        limit=read_limit,
+                        with_prompt=want_prompt_above,
+                    )
+                except (OSError, ValueError, RecursionError):
+                    logger.debug("archive page read fell back for %s", history_key, exc_info=True)
+                    bounded_page = None
+            elif bounded_page is not None and archived and before is None:
+                await asyncio.to_thread(archived_prefix.warm, state.conversation_log, history_key)
 
         if bounded_page is not None:
             messages, total, has_more, next_before, prompt_plan = bounded_page
@@ -1466,6 +1580,10 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
     cursor_bytes = cursor_mode and request.query.get("page_bytes") == "1"
     paged = not cursor_mode and (limit_raw is not None or before_raw is not None)
     use_memo, fill = wire_render.plan_read(memo_scope)
+    # ``crew_chat_id=1``: the slot's Crew API chat id, for the machine owner alone.
+    from kiro_crew.dashboard.crew_api_slot_chat_id import slot_detail_field
+
+    crew_chat_field = await slot_detail_field(request, state, name)
 
     def _render(live_child: str) -> str:
         # Off-loop on purpose. Rendering applies a regex-heavy redaction
@@ -1583,6 +1701,7 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
                 **({"full_chat_question_only": True} if question_only else {}),
                 "activity": activity,
                 **({"thinking": _redact_for_display(live_thinking)} if live_thinking else {}),
+                **crew_chat_field,
             }
         )
         tail = json.dumps(
@@ -1621,6 +1740,14 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
         except Exception:
             logger.warning("slot-detail render/encode failed for %s", slot.key, exc_info=True)
             return history_corpus_unreadable()
+    if identity:
+        from kiro_crew.dashboard.desktop_agent_sessions import slot_identity
+
+        # Asked once all is read: the session can close, or its key show another
+        # conversation, meanwhile.
+        if state._slots.get(name) is not slot or slot_identity(slot) != identity:
+            return slot_not_found()
+        _note_owner_focus(request, state, name)
     if fill:
         wire_render.schedule_fill(
             memo_scope, messages, running, live_child=live_child, workspace=workspace

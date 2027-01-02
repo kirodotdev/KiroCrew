@@ -161,6 +161,29 @@ def test_a_remote_worker_is_never_flagged_stalled_here():
     assert only == {"worker": "", "stale_at_ms": 0, "looping": False}
 
 
+@pytest.mark.parametrize("no_worker", [None, ""])
+@pytest.mark.parametrize("minutes_ago", [1, 60])
+def test_an_item_with_no_worker_and_no_report_is_never_stalled(no_worker, minutes_ago):
+    """The Board reads it Not started: there is no crew member to call stalled."""
+    planned = _item(
+        "p",
+        worker_session_key=no_worker,
+        status=None,
+        last_report_at=None,
+        created_at=_stamp(minutes_ago),
+    )
+    summary = _summary([planned])
+    assert summary["open"] == 1
+    assert summary["items"] == [{"worker": "", "stale_at_ms": 0, "looping": False}]
+
+
+def test_a_silent_worker_and_a_reported_item_that_lost_its_worker_still_stall():
+    silent = _item("s", status=None, last_report_at=None)
+    released = _item("r", worker_session_key=None, last_report_at=_stamp(40))
+    items = _summary([silent, released])["items"]
+    assert [i["stale_at_ms"] for i in items] == [NOW_MS, NOW_MS]
+
+
 def test_remember_keeps_open_items_by_slot_and_reports_only_a_move():
     value = {"items": [_item("a"), _item("d", state="accepted")]}
     assert crew_work.remember("dashboard:chat-7", value) == "chat-7"
@@ -219,21 +242,6 @@ def test_following_keeps_other_boards_on_demand_and_retain_releases(monkeypatch)
     assert not wanted("dashboard:chat-8")
     crew_work.retain([])
     assert not wanted("dashboard:chat-7")
-
-
-def test_a_closed_root_gives_its_follow_place_back(monkeypatch):
-    from kiro_crew.crew_log import slot_prime
-
-    monkeypatch.setattr(slot_prime, "schedule", lambda *a, **k: True)
-    for n in range(crew_work.CREW_WORK_FOLLOW_LIMIT):
-        crew_work.follow(f"chat-{n}", (f"chat-{n}",))
-    crew_work.follow("chat-new", ("chat-new",))
-    assert not bus.has_subscriber(
-        bus.FOLD_ADVANCED, scope=bus.SCOPE_SLOT, key="chat-new", fold="work"
-    )
-    crew_work.retain(["chat-new"])
-    crew_work.follow("chat-new", ("chat-new",))
-    assert bus.has_subscriber(bus.FOLD_ADVANCED, scope=bus.SCOPE_SLOT, key="chat-new", fold="work")
 
 
 def test_a_delta_event_s_whole_value_is_read_from_the_publish(monkeypatch):

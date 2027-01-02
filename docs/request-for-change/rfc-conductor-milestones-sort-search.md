@@ -1,6 +1,7 @@
 ---
 title: Conductor mode Milestones list in time order, with a sort menu and a search
-status: in-progress
+summary: "The Milestones list on Board > Status keeps open milestones in dispatch order and lists finished ones newest first, with a sort menu and a search. On main since [#50271](https://github.com/kirodotdev/KiroCrew/pull/50271)."
+status: implemented
 author: SimonePomata, with Kiro Crew
 created: 2026-12-12
 last-audited: 2026-12-16
@@ -14,10 +15,9 @@ superseded-by: []
 
 # RFC: Conductor Mode Milestones Sort and Search
 
-**Status:** in-progress. Asks a maintainer for the design sign-off that
-[#50123](https://github.com/kirodotdev/KiroCrew/issues/50123) (`tier:T3`) waits
-for. [#50271](https://github.com/kirodotdev/KiroCrew/pull/50271) builds all of
-it; nothing of it is on main. Code read at main `688661eb` and at #50271 head
+**Status:** implemented. [#50271](https://github.com/kirodotdev/KiroCrew/pull/50271)
+builds all of it, and it is on main as `d174b0c6e2`
+(`website/src/pages/chat/command-center/ConductorModeCrewPanel.tsx`). Code read at main `688661eb` and at #50271 head
 `2132cd3a05`. Where this document and the code differ, the code wins.
 
 ## Summary

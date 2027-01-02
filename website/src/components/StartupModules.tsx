@@ -58,9 +58,7 @@ export default function StartupModules() {
   return (
     <>
       {apps
-        // An unavailable built-in would render AppHost's visible notice, not nothing.
-        .filter(app => app.enabled !== false && !app.unavailable
-          && app.startup?.state === 'admitted' && app.startup.entry)
+        .filter(app => app.enabled !== false && app.startup?.state === 'admitted' && app.startup.entry)
         .map(app => (
           <ComposerSpotCallerContext.Provider
             key={`${app.name}@${app.version}:${app.startup!.entry}:${app.startup!.digest}`}

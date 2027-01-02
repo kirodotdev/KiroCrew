@@ -19,6 +19,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from kiro_crew import session_surface
+from kiro_crew.decisions import consent
 from kiro_crew.decisions import gate as _gate
 from kiro_crew.decisions import log as _log
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
@@ -99,7 +100,8 @@ def wired(tmp_path, monkeypatch, opened):
                 "endpoint": ENDPOINT,
                 "history_budget_chars": 0,
                 "tool_args": False,
-                "memory_text": True,
+                consent.STATE_KEY_MEMORY_TEXT: True,
+                consent.STATE_KEY_GRANTED_ENDPOINT: ENDPOINT,
             }
         ),
         encoding="utf-8",
@@ -228,9 +230,11 @@ class TestTheHookIsReachedOnARealRecall:
         """Reached AND asked about the right thing, not merely reached."""
         await _recall(wired)
         assert _Oracle.asked, "the oracle was never asked"
-        keys = {row["key"] for row in _Oracle.asked[0]["candidates"]}
-        assert keys, "the question carried no candidates"
-        assert keys <= {mem_id for mem_id, _text in EPISODES}
+        offered = _Oracle.asked[0]["candidates"]
+        snippets = {row["snippet"] for row in offered}
+        assert snippets, "the question carried no candidates"
+        assert snippets <= {text for _mem_id, text in EPISODES}
+        assert [row["key"] for row in offered] == [f"Memory {i + 1}" for i in range(len(offered))]
 
     @pytest.mark.asyncio
     async def test_the_tool_returns_the_kept_subset(self, wired):

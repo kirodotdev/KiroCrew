@@ -52,10 +52,8 @@ from kiro_crew.apps.bridges import (
     deregister_app_crons_reporting_failures,
     register_app,
     register_app_crons_with_service,
+    retire_app_crons_for_reload,
 )
-from kiro_crew.apps.builtin_unavailable import mark_unavailable as _mark_unavailable
-from kiro_crew.apps.builtin_unavailable import unavailable_builtins as _unavailable_builtins
-from kiro_crew.apps.builtins import BUILTIN_NAMES
 from kiro_crew.apps.dependencies import clean_dependencies
 from kiro_crew.apps.dependencies import resolve_dependencies as _resolve_deps
 from kiro_crew.apps.dependency_ledger import (
@@ -63,6 +61,7 @@ from kiro_crew.apps.dependency_ledger import (
     classify_and_clean_for_uninstall,
     classify_for_uninstall,
     declared_capability_keys,
+    release_dependencies,
 )
 from kiro_crew.apps.dev_mode import dev_mode_granted_root, is_dev_mode_cached
 from kiro_crew.apps.event_bus import build_broadcast_fn
@@ -116,12 +115,9 @@ from kiro_crew.apps.proxy_auth import (
     PRINCIPAL_APP_TOKEN,
     PRINCIPAL_NONE,
     PRINCIPAL_OWNER_SESSION,
-    PROXY_NONCE_HEADER,
     PROXY_PRINCIPAL_HEADER,
-    PROXY_V2_HEADER,
-    new_proxy_nonce,
     sign_proxy_principal_claim,
-    sign_proxy_request_v2,
+    signed_proxy_headers,
 )
 from kiro_crew.apps.registry import (
     _ART_IMAGE_EXTENSIONS,
@@ -170,6 +166,7 @@ from kiro_crew.apps.registry_pipeline.subprocess_env import _proxy_env_has_crede
 from kiro_crew.apps.routes_art import handle_app_art_file, handle_blob_proxy
 from kiro_crew.apps.routes_bot_grants import handle_bot_grants
 from kiro_crew.apps.routes_enable import handle_disable_app, handle_enable_app, handle_open_app
+from kiro_crew.apps.routes_import_plugin import handle_import_plugin
 from kiro_crew.apps.routes_install import (
     apply_app_update,
     handle_install_app,
@@ -281,6 +278,8 @@ def register_app_routes(app: web.Application) -> None:
     app.router.add_post("/api/apps/registry/install", handle_registry_install)
     app.router.add_post("/api/apps/registry/install-stream", handle_registry_install_stream)
     app.router.add_post("/api/apps/install", handle_install_app)
+    # A Claude Code or Codex plugin folder from the chat's folder, installed turned off.
+    app.router.add_post("/api/apps/import-plugin", handle_import_plugin)
     # Kiro Space install: prepare, then confirm. Registered before the
     # `/api/apps/{name}` catch-all; `market` is a reserved first segment.
     register_market_install_routes(app)
@@ -302,6 +301,10 @@ def register_app_routes(app: web.Application) -> None:
     app.router.add_put("/api/apps/{name}/bot-grants", handle_bot_grants)
     # An app's calls to its approved Kiro operations (`permissions.kiroOperations`).
     register_kiro_call_routes(app)
+    # An app's calls to its approved Connection tools (`permissions.connectionCalls`).
+    from kiro_crew.apps.connection_call_routes import register_connection_call_routes
+
+    register_connection_call_routes(app)
     # An app's delete of an artifact its own token created.
     from kiro_crew.apps.own_artifacts_routes import register_own_artifact_routes
 
@@ -344,6 +347,7 @@ def register_app_routes(app: web.Application) -> None:
 #   ``routes_bot_grants`` -- The Bots the owner ticked for an app (``permissions.bots``).
 #   ``routes_kiro`` -- An app's calls to its approved Kiro operations (``permissions.kiroOperations``).
 #   ``routes_install`` -- Installing from a local path, updating, and registering an external app.
+#   ``routes_import_plugin`` -- A plugin folder from the chat's folder, converted and installed off.
 #   ``routes_market_install`` -- Installing an app from Kiro Space: prepare, then confirm.
 #   ``routes_market_registry`` -- Kiro Space stores as sources: add, sign in, list, one listing.
 #   ``routes_uninstall`` -- The uninstall, its preview and cron retry, and migrated-app cleanup.
@@ -359,6 +363,7 @@ _OWNERS = (
     "kiro_crew.apps.routes_bot_grants",
     "kiro_crew.apps.routes_kiro",
     "kiro_crew.apps.routes_install",
+    "kiro_crew.apps.routes_import_plugin",
     "kiro_crew.apps.routes_market_install",
     "kiro_crew.apps.routes_market_registry",
     "kiro_crew.apps.routes_uninstall",
@@ -375,12 +380,16 @@ _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
 
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
-    from kiro_crew.apps import permissions_waiting_note  # noqa: F401
+    from kiro_crew.apps import boot_start, permissions_waiting_note  # noqa: F401
+    from kiro_crew.apps.app_call_callers import app_call_caller, is_host_owner  # noqa: F401
     from kiro_crew.apps.bot_grant_store import MAX_BOT_GRANTS  # noqa: F401
     from kiro_crew.apps.bot_grants import app_granted_bots, set_app_granted_bots  # noqa: F401
     from kiro_crew.apps.bridges import (  # noqa: F401
         _prune_stale_app_resources,
         _registration_source,
+    )
+    from kiro_crew.apps.host_exec_grants import (  # noqa: F401
+        host_exec_granted,
     )
     from kiro_crew.apps.kiro_calls import (  # noqa: F401
         MAX_REQUEST_BYTES,
@@ -443,6 +452,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _OPEN_COMMAND_DESKTOP_ENV_KEYS,
         MAX_AGENT_TOOLS_REVOKE,
         _announce_app_state,
+        _announce_app_state_to,
         _app_state_last_seq,
         _end_turned_off_app_views,
         _next_app_state_seq,
@@ -450,6 +460,14 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _revoke_agent_tools,
         _stop_crew_api_turns,
         _sync_builtin_config,
+    )
+    from kiro_crew.apps.routes_import_plugin import (  # noqa: F401
+        _IMPORT_DIGEST_RE,
+        _IMPORT_PATH_MAX,
+        _close_unclaimed_stage,
+        _import_fields,
+        _import_refusal,
+        _stage_off_loop,
     )
     from kiro_crew.apps.routes_install import (  # noqa: F401
         _locked_preflight,
@@ -478,6 +496,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _check_min_version,
         _client_install_manifest,
         _deregister_app_off_loop,
+        _deregister_app_that_may_not_run,
         _get_app_or_refuse,
         _note_on_enable_failed_after_update,
         _note_on_enable_failed_after_update_to,
@@ -572,6 +591,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _is_event_stream,
         _is_memory_provider_route,
         _proxy_principal,
+        _proxy_refusal,
         _resolve_app_backend_url,
         invalidate_app_secret_cache,
     )
@@ -616,6 +636,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _CRON_CLEANUP_BACKOFF_SECS,
         _deregister_crons_with_retry,
         _InProcessRequest,
+        _leave_attached_hosts,
         _run_uninstall,
         _run_uninstall_fenced,
         uninstall_app_in_process,

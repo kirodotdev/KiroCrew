@@ -34,6 +34,7 @@ from kiro_crew.history_consolidation import (
     _SEMANTIC_OMISSION_NOTICE,
     _SEMANTIC_OMISSION_NOTICE_UNSCORED,
     _bounded_semantic_table,
+    _select_semantic_rows,
 )
 from kiro_crew.history_consolidation_selection import _recency
 from kiro_crew.vector_memory_constants import (
@@ -119,14 +120,31 @@ def _split(text: str) -> tuple[str, str | None]:
     return text, None
 
 
-def _scores_read(table: _Table, scores: object) -> dict[str, float]:
-    """Each key's score as the packer reads *scores*: all zero unless each is finite."""
-    if (
+def _readable(score: object) -> bool:
+    """Whether the packer reads *score* as a number: an int or a float, never a bool,
+    finite once it is a float (an int too large for one is no number either)."""
+    if isinstance(score, bool) or not isinstance(score, (int, float)):
+        return False
+    try:
+        return math.isfinite(float(score))
+    except OverflowError:
+        return False
+
+
+def _scores_valid(table: _Table, scores: object) -> bool:
+    """Whether the packer reads *scores* at all: a list of one readable score per row."""
+    return (
         isinstance(scores, list)
         and len(scores) == len(table.keys)
-        and all(isinstance(score, float) and math.isfinite(score) for score in scores)
-    ):
-        return dict(zip(table.keys, scores))
+        and all(_readable(score) for score in scores)
+    )
+
+
+def _scores_read(table: _Table, scores: object) -> dict[str, float]:
+    """Each key's score as the packer reads *scores*: all zero unless each is readable."""
+    if _scores_valid(table, scores):
+        assert isinstance(scores, list)
+        return {key: float(score) for key, score in zip(table.keys, scores)}
     return dict.fromkeys(table.keys, 0.0)
 
 
@@ -202,6 +220,50 @@ def _assert_invariants(
     assert [key for key in table.keys if key not in shown and cost[key] <= left] == []
 
 
+def _assert_selection(table: _Table, cap: int, after: object, scores: object) -> None:
+    """The counts beside a block describe that block, in whichever branch built it."""
+    block, selection = _select_semantic_rows(
+        table.rows, table.entries, cap, scores=scores, rotation_after=after
+    )
+    whole = table.whole()
+    if len(whole) <= cap:
+        assert selection is None
+        return
+    assert selection is not None
+    total = len(table.keys)
+    valid = _scores_valid(table, scores)
+    assert (selection.table_rows, selection.table_chars, selection.cap) == (
+        total,
+        len(whole) - 2,
+        cap,
+    )
+    assert (selection.scored, selection.resumed) == (valid, isinstance(after, str))
+    assert selection.ranked == any(score > 0 for score in _scores_read(table, scores).values())
+    # Each shown row is counted once, in the pool that took it.
+    assert sum(selection.pool_rows) == selection.shown_rows == len(block.visible_keys)
+    assert sum(selection.pool_chars) == selection.shown_chars
+    assert selection.ranked or selection.pool_rows[3] == selection.pool_chars[3] == 0
+    body, notice = _split(block.text)
+    if notice is None:
+        # The cap has no room for the notice: no row, no notice, no slice.
+        assert selection.shown_rows == selection.shown_chars == 0
+        assert (selection.rotation_start, selection.rotation_wrapped) == (0, False)
+        return
+    assert selection.shown_chars == len(body) - 2
+    scored_line = _SEMANTIC_OMISSION_NOTICE.format(count=block.omitted, total=total, limit=cap)
+    assert selection.ranked == (notice == scored_line)
+    # The rotation counts the run it walked, placed by ordinals in the key order.
+    cycle = _cycle(table.keys, after)
+    run = cycle[: cycle.index(block.rotation_last) + 1]
+    rotated = [key for key in run if key in block.visible_keys]
+    assert selection.pool_rows[0] == len(rotated)
+    assert selection.pool_chars[0] == sum(table.cost[key] for key in rotated)
+    start = table.keys.index(cycle[0])
+    assert selection.rotation_start == start
+    past_the_end = isinstance(after, str) and all(key <= after for key in table.keys)
+    assert selection.rotation_wrapped == (past_the_end or start + len(run) > total)
+
+
 # ── one property over every shape ─────────────────────────────────────────────────────
 
 #: Characters JSON escapes (quotes, backslashes, controls), non-ASCII the default
@@ -262,11 +324,23 @@ def test_every_block_shows_what_it_reports_inside_the_cap_and_rotates_without_sk
             st.integers(min_value=edge - 3, max_value=edge + 3),
         )
     )
+    # Floats, then the shapes the packer must read or refuse beside them: ints, bools,
+    # an int too large for a float, and a list one row short or long.
     scores = data.draw(
         st.one_of(
             st.none(),
             st.lists(st.floats(0, 1), min_size=total, max_size=total),
             st.lists(st.sampled_from([0.0, 0.5, math.nan]), min_size=total, max_size=total),
+            st.lists(
+                st.one_of(st.integers(-1, 2), st.floats(0, 1)), min_size=total, max_size=total
+            ),
+            st.lists(st.one_of(st.floats(0, 1), st.booleans()), min_size=total, max_size=total),
+            st.lists(st.floats(0, 1), min_size=total, max_size=total).map(
+                lambda read: [10**400, *read[1:]]
+            ),
+            st.sampled_from([total - 1, total + 1]).flatmap(
+                lambda size: st.lists(st.floats(0, 1), min_size=size, max_size=size)
+            ),
         )
     )
     after = data.draw(
@@ -280,6 +354,7 @@ def test_every_block_shows_what_it_reports_inside_the_cap_and_rotates_without_sk
     result = table.render(cap, scores=scores, rotation_after=after)
 
     _assert_invariants(table, cap, after, result, scores=scores)
+    _assert_selection(table, cap, after, scores)
 
 
 def test_the_rendered_length_is_the_sum_of_the_row_costs(seeded_rng) -> None:

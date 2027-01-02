@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from aiohttp import web
+from real_data_home import refuse_real_home
 
 from kiro_crew.config.loader import config_path
 
@@ -42,6 +43,7 @@ def _req(
     req.match_info = match_info or {}
     # An empty body, as a request that sends none has.
     req.content_length = 0
+    req.body_exists = False
     req.content = SimpleNamespace(read=AsyncMock(return_value=b""))
     claims: dict = {"user": user, "app": app_token}
     # The auth predicates read a claim three ways -- ``.get``, ``in`` and ``[]`` --
@@ -79,7 +81,9 @@ def fake_sel_fixture(monkeypatch) -> MagicMock:
 @pytest.fixture(name="seeded_config")
 def seeded_config_fixture() -> Path:
     """Write a minimal config into the isolated home and return its path."""
+    refuse_real_home()
     path = config_path()
+    refuse_real_home(path)  # what is written, when a test patched the resolver
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         json.dumps({"agent": {"approval_mode": "auto"}}) + "\n",

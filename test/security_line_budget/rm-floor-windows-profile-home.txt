@@ -1,0 +1,2 @@
++31
+The rm floor reads the Windows profile variables as home: the PowerShell reading counts $env:USERPROFILE, $env:HOME and $env:HOMEDRIVE$env:HOMEPATH (each also braced, any case) and the cmd reading counts %USERPROFILE% and %HOMEDRIVE%%HOMEPATH%, through a per-shell home-word set passed to the shared target check, and one more Windows backslash view reads a backslash right after one of them as a separator, beside the view that already does so after a drive letter, ~ and $HOME, so that view's targets stand, also when the added view cannot read a text.

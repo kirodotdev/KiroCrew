@@ -110,7 +110,7 @@ def test_a_conductor_messaging_its_archived_worker_revives_it_first(monkeypatch)
     got = asyncio.run(
         session_revive.revive_own_archived_worker(object(), "dashboard:member-pixel", "chat-9")
     )
-    assert calls == ["chat-9"] and got == "chat-9"
+    assert calls == ["chat-9"] and got == ("chat-9", True)
 
 
 def test_a_refused_revive_and_any_other_caller_keep_target_not_found(monkeypatch):
@@ -119,12 +119,14 @@ def test_a_refused_revive_and_any_other_caller_keep_target_not_found(monkeypatch
     calls = _send_env(
         monkeypatch, CONDUCTOR, revive_error=SessionControlError("no", code="not_creator")
     )
-    assert asyncio.run(session_revive.revive_own_archived_worker(object(), "k", "t")) == "t"
+    got = asyncio.run(session_revive.revive_own_archived_worker(object(), "k", "t"))
+    assert got == ("t", False)
     assert calls == ["t"]
 
     plain = SimpleNamespace(selection_kind="member", template_id="kirocrew")
     calls = _send_env(monkeypatch, plain, revive_result={"target": "x"})
-    assert asyncio.run(session_revive.revive_own_archived_worker(object(), "k", "t")) == "t"
+    got = asyncio.run(session_revive.revive_own_archived_worker(object(), "k", "t"))
+    assert got == ("t", False)
     assert calls == []
 
 

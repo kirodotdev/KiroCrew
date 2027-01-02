@@ -930,17 +930,18 @@ clean second worktree at the same sha before it was touched, each with a differe
 mechanism, and one of them a production defect wearing a test's clothes.
 
 - **A caller-side write budget is a wall clock the test did not know it was on.**
-  `test_decisions_tool_risk_end_to_end.py` drives the real `tool.risk` point and asserts
-  the badge on the tool card. The point drops the badge ON PURPOSE when the outcome row's
-  `to_thread` append does not return inside `LOG_BUDGET_SECS` (50 ms) -- a badge whose
-  durable row was refused would carry a `turn_id` no verdict could be filed against. On
-  this host a cold thread pool plus a first file open crosses 50 ms often: alone at `-n0`
-  the file was red in three runs of four, and the point's own debug line named it (`outcome
-  row outlived its write budget`); with the budget lifted, 5 of 5 green. The fix landed
-  concurrently in [#12753](https://github.com/kirodotdev/KiroCrew/pull/12753), which lifts
-  all three budgets on that path in the file's autouse fixture and pins the budget's own
-  branch with the value set to 0 -- this pass only confirms it from a second host, and
-  carries no change to that file.
+  The end-to-end test of a decision point that drew a note on a tool card (a point
+  that has since been removed) asserted that note, and the point dropped it ON PURPOSE
+  when its outcome row's `to_thread` append did not return inside its 50 ms write
+  budget -- a note whose durable row was refused would carry a `turn_id` no verdict
+  could be filed against. On this host a cold thread pool plus a first file open
+  crosses 50 ms often: alone at `-n0` the file was red in three runs of four, and the
+  point's own debug line named it; with the budget lifted, 5 of 5 green. The fix
+  landed concurrently in [#12753](https://github.com/kirodotdev/KiroCrew/pull/12753),
+  which lifted every budget on that path in the file's autouse fixture and pinned the
+  budget's own branch with the value set to 0 -- the shape
+  `test_decisions_end_to_end.py`'s `_generous_append_deadline` fixture keeps for
+  `gate._LOG_BUDGET_SECS`. This pass only confirmed it from a second host.
 - **A returned exception is a reference cycle through whatever its frames were holding.**
   `test_eventlog_hooks.py` pins that this process retains no crew-log write lease after
   `ensure`/`append`/`read`; in rounds 1, 3 and 4 it read a lease belonging to

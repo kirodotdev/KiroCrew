@@ -8,10 +8,10 @@
  *   - uses:      nothing chosen here, a model applies -> "Uses X.";
  *   - automatic: nothing chosen anywhere -> "Picked automatically." plus the
  *                effort line "Pick a model to set a reasoning effort.";
- *   - instead:   the chosen model resolves to another one -> "<harness> doesn't
- *                offer X, so this mate runs on Y.";
+ *   - instead:   the chosen model resolves to another one -> "<harness> does
+ *                not offer X. This bot runs on Y.";
  *   - foreign-automatic: the chosen model resolves to nothing -> "<harness>
- *                doesn't offer X, so a model is picked automatically.";
+ *                does not offer X. A model is picked automatically.";
  * then the Danger Zone section's delete warning.
  *
  * Runs the REAL built SPA (website/dist) behind `serveDist` with every /api/**

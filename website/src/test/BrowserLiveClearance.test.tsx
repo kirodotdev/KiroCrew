@@ -140,6 +140,10 @@ describe('the grown card keeps its header clear of the top overlay', () => {
     // The banner covers 150 px of the top (plus the gap): the frame gives that up,
     // so with the transcript held at its bottom the card's header sits below it.
     await waitFor(() => expect(box.style.maxHeight).toBe(`${800 - (150 + CLEARANCE_GAP_PX) - 16}px`))
+    // A host that keeps more room than that with its scroller's top padding wins.
+    scroller.style.paddingTop = '200px'
+    scroller.dispatchEvent(new Event('scroll'))
+    await waitFor(() => expect(box.style.maxHeight).toBe(`${800 - 200 - 16}px`))
     banner.remove()
     scroller.remove()
   })
@@ -156,6 +160,27 @@ describe('the grown card keeps its header clear of the top overlay', () => {
     expect(css).toMatch(/html\[data-browser-live-takeover\] \[data-pinned-prompt-band\] \{\s*visibility: hidden !important;/)
     act(() => browserLiveStore.applyEvent(ev({ state: 'live' })))
     expect(pinnedPromptAside()).toBe(false)
+  })
+
+  it('a card in a split view is measured against its own pane\'s overlay, never another pane\'s', () => {
+    const pane = (promptBottom: number) => {
+      const root = document.createElement('div')
+      root.setAttribute('data-chat-pane', '')
+      const prompt = document.createElement('div')
+      prompt.setAttribute('data-testid', 'pinned-prompt')
+      const card = document.createElement('div')
+      root.append(prompt, card)
+      document.body.appendChild(root)
+      vi.spyOn(prompt, 'getBoundingClientRect').mockReturnValue(rect(promptBottom - 40, promptBottom))
+      vi.spyOn(card, 'getBoundingClientRect').mockReturnValue(rect(promptBottom - 10, promptBottom + 300))
+      return { root, card }
+    }
+    const upper = pane(60)
+    const lower = pane(460)
+    expect(overlayOverlap(upper.card)).toBe(10 + CLEARANCE_GAP_PX)
+    expect(overlayOverlap(lower.card)).toBe(10 + CLEARANCE_GAP_PX)
+    upper.root.remove()
+    lower.root.remove()
   })
 
   it('a banner set aside (visibility hidden) covers nothing', () => {

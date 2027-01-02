@@ -52,8 +52,9 @@ export function useFilteredDropdown<T extends { name: string; display_name?: str
     }
   }, [open])
 
-  const filtered = filter
-    ? items.filter(item => [item.name, item.display_name ?? '', item.displayName ?? '', label?.(item) ?? ''].some(text => text.toLowerCase().includes(filter.toLowerCase())))
+  const q = filter.trim().toLowerCase()
+  const filtered = q
+    ? items.filter(item => [item.name, item.display_name ?? '', item.displayName ?? '', label?.(item) ?? ''].some(text => text.toLowerCase().includes(q)))
     : items
 
   return { open, setOpen, filter, setFilter, dropdownRef, inputRef, filtered }

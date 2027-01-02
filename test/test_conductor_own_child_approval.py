@@ -11,6 +11,7 @@ session whose GATEWAY-VOUCHED creator is the caller.
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -21,13 +22,14 @@ from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig
 from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG
 from kiro_crew.dashboard import chat_runner  # noqa: F401  (composes tool_approval's names)
 from kiro_crew.dashboard.chat_turn import tool_approval
-from kiro_crew.dashboard.chat_turn.tool_approval import (
-    _conductor_own_child_call,
-    _conductor_own_child_verbs_enabled,
-)
+from kiro_crew.dashboard.chat_turn.own_child_lineage import _conductor_own_child_verbs_enabled
 from kiro_crew.hook_runtime.hook_types import HooksConfig
 
-_RULE_NS = _conductor_own_child_call.__globals__
+_RULE_NS = tool_approval._conductor_own_child_call.__globals__
+
+
+def _conductor_own_child_call(*args) -> bool:
+    return asyncio.run(tool_approval._conductor_own_child_call(*args))
 
 
 #: The live provider of each running session, by session key: what its handle took
@@ -342,15 +344,48 @@ def test_an_unreadable_confirm_list_or_no_hooks_config_asks() -> None:
 def test_a_settled_tree_edge_decides_not_the_stamp(monkeypatch) -> None:
     state = _state()
     monkeypatch.setattr(crew_mode, "lineage_is_settled", lambda: True)
-    monkeypatch.setattr(
-        crew_mode, "persisted_tree_slots", lambda: frozenset({"restored", "w-cond"})
-    )
-    monkeypatch.setattr(crew_mode, "persisted_parents", lambda: {"restored": "cond"})
+    monkeypatch.setattr(crew_mode, "persisted_parent", {"restored": "cond", "w-cond": ""}.get)
     cond = state._slots["cond"]
     # After a restart the crew log's settled edge vouches for the child.
     assert _conductor_own_child_call(state, cond, _event(target="restored")) is True
     # A released child (in the tree, no parent) is no one's, whatever its stamp says.
     assert _conductor_own_child_call(state, cond, _event(target="w-cond")) is False
+
+
+def test_the_tree_is_asked_for_the_target_alone(monkeypatch) -> None:
+    """The tree keeps every session there was, so a check of one never walks it."""
+    from kiro_crew.crew_log import emit, session_tree_projection
+    from kiro_crew.crew_log.session_tree import TreeNode
+
+    class _Nodes(dict):
+        def _walked(self, *_args: object) -> None:
+            raise AssertionError("every session was read")
+
+        __iter__ = keys = values = items = _walked
+
+    def node(slot: str, parent: str | None, cycle: bool = False) -> TreeNode:
+        return TreeNode(slot=slot, parent_slot=parent, cycle=cycle)
+
+    nodes = _Nodes(
+        {
+            "restored": node("restored", "cond"),
+            "w-cond": node("w-cond", None),
+            "w-lead": node("w-lead", "cond", cycle=True),
+        }
+    )
+    tree = SimpleNamespace(seeded_for_current_store=True, seed_retry_due=False, nodes=lambda: nodes)
+    monkeypatch.setattr(emit, "enabled", lambda: True)
+    monkeypatch.setattr(crew_mode, "lineage_is_settled", lambda: True)
+    monkeypatch.setattr(session_tree_projection, "projection", lambda: tree)
+    state = _state()
+    asked = {
+        child: _conductor_own_child_call(state, state._slots["cond"], _event(target=child))
+        for child in ("restored", "w-cond", "w-lead")
+    }
+    assert asked == {"restored": True, "w-cond": False, "w-lead": False}
+    assert crew_mode.persisted_parent("never-seen") is None
+    tree.seeded_for_current_store = False
+    assert crew_mode.persisted_parent("restored") is None
 
 
 def test_the_switch_off_asks_for_every_case(_floor_monkeypatch) -> None:

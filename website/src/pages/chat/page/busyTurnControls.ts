@@ -13,7 +13,7 @@ import { useQueuedMessageActions } from '../../../hooks/useQueuedMessageActions'
 import { useSteerRetract } from '../../../hooks/useSteerRetract'
 import { drainPendingChunks } from '../../../lib/pendingChunkDrain'
 import { store, type AppDispatch } from '../../../store'
-import { appendMessage, appendSlotMessage, capturePendingAskId, requestStop, selectComposerBusy, selectSendConfirmed, type pendingQuestionFor } from '../../../store/chatSlice'
+import { appendMessage, appendSlotMessage, capturePendingAskId, requestStop, selectComposerBusy, selectNewChatOpening, selectSendConfirmed, type pendingQuestionFor } from '../../../store/chatSlice'
 import type { ChatMessage, ChatSlot } from '../../../types'
 import { mergeIntoDraft, mergeRecoveredDraft, setDraft, takeDraftApplied } from '../../../utils/chatDrafts'
 import { forgetSendRecovery, markSendRecoveryResent } from '../../../utils/sendRecoveryStore'
@@ -24,9 +24,11 @@ import { handleStopPress, isEscalationState } from '../../../utils/stopDebounce'
 import { stopRefusalCopy } from '../../../chat-core/stop/useStopPress'
 import { i18nT } from '../../../i18n/t'
 import { answerRejectedMessage } from '../../../utils/questionAnswers'
-import { interceptSlashCommand, isInterceptedSlashCommand } from '../ChatInput'
+import { interceptSlashCommand, isInterceptedSlashCommand, type SlashStage } from '../ChatInput'
+import { isKasWorkflowCommand } from '../../../components/chat-input/kasSlashCommands'
 import { baseRevisionFor } from '../../../api/sendRace'
 import { noteComposerSent } from '../shared-crew/typingSignal'
+import { parkRefusal, slashRefusal } from '../refusedPressTitles'
 import type { SteerVars } from './turnActions'
 import type { ComposerDraftStores } from './composerDrafts'
 import type { ComposerStaging } from './composerStaging'
@@ -69,8 +71,10 @@ interface BusyTurnControlsOptions {
   softStopAtMapRef: MutableRefObject<Map<string, number>>
   dispatch: AppDispatch
   /** Reports a refused slash command on the composer's notice, while its
-   *  origin chat is still on screen (the restored text is then right below). */
-  onSlashRefused?: (res: { stage?: 'open' | 'turn' | 'agent' | 'fork'; error?: string }) => void
+   *  origin chat is still on screen (the restored text is then right below).
+   *  `null` takes the notice down: a /workflow-* command went through, so no
+   *  earlier refusal stands over it. */
+  onSlashRefused?: (res: { stage?: SlashStage; error?: string } | null) => void
   /** Reports a Stop the server refused (a cron run this caller may not cancel)
    *  or could not reach, on the page's action-error notice. */
   showActionError?: (message: string, title?: string) => void
@@ -168,8 +172,17 @@ export function useBusyTurnControls({
     // A follow-up chip's own text, steered as-is: like an option send, it
     // leaves the composer draft, attachments and staged quote alone.
     const optionText = opts?.text
+    // As in send(): while a new chat is being made, the typed text is on its way there.
+    if (!optionText && selectNewChatOpening(store.getState())) {
+      composerRef.current?.voice()?.disarmForSend()
+      return false
+    }
     // Text an external link put in the composer goes out only through the review dialog.
-    if (!optionText && !passExternalPrefillReview([activeSlot], () => steer(opts), inputRef.current)) return false
+    if (!optionText && !passExternalPrefillReview([activeSlot], () => steer(opts), inputRef.current)) {
+      // As in send(): dictation stops, so the held text stays the text the dialog shows.
+      composerRef.current?.voice()?.disarmForSend()
+      return false
+    }
     // Nothing to inject into: the composer is busy purely because background
     // sub-agents are still running for this slot (spawn_run is fire-and-forget,
     // so the parent turn already ended). The intent is the same — act on this
@@ -234,9 +247,13 @@ export function useBusyTurnControls({
       // recovered question (same contract as the hand-off paths).
       const originSlot = activeSlotRef.current
       void interceptSlashCommand(cmdTxt, originSlot, dispatch, { sendToFork: (key, prompt) => { if (!connected || !composerMountedRef.current) return false; void send(prompt, key); return true }, forkUnavailable }).then(res => {
-        if (!res.intercepted || !res.failed || !originSlot) return
+        if (!res.intercepted || !originSlot) return
+        if (!res.failed) {
+          if (isKasWorkflowCommand(cmdTxt) && originSlot === activeSlotRef.current) onSlashRefused?.(null)
+          return
+        }
         // A page left meanwhile has no composer and a stale draft map.
-        if (!composerMountedRef.current) { restoreToComposer(originSlot, cmdTxt); return }
+        if (!composerMountedRef.current) { restoreToComposer(originSlot, cmdTxt); if (!res.unconfirmed) parkRefusal(originSlot, slashRefusal(res)); return }
         const onScreen = originSlot === activeSlotRef.current && composerSlotRef.current === originSlot
         if (onScreen) {
           setInput(mergeIntoDraft(inputRef.current, cmdTxt))
@@ -254,6 +271,7 @@ export function useBusyTurnControls({
           // the flush preserves it.
           if (composerSlotRef.current === originSlot) inputRef.current = merged
           saveDrafts()
+          if (!res.unconfirmed) parkRefusal(originSlot, slashRefusal(res))
         }
       })
       // The composer's draft is consumed, so its typing lease ends now.

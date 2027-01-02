@@ -46,6 +46,7 @@ from kiro_crew.dashboard.handlers.core_stt_access import (
     deny_non_owner_speech_fields,
 )
 from kiro_crew.dashboard.stt_stream import PROVIDER_LOCAL, streaming_providers
+from kiro_crew.session_start_sizing import quota_capped_cpus
 from kiro_crew.speech_languages import COMMON_LANGUAGE_CODES
 from kiro_crew.stt import decoder as stt_decoder
 from kiro_crew.stt import models as stt_models
@@ -155,17 +156,32 @@ def _language_identifying_providers() -> tuple[str, ...]:
 _STT_LANGUAGE_CODES: tuple[str, ...] = COMMON_LANGUAGE_CODES
 
 
+def _offers_auto(stt_cfg: SttConfig) -> bool:
+    """Whether the picker shows ``auto``: the local provider detects the language, and
+    what an edition's provider makes of an unset one is that provider's to decide.
+    The other built-ins need a locale, so theirs shows the one ``auto`` resolves to."""
+    from kiro_crew import speech_providers
+
+    provider = stt_cfg.provider
+    return provider == PROVIDER_LOCAL or speech_providers.stt_provider(provider) is not None
+
+
+def _stt_language_code(stt_cfg: SttConfig) -> str:
+    """The language the picker shows for *stt_cfg*."""
+    return stt_cfg.language_code if _offers_auto(stt_cfg) else stt_cfg.effective_language_code
+
+
 def _stt_language_codes(stt_cfg: SttConfig) -> list[str]:
-    """The picker's codes for *stt_cfg*: ``auto`` first for the local provider, the
+    """The picker's codes for *stt_cfg*: ``auto`` first where it is offered, the
     common codes, then any stored code they do not already hold.
 
     A stored code outside the common list comes from config.json or an older
     build. Offering it keeps it on screen as a choice, so changing the language and
     changing back cannot lose it.
     """
-    codes = [STT_LANGUAGE_AUTO] if stt_cfg.provider == PROVIDER_LOCAL else []
+    codes = [STT_LANGUAGE_AUTO] if _offers_auto(stt_cfg) else []
     codes += list(_STT_LANGUAGE_CODES)
-    for stored in (stt_cfg.effective_language_code, *stt_cfg.transcribe_languages):
+    for stored in (_stt_language_code(stt_cfg), *stt_cfg.transcribe_languages):
         if stored not in codes:
             codes.append(stored)
     return codes
@@ -193,7 +209,7 @@ def _stt_thread_options(current: int) -> list[int]:
     return [STT_THREADS_AUTO, *sorted(counts)]
 
 
-def _stt_threads_env() -> str | None:
+def _stt_threads_env(auto_cpus: int | None = None) -> str | None:
     """The thread count ``KIROCREW_STT_THREADS`` makes the engine use, or ``None``.
 
     ``None`` both when the variable is unset and when it does not parse: the engine
@@ -204,18 +220,22 @@ def _stt_threads_env() -> str | None:
 
     Resolved through :func:`kiro_crew.stt.limits.resolve_thread_count` and
     :func:`kiro_crew.cpu_affinity.affinity_cpu_count`, both leaf modules that import
-    nothing heavy, rather than :func:`kiro_crew.stt.engine.thread_count`. The engine
-    module imports numpy at module scope, and this runs synchronously on the GET
-    ``/api/config/stt`` path while the response dict is built; importing it here
-    would pay a cold multi-hundred-millisecond import on the event loop the first
-    time any gateway served that page. The resolution is pure arithmetic, so no
-    import of it is needed, and no path through this function can block the loop.
+    nothing heavy, with Auto capped by
+    :func:`kiro_crew.session_start_sizing.quota_capped_cpus` as the engine caps it,
+    rather than :func:`kiro_crew.stt.engine.thread_count`. The engine
+    module imports numpy at module scope; importing it here would pay a cold
+    multi-hundred-millisecond import the first time any gateway served that page.
+    The GET calls this in its probe worker thread with *auto_cpus*, the
+    quota-capped count that worker read.
     """
     raw = os.environ.get(STT_THREADS_ENV, "").strip()
     parsed = parse_stt_threads(raw) if raw else None
     if parsed is None:
         return None
-    return str(resolve_stt_thread_count(parsed, affinity_cpu_count() or 1))
+    cpus = affinity_cpu_count() or 1
+    if parsed <= STT_THREADS_AUTO:
+        cpus = auto_cpus if auto_cpus is not None else quota_capped_cpus(cpus) or 1
+    return str(resolve_stt_thread_count(parsed, cpus))
 
 
 async def api_stt_config(request: web.Request) -> web.Response:
@@ -435,7 +455,9 @@ async def api_stt_config(request: web.Request) -> web.Response:
 
     provider_names = _stt_providers()
 
-    def _prereqs_and_probes() -> tuple[list[str], bool, bool, bool, bool, str, dict[str, dict]]:
+    def _prereqs_and_probes() -> (
+        tuple[list[str], bool, bool, bool, bool, str, dict[str, dict], int, str | None]
+    ):
         cmds = _stt_prereq_commands(provider)
         ensure_ffmpeg_in_path()
         # `_find_ffmpeg`, not a bare `which`: the settings panel must report on the
@@ -451,7 +473,21 @@ async def api_stt_config(request: web.Request) -> web.Response:
         # modal can render the precise per-code reason from this one query.
         detail = availability_detail(cfg.stt)
         builtin_rows = _builtin_stt_rows(provider_names)
-        return cmds, no_ffmpeg, unsupported, bundled, detail.ok, detail.code, builtin_rows
+        # Here, off the loop: the first quota read of a process probes the host.
+        auto_cpus = quota_capped_cpus(affinity_cpu_count()) or 1
+        threads_auto = resolve_stt_thread_count(STT_THREADS_AUTO, auto_cpus)
+        threads_env = _stt_threads_env(auto_cpus)
+        return (
+            cmds,
+            no_ffmpeg,
+            unsupported,
+            bundled,
+            detail.ok,
+            detail.code,
+            builtin_rows,
+            threads_auto,
+            threads_env,
+        )
 
     (
         prereqs,
@@ -461,6 +497,8 @@ async def api_stt_config(request: web.Request) -> web.Response:
         available,
         availability_code,
         builtin_rows,
+        threads_auto,
+        threads_env,
     ) = await asyncio.to_thread(_prereqs_and_probes)
     provider_rows = await _stt_provider_rows(provider_names, builtin_rows, cfg.stt)
     return web.json_response(
@@ -500,7 +538,7 @@ async def api_stt_config(request: web.Request) -> web.Response:
             # constants the PUT and the loader validate against.
             "transcribe_languages_min": TRANSCRIBE_LANGUAGES_MIN,
             "transcribe_languages_max": TRANSCRIBE_LANGUAGES_MAX,
-            "language_code": cfg.stt.effective_language_code,
+            "language_code": _stt_language_code(cfg.stt),
             "silence_ms": cfg.stt.silence_ms,
             "partial_interval_ms": cfg.stt.partial_interval_ms,
             "idle_evict_secs": cfg.stt.idle_evict_secs,
@@ -515,10 +553,11 @@ async def api_stt_config(request: web.Request) -> web.Response:
             # `threads`. The panel uses it to say why a change there has no effect.
             "thread_options": _stt_thread_options(cfg.stt.threads),
             # The count Auto resolves to on this host, so the picker can label
-            # Auto with the number it stands for. Pure arithmetic over the
-            # affinity count, like `_stt_threads_env`, so it never imports the engine.
-            "threads_auto": resolve_stt_thread_count(STT_THREADS_AUTO, affinity_cpu_count() or 1),
-            "threads_env": _stt_threads_env(),
+            # Auto with the number it stands for: the affinity count capped by a
+            # cgroup cpu.max quota, as the engine's Auto is, read in the probe
+            # worker above and, like `_stt_threads_env`, without the engine.
+            "threads_auto": threads_auto,
+            "threads_env": threads_env,
             # The PUT allowlist, so a picker built from it cannot offer a value
             # this endpoint would reject. Which of them are already on disk is
             # runtime state and belongs to GET /api/stt/status, which is also what

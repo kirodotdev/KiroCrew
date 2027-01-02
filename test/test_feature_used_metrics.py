@@ -19,6 +19,8 @@ e. the build's Kiro destination receives the points the machine recorded,
 f. 1,000 calls for one feature in one day queue one operation.
 """
 
+# guard-tier: not a member -- it never read the test tree: its one directory listing was a tmp home's metrics folder, now metric_shard_helpers.shard_paths, and its __file__ names a src module
+
 from __future__ import annotations
 
 import contextvars
@@ -34,6 +36,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from metric_shard_helpers import shard_lines, shard_paths
 
 from kiro_crew import beacon, feature_days, milestones, skills_body_reads, webhooks
 from kiro_crew.metrics import feature_usage as fu
@@ -789,8 +792,8 @@ def _a_working_day() -> None:
 def _recorded(home: Path) -> "list[dict]":
     """Every feature-day point the local JSONL shards recorded."""
     found: "list[dict]" = []
-    for shard in sorted((home / "metrics").glob("metrics-*.jsonl")):
-        for line in shard.read_text(encoding="utf-8").splitlines():
+    for shard in shard_paths(home / "metrics"):
+        for line in shard_lines(shard):
             if not line.strip():
                 continue
             for rm in json.loads(line).get("resource_metrics") or []:

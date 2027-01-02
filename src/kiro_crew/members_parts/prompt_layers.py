@@ -1,8 +1,9 @@
 """The file layers of a member's system prompt: its rules, its Soul and its briefing.
 
-The user-owned permanent rules under ``member-records/`` (path, read, the human write path) and
-the member-owned briefing in its own directory (path, the race-free bounded read, the
-injection cap with its visible marker).
+The user-owned permanent rules under ``member-records/`` (path, read, the human write path), the
+owner-written Soul beside them (path, the total read, the human write path) and the
+member-owned briefing in its own directory (path, the race-free bounded read, the injection
+cap with its visible marker).
 
 :mod:`kiro_crew.members` stays the import path and the patch surface; see
 :mod:`kiro_crew.members_parts`.
@@ -46,7 +47,7 @@ def member_rules_path(slug: str) -> Path:
     member, symlink containment re-checked behind ``validate_slug``. JSON
     rather than bare text because the payload records the EXACT member name
     (slugification is lossy, and a safety-rules file shared between two
-    colliding crew names must be attributable — the same reason ``dm.json``
+    colliding crew names must be attributable — the same reason the DM binding
     records the name). Does NOT create the directory;
     :func:`write_member_rules` does on demand.
     """
@@ -265,9 +266,22 @@ def read_member_soul(slug: str, member: str) -> tuple[str, bool]:
     Total, unlike the rules read: a Soul is not a safety boundary, so a file that
     cannot be read or parsed is logged and reads as none, and the Bot keeps the
     project ``SOUL.md`` and the global reply style it had before. Blocking file IO.
+
+    Inside a :func:`kiro_crew.build_reuse.one_build` block that keeps
+    :data:`kiro_crew.build_reuse.MEMBER_SOUL` (a Bot turn's essentials build), the
+    record's bytes are read once while the file is the one read before.
     """
+    # Local import: a module-level name would be served by this module's facade.
+    from kiro_crew.build_reuse import MEMBER_SOUL, reuse_file
+
     try:
-        raw = read_bytes_with_retry(member_soul_path(slug), max_bytes=64 * 1024)
+        path = member_soul_path(slug)
+        raw = reuse_file(
+            MEMBER_SOUL,
+            path,
+            lambda: read_bytes_with_retry(path, max_bytes=64 * 1024),
+            weight=len,
+        )
     except FileNotFoundError:
         return "", False
     except (OSError, MemberSlugError):

@@ -90,10 +90,10 @@ export function haikuSupportsEffort(model: string): boolean {
 /**
  * Per-model effort capability — mirrors the backend `model_supports_effort`
  * (kiro_crew/effort.py): effort is available on Fable/Opus/Sonnet, Haiku 5.5
- * and later, Ergo, and GPT-5.x models; older Haiku, auto/empty and the other
- * third-party models (deepseek, minimax, glm, qwen) cannot use it. Gates the
- * dropdown so a non-capable model never shows a control that would silently
- * no-op on the backend.
+ * and later, and GPT-5.x models; older Haiku, Amazon Ergo (one fixed effort),
+ * auto/empty and the other third-party models (deepseek, minimax, glm, qwen)
+ * cannot use it. Gates the dropdown so a non-capable model never shows a
+ * control that would silently no-op on the backend.
  *
  * Keep this in sync with the backend allowlist — it is a conservative list of
  * known-capable families, not a "non-Claude means unsupported" denylist.
@@ -103,7 +103,7 @@ export function modelSupportsEffort(model: string | undefined): boolean {
   const m = model.toLowerCase()
   if (m === 'auto') return false
   if (m.includes('haiku')) return haikuSupportsEffort(m)
-  return m.includes('opus') || m.includes('sonnet') || m.includes('fable') || m.includes('gpt') || m.includes('ergo')
+  return m.includes('opus') || m.includes('sonnet') || m.includes('fable') || m.includes('gpt')
 }
 
 /**

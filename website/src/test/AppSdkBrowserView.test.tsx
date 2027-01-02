@@ -803,3 +803,22 @@ describe('coordsFor', () => {
     expect(coordsFor({ width: 10, height: 10, frame: null }).toView(1, 1)).toBeNull()
   })
 })
+
+describe('BrowserView on a read-only app\'s slot', () => {
+  it('offers no Take over, no frame click and no Show the live page, whatever the page asked for', async () => {
+    const reopen = vi.fn(async () => ({ ok: true }))
+    browserLiveStore.__setWritesForTests({ reopen })
+    act(() => { browserLiveStore.applyEvent(ev(OWN, { read_only: true })); browserLiveStore.applyFrame(frame(OWN)) })
+    mount(OWN, <BrowserView slot={OWN} aria-label="The page" interactive stayLive />)
+    expect(view().dataset.state).toBe('live')
+    expect(screen.queryByTestId('app-browser-view-take-over')).toBeNull()
+    await act(async () => { fireEvent.click(screen.getByLabelText('The page', { selector: 'canvas' })) })
+    expect(writes.claim).not.toHaveBeenCalled()
+    // A finished turn with its tab open is not streamed again, by button or by stayLive.
+    act(() => { browserLiveStore.applyEvent(ev(OWN, { state: 'done', tab: 'open', read_only: true })) })
+    expect(screen.queryByTestId('app-browser-view-show-live')).toBeNull()
+    expect(view().dataset.state).toBe('done')
+    expect(view().textContent).toContain(i18nT('appSdk.browserView.turn_over_read_only'))
+    expect(reopen).not.toHaveBeenCalled()
+  })
+})

@@ -40,6 +40,7 @@ from kiro_crew.history import (
     parse_search_query,
     transcript_stem,
 )
+from kiro_crew.history_listing_async import list_sessions_indexed
 from kiro_crew.history_search import fold_text, search_coverage_note, semantic_coverage_note
 from kiro_crew.messaging.link import (
     UNBIND_REASON_ORIGIN_REBIND,
@@ -493,6 +494,8 @@ async def resolve_session_choices(
             query,
             fetch_limit,
             meaning_accept=_may_offer_filter(sessions, native_key),
+            # An incognito transcript is never offered, so it takes no window slot.
+            visible_only=True,
         )
         # Read before the title fallback below can replace the rows: the content
         # search is what the window bounded, whatever the fallback then finds.
@@ -522,7 +525,7 @@ async def resolve_session_choices(
             # (needles_match_text), not a second whitespace tokenization: a spaceless
             # CJK query has no spaces to split on, so a word-count test never fired for
             # it and the fallback demanded the literal title substring.
-            listed = await asyncio.to_thread(conv_log.list_sessions_indexed)
+            listed = await list_sessions_indexed(conv_log)
             titled = [
                 row
                 for row in listed
@@ -537,7 +540,7 @@ async def resolve_session_choices(
                 row for row in rows if isinstance(row, dict) and row.get("key") not in named
             ]
     else:
-        rows = await asyncio.to_thread(conv_log.list_sessions_indexed)
+        rows = await list_sessions_indexed(conv_log)
 
     eligible: list[SessionChoice] = []
     seen: set[str] = set()

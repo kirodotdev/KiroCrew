@@ -58,6 +58,7 @@ Object.defineProperty(window, 'matchMedia', {
 })
 
 import ChatPane from '../components/ChatPane'
+import { ANSWER_KEY } from '../decisionCards/useDecisionCards'
 import { appendSlotMessage } from '../store/chatSlice'
 
 const SLOT = 'pane-scroll-chrome'
@@ -91,7 +92,7 @@ function renderPane(props: Partial<React.ComponentProps<typeof ChatPane>> = {}) 
       </QueryClientProvider>
     </Provider>,
   )
-  return { ...view, store }
+  return { ...view, store, qc }
 }
 
 function fakeGeom(el: HTMLElement, initial: { scrollTop: number; scrollHeight: number; clientHeight: number }) {
@@ -243,5 +244,32 @@ describe('ChatPane shared scroll chrome', () => {
     expect(state.scrollTop).toBe(600)
     act(() => { scroller.dispatchEvent(new Event('scroll')) })
     expect(screen.queryByLabelText('Scroll to bottom')).toBeNull()
+  })
+
+  it.each([
+    { reader: 'at the end whose follow let go by itself', wheel: 0, from: 570, to: 600 },
+    { reader: 'who scrolled up a little', wheel: -40, from: 560, to: 560 },
+    { reader: 'who scrolled far up', wheel: -500, from: 100, to: 100 },
+  ])('an answered decision card leaves a reader $reader at $to', async ({ wheel, from, to }) => {
+    let pane!: ReturnType<typeof renderPane>
+    await act(async () => { pane = renderPane() })
+    const { container, store, qc } = pane
+    act(() => {
+      store.dispatch(appendSlotMessage({ slot: SLOT, message: { role: 'assistant', content: 'earlier', cls: '', ts: '2026-01-01T00:00:00Z' } }))
+    })
+    const scroller = container.querySelector('.chat-container') as HTMLElement
+    const state = fakeGeom(scroller, { scrollTop: 600, scrollHeight: 1000, clientHeight: 400 })
+    act(() => { scroller.dispatchEvent(new Event('scroll')) })
+    // The pane's own pin at its opening has a few frames to run: the reader moves after it.
+    for (let i = 0; frames.length && i < 10; i++) flushFrames()
+    if (wheel) fireEvent.wheel(scroller, { deltaY: wheel })
+    act(() => { state.scrollTop = from; scroller.dispatchEvent(new Event('scroll')) })
+    for (let i = 0; frames.length && i < 10; i++) flushFrames()
+    expect(state.scrollTop).toBe(from)
+    act(() => {
+      void qc.getMutationCache().build(qc, { mutationKey: ANSWER_KEY, networkMode: 'always', mutationFn: () => new Promise(() => {}) }).execute({ card: { slot: SLOT } })
+    })
+    flushFrames()
+    expect(state.scrollTop).toBe(to)
   })
 })

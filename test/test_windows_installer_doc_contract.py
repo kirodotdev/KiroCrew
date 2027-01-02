@@ -84,7 +84,8 @@ def test_the_payload_can_actually_boot_a_gateway(workflow: str) -> None:
     needs = yaml.safe_load(workflow)["jobs"]["build-windows-installer"]["needs"]
     assert "build-wheel" in needs, "the job does not consume the built wheel"
     assert "cpython-3.12-windows-x86_64-none" in workflow, "no PBS interpreter is provisioned"
-    assert "precompile_windows.py" in workflow, "the gateway import closure is not precompiled"
+    # The release's own steps, the precompiling among them (test_pack_python_modules.py).
+    assert 'finish_windows_backend "$out"' in workflow, "the payload is not finished"
 
 
 def test_the_fake_backend_keeps_readiness_offline() -> None:

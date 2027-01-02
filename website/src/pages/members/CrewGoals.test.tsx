@@ -212,6 +212,12 @@ describe('CrewGoalsPane', () => {
     expect(switchTab).toHaveBeenLastCalledWith('schedule')
   })
 
+  it.each(['weekly', 'monthly'])('does not ask to turn on a %s check-in that is on before its first report', async (cadence) => {
+    memberGoals.get.mockResolvedValue(record({ reports: [], schedules: { ...record().schedules, [cadence]: true } }))
+    renderWithProviders(<CrewGoalsPane slug="scout" member="scout" name="Scout" />)
+    expect((await screen.findByTestId('crew-goals-reports-none')).textContent).toBe('No report yet')
+  })
+
   it('opens a milestone page with its earlier updates and its actions, and comes back', async () => {
     memberGoals.get.mockResolvedValue(record())
     renderWithProviders(<CrewGoalsPane slug="scout" member="scout" name="Scout" />)
@@ -341,10 +347,11 @@ describe('CrewGoalsPane', () => {
       renderWithProviders(<CrewHeartbeatRow slug="scout" member="scout" />)
       const row = await screen.findByTestId('crew-heartbeat-row')
       const picker = within(row).getByRole('combobox', { name: 'How often' })
-      expect(Array.from((picker as HTMLSelectElement).options).map(o => o.value)).toEqual(['30', '60', '120', '240'])
+      expect(Array.from((picker as HTMLSelectElement).options).map(o => o.value)).toEqual(['10', '30', '60', '120', '240'])
       // Each option names its own daily bound, so the user can size the spend before choosing.
       // Intl puts a no-break space between number and unit; compare the words.
       expect(Array.from((picker as HTMLSelectElement).options).map(o => (o.textContent ?? '').replace(/\s/g, ' '))).toEqual([
+        'Every 10 min · up to 144 runs a day',
         'Every 30 min · up to 48 runs a day',
         'Every 1 hr · up to 24 runs a day',
         'Every 2 hr · up to 12 runs a day',

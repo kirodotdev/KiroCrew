@@ -316,7 +316,7 @@ describe('picking a past turn shows that turn whole, as the newest one is shown'
     // Ten more turns and turn 12 has left the ring: the newest turn, with a note.
     rerender(<ContextBreakdownPanel trace={traceAt(13)} chartWidth={600} />)
     expect(within(detail()).getByText('Turn 42 · latest')).toBeInTheDocument()
-    expect(screen.getByTestId('picked-gone').textContent).toBe('Turn 12 has left the chart, so the newest turn is shown.')
+    expect(screen.getByTestId('picked-gone').textContent).toBe('Turn 12 has left the chart. The newest turn is shown.')
   })
 
   it('names the start row as a picker and marks it while its turn is shown', () => {

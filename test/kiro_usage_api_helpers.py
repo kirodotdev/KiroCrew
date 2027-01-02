@@ -31,4 +31,4 @@ def _cand(value: str, *, own: bool = True, hours: float = 1.0):
     Pass ``own=False`` for the JSON SSO caches / another product's store.
     """
     expiry = datetime.now(timezone.utc) + timedelta(hours=hours)
-    return api._Candidate(value, expiry, own)
+    return api._Candidate(value, expiry, own, region="us-east-1")

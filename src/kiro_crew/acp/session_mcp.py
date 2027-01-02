@@ -85,10 +85,11 @@ from typing import Any, NamedTuple
 
 from kiro_crew import agent as _agent_mod
 from kiro_crew import hooks as _hooks
-from kiro_crew import mcp_provenance
+from kiro_crew import mcp_provenance, mcp_server_policy
 from kiro_crew.acp.claude_mcp_names import claude_mcp_tool_name
 from kiro_crew.acp.mcp_session_report import (
     WITHHELD_NO_TRANSPORT,
+    WITHHELD_POLICY,
     WITHHELD_REGISTRY,
     WITHHELD_SWITCHED_OFF,
     sanitize_sink_text,
@@ -137,6 +138,7 @@ from kiro_crew.mcp_cleanup import (
     KIROCREW_BIN_MCP_SERVERS,
     mcp_entry_is_muted,
 )
+from kiro_crew.mcp_file_save import HalfSaved, read_settled
 from kiro_crew.platform.governance import (
     registry_local_control_plane_permitted as _registry_local_control_plane_permitted,
 )
@@ -333,7 +335,7 @@ def _read_mcp_settings(path: Path) -> dict[str, Any]:
     The same single leading BOM ahead of a document is dropped and the document
     is parsed normally. A UTF-16 or UTF-32 mark, or bytes that are not UTF-8, are
     refused before parsing; anything else goes to the parser, which fails closed.
-    Every refusal is a :class:`SettingsReadRefusal` carrying a fixed reason.
+    Interrupted Linux registry saves raise HalfSaved or BlockingIOError.
 
     Off the event loop, a gated read that fails transiently is retried (see
     :data:`_SETTINGS_READ_BACKOFF_SECS`): the first attempt, one immediate
@@ -342,9 +344,8 @@ def _read_mcp_settings(path: Path) -> dict[str, Any]:
     failing still raises: the caller's fail-closed reading of "unreadable" is
     unchanged.
 
-    On a thread running an event loop, exactly ONE attempt runs, with no re-check
-    and no pause: the same single gated read the caller made before retries
-    existed. Every attempt is two to three bounded sensitive-path resolutions
+    On the event loop there is one attempt to obtain readable bytes. Linux registry
+    bytes must also settle. Each gated read involves bounded sensitive-path resolutions
     (``validate_file_path``, ``safe_read_file_bytes``'s own ``validate_file_path``,
     then the descriptor check's ``is_sensitive_path``), and each resolution can
     block the calling thread for its 2 s budget plus up to 3 s of grace. The
@@ -377,7 +378,7 @@ def _read_mcp_settings(path: Path) -> dict[str, Any]:
         except FileNotFoundError:
             return {}
         try:
-            raw = safe_read_file_bytes(spelled)
+            raw = read_settled(path, lambda: safe_read_file_bytes(spelled))
         except FileTooLargeError as exc:
             raise SettingsReadRefusal(
                 "MCP settings exceed the safe read limit", _UNREADABLE_TOO_LARGE
@@ -404,13 +405,11 @@ def _read_mcp_settings(path: Path) -> dict[str, Any]:
         # and refuse every search agent's session over a file with nothing in it.
         return {}
     try:
-        text = raw.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise SettingsReadRefusal("MCP settings are not UTF-8", _UNREADABLE_NOT_UTF8) from exc
-    try:
         # JSONC-tolerant, like discovery: a commented file's restrictions
         # (``disabledTools``, muted servers) must still be enforced.
-        settings = loads_user_jsonc(text)
+        settings = loads_user_jsonc(raw.decode("utf-8"))
+    except UnicodeDecodeError as exc:
+        raise SettingsReadRefusal("MCP settings are not UTF-8", _UNREADABLE_NOT_UTF8) from exc
     except RecursionError as exc:
         raise SettingsReadRefusal(
             "MCP settings exceed the JSON nesting limit", _UNREADABLE_TOO_DEEP
@@ -430,23 +429,19 @@ def _read_mcp_settings(path: Path) -> dict[str, Any]:
 def _global_settings(*, strict: bool = False) -> dict[str, Any]:
     """The user's global ``~/.kiro/settings/mcp.json``, ``{}`` when absent or bad.
 
-    Read here because the dashboard's tool-off action (``/api/mcp/toggle-tool``)
-    writes ``disabledTools`` to THIS file and to nothing else -- kiro-cli reads it
-    for enforcement alongside the agent spec, and the spec rebuild copies a global
-    entry into the spec only when the spec lacks that server, never onto Crew's
-    own managed servers. So a restriction on ``kirocrew-core`` written the ordinary
-    way lives only here, and a deny set read from the spec alone would miss the one
-    path a user actually takes. Resolved through the ``agent`` module attribute at
-    call time so a test can point it at a temp file the same way it points the
-    agents directory.
+    kiro-cli reads this file for enforcement alongside the agent spec, and the
+    spec rebuild never copies a global entry onto Crew's own managed servers, so a
+    ``disabledTools`` written here for ``kirocrew-core`` (by hand, or by
+    ``/api/mcp/toggle-tool``) is in no spec. Resolved through the ``agent`` module
+    attribute at call time so a test can point it at a temp file.
 
     ``strict`` preserves read failures for Kiro overrides: native restrictions
     must remain authoritative when their settings cannot be inspected safely.
     """
     try:
         return _read_mcp_settings(_agent_mod._kiro_mcp_json())
-    except (OSError, ValueError):
-        if strict:
+    except (OSError, ValueError) as exc:
+        if strict or isinstance(exc, (HalfSaved, BlockingIOError)):
             raise
         logger.debug("session MCP: global settings unreadable")
         return {}
@@ -741,18 +736,16 @@ def session_mcp_deny_rules(agent: str | None, *, work_dir: str | Path | None = N
     array element -- but it is a RESTRICTION, and dropping a restriction while
     forwarding the server that carries it widens the session's tool surface
     behind the user's back. The dashboard writes that key when someone turns an
-    individual tool off, and the repo already treats losing it as a defect
-    elsewhere ("dropping ``disabledTools`` on a save would silently widen the
-    agent's tool surface"). Claude has no per-server allowlist, but it does have
+    individual tool off. Claude has no per-server allowlist, but it does have
     ``permissions.deny``, which is evaluated ahead of every allow rule and of the
-    host callback, so the disabled tool is refused rather than merely asked
-    about.
+    host callback, so the disabled tool is refused rather than merely asked about.
 
     Returned as rules for the settings writer rather than applied here: this
     module owns the array, ``settings.local.json`` belongs to the client. Ordered
     and de-duplicated so a re-seed produces a byte-identical file. The pairs come
-    from :func:`session_mcp_disabled_tools`, so a restriction the dashboard wrote
-    to the global settings file is carried too, not only one written in the spec.
+    from :func:`session_mcp_disabled_tools`, plus, for the managed default agent,
+    the control plane's switch-offs in the Kiro Crew store (``<data home>/mcp.json``),
+    which the MCP page writes and the spec rebuild never copies onto a managed server.
 
     Each rule is spelled as Claude Code names the tool (``claude_mcp_names``):
     a rule naming a raw ``dot.probe`` matches no tool and denies nothing.
@@ -764,6 +757,15 @@ def session_mcp_deny_rules(agent: str | None, *, work_dir: str | Path | None = N
     gate; they are a wider surface, not an ungated one.
     """
     pairs = session_mcp_disabled_tools(agent, work_dir=work_dir)
+    if agent == Path(_agent_mod.AGENT_FILENAME).stem:
+        try:
+            store = load_mcp_servers(_agent_mod._user_dir() / "mcp.json", settled=True)
+            own = {"mcpServers": {n: store[n] for n in CONTROL_PLANE_SERVERS if n in store}}
+            pairs |= session_mcp_disabled_tools(None, spec=own, settings={})
+        except (HalfSaved, BlockingIOError):
+            raise
+        except (OSError, ValueError, RecursionError):
+            pass  # An ordinary unreadable store adds no rule, like an absent one.
     return sorted({claude_mcp_tool_name(server, tool) for server, tool in pairs})
 
 
@@ -791,12 +793,12 @@ def session_mcp_disabled_tools(
     (see :func:`session_mcp_restricted_servers` for the one place the control
     plane is treated differently, and why).
 
-    Two sources, unioned. The agent spec carries the key when a spec author wrote
-    it or the rebuild copied a global entry in. The global ``settings/mcp.json``
-    carries it when the dashboard's tool-off action wrote it -- and for Crew's own
-    managed servers that is the ONLY place it can be, because the spec rebuild
-    never copies a global entry onto a managed server (see
-    :func:`_global_settings`). kiro-cli reads both for enforcement; so does this.
+    Two sources, unioned: the agent spec, and the global ``settings/mcp.json``,
+    which the spec rebuild never copies onto a managed server
+    (:func:`_global_settings`). kiro-cli reads both for enforcement; so does this.
+    shortcut: a managed server's switch-off in the Kiro Crew store is in neither,
+    and only :func:`session_mcp_deny_rules` reads it; read it here once that switch
+    is meant for every backend and every agent.
     A union is the only safe combination: a restriction can only ever restrict.
 
     Keys are read as each source spells them, and a raw slash key
@@ -855,7 +857,7 @@ def _alias_held_elsewhere(alias: str) -> bool:
     list never projects onto it (``mcp_aliases.raw_tools_project_onto_alias``).
     """
     paths = (_agent_mod._user_dir() / "mcp.json", *_agent_mod._extra_mcp_scope_globals())
-    return any(alias in load_mcp_servers(path) for path in paths)
+    return any(alias in load_mcp_servers(path, settled=True) for path in paths)
 
 
 def session_mcp_server_is_disabled(
@@ -920,7 +922,7 @@ class SessionMcpProjection(NamedTuple):
 
     #: The translated ``mcpServers`` array (:func:`session_mcp_servers`).
     servers: list[dict[str, Any]]
-    #: Servers whose per-tool narrowing forces withholding them
+    #: Servers a switched-off tool narrows, Crew's control plane left out
     #: (:func:`session_mcp_restricted_servers`).
     restricted: frozenset[str]
     #: Every ``(server, tool)`` the spec switches off, no server exempt
@@ -961,7 +963,7 @@ def session_mcp_projection(
     work_dir: str | Path | None = None,
     session_key: str = "",
     worker_tool_limits_honoured: bool = False,
-    spec_policy_honoured: bool = False,
+    spec_policy_backend: str = "",
     worker_mcp_tool_limits_honoured: bool = False,
     worker_native_tool_limits_honoured: bool = False,
     default_crew_servers: bool = False,
@@ -1007,13 +1009,13 @@ def session_mcp_projection(
         own_spec,
         session_key,
         tool_limits_honoured=worker_tool_limits_honoured,
-        spec_policy_honoured=spec_policy_honoured,
+        spec_policy_backend=spec_policy_backend,
         mcp_tool_limits_honoured=worker_mcp_tool_limits_honoured,
         native_tool_limits_honoured=worker_native_tool_limits_honoured,
         mounted=session_control_mounted,
     )
-    # A Bot's own chat gets its app servers only on a host that carries a per-session
-    # spec (``ACP_BACKENDS_MATE_WORKER_KIT``, the caller's *bot_app_tools_carried*).
+    # A Bot's own chat gets its extra servers (channels; app servers on the conductor)
+    # only on a host that carries a per-session spec (*bot_app_tools_carried*).
     if bot_app_tools_carried:
         spec = _crewmate_conductor_spec(agent, spec, session_key)
     settings = _global_settings()
@@ -1080,7 +1082,7 @@ def session_mcp_servers(
     spec's own exclusions withhold whole (``default_crew_servers.withheld_whole``).
 
     *withheld_out* receives ``{server: reason code}`` for each spec server this array
-    leaves out (registry mode, a mute, no transport; the first reason wins), never a
+    leaves out (registry mode, a policy, a mute, no transport; the first wins), never a
     name the control plane, a stub or no ``tools`` selector accounts for.
 
     Called only for a backend in ``ACP_BACKENDS_SESSION_MCP_ARRAY``; every other
@@ -1133,16 +1135,11 @@ def session_mcp_servers(
     #   whichever harness the session happened to run on, and a local
     #   ``"type": "registry"`` marker is a line any user can add to a spec.
     #
-    # In registry mode that leaves nothing from the spec, since the unmarked
-    # entries are the ones kiro-cli drops. Crew's own control plane is re-added
-    # below and is deliberately NOT subject to this: it is the host's own
-    # process, re-derived from the managed source rather than read from the
-    # user-editable spec, and withholding it would leave the session unable to
-    # report back to its channel at all -- the exact defect this module exists to
-    # fix. The residual difference from kiro-cli is stated for what it is: an
-    # administrator who omits ``kirocrew-core`` from the catalog has it dropped
-    # there and kept here, one host-owned server wider; every third-party server
-    # goes the other way, withheld here and possibly mounted there.
+    # In registry mode that leaves nothing from the spec. Crew's own control plane is
+    # re-added below, deliberately NOT subject to this: it is the host's own process,
+    # re-derived from the managed source, and withholding it would leave the session
+    # unable to report back to its channel. So ``kirocrew-core``, omitted from the
+    # catalog, is dropped by kiro-cli and kept here, one host-owned server wider.
     held: dict[str, str] = {}
     registry_mode = _registry_mode()
     for name, entry in list(servers.items()):
@@ -1210,15 +1207,19 @@ def session_mcp_servers(
         muted = session_mcp_disabled_servers(spec, _global_settings()) | withheld_whole(
             spec, servers
         )
-    for name in sorted(set(servers) & {str(m) for m in muted}):
-        logger.info("session MCP: withholding server %r -- it is switched off whole", name)
+    refused = mcp_server_policy.refusals(servers)
+    for name in sorted(set(servers) & {*refused, *(str(m) for m in muted)}):
+        code = WITHHELD_POLICY if name in refused else WITHHELD_SWITCHED_OFF
+        logger.info("session MCP: withholding server %r -- %s", name, code)
         servers.pop(name)
-        held.setdefault(name, WITHHELD_SWITCHED_OFF)
+        held.setdefault(name, code)
+    from kiro_crew.connections.access_token import project_entry
 
     out: list[dict[str, Any]] = []
     for name, entry in sorted(with_app_policy_markers(servers).items()):
         # The harness starts the element as written; kiro-cli parity (session_mcp_env_refs).
-        element = acp_server_element(name, expand_entry_env(name, entry))
+        # An agent file's own copy of a connection names its access token by reference.
+        element = acp_server_element(name, expand_entry_env(name, project_entry(name, entry)))
         if element is not None:
             out.append(element)
         else:
@@ -1582,16 +1583,13 @@ def _settings_file_identity(path: Path, *, hold: contextlib.ExitStack | None = N
 def _read_native_sources_once(
     reads: list[tuple[str, Path, Any]],
 ) -> list[NativeSettingsSource]:
-    """One gated read of every settings source, returned in global-first order.
-
-    The global file is read LAST: it is the one the dashboard's tool toggle
-    writes, so no retry pause on the project read can fall between the global
-    read and session start.
-    """
+    """Read global last to avoid delaying its tool toggles. Return sources global-first."""
     sources: list[NativeSettingsSource] = []
     for label, path, read in reversed(reads):
         try:
             settings = read(path)
+        except (HalfSaved, BlockingIOError):
+            raise
         except (OSError, ValueError) as exc:
             raise NativeSettingsUnreadable(label, path, _unreadable_reason(exc)) from exc
         declared = settings.get("mcpServers", {}) if isinstance(settings, dict) else {}

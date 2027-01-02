@@ -6,8 +6,10 @@ records the session's end there, and then shuts the provider down, ends the pare
 sub-agent runs and releases its companion runtime. They differ in what survives: ``reset``
 recycles the process and keeps the conversation and its queued follow-ups, ``remove``
 keeps the session-map entry, ``discard_conversation`` drops only the native sid, and
-``destroy`` deletes the map entry and drops what is parked for the key. A new way to
-end one key's session goes here.
+``destroy`` deletes the map entry and drops what is parked for the key. A ``destroy``, and
+a ``discard_conversation`` that replays nothing, also end the conversation, so the key's
+next session is told none of its background-job results. A new way to end one key's
+session goes here.
 
 Instance fields written: none.
 
@@ -22,6 +24,7 @@ import logging
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.agent_sdk import background_tasks
 from kiro_crew.kas_record_retirement import shutdown_retiring_unused
 from kiro_crew.messaging import turn_ceiling
 from kiro_crew.messaging.link import canonical_key
@@ -167,6 +170,7 @@ async def reset(
     ends_conversation: bool = False,
     stop_shared_children: bool = False,
     forget_unused_start: bool = False,
+    refuse_if: Callable[[], bool] | None = None,
     scope: _TeardownScope | None = None,
 ) -> bool:
     """Kill a live session while preserving the exact reset semantics.
@@ -230,6 +234,11 @@ async def reset(
     caller acting on an explicit user request needs: a channel member holds its lease for
     its whole listening life, so refusing on the lease alone refuses that caller forever
     and the retry-when-idle it offers can never succeed.
+
+    ``refuse_if`` is :meth:`discard_conversation`'s predicate: busy-ness this layer
+    cannot see (the agent switch's running KAS job), read in the pop's lock hold so
+    no await separates the answer from the pop. A true answer declines the reset,
+    changing nothing. It must be synchronous.
     """
     owner = self._owner
     logger = self._deps.logger
@@ -240,6 +249,8 @@ async def reset(
     async with owner._lock:
         current = owner._sessions.get(key)
         if expect_session is not None and current is not expect_session:
+            return False
+        if refuse_if is not None and refuse_if():
             return False
         if skip_if_busy and _turn_in_flight(
             current, refuse_only_on_active_turn=refuse_only_on_active_turn
@@ -632,7 +643,7 @@ async def remove(
         self._suppress_replay.discard(key)
         owner._compact_pending_verdict.pop(key, None)
         self._origin_links.pop(key, None)
-        self.state.stop_requests.pop(key, None)
+        self.state.stop_requests.pop(canonical_key(key), None)
         self._discard_replay_gap(key)
         # A successor a reset or a hard Stop is still starting for the key is not
         # wanted any more: it starts nothing, or ends what it registers.
@@ -766,7 +777,7 @@ async def remove_if_unclaimed(self: SessionLifecycleService, key: str) -> bool:
             self._suppress_replay.discard(key)
             owner._compact_pending_verdict.pop(key, None)
             self._origin_links.pop(key, None)
-            self.state.stop_requests.pop(key, None)
+            self.state.stop_requests.pop(canonical_key(key), None)
             self._discard_replay_gap(key)
             # ``orphaned_holders`` is kept, as in ``remove``. The popped permit is
             # idle (checked above), so there is no holder to record or waiter to wake.
@@ -852,8 +863,11 @@ async def destroy(
         owner._compact_timeout_backoff.pop(key, None)
         self._suppress_replay.discard(key)
         owner._compact_pending_verdict.pop(key, None)
-        self.state.stop_requests.pop(key, None)
+        self.state.stop_requests.pop(canonical_key(key), None)
         self._discard_replay_gap(key)
+        # The key's next session is another conversation: it is told no background-job
+        # result this one left unread.
+        background_tasks.STORE.conversation_over(canonical_key(key))
         # As in ``remove``, and one already closed by a ``remove`` now destroys.
         for task in self.state.respawns.get(canonical_key(key), ()):
             self.state.closed_respawns[task] = True
@@ -997,6 +1011,7 @@ async def discard_conversation(
     teardown_reason: str = "",
     confirm_teardown: bool = False,
     unconfirmed_handle_out: list | None = None,
+    on_discarded: Callable[[], None] | None = None,
 ) -> bool:
     """Drop only the native conversation while preserving channel linkage.
 
@@ -1073,6 +1088,15 @@ async def discard_conversation(
             self._suppress_replay.discard(key)
         else:
             self._suppress_replay.add(key)
+            # As in ``destroy``: the fresh conversation is told none of the old one's results.
+            background_tasks.STORE.conversation_over(canonical_key(key))
+        if on_discarded is not None:
+            # Synchronous and in the pop's lock hold: what it records lands before
+            # a successor can register under this key.
+            try:
+                on_discarded()
+            except Exception:
+                self._deps.logger.warning("on_discarded failed for %s", key, exc_info=True)
         if session is not None:
             # Before the await below, in the same lock hold as the pop: see reset.
             self.retire_turn_permit(key, session)
@@ -1093,6 +1117,13 @@ async def discard_conversation(
     # same reason. Outside the lock rather than inside it because
     # ``clear_sid`` persists to disk, and the lock must not span blocking IO.
     owner._session_map.clear_sid(key)
+    if not replay:
+        # A reset that replays nothing also forgets an idle context-cap trim's owed
+        # seed, whose on-disk copy would otherwise outlive the in-memory
+        # suppression across a restart and replay the transcript tail.
+        from kiro_crew.session_map import CONTEXT_CAP_SEED_FLAG
+
+        owner._session_map.set_flag(key, CONTEXT_CAP_SEED_FLAG, False)
     try:
         if session:
             await asyncio.to_thread(self._deps.get_unlink_session_queue(), session)

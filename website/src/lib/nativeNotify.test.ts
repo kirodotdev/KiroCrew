@@ -14,6 +14,7 @@ vi.mock('./electron', () => ({
 }))
 import { isEmbeddedPane } from './embedded'
 import {
+  closeNativeNotifications,
   NATIVE_NOTIFY_MAX_BODY,
   NATIVE_NOTIFY_MAX_TITLE,
   nativeNotificationPermitted,
@@ -211,6 +212,52 @@ describe('nativeNotify', () => {
       vi.stubGlobal('Notification', undefined)
       expect(() => postNativeNotification('T', {})).not.toThrow()
       expect(postMessage).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('closeNativeNotifications', () => {
+    class ClosableBanner extends EventTarget {
+      static permission = 'granted'
+      close = vi.fn(() => { this.dispatchEvent(new Event('close')) })
+      constructor(readonly title: string, readonly options?: NotificationOptions) {
+        super()
+        CLOSABLE.push(this)
+      }
+      get tag() {
+        return this.options?.tag ?? ''
+      }
+    }
+    const CLOSABLE: ClosableBanner[] = []
+    beforeEach(() => {
+      CLOSABLE.length = 0
+      vi.stubGlobal('Notification', ClosableBanner)
+    })
+
+    it('closes the banners posted under its key and no others', () => {
+      postNativeNotification('a', { closeKey: 'close-k1' })
+      postNativeNotification('b', { closeKey: 'close-k1' })
+      postNativeNotification('c', { closeKey: 'close-k2' })
+      closeNativeNotifications('close-k1')
+      expect(CLOSABLE.map(b => b.close.mock.calls.length)).toEqual([1, 1, 0])
+    })
+
+    it('does not close a banner the OS already closed', () => {
+      postNativeNotification('a', { closeKey: 'close-k3' })
+      CLOSABLE[0].dispatchEvent(new Event('close'))
+      closeNativeNotifications('close-k3')
+      expect(CLOSABLE[0].close).not.toHaveBeenCalled()
+    })
+
+    it('does not close a banner that a same-tag banner replaced', () => {
+      postNativeNotification('a', { tag: 'same-tag', closeKey: 'close-k5' })
+      postNativeNotification('b', { tag: 'same-tag', closeKey: 'close-k6' })
+      closeNativeNotifications('close-k5')
+      expect(CLOSABLE[0].close).not.toHaveBeenCalled()
+    })
+
+    it('keeps the key out of the banner\'s options', () => {
+      postNativeNotification('a', { closeKey: 'close-k4' })
+      expect(CLOSABLE[0].options).not.toHaveProperty('closeKey')
     })
   })
 

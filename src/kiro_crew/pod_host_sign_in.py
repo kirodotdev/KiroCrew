@@ -1,7 +1,10 @@
 """A pod's bundled KAS engine borrows the host's Kiro Crew sign-in.
 
-The ``pod_host_sign_in`` feature preview: off by default, and always off in an
-LTS build (``edition_locks.preview_on``). It covers the bundle route only.
+On while the ``pod_host_sign_in`` feature preview is on, or while the machine owner
+chose ``host_login`` for pods (``pods.host_login_allowed``, :func:`owner_lend_allowed`).
+Both are off by default and always off in an LTS build. The preview lends to every
+pod; the owner's choice lends to a pod whose sign-in is ``host_login``
+(:func:`host_socket_for_pod`). It covers the bundle route only.
 
 * **Pod side** (this module). A pod's gateway is told the host's dashboard unix
   socket in :data:`SOCKET_ENV`. When its KAS engine runs on the bundle route and
@@ -12,7 +15,8 @@ LTS build (``edition_locks.preview_on``). It covers the bundle route only.
 * **Host side** (``dashboard.handlers.pod_host_sign_in``). The host answers only
   on its own dashboard socket, and only when the connecting process is the named
   pod's running gateway itself: its kernel-reported pid is the pod unit's main
-  process, it runs as this user, and it shares the host gateway's namespaces, so
+  process (for a detached pod, the verified process its run record names), it runs
+  as this user, and it shares the host gateway's namespaces, so
   a sandboxed shell inside the pod is refused. Each request re-checks that, the
   owner's grant to an enabled pod app and the preview. The answer comes from the
   host's own Crew vault only (never a workload identity, kiro-cli's sign-in or an
@@ -23,10 +27,6 @@ LTS build (``edition_locks.preview_on``). It covers the bundle route only.
 
 No secret is written into the pod: the pod is recognised by its process, so
 ``pod down`` (which stops the unit) ends its access with nothing to revoke.
-
-Not covered: the relay route. A pod whose KAS runs through kiro-cli keeps signing
-in from the identity store ``pod.runtime_home._stage_runtime_auth_store`` copies
-in, exactly as before, whether or not this preview is on.
 
 Stdlib only at import: the pod side is read on the KAS spawn path, which must not
 load ``cryptography`` (see :mod:`kiro_crew.acp.kas_host_auth`).
@@ -101,6 +101,12 @@ REFUSAL_BACKOFF_SECS = 15.0
 #: ``time.monotonic()`` until which the last refusal (:data:`_refusal`) is repeated.
 _refused_until = 0.0
 _refusal = ""
+#: The first hold of a refusal that was the organization's own rule: short, so a try
+#: right after connecting reaches the host. Each further one in a row doubles it, up to
+#: :data:`REFUSAL_BACKOFF_SECS`, so a pod that keeps asking stays under the host's limit.
+BLOCKED_BACKOFF_SECS = 2.0
+#: The hold of the last refusal when it was that rule, else 0.
+_blocked_hold = 0.0
 #: The :data:`IDENTITY_KEY` of the last lend, or ``""`` when none carried one.
 _lent_identity = ""
 #: Serialises host token requests and the cache they set, so a refusal that lands
@@ -116,6 +122,10 @@ class HostSignInError(Exception):
     """The host did not answer with a token. ``str(exc)`` is token-free."""
 
 
+class HostOrganizationBlocked(HostSignInError):
+    """The organization's own rule refused the host's renewal; its sign-in is good."""
+
+
 def preview_on(cfg: Any = None) -> bool:
     """Whether the preview is on in *cfg* (``None``: the live or on-disk config).
 
@@ -124,6 +134,84 @@ def preview_on(cfg: Any = None) -> bool:
     from kiro_crew.edition_locks import preview_on as _preview_on
 
     return _preview_on(PREVIEW_NAME, cfg)
+
+
+def owner_lend_allowed(cfg: Any = None) -> bool:
+    """Whether the machine owner chose to lend this computer's sign-in to pods.
+
+    ``pods.host_login_allowed`` exactly ``True`` in *cfg* (``None``: the live snapshot,
+    else the config file), and never in an LTS build: there no local setting may turn
+    a control on (RFC ``rfc-crew-lts-edition`` D3). Never raises.
+    """
+    try:
+        from kiro_crew.edition import is_lts
+
+        if is_lts():
+            return False
+        if cfg is None:
+            from kiro_crew.config import live
+
+            cfg = live.snapshot()
+        if cfg is None:
+            from kiro_crew.config.loader import KiroCrewConfig
+
+            cfg = KiroCrewConfig.load()
+        return getattr(getattr(cfg, "pods", None), "host_login_allowed", False) is True
+    except Exception:  # noqa: BLE001 -- unread means off
+        return False
+
+
+def live_lend_on() -> bool:
+    """Whether the host routes answer: the preview, or the owner's choice, in the live
+    snapshot only. Off until one is loaded. For the request path."""
+    if live_preview_on():
+        return True
+    try:
+        from kiro_crew.config import live
+
+        snap = live.snapshot()
+    except Exception:  # noqa: BLE001 -- unread means off
+        return False
+    return snap is not None and owner_lend_allowed(snap)
+
+
+def host_can_lend() -> bool:
+    """Whether this data home holds a Kiro Crew sign-in the lend may hand a pod.
+
+    Signed in as ``kas login`` reads it (``whoami.resolve_signed_in``: one whose refresh
+    the issuer refused does not count), able to renew when it is due
+    (``KasToken.refresh_blocker``: a lapsed sign-in missing what its refresh needs does
+    not count), and not on a start URL an edition registers (``stored_sign_in_registered``, which the
+    host route refuses).
+    Host side; blocking (vault reads); never raises.
+    """
+    try:
+        from kiro_crew.auth.bridge import default_token_store
+        from kiro_crew.auth.login.endpoints import stored_sign_in_registered
+        from kiro_crew.auth.whoami import resolve_signed_in
+
+        token = resolve_signed_in(default_token_store())
+        if token is None:
+            return False
+        if token.is_expired():
+            # Due for a refresh: it must be able to make one, as ``kirocrew doctor``
+            # reads it (the inputs its kind needs; a lapsed client registration is
+            # already signed out, ``KasToken.is_usable``).
+            if token.refresh_blocker():
+                return False
+        return not stored_sign_in_registered()
+    except Exception:  # noqa: BLE001 -- an unread vault lends nothing
+        return False
+
+
+def lend_grant_held() -> bool:
+    """Whether an enabled app holds the owner's grant for the lend routes. Never raises."""
+    try:
+        from kiro_crew.apps.core_route_grants import core_route_grant
+
+        return bool(core_route_grant(TOKEN_ROUTE, GRANT_NAMESPACE).holder)
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def live_preview_on() -> bool:
@@ -168,12 +256,13 @@ def _socket() -> tuple[str, int] | None:
     return path, int(match.group(1))
 
 
-def host_socket_for_pod(live_port: int, cfg: Any = None) -> str | None:
+def host_socket_for_pod(live_port: int, cfg: Any = None, *, host_login: bool = False) -> str | None:
     """The host gateway's dashboard socket to give a pod, or ``None``. Host side.
 
-    ``None`` while this host's preview is off, in a process that is itself a
-    pod (a pod lends nothing on), while no enabled app holds the routes' grant,
-    or when no host dashboard socket exists. *cfg* is the host's loaded
+    ``None`` unless this host's preview is on, or *host_login* (the pod's sign-in is
+    ``host_login``) and the owner chose to lend (:func:`owner_lend_allowed`); and
+    ``None`` in a process that is itself a pod (a pod lends nothing on), while no
+    enabled app holds the routes' grant, or when no host dashboard socket exists. *cfg* is the host's loaded
     configuration (``None``: the live or on-disk config). The
     configured live port is tried first, then the ports of this data home's
     gateway run markers. Blocking (config and file reads). Never raises.
@@ -183,7 +272,9 @@ def host_socket_for_pod(live_port: int, cfg: Any = None) -> str | None:
     the pod re-read the host's run markers on a failed send.
     """
     try:
-        if os.environ.get("KIROCREW_POD") == "1" or not preview_on(cfg):
+        if os.environ.get("KIROCREW_POD") == "1":
+            return None
+        if not (preview_on(cfg) or (host_login and owner_lend_allowed(cfg))):
             return None
         from kiro_crew.apps.core_route_grants import core_route_grant
 
@@ -221,13 +312,16 @@ def host_home_for_pod() -> str:
         return ""
 
 
-def apply_to_pod_env(env: dict[str, str], live_port: int, host_home: str) -> None:
+def apply_to_pod_env(
+    env: dict[str, str], live_port: int, host_home: str, *, host_login: bool = False
+) -> None:
     """Set or drop :data:`SOCKET_ENV` in a pod's environment. Host side.
 
     Always drops an inherited value first, so a pod is given the socket only
     by this host, and only while :func:`host_socket_for_pod` names one, read
     with the data home resolved to *host_home* (the value of
     :data:`HOST_HOME_KEY`). An empty or relative *host_home* gives no socket.
+    *host_login* says the pod's sign-in is ``host_login``.
     """
     env.pop(SOCKET_ENV, None)
     if not os.path.isabs(host_home):
@@ -248,7 +342,7 @@ def apply_to_pod_env(env: dict[str, str], live_port: int, host_home: str) -> Non
         except Exception:  # noqa: BLE001 -- unread means off
             logger.debug("pod host sign-in: host config unreadable", exc_info=True)
             return
-        found.append(host_socket_for_pod(live_port, cfg))
+        found.append(host_socket_for_pod(live_port, cfg, host_login=host_login))
 
     run_with_data_home(Path(host_home), _lookup)
     if found and found[0]:
@@ -391,17 +485,23 @@ def _fetch_answer_locked() -> dict[str, str]:
     so an engine retrying against a signed-out host neither spends the host's rate
     budget nor fills its Security Event Log.
     """
-    global _ready_until, _refused_until, _refusal, _lent_identity
+    global _ready_until, _refused_until, _refusal, _blocked_hold, _lent_identity
     if time.monotonic() < _refused_until:
-        raise HostSignInError(_refusal)
+        raise (HostOrganizationBlocked if _blocked_hold else HostSignInError)(_refusal)
     _ready_until = 0.0
     try:
-        return _ask_host()
+        answer = _ask_host()
     except HostSignInError as exc:
         _lent_identity = ""
-        _refused_until = time.monotonic() + REFUSAL_BACKOFF_SECS
+        if isinstance(exc, HostOrganizationBlocked):
+            _blocked_hold = min(_blocked_hold * 2 or BLOCKED_BACKOFF_SECS, REFUSAL_BACKOFF_SECS)
+        else:
+            _blocked_hold = 0.0
+        _refused_until = time.monotonic() + (_blocked_hold or REFUSAL_BACKOFF_SECS)
         _refusal = str(exc)
         raise
+    _blocked_hold = 0.0
+    return answer
 
 
 def _ask_host() -> dict[str, str]:
@@ -419,6 +519,10 @@ def _ask_host() -> dict[str, str]:
     code = body.get("code") if isinstance(body, dict) else None
     if code == "host_not_signed_in":
         raise HostSignInError(HOST_NOT_SIGNED_IN)
+    if code == "organization_blocked":
+        from kiro_crew.auth.organization_block import ORGANIZATION_BLOCKED_TEXT
+
+        raise HostOrganizationBlocked(ORGANIZATION_BLOCKED_TEXT)
     raise HostSignInError(
         f"host sign-in refused ({code})"
         if isinstance(code, str) and re.fullmatch(r"[a-z_]{1,40}", code)
@@ -431,7 +535,8 @@ def ask_refused(served_digest: str | None) -> bool:
 
     The pod's half of ``kas_host_auth.sign_in_refused``. True only on the
     host's word; every failure is False, so a start keeps its retryable error.
-    Blocking IO. Never raises.
+    Raises :class:`HostOrganizationBlocked` on the host's word for that, and nothing
+    else. Blocking IO.
     """
     try:
         body: dict[str, Any] = {"pod": _pod_name()}
@@ -440,7 +545,11 @@ def ask_refused(served_digest: str | None) -> bool:
         status, answer = _post(REFUSED_ROUTE, body)
     except Exception:  # noqa: BLE001
         return False
-    refused = status == 200 and isinstance(answer, dict) and answer.get("refused") is True
+    if status != 200 or not isinstance(answer, dict):
+        return False
+    if answer.get("organization_blocked") is True:
+        raise HostOrganizationBlocked("host sign-in blocked by the organization")
+    refused = answer.get("refused") is True
     if refused:
         global _ready_until
         with _lend_lock:

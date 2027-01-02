@@ -112,6 +112,8 @@ cross-home flake three tests later.
      -- nonce and permission state for the previous gateway's tokens.
    * ``dashboard.revocation_gen._gen`` -- memoised revocation generation,
      loaded from the home's counter file.
+   * ``dashboard.cautious_boot._battery_started`` -- whether the boot's MCP
+     servers have all been launched; a boot sets it once, seconds after ready.
    * ``crash_guard._CRASH_LOG`` -- crash-record path pinned to the home by
      ``install_loop_handler``.
    * ``safety_override`` singleton and the pushed yolo-policy verdict -- an
@@ -120,6 +122,18 @@ cross-home flake three tests later.
      drained first so none lands after the home is gone.
    * ``config.live`` snapshot and subscriptions -- the process-global config
      watcher every point-of-use reader prefers over its own config.
+   * ``config.bots_missing`` state -- the Bots the config watcher last saw in the
+     home, and an open loss of them. With the old ones kept, the next boot does not
+     begin with its own home's, and whether it replaces ``_seen`` depends on
+     whether a config load runs before the boot ends.
+   * the globals ``conftest_resets_config_history.config_history_fresh_values``
+     names beside ``bots_missing`` -- what ``config.config_history`` remembers of
+     the home's kept ``config.json`` copies (a load that finds its version held
+     records that copy's write time), and whether the note for a failed copy rang.
+   * ``hooks._DENIED_STATE_LAST_GOOD`` and ``_DENIED_STATE_GEN`` -- the last
+     ``denied_commands.json`` text and save count per path. Where the namespace
+     sandbox works, a boot's first spawn creates that file as ``{}``, so the next
+     boot on the home records it; where it does not, the file stays absent.
    * ``autonudge._INSTANCE`` -- the process-global service reference the
      gateway publishes; stopped and cleared if ``_shutdown()`` left it.
    * ``platform.context`` active :class:`PlatformContext` and
@@ -246,6 +260,11 @@ cross-home flake three tests later.
      timing; a fresh process has none. Cleared in place through ``forget_graphs()``, which
      also ends a build still running. The rootdir conftest resets it per test;
      this resets it per boot.
+   * ``history_listing_memo._memo`` -- the last whole listing of the home's
+     session folder. The Crew Mode start pass lists the sessions about two
+     seconds into a boot, so whether a boot leaves one depends on how long it
+     ran; a fresh process has none. The rootdir conftest resets it per test;
+     this resets it per boot.
 
 2. **Snapshot and restore** around the boot by ``booted_gateway``, on every
    exit: the SIGINT/SIGTERM/SIGHUP handlers ``run()`` installs; the event loop's
@@ -267,6 +286,10 @@ cross-home flake three tests later.
    the reset clears what it publishes. The memory repair loop's graph build pass
    runs on a pooled ``mc-membg`` thread the same way, so teardown refuses new
    passes and waits out a running one before the reset forgets the graphs.
+   Every other ``asyncio.to_thread`` call outlives the reap's cancel too, and the
+   Crew Mode start pass lists the home's sessions in one. Each boot therefore
+   gets its own default executor, as ``run_gateway()`` gives the real one, and
+   teardown joins it before the reset.
 
 4. **Reaped** by ``_teardown_boot``: every asyncio task the boot created that
    ``_shutdown()`` did not end. Production never needs to -- ``os._exit``
@@ -333,6 +356,7 @@ from typing import Any, AsyncIterator, Callable, Iterator, NoReturn
 
 import pytest
 from aiohttp import ClientSession, ClientTimeout
+from conftest_resets_config_history import config_history_fresh_values
 
 from kiro_crew import agent as agent_mod
 from kiro_crew import (
@@ -342,12 +366,15 @@ from kiro_crew import (
     embeddings,
     executors,
     github_runner,
+    history_listing_memo,
+    hooks,
     memory_graph_service,
     memory_startup,
     onboarding_sources,
     recall_pool,
     safety_override,
     sandbox,
+    sandbox_wrap,
     shutdown_event,
     update_next_start,
     vector_memory_member,
@@ -363,11 +390,14 @@ from kiro_crew.apps import (
     routes_proxy,
 )
 from kiro_crew.apps.builtin_adoption_pins import HARNESS_PINS_ENV, load_adoption_pins
+from kiro_crew.config import bots_missing
 from kiro_crew.config import live as config_live
 from kiro_crew.config import loader as config_loader
 from kiro_crew.config.loader import CREDENTIAL_KEYS
 from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.dashboard import (
+    app_token_denials,
+    cautious_boot,
     loop_watchdog,
     revocation_gen,
     status_counts,
@@ -377,6 +407,7 @@ from kiro_crew.dashboard import (
 from kiro_crew.dashboard.handlers import kiro_usage_api
 from kiro_crew.dashboard.handlers import updates as dashboard_updates
 from kiro_crew.diag import threads as diag_threads
+from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
 from kiro_crew.kas_workflows import chat as kas_chat
 from kiro_crew.mcp_gateway import overlay_refresh
 from kiro_crew.metrics import inventory_gauges
@@ -387,12 +418,16 @@ from kiro_crew.platform import governance
 from kiro_crew.relay_client import provider as relay_provider
 from kiro_crew.security import paths as security_paths
 from kiro_crew.testing import fake_acp_backend
+from kiro_crew.testing.fake_kas_engine import fake_kas_engine_env
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, finished
 
 try:  # POSIX only; the layer is Linux-only in CI, but keep the import honest.
     import resource as _resource
 except ImportError:  # pragma: no cover - Windows
     _resource = None  # type: ignore[assignment]
+
+#: When a fresh process's seal began, so each boot starts sealed as a new process does.
+_FRESH_SEAL_BEGAN = getattr(sandbox_wrap, "_seal_began", None)
 
 #: Opt-in switch for the whole directory (see module docstring, "Opt-in").
 INTEGRATION_ENV = "KIROCREW_INTEGRATION"
@@ -869,10 +904,24 @@ def _reset_home_bound_globals() -> None:
     token_auth._app_perms_cache.clear()
     token_auth._app_perms_denied.clear()
     revocation_gen._gen = None
+    cautious_boot._battery_started = False
+    # The first boot's shutdown closed the refusal table, and a new process starts
+    # with it open and empty, so the next boot's first refusal is a row again.
+    app_token_denials._reset()
     crash_guard._CRASH_LOG = None
     # The machine token fence's config.json read, keyed on the home's file.
     kas_machine._fence_config = None
     config_live.reset_for_tests()
+    # One list with the unit suite's per-test reset, so a global added there is
+    # forgotten between boots too.
+    # Only ``bots_missing`` has a lock of its own.
+    for module, name, value in config_history_fresh_values():
+        with bots_missing._lock if module is bots_missing else contextlib.nullcontext():
+            setattr(module, name, value)
+    # Cleared in place: the second-boot witness compares each dict's identity.
+    with hooks._DENIED_STATE_LOCK:
+        hooks._DENIED_STATE_LAST_GOOD.clear()
+        hooks._DENIED_STATE_GEN.clear()
     # The once-per-process boot ``.env`` record: a fresh boot in a different
     # home must not keep the prior home's credential map as its diff baseline,
     # so the harness forgets it between boots. ``config_live.reset_for_tests``
@@ -891,6 +940,9 @@ def _reset_home_bound_globals() -> None:
     sandbox._SLICE_MEMHIGH_EVENTS_SEEN = None
     sandbox._SLICE_OOM_SEEN = None
     sandbox._SHIM_ARGV_CACHE.clear()
+    sandbox_wrap._unsealed_spawn = False
+    if hasattr(sandbox_wrap, "_seal_began"):
+        sandbox_wrap._seal_began = _FRESH_SEAL_BEGAN
     credential_masks.clear_cache()
     manager_records._recorded_names_cache.clear()
     with app_agent_tools._cache_lock:
@@ -923,11 +975,13 @@ def _reset_home_bound_globals() -> None:
     # The kept-grant boot state (verdict, recorders, the chats prompt writer): a
     # second boot reads its own home's records, as a fresh process would.
     from kiro_crew import kept_grants, kept_yolo
-    from kiro_crew.dashboard import chat_trust_restart
+    from kiro_crew.dashboard import chat_trust_restart, dev_switches_at_start
 
     kept_grants._reset_for_tests()
     kept_yolo._reset_for_tests()
     chat_trust_restart._reset_for_tests()
+    # The switch values the last boot started with, read from its home's config.
+    dev_switches_at_start._at_start = None
     dashboard_updates._auto_effect = None
     dashboard_updates._auto_effect_task = None
     dashboard_updates._shape_effect = None
@@ -998,6 +1052,8 @@ def _reset_home_bound_globals() -> None:
     shared_crew_admission.install_service(None)
     shared_crew_admission._last_config_at = 0.0
     shared_crew_admission._SERVICE_LOCK = shared_crew_admission.LoopBoundLock()
+    with history_listing_memo._lock:
+        history_listing_memo._memo.clear()
     # Cleared in place, never rebound: the second-boot witness compares the
     # dict's identity. Last, so a build child that fails to end skips no other reset.
     memory_graph_service.forget_graphs()
@@ -1040,6 +1096,7 @@ def home_bound_globals_are_clear() -> bool:
         and agent_mod._main_spec_skip_generation is None
         and not agent_mod._main_spec_warned
         and not memory_graph_service._GRAPHS
+        and not history_listing_memo._memo
     )
 
 
@@ -1194,6 +1251,35 @@ async def _drain_mcp_probes() -> None:
         )
 
 
+#: The running boot's own default executor, so teardown can join its threads.
+_boot_default_pool: EnqueueOnlyThreadPoolExecutor | None = None
+
+
+def _install_default_pool() -> EnqueueOnlyThreadPoolExecutor:
+    """Give the running loop a fresh default executor, the kind the gateway runs on."""
+    pool = EnqueueOnlyThreadPoolExecutor(max_workers=None, thread_name_prefix="mc-default")
+    asyncio.get_running_loop().set_default_executor(pool)
+    return pool
+
+
+async def _drain_default_pool() -> None:
+    """Join the boot's ``asyncio.to_thread`` calls (docstring, item 3).
+
+    The reap cancels the tasks awaiting them, not the threads. The loop gets a fresh
+    executor first: the join runs on it, and so does whatever the test does next.
+    A call still running at the deadline fails the teardown by name.
+    """
+    global _boot_default_pool
+    pool, _boot_default_pool = _boot_default_pool, None
+    if pool is None:
+        return
+    _install_default_pool()
+    await finished(
+        asyncio.to_thread(pool.shutdown, wait=True, cancel_futures=True),
+        "the boot's default executor threads",
+    )
+
+
 def _live_tasks() -> set["asyncio.Task[Any]"]:
     return {t for t in asyncio.all_tasks() if not t.done()}
 
@@ -1299,6 +1385,10 @@ async def _teardown_boot(
         await _drain_graph_build_passes()
     except BaseException as exc:  # noqa: BLE001 -- re-raised below, after the reset
         failure = failure or exc
+    try:
+        await _drain_default_pool()
+    except BaseException as exc:  # noqa: BLE001 -- re-raised below, after the reset
+        failure = failure or exc
     hidden_sessions.refresh_hiding_apps = _real_refresh_hiding_apps
     _reset_home_bound_globals()
     if failure is not None:
@@ -1323,6 +1413,8 @@ async def _boot(home: Path, *, boot_secs: float) -> IntegrationGateway:
     _reset_home_bound_globals()
     hidden_sessions.refresh_hiding_apps = _counted_hiding_refresh
     _open_graph_build_passes()
+    global _boot_default_pool
+    _boot_default_pool = _install_default_pool()
     tasks_before = frozenset(_live_tasks())
 
     cfg = KiroCrewConfig.load()
@@ -1446,13 +1538,16 @@ async def booted_gateway(
 
 #: Home-override variables production reads that neither the agent auth table
 #: nor the import sources declare: the OpenClaw adapter's config, workspace and
-#: profile selectors (``onboarding_sources/openclaw.py``) and mise's data root
-#: (``env.mise_data_dir``).
+#: profile selectors (``onboarding_sources/openclaw.py``) and mise's data,
+#: config and state roots (``env.mise_data_dir``; a gateway child inherits all
+#: three from ``env_mise._pin_mise_dirs``).
 _UNDECLARED_HOME_OVERRIDES = (
     "OPENCLAW_CONFIG_PATH",
     "OPENCLAW_WORKSPACE_DIR",
     "OPENCLAW_PROFILE",
     "MISE_DATA_DIR",
+    "MISE_CONFIG_DIR",
+    "MISE_STATE_DIR",
 )
 
 
@@ -1593,6 +1688,10 @@ def integration_home(
     # exempts -- so its "read-only use" caveat (writes would reach the operator's
     # live agents) does not apply here.
     monkeypatch.setenv("KIROCREW_KIRO_BIN", str(fake_acp_backend.__file__))
+    # Every KAS spawn runs Kiro Crew's own engine, never ``KIROCREW_KIRO_BIN``:
+    # point it at the fake engine root so no chat downloads or runs the real one.
+    for name, value in fake_kas_engine_env(tmp_path / "kas-engine").items():
+        monkeypatch.setenv(name, value)
     monkeypatch.delenv("KIROCREW_PROJECT_DIR", raising=False)
     # Unsandboxed consent, for THIS disposable home only, written as the operator
     # would write it. The agent binary is the fake above -- a stdlib echo stub --

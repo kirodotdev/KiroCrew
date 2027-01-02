@@ -1,3 +1,4 @@
+import { sliceCodePoints } from '../../../utils/codePoints'
 import { createElement, useMemo } from 'react'
 import { selectPersonSlots } from '../../../store/dashboardSlice'
 import { MessageSquare, Clock } from 'lucide-react'
@@ -18,7 +19,7 @@ import type { Result, ResourceProvider } from '../types'
 import { toolStatusLabel, type ToolStatusDetail } from '../../../utils/toolStatusLabel'
 
 import { i18nT } from '../../../i18n/t'
-import { isBackendPlaceholderTitle, sessionDisplayTitle } from '../../../utils/sessionDisplayTitle'
+import { isBackendPlaceholderTitle, isUntitledSession, sessionDisplayTitle } from '../../../utils/sessionDisplayTitle'
 import { fmtDateFields, fmtRelative, toDate } from '../../../i18n/format'
 import { slotRecency } from '../slotRecency'
 
@@ -105,12 +106,10 @@ export function prepareCurrentSlots(slots: ChatSlot[]): {
 }
 
 /** History rows worth showing: drop sessions that never got past creation —
- * placeholder/blank title AND no preview. They resume into an empty session
+ * no title of their own AND no preview. They resume into an empty session
  * and render as dead "New Session…" rows in the Older group. */
 export function shouldShowHistorySession(s: HistorySession): boolean {
-  const t = (s.title || '').trim()
-  const placeholder = !t || isBackendPlaceholderTitle(t)
-  return !placeholder || Boolean((s.preview || '').trim())
+  return !isUntitledSession({ key: s.key, title: s.title?.trim() }) || Boolean(s.preview?.trim())
 }
 
 function sessionIcon() {
@@ -176,7 +175,7 @@ export function recencyEpoch(slot: ChatSlot): number {
 
 function shortMsg(slot: ChatSlot): string {
   const m = (slot.last_message || slot.prompt_preview || '').replace(/\s+/g, ' ').trim()
-  return m.length > 80 ? `${m.slice(0, 80).trimEnd()}…` : m
+  return m.length > 80 ? `${sliceCodePoints(m, 0, 80).trimEnd()}…` : m
 }
 
 /**
@@ -346,7 +345,7 @@ export function useRecentsProvider(): ResourceProvider {
               // focused once the switch has LANDED (#15732), never while the gateway
               // round trip is still in flight -- a caret placed before that would
               // file the keystrokes typed meanwhile under a slot a 404 then evicts.
-              const switched = dispatch(switchSlot({ key: s.key, announceOnMissing: true, gesture: true })).unwrap()
+              const switched = dispatch(switchSlot({ key: s.key, announceOnMissing: true, gesture: true, opensTab: true })).unwrap()
               navigate('/chat')
               focusComposerForOpenedSession(switched, s.key, store)
             },
@@ -425,7 +424,7 @@ export function useRecentsProvider(): ResourceProvider {
               // Same contract as the sessions provider's openSession: focus once
               // the resume has entered the session, nothing on failure (#15732).
               focusComposerForResumedSession(
-                dispatch(resumeFromHistory({ key: s.key, title: s.title || s.key })).unwrap(),
+                dispatch(resumeFromHistory({ key: s.key, title: s.title || s.key, opensTab: true })).unwrap(),
                 store,
               )
               navigate('/chat')

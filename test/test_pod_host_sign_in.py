@@ -13,8 +13,10 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -25,6 +27,7 @@ from kiro_crew import pod_host_sign_in as phs
 from kiro_crew.acp import kas_host_auth, kas_route
 from kiro_crew.acp.kas_host_auth import HostAuthCallbackError, answer_get_access_token
 from kiro_crew.apps.core_route_grants import RouteGrant
+from kiro_crew.auth import refresh as refresh_mod
 from kiro_crew.auth.store import KasToken, TokenStore
 from kiro_crew.dashboard import create_rate_limit
 from kiro_crew.dashboard.handlers import pod_host_sign_in as handler
@@ -98,6 +101,42 @@ def test_a_refusal_is_repeated_for_a_backoff_without_asking_the_host(monkeypatch
     with pytest.raises(phs.HostSignInError):
         phs.fetch_answer()
     assert calls == [phs.TOKEN_ROUTE, phs.TOKEN_ROUTE]
+
+
+def test_a_blocked_pod_that_keeps_asking_stays_under_the_hosts_limit(monkeypatch):
+    now, asked, limited, blocked = [1000.0], [], [], [True]
+    verb = create_rate_limit.POD_HOST_SIGN_IN_TOKEN
+
+    def host(route, body):
+        asked.append(now[0] - 1000.0)
+        if not create_rate_limit.allow_create(verb, POD, now=now[0]):
+            limited.append(now[0])
+            return 429, {"code": "rate_limited"}
+        if blocked[0]:
+            return 503, {"code": "organization_blocked"}
+        return 200, {"accessToken": "lent", "expiresAt": "2099-01-01T00:00:00+00:00"}
+
+    monkeypatch.setattr(phs, "_pod_name", lambda: POD)
+    monkeypatch.setattr(phs, "_post", host)
+    monkeypatch.setattr(phs, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    window = create_rate_limit.WINDOW_SECS
+    # An engine asks twice a second while it has no token.
+    while now[0] < 1000.0 + 2 * window:
+        with pytest.raises(phs.HostOrganizationBlocked):
+            phs.fetch_answer()
+        now[0] += 0.5
+    assert asked[:6] == [0, 2, 6, 14, 29, 44]  # held 2, 4, 8, then 15 seconds
+    assert not limited
+    busiest = max(sum(t <= u <= t + window for u in asked) for t in asked)
+    assert busiest < create_rate_limit.MAX_POD_HOST_SIGN_IN_PER_WINDOW
+    # Any other answer ends the row, so the next block is held for 2 seconds again.
+    now[0] += phs.REFUSAL_BACKOFF_SECS
+    blocked[0] = False
+    assert phs.fetch_answer()["accessToken"] == "lent"
+    blocked[0] = True
+    with pytest.raises(phs.HostOrganizationBlocked):
+        phs.fetch_answer()
+    assert phs._refused_until == now[0] + 2
 
 
 def test_a_lend_near_its_expiry_or_a_refused_sign_in_is_not_cached(monkeypatch):
@@ -447,7 +486,7 @@ class TestPreviewOff:
             with pytest.raises(HostAuthCallbackError, match="not signed in to Kiro Crew"):
                 await answer_get_access_token(bundle=True)
         fetch.assert_not_called()
-        assert kas_route._crew_signed_in() is False
+        assert kas_route.crew_sign_in_starts_spawn() is False
 
 
 class TestBundleOnly:
@@ -479,14 +518,13 @@ class TestBundleOnly:
             assert (await answer_get_access_token(bundle=True))["accessToken"] == "pod-own"
         fetch.assert_not_called()
 
-    def test_the_bundle_route_sees_a_sign_in_and_the_relay_does_not(self, data_home, pod_env):
+    def test_the_engine_route_sees_the_hosts_sign_in(self, data_home, pod_env):
         from kiro_crew.auth.bridge import vault_holds_identity
 
         assert kas_route._crew_holds_usable_sign_in() is True
-        # The relay's owner probe is unchanged: it still spawns with kiro-cli's sign-in.
+        assert kas_route.crew_sign_in_starts_spawn() is True
+        # The pod's own vault is still empty: the host lends the sign-in.
         assert vault_holds_identity() is False
-        with pytest.raises(Exception):
-            kas_route._crew_vault_holds_usable_sign_in()
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("lends", [True, False])
@@ -674,6 +712,44 @@ class TestRefusedRoute:
     async def test_the_host_answers_from_its_own_vault(self, data_home, host_on, in_pod):
         TokenStore(data_home).save(_token())
         assert await asyncio.to_thread(phs.ask_refused, None) is False
+
+    @pytest.mark.asyncio
+    async def test_the_host_says_when_the_organization_blocks_its_renewal(
+        self, data_home, host_on, in_pod
+    ):
+        TokenStore(data_home).save(_token())
+        served = kas_host_auth.token_digest(TokenStore(data_home).resolve().access_token)
+        blocked = refresh_mod.RefreshBlockedByOrganization("blocked", status=400)
+        with patch("kiro_crew.auth.refresh._refresh", side_effect=blocked):
+            with pytest.raises(phs.HostOrganizationBlocked):
+                await asyncio.to_thread(phs.ask_refused, served)
+        # The next renewal's answer is its own.
+        refresh_mod._held_failures.clear()
+        failed = refresh_mod.RefreshError("down", status=503)
+        with patch("kiro_crew.auth.refresh._refresh", side_effect=failed):
+            assert await asyncio.to_thread(phs.ask_refused, served) is False
+
+    @pytest.mark.asyncio
+    async def test_a_token_the_host_cannot_renew_names_the_organization(
+        self, data_home, host_on, in_pod, monkeypatch
+    ):
+        from kiro_crew.auth.organization_block import ORGANIZATION_BLOCKED_TEXT
+
+        past = datetime.now(timezone.utc) - timedelta(minutes=5)
+        TokenStore(data_home).save(replace(_token(), expires_at=past))
+        blocked = refresh_mod.RefreshBlockedByOrganization("blocked", status=400)
+        with patch("kiro_crew.auth.refresh._refresh", side_effect=blocked):
+            for _ in range(2):  # asked, then repeated from the pod's own hold
+                with pytest.raises(phs.HostOrganizationBlocked):
+                    await asyncio.to_thread(phs.fetch_answer)
+            # A turn's own check says the same words.
+            assert await asyncio.to_thread(phs.ready) is False
+            assert phs.last_refusal() == ORGANIZATION_BLOCKED_TEXT
+        # Connected, once the hold has passed.
+        monkeypatch.setattr(phs, "_refused_until", 0.0)
+        refresh_mod._held_failures.clear()
+        with patch("kiro_crew.auth.refresh._refresh", return_value=_token()):
+            assert (await asyncio.to_thread(phs.fetch_answer))["accessToken"]
 
     @pytest.mark.asyncio
     async def test_an_empty_host_vault_reads_as_refused(self, data_home, host_on, in_pod):
@@ -896,3 +972,40 @@ class TestTheWiring:
         with pytest.raises(_Reached) as reached:
             rt.boot(cfg, "wt")
         assert reached.value.args == ("/host/home",)
+
+
+def test_a_sign_in_whose_refresh_was_refused_is_not_lendable(tmp_path, monkeypatch):
+    monkeypatch.setattr("kiro_crew.auth.bridge.data_home", lambda: tmp_path)
+    monkeypatch.setattr("kiro_crew.auth.login.endpoints.stored_sign_in_registered", lambda: False)
+    store = TokenStore(tmp_path)
+    store.save(_token(expires_at=datetime.now(timezone.utc) - timedelta(minutes=5)))
+    # Lapsed with a refresh token: the host renews it when a pod asks.
+    assert phs.host_can_lend() is True
+    store.mark_refresh_rejected("social", "host-refresh-token")
+    assert phs.host_can_lend() is False
+
+
+def test_a_lapsed_sign_in_missing_what_its_refresh_needs_is_not_lendable(tmp_path, monkeypatch):
+    monkeypatch.setattr("kiro_crew.auth.bridge.data_home", lambda: tmp_path)
+    monkeypatch.setattr("kiro_crew.auth.login.endpoints.stored_sign_in_registered", lambda: False)
+    builder = dict(provider="BuilderId", identity="builder_id", refresh_token="r")
+    store = TokenStore(tmp_path)
+    # A fresh access token serves without a refresh, whatever the refresh would need.
+    store.save(_token(**builder))
+    assert phs.host_can_lend() is True
+    # Due for a refresh, with no client credentials to make it: nothing to lend.
+    store.save(_token(expires_at=datetime.now(timezone.utc) - timedelta(minutes=5), **builder))
+    assert phs.host_can_lend() is False
+    # With its client registration, but one that has lapsed: no refresh either.
+    lapsed = int((datetime.now(timezone.utc) - timedelta(days=1)).timestamp())
+    for secret_expiry, lendable in ((lapsed, False), (lapsed + 3 * 86400, True)):
+        store.save(
+            _token(
+                expires_at=datetime.now(timezone.utc) - timedelta(minutes=5),
+                client_id="c",
+                client_secret="s",
+                client_secret_expires_at=secret_expiry,
+                **builder,
+            )
+        )
+        assert phs.host_can_lend() is lendable

@@ -22,7 +22,7 @@ from typing import Any
 
 import pytest
 
-from kiro_crew import aws_consent
+from kiro_crew import aws_consent, platform_compat
 from kiro_crew.apps import aws_cli_operations as ops
 from kiro_crew.apps import aws_cli_sdk as cli
 from kiro_crew.apps import host_exec_grants, manager
@@ -216,6 +216,32 @@ def test_an_operation_an_update_added_waits_for_the_owner(granted, calls, rows) 
         with _sdk().staging():
             pass
     assert raised.value.reason == cli.NOT_APPROVED
+
+
+def test_an_approval_reaches_a_context_built_while_the_operation_waited(
+    granted, calls, tmp_path
+) -> None:
+    """The hook context is built once: it carries the seam, and each call reads the approval."""
+    from kiro_crew.apps.manager_records import approved_manifest_permissions
+
+    granted["approved"] = set()
+    info = {"name": APP, "manifest": {"permissions": {"awsCli": ["sts get-caller-identity"]}}}
+    sdk = build_app_context(APP, tmp_path, permissions=approved_manifest_permissions(info)).aws_cli
+    assert sdk is not None
+
+    def refusal() -> str:
+        with pytest.raises(cli.AwsCliRefused) as raised:
+            sdk.run(["sts", "get-caller-identity"], PROFILE, 20)
+        return raised.value.reason
+
+    assert refusal() == cli.NOT_APPROVED
+    assert calls == []
+    granted["approved"] = {"sts get-caller-identity"}
+    sdk.run(["sts", "get-caller-identity"], PROFILE, 20)
+    assert len(calls) == 1
+    granted["enabled"] = False
+    assert refusal() == cli.NOT_ENABLED
+    assert len(calls) == 1
 
 
 def test_the_app_row_offers_a_held_operation_for_the_owner(granted) -> None:
@@ -849,7 +875,7 @@ def test_an_account_that_cannot_be_checked_bills_nothing(granted, calls, consent
 def test_an_expired_ticket_is_refused(granted, calls, consent, monkeypatch) -> None:
     sdk = _sdk()
     clock = ManualClock()
-    clock.install(monkeypatch, cli)
+    monkeypatch.setattr(platform_compat, "deadline_now", clock.monotonic)
     ticket = _run(sdk.authorize("s3", profile=PROFILE, region=REGION))
     clock.advance(cli.TICKET_TTL_SECS)
     with pytest.raises(cli.AwsCliRefused) as raised:

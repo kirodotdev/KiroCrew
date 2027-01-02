@@ -1,20 +1,28 @@
 """macOS TCC permission probing — **ADVISORY ONLY, NEVER A GATE**.
 
-This module exists to put a helpful hint in the Settings panel. It must never
-decide whether an action proceeds, and no caller may treat a ``missing`` result as
-"unavailable". That is not caution, it is a reproduced fact: during live probing
-**both** grants reported ``missing`` while a full-fidelity window capture and a
-complete accessibility tree came back successfully.
+This module exists to put a helpful hint in the Settings panel and the doctor. It
+must never decide whether an action proceeds, and no caller may treat a ``missing``
+result as "unavailable": during live probing **both** grants reported ``missing``
+while a full-fidelity window capture and a complete accessibility tree came back
+successfully.
 
 The reason is how macOS attributes a TCC grant. The grant follows the process macOS
-holds **responsible** for the one that asks, not the process that asks. The gateway
-spawns kiro-cli, which spawns the MCP sidecar, so the grant belongs to whatever
-launched the tree: the desktop app when packaged, the terminal for a dev
-``kirocrew gateway``, an IDE if launched from one. A probe inspects only its own
-process's grant and therefore reports ``missing`` for a tree that is fully
-authorized. :func:`responsible_app` names the app the user should actually grant,
-because "grant Accessibility to Kiro Crew" is unactionable advice when the thing
-holding the grant is their terminal.
+holds **responsible** for the one that asks, not the program that asks, and so does
+each reading here: it answers for the responsible process of the process that reads.
+The gateway does every accessibility read and capture itself, so the grant belongs to
+whatever launched it: the desktop app when packaged, the terminal for a dev
+``kirocrew gateway``, an IDE if launched from one. ``kirocrew computer doctor`` reads in
+its own process, so run from another terminal it reports that terminal's grants, and
+``missing`` for a gateway that is fully authorized. :func:`responsible_app` names the
+app the user should actually grant, because "grant Accessibility to Kiro Crew" is
+unactionable advice when the thing holding the grant is their terminal.
+
+A reading here never prompts: as its process's first trust check it shows nothing and
+lists the app in System Settings > Accessibility, switched off.
+
+The send gate (``macos_ffi_ax.accessibility_trusted``) never reads this module: it reads
+``AXIsProcessTrusted()`` in the process that sends and, on a false, in a child running
+the same interpreter, which keeps that process's responsible process.
 
 It reads macOS's own responsibility record rather than guessing from the process
 tree. A parent walk was measured wrong: a non-root caller cannot read the full BSD
@@ -134,7 +142,8 @@ def responsible_app(subject_pid: int) -> ResponsibleApp:
       holder's app: ``this_app``;
     * some process the holder is responsible for has a controlling terminal:
       ``terminal``;
-    * otherwise ``other_app``.
+    * otherwise ``other_app``, with ``app_started_gateway`` when the subject's parent is
+      the main executable of the app the subject's program lies in.
 
     An app is named by its bundle's file name without ``.app``. Off macOS, and on any
     failure, the answer is ``unknown``: a wrong name sends a user to the wrong switch.
@@ -201,11 +210,27 @@ def _responsible_app(subject: int) -> ResponsibleApp:
     name = _bundle_name(bundle)
     facts = macos_ffi.process_parent_and_flags(subject)
     parent = facts[0] if facts is not None else -1
-    if holder == parent and _lies_inside(macos_ffi.executable_path(subject), bundle):
+    program = macos_ffi.executable_path(subject)
+    if holder == parent and _lies_inside(program, bundle):
         return ResponsibleApp(kind=KIND_THIS_APP, name=name)
     if _holds_a_terminal(holder):
         return ResponsibleApp(kind=KIND_TERMINAL, name=name)
-    return ResponsibleApp(kind=KIND_OTHER_APP, name=name)
+    return ResponsibleApp(
+        kind=KIND_OTHER_APP, name=name, app_started_gateway=_started_by_its_app(program, parent)
+    )
+
+
+def _started_by_its_app(program: str, parent: int) -> bool:
+    """Whether *parent* is the main executable of the app *program* lies in.
+
+    A parent running the same executable is not that app: a framework Python runs from
+    a ``Python.app``, and one that starts another is no desktop app anyone can quit.
+    """
+    if parent <= 0 or not program:
+        return False
+    image = macos_ffi.executable_path(parent)
+    bundle = _main_executable_bundle(image) if image and image != program else None
+    return bundle is not None and _lies_inside(program, bundle)
 
 
 def _main_executable_bundle(image: str) -> PurePosixPath | None:

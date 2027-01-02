@@ -28,6 +28,7 @@
 const { BrowserWindow, ipcMain } = require("electron");
 const path = require("path");
 const { mochiPageUrl } = require("./pageUrl");
+const { registerTunnelDocument } = require("../permission-handler");
 
 // Geometry from the original settings window (settingsWindowManager.ts:13-18).
 // Sized for the two-column layout: a 148px section rail plus a content column
@@ -87,6 +88,10 @@ function openSettingsWindow(baseUrl, token = "") {
     resizable: true,
     minimizable: false,
     maximizable: false,
+    // Not fullscreenable: a fullscreenable window created while the app is in native
+    // full screen gets a full-screen Space of its own on macOS, and the display
+    // switches to it, hiding the main window. snipWindow.js does the same.
+    fullscreenable: false,
     backgroundColor: "#1e1e2e",
     show: false,
     webPreferences: {
@@ -147,6 +152,8 @@ function openSettingsWindow(baseUrl, token = "") {
     settingsWindow = null;
   });
 
+  // A remote crew's settings are trusted for their permissions on this origin only.
+  registerTunnelDocument(win.webContents, lastBaseUrl);
   win.loadURL(mochiPageUrl(lastBaseUrl, "settings.html", lastToken));
   return win;
 }

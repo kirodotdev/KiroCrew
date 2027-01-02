@@ -86,26 +86,32 @@ def test_no_sensitive_path_passes_without_review(mod):
     [
         "src/kiro_crew/sandbox.py",
         "src/kiro_crew/sandbox_seatbelt.py",
-        "src/kiro_crew/security/redaction.py",
-        "src/kiro_crew/secrets/vault.py",
-        "src/kiro_crew/log_redaction.py",
-        "src/kiro_crew/apps/scrub_sdk.py",
-        "src/kiro_crew/hooks.py",
-        "src/kiro_crew/hook_runtime/denied_commands.py",
-        "src/kiro_crew/deny_guidance.py",
-        "src/kiro_crew/platform/security_authority.py",
-        "src/kiro_crew/agent_sdk/tool_gate.py",
-        "src/kiro_crew/acp_tool_gate.py",
-        "src/kiro_crew/security_posture.py",
-        "src/kiro_crew/computer_use/gate.py",
-        "src/kiro_crew/dashboard/handlers/credential_redaction.py",
         ".github/scripts/sensitive_change_review.py",
+        ".github/scripts/agent_signoff.py",
         ".github/workflows/sensitive-change-review.yml",
         ".github/workflows/sensitive-change-review-comment.yml",
     ],
 )
 def test_sensitive_globs_match(mod, path):
     assert mod.sensitive_files([path]) == [path]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        # The minimum set: these are read by the AI review lanes, Security Scope
+        # Review and the denial differential, not by this gate.
+        "src/kiro_crew/security/redaction.py",
+        "src/kiro_crew/secrets/vault.py",
+        "src/kiro_crew/log_redaction.py",
+        "src/kiro_crew/hooks.py",
+        "src/kiro_crew/hook_runtime/denied_commands.py",
+        "src/kiro_crew/agent_sdk/tool_gate.py",
+        "src/kiro_crew/computer_use/gate.py",
+    ],
+)
+def test_paths_beyond_the_minimum_need_no_record(mod, path):
+    assert mod.sensitive_files([path]) == []
 
 
 def test_sensitive_globs_name_real_files(mod):
@@ -122,35 +128,6 @@ def test_sensitive_globs_name_real_files(mod):
     tracked = out.splitlines()
     for glob in mod.SENSITIVE_GLOBS:
         assert any(mod.fnmatch.fnmatchcase(t, glob) for t in tracked), glob
-
-
-def test_sensitive_globs_cover_denial_differential_paths(mod):
-    # The command floor's own trigger list must stay a subset of this gate.
-    wf = (ROOT / ".github/workflows/denial-differential.yml").read_text(encoding="utf-8")
-    block = wf.split("paths:", 1)[1].split("\n\n", 1)[0]
-    paths = [
-        ln.strip().lstrip("-").strip().strip('"')
-        for ln in block.splitlines()
-        if ln.strip().startswith("-")
-    ]
-    assert paths, "no paths parsed from denial-differential.yml"
-    out = subprocess.run(
-        ["git", "ls-files"],
-        cwd=ROOT,
-        check=True,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=FALLBACK_TIMEOUT_SECS,
-    ).stdout
-    tracked = out.splitlines()
-    for pattern in paths:
-        if pattern in (".github/workflows/denial-differential.yml", "scripts/deny_diff.py"):
-            continue  # the differential's own CI tooling, not a runtime floor path
-        glob = pattern.replace("**", "*")
-        hits = [f for f in tracked if mod.fnmatch.fnmatchcase(f, glob)]
-        assert hits, pattern
-        assert mod.sensitive_files(hits) == hits, pattern
 
 
 def test_complete_approval_on_head_passes(mod):
@@ -866,6 +843,32 @@ def test_read_that_keeps_failing_still_fails_closed(mod, gh_calls, monkeypatch, 
         "(CalledProcessError: gh: Bad Gateway (HTTP 502)); re-run this job."
     ) in out
     assert "more detail" not in out
+
+
+def test_a_503_lasting_about_a_minute_is_waited_out(mod, gh_calls):
+    # Five 503s in a row take 67 s of waits; the read then succeeds.
+    gh_calls["answers"] = [_err("gh: No server is currently available (HTTP 503)")] * 5
+    gh_calls["answers"].append('{"ok": 1}')
+    assert mod._gh_json("repos/o/r/issues/1/comments") == {"ok": 1}
+    assert gh_calls["calls"] == 6
+    assert sum(gh_calls["sleeps"]) == 67
+
+
+def test_retry_waits_are_capped_and_bounded(mod):
+    assert max(mod.READ_RETRY_DELAYS) <= 30
+    assert 60 <= sum(mod.READ_RETRY_DELAYS) <= 120
+
+
+def test_a_503_that_never_ends_still_exits_2(mod, gh_calls, monkeypatch, capsys):
+    attempts = len(mod.READ_RETRY_DELAYS) + 1
+    gh_calls["answers"] = [_err("gh: No server is currently available (HTTP 503)")] * attempts
+    monkeypatch.setenv("REPO", "o/r")
+    monkeypatch.setenv("PR", "1")
+    monkeypatch.setenv("EVENT_HEAD_SHA", HEAD)
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    assert mod.main() == 2
+    assert gh_calls["calls"] == attempts == 7
+    assert "::error::Could not read the PR from the API" in capsys.readouterr().out
 
 
 def test_one_failed_pr_read_no_longer_fails_the_check(mod, gh_calls, monkeypatch):

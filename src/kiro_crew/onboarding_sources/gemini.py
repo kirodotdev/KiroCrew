@@ -253,8 +253,13 @@ def _gemini_project_workspaces(scan: _Scan, root: Path) -> set[str]:
             # the same class of foreign-input failure the ``_exists_safe``
             # helpers absorb. Refuse the one bad URI with its own skip reason
             # instead of letting the whole scan escape as an HTTP 500.
+            # A POSIX path that starts with ``//`` is kept as it is for the network
+            # check below: from Python 3.14 ``url2pathname`` refuses ``//<host>/...``
+            # there, or drops the host when it is this machine's own name.
+            encoded = uri[len(_GEMINI_FILE_URI_SCHEME) :]
+            kept = os.name == "posix" and encoded.startswith("//")
             try:
-                decoded = url2pathname(uri[len(_GEMINI_FILE_URI_SCHEME) :])
+                decoded = encoded if kept else url2pathname(encoded)
             except (OSError, ValueError):
                 scan.diagnostic("workspaces", "workspace_uri_invalid")
                 continue

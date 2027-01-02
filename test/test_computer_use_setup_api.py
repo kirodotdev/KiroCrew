@@ -43,7 +43,7 @@ def _doc(state: str = "ready", **extra) -> dict:
     doc = {
         "state": state,
         "platform": "macos",
-        "driver": {"kind": "upstream", "version": "0.47.8", "installed": True, "healthy": True},
+        "driver": {"kind": "native", "installed": True},
         "session": {"kind": "aqua", "detail": "logged-in console session"},
         "capabilities": {
             "observe_tree": True,
@@ -55,7 +55,6 @@ def _doc(state: str = "ready", **extra) -> dict:
         "limitations": [],
         "steps": [{"id": "ready", "status": "current"}],
         "user_action": "",
-        "progress": {"last_step": "verify"},
     }
     doc.update(extra)
     return doc
@@ -133,7 +132,7 @@ async def test_non_owner_is_refused(fake: FakeSetup, method: str) -> None:
     app = _app(_identity(user="U0SOMEONEELSE", app=""))
     async with TestClient(TestServer(app)) as client:
         response = await getattr(client, method)(
-            "/api/computer-use/setup", json={"action": "install"}
+            "/api/computer-use/setup", json={"action": "verify"}
         )
         assert response.status == 403
         assert (await response.json())["code"] == "owner_only"
@@ -145,7 +144,7 @@ async def test_app_token_is_refused_with_its_own_code(fake: FakeSetup, method: s
     app = _app(_identity(user="dashboard", app="some-app"))
     async with TestClient(TestServer(app)) as client:
         response = await getattr(client, method)(
-            "/api/computer-use/setup", json={"action": "install"}
+            "/api/computer-use/setup", json={"action": "verify"}
         )
         assert response.status == 403
         assert (await response.json())["code"] == "dashboard_user_required"
@@ -154,7 +153,7 @@ async def test_app_token_is_refused_with_its_own_code(fake: FakeSetup, method: s
 
 async def test_unauthenticated_caller_is_refused(fake: FakeSetup) -> None:
     async with TestClient(TestServer(_app())) as client:
-        response = await client.post("/api/computer-use/setup", json={"action": "install"})
+        response = await client.post("/api/computer-use/setup", json={"action": "verify"})
         assert response.status == 403
     assert fake.actions == []
 
@@ -169,7 +168,7 @@ async def test_cross_site_post_is_stopped_by_the_csrf_barrier(fake: FakeSetup) -
     async with TestClient(TestServer(app)) as client:
         response = await client.post(
             "/api/computer-use/setup",
-            json={"action": "install"},
+            json={"action": "verify"},
             headers={"Origin": "https://evil.example"},
         )
         assert response.status == 403
@@ -194,6 +193,18 @@ async def test_routes_are_registered_beside_the_config_pair() -> None:
 async def test_unknown_action_is_a_400(fake: FakeSetup, body: object) -> None:
     async with TestClient(TestServer(_owner_app())) as client:
         response = await client.post("/api/computer-use/setup", json=body)
+        assert response.status == 400
+        assert (await response.json())["code"] == "unknown_action"
+    assert fake.actions == []
+
+
+@pytest.mark.parametrize("action", ["install", "restart_driver", "use_builtin_driver"])
+async def test_a_removed_driver_action_is_a_400(fake: FakeSetup, action: str) -> None:
+    # The downloaded driver's actions are gone: a page from an older release that
+    # posts one is refused before the setup module runs anything.
+    assert action not in setup_api.SETUP_ACTIONS
+    async with TestClient(TestServer(_owner_app())) as client:
+        response = await client.post("/api/computer-use/setup", json={"action": action})
         assert response.status == 400
         assert (await response.json())["code"] == "unknown_action"
     assert fake.actions == []
@@ -224,8 +235,7 @@ async def test_no_action_turns_the_feature_on() -> None:
     from kiro_crew.computer_use import setup
 
     # The handler accepts exactly what the setup module runs, and none of it is an
-    # enable: that stays the keystone PUT. ``use_builtin_driver`` only sets the
-    # keystone's driver choice back to auto.
+    # enable: that stays the keystone PUT.
     assert set(setup_api.SETUP_ACTIONS) == set(setup.ACTIONS)
     assert not any("enable" in action for action in setup_api.SETUP_ACTIONS)
 
@@ -234,17 +244,17 @@ async def test_no_action_turns_the_feature_on() -> None:
 
 
 async def test_a_slow_action_answers_with_current_status(fake: FakeSetup, monkeypatch) -> None:
-    monkeypatch.setitem(setup_api.ACTION_TIMEOUT_SECS, "install", 0.05)
+    monkeypatch.setitem(setup_api.ACTION_TIMEOUT_SECS, "reset", 0.05)
     fake.release.clear()
-    fake.status = _doc("installing")
+    fake.status = _doc("not_configured")
     async with TestClient(TestServer(_owner_app())) as client:
-        response = await client.post("/api/computer-use/setup", json={"action": "install"})
+        response = await client.post("/api/computer-use/setup", json={"action": "reset"})
         assert response.status == 200
-        assert (await response.json())["state"] == "installing"
-        # The install is still running: a second click reads status, never a second install.
-        again = await client.post("/api/computer-use/setup", json={"action": "install"})
-        assert (await again.json())["state"] == "installing"
-    assert fake.actions == ["install"]
+        assert (await response.json())["state"] == "not_configured"
+        # The reset is still running: a second click reads status, never a second reset.
+        again = await client.post("/api/computer-use/setup", json={"action": "reset"})
+        assert (await again.json())["state"] == "not_configured"
+    assert fake.actions == ["reset"]
     fake.release.set()
 
 
@@ -343,9 +353,7 @@ async def test_missing_setup_module_is_a_shaped_error(monkeypatch) -> None:
         "limitations",
         "steps",
         "user_action",
-        "progress",
         "problem",
-        "blocked",
     }
 
 
@@ -364,7 +372,7 @@ async def test_undocumented_keys_and_values_are_dropped(fake: FakeSetup) -> None
         "ready",
         stderr="driver panicked at /private/var/x",
         driver={
-            "kind": "upstream",
+            "kind": "native",
             "version": "0.47.8",
             "installed": True,
             "healthy": True,
@@ -391,12 +399,10 @@ async def test_undocumented_keys_and_values_are_dropped(fake: FakeSetup) -> None
     async with TestClient(TestServer(_owner_app())) as client:
         body = await (await client.get("/api/computer-use/setup")).json()
     assert "stderr" not in body
-    assert "path" not in body["driver"]
+    assert body["driver"] == {"kind": "native", "installed": True}
     assert "permissions" not in body
-    assert body["steps"] == [
-        {"id": "install", "status": "done"},
-        {"id": "verify", "status": "current"},
-    ]
+    # A step id from an older release (``install``) is dropped like any unknown one.
+    assert body["steps"] == [{"id": "verify", "status": "current"}]
     assert body["limitations"] == ["Background input is off"]
     assert len(body["user_action"]) == setup_api.MAX_TEXT
 
@@ -418,13 +424,13 @@ async def test_a_native_verify_step_reaches_the_browser_as_not_applicable(
         state,
         platform="windows",
         session={"kind": "windows_interactive", "detail": "interactive desktop session"},
-        driver={"kind": "native", "version": "", "installed": True, "healthy": False},
+        driver={"kind": "native", "installed": True},
         steps=steps,
     )
     async with TestClient(TestServer(_owner_app())) as client:
         body = await (await client.get("/api/computer-use/setup")).json()
     assert body["steps"] == steps
-    assert body["driver"]["kind"] == "native" and body["driver"]["healthy"] is False
+    assert body["driver"] == {"kind": "native", "installed": True}
 
 
 async def test_an_invented_state_becomes_error(fake: FakeSetup) -> None:
@@ -448,7 +454,10 @@ async def test_a_non_dict_document_is_shaped() -> None:
     assert shaped["capabilities"] == {key: False for key in setup_api._CAPABILITY_KEYS}
 
 
-async def test_use_builtin_driver_runs_under_the_shared_config_lock(fake: FakeSetup) -> None:
+@pytest.mark.parametrize("action", ["start_private_desktop", "stop_private_desktop"])
+async def test_a_keystone_action_runs_under_the_shared_config_lock(
+    fake: FakeSetup, action: str
+) -> None:
     """It rewrites the keystone, so it serializes with the other keystone writers and
     holds the lock until its worker is done (a concurrent disable is never undone)."""
     from kiro_crew.dashboard.handlers.agents import _get_config_lock
@@ -464,8 +473,6 @@ async def test_use_builtin_driver_runs_under_the_shared_config_lock(fake: FakeSe
     sys.modules[setup_api.SETUP_MODULE].run_setup_action = run  # type: ignore[attr-defined]
     fake.result = _doc("ready")
     async with TestClient(TestServer(_owner_app())) as client:
-        response = await client.post(
-            "/api/computer-use/setup", json={"action": "use_builtin_driver"}
-        )
+        response = await client.post("/api/computer-use/setup", json={"action": action})
         assert response.status == 200
     assert held == [True]

@@ -350,9 +350,10 @@ describe('an abort is distinguishable from a real failure', () => {
     const effect = src.slice(src.indexOf('if (!pendingPinnedJump) return'))
     const body = effect.slice(0, effect.indexOf('const handleTogglePinForMessage'))
     expect(body).not.toContain("setPinNotice(i18nT('pages.chat.pins.message_unavailable'))")
-    // A fetch error is transient. Only the two genuinely-gone branches may claim
-    // the history no longer holds the row; the catch gets its own copy.
-    expect(body.match(/setPinNotice\(notFoundNotice\)/g)).toHaveLength(2)
+    // A fetch error is transient. Only the genuinely-gone branches may claim
+    // the history no longer holds the row (no page left, the history ended, the
+    // row loaded but drawn by nothing); the catch gets its own copy.
+    expect(body.match(/setPinNotice\(notFoundNotice\)/g)).toHaveLength(3)
     expect(body.match(/setPinLoadError\(loadFailedNotice\)/g)).toHaveLength(1)
     const catchGuard = body.indexOf('if (isSupersededPagingRejection(err)) return')
     expect(body.indexOf('setPinNotice(notFoundNotice)', catchGuard)).toBe(-1)

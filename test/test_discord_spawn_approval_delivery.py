@@ -415,6 +415,32 @@ async def test_the_task_preview_cannot_break_out_of_its_code_block() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("request_id", "description", "heading"),
+    [
+        ("spawn:a1", "spawn_run(workflow_run(x))", "Approve sub-agent spawn?"),
+        ("workflow:a1", "workflow_run(tidy the notes)", "Approve workflow start?"),
+        ("workflow:a1", "workflow_rerun_subtree(wf_3 from call 2)", "Approve workflow start?"),
+    ],
+)
+async def test_the_heading_names_what_an_approve_starts(
+    request_id: str, description: str, heading: str
+) -> None:
+    d, cli, _ = _dispatcher({"u1"})
+    key = d._session_key("u1")
+
+    task = asyncio.ensure_future(d.deliver_spawn_approval(request_id, description, key))
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+
+    text, _components = cli.sent[-1]
+    assert text == f"🔐 {heading}\n```\n{description}\n```"
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+@pytest.mark.asyncio
 async def test_a_credential_split_by_invisible_characters_is_not_displayed() -> None:
     """The preview is cleared in the form Discord renders, not in the form it arrives.
 

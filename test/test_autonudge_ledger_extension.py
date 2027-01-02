@@ -19,7 +19,7 @@ from local_asyncio_helpers import asyncio_with_sleep
 from kiro_crew import autonudge as _an
 from kiro_crew import platform_compat
 from kiro_crew.autonudge import AutoNudgeService, NudgeLoop
-from kiro_crew.autonudge_service import firing, model, subject_reads
+from kiro_crew.autonudge_service import firing, model, subject_reads, tick_bounds
 from kiro_crew.testing.wait import await_until
 
 
@@ -55,7 +55,7 @@ def _nosleep(monkeypatch):
     The timer's cycle wait is ``subject_reads._nap``, the module's one sleep seam.
     """
 
-    async def _noop(_secs):
+    async def _noop(_secs, _due=0.0):
         return None
 
     monkeypatch.setattr(firing, "asyncio", asyncio_with_sleep(_noop))
@@ -71,9 +71,9 @@ def ledger(monkeypatch):
         state["asked"].append(key)
         return state["open"]
 
-    monkeypatch.setattr(firing, "_ledger_has_open_items", _open)
-    monkeypatch.setattr(firing, "_ledger_last_activity", lambda key: state["last_activity"])
-    monkeypatch.setattr(firing, "_ledger_backstop_secs", lambda: state["backstop"])
+    monkeypatch.setattr(tick_bounds, "_ledger_has_open_items", _open)
+    monkeypatch.setattr(tick_bounds, "_ledger_last_activity", lambda key: state["last_activity"])
+    monkeypatch.setattr(tick_bounds, "_ledger_backstop_secs", lambda: state["backstop"])
     monkeypatch.setattr(AutoNudgeService, "_observes_work_ledger", lambda self, loop: True)
     return state
 
@@ -88,6 +88,7 @@ def _freeze_clock(monkeypatch, now: float) -> None:
     frozen = SimpleNamespace(**{n: getattr(real, n) for n in dir(real) if not n.startswith("__")})
     frozen.time = lambda: now
     monkeypatch.setattr(firing, "time", frozen)
+    monkeypatch.setattr(tick_bounds, "time", frozen)
     monkeypatch.setattr(model, "time", frozen)
 
 
@@ -135,7 +136,7 @@ async def test_small_cap_is_extended_by_at_least_the_floor(svc, _nosleep, ledger
 
     await svc._timer(loop)
 
-    assert svc._loops[loop.id].max_cycles == 4 + firing._LEDGER_EXTEND_MIN_CYCLES
+    assert svc._loops[loop.id].max_cycles == 4 + tick_bounds._LEDGER_EXTEND_MIN_CYCLES
     await _drain(svc)
 
 
@@ -261,7 +262,7 @@ async def test_a_backward_clock_step_still_extends_a_spent_ledger_watch(
     """
     loop = await _armed(svc, max_runtime_secs=4 * 3600)
     clock = _ScriptedClock()
-    for module in (firing, model):
+    for module in (firing, tick_bounds, model):
         monkeypatch.setattr(module, "time", clock)
     monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
     loop.created_ts = clock.time()
@@ -300,21 +301,21 @@ def test_open_items_reads_positive_evidence_only(monkeypatch):
 
     items = [SimpleNamespace(is_terminal=True), SimpleNamespace(is_terminal=False)]
     monkeypatch.setattr(work_ledger, "list_work_items", lambda key: items)
-    assert firing._ledger_has_open_items("chat-7-777") is True
+    assert tick_bounds._ledger_has_open_items("chat-7-777") is True
 
     monkeypatch.setattr(
         work_ledger, "list_work_items", lambda key: [SimpleNamespace(is_terminal=True)]
     )
-    assert firing._ledger_has_open_items("chat-7-777") is False
+    assert tick_bounds._ledger_has_open_items("chat-7-777") is False
 
     monkeypatch.setattr(work_ledger, "list_work_items", lambda key: [])
-    assert firing._ledger_has_open_items("chat-7-777") is False
+    assert tick_bounds._ledger_has_open_items("chat-7-777") is False
 
     def _boom(key):
         raise OSError("torn")
 
     monkeypatch.setattr(work_ledger, "list_work_items", _boom)
-    assert firing._ledger_has_open_items("chat-7-777") is False
+    assert tick_bounds._ledger_has_open_items("chat-7-777") is False
 
 
 def test_backstop_falls_back_to_seven_days(monkeypatch):
@@ -324,7 +325,7 @@ def test_backstop_falls_back_to_seven_days(monkeypatch):
         raise RuntimeError("no config")
 
     monkeypatch.setattr(limits, "runtime_ceiling_secs", _boom)
-    assert firing._ledger_backstop_secs() == limits.DEFAULT_RUNTIME_CEILING_SECS
+    assert tick_bounds._ledger_backstop_secs() == limits.DEFAULT_RUNTIME_CEILING_SECS
 
 
 @pytest.mark.asyncio
@@ -417,7 +418,7 @@ async def test_an_active_ledger_keeps_its_patrol_past_the_ceiling(
     """Eight days old, a worker reported an hour ago: the patrol keeps running."""
     loop = await _armed(svc, max_runtime_secs=_WEEK)
     clock = _ScriptedClock()
-    for module in (firing, model):
+    for module in (firing, tick_bounds, model):
         monkeypatch.setattr(module, "time", clock)
     monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
     now = clock.time()
@@ -444,7 +445,7 @@ async def test_a_renewed_patrol_budget_is_capped_at_the_lowered_ceiling(
     """Renewal caps an existing seven-day budget at the current one-day ceiling."""
     loop = await _armed(svc, max_runtime_secs=_WEEK)
     clock = _ScriptedClock()
-    for module in (firing, model):
+    for module in (firing, tick_bounds, model):
         monkeypatch.setattr(module, "time", clock)
     monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
     now = clock.time()
@@ -470,7 +471,7 @@ async def test_an_active_ledger_keeps_a_spent_cycle_cap_past_the_ceiling(
     """The cycle-cap bound reads the same backstop: an old loop on a live ledger is extended."""
     loop = await _armed(svc, max_cycles=40)
     clock = _ScriptedClock()
-    for module in (firing, model):
+    for module in (firing, tick_bounds, model):
         monkeypatch.setattr(module, "time", clock)
     monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
     loop.cycle_count = 40
@@ -482,7 +483,7 @@ async def test_an_active_ledger_keeps_a_spent_cycle_cap_past_the_ceiling(
 
     refreshed = svc._loops[loop.id]
     assert refreshed.active is True, f"stopped as {refreshed.stopped_reason!r}"
-    assert refreshed.max_cycles == 40 + firing._LEDGER_EXTEND_MIN_CYCLES
+    assert refreshed.max_cycles == 40 + tick_bounds._LEDGER_EXTEND_MIN_CYCLES
     await _drain(svc)
 
 
@@ -498,7 +499,7 @@ async def test_a_patrol_ends_one_ceiling_after_its_ledger_last_moved(
     """
     loop = await _armed(svc, max_runtime_secs=_WEEK)
     clock = _ScriptedClock()
-    for module in (firing, model):
+    for module in (firing, tick_bounds, model):
         monkeypatch.setattr(module, "time", clock)
     monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
     loop.created_ts = clock.time()
@@ -575,7 +576,7 @@ async def test_activity_older_than_the_loop_never_ends_it_sooner(
     the loop's age: a cycle cap spent on day 2 is still extended."""
     loop = await _armed(svc, max_cycles=3)
     clock = _ScriptedClock()
-    for module in (firing, model):
+    for module in (firing, tick_bounds, model):
         monkeypatch.setattr(module, "time", clock)
     monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
     loop.cycle_count = 3
@@ -596,12 +597,12 @@ async def test_an_activity_stamp_ahead_of_the_clock_keeps_the_patrol(
     """The wall clock stepped back after the last report: the stamp reads as just now."""
     loop = await _armed(svc, max_runtime_secs=_WEEK)
     clock = _ScriptedClock()
-    for module in (firing, model):
+    for module in (firing, tick_bounds, model):
         monkeypatch.setattr(module, "time", clock)
     monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
     now = clock.time()
     loop.created_ts = now - 8 * _DAY
-    ledger["last_activity"] = now + firing._LEDGER_ACTIVITY_SKEW_SECS / 2
+    ledger["last_activity"] = now + tick_bounds._LEDGER_ACTIVITY_SKEW_SECS / 2
     svc._cancel_timer(loop.id)
 
     await svc._timer(loop)
@@ -635,9 +636,11 @@ async def test_a_clock_another_writer_moved_is_not_moved_again(svc, _nosleep, le
     loop = await _armed(svc, max_runtime_secs=_WEEK)
     created = loop.created_ts
 
-    assert not await firing._reanchor_budget(svc, loop, 3600.0, read_for=created - 5, budget=_WEEK)
+    assert not await tick_bounds._reanchor_budget(
+        svc, loop, 3600.0, read_for=created - 5, budget=_WEEK
+    )
     assert loop.created_ts == created
-    assert await firing._reanchor_budget(svc, loop, 3600.0, read_for=created, budget=_WEEK)
+    assert await tick_bounds._reanchor_budget(svc, loop, 3600.0, read_for=created, budget=_WEEK)
     assert loop.created_ts == created + 3600.0
     await _drain(svc)
 
@@ -647,7 +650,7 @@ async def test_the_moved_budget_clock_survives_a_restart(svc, _nosleep, ledger, 
     """The store holds the moved ``created_ts``, so a reload does not find the budget spent."""
     loop = await _armed(svc, max_runtime_secs=_WEEK)
     clock = _ScriptedClock()
-    for module in (firing, model):
+    for module in (firing, tick_bounds, model):
         monkeypatch.setattr(module, "time", clock)
     monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
     now = clock.time()
@@ -674,7 +677,7 @@ async def test_a_loop_with_no_created_ts_is_not_extended(svc, _nosleep, ledger, 
     """No anchor to measure from: the spent cycle cap stops it, and no ledger is read."""
     loop = await _armed(svc, max_cycles=3)
     clock = _ScriptedClock()
-    for module in (firing, model):
+    for module in (firing, tick_bounds, model):
         monkeypatch.setattr(module, "time", clock)
     monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
     loop.cycle_count = 3
@@ -706,28 +709,28 @@ def test_last_activity_is_the_newest_event_on_any_item(monkeypatch):
         "read_events",
         lambda key, iid, limit=None: events[iid][-limit:] if limit else events[iid],
     )
-    newest = firing._ledger_last_activity("chat-7-777")
+    newest = tick_bounds._ledger_last_activity("chat-7-777")
     from datetime import datetime
 
     assert newest == datetime.fromisoformat("2026-12-03T10:00:00+00:00").timestamp()
 
     events["it_b"] = [SimpleNamespace(ts="not a stamp")]
-    assert newest > firing._ledger_last_activity("chat-7-777")
+    assert newest > tick_bounds._ledger_last_activity("chat-7-777")
 
     # One stamp far ahead of the clock is skipped, not allowed to hide the others.
     events["it_b"] = [SimpleNamespace(ts="2999-01-01T00:00:00+00:00")]
     older = datetime.fromisoformat("2026-12-01T10:00:00+00:00").timestamp()
-    assert firing._ledger_last_activity("chat-7-777") == older
+    assert tick_bounds._ledger_last_activity("chat-7-777") == older
 
     # An untrusted tail must not hide a trusted event on the same item either.
     events["it_b"].insert(0, SimpleNamespace(ts="2026-12-03T10:00:00+00:00"))
-    assert firing._ledger_last_activity("chat-7-777") == newest
+    assert tick_bounds._ledger_last_activity("chat-7-777") == newest
 
     monkeypatch.setattr(work_ledger, "list_work_items", lambda key: [])
-    assert firing._ledger_last_activity("chat-7-777") is None
+    assert tick_bounds._ledger_last_activity("chat-7-777") is None
 
     def _boom(key):
         raise OSError("torn")
 
     monkeypatch.setattr(work_ledger, "list_work_items", _boom)
-    assert firing._ledger_last_activity("chat-7-777") is None
+    assert tick_bounds._ledger_last_activity("chat-7-777") is None

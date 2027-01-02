@@ -3,10 +3,13 @@
  * strings, so a page that links here does not pull either page into its chunk.
  */
 
-/** Settings → Connections: the provider cards and their OAuth apps. */
-export const CONNECTIONS_HREF = '/settings/connections'
+/** Settings → Connections & MCP → Connections: the provider cards and their
+ *  OAuth apps. The tab's own address (`/settings/connections`) opens a phone on
+ *  the tab's list of pages, so a link names the page. */
+export const CONNECTIONS_HREF = '/settings/connections/connections'
 
-/** Customize → MCP Servers (#21303), the tab beside Skills. One plain string: an interpolated literal
+/** Customize → MCP Servers (#21303), the tab beside Skills. Settings → Connections & MCP shows the
+ *  same page; links keep this address. One plain string: an interpolated literal
  *  under an ALL-CAPS name trips the i18n lint. */
 export const MCP_SERVERS_HREF = '/capabilities?tab=mcp-servers'
 

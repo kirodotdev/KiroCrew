@@ -203,16 +203,19 @@ def note_tool_call_started(
 
 
 def record_tool_call_finished(
-    tool_call_id: str | None, *, status: str | None, scope: str = ""
+    tool_call_id: str | None, *, status: str | None, scope: str = "", duration_known: bool = True
 ) -> None:
-    """Emit one ``kirocrew.tool.call.duration`` sample; never raises.
+    """Close a call's telemetry and emit its ``kirocrew.tool.call.duration`` sample; never raises.
 
     A non-terminal *status* returns without touching the registry, so the call
     is still measured when its real completion arrives. A terminal status POPS
     the entry, which is what makes the two instrumented layers add up to exactly
     one sample per call. *scope* must match the one its start was recorded under.
+    With *duration_known* False the call is closed and counted but emits no
+    sample: its start and its end came in one frame, so the time between them
+    is not the tool's.
     """
-    if not tool_call_id or not status or status not in _TERMINAL_STATUSES:
+    if not tool_call_id or not isinstance(status, str) or status not in _TERMINAL_STATUSES:
         return
     try:
         _trace_turns.tool_finished(scope, tool_call_id, status=status)
@@ -221,6 +224,8 @@ def record_tool_call_finished(
         if started is None:
             return
         Stats().inc_tool_call()
+        if not duration_known:
+            return
         started_at, resolved_kind = started
         # ``perf_counter``, not ``monotonic``: on Windows the latter advances in
         # ~15.6ms ticks, so a call that completes inside one tick measures exactly

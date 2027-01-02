@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import web
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Callable, Iterable
 
     from kiro_crew.dashboard.chat_handlers import (
         _TEARDOWN_INCOMPLETE_WARNING,
@@ -28,6 +28,7 @@ if TYPE_CHECKING:
         _app_cancel_denied,
         _append_session_switch_notice,
         _ChatSlot,
+        _CommitToken,
         _context_usage_payload,
         _normalize_model,
         _owner_denial_response,
@@ -586,6 +587,13 @@ async def switch_slot_model(
         denied = _app_cancel_denied(caller.scope, slot, "chat.slot_model", session_key)
         if denied is not None:
             return denied
+        # The caller's own gates, as the agent switch checks them at its commit: the
+        # Crew API passes whether the chat is still the one asked for.
+        if caller.still_permitted is not None and not caller.still_permitted():
+            return web.json_response(
+                {"error": "the caller is no longer permitted", "code": "caller_not_permitted"},
+                status=403,
+            )
         # The routing flag is committed on each SUCCESS path and nowhere else -- see
         # the two writes below. Nothing is written here, because the busy check
         # between this line and the transaction answers 409 without a rollback: a
@@ -1107,9 +1115,14 @@ async def api_chat_slots_model(request: web.Request) -> web.Response:
     whose model differs, resetting each affected slot's session. Mid-turn
     policy deliberately differs from ``api_chat_slot_model``: the single-slot
     handler prefers a live in-place switch and answers 409 for a slot
-    mid-turn, while this bulk endpoint always resets and skips mid-turn slots
+    mid-turn, while this bulk endpoint resets and skips mid-turn slots
     when ``skip_running`` is true (the default) — passing ``skip_running:
     false`` is an explicit opt-in that still tears down in-flight turns.
+    An idle slot whose background job runs, or whose job's result nobody read yet,
+    is never reset: its session takes the model in place, or once the result was
+    read where it cannot (``apply_deferred_model_switch``). That comes after the
+    other slots: such a slot is skipped when its name belongs to another slot by
+    then, or when an app caller does not own its session.
     ``reasoning_effort``, when present, is the level applied with the model;
     absent or null leaves every slot's effort as it is. "" is refused: a
     session goes back to its model's default from its own effort dropdown.
@@ -1122,6 +1135,11 @@ async def api_chat_slots_model(request: web.Request) -> web.Response:
     effort while their live session keeps its current level until it next
     starts.
     """
+    from functools import partial
+
+    from kiro_crew.dashboard.background_tasks import jobs_keep_session
+    from kiro_crew.dashboard.ready_worker import unlisted
+    from kiro_crew.dashboard.session_control import apply_deferred_model_switch
     from kiro_crew.dashboard.transcript_binding import fallback_serves_binding
 
     state: DashboardState = request.app["state"]
@@ -1133,9 +1151,12 @@ async def api_chat_slots_model(request: web.Request) -> web.Response:
     if refusal is not None:
         return refusal
     model_name = _normalize_model(raw_model)
-    # One pick lands on every slot, so it must pass on every slot's harness.
+    # One pick lands on every slot, so it must pass on every slot's harness. One that no
+    # list shows is none of the chats the person switches.
+    kept = unlisted(state)
+    slots = [(name, slot) for name, slot in list(state._slots.items()) if name not in kept]
     reason = _model_rejected_reason(
-        model_name, session_keys=[effective_session_key(s) for s in list(state._slots.values())]
+        model_name, session_keys=[effective_session_key(s) for _, s in slots]
     )
     if reason:
         return web.json_response({"error": reason}, status=400)
@@ -1197,9 +1218,65 @@ async def api_chat_slots_model(request: web.Request) -> web.Response:
     # Switched slots that record the requested effort while their live session
     # keeps its current level until it next starts.
     effort_deferred: list[str] = []
-    # Snapshot the slot keys up front: sessions.reset awaits, so iterating the
+    # Slots whose session a background job holds, whether their effort changed, and the
+    # call that takes their pick back.
+    kept_for_jobs: list[tuple[str, _ChatSlot, bool, Callable[[], None]]] = []
+
+    def _jobs_keep(session_key: str) -> bool:
+        return jobs_keep_session(state.sessions.get_provider(session_key))
+
+    def _keep_for_job(
+        name: str, slot: _ChatSlot, session_key: str, effort_changes: bool, effort_picked: bool
+    ) -> None:
+        """Commit the pick as one taken mid-turn is: a reset would end the job or lose its result.
+
+        It lands after the loop, once the slot's locks are free.
+        """
+        was = slot.model, slot.jev_route, slot._deferred_model_switch_key
+        gen, level_was = slot._model_pick_gen, slot.reasoning_effort
+        picked, level = _CommitToken(model_name), _CommitToken(effort or "")
+        slot.model = picked
+        slot._model_pick_gen += 1
+        if effort_changes:
+            slot.reasoning_effort = level
+        elif effort_picked:
+            slot._effort_pick_gen += 1
+        slot.jev_route = False
+        slot._deferred_model_switch_key = session_key
+        slot._dirty = True
+        level_gen = slot._effort_pick_gen
+
+        def take_back() -> None:
+            """Undo a pick that may not land, or the chat's next turn lands it.
+
+            What was picked since stands, and so does the model of a tab on the session that
+            the chat moved to, which the chat shares now.
+            """
+            if slot.model is picked and slot._model_pick_gen == gen + 1:
+                slot.model, slot.jev_route, slot._deferred_model_switch_key = was
+                slot._model_pick_gen = gen
+            if slot.reasoning_effort is level and slot._effort_pick_gen == level_gen:
+                slot.reasoning_effort = level_was
+            slot._dirty = True
+
+        kept_for_jobs.append((name, slot, effort_changes, take_back))
+
+    def _may_land(name: str, slot: _ChatSlot) -> bool:
+        """Whether a kept slot is still the one under its name, on a session its caller owns.
+
+        Asked several times for one slot. The first refusal lists it as skipped and
+        stands, so it is audited once.
+        """
+        if name not in skipped_running and (
+            _slot_replaced_while_queued(state, slot, name, request, "chat.slots_model")
+            or not (is_dashboard_user or app_owns_slot_session(request_app, slot))
+        ):
+            skipped_running.append(name)
+        return name not in skipped_running
+
+    # Over the snapshot taken up front: sessions.reset awaits, so iterating the
     # live dict directly would risk a concurrent-modification surprise.
-    for name, slot in list(state._slots.items()):
+    for name, slot in slots:
         # App Kit ownership isolation: app callers can only switch their own
         # slots (mirrors api_chat_slots_cleanup). Only an explicit dashboard
         # user bypasses the ownership check.
@@ -1344,8 +1421,12 @@ async def api_chat_slots_model(request: web.Request) -> web.Response:
             # the atomic decline below: a caller that asked to switch running
             # slots gets the reset regardless, unless only the effort changes.
             live_now = state.sessions.get_provider(session_key)
-            if skip_busy and _switch_target_busy(state, slot, session_key, live_now):
+            turn_runs = _switch_target_busy(state, slot, session_key, live_now)
+            if skip_busy and turn_runs:
                 skipped_running.append(name)
+                continue
+            if not turn_runs and _jobs_keep(session_key):
+                _keep_for_job(name, slot, session_key, effort_changes, effort_picked)
                 continue
             # Reset before flipping the model and isolate per-slot failures: if
             # the reset raises, leave slot.model untouched so the slot is never
@@ -1357,9 +1438,10 @@ async def api_chat_slots_model(request: web.Request) -> web.Response:
             # authoritative point — SessionManager.reset evaluates busyness
             # atomically with the session pop — instead of being torn down;
             # skip_running=false keeps its documented force semantics.
+            keeps_job = partial(_jobs_keep, session_key) if skip_busy else None
             try:
                 reset_ok = await _reset_slot_session(
-                    state, slot, session_key, skip_if_busy=skip_busy
+                    state, slot, session_key, skip_if_busy=skip_busy, refuse_if=keeps_job
                 )
                 if skip_busy and not reset_ok:
                     if slot.running:
@@ -1380,6 +1462,11 @@ async def api_chat_slots_model(request: web.Request) -> web.Response:
                             # turn (and the slot's model) untouched.
                             skipped_running.append(name)
                             continue
+                        if effective_session_key(slot) == session_key and _jobs_keep(session_key):
+                            # The job's news came during the reset, and a retry
+                            # would decline for it again.
+                            _keep_for_job(name, slot, session_key, effort_changes, effort_picked)
+                            continue
                         # A live IDLE session declined the reset: the
                         # slipped-in turn already finished before the re-read.
                         # This handler commits AFTER the reset, so that session
@@ -1393,7 +1480,7 @@ async def api_chat_slots_model(request: web.Request) -> web.Response:
                         # failed with its model untouched instead of aborting
                         # the whole bulk switch with a 500.
                         reset_ok = await _reset_slot_session(
-                            state, slot, session_key, skip_if_busy=True
+                            state, slot, session_key, skip_if_busy=True, refuse_if=keeps_job
                         )
                         if not reset_ok:
                             skipped_running.append(name)
@@ -1436,6 +1523,21 @@ async def api_chat_slots_model(request: web.Request) -> web.Response:
             # inside its locks; unchanged and skipped slots append nothing.
             await _append_session_switch_notice(slot, "model", model_name or "auto")
             switched.append(name)
+    for name, slot, effort_changes, take_back in kept_for_jobs:
+        may_land = partial(_may_land, name, slot)
+        await apply_deferred_model_switch(state, slot, allowed=may_land)
+        if not may_land():
+            take_back()
+            continue
+        switched.append(name)
+        if effort_changes:
+            # The level a restart or reset successor of this session starts on.
+            session_key = effective_session_key(slot)
+            state.sessions.record_effort_override(session_key, slot.reasoning_effort)
+            # The model may wait and its level not: ask the live session what it runs.
+            runs = getattr(state.sessions.get_provider(session_key), "reported_effort", None)
+            if slot._deferred_model_switch_key and runs != effort:
+                effort_deferred.append(name)
 
     if switched:
         logger.info(

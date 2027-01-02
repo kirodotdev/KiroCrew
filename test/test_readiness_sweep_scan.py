@@ -159,12 +159,12 @@ def _run(monkeypatch, fake: FakeGh, capsys) -> tuple[list[dict[str, Any]], str, 
     return records, err, rc
 
 
-def test_the_page_size_is_the_measured_one_and_orders_by_updated_at() -> None:
+def test_the_page_size_is_the_measured_one_and_orders_by_creation() -> None:
     # 25 and larger answered HTTP 504 against the real repository; 12 did not.
     assert scan.PR_PAGE_SIZE == 12
     assert "$first: Int!" in scan.PR_PAGE_QUERY
     assert re.search(r"pullRequests\(states: OPEN, first: \$first,", scan.PR_PAGE_QUERY)
-    assert "orderBy: {field: UPDATED_AT, direction: DESC}" in scan.PR_PAGE_QUERY
+    assert "orderBy: {field: CREATED_AT, direction: DESC}" in scan.PR_PAGE_QUERY
     assert scan.CONTEXTS_PAGE_SIZE == 100
     assert "contexts(first: 100)" in scan.PR_PAGE_QUERY
     assert "contexts(first: 100, after: $after)" in scan.CONTEXTS_PAGE_QUERY
@@ -1195,3 +1195,60 @@ def test_the_disposition_marker_is_the_workflows_own_literal() -> None:
     text = WORKFLOW.read_text(encoding="utf-8")
     literals = set(re.findall(r'startswith\("(<!-- ai-review-disposition [^"]*)"\)', text))
     assert literals == {scan.DISPOSITION_MARKER} == {MARKER}
+
+
+def test_the_scan_orders_by_creation_so_an_update_mid_scan_moves_no_pull_request() -> None:
+    # Ordered by UPDATED_AT, a pull request updated during the walk jumps ahead
+    # of the cursor and is not read in that scan (1-2 a scan, measured). The
+    # creation time never changes, so every open pull request at the start of the
+    # walk is read exactly once.
+    assert "orderBy: {field: CREATED_AT, direction: DESC}" in scan.PR_PAGE_QUERY
+    assert "UPDATED_AT, direction: DESC})" not in scan.PR_PAGE_QUERY.split("comments(")[0]
+
+
+def test_each_page_is_written_before_the_next_page_is_asked(monkeypatch, capsys, fast) -> None:
+    events: list[str] = []
+    fake = FakeGh(
+        [
+            _page([_pr(1, statuses=[])], has_next=True, cursor="c1"),
+            _page([_pr(2, statuses=[])], has_next=True, cursor="c2"),
+            _page([_pr(3, statuses=[])]),
+        ]
+    )
+
+    def asked(argv, **kwargs):
+        events.append("ask")
+        return fake(argv, **kwargs)
+
+    real_print = print
+
+    def written(*args, **kwargs):
+        if kwargs.get("file") is None and args and str(args[0]).startswith("{"):
+            events.append("row")
+        real_print(*args, **kwargs)
+
+    monkeypatch.setattr(scan, "print", written, raising=False)
+    monkeypatch.setattr(scan.subprocess, "run", asked)
+    rc = scan.main(["--repo", "acme/widgets", "--status-context", "PR Readiness"])
+    out, _err = capsys.readouterr()
+    assert rc == 0
+    assert events == ["ask", "row", "ask", "row", "ask", "row"]
+    assert [json.loads(line)["number"] for line in out.splitlines() if line.strip()] == [1, 2, 3]
+
+
+def test_a_row_waiting_for_its_disposition_read_is_still_written_once(
+    monkeypatch, capsys, fast
+) -> None:
+    # PR 1's comments changed after its verdict, so its record waits for the
+    # batched disposition read; PR 2 needs none and is written with its page.
+    fake = FakeGh(
+        [
+            _page([_commented(1)], has_next=True, cursor="c1"),
+            _page([_pr(2, statuses=[])]),
+            _dispositions_answer(_newest_first(_comment("2026-09-15T06:00:00Z"))),
+        ]
+    )
+    records, _err, rc = _run(monkeypatch, fake, capsys)
+    assert rc == 0
+    assert sorted(r["number"] for r in records) == [1, 2]
+    assert [r["number"] for r in records] == [2, 1]

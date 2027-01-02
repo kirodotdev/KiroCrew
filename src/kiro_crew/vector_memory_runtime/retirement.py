@@ -23,6 +23,10 @@ if TYPE_CHECKING:
 # The store's own logger: callers and tests filter on it by name.
 logger = logging.getLogger("kiro_crew.vector_memory")
 
+#: Raw cosine to ``"<key suffix>: <old value>"`` above which a V1 episode counts
+#: as restating the superseded value.
+_SUPERSEDED_COSINE = 0.7
+
 
 def retire_one_episodic(
     store: VectorMemoryStore, mem_id: str, text: str, superseded_by: str | None
@@ -183,11 +187,23 @@ def retire_stale_episodic_v1(
             # (limit vs _MMR_MAX_POOL), so keep the limit wide: the 0.7
             # threshold, not the pool cut, decides WHICH rows are candidates;
             # the per-write cap decides how many of them are retired.
-            results = store.search_episodic(query_embedding=emb, query_text="", limit=50, mmr=False)
+            # above_cosine: the search ranks by recall score (cosine, importance,
+            # age) and then cuts to ``limit``, so the threshold runs inside the
+            # search, before that ranking. Applied to the returned pool alone it
+            # does not see a row above it that fifty other rows outrank.
+            results = store.search_episodic(
+                query_embedding=emb,
+                query_text="",
+                limit=50,
+                mmr=False,
+                above_cosine=_SUPERSEDED_COSINE,
+            )
             for r in results:
                 if len(seen) >= _MAX_EPISODIC_RETIRED_PER_WRITE:
                     break
-                if r.get("cosine_sim", 0) > 0.7 and r["id"] not in seen:
+                # Checked here as well: a search that does not apply the line
+                # retires nothing under it.
+                if r.get("cosine_sim", 0) > _SUPERSEDED_COSINE and r["id"] not in seen:
                     seen.add(r["id"])
                     store._retire_one_episodic(r["id"], r["text"], None)
 

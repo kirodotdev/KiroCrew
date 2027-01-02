@@ -30,6 +30,7 @@ from kiro_crew.messaging.tables import display_width
 from kiro_crew.sel import sel
 from kiro_crew.session import SessionManager
 from kiro_crew.skills import SkillsLoader
+from kiro_crew.terminal_safe import safe_terminal_line
 
 # The facade's logger, by name: records from here carry ``kiro_crew.cli``.
 logger = logging.getLogger("kiro_crew.cli")
@@ -43,9 +44,9 @@ def _knowledge_stats(args) -> int:
     """``kirocrew knowledge stats [--json]`` -- read-only counts, no repair verb.
 
     Returns a process exit code: 0 on success, 1 when the library is not
-    configured or its schema is behind this build -- both print an error, so a
-    bare 0 there would read as success to a script (`kirocrew knowledge stats &&
-    …`) that then acts on empty output.
+    configured, its schema is behind this build or SQLite reports the file
+    damaged -- each prints an error, so a bare 0 there would read as success to a
+    script (`kirocrew knowledge stats && …`) that then acts on empty output.
     """
 
     db_path = config_dir() / "workspace" / "knowledge" / "knowledge.db"
@@ -79,6 +80,22 @@ def _knowledge_stats(args) -> int:
                 f"Knowledge database is behind this schema ({exc}). Stats opens it "
                 "read-only and does not migrate; start the gateway or run "
                 "`kirocrew knowledge dedup --apply` once to migrate it, then retry."
+            )
+        return 1
+    except knowledge_store.sqlite3.DatabaseError as exc:
+        if not knowledge_store.is_damaged_database_error(exc):
+            raise
+        sel().log_tool_invocation(
+            session_key="cli", source="cli", tool_name="knowledge_stats", outcome="damaged"
+        )
+        if as_json:
+            print(json.dumps({"error": "damaged", "detail": str(exc)}))
+        else:
+            print(
+                f"Knowledge database {db_path} is damaged ({exc}). To start an empty library, "
+                "stop the gateway, copy that file and any -wal, -shm or -journal file beside it "
+                "somewhere safe, rename them (for example to knowledge.db.corrupt), restart, and "
+                "add your sources again."
             )
         return 1
     finally:
@@ -132,8 +149,9 @@ def _knowledge(args) -> int:
     """``kirocrew knowledge dedup|stats`` -- duplicate collapse and read-only counts.
 
     Returns a process exit code: 0 on success, 1 on an error the command printed
-    (a library that is not configured or whose schema is behind this build, or an
-    unknown sub-action), so a script can tell a failed read from an empty one.
+    (a library that is not configured, whose schema is behind this build or that
+    SQLite reports damaged), 2 for an unknown sub-action, so a script can tell a
+    failed read from an empty one.
     """
     action = getattr(args, "knowledge_action", None)
     if action == "stats":
@@ -149,16 +167,26 @@ def _knowledge(args) -> int:
         )
         print("Knowledge Library is not configured (no knowledge.db). Ingest documents first.")
         return 1
-    if apply:
-        store = KnowledgeStore(str(db_path))
-    else:
-        # The dry run promises "no changes", and an ordinary open breaks that
-        # promise before the sweep starts: the constructor runs the schema
-        # migration, whose orphan reap deletes itemless source rows. So the
-        # preview opens the file read-only (SQLite mode=ro) and only --apply
-        # takes the migrating, writing open.
-        store = KnowledgeStore.open_read_only(str(db_path))
+    if apply and (wait := knowledge_store.waits_for_restart(str(db_path))):
+        sel().log_tool_invocation(
+            session_key="cli",
+            source="cli",
+            tool_name="knowledge_dedup",
+            outcome="waits_for_restart",
+        )
+        print(f"Nothing was deleted: {wait}")
+        return 1
+    store: KnowledgeStore | None = None
     try:
+        if apply:
+            store = KnowledgeStore(str(db_path))
+        else:
+            # The dry run promises "no changes", and an ordinary open breaks that
+            # promise before the sweep starts: the constructor runs the schema
+            # migration, whose orphan reap deletes itemless source rows. So the
+            # preview opens the file read-only (SQLite mode=ro) and only --apply
+            # takes the migrating, writing open.
+            store = KnowledgeStore.open_read_only(str(db_path))
         results = dedup_sweep(store, apply=apply)
     except knowledge_store.sqlite3.OperationalError as exc:
         if apply or "no such" not in str(exc):
@@ -172,8 +200,22 @@ def _knowledge(args) -> int:
             "`kirocrew knowledge dedup --apply` once to migrate it, then retry."
         )
         return 1
+    except knowledge_store.sqlite3.DatabaseError as exc:
+        if not knowledge_store.is_damaged_database_error(exc):
+            raise
+        sel().log_tool_invocation(
+            session_key="cli", source="cli", tool_name="knowledge_dedup", outcome="damaged"
+        )
+        print(
+            f"Knowledge database {db_path} is damaged ({exc}). To start an empty library, "
+            "stop the gateway, copy that file and any -wal, -shm or -journal file beside it "
+            "somewhere safe, rename them (for example to knowledge.db.corrupt), restart, and "
+            "add your sources again."
+        )
+        return 1
     finally:
-        store.close()
+        if store is not None:
+            store.close()
     sel().log_tool_invocation(
         session_key="cli",
         source="cli",
@@ -187,9 +229,12 @@ def _knowledge(args) -> int:
         return 0
     verb = "Deleted" if apply else "Would delete"
     print(f"[{mode}] {len(results)} duplicate document(s):\n")
+    # A stored file name can carry terminal control codes, so each printed value
+    # is confined to one line with none live.
     for r in results:
-        print(f"  {verb}: {r['loser']}  ({r['items_deleted']} chunks)")
-        print(f"      keep: {r['winner']}   [{r['reason']}]")
+        loser, winner = safe_terminal_line(str(r["loser"])), safe_terminal_line(str(r["winner"]))
+        print(f"  {verb}: {loser}  ({r['items_deleted']} chunks)")
+        print(f"      keep: {winner}   [{safe_terminal_line(str(r['reason']))}]")
     return 0
 
 
@@ -224,19 +269,14 @@ def _consolidate_cmd(args) -> None:
     mem = MemoryStore()
     mem.init()
     skills = SkillsLoader()
-    # A stored Kiro CLI pick runs on KAS where kiro-cli offers v3; this process
-    # never ran the gateway's KAS floor, so establish that evidence (probes only
-    # for a Kiro CLI pick) and reload, so the factory reads the pick as KAS. Only
-    # on the consolidation path, so the list-only branch above spends no spawn.
-    from kiro_crew.agent_sdk.backends import ensure_kiro_cli_kas_verdict
     from kiro_crew.embeddings import make_sync_embed_fn, model_file_present, ollama_backend_selected
 
     # Local, like the import above: the one helper consolidate_now's own
     # sensitive-session skip uses, kept off the cli facade's served names.
     from kiro_crew.history import _session_touched_sensitive
+    from kiro_crew.history_consolidation import _rotated_session_touched_sensitive
     from kiro_crew.vector_memory import VectorMemoryStore
 
-    ensure_kiro_cli_kas_verdict()
     cfg = KiroCrewConfig.load()
     sessions = SessionManager(cfg, provider_factory=build_provider_factory(cfg))
 
@@ -245,7 +285,13 @@ def _consolidate_cmd(args) -> None:
     # does. Embeddings are wired like a named store's: no download is started, and
     # the store itself embeds nothing into a vector space another model built.
     vector_memory = VectorMemoryStore(embedding_dim=cfg.memory.embedding_dim, config=cfg)
-    vector_memory.init()
+    try:
+        vector_memory.init()
+    except Exception as exc:
+        from kiro_crew.memory_startup import exit_if_memory_db_damaged
+
+        exit_if_memory_db_damaged(vector_memory._db_path, exc)
+        raise
     vector_memory.embed_fn_factory = make_sync_embed_fn
     if model_file_present() or ollama_backend_selected():
         vector_memory.embed_fn = make_sync_embed_fn()
@@ -343,8 +389,11 @@ def _consolidate_cmd(args) -> None:
                 # remainder, so a bare "done" would be the last word on messages
                 # nothing has read.
                 left = await asyncio.to_thread(conv_log.unconsolidated_count, key)
-                if left and _session_touched_sensitive(
-                    await asyncio.to_thread(conv_log._read_messages, key)
+                if left and (
+                    _session_touched_sensitive(
+                        await asyncio.to_thread(conv_log._read_messages, key)
+                    )
+                    or await asyncio.to_thread(_rotated_session_touched_sensitive, conv_log, key)
                 ):
                     # consolidate_now skips a sensitive session on purpose (before
                     # the first pass, or once it turns sensitive mid-drain) and

@@ -877,13 +877,17 @@ _governance_unreachable_lock = threading.Lock()
 
 def _sign_in_fingerprint(
     home: Path | None = None, environ: Mapping[str, str] | None = None
-) -> tuple[tuple[tuple[str, int, int] | None, ...], bool, bool]:
-    """What changes when kiro-cli signs in or out: its store files and the API key.
+) -> tuple[tuple[tuple[str, int, int] | None, ...], bool, bool, tuple[object, ...]]:
+    """What changes when the sign-in the registry answer reads signs in or out.
 
-    Only ``stat`` data and the key's presence, in the environment and in the
-    data home's ``.env``, never a value. A sign-in writes
-    ``data.sqlite3`` or its WAL, so a cached answer from before it does not
-    match. Unreadable paths count as absent.
+    kiro-cli's store files and the API key, plus :func:`_account_type_source`:
+    where nothing runs kiro-cli the account type is read from Crew's vault
+    (``login_target.whoami_names_personal_account``), so the vault file and what
+    decides the source are stamped too. Only ``stat`` data, in-memory picks and the
+    key's presence, in the environment and in the data home's ``.env``, never a
+    value. A sign-in writes ``data.sqlite3`` or its WAL, or the vault file, and a
+    config edit or a new harness pick changes the last element, so a cached answer
+    from before does not match. Unreadable paths count as absent.
     """
     env = environ if environ is not None else os.environ
     stamps: list[tuple[str, int, int] | None] = []
@@ -895,7 +899,44 @@ def _sign_in_fingerprint(
                 stamps.append(None)
                 continue
             stamps.append((str(path), st.st_mtime_ns, st.st_size))
-    return (tuple(stamps), api_key_configured(env), _data_home_api_key_may_be_set())
+    return (
+        tuple(stamps),
+        api_key_configured(env),
+        _data_home_api_key_may_be_set(),
+        _account_type_source(),
+    )
+
+
+def _account_type_source() -> tuple[object, ...]:
+    """Stamps of what picks the account type's source, and of Crew's vault file.
+
+    ``crewmate_harness.kiro_cli_outside_installation`` decides the source from the
+    config files, this process's chat picks and whether it started a session on
+    kiro-cli, so their stamps, the set of picked harnesses and that flag stand in
+    for it, and the vault file's stamp covers a vault
+    sign-in. ``stat`` and an in-memory read only: the on-loop probe computes this
+    too, so no config is parsed here.
+    """
+    from kiro_crew.config.loader import config_dir
+    from kiro_crew.crewmate_harness import kiro_cli_session_started
+    from kiro_crew.members import _SESSION_BACKEND_PICKS
+
+    home = config_dir()
+    stamps: list[object] = []
+    for path in (
+        home / "config.json",
+        home / "config.local.json",
+        home / "kas" / ".vault" / "secrets.enc",
+    ):
+        try:
+            st = os.stat(path)
+        except OSError:
+            stamps.append(None)
+            continue
+        stamps.append((st.st_mtime_ns, st.st_size))
+    stamps.append(tuple(sorted({str(pick) for pick in list(_SESSION_BACKEND_PICKS.values())})))
+    stamps.append(kiro_cli_session_started())
+    return tuple(stamps)
 
 
 def registry_governance_known_unreachable() -> bool:
@@ -904,7 +945,7 @@ def registry_governance_known_unreachable() -> bool:
     Both signals must agree: :func:`mcp_governance_may_apply` finds no Identity
     Center rows and no API key, the data home's ``.env`` holds no API key either
     (:func:`_data_home_api_key_may_be_set`), AND ``kiro-cli whoami`` names a Builder ID or
-    social account type. The store probe alone cannot decide it, because some
+    social account type (Crew's vault does, where nothing runs kiro-cli). The store probe alone cannot decide it, because some
     kiro-cli builds sign an Identity Center user in without writing the rows it
     counts. Any doubt answers ``False``: a caller that drops the registry marker
     on this answer must never drop it on a governed account, where kiro-cli keeps

@@ -99,7 +99,7 @@ crew-hub mutated, because agent tools then need those credentials.
 {{- toPrettyJson $cfg -}}
 {{- end -}}
 
-{{/* kiro-cli settings that point it, and the engine it runs, at the stage's endpoints (kiroEndpoints wins). */}}
+{{/* The seed settings/cli.json: the stage's runtime and control plane endpoints (kiroEndpoints wins). */}}
 {{- define "kiro-crew.cliSettingsJson" -}}
 {{- $s := dict -}}
 {{- with include "kiro-crew.kiro" . | fromJson -}}
@@ -207,8 +207,8 @@ include "kiro-crew.kiro" . | fromJson):
                       built-in URL for the Region, which covers only
                       kiroLeaseRegions
   runtime, controlPlane, endpointRegion
-                      kiro-cli's endpoints: set in alpha and gamma, empty (the
-                      client defaults) in prod
+                      the seed settings/cli.json endpoints: set in alpha
+                      and gamma, empty (the client defaults) in prod
 <host> is <stage>-<region> in alpha and gamma and <region> in prod.
 workloadIdentity.audience, relay.leaseUrl and kiroEndpoints win when set. A
 value that needs the Region fails the render when there is none.

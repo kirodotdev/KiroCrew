@@ -217,6 +217,28 @@ def refresh_agent_specs() -> bool:
     return wrote
 
 
+def refresh_worker_mirror(reason: str) -> bool:
+    """Re-derive ``kirocrew-worker.json`` when ``kirocrew.json`` moved past it. BLOCKING.
+
+    The worker spec copies the MCP servers of ``kirocrew.json``. A writer of that file
+    that does not re-derive the copy (an app's server registration) leaves the old launch
+    in it until the first worker spawn. The check is that spawn's
+    (``_derived_spec_matches_default``), so a current copy is not written, and a default
+    it cannot read is the spawn's to refuse. Returns whether it re-derived; never raises.
+    """
+    # Deferred: ``agent`` imports the gateway package.
+    from kiro_crew import agent as agent_mod
+    from kiro_crew.agent_files import WORKER_AGENT_FILENAME
+
+    try:
+        if agent_mod._derived_spec_matches_default(WORKER_AGENT_FILENAME.removesuffix(".json")):
+            return False
+    except Exception:  # noqa: BLE001 -- neither a boot nor a poll may end on this check
+        logger.debug("the worker spec could not be checked", exc_info=True)
+        return False
+    return agent_mod.rederive_worker_agent(reason)
+
+
 def declared_launches() -> frozenset[str] | None:
     """Digests of every stdio launch the watch follows, or ``None`` when a source was unreadable.
 
@@ -270,7 +292,7 @@ def app_servers_kept_alive(stubs: Collection[str]) -> frozenset[str]:
     ``mcp_gateway.keep_alive_servers``. Ownership is the app-source stamp
     (``agent._app_owned_mcp_server_apps``), so a user's own server keeps the idle
     drain whatever it is called. A switched-off or removed app leaves the shared
-    set, and the broker restart that follows drops its backend. An unreadable
+    set, and the broker change that follows drops its backend. An unreadable
     spec keeps nothing alive.
     """
     from kiro_crew.agent import AGENT_FILENAME, _app_owned_mcp_server_apps, kiro_agents_dir_path
@@ -285,6 +307,17 @@ def app_servers_kept_alive(stubs: Collection[str]) -> frozenset[str]:
     if not isinstance(servers, dict):
         return frozenset()
     return frozenset(_app_owned_mcp_server_apps(servers)) & frozenset(stubs)
+
+
+def servers_kept_alive(cfg_gw: Any, stubs: Collection[str]) -> tuple[str, ...]:
+    """The servers whose idle backend the daemon keeps: the operator's list
+    (``keep_alive_servers``), then those an enabled app mounts in every chat. BLOCKING."""
+    try:
+        app_kept = app_servers_kept_alive(stubs)
+    except Exception:  # noqa: BLE001 -- an app's server then idles out as any other
+        logger.warning("mcp gateway: could not read which servers apps mount", exc_info=True)
+        app_kept = frozenset()
+    return (*cfg_gw.keep_alive_servers, *sorted(app_kept - set(cfg_gw.keep_alive_servers)))
 
 
 def _overlay_section() -> dict:

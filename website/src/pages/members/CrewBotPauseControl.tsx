@@ -11,6 +11,7 @@ import { useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { Pause, Play } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import { apiErrorCode } from '../../api/apiError'
 import { api } from '../../api/client'
 import { Btn } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
@@ -45,8 +46,9 @@ export default function CrewBotPauseControl({ slug, threadKey, threadOpen }: {
   // A failed read whose last answer did not say paused leaves the state unknown: no Pause to offer.
   const unknown = readFailed && !paused
   const [busy, setBusy] = useState(false)
-  const [failed, setFailed] = useState<'pause' | 'resume' | null>(null)
-  const running = (workers ?? []).filter(w => w.status === 'working').length
+  const [failed, setFailed] = useState<'pause' | 'resume' | 'stopping' | null>(null)
+  // An app's wake turn runs on the app's session, which Pause does not stop.
+  const running = (workers ?? []).filter(w => (w.pause_stops ?? w.status === 'working') && !w.woken_by).length
 
   const act = async (which: 'pause' | 'resume') => {
     if (which === 'pause' && !await confirm({
@@ -73,8 +75,9 @@ export default function CrewBotPauseControl({ slug, threadKey, threadOpen }: {
         // A session the resume could not hand back stays paused, and says so.
         setFailed('resume')
       }
-    } catch {
-      setFailed(which)
+    } catch (e) {
+      // The work of an ended credential is still being stopped: the same press works soon.
+      setFailed(apiErrorCode(e) === 'still_stopping' ? 'stopping' : which)
     } finally {
       setBusy(false)
       if (key) void queryClient.invalidateQueries({ queryKey: crewWorkersQueryKey(key) })
@@ -118,8 +121,8 @@ export default function CrewBotPauseControl({ slug, threadKey, threadOpen }: {
           {failed && (
             <ErrorNotice
               variant="inline"
-              askAgent
-              message={t(failed === 'pause' ? 'pages.membersPage.bot_pause_failed' : 'pages.membersPage.bot_resume_failed')}
+              askAgent={failed !== 'stopping'}
+              message={failed === 'stopping' ? t('pages.membersPage.bot_resume_still_stopping') : t(failed === 'pause' ? 'pages.membersPage.bot_pause_failed' : 'pages.membersPage.bot_resume_failed')}
               testId="crew-profile-pause-error"
             />
           )}

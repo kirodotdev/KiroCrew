@@ -1,0 +1,2 @@
++8
+`redact_exfiltration_urls` takes an optional `token_param_prefixes`, the keyword `redact_credentials` already has, so the one shared pass over a large artifact body masks with the companion prefix set its caller read and the masked text kept under that set's key is what that set gives.

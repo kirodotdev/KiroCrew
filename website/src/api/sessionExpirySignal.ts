@@ -10,9 +10,13 @@ export function installSessionExpiryHandler(next: SessionExpiryHandler): () => v
   return () => { if (handler === next) handler = undefined }
 }
 
+/** Whether *response* is the gateway's refusal of a sign-in that ran out. */
+export const saysSessionExpired = (response: Response): boolean =>
+  response.status === 403 && response.headers.get('X-Auth-Required') === 'true'
+
 /** Signal only the backend's explicit expiry response; never consume its body. */
 export function noteSessionExpiredResponse(response: Response): boolean {
-  if (response.status !== 403 || response.headers.get('X-Auth-Required') !== 'true') return false
+  if (!saysSessionExpired(response)) return false
   handler?.(response)
   return true
 }

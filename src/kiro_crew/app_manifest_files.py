@@ -47,14 +47,14 @@ def app_manifest_write(
         return False
     # Call-time imports: the security package imports this module at load.
     from kiro_crew.security.paths_lists import _CREW_HOME_PREFIXES
-    from kiro_crew.security.paths_targets import _home_dir_targets
+    from kiro_crew.security.paths_targets import _home_dir_targets, _match_fold
 
     apps_roots = _home_dir_targets(
         [f"{prefix}/{APPS_LEAF}" for prefix in _CREW_HOME_PREFIXES],
         roots=roots,
     )
     for cand in candidates:
-        folded = os.path.normpath(cand).casefold()
+        folded = _match_fold(os.path.normpath(cand))
         folder = os.path.dirname(folded)
         if (
             os.path.basename(folded) == MANIFEST_NAME

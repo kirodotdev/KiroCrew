@@ -9,6 +9,7 @@ probes.
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
@@ -546,7 +547,8 @@ async def test_live_user_unit_status_darwin_agent_not_indirected(monkeypatch, tm
     monkeypatch.setattr(
         cutover_mod, "shutil", MagicMock(which=MagicMock(return_value="/bin/launchctl"))
     )
-    monkeypatch.setattr(host_tools, "run_tool", AsyncMock(return_value=(0, "  pid = 7\n", "")))
+    printed = f"  pid = {os.getpid()}\n"
+    monkeypatch.setattr(host_tools, "run_tool", AsyncMock(return_value=(0, printed, "")))
     plist = tmp_path / "agent.plist"
     plist.write_text("<string>/usr/local/bin/kirocrew</string>")
     monkeypatch.setattr(
@@ -562,7 +564,8 @@ async def test_live_user_unit_status_darwin_ok(monkeypatch, tmp_path):
     monkeypatch.setattr(
         cutover_mod, "shutil", MagicMock(which=MagicMock(return_value="/bin/launchctl"))
     )
-    monkeypatch.setattr(host_tools, "run_tool", AsyncMock(return_value=(0, "  pid = 7\n", "")))
+    printed = f"  pid = {os.getpid()}\n"
+    monkeypatch.setattr(host_tools, "run_tool", AsyncMock(return_value=(0, printed, "")))
     link = tmp_path / "live-gateway"
     link.write_text("#!/bin/sh\nexec '/usr/local/bin/kirocrew' \"$@\"\n")
     plist = tmp_path / "agent.plist"
@@ -600,7 +603,8 @@ async def test_live_user_unit_status_darwin_loaded_contract_outdated(monkeypatch
     monkeypatch.setattr(
         cutover_mod.gateway_service, "loaded_restart_contract_current", lambda _out: False
     )
-    monkeypatch.setattr(host_tools, "run_tool", AsyncMock(return_value=(0, "pid = 7\n", "")))
+    printed = f"pid = {os.getpid()}\n"
+    monkeypatch.setattr(host_tools, "run_tool", AsyncMock(return_value=(0, printed, "")))
 
     assert await cutover_mod._live_user_unit_status() == "agent_restart_contract_outdated"
 
@@ -622,6 +626,8 @@ async def test_live_user_unit_status_ok_and_missing(monkeypatch):
         assert cmd[:2] == ["systemctl", "--user"]
         if "is-active" in cmd:
             return (0, "active", "")
+        if "--property=MainPID" in cmd:
+            return (0, f"MainPID={os.getpid()}\n", "")
         assert "cat" in cmd
         return (0, "# unit contents", "")
 

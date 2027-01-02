@@ -294,6 +294,32 @@ async def test_a_change_to_the_channel_during_the_source_read_is_honoured(env: E
 
 
 @pytest.mark.asyncio
+async def test_nothing_awaits_the_attestation_after_the_last_channel_check(env: Env, crew: Crew):
+    # The source read is the last await the re-check covers; an attestation asked
+    # after it would be a window in which an archive or rebind goes unseen.
+    real_refusal = upload_destination.code_channel_source_refusal
+    real_attested = upload_destination.code_channel_caller_attested
+    order: list[str] = []
+
+    def refusal(*args: Any) -> Any:
+        order.append("source check")
+        return real_refusal(*args)
+
+    def attested(*args: Any) -> Any:
+        order.append("attestation")
+        return real_attested(*args)
+
+    with (
+        patch.object(upload_destination, "code_channel_source_refusal", refusal),
+        patch.object(upload_destination, "code_channel_caller_attested", attested),
+    ):
+        status, body = await crew.upload(crew.png("shot.png"))
+    assert status == 200, body
+    assert "source check" in order
+    assert "attestation" not in order[order.index("source check") :], order
+
+
+@pytest.mark.asyncio
 async def test_a_path_the_shared_sensitive_gate_flags_is_refused(crew: Crew):
     # The credential and trust-root gate every file surface uses has the last word.
     flagged = crew.png("keys/flagged.png")

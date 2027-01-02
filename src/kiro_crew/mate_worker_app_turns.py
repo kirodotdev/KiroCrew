@@ -35,8 +35,8 @@ APP_TURN_SWITCHED_OFF_SERVER = "kirocrew-cron"
 #: The ``kirocrew-core`` tools that start, resume, steer or wake work outside the turn:
 #: the conductor's own sub-agent, task and workflow list (read from
 #: ``mate_worker.MATE_CONDUCTOR_EXCLUDED_TOOLS``, so a tool added there is held off here
-#: too), a workflow subtree rerun, a monitor loop that wakes the session later, and a
-#: webhook that injects into a session later.
+#: too), a workflow subtree rerun, a monitor loop that wakes the session later, and the
+#: two webhook tools, whose callers start a session or wake this one later.
 APP_TURN_SWITCHED_OFF_CORE_TOOLS: tuple[str, ...] = (
     *MATE_CONDUCTOR_EXCLUDED_TOOLS,
     *(
@@ -47,6 +47,7 @@ APP_TURN_SWITCHED_OFF_CORE_TOOLS: tuple[str, ...] = (
             "monitor_watch",
             "monitor_update",
             "register_hook",
+            "webhook_connection",
         )
     ),
 )

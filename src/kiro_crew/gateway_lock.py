@@ -91,6 +91,11 @@ owner lookups behind a refusal are keyed by the probed descriptor's ``(st_dev,
 st_ino)`` for the same reason. This keeps the lock from acting on an entry it did
 not create; it is not an access-control boundary.
 
+A Windows gateway and a WSL gateway
+-----------------------------------
+None of these locks crosses between Windows and WSL. ``acquire`` also takes the guard
+file of :mod:`kiro_crew.gateway_system_guard`, which does.
+
 Isolated homes (``--test-mode``/``--seed`` with a distinct ``KIROCREW_HOME``)
 resolve to a different lock file and are unaffected.
 """
@@ -153,10 +158,10 @@ LOCK_FILENAME = "gateway.lock"
 #: 78 is ``EX_CONFIG`` from ``sysexits.h`` ("unconfigured or misconfigured
 #: state"): two supervisors pointed at one home is a host configuration, and
 #: the remedy is to change it -- stop the sibling or isolate ``KIROCREW_HOME``
-#: -- never to try again. Distinct from the two statuses the RUNNING gateway
-#: exits with on purpose to be relaunched, 69 (``EX_UNAVAILABLE``, listener
-#: lost) and 75 (``EX_TEMPFAIL``, stale assets), so a journal histogram tells
-#: the three apart.
+#: -- never to try again. Distinct from the statuses the RUNNING gateway exits
+#: with on purpose to be relaunched, 69 (``EX_UNAVAILABLE``, listener lost), 72
+#: (``EX_OSFILE``, persistence lost) and 77 (``EX_NOPERM``, bind address
+#: refused), so a journal histogram tells them apart.
 #:
 #: Lives here rather than in ``cli`` because ``cli`` returns the value while
 #: ``service/linux`` exempts it, and both import this module -- one
@@ -502,6 +507,24 @@ class LockPathProbeError(LockProbeError):
         super().__init__(path, OSError(_lock_path_refusal(path)))
 
 
+#: The homes whose lock this process holds now, as :func:`_home_key` names them.
+_held_homes: set[str] = set()
+
+
+def _home_key(home: Path) -> str:
+    return os.path.realpath(home)
+
+
+def held_by_this_process(home: Path) -> bool:
+    """Whether a :class:`GatewayLock` of this process holds *home* now.
+
+    Read from what :meth:`GatewayLock.acquire` recorded, not from the file: on Windows
+    the mandatory lock hides the pid stamp from every other handle, this process's own
+    included, so :func:`lock_holder` cannot name the holder there.
+    """
+    return _home_key(home) in _held_homes
+
+
 class GatewayLock:
     """Process-lifetime exclusive lock on a single ``KIROCREW_HOME``.
 
@@ -535,6 +558,7 @@ class GatewayLock:
         self._probe_host = probe_host_for_bind(bind_address)
         self._fd: int | None = None
         self._home_fd: int | None = None
+        self._system_fd: int | None = None
 
     @property
     def path(self) -> Path:
@@ -555,6 +579,18 @@ class GatewayLock:
             raise LockFileError(
                 self._home, f"could not create {self._home}: {exc.strerror or exc}"
             ) from exc
+        # Windows must not reclaim a pid stamp that belongs to a WSL gateway.
+        system_fd = self._acquire_system_guard()
+        try:
+            self._acquire_home_locks()
+        except BaseException:
+            if system_fd is not None:
+                os.close(system_fd)
+            raise
+        self._system_fd = system_fd
+        return self
+
+    def _acquire_home_locks(self) -> None:
         for attempt in range(_IDENTITY_ATTEMPTS):
             if attempt:
                 time.sleep(_RETRY_BACKOFF_SECS)
@@ -565,9 +601,15 @@ class GatewayLock:
                 # (a sibling unlinked it): the same lost race as a replaced
                 # inode, so it takes the same bounded retry.
                 continue
-            # platform_compat.try_acquire_lock: fcntl.flock LOCK_EX|LOCK_NB on
-            # POSIX; msvcrt.locking LK_NBLCK on Windows. Returns True iff acquired.
-            if not platform_compat.try_acquire_lock(fd, exclusive=True):
+            # fcntl.flock LOCK_EX|LOCK_NB on POSIX; msvcrt.locking LK_NBLCK on
+            # Windows. False means another holder has the lock; a file system that
+            # cannot lock at all raises, and no other gateway is implied then.
+            try:
+                taken = platform_compat.try_acquire_lock_or_raise(fd, exclusive=True)
+            except OSError as exc:
+                os.close(fd)
+                raise LockFileError(self._home, _unlockable_message(self._path, exc)) from exc
+            if not taken:
                 recorded = _read_pid(fd)
                 held = _fstat_or_none(fd)
                 os.close(fd)
@@ -613,8 +655,9 @@ class GatewayLock:
             self._stamp_pid(fd)
             self._fd = fd
             self._home_fd = home_fd
+            _held_homes.add(_home_key(self._home))
             logger.info("acquired gateway singleton lock on %s (pid %d)", self._home, os.getpid())
-            return self
+            return
         raise GatewayLockError(
             self._home,
             None,
@@ -624,13 +667,22 @@ class GatewayLock:
         )
 
     def release(self) -> None:
-        """Release both descriptors if held. Idempotent."""
+        """Release every descriptor if held. Idempotent."""
+        if self._fd is not None:
+            _held_homes.discard(_home_key(self._home))
         if self._home_fd is not None:
             _release_fd(self._home_fd)
             self._home_fd = None
         if self._fd is not None:
             _release_fd(self._fd)
             self._fd = None
+        # Last, as it was taken first: the other system stays out until this one let go of all.
+        if self._system_fd is not None:
+            try:
+                os.close(self._system_fd)
+            except OSError:
+                pass
+            self._system_fd = None
 
     def _open_lock_file(self) -> int:
         """Open (creating if absent) the lock file, reclaiming a stale Windows one."""
@@ -754,6 +806,30 @@ class GatewayLock:
             ) from probe_error
         holder, diagnosis, live = self._diagnose_replaced_lock_file()
         raise GatewayLockError(self._home, holder, diagnosis, live_holder=live)
+
+    def _acquire_system_guard(self) -> int | None:
+        """Hold the file that keeps the other system's gateway out, where there is one."""
+        # Here, so the helper servers that load this module do not carry it.
+        from kiro_crew import gateway_system_guard
+
+        path = self._home / gateway_system_guard.GUARD_FILENAME
+        try:
+            fd = gateway_system_guard.take(self._home)
+        except gateway_system_guard.HeldByOtherSystemError as exc:
+            # Not proof of a gateway: another program can have the file open.
+            raise LockFileError(self._home, str(exc)) from exc
+        except OSError as exc:
+            if exc.errno in _NOT_REGULAR_ERRNOS or _names_non_regular_entry(path):
+                raise LockPathError(self._home, path) from exc
+            raise LockFileError(
+                self._home, f"could not open {path}: {exc.strerror or exc}"
+            ) from exc
+        if fd is not None:
+            info = _fstat_or_none(fd)
+            if info is None or not stat.S_ISREG(info.st_mode):
+                os.close(fd)
+                raise LockPathError(self._home, path)
+        return fd
 
     def __enter__(self) -> "GatewayLock":
         return self.acquire()
@@ -976,7 +1052,9 @@ class GatewayLock:
         gateway on a served home has usually lost the tab or the URL. On a
         signed-out home (*signed_out*) ``kirocrew token`` and ``kirocrew stop`` are
         refused, so it points at the sign-in link the running process printed
-        and names neither.
+        and names neither. A holder without this start's port that recorded
+        another one (:meth:`_other_recorded_port`) is named with that port and no
+        command or sign-in link, signed out or not; its ``live_holder`` stays False.
         """
         facts: list[str] = []
         threads = platform_compat.process_thread_count(pid)
@@ -985,10 +1063,15 @@ class GatewayLock:
         facts.extend(self._port_facts(pid, verdict))
         detail = f" ({', '.join(facts)})" if facts else ""
         clause = self._unasserted_clause(verdict)
-        if verdict.serving:
+        other = "" if verdict.holds_port else self._other_recorded_port(pid)
+        if verdict.serving or other:
             host = verdict.probe_host
             sign_in, stop = "", "stop it first (kirocrew stop)"
-            if self._signed_out:
+            if other:
+                # The record holds a port alone: not whether a dashboard answers there,
+                # nor whether a service would start it again. So no command is named.
+                stop = "stop it first"
+            elif self._signed_out:
                 sign_in = "Open it with the latest sign-in link it printed (its terminal or log).\n"
                 stop = "stop it first"
             elif host == _LOOPBACK_PROBE_HOST:
@@ -996,8 +1079,10 @@ class GatewayLock:
                 sign_in = f"Open it with a sign-in link from: kirocrew token --port {self._port}\n"
             if ":" in host:
                 host = f"[{host}]"
+            # The record names a port and no address, so no URL is claimed for it.
+            where = f"on port {other}" if other else f"at http://{host}:{self._port}"
             message = (
-                f"Kiro Crew is already running for this home at http://{host}:{self._port} "
+                f"Kiro Crew is already running for this home {where} "
                 f"(pid {pid}).\n" + sign_in + f"To start a separate one instead: {stop}, or set "
                 "KIROCREW_HOME to an isolated directory.\n"
                 f"{self._path} is held by pid {pid}{detail}"
@@ -1093,6 +1178,14 @@ class GatewayLock:
             )
         return " ".join(lines)
 
+    def _other_recorded_port(self, pid: int) -> str:
+        """The port gateway *pid* recorded in this home, ``""`` when none or this start's own."""
+        # Imported here: that module imports this one.
+        from kiro_crew.service.running_gateway import _port_of
+
+        port = _port_of(self._home, pid)
+        return port if port.isdigit() and port != str(self._port) else ""
+
     def _holds_port(self, pid: int) -> bool:
         """Whether *pid* listens on the dashboard port; False when none was supplied."""
         return self._port is not None and pid in platform_compat.find_listening_pids(self._port)
@@ -1111,7 +1204,9 @@ class GatewayLock:
         earlier one fails: the acquirer is ALIVE; it HOLDS the configured
         dashboard port (one listener enumeration,
         :func:`platform_compat.find_port_listeners`, filtered to the owner's
-        own sockets; False when no port was supplied); it holds it AT THE
+        own sockets; False when no port was supplied; without ``lsof``, and
+        probing 127.0.0.1, :func:`platform_compat.process_owns_loopback_listener`
+        answers this conjunct and the next from ``/proc``); it holds it AT THE
         ADDRESS the probe reaches -- the address this gateway is configured to
         bind, :attr:`_probe_host`, with wildcards covering it by family
         (:func:`_listener_reaches`); and it ANSWERS HTTP there (one
@@ -1139,6 +1234,16 @@ class GatewayLock:
                 for entry in platform_compat.find_port_listeners(self._port)
                 if entry.pid == owner
             ]
+            if (
+                self._probe_host == _LOOPBACK_PROBE_HOST
+                and not platform_compat.listening_pid_tool_available()
+                and platform_compat.process_owns_loopback_listener(
+                    owner, self._port, ipv4_only=True
+                )
+            ):
+                # Without lsof the enumeration is always empty; /proc still answers.
+                # IPv4 sockets only: another program may answer beside a `::` one.
+                own = [platform_compat.PortListener(owner, _LOOPBACK_PROBE_HOST, "4")]
         holds_port = bool(own)
         listens_at_probe_host = any(_listener_reaches(entry, self._probe_host) for entry in own)
         answers_http = (
@@ -1465,7 +1570,11 @@ def _is_same_file(fd: int, path: Path) -> bool:
         named = os.lstat(path)
     except OSError:
         return False
-    return (held.st_dev, held.st_ino) == (named.st_dev, named.st_ino)
+    if (held.st_dev, held.st_ino) == (named.st_dev, named.st_ino):
+        return True
+    # On Windows a by-name lookup can report another file id than a handle to the
+    # same file (an FSLogix profile disk), so the handles' native ids decide there.
+    return platform_compat.opened_path_identity_matches(fd, path)
 
 
 def _directory_locks_supported(
@@ -1538,6 +1647,16 @@ def _home_is_anchored(home: Path, path: Path) -> bool:
     if probe_error is None:
         probe_error = OSError("directory-lock probe supplied no error")
     raise LockProbeError(path, probe_error) from probe_error
+
+
+def _unlockable_message(path: Path, cause: OSError) -> str:
+    """The refusal for a lock file whose file system cannot take a lock at all."""
+    code = errno.errorcode.get(cause.errno or 0, cause.errno)
+    return (
+        f"{path} is on a file system that cannot take a file lock ({code}: "
+        f"{cause.strerror or cause}), so a second gateway could not be kept out and this "
+        "one does not start; set KIROCREW_HOME to a folder on a local drive"
+    )
 
 
 def _indeterminate_anchor_message(home: Path, cause: OSError) -> str:

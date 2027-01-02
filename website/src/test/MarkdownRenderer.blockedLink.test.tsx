@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
+import { describe, it, expect, vi, afterEach, beforeEach, onTestFinished } from 'vitest'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { render, fireEvent, waitFor, within, act, cleanup } from '@testing-library/react'
 import MarkdownRenderer from '../components/MarkdownRenderer'
@@ -152,6 +152,23 @@ describe('Blocked link chip', () => {
     await waitFor(() => expect(stale()).toBe(true))
     queryClient.setQueryData(['redaction-allowed-hosts'], { workspaces: { default: ['reviews.corp.example'] } })
     expect(stale()).toBe(false)
+    fireEvent.click(getByTestId('blocked-link-undo'))
+    await waitFor(() => expect(stale()).toBe(true))
+  })
+
+  it("reads the bell's briefs again after Allow and after Undo, since they carry the blocked links", async () => {
+    vi.spyOn(api, 'redactionAllowHost').mockResolvedValue({ ok: true, workspace: 'default' })
+    vi.spyOn(api, 'redactionRevokeHost').mockResolvedValue({ ok: true, removed: true })
+    const brief = ['notifications', 'inbox', 'approval:a1']
+    onTestFinished(() => queryClient.removeQueries({ queryKey: brief }))
+    queryClient.setQueryData(brief, { items: [] })
+    const stale = () => queryClient.getQueryState(brief)?.isInvalidated
+    const { getByTestId } = render(<MarkdownRenderer content={addr('reviews.corp.example')} blockedLinks={[link()]} slotKey="s1" />)
+    fireEvent.click(getByTestId('blocked-link-inspect'))
+    fireEvent.click(getByTestId('blocked-link-allow'))
+    fireEvent.click(getByTestId('blocked-link-allow-confirmed'))
+    await waitFor(() => expect(stale()).toBe(true))
+    queryClient.setQueryData(brief, { items: [] })
     fireEvent.click(getByTestId('blocked-link-undo'))
     await waitFor(() => expect(stale()).toBe(true))
   })
@@ -589,7 +606,7 @@ describe('credential lock tag', () => {
     fireEvent.click(getByTestId('credential-tag'))
     const card = getByTestId('credential-card')
     expect(card.textContent).toContain('A credential was removed here')
-    expect(card.textContent).toContain('It was removed before saving, so no saved copy of this conversation contains it')
+    expect(card.textContent).toContain('It was removed before saving, and no saved copy of this conversation contains it')
     expect(card.textContent).toContain('Source: ~/.aws/credentials section [default].')
     expect(card.textContent).toContain('View the value in the built-in Terminal')
     expect(card.textContent).toContain('aws configure get aws_secret_access_key --profile default')

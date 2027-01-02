@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from kiro_crew import agent_panel, dashboard_frame
+from kiro_crew import agent_panel, dashboard_frame, member_goals, member_goals_bounds
 
 
 def _page_of(size: int) -> str:
@@ -86,6 +86,11 @@ class TestThePageContract:
     def test_the_cap_holds_a_page_that_inlines_a_library(self) -> None:
         """3 MiB: a client-side library and the page's own scene code, inlined."""
         assert dashboard_frame.MAX_PAGE_BYTES == 3 * 1024 * 1024
+
+    def test_a_goal_report_page_has_the_page_cap(self) -> None:
+        """The report bound is spelled in a leaf that loads no ``dashboard_frame``."""
+        assert member_goals_bounds.REPORT_HTML_MAX_BYTES == dashboard_frame.MAX_PAGE_BYTES
+        assert member_goals.REPORT_HTML_MAX_BYTES == dashboard_frame.MAX_PAGE_BYTES
 
     def test_a_page_exactly_at_the_cap_is_accepted(self) -> None:
         page = _page_of(dashboard_frame.MAX_PAGE_BYTES)

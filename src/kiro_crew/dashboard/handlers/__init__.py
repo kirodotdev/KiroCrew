@@ -136,6 +136,10 @@ from kiro_crew.dashboard.handlers.connections import (  # noqa: E402, F401
     api_connections_test,
     api_mcp_oauth_relay,
 )
+from kiro_crew.dashboard.handlers.connections_access_token import (  # noqa: E402, F401
+    api_connections_access_token_delete,
+    api_connections_access_token_post,
+)
 from kiro_crew.dashboard.handlers.connections_app_manifest import (  # noqa: E402, F401
     api_connections_app_manifests,
 )
@@ -341,6 +345,11 @@ from kiro_crew.dashboard.handlers.memory_graph_layout_api import (  # noqa: E402
     api_memory_graph_search,
     api_memory_graph_select,
 )
+from kiro_crew.dashboard.handlers.memory_kiro import (  # noqa: E402, F401
+    api_memory_kiro_item,
+    api_memory_kiro_list,
+    api_memory_kiro_sync,
+)
 from kiro_crew.dashboard.handlers.memory_member import (  # noqa: E402, F401
     api_memory_recall,
     api_memory_seed,
@@ -394,11 +403,16 @@ from kiro_crew.dashboard.handlers.messaging import (  # noqa: E402, F401
     api_notification_ack,
     api_notification_agent_dismiss,
     api_notification_agent_push,
+    api_notification_bot_rules_delete,
+    api_notification_bot_rules_get,
     api_notification_channel_settings,
     api_notification_channels,
     api_notification_delete,
     api_notification_dnd_get,
     api_notification_dnd_put,
+    api_notification_feedback,
+    api_notification_inbox_dismiss,
+    api_notification_mute,
     api_notification_unack,
     api_notifications,
     api_notifications_ack_all,
@@ -615,6 +629,9 @@ from kiro_crew.dashboard.handlers.telemetry import (  # noqa: E402, F401
 from kiro_crew.dashboard.handlers.telemetry_app_view import (  # noqa: E402, F401
     api_app_view,
 )
+from kiro_crew.dashboard.handlers.telemetry_chat_spend import (  # noqa: E402, F401
+    api_usage_chat_spend,
+)
 from kiro_crew.dashboard.handlers.telemetry_onboarding_step import (  # noqa: E402, F401
     api_onboarding_step,
 )
@@ -642,6 +659,7 @@ from kiro_crew.dashboard.handlers.themes import (  # noqa: E402, F401
     api_themes_create,
     api_themes_install,
     api_themes_install_zip,
+    api_themes_refresh,
 )
 
 # ── Browser UI preference backup (extracted to handlers/ui_prefs.py) ──
@@ -1027,6 +1045,14 @@ from kiro_crew.dashboard.handlers.aws_project_profile import (  # noqa: E402, F4
     api_aws_project_profile_put,
 )
 
+# The card for Bots that something else took out of config.json (Settings > Security).
+from kiro_crew.dashboard.handlers.bots_missing import (  # noqa: E402, F401
+    api_bots_missing,
+    api_bots_missing_keep,
+    api_bots_missing_put_back,
+    api_bots_missing_undo,
+)
+
 # Quick asks: the parked ``ask`` op's poll (internal) and the owner's answer.
 from kiro_crew.dashboard.handlers.browser_ask import (  # noqa: E402, F401
     api_browser_ask_answer,
@@ -1066,7 +1092,7 @@ from kiro_crew.dashboard.handlers.browser_recordings import (  # noqa: E402, F40
 
 # Computer use — the Settings config pair (browser, cookie-authed) plus the two
 # loopback legs: ``invoke`` (the ``kirocrew-computer`` MCP shim's forward) and
-# ``frame`` (the live-view PiP mirror of an already-captured screenshot).
+# ``frame`` (the live-view mirror of an already-captured screenshot).
 from kiro_crew.dashboard.handlers.computer_use import (  # noqa: E402, F401
     api_computer_use_config_get,
     api_computer_use_config_save,
@@ -1074,7 +1100,7 @@ from kiro_crew.dashboard.handlers.computer_use import (  # noqa: E402, F401
     api_computer_use_invoke,
 )
 
-# The owner's desktop agent panel on macOS: its state, summon, ask, the run controls
+# The owner's desktop agent panel on macOS: its state, summon, ask, the run controls,
 # and the panel's own input marks.
 from kiro_crew.dashboard.handlers.computer_use_desktop_agent import (  # noqa: E402, F401
     api_desktop_agent_ask,
@@ -1092,6 +1118,11 @@ from kiro_crew.dashboard.handlers.computer_use_live import (  # noqa: E402, F401
     api_computer_use_live_ack,
     api_computer_use_live_visibility,
     bind_computer_use_live_hub,
+)
+
+# System Settings' window frame for the macOS app's permission guide.
+from kiro_crew.dashboard.handlers.computer_use_settings_window import (  # noqa: E402, F401
+    api_desktop_agent_settings_window,
 )
 
 # Computer use setup (the first-use dialog and the Settings status card).
@@ -1223,6 +1254,7 @@ from kiro_crew.dashboard.handlers.ssh_auth_sock_consent import (  # noqa: E402, 
 from kiro_crew.dashboard.handlers.tool_grants import (  # noqa: E402, F401
     api_tool_grant_add,
     api_tool_grant_remove,
+    api_tool_grants_later,
     api_tool_grants_list,
 )
 

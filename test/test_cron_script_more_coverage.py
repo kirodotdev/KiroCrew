@@ -171,6 +171,8 @@ def posix_kill_stubs(monkeypatch):
     identically on every platform CI runs.
     """
     monkeypatch.setattr(cron_script.platform_compat, "IS_POSIX", True)
+    # The stand-ins' pids are made up: never read the host's process of that number.
+    monkeypatch.setattr(cron_script.platform_compat, "pid_is_zombie", lambda pid: False)
     state = SimpleNamespace(pgids={0: 900}, killpg_calls=[], getpgid_exc=None, killpg_exc=None)
 
     def _getpgid(pid):
@@ -234,7 +236,8 @@ class TestKillRunningProcess:
     def test_unknown_job_returns_false(self):
         assert kill_running_process("nope") is False
 
-    def test_already_exited_process_returns_false(self):
+    def test_already_exited_process_returns_false(self, monkeypatch):
+        monkeypatch.setattr(cron_script.platform_compat, "IS_POSIX", True)
         proc = _FakeProc(returncode=0)
         cron_script._RUNNING_PROCS["j1"] = proc
         assert kill_running_process("j1") is False
@@ -875,7 +878,7 @@ class TestMcpToolClientClose:
         client.close()
 
         assert client._proc.kill_calls == 1
-        assert client._proc.waits == [5, None]
+        assert client._proc.waits == [5, 10]
 
     def test_terminate_failure_is_swallowed(self, mcp_spawn):
         client = self._client(mcp_spawn, terminate_exc=RuntimeError("already reaped"))
@@ -1255,9 +1258,18 @@ class TestRunScriptSandboxed:
         assert result["status"] == "error"
         assert result["error"].startswith("Bad output:")
 
-    def test_cancellation_wins_over_the_exit_status(self, script_run):
+    def test_cancellation_wins_over_the_exit_status(self, script_run, monkeypatch):
+        # The cancel lands DURING the spawn, as in the command sibling below: a cancel
+        # recorded before the spawn now returns without launching, so a flag seeded
+        # ahead of the call would never reach the kill-and-drain at _finish_spawn.
         script_run.proc = _FakeProc(comm_results=[("", "")], returncode=-15)
-        cron_script._CANCELLED_PROC_JOBS.add("job-c")
+        fixture_popen = cron_script.popen_limited
+
+        def _popen_then_cancel(argv, **kw):
+            cron_script._CANCELLED_PROC_JOBS.add("job-c")
+            return fixture_popen(argv, **kw)
+
+        monkeypatch.setattr(cron_script, "popen_limited", _popen_then_cancel)
 
         assert run_script_sandboxed("spec:run", "job-c") == {
             "status": "cancelled",
@@ -1293,7 +1305,7 @@ class TestRunScriptSandboxed:
         assert "not json at all" in result["error"]
 
     def test_timeout_kills_the_group_and_reaps_before_reporting(self, script_run, monkeypatch):
-        script_run.proc = _FakeProc(comm_raises_timeout=1)
+        script_run.proc = _FakeProc(comm_raises_timeout=1, returncode=None)
         killed: list[object] = []
         monkeypatch.setattr(cron_script, "_kill_proc_group", killed.append)
 
@@ -1575,7 +1587,7 @@ class TestRunCommandSandboxed:
         assert len(result["output"]) < len(payload)
 
     def test_timeout_kills_the_group(self, command_run, monkeypatch):
-        command_run.proc = _FakeProc(comm_raises_timeout=1)
+        command_run.proc = _FakeProc(comm_raises_timeout=1, returncode=None)
         killed: list[object] = []
         monkeypatch.setattr(cron_script, "_kill_proc_group", killed.append)
 
@@ -1585,6 +1597,7 @@ class TestRunCommandSandboxed:
             "status": "error",
             "output": "Error: Command timed out after 3s",
             "exit_code": -1,
+            "timed_out": True,
         }
         assert killed == [command_run.proc]
         assert cron_script._RUNNING_PROCS == {}

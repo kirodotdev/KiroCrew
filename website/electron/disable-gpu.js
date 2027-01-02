@@ -75,10 +75,14 @@ function isGpuLessHost({ env = process.env } = {}) {
 function shouldDisableGpu({ env = process.env, argv = process.argv } = {}) {
   const raw = env && env.KIROCREW_DISABLE_GPU;
   const val = typeof raw === "string" ? raw.trim().toLowerCase() : null;
+  // Switches end at `--`: on Windows a kirocrew:// link is registered after it,
+  // so text from the link is never read as a switch.
+  const end = Array.isArray(argv) ? argv.indexOf("--") : -1;
+  const switches = Array.isArray(argv) ? (end >= 0 ? argv.slice(0, end) : argv) : [];
   if (val !== null && FALSY.has(val)) return false;
-  if (Array.isArray(argv) && argv.includes("--enable-gpu")) return false;
+  if (switches.includes("--enable-gpu")) return false;
   if (val !== null && TRUTHY.has(val)) return true;
-  if (Array.isArray(argv) && argv.includes("--disable-gpu")) return true;
+  if (switches.includes("--disable-gpu")) return true;
   return isGpuLessHost({ env });
 }
 

@@ -112,9 +112,13 @@ _UNAVAILABLE_CODES = frozenset(
 class SageMakerError(RuntimeError):
     """A SageMaker request did not produce a usable answer."""
 
+    sent = True
+
 
 class SageMakerConfigError(SageMakerError):
     """The configured endpoint is not a valid ``sagemaker://`` address."""
+
+    sent = False
 
 
 class SageMakerUnavailable(SageMakerError):
@@ -123,6 +127,14 @@ class SageMakerUnavailable(SageMakerError):
 
 class SageMakerCredentialsError(SageMakerError):
     """No AWS credentials were found, or AWS refused the ones that were used."""
+
+
+class SageMakerClientNotBuilt(SageMakerUnavailable):
+    sent = False
+
+
+class SageMakerCredentialsNotLoaded(SageMakerCredentialsError):
+    sent = False
 
 
 class SageMakerEndpointNotFound(SageMakerError):
@@ -385,7 +397,7 @@ def _make_client(target: SageMakerTarget, read_timeout_secs: float) -> Any:
         from botocore.config import Config
         from botocore.exceptions import BotoCoreError, ProfileNotFound
     except ImportError:
-        raise SageMakerUnavailable(
+        raise SageMakerClientNotBuilt(
             "boto3 is not installed; install it to use a sagemaker:// decision endpoint"
         ) from None
     config = Config(
@@ -399,9 +411,9 @@ def _make_client(target: SageMakerTarget, read_timeout_secs: float) -> Any:
         )
         return session.client("sagemaker-runtime", config=config, endpoint_url=runtime_url(target))
     except ProfileNotFound:
-        raise SageMakerCredentialsError("the configured AWS profile does not exist") from None
+        raise SageMakerCredentialsNotLoaded("the configured AWS profile does not exist") from None
     except BotoCoreError as exc:
-        raise SageMakerUnavailable(
+        raise SageMakerClientNotBuilt(
             f"could not create the SageMaker client ({type(exc).__name__})"
         ) from None
 
@@ -472,6 +484,15 @@ def _credential_provider_errors() -> tuple[type[BaseException], ...]:
     )
 
 
+def _failed_off_runtime_host(exc: BaseException, target: SageMakerTarget) -> bool:
+    url = str((getattr(exc, "kwargs", None) or {}).get("endpoint_url") or "")
+    try:
+        host = urlsplit(url).hostname
+    except ValueError:
+        return False
+    return bool(host) and host != urlsplit(runtime_url(target)).hostname
+
+
 def _read_body(stream: Any) -> bytes:
     from botocore.exceptions import BotoCoreError, ReadTimeoutError
 
@@ -494,6 +515,7 @@ def _invoke_once(
     target: SageMakerTarget, payload: bytes, read_timeout_secs: float, images: bool = False
 ) -> Any:
     """One ``InvokeEndpoint`` call. Raises a :class:`SageMakerError` subclass."""
+    client = _client_for(target, read_timeout_secs)
     from botocore.exceptions import (
         BotoCoreError,
         ClientError,
@@ -502,7 +524,6 @@ def _invoke_once(
         ReadTimeoutError,
     )
 
-    client = _client_for(target, read_timeout_secs)
     kwargs: dict[str, Any] = {
         "EndpointName": target.endpoint_name,
         "Body": payload,
@@ -516,16 +537,25 @@ def _invoke_once(
     except _credential_provider_errors() as exc:
         # The class name only: botocore's own text can name a profile, a role ARN
         # or a token file path.
-        raise SageMakerCredentialsError(
+        raise SageMakerCredentialsNotLoaded(
             f"AWS credentials could not be loaded for the SageMaker call ({type(exc).__name__})"
         ) from None
-    except (ReadTimeoutError, ConnectTimeoutError):
-        raise SageMakerTimeout("no answer within the decision budget") from None
-    except EndpointConnectionError:
-        raise SageMakerUnavailable("could not reach SageMaker in that region") from None
     except ClientError as exc:
+        operation = getattr(exc, "operation_name", None)
+        if operation and operation != "InvokeEndpoint":
+            raise SageMakerCredentialsNotLoaded(
+                f"AWS credentials could not be loaded for the SageMaker call ({operation})"
+            ) from None
         raise _client_error(exc) from None
     except BotoCoreError as exc:
+        if _failed_off_runtime_host(exc, target):
+            raise SageMakerCredentialsNotLoaded(
+                f"AWS credentials could not be loaded for the SageMaker call ({type(exc).__name__})"
+            ) from None
+        if isinstance(exc, (ReadTimeoutError, ConnectTimeoutError)):
+            raise SageMakerTimeout("no answer within the decision budget") from None
+        if isinstance(exc, EndpointConnectionError):
+            raise SageMakerUnavailable("could not reach SageMaker in that region") from None
         raise SageMakerError(f"SageMaker request failed ({type(exc).__name__})") from None
 
 
@@ -566,7 +596,13 @@ def invoke_sync(
         try:
             resp = _invoke_once(target, payload, read_timeout, images)
             break
-        except _RETRYABLE as exc:
+        except SageMakerError as exc:
+            if not exc.sent:
+                if last_error is not None:
+                    raise last_error from None
+                raise
+            if not isinstance(exc, _RETRYABLE):
+                raise
             last_error = exc
             backoff = _BACKOFF_SECS * 2 ** (attempt - 1)
             if attempt >= MAX_ATTEMPTS or deadline - clock() - backoff < _MIN_ATTEMPT_SECS:

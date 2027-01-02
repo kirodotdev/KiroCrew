@@ -134,7 +134,7 @@ language takes these edits, all in one commit:
 2. One entry in `SUPPORTED_LANGUAGES` (`src/i18n/languages.ts`).
 3. One line in `AUTHORED_CATALOGS` (`src/i18n/catalogs.ts`, the module that owns
    every static catalog import; `src/i18n/all.ts` is the eager entry that registers
-   them all up front, used by the catalog tests and the crew-companion / Mochi app
+   them all up front, used by the catalog tests and the Mochi app
    windows).
 4. One line in `AUTHORED_LOADERS` (`src/i18n/lazy.ts`, the browser entry `main.tsx`
    boots through, which loads a catalog on demand), and the code in
@@ -307,22 +307,22 @@ billing until you delete it in AWS").
 remove such a sentence, remove the matching sentence in every locale too; never
 write new translated text for it.
 
-## Error lines say what to do
+## Error lines start with what the user was trying to do
 
-A person who sees an error is already annoyed, and every extra word they must
-read tires them more. An error line is short, to the point, and tells them what
-to do.
+This is rule 8 of
+[How to write UI text](frontend-conventions.md#how-to-write-ui-text). A person who
+sees an error is already annoyed, and every extra word they must read tires them
+more, so keep the line short.
 
-**An error or failure line opens with what the reader does next**, in one
-sentence: "Turn on MCP sign-in by Kiro Crew, then press Connect again." Name a
-cause only when the reader cannot see it and needs it to choose what to do.
+**An error or failure line starts with what the user was trying to do.** Then it
+says why that failed, if you are sure, and what to do next: "Your message failed
+because your Kiro profile is no longer available. Choose another profile, then
+press Retry." "You can't save this file because …" is the same shape.
 
-- Do not restate what the screen already shows: nothing opened, the action
-  failed, it is not connected.
 - No "X, so Y": a cause clause, then ", so" and a result. "Gmail did not ask for
-  a sign-in, so nothing was connected." is the shape to avoid.
+  a sign-in, so nothing was connected." starts with the cause.
 - No prefix that carries nothing ("Action failed:", "Error:") in front of a line
-  that already says what to do.
+  that already says what failed.
 - Never raw codes, exception text, or a bare "Something went wrong".
 - A state the person fixes by turning something on (a setting that is off, a
   step not done yet) is not a failure and does not show as a red error
@@ -330,7 +330,7 @@ cause only when the reader cannot see it and needs it to choose what to do.
   see its Non-goals on states that did not fail). Where the page can know it before the press, offer the action
   before the person fails, not after.
 
-When the reader can do nothing, one plain sentence says so; do not invent an
+When the reader can do nothing, say what failed and stop; do not invent an
 action.
 
 `src/i18n/noSoErrorCopy.test.ts` fails on an English error or failure string (a
@@ -589,6 +589,15 @@ hardcoded space, because narrow unit lists are space-joined in en/ru/fr,
 comma-joined in de, and joined with NOTHING in zh. `Intl.DurationFormat` would do
 all of this in one call and is deliberately unused: it is `undefined` on the
 Node 22 floor.
+
+zh-CN's style guide asks for one space between a digit and a Chinese character,
+and CLDR's zh-CN `short` and `long` unit forms do not have one (`6小时`). So in
+zh-CN, `fmtUnit` puts a U+00A0 between the number and the unit for those two
+widths (`6 小时`), and `fmtDuration` puts a plain space at each joint between
+parts (`1 小时 30 分钟`). `narrow`, the tight-chrome width, keeps CLDR's closed
+`6分钟38秒`, and no other locale is changed. A zh-CN catalog line that takes a
+sentence-width duration spaces it from an adjacent Chinese character itself
+(`超过 {{duration}}`).
 
 `fmtCompact` changes rendered WIDTH per locale (zh abbreviates on 万, de has no
 short form at these magnitudes), so a caller in tight chrome should confirm the

@@ -11,13 +11,14 @@ the folder the person just removed.
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from kiro_crew.config.loader import KiroCrewConfig
-from kiro_crew.taskrunner import TaskRunner
+from kiro_crew.taskrunner import TaskRunner, _resolve_workspace_dir
 
 
 def _sessions() -> MagicMock:
@@ -124,8 +125,7 @@ async def test_a_run_after_the_clear_works_outside_the_cleared_folder(tmp_path: 
     with (
         patch("kiro_crew.taskrunner.live.snapshot", return_value=_cfg("")),
         patch("kiro_crew.taskrunner.compute_memory_sized_parallel_cap", return_value=9),
-        patch.object(runner, "_grant_run_trust", AsyncMock()),
-        patch.object(runner, "_bound_history_key", side_effect=_stop),
+        patch.object(runner, "_grant_run_trust", side_effect=_stop),
         pytest.raises(RuntimeError, match="stop after"),
     ):
         await runner.run(spec)
@@ -136,3 +136,64 @@ async def test_a_run_after_the_clear_works_outside_the_cleared_folder(tmp_path: 
         f"inside the cleared folder {project.resolve()}"
     )
     assert work_dir == base / "fix-login"
+
+
+@pytest.mark.parametrize("setting", ["", "project"])
+@pytest.mark.asyncio
+async def test_a_start_names_the_folder_its_run_works_in(tmp_path: Path, setting: str) -> None:
+    """The folder a start answers is read from the same setting the run reads."""
+    base, project, _ = _dirs(tmp_path)
+    runner = _runner(base, "" if setting else str(project))
+    spec = tmp_path / "fix-login.md"
+    spec.write_text("# Fix login\nMake the login form work.", encoding="utf-8")
+    seen: list[str] = []
+
+    async def _stop(run, *_a, **_k):
+        seen.append(run.work_dir)
+        raise RuntimeError("stop after the work dir is bound")
+
+    live = _cfg(str(project) if setting else "")
+    with (
+        patch("kiro_crew.taskrunner.live.snapshot", return_value=live),
+        patch("kiro_crew.taskrunner.compute_memory_sized_parallel_cap", return_value=9),
+        patch.object(runner, "_grant_run_trust", side_effect=_stop),
+    ):
+        task_id = await runner.start_background(spec)
+        named = runner._runs[task_id].work_dir
+        await runner._tasks[task_id]
+
+    assert seen == [named] == [str(project.resolve() if setting else base / "fix-login")]
+
+
+@pytest.mark.asyncio
+async def test_a_setting_that_moves_after_the_start_leaves_its_folder(tmp_path: Path) -> None:
+    """The run works in the folder its start named, and the loop never resolves the setting."""
+    base, first, second = _dirs(tmp_path)
+    runner = _runner(base, "")
+    spec = tmp_path / "fix-login.md"
+    spec.write_text("# Fix login\nMake the login form work.", encoding="utf-8")
+    seen: list[str] = []
+    on_loop: list[str] = []
+    resolve = _resolve_workspace_dir
+
+    def _resolve(raw: str) -> str:
+        if raw and threading.current_thread() is threading.main_thread():
+            on_loop.append(raw)
+        return resolve(raw)
+
+    async def _stop(run, *_a, **_k):
+        seen.append(run.work_dir)
+        raise RuntimeError("stop after the work dir is bound")
+
+    with (
+        patch("kiro_crew.taskrunner.live.snapshot", return_value=_cfg(str(first))) as setting,
+        patch("kiro_crew.taskrunner.compute_memory_sized_parallel_cap", return_value=9),
+        patch("kiro_crew.taskrunner._resolve_workspace_dir", _resolve),
+        patch.object(runner, "_grant_run_trust", side_effect=_stop),
+    ):
+        task_id = await runner.start_background(spec)
+        assert on_loop == []
+        setting.return_value = _cfg(str(second))
+        await runner._tasks[task_id]
+
+    assert seen == [str(first.resolve())]

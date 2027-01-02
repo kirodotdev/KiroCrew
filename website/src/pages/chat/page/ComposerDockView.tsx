@@ -1,5 +1,5 @@
 import type { NavigateFunction } from 'react-router-dom'
-import { useId, useMemo, useState, type RefObject, type Dispatch, type SetStateAction, type MutableRefObject } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type RefObject, type Dispatch, type SetStateAction, type MutableRefObject } from 'react'
 import { OverlayPortal } from '../../../components/overlayRoot'
 import { CrewModeComposerChip } from '../../../components/crew/CrewModeMarks'
 import { CREW_STEER_MAX_CHARS, crewApprovalDecidableHere, crewModeRoot } from '../../../lib/crewMode'
@@ -39,12 +39,14 @@ import { useNoteChips } from '../../../components/chat/noteChips'
 import { useShownFollowUps } from '../../../app-sdk/chatPanelHideContext'
 import { Input } from '../../../components/ui'
 import { KnowledgeBubbleChip } from '../ChatPageMessageContent'
+import { KasChatDock } from '../../../components/workflows/kas/kasChatParts'
 import type { useChatPageResourcesController } from '../useChatPageResourcesController'
 import type { useFileMentionActions } from './composerFileMentions'
 import type { usePageFlags } from './pageEnvironment'
 import type { useActiveSlotState } from './activeSlotState'
 import type { useModelPickerModels } from './sessionPicks'
-import { REFUSED_PRESS_TITLE_KEYS, type useRefusedPress } from './turnActions'
+import type { useRefusedPress } from './turnActions'
+import { REFUSED_PRESS_TITLE_KEYS } from '../refusedPressTitles'
 import type { useComposerSend } from './composerSend'
 import { sessionControlClickHandler, sessionControlContext, type useSessionControlChips } from '../../../hooks/composerSessionControls'
 import { enclosingRepoRootOf, type useComposerChips } from './composerChips'
@@ -56,7 +58,8 @@ import ProjectPicker from '../../../components/ProjectPicker'
 import { ProjectAwsProfileSection } from '../../../components/ProjectAwsProfile'
 import ModelEffortDropdown from '../../../components/ModelEffortDropdown'
 import ChatInput from '../../../components/ChatInput'
-import AppComposerSpots, { type ComposerSpotDraftState } from '../../../components/chat-input/AppComposerSpots'
+import type { ComposerSpotDraftState } from '../../../components/chat-input/AppComposerSpots'
+import AppComposerSpots from '../../../components/chat-input/LazyAppComposerSpots'
 import { useStableCallbackProps } from '../useStableCallbackProps'
 import type { ComposerTypingLock } from '../shared-crew/useComposerTypingLock'
 import { OpenSessionControlHost } from '../../../components/OpenSessionControlHost'
@@ -75,7 +78,6 @@ import TaskProgressBar from '../TaskProgressBar'
 import type { ChatConfig } from '../ChatSettings'
 import { KnowledgePicker } from '../KnowledgePicker'
 import { JumpToBottomButton } from '../../../app-sdk/ChatScrollChrome'
-import NextPromptButton, { type NextPromptButtonProps } from '../../../components/NextPromptButton'
 import WorkflowProgressBar from '../WorkflowProgressBar'
 import { tryQuickSend } from '../../../lib/quickSend'
 import { THEME_MUTE_SLOT_Z, registerThemeMuteSlot } from '../../../lib/themeDecorLayer'
@@ -86,6 +88,8 @@ import { useSlotRunsHere } from '../../../components/sessionEnvironmentHooks'
 import { stagedProjectTurnKey } from '../../../components/chat-input/stagedProject'
 import { useExternalPrefillReviewDialog } from './externalPrefillGate'
 import type { QueuedMessageActions } from '../../../hooks/useQueuedMessageActions'
+import { usePaneOnline } from '../../../lib/offlineReading'
+import { KeyboardGround } from '../../../components/chat-input/KeyboardChatViewport'
 
 /**
  * The main composer, with its callback props held at stable identities. This
@@ -97,7 +101,7 @@ function StableChatInput(props: React.ComponentProps<typeof ChatInput>) {
   // Recovery changes the draft store without a user edit. Carry its text across
   // the memo boundary as a prop, so the editor cannot retain the cleared value.
   const value = useComposerDraftText() ?? props.value
-  return <ChatInput {...useStableCallbackProps(props)} value={value} />
+  return <ChatInput {...useStableCallbackProps(props)} value={value} safetyReasonAbove />
 }
 
 /** The composer's Crew Mode chips, one element each: `memo(ChatInput)` compares
@@ -182,6 +186,7 @@ interface ComposerDockViewProps {
   automationCreationReady: boolean
   automationOpen: boolean
   automationSnapshotFailed: boolean
+  automationAbsenceUnproven: boolean
   setAutomationOpen: Dispatch<SetStateAction<boolean>>
   prefillHint: boolean
   setPrefillHint: Dispatch<SetStateAction<boolean>>
@@ -208,6 +213,7 @@ interface ComposerDockViewProps {
   handleOptimizeResult: (slot: string | null, optimized: string) => void
   tabsCtl: ReturnType<typeof useChatPageResourcesController>['tabsCtl']
   sendHeld: boolean
+  newChatOpening: boolean
   composerBandRef: (el: HTMLDivElement | null) => void
   scrollBottom: (instant?: boolean) => void
   composerRootChange: (v: string) => void
@@ -296,8 +302,6 @@ interface ComposerDockViewProps {
   flyingQuote: QuoteFlight | null
   inputAreaRef: RefObject<HTMLDivElement>
   isAtBottom: boolean
-  /** The chat page's next-prompt control; shown only while the transcript is not at its bottom. */
-  nextPrompt?: NextPromptButtonProps
   answerQuestionCard: (text: string) => void
   handleCancelQueued: (queueId: string) => void
   handleCancelAllQueued: QueuedMessageActions['onCancelAll']
@@ -370,18 +374,20 @@ export default function ComposerDockView({
   agentDropdownRef, agentFilter, agentInputRef, defaultAgent, defaultAgentFailed, effectiveAgents, filteredAgents, installedAgents, setAgentDropdown, setAgentFilter, toggleDefaultAgent,
   codexPairModels, filteredModels, hiddenModelsQ, ownModelsFailed, ownModelsFetching, retryOwnModels, modelsBackend, jevRouteOn, modelDropdown, modelDropdownRef, modelFilter, modelInputRef, modelPickerConfigured, modelPickerReturnsFocusRef, setModelDropdown,
   setModelFilter, onAgentListKeyDown, onModelListKeyDown, anchorModelBtn, modelBtnRect, messageQuote, onJumpToQuote, applyAutomationChange, automation, automationCreationReady, automationOpen,
-  automationSnapshotFailed, setAutomationOpen, prefillHint, setPrefillHint, pasteSlice, pendingFiles, pendingSessions, resizedInfo, unstageSessionRef, uploading, agentBtnRect, anchorAgentBtn,
+  automationSnapshotFailed, automationAbsenceUnproven, setAutomationOpen, prefillHint, setPrefillHint, pasteSlice, pendingFiles, pendingSessions, resizedInfo, unstageSessionRef, uploading, agentBtnRect, anchorAgentBtn,
   projectPickerOpen, setProjectPickerOpen, anchorProjectBtn, projectBtnRect, pendingDirs, composerRef, composerVoiceOptions, isMac, composerUploadFiles, dropTargetProps, handleCapture,
-  handleFileOpen, handleOptimizeResult, tabsCtl, sendHeld, composerBandRef, scrollBottom, composerRootChange, composerUserEdit, followUpMulti,
+  handleFileOpen, handleOptimizeResult, tabsCtl, sendHeld, newChatOpening, composerBandRef, scrollBottom, composerRootChange, composerUserEdit, followUpMulti,
   followUpOptions, followUpPicked, followUpPickedRef, followUpSourceKey, followUpNotes, toggleFollowUpOption, dashCfg, jevAutoConsented, refusedPress, setRefusedPress, send, composerSend, pickModel, setProject, projectSwitching, switchAgent,
   currentSlot, activeFolderName, anchorSessionControl, openSessionControl, refreshSessionControlStatuses, sessionControlKey, sessionControlRect, sessionControls, setOpenSessionControl,
   activeAgentName, attachmentAnnouncement, clampOutOfTokens, handleAddToContext, mentionKeyEdit, optimizerMentionGuard, mentionEditRange, removeDirChip, removeFileChip, replacePendingFiles, selectPickedFile, followupAddToSession,
   followupStartInNewChat, followupStartInWorktree, displayMode, _modelPinActive, _modelPinAgent, _modelPinPinned, _pinShownModel, _slotProject, defaultEffort, effectiveEffort, effortNotOffered, effortLevelsOverride,
   effortSupported, effortAutoNote = false, ultracode, fastMode, fastUnavailable, autoMode, approveForMe, modelMarker, pinModelToAgentMut, projectBranch, projectGit, projectGitError, shownModel, cardOwnsRecovery, resumeAfterSignIn, continuable, continuing, handleContinue, interrupted, dockGutter, dockRef,
-  endQuoteFlight, flyingQuote, inputAreaRef, isAtBottom, nextPrompt, answerQuestionCard, handleCancelQueued, handleCancelAllQueued, handleEditQueued, handleEditOpenQueued, handleInterruptQueued, handleReorderQueued, keepQuestionAnswer, queuedMessages,
+  endQuoteFlight, flyingQuote, inputAreaRef, isAtBottom, answerQuestionCard, handleCancelQueued, handleCancelAllQueued, handleEditQueued, handleEditOpenQueued, handleInterruptQueued, handleReorderQueued, keepQuestionAnswer, queuedMessages,
   queuePendingIds, steer, stopTurn, systemDeliveryCount, handleEditLastRequest, composerOptimizing, handleOptimizingChange, memorySwitching, showComposerMemoryChip, switchMemoryMode, composerAbove, typingLock, composerPresence,
   composerSessionControls, crewModeOffered, crewModeMidChatOffered = false, turnOnCrewMode, turnOffCrewMode, crewModeSwitching = null, agentPickerHidden = false, agentPickerKept = false, crewChipPressed = false, agentSwitchLocked = false, steerWorker, steerWorkerRoot = '',
 }: ComposerDockViewProps) {
+  const openSlotRef = useRef(activeSlot)
+  openSlotRef.current = activeSlot
   // A chat on a Session Environment runs in its workspace; see ChatPane.
   const runsHere = useSlotRunsHere(currentSlot && currentSlot.executor !== 'remote' ? currentSlot.key : null)
   const crewModeNoteId = useId()
@@ -401,9 +407,14 @@ export default function ComposerDockView({
   // re-takes its start project from this (#20350).
   const projectTurnKey = useMemo(() => stagedProjectTurnKey(messages), [messages])
   // Someone else holds the typing lock: no dictation may start into the draft.
+  // Offline, no capture starts (mic or push-to-talk key); a running one still stops.
+  const paneOnline = usePaneOnline()
+  // The model picker's rows save to the gateway (a default for the agent, a
+  // switch), so a picker left open as the pane goes offline closes.
+  useEffect(() => { if (!paneOnline) setModelDropdown(false) }, [paneOnline, setModelDropdown])
   const voiceOptions = useMemo(
-    () => (typingLock ? { ...composerVoiceOptions, startBlocked: true } : composerVoiceOptions),
-    [typingLock, composerVoiceOptions],
+    () => (typingLock || !paneOnline ? { ...composerVoiceOptions, startBlocked: true } : composerVoiceOptions),
+    [typingLock, paneOnline, composerVoiceOptions],
   )
   // Disabled while a reply runs (the agent switch refuses mid-turn): the
   // composer's own turn state, which a send sets at once, as well as the listed
@@ -457,9 +468,9 @@ export default function ComposerDockView({
                 width either side of the column lets wheel and touch reach the
                 transcript underneath, as the strip beside an iOS toolbar does.
                 `right: dockGutter` keeps the scrollbar column clear (above). */}
-            <div ref={dockRef} className="absolute left-0 bottom-0 pointer-events-none" style={{ right: dockGutter }} data-testid="composer-dock-root" {...{ [SELECTION_INERT_ATTR]: '' }} data-scroll-peek-stop="">
+            <div ref={dockRef} className="absolute left-0 bottom-0 pointer-events-none" style={{ right: dockGutter }} data-testid="composer-dock-root" {...{ [SELECTION_INERT_ATTR]: '' }} data-scroll-peek-stop="" data-keyboard-dock="">
+              <KeyboardGround />
               <JumpToBottomButton visible={!isAtBottom && messages.length > 0} onClick={() => scrollBottom(true)} />
-              {nextPrompt && <NextPromptButton {...nextPrompt} active={nextPrompt.active && !isAtBottom} />}
               {/* On a phone ThemeExperienceLayer portals its sound mute toggle
                   here: right of the centred jump button, above the dock's top
                   edge, so it rises with the dock and never lands on send/stop.
@@ -575,6 +586,12 @@ export default function ComposerDockView({
                   onSkip={() => knowledgeFetch.clearResults()}
                 />
               ) : null}
+              {/* Several live KAS workflows in this chat gather here, collapsed,
+                  and a single one shows here when the transcript has no card
+                  for it (KasChatDock draws nothing otherwise, or off KAS). */}
+              <div className="px-4 pb-2 mx-auto w-full empty:hidden" style={{ maxWidth: 'var(--mc-content-width, 900px)' }}>
+                <KasChatDock slotKey={activeSlot} />
+              </div>
               {(pendingQuestion || restoredQuestionNotice) && (
                 <div className="px-4 pb-2 mx-auto w-full" style={{ maxWidth: 'var(--mc-content-width, 900px)' }} data-testid="composer-question-card" data-question-slot={activeSlot ?? undefined}>
                   <PendingQuestionCard
@@ -681,6 +698,27 @@ export default function ComposerDockView({
               // nothing makes.
               jevAutoAvailable={jevAutoConsented && !!slotRunning}
               onFollowUpSend={(text?: string) => { if (!steerRootClosed) send(text) }}
+              // The context popover's Compact control, on the chat page and its
+              // popout only: a chat embedded in another page offers none, and
+              // neither does a worker of a closed conductor, which sends nothing. An
+              // isolated send carries only its own text, so the draft, the staged
+              // files, the quote and the session references all stay in the composer.
+              // A pending question card is the one exception. The send owns its
+              // refusal report, so it is taken as the person's answer: it releases a
+              // blocking card, and its user row retires a stateless one on the
+              // server. The control is withheld rather than answer a question
+              // with `/compact`. A refusal shows on the dock's refused-press notice
+              // only while the chat that sent it is open; a late one from a chat
+              // the person left is dropped.
+              onCompact={forkUnavailable || steerRootClosed || pendingQuestion ? undefined : () => {
+                const compactSlot = activeSlot
+                setRefusedPress(null)
+                void send('/compact', compactSlot, undefined, true, false, (kind, reason) => {
+                  if (kind === 'refused' && openSlotRef.current === compactSlot) {
+                    setRefusedPress({ action: 'compact', message: reason ?? i18nT('pages.chatPage.send_failed') })
+                  }
+                })
+              }}
               // Streaming, compaction and stopping keep the input interactive (api_chat queues on slot.running and stop preserves the
               typingLock={typingLock}
               presence={composerPresence}
@@ -715,7 +753,8 @@ export default function ComposerDockView({
               collapsible
               /* `uploading` clears when the FIRST of several producers settles; the counted hold keeps the spinner and cancel control up until the last one does. */
               uploading={uploading || sendHeld}
-              holdSend={sendHeld}
+              holdSend={sendHeld || newChatOpening}
+              holdSendReason={!sendHeld && newChatOpening ? i18nT('pages.chatSidebar.creating') : undefined}
               pendingFiles={pendingFiles}
               pendingDirs={pendingDirs}
               resizedInfo={resizedInfo}
@@ -860,6 +899,7 @@ export default function ComposerDockView({
               automationOpen={automationOpen}
               automationCreationReady={automationCreationReady}
               automationSnapshotFailed={automationSnapshotFailed}
+              automationAbsenceUnproven={automationAbsenceUnproven}
               sessionMode={currentSlot?.mode || mode}
               onAutomationChange={applyAutomationChange}
               onOptimizeResult={handleOptimizeResult}
@@ -897,11 +937,11 @@ export default function ComposerDockView({
               // role="listbox"; the dialog is a focus container (tabIndex={-1}),
               // not an interactive widget itself, so this delegation is intentional.
               // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions
-              <div ref={agentDropdownRef} role="dialog" aria-label={i18nT('pages.chatPage.agent_selector')} tabIndex={-1} onKeyDown={onAgentListKeyDown} className="fixed z-[9999] bg-bg-elevated border border-border rounded-xl shadow-xl min-w-[260px] max-w-[340px] flex flex-col p-1 gap-0.5 animate-slide-up" style={(() => { const left = Math.max(8, Math.min(agentBtnRect.left, window.innerWidth - 348)); return { bottom: window.innerHeight - agentBtnRect.top + 4, left } })()}>
+              <div ref={agentDropdownRef} role="dialog" aria-label={i18nT('pages.chatPage.agent_selector')} tabIndex={-1} onKeyDown={onAgentListKeyDown} className="fixed z-[9999] bg-bg-elevated border border-border rounded-xl shadow-xl min-w-[min(260px,calc(100vw-16px))] max-w-[min(340px,calc(100vw-16px))] flex flex-col p-1 gap-0.5 animate-slide-up" style={(() => { const left = Math.max(8, Math.min(agentBtnRect.left, window.innerWidth - 348)); return { bottom: window.innerHeight - agentBtnRect.top + 4, left, maxHeight: Math.max(0, agentBtnRect.top - 12) } })()}>
                 <div className="px-1.5 pt-1.5 pb-1">
                   <Input ref={agentInputRef} type="text" aria-label={i18nT('pages.chatPage.filter_agents')} placeholder={i18nT('pages.chatPage.type_to_filter')} value={agentFilter} onChange={e => setAgentFilter(e.target.value)} className="w-full px-2 py-1 text-[13px]" />
                 </div>
-                <div role="listbox" aria-label={i18nT('pages.chatPage.agent_list')} className="overflow-y-auto max-h-[280px]">
+                <div role="listbox" aria-label={i18nT('pages.chatPage.agent_list')} className="min-h-0 flex-1 overflow-y-auto max-h-[280px]">
                 <AgentDropdownList agents={filteredAgents} activeAgent={activeAgentName} activeKind={currentSlot?.agent_kind} defaultAgent={defaultAgent} onSelect={(name, kind) => { switchAgent(name, kind); setAgentDropdown(false) }} filter={agentFilter} />
                 </div>
                 {/* Embedded chat gets neither half of the default-agent affordance: it has
@@ -960,6 +1000,8 @@ export default function ComposerDockView({
                 pinModelUnavailable={pinIsWithheld(_modelPinActive, _pinShownModel)}
                 pinnedToAgent={_modelPinPinned}
                 onPinToAgent={() => {
+                  // Offline the default is not saved: the picker stays open.
+                  if (!paneOnline) return
                   setModelDropdown(false)
                   pinModelToAgentMut.mutate({
                     agent: _modelPinAgent,

@@ -21,7 +21,10 @@ import type { Slot } from './types'
  *  to make. A turn that ended on a sign-in error names the sign-in first, as
  *  the composer's hint does; it stays true once the sign-in lands. */
 export function useInterruptedRowLabel(s: Slot): string {
-  const waiting = useResumeAllWaiting(s.key)
+  // The gateway's flag (`resume_waiting`) never hides the sign-in instruction: a
+  // chat that ended on a sign-in error keeps naming the sign-in first (decision
+  // 2026-11-11), as it does in a tab with no wait of its own.
+  const waiting = useResumeAllWaiting(s.key) || (s.resume_waiting === true && !s.interrupted_by_sign_in)
   const interrupted = i18nT('pages.chat.recoveryCard.turn_interrupted')
   const resume = s.interrupted_by_sign_in ? i18nT('pages.chatSidebar.sign_in_then_resume') : i18nT('components.chatInput.resume')
   const next = waiting ? i18nT('pages.chatSidebar.resume_all_waiting') : resume

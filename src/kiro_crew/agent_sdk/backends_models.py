@@ -290,7 +290,7 @@ DEFAULT_EFFORT_CONFIG_OPTION_ID = "effort"
 # travels as ``session/set_config_option``, and this set says who decides there is
 # a level to send. A harness in the first and not the second is asked
 # ``model_supports_effort``, which is a NAME test -- it answers True for the
-# Claude, GPT and Ergo families and False for everything it does not recognise, so on a
+# Claude and GPT families and False for everything it does not recognise, so on a
 # harness serving the operator's own model ids it answers False for every ordinary
 # session and the effort control never appears.
 #
@@ -333,9 +333,9 @@ DEFAULT_EFFORT_CONFIG_OPTION_ID = "effort"
 # claude-agent-acp rebuilds its effort options per model from
 # ``supportedEffortLevels`` -- so the registry, which knows which model families
 # take a level, is the right authority for a concrete model id. A claude session
-# on no concrete id (``ACP_BACKENDS_DEFAULT_PSEUDO_MODEL``) is the one case the
-# registry cannot name, and there the option the adapter built for that model
-# answers instead.
+# on no concrete id (``ACP_BACKENDS_DEFAULT_PSEUDO_MODEL``), or on an id no
+# registry row or family name knows, is the case the registry cannot name, and
+# there the option the adapter built for that model answers instead.
 #
 # mimocode is NOT a member: membership presumes the effort channel above, which it is
 # outside. Its levels are model ids, so no advertised effort option exists to read.
@@ -357,7 +357,9 @@ ACP_BACKENDS_EFFORT_FROM_ADVERTISED_OPTION = frozenset(
 # control on every such session and drop a configured level at start. The adapter
 # still rebuilds its effort select for the model it actually serves, so for a
 # member on the pseudo-model that select answers whether a level applies
-# (``AcpProvider.supports_effort``); every concrete id keeps the registry answer.
+# (``AcpProvider.supports_effort``). It answers too for a concrete id nothing in
+# Crew knows (``effort.model_effort_known``), such as an operator's own model; a
+# concrete id the registry or a family name knows keeps that answer.
 ACP_BACKENDS_DEFAULT_PSEUDO_MODEL = frozenset({ACP_BACKEND_CLAUDE})
 
 # Backends whose session offers the ``ultracode`` switch to the dashboard: it changes
@@ -621,9 +623,10 @@ def resolve_cc_permission_mode(explicit: str | None, backend: str) -> str | None
 
     Two opt-ins, one answer: the caller's own per-session request (the dashboard
     slot's Auto intent) first, then :data:`CC_PERMISSION_MODE_ENV` for an operator
-    who wants every session on the backend's classifier. ``None`` leaves the
-    seeded ``settings.local.json`` without a ``defaultMode`` key at all, so the
-    user's own settings name the starting mode. With
+    who wants every session on the backend's classifier. On ``None`` the seeded
+    ``settings.local.json`` names ``defaultMode: default`` unless another settings
+    file picks the mode; then it names none and the session starts in that file's
+    mode. With
     :data:`CC_PIN_INHERITED_MODE_ENV` on, ``AcpClient._pin_claude_starting_mode``
     then moves an ``auto`` or ``bypassPermissions`` start of a session that
     carries Crew's tools to ``default``, at or above the adapter's version floor.

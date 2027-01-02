@@ -393,6 +393,8 @@ def test_gh_git_resolution_uses_the_shared_trust_policy_and_fails_closed(
     failure: str,
 ) -> None:
     with (
+        # A host's own per-user git would be one more candidate.
+        patch.object(registry, "per_user_git", return_value=None),
         patch.object(
             github_runner,
             "provider_executable_candidates",

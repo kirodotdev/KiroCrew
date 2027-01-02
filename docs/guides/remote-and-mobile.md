@@ -25,7 +25,9 @@ Four parts, in the order you will need them:
   with launchd instead of systemd.
 - **Python**: 3.12 or newer (`setup.cfg` sets `python_requires = >=3.12`).
 - **Node.js**: needed to build the dashboard bundle. `website/package.json`
-  declares `"node": ">=22.12.0"`; `kirocrew doctor` fails below Node 22.12.0, and startup logs a warning.
+  declares `"node": ">=22.12.0"`; `kirocrew doctor` fails below Node 22.12.0,
+  unless it can tell that no harness you picked uses the Node on your `PATH`;
+  then it warns. Startup logs a warning.
 - **RAM**: there is no single published floor, because the footprint scales with
   concurrent sessions, spawned subagents, and MCP servers. Two figures from the
   code give you the shape of it: `session_background.py` recycles the shared
@@ -74,21 +76,17 @@ git config --global user.email "you@example.com"
 ### Install the agent backend
 
 Kiro Crew drives its agent over ACP (`agent.provider = acp` is the only
-provider). The default harness is KAS, `kiro-cli`'s own agent engine;
-`agent.acp_backend` selects another one (see
+provider). The default harness is KAS, which runs Kiro Crew's own bundled
+engine; `agent.acp_backend` selects another one (see
 [local-and-hosted-models.md](local-and-hosted-models.md) and
-[custom-llm-backend.md](custom-llm-backend.md)). Install `kiro-cli` per its own
-docs, put it on your `PATH`, and log in:
-
-```bash
-kiro-cli login
-```
+[custom-llm-backend.md](custom-llm-backend.md)). No `kiro-cli` is needed: sign in to Kiro on the dashboard's **Kiro account** page, or run
+`kirocrew kas login` on the gateway host.
 
 The credentials Kiro Crew itself reads from `~/.kiro/crew/.env` are chat-platform
 and owner-identity credentials (`SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`,
 `KIROCREW_OWNER_ID`, and the equivalents for Discord / Telegram / Teams / WeCom
-/ Webex). On the default harness there is no model API key to configure:
-`kiro-cli` owns the model credential, and `kiro-cli login` is where it is set.
+/ Webex). On the default harness there is no model API key to configure: Kiro
+Crew's own sign-in owns the model credential.
 
 Two channels do not travel to an arbitrary remote host. **iMessage** needs the
 gateway on a Mac running macOS 14 or newer, with Full Disk Access and Automation
@@ -106,7 +104,7 @@ Same two steps as a local machine (Python backend plus the React dashboard
 bundle). See the [install guide](install.md) for the full walkthrough:
 
 ```bash
-git clone https://github.com/kirodotdev/KiroCrew.git
+git clone --filter=blob:none --single-branch https://github.com/kirodotdev/KiroCrew.git
 cd KiroCrew
 
 # Build the frontend bundle and stage it into the package
@@ -198,7 +196,7 @@ What matters, and where it lives:
 | Tasks | `~/.kiro/crew/tasks/` | Task runner state |
 | Webhook hooks | `~/.kiro/crew/hooks.json`, `hooks/` | Script-hook definitions (`hook_runtime/script_hooks.py` `ScriptHookStore`) and their scripts |
 | Cron jobs | `~/.kiro/crew/crons.json` | Scheduled recurring jobs (`cron.py`). Once copied, the jobs run on both hosts unless you pause them on one |
-| Dashboard metadata | `~/.kiro/crew/folders.json`, `tags.json`, `tag_boards.json`, `autonudge.json`, `.vault/autonudge-row-digests.json` | Sidebar folders, tag vocabulary, kanban columns and auto-nudge state. The auto-nudge record goes with `autonudge.json` so the copied loops keep running; when this machine has none, the remote's is removed |
+| Dashboard metadata | `~/.kiro/crew/folders.json`, `tags.json`, `tag_boards.json`, `autonudge.json`, `.vault/autonudge-row-digests.json` | Sidebar folders, tag vocabulary, kanban columns and auto-nudge state. The auto-nudge record goes with `autonudge.json` so the copied loops keep running; when this machine has none, the remote's is removed. A plain dashboard loop runs on the quiet-time schedule (`channel-host/scheduling-store/`), which is not copied: its old row arrives stopped `moved_to_schedule`, so it does not run on the remote |
 
 > **Where lessons actually live.** Both stores exist and the vector store wins
 > when it holds anything. Current `learn` writes go through
@@ -264,16 +262,18 @@ Everything below therefore works by putting something in front of loopback.
 ### SSH tunnel (laptop)
 
 ```bash
-ssh -L 5476:localhost:5476 user@your-host.example.com
+ssh -o ExitOnForwardFailure=yes -L 127.0.0.1:5476:127.0.0.1:5476 -L "[::1]:5476:127.0.0.1:5476" user@your-host.example.com
 ```
 
-Then open `http://localhost:5476` locally. For a non-default remote port, match
-both sides:
-
-```bash
-ssh -N  -L 7779:localhost:7779 user@your-host.example.com   # foreground, no shell
-ssh -fN -L 7779:localhost:7779 user@your-host.example.com   # background
-```
+Then open `http://localhost:5476` locally. Your browser may try `localhost` on
+either `127.0.0.1` or `[::1]`, so the command takes both and exits if it cannot:
+another program on the one ssh missed would receive your sign-in link. If ssh
+says a port is in use, free it and run the command again before you open any
+link. On a computer with no IPv6, leave out the `[::1]` part. For a non-default
+remote port, match both sides, and add `-N` (no shell) or `-fN` (background).
+The commands in this guide reach a gateway listening on `127.0.0.1`, the normal
+case. `kirocrew doctor`, run over SSH on the host, prints the command for the
+address the gateway actually holds.
 
 Pass `-C` to enable SSH transport compression. A hand-rolled tunnel gets no
 compression by default, while Kiro Crew's own tunnel manager turns it on for
@@ -281,18 +281,23 @@ exactly this traffic (`src/kiro_crew/instances/ssh_tunnel_manager_child_text.py`
 forwarded stream carries the dashboard SPA bundle plus all API/WS payloads,
 which are highly compressible, and the gateway does not gzip at the HTTP layer.
 
-To get the tunnel on every connection, add to your local `~/.ssh/config`:
+To keep the forward in `~/.ssh/config`, give it a name of its own, so ordinary
+shells to the host are not affected, then run `ssh -N kirocrew-tunnel`:
 
 ```
-Host your-host.example.com
-    LocalForward 5476 localhost:5476
+Host kirocrew-tunnel
+    HostName your-host.example.com
+    User user
+    ExitOnForwardFailure yes
+    LocalForward 127.0.0.1:5476 127.0.0.1:5476
+    LocalForward [::1]:5476 127.0.0.1:5476
 ```
 
 Works on macOS, Linux, and Windows (OpenSSH ships with Windows 10+; the config
 file is at `%USERPROFILE%\.ssh\config`).
 
 When the tunnel drops, the dashboard says it can't reach the gateway. Run the
-`ssh -L` line again and the page reconnects by itself; if it then asks you to
+`ssh` line again and the page reconnects by itself; if it then asks you to
 sign in, open a new link from `kirocrew token` on the remote host.
 
 A hand-rolled tunnel dies whenever the laptop sleeps. The desktop app can hold
@@ -318,8 +323,8 @@ pane loads `http://localhost:<that port>/` in your browser. When the browser is
 on another machine and you forwarded only the dashboard port, nothing answers on
 that port on your machine: the crew reads `connected`, but its pane times out.
 The pane's error then says it cannot reach the port and names it. It also gives
-one `ssh -L` line that forwards every crew's pane port, each with the same
-number on both sides. Run it beside your dashboard forward, with your gateway
+an `ssh` line that forwards that pane's port, with the same number on both
+sides. Run it beside your dashboard forward, with your gateway
 host in place of `<gateway-host>`, or open the dashboard on the gateway host
 itself. The desktop app does this for you when it holds the tunnel (**Keep an SSH
 tunnel to this crew open**, above): it forwards each pane's port as the pane
@@ -367,9 +372,10 @@ the same and the difference is the whole security story:
   asking you to sign in again.
 
   Once those prerequisites hold, click **Set up & show QR** once. The dashboard
-  enables its daemon-derived origin, restarts through the gateway's formal
-  single-flight restart path, waits for the replacement listener to prove the
-  new startup boundary is active, publishes through Tailscale Serve, verifies
+  enables its daemon-derived origin, which the running gateway trusts as soon as
+  the setting is saved (it restarts through the gateway's formal single-flight
+  restart path, and waits for the replacement listener, only when the running
+  gateway still cannot hold the phone session), publishes through Tailscale Serve, verifies
   the mapping on `dashboard.tailscale.https_port` (443 unless set), and only then
   displays a short-lived sign-in QR. Tailscale creates and renews the private
   certificate after HTTPS is enabled; there is no certificate file to create or
@@ -378,10 +384,10 @@ the same and the difference is the whole security story:
 
   **Port 443 already taken.** When another service owns port 443 on this tailnet
   name, set `dashboard.tailscale.https_port` (for example `kirocrew config set
-  dashboard.tailscale.https_port 8443`) and restart. Kiro Crew then publishes,
-  checks and withdraws only that port, and trusts `https://<name>:<port>` in place
-  of `https://<name>`; until the restart the card asks for one instead of showing a
-  QR. Run `kirocrew tailnet down` before changing the port: Kiro Crew manages only
+  dashboard.tailscale.https_port 8443`). The running gateway moves its trusted
+  origin to `https://<name>:<port>` in place of `https://<name>` as soon as the
+  setting is saved, and Kiro Crew then publishes, checks and withdraws only that
+  port. Run `kirocrew tailnet down` before changing the port: Kiro Crew manages only
   the port it is set to, so a handler left on the old port stays until you remove
   it. Cookies are scoped by host name, not port, so every service on the same
   tailnet name receives the dashboard's cookies, as it already does on 443.
@@ -400,7 +406,6 @@ the same and the difference is the whole security story:
   The basic CLI equivalent is:
   ```bash
   kirocrew config set dashboard.tailscale.enabled true   # once per machine
-  kirocrew restart
   kirocrew tailnet up
   kirocrew token                                         # the link to open on the phone
   ```
@@ -415,8 +420,8 @@ the same and the difference is the whole security story:
   The URL `tailnet up` prints carries **no session**, so opening it alone lands on a
   login you cannot complete from the phone. `kirocrew token` is the step that hands you
   one: with the setting on it prints a `https://<your-tailnet-name>/?token=…` line
-  alongside the loopback one. Run it after the restart, since the gateway resolves the
-  trusted origin at startup.
+  alongside the loopback one. Run it once the setting is on: the running gateway trusts
+  the origin as soon as the local daemon names this machine.
 
   It prints that line only when **this** dashboard is the verified service behind that
   name — `tailscale serve` must be proxying `dashboard.tailscale.https_port`, the port the
@@ -480,13 +485,13 @@ the same and the difference is the whole security story:
   alone. Only a serve entry naming the configured port, or a status this build
   cannot read or attribute, triggers the refusal.
 
-  At startup the setting reads your own MagicDNS name from the local Tailscale
-  daemon and trusts `https://<that name>` as an origin (`https://<that name>:<port>`
-  when `dashboard.tailscale.https_port` is not 443), so you do **not** have to
-  look the name up and hand-write `dashboard.url`. The Overview one-click flow
-  performs and waits for the restart required when it turns the setting on. If
-  Tailscale is absent, stopped, or MagicDNS is off during a later gateway start,
-  the dashboard starts exactly as before and retries in the background, with a
+  At startup, and when it is turned on while the gateway runs, the setting reads
+  your own MagicDNS name from the local Tailscale daemon and trusts
+  `https://<that name>` as an origin (`https://<that name>:<port>` when
+  `dashboard.tailscale.https_port` is not 443), so you do **not** have to look the
+  name up and hand-write `dashboard.url`. Turning it off withdraws that origin at
+  once. If Tailscale is absent, stopped, or MagicDNS is off at that moment, the
+  dashboard carries on exactly as before and retries in the background, with a
   delay that grows to one minute. Once the daemon returns a validated name, the
   running gateway accepts it without another restart. This does not widen the
   network bind or change authentication — every request still needs a dashboard
@@ -496,7 +501,6 @@ the same and the difference is the whole security story:
   ```bash
   tailscale serve --bg --https 443 http://127.0.0.1:5476   # 443: dashboard.tailscale.https_port
   kirocrew config set dashboard.tailscale.enabled true
-  kirocrew restart
   ```
   `dashboard.tailscale.enabled` reads your own MagicDNS name from the local
   Tailscale daemon and trusts `https://<that name>` as an origin, so you do **not**
@@ -505,6 +509,18 @@ the same and the difference is the whole security story:
   origin is added to the running gateway when Tailscale becomes ready. It does
   not widen the network bind or change authentication — every request still
   needs a dashboard session.
+
+  Under the Shared Crew preview with `dashboard.shared_crew.tailnet_direct` on and the
+  identity trust below, opening `https://<your-tailnet-name>/` from **another** device
+  signed in to your own Tailscale user needs no token: the daemon names you, you are the
+  owner, and nothing is stored, so it keeps working across gateway restarts and token
+  rotation. The machine running the gateway still needs a sign-in link, and so does
+  any request the kernel cannot prove came through the daemon. A teammate's device and
+  a tagged node need a link too, and must also pass the identity and allowlist checks.
+  Anyone who holds a device signed in to your Tailscale user is you, so lock the devices
+  you own. This works on macOS only for now: on Linux the kernel proof names only the
+  socket owner's user, so serve keeps asking for a token there. On Linux and Windows use
+  the HTTPS direct link in [Share one Crew with teammates](#share-one-crew-with-teammates) below instead.
 
   Optionally, opt in to **identity-pinned sessions** so the session pin binds to
   your device's daemon-verified tailnet identity instead of the tunnel's shared
@@ -667,8 +683,21 @@ read-only.
 To expose only the Crew API (no dashboard page, no cookie), point the proxy at
 the entry port instead: set `dashboard.entry_port` to a port from 1024 to 65535
 with `kirocrew config set` and restart. The gateway then also listens on that
-port on `127.0.0.1` and `::1`. It serves Crew API routes only, refuses Owner
-routes, and treats every request as forwarded. The proxy must send a `Host` of
+port on `127.0.0.1` and `::1`. It serves Crew API routes only, and treats every
+request as forwarded. It refuses Owner routes, except the few that a credential
+made with `kirocrew grants create-remote` may use, such as answering a tool
+approval. A program that runs Bot turns with nobody at the gateway needs both
+`--scope responses:write` and `--scope approvals:answer`: a tool that needs
+approval waits for an answer and is declined after 10 minutes without one
+(`agent.tool_approval_timeout_secs`). Its turns follow
+Trust and YOLO as your own chats do: a Bot on Trust, which a Bot with no approval
+mode set is, uses ordinary tools without asking, and while YOLO is on whoever
+holds the credential can have nearly every tool used without asking, also with
+`responses:write` alone. That can include running commands and reading files, so
+what a Bot can read may be sent out. Give it the fewest scopes and days that do,
+and run `kirocrew grants revoke` when you stop using it.
+
+The proxy must send a `Host` of
 `127.0.0.1`, `[::1]` or `localhost`; any other `Host` gets `400`. Linux and
 macOS only for now. See
 [dashboard-token-auth.md](../system-specs/modules/dashboard-token-auth.md)
@@ -952,10 +981,14 @@ REMOTE_HOST="user@your-host.example.com"
 REMOTE_CMD='source ~/.zshrc; kirocrew token'
 DEBUG_LOG="/tmp/kirocrew_debug.log"
 
-if lsof -i :5476 -sTCP:LISTEN > /dev/null 2>&1; then
+# Reuse only a tunnel this shortcut opened: another listener on port 5476 would
+# receive the link. The control socket is how it knows its own.
+CTL="$HOME/.ssh/kc-%C"
+FORWARDS=(-L 127.0.0.1:5476:127.0.0.1:5476 -L "[::1]:5476:127.0.0.1:5476")
+if ssh -S "$CTL" -O forward "${FORWARDS[@]}" "${REMOTE_HOST}" 2>/dev/null; then
   echo "Tunnel already open"
 else
-  ssh -fNT -L 5476:localhost:5476 "${REMOTE_HOST}"
+  ssh -fNT -M -S "$CTL" -o ExitOnForwardFailure=yes "${FORWARDS[@]}" "${REMOTE_HOST}" || exit 1
   echo "Tunnel opened"
 fi
 
@@ -1055,7 +1088,7 @@ The easiest way to add a teammate is to invite them from Crew:
 4. When the teammate accepts, Crew lets in the Tailscale login they accepted
    with. That may be a different account than the email you typed. They open the
    direct link without a token right away. (For `tailscale serve`, the first
-   accepted invite also turns on identity trust and asks for one restart.)
+   accepted invite also turns on identity trust, which applies at once.)
 5. **Revoke** removes the share in Tailscale. Tailscale determines whether the
    person still has another way to reach the machine; Crew itself does not close
    their tabs or stop their work.
@@ -1085,6 +1118,31 @@ kirocrew config set dashboard.shared_crew.tailnet_direct true
 ```
 
 Set it back to `false` to keep only the loopback listener.
+
+**HTTPS on the direct link (macOS, Linux and Windows).** The plain link is `http`, so a
+phone browser withholds the microphone, the clipboard, QR scanning and web push on it.
+To serve the same listener over HTTPS with a certificate Tailscale issues for your
+MagicDNS name, turn on HTTPS for your tailnet in the Tailscale admin console, then:
+
+```bash
+kirocrew config set dashboard.shared_crew.tailnet_direct_https_port 8444
+```
+
+Restart the gateway and open `https://<your-machine>.<your-tailnet>.ts.net:8444/` from
+any other device on your tailnet. You are signed in without a token, exactly as on the
+plain link: Tailscale names the connection's own device, so this works the same on every
+operating system and across gateway restarts. The port has to differ from the
+dashboard's own and from any port `tailscale serve` already uses (443 and the
+`dashboard.tailscale.https_port`); `0` turns it off. On Linux `tailscale cert` needs root
+or `tailscale set --operator=$USER`, the same grant `tailscale serve` takes. The gateway host opening its own
+name is refused here too (use `localhost` there). The gateway asks Tailscale for the
+certificate again every day and moves the HTTPS link to a new certificate when Tailscale
+issues one. The key is kept in the data home's `tailnet-tls` folder, which an agent child
+running under an OS sandbox that enforces the mask cannot read; on Windows with the sandbox
+mode off, any child running as the gateway's account can read it. If the certificate cannot
+be issued, or the HTTPS port cannot be bound on every tailnet address, the plain link keeps
+working and `kirocrew gateway` logs why. On Windows an HTTPS listener that stops accepting
+stays down until the gateway restarts.
 
 The gateway binds only the Tailscale addresses (`100.x` and `fd7a:`), never your
 LAN or every interface. It does not start beside `KIROCREW_BIND`, or when
@@ -1119,14 +1177,16 @@ kirocrew config set dashboard.tailscale.trust_identity true
 |---|---|---|
 | Linux, `tailscaled` as root | Each person is named | Each person is named |
 | Linux, `tailscaled` as any other user | Each person is named | Allowed people get in, shown as Unattributed |
-| macOS | Each person is named | Allowed people get in, shown as Unattributed |
+| macOS, Tailscale app from tailscale.com (root network extension), `netstat -anv` with a `process:pid` column | Each person is named | Each person is named |
+| macOS, daemon running as your own user, the App Store build, or a `netstat` without that column | Each person is named | Allowed people get in, shown as Unattributed |
 | Windows | Each person is named | Allowed people get in, shown as Unattributed |
 
-Through `tailscale serve` on a Mac, teammates who were invited get in but their
-sessions and messages read Unattributed, and Settings > People points at the
-direct link. `GET /api/shared-crew/capabilities` reports the serve-only case as
-`attribution` `unavailable` with reason `platform_unprovable` (macOS, Windows)
-or `daemon_same_user`, and `degraded` with `daemon_not_found` when no
+Through `tailscale serve` on a Mac whose Tailscale daemon runs as your own user or whose
+`netstat -anv` has no `process:pid` column, or on Windows, teammates who were invited get in but their sessions and messages read
+Unattributed, and Settings > People points at the direct link.
+`GET /api/shared-crew/capabilities` reports the serve-only case as
+`attribution` `unavailable` with reason `platform_unprovable` (Windows, or a macOS
+whose `netstat` has no `process:pid` column) or `daemon_same_user`, and `degraded` with `daemon_not_found` when no
 `tailscaled` was running when the gateway started; with the direct link active
 it reports `available` and `attribution_via: tailscale_direct`.
 
@@ -1137,6 +1197,16 @@ one person or Unattributed, and remembers your choice for this Crew. A session a
 schedule or a webhook started reads `Scheduled: <job name>` or `Webhook: <name>`,
 never a person. Until anyone else connects and no sharing path is set up, the
 Crew is personal: the list shows no creator names and no filter.
+
+A teammate can do what you can on the Crew, with two exceptions that stay yours:
+
+- **Security settings:** inviting people, connecting channels, deny rules and the
+  other Settings > Security controls, credentials, the whole-Crew export and import,
+  the Terminal, and signing the Crew in to Kiro.
+- **Deleting your things for good:** sessions you or anyone else started, Bots,
+  artifacts, skills, prompts, steering files, knowledge, remote crews, and emptying
+  the session trash. A teammate can delete a
+  session they started.
 
 Only one person types in a session at a time. When a teammate starts typing,
 your message box turns read-only and its buttons give way to "<name> is
@@ -1213,7 +1283,7 @@ aws ssm start-session --target <node-id> \
   --parameters localPortNumber=5477
 ```
 
-and then open `http://localhost:5477/?ssm_invite=<invite>`. The browser keeps the
+and then open `http://127.0.0.1:5477/?ssm_invite=<invite>`. The browser keeps the
 invite in an `HttpOnly` cookie and drops it from the address.
 
 #### The Session document
@@ -1433,6 +1503,7 @@ Restart=always
 RestartSec=10
 LimitNOFILE=65536
 LimitCORE=0
+SyslogLevelPrefix=no
 WorkingDirectory=$HOME
 Environment=HOME=$HOME
 Environment=PATH=$(dirname $KIROCREW_BIN):$HOME/.local/bin:$HOME/.nvm/versions/node/$(node -v 2>/dev/null || echo v20.0.0)/bin:/usr/local/bin:/usr/bin
@@ -1457,7 +1528,7 @@ servers and tool calls fail with ENOENT.
 | Symptom | Fix |
 |---|---|
 | `kirocrew: command not found` after install | Put pip's script dir on `PATH` (often `~/.local/bin`), then `source ~/.bashrc` or re-login |
-| Agent backend errors or timeouts | Confirm `kiro-cli` is on `PATH` and logged in (`kiro-cli login`); `kirocrew doctor` reports its status |
+| Agent backend errors or timeouts | Confirm Kiro is signed in (`kirocrew kas whoami`, or sign in with `kirocrew kas login`); `kirocrew doctor` reports the engine and sign-in status |
 | Service will not start | `sudo journalctl -u kirocrew -n 50` (system unit) or `journalctl --user -u kirocrew -n 50` (user unit) |
 | Service restart-loops then gives up | `StartLimitBurst=3` within 5 minutes stops the loop on purpose. Read the logs, fix the cause, then `sudo systemctl reset-failed kirocrew` |
 | `systemctl --user` says `Failed to get D-Bus connection` | `export XDG_RUNTIME_DIR=/run/user/$(id -u)` |

@@ -8,7 +8,7 @@
  * mention refetch, retry, try_again, reload or refresh, with no
  * `HiddenWhileWaiting` on that control. A notice with a fixed sentence of its
  * own keeps its card during an outage, so its Retry is explained and is not
- * counted. App SDK embeds, built-in app copies and pop-out windows draw no
+ * counted, unless it says `read`: then it hides too. App SDK embeds, built-in app copies and pop-out windows draw no
  * banner, so they are not scanned.
  *
  * KNOWN lists the sites not moved yet, per file. It only shrinks: a new site
@@ -36,7 +36,6 @@ const KNOWN: Record<string, number> = {
   'components/InstancesViewport.tsx': 1,
   'components/IssuePanel.tsx': 2,
   'components/KasLoginGate.tsx': 2,
-  'components/McpBrowserModal.tsx': 1,
   'components/MobileConnectModal.tsx': 1,
   'components/ModelEffortDropdown.tsx': 1,
   'components/ProjectPicker.tsx': 1,
@@ -45,7 +44,6 @@ const KNOWN: Record<string, number> = {
   'components/SlashCommandMenu.tsx': 1,
   'components/appstore/GitMissingNotice.tsx': 1,
   'components/crew/CrewEditorNextDialog.tsx': 1,
-  'components/library/LiveSiteLink.tsx': 1,
   'components/library/SessionDocPreview.tsx': 1,
   'components/markdown/ClosedSessionNotice.tsx': 1,
   'components/milestones/MilestonesSheet.tsx': 1,
@@ -53,15 +51,10 @@ const KNOWN: Record<string, number> = {
   'pages/AppDetailPage.tsx': 1,
   'pages/AppPage.tsx': 1,
   'pages/ArtifactDeployPage.tsx': 3,
-  'pages/ArtifactsPage.tsx': 1,
-  'pages/ArtifactsPageSections.tsx': 1,
   'pages/MigrationPage.tsx': 1,
   'pages/ScheduleCrewmateRosterNotice.tsx': 1,
-  'pages/chat-sidebar/CreatorFilter.tsx': 1,
-  'pages/chat-sidebar/SearchDock.tsx': 2,
   'pages/chat/BrowserLiveCardViews.tsx': 1,
   'pages/chat/FilesHomePanel.tsx': 1,
-  'pages/chat/KnowledgePicker.tsx': 1,
   'pages/chat/command-center/SessionDashboardsPage.tsx': 1,
   'pages/chat/command-center/SessionStatusFrame.tsx': 1,
   'pages/chat/crew-window/CrewChatWindow.tsx': 2,
@@ -76,7 +69,6 @@ const KNOWN: Record<string, number> = {
   'pages/overview/memoryGraph/GraphNotices.tsx': 2,
   'pages/overview/memoryPage/MemoryAudit.tsx': 1, // the counts notice's own Retry, in its actions
   'pages/overview/memoryPage/MemoryList.tsx': 2, // the counts notice's own Retry, in its actions; "Search words instead"
-  'pages/settings/ComputerUseSetupDialog.tsx': 1,
   'pages/settings/DecisionsProviderPicker.tsx': 1,
   'pages/settings/DisplayPanel.tsx': 1,
   'pages/settings/McpManagement.tsx': 1,
@@ -106,7 +98,7 @@ function unguardedSites(text: string): number {
     const tag = lines.slice(i, end + 1).join('\n')
     // A message given through a props spread ({...loadFailure(...)}) is not a fixed sentence either.
     const message = /message=(.*)/.exec(tag)?.[1].trim() ?? (/\{\s*\.\.\./.test(tag) ? '{...}' : null)
-    if (!message || FIXED.test(message)) continue
+    if (!message || (FIXED.test(message) && !/\sread(?!=\{false\})\b/.test(tag))) continue
     const after = lines.slice(end + 1, end + 8)
     const at = after.findIndex((line, k) => CONTROL.test(line) && RETRY.test(after.slice(k, k + 7).join('\n')))
     if (at < 0) continue

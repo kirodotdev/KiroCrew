@@ -100,7 +100,7 @@ def repos(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
     path.write_text(json.dumps({"gates": [OK_GATE], "ci_only": []}), encoding="utf-8")
     monkeypatch.setattr(gate, "MAP_PATH", str(path))
     # What is measured here is the script's git reads. The gate passes without starting a child.
-    monkeypatch.setattr(gate, "run_gate", lambda _gate, _base_sha, _top: ("pass", ""))
+    monkeypatch.setattr(gate, "run_gate", lambda *_args, **_kwargs: ("pass", ""))
     return _make_repo(tmp_path, "one", "x = 1\n"), _make_repo(tmp_path, "two", "x = 2\n")
 
 
@@ -537,11 +537,18 @@ PROMPTS = ROOT / ".github" / "review-prompts"
 
 @pytest.fixture(scope="module")
 def review_repo(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """This repository's two reviewer workflows and their prompt files on ``main``, and a branch."""
+    """This repository's reviewer workflows and their prompt files on ``main``, and a branch."""
     repo = tmp_path_factory.mktemp("one-review") / "repo"
     (repo / ".github" / "workflows").mkdir(parents=True)
     (repo / ".github" / "review-prompts").mkdir(parents=True)
-    for name in ("codex-review.yml", "claude-review.yml"):
+    for name in (
+        "codex-review.yml",
+        "claude-review.yml",
+        "ux-review.yml",
+        "first-principles-review.yml",
+        "design-review.yml",
+        "security-scope-review.yml",
+    ):
         shutil.copy(WORKFLOWS / name, repo / ".github" / "workflows" / name)
     for prompt in sorted(PROMPTS.glob("*.md")):
         shutil.copy(prompt, repo / ".github" / "review-prompts" / prompt.name)
@@ -605,7 +612,7 @@ def test_one_review_starts_one_batch_and_writes_what_one_git_show_a_file_writes(
         }
 
     summary, batched = review("batched")
-    assert sorted(summary["tasks"]) == ["gpt", "opus"]
+    assert sorted(summary["tasks"]) == ["design", "gpt", "opus"]
     assert len(batches) == 1
     # Only what is not a file of the base commit went to ``git show``.
     base_files = set(_git(review_repo, "ls-tree", "-r", "--name-only", "main").splitlines())

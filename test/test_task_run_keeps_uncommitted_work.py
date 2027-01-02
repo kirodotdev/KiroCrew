@@ -106,7 +106,8 @@ async def _finish(monkeypatch, root: Path, steps, turn, *, hook: str = "", revie
 
     runner._notify = _notify  # type: ignore[method-assign]
     monkeypatch.setattr(task_executor, "execute_task", turn)
-    monkeypatch.setattr(task_executor, "stream_and_collect_json", AsyncMock(return_value=review))
+    answers = {"side_effect": review} if isinstance(review, list) else {"return_value": review}
+    monkeypatch.setattr(task_executor, "stream_and_collect_json", AsyncMock(**answers))
     await runner.execute_plan(run.task_id)
     await asyncio.wait_for(runner._tasks[run.task_id], timeout=_GENEROUS_DEADLINE)
     assert run.branch_name, "the run did not get a worktree; nothing to check"
@@ -189,7 +190,12 @@ async def test_a_review_rerun_whose_commit_fails_keeps_its_work(
         {(1, 1): {"cart.py": "CART = []\n"}, (1, 2): {"cart.py": "CART = [0]\n", "BLOCK": ""}}
     )
     run, _base, done = await _finish(
-        monkeypatch, tmp_path, _one_step(), turn, hook=_REFUSE_WHILE_BLOCKED, review=_REJECT
+        monkeypatch,
+        tmp_path,
+        _one_step(),
+        turn,
+        hook=_REFUSE_WHILE_BLOCKED,
+        review=[_REJECT, _APPROVE],
     )
 
     assert run.status == "completed"
@@ -197,6 +203,20 @@ async def test_a_review_rerun_whose_commit_fails_keeps_its_work(
     assert worktree.is_dir(), "the run removed the only folder that holds the re-run's work"
     assert (worktree / "cart.py").read_text(encoding="utf-8") == "CART = [0]\n"
     assert f"Folder: `{run.worktree_path}`" in done[0].splitlines()
+
+
+@requires_git
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reply", [{}, {"issue": "the check still fails"}, {"ok": "maybe"}])
+async def test_a_changed_re_run_does_not_pass_on_a_reply_with_no_readable_ok(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reply: dict
+) -> None:
+    turn = _turn({(1, 1): {"cart.py": "CART = []\n"}, (1, 2): {"cart.py": "CART = [0]\n"}})
+    run, _base, _done = await _finish(
+        monkeypatch, tmp_path, _one_step(), turn, review=[_REJECT, reply]
+    )
+    # No later step has a scripted review, so only a pass here could complete the run.
+    assert run.status == "failed"
 
 
 @requires_git

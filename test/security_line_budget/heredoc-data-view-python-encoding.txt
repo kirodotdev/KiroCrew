@@ -1,0 +1,15 @@
++125
+The here-document data view's Python reading (`_python_body_is_data`) now also
+classifies the text Python actually runs (`_python_decoded_texts`). Python decodes a
+program on stdin by its declared source encoding, and `ast.parse` of the text does
+not, so when the declared codec decodes the body to other text, that decoded text must
+pass the same allowlist too (`_python_text_is_inert`). The declaration is found as
+CPython finds it (`_python_declared_coding`): line 1, or line 2 after a blank or
+comment line 1 with no declaration, on a line that opens with a `#` after blanks only,
+and the first `coding:` / `coding=` with a name. The name is normalised as CPython's
+tokenizer does (`_python_normal_coding_name`). A codec `codecs.lookup` cannot resolve,
+or one that cannot decode the body, fails closed. The declared codec decodes the body as submitted
+when a subcommand floor reads its lower-cased copy (`_SUBMITTED_TEXT`, set per
+reading in `deny_gate`, and `_submitted_body`). The lines are the five helpers with
+their patterns and reasons, the context variable, the paired readings in `deny_gate`, the guard and its docstring sentence, the `io` and `re`
+imports, and the eight facade names.

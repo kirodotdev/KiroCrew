@@ -53,6 +53,36 @@ def test_the_home_folder_is_collapsed_at_a_separator_only(monkeypatch, tmp_path)
     assert collapse(os.path.join(os.sep, "opt", "npx")) == os.path.join(os.sep, "opt", "npx")
 
 
+def test_the_longest_given_home_spelling_wins_in_either_order():
+    outer = os.path.join(os.sep, "srv", "alice")
+    inner = os.path.join(outer, "home")
+    path = os.path.join(inner, "notes.md")
+    for homes in ((outer, inner), (inner, outer)):
+        assert program_resolution.home_collapsed(path, homes) == os.path.join("~", "notes.md")
+
+
+def test_a_home_at_the_root_holds_the_root_and_every_absolute_path():
+    root = os.path.abspath(os.sep)
+    collapse = program_resolution.home_collapsed
+    assert collapse(root, (root,)) == "~"
+    assert collapse(os.path.join(root, "srv", "npx"), (root,)) == os.path.join("~", "srv", "npx")
+    assert collapse(os.path.join("srv", "npx"), (root,)) == os.path.join("srv", "npx")
+
+
+def test_without_fold_case_a_folder_differing_only_in_case_is_not_the_home():
+    home = os.path.join(os.sep, "srv", "Alice")
+    sibling = os.path.join(os.sep, "srv", "alice", "repo")
+    assert program_resolution.home_collapsed(sibling, (home,), fold_case=False) == sibling
+    assert program_resolution.home_collapsed(home, (home,), fold_case=False) == "~"
+
+
+def test_only_this_hosts_separators_end_the_home():
+    home = os.path.join(os.sep, "srv", "alice")
+    named = home + "\\notes.md"
+    shown = "~\\notes.md" if "\\" in os.sep + (os.altsep or "") else named
+    assert program_resolution.home_collapsed(named, (home,)) == shown
+
+
 def test_the_record_names_command_file_and_via(monkeypatch, tmp_path):
     home = tmp_path / "home"
     monkeypatch.setenv("HOME", str(home))
@@ -166,8 +196,13 @@ def test_registry_git_says_whether_it_came_from_path_or_the_install_folder(
 
     monkeypatch.setenv("PATH", str(tmp_path / "empty"))
     monkeypatch.setattr(preflight, "trusted_git_bin", lambda: None)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "Local"))
     assert preflight.git_on_path("win32") is False
     assert preflight.git_on_path("linux") is False
+    own = tmp_path / "Local" / "Programs" / "Git" / "cmd" / "git.exe"
+    own.parent.mkdir(parents=True)
+    own.write_text("", encoding="utf-8")
+    assert preflight.git_on_path("win32") is True
     missed = "registry git resolved program: command=git path=- via=not_found"
     lines = _own_lines(caplog, preflight.logger)
     assert lines == [
@@ -176,6 +211,7 @@ def test_registry_git_says_whether_it_came_from_path_or_the_install_folder(
         "its folder was added to the front of PATH",
         missed,
         missed,
+        "registry git " + program_resolution.resolution_record("git", str(own), "per_user_install"),
     ]
 
 

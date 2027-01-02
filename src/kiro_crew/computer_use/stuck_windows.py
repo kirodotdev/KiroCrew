@@ -12,7 +12,9 @@ from the moment it starts until its native call returns. A new call into that wi
 refused at once when an earlier entry was given up at its deadline
 (:func:`give_up`, the capture's), or has been held for :data:`STUCK_AFTER_SECS`. A call
 into a window whose earlier entries are younger than that is admitted, so two sessions
-can both read one window, though its thread serves their calls one at a time. An entry
+can both read one window, though its thread serves their calls one at a time. A call that
+waits on purpose between two native calls, as a scroll does between its pages, says that
+the window answered (:func:`answered`), and the time of its entry starts again. An entry
 leaves when its call returns, and nothing is remembered after that: the next call into
 a window that answers again is admitted.
 
@@ -65,12 +67,13 @@ def not_responding(app: str) -> WindowNotResponding:
 class Entry:
     """One call into one window, held from its start until its native call returns."""
 
-    __slots__ = ("key", "started", "given_up")
+    __slots__ = ("key", "started", "given_up", "thread")
 
     def __init__(self, key: int, started: float) -> None:
         self.key = key
         self.started = started
         self.given_up = False
+        self.thread = threading.get_ident()
 
 
 _lock = threading.Lock()
@@ -102,6 +105,17 @@ def give_up(entry: Entry) -> None:
     """Mark *entry*'s call as given up at its deadline; it stays held until it returns."""
     with _lock:
         entry.given_up = True
+
+
+def answered(key: int) -> None:
+    """Start the time of this thread's entry again: window *key* has just answered its call.
+
+    The entries of other calls stay as they are, since theirs may still be stuck.
+    """
+    with _lock:
+        for entry in _held.get(key, ()):
+            if entry.thread == threading.get_ident():
+                entry.started = time.monotonic()
 
 
 def leave(entry: Entry) -> None:
@@ -136,6 +150,7 @@ __all__ = [
     "STUCK_AFTER_SECS",
     "Entry",
     "WindowNotResponding",
+    "answered",
     "enter",
     "give_up",
     "hold",

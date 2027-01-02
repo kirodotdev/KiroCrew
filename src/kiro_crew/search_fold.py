@@ -26,6 +26,22 @@ def fold_text(text: str) -> str:
     return unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", text).casefold())
 
 
+#: The zero-width non-joiner and joiner: they shape the two letters of one word they stand between.
+_JOINERS = "\u200c\u200d"
+
+
+def is_mark(char: str) -> bool:
+    """Whether *char* belongs to the letter before it: a combining mark or a joiner."""
+    return char in _JOINERS or unicodedata.category(char).startswith("M")
+
+
+def letter_start(text: str, at: int) -> int:
+    """*at*, or the start of the letter whose marks a cut of *text* there would leave."""
+    while 0 < at < len(text) and is_mark(text[at]):
+        at -= 1
+    return at
+
+
 def _starts_cluster(seg: str, char: str) -> bool:
     """Whether *char* starts a new run of source characters that fold on their own.
 

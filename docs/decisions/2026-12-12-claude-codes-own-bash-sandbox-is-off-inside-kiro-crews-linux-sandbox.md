@@ -1,5 +1,6 @@
 # Claude Code's own Bash sandbox is off inside Kiro Crew's Linux sandbox
 
+Summary: On Linux, inside Kiro Crew's own sandbox, a Claude Code session runs with Claude Code's own Bash sandbox off (`sandbox.enabled: false` at the flag tier), so commands run inside Kiro Crew's sandbox; a settings file that sets `sandbox.allowUnsandboxedCommands: false`, or cannot be examined, keeps Claude Code's sandbox as it is.
 Decided by: Bolin (maintainer, @bolichen97)
 Date: 2026-12-12
 

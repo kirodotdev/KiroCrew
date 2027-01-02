@@ -59,6 +59,7 @@ def _channel_state(slots: dict[str, Slot], posted: list[tuple[str, str, str]]) -
     state = _state(slots)
     state.slack_client = SimpleNamespace(post_message=post_message)
     state.sessions.get_slack_link = lambda key: ("111.1", "C1")
+    state.sessions.is_slack_paused = lambda key: False
     return state
 
 
@@ -69,6 +70,14 @@ def permit_channels(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         chat_compaction_notice, "vet_and_audit", lambda *a, **k: SimpleNamespace(permitted=True)
     )
+    _hold(monkeypatch, held=False)
+
+
+def _hold(monkeypatch: pytest.MonkeyPatch, *, held: bool) -> None:
+    async def hold_now(channel: str) -> bool:
+        return held
+
+    monkeypatch.setattr("kiro_crew.slack.wake_turns.hold_now", hold_now)
 
 
 @pytest.fixture
@@ -92,6 +101,18 @@ def test_the_notifier_trigger_reaches_the_guard_request(monkeypatch: pytest.Monk
     wire_memory_guard(state)
     state.resource_pressure_notifier.memory_guard("status", 12.0, "psi")
     assert seen == [(state.sessions, "status", 12.0, "psi")]
+
+
+def test_the_guard_reads_the_notifiers_fall_watch() -> None:
+    state = _state({})
+    state.sessions._memory_guard = session_memory_guard.MemoryGuardState()
+
+    def fall_continues(_last: bool = True) -> bool:
+        return False
+
+    state.resource_pressure_notifier.fall_continues = fall_continues
+    wire_memory_guard(state)
+    assert state.sessions._memory_guard.fall_continues is fall_continues
 
 
 def test_a_stop_posts_one_notice_and_files_the_report(filed: list[tuple[str, str]]) -> None:
@@ -170,6 +191,30 @@ def test_a_channel_only_chat_gets_the_notice_in_its_channel(
 
     asyncio.run(scenario())
     assert posted == [("C1", "stopped it", "111.1")]
+    assert len(filed) == 1
+
+
+@pytest.mark.parametrize("muted", ["thread disconnected", "channel held"])
+def test_a_muted_slack_thread_gets_no_notice(
+    filed: list[tuple[str, str]],
+    permit_channels: None,
+    monkeypatch: pytest.MonkeyPatch,
+    muted: str,
+) -> None:
+    posted: list[tuple[str, str, str]] = []
+    state = _channel_state({}, posted)
+    if muted == "thread disconnected":
+        state.sessions.is_slack_paused = lambda key: True
+    else:
+        _hold(monkeypatch, held=True)
+    wire_memory_guard(state)
+
+    async def scenario() -> None:
+        state.sessions.on_memory_guard_stop("slack:111.1", "stopped it", "summary")
+        await _drain()
+
+    asyncio.run(scenario())
+    assert posted == []
     assert len(filed) == 1
 
 
@@ -255,3 +300,32 @@ def test_the_binding_reader_names_the_bound_item(monkeypatch: pytest.MonkeyPatch
     state = _state({})
     wire_memory_guard(state)
     assert state.sessions.memory_guard_binding("dashboard:chat-2-worker") == "it_3"
+
+
+def test_a_guard_stop_note_goes_to_that_sessions_own_engine() -> None:
+    from kiro_crew.agent_sdk import background_tasks as bt
+
+    steers: list[dict[str, Any]] = []
+
+    async def kas_job_call(method: str, params: dict[str, Any], _timeout: float) -> Any:
+        steers.append({"method": method, **params})
+        return {"queued": True}
+
+    def engine(acp_id: str) -> SimpleNamespace:
+        return SimpleNamespace(kas_job_call=kas_job_call, client=SimpleNamespace(session_id=acp_id))
+
+    # chat-r was reset during the pass: its engine now runs another ACP session.
+    engines = {"chat-a": engine("acp-a"), "chat-r": engine("acp-r2")}
+    state = _state({})
+    state.sessions.get_provider = engines.get
+    wire_memory_guard(state)
+
+    async def scenario() -> None:
+        state.sessions.memory_guard_tell_model("chat-a", "acp-a", "Crew stopped `cc1plus`.")
+        state.sessions.memory_guard_tell_model("chat-gone", "acp-g", "Crew stopped `ld`.")
+        state.sessions.memory_guard_tell_model("chat-r", "acp-r1", "Crew stopped `make`.")
+        await _drain()
+
+    asyncio.run(scenario())
+    assert [s["method"] for s in steers] == [bt.METHOD_STEER]
+    assert steers[0]["message"].startswith("[notification/warning] Crew stopped `cc1plus`.")

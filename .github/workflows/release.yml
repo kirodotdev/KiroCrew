@@ -820,6 +820,32 @@ jobs:
     # (implicitly available to reusable workflows). Inheriting would expose
     # every repo secret (signing, CDN) to a lane documented as needing none.
 
+  # ── Helm chart publish ────────────────────────────────────────────────
+  # The kiro-crew chart for this release, after the image it pins exists:
+  # chart version and appVersion are this release's version, image.digest
+  # the index digest publish-docker just pushed or promoted. A GitHub
+  # Release created with GITHUB_TOKEN fires no `release` event, so this
+  # call is the only route by which a release publishes its chart. A re-run
+  # finds the chart version in the registry and pushes nothing. The release
+  # page and both promotion records require this lane, as they require
+  # publish-docker: a release is not complete without its chart.
+  publish-helm:
+    name: Publish Helm chart (${{ needs.version.outputs.channel }} channel)
+    needs: [version, publish-docker]
+    if: ${{ always() && needs.version.result == 'success' && needs.publish-docker.result == 'success' }}
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/publish-helm.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+      image_digest: ${{ needs.publish-docker.outputs.digest }}
+      image_repository: ${{ needs.publish-docker.outputs.image }}
+      require_public_access: true
+    # No `secrets: inherit`, for the reason publish-docker gives.
+
   # Caller job for the reusable sign-and-notarize workflow: a workflow_call
   # callee can never exceed the caller job's permissions, so the caller must
   # grant id-token explicitly. The signing job holds AWS creds (id-token)
@@ -977,6 +1003,7 @@ jobs:
       - publish-linux-rpm-x64
       - publish-linux-rpm-arm64
       - publish-docker
+      - publish-helm
       - sign-and-notarize
       - sign-and-notarize-arm64
       - sign-and-notarize-x64
@@ -992,6 +1019,7 @@ jobs:
           needs.publish-linux-rpm-x64.result == 'success' &&
           needs.publish-linux-rpm-arm64.result == 'success' &&
           needs.publish-docker.result == 'success' &&
+          needs.publish-helm.result == 'success' &&
           needs.sign-and-notarize.result == 'success' &&
           needs.sign-and-notarize-arm64.result == 'success' &&
           needs.sign-and-notarize-x64.result == 'success' }}
@@ -1494,10 +1522,11 @@ jobs:
           needs.publish-linux-rpm-x64.result == 'success' &&
           needs.publish-linux-rpm-arm64.result == 'success' &&
           needs.publish-docker.result == 'success' &&
+          needs.publish-helm.result == 'success' &&
           needs.sign-and-notarize.result == 'success' &&
           needs.sign-and-notarize-arm64.result == 'success' &&
           needs.sign-and-notarize-x64.result == 'success' }}
-    needs: [version, release-candidate-tests, publish-cli, publish-linux-appimage-x64, publish-linux-appimage-arm64, publish-linux-deb-x64, publish-linux-deb-arm64, publish-linux-rpm-x64, publish-linux-rpm-arm64, publish-docker, sign-and-notarize, sign-and-notarize-arm64, sign-and-notarize-x64, build-windows]
+    needs: [version, release-candidate-tests, publish-cli, publish-linux-appimage-x64, publish-linux-appimage-arm64, publish-linux-deb-x64, publish-linux-deb-arm64, publish-linux-rpm-x64, publish-linux-rpm-arm64, publish-docker, publish-helm, sign-and-notarize, sign-and-notarize-arm64, sign-and-notarize-x64, build-windows]
     # `kirocrew-runners` larger-runner group, targeted by GROUP not label; see
     # "Larger runners for the review lanes and CodeQL" in
     # docs/ci/ci-and-reviews.md.
@@ -1668,6 +1697,7 @@ jobs:
       - publish-linux-rpm-x64
       - publish-linux-rpm-arm64
       - publish-docker
+      - publish-helm
       - sign-and-notarize
       - sign-and-notarize-arm64
       - sign-and-notarize-x64
@@ -1684,6 +1714,7 @@ jobs:
           needs.publish-linux-rpm-x64.result == 'success' &&
           needs.publish-linux-rpm-arm64.result == 'success' &&
           needs.publish-docker.result == 'success' &&
+          needs.publish-helm.result == 'success' &&
           needs.sign-and-notarize.result == 'success' &&
           needs.sign-and-notarize-arm64.result == 'success' &&
           needs.sign-and-notarize-x64.result == 'success' &&
@@ -1755,7 +1786,7 @@ jobs:
             publish-linux-appimage-x64 publish-linux-appimage-arm64
             publish-linux-deb-x64 publish-linux-deb-arm64
             publish-linux-rpm-x64 publish-linux-rpm-arm64
-            publish-docker sign-and-notarize
+            publish-docker publish-helm sign-and-notarize
             sign-and-notarize-arm64 sign-and-notarize-x64
         run: |
           set -euo pipefail

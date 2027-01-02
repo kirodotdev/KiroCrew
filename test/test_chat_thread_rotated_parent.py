@@ -153,3 +153,38 @@ def test_a_legacy_transcript_takes_a_reply_on_an_archived_message(tmp_path, monk
     kwargs = {"max_replies": 5, "max_total": 50, "expected_created_at": None}
     assert log.append_thread_reply(key, M("a0"), reply, **kwargs) == "ok"
     assert log.append_thread_reply(key, M("missing"), reply, **kwargs) == "replaced"
+
+
+@pytest.mark.asyncio
+async def test_a_thread_on_the_first_live_message_keeps_its_archived_context(tmp_path, monkeypatch):
+    """A parent at the start of the live rows takes its context from the archive."""
+    state, slot = _rotated_chat(tmp_path, monkeypatch)
+    log = state.conversation_log
+    key = slot_history_key(slot)
+    first = log.read_messages_chained(key)[0]
+    archived = [
+        r for r in log.read_rotated_messages_chained(key) if r.get("role") in ("user", "assistant")
+    ]
+    found = await chat_threads._lookup_parent(state, slot, first["meta"]["mid"])
+    assert found is not None
+    parent, context = found
+    assert parent["content"] == first["content"]
+    assert [r["content"] for r in context] == [
+        r["content"] for r in archived[-chat_threads._CONTEXT_BEFORE_PARENT :]
+    ]
+
+
+@pytest.mark.asyncio
+async def test_opening_a_thread_on_a_live_message_reads_no_archive(tmp_path, monkeypatch):
+    """The panel shows only the parent, so the first live message's thread opens without it."""
+    state, slot = _rotated_chat(tmp_path, monkeypatch)
+    log = state.conversation_log
+    first = log.read_messages_chained(slot_history_key(slot))[0]
+    reads: list[str] = []
+    for name in ("read_messages_chained_full", "read_rotated_messages_chained"):
+        monkeypatch.setattr(log, name, lambda key, _name=name: reads.append(_name) or [])
+    async with _client(state) as client:
+        resp = await client.get(f"/api/chat/threads/{first['meta']['mid']}", params={"slot": _SLOT})
+        assert resp.status == 200
+        assert (await resp.json())["parent"]["content"] == first["content"]
+    assert reads == []

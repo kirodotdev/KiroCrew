@@ -1,0 +1,2 @@
++78
+The rm floor reads PowerShell block comments on Windows: one more reading of each command with every block comment PowerShell itself reads replaced by a blank, from a small scanner that follows PowerShell quoting (single and double quotes, backtick escapes, $( ) code inside double quotes, here-strings, ${...} names, # line comments and the typographic quotes), of the command as written and as joined, next to the backtick-continuation reading; its targets are joined to the other readings', and a text it cannot read leaves theirs standing, so it only adds refusals.

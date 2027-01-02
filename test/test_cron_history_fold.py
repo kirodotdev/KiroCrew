@@ -60,6 +60,15 @@ class TestNoopDetection:
 
 
 class TestFold:
+    def test_a_run_that_did_no_work_is_no_result(self) -> None:
+        idle = [
+            {"status": status, "summary": "Not run: the Mac was locked"}
+            for status in ("skipped", "stopped", "held")
+            for _ in range(5)
+        ]
+        assert fold_runs(idle) == fold_runs([])
+        assert fold_runs(idle + _runs("Found 3 items.")) == fold_runs(_runs("Found 3 items."))
+
     def test_counts(self) -> None:
         stats = fold_runs(_runs("Nothing to do.", "Nothing to do.", "Found 3 items.", failures=2))
         assert stats["runs"] == 3

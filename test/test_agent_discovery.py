@@ -1059,8 +1059,9 @@ class TestListAgentsCache:
 
         f.write_text(json.dumps({"name": "v2", "model": "auto"}), encoding="utf-8")
         # Bump mtime forward deterministically so the signature is guaranteed newer.
+        # Two seconds: a volume with coarse stamps stores a smaller step as the stamp it had.
         st = f.stat()
-        os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+        os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns + 2_000_000_000))
         assert [a.name for a in list_agents(agents_dir=d)] == ["v2"], (
             "an in-place edit must invalidate the cache"
         )

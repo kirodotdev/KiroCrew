@@ -105,17 +105,18 @@ class TestWebSocketUnregisteredOnEveryExit:
         from aiohttp.test_utils import TestClient, TestServer
         from chat_test_helpers import _make_app
 
+        from kiro_crew.dashboard import ws as dashboard_ws
         from kiro_crew.dashboard.ws import api_ws
 
         state = echo_state
         connect_frames_held = asyncio.Event()
 
-        async def _held_members_baseline(ws) -> None:
-            # The connect block's second frame waits, so each disconnect lands
+        async def _held_connect_frame(ws) -> None:
+            # A later frame of the connect block waits, so each disconnect lands
             # inside the connect block rather than in the main receive loop.
             await await_until(connect_frames_held)
 
-        monkeypatch.setattr(state, "send_members_subscribed", _held_members_baseline)
+        monkeypatch.setattr(dashboard_ws, "_send_slot_projection_subscribed", _held_connect_frame)
         if disconnect == "clean_close":
             # The control closes from the main receive loop, so nothing is held.
             connect_frames_held.set()

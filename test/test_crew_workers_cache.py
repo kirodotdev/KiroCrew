@@ -69,6 +69,9 @@ class _Log:
         slot = key.removeprefix("dashboard:")
         return {"title": self.titles.get(slot, ""), "agent": "kirocrew-worker"}
 
+    def get_metadata_status(self, key: str) -> tuple[dict[str, str], bool]:
+        return self.get_metadata(key), True
+
 
 def _row(key: str, **over: Any) -> dict[str, Any]:
     return {"key": key, "agent": "kirocrew-worker", "title": key, "running": False, **over}

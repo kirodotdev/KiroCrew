@@ -7,7 +7,7 @@ import { usePreviewFlag } from '../../hooks/usePreviewFlag'
 import { PREVIEW_ARTIFACT_DEPLOY } from '../../utils/previewFlags'
 import { errMessage } from '../../utils/thunkError'
 import { i18nT } from '../../i18n/t'
-import ErrorNotice from '../ErrorNotice'
+import ErrorNotice, { HiddenWhileWaiting } from '../ErrorNotice'
 import { Btn } from '../ui'
 
 function useLiveSites(enabled: boolean) {
@@ -86,9 +86,11 @@ export function LiveSitesNotice({ askAgent }: { askAgent: boolean }) {
         askAgent={askAgent}
         className="flex-1"
       />
-      <Btn onClick={() => { void sites.refetch() }} disabled={sites.isFetching} className="shrink-0">
-        {i18nT('pages.artifactsPage.retry')}
-      </Btn>
+      <HiddenWhileWaiting message={message}>
+        <Btn onClick={() => { void sites.refetch() }} disabled={sites.isFetching} className="shrink-0">
+          {i18nT('pages.artifactsPage.retry')}
+        </Btn>
+      </HiddenWhileWaiting>
     </div>
   )
 }

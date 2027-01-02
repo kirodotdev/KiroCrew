@@ -49,6 +49,7 @@ OUTSIDE = "fldroutside1"
 #: The logger the session listing warns through.
 LISTING_LOGGER = history_search.logger.name
 HEADERS = {"X-Session-Key": "dashboard:chat-1-100"}
+OWNER = "U0OWNER"
 
 
 def _folders() -> list[dict[str, Any]]:
@@ -62,6 +63,7 @@ def _folders() -> list[dict[str, Any]]:
 
 def _state() -> DashboardState:
     state = MagicMock(spec=DashboardState)
+    state.owner_id = OWNER
     state._folders = _folders()
     state._slots = {"chat-1-100": _ChatSlot("chat-1-100")}
     state.push_slots_update = MagicMock()
@@ -87,7 +89,10 @@ def _app(state: DashboardState, member: str = "") -> web.Application:
 
     @web.middleware
     async def _caller(request: web.Request, handler: Any) -> Any:
+        # The person is the owner's own dashboard session: the folder delete
+        # refuses a dashboard session with any other subject.
         request["app"] = ""
+        request["user"] = OWNER
         if member:
             request[MEMBER_CHAT_PRINCIPAL_KEY] = member
         return await handler(request)

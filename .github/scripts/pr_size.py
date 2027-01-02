@@ -9,7 +9,8 @@ Why files and hours, not lines: of the 106 pull requests with 5,000 or more line
 that merged fast with at most one loop, 94 are splits, so lines flag work that is
 fine. Files or days open flag the tail that loops: ``files >= 80 or open >= 168 h``
 is 3.3% of the 1,980 studied pull requests and holds 26.9% of their rebase loops.
-(docs/request-for-change/rfc-review-loop-and-escaped-bug-reduction.md, D6.)
+(docs/request-for-change/rfc-review-loop-and-escaped-bug-reduction.md, D6.) The levels
+sit above that study's 80 because the maintainer lands one theme as one pull request.
 
 The levels:
 
@@ -60,9 +61,9 @@ from typing import Any, Callable, NamedTuple
 PR_SIZE_ENFORCED = False
 
 # At this many changed files the check prints a hint. Never red.
-FILES_HINT = 50
+FILES_HINT = 150
 # At this many changed files the check is red (when enforced) until an owner approves.
-FILES_STOP = 80
+FILES_STOP = 250
 # After this many hours open the check prints an age notice. Never red.
 HOURS_AGING = 168
 

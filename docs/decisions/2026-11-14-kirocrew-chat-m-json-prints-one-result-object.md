@@ -1,5 +1,6 @@
 # `kirocrew chat -m ... --json` prints one result object and exits by its `ok`
 
+Summary: `kirocrew chat -m '<message>' --json` prints one ASCII-only JSON line (`schema`, `ok`, `text`, `model`, `usage`, `error`) after the backend is shut down and exits 0 exactly when `ok`, else 1; `--json` without a non-empty `-m` exits 2; plain mode is unchanged.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-14
 

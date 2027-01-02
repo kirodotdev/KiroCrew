@@ -128,7 +128,6 @@
   "refresh_config_meta_stamp",
   "refresh_materialized_agents",
   "register_all",
-  "register_app_window_paths",
   "register_builtin_apps",
   "register_pre_exec_stop",
   "register_skill_read_observer",

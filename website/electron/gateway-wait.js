@@ -12,6 +12,8 @@
 // the launch log. The maxWaitMs timeout stays purely as the backstop for a
 // gateway that is alive but slow to bind its port.
 
+const { currentAttemptLog } = require("./bundle-integrity");
+
 const DEFAULT_GATEWAY_WAIT_MS = 30_000;
 // A first launch imports a freshly installed bundled Python tree and probes its
 // MCP servers before the gateway binds, which can exceed the ordinary connection
@@ -51,6 +53,22 @@ function gatewayWaitTimeoutMs({
 }
 
 /**
+ * Whether every address a failed probe dialed refused the connection, so no
+ * gateway can be reached there. `localhost` can dial both loopback families, and
+ * Node then reports one error per address. A timeout, a reset or an unreachable
+ * address is no refusal. A refusal does not say the port is free: a program on
+ * another address of this machine, or one on Windows whose backlog is full,
+ * refuses too.
+ *
+ * @param {{code?: string, errors?: Array<{code?: string}>}|null|undefined} error
+ * @returns {boolean}
+ */
+function isConnectionRefused(error) {
+  const attempts = error?.errors?.length ? error.errors : [error];
+  return attempts.every((attempt) => attempt?.code === "ECONNREFUSED");
+}
+
+/**
  * Poll `checkBackend` until the gateway answers, the spawned child reports a
  * terminal failure, the window closes, or we hit maxWaitMs.
  *
@@ -60,6 +78,9 @@ function gatewayWaitTimeoutMs({
  *                                              ({code,signal} or {error}) once the
  *                                              spawned gateway has exited; null while
  *                                              it is still alive / never spawned
+ * @param {(failure: object) => object|Promise<object>} [o.completeFailure]
+ *                                              asked once for the record to report
+ *                                              before a failure ends the wait
  * @param {() => boolean} [o.isWindowAlive]     false => abort (window closed)
  * @param {(msg: string) => void} [o.onStatus]  progress callback
  * @param {() => number} [o.now]                injectable clock (tests)
@@ -73,6 +94,7 @@ function gatewayWaitTimeoutMs({
 function waitForGateway({
   checkBackend,
   getFailure = () => null,
+  completeFailure = (failure) => failure,
   isWindowAlive = () => true,
   onStatus = () => {},
   now = Date.now,
@@ -81,6 +103,7 @@ function waitForGateway({
   pollIntervalMs = 500,
 }) {
   const start = now();
+  let shown = "";
   return new Promise((resolve, reject) => {
     const poll = () => {
       if (!isWindowAlive()) {
@@ -93,10 +116,12 @@ function waitForGateway({
       // waiting out the clock.
       const failure = getFailure();
       if (failure) {
-        const e = new Error(describeGatewayFailure(failure));
-        e.kind = "failed";
-        e.failure = failure;
-        return reject(e);
+        return Promise.resolve(failure).then(completeFailure).catch(() => failure).then((complete) => {
+          const e = new Error(describeGatewayFailure(complete));
+          e.kind = "failed";
+          e.failure = complete;
+          reject(e);
+        });
       }
       if (now() - start > maxWaitMs) {
         const e = new Error("Backend timeout");
@@ -105,8 +130,11 @@ function waitForGateway({
         return reject(e);
       }
       // The deadline is part of the line so a long first launch reads as
-      // progress toward a known end, not an open-ended spinner.
-      onStatus(`Waiting for gateway… ${Math.round((now() - start) / 1000)}s of ${Math.round(maxWaitMs / 1000)}s`);
+      // progress toward a known end, not an open-ended spinner. Sent when it
+      // changes, so a fast poll still sends one a second at most.
+      const line = `Waiting for gateway… ${Math.round((now() - start) / 1000)}s of ${Math.round(maxWaitMs / 1000)}s`;
+      if (line !== shown) onStatus(line);
+      shown = line;
       checkBackend()
         .then(() => { onStatus("Connected ✓"); resolve(); })
         .catch(() => setTimeoutFn(poll, pollIntervalMs));
@@ -116,25 +144,27 @@ function waitForGateway({
 }
 
 // The longest a first or upgraded launch holds its one dashboard load for a
-// gateway that answers but is still starting. Past it, the load goes ahead.
+// gateway that answers but has no page to show yet. Past it, the load goes ahead.
 const FIRST_LOAD_READY_WAIT_MS = 15_000;
 
 /**
  * Wait while the gateway's `/api/ready` reading is "starting", up to maxWaitMs.
  *
- * `/api/live` answers once the socket binds, before session restore and the
- * rest of the gateway's startup finish. A dashboard that loads in that gap on
- * a new data home gets its first reads refused and shows a sign-in screen
- * until a retry passes. Only "starting" waits: "ready", "shutting-down" and
- * "unknown" (no endpoint, no answer) end the wait at once.
+ * `/api/live` answers once the socket binds, before the gateway has published
+ * the credential the sign-in reads. A dashboard loaded in that gap is signed in
+ * as nobody: every read is refused, and it shows a sign-in screen until a retry
+ * passes. Only "starting" waits. "page-ready" ends the wait before the start does:
+ * the credential is published, and the page lists the saved chats while they are
+ * restored. "ready", "shutting-down" and "unknown" (no endpoint, no answer) end it
+ * too. A new data home has no chats, so it is held until "ready".
  *
  * @param {object} o
- * @param {() => Promise<"ready"|"shutting-down"|"starting"|"unknown">} o.readiness
- *        one `/api/ready` reading (instance-guard `classifyGatewayReadiness`)
+ * @param {() => Promise<"ready"|"page-ready"|"shutting-down"|"starting"|"unknown">} o.readiness
+ *        one `/api/ready` reading (instance-guard `classifyFirstLoadReadiness`)
  * @param {() => number} [o.now]                injectable clock (tests)
  * @param {(fn: Function, ms: number) => any} [o.setTimeoutFn]  injectable timer (tests)
  * @param {number} [o.maxWaitMs=FIRST_LOAD_READY_WAIT_MS]
- * @param {number} [o.pollIntervalMs=250]
+ * @param {number} [o.pollIntervalMs=50]
  * @returns {Promise<{readiness: string, waitedMs: number}>} the last reading
  *   ("starting" only when the deadline passed) and how long it waited
  */
@@ -143,7 +173,7 @@ async function waitWhileGatewayStarts({
   now = Date.now,
   setTimeoutFn = setTimeout,
   maxWaitMs = FIRST_LOAD_READY_WAIT_MS,
-  pollIntervalMs = 250,
+  pollIntervalMs = 50,
 }) {
   const start = now();
   for (;;) {
@@ -503,18 +533,32 @@ function rotateLaunchLog(logPath, { fs, capBytes = DEFAULT_LAUNCH_LOG_CAP_BYTES,
   }
 }
 
+const PORT_IN_USE_RE = /address already in use|already in use|EADDRINUSE/i;
+// The gateway's own give-up on a held port (listener.py `_log_port_still_in_use`)
+// when a Kiro Crew gateway holds or may hold it. Its "not a Kiro Crew gateway"
+// variant stays out: force-stop never stops a port holder it cannot identify as
+// Kiro Crew. Pinned to the gateway's real output by `test/test_dashboard_start_site.py`;
+// change them together.
+const GATEWAY_PORT_GIVE_UP_RE = /Port \d+ still in use after .*another Kiro Crew gateway/i;
+
 /**
  * True if the log text indicates the gateway could not bind its port because
  * something already holds it (a wedged or other KiroCrew gateway). This is a
  * distinct, recoverable failure from a crash: a plain retry can't help while
  * the holder is still there, but force-stopping it can. Pure (no fs/network).
  *
+ * The gateway's own give-up counts only in the current launch attempt
+ * (`currentAttemptLog`): the log is append-only, and one an earlier attempt
+ * left says nothing about this one. A tail that has lost the attempt's spawn
+ * marker counts no give-up.
+ *
  * @param {string} text  launch-log tail
  * @returns {boolean}
  */
 function isPortInUse(text) {
   if (!text) return false;
-  return /address already in use|already in use|EADDRINUSE/i.test(String(text));
+  const log = String(text);
+  return PORT_IN_USE_RE.test(log) || GATEWAY_PORT_GIVE_UP_RE.test(currentAttemptLog(log));
 }
 
 /**
@@ -547,14 +591,29 @@ function describeSpawnedGatewayTimeout(waitedMs) {
     + "or Quit.";
 }
 
+/**
+ * The message for a gateway that answers, so its page is open, but whose start
+ * has not finished: what the page asks for keeps waiting for it.
+ *
+ * @param {number} waitedMs  the deadline that elapsed
+ * @returns {string}
+ */
+function describeUnfinishedStart(waitedMs) {
+  return `Kiro Crew's gateway answers, but it did not finish starting within `
+    + `${Math.round(waitedMs / 1000)} seconds. The launch log below shows how `
+    + "far it got. Choose Retry to keep waiting for it, or Quit.";
+}
+
 module.exports = {
   DEFAULT_GATEWAY_WAIT_MS,
   LOCAL_GATEWAY_WAIT_MS,
   describeSpawnedGatewayTimeout,
+  describeUnfinishedStart,
   isLiveSpawnedTimeout,
   LTS_PRE_BIND_CHECKS_MS,
   LTS_PRE_BIND_HEADROOM_MS,
   gatewayWaitTimeoutMs,
+  isConnectionRefused,
   waitForGateway,
   FIRST_LOAD_READY_WAIT_MS,
   waitWhileGatewayStarts,

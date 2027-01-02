@@ -6,7 +6,6 @@ import { capturePendingAskId, confirmOptimisticSend, markSendUnconfirmed, record
 import { warnDeliveryUnconfirmed } from '../utils/deliveryWarning'
 import { forgetSendRecovery, markSendRecoveryResent } from '../utils/sendRecoveryStore'
 import { announceIfRemovedSendDelivered, type RecoveredSends } from './useDeliveryWarningStrip'
-import { readPaneDraft, writePaneDraft } from '../utils/chatPaneDrafts'
 import { expandAll as expandPasteTokens, carryPastes, type PasteBlock } from '../utils/pasteTokens'
 import { prependQuote, readMessageQuote, type MessageQuote } from '../chat-core/composer/messageQuote'
 import { mergeRecoveredDraft } from '../utils/chatDrafts'
@@ -20,12 +19,14 @@ import { PANE_DICTATION_SCOPE, clearDictated, markDictated, noteDictatedSend, ta
 import { revealComposer } from '../pages/chat/composerFocus'
 import { drainPendingChunks } from '../lib/pendingChunkDrain'
 import { agentSwitchTarget, interceptSlashCommand, isInterceptedSlashCommand, isSideCommand } from '../pages/chat/ChatInput'
+import { REFUSED_PRESS_TITLE_KEYS, slashRefusal } from '../pages/chat/refusedPressTitles'
 import { extractKnowledgeQuery } from '../pages/chat/useKnowledgeFetch'
 import { loadChatConfig } from '../pages/chat/ChatSettings'
 import { resolveAskAfterSend } from '../lib/resolveAskAfterSend'
 import type { ComposerHandle } from '../chat-core/composer/Composer'
 import { isComposerSendHeld } from '../utils/composerSendHolds'
 import { i18nT } from '../i18n/t'
+import { usePaneOnline } from '../lib/offlineReading'
 import type { useChatPaneDraft } from './useChatPaneDraft'
 
 /**
@@ -38,9 +39,11 @@ import type { useChatPaneDraft } from './useChatPaneDraft'
  * was typed into, through the draft's `restoreIntoComposer`.
  */
 
-/** Client-only commands the pane never runs: it has no knowledge picker, and
- *  `/fork` opens its fork in the main chat. */
-const PANE_REFUSED_COMMANDS: readonly string[] = ['/kb', '/fork']
+/** Client-only commands the pane never runs: it has no knowledge picker,
+ *  `/fork` opens its fork in the main chat, a run `/workflow-run` starts shows
+ *  its card only in the main chat's dock, which a pane does not draw, and
+ *  `/workflow-status` opens the side panel, which shows the main chat's runs. */
+const PANE_REFUSED_COMMANDS: readonly string[] = ['/kb', '/fork', '/workflow-run', '/workflow-status']
 
 /** Delay before the post-send bottom pin, so the optimistic bubble's commit has
  *  landed in the tail window the pin mounts (ChatPage uses the same figure). */
@@ -76,7 +79,7 @@ export interface PaneSentRestore {
   dictated?: boolean
 }
 
-/** A recovered hand-back keeps its quote in the text, which a park stores; the stage is never saved. */
+/** A recovered hand-back keeps its quote in the text, which every park stores; a stage is not saved where a page holds the draft (Split View). */
 export const paneRestoreText = (sent: PaneSentRestore, recoverInto: (t: string, q: MessageQuote | null, live?: boolean) => string, live: boolean, recovered?: RecoveredSends) => recoverInto(sent.text, sent.quote, live && !recovered?.ids.length)
 
 /** Two pane sends' payloads as one, so a single restore puts both back. The stage holds one
@@ -94,7 +97,7 @@ export function mergePaneSends(earlier: PaneSentRestore, later: PaneSentRestore)
 }
 
 /** A persisted pane payload, or `null` when `isEmptyTurn` would refuse it. The quote comes back
- *  inside the text, because the stage is not parked with the pane's draft. */
+ *  inside the text, because a stage is not saved where a page holds the draft (Split View). */
 export function parsePaneSent(v: unknown): PaneSentRestore | null {
   if (!v || typeof v !== 'object') return null
   const r = v as Record<string, unknown>
@@ -123,14 +126,15 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
   /** Speaks the sent message through the transcript's live region (`useTranscriptAnnouncement`). */
   announceSent?: (markdown: string) => void
 }) {
-  const { input, setInput, pendingFiles, setPendingFiles, pasteBlocks, setPasteBlocks, readPastes, slotKeyRef, inputRef, mountedRef, restoreIntoComposer, takeRecovered } = draft
+  const { input, setInput, pendingFiles, setPendingFiles, pasteBlocks, setPasteBlocks, readPastes, slotKeyRef, inputRef, mountedRef, restoreIntoComposer, takeRecovered, dropParked, quoteRef } = draft
   const project = paneSlot?.project
   // In-pane report of a client-only slash command that did not run, keyed by
   // the slot it was typed in so a rebind does not carry it to another thread.
-  const [slashError, setSlashError] = useState<{ slot: string; message: string; elsewhere?: boolean } | null>(null)
-  // A whole message staged as the quote of the next send (one at a time, dropped
-  // on a slot switch). Both send paths consume it; a failed send restages it.
-  const messageQuote = useMessageQuote({ slot: slotKey, revealComposer, assistantName: crewmate ? (crewmate.label || crewmate.name) : undefined })
+  const [slashError, setSlashError] = useState<{ slot: string; message: string; title?: string; elsewhere?: boolean } | null>(null)
+  // A whole message staged as the quote of the next send (one at a time, parked
+  // with the slot's draft). Both send paths consume it; a failed send restages it.
+  const paneOnline = usePaneOnline()
+  const messageQuote = useMessageQuote({ slot: slotKey, revealComposer, assistantName: crewmate ? (crewmate.label || crewmate.name) : undefined, parked: quoteRef })
   const { consume: consumeQuote, recoverInto: recoverQuoteInto } = messageQuote
   /** Say, in the transcript that owns the message, that it never went out.
    *
@@ -170,9 +174,11 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
   // `/onboarding`) and the knowledge-fetch prefixes (`/kb`, `@kb`): the same
   // matchers and the same `interceptSlashCommand` ChatPage.send runs, so the
   // pane never posts them to the agent as text. The pane has no knowledge
-  // picker, `/fork` opens its fork in the main chat, and a host may give it no
-  // Side Chat (`openSideChat` omitted); those commands are refused here with
-  // the composer kept. Returns true when
+  // picker, `/fork` opens its fork in the main chat, `/workflow-run` would start
+  // a run whose card only the main chat's dock draws, `/workflow-status` would
+  // open the main chat's runs, and a host may give it no Side Chat
+  // (`openSideChat` omitted); those commands are refused here with the composer
+  // kept. Returns true when
   // the composer text was a command (handled or refused), so the caller must
   // not send it.
   // Commands the pane refuses (see interceptPaneSlash), kept out of its menu
@@ -217,9 +223,13 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
       if (res.failed) {
         const fallback = res.stage === 'agent' ? 'pages.chatPage.agent_command_not_run' : 'pages.chatPage.side_command_not_run'
         const message = res.error || i18nT(fallback)
+        // A refused /workflow-* command carries the title the chat page's
+        // notice gives it.
+        const workflow = res.stage === 'workflow' || res.stage === 'workflow_control'
+        const title = workflow ? i18nT(REFUSED_PRESS_TITLE_KEYS[slashRefusal(res).action]) : undefined
         // Off screen (the pane was rebound or is gone): the refusal goes to
         // the sending slot's transcript.
-        if (live) setSlashError({ slot: sentSlot, message })
+        if (live) setSlashError({ slot: sentSlot, message, title })
         else dispatch(appendSlotMessage({ slot: sentSlot, message: { role: 'error', content: message, cls: '' } }))
         return
       }
@@ -235,17 +245,12 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
         }
         return
       }
-      // Re-bound meanwhile: the rebind parked this command as the sending
-      // slot's draft. Drop it there, or coming back would offer to run it
-      // again. Parked files are not the command and stay.
-      const parked = readPaneDraft(sentSlot)
-      if (parked.text.trim() === raw) {
-        writePaneDraft(sentSlot, { text: '', files: parked.files, pastes: [] })
-        clearDictated(sentSlot, PANE_DICTATION_SCOPE)
-      }
+      // Re-bound or gone meanwhile: the command went with the sending slot's
+      // draft. Drop it there, or coming back would offer to run it again.
+      if (dropParked(sentSlot, raw)) clearDictated(sentSlot, PANE_DICTATION_SCOPE)
     })
     return true
-  }, [input, slotKey, openSideChat, agentLocked, paneAgentName, readPastes, setPasteBlocks, dispatch, composerRef, mountedRef, slotKeyRef, inputRef, setInput])
+  }, [input, slotKey, openSideChat, agentLocked, paneAgentName, readPastes, setPasteBlocks, dispatch, composerRef, mountedRef, slotKeyRef, inputRef, setInput, dropParked])
 
   const doSend = useCallback((optionText?: string, steerNow?: boolean | 'auto', onOutcome?: (outcome: PaneSendOutcome) => void, ownFiles: readonly string[] = [], queueOnly = false) => {
     // `optionText` mirrors ChatPage.send's first parameter: the follow-up
@@ -267,6 +272,11 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
     //
     // `queueOnly` (the MCP sign-in notice's button): the send must start its
     // own turn, so a crewmate chat leaves out `responsive`, which steers first.
+    // An embedded pane offline sends nothing, whichever gesture asked (Enter,
+    // Send, a follow-up chip's double-click): the draft stays in the composer.
+    if (!paneOnline) { onOutcome?.('refused'); return }
+    const typed = optionText ? undefined : composerRef.current?.ownText(input)
+    const typedDraft = optionText ? undefined : composerRef.current?.typedText(input)
     const text = (optionText || input).trim()
     // A staged quote alone is a sendable message. An option pill's send is its
     // own text and leaves the stage untouched, as it leaves files and pastes.
@@ -340,7 +350,8 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
     // queued receipt keeps it, and the queue entry takes its place in the
     // thread. Ordinary Sessions keep their busy-send bubble policy and
     // correlated server echo.
-    const meta = { ...turn.meta, sendId }
+    const typedOnly = typedDraft?.trim() === llm
+    const meta = { ...turn.meta, sendId, ...(typedOnly ? { typedOnly } : {}) }
     const bubbleMinted = (!!crewmate || !busy) && (text || files.length || sentQuote)
     if (bubbleMinted) {
       if (crewmate) {
@@ -390,7 +401,7 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
     // entry go. This pane's recovery lives in component state, so a refusal
     // or an unconfirmed send must leave that entry stored for a reload to find.
     if (recovered?.ids.length) markSendRecoveryResent(slotKey, recovered.ids, sendId)
-    return sendTurn({ message: llm, slot: slotKey, meta, ...(crewmate && !queueOnly ? { responsive: true } : steerNow ? { steer: steerNow } : {}), stopHold: !running && !paneSlot?.running ? holdForStop(slotKey) : undefined }).then((receipt) => {
+    return sendTurn({ message: llm, slot: slotKey, meta, ...(typed ? { typed } : {}), ...(crewmate && !queueOnly ? { responsive: true } : steerNow ? { steer: steerNow } : {}), stopHold: !running && !paneSlot?.running ? holdForStop(slotKey) : undefined }).then((receipt) => {
       // Read before the rulings below settle the bubble: an echo that already
       // proved this send landed outranks a lost or refused answer.
       onOutcome?.(paneSendOutcome(receipt.status, selectSendConfirmed(store.getState(), slotKey, sendId) || (!!crewmate && selectSendAccepted(store.getState(), slotKey, sendId))))
@@ -492,7 +503,7 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
       void resolveAskAfterSend(receipt.body, askAtSend, dispatch, slotKey)
       return delivered
     })
-  }, [input, pendingFiles, pasteBlocks, setPasteBlocks, busy, running, paneSlot?.running, crewmate, slotKey, project, dispatch, restoreIntoComposer, reportSendFailure, scrollToBottom, consumeQuote, recoverQuoteInto, interceptPaneSlash, markCrewmateSent, announceSent, composerRef, mountedRef, slotKeyRef, setInput, setPendingFiles, takeRecovered])
+  }, [paneOnline, input, pendingFiles, pasteBlocks, setPasteBlocks, busy, running, paneSlot?.running, crewmate, slotKey, project, dispatch, restoreIntoComposer, reportSendFailure, scrollToBottom, consumeQuote, recoverQuoteInto, interceptPaneSlash, markCrewmateSent, announceSent, composerRef, mountedRef, slotKeyRef, setInput, setPendingFiles, takeRecovered])
 
   // Mid-turn steer: inject the composer content into the RUNNING turn instead
   // of queueing behind it. The pane's counterpart to ChatPage.steer, on the

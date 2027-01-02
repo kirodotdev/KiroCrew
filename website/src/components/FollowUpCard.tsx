@@ -1,3 +1,4 @@
+import { sliceCodePoints } from '../utils/codePoints'
 import { memo, useEffect, useId, useRef, useState } from 'react'
 import { Trans } from 'react-i18next'
 import { ChevronDown, ChevronRight, GitBranch, Lightbulb, MessageSquarePlus, Plus, Send, X } from 'lucide-react'
@@ -7,6 +8,8 @@ import { SettingsLink } from './SettingsLink'
 import { reportUiControlClick } from '../lib/uiControlTelemetry'
 
 import { i18nT } from '../i18n/t'
+import { usePaneOnline } from '../lib/offlineReading'
+import { offlineProps } from '../utils/offline'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 
 /** What a Start press does with the prompt: `prefill` puts it in the new
@@ -90,7 +93,7 @@ function followupPromptLines(prompt: string): string[] {
  *  cut at PROMPT_PREVIEW_CHARS, with a trailing ellipsis that says more is hidden. */
 function followupPromptPreview(prompt: string): string {
   const head = followupPromptLines(prompt).slice(0, PROMPT_PREVIEW_LINES).join('\n')
-  return `${head.slice(0, PROMPT_PREVIEW_CHARS).trimEnd()}…`
+  return `${sliceCodePoints(head, 0, PROMPT_PREVIEW_CHARS).trimEnd()}…`
 }
 
 /** Whether the collapsed card hides any of the prompt, so it needs Show prompt. */
@@ -163,8 +166,12 @@ function FollowUpCard({
   const itemsGen = useRef(0)
   useEffect(() => { itemsGen.current += 1; setErrors({}); setShownPrompts({}) }, [items])
 
+  // Start creates a worktree or a session on the gateway, so an embedded pane
+  // offline holds it; Show prompt, Add to this session and Skip stay local.
+  const paneOnline = usePaneOnline()
+  const startHeld = paneOnline ? {} : offlineProps(false, i18nT('utils.offline.create_sessions'))
   const startSession = async (item: FollowupItem, index: number) => {
-    if (busyIndex !== null) return
+    if (busyIndex !== null || !paneOnline) return
     const gen = itemsGen.current
     setBusyIndex(index)
     setErrors(prev => {
@@ -243,6 +250,8 @@ function FollowUpCard({
                   disabled={busy || busyIndex !== null}
                   aria-describedby={footerId}
                   title={i18nT('components.followUpCard.create_worktree_and_open_session', { path: projectDir })}
+                  // After `title`, so the reconnect tooltip wins while offline.
+                  {...startHeld}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] font-medium cursor-pointer transition-all disabled:opacity-40 disabled:cursor-not-allowed bg-accent text-accent-fg hover:bg-accent-hover border-none"
                 >
                   <GitBranch size={13} aria-hidden="true" />
@@ -267,6 +276,7 @@ function FollowUpCard({
                         ? i18nT('components.followUpCard.open_new_chat_in_project', { path: projectDir })
                         : i18nT('components.followUpCard.open_new_chat')
                   }
+                  {...startHeld}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] font-medium cursor-pointer transition-all disabled:opacity-40 disabled:cursor-not-allowed bg-accent text-accent-fg hover:bg-accent-hover border-none"
                 >
                   <MessageSquarePlus size={13} aria-hidden="true" />

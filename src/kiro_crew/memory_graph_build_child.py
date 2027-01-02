@@ -1,6 +1,6 @@
 """The memory graph's layout build child, tied to the gateway that started it.
 
-``python -m kiro_crew.memory_graph_build_child build <store.db> <out> <gateway pid>`` runs
+``python -m kiro_crew.memory_graph_build_child build <store.db> <out> <gateway pid> <token>`` runs
 :func:`kiro_crew.memory_graph_layout.build_sidecar` and files the build's own
 time in the output's meta; only :func:`kiro_crew.memory_graph_layout.spawn_rebuild`
 starts it, on every platform.
@@ -29,8 +29,8 @@ result, and the next build's start tries to remove its work file. It happens onl
 while a forked copy of the gateway that has not yet closed its descriptors holds
 the pipe's write end across an in-place restart, which keeps the pid the child
 was given, so neither watcher fires; on Windows, while the watcher cannot prove
-the gateway's pid gone, as when another process takes that pid within one poll of
-its end. A watcher's exit is :data:`OWNER_GONE_EXIT`,
+the gateway's pid gone, as when the gateway's creation token or that of the
+process at its pid cannot be read. A watcher's exit is :data:`OWNER_GONE_EXIT`,
 never 0, and only a live gateway adopts a build, after exit 0 on its own process
 handle (:meth:`kiro_crew.memory_graph_service.StoreGraph._finish_build`), so what
 such a child leaves is never served.
@@ -38,6 +38,7 @@ such a child leaves is never served.
 
 from __future__ import annotations
 
+import functools
 import os
 import sys
 import threading
@@ -81,11 +82,13 @@ def main(argv: Sequence[str]) -> int:
     :func:`~kiro_crew.memory_graph_layout.file_build_seconds` returns, and stdout
     and stderr are ``DEVNULL``, so nothing is lost.
     """
-    if len(argv) != 4 or argv[0] != "build" or not argv[3].isdigit():
+    if len(argv) not in (4, 5) or argv[0] != "build" or not argv[3].isdigit():
         return 2
-    # The gateway's own pid, as the gateway gave it: a gateway already gone by
-    # now is seen at the first check, which a pid read here would miss.
+    # An older gateway passes no creation token, so that form watches liveness only.
+    # Either form keeps the gateway's own pid, so one already gone is seen at the
+    # first check, which a pid read here would miss.
     parent = int(argv[3])
+    started = (argv[4] or None) if len(argv) == 5 else None
     # Needs only os: armed before any import. Not on Windows, where the parent
     # watcher alone ties the child (the module's docstring says why).
     if sys.platform != "win32":
@@ -97,9 +100,10 @@ def main(argv: Sequence[str]) -> int:
         # watcher importing it while the main thread imports the layout could race.
         from kiro_crew.embeddings_child import _PARENT_POLL_SECS, _parent_gone
 
+        gone = functools.partial(_parent_gone, started=started)
         threading.Thread(
             target=_exit_when_parent_gone,
-            args=(parent, _parent_gone, _PARENT_POLL_SECS),
+            args=(parent, gone, _PARENT_POLL_SECS),
             name="kc-graph-build-parent",
             daemon=True,
         ).start()

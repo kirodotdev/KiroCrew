@@ -836,9 +836,13 @@ class TestSinceLastWake:
         assert judge.since_last_wake_s(0.0) is None
         assert judge.since_last_wake_s(None) is None
 
-    @pytest.mark.parametrize("bad", [True, False, "60", float("nan"), float("inf"), -5.0])
+    @pytest.mark.parametrize("bad", [True, False, "60", float("nan"), float("inf"), -5.0, 10**400])
     def test_an_unusable_stamp_has_no_elapsed_time(self, bad):
         assert judge.since_last_wake_s(bad) is None
+
+    def test_a_stamp_or_age_past_float_range_reads_as_unknown_age(self):
+        assert judge._age_from_ts(10**400, 10.0) == 0.0
+        assert judge._age_seconds_of(10**400, 4.0, 10.0) == 6.0
 
     def test_a_clock_that_went_backwards_reads_as_now(self):
         assert judge.since_last_wake_s(500.0, now_ts=100.0) == 0.0

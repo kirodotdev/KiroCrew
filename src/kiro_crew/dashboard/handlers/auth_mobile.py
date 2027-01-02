@@ -30,9 +30,14 @@ import logging
 from aiohttp import web
 
 from kiro_crew.dashboard.app_token_refusal import app_token_refusal
-from kiro_crew.dashboard.handlers._shared import _caller_bounds, _is_restricted_session
+from kiro_crew.dashboard.handlers._shared import (
+    _caller_bounds,
+    _is_restricted_session,
+    read_bounded_json,
+)
 from kiro_crew.dashboard.handlers.mobile_connect import mint_denied_reason
 from kiro_crew.dashboard.handlers.tailnet_mobile import MOBILE_QR_BOX_SIZE
+from kiro_crew.dashboard.mobile_link_status import link_redeemed
 from kiro_crew.dashboard.origin import check_origin
 from kiro_crew.dashboard.token_auth import (
     LINK_WINDOW_SECS,
@@ -154,3 +159,55 @@ async def api_auth_mobile_link(request: web.Request) -> web.Response:
         logger.debug("mobile_auth: sign-in link QR encode failed", exc_info=True)
     await _audit_async(user_id, "issued")
     return web.json_response(body, headers={"Cache-Control": "no-store"})
+
+
+#: Cap on the status request body: one link token and its JSON wrapper. A link
+#: carrying every claim a mint here adds is well under a kilobyte.
+_STATUS_BODY_MAX_BYTES = 8 * 1024
+
+
+async def api_auth_mobile_link_status(request: web.Request) -> web.Response:
+    """POST /api/auth/mobile-link/status -- has this sign-in link been opened yet?
+
+    Body ``{"token": "<the link's token>"}``; answers ``{"redeemed": bool}`` so
+    the dashboard that showed a sign-in code can take it off screen once it has
+    been used. The token rides the body, never the URL, because it is a
+    credential until its click window closes.
+
+    Mints nothing and reveals one bit, and only to the credential family that
+    lent the link: ``link_redeemed`` answers when the link's nearest ancestor is
+    the family of the caller's own credential, the token the middleware
+    VALIDATED (``request["auth_token"]``, the same rule as ``_caller_bounds``).
+    A link token that is malformed, foreign or someone else's, and a caller with
+    no session token of its own, all get the same 404, so the route is not an
+    oracle for links the caller's family did not lend. The handler writes no
+    audit row of its own: the dashboard polls it every few seconds while a code
+    is on screen, and the mint it follows already wrote one.
+    """
+    if not check_origin(request, require=False):
+        return web.json_response({"error": "bad_origin", "code": "bad_origin"}, status=403)
+    if not request.get("user", ""):
+        return web.json_response(
+            {"error": "unauthenticated", "code": "unauthenticated"}, status=401
+        )
+    if request.get("app", ""):
+        return app_token_refusal(
+            "read a mobile sign-in link's status",
+            "A person signed in to the dashboard reads it from the dashboard.",
+        )
+    body, error = await read_bounded_json(request, max_bytes=_STATUS_BODY_MAX_BYTES)
+    if error is not None:
+        return error
+    link_token = (body or {}).get("token")
+    session_token = request.get("auth_token", "")
+    redeemed = (
+        link_redeemed(link_token, session_token)
+        if isinstance(link_token, str) and isinstance(session_token, str)
+        else None
+    )
+    no_store = {"Cache-Control": "no-store"}
+    if redeemed is None:
+        return web.json_response(
+            {"error": "not_found", "code": "not_found"}, status=404, headers=no_store
+        )
+    return web.json_response({"redeemed": redeemed}, headers=no_store)

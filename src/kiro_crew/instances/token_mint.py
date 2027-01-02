@@ -24,7 +24,8 @@ import logging
 import os
 import re
 import shutil
-from typing import NamedTuple
+import subprocess
+from typing import Any, NamedTuple
 
 from kiro_crew import platform_compat
 from kiro_crew.cloud import ssm as cloud_ssm
@@ -39,7 +40,7 @@ from kiro_crew.instances.constants import (
 from kiro_crew.instances.ssh_tunnel_manager_child_text import _strip_benign_ssh_noise
 from kiro_crew.platform_compat import kill_and_reap
 from kiro_crew.program_resolution import path_via, resolution_record
-from kiro_crew.security import redact
+from kiro_crew.security import StreamRedactor, redact
 from kiro_crew.ssh_auth_refusal import is_ssh_auth_refusal
 
 logger = logging.getLogger(__name__)
@@ -124,6 +125,19 @@ _OUTPUT_SCAN_CHARS = _OUTPUT_TAIL_CHARS * 8
 _CLIPPED_RUN_MIN = 16
 _CLIPPED_RUN_RE = re.compile(r"^[A-Za-z0-9_\-.=+/%%:?&]{%d,}" % _CLIPPED_RUN_MIN)
 _CLIPPED_MARKER = "<clipped>"
+
+# How much of each pipe of a one-shot ssh run is kept: this many bytes from the
+# start and this many from the end. The far side's output is unbounded, and the
+# middle is read and dropped, so a remote that prints 100 MB costs this much
+# memory, not 100 MB. ``kirocrew token`` prints its URL last, inside the end.
+_KEPT_PIPE_BYTES = 256 * 1024
+# The line :meth:`_HeadAndTail.joined` puts where the middle was dropped.
+_MIDDLE_DROPPED = "<output middle dropped>"
+_LINE_ENDS = b"\r\n"
+# What ends a word: a cut drops only the word it splits, so a label such as
+# ``Bearer`` stays beside its value, as the stdout scan window keeps it.
+_WORD_ENDS = b" \t\r\n\x0b\x0c"
+_PIPE_CHUNK_BYTES = 64 * 1024
 
 # How long to wait for the remote `kirocrew token` to return before giving up.
 # Canonical default lives in instances.constants (user-tunable via
@@ -319,6 +333,27 @@ def build_candidate_command(
     )
 
 
+def run_marker_words(port: int) -> tuple[str, tuple[str, ...]]:
+    """The run-marker paths for *port* as double-quoted remote shell words.
+
+    ``(pointer, markers)``: the ``gateway-<port>.home`` pointer (a home line, then a
+    launcher line) and the ``gateway-<port>.bin`` markers (one launcher line each) in
+    the order :func:`_run_marker_clause` probes them. ``${KIROCREW_HOME:+...}`` expands
+    to the value only when KIROCREW_HOME is set and non-empty (else an empty word, which
+    a reader skips), so an unset override never degrades to a bare ``/run/...`` path.
+    The home segments come from the shared config.paths constants, so reader and writer
+    never drift apart on a home move.
+    """
+    fname = f"run/gateway-{int(port)}.bin"
+    pointer = f'"$HOME/{CONFIG_DIR_NAME}/run/gateway-{int(port)}.home"'
+    markers = (
+        f'"${{KIROCREW_HOME:+$KIROCREW_HOME/{fname}}}"',
+        f'"$HOME/{CONFIG_DIR_NAME}/{fname}"',
+        f'"$HOME/{LEGACY_CONFIG_DIR_NAME}/{fname}"',
+    )
+    return pointer, markers
+
+
 def _run_marker_clause(subcommand: str, port: int) -> str:
     """Shell prelude that execs the gateway's recorded launcher for *port*.
 
@@ -364,19 +399,8 @@ def _run_marker_clause(subcommand: str, port: int) -> str:
     nothing regresses.
     """
     fname = f"run/gateway-{int(port)}.bin"
-    # ``${KIROCREW_HOME:+...}`` expands to the value only when KIROCREW_HOME is
-    # set and non-empty (else an empty word, skipped below) — so an unset
-    # override never degrades to a bare ``/run/...`` absolute path. The default
-    # and legacy home segments come from the shared config.paths constants (not
-    # re-hardcoded here) so reader and writer never drift apart on a home move.
-    homes = " ".join(
-        [
-            f'"${{KIROCREW_HOME:+$KIROCREW_HOME/{fname}}}"',
-            f'"$HOME/{CONFIG_DIR_NAME}/{fname}"',
-            f'"$HOME/{LEGACY_CONFIG_DIR_NAME}/{fname}"',
-        ]
-    )
-    pointer = f'"$HOME/{CONFIG_DIR_NAME}/run/gateway-{int(port)}.home"'
+    pointer, markers = run_marker_words(port)
+    homes = " ".join(markers)
     # The pointed home is not the default one, so a bare ``restart`` would miss this
     # gateway. Every ``restart`` form gets the port, its idle-gated one included.
     if subcommand == "restart" or subcommand.startswith("restart "):
@@ -509,6 +533,9 @@ def _build_ssh_argv(
     has open still works.
     ``ssh_host`` is validated by the caller (registry / tunnel manager) before
     reaching here.
+    The remote command goes last as ``sh -c '<command>'`` (:func:`_under_sh`):
+    sshd runs it through the remote user's login shell, and every command built
+    here is POSIX ``sh``, which a fish login shell refuses.
     """
     return [
         "ssh",
@@ -525,8 +552,19 @@ def _build_ssh_argv(
         "-o",
         "ControlMaster=no",  # wokeignore:rule=master
         ssh_host,
-        remote_command,
+        _under_sh(remote_command),
     ]
+
+
+def _under_sh(command: str) -> str:
+    """``sh -c <command>``, quoted so a POSIX shell and fish read the same word.
+
+    The text goes in single quotes. Its ``'`` and ``\\`` go in double quotes
+    instead, because fish reads ``\\'`` and ``\\\\`` as escapes even inside
+    single quotes, where ``sh`` reads every character literally.
+    """
+    quoted = command.replace("'", "'\"'\"'").replace("\\", "'\"\\\\\"'")
+    return f"sh -c '{quoted}'"
 
 
 #: The :func:`resolve_ssh_bin` answers this process has logged.
@@ -620,8 +658,23 @@ _LEADER_SCRIPT_STDIN = "exec 3<&0; " + _LEADER_SCRIPT.replace(
     '"$@" & c=$!; ', '"$@" <&3 3<&- & c=$!; '
 )
 
+# The leader for an ssh that may start a shared connection (``ControlMaster=auto`` with  # wokeignore:rule=master
+# ``ControlPersist``): the connection's background process keeps the ``ProxyCommand`` this
+# ssh started, which stays in the leader's group, and ends it itself when it exits. So the
+# group is signalled after ssh exits only when ssh exited 255, when no connection was made
+# and nothing owns the proxy.
+_FINAL_TERM = "trap '' TERM; kill -TERM 0 2>/dev/null; "
+_SHARED_FINAL_TERM = "trap '' TERM; [ \"$rc\" = 255 ] && kill -TERM 0 2>/dev/null; "
 
-def under_group_leader(argv: list[str], *, keep_stdin: bool = False) -> list[str]:
+
+def _leader_script(keep_stdin: bool, shared: bool) -> str:
+    script = _LEADER_SCRIPT_STDIN if keep_stdin else _LEADER_SCRIPT
+    return script.replace(_FINAL_TERM, _SHARED_FINAL_TERM) if shared else script
+
+
+def under_group_leader(
+    argv: list[str], *, keep_stdin: bool = False, shared: bool = False
+) -> list[str]:
     """*argv* (an ssh command line) run under a POSIX shell that ends what ssh leaves.
 
     ssh runs a host's ``ProxyCommand`` in ssh's own process group, and on exit
@@ -641,14 +694,16 @@ def under_group_leader(argv: list[str], *, keep_stdin: bool = False) -> list[str
     nowhere): spawning it raises the ``OSError`` callers read as "no ssh
     client", where under the leader it would be the shell's exit 127, which a
     remote command that is not found also exits with.
+
+    With *shared* (an ssh that may start a shared connection) the leader signals the group
+    after ssh exits only on an exit of 255 (:func:`_leader_script`).
     """
     if not platform_compat.IS_POSIX:
         return list(argv)
     head = argv[0] if argv else ""
     if not (os.path.isabs(head) and os.path.isfile(head) and os.access(head, os.X_OK)):
         return list(argv)
-    script = _LEADER_SCRIPT_STDIN if keep_stdin else _LEADER_SCRIPT
-    return [_LEADER_SHELL, "-c", script, _LEADER_NAME, *argv]
+    return [_LEADER_SHELL, "-c", _leader_script(keep_stdin, shared), _LEADER_NAME, *argv]
 
 
 async def spawn_one_shot_ssh(
@@ -676,6 +731,126 @@ async def spawn_one_shot_ssh(
     )
 
 
+class _HeadAndTail:
+    """One pipe's first and last ``_KEPT_PIPE_BYTES``; the middle is dropped."""
+
+    def __init__(self) -> None:
+        self.head = bytearray()
+        self.tail = bytearray()
+        self.dropped = False
+        # Whether each cut fell inside a word: the byte after the head, and the
+        # last byte dropped before the tail, are not whitespace.
+        self.head_split: bool | None = None
+        self.tail_split = False
+
+    def keep(self, chunk: bytes) -> None:
+        room = _KEPT_PIPE_BYTES - len(self.head)
+        if room > 0:
+            self.head += chunk[:room]
+            chunk = chunk[room:]
+        if chunk and self.head_split is None:
+            self.head_split = chunk[0] not in _WORD_ENDS
+        self.tail += chunk
+        over = len(self.tail) - _KEPT_PIPE_BYTES
+        if over > 0:
+            self.tail_split = self.tail[over - 1] not in _WORD_ENDS
+            del self.tail[:over]
+            self.dropped = True
+
+    def whole_head(self) -> bytearray:
+        """The head without the word its cut split."""
+        if self.head_split:
+            return self.head[: max(self.head.rfind(bytes([c])) for c in _WORD_ENDS) + 1]
+        return self.head
+
+    def stdout_tail(self) -> str:
+        """The text the stdout tail is shown from: never bytes before a gap."""
+        data = self.tail if self.dropped else self.head + self.tail
+        return data.decode("utf-8", "replace")
+
+    def token(self) -> str:
+        """The ``kirocrew token`` value: a left cut leaves only whole values."""
+        token = parse_token_from_stdout(self.stdout_tail())
+        if self.dropped and not token:
+            # The head's right cut can truncate a token value; the tail ends at EOF.
+            return parse_token_from_stdout(self.whole_head().decode("utf-8", "replace"))
+        return token
+
+    def joined(self) -> bytes:
+        """Head and tail, split words dropped, for substring checks; never shown."""
+        if not self.dropped:
+            return bytes(self.head + self.tail)
+        head, tail = self.whole_head(), self.tail
+        if self.tail_split:
+            starts = [i for i in (tail.find(bytes([c])) for c in _WORD_ENDS) if i >= 0]
+            tail = tail[min(starts) + 1 :] if starts else bytearray()
+        # The marker goes on a line of its own, so no line-based reader (the
+        # token parser, the benign-noise filter) reads it as part of another.
+        sep = b"\n" if head and head[-1] not in _LINE_ENDS else b""
+        return bytes(head) + sep + _MIDDLE_DROPPED.encode() + b"\n" + bytes(tail)
+
+
+async def communicate_capped(proc: asyncio.subprocess.Process) -> tuple[_HeadAndTail, _HeadAndTail]:
+    """``proc.communicate()`` for a one-shot ssh run, keeping a bounded part of each pipe.
+
+    Both pipes are drained at once, as ``communicate`` drains them, so a child
+    that fills one while the other is read cannot deadlock. Each keeps its first
+    and last ``_KEPT_PIPE_BYTES`` (:class:`_HeadAndTail`). A cancel (the caller's
+    ``wait_for`` timing out) stops the reads, so the caller's reap is the only
+    reader left on the pipes.
+    """
+    streams = (getattr(proc, "stdout", None), getattr(proc, "stderr", None))
+    kept = (_HeadAndTail(), _HeadAndTail())
+    if not any(isinstance(s, asyncio.StreamReader) for s in streams):
+        # No pipe reader to bound (a stand-in process): its own communicate.
+        for pipe, data in zip(kept, await proc.communicate()):
+            if data:
+                pipe.keep(data)
+        return kept
+
+    async def drain(stream: Any, pipe: _HeadAndTail) -> None:
+        if not isinstance(stream, asyncio.StreamReader):
+            return
+        while chunk := await stream.read(_PIPE_CHUNK_BYTES):
+            pipe.keep(chunk)
+
+    tasks = [asyncio.ensure_future(drain(s, k)) for s, k in zip(streams, kept)]
+    try:
+        await asyncio.gather(*tasks)
+    except BaseException:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
+    await proc.wait()
+    return kept
+
+
+def popen_one_shot_ssh(
+    argv: list[str],
+    env: dict[str, str],
+    *,
+    keep_stdin: bool = False,
+    stderr: Any = None,
+    shared: bool = False,
+) -> "subprocess.Popen[bytes]":
+    """:func:`spawn_one_shot_ssh` for a blocking caller: the same argv, env and leader.
+
+    For the attach lane's pod transport (``cloud/ssh_pod_transport.py``), whose calls
+    are synchronous. stdout is a pipe; stdin is one when *keep_stdin* is set, else the
+    null device; *stderr* is a pipe unless the caller passes a file. *shared* is
+    :func:`under_group_leader`'s. Raises ``OSError`` when no ssh client can be started.
+    """
+    return subprocess.Popen(
+        under_group_leader(argv, keep_stdin=keep_stdin, shared=shared),
+        stdin=subprocess.PIPE if keep_stdin else subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE if stderr is None else stderr,
+        env=env,
+        start_new_session=platform_compat.IS_POSIX,
+    )
+
+
 # stderr phrases meaning the ``ProxyCommand`` could not find a program it runs:
 # SSM-based proxies' own "plugin missing" wording, a POSIX shell's
 # "not found" for a ProxyCommand whose first word is not on the PATH ssh gave it
@@ -688,6 +863,14 @@ PROXY_TOOL_MISSING_SIGNALS: tuple[str, ...] = (
     "command not found",
     ": not found",
     "posix_spawnp: no such file or directory",
+)
+#: A shell's line for a ProxyCommand program given by a path that does not exist: bash's
+#: ``bash: line 1: /opt/x: No such file or directory`` and zsh's
+#: ``zsh:1: no such file or directory: /opt/x``. Only a shell's line: ssh's own warnings
+#: (an identity file not found) name the same error too.
+PROXY_TOOL_ABSENT = re.compile(
+    r"^(?:/[\w./-]*/)?(?:ba|z|k|da)?sh(?::\d+)?: (?:.*: )?no such file or directory",
+    re.IGNORECASE | re.MULTILINE,
 )
 
 # The PATH is named in the message so the reader can see what was searched; a
@@ -910,6 +1093,29 @@ def with_proxy_output(cause: str, refused_plugin: str, output: str) -> str:
     return f"{cause}: {output}"
 
 
+async def _redacted_stderr(
+    pipe: _HeadAndTail, *, keep_end: bool, limit: int = _OUTPUT_SCAN_CHARS
+) -> str:
+    """ssh's stderr, without its benign advisory lines, redacted and then cut to
+    its last (*keep_end*) or first *limit* characters.
+
+    Redacting before the cut keeps a secret's label and context in view. A
+    stderr whose middle was dropped shows only the safe prefix of its head plus
+    a note. The missing bytes could identify a secret on either side of the
+    gap, so neither the pending suffix nor the tail is shown. The text is at most ``_KEPT_PIPE_BYTES``
+    per side, and the scan runs off the event loop: the redactors cost ~1s per MB
+    and ``re`` holds the GIL.
+    """
+    data = pipe.whole_head() if pipe.dropped else pipe.head + pipe.tail
+    text = _strip_benign_ssh_noise(data.decode("utf-8", "replace"))
+    redact_text = StreamRedactor().feed if pipe.dropped else redact
+    safe = await asyncio.to_thread(redact_text, text) if text else ""
+    kept = safe[-limit:] if keep_end else safe[:limit]
+    if pipe.dropped:
+        return (kept + "\n<rest of stderr omitted>").lstrip("\n")
+    return kept
+
+
 def _redacted_output_tail(stdout: str, limit: int = _OUTPUT_TAIL_CHARS) -> str:
     """Return a token-stripped, credential-redacted tail of *stdout*.
 
@@ -1016,7 +1222,7 @@ async def mint_remote_token(
         raise TokenMintError(f"failed to spawn ssh for {ssh_host}: {e}") from e
 
     try:
-        stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout_secs)
+        stdout_b, stderr_b = await asyncio.wait_for(communicate_capped(proc), timeout=timeout_secs)
     except asyncio.TimeoutError as e:
         await kill_and_reap(proc)
         raise TokenMintError(
@@ -1031,15 +1237,12 @@ async def mint_remote_token(
         await kill_and_reap(proc)
         raise
 
-    stdout = stdout_b.decode("utf-8", "replace")
-    stderr = stderr_b.decode("utf-8", "replace").strip()
     # stderr is proxy-controlled (WSSH banner etc.); redact credentials/exfil URLs
     # before surfacing it in an exception that may reach logs/status. The token
     # only ever appears on stdout, never stderr. ssh's benign advisory lines
     # (known-hosts, post-quantum KEX) go first, as on the tunnel's exit path, so
     # they cannot stand in for the real reason.
-    shown_stderr = _strip_benign_ssh_noise(stderr)
-    safe_stderr = redact(shown_stderr) if shown_stderr else ""
+    safe_stderr = await _redacted_stderr(stderr_b, keep_end=True)
 
     if proc.returncode != 0:
         # stderr may carry the "binary not found" diagnostic — safe to log; it
@@ -1050,19 +1253,22 @@ async def mint_remote_token(
         # branch, so the "only ever built on a failure path" invariant that
         # _redacted_output_tail documents is enforced by control flow rather than
         # merely asserted — the success path never touches stdout holding a token.
-        detail = _with_stdout_tail(safe_stderr or "<no stderr>", _redacted_output_tail(stdout))
+        detail = _with_stdout_tail(
+            safe_stderr or "<no stderr>", _redacted_output_tail(stdout_b.stdout_tail())
+        )
         # 255 is ssh's OWN failure status. A remote command that is not found
         # exits 127 with the same "command not found" wording from the REMOTE
         # shell, which is not a ProxyCommand problem and must not be named one.
         # The same gate keeps a remote shell's "Permission denied" (126, a
         # launcher it cannot execute) from reading as a refused sign-in.
+        stderr = stderr_b.joined().decode("utf-8", "replace")
         low = stderr.lower()
         # ssh's own refusal names the methods it tried, "Permission denied
         # (publickey)", and an expired certificate ends in the same line. A bare
         # "Permission denied", or one followed by "(os error 13)", is a ProxyCommand
         # that could not run, and a stray "publickey" or "certificate has expired"
         # can come from a verbose log or a proxy's TLS, none of which a new key fixes.
-        if proc.returncode == 255 and is_ssh_auth_refusal(shown_stderr.lower()):
+        if proc.returncode == 255 and is_ssh_auth_refusal(_strip_benign_ssh_noise(stderr).lower()):
             raise SshAuthRefusedError(
                 f"remote token mint on {ssh_host} exited {proc.returncode}: {detail}"
             )
@@ -1079,10 +1285,10 @@ async def mint_remote_token(
             detail = with_proxy_output(cause, refused, detail)
         raise TokenMintError(f"remote token mint on {ssh_host} exited {proc.returncode}: {detail}")
 
-    token = parse_token_from_stdout(stdout)
+    token = stdout_b.token()
     if not token:
         detail = _with_stdout_tail(
-            f"stderr: {safe_stderr or '<none>'}", _redacted_output_tail(stdout)
+            f"stderr: {safe_stderr or '<none>'}", _redacted_output_tail(stdout_b.stdout_tail())
         )
         raise TokenMintError(f"could not parse a token from {ssh_host} output ({detail})")
     return token
@@ -1139,16 +1345,15 @@ async def run_remote_kirocrew(
     except OSError as e:
         return -1, f"failed to spawn ssh: {e}"
     try:
-        out_b, err_b = await asyncio.wait_for(proc.communicate(), timeout=timeout_secs)
+        out_b, err_b = await asyncio.wait_for(communicate_capped(proc), timeout=timeout_secs)
     except asyncio.TimeoutError:
         await kill_and_reap(proc)
         return -1, f"timed out after {timeout_secs}s"
-    err = _strip_benign_ssh_noise(err_b.decode("utf-8", "replace"))
     # Proxy-controlled stderr (e.g. a WSSH banner) can carry credential-looking
-    # text or exfil URLs; redact before returning since callers surface this tail.
-    safe_err = redact(err) if err else ""
+    # text or exfil URLs; redact before returning since callers surface this head.
+    safe_err = await _redacted_stderr(err_b, keep_end=False, limit=300)
     rc = proc.returncode if proc.returncode is not None else -1
     if stdout_tail and rc != 0:
-        safe_out = _redacted_output_tail(out_b.decode("utf-8", "replace"))
-        return rc, _with_stdout_tail(safe_err[:300], safe_out)
-    return rc, safe_err[:300]
+        safe_out = _redacted_output_tail(out_b.stdout_tail())
+        return rc, _with_stdout_tail(safe_err, safe_out)
+    return rc, safe_err

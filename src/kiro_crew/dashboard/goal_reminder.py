@@ -10,9 +10,9 @@ have two schedules and none touches another's:
 * on -> that cadence's old schedule (if any) is removed and a fresh one created
   at the shared time of day: daily ``M H * * *``, weekly ``M H * * <weekday>``,
   monthly ``M H <day> * *``, in the user's timezone; the heartbeat runs on its
-  interval instead (``*/30 * * * *``, ``0 * * * *``, ``0 */2 * * *``,
-  ``0 */4 * * *``, :func:`cron_expr_for`), its hours narrowed to its active
-  hours when it has them (``0 8-19 * * *`` for 08:00 to 20:00);
+  interval instead (``*/10 * * * *``, ``*/30 * * * *``, ``0 * * * *``,
+  ``0 */2 * * *``, ``0 */4 * * *``, :func:`cron_expr_for`), its hours narrowed
+  to its active hours when it has them (``0 8-19 * * *`` for 08:00 to 20:00);
 * off -> that cadence's schedule is removed.
 
 When a schedule fires, the gateway's cron callback hands the job here
@@ -45,7 +45,8 @@ refuses it only on a user-facing or channel turn). The turn's text is shown in
 the chat like any reply, so the prompt asks for ``nothing_to_do`` with no text
 before it whenever nothing can move forward. Long work goes to a worker
 session when the crewmate's member backend mounts the ``session_*`` tools
-(:func:`member_has_session_tools`); otherwise it is done in small steps across
+(:func:`member_has_session_tools`) and the wake hands off to its own worker
+(:func:`member_worker_handoff`); otherwise it is done in small steps across
 wakes. Either way the next wake is the patrol. A heartbeat that fires while the gateway is stopping
 starts no turn (:func:`gateway_stopping`), and so does one that fires while a
 monitor loop drives the thread (:func:`_monitor_loop_drives`). While a
@@ -64,6 +65,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Collection, Mapping
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -119,6 +121,7 @@ def is_reminder_job(job: Any) -> bool:
 #: The heartbeat's minute field and hour step per interval (minutes), on the
 #: clock's own marks: a 30-minute heartbeat runs at :00 and :30.
 _HEARTBEAT_FIELDS = {
+    10: ("*/10", ""),
     30: ("*/30", ""),
     60: ("0", ""),
     120: ("0", "/2"),
@@ -162,6 +165,20 @@ async def reminder_jobs(crons: Any, slug: str, cadence: str | None = None) -> li
     return [j for j in await crons.list_jobs_async(include_disabled=True) if j.managed_by in keys]
 
 
+async def live_cadences(crons: Any, slug: str) -> set[str]:
+    """The check-ins of *slug* that have a job. An unreadable store reads as none."""
+    return {c for c in (cadence_of(j) for j in await reminder_jobs(crons, slug)) if c}
+
+
+async def running_cadences(crons: Any, slug: str) -> set[str]:
+    """The check-ins of *slug* whose job is enabled, so it fires.
+
+    A job paused outside the Schedules tab (``kirocrew cron pause``) is still
+    listed by :func:`live_cadences`, but the scheduler skips it.
+    """
+    return {c for j in await reminder_jobs(crons, slug) if j.enabled and (c := cadence_of(j))}
+
+
 _NAMES = {
     member_goals.CADENCE_DAILY: "Daily goal reminder",
     member_goals.CADENCE_WEEKLY: "Weekly report",
@@ -170,16 +187,29 @@ _NAMES = {
 }
 
 
-async def sync_schedule(crons: Any, slug: str, label: str, schedules: dict[str, Any]) -> None:
+async def sync_schedule(
+    crons: Any,
+    slug: str,
+    label: str,
+    schedules: dict[str, Any],
+    resume: Collection[str] = (),
+    hold: Mapping[str, str] | None = None,
+) -> None:
     """Make the store hold exactly the schedules *schedules* asks for, one per switch.
 
-    A cadence whose job already matches (one job, enabled, same cron expression,
+    A cadence whose job already matches (one job, same cron expression,
     timezone and name) is left as it is, run history included: saving one
     switch must not wipe the history of the others. A cadence that changed has
     its old schedule removed first, then a fresh one added with a new id when
     its switch is on: the cron store's installer contract replaces a managed
     job that way (no replace-in-place), so a run in flight only removes a dead
-    one.
+    one. A cadence whose jobs are all paused stays paused, its fresh job paused
+    too, unless it is in *resume*: the save turned that switch on, and a paused
+    job that otherwise matches is resumed in place (or added again when it was
+    removed since it was listed). *hold* maps a cadence to the id of a job to
+    pause again (a card's Undo of its resume): while that job is listed, the
+    cadence ends paused. A resume or hold that also changes the timing edits the
+    same job in the write that resumes or pauses it.
     """
     from kiro_crew.cron_service.schedule import LOCAL_TIMEZONE, default_timezone_name
 
@@ -197,10 +227,12 @@ async def sync_schedule(crons: Any, slug: str, label: str, schedules: dict[str, 
         wanted = bool(schedules.get(cadence))
         expr = cron_expr_for(cadence, schedules) if wanted else None
         name = f"{_NAMES[cadence]}: {label}"[:200]
+        paused = (bool(jobs) and not any(j.enabled for j in jobs) and cadence not in resume) or (
+            (hold or {}).get(cadence) in {j.id for j in jobs}
+        )
         if (
             wanted
             and len(jobs) == 1
-            and jobs[0].enabled
             and jobs[0].schedule.kind == "cron"
             and jobs[0].schedule.cron_expr == expr
             and (
@@ -209,6 +241,22 @@ async def sync_schedule(crons: Any, slug: str, label: str, schedules: dict[str, 
             )
             and jobs[0].name == name
         ):
+            if jobs[0].enabled != paused or await crons.enable_job_async(
+                jobs[0].id, enabled=not paused
+            ):
+                continue
+            # The job was removed since it was listed: a fresh one is added below.
+        elif (
+            wanted
+            and len(jobs) == 1
+            and jobs[0].enabled == paused
+            and await crons.enable_job_async(
+                jobs[0].id,
+                enabled=not paused,
+                edits={"name": name, "cron_expr": expr, "timezone": tz},
+            )
+        ):
+            # A resume or hold that also changes the timing keeps the same job.
             continue
         for job in jobs:
             await crons.remove_job_async(job.id, actor=_ACTOR, source=_SOURCE)
@@ -232,6 +280,8 @@ async def sync_schedule(crons: Any, slug: str, label: str, schedules: dict[str, 
             # a check-in runs in the Bot's thread whatever these flags say.
             persistent_session=False,
             minimal_context=True,
+            # Created paused in the same write, as a user pause leaves it.
+            enabled=not paused,
         )
 
 
@@ -468,6 +518,66 @@ def _page_tools_on() -> bool:
         return False
 
 
+_RETRO_REVIEW = (
+    "Then review how you worked since your last reminder, from two sources: your "
+    "work ledger, and this thread's own history, which goes back past what you "
+    "remember. Read the history with search_chat_history, then get_chat_session with "
+    "the session_key it returns, not from memory; when the history cannot be read, "
+    "or reading it would need an approval nobody is there to give, review from the "
+    "ledger alone. Look for five mistakes: an item that sat stale, or with a report "
+    "you had not answered, before you acted, and for how long; a quiet turn that "
+    "showed text in this thread; a ruling you sent that replaced an earlier one by "
+    "mistake; an ask or a message to someone else that carried a wrong line, link "
+    "or name; and something you told the user that was wrong, checked against the "
+    "ledger, the pull request or the code. "
+)
+#: The lesson step of :func:`daily_retro` when the chat mounts ``learn_add``.
+RETRO_LEARN = (
+    "For each real mistake, save one lesson with learn_add: what to do and what to "
+    "avoid. When you find none, save nothing. "
+)
+#: The lesson step of :func:`daily_retro` when the chat has no ``learn_add``: the
+#: lesson goes in the reminder's one message, where the user can keep it.
+RETRO_LIST = (
+    "You have no tool here that saves a lesson, so put each real mistake's lesson "
+    "in your one message in this thread: what to do and what to avoid. "
+)
+_RETRO_TAIL = (
+    "Write no text while you review: a review that finds nothing the user "
+    "should know adds no text. A mistake that reached the user is one of the "
+    "things your one message in this thread covers: say what was wrong and what "
+    "is true."
+)
+
+
+def daily_retro(learn: bool) -> str:
+    """The daily review of how a ledger-keeping crewmate worked since its last reminder.
+
+    Its own chat history is a source beside the ledger: it reaches past the context
+    window, so it holds the rulings and promises the crewmate has forgotten.
+    *learn* says the chat mounts ``learn_add``
+    (``member_mate_tools.member_has_learn_tool``): the review then saves each lesson
+    with it (:data:`RETRO_LEARN`), and otherwise lists them in its message
+    (:data:`RETRO_LIST`).
+    """
+    return _RETRO_REVIEW + (RETRO_LEARN if learn else RETRO_LIST) + _RETRO_TAIL
+
+
+def open_item_count(slot_key: str) -> int | None:
+    """How many items on thread *slot_key*'s own work ledger are still open.
+
+    The number the daily review starts from (:func:`daily_retro`). A thread that
+    owns no ledger has none open, and the store skips an item file it cannot
+    read. ``None`` only when the store itself raises; the prompt then states no
+    count. Read through the board's own reader
+    (:func:`~kiro_crew.dashboard.handlers.work_ledger_board.open_item_count`), as
+    :func:`finished_tasks` reads the closed items. Blocking file IO.
+    """
+    from kiro_crew.dashboard.handlers import work_ledger_board
+
+    return work_ledger_board.open_item_count(slot_key)
+
+
 def reminder_prompt(
     rec: dict[str, Any],
     cadence: str = member_goals.CADENCE_DAILY,
@@ -475,6 +585,9 @@ def reminder_prompt(
     finished: list[dict[str, str]] | None = None,
     dashboard: str = "",
     page_tools: bool = True,
+    retro: bool = False,
+    open_items: int | None = None,
+    learn: bool = True,
 ) -> str:
     """The hidden turn's text for *cadence*, built from the current goal record.
 
@@ -484,6 +597,12 @@ def reminder_prompt(
     (``members.crew_panel_enabled``): only then does the daily prompt send its
     status to the Dashboard page (:data:`DAILY_PAGE_REVIEW`); without the page tools
     the readings lead its chat message, as there is no page to put them on.
+    *retro* says the crewmate's chat mounts the work ledger
+    (``member_mate_tools.member_has_ledger_tools``): only then does the daily prompt
+    carry :func:`daily_retro`, the review of how the crewmate worked, before it goes
+    on with its next task. *open_items* is :func:`open_item_count`, stated beside
+    the review when it is a number. *learn* is ``member_has_learn_tool``: whether
+    the review saves its lessons with ``learn_add`` or lists them.
     """
     block = member_goals.progress_block(rec)
     done = _finished_lines(finished or [])
@@ -493,6 +612,17 @@ def reminder_prompt(
             "Take a fresh reading of each key result and record it with "
             "key_result_progress (on the kirocrew-mate server); a reading can be a "
             "number or a short note. "
+            + (
+                (
+                    f"Open items on your work ledger right now: {open_items}. "
+                    if open_items is not None
+                    else ""
+                )
+                + daily_retro(learn)
+                + " "
+                if retro
+                else ""
+            )
             + (
                 "Where things stand toward each goal belongs on your Dashboard page, "
                 "not in a chat message. "
@@ -556,7 +686,17 @@ _HEARTBEAT_WORKERS_V2 = (
 )
 #: The same hand-off for a crewmate whose chat mounts the work ledger
 #: (``member_mate_tools.member_has_ledger_tools``): every task it hands off is an item.
-_HEARTBEAT_WORKERS_LEDGER = (
+_HEARTBEAT_BOARD_READ = (
+    "First read your whole open work ledger (work_ledger_read with state=open and "
+    "compact=true, then each id in omitted_items by item_id). For every stale item "
+    "and every blocked, question or done report you have not answered (a row that "
+    "reads awaits_person: true waits on a person, so leave it), read its pull "
+    "request when it has one and the worker's last lines (when you can); for a "
+    "stale item also your own past turns about it (search_chat_history) when you "
+    "have that tool, skipped when it would need an approval nobody is there to "
+    "give. Then rule on it or close it in this wake. "
+)
+_HEARTBEAT_WORKERS_LEDGER = _HEARTBEAT_BOARD_READ + (
     "Long or heavy work belongs to your worker, not this thread: track it as an "
     "item in your work ledger, open the worker with session_create, bind it to "
     "the item, then give it a self-contained brief with session_send, so this "
@@ -565,10 +705,12 @@ _HEARTBEAT_WORKERS_LEDGER = (
     "back to this thread on its own as a [Worker report] turn, and that turn or "
     "a later wake picks the work up from there rather than starting it again. "
 )
-_HEARTBEAT_SMALL_STEPS = (
+_HEARTBEAT_ONE_PIECE = (
     "Long or heavy work goes in small steps, one piece per wake, so this thread "
-    "stays free between them; note in your work ledger where you stopped, so the "
-    "next wake picks it up from there. "
+    "stays free between them"
+)
+_HEARTBEAT_SMALL_STEPS = _HEARTBEAT_ONE_PIECE + (
+    "; note in your work ledger where you stopped, so the " "next wake picks it up from there. "
 )
 #: Both hand-offs: the cadence itself is the patrol, and a hidden turn is not
 #: one a person opened, so ``monitor_start`` refuses inside it.
@@ -590,6 +732,17 @@ _HEARTBEAT_MILESTONES_WAITING = (
 )
 
 
+#: The heartbeat's silent end, said before the wake's own work. With a work ledger
+#: the open items count too: a quiet goals block is no reason to skip a stale item.
+_HEARTBEAT_QUIET_END = (
+    "When nothing above can move forward, call nothing_to_do at once, with no text before it.\n\n"
+)
+_HEARTBEAT_QUIET_END_LEDGER = (
+    "When nothing above and no open item in your work ledger can move forward, call "
+    "nothing_to_do at once, with no text before it.\n\n"
+)
+
+
 #: After the out-of-date line in a heartbeat: those writes are this wake's work, so
 #: the nothing_to_do rule below it does not apply until they are done.
 HEARTBEAT_STALE_COUNTS = (
@@ -600,15 +753,36 @@ HEARTBEAT_STALE_COUNTS = (
 
 def stale_line_for(slug: str, member: str) -> str:
     """The out-of-date fields line for crewmate *member*'s check-in wake, or ``""``
-    (``dashboard_agentic.member_stale_line``, preview ``dashboard_stale_fields``).
+    (``dashboard_agentic.member_stale_line``; never in an LTS build).
     Blocking IO. TOTAL."""
     from kiro_crew import dashboard_agentic
 
     return dashboard_agentic.member_stale_line(slug, member)
 
 
-def _heartbeat_handoff(ledger: bool = False) -> str:
-    """The hand-off line for a thread with the ``session_*`` tools."""
+def needs_you_for(slot_key: str) -> str:
+    """The ``[needs you]`` list, with titles, for the ledger *slot_key*'s thread
+    conducts, or ``""`` (``ledger_attention.block_for_thread``). Blocking IO. TOTAL."""
+    from kiro_crew import ledger_attention
+
+    return ledger_attention.block_for_thread(slot_key, titles=True)
+
+
+def _heartbeat_handoff(
+    ledger: bool = False, worker_handoff: bool = True, board_read: bool = True
+) -> str:
+    """The hand-off line for a thread with the ``session_*`` tools.
+
+    A thread that gets no hand-off to its Bot's own worker (*worker_handoff* False,
+    :func:`member_worker_handoff`) keeps long work in small steps, one piece per
+    wake. It is asked for nothing its chat cannot do: the note in the work ledger
+    only when the chat can record there (*ledger*), and the board read only when
+    it can also read it (*board_read*).
+    """
+    if not worker_handoff:
+        if not ledger:
+            return _HEARTBEAT_ONE_PIECE + ". "
+        return (_HEARTBEAT_BOARD_READ if board_read else "") + _HEARTBEAT_SMALL_STEPS
     return _HEARTBEAT_WORKERS_LEDGER if ledger else _HEARTBEAT_WORKERS_V2
 
 
@@ -632,6 +806,10 @@ def heartbeat_prompt(
     milestones_waiting: bool = False,
     ledger: bool = False,
     stale: str = "",
+    upgrade: str = "",
+    needs_you: str = "",
+    worker_handoff: bool = True,
+    board_read: bool = True,
 ) -> str:
     """The hidden turn of one heartbeat wake, built from the current goal record.
 
@@ -639,13 +817,20 @@ def heartbeat_prompt(
     3.2-3.5): find what it can move forward, do it, record it where the user
     looks, and write in the chat only when the user would lose something by not
     knowing now. *has_session_tools* picks how long work is handed off
-    (:func:`member_has_session_tools`). *milestones_waiting* (a milestones card
+    (:func:`member_has_session_tools`), and *worker_handoff*
+    (:func:`member_worker_handoff`) keeps a thread with the tools on small steps
+    when it answers False; there *board_read*
+    (:func:`kiro_crew.member_mate_tools.member_can_read_ledger`) says whether the
+    chat can read the board it would be asked to read. *milestones_waiting* (a milestones card
     of the crewmate's still waits on the user, :func:`milestones_card_waiting`)
     drops new milestones from the next steps and says why. *ledger*
     (:func:`kiro_crew.member_mate_tools.member_has_ledger_tools`) tracks a
     hand-off as a work-ledger item. *stale* is :func:`stale_line_for`: when it names
     out-of-date Dashboard fields it goes above the nothing_to_do rule as work this
     wake can move, so a quiet heartbeat does not end with the page still out of date.
+    *upgrade* is ``page_upgrade.note_for``'s hint: a question for the owner, never a
+    page change. *needs_you* is :func:`needs_you_for`, the open work items that wait on this
+    conductor; it goes in the same place for the same reason.
     """
     every = member_goals.interval_label(heartbeat_interval(rec["schedules"]))
     new_milestones = "" if milestones_waiting else _HEARTBEAT_NEW_MILESTONES
@@ -655,8 +840,9 @@ def heartbeat_prompt(
         + _PREAMBLE
         + f"{member_goals.progress_block(rec)}\n\n"
         + (f"{stale} {HEARTBEAT_STALE_COUNTS}\n\n" if stale else "")
-        + "When nothing above can move forward, call nothing_to_do at once, with no "
-        "text before it.\n\n"
+        + (f"{upgrade}\n\n" if upgrade else "")
+        + (f"{needs_you}\n\n" if needs_you else "")
+        + (_HEARTBEAT_QUIET_END_LEDGER if ledger and has_session_tools else _HEARTBEAT_QUIET_END)
         + f"This is your heartbeat, a wake every {every}{active_hours_line(rec)} that lets you keep your "
         "work moving while the user is away. Look at your goals and milestones "
         "above and at the open items in your work ledger, then move forward "
@@ -668,7 +854,11 @@ def heartbeat_prompt(
         "cannot be undone or that reaches outside (a push, a merge, a release, a "
         "message to someone else) waits for the user, recorded on your Dashboard "
         "tab. "
-        + (_heartbeat_handoff(ledger) if has_session_tools else _HEARTBEAT_SMALL_STEPS)
+        + (
+            _heartbeat_handoff(ledger, worker_handoff, board_read)
+            if has_session_tools
+            else _HEARTBEAT_SMALL_STEPS
+        )
         + _HEARTBEAT_PATROL
         + "Record what you did where the user looks: a tracked item's progress "
         "in your work ledger, the fields your Dashboard tab asks you to fill with "
@@ -724,8 +914,56 @@ def member_has_session_tools(member: str) -> bool:
         return False
 
 
+def member_worker_handoff(member: str) -> bool:
+    """Whether a heartbeat hands *member*'s long work to its own worker.
+
+    Every backend hands off but one kind: a backend whose Bot chat mounts session
+    control on this host from outside ``ACP_BACKENDS_MEMBER_DISPATCH``, which is a
+    backend ``agent_sdk.backends.member_dispatch_backends`` holds and the set does
+    not. That one hands off only when the Bot's own worker can start there: the
+    answer ``session_create`` gives that worker before it allocates one, the worker
+    kit's refusal (``mate_worker.worker_kit_backend_refusal``) for the backend the
+    worker runs on by the config of now (``mate_worker.crewmate_worker_backend``).
+    It only chooses the heartbeat's hand-off for a thread that holds the session
+    tools, so an answer that cannot be read keeps the hand-off. Blocking IO.
+    """
+    try:
+        from kiro_crew.agent_sdk.backends import (
+            ACP_BACKENDS_MEMBER_DISPATCH,
+            member_dispatch_backends,
+        )
+        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.mate_worker import crewmate_worker_backend, worker_kit_backend_refusal
+
+        cfg = KiroCrewConfig.load()
+        backend = crewmate_worker_backend(cfg, member)
+        # shortcut: every other backend keeps the hand-off, a refused worker or not (a
+        # set member outside the worker kit, a thread whose mount record outlived a
+        # change of its Bot's backend); ask them when that wording changes for them.
+        if backend not in member_dispatch_backends() - ACP_BACKENDS_MEMBER_DISPATCH:
+            return True
+        return worker_kit_backend_refusal(backend, cfg, member) is None
+    except Exception:
+        logger.debug("worker hand-off check failed for %r", member, exc_info=True)
+        return True
+
+
+#: The run-log line of a check-in whose idle thread holds queued messages that
+#: will send on their own (a drain held for child work, memory preparation).
+QUEUE_WAITS_SKIP = "skipped: the Bot's queued messages wait to run"
+BUSY_SKIP = "skipped: the Bot is busy"
+
+
 def _idle_thread(state: Any, slot_key: str, member: str) -> tuple[Any, str]:
-    """``(slot, "")`` when *member*'s open thread is idle, else ``(None, reason)``."""
+    """``(slot, "")`` when *member*'s open thread is idle, else ``(None, reason)``.
+
+    A running turn (or a send's admission reservation) is busy. Queued messages
+    that will send on their own come first and get their own reason; a card
+    restored after a restart that nobody chose waits for a person, so it does not
+    count (``slot_queue_repository.holds_sendable_entry``).
+    """
+    from kiro_crew.dashboard.slot_queue_repository import holds_sendable_entry
+
     slot = state.get_slot(slot_key)
     if (
         slot is None
@@ -734,13 +972,16 @@ def _idle_thread(state: Any, slot_key: str, member: str) -> tuple[Any, str]:
         or getattr(slot, "executor", "") == "remote"
     ):
         return None, "skipped: the Bot's thread is not open"
-    if slot.running or getattr(slot, "_queue", None):
-        return None, "skipped: the Bot is busy"
+    if slot.running:
+        return None, BUSY_SKIP
+    if holds_sendable_entry(getattr(slot, "_queue", None)):
+        return None, QUEUE_WAITS_SKIP
     return slot, ""
 
 
 #: The run-log line of a check-in whose thread is not open and cannot be built.
 UNLOADABLE_SKIP = "skipped: the Bot's thread could not be loaded"
+LOAD_FAILED_SKIP = "skipped: loading the Bot's thread failed"
 
 
 async def _load_thread(state: Any, slot_key: str) -> str:
@@ -757,7 +998,8 @@ async def _load_thread(state: Any, slot_key: str) -> str:
     That reopening is for the crewmate's own DM key alone; any other key keeps
     the restore's close-stays-closed rule. Only a thread that cannot be built
     (no transcript, or a binding that resolves to no crewmate) answers
-    :data:`UNLOADABLE_SKIP`.
+    :data:`UNLOADABLE_SKIP`; a load that raised, which a later one may not,
+    answers :data:`LOAD_FAILED_SKIP`.
     """
     if not slot_key or state.get_slot(slot_key) is not None:
         return ""
@@ -773,7 +1015,7 @@ async def _load_thread(state: Any, slot_key: str) -> str:
         slot = await rehydrate_slot_from_history_async(state, slot_key, adopt_closed=is_member_dm)
     except Exception:
         logger.warning("goal check-in: loading the thread %s failed", slot_key, exc_info=True)
-        return UNLOADABLE_SKIP
+        return LOAD_FAILED_SKIP
     if slot is None:
         logger.warning("goal check-in: the thread %s could not be loaded", slot_key)
         return UNLOADABLE_SKIP
@@ -788,14 +1030,10 @@ async def _load_thread(state: Any, slot_key: str) -> str:
     return ""
 
 
-async def fire(state: Any, job: Any) -> str:
-    """Run one check-in for *job*'s crewmate; returns a one-line outcome for the run log."""
-    from kiro_crew.dashboard.mate_welcome import (
-        dispatch_hidden_turn,
-        hidden_turn_language,
-        with_language,
-    )
-
+async def _check_in_target(state: Any, job: Any) -> Any:
+    """``(cadence, slug, member, binding, goals)`` for a check-in that should run now,
+    else its one-line skip outcome: not a check-in, no Bot thread, its switch off or
+    no goal, or the Bot paused."""
     cadence = cadence_of(job)
     if cadence is None:
         return "skipped: not a goal check-in"
@@ -819,99 +1057,254 @@ async def fire(state: Any, job: Any) -> str:
         return "skipped: goal record unreadable"
     if not rec["schedules"].get(cadence) or not member_goals.has_goal(rec):
         return "skipped: switch off or no goal"
-    slot_key = binding.get("slot_key", "")
     from kiro_crew import bot_pause, crew_pause
 
     await crew_pause.ensure_loaded()
-    if crew_pause.root_paused(slot_key):
+    slot_key = binding.get("slot_key", "")
+    if crew_pause.root_paused(slot_key) and not crew_pause.resume_running(slot_key):
         # Recorded as the run's result; nothing is owed, so Resume runs nothing.
         return bot_pause.PAUSED_SKIP
+    return cadence, slug, member, binding, rec
+
+
+#: How long after it fired a check-in waits for a Resume of its Bot and the turn that Resume
+#: continued, within the 30 minutes a schedule's run may take, and how often it looks.
+RESUME_WAIT_SECS = 1500.0
+RESUME_POLL_SECS = 1.0
+_monotonic = time.monotonic
+
+
+async def _after_resume(state: Any, job: Any, target: Any, deadline: float, *, waits: bool) -> Any:
+    """*target* once no Resume of its Bot runs and the turn that Resume continued is over.
+
+    Resume continues the stopped turn only when no other turn started first. Each look reads
+    the target again, so a check-in switched off, a Bot deleted or paused again and a
+    gateway that stops end the wait with that skip. Past *deadline* the Bot is busy.
+    *waits* is True when a Resume ran as the check-in fired, though it may be over by now.
+    """
+    from kiro_crew import crew_pause
+
+    while not isinstance(target, str):
+        _cadence, _slug, member, binding, _rec = target
+        slot_key = binding.get("slot_key", "")
+        running = crew_pause.resume_running(slot_key)
+        waits = waits or running
+        if not waits:
+            break
+        if gateway_stopping():
+            return STOPPING_SKIP
+        if not running and _idle_thread(state, slot_key, member)[1] not in (
+            BUSY_SKIP,
+            QUEUE_WAITS_SKIP,
+        ):
+            break
+        if _monotonic() >= deadline:
+            return BUSY_SKIP
+        await asyncio.sleep(RESUME_POLL_SECS)
+        target = await _check_in_target(state, job)
+    return target
+
+
+async def refresh_without_wake(state: Any, job: Any) -> None:
+    """A Heartbeat's no-model step alone: the page's refresh scripts, when the model
+    wake itself cannot run (the host waits for a sign-in). TOTAL."""
+    try:
+        target = await _check_in_target(state, job)
+        if isinstance(target, str) or target[0] != member_goals.CADENCE_HEARTBEAT:
+            return
+        from kiro_crew.dashboard import page_refresh
+
+        await page_refresh.run_page_refresh(getattr(state, "crons", None), target[1], target[2])
+    except Exception:
+        logger.warning("heartbeat refresh for %s failed", getattr(job, "id", "?"), exc_info=True)
+
+
+async def fire(state: Any, job: Any, *, deadline: float | None = None, stops: Any = None) -> str:
+    """Run one check-in for *job*'s crewmate; returns a one-line outcome for the run log.
+
+    *deadline* is set only when a Resume that began during the reads makes it start over.
+    *stops* is the caller's async governance gate. After a wait for a Resume it is asked about
+    *job* again, before the last read of the switch, the Bot and the pause: when it answers
+    True the check-in starts nothing and the outcome is empty.
+    """
+    from kiro_crew.dashboard.mate_welcome import (
+        dispatch_hidden_turn,
+        hidden_turn_language,
+        with_language,
+    )
+
+    began = _monotonic()
+    target = await _check_in_target(state, job)
+    if isinstance(target, str):
+        return target
+    cadence, slug, member, binding, rec = target
+    from kiro_crew import bot_pause, crew_pause
+
+    waits = deadline is not None or crew_pause.resume_running(binding.get("slot_key", ""))
+    if cadence == member_goals.CADENCE_HEARTBEAT and deadline is None:
+        # The page's refresh scripts run first and need no model turn, so the page is
+        # current even when the Bot is busy or the wake below ends quietly.
+        from kiro_crew.dashboard import page_refresh
+
+        await page_refresh.run_page_refresh(getattr(state, "crons", None), slug, member)
+        # Summaries of the data already there, when it changed since the last one.
+        from kiro_crew.dashboard import page_summaries
+        from kiro_crew.dashboard.handlers.member_dashboard import _dashboard_slot
+
+        # The slot the page reads, as a record tick derives it, not the DM binding's key.
+        page_slot = await asyncio.to_thread(_dashboard_slot, member, slug)
+        page_summaries.schedule(state, slug, member, page_slot)
+    deadline = began + RESUME_WAIT_SECS if deadline is None else deadline
+    fired = target
+    target = await _after_resume(state, job, target, deadline, waits=waits)
+    if isinstance(target, str):
+        return target
+    # Each look of a wait reads a new target. A start over counts as a wait too.
+    waited = waits or target is not fired
+    cadence, slug, member, binding, rec = target
+    slot_key = binding.get("slot_key", "")
     skip = await _load_thread(state, slot_key)
     if skip:
         return skip
+    # A Resume that began during the load: the turn it stopped may still run.
+    if crew_pause.resume_running(slot_key):
+        return await fire(state, job, deadline=deadline, stops=stops)
     slot, skip = _idle_thread(state, slot_key, member)
     if skip:
         return skip
     finished: list[dict[str, str]] = []
+    upgrade, upgrade_version = "", 0
     dashboard = ""
     page_tools = True
+    retro = False
+    learn = True
+    open_items: int | None = None
     if cadence == member_goals.CADENCE_DAILY:
         from kiro_crew.member_mate_tools import member_has_mate_tools
 
         dashboard = await asyncio.to_thread(
             lambda: dashboard_line(slug, rec, has_mate_tools=member_has_mate_tools(member))
         )
-        # The out-of-date fields (preview `dashboard_stale_fields`), said in the
+        # The out-of-date fields (`dashboard_agentic.stale_line`), said in the
         # review it asks for rather than left to the turn block alone.
         stale = await asyncio.to_thread(stale_line_for, slug, member)
         dashboard = "\n\n".join(part for part in (dashboard, stale) if part)
         page_tools = await asyncio.to_thread(_page_tools_on)
-        # The binding read ran off the loop: a turn may have started meanwhile.
-        again, skip = _idle_thread(state, slot_key, member)
-        if skip:
-            return skip
-        if again is not slot:
-            return "skipped: the Bot's thread is not open"
+        from kiro_crew.member_mate_tools import member_has_ledger_tools
+
+        retro = await asyncio.to_thread(member_has_ledger_tools, member)
+        if retro:
+            from kiro_crew.member_mate_tools import member_has_learn_tool
+
+            open_items = await asyncio.to_thread(open_item_count, slot_key)
+            learn = await asyncio.to_thread(member_has_learn_tool, member)
     if cadence in member_goals.REPORT_KINDS:
         finished = await asyncio.to_thread(finished_tasks, slot_key, cadence)
-        # A turn (a cron notification, a user message) can start while the
-        # ledger read runs; the check-in then waits for its next time.
-        again, skip = _idle_thread(state, slot_key, member)
-        if skip:
-            return skip
-        if again is not slot:
-            return "skipped: the Bot's thread is not open"
     if cadence == member_goals.CADENCE_HEARTBEAT:
-        has_tools = await asyncio.to_thread(member_has_session_tools, member)
+        from kiro_crew.dashboard.mate_thread_wakes import dispatch_mounted
+
+        # The live session's own mount answer wins, as for the operating-mode
+        # block; the configured one decides only when the session reported none.
+        mounted = dispatch_mounted(state, slot)
+        has_tools = (
+            mounted
+            if mounted is not None
+            else await asyncio.to_thread(member_has_session_tools, member)
+        )
+        # Asked only for a thread that holds the tools: the mount stays, whatever
+        # the answer.
+        worker_handoff = not has_tools or await asyncio.to_thread(member_worker_handoff, member)
         from kiro_crew.member_mate_tools import member_has_ledger_tools
 
         ledger = await asyncio.to_thread(member_has_ledger_tools, member)
+        # Asked only where it chooses a text: a thread that holds the tools, gets no
+        # hand-off and records in the ledger.
+        board_read = True
+        if has_tools and not worker_handoff and ledger:
+            from kiro_crew.member_mate_tools import member_can_read_ledger
+
+            board_read = await asyncio.to_thread(member_can_read_ledger, member)
         stale = await asyncio.to_thread(stale_line_for, slug, member)
+        # Only with the page tools the hint's yes needs, and while no Slack thread or
+        # DM mirrors the reply: the question is the owner's, in this chat. Else it
+        # stays owed (nothing is noted) for a later Heartbeat.
+        from kiro_crew.dashboard.mate_thread_wakes import _mirrored
+        from kiro_crew.member_mate_tools import member_has_page_tools
+
+        if not _mirrored(state, slot) and await asyncio.to_thread(
+            lambda: _page_tools_on() and member_has_page_tools(member)
+        ):
+            from kiro_crew.dashboard import page_upgrade
+
+            upgrade, upgrade_version = await asyncio.to_thread(page_upgrade.note_for, slug)
+        needs_you = await asyncio.to_thread(needs_you_for, slot_key) if ledger else ""
         waiting = await milestones_card_waiting(state, slot_key)
-        # The cron timer stops firing once the gateway stops; this one check
-        # covers a stop that began during the reads above, as does the thread's.
-        if gateway_stopping():
-            return STOPPING_SKIP
-        again, skip = _idle_thread(state, slot_key, member)
-        if skip:
-            return skip
-        if again is not slot:
-            return "skipped: the Bot's thread is not open"
-        if _monitor_loop_drives(slot_key):
-            return LOOP_SKIP
         prompt = heartbeat_prompt(
             rec,
             has_session_tools=has_tools,
             milestones_waiting=waiting,
             ledger=ledger,
             stale=stale,
+            upgrade=upgrade,
+            needs_you=needs_you,
+            worker_handoff=worker_handoff,
+            board_read=board_read,
         )
     else:
         prompt = reminder_prompt(
-            rec, cadence, finished=finished, dashboard=dashboard, page_tools=page_tools
+            rec,
+            cadence,
+            finished=finished,
+            dashboard=dashboard,
+            page_tools=page_tools,
+            retro=retro,
+            open_items=open_items,
+            learn=learn,
         )
     # No tab opened this turn, so only the configured language is known; it
     # replaces the preamble's language sentence (mate_welcome.with_language).
     language = await asyncio.to_thread(
         hidden_turn_language, "", getattr(slot, "reply_language", "")
     )
+    # The gate may queue, so it goes before the last read.
+    if stops is not None and waited and await stops(job):
+        return ""
+    # The switch, the Bot and the pause may have changed during all of the above.
+    target = await _check_in_target(state, job)
+    if isinstance(target, str):
+        return target
+    # The one check for what began during the reads above, a turn or a stop of the gateway
+    # included: no await from here to the dispatch. A Resume is asked about before the
+    # skips: the turn it stopped may still run, and its Pause may still be on record.
+    _cadence, _slug, member, binding, _rec = target
+    slot_key = binding.get("slot_key", "")
     if gateway_stopping():
         return STOPPING_SKIP
+    if crew_pause.resume_running(slot_key):
+        return await fire(state, job, deadline=deadline, stops=stops)
     again, skip = _idle_thread(state, slot_key, member)
     if skip:
         return skip
     if again is not slot:
         return "skipped: the Bot's thread is not open"
     if crew_pause.holds_slot(slot):
-        return bot_pause.PAUSED_SKIP  # a Pause that landed during the reads above
-    dispatch_hidden_turn(
+        return bot_pause.PAUSED_SKIP
+    if cadence == member_goals.CADENCE_HEARTBEAT and _monitor_loop_drives(slot_key):
+        return LOOP_SKIP
+    started = dispatch_hidden_turn(
         state,
         slot,
         with_language(prompt, language, in_thread=True),
         human_seen=False,
         mirror_reply_only=cadence == member_goals.CADENCE_HEARTBEAT,
         sound_automation=True,
+        goal_checkin=True,
     )
+    if upgrade and started:
+        # Once per page version: a wake that never started says it again next time.
+        from kiro_crew.dashboard import page_upgrade
+
+        await asyncio.to_thread(page_upgrade.mark_noted, slug, upgrade_version)
     return "started"
 
 

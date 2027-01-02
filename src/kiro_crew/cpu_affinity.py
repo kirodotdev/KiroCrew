@@ -21,7 +21,9 @@ def affinity_cpu_count() -> int | None:
     unavailable (macOS, Windows).
 
     A CFS **quota** -- ``docker run --cpus``, ``cpu.max`` -- sets no affinity mask,
-    so it is invisible here and a process under one reads the host's cores. A limit
+    so it is invisible here and a process under one reads the host's cores; a sizer
+    caps this count with :func:`kiro_crew.session_start_sizing.quota_capped_cpus`,
+    which reads the quota outside this leaf. A limit
     a scheduler turns into an exclusive cpuset instead IS a mask and is seen: a
     Kubernetes Guaranteed pod with an integer CPU limit, on a node running the
     static CPU manager policy, reads its pinned count here.

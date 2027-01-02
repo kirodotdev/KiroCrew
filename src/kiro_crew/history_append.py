@@ -29,6 +29,7 @@ from kiro_crew.chat_attachments import (
     same_text_modulo_images,
     store_image_file,
 )
+from kiro_crew.history_rewrite import drop_torn_state_line
 from kiro_crew.history_schema import (
     _parse_transcript_ts,
     metadata_now_iso,
@@ -292,6 +293,7 @@ def append(
 
         # Session transcripts are intentionally local plaintext JSONL (the
         # documented storage format), not a credential/secret store.
+        drop_torn_state_line(path)
         stored = stamp_before_append(path)
         line = json.dumps(msg)
         append_line(  # lgtm[py/clear-text-storage-sensitive-data]

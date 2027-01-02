@@ -21,11 +21,12 @@ if TYPE_CHECKING:
     # request time, and only once a gate exists (no-new-work-on-gateway-boot-path).
     import kiro_crew.dashboard.ssm_gate as ssm_gate_types
     import kiro_crew.dashboard.tailnet_direct as tailnet_direct_types
+    import kiro_crew.dashboard.trusted_front as trusted_front_types
 
 from aiohttp import web
 
 from kiro_crew import _facade_mirror
-from kiro_crew.dashboard import tailnet_owner
+from kiro_crew.dashboard import tailnet_live, tailnet_owner, tailnet_serve_owner
 from kiro_crew.dashboard.agent_ipc import GRANT_KEY as AGENT_IPC_GRANT_KEY
 from kiro_crew.dashboard.agent_ipc import Binding as AgentIpcBinding
 from kiro_crew.dashboard.agent_ipc import agent_socket_gate, request_on_agent_socket
@@ -36,13 +37,14 @@ from kiro_crew.dashboard.origin import (
     is_https_request,
     is_loopback,
     is_proxied_request,
+    is_trusted_front_request,
     mark_audit_claimed,
 )
 from kiro_crew.dashboard.refresh_tokens import (  # noqa: F401  # REFRESH_COOKIE_PATH: re-export
     MAX_REFRESH_TTL_SECS,
     REFRESH_COOKIE_PATH,
+    _refresh_cookie_path_hidden,
     bind_chain_peer,
-    cookie_jar_needs_pruning,
     foreign_port_cookies,
     generate_refresh_token,
     prunable_foreign_port_cookies,
@@ -63,10 +65,10 @@ from kiro_crew.dashboard.revocation_gen import (  # noqa: F401  # re-exports
     current_revocation_gen,
     current_revocation_gen_or_none,
 )
+from kiro_crew.dashboard.tailnet import TailnetTrust  # noqa: F401  # a public name of this module
 from kiro_crew.dashboard.tailnet import (
     REFUSE_NOT_ALLOWED,
     ForwardedPeer,
-    TailnetTrust,
     forwarded_peer_refusal,
     is_forwarded_tailnet_request,
     login_allowed,
@@ -95,7 +97,11 @@ from kiro_crew.dashboard.token_auth_paths import (
     _log_query_token_refused,
     is_pane_relay_bypass,
 )
-from kiro_crew.dashboard.token_auth_sessionless import sessionless_internal_call_refused
+from kiro_crew.dashboard.token_auth_sessionless import (
+    UNPLACED_CALLER_ERROR,
+    app_backend_refusal,
+    sessionless_internal_call_verdict,
+)
 from kiro_crew.dashboard.token_auth_tokens import (  # noqa: F401  # re-export through this facade
     ANCESTORS_CLAIM,
     APP_IAT_CLAIM,
@@ -161,6 +167,18 @@ async def _strict_cookie_refusal(request: web.Request, path: str) -> web.Respons
         return _deny(request, "Forbidden")
 
 
+def _start_now_refused(request: web.Request, app: str = "") -> web.Response | None:
+    """Record a refused Start now; an app gets the answer no token can change."""
+    from kiro_crew.shared_crew.routes_admission import record_checkpoint_refusal
+
+    if app:  # a verified app backend, refused before its claim is set
+        request["app"] = app
+    if not record_checkpoint_refusal(request) or not app:
+        return None
+    msg = "apps cannot use this route"
+    return web.json_response({"error": msg, "code": "app_token_not_allowed"}, status=403)
+
+
 def token_auth_middleware(
     *,
     internal_paths: frozenset[str] = frozenset(),
@@ -169,9 +187,10 @@ def token_auth_middleware(
     port: int = 5476,
     local_only: bool = True,
     spa_shell_handler: Callable[..., Any] | None = None,
-    tailnet_trust: TailnetTrust | None = None,
+    tailnet_trust: tailnet_live.TrustSource = None,
     tailnet_direct: tailnet_direct_types.DirectGate | tailnet_direct_types.GateRef | None = None,
     ssm_gate: ssm_gate_types.GateRef | None = None,
+    trusted_front: trusted_front_types.GateRef | None = None,
 ) -> Callable[..., Any]:
     """Factory returning aiohttp middleware for token-based dashboard auth.
 
@@ -192,7 +211,9 @@ def token_auth_middleware(
     banners.  Use this for any internal-path that the browser polls.
 
     *tailnet_trust* is the operator's identity-trust opt-in (RFC §2–§3.1,
-    validated at config load). When set and enabled, a request arriving from
+    validated at config load), or the holder that keeps it current
+    (:mod:`kiro_crew.dashboard.tailnet_live`), which pins one value to each request
+    for its life. When set and enabled, a request arriving from
     the local ``tailscale serve`` proxy is attributed to the daemon-verified
     tailnet peer: the session pin binds to a ``ts:``-prefixed peer key instead of
     the proxy's loopback address, the allowlist is enforced, and audit records
@@ -215,6 +236,11 @@ def token_auth_middleware(
     SSM port is decided there, by a Crew invite alone, and never enters the token
     flow: a forwarded connection looks like a loopback one, so the port, not the
     request, says it is not the owner.
+
+    *trusted_front* is the holder of the trusted-front port's gate
+    (:mod:`kiro_crew.dashboard.trusted_front`). A request that arrived on that port
+    is decided there and never enters the token flow, so no Crew token, cookie or
+    internal secret is read for it.
     """
 
     # NOTE: the signing-secret and revoked-nonce singletons are NOT warmed
@@ -226,6 +252,7 @@ def token_auth_middleware(
     # `await warm_auth_singletons()` (which offloads to a worker thread) BEFORE
     # constructing this middleware chain, so the first auth op still hits the
     # already-built singletons without any blocking I/O landing on the loop.
+    _trust_source = tailnet_trust
 
     async def _extract_and_validate_token(
         request: web.Request, _port: int
@@ -308,6 +335,7 @@ def token_auth_middleware(
         from kiro_crew.dashboard.tailnet_direct import refusal_response as tailnet_direct_refusal
         from kiro_crew.dashboard.tailnet_direct import run_with_reverify
 
+        tailnet_trust = tailnet_live.request_trust(request, _trust_source)
         path = request.path
         is_ws = (request.headers.get("Upgrade") or "").lower() == "websocket"
         direct_peer, refusal = await gate.verify(request, fresh=is_ws)
@@ -344,14 +372,7 @@ def token_auth_middleware(
         # An app credential, in the query, in the port's access cookie (an app
         # UI's cookie session) or in a Crew API bearer, runs the token flow so the
         # app keeps its scope.
-        query_token = request.query.get("token") or ""
-        cookie_token = request.cookies.get(f"mc_token_{_cookie_port_from_host(request, port)}", "")
-        from kiro_crew.dashboard.crew_api_auth import crew_api_bearer
-
-        bearer_token = crew_api_bearer(request) or ""
-        if any(
-            t and claims_an_app_unverified(t) for t in (query_token, cookie_token, bearer_token)
-        ):
+        if tailnet_owner.carries_app_credential(request, port):
             return None, wrapped
         # The owner's own Tailscale user gets the owner subject (tailnet_owner).
         subject, unconfirmed = tailnet_owner.direct_subject(request, gate, direct_peer)
@@ -359,18 +380,65 @@ def token_auth_middleware(
             mark_audit_claimed(request)
             _log_auth(request, direct_peer.login, "denied", "tailnet direct: confirm required")
             return unconfirmed, wrapped
-        request["user"] = subject
-        request["app"] = ""
-        request["auth_token"] = ""
-        request["auth_tailnet_direct"] = True
-        request["is_dashboard_user"] = True
-        request["auth_from_query_token"] = False
+        tailnet_owner.mark_token_free(request, subject)
         _log_auth(request, direct_peer.login, "granted", "tailnet direct whois")
         await publish_actor(request, trust=tailnet_trust, serve_peer=None)
         return await wrapped(request), wrapped  # type: ignore[operator]
 
+    async def _serve_owner_response(
+        request: web.Request, peer: ForwardedPeer | None, handler: object
+    ) -> web.StreamResponse | None:
+        """The answer for the owner's token-free request through ``tailscale serve``, else ``None``.
+
+        A request carrying a sign-in link, or a session cookie that validates, stays
+        with the token flow, which exchanges the link and bounds what the session may
+        mint; only an absent or stale cookie gets the token-free path.
+        """
+        tailnet_trust = tailnet_live.request_trust(request, _trust_source)
+        served, response = await tailnet_serve_owner.admit(
+            request,
+            peer,
+            gate=_current_direct_gate(),
+            trust=tailnet_trust,
+            port=port,
+        )
+        if served is None:
+            return None
+        if response is not None:
+            mark_audit_claimed(request)
+            _log_auth(request, served.login, "denied", "tailnet serve owner: confirm required")
+            return response
+        tailnet_owner.mark_token_free(request, tailnet_owner.owner_subject(request))
+        tailnet_live.note_peer(request, served)
+        _log_auth(request, served.login, "granted", "tailnet serve owner whois")
+        await publish_actor(request, trust=tailnet_trust, serve_peer=served)
+        gate = _current_direct_gate()
+        if gate is None or tailnet_trust is None:  # admit() refused both already
+            return None
+        return await tailnet_serve_owner.run_with_reverify(
+            request, served, handler, gate=gate, trust=tailnet_trust  # type: ignore[arg-type]
+        )
+
     @web.middleware
     async def middleware(request: web.Request, handler: object) -> web.StreamResponse:
+        with tailnet_live.held_open(request, _trust_source):
+            return await _dispatch(request, handler)
+
+    async def _dispatch(request: web.Request, handler: object) -> web.StreamResponse:
+        tailnet_trust = tailnet_live.request_trust(request, _trust_source)
+        front = trusted_front.gate if trusted_front is not None else None
+        if is_trusted_front_request(request) or (front is not None and front.owns(request)):
+            # By the mark the outer layer set, and by the socket again, so a chain
+            # built without that layer still never reads a Crew credential here.
+            from kiro_crew.dashboard import trusted_front as trusted_front_module
+
+            return await trusted_front_module.admit(
+                request,
+                handler,  # type: ignore[arg-type]
+                ref=trusted_front,
+                log_auth=_log_auth,
+                publish=lambda req: publish_actor(req, trust=None, serve_peer=None),
+            )
         ssm = ssm_gate.gate if ssm_gate is not None else None
         if ssm is not None and ssm.owns(request):
             from kiro_crew.dashboard import ssm_gate as ssm_gate_module
@@ -391,8 +459,9 @@ def token_auth_middleware(
         return await _token_flow(request, handler)
 
     async def _token_flow(request: web.Request, handler: object) -> web.StreamResponse:
+        tailnet_trust = tailnet_live.request_trust(request, _trust_source)
         # Function-local, as in ``_deny``: not part of the token_auth facade's surface.
-        from kiro_crew.dashboard import crew_api_auth
+        from kiro_crew.dashboard import change_card_press_gate, crew_api_auth
         from kiro_crew.dashboard.crew_api_errors import is_crew_api_path
 
         path = request.path
@@ -408,6 +477,15 @@ def token_auth_middleware(
                 return _relay_refusal
             await publish_actor(request, trust=None, serve_peer=None)
             return await handler(request)  # type: ignore[operator,no-any-return]
+
+        # A change card's channel press (``change_card_press_gate``) is decided by
+        # its own arm alone, never combined with another credential.
+        if change_card_press_gate.carries_press(request):
+            return await change_card_press_gate.admit(
+                request,
+                handler,  # type: ignore[arg-type]
+                publish=lambda req: publish_actor(req, trust=None, serve_peer=None),
+            )
 
         # The agent socket (dashboard/agent_ipc.py) authenticates by a capability
         # bound to the connecting process and serves internal routes only. It is
@@ -434,7 +512,9 @@ def token_auth_middleware(
         # bind or satisfy a pin, so resolving identity for it would only hand
         # an unauthenticated local caller a header-driven daemon spawn. The
         # gate is credential-PRESENCE rather than validity so the allowlist
-        # deny below still covers the /api/auth/refresh bypass.
+        # deny below still covers the /api/auth/refresh bypass. The owner's
+        # token-free admission (``tailnet_serve_owner``) resolves the peer itself
+        # for a request with no credential, behind the same kernel proof.
         peer: ForwardedPeer | None = None
         if (
             tailnet_trust is not None
@@ -446,6 +526,7 @@ def token_auth_middleware(
             )
         ):
             peer = await resolve_forwarded_peer(request, tailnet_trust)
+            tailnet_live.note_peer(request, peer)
             if peer is not None and not login_allowed(peer.login, tailnet_trust.allowed_logins):
                 # The allowlist is mandatory (RFC §3): a daemon-verified login
                 # that the operator did not allowlist is denied outright — a
@@ -705,11 +786,34 @@ def token_auth_middleware(
                     # loopback caller (kiro-cli / MCP) authenticated" from "no
                     # auth ran at all".
                     request["internal_auth"] = True
+                    # An app backend reaches its own app's paths only, as that app,
+                    # whatever session it names. A call naming NO session reads as the
+                    # person, so there a caller whose process cannot be identified is
+                    # refused and a sandboxed one is logged, or refused when enforced.
+                    # Asked before any other check, so nothing else answers for them.
+                    _refused, _backend_app = await sessionless_internal_call_verdict(
+                        request, path, capability_granted=_ipc_granted
+                    )
+                    if _refused:
+                        _log_auth(request, "internal", "denied", "sessionless caller not admitted")
+                        _start_now_answer = _start_now_refused(request, _backend_app)
+                        if _backend_app:
+                            return _start_now_answer or app_backend_refusal(_backend_app)
+                        return _deny(request, UNPLACED_CALLER_ERROR, "session_required")
+                    if _backend_app:
+                        request["app"] = _backend_app
+                        # POSITIVE non-dashboard-user signal for the WS scope gate (CWE-269).
+                        request["is_dashboard_user"] = False
+                        await _prime_app_api_allowlist(_backend_app)
+                        _scope_deny = _enforce_app_scope(request, _backend_app, path)
+                        if _scope_deny is not None:
+                            return _scope_deny
                     if path == "/api/chat" or path.startswith("/api/chat/"):
                         from kiro_crew.dashboard.handlers._shared import private_chat_route_refusal
 
                         memory_refusal = await private_chat_route_refusal(request)
                         if memory_refusal is not None:
+                            _start_now_refused(request)
                             return memory_refusal
                     # Derive the app identity ONCE, here, so every ownership
                     # check downstream sees it. The secret proves
@@ -726,7 +830,8 @@ def token_auth_middleware(
                     # so writing ``""`` here would turn their refusal of this
                     # transport into an admission. Absence keeps those exactly
                     # as they were; presence makes the app-ownership guards bite.
-                    _derived_app = _derive_internal_caller_app(request)
+                    # An app backend's own attribution above outranks its declared key.
+                    _derived_app = _backend_app or _derive_internal_caller_app(request)
                     if _derived_app:
                         request["app"] = _derived_app
                         # POSITIVE non-dashboard-user signal for the WS scope
@@ -754,6 +859,7 @@ def token_auth_middleware(
                             error="delegated caller's own record is gone",
                         )
                         _log_auth(request, "internal", "denied", "delegated record missing")
+                        _start_now_refused(request)
                         return _deny(request, "Forbidden", "caller_record_missing")
                     if _unix_sock is None and not _ipc_granted:
                         # Records a TCP caller whose declared key nothing attests.
@@ -774,15 +880,8 @@ def token_auth_middleware(
                                 error="unattested session key",
                             )
                             _log_auth(request, "internal", "denied", "unattested session key")
+                            _start_now_refused(request)
                             return _deny(request, "Forbidden", "session_required")
-                    # A call that names NO session reads as the person, which a
-                    # sandboxed process is not: logged, or refused when enforced. The
-                    # note above covers a DECLARED key; this covers the absent one.
-                    if await sessionless_internal_call_refused(
-                        request, path, capability_granted=_ipc_granted
-                    ):
-                        _log_auth(request, "internal", "denied", "sessionless sandboxed caller")
-                        return _deny(request, "Forbidden", "session_required")
                     await publish_actor(
                         request, trust=tailnet_trust, serve_peer=None, internal=True
                     )
@@ -808,6 +907,13 @@ def token_auth_middleware(
                 if not _provided_secret:
                     return _deny(request, "Forbidden", "internal_secret_missing")
                 return _deny(request, "Forbidden", "internal_auth_mismatch")
+            # The owner's own request through ``tailscale serve`` needs no cookie, on a
+            # mixed path as anywhere; a strict path is an agent tool's leg and stays
+            # with the cookie check below.
+            if not _declared_strict:
+                served_response = await _serve_owner_response(request, peer, handler)
+                if served_response is not None:
+                    return served_response
             # No secret header (browser request) → verify cookie/query-param auth
             # inline to satisfy deny-by-default: positively confirm auth
             # at the decision point rather than deferring to downstream.
@@ -836,7 +942,7 @@ def token_auth_middleware(
                     error=f"cookie auth failed: {_reason}",
                 )
                 _log_auth(request, "internal", "denied", f"cookie auth failed: {_reason}")
-                return _deny(request, "Forbidden")
+                return _deny(request, "Forbidden", no_session=not _tok)
             # Session-pin enforcement (RFC §3). Internal paths validate the
             # cookie, and skipping the pin here would let a peer-pinned session
             # be replayed against /api/chat, /api/spawn and friends from a
@@ -963,7 +1069,7 @@ def token_auth_middleware(
                         "denied",
                         f"mixed non-loopback cookie auth failed: {_reason}",
                     )
-                    return _deny(request, "Forbidden")
+                    return _deny(request, "Forbidden", no_session=not _tok)
                 # Session-pin enforcement (RFC §3) — same rationale as the
                 # loopback branch above.
                 _pin_ok, _pin_mismatch = _check_pin(_tok)
@@ -1081,6 +1187,11 @@ def token_auth_middleware(
         if path == "/api/auth/logout" and request.method == "POST":
             return await handler(request)  # type: ignore[operator]
 
+        # The owner's own request through ``tailscale serve``: no token.
+        served_response = await _serve_owner_response(request, peer, handler)
+        if served_response is not None:
+            return served_response
+
         # Extract token from query param or cookie
         cookie_name = f"mc_token_{_cookie_port_from_host(request, port)}"
         token = request.query.get("token") or ""
@@ -1110,7 +1221,7 @@ def token_auth_middleware(
                 _log_auth(request, "", "shell_unauth", "SPA shell served (no token, cold-start)")
                 return await spa_shell_handler(request)  # type: ignore[operator]
             _log_auth(request, "", "denied", "Token required")
-            return _deny(request, "Token required")
+            return _deny(request, "Token required", no_session=True)
 
         # Off the loop: the app-token check reads the app's install record.
         if bearer is not None:
@@ -1494,21 +1605,6 @@ def token_auth_middleware(
             # Clean up legacy cookie from pre-port-specific era
             resp.set_cookie("mc_token", "", max_age=0, path="/")
 
-            # Trim other-port auth cookies from the shared 127.0.0.1 jar so it
-            # can't grow past aiohttp's header limit (see
-            # refresh_tokens.prunable_foreign_port_cookies). Gated on jar size,
-            # longest-unissued ports first, so live co-existing gateways keep
-            # their sessions while dead ports are trimmed. This page request
-            # only carries other-port ACCESS cookies (path "/"); other-port
-            # refresh cookies (path "<prefix>/api/auth") are trimmed on the next
-            # refresh call.
-            for _stale_name, _stale_path in prunable_foreign_port_cookies(
-                request.cookies,
-                _cookie_port_from_host(request, port),
-                refresh_cookie_path(request),
-            ):
-                resp.set_cookie(_stale_name, "", max_age=0, path=_stale_path)
-
             # Initial mint via token URL: also attach a refresh cookie so
             # the user does not have to re-mint via URL every ~20h. Inlined
             # here (rather than calling handlers.auth_refresh) to keep the
@@ -1655,6 +1751,19 @@ def token_auth_middleware(
                         _refresh_err,
                     )
 
+            refresh_path = refresh_cookie_path(request)
+            for name, cookie_path in prunable_foreign_port_cookies(
+                request.cookies,
+                _cookie_port_from_host(request, port),
+                refresh_path,
+                header_bytes=len(
+                    request.headers.get("Cookie", "").encode("utf-8", "surrogateescape")
+                ),
+                response_cookies=resp.cookies,
+                refresh_path_hidden=_refresh_cookie_path_hidden(request, refresh_path),
+            ):
+                resp.set_cookie(name, "", max_age=0, path=cookie_path)
+
         _log_auth(request, _audit_uid(user_id), "ok", "")
         return resp  # type: ignore[return-value]
 
@@ -1719,9 +1828,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _403_HTML,
         _403_SCRIPT,
         _403_SCRIPT_HASH,
-        _APP_WINDOW_EXCLUDED_PATHS,
         _APPS_SPA_EXCLUDED_RE,
         _BYPASS_EXACT_METHODS,
+        _EMBED_DECISION_RE,
         _PANE_CAPABILITY_REDACTED,
         _PANE_DOC_PREFIX,
         _PANE_PREFIXES,
@@ -1732,6 +1841,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         CONNECTOR_CONNECT_PATH,
         CREW_OAUTH_CALLBACK_PATH,
         CSRF_EXEMPT_EXACT_METHODS,
+        EMBED_CREDENTIAL_HEADER,
+        EMBED_OPEN_METHODS,
         ENTRY_TOKEN_PATH,
         LOCAL_AUTH_AUTHORIZE_PATH,
         LOCAL_AUTH_METADATA_PATH,
@@ -1739,32 +1850,32 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         LOCAL_AUTH_TOKEN_PATH,
         POD_HOST_SIGN_IN_PATHS,
         RELAY_VIEWER_TOKEN_PATH,
+        SEND_HOOK_PATH,
         SPA_FALLBACK_EXCLUDED_PREFIXES,
         TEAMS_WEBHOOK_PATH,
         UPDATE_REVALIDATE_PATH,
         _403_csp,
         _credential_fingerprint,
         is_csrf_exempt,
+        is_embed_decision_request,
         is_spa_shell_path,
         redact_capability_in_path,
-        register_app_window_paths,
     )
     from kiro_crew.dashboard.token_auth_sessionless import (  # noqa: F401
-        _MAX_LOG_LOOKUPS_IN_FLIGHT,
         _MAX_TRACKED,
         _NO_SESSION_KEYS,
         _SESSIONLESS_COUNTS,
-        _SESSIONLESS_UNCHECKED,
         LOG_WINDOW_SECS,
         SESSIONLESS_INTERNAL_CALL_MODES,
         _audit,
         _caller_on_host,
-        _log_lookups_in_flight,
+        _caller_placement,
+        _named_session_app,
         _names_no_session,
         _platform_has_sandbox,
         _row_due,
         _sessionless_log_last,
-        _sessionless_unchecked_last,
+        _still_running,
         sessionless_internal_call_mode,
     )
     from kiro_crew.dashboard.token_auth_tokens import (  # noqa: F401
@@ -1821,7 +1932,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
 
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew import platform_compat  # noqa: F401
-    from kiro_crew.atomic_write import fsync_dir, retry_read_sharing_window  # noqa: F401
+    from kiro_crew.atomic_write import (  # noqa: F401
+        atomic_write,
+        fsync_dir,
+        retry_read_sharing_window,
+    )
+    from kiro_crew.dashboard import app_backend_pass  # noqa: F401
     from kiro_crew.dashboard.app_scope_refusal import (  # noqa: F401
         GrantFacts,
         ScopeRefusal,
@@ -1837,7 +1953,6 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.executors import subprocess_executor  # noqa: F401
     from kiro_crew.internal_caller_pool import (  # noqa: F401
-        MAX_INTERNAL_CALLER_WORKERS,
         internal_caller_executor,
         peer_identity_executor,
     )

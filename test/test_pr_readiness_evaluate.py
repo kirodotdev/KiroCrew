@@ -1601,7 +1601,7 @@ class TestForkOpusVerdictIsBoundToItsPullRequest(_ForkLaneVerdictBinding):
 
 class TestForkGptVerdictIsBoundToItsPullRequest(_ForkLaneVerdictBinding):
     PREFIX = "gpt-pr-"
-    CHECK_NAME = "GPT 6.1 Review"
+    CHECK_NAME = "GPT 6.2 Review"
 
 
 class TestForkDesignVerdictIsBoundToItsPullRequest(_ForkLaneVerdictBinding):

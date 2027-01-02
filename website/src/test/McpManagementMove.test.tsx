@@ -87,12 +87,15 @@ function wrapDeveloper(entry: string) {
 const heroTitle = () => i18nT('pages.mcpManagement.hero_title')
 
 describe('MCP Management on the MCP Servers page', () => {
-  it('renders the sharing hero above the Servers view, without Developer Mode', async () => {
+  it('opens on the installed servers, with the sharing hero only on Sharing, without Developer Mode', async () => {
     renderWithProviders(<McpPage />, { route: '/mcp' })
-    const hero = await screen.findByText(heroTitle(), undefined, { timeout: LAZY_PAGE_TIMEOUT_MS })
-    const list = await screen.findByTestId('mcp-tab', undefined, { timeout: LAZY_PAGE_TIMEOUT_MS })
-    expect(hero.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(screen.getByRole('tab', { name: i18nT('pages.mcpPage.view_servers') })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByTestId('mcp-tab')).toBeVisible()
+    expect(screen.getByRole('tab', { name: i18nT('pages.mcpServers.view_installed') })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.queryByText(heroTitle())).toBeNull()
+    const sharing = screen.getByRole('tab', { name: i18nT('pages.mcpPage.view_sharing') })
+    pressMouse(sharing)
+    fireEvent.click(sharing)
+    expect(await screen.findByText(heroTitle(), undefined, { timeout: LAZY_PAGE_TIMEOUT_MS })).toBeInTheDocument()
   })
 
   it('opens the Sharing view from ?view=sharing, with no Advanced toggle in front of it', async () => {
@@ -101,7 +104,7 @@ describe('MCP Management on the MCP Servers page', () => {
     expect(sharing).toHaveAttribute('aria-selected', 'true')
     // The server list stays mounted (hidden) under the Sharing view.
     expect(screen.getByTestId('mcp-tab')).not.toBeVisible()
-    expect(screen.getByRole('tab', { name: i18nT('pages.mcpManagement.view_servers') })).toBeInTheDocument()
+    expect(await screen.findByRole('tab', { name: i18nT('pages.mcpManagement.view_servers') }, { timeout: LAZY_PAGE_TIMEOUT_MS })).toBeInTheDocument()
   })
 
   it('switches views by replacing the history entry', async () => {
@@ -152,8 +155,8 @@ describe('old links land on the new pages', () => {
   it('maps every Customize ?tab=mcp form, keeping the other params', () => {
     expect(legacyConnectionsTarget('?tab=mcp&view=mcp-servers', '')).toBe('/capabilities?tab=mcp-servers')
     expect(legacyConnectionsTarget('?tab=mcp&view=mcp-servers', '#mcp-management')).toBe('/capabilities?tab=mcp-servers&view=sharing')
-    expect(legacyConnectionsTarget('?tab=mcp', '')).toBe('/settings/connections')
-    expect(legacyConnectionsTarget('?tab=mcp&provider=github', '')).toBe('/settings/connections?provider=github')
+    expect(legacyConnectionsTarget('?tab=mcp', '')).toBe('/settings/connections/connections')
+    expect(legacyConnectionsTarget('?tab=mcp&provider=github', '')).toBe('/settings/connections/connections?provider=github')
     expect(legacyConnectionsTarget('?tab=skills', '')).toBeNull()
     expect(legacyConnectionsTarget('', '')).toBeNull()
   })

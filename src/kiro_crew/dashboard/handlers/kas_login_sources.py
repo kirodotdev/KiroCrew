@@ -4,8 +4,9 @@
 ``GET /api/kas-login``: whether kiro-cli is signed in beside Kiro Crew's own
 sign-in, and which of the two sessions use.
 
-A KAS session uses Kiro Crew's stored sign-in when there is one and kiro-cli's
-only when there is none (:func:`kiro_crew.lts_sign_in.select`). The Kiro CLI
+A KAS session uses Kiro Crew's stored sign-in, never kiro-cli's: with none it
+asks for a sign-in (``KIRO_API_KEY`` under ``agent.kas_api_key_sign_in`` aside,
+:func:`kiro_crew.agent_sdk.kas_bundle.relay_runs_on_kiro_cli_sign_in`). The Kiro CLI
 harness (a main ``agent.acp_backend`` that loads as ``kiro``: kiro-cli's v2
 launch) never asks Kiro Crew for a credential, so there kiro-cli's sign-in is the
 one in use whatever the vault holds (``kiro_cli_harness`` in the answer). This
@@ -144,8 +145,9 @@ def _read_stores() -> tuple[Any, bool, Optional[str], bool]:
     """Both stores, whether kiro-cli's sign-in would run a KAS session, the
     ``active`` answer when the main harness is Kiro CLI (``None`` on any other
     harness), and whether the default stored kiro-cli login may be named. KAS
-    keeps its existing name read; Kiro CLI names the store only when no API key or
-    relocated home overrides it.
+    keeps its existing name read, except where nothing runs kiro-cli
+    (``crewmate_harness.kiro_cli_outside_installation``); Kiro CLI names the store
+    only when no API key or relocated home overrides it.
 
     The relay check runs on every harness: on Kiro CLI it is still what tells
     whether Kiro Agent would run on kiro-cli's sign-in.
@@ -154,12 +156,17 @@ def _read_stores() -> tuple[Any, bool, Optional[str], bool]:
     """
     from kiro_crew import lts_sign_in
     from kiro_crew.agent_sdk.kas_bundle import relay_runs_on_kiro_cli_sign_in
+    from kiro_crew.crewmate_harness import kiro_cli_outside_installation
 
     stored = lts_sign_in.stored_sign_ins()
     harness_active: Optional[str] = None
     cli_name_allowed = True
     if main_harness_is_kiro_cli():
         harness_active, cli_name_allowed = _kiro_cli_harness_active(stored)
+    elif kiro_cli_outside_installation():
+        # No session runs on kiro-cli's sign-in, so nothing shows its name and
+        # ``whoami`` is not run for it; the store is still reported by presence.
+        cli_name_allowed = False
     relay = False
     if _kiro_cli_usable(stored.kiro_cli):
         relay = relay_runs_on_kiro_cli_sign_in()

@@ -1,9 +1,9 @@
 """A safety-override grant dropped by a restart must not vanish silently.
 
-Grants live in memory, so a restart ends them -- that is the design and these
-tests do not challenge it. What they pin is the NOTICE: a timed grant that still
-had time left when the process went down is reported to the operator once, and
-the three cases that owe no notice stay quiet.
+A kept grant is restored at boot (``kept_yolo``), so a restart drops one only when
+the restore does not happen. What these tests pin is the NOTICE for that case: a
+timed grant that still had time left when the process went down is reported to
+the operator once, and the three cases that owe no notice stay quiet.
 
 The whole surface is a pure function of a small file plus the wall clock, so no
 restart is simulated: writing the record and then reading it back through
@@ -22,7 +22,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from conftest import requires_symlinks
-from kiro_crew import kept_grants, kept_yolo
+from kiro_crew import kept_grants, kept_yolo, platform_compat
 from kiro_crew import safety_override as so
 
 
@@ -87,7 +87,7 @@ class TestTheNoticeIsOwed:
     def test_the_notice_names_the_source_and_what_was_lost(self) -> None:
         text = so.describe_dropped_grant(so.DroppedGrant(source="slack", remaining_secs=7200))
         # The operator has to learn three things: it is OFF, how much they lost,
-        # and that this is what a restart does -- not a malfunction.
+        # and that the restart is what ended it.
         assert "OFF" in text
         assert "2h" in text
         assert "slack" in text
@@ -178,7 +178,7 @@ class TestNoNoticeIsOwed:
 
     def test_a_grant_with_no_expiry_is_silent(self, _isolated_breadcrumb: Path) -> None:
         # A declared grant is re-established from config on this same startup,
-        # and an until_shutdown grant is already contracted as ending here.
+        # and an until_shutdown grant is restored from its kept record, not dropped.
         _write(_isolated_breadcrumb, source="config", offset_secs=99999, permanent=True)
         assert so.take_dropped_grant() is None
 
@@ -589,9 +589,9 @@ class TestTheGrantLifecycleMaintainsTheRecord:
         override = so.safety_override()
         override.adhoc_ttl = 1
         override.activate("dashboard")
-        # Walk the monotonic clock past the deadline and let is_active() reap it.
-        real_monotonic = so.time.monotonic
-        monkeypatch.setattr(so.time, "monotonic", lambda: real_monotonic() + 10.0)
+        # Walk the grant clock past the deadline and let is_active() reap it.
+        real_now = platform_compat.deadline_now
+        monkeypatch.setattr(platform_compat, "deadline_now", lambda: real_now() + 10.0)
         assert override.is_active() is False
         assert _take() is None
 

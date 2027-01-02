@@ -8,8 +8,8 @@
  * the ids that copy declares. With nothing there, an adopted Mochi would show this
  * computer's crew and fixed default keys.
  *
- * So at every start, before main.js creates the host (which reads both stores once),
- * each choice is copied into the host's store and the value copied is recorded
+ * So at every start, before main.js creates the host, and again when the host takes
+ * Mochi over in a running shell, each choice is copied into the host's store and the value copied is recorded
  * under HAND_OFF_KEY in Mochi's own store. A copy is redone while the host still
  * holds the value last copied: before adoption the built-in is what the user
  * changes, so a later change reaches the host on the next start. Once the host

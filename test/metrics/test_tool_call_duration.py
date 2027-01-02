@@ -111,6 +111,14 @@ class TestRoundTrip:
         tc.record_tool_call_finished("t1", status="completed", scope="s")
         assert Stats().snapshot().get("tool_calls", 0) - before == 1
 
+    def test_a_call_with_no_known_duration_is_closed_and_counted_with_no_sample(self, rec):
+        before = Stats().snapshot().get("tool_calls", 0)
+        tc.note_tool_call_started("t1", kind="think", scope="s")
+        tc.record_tool_call_finished("t1", status="failed", scope="s", duration_known=False)
+        assert not _calls(rec)
+        assert tc.open_call_count() == 0
+        assert Stats().snapshot().get("tool_calls", 0) - before == 1
+
     def test_a_repeated_start_does_not_restart_the_clock(self, rec):
         tc.note_tool_call_started("t1", kind="execute")
         tc.note_tool_call_started("t1", kind="read")

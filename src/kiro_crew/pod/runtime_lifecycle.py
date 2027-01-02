@@ -15,10 +15,12 @@ from __future__ import annotations
 
 import subprocess
 import time
+from collections.abc import Mapping
 from pathlib import Path
 
-from kiro_crew.pod import home_liveness, launchd
+from kiro_crew.pod import detached, home_liveness, launchd
 from kiro_crew.pod import limits as pod_limits
+from kiro_crew.pod import provision as prov
 from kiro_crew.pod import runtime, runtime_home
 from kiro_crew.pod import unit as unit_mod
 from kiro_crew.pod import windows as win_backend
@@ -28,8 +30,8 @@ from kiro_crew.pod.config import SYSTEMCTL_STOP_WAIT_SECS, PodConfig
 # mid-teardown (down/up race). The old pod is gone, but per-name state (the env
 # file pinning CHECKOUT=) now belongs to the NEW pod and must not be deleted.
 RECLAIMED_MARKER = "pod-name-reclaimed-by-new-pod"
-#: In the stdout of a Windows stop that kept a HOME something outside the pod still
-#: uses. Its refusal names the way out, so the CLI adds no manual procedure to it.
+#: In the stdout of a macOS or Windows stop that kept a HOME something outside the
+#: pod still uses. Its refusal names the way out, so the CLI adds no manual procedure to it.
 HOME_IN_USE_MARKER = "pod-home-still-in-use"
 
 
@@ -170,6 +172,10 @@ def start_pod(cfg: PodConfig, name: str) -> subprocess.CompletedProcess:
             # worktree, and the mutex serializes against a concurrent stop of the
             # same name whose script unlink and HOME sweep would race this write.
             return win_backend.start(cfg, name)
+        if detached.selected():
+            # Started and recorded under the mutex, so a concurrent stop of the same
+            # name cannot sweep this run while its record is written.
+            return detached.start(cfg, name)
 
         # Self-heal a stale installed unit before booting it: the template bakes
         # an absolute kirocrew path at install time (a pruned worktree leaves it
@@ -263,6 +269,8 @@ def halt_pod(cfg: PodConfig, name: str) -> subprocess.CompletedProcess:
             return launchd.stop(cfg, name)
         if runtime.IS_WINDOWS:
             return win_backend.stop(cfg, name)
+        if detached.selected():
+            return detached.stop(cfg, name)
         if loaded_teardown_hook(cfg, name) is not False or not unit_mod.unit_is_current(cfg):
             refused = _refresh_stale_unit(cfg)
             if refused is not None:
@@ -272,7 +280,9 @@ def halt_pod(cfg: PodConfig, name: str) -> subprocess.CompletedProcess:
         )
 
 
-def restart_pod(cfg: PodConfig, name: str) -> subprocess.CompletedProcess:
+def restart_pod(
+    cfg: PodConfig, name: str, limit_updates: Mapping[str, str] | None = None
+) -> subprocess.CompletedProcess:
     """Stop pod *name*, KEEP its HOME, and start it again from its env file.
 
     :func:`halt_pod` followed by :func:`start_pod` under one hold of the name
@@ -288,7 +298,14 @@ def restart_pod(cfg: PodConfig, name: str) -> subprocess.CompletedProcess:
     Refused on Windows before anything is stopped. The Windows stop keeps the run
     receipt and the home, and the Windows start refuses to boot over either, so a
     halt-then-start there would stop the gateway and leave it down.
+
+    *limit_updates* (``MEMORY=`` / ``CPU=``) are checked with every other refusal and
+    written to the env file only once the halt succeeded, just before the start, so a
+    refused restart leaves the env file as it was. Every backend's boot needs the
+    pinned checkout's venv entry point, so a checkout without one is refused before
+    the halt too.
     """
+    updates = dict(limit_updates or {})
     if runtime.IS_WINDOWS:
         return subprocess.CompletedProcess(
             args=[],
@@ -306,8 +323,9 @@ def restart_pod(cfg: PodConfig, name: str) -> subprocess.CompletedProcess:
         # bad one, so a hand-edited or now over-cap value found only then would
         # leave a healthy pod stopped. Other platforms are checked too, so a value
         # every platform records is never left unvalidated.
+        env_data = runtime.read_env_file(cfg, name)
         try:
-            pod_limits.from_env(runtime.read_env_file(cfg, name))
+            pod_limits.from_env({**env_data, **updates})
         except pod_limits.LimitError as exc:
             return subprocess.CompletedProcess(
                 args=[],
@@ -318,9 +336,38 @@ def restart_pod(cfg: PodConfig, name: str) -> subprocess.CompletedProcess:
                     "Nothing was stopped."
                 ),
             )
+        checkout = env_data.get("CHECKOUT", "")
+        refusal = (
+            detached.boot_refusal(name, checkout)
+            if detached.selected()
+            else prov.entry_refusal(name, checkout)
+        )
+        if refusal:
+            return subprocess.CompletedProcess(
+                args=[], returncode=1, stdout="", stderr=f"{refusal} Nothing was stopped."
+            )
+        if updates:
+            try:
+                runtime.check_env_file_writable(cfg, name)
+            except runtime.PodError as exc:
+                return subprocess.CompletedProcess(
+                    args=[], returncode=1, stdout="", stderr=f"{exc}. Nothing was stopped."
+                )
         halted = halt_pod(cfg, name)
         if halted.returncode != 0:
             return halted
+        if updates:
+            try:
+                runtime.write_env_file(cfg, name, updates)
+            except (runtime.PodError, OSError) as exc:
+                # The pod is stopped by now: start it again with the limits it had.
+                started = start_pod(cfg, name)
+                return subprocess.CompletedProcess(
+                    args=[],
+                    returncode=started.returncode or 1,
+                    stdout=started.stdout,
+                    stderr=f"the new limits were not recorded: {exc}. {started.stderr or ''}",
+                )
         return start_pod(cfg, name)
 
 
@@ -345,6 +392,8 @@ def stop_pod(cfg: PodConfig, name: str) -> subprocess.CompletedProcess:
             return _stop_pod_launchd(cfg, name)
         if runtime.IS_WINDOWS:
             return _stop_pod_windows(cfg, name)
+        if detached.selected():
+            return _stop_pod_detached(cfg, name)
         # A unit installed by an OLDER build still carries the destructive
         # ExecStopPost, and `systemctl stop` runs it before our drain — deleting
         # the HOME under the pod's own live processes. Refresh BEFORE stopping: daemon-reload
@@ -473,6 +522,45 @@ def stop_pod(cfg: PodConfig, name: str) -> subprocess.CompletedProcess:
         return cp
 
 
+def _held_home_refusal(
+    cfg: PodConfig, name: str, claim: Path, wait_secs: float
+) -> subprocess.CompletedProcess | None:
+    """The answer of a stop that must leave the HOME alone, or ``None`` to delete it.
+
+    For the backends without ``/proc``, where the HOME's ``gateway.lock`` alone
+    decides. Called once the pod's own service is gone: its lock can clear a beat
+    later, so a held one is asked again for *wait_secs*. One still held then belongs
+    to a process outside the pod, such as a gateway started by hand on this HOME.
+    *claim* is the file a new pod writes to take the name: once it exists the HOME is
+    that pod's and is handed over, looked at after each probe so a claim made during
+    the wait counts.
+    """
+    leftover = runtime_home.resolved_pod_home(cfg, name)
+    deadline = time.monotonic() + wait_secs
+    while True:
+        # Only a directory can be a HOME a gateway serves, and opening another kind of
+        # entry (a FIFO) to look at its lock could wait forever.
+        blocker = home_liveness.reclaim_blocker(leftover, []) if leftover.is_dir() else None
+        if claim.exists():
+            return subprocess.CompletedProcess(
+                args=[], returncode=0, stdout=RECLAIMED_MARKER, stderr=""
+            )
+        if blocker is None:
+            return None
+        if time.monotonic() >= deadline:
+            return subprocess.CompletedProcess(
+                args=[],
+                returncode=1,
+                stdout=HOME_IN_USE_MARKER,
+                stderr=(
+                    f"pod {name!r} is stopped, but {blocker}, so its isolated HOME at "
+                    f"{leftover} was NOT deleted. Stop what runs there, then retry "
+                    f"`kirocrew pod down {name}`."
+                ),
+            )
+        time.sleep(0.5)
+
+
 def _stop_pod_launchd(cfg: PodConfig, name: str) -> subprocess.CompletedProcess:
     """The macOS half of :func:`stop_pod` — called with the name mutex held.
 
@@ -481,6 +569,13 @@ def _stop_pod_launchd(cfg: PodConfig, name: str) -> subprocess.CompletedProcess:
     unloaded, but a dying child can outlive it by a beat and flush state on exit
     (observed in a real teardown — cleanup ran, verification passed, then a child
     wrote settings back and resurrected the HOME milliseconds later).
+
+    Every sweep first asks who holds the HOME's ``gateway.lock``, because launchd
+    knows nothing of a gateway started by hand on it. A child of the pod can keep the
+    lock for a beat after ``bootout``, so a held one gets :data:`DRAIN_TIMEOUT_SECS`
+    to clear before the HOME is kept, with :data:`HOME_IN_USE_MARKER`. ``cleanup_home``
+    then holds that lock itself, so a gateway that starts right after the look keeps its
+    HOME, and the next sweep names it.
     """
     # launchd.stop() is authoritative: rc 0 means the label is confirmed
     # unloaded (a bootout of an unloaded label is a no-op success). A non-zero
@@ -502,20 +597,30 @@ def _stop_pod_launchd(cfg: PodConfig, name: str) -> subprocess.CompletedProcess:
     # A reclaimed name is reported via RECLAIMED_MARKER in stdout so the caller
     # knows the teardown handed over: it must NOT delete the per-pod env file,
     # which now pins the NEW pod's checkout.
-    for _ in range(6):
-        if launchd.plist_path(cfg, name).exists():
+    plist = launchd.plist_path(cfg, name)
+    for sweep in range(7):
+        if sweep:
+            time.sleep(0.5)
+        kept = _held_home_refusal(cfg, name, plist, DRAIN_TIMEOUT_SECS)
+        if kept is not None:
+            return kept
+        if runtime_home.cleanup_home(cfg, name) == runtime_home.HOME_STRANDED:
+            # A later sweep looks at this name only and would report a clean stop.
             return subprocess.CompletedProcess(
-                args=[], returncode=0, stdout=RECLAIMED_MARKER, stderr=""
+                args=[],
+                returncode=1,
+                stdout=cp.stdout or "",
+                stderr=(
+                    f"pod stopped but part of its isolated HOME could not be deleted and "
+                    f"is now in {cfg.pod_root} under another name. `kirocrew pod ls` lists "
+                    "it with the command that reclaims it."
+                ),
             )
-        runtime_home.cleanup_home(cfg, name)
-        time.sleep(0.5)
-    if launchd.plist_path(cfg, name).exists():
-        return subprocess.CompletedProcess(
-            args=[], returncode=0, stdout=RECLAIMED_MARKER, stderr=""
-        )
-    runtime_home.cleanup_home(cfg, name)
     if leftover.exists():
-        return subprocess.CompletedProcess(
+        # Asked once more, so a gateway that took the HOME during the last sweep is
+        # named, not reported as residue to remove by hand.
+        kept = _held_home_refusal(cfg, name, plist, DRAIN_TIMEOUT_SECS)
+        return kept or subprocess.CompletedProcess(
             args=[],
             returncode=1,
             stdout=cp.stdout or "",
@@ -526,6 +631,55 @@ def _stop_pod_launchd(cfg: PodConfig, name: str) -> subprocess.CompletedProcess:
             ),
         )
     return subprocess.CompletedProcess(args=[], returncode=0, stdout=cp.stdout or "", stderr="")
+
+
+def _stop_pod_detached(cfg: PodConfig, name: str) -> subprocess.CompletedProcess:
+    """The detached half of :func:`stop_pod` -- called with the name mutex held.
+
+    ``detached.stop`` has stopped every process carrying the run's id, which stands in
+    for the unit's cgroup. A process that started with a clean environment is not in
+    that set, so the HOME is deleted only once nothing is seen using it, waited for
+    over :data:`DRAIN_TIMEOUT_SECS`: the check the systemd path makes for a HOME no
+    unit runs.
+    """
+    cp = detached.stop(cfg, name)
+    if cp.returncode != 0:
+        return cp
+    home = cfg.home_dir(name)
+    leftover = runtime_home.resolved_pod_home(cfg, name)
+    deadline = time.monotonic() + DRAIN_TIMEOUT_SECS
+    while home.exists():
+        blocker = home_liveness.reclaim_blocker(home, home_liveness.proc_links())
+        if blocker is None:
+            break
+        if time.monotonic() >= deadline:
+            return subprocess.CompletedProcess(
+                args=[],
+                returncode=1,
+                stdout=cp.stdout or "",
+                stderr=(
+                    f"pod {name!r} is stopped, but {blocker}, so its isolated HOME at "
+                    f"{leftover} was NOT deleted. Stop what runs there, then retry "
+                    f"`kirocrew pod down {name}`."
+                ),
+            )
+        time.sleep(0.5)
+    if detached.record_path(cfg, name).exists():
+        # A new pod claimed the name past the mutex, so its state belongs to that pod.
+        return subprocess.CompletedProcess(args=[], returncode=0, stdout=RECLAIMED_MARKER)
+    rc = runtime_home.cleanup_home(cfg, name)
+    if rc != 0 or leftover.exists():
+        return subprocess.CompletedProcess(
+            args=[],
+            returncode=1,
+            stdout=cp.stdout or "",
+            stderr=(
+                f"pod stopped but its isolated HOME is still at {leftover} — teardown is "
+                f"incomplete, so this pod is NOT zero-residue. Reclaim it with "
+                f"`kirocrew pod down {name}` once nothing is writing there."
+            ),
+        )
+    return cp
 
 
 def _stop_pod_windows(cfg: PodConfig, name: str) -> subprocess.CompletedProcess:
@@ -547,32 +701,11 @@ def _stop_pod_windows(cfg: PodConfig, name: str) -> subprocess.CompletedProcess:
         return cp
     leftover = runtime_home.resolved_pod_home(cfg, name)
     # The pod's own processes are proven gone here. Windows frees a just-ended
-    # gateway's lock a beat later, as it does its handles, so a lock still held
-    # after the 3 s the sweeps below allow belongs to a process outside the pod,
-    # such as a gateway started by hand on this HOME. No /proc here: the lock
-    # alone decides.
-    for attempt in range(7):
-        blocker = home_liveness.reclaim_blocker(leftover, [])
-        if blocker is None:
-            break
-        if attempt < 6:
-            time.sleep(0.5)
-    else:
-        # A new pod that claimed the name holds the lock: hand over, as below.
-        if win_backend.task_script_path(cfg, name).exists():
-            return subprocess.CompletedProcess(
-                args=[], returncode=0, stdout=RECLAIMED_MARKER, stderr=""
-            )
-        return subprocess.CompletedProcess(
-            args=[],
-            returncode=1,
-            stdout=HOME_IN_USE_MARKER,
-            stderr=(
-                f"pod {name!r} is stopped, but {blocker}, so its isolated HOME at "
-                f"{leftover} was NOT deleted. Stop what runs there, then retry "
-                f"`kirocrew pod down {name}`."
-            ),
-        )
+    # gateway's lock a beat later, as it does its handles, so the lock gets the 3 s
+    # the sweeps below allow.
+    kept = _held_home_refusal(cfg, name, win_backend.task_script_path(cfg, name), 3.0)
+    if kept is not None:
+        return kept
     # Observe the FULL window — no early exit on a clean sample. But DO exit the
     # moment the name is claimed by a NEW pod: a new `up` writes the wrapper
     # script BEFORE creating the task, so script presence is the claim marker for
@@ -656,6 +789,12 @@ def install_backend(cfg: PodConfig) -> tuple[str, subprocess.CompletedProcess | 
         return (
             "nothing to install on macOS: launchd has no template units, so each "
             "pod's agent plist is written at `kirocrew pod up <worktree>`.",
+            None,
+        )
+    if detached.selected():
+        return (
+            "nothing to install: pods here run as detached processes, so each pod is "
+            "a detached process `kirocrew pod up <worktree>` starts and records.",
             None,
         )
     if runtime.IS_WINDOWS:

@@ -95,8 +95,7 @@ def _claims(token: str) -> dict:
     [
         # A scope that needs an entitlement, asked without it.
         {"scope": f"conversations:read {SCHEDULES}"},
-        # The two entitlements this store gives no app yet.
-        {"scope": "memory:read", "entitlements": "memory.read memory.global"},
+        # The entitlement this store gives no app yet.
         {"scope": "conversations:read", "entitlements": "quota.elevated"},
         # Not an entitlement at all, and one asked twice.
         {"scope": "conversations:read", "entitlements": "secrets.read"},
@@ -268,7 +267,7 @@ def test_the_entitlement_is_checked_before_the_scope_and_the_first_missing_is_na
 
 
 def _schedules_router() -> web.UrlDispatcher:
-    """A router holding a route that names an entitlement; the gateway serves none yet."""
+    """A router holding a route that names an entitlement."""
     app = web.Application()
 
     async def _handler(_request):
@@ -286,9 +285,9 @@ async def test_after_the_owner_takes_one_back_the_old_tokens_next_request_is_ref
     tokens = _granted(app_store, clock, entitlements=["schedules.manage"])
     headers = _bearer(tokens["access_token"])
     router = _schedules_router()
-    # Held: the table lets it in, and only then is it refused for serving no app yet.
+    # Held: the table lets it in, and the route serves an app credential.
     resp, _, ran = await _send(router, path="/v1/crew/schedules", headers=headers)
-    assert (resp.status, ran, _error(resp)["code"]) == (403, False, "owner_only")
+    assert (resp.status, ran) == (200, True)
 
     app_store.update(tokens["grant_id"], pause=False, bots=None, entitlements=[], caller=SUBJECT)
     resp, _, ran = await _send(router, path="/v1/crew/schedules", headers=headers)

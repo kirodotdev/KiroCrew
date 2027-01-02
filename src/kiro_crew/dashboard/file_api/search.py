@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import time
+import unicodedata
 from typing import TYPE_CHECKING
 
 from aiohttp import web
@@ -71,8 +72,10 @@ def _subsequence_run(q: str, haystack: str) -> tuple[int, int]:
 
 def _fuzzy_score(q: str, name: str, rel: str) -> float:
     """Score a file match. Higher = better. Returns 0 for no match."""
-    nl = name.lower()
-    rl = rel.lower()
+    # A Mac often stores a letter with a mark as two characters; a keyboard types it as one.
+    # Lowered first: some pairs (J and a caron) have a single character in lower case only.
+    nl = unicodedata.normalize("NFC", name.lower())
+    rl = unicodedata.normalize("NFC", rel.lower())
     score = 0.0
 
     # Exact filename match (sans extension)
@@ -170,7 +173,9 @@ async def api_file_search(request: web.Request) -> web.Response:
     if owner_denied is not None:
         return owner_denied
     caller = request.get("user", "dashboard")
-    query = request.query.get("q", "").strip().lower()
+    # Composed before the two-character minimum on purpose: one syllable pasted in parts is
+    # one character to the person, and gets the same answer as the same syllable typed.
+    query = unicodedata.normalize("NFC", request.query.get("q", "").strip().lower())
     if len(query) < 2:
         # Audited like every other exit of this handler. The shared gate records
         # only denials, so an exit that answers without an audit of its own leaves

@@ -7,7 +7,7 @@
  * developer Install-from-Path escape hatch. Controlled open state so the
  * rail's "Add source" button can open it programmatically.
  */
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Trans } from 'react-i18next'
 import { Database, FolderOpen } from 'lucide-react'
 import { api } from '../../api/client'
@@ -23,6 +23,15 @@ import { uiLocation } from '../../uiLocations/uiLocation'
 import { useImeGuard } from '../../hooks/useImeGuard'
 import { useConnected, useGatewayConnecting } from '../../hooks/useConnected'
 import { offlineProps } from '../../utils/offline'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
+
+// The install path as typed, kept in memory while the page is away, until it is
+// installed or cleared. An install takes it, and gives it back when it fails:
+// `null` says that an install took it (or nothing was typed), `''` that the user
+// cleared it, which a failed install leaves cleared.
+let pathDraft: string | null = null
+registerModuleStateReset(() => { pathDraft = null })
+
 export default function SourcesPopover({ open, onOpenChange, onError, onInstalled }: {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -33,21 +42,28 @@ export default function SourcesPopover({ open, onOpenChange, onError, onInstalle
   onInstalled?: (name: string) => void
 }) {
   const ime = useImeGuard()
-  const [installPath, setInstallPath] = useState('')
+  const [installPath, setInstallPath] = useState(pathDraft ?? '')
   const [installing, setInstalling] = useState(false)
+  // The box still shows the path this visit sent to install: not typed in since, and the visit not over.
+  const boxHasSent = useRef(false)
+  useEffect(() => () => { boxHasSent.current = false }, [])
   // Install writes to the gateway, so it is refused while the gateway is
   // offline (offlineProps names why), as on the Discover page around it.
   const connected = useConnected()
   const connecting = useGatewayConnecting()
 
   const handleInstall = async () => {
-    if (!installPath.trim() || installing || !connected) return
+    const path = installPath.trim()
+    if (!path || installing || !connected) return
     setInstalling(true)
+    pathDraft = null
+    boxHasSent.current = true
     try {
-      const result = await api.installApp(installPath.trim())
-      const installedName = result.name || installPath.trim()
+      const result = await api.installApp(path)
+      const installedName = result.name || path
       recordEvent('app_install', { app: installedName, source: 'local' })
-      setInstallPath('')
+      // Empty, or the newer path typed while this install ran.
+      setInstallPath(pathDraft ?? '')
       // Cache invalidation (['apps'] + ['registry']) is owned by the
       // mc:apps-changed listener in shell/appShell.tsx, for every dispatch site at once.
       window.dispatchEvent(new Event('mc:apps-changed'))
@@ -57,6 +73,10 @@ export default function SourcesPopover({ open, onOpenChange, onError, onInstalle
       if (refused) onError(refused)
       onOpenChange(false)
     } catch (e) {
+      // What the box shows is the draft. Else not over a newer path, a cleared
+      // box or an earlier failure: an older install can end late.
+      if (boxHasSent.current) pathDraft = path
+      else pathDraft ??= path
       onError((e as Error)?.message || i18nT('components.appstore.sourcesPopover.install_failed'))
     } finally {
       setInstalling(false)
@@ -91,7 +111,7 @@ export default function SourcesPopover({ open, onOpenChange, onError, onInstalle
               placeholder={i18nT('components.appstore.sourcesPopover.path_to_app_directory')}
               aria-label={i18nT('components.appstore.sourcesPopover.app_directory_path_label')}
               value={installPath}
-              onChange={(e: React.ChangeEvent<HTMLInputElement>) => setInstallPath(e.target.value)}
+              onChange={(e: React.ChangeEvent<HTMLInputElement>) => { boxHasSent.current = false; pathDraft = e.target.value; setInstallPath(pathDraft) }}
               {...ime.bindEnter({ onEnter: () => handleInstall() })}
               className="flex-1"
             />

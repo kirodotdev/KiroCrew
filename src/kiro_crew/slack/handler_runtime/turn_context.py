@@ -63,7 +63,7 @@ async def _thread_context(
     # One transcript read serves the parent and the thread-replies checks.
     _prior: bool | None = None
     if is_new and not resumed and thread_ts and context_builder:
-        if not compressed:
+        if compressed is None:
             _record_parent = bool(
                 conversation_log
                 and thread_ts != msg_ts
@@ -116,10 +116,10 @@ async def _thread_meta_fallback(
 
     Fallback thread metadata: when thread_parent_text is unavailable
     (e.g. fetch_message failed), try conversations.replies to get parent info.
-    Note: requires channels:history (public) or groups:history (private). Both
-    ship in the manifest, but installs created before groups:history was added
-    need a reinstall to gain it. Gracefully degrades — if scope is missing,
-    thread context is simply skipped.
+    Note: requires channels:history (public) or groups:history (private). The
+    default manifest offers groups:history only on a commented line (code
+    channels ask for it). Gracefully degrades — if scope is missing, thread
+    context is simply skipped.
     """
     _thread_meta: str | None = None
     if (
@@ -127,7 +127,7 @@ async def _thread_meta_fallback(
         and not resumed
         and thread_ts
         and not thread_parent_text
-        and not compressed
+        and compressed is None
         and context_builder
     ):
         replies = await slack.fetch_thread_replies(

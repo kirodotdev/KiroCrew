@@ -16,7 +16,7 @@ import pytest
 
 import kiro_crew.cli_commands_usage as cli_usage_mod
 import kiro_crew.dashboard.handlers.usage as usage_mod
-import kiro_crew.dashboard.handlers.usage_series as series_mod
+import kiro_crew.usage_rows as rows_mod
 from kiro_crew import cli_commands, cli_parser_gateway
 from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
@@ -100,11 +100,11 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
     clock = ManualClock(start=FROZEN_LOCAL.timestamp())
     clock.install(monkeypatch, usage_mod, time=False, datetime=True)
-    clock.install(monkeypatch, series_mod, time=True, datetime=True)
+    clock.install(monkeypatch, rows_mod, time=True, datetime=True)
     clock.install(monkeypatch, cli_usage_mod, time=False, datetime=True)
-    monkeypatch.setattr(series_mod, "_SCAN_CACHE", None)
-    monkeypatch.setattr(series_mod, "_SCAN_CACHE_KEY", None)
-    monkeypatch.setattr(series_mod, "_SCAN_CACHE_TS", 0.0)
+    monkeypatch.setattr(rows_mod, "_SCAN_CACHE", None)
+    monkeypatch.setattr(rows_mod, "_SCAN_CACHE_KEY", None)
+    monkeypatch.setattr(rows_mod, "_SCAN_CACHE_TS", 0.0)
     shard_dir = tmp_path / "home" / "usage" / "tokens"
     shard_dir.mkdir(parents=True)
     (shard_dir / f"{FROZEN_LOCAL.date().isoformat()}.jsonl").write_text(
@@ -163,7 +163,7 @@ def test_the_spend_report_is_unchanged_beside_the_view(home, capsys):
     assert {row["key"]: row["credits"] for row in by_model["rows"]} == {
         "model-a": 11.0,
         "model-b": 3.0,
-        series_mod.UNATTRIBUTED_KEY: 0.0,
+        rows_mod.UNATTRIBUTED_KEY: 0.0,
     }
 
 
@@ -183,3 +183,51 @@ def test_loading_the_cli_commands_facade_does_not_load_the_view_module(tmp_path)
     )
     assert res.returncode == 0, res.stderr
     assert res.stdout.strip() == "False"
+
+
+#: The figure cells of one clean run with one credit, as the models view prints them.
+_ONE_RUN = "     1      1        0      0     1.00       1.00       -"
+
+
+def _one_stored_model(home, capsys, stored: str) -> tuple[list[str], list[str]]:
+    """The models view's lines, and the JSON's model names, for one run of model *stored*."""
+    (home / f"{FROZEN_LOCAL.date().isoformat()}.jsonl").write_text(
+        json.dumps(_row(stored, "subagent:n1", 1, "end_turn", credits=1.0)) + "\n",
+        encoding="utf-8",
+    )
+    lines = _run(capsys, "--days", "1", "models").splitlines()
+    out = json.loads(_run(capsys, "--days", "1", "models", "--json"))
+    return lines, [row["model"] for row in out["rows"]]
+
+
+@pytest.mark.parametrize(
+    ("stored", "shown"),
+    [
+        ("line\nbreak", "line\\x0abreak"),
+        ("esc\x1b[31mred\x1b[0m", "escred"),
+        ("two\ttab\tstops", "two\\x09tab\\x09stops"),
+        ("esc\x1b\tstop", "esc\\x09stop"),
+        ("\x1b[31m", ""),
+    ],
+    ids=["line_break", "escape_sequence", "tab", "escape_before_tab", "only_an_escape"],
+)
+def test_the_models_view_prints_a_stored_model_name_on_one_safe_line(home, capsys, stored, shown):
+    """The model cell goes through ``safe_terminal_line`` and then shows a tab as ``\\x09``; the
+    effort, kind and tier cells read only a level shape or a closed list, so a row cannot
+    store a control code there."""
+    lines, models = _one_stored_model(home, capsys, stored)
+
+    assert not any("\x1b" in line or "\t" in line for line in lines)
+    assert lines[2:] == [shown.ljust(len("Model")) + _ONE_RUN]
+    assert models == [stored]
+
+
+@pytest.mark.parametrize(
+    "stored", ["   ", "  spaces at both ends  "], ids=["only_spaces", "edge_spaces"]
+)
+def test_the_models_view_keeps_the_spaces_of_a_stored_model_name(home, capsys, stored):
+    """Only an empty model reads as unattributed, and a stored name keeps its own spaces."""
+    lines, models = _one_stored_model(home, capsys, stored)
+
+    assert lines[2:] == [stored.ljust(len("Model")) + _ONE_RUN]
+    assert models == [stored]

@@ -38,6 +38,10 @@ def _old_split_cjk_word(word: str) -> tuple[list[str], set[str]]:
     return pieces, pairs
 
 
+def _hangul_pair(word: str) -> bool:
+    return len(word) == 2 and any(0xAC00 <= ord(ch) <= 0xD7A3 for ch in word)
+
+
 def _old_relevance_tokens(text: str) -> frozenset[str]:
     words, word = [], []
     for char in text.lower():
@@ -49,10 +53,10 @@ def _old_relevance_tokens(text: str) -> frozenset[str]:
     words.append("".join(word))
     tokens: set[str] = set()
     for candidate in words:
-        if len(candidate) >= _MIN:
+        if len(candidate) >= _MIN or _hangul_pair(candidate):
             tokens.add(candidate)
         pieces, pairs = _old_split_cjk_word(candidate)
-        tokens.update(piece for piece in pieces if len(piece) >= _MIN)
+        tokens.update(piece for piece in pieces if len(piece) >= _MIN or _hangul_pair(piece))
         tokens |= pairs
     return frozenset(tokens)
 

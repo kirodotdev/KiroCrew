@@ -14,6 +14,11 @@ app origin is admitted. The ticks pick up a change made by the CLI in another
 process or a trust grant edited in ``config.json``. The middleware only reads the
 published string: no manifest is read per request.
 
+A staged start serves the page before any scan has run (``dashboard/first_stage.py``), and a
+page keeps the header it was loaded with. So a scan that admits an origin leaves an empty
+file in ``run/``, and only when the last one did (:func:`last_scan_published`) does that page
+wait for a scan of its own. The file says that there are origins and never which.
+
 A trusted page module already runs with the dashboard's authority, so admitting the
 origins it declares lets it do nothing it could not do before, except show those
 sites inside its page.
@@ -29,9 +34,12 @@ from __future__ import annotations
 
 import logging
 import threading
+from pathlib import Path
 from typing import Any
 
 from kiro_crew.apps.execution import third_party_ceiling_closed
+from kiro_crew.config.paths import data_home
+from kiro_crew.owner_only_files import mkdirs_owner_only
 
 logger = logging.getLogger(__name__)
 
@@ -147,6 +155,28 @@ def _scan() -> list[str]:
     return sorted(origins)
 
 
+def _marker() -> Path:
+    return data_home() / "run" / "app-frame-sources"
+
+
+def last_scan_published() -> bool:
+    """Whether the newest scan of any gateway on this data home admitted an origin."""
+    return _marker().exists()
+
+
+def _leave_marker(published: bool) -> None:
+    marker = _marker()
+    try:
+        if published and not marker.exists():
+            mkdirs_owner_only(marker.parent)
+            marker.touch(mode=0o600)
+        elif not published:
+            marker.unlink(missing_ok=True)
+    except OSError:
+        # The next start's page then waits for nothing, and an app page asks for a refresh.
+        logger.debug("could not note the frame origins for the next start", exc_info=True)
+
+
 def refresh_frame_sources() -> str:
     """Rescan installed apps and publish their frame origins. Blocking disk I/O.
 
@@ -159,6 +189,7 @@ def refresh_frame_sources() -> str:
         except Exception:  # noqa: BLE001 - fail closed: admit no app origin
             _published = ""
             logger.warning("frameSources scan failed", exc_info=True)
+        _leave_marker(bool(_published))
         return _published
 
 
@@ -168,5 +199,6 @@ __all__ = [
     "frame_source_grant_entries",
     "frame_src_extra",
     "frame_sources_grant_row",
+    "last_scan_published",
     "refresh_frame_sources",
 ]

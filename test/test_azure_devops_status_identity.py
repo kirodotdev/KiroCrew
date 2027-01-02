@@ -48,6 +48,7 @@ def _probe(statuses, previous=None):
         "statuses": {"value": statuses},
         "threads": {"value": []},
         "policies": {"value": []},
+        "iterations": {"value": [{"id": 1}]},
     }
     provider = AzureDevOpsPullRequestProvider(fetch=lambda _target, resource: payloads[resource])
     return provider.probe((_TARGET,), previous_observations={_TARGET: previous or {}})[_TARGET]

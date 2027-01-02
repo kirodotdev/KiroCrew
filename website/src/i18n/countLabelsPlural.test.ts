@@ -19,8 +19,8 @@ describe('counts on knowledge sources, MCP tools and the deny list', () => {
   it('picks the English singular and plural forms', () => {
     expect(i18nT('pages.knowledge.sourcesList.items_count', at(1))).toBe('1 item')
     expect(i18nT('pages.knowledge.sourcesList.items_count', at(4))).toBe('4 items')
-    expect(i18nT('pages.overview.mcpTab.tools_count', at(1))).toBe('1 tool')
-    expect(i18nT('pages.overview.mcpTab.tools_count', at(12))).toBe('12 tools')
+    expect(i18nT('pages.mcpServers.tools_count', at(1))).toBe('1 tool')
+    expect(i18nT('pages.mcpServers.tools_count', at(12))).toBe('12 tools')
     expect(i18nT(`${SEC}.rules_matched`, { matched: fmtNumber(2), ...at(1) })).toBe('2 / 1 rule')
     expect(i18nT(`${SEC}.rules_matched`, { matched: fmtNumber(1), ...at(2) })).toBe('1 / 2 rules')
     expect(i18nT(`${SEC}.categories_count`, at(1))).toBe('1 category')
@@ -30,13 +30,13 @@ describe('counts on knowledge sources, MCP tools and the deny list', () => {
   it('translates them in German', async () => {
     await i18next.changeLanguage('de')
     expect(i18nT('pages.knowledge.sourcesList.items_count', at(1))).toBe('1 Element')
-    expect(i18nT('pages.overview.mcpTab.tools_count', at(3))).toBe('3 Werkzeuge')
+    expect(i18nT('pages.mcpServers.tools_count', at(3))).toBe('3 Werkzeuge')
     expect(i18nT(`${SEC}.categories_count`, at(1))).toBe('1 Kategorie')
   })
 
   it('uses every Russian plural form', async () => {
     await i18next.changeLanguage('ru')
-    const key = 'pages.overview.mcpTab.tools_count'
+    const key = 'pages.mcpServers.tools_count'
     expect(i18nT(key, at(1))).toBe('1 инструмент')
     expect(i18nT(key, at(3))).toBe('3 инструмента')
     expect(i18nT(key, at(5))).toBe('5 инструментов')
@@ -47,12 +47,12 @@ describe('counts on knowledge sources, MCP tools and the deny list', () => {
 
   it('writes the number in Bengali digits', async () => {
     await i18next.changeLanguage('bn')
-    expect(i18nT('pages.overview.mcpTab.tools_count', at(12))).toBe('১২টি টুল')
+    expect(i18nT('pages.mcpServers.tools_count', at(12))).toBe('১২টি টুল')
   })
 
   it('puts the number where Japanese grammar wants it', async () => {
     await i18next.changeLanguage('ja')
-    expect(i18nT('pages.overview.mcpTab.tools_count', at(2))).toBe('2 個のツール')
+    expect(i18nT('pages.mcpServers.tools_count', at(2))).toBe('2 個のツール')
   })
 
   it.each([

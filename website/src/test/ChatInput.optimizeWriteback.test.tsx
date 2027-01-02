@@ -1,8 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { screen } from '@testing-library/react'
+import { createRef, useState } from 'react'
+import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import ChatInput from '../components/ChatInput'
 import { clickOptimize } from './optimizeRow'
+import { Composer, type ComposerHandle } from '../chat-core/composer/Composer'
+import { SlotProvider } from '../providers/SlotContext'
 
 /**
  * The optimizer's write-back (`setTextUndoable`) is the sibling of the paste
@@ -63,7 +66,7 @@ describe('ChatInput optimize: the write-back is verified against the DOM', () =>
     )
     clickOptimize()
 
-    await vi.waitFor(() => expect(onChange).toHaveBeenCalledWith(OPTIMIZED))
+    await waitFor(() => expect(onChange).toHaveBeenCalledWith(OPTIMIZED))
   })
 
   it('lands the optimized prompt when execCommand is absent entirely', async () => {
@@ -76,7 +79,7 @@ describe('ChatInput optimize: the write-back is verified against the DOM', () =>
     )
     clickOptimize()
 
-    await vi.waitFor(() => expect(onChange).toHaveBeenCalledWith(OPTIMIZED))
+    await waitFor(() => expect(onChange).toHaveBeenCalledWith(OPTIMIZED))
   })
 
   it('lands the optimized prompt when execCommand throws', async () => {
@@ -93,7 +96,7 @@ describe('ChatInput optimize: the write-back is verified against the DOM', () =>
     )
     clickOptimize()
 
-    await vi.waitFor(() => expect(onChange).toHaveBeenCalledWith(OPTIMIZED))
+    await waitFor(() => expect(onChange).toHaveBeenCalledWith(OPTIMIZED))
   })
 
   it('keeps the native input pipeline when execCommand verifiably inserted', async () => {
@@ -116,9 +119,35 @@ describe('ChatInput optimize: the write-back is verified against the DOM', () =>
     )
     clickOptimize()
 
-    await vi.waitFor(() => expect(exec).toHaveBeenCalledWith('insertText', false, OPTIMIZED))
+    await waitFor(() => expect(exec).toHaveBeenCalledWith('insertText', false, OPTIMIZED))
     // The native path owns the caret; the fallback's repositioning must not run.
     expect(setSelectionRange).not.toHaveBeenCalled()
+  })
+
+  it('never leaves the optimized prompt on record as typing, though the browser reports it so', async () => {
+    vi.stubGlobal('fetch', stubOptimizer())
+    const box = () => screen.getByRole('textbox') as HTMLTextAreaElement
+    setExecCommand((_cmd, _ui, text) => {
+      fireEvent.input(box(), { target: { value: String(text) }, inputType: 'insertText' })
+      return true
+    })
+    const handle = createRef<ComposerHandle>()
+    const Host = () => {
+      const [value, setValue] = useState('')
+      return (
+        <SlotProvider slotId="chat-a">
+          <Composer ref={handle} slotKey="chat-a" value={value} onChange={setValue} capabilities={{ voice: false }}>
+            <ChatInput value={value} onChange={setValue} onSend={vi.fn()} connected={true} />
+          </Composer>
+        </SlotProvider>
+      )
+    }
+    renderWithProviders(<Host />)
+    fireEvent.input(box(), { target: { value: ORIGINAL }, inputType: 'insertText' })
+    expect(handle.current!.typedText(ORIGINAL)).toBe(ORIGINAL)
+    clickOptimize()
+    await waitFor(() => expect(box().value).toBe(OPTIMIZED))
+    expect(handle.current!.typedText(OPTIMIZED)).toBeUndefined()
   })
 
   it('lands the optimized prompt when the native insert emits no input event', async () => {
@@ -144,7 +173,7 @@ describe('ChatInput optimize: the write-back is verified against the DOM', () =>
     )
     clickOptimize()
 
-    await vi.waitFor(() => expect(onChange).toHaveBeenCalledWith(OPTIMIZED))
+    await waitFor(() => expect(onChange).toHaveBeenCalledWith(OPTIMIZED))
   })
 
   it('restores the trimmed prompt when the optimizer request fails', async () => {
@@ -171,7 +200,7 @@ describe('ChatInput optimize: the write-back is verified against the DOM', () =>
     )
     clickOptimize()
 
-    await vi.waitFor(() => expect(onChange).toHaveBeenCalledWith(ORIGINAL))
+    await waitFor(() => expect(onChange).toHaveBeenCalledWith(ORIGINAL))
     warn.mockRestore()
   })
 })
@@ -211,7 +240,7 @@ describe('ChatInput optimize: folder mentions survive without a host guard', () 
     )
     clickOptimize()
 
-    await vi.waitFor(() => expect(onChange).toHaveBeenCalledWith(FOLDER_DRAFT))
+    await waitFor(() => expect(onChange).toHaveBeenCalledWith(FOLDER_DRAFT))
     expect(onChange).not.toHaveBeenCalledWith(rewrite)
   })
 
@@ -224,6 +253,6 @@ describe('ChatInput optimize: folder mentions survive without a host guard', () 
     )
     clickOptimize()
 
-    await vi.waitFor(() => expect(onChange).toHaveBeenCalledWith(rewrite))
+    await waitFor(() => expect(onChange).toHaveBeenCalledWith(rewrite))
   })
 })

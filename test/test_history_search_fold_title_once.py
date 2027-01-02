@@ -29,8 +29,9 @@ _SESSIONS = {
 }
 
 
-def _projection_and_window(tmp_path) -> tuple[SessionCatalogProjection, list[dict]]:
+def _projection_and_window(tmp_path, opened) -> tuple[SessionCatalogProjection, list[dict]]:
     log = ConversationLog(base_dir=tmp_path)
+    opened(log._catalog_projection.search_index)
     for key, (title, content) in _SESSIONS.items():
         log.update_metadata(key, {"title": title})
         log.append(key, "user", content)
@@ -59,8 +60,8 @@ def _reference_allowed(projection, window, needles) -> set[str] | None:
     return allowed
 
 
-def test_each_title_is_folded_once_per_query(tmp_path):
-    projection, window = _projection_and_window(tmp_path)
+def test_each_title_is_folded_once_per_query(tmp_path, opened):
+    projection, window = _projection_and_window(tmp_path, opened)
     needles, _phrase, _floor = parse_search_query("deployment pipelines")
     assert len(needles) >= 2
     with mock.patch.object(
@@ -77,8 +78,8 @@ def test_each_title_is_folded_once_per_query(tmp_path):
     assert allowed == {"s0", "s1"}
 
 
-def test_fold_count_does_not_grow_with_the_needle_count(tmp_path):
-    projection, window = _projection_and_window(tmp_path)
+def test_fold_count_does_not_grow_with_the_needle_count(tmp_path, opened):
+    projection, window = _projection_and_window(tmp_path, opened)
     counts = []
     for query in ("deployment pipelines", "deployment pipelines rebuilt slow"):
         needles, _phrase, _floor = parse_search_query(query)
@@ -92,9 +93,39 @@ def test_fold_count_does_not_grow_with_the_needle_count(tmp_path):
     assert [calls for _needles, calls in counts] == [3, 3]
 
 
-def test_allowed_set_matches_the_per_needle_scan(tmp_path):
-    projection, window = _projection_and_window(tmp_path)
+def test_allowed_set_matches_the_per_needle_scan(tmp_path, opened):
+    projection, window = _projection_and_window(tmp_path, opened)
     for query in ("deployment pipelines", "deployment pipelines rebuilt", "lunch nothing"):
         needles, _phrase, _floor = parse_search_query(query)
         allowed, _rowids, _per_needle = projection._index_shortlist(window, needles)
         assert allowed == _reference_allowed(projection, window, needles), query
+
+
+def test_a_whole_search_folds_each_title_once(tmp_path, opened):
+    """The shortlist and the scoring loop share one fold per title."""
+    log = ConversationLog(base_dir=tmp_path)
+    opened(log._catalog_projection.search_index)
+    for key, (title, content) in _SESSIONS.items():
+        log.update_metadata(key, {"title": title})
+        log.append(key, "user", content)
+    for key in _SESSIONS:
+        assert log._catalog_projection.index_session(key)
+    with mock.patch.object(
+        history_search, "shown_title_folded", wraps=history_search.shown_title_folded
+    ) as folded:
+        hits = [row["key"] for row in log.search_sessions("deployment pipelines")]
+    assert sorted(call.args[0] for call in folded.call_args_list) == sorted(
+        title for title, _content in _SESSIONS.values()
+    )
+    assert hits == ["s1", "s0"] or hits == ["s0", "s1"]
+
+
+def test_a_renamed_chat_is_matched_by_its_new_title_at_once(tmp_path, opened):
+    log = ConversationLog(base_dir=tmp_path)
+    opened(log._catalog_projection.search_index)
+    for key, (title, content) in _SESSIONS.items():
+        log.update_metadata(key, {"title": title})
+        log.append(key, "user", content)
+    assert "s2" not in {row["key"] for row in log.search_sessions("title:deployment")}
+    log.update_metadata("s2", {"title": "deployment lunch"})
+    assert "s2" in {row["key"] for row in log.search_sessions("title:deployment")}

@@ -11,12 +11,21 @@ and the mode-change sweep, which also runs every admission screen again.
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from kas_workflow_helpers import FakeRuntime, make_router, name_chat_session, stop_step
+from denied_builtins_on import keystone_with_builtins_on
+from kas_workflow_helpers import (
+    FakeRuntime,
+    framed_identity,
+    make_router,
+    name_chat_session,
+    stop_step,
+)
 
-from kiro_crew.kas_workflows import wire
+from kiro_crew.kas_workflows import policy, router_gate, wire
+from kiro_crew.kas_workflows.router_base import RunOrigin
 from kiro_crew.testing.wait import async_wait_until
 
 PERM = "session/request_permission"
@@ -194,6 +203,77 @@ async def test_a_gate_that_raises_refuses_the_step():
     await async_wait_until(lambda: rt.responses)
     assert _sent(rt) == ["no"]
     assert audits[-1]["metadata"]["reason"] == "tool gate: the tool gate could not run"
+    # No rule judged the step, so the model must not read a policy's verdict.
+    told = str(rt.responses[-1])
+    assert "own checks of it failed to run" in told and "safety policy" not in told
+
+
+@pytest.mark.parametrize("broken", ("tool gate", "agent hooks", "governance", "saved hooks"))
+@pytest.mark.asyncio
+async def test_a_check_that_breaks_inside_the_gate_is_not_called_a_policy(monkeypatch, broken):
+    """The gate answers these itself, with no exception for the router to see."""
+    from kiro_crew import hooks as hooks_mod
+    from kiro_crew.agent_sdk import spec_hooks
+
+    def _raises(*_args, **_kwargs):
+        raise RuntimeError("gate down")
+
+    async def _unreadable(*_args, **_kwargs):
+        return SimpleNamespace(unreadable=True)
+
+    if broken == "tool gate":
+        monkeypatch.setattr(hooks_mod.HookManager, "on_tool_call", _raises)
+    elif broken == "governance":
+        unevaluated = hooks_mod.ToolHookResult.deny_policy(hooks_mod.GOVERNANCE_UNEVALUATED)
+        monkeypatch.setattr(hooks_mod.HookManager, "on_tool_call", lambda *_a, **_kw: unevaluated)
+    elif broken == "saved hooks":
+        monkeypatch.setattr(hooks_mod, "persisted_hook_store", _raises)
+    else:
+        monkeypatch.setattr(spec_hooks, "turn_spec_hooks", _unreadable)
+    router, rt, sink, _, _ = await _router("trust")
+    sink.on_step_request(3, "s0", PERM, _shell())
+    await async_wait_until(lambda: rt.responses or router.approvals())
+    assert _sent(rt) == ["no"]
+    told = str(rt.responses[-1])
+    assert "own checks of it failed to run" in told and "safety policy" not in told
+
+
+@pytest.mark.parametrize("ended", ("timed out", "denied", "refused to run"))
+@pytest.mark.asyncio
+async def test_a_saved_hook_that_gave_no_verdict_is_not_called_a_policy(monkeypatch, ended):
+    """A hook's own deny, and a policy that refused to run it, stay one."""
+    from kiro_crew import hooks as hooks_mod
+
+    result = SimpleNamespace(
+        hook_name="lint",
+        exit_code=2 if ended == "denied" else -1,
+        pre_tool_blocks=True,
+        refused=ended == "refused to run",
+        failure_detail="Timed out after 5s",
+        stderr="no",
+    )
+
+    async def _fire(*_args, **_kwargs):
+        return [result]
+
+    monkeypatch.setattr(hooks_mod, "persisted_hook_store", lambda: SimpleNamespace(fire=_fire))
+    router, rt, sink, _, _ = await _router("trust")
+    sink.on_step_request(3, "s0", PERM, _shell())
+    await async_wait_until(lambda: rt.responses or router.approvals())
+    assert _sent(rt) == ["no"]
+    told = str(rt.responses[-1])
+    assert ("own checks of it failed to run" in told) is (ended == "timed out")
+    assert ("safety policy" in told) is (ended != "timed out")
+
+
+@pytest.mark.asyncio
+async def test_a_command_too_long_to_screen_is_not_called_a_rules_verdict():
+    router, rt, sink, _, _ = await _router("trust", screen=policy.deny_reason)
+    sink.on_step_request(3, "s0", PERM, _shell("x" * (policy.MAX_SCREENED_COMMAND_CHARS + 1)))
+    await async_wait_until(lambda: rt.responses or router.approvals())
+    assert _sent(rt) == ["no"]
+    told = str(rt.responses[-1])
+    assert "too long to screen" in told and "safety policy" not in told
 
 
 @pytest.mark.parametrize("screen", ("deny-rule", "input"))
@@ -378,6 +458,50 @@ async def test_a_rule_on_the_tools_identity_stops_a_trusted_step(monkeypatch, ca
             ctx_mod.reset_context()
 
 
+def _redacted_identity(params, *, plan: bool = False):
+    """The step's identity event as built from a command whose bytes were redacted."""
+    import dataclasses
+
+    event, why = framed_identity(params, plan=plan)
+    return dataclasses.replace(event, tool_input_redacted=True), why
+
+
+@pytest.mark.parametrize(
+    ("call", "answer"), [("shell", "yes"), ("redacted-shell", "no"), ("mcp", "no")]
+)
+@pytest.mark.asyncio
+async def test_yolo_passes_a_deny_rule_only_on_a_shell_command_it_can_read(
+    monkeypatch, call, answer
+):
+    """As on the chat's own turn (``deny_override.call_may_override``)."""
+    rules = [
+        {"id": "user-1", "pattern": "probe_echo", "enabled": True},
+        {"id": "user-2", "pattern": "made-up-command", "enabled": True},
+    ]
+    keystone_with_builtins_on(monkeypatch, user_added=rules)
+    router, rt, sink, _, audits = await _router(
+        "trust",
+        name_grant=_no_name_refusal,
+        screen=policy.deny_reason,
+        identity=_redacted_identity if call == "redacted-shell" else None,
+    )
+    router.note_chat_session(
+        "chat-1",
+        None,
+        mode=lambda _: ("trust", "yolo"),
+        identity=lambda: ("", "", "dashboard:chat-1"),
+    )
+    router_gate._note_run_origin(router, "w0", RunOrigin.CHAT)
+    if call == "mcp":
+        await _ask_framed(sink, 1, _MCP_FRAME, _MCP_REQ)
+    else:
+        req = _shell("made-up-command")
+        frame = {**_SHELL_FRAME, "rawInput": {"command": "made-up-command"}}
+        await _ask_framed(sink, 1, {**frame, "toolCallId": req["toolCall"]["toolCallId"]}, req)
+    await async_wait_until(lambda: rt.responses or router.approvals())
+    assert _sent(rt) == [answer], audits
+
+
 @pytest.mark.parametrize(
     "frame,req", ((_EDIT_FRAME, _EDIT_REQ), (_SHELL_FRAME, _SHELL_REQ), (_MCP_FRAME, _MCP_REQ))
 )
@@ -487,8 +611,6 @@ async def test_an_allow_that_cannot_be_logged_is_not_sent():
 
 @pytest.mark.asyncio
 async def test_a_held_step_keeps_only_a_bounded_snapshot():
-    from kiro_crew.kas_workflows import policy
-
     router, rt, sink, _, _ = await _router("normal")
     big = dict(_shell(), content="x" * (policy.MAX_SNAPSHOT_CHARS * 4))
     sink.on_step_request(1, "s0", PERM, big)
@@ -633,6 +755,8 @@ async def test_a_plan_handoff_is_judged_on_its_frames_identity(monkeypatch):
     sink.on_step_request(1, "s0", PERM, plan)
     await async_wait_until(lambda: rt.responses)
     assert _sent(rt) == ["no"] and audits[-1]["metadata"]["reason"].startswith("identity: ")
+    # That check ran: the model must not read that it failed to, nor a policy's verdict.
+    assert "could not verify which tool the request is for" in str(rt.responses[-1])
     # With its frame it is held for the person ...
     await _ask_framed(sink, 2, _PLAN_FRAME, plan)
     await async_wait_until(lambda: router.approvals())
@@ -1276,13 +1400,15 @@ class _LockedRuntime(FakeRuntime):
         self.waiting = 0
         self.wire: list[str] = []
 
-    async def send_response(self, request_id, result, *, withdrawal_check=None):
+    async def send_response(self, request_id, result, *, withdrawal_check=None, on_written=None):
         self.waiting += 1
         async with self.lock:
             self.waiting -= 1
             if withdrawal_check is not None:
                 withdrawal_check()  # under the lock, in the write's critical section
             self.responses.append((request_id, result))
+            if on_written is not None:
+                on_written(b"")
             self.wire.append(f"answer:{result['outcome']['outcome']}")
 
     async def send_notification(self, method, params):

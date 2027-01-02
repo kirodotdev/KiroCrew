@@ -44,7 +44,7 @@ describe('Settings → Shortcuts: skip-shell disclosure', () => {
   it('tells the Clear terminal row it acts only inside a terminal', () => {
     renderWithProviders(<ShortcutsPanel />)
     const block = screen.getByText('Clear terminal').parentElement!.parentElement!
-    expect(within(block).getByText(/works only while a terminal has focus/i)).toBeTruthy()
+    expect(within(block).getByText(/fires only while a terminal has focus/i)).toBeTruthy()
   })
 
   it('does not warn on the ordinary panel toggles', () => {

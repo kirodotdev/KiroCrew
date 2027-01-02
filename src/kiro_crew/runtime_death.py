@@ -328,6 +328,13 @@ def clear_shared_deaths(session_key: str) -> None:
     _shared_streaks.pop(_store_key(session_key), None)
 
 
+def take_back_shared_death(session_key: str) -> None:
+    """Uncount one death: the retry it was counted for was cancelled before it ran."""
+    stored = _store_key(session_key)
+    if stored in _shared_streaks:
+        _shared_streaks[stored] = max(0, _shared_streaks[stored] - 1)
+
+
 def shared_deaths(session_key: str) -> int:
     """*session_key*'s current shared-death streak (0 when it has none)."""
     return _shared_streaks.get(_store_key(session_key), 0)

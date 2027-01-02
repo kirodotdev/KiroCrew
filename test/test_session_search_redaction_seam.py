@@ -63,7 +63,7 @@ class _Log:
     def __init__(self, rows):
         self._rows = rows
 
-    def search_sessions(self, _q, _limit, folders=None):
+    def search_sessions(self, _q, _limit, folders=None, window=0):
         return [dict(r) for r in self._rows]
 
 

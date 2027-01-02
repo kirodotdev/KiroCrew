@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from kiro_crew import sandbox, sandbox_seatbelt
+from kiro_crew import platform_compat, sandbox, sandbox_seatbelt
 from kiro_crew.sandbox_plan import (
     BACKEND_NAMESPACE,
     BACKEND_SEATBELT,
@@ -374,6 +374,7 @@ def test_a_registry_symlink_publish_failure_warns_without_failing_the_spawn(
     def refuse(*_a: object, **_k: object) -> None:
         raise PermissionError(13, "Permission denied")
 
+    monkeypatch.setattr(platform_compat, "rename_noreplace", refuse)
     monkeypatch.setattr(os, "link", refuse)
     with caplog.at_level("WARNING", logger="kiro_crew.sandbox"):
         assert sandbox._materialize_kiro_mcp_registry() == []

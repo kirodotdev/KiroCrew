@@ -1,5 +1,6 @@
 ---
 title: Tailnet-native dashboard access
+summary: "Phase 1 landed ([#1761](https://github.com/kirodotdev/KiroCrew/pull/1761), `f8afcff7`). Phase 3 landed for [#1762](https://github.com/kirodotdev/KiroCrew/issues/1762): `resolve_forwarded_peer` in `dashboard/tailnet.py` and the `ts:node:` / `ts:login:` peer pin in `dashboard/token_auth_tokens.py`. Phase 2's explicit half (`dashboard.tailscale.enabled` origin derivation) landed; its inferred signal and Phase 4 are not built. [dashboard-token-auth.md](../system-specs/modules/dashboard-token-auth.md) owns the shipped behaviour"
 status: partial
 author: zezhexu
 created: 2026-08-06

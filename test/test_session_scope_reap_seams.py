@@ -26,6 +26,7 @@ import pytest
 from session_scope_reap_helpers import (  # noqa: F401 -- the autouse fixture registers by import
     _NOW,
     _enter_us_for_age,
+    _fake_pidfd,
     _make_proc,
     _make_scope,
     _ModuleProxy,
@@ -88,25 +89,16 @@ def test_systemctl_uses_trusted_absolute_path(monkeypatch):
 def test_pidfd_pin_precedes_ownership_and_signal(monkeypatch, tmp_path):
     events = []
     scope = _make_scope(tmp_path / "slice", "run-u1.scope", [201])
-    monkeypatch.setattr(
-        r,
-        "os",
-        _ModuleProxy(
-            r.os,
-            pidfd_open=lambda _pid: events.append("pin") or 71,
-            close=lambda _fd: events.append("close"),
-        ),
-    )
+    monkeypatch.setattr(r, "os", _ModuleProxy(r.os, close=lambda _fd: events.append("close")))
     monkeypatch.setattr(
         r,
         "_scope_owned_pids",
         lambda _members, _reads: events.append("verify") or ({201}, ""),
     )
-    monkeypatch.setattr(
-        r.signal,
-        "pidfd_send_signal",
+    _fake_pidfd(
+        monkeypatch,
+        lambda _pid: events.append("pin") or 71,
         lambda _fd, _sig: events.append("signal"),
-        raising=False,
     )
 
     sent, reason = r._pidfd_signal_owned(201, signal.SIGTERM, [201], scope, tmp_path, {})
@@ -125,15 +117,8 @@ def test_pidfd_skips_pid_removed_from_scope_before_pin(monkeypatch, tmp_path):
         (scope / "cgroup.procs").write_text("")
         return 71
 
-    monkeypatch.setattr(
-        r, "os", _ModuleProxy(r.os, pidfd_open=pin_after_pid_reuse, close=lambda _fd: None)
-    )
-    monkeypatch.setattr(
-        r.signal,
-        "pidfd_send_signal",
-        lambda _fd, _sig: signalled.append(201),
-        raising=False,
-    )
+    monkeypatch.setattr(r, "os", _ModuleProxy(r.os, close=lambda _fd: None))
+    _fake_pidfd(monkeypatch, pin_after_pid_reuse, lambda _fd, _sig: signalled.append(201))
 
     sent, reason = r._pidfd_signal_owned(201, signal.SIGTERM, [201], scope, proc, {})
 
@@ -145,14 +130,32 @@ def test_pidfd_process_lookup_is_quiet(monkeypatch, tmp_path):
     def gone(_pid):
         raise ProcessLookupError
 
-    monkeypatch.setattr(r.os, "pidfd_open", gone, raising=False)
-    monkeypatch.setattr(r.signal, "pidfd_send_signal", lambda *_args: None, raising=False)
+    _fake_pidfd(monkeypatch, gone)
     assert r._pidfd_signal_owned(201, signal.SIGTERM, [201], tmp_path, tmp_path, {}) == (False, "")
 
 
-def test_pidfd_unavailable_never_falls_back_to_numeric_kill(monkeypatch, tmp_path):
+def test_a_python_without_the_pidfd_wrappers_signals_through_the_raw_syscalls(
+    monkeypatch, tmp_path
+):
+    proc = tmp_path / "proc"
+    _make_proc(proc, 201, pgrp=200)
+    scope = _make_scope(tmp_path / "slice", "run-u1.scope", [201])
+    calls = []
     monkeypatch.delattr(r.os, "pidfd_open", raising=False)
-    monkeypatch.delattr(r.signal, "pidfd_send_signal", raising=False)
+    monkeypatch.delattr(signal, "pidfd_send_signal", raising=False)
+    monkeypatch.setattr(
+        r._process_group_supervisor, "_syscall", lambda *args: calls.append(args) or 71
+    )
+    monkeypatch.setattr(r, "os", _ModuleProxy(r.os, close=lambda _fd: None))
+
+    sent = r._pidfd_signal_owned(201, signal.SIGTERM, [201], scope, proc, {201: 4242})
+
+    assert sent == (True, "")
+    assert calls == [(434, 201, 0), (424, 71, signal.SIGTERM, None, 0)]
+
+
+def test_pidfd_unavailable_never_falls_back_to_numeric_kill(monkeypatch, tmp_path):
+    monkeypatch.setattr(r.platform_compat, "IS_LINUX", False)
     monkeypatch.setattr(
         r.platform_compat,
         "kill_pid",
@@ -169,8 +172,7 @@ def test_pidfd_open_oserror_never_falls_back(monkeypatch, tmp_path):
     def unsupported(_pid):
         raise OSError(38, "not implemented")
 
-    monkeypatch.setattr(r.os, "pidfd_open", unsupported, raising=False)
-    monkeypatch.setattr(r.signal, "pidfd_send_signal", lambda *_args: None, raising=False)
+    _fake_pidfd(monkeypatch, unsupported)
     monkeypatch.setattr(
         r.platform_compat,
         "kill_pid",
@@ -447,12 +449,8 @@ def test_pidfd_send_error_survives_close_error(monkeypatch, tmp_path):
         closed.append(fd)
         raise OSError(5, "close failed")
 
-    monkeypatch.setattr(
-        r,
-        "os",
-        _ModuleProxy(real_os, pidfd_open=lambda _pid: 71, close=close_error),
-    )
-    monkeypatch.setattr(r.signal, "pidfd_send_signal", send_error, raising=False)
+    monkeypatch.setattr(r, "os", _ModuleProxy(real_os, close=close_error))
+    _fake_pidfd(monkeypatch, lambda _pid: 71, send_error)
 
     sent, reason = r._pidfd_signal_owned(201, signal.SIGTERM, [201], scope, proc, {})
 

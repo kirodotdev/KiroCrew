@@ -290,7 +290,7 @@ class TestConsumePendingReset:
         await chat_runner._consume_pending_reset(state, slot, allow_discard=True)
 
         state.sessions.discard_conversation.assert_awaited_once_with(
-            "dashboard:chat-cov-1", replay=False, skip_if_busy=True, refuse_if=ANY
+            "dashboard:chat-cov-1", replay=False, skip_if_busy=True, refuse_if=ANY, on_discarded=ANY
         )
         assert slot._pending_discard_conversation_key is None
 
@@ -338,7 +338,7 @@ class TestConsumePendingReset:
         torn_down = await chat_runner._consume_pending_reset(state, slot, allow_discard=True)
 
         state.sessions.discard_conversation.assert_awaited_once_with(
-            "dashboard:chat-cov-1", replay=False, skip_if_busy=True, refuse_if=ANY
+            "dashboard:chat-cov-1", replay=False, skip_if_busy=True, refuse_if=ANY, on_discarded=ANY
         )
         assert torn_down is True
         assert slot._pending_discard_conversation_key is None
@@ -382,7 +382,7 @@ class TestConsumePendingReset:
             "dashboard:chat-cov-1", skip_if_busy=True, forget_unused_start=True
         )
         state.sessions.discard_conversation.assert_awaited_once_with(
-            "dashboard:chat-cov-1", replay=False, skip_if_busy=True, refuse_if=ANY
+            "dashboard:chat-cov-1", replay=False, skip_if_busy=True, refuse_if=ANY, on_discarded=ANY
         )
         assert slot._pending_reset_history_key is None
         assert slot._pending_discard_conversation_key is None
@@ -436,7 +436,7 @@ class TestConsumePendingDiscardBoundary:
         torn_down = await chat_runner._consume_pending_reset(state, slot, allow_discard=True)
 
         state.sessions.discard_conversation.assert_awaited_once_with(
-            "dashboard:chat-cov-1", replay=False, skip_if_busy=True, refuse_if=ANY
+            "dashboard:chat-cov-1", replay=False, skip_if_busy=True, refuse_if=ANY, on_discarded=ANY
         )
         assert torn_down is True
 
@@ -468,7 +468,7 @@ class TestConsumePendingDiscardBoundary:
         torn_down = await chat_runner._consume_pending_reset(state, slot, allow_discard=True)
 
         state.sessions.discard_conversation.assert_awaited_once_with(
-            "slack:C1:123", replay=False, skip_if_busy=True, refuse_if=ANY
+            "slack:C1:123", replay=False, skip_if_busy=True, refuse_if=ANY, on_discarded=ANY
         )
         assert torn_down is True
         assert slot._pending_discard_conversation_key is None
@@ -600,7 +600,7 @@ class TestConsumePendingDiscardWaitsForSubagents:
         torn_down = await chat_runner._consume_pending_reset(state, slot, allow_discard=True)
 
         state.sessions.discard_conversation.assert_awaited_once_with(
-            "dashboard:chat-cov-1", replay=False, skip_if_busy=True, refuse_if=ANY
+            "dashboard:chat-cov-1", replay=False, skip_if_busy=True, refuse_if=ANY, on_discarded=ANY
         )
         assert slot._pending_discard_conversation_key is None
         assert torn_down is True
@@ -614,7 +614,7 @@ class TestConsumePendingDiscardWaitsForSubagents:
         torn_down = await chat_runner._consume_pending_reset(state, slot, allow_discard=True)
 
         state.sessions.discard_conversation.assert_awaited_once_with(
-            "dashboard:chat-cov-1", replay=False, skip_if_busy=True, refuse_if=ANY
+            "dashboard:chat-cov-1", replay=False, skip_if_busy=True, refuse_if=ANY, on_discarded=ANY
         )
         assert torn_down is True
         assert slot._pending_discard_conversation_key is None
@@ -680,7 +680,7 @@ class TestConsumePendingDiscardWaitsForSubagents:
         await chat_runner._consume_pending_reset(state, slot, allow_discard=True)
 
         state.sessions.discard_conversation.assert_awaited_once_with(
-            "dashboard:chat-cov-1", replay=False, skip_if_busy=True, refuse_if=ANY
+            "dashboard:chat-cov-1", replay=False, skip_if_busy=True, refuse_if=ANY, on_discarded=ANY
         )
         assert slot._pending_discard_conversation_key is None
 
@@ -905,6 +905,20 @@ class TestSteerLifecycle:
             chat_runner._settle_consumed_steers(slot, "a")
 
         assert slot._steer_possibly_delivered == set()
+
+    def test_a_settled_steer_releases_both_origin_records(self):
+        """The two origin maps are held past the ack and released together at the
+        settle; an unsettled sibling keeps both, for the requeue to read as a pair."""
+        slot = _slot()
+        slot._pending_steers = ["a", "b"]
+        slot._steer_user_origin = {"a": True, "b": True}
+        slot._steer_channel_origin = {"a": True, "b": True}
+
+        with patch.object(chat_runner, "settle_consumed_steers", return_value=["b"]):
+            chat_runner._settle_consumed_steers(slot, "a")
+
+        assert slot._steer_user_origin == {"b": True}
+        assert slot._steer_channel_origin == {"b": True}
 
     def test_a_steer_requeued_with_its_rpc_in_flight_is_possibly_delivered(self, tmp_path):
         """The turn ended while the steer's RPC was still writing: its frame may

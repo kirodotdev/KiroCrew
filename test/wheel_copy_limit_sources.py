@@ -87,17 +87,13 @@ def _registers_a_limit(path: Path) -> bool:
 
 
 def _seam_files() -> dict[str, Path]:
-    """The ``seams.py`` of each package ``seams._load_builtin_seams`` imports, by app name."""
-    found = {}
-    for package in builtins_pkg.BUILTIN_NAMES:
-        path = _BUILTINS / package / f"{seams.BUILTIN_SEAMS_MODULE}.py"
-        if path.is_file():
-            found[package.replace("_", "-")] = path
-    return found
+    """The ``seams.py`` of each pinned app whose wheel copy has one, by app name."""
+    paths = {app: wheel_copy(app) / f"{seams.BUILTIN_SEAMS_MODULE}.py" for app in _shipped_rows()}
+    return {app: path for app, path in paths.items() if path.is_file()}
 
 
 def _seam_apps() -> set[str]:
-    """The pinned packages ``seams._load_builtin_seams`` imports a limit from."""
+    """The pinned apps whose wheel copy has a ``seams.py`` that registers a limit."""
     return {app for app, path in _seam_files().items() if _registers_a_limit(path)}
 
 
@@ -164,7 +160,7 @@ def limit_sources() -> dict[str, frozenset[str]]:
     return {
         MCP_SERVERS: declaring("mcpServers"),
         AGENT_TOOLS: declaring("agentTools"),
-        SEAMS: frozenset(_seam_apps() & pinned) | declaring(WORKER_SLOT_MODES_KEY),
+        SEAMS: frozenset(_seam_apps()) | declaring(WORKER_SLOT_MODES_KEY),
         HOST_GRANTS: declaring(HOST_GRANTS_KEY),
         DECLARED_DIRS: declaring(credential_masks.MANIFEST_KEY, agent_readonly_dirs.MANIFEST_KEY),
     }

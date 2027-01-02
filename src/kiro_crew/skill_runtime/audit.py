@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import heapq
 import os
-import re
+import unicodedata
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterator
 
@@ -42,8 +42,38 @@ _AUDIT_MAX_NAME_CHARS = 256
 _AUDIT_MAX_META_BYTES = 64 * 1024
 
 
+# Thai, Lao, Burmese and Khmer are written without spaces, so a word cannot
+# keep their marks: it would grow to a whole phrase, and those scripts keep
+# the split they had.
+_UNSPACED_BLOCKS = ((0x0E00, 0x0F00), (0x1000, 0x10A0), (0x1780, 0x1800))
+
+
 def _words(text: str) -> set[str]:
-    return set(re.findall(r"\w+", (text or "").lower()))
+    """Lowercased words of *text*: runs of ``\\w`` and the combining marks inside them.
+
+    ``\\w`` leaves combining marks out, so a Hindi word would split at its vowel
+    signs into consonants that unrelated words share.
+    """
+    words: set[str] = set()
+    text = (text or "").lower()
+    start = None
+    for index, char in enumerate(text):
+        if char.isalnum() or char == "_":
+            if start is None:
+                start = index
+        elif start is not None and not _continues_word(char):
+            words.add(text[start:index])
+            start = None
+    if start is not None:
+        words.add(text[start:])
+    return words
+
+
+def _continues_word(char: str) -> bool:
+    code = ord(char)
+    return unicodedata.category(char)[0] == "M" and not any(
+        low <= code < high for low, high in _UNSPACED_BLOCKS
+    )
 
 
 def _jaccard(left: set[str], right: set[str]) -> float:

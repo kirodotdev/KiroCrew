@@ -176,7 +176,7 @@ def build_kas_bundle_argv(
     """argv for a KAS stdio session served by Crew's own installed bundle.
 
     Crew is the auth owner on this route -- there is no kiro-cli to hand the
-    credential to; only the opt-in ``agent.kas_api_key_sign_in`` has the engine
+    credential to; only ``agent.kas_api_key_sign_in`` (on by default) has the engine
     sign in with its own key (:mod:`kiro_crew.acp.kas_host_auth`). Without it the
     plan built from this argv carries
     ``host_auth=True`` unconditionally, and a vault with no identity surfaces as

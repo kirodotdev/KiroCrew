@@ -27,10 +27,19 @@ describe.each([
   it('clears "Name is required" once a name is typed', async () => {
     renderForm()
     await userEvent.click(screen.getByRole('button', { name: submit }))
-    expect(await screen.findByText('Name is required')).toBeInTheDocument()
+    expect((await screen.findByText('Name is required')).closest('[role="alert"]')).toBeNull()
     await userEvent.type(screen.getByRole('textbox', { name: 'Name' }), 'slp')
     await waitFor(() => expect(screen.queryByText('Name is required')).not.toBeInTheDocument())
     expect(api.createCron).not.toHaveBeenCalled()
+  })
+
+  it('puts the hint in a status region that was there, empty, before the submit', async () => {
+    renderForm()
+    const status = screen.getByRole('status')
+    expect(status).toBeEmptyDOMElement()
+    await userEvent.click(screen.getByRole('button', { name: submit }))
+    await waitFor(() => expect(status).toHaveTextContent('Name is required'))
+    expect(screen.getByRole('status')).toBe(status)
   })
 
   it('clears "Message is required" once a message is typed', async () => {

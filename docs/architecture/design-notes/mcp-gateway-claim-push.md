@@ -78,8 +78,11 @@ Push (new): gateway rekey() ─────────────────�
    before it hands the session out: until the claim lands, gatewayd stamps the
    runtime's previous session on the token's stubs, so a write in that window
    would be recorded against it. The per-turn `reclaim()` is not awaited. The
-   ack is one of three: `claimed` (connections
-   retargeted) returns `True` and logs at INFO; `claim-noop` (accepted,
+   ack is one of three: `claimed` returns `True` and logs at INFO when it
+   retargeted a connection (`updated` above 0), at DEBUG when it retargeted
+   nothing (`updated` 0: every connection already carried the claimed
+   identity, the usual answer to the per-turn `reclaim()`, or gatewayd skipped
+   it and logged that itself); `claim-noop` (accepted,
    binding recorded, no connection indexed under the PID yet, which is the
    usual first answer because the claim is pushed before the session's stubs
    register) returns `False` but logs at INFO, because it is the expected
@@ -113,8 +116,8 @@ Push (new): gateway rekey() ─────────────────�
   defense in depth. Same user is not enough on its own: gatewayd accepts a
   `claim` (and an `abort`) only from its owning gateway or its exec successor,
   or from a sender whose frame carries a valid `control_proof`, an HMAC over
-  the frame under a subkey of `token_signing.key` that every sandbox tier
-  hides from agent processes (`daemon/control.py::_control_sender_refusal`,
+  the frame under a subkey of `token_signing.key` that the Linux namespace
+  and macOS Seatbelt backends hide from agent processes at every tier (`daemon/control.py::_control_sender_refusal`,
   `mcp_gateway/control_proof.py`). Any other claim gets `claim-rejected` and
   is audited as denied. A daemon started without `--owner-pid`, or a platform
   with no peer-pid mechanism, keeps the same-uid gate alone.

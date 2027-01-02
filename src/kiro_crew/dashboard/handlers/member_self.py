@@ -8,10 +8,11 @@ Two halves, split the way the guide and the change cards are:
   body -- and every route admits only a turn running in that dashboard slot
   that the user sent (:func:`handlers.guide._resolve_agent_caller`, with the
   operation in its ``_USER_TURN_OPERATIONS``). A channel message, a schedule,
-  a subagent or an app cannot change anyone. ``propose`` also admits a turn the
-  user did not send when it runs in this crewmate's own thread (a check-in, a
-  sub-agent's result, the goal-setup nudge), and only for
-  :data:`OWN_GOAL_PROPOSALS`: each is still a card the user decides.
+  a subagent or an app cannot change anyone. ``propose`` only raises a card, so it
+  also admits the owner's own Slack or Discord message (``guide_channel_origin``),
+  whose card is posted there too; and, only for :data:`OWN_GOAL_PROPOSALS`, a turn
+  the user did not send when it runs in this crewmate's own thread (a check-in, a
+  sub-agent's result, the goal-setup nudge): each is still a card the user decides.
 
   - ``POST /api/member/self/update`` writes the presentation fields a crewmate
     owns (:data:`kiro_crew.members.SELF_EDITABLE_FIELDS`) at once, records the
@@ -44,6 +45,7 @@ from kiro_crew.dashboard import chat_cards, member_self_changes
 from kiro_crew.dashboard.guide_runs import GuideError
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 from kiro_crew.dashboard.handlers.guide import (
+    REQ_CHECKIN_TURN,
     REQ_OWN_GOAL_TURN,
     _audit,
     _deny,
@@ -327,6 +329,26 @@ async def api_member_self_propose(request: web.Request) -> web.Response:
                 400, "invalid_params", f"'{name}' takes only " + ", ".join(sorted(allowed))
             )
         params = {"name": member, "fields": fields}
+    from kiro_crew.dashboard.handlers.member_self_apply import propose_and_apply
+
+    # The owner's ``agents.<name>.self_apply`` list: a listed goal or milestones
+    # request is applied for this Bot at once, audited, with the card's Undo, but
+    # only in one of its own check-in turns nobody, the owner included, steered into
+    # (``REQ_CHECKIN_TURN``).
+    # Any other turn or request, or none listed, is the card below, unchanged.
+    applied = await propose_and_apply(
+        request,
+        slot_key,
+        sk,
+        member=member,
+        request_name=name,
+        kind=kind,
+        params=params,
+        reason=body.get("reason"),
+        unattended=request.get(REQ_OWN_GOAL_TURN) is True and request.get(REQ_CHECKIN_TURN) is True,
+    )
+    if applied is not None:
+        return applied
     extra = {"claim": _page_offer_claim(member)} if name == "dashboard_page" else {}
     return await propose_for_caller(
         request, slot_key, sk, kind=kind, params=params, reason=body.get("reason"), **extra

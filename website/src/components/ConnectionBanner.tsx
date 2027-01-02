@@ -10,6 +10,8 @@ import {
   subscribeTransportOutage,
   type TransportOutage,
 } from '../api/transportHealth'
+import { isGatewayConnected, subscribeGatewayConnected } from '../utils/errorReport'
+import { gatewayRestartPendingMs } from '../lib/gatewayRestart'
 import { fmtUnit } from '../i18n/format'
 import { i18nT } from '../i18n/t'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
@@ -22,18 +24,19 @@ function causeText(outage: TransportOutage): string {
     case 'rate_limited': return i18nT('components.connectionBanner.cause_rate_limited')
     case 'relay_offline': return i18nT('components.connectionBanner.cause_relay_offline')
     case 'proxy_unavailable': return i18nT('components.connectionBanner.cause_proxy_unavailable', { status: outage.status })
-    case 'network': return i18nT('components.connectionBanner.cause_network')
+    // A restart that this tab asked for drops the connection too.
+    case 'network': return i18nT(gatewayRestartPendingMs() > 0 ? 'components.restartButton.restarting' : 'components.connectionBanner.cause_network')
   }
 }
 
 /**
  * The one notice for "the dashboard cannot reach its gateway" (api/transportHealth):
- * the reason, a countdown to the shared retry, and Retry. While it shows, each
- * panel whose read failed the same way shows a quiet wait line instead of its
- * own card (ErrorNotice).
+ * the reason, a countdown to the shared retry, and Retry. While it shows, a
+ * panel whose read failed the same way draws nothing (`useOutageStand`), and the
+ * top bar drops its own offline line.
  *
- * `covered`: the shell's offline cover already hides the content and says the
- * connection is down (the socket dropped too), so this stays out of its way.
+ * `covered`: the content is off screen (the shell's offline cover, or a remote
+ * crew's pane), so this is too, and nothing steps aside for it.
  *
  * When the wait runs out it sends one probe (`/api/health`, through the same
  * transport, so it is the one read that goes out). A probe or any other request
@@ -46,8 +49,15 @@ export default function ConnectionBanner({ covered }: { covered: boolean }) {
   const [now, setNow] = useState(() => Date.now())
   const wasDown = useRef(false)
   const probedFor = useRef(0)
-  // While this is mounted, notices of the outage step aside for it.
-  useEffect(() => claimOutageBanner(), [])
+  // While this can be seen, notices of the outage step aside for it.
+  useEffect(() => (covered ? undefined : claimOutageBanner()), [covered])
+
+  // The socket came back, so the gateway is there: ask now, not when a wait that
+  // grew during a long restart runs out. A throttle keeps the wait it asked for.
+  useEffect(() => subscribeGatewayConnected(() => {
+    const cause = getTransportOutage()?.cause
+    if (isGatewayConnected() && (cause === 'network' || cause === 'proxy_unavailable')) retryTransportNow()
+  }), [])
 
   useEffect(() => {
     if (!outage) {
@@ -79,7 +89,8 @@ export default function ConnectionBanner({ covered }: { covered: boolean }) {
   return (
     <ErrorNotice
       testId="connection-banner"
-      className="mx-3 mt-2 shrink-0"
+      // On a phone the open Bot's name chip hangs below the bar: start under it.
+      className="mx-3 mt-[calc(0.5rem+var(--bar-hang,0px))] shrink-0"
       impact="partial"
       title={i18nT('components.connectionBanner.title')}
       message={causeText(outage)}

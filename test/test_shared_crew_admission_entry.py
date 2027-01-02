@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from kiro_crew.config.sections_shared_crew import effective_limits, shared_crew_config_from
+from kiro_crew.cron_service.claims import RUN_CLAIM, _RunClaim
 from kiro_crew.shared_crew import admission_entry as entry
 from kiro_crew.shared_crew import admission_gate as ag
 from kiro_crew.shared_crew.admission import Liveness, OperationKind, OperationState, ReasonCode
@@ -160,6 +161,77 @@ async def test_cron_dispatch_is_charged_to_automation_and_skipped_when_refused(s
 
 
 @pytest.mark.asyncio
+async def test_a_manual_cron_run_is_charged_to_the_person_who_started_it(service):
+    job = SimpleNamespace(id="j1", last_status="", last_error="", created_by_principal="")
+    # Run now kept the person's budget on the run's claim, which the cron callback sees.
+    claim = _RunClaim(trigger="manual", claimed_at=0.0, initiator="p_alice")
+    seen: list[tuple[int, int]] = []
+
+    async def dispatch():
+        usage = service.scheduler.usage
+        seen.append((usage("p_alice")[0].active, usage(ag.AUTOMATION_PRINCIPAL.id)[0].active))
+        return "ok"
+
+    previous = RUN_CLAIM.get()
+    RUN_CLAIM.set((job.id, claim))
+    try:
+        assert await asyncio.wait_for(entry.admitted_cron_dispatch(job, dispatch()), BOUND) == "ok"
+    finally:
+        RUN_CLAIM.set(previous)
+    assert seen == [(1, 0)]
+
+
+@pytest.mark.asyncio
+async def test_a_hand_started_run_refused_admission_reads_as_never_started(service):
+    def a_job():
+        # Recorded as p_alice's, so a run with no hand-started claim is charged to her too.
+        return SimpleNamespace(
+            id="j1",
+            last_status="",
+            last_error="",
+            created_by_principal="p_alice",
+            run_never_started=False,
+        )
+
+    job = a_job()
+    seen: list[bool] = []
+    previous = RUN_CLAIM.get()
+
+    async def dispatch():
+        seen.append(job.run_never_started)
+        return "ok"
+
+    async def run(on, claim):
+        RUN_CLAIM.set(claim)
+        try:
+            return await asyncio.wait_for(entry.admitted_cron_dispatch(on, dispatch()), BOUND)
+        finally:
+            RUN_CLAIM.set(previous)
+
+    by_hand = (job.id, _RunClaim(trigger="manual", claimed_at=0.0, initiator="p_alice"))
+    assert await run(job, by_hand) == "ok"
+    # p_alice's one slot is held and her queue is full, so her next run is refused.
+    for n in range(1 + service.limits.principal_queue):
+        await service.admit(
+            budget_key="p_alice",
+            session_key=f"cron:held{n}",
+            operation=OperationKind.CRON,
+            idempotency_key=f"cron-key-{n:04d}",
+        )
+    assert await run(job, by_hand) is None
+    assert ReasonCode.PRINCIPAL_QUEUE_FULL.value in job.last_error
+    # The refused run keeps a one-shot due (run_parks_one_shot); the admitted one ran unmarked.
+    assert job.run_never_started is True
+    # A timer fire, and an app's run (a manual claim no person started), are refused unmarked.
+    for claim in (previous, (job.id, _RunClaim(trigger="manual", claimed_at=0.0))):
+        fire = a_job()
+        assert await run(fire, claim) is None
+        assert ReasonCode.PRINCIPAL_QUEUE_FULL.value in fire.last_error
+        assert fire.run_never_started is False
+    assert seen == [False]
+
+
+@pytest.mark.asyncio
 async def test_background_run_starts_now_or_is_refused_and_settles_by_probe(service):
     runs = {"r1": SimpleNamespace(status="running")}
     runner = SimpleNamespace(_runs=runs)
@@ -180,6 +252,27 @@ async def test_background_run_starts_now_or_is_refused_and_settles_by_probe(serv
     assert (await service.tick())["children"] == 1
     assert (await service.current_work(adm.work.work_id)).state is S.COMPLETED
     assert not service._scheduler.is_active(adm.work.work_id)
+
+
+@pytest.mark.asyncio
+async def test_background_run_without_request_key_never_replays_the_clients_key(service):
+    class _Keyed(_Req):
+        headers = {"Idempotency-Key": "client-key-0001"}
+
+    first = await entry.admit_background_run(
+        _Keyed(), operation=OperationKind.WORKFLOW, session_key="s1", probe=None
+    )
+    assert first.admitted and not first.replayed
+    await first.abandon()
+    again = await entry.admit_background_run(
+        _Keyed(), operation=OperationKind.WORKFLOW, session_key="s1", probe=None
+    )
+    assert again.replayed and again.work.work_id == first.work.work_id
+    fresh = await entry.admit_background_run(
+        _Keyed(), operation=OperationKind.WORKFLOW, session_key="s1", probe=None, request_key=False
+    )
+    assert fresh.admitted and not fresh.replayed
+    assert fresh.work.work_id != first.work.work_id
 
 
 def test_subagent_probe_reads_manager_then_queue():
@@ -389,3 +482,34 @@ async def test_a_gateway_cron_run_under_fair_admission_joins_its_anchor(service,
         turns.reset_for_testing()
         runs.reset_for_testing()
         provider.reset_for_testing()
+
+
+@pytest.mark.asyncio
+async def test_a_policy_turned_off_while_a_run_now_waits_for_admission_starts_no_turn(service):
+    """The fire-time gate is asked again once admission holds a person's Run now."""
+    from unittest.mock import patch
+
+    from cron_gate_pool_stub import inline_cron_gate_pool
+    from cron_gateway_integration_helpers import _make_gw_for_llm, _make_llm_job, _run_llm_callback
+
+    denied = "Error: scheduled jobs are turned off"
+    gw = _make_gw_for_llm()
+    job = _make_llm_job(id="adm-deny")
+    previous = RUN_CLAIM.get()
+    RUN_CLAIM.set((job.id, _RunClaim(trigger="manual", claimed_at=0.0, initiator="p_alice")))
+    try:
+        # Allowed before admission, turned off by the time admission gives the run a slot.
+        with (
+            patch("kiro_crew.slack.gateway.vet_job_at_fire_time", side_effect=[None, denied]),
+            inline_cron_gate_pool(),
+        ):
+            _, stream = await asyncio.wait_for(_run_llm_callback(gw, job), BOUND)
+    finally:
+        RUN_CLAIM.set(previous)
+    stream.assert_not_awaited()
+    gw.sessions.get_or_create.assert_not_called()
+    assert (job.last_status, job.fire_time_denied, job.run_never_started) == ("error", True, False)
+    assert denied in (job.last_error or "")
+    assert (job.consecutive_failures, job.failure_recorded) == (0, False)
+    (work,) = await service.list_work(session_key=f"cron:{job.id}")
+    assert (work.state, work.reason) == (S.CANCELLED, ReasonCode.POLICY_CHANGED)

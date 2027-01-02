@@ -63,10 +63,11 @@ function Read-ToolPins {
 # Returns $false (file removed) on a failed download or a mismatch, so the
 # caller installs nothing.
 function Get-VerifiedFile($Uri, $OutFile, $Sha256) {
+    $ProgressPreference = 'SilentlyContinue'
     try {
         Invoke-WebRequest -Uri $Uri -OutFile $OutFile -UseBasicParsing
     } catch {
-        Write-Warn "Download failed: $Uri"
+        Write-Warn "Download failed: $Uri ($($_.Exception.Message))"
         Remove-Item $OutFile -ErrorAction SilentlyContinue
         return $false
     }
@@ -112,9 +113,20 @@ Write-Step 1 4 "Python"
 $Py32Found = $false
 function Resolve-Python312 {
     $ErrorActionPreference = "Continue"
-    foreach ($candidate in @("python3.12", "python", "python3")) {
+    # `py` comes last, so a Python on PATH stays the choice it was. python.org's
+    # installer leaves python.exe off PATH unless its box is ticked, but adds the
+    # launcher. By name, not by path: the closing hints are pasted into a shell,
+    # and a path can hold a space.
+    foreach ($candidate in @("python3.12", "python", "python3", "py")) {
         if (-not (Have $candidate)) { continue }
+        # The Python Install Manager's `py` downloads a Python when it has none to
+        # run. This look must not install one, so that is off while it asks.
+        if ($candidate -eq "py") {
+            $autoInstall = $env:PYTHON_MANAGER_AUTOMATIC_INSTALL
+            $env:PYTHON_MANAGER_AUTOMATIC_INSTALL = "false"
+        }
         & $candidate -c "import sys; sys.exit(0 if sys.version_info >= (3, 12) else 1)" *> $null
+        if ($candidate -eq "py") { $env:PYTHON_MANAGER_AUTOMATIC_INSTALL = $autoInstall }
         if ($LASTEXITCODE -ne 0) { continue }
         & $candidate -c "import sys; sys.exit(0 if sys.maxsize > 2**32 else 1)" *> $null
         if ($LASTEXITCODE -eq 0) { return $candidate }
@@ -130,7 +142,9 @@ if ($PyExe) {
     if ($Py32Found) { Write-Warn "32-bit Python found, install 64-bit Python 3.12" }
     if ($pm -eq "winget") {
         Write-Info "Installing Python 3.12 via winget..."
-        winget install -e --id Python.Python.3.12 --accept-source-agreements --accept-package-agreements
+        # --source: with none named, winget also searches the Store source, and when
+        # that one fails it installs nothing from the source that has the package.
+        winget install -e --id Python.Python.3.12 --source winget --accept-source-agreements --accept-package-agreements
     } elseif ($pm -eq "choco") {
         Write-Info "Installing Python 3.12 via choco..."
         choco install -y python312
@@ -138,9 +152,16 @@ if ($PyExe) {
         Write-Warn "No package manager found. Install Python 3.12+ from https://python.org and re-run."
         exit 1
     }
+    $pyInstall = $LASTEXITCODE
     $PyExe = Resolve-Python312
     if (-not $PyExe) {
-        Write-Warn "Python 3.12+ still not on PATH - restart the shell and re-run this installer."
+        # winget exits 0x8A15002B when this Python is already installed and current:
+        # like a success, only the shell's PATH is behind.
+        if ((Test-InstallerSucceeded $pyInstall) -or $pyInstall -eq 0x8A15002B) {
+            Write-Warn "Python 3.12+ still not on PATH - restart the shell and re-run this installer."
+        } else {
+            Write-Warn ("{0} could not install Python 3.12 (exit 0x{1:X8}). Install 64-bit Python 3.12 from https://python.org, then re-run this installer." -f $pm, $pyInstall)
+        }
         exit 1
     }
     Write-Ok ("Python installed ({0})" -f (& $PyExe --version 2>&1))
@@ -232,17 +253,17 @@ $failedInstalls = @()
 if ($awsFailed -and -not (Have "aws")) { $failedInstalls += "AWS CLI" }
 if ($ssmFailed -and -not (Have "session-manager-plugin")) { $failedInstalls += "SSM plugin" }
 if ($failedInstalls.Count -gt 0) {
-    Write-Warn ("The {0} install failed above. Fix that and re-run this script, then run: kirocrew cloud launch" -f ($failedInstalls -join " and "))
+    Write-Warn ("The {0} install failed above. Fix that and re-run this script, then run: $PyExe -m kiro_crew cloud launch" -f ($failedInstalls -join " and "))
     exit 0
 }
 if (-not (Have "aws")) {
-    Write-Warn "Restart your terminal so aws / session-manager-plugin are on PATH, then run: kirocrew cloud launch"
+    Write-Warn "Restart your terminal so aws / session-manager-plugin are on PATH, then run: $PyExe -m kiro_crew cloud launch"
     exit 0
 }
 if (-not (Have "session-manager-plugin")) {
     # Freshly installed above, but not yet on this shell's PATH -- launching now
     # would get through provisioning and then fail at the tunnel step.
-    Write-Warn "session-manager-plugin is not on PATH yet. Restart your terminal, then run: kirocrew cloud launch"
+    Write-Warn "session-manager-plugin is not on PATH yet. Restart your terminal, then run: $PyExe -m kiro_crew cloud launch"
     exit 0
 }
 
@@ -254,13 +275,13 @@ if (-not $identity) {
     Write-Info "Run one of:"
     Write-Info "   aws configure sso        (recommended)"
     Write-Info "   aws configure            (access keys)"
-    Write-Info "Then run:  kirocrew cloud launch"
+    Write-Info "Then run:  $PyExe -m kiro_crew cloud launch"
     exit 0
 }
 Write-Ok "AWS credentials resolve."
 
 if ($NonInteractive) {
-    Write-Info "Prerequisites ready. Launch when you're set:  kirocrew cloud launch"
+    Write-Info "Prerequisites ready. Launch when you're set:  $PyExe -m kiro_crew cloud launch"
     exit 0
 }
 

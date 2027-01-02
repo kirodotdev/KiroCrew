@@ -15,13 +15,14 @@ const job = {
 
 describe('cron editor overrides', () => {
   it.each([
-    ['channel', { channel: '', approval_mode: 'auto' }],
-    ['approvalMode', { channel: 'C0123456789', approval_mode: '' }],
+    // The destination goes whole, so clearing the channel clears a Telegram pick too.
+    ['channel', { channel: '', channel_type: '', target_id: '' }],
+    ['approvalMode', { approval_mode: '' }],
   ] as const)('sends an explicit empty value when clearing %s on edit', (field, expected) => {
     const form = { ...parseJobDefaults(job), [field]: '' }
-    const body = buildBody(form, 'UTC', () => {}, true)
+    const body = buildBody(form, 'UTC', () => {}, { ...parseJobDefaults(job), tz: null })
 
-    expect(body).toMatchObject(expected)
+    expect(body).toEqual(expected)
   })
 
   it('omits unset overrides when creating a job', () => {
@@ -33,10 +34,17 @@ describe('cron editor overrides', () => {
     expect(body).not.toHaveProperty('approval_mode')
   })
 
-  it.each([false, true])('preserves explicit overrides when editing=%s', isEdit => {
-    const body = buildBody(parseJobDefaults(job), 'UTC', () => {}, isEdit)
+  it('sends explicit overrides when creating a job', () => {
+    const body = buildBody(parseJobDefaults(job), 'UTC', () => {})
 
     expect(body).toMatchObject({ channel: 'C0123456789', approval_mode: 'auto' })
+  })
+
+  it('leaves unchanged overrides out of an edit, so the stored ones stay', () => {
+    const body = buildBody({ ...parseJobDefaults(job), name: 'renamed' }, 'UTC', () => {}, { ...parseJobDefaults(job), tz: null })
+
+    expect(body).not.toHaveProperty('channel')
+    expect(body).not.toHaveProperty('approval_mode')
   })
 
   it.each([
@@ -44,7 +52,7 @@ describe('cron editor overrides', () => {
     { command: 'echo check' },
   ])('clears the channel without sending approval for %j', execution => {
     const form = parseJobDefaults({ ...job, ...execution, message: '', channel: '' })
-    const body = buildBody(form, 'UTC', () => {}, true)
+    const body = buildBody(form, 'UTC', () => {}, { ...parseJobDefaults({ ...job, ...execution, message: '' }), tz: null })
 
     expect(body).toMatchObject({ channel: '' })
     expect(body).not.toHaveProperty('approval_mode')

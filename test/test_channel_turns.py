@@ -71,6 +71,7 @@ from channel_turns_helpers import spooled_fixture  # noqa: F401
 from channel_turns_helpers import _ROOM, CONV, KEY, ROUTE, _answer, _asker, _bound_as_room, _turns
 from redaction_structured_cases import github_classic
 
+from kiro_crew import agent as agent_module
 from kiro_crew.acp.types import (
     STOP_REASON_CANCELLED,
     STOP_REASON_COMPACTION_FAILED,
@@ -621,6 +622,37 @@ class TestAToolLessGuestTurn:
             asker=_asker(self._KEY.replace("peerB", "peerC"), audience=Audience.GUEST),
         )
         assert Path(other.calls("get_or_create")[0][2]["cwd"]) != cwd
+
+    @pytest.mark.parametrize(
+        ("answers", "own_prompt", "prompt_of"),
+        [
+            ("kirocrew", "", TOOLLESS_TURN_AGENT),
+            ("", "", TOOLLESS_TURN_AGENT),
+            ("kirocrew", "utf-8", "kirocrew"),
+            ("", "utf-8", "kirocrew"),
+            ("kirocrew", "utf-16", TOOLLESS_TURN_AGENT),  # a turn cannot read it either
+            ("shop-helper", "", "shop-helper"),
+        ],
+    )
+    def test_the_message_is_the_guest_agents_beside_a_prompt_the_owner_wrote(
+        self, answers, own_prompt, prompt_of
+    ) -> None:
+        """A channel that hands over its own agent for a guest (WhatsApp) keeps what the
+        owner wrote, a named agent or a ``prompt.md``, and drops the shipped prompt."""
+        if own_prompt:
+            path = agent_module._user_prompt_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("We are open from 9 to 5.\n", encoding=own_prompt)
+        ctx = RecordingCtxBuilder()
+        sessions = FakeSessions()
+
+        _answer(_turns(sessions, ctx=ctx, agent=answers), asker=self._guest())
+        _answer(_turns(sessions, ctx=ctx, agent=answers), asker=_asker())
+
+        guest, operator = ctx.builds
+        assert (guest["agent"], guest["prompt_agent"]) == (TOOLLESS_TURN_AGENT, prompt_of)
+        assert (operator["agent"], operator["prompt_agent"]) == (answers, None)
+        assert sessions.calls("get_or_create")[0][2]["agent"] == TOOLLESS_TURN_AGENT
 
     def test_a_guest_never_gets_a_decider_or_the_grant(self) -> None:
         """INTERACTIVE with no decider and no grant: a permission that does reach the

@@ -24,9 +24,18 @@ from aiohttp.web_urldispatcher import UrlMappingMatchInfo
 from token_auth_helpers import clear_nonces  # noqa: F401 -- autouse fixture
 
 from kiro_crew import edition_locks, github_runner
-from kiro_crew.apps import crew_api_grant, host_exec_grants, protected_app_state
+from kiro_crew.apps import (
+    crew_api_grant,
+    github_cli_sdk,
+    host_exec_grants,
+    manager,
+    protected_app_state,
+)
 from kiro_crew.apps.manifest_sections import Permissions
+from kiro_crew.dashboard import crew_api_auth
 from kiro_crew.dashboard import crew_api_github_commands as gh_route
+from kiro_crew.dashboard import crew_api_owner
+from kiro_crew.dashboard import crew_api_response_background as backgrounds
 from kiro_crew.dashboard import local_authorization as la
 from kiro_crew.dashboard import local_authorization_installed as installed
 from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY
@@ -39,6 +48,7 @@ APP_A, APP_B = "issue-bot", "other-bot"
 INSTALL = "i" * 64
 USER = "GET user"
 OPEN_PULL = "POST repos/{owner}/{repo}/pulls"
+REVIEW = "POST repos/{owner}/{repo}/pulls/{number}/requested_reviewers"
 SECRET = github_classic()
 REAL_PREVIEW_ON = edition_locks.preview_on
 
@@ -426,7 +436,7 @@ async def test_a_branch_outside_the_prefix_is_refused(store, world) -> None:
     ],
 )
 async def test_a_change_during_the_body_read_matches_fresh_token_auth(
-    store, clock, world, monkeypatch, change
+    store, clock, audit, world, monkeypatch, change
 ) -> None:
     world.manifests[APP_A]["crewApi"] = ["responses:write", "github:run"]
     token = _installed_token(store, APP_A)
@@ -467,6 +477,8 @@ async def test_a_change_during_the_body_read_matches_fresh_token_auth(
     status, body = await _call(request)
     # All decisions use one snapshot, including scope, entitlement and pause.
     assert verify.call_count == 1
+    rows = [c.kwargs for c in audit.log_api_access.call_args_list]
+    assert len([row for row in rows if row["outcome"] == "denied"]) == 1
     fresh, _, ran = await kit._send(path=_path(USER), method="POST", headers=kit._bearer(token))
     assert not ran
     assert (status, body["error"]["code"]) == (fresh.status, kit._error(fresh)["code"])
@@ -533,3 +545,286 @@ async def test_a_body_past_the_cap_is_too_large_before_it_is_read(store, world) 
     request = _as_app(_request(USER, {}, token, length=gh_route.BODY_MAX + 1), store, token)
     status, body = await _call(request)
     assert (status, body["error"]["code"], world.calls) == (413, "payload_too_large", [])
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["owner-pause", "revoke", "scope-withdrawn", "command-withdrawn", "command-unreadable"],
+)
+async def test_a_change_while_the_command_runs_leaves_its_output_out(
+    store, world, monkeypatch, change
+) -> None:
+    """The command ran, and the App is told so: a refusal would have it run it again."""
+    world.manifests[APP_A]["crewApi"] = ["responses:write", "github:run"]
+    token = _installed_token(store, APP_A)
+    request = _as_app(_request(USER, {"args": ["api", "user"]}, token), store, token)
+    grant_id = request[CREDENTIAL_KEY].grant_id
+
+    def _run_then_changed(argv, **kw):
+        world.calls.append((list(argv), kw))
+        if change == "owner-pause":
+            assert store.update(grant_id, pause=True, bots=None, caller=OWNER) is not None
+        elif change == "revoke":
+            assert store.revoke_grant(grant_id, caller=OWNER)
+        elif change == "command-withdrawn":
+            # The scope stays: this command alone is taken away.
+            world.manifests[APP_A]["githubCli"] = [OPEN_PULL]
+        elif change == "command-unreadable":
+            unreadable = Mock(side_effect=OSError("unreadable"))
+            monkeypatch.setattr(github_cli_sdk.GithubCliSDK, "_refusal_since", unreadable)
+        else:
+            world.manifests[APP_A]["crewApi"] = ["responses:write"]
+        return subprocess.CompletedProcess([], 0, stdout="printed", stderr="warned")
+
+    monkeypatch.setattr(github_runner, "run_gh", _run_then_changed)
+    status, body = await _call(request)
+    assert (status, body["exit_code"], len(world.calls)) == (200, 0, 1), body
+    assert (body["stdout"], body["stderr"], body["truncated"]) == ("", "", True)
+
+
+async def test_why_a_command_was_refused_is_not_told_to_an_app_revoked_meanwhile(
+    store, world, monkeypatch
+) -> None:
+    token = _installed_token(store, APP_A)
+    foreign = "GET repos/{owner}/{repo}"  # App B's command
+    request = _as_app(_request(foreign, {"args": ["api", "repos/o/r"]}, token), store, token)
+    grant_id = request[CREDENTIAL_KEY].grant_id
+    run = github_cli_sdk.GithubCliSDK.run
+
+    def _refused_then_revoked(sdk: Any, *args: Any, **kwargs: Any) -> Any:
+        result = run(sdk, *args, **kwargs)
+        assert result.refused and store.revoke_grant(grant_id, caller=OWNER)
+        return result
+
+    monkeypatch.setattr(github_cli_sdk.GithubCliSDK, "run", _refused_then_revoked)
+    status, body = await _call(request)
+    assert (status, body["error"]["code"]) == (401, "token_revoked")
+    assert "reason" not in body["error"]
+
+
+#: What the owner takes away while a review request runs, and the refusal of the next one.
+NARROWED = {
+    "command-withdrawn": "command_not_approved",
+    "undeclared": "command_not_allowed",
+    "prefix-withdrawn": "branch_prefix_missing",
+    "prefix-changed": "ownership_unverified",
+    "host-unlisted": "host_not_allowed",
+    "unreadable": "not_enabled",
+}
+
+
+def _narrow(world, monkeypatch, change: str) -> None:
+    """The owner takes away one thing that App A's review requests need."""
+    approved = (APP_A, github_cli_sdk.PERMISSION)
+    if change == "command-withdrawn":
+        world.approved[approved] = [USER, "branches bot/*"]
+    elif change == "undeclared":
+        world.manifests[APP_A]["githubCli"] = [USER]
+    elif change == "prefix-withdrawn":
+        world.approved[approved] = [USER, REVIEW]
+    elif change == "prefix-changed":
+        world.manifests[APP_A]["githubCli"] = [USER, REVIEW, "branches bot/docs/*"]
+    elif change == "host-unlisted":
+        from kiro_crew.dashboard.source_providers import hosts
+
+        monkeypatch.setattr(hosts, "github_hosts_blocking", lambda: [])
+    elif change == "unreadable":
+        unreadable = Mock(side_effect=OSError("unreadable"))
+        monkeypatch.setattr(github_cli_sdk.GithubCliSDK, "_refusal_since", unreadable)
+
+
+def _asks_for_a_review(store, world, monkeypatch) -> web.Request:
+    from kiro_crew.dashboard.source_providers import hosts
+
+    monkeypatch.setattr(hosts, "github_hosts_blocking", lambda: ["ghe.example.com"])
+    world.manifests[APP_A]["githubCli"] = [USER, REVIEW, "branches bot/*"]
+    token = _installed_token(store, APP_A)
+    args = ["api", "--method", "POST", "repos/o/r/pulls/7/requested_reviewers", "--input", "-"]
+    body = {"args": args, "input": '{"reviewers":["ada"]}', "host": "ghe.example.com"}
+    return _as_app(_request(REVIEW, body, token), store, token)
+
+
+def _pull(head_ref: str) -> subprocess.CompletedProcess:
+    found = {"head_ref": head_ref, "head_repo": "o/r", "base_repo": "o/r"}
+    return subprocess.CompletedProcess([], 0, stdout=json.dumps(found), stderr="")
+
+
+@pytest.mark.parametrize(("change", "reason"), [("none", "branch_not_owned"), *NARROWED.items()])
+async def test_what_the_gateway_read_is_not_told_once_the_command_is_taken_away(
+    store, world, monkeypatch, change, reason
+) -> None:
+    """The gateway reads the pull request first, and by then the owner took something away."""
+    request = _asks_for_a_review(store, world, monkeypatch)
+
+    def _read_then_narrowed(argv, **kw):
+        world.calls.append((list(argv), kw))
+        _narrow(world, monkeypatch, change)
+        return _pull("main")
+
+    monkeypatch.setattr(github_runner, "run_gh", _read_then_narrowed)
+    status, answer = await _call(request)
+    assert (status, answer["error"]["code"]) == (403, "command_refused"), answer
+    assert (answer["error"]["reason"], len(world.calls)) == (reason, 1)
+
+
+@pytest.mark.parametrize("change", ["none", *NARROWED])
+async def test_a_write_whose_approval_shrank_while_it_ran_leaves_its_output_out(
+    store, world, monkeypatch, change
+) -> None:
+    request = _asks_for_a_review(store, world, monkeypatch)
+
+    def _run_then_narrowed(argv, **kw):
+        world.calls.append((list(argv), kw))
+        if len(world.calls) == 1:
+            return _pull("bot/fix")
+        _narrow(world, monkeypatch, change)
+        return subprocess.CompletedProcess([], 0, stdout="printed", stderr="warned")
+
+    monkeypatch.setattr(github_runner, "run_gh", _run_then_narrowed)
+    status, body = await _call(request)
+    assert (status, body["exit_code"], len(world.calls)) == (200, 0, 2), body
+    shown = ("printed", "warned", False) if change == "none" else ("", "", True)
+    assert (body["stdout"], body["stderr"], body["truncated"]) == shown
+    denied = [
+        c.kwargs
+        for c in world.rows.log_api_access.call_args_list
+        if c.kwargs.get("outcome") == "denied"
+    ]
+    wanted = [] if change == "none" else [(gh_route.OPERATION, NARROWED[change])]
+    assert [(d["operation"], d["error"]) for d in denied] == wanted
+
+
+@pytest.mark.parametrize(
+    ("change", "code"),
+    [
+        ("none", ""),
+        ("revoke", "token_revoked"),
+        ("owner-pause", "grant_paused"),
+        ("scope-withdrawn", "insufficient_scope"),
+        ("command-withdrawn", "command_refused"),
+        ("prefix-changed", "command_refused"),
+        ("host-unlisted", "command_refused"),
+        ("unjudged", "command_refused"),
+    ],
+)
+async def test_a_write_is_not_sent_once_access_went_during_the_ownership_read(
+    store, world, monkeypatch, change, code
+) -> None:
+    """GitHub is slow to name the pull request, and by then the owner took something away."""
+    world.manifests[APP_A]["crewApi"] = ["responses:write", "github:run"]
+    request = _asks_for_a_review(store, world, monkeypatch)
+    grant_id = request[CREDENTIAL_KEY].grant_id
+
+    def _read_then_taken(argv, **kw):
+        world.calls.append((list(argv), kw))
+        if len(world.calls) > 1:
+            return subprocess.CompletedProcess([], 0, stdout="printed", stderr="")
+        if change == "revoke":
+            assert store.revoke_grant(grant_id, caller=OWNER)
+        elif change == "owner-pause":
+            assert store.update(grant_id, pause=True, bots=None, caller=OWNER) is not None
+        elif change == "scope-withdrawn":
+            world.manifests[APP_A]["crewApi"] = ["responses:write"]
+        elif change != "unjudged":
+            _narrow(world, monkeypatch, change)
+        return _pull("bot/fix")
+
+    monkeypatch.setattr(github_runner, "run_gh", _read_then_taken)
+    if change == "unjudged":
+        monkeypatch.setattr(crew_api_auth, "credential_holds", Mock(side_effect=OSError("no")))
+    status, body = await _call(request)
+    if change == "none":
+        assert (status, body["stdout"], len(world.calls)) == (200, "printed", 2)
+    else:
+        assert (body["error"]["code"], len(world.calls)) == (code, 1), body
+
+
+@pytest.mark.parametrize(
+    ("after", "sent"), [("as before", True), ("command gone", False), ("no end", False)]
+)
+async def test_an_update_of_the_app_during_the_ownership_read_is_waited_out(
+    store, world, monkeypatch, after, sent
+) -> None:
+    """While its files are swapped the App reads as approved for nothing; nobody took
+    anything away, so the write is judged by what holds once the update is done."""
+    monkeypatch.setattr(backgrounds, "UNSETTLED_PAUSE_SECS", 0)
+    request = _asks_for_a_review(store, world, monkeypatch)
+    nothing = {(APP_A, family): [] for family in ("crewApi", github_cli_sdk.PERMISSION)}
+    left: list[str] = []
+
+    def _read_during_update(argv, **kw):
+        world.calls.append((list(argv), kw))
+        if len(world.calls) == 1:
+            world.approved.update(nothing)
+            left.extend(["asked"] * 5)
+        return _pull("bot/fix")
+
+    def _in_progress(name: str) -> bool:
+        if not left or after == "no end":
+            return bool(left)
+        left.pop()
+        if not left:
+            world.approved.clear()
+            if after == "command gone":
+                _narrow(world, monkeypatch, "command-withdrawn")
+        return True
+
+    monkeypatch.setattr(github_runner, "run_gh", _read_during_update)
+    monkeypatch.setattr(manager, "_update_in_progress", _in_progress)
+    status, body = await _call(request)
+    assert (status, len(world.calls)) == ((200, 2) if sent else (403, 1)), body
+
+
+@pytest.mark.parametrize("own", [True, False], ids=["ran", "refused"])
+async def test_an_update_of_the_app_after_the_last_route_check_hides_nothing(
+    store, world, monkeypatch, own
+) -> None:
+    """The command's own end is told, its output or why it was refused: the update that
+    swaps the App's files just then takes nothing away."""
+    monkeypatch.setattr(backgrounds, "UNSETTLED_PAUSE_SECS", 0)
+    request = _asks_for_a_review(store, world, monkeypatch)
+    left: list[str] = []
+
+    def _run(argv, **kw):
+        world.calls.append((list(argv), kw))
+        if len(world.calls) == 1:
+            return _pull("bot/fix" if own else "main")
+        return subprocess.CompletedProcess([], 0, stdout="printed", stderr="warned")
+
+    judge = crew_api_auth.route_refusal_now
+
+    async def _judged_then_updated(*args, **kw):
+        denied = await judge(*args, **kw)
+        for family in ("crewApi", github_cli_sdk.PERMISSION):
+            world.approved[(APP_A, family)] = []
+        left.extend(["asked"] * 3)
+        return denied
+
+    def _in_progress(name: str) -> bool:
+        if not left:
+            return False
+        left.pop()
+        if not left:
+            world.approved.clear()
+        return True
+
+    monkeypatch.setattr(github_runner, "run_gh", _run)
+    monkeypatch.setattr(crew_api_auth, "route_refusal_now", _judged_then_updated)
+    monkeypatch.setattr(crew_api_owner, "route_refusal_now", _judged_then_updated)
+    monkeypatch.setattr(manager, "_update_in_progress", _in_progress)
+    status, body = await _call(request)
+    if own:
+        assert (status, body["stdout"], body["truncated"]) == (200, "printed", False), body
+    else:
+        assert (status, body["error"]["reason"]) == (403, "branch_not_owned"), body
+
+
+async def test_the_preview_turned_off_after_token_auth_tells_a_local_app_nothing(
+    store, clock, world
+) -> None:
+    """The early answers stand as they are: they say nothing of what the owner gave."""
+    token = kit._grant(store, clock, client_id=APP_A, scope="responses:write")["access_token"]
+    request = _as_app(_request(USER, {"args": ["api", "user"]}, token), store, token)
+    world.preview = False
+    status, body = await _call(request)
+    assert (status, body["error"]["code"], world.calls) == (404, "not_found", [])

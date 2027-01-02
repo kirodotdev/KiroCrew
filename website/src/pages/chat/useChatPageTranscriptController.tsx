@@ -7,6 +7,7 @@ import { attachUserScrollIntent } from '../../utils/searchScroll'
 import { useNavToDisplayIndex } from './useNavToDisplayIndex'
 import { leadMessage } from '../../chat-core/transcript/rowKeys'
 import { glideDurationMs, runConvergingGlide } from '../../utils/convergingGlide'
+import { visibleHeight } from '../../utils/keyboardCover'
 import { releaseReadingPosition } from '../../utils/panelSlide'
 
 export interface UseChatPageTranscriptEarlyControllerOptions {
@@ -45,7 +46,7 @@ export function useChatPageTranscriptEarlyController({
   // instantly; smooth motion is reserved for distances the eye can follow).
   const scrollBottom = useCallback((instant: boolean = false) => {
     const el = scrollerRef.current
-    const far = el ? el.scrollHeight - el.scrollTop - el.clientHeight > el.clientHeight * 3 : false
+    const far = el ? el.scrollHeight - el.scrollTop - el.clientHeight > visibleHeight(el) * 3 : false
     vScrollToBottomRef.current(instant || far ? 'auto' : 'smooth')
   }, [scrollerRef, vScrollToBottomRef])
 
@@ -80,9 +81,10 @@ export function useChatPageTranscriptEarlyController({
     // viewport branch. Growth (composer collapsing, keyboard closing) still
     // pins: that space is being given back.
     const prevCh = autoFollowLastChRef.current
-    autoFollowLastChRef.current = el.clientHeight
-    if (prevCh > 0 && el.clientHeight < prevCh) return false
-    return el.scrollHeight - el.scrollTop - el.clientHeight <= el.clientHeight
+    const height = visibleHeight(el)
+    autoFollowLastChRef.current = height
+    if (prevCh > 0 && height < prevCh) return false
+    return el.scrollHeight - el.scrollTop - el.clientHeight <= height
   }, [scrollerRef, slotRunningRef, vGetFollowRef])
 
   // Scroll compensation for two in-flow bands that render outside the

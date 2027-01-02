@@ -1,5 +1,5 @@
-import { render, screen, waitFor } from '@testing-library/react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { render, screen } from '@testing-library/react'
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 
 /* ── Mock api/client BEFORE the component imports ── */
 const mockApi = vi.hoisted(() => ({
@@ -10,11 +10,17 @@ vi.mock('../api/client', () => ({ api: mockApi }))
 import ProjectSkillsPlatformHint from '../components/ProjectSkillsPlatformHint'
 import { ApiError } from '../api/apiError'
 
+/** How the read the hint makes ended, as text: for some answers the hint itself draws nothing. */
+function ReadStatus() {
+  return <output>{useQuery({ queryKey: ['skill-trust'], enabled: false }).status}</output>
+}
+
 function Harness() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return (
     <QueryClientProvider client={qc}>
-      <ProjectSkillsPlatformHint />
+      <div data-testid="hint"><ProjectSkillsPlatformHint /></div>
+      <ReadStatus />
     </QueryClientProvider>
   )
 }
@@ -38,9 +44,11 @@ describe('ProjectSkillsPlatformHint', () => {
     ['the endpoint is unavailable', undefined],
   ])('renders nothing when %s', async (_label, payload) => {
     mockApi.skillTrust.mockResolvedValue(payload)
-    const { container } = render(<Harness />)
-    await waitFor(() => expect(mockApi.skillTrust).toHaveBeenCalled())
-    expect(container).toBeEmptyDOMElement()
+    render(<Harness />)
+    expect(screen.getByTestId('hint')).toBeEmptyDOMElement() // while the read is in flight
+    await screen.findByText('success')
+    expect(mockApi.skillTrust).toHaveBeenCalled()
+    expect(screen.getByTestId('hint')).toBeEmptyDOMElement() // and once its answer has landed
   })
 
   it('re-reads a cached false on mount, so a project opened since shows the hint', async () => {
@@ -62,12 +70,12 @@ describe('ProjectSkillsPlatformHint', () => {
     ['a lapsed session', new ApiError(401, 'sign in again')],
   ])('stays quiet when the read is refused for %s', async (_label, refusal) => {
     mockApi.skillTrust.mockRejectedValue(refusal)
-    const { container } = render(<Harness />)
-    await waitFor(() => expect(mockApi.skillTrust).toHaveBeenCalled())
-    // Let the rejection settle before asserting nothing rendered.
-    await new Promise(r => setTimeout(r, 0))
+    render(<Harness />)
+    expect(screen.getByTestId('hint')).toBeEmptyDOMElement() // while the read is in flight
+    await screen.findByText('error')
+    expect(mockApi.skillTrust).toHaveBeenCalled()
     expect(screen.queryByTestId('project-skills-platform-hint-error')).toBeNull()
-    expect(container).toBeEmptyDOMElement()
+    expect(screen.getByTestId('hint')).toBeEmptyDOMElement() // and once the refusal has landed
   })
 
   it('still reports a forbidden read that is not the owner refusal', async () => {

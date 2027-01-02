@@ -8,8 +8,7 @@ Moved verbatim from the goal-conductor `SKILL.md` core; the core says when to re
 `resource_status`, read your lessons with `session_ledger_read`, and `fs_read`
 what says how the goal's repo builds and tests (a README, the build or package
 config, the CI config), at most ~8K characters in all: use a line limit, or
-read only the build and test section. When that would not fit, or the plan has
-more than three items in a repo you hold no lesson about, make round 1 one
+read only the build and test section. When that would not fit, make round 1 one
 scout item: a file of at most 3K chars naming build and test commands, tools
 present and the parts the goal touches. The scout records names, paths and
 versions only: never the value of an env var, token or key, and never the

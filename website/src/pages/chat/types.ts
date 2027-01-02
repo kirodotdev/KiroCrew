@@ -20,6 +20,9 @@ export const TOOL_LOG_CAP = 100
 
 import type { WakeOrigin } from './backgroundTasks/wakeRows'
 
+/** How a person's message reached a turn that was already running (`sentMidTurn` below). */
+export type SentMidTurn = 'steer' | 'steerCutReply' | 'queued'
+
 export type TurnItem =
   | { kind: 'single'; msg: ChatMessage; idx: number }
   | { kind: 'group'; msgs: ChatMessage[]; startIdx: number }
@@ -46,4 +49,14 @@ export type DisplayItem =
        * divider above every row it holds, outside any fold.
        */
       wake?: WakeOrigin
+      /**
+       * This turn opens on a person's message that did not start a run turn:
+       * `steer`, one the running turn took as a steer (`steerCutReply` when it
+       * cut a reply the agent was writing, whose rest lands below it up to the
+       * next tool call), or `queued`, one written while that turn went on, which
+       * runs after it. Either way the answer to the
+       * message is rarely the block's last text, so TurnBlock keeps it out of the
+       * collapse-all fold (`findPinnedRows`).
+       */
+      sentMidTurn?: SentMidTurn
     }

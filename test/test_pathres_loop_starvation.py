@@ -45,7 +45,7 @@ from kiro_crew.skills import _iter_skill_files
 from kiro_crew.testing.wait import default_timeout
 
 
-def _refuse_candidate_resolution(expanded: str) -> set[str]:
+def _refuse_candidate_resolution(expanded: str, **_kwargs: bool) -> set[str]:
     raise AssertionError(
         f"candidate resolution reached the mc-pathres pool for {expanded!r}; "
         "the pre-resolved gate must match lexically"
@@ -119,9 +119,9 @@ class TestIsSensitiveResolvedPath:
         calls: list[str] = []
         real = security.paths._resolved_forms_bounded
 
-        def recording(expanded: str) -> set[str]:
+        def recording(expanded: str, **kwargs: bool) -> set[str]:
             calls.append(expanded)
-            return real(expanded)
+            return real(expanded, **kwargs)
 
         with pytest.MonkeyPatch.context() as patched:
             patched.setattr(security, "_resolved_forms_bounded", recording)
@@ -546,7 +546,8 @@ class TestNamedAgentModelReadsTheSnapshot:
         previous_mtime = spec.stat().st_mtime_ns
         spec.write_text(json.dumps({"name": "bot", "model": "new"}))
         # No sleep or filesystem timestamp-resolution assumption.
-        os.utime(spec, ns=(previous_mtime, previous_mtime + 1_000_000_000))
+        # Two seconds, so the stamp also moves on a volume that stores two-second stamps.
+        os.utime(spec, ns=(previous_mtime, previous_mtime + 2_000_000_000))
         if state == "cleared":
             clear_list_agents_cache()
 

@@ -14,6 +14,8 @@
  * request handled.
  */
 
+import { sendSlotList, shortList } from './short-list.mjs'
+
 /** Fulfil a Playwright route with a JSON body. */
 export const json = (route, body, status = 200) => route.fulfill({
   status, contentType: 'application/json', body: JSON.stringify(body),
@@ -50,7 +52,7 @@ export const KIROCREW_CONFIG_FIXTURE = {
   agent: {
     default_agent: 'kirocrew', provider: 'acp', model: 'auto',
     approval_mode: 'interactive', sandbox: 'auto',
-    subagent_max_turns: 100, max_subagents: 3, subagent_auto_max: 16,
+    max_subagents: 3, subagent_auto_max: 16,
     tool_search: true,
     max_channels: 8, max_channel_agents: 4,
   },
@@ -201,7 +203,10 @@ export async function stubDashboardApi(page, opts = {}) {
   let createdSlots = 0
 
   // Swallow the dashboard's websocket so it does not retry-storm with no gateway.
-  await page.routeWebSocket(/\/api\/ws/, onWebSocket)
+  await page.routeWebSocket(/\/api\/ws/, ws => {
+    sendSlotList(ws, slots, folders)
+    return onWebSocket(ws)
+  })
 
   await page.route('**/api/**', async route => {
     const path = new URL(route.request().url()).pathname
@@ -225,6 +230,7 @@ export async function stubDashboardApi(page, opts = {}) {
       return json(route, newSlotRow(route.request().postDataJSON() ?? {}, createdSlots))
     }
     if (path === '/api/chat/slots') return json(route, slots)
+    if (path === '/api/chat/short-list') return json(route, shortList(slots, folders))
     // The gateway answers `{ pins: [...] }`. The catch-all's `[]` left
     // `res.pins` undefined, so the pins query never held data and every
     // transcript row re-rendered on each page render, which no real install does.
@@ -325,7 +331,7 @@ export async function stubDashboardApi(page, opts = {}) {
     localStorage.setItem('mc-theme', themeMode)
     localStorage.setItem('mc-onboarded', '1')
     // The year-in-review banner floats over the top of every page until it is
-    // seen (WrappedBanner, pages/wrapped/WrappedHost.tsx; year in wrappedData.ts).
+    // seen (pages/wrapped/WrappedBanner.tsx; year in wrappedData.ts).
     localStorage.setItem('kirocrew.wrapped.seen', '2026')
     for (const [k, v] of Object.entries(entries || {})) localStorage.setItem(k, v)
   }, [theme, preserveStorage, localStorageEntries])

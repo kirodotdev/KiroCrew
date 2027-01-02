@@ -95,8 +95,8 @@ def _screen_refusing(
             return f"{UNVERIFIABLE_PATH_PREFIX}. Path: {path_str!r}"
         return f"Blocked: access to sensitive path: {path_str}"
 
-    monkeypatch.setattr(hooks, "is_sensitive_path", first_reading)
-    monkeypatch.setattr(hooks, "sensitive_path_refusal", second_reading)
+    monkeypatch.setattr(hooks, "is_sensitive_canonical_path", first_reading)
+    monkeypatch.setattr(hooks, "canonical_path_refusal", second_reading)
     monkeypatch.setattr(Path, "resolve", recording_resolve)
     return resolved
 

@@ -294,7 +294,7 @@ def test_managed_bundle_switch(tmp_path, mode, remove_a):
         "PYTHONIOENCODING": "ascii",
     }
     args = ["gateway", "--port", "6789", "--no-open", "space argument", "雪"]
-    result = run_bounded([str(launcher), *args], env=env, cwd=str(root), timeout=30)
+    result = run_bounded([str(launcher), *args], env=env, cwd=str(root))
     assert result.returncode == 0, result.stderr + result.stdout
     records = [
         json.loads(line[6:]) for line in result.stdout.splitlines() if line.startswith("PROBE=")

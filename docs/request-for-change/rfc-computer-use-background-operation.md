@@ -1,5 +1,6 @@
 ---
 title: Computer Use runs behind the user's app and shows where it acts (background launch, an in-call take report, one narrow give-back, Windows chord refusals, and an agent cursor beneath the user's app, on by default)
+summary: "Computer Use opens and drives apps behind the app the person is using, says when an app took the front, and draws its cursor directly above the target window. Partly on main since [#51685](https://github.com/kirodotdev/KiroCrew/pull/51685)."
 status: partial
 author: bolichen97
 created: 2026-12-07
@@ -152,7 +153,12 @@ Paths are under `src/kiro_crew/` unless they start with `src/`, `docs/` or `test
   keystone key. The one on/off row stays `enabled` ANDed with `capabilities.computer_use`
   ([LTS RFC](rfc-crew-lts-edition.md#appendix-control-defaults)).
 - **Preventing a take.** No watcher after the call, no Objective-C block observer or event tap in
-  the gateway, and no private macOS key-focus call.
+  the gateway, and no private macOS key-focus call. *As built:* the last part no longer
+  holds for the keyboard verbs. To type into a native macOS app that is not in front, they
+  borrow that app's own key window for the length of the call through the private module of
+  `sky_click` ("An app that is not in front is typed into through a borrowed key window" in
+  [computer-use.md](../system-specs/modules/computer-use.md)). It prevents no take and
+  undoes none: without it PowerPoint takes no text and Excel loses the first character.
 - **Writing another process's window or thread state on Windows**: no `EnableWindow`,
   `WS_EX_NOACTIVATE` on its window, `SuspendThread`, `AttachThreadInput`, synthetic unlock key or
   foreground-lock change.
@@ -171,7 +177,15 @@ Paths are under `src/kiro_crew/` unless they start with `src/`, `docs/` or `test
   verbs, scroll, `set_value`, `perform_action` and launch.
 - **Disclosed takes.** Only two routes take them on purpose: a `global` click or drag the model
   named, and the Windows focus route for keys (section 5). Both stay disclosed state: left where
-  the action put them, and said.
+  the action put them, and said. *As built*
+  ([decision](../decisions/2026-12-31-an-app-that-is-already-open-comes-to-the-front-when-the-person-asks-to-open-it.md)):
+  there is a third one on macOS, `perform_action` with
+  `AXRaise` on a window. It brings that window and its app to the front for a person who asked to
+  see it, and no other action or launch does ("A macOS window comes to the front when the agent
+  asks for it" in [computer-use.md](../system-specs/modules/computer-use.md)). The code does not
+  check that the person asked: only the agent's instructions (the tool descriptions, the answer to
+  a launch, the skill) say so. That it was done is in the result (`took_focus`) and in the audit
+  log.
 - **Self-activations.** An app may bring itself forward. That is a take. It is reported every time
   the call sees it (section 3) and given back only under section 4.
 
@@ -252,7 +266,8 @@ Then:
 
 ### 5. Keyboard and text
 
-- **macOS routes do not change.** The driver writes `AXFocused` on the element, then posts to the
+- **macOS routes do not change.** *As built:* they do for a native app that is not in front,
+  see the note under Non-goals. The driver writes `AXFocused` on the element, then posts to the
   pid. A take that write causes is reported and left in place. The Cmd caveat does not change: it
   names the element routes and asking the user, never `global`. Background menu chords,
   untypable characters and secure input keep their own refusals and owners (row U adds the last).
@@ -290,7 +305,11 @@ Then:
 ### 6. Click methods
 
 - `auto` resolves as before (`policy.resolve_click_method`): `accessibility` with an element,
-  `app_post` with a point. It never resolves to `sky_click` or `global`.
+  `app_post` with a point. It never resolves to `sky_click` or `global`. *As built:* on macOS a single
+  left click at a point presses the control there when the last state has it, as on Windows, and
+  where nothing is to press there it goes on to `sky_click` by itself, since many apps ignore a
+  posted click ([decision](../decisions/2026-12-31-the-default-click-may-use-sky-click-as-its-second-step.md),
+  "The click methods" in the module spec). `global` is still used by name only.
 - On Windows, `app_post` and `auto` with a point stay refused (`_REFUSE_AUTO_POINT`) until a
   separate point-to-control fix resolves them. Posted Windows clicks stay out of scope.
 - Nothing retries onto `global` or onto a route that takes focus.
@@ -482,7 +501,10 @@ safe.
 - **The open-source driver's watchers as they are.** They catch activations up to about 8 s late,
   but they run after the call returns and need an Objective-C block observer, an event tap and
   private key-focus calls in the gateway. Their 1 s arbiter can undo a switch the user started on a
-  slow app. Rejected.
+  slow app. Rejected. *As built:* the watchers, the observer and the tap stay rejected. The
+  keyboard verbs do make private key-focus calls, inside the call only and to the target
+  process only; they are given back before it returns, and only while the window server says
+  that the user has not brought the app forward.
 - **Cross-process shields on Windows** (`EnableWindow`, `WS_EX_NOACTIVATE`, `SuspendThread`). The
   only measured preventer on XAML and Chromium, but a gateway crash or a modal pumped inside an
   Invoke leaves the target disabled, unable to activate, or frozen with unsaved work. Rejected.

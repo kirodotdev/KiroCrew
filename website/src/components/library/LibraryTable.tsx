@@ -25,6 +25,7 @@ import { canOpenFileInEditor, editorAcceptsPath } from '../../lib/electron'
 import { usePathKind } from '../../hooks/usePathKind'
 import { useBranding } from '../../hooks/useBranding'
 import { guidePick } from '../../uiLocations/targetRegistry'
+import { compareText } from '../../i18n/format'
 import type { Artifact, ArtifactFolder, SessionDoc } from '../../types'
 
 export type SortKey = 'name' | 'slug' | 'kind' | 'source' | 'version' | 'tags' | 'updated'
@@ -73,6 +74,30 @@ export function isoToTs(iso: string): number {
 export function docFileType(path: string): Artifact['kind'] {
   const ext = path.split('.').pop()?.toLowerCase() || ''
   return ext === 'txt' || ext === 'rst' ? 'text' : 'markdown'
+}
+
+/** The session documents in the column sort's order, for the rows drawn after
+ * the artifacts. The page sorts only the artifacts, so without this the
+ * documents keep the gateway's newest-first order under a head that shows
+ * another column sorted. Slug, version and tags hold no value for a document,
+ * so those sorts (and no sort) keep the gateway's order; the sort is stable. */
+export function sortSessionDocs(docs: SessionDoc[], sort: SortState): SessionDoc[] {
+  if (!sort) return docs
+  const value: ((d: SessionDoc) => string) | null =
+    sort.key === 'name' ? (d) => d.name
+      : sort.key === 'kind' ? (d) => docFileType(d.path)
+        : sort.key === 'source' ? (d) => d.session_title || ''
+          : sort.key === 'updated' ? (d) => d.updated_at || ''
+            : null
+  if (!value) return docs
+  const mul = sort.dir === 'desc' ? -1 : 1
+  return [...docs].sort((a, b) => {
+    const av = value(a)
+    const bv = value(b)
+    // Updated: the same byte-order ISO compare the artifacts' sort uses.
+    const c = sort.key === 'updated' ? (av < bv ? -1 : av > bv ? 1 : 0) : compareText(av, bv)
+    return c * mul
+  })
 }
 
 /** Payload carried by draggable cards/rows; routes the drop in handleDragEnd. */
@@ -304,13 +329,10 @@ export function FolderMenu({ folder, folders, actions }: { folder: ArtifactFolde
 /**
  * One declared column of a library-shaped table.
  *
- * The table CHROME is shared and the ROW is not, deliberately. Two surfaces
- * render this table today -- the artifact library and the AWS Control cloud
- * drive -- and their rows have nothing in common: an artifact row carries a
- * drag payload, a popout, a pin and a publication badge keyed on `slug`, while a
- * drive row carries an S3 key with download, share and delete. Forcing one row
- * component to serve both would be a props union that is a conditional in
- * disguise. What they DO share is the header: the `th` styling, the sort
+ * The table CHROME is one piece and the ROW is the caller's, deliberately: an
+ * artifact row carries a drag payload, a popout, a pin and a publication badge
+ * keyed on `slug`, which another list's row would not have. What every such list
+ * shares is the header: the `th` styling, the sort
  * control, and the pinned Actions cell with its measured seam -- which is the
  * part that is easy to get subtly wrong and expensive to keep in sync by hand.
  */
@@ -430,7 +452,7 @@ export function LibraryTableHead({ sort, onSort, edgeRight = false, columns = AR
 export function ArtifactRow({ a, onOpen, onDelete, deletingSlug, onTogglePin, pinningSlug = null, indent = 0, dropFolderId, dropHighlight = false, edgeRight = false }: {
   a: Artifact
   onOpen: (slug: string) => void
-  onDelete: (a: Artifact) => void
+  onDelete?: (a: Artifact) => void
   deletingSlug: string | null
   /** Toggle the artifact's pin/favorite mark. */
   onTogglePin: (a: Artifact) => void
@@ -557,6 +579,7 @@ export function ArtifactRow({ a, onOpen, onDelete, deletingSlug, onTogglePin, pi
                 <ExternalLink size={13} />
               </button>
               )}
+              {onDelete && (
               <button
                 type="button"
                 disabled={deletingSlug === a.slug}
@@ -568,6 +591,7 @@ export function ArtifactRow({ a, onOpen, onDelete, deletingSlug, onTogglePin, pi
               >
                 {deletingSlug === a.slug ? <Loader2 size={13} className="animate-spin" /> : <X size={13} />}
               </button>
+              )}
             </div>
           </td>
         </tr>
@@ -741,7 +765,7 @@ export function LibraryTable({
   sort: SortState
   onSort: (key: SortKey) => void
   onOpen: (slug: string) => void
-  onDelete: (a: Artifact) => void
+  onDelete?: (a: Artifact) => void
   deletingSlug: string | null
   onTogglePin: (a: Artifact) => void
   pinningSlug: string | null
@@ -767,7 +791,7 @@ export function LibraryTable({
             {items.map((a) => (
               <ArtifactRow key={a.slug} a={a} onOpen={onOpen} onDelete={onDelete} deletingSlug={deletingSlug} onTogglePin={onTogglePin} pinningSlug={pinningSlug} edgeRight={edges.right} />
             ))}
-            {onMaterialize && sessionDocs.map((d) => (
+            {onMaterialize && sortSessionDocs(sessionDocs, sort).map((d) => (
               <SessionDocRow key={d.path} d={d} busy={materializingPath === d.path} onMaterialize={onMaterialize} onPreview={onPreviewDoc} edgeRight={edges.right} />
             ))}
           </tbody>
@@ -888,7 +912,7 @@ export function LibraryTree({ items, sort, onSort, folders, expandedIds, onToggl
   onToggleExpand: (id: string) => void
   folderActions: FolderActions
   onOpen: (slug: string) => void
-  onDelete: (a: Artifact) => void
+  onDelete?: (a: Artifact) => void
   deletingSlug: string | null
   onTogglePin: (a: Artifact) => void
   pinningSlug: string | null
@@ -1018,7 +1042,7 @@ export function LibraryTree({ items, sort, onSort, folders, expandedIds, onToggl
               </td>
             </tr>
           )}
-          {onMaterialize && sessionDocs.map((d) => (
+          {onMaterialize && sortSessionDocs(sessionDocs, sort).map((d) => (
             <SessionDocRow key={d.path} d={d} busy={materializingPath === d.path} onMaterialize={onMaterialize} onPreview={onPreviewDoc} edgeRight={edges.right} />
           ))}
         </tbody>

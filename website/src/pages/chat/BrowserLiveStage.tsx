@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
-import { motion, useReducedMotion } from 'framer-motion'
 import { ChevronDown, ExternalLink, Globe, Hand, History, Lock, Maximize, Minimize, Play } from 'lucide-react'
 
 import { Btn } from '../../components/ui'
@@ -16,12 +15,14 @@ import type { FrameSize } from '../../hooks/useBrowserLive.input'
 import { activeEvent, currentStep, frameAt, frameForAction, prevOffset, useRecording, useRecordingList, type RecordingSummary } from '../../hooks/useBrowserLive.replay'
 import { browserStageStore, type BrowserStage } from '../../hooks/useBrowserLive.stage'
 import BrowserLiveCardCanvas, { type BrowserLiveCanvasHandle } from './BrowserLiveCardCanvas'
-import { browserLabel, hostOf, openTarget } from './BrowserLiveCardViews'
+import { browserLabel, hostOf, openTarget, ReadOnlyBadge } from './BrowserLiveCardViews'
+import { LiveBadge } from './liveCardShell'
 import { PictureBox, ReplayCanvas, ReplayOverlay } from './BrowserLiveReplayStage'
 import { BrowserLiveHandbackBar } from './BrowserLiveHandback'
 import { BrowserLiveLoopLine } from './BrowserLiveLoop'
 import type { BrowserHandbackSaid } from '../../api/client/browserLive'
 import { ReplayStepList, ReplayTimeline, replayKeyAction, useReplayPlayer } from './BrowserLiveTimeline'
+import { QuickAskLapsedRow } from './quickAsk/QuickAskLapsedRow'
 import { QuickAskZoom } from './quickAsk/QuickAskParts'
 import { useQuickAsk } from './quickAsk/useQuickAsk'
 import { VaultUnsavedNotice } from './quickAsk/QuickAskVault'
@@ -92,7 +93,6 @@ export interface BrowserLiveStageProps {
 }
 
 export default function BrowserLiveStage({ sessionKey, stage, active, sessionTitle }: BrowserLiveStageProps) {
-  const reduce = useReducedMotion()
   const instanceId = useId()
   const rootRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<BrowserLiveCanvasHandle>(null)
@@ -232,15 +232,7 @@ export default function BrowserLiveStage({ sessionKey, stage, active, sessionTit
               <span className="sr-only sm:hidden">{i18nT('pages.chat.browserLiveCard.you_are_in_control')}</span>
             </span>
           ) : (
-            <span className="flex items-center gap-1.5 text-[12px] font-semibold text-ok whitespace-nowrap" role="status">
-              <motion.span
-                aria-hidden="true"
-                className="inline-block size-2 rounded-full bg-ok"
-                animate={reduce ? undefined : { opacity: [1, 0.35, 1] }}
-                transition={reduce ? undefined : { duration: 1.6, repeat: Infinity, ease: 'easeInOut' }}
-              />
-              {i18nT('pages.chat.browserLiveCard.live')}
-            </span>
+            <LiveBadge label={i18nT('pages.chat.browserLiveCard.live')} />
           )
         ) : (
           <span className="flex items-center gap-1.5 text-[12px] font-semibold text-text whitespace-nowrap" data-testid="browser-live-stage-replay-badge">
@@ -266,7 +258,7 @@ export default function BrowserLiveStage({ sessionKey, stage, active, sessionTit
             {i18nT('pages.chat.browserLiveCard.hand_back')}
             <kbd className="ml-0.5 rounded border border-accent-fg/40 px-1 py-px font-sans text-[10px] leading-4">Esc</kbd>
           </Btn>
-        ) : (
+        ) : turn?.readOnly ? <ReadOnlyBadge /> : (
           <Btn primary onClick={claim} className="shrink-0" data-testid="browser-live-stage-take-over">
             <Hand size={14} aria-hidden="true" />
             <span className="hidden sm:inline">{i18nT('pages.chat.browserLiveCard.take_over')}</span>
@@ -316,7 +308,7 @@ export default function BrowserLiveStage({ sessionKey, stage, active, sessionTit
                       visible={active}
                       interactive={inControl || quick.scoped}
                       onHandBack={() => release()}
-                      onClaim={inControl || quick.scoped ? undefined : claim}
+                      onClaim={inControl || quick.scoped || turn.readOnly ? undefined : claim}
                       onFrameSize={setFrameSize}
                       aria-label={inControl || quick.scoped
                         ? i18nT('pages.chat.browserLiveCard.frame_label_in_control', { host })
@@ -343,6 +335,7 @@ export default function BrowserLiveStage({ sessionKey, stage, active, sessionTit
           </div>
 
           {mode === 'live' && (!inControl || quick.scoped) && quick.askSlot}
+          {turn?.askLapsed && turn.turnId === current?.turnId && <QuickAskLapsedRow key={turn.askLapsed.id} lapsed={turn.askLapsed} sessionKey={sessionKey} />}
           <VaultUnsavedNotice sessionKey={sessionKey} />
           {inControl && !quick.scoped && mode === 'live' && turn && (
             <BrowserLiveHandbackBar key={turn.turnId} sessionKey={sessionKey} turnId={turn.turnId} offered={turn.handbackOptions} onHandBack={release} className="shrink-0" />

@@ -71,7 +71,7 @@ from kiro_crew.discord.client_rest import (
     _classify_edit,
     _remember,
 )
-from kiro_crew.http_proxy import env_or_system_proxy
+from kiro_crew.http_proxy import ProxyUnavailable, env_or_system_proxy
 from kiro_crew.http_proxy import proxy_for_url as _proxy_for_url
 from kiro_crew.messaging.display_safety import redact_for_display
 from kiro_crew.messaging.identity import channel_outbound_permitted
@@ -1003,22 +1003,39 @@ class DiscordClient:
             raise ValueError("refusing non-Discord attachment URL")
 
         session = await self._ensure_session()
-        async with session.get(
-            url,
-            proxy=self._proxy_for(url),
-            # A silent peer is cut at 30 s; 600 s in all fits a 50 MiB file at ~0.7 Mbit/s.
-            timeout=aiohttp.ClientTimeout(total=600, sock_connect=30, sock_read=30),
-            allow_redirects=False,
-        ) as resp:
-            if 300 <= resp.status < 400:
-                raise ValueError("refusing redirected Discord attachment URL")
-            resp.raise_for_status()
-            fh = await asyncio.to_thread(open, dest, "wb")
-            try:
-                async for chunk in resp.content.iter_chunked(65536):
-                    await asyncio.to_thread(fh.write, chunk)
-            finally:
-                await asyncio.to_thread(fh.close)
+        try:
+            async with session.get(
+                url,
+                proxy=self._proxy_for(url),
+                # A silent peer is cut at 30 s; 600 s in all fits a 50 MiB file at ~0.7 Mbit/s.
+                timeout=aiohttp.ClientTimeout(total=600, sock_connect=30, sock_read=30),
+                allow_redirects=False,
+            ) as resp:
+                if 300 <= resp.status < 400:
+                    raise ValueError("refusing redirected Discord attachment URL")
+                if resp.status >= 400:
+                    # Status only: aiohttp's ClientResponseError puts the whole
+                    # signed URL (its ``hm`` signature included) in its str().
+                    raise ValueError(f"Discord attachment download failed (status {resp.status})")
+                fh = await asyncio.to_thread(open, dest, "wb")
+                try:
+                    async for chunk in resp.content.iter_chunked(65536):
+                        await asyncio.to_thread(fh.write, chunk)
+                finally:
+                    await asyncio.to_thread(fh.close)
+        except aiohttp.ClientConnectorCertificateError:
+            raise  # as before: its text names the host, the port and the certificate fault
+        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+            if not isinstance(exc, aiohttp.ClientError) and exc.errno is not None:
+                raise  # as before: the operating system timed out (the temp file), not the fetch
+            # Keep the signed URL out of a transport error as well. A connect error and
+            # an unusable proxy name only a host, a port and the cause: log those here,
+            # since the reason below is also shown in the chat.
+            if isinstance(exc, (aiohttp.ClientConnectorError, ProxyUnavailable)):
+                logger.warning("Discord attachment download could not connect: %s", exc)
+            raise ValueError(
+                f"Discord attachment download transport error ({type(exc).__name__})"
+            ) from None
 
     async def create_dm_channel(self, user_id: str) -> str:
         """Create (or fetch) the DM channel for a user id. Returns the channel

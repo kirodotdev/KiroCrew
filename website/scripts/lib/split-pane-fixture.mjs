@@ -20,10 +20,11 @@ import { stubDashboardApi, json } from './stub-dashboard-api.mjs'
  * @param opts.theme        theme mode the dashboard boots in ('dark' by default)
  * @param opts.localStorageEntries  extra seeds, written beside the layout by the
  *                          stub's own init script
+ * @param opts.onWebSocket  receives the page's mocked websocket, as in the stub
  */
-export async function stubSplitPanes(page, { slots, transcripts, layout, extra = null, theme = 'dark', localStorageEntries = {} }) {
+export async function stubSplitPanes(page, { slots, transcripts, layout, extra = null, theme = 'dark', localStorageEntries = {}, onWebSocket }) {
   await stubDashboardApi(page, {
-    folders: [], slots, theme,
+    folders: [], slots, theme, onWebSocket,
     extra: async (path, route) => {
       if (extra && (await extra(path, route))) return true
       if (path === '/api/dashboard/config') {

@@ -8,6 +8,7 @@ import { sanitizeLlmOutput } from '../../utils/sanitize'
 import { decodeJpeg } from '../../live/livePaint'
 import { scrollDirection, toPercent, type Recording, type ReplayEvent, type ReplayFrame } from '../../hooks/useBrowserLive.replay'
 import { registerModuleStateReset } from '../../lib/moduleStateReset'
+import { askKindName } from './quickAsk/askKindName'
 
 /**
  * The big view's picture while it replays: one `<canvas>` that paints the
@@ -192,13 +193,6 @@ export function eventLabel(e: ReplayEvent): string {
 /** "Sign-in · you filled it": our own words for a quick ask the person answered. */
 function personLabel(e: ReplayEvent): string {
   const p = e.person
-  const kinds: Record<string, string> = {
-    credentials: i18nT('pages.chat.quickAsk.replay_kind_credentials'),
-    text: i18nT('pages.chat.quickAsk.replay_kind_text'),
-    otp: i18nT('pages.chat.quickAsk.replay_kind_otp'),
-    human_check: i18nT('pages.chat.quickAsk.replay_kind_human_check'),
-    confirm: i18nT('pages.chat.quickAsk.replay_kind_confirm'),
-  }
   const actions: Record<string, string> = {
     fill: i18nT('pages.chat.quickAsk.replay_action_fill'),
     decline: i18nT('pages.chat.quickAsk.replay_action_decline'),
@@ -212,7 +206,7 @@ function personLabel(e: ReplayEvent): string {
     page_moved: i18nT('pages.chat.quickAsk.replay_action_page_moved'),
     auto: i18nT('pages.chat.quickAsk.replay_action_auto'),
   }
-  const kind = (p && kinds[p.kind]) || i18nT('pages.chat.quickAsk.replay_kind_other')
+  const kind = (p && askKindName(p.kind)) || i18nT('pages.chat.quickAsk.replay_kind_other')
   const action = p ? actions[p.action] : ''
   return action ? i18nT('pages.chat.quickAsk.replay_label', { kind, action }) : kind
 }

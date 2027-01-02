@@ -116,7 +116,12 @@ def _glob_matches(name: str, pattern: str) -> bool:
 _DNS_CANDIDATE_RE = re.compile(r"(?=.*[a-z])[a-z0-9_-]+(\.[a-z0-9_-]+)*\Z")
 
 
-_HOST_VERDICT_CACHE: "dict[str, bool | str]" = {}  # "route" is an allow from ssh config only.
+_HOST_VERDICT_CACHE: "dict[str, bool | str]" = {}  # a str is an allow from ssh config only.
+
+
+# The Windows entry for such a route. It is true, a refusal to any reader that does not
+# know it, and an allow only for the command ``_route_verdict`` names it for.
+_CLIENT_ROUTE = "refused, but for the client whose config was read"
 
 
 _HOST_VERDICT_PENDING: "set[str]" = set()
@@ -184,10 +189,11 @@ _NO_SUCH_NAME_ERRNOS = frozenset(
 )
 
 
-def _resolve_host_verdict_into_cache(host: str) -> None:
+def _resolve_host_verdict_into_cache(host: str, route: str = "route") -> None:
     """Worker: resolve *host* off-loop and record whether it is local.
 
-    DNS answers store a boolean; a proven route after NXDOMAIN stores "route".
+    DNS answers store a boolean; a proven route after NXDOMAIN stores *route*, and an
+    empty *route* proves nothing (``_route_verdict``).
     Both expire after the allow-TTL. Failed revalidation removes a route-only
     allow; other DNS failures cache nothing and leave existing DNS verdicts alone.
     """
@@ -213,30 +219,76 @@ def _resolve_host_verdict_into_cache(host: str) -> None:
         # name here, so ssh's own effective config must clear every hop too.
         from . import ssh_config_route
 
-        resolved_ok = exc.errno in _NO_SUCH_NAME_ERRNOS
+        resolved_ok = exc.errno in _NO_SUCH_NAME_ERRNOS and bool(route)
         if resolved_ok:
             with _HOST_VERDICT_LOCK:
                 _HOST_VERDICT_PROVING.add(host)
                 _HOST_VERDICT_SETTLED.notify_all()
             resolved_ok = ssh_config_route.route_is_not_self(host)
-        verdict = "route"
+        verdict = route
     except Exception:
         resolved_ok = False
     with _HOST_VERDICT_LOCK:
+        # A _CLIENT_ROUTE only fills a free place and is the first to leave, so the DNS
+        # answers, which hold for every command, stay the same ones in the same order.
+        if resolved_ok and _HOST_VERDICT_CACHE.get(host) == _CLIENT_ROUTE:
+            _HOST_VERDICT_CACHE.pop(host)
+        if verdict == _CLIENT_ROUTE and (
+            isinstance(_HOST_VERDICT_CACHE.get(host), bool)
+            or len(_HOST_VERDICT_CACHE) >= _HOST_VERDICT_CACHE_CAP
+        ):
+            resolved_ok = False
         if resolved_ok:
             if len(_HOST_VERDICT_CACHE) >= _HOST_VERDICT_CACHE_CAP:
-                evicted = next(iter(_HOST_VERDICT_CACHE))
+                routes = (h for h, v in _HOST_VERDICT_CACHE.items() if v == _CLIENT_ROUTE)
+                evicted = next(routes, None) or next(iter(_HOST_VERDICT_CACHE))
                 _HOST_VERDICT_CACHE.pop(evicted)
                 _HOST_VERDICT_STAMP.pop(evicted, None)
             _HOST_VERDICT_CACHE[host] = verdict
             _HOST_VERDICT_STAMP[host] = time.monotonic()
-        elif _HOST_VERDICT_CACHE.get(host) == "route":
+        elif route and _HOST_VERDICT_CACHE.get(host) == route:
             # A failed route proof cannot keep an earlier route-only allow alive.
             _HOST_VERDICT_CACHE.pop(host, None)
             _HOST_VERDICT_STAMP.pop(host, None)
         _HOST_VERDICT_PENDING.discard(host)
         _HOST_VERDICT_PROVING.discard(host)
         _HOST_VERDICT_SETTLED.notify_all()
+
+
+def _route_verdict(host: str) -> str:
+    """What a proven ssh config route to *host* is stored as for the command this gate call
+    judges: "route", which clears every command, or on Windows ``_CLIENT_ROUTE`` for the
+    one ssh client whose config was read. Empty for any other command there, so "no such
+    name" ends its check with nothing proven."""
+    from kiro_crew import platform_compat
+
+    if not platform_compat.IS_WINDOWS:
+        return "route"
+    from . import ssh_config_route
+    from .call_views import _CALL_VIEWS  # local: a leaf, kept off this module's import line
+    from .shell_normalizer import _GUEST_KEY, _SUBMITTED_KEY
+
+    views = _CALL_VIEWS.get() or {}
+    submitted = views.get(_SUBMITTED_KEY)
+    if views.get(_GUEST_KEY) or not isinstance(submitted, str):
+        return ""  # a remote workspace runs another machine's client
+    named = ssh_config_route.destination_for_the_proven_client(submitted)
+    return _CLIENT_ROUTE if named == host else ""
+
+
+def _usable_verdict(host: str, route: str) -> "bool | str | None":
+    """The cached verdict on *host*, or None when this command has none. Caller holds the lock.
+
+    A ``_CLIENT_ROUTE`` is None to every command but the one it clears, so DNS is asked
+    again for the others, and it is never served stale.
+    """
+    verdict = _HOST_VERDICT_CACHE.get(host)
+    if verdict == _CLIENT_ROUTE and (
+        route != _CLIENT_ROUTE
+        or time.monotonic() - _HOST_VERDICT_STAMP.get(host, 0.0) > _HOST_VERDICT_ALLOW_TTL
+    ):
+        return None
+    return verdict
 
 
 def _hosts_file_paths() -> "tuple[str, ...]":
@@ -609,9 +661,12 @@ def _resolved_host_verdict(host: str, *, fail_closed: bool = True) -> bool:
     published.  A loopback answer, a failed lookup, or a worker still running
     when the wait ends all stay refused.
     """
+    route = _route_verdict(host)
     with _HOST_VERDICT_LOCK:
-        if host in _HOST_VERDICT_CACHE:
-            verdict = _HOST_VERDICT_CACHE[host]
+        verdict = _usable_verdict(host, route)
+        # A route saves the proof, not the lookup: every command may use what DNS says.
+        routed = verdict == _CLIENT_ROUTE
+        if verdict is not None and not routed:
             # An aged verdict is served stale exactly while ONE
             # revalidation worker runs; the next publish replaces it.
             if (
@@ -622,33 +677,32 @@ def _resolved_host_verdict(host: str, *, fail_closed: bool = True) -> bool:
                 try:
                     threading.Thread(
                         target=_resolve_host_verdict_into_cache,
-                        args=(host,),
+                        args=(host, route),
                         name="kirocrew-host-verdict",
                         daemon=True,
                     ).start()
                 except Exception:
                     _HOST_VERDICT_PENDING.discard(host)
-            return False if verdict == "route" else bool(verdict)
+            return verdict not in ("route", route) and bool(verdict)
         if host not in _HOST_VERDICT_PENDING:
             _HOST_VERDICT_PENDING.add(host)
             try:
                 threading.Thread(
                     target=_resolve_host_verdict_into_cache,
-                    args=(host,),
+                    args=(host, "" if routed else route),
                     name="kirocrew-host-verdict",
                     daemon=True,
                 ).start()
             except Exception:
                 _HOST_VERDICT_PENDING.discard(host)
         if not fail_closed or host not in _HOST_VERDICT_PENDING:
-            return fail_closed
+            return fail_closed and not routed
     # The lock is released here: the loop check may import, and the waiter
     # takes it again through the condition.
-    if _event_loop_running():
-        return fail_closed
-    remaining = _host_verdict_wait_left()
+    remaining = 0.0 if _event_loop_running() else _host_verdict_wait_left()
     if remaining <= 0:
-        return fail_closed
+        with _HOST_VERDICT_LOCK:  # the lookup may have replaced the route by now
+            return not (routed and _usable_verdict(host, route) == _CLIENT_ROUTE)
     proof_left = _host_verdict_wait_left(_HOST_ROUTE_PROOF_WAIT_KEY, _HOST_ROUTE_PROOF_WAIT_SECS)
     with _HOST_VERDICT_SETTLED:
         _HOST_VERDICT_SETTLED.wait_for(
@@ -658,10 +712,10 @@ def _resolved_host_verdict(host: str, *, fail_closed: bool = True) -> bool:
         if host in _HOST_VERDICT_PROVING and proof_left > 0:
             # "No such name": the route proof decides, so wait for it instead.
             _HOST_VERDICT_SETTLED.wait_for(lambda: host not in _HOST_VERDICT_PENDING, proof_left)
-        if host in _HOST_VERDICT_PENDING or host not in _HOST_VERDICT_CACHE:
+        verdict = _usable_verdict(host, route)
+        if verdict is None or (host in _HOST_VERDICT_PENDING and verdict != _CLIENT_ROUTE):
             return fail_closed
-        verdict = _HOST_VERDICT_CACHE[host]
-    return False if verdict == "route" else bool(verdict)
+    return verdict not in ("route", route) and bool(verdict)
 
 
 def _host_verdict_wait_left(
@@ -857,10 +911,14 @@ def warm_own_host_names() -> None:
     so on the event loop it is always refused (off the loop it waits briefly for
     the read, ``_netlink_publish_waited``).  The worker reads the netlink table
     before any DNS lookup and publishes it at once.  This only runs the
-    synchronous seed and schedules the worker; the gateway startup hook calls it
-    through ``asyncio.to_thread`` so the seed stays off the event loop.
+    synchronous seed, schedules the worker and reads the share-host set the path
+    checks fold with (``paths_resolver._own_share_hosts``); the gateway startup hook
+    calls it through ``asyncio.to_thread`` so those reads stay off the event loop.
     """
+    from kiro_crew.security.paths_resolver import _own_share_hosts
+
     _own_host_names()
+    _own_share_hosts()
 
 
 def _publish_netlink_addresses(addrs: "set[str]") -> None:
@@ -982,6 +1040,21 @@ def _resolve_own_host_names() -> "tuple[frozenset[str], bool]":
     except Exception:  # pragma: no cover - fqdn lookup is best-effort
         complete = False
     for name in sorted(names):
+        # An address literal is not looked up: getaddrinfo would only parse it
+        # and hand it back, and on macOS that call on one of this machine's
+        # link-local addresses counts as local-network access, so the app that
+        # started the gateway shows the Local Network prompt before any command
+        # runs.  ``inet_ntop`` of the parsed address is the spelling getaddrinfo
+        # returns (zone id dropped, IPv4-mapped tail dotted, lower case), so the
+        # set holds the same entries.  A literal that does not format is looked
+        # up as any name is.
+        try:
+            literal = ipaddress.ip_address(name)
+            family = socket.AF_INET if literal.version == 4 else socket.AF_INET6
+            names.add(socket.inet_ntop(family, literal.packed).lower())
+            continue
+        except (ValueError, OSError):
+            pass
         try:
             for info in socket.getaddrinfo(name, None):
                 # Drop an IPv6 zone id: ``getaddrinfo`` can return a

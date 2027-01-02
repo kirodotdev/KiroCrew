@@ -66,7 +66,7 @@ def _no_relay_host_credential_or_slack_route(_floor_monkeypatch):
     of the gateway, so a later test would build its Slack clients on the relay."""
     services = sys.modules.get("kiro_crew.relay_client.services")
     if services is not None:
-        _floor_monkeypatch.setattr(services, "_host_credential", None)
+        _floor_monkeypatch.setattr(services, "_host_credentials", {})
     web_api = sys.modules.get("kiro_crew.slack.web_api")
     if web_api is not None:
         _floor_monkeypatch.setattr(web_api, "_route", None)

@@ -10,7 +10,8 @@ import { api } from '../api/client'
 import { i18nT } from '../i18n/t'
 export const SHELL_LANGS = new Set(['bash', 'sh', 'shell', 'zsh', 'console', 'terminal', 'fish'])
 
-function stripPromptChars(code: string): string {
+/** *code* as it is run: without the prompt sign its lines were written with. */
+export function stripPromptChars(code: string): string {
   return code.replace(/^[\$>]\s+/gm, '')
 }
 
@@ -90,13 +91,15 @@ export type RunInTerminalStatus = 'idle' | 'sent' | 'copied' | 'error'
  * explained with its own notice (a chat on a Session Environment, a cwd still
  * loading), so it leaves `noAnswer` false.
  */
-export function useRunInTerminal({ code, lang, willCopy, source }: {
+export function useRunInTerminal({ code, lang, willCopy, source, elsewhere }: {
   code: string
   lang?: string
   willCopy: boolean
   /** Where the command sits, sent with the request so the host can tell the
    *  chat's crewmate which of its hand-overs ran (`utils/terminalRunNote`). */
   source?: 'run_yourself'
+  /** Offered outside the command's own chat, which the dialog must then not call "this chat". */
+  elsewhere?: boolean
 }): {
   status: RunInTerminalStatus
   noAnswer: boolean
@@ -173,6 +176,8 @@ export function useRunInTerminal({ code, lang, willCopy, source }: {
       command={pending?.command ?? ''}
       warnReason={pending?.warnReason || undefined}
       willCopy={willCopy}
+      lang={lang}
+      elsewhere={elsewhere}
       onConfirm={confirmRun}
       onCancel={cancelRun}
     />

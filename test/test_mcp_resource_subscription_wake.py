@@ -234,7 +234,8 @@ async def test_one_update_makes_one_wake_per_window_with_the_uri_only_in_the_exc
         dispatcher.handle(_updated())
     assert len(dispatcher.window_tasks()) == 1
     await _close_windows(dispatcher, sleep)
-    assert [secs for secs, _ in sleep.calls] == [rw.COALESCE_WINDOW_SECS]
+    # No wake went out in the last window, so the first update waits for nothing.
+    assert [secs for secs, _ in sleep.calls] == [0.0]
 
     (wake,) = _wakes(turns.texts)
     lines = wake.split("\n")
@@ -1369,6 +1370,10 @@ async def test_overlapping_budget_reports_are_recorded_once(
     finally:
         blocker.release.set()
     results = await await_until(asyncio.gather(first, second), what="budget writes")
+    if operation_name == "charge_wake":
+        # The count, beside the subscription as it was charged.
+        assert all(r[1].id == SUB_ID for r in results)
+        results = [r[0] for r in results]
     assert results == expected
     assert put.call_count == 1
     if operation_name == "charge_wake":

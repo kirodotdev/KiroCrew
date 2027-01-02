@@ -9,6 +9,7 @@ attributes and never becomes a second repository for transcript state.
 from __future__ import annotations
 
 import logging
+import sys
 import threading
 import time
 import weakref
@@ -95,6 +96,34 @@ def _idle_sweep_loop() -> None:
 #: (an 810-session store: 57.9 ms warm vs 24.5 ms when the corpus fits). Still
 #: bounded, so a gateway touching unbounded sessions cannot grow without limit.
 _METADATA_CACHE_MAX = 8192
+
+#: Bytes the parsed first lines in ``ConversationLog._meta_cache`` may hold, as
+#: :func:`metadata_entry_weight` charges them. It guards the gateway's memory: a line has
+#: no size limit of its own (a queued prompt or a note is kept in it). A line
+#: with a few fields (257 bytes on disk) is charged about 1.8 KB and one with twenty
+#: about 4 KB, so about 17,000 to 36,000 ordinary chats fit. An entry that does not fit
+#: is read from its file again.
+_METADATA_CACHE_MAX_BYTES = 64 * 2**20
+
+#: Bytes one ``_meta_cache`` entry keeps besides its metadata: the key, the identity and
+#: generation tuples, and its slots in the cache's maps. Measured with ``tracemalloc``
+#: over 10,000 entries at about 480 bytes, plus the longest key a filename allows.
+_METADATA_ENTRY_OVERHEAD = 720
+
+
+def metadata_entry_weight(entry: tuple[object, int, dict]) -> int:
+    """The bytes one ``_meta_cache`` *entry* keeps, every nested key and value included."""
+    total = _METADATA_ENTRY_OVERHEAD
+    stack: list[object] = [entry[2]]
+    while stack:
+        item = stack.pop()
+        total += sys.getsizeof(item)
+        if isinstance(item, dict):
+            stack.extend(item)
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
+    return total
 
 
 #: ``(mtime_ns, ctime_ns, size, inode, device)`` identifying one file revision.
@@ -251,6 +280,22 @@ class _LRUCache(Generic[_V]):
                 old, _ = self._data.popitem(last=False)
                 self._forget(old)
 
+    def widen(self, maxsize: int) -> int:
+        """Raise the entry bound to at least *maxsize*; returns the bound to put back."""
+        with self._lock:
+            bound = self._maxsize
+            if bound > 0:
+                self._maxsize = max(bound, maxsize)
+            return bound
+
+    def rebound(self, maxsize: int) -> None:
+        """Set the entry bound to *maxsize*, dropping the least recently used past it."""
+        with self._lock:
+            self._maxsize = maxsize
+            while maxsize > 0 and len(self._data) > maxsize:
+                old, _ = self._data.popitem(last=False)
+                self._forget(old)
+
     def pop(self, key: str, default: _V | None = None) -> _V | None:
         with self._lock:
             self._forget(key)
@@ -343,8 +388,8 @@ class _SearchTextCache(Generic[_V]):
                 self._refused += 1
                 self._refused_since_prune += 1
                 warn = not self._warned
-                self._warned = True
                 if warn:
+                    self._warned = True
                     logger.warning(
                         "search memo %s hit its %d MB ceiling (%d entries, %d "
                         "admitted); sessions past it fall back to re-reading "

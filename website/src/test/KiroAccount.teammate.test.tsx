@@ -76,7 +76,7 @@ const NOTHING_STORED: KasLoginSources = {
 }
 /** The words that offer a sign-in on this card, which a teammate cannot make. */
 const SIGN_IN_OFFERS = ["You don't need to sign in here", 'If you sign in below']
-const NAME_FAILED = "Couldn't load your name on this Crew, so your account icon shows no initials."
+const NAME_FAILED = "Couldn't load your name on this Crew. Press Try again."
 
 const SAM: PublicPrincipal = {
   id: 'tailnet:uid:7',
@@ -274,7 +274,7 @@ describe("A Shared Crew teammate's Kiro account view", () => {
     expect(await within(summary).findByTestId('kas-login-owner-only')).toHaveTextContent(OWNER_ONLY)
     const notice = await screen.findByTestId('kiro-sign-in-sources')
     expect(notice).toHaveAttribute('data-notice', 'kiro_cli_harness_signed_out')
-    expect(within(notice).getByText("Your harness is Kiro CLI, which runs only on the Kiro CLI sign-in, so your agents can't start.")).toBeInTheDocument()
+    expect(within(notice).getByText("Kiro CLI, your harness, runs only on its own sign-in, and your agents can't start.")).toBeInTheDocument()
     expect(notice).not.toHaveTextContent('kiro-cli login')
     expect(notice).not.toHaveTextContent('Choose Kiro Agent to run on a sign-in made here')
   })

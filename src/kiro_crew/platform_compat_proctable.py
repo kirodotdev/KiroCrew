@@ -41,12 +41,13 @@ _DARWIN_PROC_VNODEPATHINFO_SIZE = 2 * _DARWIN_VNODE_INFO_PATH_SIZE
 
 # ``proc_pidinfo(PROC_PIDTBSDINFO)`` fills a ``proc_bsdinfo`` struct whose
 # parent pid and start-time pair live at fixed offsets. ``pbi_ppid`` is the
-# fifth uint32 (16), followed later by ``pbi_start_tvsec`` and
-# ``pbi_start_tvusec`` as two uint64s (120 / 128, struct size 136). The total
-# size doubles as the layout check.
+# fifth uint32 (16), ``pbi_pgid`` the uint32 after ``pbi_nfiles`` (100), followed
+# later by ``pbi_start_tvsec`` and ``pbi_start_tvusec`` as two uint64s
+# (120 / 128, struct size 136). The total size doubles as the layout check.
 _DARWIN_PROC_PIDTBSDINFO = 3
 _DARWIN_PROC_BSDINFO_SIZE = 136
 _DARWIN_PBI_PPID_OFFSET = 16
+_DARWIN_PBI_PGID_OFFSET = 100
 _DARWIN_PBI_START_TVSEC_OFFSET = 120
 _DARWIN_PBI_START_TVUSEC_OFFSET = 128
 
@@ -443,6 +444,48 @@ def darwin_resident_bytes_for_pid(pid: int) -> int | None:
         return None
 
 
+# ``proc_pidinfo(PROC_PIDT_SHORTBSDINFO)`` fills a ``proc_bsdshortinfo``: uint32
+# ``pbsi_pid`` (0), ``ppid``, ``pgid``, ``status``, ``char pbsi_comm[16]`` (16),
+# uint32 ``pbsi_flags`` (32), then ``pbsi_uid`` (36), ``gid``, ``ruid``, ``rgid``,
+# ``svuid``, ``svgid`` and ``rfu``, for a struct size of 64.
+_DARWIN_PROC_PIDT_SHORTBSDINFO = 13
+_DARWIN_PROC_BSDSHORTINFO_SIZE = 64
+_DARWIN_PBSI_UID_OFFSET = 36
+
+
+def darwin_uid_for_pid(pid: int) -> int | None:
+    """macOS effective uid of *pid*; None elsewhere or unreadable.
+
+    Reads ``pbsi_uid`` from ``proc_pidinfo(PROC_PIDT_SHORTBSDINFO)``, the figure
+    ``ps -o uid=`` prints, in-process: ``ps`` is setuid and cannot run when a
+    sandbox strips the elevation. A fill size other than the exact struct size, or
+    a ``pbsi_pid`` other than *pid*, is refused.
+    """
+    if not IS_MACOS:
+        return None
+    lib = _darwin_libproc_handle()
+    if lib is None:
+        return None
+    try:
+        buf = ctypes.create_string_buffer(_DARWIN_PROC_BSDSHORTINFO_SIZE)
+        filled = lib.proc_pidinfo(
+            pid,
+            _DARWIN_PROC_PIDT_SHORTBSDINFO,
+            0,
+            buf,
+            _DARWIN_PROC_BSDSHORTINFO_SIZE,
+        )
+        if filled != _DARWIN_PROC_BSDSHORTINFO_SIZE:
+            return None
+        # Both x86_64 and arm64 macOS are little-endian.
+        if int.from_bytes(buf.raw[0:4], "little") != pid:
+            return None
+        off = _DARWIN_PBSI_UID_OFFSET
+        return int.from_bytes(buf.raw[off : off + 4], "little")
+    except Exception:
+        return None
+
+
 # Further ``proc_bsdinfo`` fields the liveness backend reads: ``pbi_status`` is
 # the second uint32 (offset 4). ``SZOMB`` is the BSD process-state code for
 # a zombie; in practice the kernel refuses ``PROC_PIDTBSDINFO`` for a zombie
@@ -512,10 +555,13 @@ class DarwinProcessFacts(NamedTuple):
     ``start_secs`` is the absolute wall-clock start instant (``pbi_start_tvsec``
     + ``pbi_start_tvusec``), i.e. the same clock ``time.time()`` reads — the pair
     a caller compares to date a process against an event it stamped itself.
+    ``pgid`` is the process group (``pbi_pgid``), 0 where a caller built the
+    facts without one.
     """
 
     zombie: bool
     start_secs: float
+    pgid: int = 0
 
 
 _darwin_libproc_tree_bound = False
@@ -591,9 +637,12 @@ def darwin_process_facts(pid: int) -> DarwinProcessFacts | None:
         status = struct.unpack_from("<I", buf.raw, _DARWIN_PBI_STATUS_OFFSET)[0]
         sec = struct.unpack_from("<Q", buf.raw, _DARWIN_PBI_START_TVSEC_OFFSET)[0]
         usec = struct.unpack_from("<Q", buf.raw, _DARWIN_PBI_START_TVUSEC_OFFSET)[0]
+        pgid = struct.unpack_from("<I", buf.raw, _DARWIN_PBI_PGID_OFFSET)[0]
         if sec <= 0:
             return None
-        return DarwinProcessFacts(zombie=status == _DARWIN_SZOMB, start_secs=sec + usec / 1_000_000)
+        return DarwinProcessFacts(
+            zombie=status == _DARWIN_SZOMB, start_secs=sec + usec / 1_000_000, pgid=pgid
+        )
     except Exception:
         return None
 
@@ -793,6 +842,44 @@ def _darwin_sysctl_handle() -> Any:
         return handle
 
 
+# The kernel pads the exec path with NULs until the string area is
+# pointer-aligned (``exec_extract_strings`` in xnu's ``kern_exec.c``). Every
+# process macOS still runs is 64-bit, so the pointer is 8 bytes.
+_DARWIN_PROCARGS_ALIGN = 8
+
+
+def _darwin_procargs_tokens(raw: bytes) -> tuple[int, list[bytes]] | None:
+    """Split a ``KERN_PROCARGS2`` record into argc and the strings after the path.
+
+    Only the exec path's own alignment padding is skipped, so an empty argv
+    entry -- a bare NUL just like the padding -- keeps its slot and the argc
+    count lands on the first environment entry. The padding is counted from
+    the exec path's start, which the kernel keeps aligned (the 16-byte
+    ``executable_path=`` key it strips is a multiple of the pointer size). The
+    skip stops at the first non-NUL byte, so a record padded less than that
+    still parses.
+    """
+    if len(raw) < 4:
+        return None
+    argc = struct.unpack_from("<i", raw, 0)[0]
+    if argc <= 0:
+        return None
+    exe_end = raw.find(b"\0", 4)
+    if exe_end < 0:
+        return None
+    path_len = exe_end + 1 - 4
+    start = 4 + -(-path_len // _DARWIN_PROCARGS_ALIGN) * _DARWIN_PROCARGS_ALIGN
+    pos = exe_end + 1
+    while pos < start and pos < len(raw) and raw[pos] == 0:
+        pos += 1
+    strings = raw[pos:].split(b"\0")
+    # The text after the last NUL is unterminated: kept when it is the head of
+    # a string the kernel's truncation cut, dropped when it is nothing.
+    if not strings[-1]:
+        strings.pop()
+    return argc, strings
+
+
 def darwin_process_argv(pid: int) -> list[str] | None:
     """argv of *pid* via ``sysctl KERN_PROCARGS2``, or None when unreadable.
 
@@ -802,6 +889,9 @@ def darwin_process_argv(pid: int) -> list[str] | None:
     carries the program and the head of its arguments. Returns None rather than
     an empty list when the record cannot be parsed, so a caller can fall back to
     the executable path instead of treating "unreadable" as "no arguments".
+    Empty arguments are kept in their slots, as ``execve`` passed them, but an
+    argv of only empty strings is None too: it names no program, so a caller
+    falls back to the executable path just as for an unreadable record.
     """
     libc = _darwin_sysctl_handle()
     if libc is None:
@@ -812,20 +902,12 @@ def darwin_process_argv(pid: int) -> list[str] | None:
         size = ctypes.c_size_t(_DARWIN_PROCARGS_BUFSIZE)
         if libc.sysctl(mib, 3, buf, ctypes.byref(size), None, 0) != 0:
             return None
-        raw = buf.raw[: size.value]
-        if len(raw) < 4:
+        tokens = _darwin_procargs_tokens(buf.raw[: size.value])
+        if tokens is None:
             return None
-        argc = struct.unpack_from("<i", raw, 0)[0]
-        if argc <= 0:
-            return None
-        rest = raw[4:]
-        exe_end = rest.find(b"\0")
-        if exe_end < 0:
-            return None
-        rest = rest[exe_end:].lstrip(b"\0")
-        parts = rest.split(b"\0")[:argc]
-        argv = [p.decode("utf-8", errors="replace") for p in parts if p]
-        return argv or None
+        argc, strings = tokens
+        argv = [p.decode("utf-8", errors="replace") for p in strings[:argc]]
+        return argv if any(argv) else None
     except Exception:
         return None
 
@@ -865,18 +947,11 @@ def darwin_process_environ(pid: int) -> list[bytes] | None:
         size = ctypes.c_size_t(_DARWIN_PROCARGS_ENV_BUFSIZE)
         if libc.sysctl(mib, 3, buf, ctypes.byref(size), None, 0) != 0:
             return None
-        raw = buf.raw[: size.value]
-        if len(raw) < 4:
+        tokens = _darwin_procargs_tokens(buf.raw[: size.value])
+        if tokens is None:
             return None
-        argc = struct.unpack_from("<i", raw, 0)[0]
-        if argc <= 0:
-            return None
-        rest = raw[4:]
-        exe_end = rest.find(b"\0")
-        if exe_end < 0:
-            return None
-        rest = rest[exe_end:].lstrip(b"\0")
-        entries = [token for token in rest.split(b"\0")[argc:] if token]
+        argc, strings = tokens
+        entries = [token for token in strings[argc:] if token]
         # No entries past argv is a record whose environment is missing, not a
         # process running with an empty one: every exec'd process has some.
         return entries or None
@@ -1462,7 +1537,7 @@ def read_proc_stat(pid: int, *, proc_root: "Path | None" = None) -> "ProcStat | 
     if proc_root is None:
         return None
     try:
-        raw = (proc_root / str(pid) / "stat").read_bytes()
+        raw = _read_proc_file(f"{proc_root}/{pid}/stat")
     except OSError:
         return None
     tokens = _stat_tokens(raw)
@@ -1604,9 +1679,16 @@ def read_proc_status_int(pid: int, label: str, *, proc_root: "Path | None" = Non
 
 
 def proc_child_map(
-    *, proc_root: "Path | None" = None, session_members: bool = False
+    *,
+    proc_root: "Path | None" = None,
+    session_members: bool = False,
+    below: "list[int] | None" = None,
 ) -> "dict[int, list[int]] | None":
     """Every live process's children, from ONE pass over ``/proc``. Linux only.
+
+    With *below* (and ``session_members``), only what those processes reach is needed, and
+    only it is read when that can be done reliably
+    (:func:`~kiro_crew.platform_compat_ancestry.child_map_below`).
 
     ``session_members=True`` also lists every process under the leader of its
     session (``stat`` field 6) when that leader is not already its parent. It is
@@ -1666,11 +1748,19 @@ def proc_child_map(
     PID. A Windows caller walks a lineage-validated route instead
     (:func:`proc_rss_tree_mb_for_pid`).
 
-    Blocking: one read per process on the host. Executor thread, never the loop.
+    Blocking: one read per process on the host, or per process below *below*.
+    Executor thread, never the loop.
     """
+    fixture = proc_root is not None
     proc_root = _linux_proc_root(proc_root)
     if proc_root is None:
         return None
+    if below is not None and session_members and not fixture:
+        from kiro_crew.platform_compat_ancestry import child_map_below
+
+        reached = child_map_below(below)
+        if reached is not None:
+            return reached
     try:
         names = os.listdir(proc_root)
     except OSError:

@@ -343,7 +343,7 @@ describe("buildMenuTemplate link block", () => {
     // The pre-existing selection entries survive, unchanged and in order.
     assert.equal(t[2].role, "copy");
     assert.ok(t[3].label.startsWith("Look Up '"));
-    assert.equal(t.length, 4);
+    assert.equal(t.length, 6);
   });
 
   it("L5: a link inside an editable field keeps cut/copy/paste/selectAll", () => {
@@ -540,5 +540,26 @@ describe("buildMenuTemplate Open Link for a selected URL", () => {
     buildMenuTemplate(params, "linux", webContents, throwing)[1].click();
     await Promise.resolve();
     assert.equal(logged.length, 2);
+  });
+});
+
+describe("buildMenuTemplate Speech block", () => {
+  const speech = (t) => t.find((i) => i.label === "Speech");
+
+  it("S1: darwin selection offers Start/Stop Speaking, last", () => {
+    const t = buildMenuTemplate({ selectionText: "hello" }, "darwin", {});
+    assert.strictEqual(t[t.length - 1], speech(t));
+    assert.deepStrictEqual(speech(t).submenu.map((i) => i.role), ["startSpeaking", "stopSpeaking"]);
+  });
+
+  it("S2: darwin editable selection also offers Speech", () => {
+    const t = buildMenuTemplate({ isEditable: true, selectionText: "hi", editFlags: {} }, "darwin", {});
+    assert.ok(speech(t));
+  });
+
+  it("S3: no Speech without a selection, or off darwin", () => {
+    assert.strictEqual(speech(buildMenuTemplate({ isEditable: true, editFlags: {} }, "darwin", {})), undefined);
+    assert.strictEqual(speech(buildMenuTemplate({ selectionText: "hello" }, "linux", {})), undefined);
+    assert.strictEqual(speech(buildMenuTemplate({ selectionText: "hello" }, "win32", {})), undefined);
   });
 });

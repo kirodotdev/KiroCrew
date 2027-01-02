@@ -341,9 +341,19 @@ def receipt_path(root: str, dest: str) -> Path:
 
 
 def write_receipt(
-    root: str, branch: str, dest: str, made: DirIdentity, *, now: float, branch_tip: str = ""
+    root: str,
+    branch: str,
+    dest: str,
+    made: DirIdentity,
+    *,
+    now: float,
+    branch_tip: str = "",
+    entries: list[SnapshotRow] | None = None,
 ) -> None:
     """Record that this route's failed create left ``dest`` behind.
+
+    ``entries`` are the rows to record, read earlier by the caller
+    (:func:`snapshot_tree`); by default the tree is read as it is now.
 
     ``branch_tip`` is the commit ``refs/heads/<branch>`` names as the cleanup
     leaves it: "" when the cleanup deleted the branch it had claimed, the kept
@@ -389,7 +399,7 @@ def write_receipt(
             branch,
         )
         return
-    entries = snapshot_tree(dest)
+    entries = snapshot_tree(dest) if entries is None else entries
     if entries is None:
         logger.warning(
             "worktree cleanup left %s for branch %s unrecorded: its contents could not be "

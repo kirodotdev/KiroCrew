@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from remove_slot_for_history_key_helpers import _make_state, _remove_slot_for_history_key
 from shared_crew_host_isolation import host_isolation  # noqa: F401
 
 from kiro_crew.config import sections_shared_crew
@@ -25,6 +26,7 @@ from kiro_crew.dashboard.kiro_relay.caller import RelayCaller, RelayCallerKind
 from kiro_crew.shared_crew import admission_gate as ag
 from kiro_crew.shared_crew import owner
 from kiro_crew.shared_crew.admission import (
+    IDEMPOTENCY_TTL_SECONDS,
     Liveness,
     OperationKind,
     OperationState,
@@ -274,15 +276,61 @@ async def test_bounded_queue_rejection_carries_reason_and_retry_after(tmp_path, 
 @pytest.mark.asyncio
 async def test_request_size_and_storage_limits(tmp_path, clock):
     store = _open(tmp_path / "t.db", clock)
-    svc = _service(store, clock, max_request_bytes=2048, principal_storage_mb=1)
-    big = await _admit(svc, request_bytes=4096)
+    svc = _service(store, clock, max_request_bytes=1024 * 1024, principal_storage_mb=1)
+    big = await _admit(svc, request_bytes=1024 * 1024 + 1)
     assert big.rejected and big.reason is ReasonCode.REQUEST_TOO_LARGE
     assert big.refusal_status() == 413
-    await svc.charge_storage(A, 1024 * 1024)
-    over = await _admit(svc, request_bytes=10)
+    assert (await _admit(svc, request_bytes=1024 * 1024)).admitted
+    over = await _admit(svc, session="s2", request_bytes=10)
     assert over.rejected and over.reason is ReasonCode.STORAGE_LIMIT
     assert over.refusal_status() == 507
     assert (await _admit(svc, who=B)).admitted
+
+
+async def _fill_storage(svc, session: str) -> None:
+    """Send, and end, one message that uses the whole 1 MB limit; the next is refused."""
+    full = await _admit(svc, session=session, request_bytes=1024 * 1024)
+    await svc.cancel(full.work.work_id, expected_revision=full.work.revision)
+    over = await _admit(svc, session="s2", key="key-over-00001", request_bytes=10)
+    assert over.reason is ReasonCode.STORAGE_LIMIT
+
+
+@pytest.mark.asyncio
+async def test_storage_is_freed_when_ended_work_expires(tmp_path, clock):
+    store = _open(tmp_path / "t.db", clock)
+    svc = _service(store, clock, principal_storage_mb=1)
+    await _fill_storage(svc, "s1")
+    clock.advance(IDEMPOTENCY_TTL_SECONDS + 1)
+    # The same process: nothing restarted, so only the send itself can purge.
+    assert (await _admit(svc, session="s2", request_bytes=10)).admitted
+
+
+@pytest.mark.asyncio
+async def test_storage_is_freed_when_the_session_is_deleted(tmp_path, clock):
+    store = _open(tmp_path / "t.db", clock)
+    svc = _service(store, clock, principal_storage_mb=1)
+    await _fill_storage(svc, "dashboard:chat-1-100")
+    ag.install_service(svc)
+    try:
+        await _remove_slot_for_history_key(_make_state({}), "dashboard_chat-2-200")
+        other = await _admit(svc, session="s2", key="key-over-00002", request_bytes=10)
+        assert other.reason is ReasonCode.STORAGE_LIMIT
+        await _remove_slot_for_history_key(_make_state({}), "dashboard_chat-1-100")
+        assert (await _admit(svc, session="s2", request_bytes=10)).admitted
+    finally:
+        ag.install_service(None)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_storage_release_never_fails_the_delete(tmp_path, clock, caplog):
+    svc = _service(_open(tmp_path / "t.db", clock), clock)
+    ag.install_service(svc)
+    try:
+        with patch.object(svc, "release_session_storage", side_effect=RuntimeError("locked")):
+            await _remove_slot_for_history_key(_make_state({}), "dashboard_chat-1-100")
+    finally:
+        ag.install_service(None)
+    assert "storage release failed for dashboard_chat-1-100" in caplog.text
 
 
 @pytest.mark.asyncio

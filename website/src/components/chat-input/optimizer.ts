@@ -1,3 +1,5 @@
+import { sliceCodePoints } from '../../utils/codePoints'
+import type { OwnDraft } from '../../chat-core/composer/ownDraft'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import type { useAppStore } from '../../store'
@@ -10,6 +12,7 @@ import { terminalCommand } from '../../hooks/useTerminalCommand'
 import type { ChatInputProps } from './props'
 import { useComposerOptimizeBeforeSend, useComposerShowOptimizePrompt } from '../../hooks/useComposerOptimizeBeforeSend'
 import { apiTransport } from '../../api/apiTransport'
+import { noteStaleOwnerResponse } from '../../api/staleOwnerSignal'
 
 /* "Optimize prompt": the request, its slot binding, and the undoable
    write-back. The result is never sent; it lands in the draft of the slot
@@ -33,10 +36,11 @@ const busyNotice = () => i18nT('components.chatInput.optimizing_another_chat_ple
  *  Prompt. A host that opts out stays off whatever the preference says. */
 export const usePromptOptimizerEnabled = (host: boolean) => useComposerShowOptimizePrompt() && host
 
-export function usePromptOptimizer({ slotId, chatStore, valueRef, pasteBlocks, onChange, onOptimizeResult, lexicalComposer, lexicalLoadFailed, composerControl, placeCaret, inputRef, valueFromUserRef, optimizingRef, appendUndoBoundary, terminalCommands, optimizerMentionGuard, composerDisabled }: {
+export function usePromptOptimizer({ slotId, chatStore, valueRef, ownDraft, pasteBlocks, onChange, onOptimizeResult, lexicalComposer, lexicalLoadFailed, composerControl, placeCaret, inputRef, valueFromUserRef, optimizingRef, appendUndoBoundary, terminalCommands, optimizerMentionGuard, composerDisabled }: {
   slotId: string | null
   chatStore: ReturnType<typeof useAppStore>
   valueRef: React.MutableRefObject<string>
+  ownDraft: OwnDraft
   pasteBlocks: PasteBlock[]
   onChange: (v: string) => void
   onOptimizeResult?: (slotId: string | null, optimized: string) => void
@@ -96,6 +100,7 @@ export function usePromptOptimizer({ slotId, chatStore, valueRef, pasteBlocks, o
     try {
       inserted = typeof document.execCommand === 'function' && document.execCommand('insertText', false, text)
     } catch { inserted = false }
+    // The browser reports this insert as typing.
     // A host that locked meanwhile keeps its lock: the rendered readOnly stays
     // true through the optimize, so React will not write it back.
     if (composerDisabled) el.readOnly = true
@@ -109,11 +114,12 @@ export function usePromptOptimizer({ slotId, chatStore, valueRef, pasteBlocks, o
     const nativeOk = inserted && el.value === text
     valueFromUserRef.current = true
     onChange(text)
+    ownDraft.drop() // the native insert read as typing
     if (nativeOk) return // the native insert placed the caret itself
     requestAnimationFrame(() => {
       if (el && document.activeElement === el) el.setSelectionRange(text.length, text.length)
     })
-  }, [onChange, lexicalComposer, lexicalLoadFailed, placeCaret, valueFromUserRef, inputRef, composerDisabled])
+  }, [onChange, ownDraft, lexicalComposer, lexicalLoadFailed, placeCaret, valueFromUserRef, inputRef, composerDisabled])
 
   const optimizeMutation = useMutation({
     onMutate: () => { setOptimizeError('') },
@@ -136,7 +142,18 @@ export function usePromptOptimizer({ slotId, chatStore, valueRef, pasteBlocks, o
         body: JSON.stringify({ prompt, context, pastes }),
         signal,
       })
-      if (!resp.ok) throw new Error('optimizer failed')
+      if (!resp.ok) {
+        // An owner-gated direct request: a session made before the owner was
+        // set is refused `401 stale_session_reauth`, which `j` would turn into
+        // the sign-in-again prompt. Raise it here too. The body is read on the
+        // side, so the failure below is thrown as soon as it was before.
+        if (resp.status === 401) {
+          try {
+            void resp.text().then(body => noteStaleOwnerResponse(resp.status, body)).catch(() => {})
+          } catch { /* a Response-like with no body reader: nothing to note */ }
+        }
+        throw new Error('optimizer failed')
+      }
       return resp.json()
     },
     onSuccess: (data, variables) => {
@@ -270,7 +287,7 @@ export function usePromptOptimizer({ slotId, chatStore, valueRef, pasteBlocks, o
     const context = slotMessages
       .filter(m => m.role === 'user' || m.role === 'assistant')
       .slice(-10)
-      .map(m => (m.content || '').slice(0, 200))
+      .map(m => sliceCodePoints(m.content || '', 0, 200))
       .join('\n')
     // Forward the full content behind each paste placeholder still present in
     // the draft, so the optimizer understands the paste without us expanding

@@ -17,6 +17,8 @@ import asyncio
 import functools
 from typing import TYPE_CHECKING, Any, Collection
 
+from kiro_crew.agent_sdk.start_tries import given_up_engines_ended
+from kiro_crew.close_slot import CLOSE_SLOTS
 from kiro_crew.kas_record_retirement import never_prompted_session, retire_never_prompted
 from kiro_crew.metrics.sessions import (
     END_REASON_RETIRED,
@@ -102,9 +104,9 @@ async def refresh_defaults(self: SessionLifecycleService, cfg: Any = None) -> No
             owner._factory_cfg = cfg
             # The warm pool's shape is config too: size, agent, cwd and TTL
             # are captured into WarmPoolState at construction, so a refresh
-            # that rebuilt the factory but left them alone kept spawning the
-            # OLD pool size and agent, and the TTL was never re-adopted by
-            # any path. Same clamp as WarmSessionPool._state_from_owner.
+            # that rebuilt the factory but left them alone would keep spawning
+            # the OLD pool size and agent, and keep the old TTL. Same clamp as
+            # WarmSessionPool._state_from_owner.
             owner._pool_size = min(constants.max_pool, max(0, cfg.session.pool_size))
             owner._pool_agent = pool_kiro_agent(cfg)
             owner._pool_ttl_secs = max(0, cfg.session.pool_ttl_secs)
@@ -131,38 +133,71 @@ async def refresh_defaults(self: SessionLifecycleService, cfg: Any = None) -> No
     )
 
 
-def _turn_holds(session: Any) -> bool:
-    """Whether a turn holds *session* right now, so a deferred reset waits for it.
+#: How often a deferred reset re-reads whether its session's background jobs ended.
+_JOB_POLL_SECS = 2.0
 
-    The turn semaphore is held from admission to the turn's end. A channel member
-    holds its lease for its whole listening life instead (``lifecycle_lease``), so
-    waiting on it would never end; such a session is reset at once, as before.
+
+def _jobs_hold(session: Any) -> bool:
+    """Whether *session* runs a KAS background job or awaits or holds its wake turn.
+
+    Ending the session would stop the job, or drop the turn that reports its result
+    (``provider_jobs_held``).
     """
-    semaphore = getattr(session, "semaphore", None)
-    if semaphore is None or not semaphore.locked():
+    from kiro_crew.agent_sdk.background_tasks import provider_jobs_held
+
+    return provider_jobs_held(getattr(session, "provider", None))
+
+
+def _turn_holds(session: Any) -> bool:
+    """Whether a turn or a background job holds *session*, so a deferred reset waits for it.
+
+    The turn semaphore is held from admission to the turn's end. An idle chat whose
+    KAS background job still runs, or whose job's wake turn is on its way or unread,
+    is held too: ending its session ends the job or drops that turn, and the chat
+    gets no turn to start it again (``_jobs_hold``). A channel member holds its
+    lease for its whole listening life instead (``lifecycle_lease``), so waiting on
+    it would never end; such a session is reset at once, as before.
+    """
+    if session is None or getattr(session, "lifecycle_lease", False):
         return False
-    return not getattr(session, "lifecycle_lease", False)
+    semaphore = getattr(session, "semaphore", None)
+    if semaphore is not None and semaphore.locked():
+        return True
+    return _jobs_hold(session)
 
 
 async def _reset_after_turn(lifecycle: SessionLifecycleService, key: str, session: Any) -> None:
-    """Reset *session* under *key* once no turn holds it.
+    """Reset *session* under *key* once no turn and no background job holds it.
 
-    Waits on the turn semaphore, then resets with ``skip_if_busy``. A turn that took
-    the semaphore first declines that reset, so the loop waits for that turn too.
-    It ends once the reset lands or another path has replaced the session.
+    Waits on the turn semaphore, then on the session's background jobs and their
+    wake turns (``_jobs_hold``, polled every ``_JOB_POLL_SECS``), then resets with
+    ``skip_if_busy`` and a ``refuse_if`` that re-reads ``_jobs_hold`` in the pop's
+    lock hold. A turn that took the semaphore first, or a job started in the gap,
+    declines that reset, so the loop waits for it too. It ends once the reset lands
+    or another path has replaced the session.
     """
     owner = lifecycle._owner
+    refuse_if = functools.partial(_jobs_hold, session)
     while owner._sessions.get(key) is session:
         async with session.semaphore:
             pass
         if owner._sessions.get(key) is not session:
             return
-        try:
-            if await owner.reset(key, expect_session=session, skip_if_busy=True):
+        if not _jobs_hold(session):
+            try:
+                if await owner.reset(
+                    key, expect_session=session, skip_if_busy=True, refuse_if=refuse_if
+                ):
+                    return
+            except Exception:
+                lifecycle._deps.logger.debug(
+                    "Deferred reset of session %s failed", key, exc_info=True
+                )
                 return
-        except Exception:
-            lifecycle._deps.logger.debug("Deferred reset of session %s failed", key, exc_info=True)
-            return
+            if not _jobs_hold(session):
+                # A turn took the semaphore first: the next pass waits for it.
+                continue
+        await asyncio.sleep(_JOB_POLL_SECS)
 
 
 def _defer_reset(lifecycle: SessionLifecycleService, key: str, session: Any) -> None:
@@ -189,14 +224,29 @@ async def reset_after_turns(self: SessionLifecycleService, keys: Collection[str]
 
     The per-session half of ``reload_provider_factory(defer_busy=True)``, for a
     change that reaches only some sessions (an MCP server whose launch was swapped
-    in the running broker), with the same split: a session a turn holds is reset
-    when that turn ends, and every other one, a channel member holding its
+    in the running broker), with the same split: a session a turn or a running
+    background job holds is reset when both have ended, and every other one, a channel member holding its
     lifetime lease included (``_turn_holds``), is retired now. Returns how many
-    sessions it reset or scheduled.
+    sessions it reset or scheduled. A retired session is out of the registry before
+    its shutdown starts, so that shutdown runs as an owned task, made before the next
+    await, which a cancel of the caller (a config applier past the watcher's bound, a
+    cancelled job) does not stop: nothing else could find the session's process to end
+    it.
     """
     owner = self._owner
     now: list[tuple[str, Any]] = []
     count = 0
+
+    async def _shutdown(key: str, sess: Any) -> None:
+        try:
+            await sess.provider.shutdown()
+        except Exception:
+            self._deps.logger.debug("Failed to shut down session %s on reset", key, exc_info=True)
+
+    async def _shutdown_all() -> None:
+        await asyncio.gather(*(_shutdown(key, sess) for key, sess in now))
+
+    task: asyncio.Task[None] | None = None
     async with owner._lock:
         for key in keys:
             session = owner._sessions.get(key)
@@ -209,15 +259,13 @@ async def reset_after_turns(self: SessionLifecycleService, keys: Collection[str]
             owner._advance_session_generation(key)
             owner._sessions.pop(key, None)
             now.append((key, session))
+        if now:
+            task = asyncio.create_task(_shutdown_all())
+            owner._background_tasks.add(task)
+            task.add_done_callback(owner._background_tasks.discard)
         await record_sessions_ended([key for key, _ in now], end_reason=END_REASON_RETIRED)
-
-    async def _shutdown(key: str, sess: Any) -> None:
-        try:
-            await sess.provider.shutdown()
-        except Exception:
-            self._deps.logger.debug("Failed to shut down session %s on reset", key, exc_info=True)
-
-    await asyncio.gather(*(_shutdown(key, sess) for key, sess in now))
+    if task is not None:
+        await asyncio.shield(task)
     return count
 
 
@@ -229,9 +277,9 @@ async def reload_provider_factory(
     ``cfg`` is the already-loaded config the live applier hands in so the
     switch does no filesystem work on the loop; ``None`` loads it here.
 
-    ``defer_busy`` leaves a session a turn holds (a cron run, a chat reply) in
-    place on its old provider and resets it when that turn ends, so a settings
-    change never cuts a running turn. Without it every session is torn down now.
+    ``defer_busy`` leaves a session a turn holds (a cron run, a chat reply), or
+    whose background job still runs, in place on its old provider and resets it
+    when that turn and those jobs end, so a settings change never cuts either. Without it every session is torn down now.
     """
     owner = self._owner
     logger = self._deps.logger
@@ -254,24 +302,24 @@ async def reload_provider_factory(
             owner._pool_ttl_secs = max(0, cfg.session.pool_ttl_secs)
             owner._pool_cwd = pool_cwd
             await _discard_taken(owner, _take_all(owner._warm_pool), "Stale pool drain")
-            # Intentionally clear only the registry: the original reload
-            # path does not rewrite session-map or compaction state here.
+            # Intentionally clear only the registry: this reload rewrites no
+            # session-map or compaction state.
             for item in list(owner._sessions.items()):
                 (deferred if defer_busy and _turn_holds(item[1]) else stale).append(item)
             for stale_key, _ in stale:
                 owner._advance_session_generation(stale_key)
                 owner._sessions.pop(stale_key, None)
-            # Same tick as the clear. This removal had no end record, so a
-            # replacement under a reused key inherited the old start and
-            # reported a lifetime spanning two sessions. Recorded as one set,
-            # so the awaited unlink cannot be cancelled between two keys and
-            # leave the rest behind as fabricated crashes.
+            # Same tick as the clear: without an end record, a replacement
+            # under a reused key would inherit the old start and report a
+            # lifetime spanning two sessions. Recorded as one set, so the
+            # awaited unlink cannot be cancelled between two keys and leave
+            # the rest behind as fabricated crashes.
             await record_sessions_ended(
                 [stale_key for stale_key, _ in stale], end_reason=END_REASON_RETIRED
             )
 
-    # Shutdown remains outside both locks. Queue unlinking and companion
-    # runtime release are intentionally not added to this historical path.
+    # Shutdown stays outside both locks. This path deliberately neither
+    # unlinks queues nor releases companion runtimes.
     # Concurrent, as ``reset_sessions`` shuts its drained providers down: each
     # shutdown waits out its runtime's exit, so in series a reset answered only
     # after the sum of them (about 25 s for nine idle chats on one approval).
@@ -465,16 +513,21 @@ async def close_all(self: SessionLifecycleService, drain_timeout: float | None =
     # Drain queued warm providers. This intentionally does not call the
     # public pool drain helper, whose informational log is not present on
     # the close_all path.
-    pool_providers: list[Any] = []
-    while not owner._warm_pool.empty():
-        try:
-            provider, _ = owner._warm_pool.get_nowait()
-            pool_providers.append(provider)
-            # An unclaimed pooled process never ran; no key maps it, so nothing to mark.
-            if unused := never_prompted_session(provider):
-                never_prompted[id(provider)] = unused
-        except asyncio.QueueEmpty:
-            break
+    pool_providers = _take_all(owner._warm_pool)
+    for provider in pool_providers:
+        # An unclaimed pooled process never ran; no key maps it, so nothing to mark.
+        if unused := never_prompted_session(provider):
+            never_prompted[id(provider)] = unused
+
+    def _resumable(key: str) -> bool:
+        """Whether the next start resumes *key*'s conversation: never the background
+        key, and a stateless key only when it is continuable."""
+        if key == constants.background_key:
+            return False
+        stateless = key in constants.stateless_keys or any(
+            key.startswith(prefix) for prefix in constants.stateless_prefixes
+        )
+        return not stateless or owner._is_continuable_key(key)
 
     async with owner._lock:
         acp_provider_type = self._deps.get_acp_provider_type()
@@ -491,20 +544,7 @@ async def close_all(self: SessionLifecycleService, drain_timeout: float | None =
                 # conversation. Allocation retained the prior full-history
                 # SID; shutdown must not overwrite it before the replay
                 # settlement in chat_runner commits the fresh transcript.
-                if (
-                    sid
-                    and not sess.provider_switch_replay
-                    and key != constants.background_key
-                    and (
-                        not (
-                            key in constants.stateless_keys
-                            or any(
-                                key.startswith(prefix) for prefix in constants.stateless_prefixes
-                            )
-                        )
-                        or owner._is_continuable_key(key)
-                    )
-                ):
+                if sid and not sess.provider_switch_replay and _resumable(key):
                     provider_label = self._deps.provider_label(sess.provider)
                     owner._session_map.set(
                         key,
@@ -523,19 +563,7 @@ async def close_all(self: SessionLifecycleService, drain_timeout: float | None =
                 claude_code_provider_type,
             ):
                 sid = sess.provider.session_id
-                if (
-                    sid
-                    and key != constants.background_key
-                    and (
-                        not (
-                            key in constants.stateless_keys
-                            or any(
-                                key.startswith(prefix) for prefix in constants.stateless_prefixes
-                            )
-                        )
-                        or owner._is_continuable_key(key)
-                    )
-                ):
+                if sid and _resumable(key):
                     owner._session_map.set(
                         key,
                         sid,
@@ -570,11 +598,13 @@ async def close_all(self: SessionLifecycleService, drain_timeout: float | None =
         await record_sessions_ended(sessions, end_reason=END_REASON_SHUTDOWN)
 
     # Provider shutdown can enqueue multiple blocking process-maintenance
-    # jobs, so keep the original bounded fan-out.
+    # jobs, so the fan-out stays bounded. A teardown gives its slot back while it
+    # only waits for its engine to exit (``close_slot.wait_outside_slot``).
     close_sem = asyncio.Semaphore(constants.close_all_concurrency)
 
     async def _close_one(provider: Any) -> None:
         async with close_sem:
+            CLOSE_SLOTS.set(close_sem)  # This provider's own task, so its context ends with it.
             try:
                 await provider.shutdown()
             except Exception:
@@ -587,12 +617,11 @@ async def close_all(self: SessionLifecycleService, drain_timeout: float | None =
                     logger.debug("close_all: KAS record delete not scheduled", exc_info=True)
 
     all_providers = [session.provider for session in sessions.values()] + pool_providers
-    if not all_providers:
-        return
-
     try:
         await asyncio.wait_for(
             asyncio.gather(
+                # No session holds the engine of a start that was given up a moment ago.
+                given_up_engines_ended(),
                 *[_close_one(provider) for provider in all_providers],
                 return_exceptions=True,
             ),
@@ -617,8 +646,9 @@ async def drain_all_providers(
     samples, it would manufacture crashes: every crumb left behind is
     reported as ``crashed`` at the next boot.
 
-    ``keep_busy`` leaves in place a session a turn holds: the reload that came
-    first resets it when that turn ends, or it was created by the new factory.
+    ``keep_busy`` leaves in place a session a turn or a background job holds: the
+    reload that came first resets it when both end, or it was created by the new
+    factory.
     """
     owner = self._owner
     providers: list[Any] = []

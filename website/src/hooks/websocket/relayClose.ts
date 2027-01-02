@@ -10,7 +10,9 @@ import type { OfflineCause } from '../../store/dashboardSlice'
  *  block 4400 to 4499 for the relay's own refusals. The relay
  *  rewrites a Crew close code in that block to 1011, and Crew's own gateway
  *  sends none of these on `/api/ws`, so a direct connection reads as
- *  `offline`, except for 1000.
+ *  `offline`, except for 1000 and for one code on the trusted-front port: 4401
+ *  when the credential the front opened the socket with ends. The front holds
+ *  the credential, so the reconnect opens with its current one.
  *
  *  1000 (normal closure) the page did not ask for is a drain too. The gateway
  *  never ends `/api/ws` with it, but a proxy in front of the dashboard does when

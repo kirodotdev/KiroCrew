@@ -218,8 +218,8 @@ export default function TeamView({
       const key = confirmedKey.get(m.row.name) ?? ''
       return {
         queryKey: chatTailQueryKey(key),
-        queryFn: async () => {
-          const d = (await api.chatSlotDetail(key, CHAT_TAIL_LIMIT)) as { messages?: ChatMessage[] }
+        queryFn: async ({ signal }: { signal: AbortSignal }) => {
+          const d = (await api.chatSlotDetail(key, CHAT_TAIL_LIMIT, undefined, signal)) as { messages?: ChatMessage[] }
           return unansweredQuestion(d.messages ?? [])
         },
         staleTime: CHAT_TAIL_STALE_MS,
@@ -304,7 +304,7 @@ export default function TeamView({
 
   return (
     <div className="flex-1 min-h-0 flex flex-col" data-testid="team-view" data-team={team.id}>
-      <header className="flex items-center gap-2.5 px-4 py-2 shrink-0" data-testid="team-header">
+      <header className="flex items-center gap-2.5 pl-rail-offset-4 pr-rail-offset-4 py-2 shrink-0" data-testid="team-header">
         <button
           type="button"
           onClick={onBack}

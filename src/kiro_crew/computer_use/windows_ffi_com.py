@@ -80,12 +80,15 @@ VT_ARRAY = 0x2000
 #: real window — NOT ``[left, top, right, bottom]``). A read that lacks this
 #: branch returns ``None`` for every element frame, so nothing spatial works.
 VT_ARRAY_R8 = VT_ARRAY | VT_R8
+#: What ``RuntimeId`` comes back as.
+VT_ARRAY_I4 = VT_ARRAY | VT_I4
 
 # ── UIA property ids ──
 # Numeric ids rather than names because that is what the ABI takes. Each one is
 # spelled once, here, and each one is READ somewhere: an id that nothing reads still
 # costs a cross-process fetch per node when it sits in CACHED_WALK_PROPERTIES, which
 # measured 399ms against 298ms on a real WPF window for five such ids.
+UIA_RuntimeIdPropertyId = 30000
 UIA_ControlTypePropertyId = 30003
 UIA_NamePropertyId = 30005
 UIA_HasKeyboardFocusPropertyId = 30008
@@ -102,16 +105,15 @@ UIA_SelectionItemIsSelectedPropertyId = 30079
 #: ``ExpandCollapse.ExpandCollapseState`` — what ``types.TRAIT_EXPANDED`` means, and
 #: the parity counterpart of the macOS walk's ``AXDisclosing`` read. Without it a
 #: model cannot tell an open tree node from a closed one and spends a turn expanding
-#: something already open. Read TRI-STATE: a provider without the pattern answers the
-#: reserved not-supported sentinel rather than ``Collapsed``, so only an explicit
-#: ``Expanded`` publishes the trait — verified on a real ``TreeView`` where two nodes
-#: read ``Collapsed`` and ``Expanded`` while every non-expandable element in the same
-#: window answered ``VT_UNKNOWN``.
+#: something already open. Read TRI-STATE: for an element without the pattern the cache
+#: has the default, ``LeafNode``, so only an explicit ``Expanded`` publishes the trait.
+#: Verified on a real ``TreeView``, where two nodes read ``Collapsed`` and ``Expanded``.
 UIA_ExpandCollapseExpandCollapseStatePropertyId = 30070
 #: ``Toggle.ToggleState``: whether a check box or toggle switch is on. Rendered as
 #: the row's value, ``1`` or ``0`` as the macOS walk shows ``AXValue`` on a check
 #: box, so a model reads the state before it toggles rather than after. Read
-#: TRI-STATE: ``Indeterminate`` and the not-supported sentinel render nothing.
+#: TRI-STATE, and only of an element that offers the toggle: for any other one the cache
+#: has the default, which is ``Indeterminate``.
 UIA_ToggleToggleStatePropertyId = 30086
 #: ``Is<Pattern>PatternAvailable`` — which control patterns an element implements,
 #: readable as ordinary CACHED properties. This is what makes ``ElementRec.actions``
@@ -148,6 +150,10 @@ UIA_IsControlElementPropertyId = 30016
 #: of its own. Read LIVE and only on a ``Window`` element (``snapshot_windows``), never
 #: cached: the cached walk would pay a fetch for it on every node.
 UIA_NativeWindowHandlePropertyId = 30020
+#: ``HelpText``, mostly a tooltip, and ``FullDescription``, which Windows 10 has from 1703 on.
+#: Read live by ``point_hit_windows`` off a control with no word in its name.
+UIA_HelpTextPropertyId = 30013
+UIA_FullDescriptionPropertyId = 30159
 
 # TreeScope flags. Subtree = element + all descendants.
 TreeScope_Element = 1
@@ -184,6 +190,7 @@ ExpandCollapseState_LeafNode = 3
 #: neither on nor off, so it renders no value.
 ToggleState_Off = 0
 ToggleState_On = 1
+ToggleState_Indeterminate = 2
 
 #: ``ScrollAmount``. ``NoAmount`` is the "do not move this axis" value — required,
 #: because ``Scroll`` takes both axes in one call and a scroll of one axis must pass
@@ -279,6 +286,22 @@ class POINT(ctypes.Structure):
     _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
 
 
+class GUITHREADINFO(ctypes.Structure):
+    """What ``GetGUIThreadInfo`` fills. ``cbSize`` must be set first, or the call fails."""
+
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("flags", wintypes.DWORD),
+        ("hwndActive", ctypes.c_void_p),
+        ("hwndFocus", ctypes.c_void_p),
+        ("hwndCapture", ctypes.c_void_p),
+        ("hwndMenuOwner", ctypes.c_void_p),
+        ("hwndMoveSize", ctypes.c_void_p),
+        ("hwndCaret", ctypes.c_void_p),
+        ("rcCaret", RECT),
+    ]
+
+
 @dataclass(frozen=True)
 class WindowInfo:
     """One visible top-level window, as the enumerator saw it.
@@ -301,6 +324,11 @@ class WindowInfo:
     #: ``exe_name`` comes from the process's own module list and is kept for display,
     #: resolution and the deny lists; an allowed-apps entry is matched against this.
     image_path: str = ""
+    #: Why the operator cannot see the window although its app holds it: ``"minimized"``
+    #: or ``"cloaked"`` (:data:`~kiro_crew.computer_use.windows_ffi_window.PARKED_MINIMIZED`,
+    #: :data:`~kiro_crew.computer_use.windows_ffi_window.PARKED_CLOAKED`). ``""`` for a
+    #: window on screen, the only kind ``window_list`` yields unless asked for parked ones.
+    parked: str = ""
 
 
 # ── Flat Win32 function table ──
@@ -365,6 +393,13 @@ _FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
         [ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD)],
     ),
     ("user32", "GetAncestor", ctypes.c_void_p, [ctypes.c_void_p, wintypes.UINT]),
+    # Whose menu an open menu window is. See ``windows_ffi_window.window_menu_owner``.
+    (
+        "user32",
+        "GetGUIThreadInfo",
+        wintypes.BOOL,
+        [wintypes.DWORD, ctypes.POINTER(GUITHREADINFO)],
+    ),
     # The responsiveness probe; see ``windows_ffi_window.window_responds``. The result
     # out parameter is a ``PDWORD_PTR``, pointer-sized on both bitnesses.
     (
@@ -415,6 +450,7 @@ _FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
     # applied, which is the safe failure but silent if the return value is dropped.
     ("user32", "SendInput", ctypes.c_uint, [ctypes.c_uint, ctypes.c_void_p, ctypes.c_int]),
     ("user32", "GetSystemMetrics", ctypes.c_int, [ctypes.c_int]),
+    ("user32", "GetDoubleClickTime", wintypes.UINT, []),
     # The extended-style read that keeps a layered window away from PrintWindow. See
     # :func:`window_is_layered`.
     ("user32", "GetWindowLongW", ctypes.c_long, [ctypes.c_void_p, ctypes.c_int]),

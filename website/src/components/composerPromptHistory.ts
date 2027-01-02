@@ -18,6 +18,8 @@
 
 import type { ChatMessage } from '../types'
 import type { PasteBlock } from '../utils/pasteTokens'
+import { answersDecisionCard } from '../utils/decisionCardAnswer'
+import { isKasMarkerRow } from '../utils/kasMarkerRow'
 import { rowSendIds } from '../utils/rowSendIds'
 
 /** One sent prompt; `id` is absent when the message carried no usable id.
@@ -53,6 +55,8 @@ export interface PromptHistoryStep {
   text: string
   /** The entry's paste blocks, installed with `text` so its tokens still expand. */
   pastes?: PasteBlock[]
+  /** A replay sets this when at least one of its keys writes the composer. */
+  writes?: boolean
 }
 
 function promptHistoryText(item: PromptHistoryItem): string {
@@ -185,6 +189,59 @@ export function stepPromptHistory(
   return { cursor: null, text: cursor.draft, pastes: cursor.draftPastes }
 }
 
+/**
+ * Whether ↑ from `cursor` (`null`: not browsing) finds no older entry in
+ * `items`. The read of the chat's server prompts puts the older ones in front
+ * of the loaded rows' prompts, so this is the ↑ that waits for that read.
+ */
+export function promptHistoryAtOldest(items: readonly PromptHistoryItem[], cursor: PromptHistoryCursor | null): boolean {
+  return !items.length || (cursor !== null && resolvePromptHistoryCursor(items, cursor) === 0)
+}
+
+/**
+ * Several ↑/↓ steps in a row, as keys pressed one after another take them.
+ * Each key is tested at the caret the person left (`caret`, collapsed, when
+ * the first key was pressed). A step that writes the composer leaves the
+ * caret at the end of the prompt; a step that leaves the text unchanged
+ * leaves the caret there. A key that would move the caret ends the walk. A ↓
+ * outside browsing moves nothing there, so the walk passes over it. `null`
+ * when no key steps.
+ */
+export function replayPromptHistory(
+  items: readonly PromptHistoryItem[],
+  cursor: PromptHistoryCursor | null,
+  keys: readonly ('older' | 'newer')[],
+  composerText: string,
+  caret: number,
+  composerPastes?: PasteBlock[],
+): PromptHistoryStep | null {
+  let last: PromptHistoryStep | null = null
+  let at = cursor
+  let text = composerText
+  let pastes = composerPastes
+  let caretAt = caret
+  let writes = false
+  for (const [i, direction] of keys.entries()) {
+    if (i > 0 && !promptHistoryKeyEngages(direction, text, caretAt, at !== null)) {
+      if (direction === 'newer' && at === null) continue
+      break
+    }
+    const step = stepPromptHistory(items, at, direction, text, pastes)
+    if (!step) break
+    // The same rule both composers' `applyRecall` use to write the step.
+    const stepWrites = step.cursor === null || step.text !== text || at === null
+    if (stepWrites) {
+      caretAt = step.text.length
+      pastes = step.pastes
+      writes = true
+    }
+    last = step
+    at = step.cursor
+    text = step.text
+  }
+  return last ? { ...last, pastes, writes } : null
+}
+
 function metaId(message: ChatMessage): string | undefined {
   // `sendId` is minted by the client before the optimistic bubble exists and
   // the server keeps it on the row it echoes, so it names the same prompt on
@@ -215,7 +272,7 @@ function metaId(message: ChatMessage): string | undefined {
 export function promptHistoryFromMessages(messages: readonly ChatMessage[]): PromptHistoryItem[] {
   const out: PromptHistoryItem[] = []
   for (const m of messages) {
-    if (m.role !== 'user') continue
+    if (m.role !== 'user' || answersDecisionCard(m.meta) || isKasMarkerRow(m)) continue
     const text = m.rawText ?? m.content
     if (!text || text === out[out.length - 1]?.text) continue
     const id = metaId(m)

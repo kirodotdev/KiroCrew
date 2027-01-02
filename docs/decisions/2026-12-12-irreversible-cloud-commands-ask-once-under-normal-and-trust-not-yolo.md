@@ -1,5 +1,6 @@
 # Irreversible cloud commands ask a person once under Normal and Trust, never under YOLO
 
+Summary: In Normal and Trust modes a cloud CLI command from the soft-confirm catalog (one that cannot be undone) waits on a card with Allow once, Reject and, on the owner's own chat, Always allow, which turns that row off in Settings > Security > Irreversible cloud commands; YOLO draws no card, a run with nobody to ask runs it and writes a security log entry, and Denied commands are unchanged (supersedes, for these rows only, the 2026-12-08 YOLO and Trust entry and the 2026-12-09 built-in rules entry).
 Decided by: Bolin Chen (bolichen97), maintainer and tech lead
 Date: 2026-12-12
 Supersedes: 2026-12-08-yolo-and-trust-all-answer-override-cards-and-confirm-asks.md (for soft-confirm rows only: "Trust all tools" no longer answers their card)

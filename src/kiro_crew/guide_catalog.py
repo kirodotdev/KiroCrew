@@ -11,7 +11,7 @@ derived here, on the gateway, from data this build ships:
   catalog at all, so an agent cannot even point at them.
 * ``crewmate.create`` pre-fills the create-a-crewmate flow. The crewmate is created
   only by the human's own click on the existing owner-only ``POST /api/agents``.
-* ``mcp.open_add`` points at the existing MCP servers tab and its Add Custom
+* ``mcp.open_add`` points at the existing MCP Servers page and its Add
   button. It pre-fills nothing and saves nothing: it completes when the user
   reaches the existing add form, never when a server is installed.
 * ``ui.show`` points at one indexed UI location (``chat.older-sessions``). The id
@@ -64,12 +64,14 @@ import functools
 import json
 import logging
 import re
+import sys
 import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Generic, Iterable, TypeVar
 from urllib.parse import parse_qs
 
+from kiro_crew import served_dist
 from kiro_crew.apps.manifest_names import APP_NAME_MAX_LENGTH
 
 logger = logging.getLogger(__name__)
@@ -141,10 +143,30 @@ _REGISTRY_PATH = Path(__file__).resolve().parent / "docs" / "settings-registry.g
 _UI_INDEX_PATH = Path(__file__).resolve().parent / "docs" / "ui-index.generated.json"
 #: The build-time auto tier, shipped in the dashboard bundle and never committed
 #: (the same file :data:`kiro_crew.ui_index.AUTO_INDEX_PATH` names).
-_UI_AUTO_INDEX_PATH = Path(__file__).resolve().parent / "static" / "dist" / "ui-index.auto.json"
+_UI_AUTO_INDEX_PATH = served_dist.dist_dir() / "ui-index.auto.json"
 #: Ceiling on the auto tier file this module reads (the find_ui loader's own).
 _UI_AUTO_MAX_BYTES = 8 * 1024 * 1024
 _T = TypeVar("_T")
+
+
+def _ui_index_payload(*, digest: bool = False) -> Any:
+    """The packaged UI index, parsed: the very object ``find_ui`` already holds when it
+    read this file as it is now (``ui_index.held_raw``), else read here, so a chat
+    server's first ``find_ui`` parses the megabyte once, not once per reader below.
+    *digest*: with its ``input_digest`` (``parse_index_text``). Read only: callers keep
+    what they derive, never change it. Raises ``OSError`` or ``ValueError`` as a read does.
+    """
+    loaded = sys.modules.get("kiro_crew.ui_index")  # no index is held if it never loaded
+    held_raw = getattr(loaded, "held_raw", None)
+    held = held_raw(_UI_INDEX_PATH) if held_raw is not None else None
+    if held is not None:
+        return held
+    text = _UI_INDEX_PATH.read_text(encoding="utf-8")
+    if not digest:
+        return json.loads(text)
+    from kiro_crew.ui_index import parse_index_text  # noqa: PLC0415  as ui_auto_tier did
+
+    return parse_index_text(text)
 
 
 def _sources_stamp() -> tuple[tuple[str, int | None, int | None], ...]:
@@ -201,6 +223,10 @@ _EXCLUDED_SETTING_IDS = frozenset(
         "skills.require-approval-before-generated-skills-go-live",
         # Reads by default: every plain New chat auto-approves read-only tools.
         "chat.approval-mode-for-new-chats",
+        # The mode new chats start on, Trust included, and moving every open chat.
+        "chat.default-approval-mode",
+        # Its card publishes the dashboard and makes a sign-in code.
+        "instances.phone-access",
     }
 )
 
@@ -412,9 +438,9 @@ ACTIONS: dict[str, ActionDef] = {
         id=ACTION_MCP_OPEN_ADD,
         title="Open the add-MCP-server page",
         description=(
-            "Take the user to the existing MCP servers tab, point at its Add "
-            "Custom button, then at the form's server JSON box, where the "
-            "command, args and env go. Nothing is pre-filled or saved: the user "
+            "Take the user to the existing MCP Servers page, point at its Add "
+            "button, then at the Add your own form's box, which takes an address, "
+            "a command or JSON. Nothing is pre-filled or saved: the user "
             "fills in and saves the existing form themselves. Completion means the "
             "add form was reached, never that a server was installed."
         ),
@@ -669,6 +695,27 @@ def guidable_settings() -> dict[str, dict[str, str]]:
     return out
 
 
+@_CachedOnSources
+def _former_setting_ids() -> dict[str, str]:
+    """A renamed setting's old id -> its id now, from the packaged registry, which takes
+    them from the dashboard's own table (``settingHighlightIds.ts``)."""
+    try:
+        former = json.loads(_REGISTRY_PATH.read_text(encoding="utf-8"))["formerIds"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+    if not isinstance(former, dict):
+        return {}
+    return {old: new for old, new in former.items() if isinstance(new, str)}
+
+
+def current_setting_id(setting_id: Any) -> Any:
+    """*setting_id*, or the id its row has now when it was renamed since. Decides
+    nothing: every caller's own check then judges the id it gets."""
+    if not isinstance(setting_id, str):
+        return setting_id
+    return _former_setting_ids().get(setting_id, setting_id)
+
+
 # ── ui.show plans ──
 
 
@@ -866,7 +913,7 @@ def ui_show_plans() -> dict[str, dict[str, Any]]:
     empty catalog rather than a guess, and a malformed plan is left out.
     """
     try:
-        payload = json.loads(_UI_INDEX_PATH.read_text(encoding="utf-8"))
+        payload = _ui_index_payload()
         locations = payload["locations"]
     except (OSError, ValueError, KeyError, TypeError):
         logger.warning("ui index unreadable; ui.show is unavailable")
@@ -947,14 +994,12 @@ def ui_auto_tier() -> UiAutoTier:
     well-formed single-step plan are kept; ``search-only`` and ``deny`` ones are
     never guidable.
     """
-    from kiro_crew.ui_index import parse_index_text
-
     empty = UiAutoTier("", {}, {})
     try:
         if _UI_AUTO_INDEX_PATH.stat().st_size > _UI_AUTO_MAX_BYTES:
             return empty
         raw = json.loads(_UI_AUTO_INDEX_PATH.read_text(encoding="utf-8"))
-        base = parse_index_text(_UI_INDEX_PATH.read_text(encoding="utf-8"))
+        base = _ui_index_payload(digest=True)
     except (OSError, ValueError):
         return empty
     if not isinstance(raw, dict) or not isinstance(base, dict) or raw.get("artifact") != "auto":
@@ -1016,7 +1061,7 @@ def ui_build_manifest() -> UiBuildManifest:
     """The packaged index's build manifest, read once per file version (:class:`UiBuildManifest`)."""
     empty = UiBuildManifest("", frozenset(), frozenset(), {}, {}, frozenset())
     try:
-        payload = json.loads(_UI_INDEX_PATH.read_text(encoding="utf-8"))
+        payload = _ui_index_payload()
     except (OSError, ValueError):
         return empty
     if not isinstance(payload, dict):
@@ -1152,7 +1197,11 @@ def ui_find_routes() -> tuple[frozenset[str], frozenset[str]]:
         pass
     for path in sources:
         try:
-            payload = json.loads(path.read_text(encoding="utf-8"))
+            payload = (
+                _ui_index_payload()
+                if path == _UI_INDEX_PATH
+                else json.loads(path.read_text(encoding="utf-8"))
+            )
         except (OSError, ValueError):
             continue
         locations = payload.get("locations") if isinstance(payload, dict) else None
@@ -1209,7 +1258,7 @@ def _ui_find_index_facts() -> dict[str, Any]:
         facts: dict[str, Any] = _location_ids_cache["facts"]
         return facts
     try:
-        payload = json.loads(_UI_INDEX_PATH.read_text(encoding="utf-8"))
+        payload = _ui_index_payload()
     except (OSError, ValueError):
         return empty
     locations = payload.get("locations") if isinstance(payload, dict) else None
@@ -1505,7 +1554,7 @@ def _exact_keys(params: dict[str, Any], allowed: set[str], action_id: str) -> No
 
 def _validate_settings_show(params: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     _exact_keys(params, {"setting_id"}, ACTION_SETTINGS_SHOW)
-    sid = params.get("setting_id")
+    sid = current_setting_id(params.get("setting_id"))
     if not isinstance(sid, str) or not sid or len(sid) > _SETTING_ID_MAX_CHARS:
         raise GuideCatalogError("invalid_params", "settings.show: setting_id is required")
     entry = guidable_settings().get(sid)
@@ -1737,6 +1786,7 @@ def warm_catalogs() -> None:
     stats its sources.
     """
     guidable_settings()
+    _former_setting_ids()
     ui_show_plans()
     ui_auto_tier()
     ui_build_manifest()

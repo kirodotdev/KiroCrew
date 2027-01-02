@@ -27,7 +27,7 @@ def test_tail_fork_enabled_default_false():
 
 
 def test_tail_fork_save_load(cfg_file):
-    cfg = KiroCrewConfig()
+    cfg = KiroCrewConfig.load()
     cfg.dashboard.tail_fork_enabled = True
     cfg.save()
 

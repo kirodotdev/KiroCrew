@@ -164,7 +164,7 @@ class TestTheChildEnforcesTheCachedCeiling:
 
         assert sandbox_launch_mark.launched_in_sandbox() is True
 
-    @pytest.mark.parametrize("entry", ["mcp_entry.py", "cli.py"])
+    @pytest.mark.parametrize("entry", ["mcp_entry.py", "cli_prologue.py"])
     def test_each_entry_point_notes_the_marker_before_dropping_it(self, entry):
         text = (_REPO_SRC / entry).read_text(encoding="utf-8")
         noted = text.index("sandbox_launch_mark.note()")

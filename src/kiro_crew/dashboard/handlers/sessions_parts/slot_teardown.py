@@ -14,13 +14,15 @@ import logging
 from pathlib import Path
 from typing import Any, Callable
 
+from kiro_crew.agent_sdk import background_tasks as bt
 from kiro_crew.dashboard.chat_utils import effective_session_key, slot_history_key
 from kiro_crew.dashboard.handlers.sessions_parts.delete_claim import (
     _capture_history_delete_claim,
-    _history_delete_candidate_keys,
     _HistoryDeleteClaim,
     _live_slot_sid,
     _release_cron_ownership,
+    _row_crew_log_slots,
+    _row_slot_spellings,
 )
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.history import transcript_stem, transcript_stems
@@ -70,6 +72,15 @@ async def _remove_slot_for_history_key(
             popped = state._slots.pop(claim.registry_key, None)
             if popped is claim.slot:
                 slot = claim.slot
+                from kiro_crew.dashboard import yolo_lineage
+
+                # The turn cancelled below must not start the next queued message: it
+                # would run in a chat that is gone and write its file again.
+                slot.begin_close()
+                from kiro_crew.dashboard.crew_api_owner_bot_wake import chat_closed
+
+                chat_closed(state, claim.registry_key)
+                yolo_lineage.note_closed(state, slot)
         else:
             logger.info(
                 "History delete: slot %s was replaced, rerouted, or reclaimed; preserving it",
@@ -104,6 +115,11 @@ async def _remove_slot_for_history_key(
             proven -= torn_down
 
     if slot:
+        # circular: chat_handlers imports the handlers package
+        from kiro_crew.dashboard.chat_handlers import _reject_pending_approvals
+
+        # An open approval card can outlive its turn, so no task cancelled below ends its wait.
+        _reject_pending_approvals(slot)
         cancelled = state.cancel_questions_for_slot(slot.key)
         if cancelled:
             logger.info(
@@ -157,6 +173,17 @@ async def _remove_slot_for_history_key(
         from kiro_crew.dashboard.handlers.browser_ops import close_chat_tabs
 
         close_chat_tabs(state, target_session_key)
+        # No resume comes back for its scratch tree, so the sweep's hour applies to it
+        # again. shortcut: a chat deleted while closed has no live session key here,
+        # so its tree waits the bound tree's longer idle time instead.
+        await _retire_deleted_scratch_binding(state, target_session_key, torn_provider)
+
+    # The next chat on the key is told no background-job result this one left unread. The
+    # destroy above says so for an open chat; a closed one has no session to destroy.
+    stems = {*transcript_stems(key), transcript_stem(key)}
+    for owner in bt.STORE.session_keys():
+        if not stems.isdisjoint(transcript_stems(owner)) and not live_runtime_owns_session(owner):
+            bt.STORE.conversation_over(owner)
 
     # Remote dispatch: the hub item this transcript's slot was bound to closes with
     # it, as on a plain close, whether the slot was live or already archived. Only
@@ -168,7 +195,10 @@ async def _remove_slot_for_history_key(
     live_keys = {ledger_key(name) for name in tuple(state._slots)}
     if worker_key not in live_keys and not live_slot_owns_session(worker_key):
         from kiro_crew.dashboard.handlers.remote_work_item import close_work_item_for_slot
+        from kiro_crew.members import note_session_backend_pick
 
+        # The key's next chat starts on the selected harness, never on the deleted one's.
+        note_session_backend_pick(worker_key, "")
         await close_work_item_for_slot(worker_key)
 
     # Pins, work ledgers, and autocompact overrides are independent state. A
@@ -205,19 +235,17 @@ async def _remove_slot_for_history_key(
     #   that has not landed a turn has no ACP id, and a carry can land in it after the
     #   exclusion read it carry-free, so only taking it here keeps that carry from
     #   serving the deleted conversation's state to the next one on the slot key.
-    # * A row with no open slot takes none. Its claim proves no unit id, and the slot
-    #   key its headers name is recyclable: another conversation that reused it
-    #   leaves superseded units the session map does not name, which a header
-    #   match alone would hand to this delete. They are left to retention.
-    crew_log_slots = {
-        key,
-        transcript_stem(key),
-        key.removeprefix("dashboard:"),
-        *_history_delete_candidate_keys(key),
-    }
+    # * A row with no open slot takes the units listed before the unlink whose own
+    #   opening entry records this row's session key (``_closed_row_units``). The slot
+    #   key in a header is recyclable, so a header match alone would hand another
+    #   conversation's units to this delete. An incomplete claim takes none: an open
+    #   slot whose transcript could not be read may be this row's.
+    row_slots = _row_slot_spellings(key)
     crew_log_units: frozenset[str] = frozenset()
+    if claim.slot is None and claim.complete:
+        crew_log_units = claim.closed_row_units
     if slot is not None:
-        crew_log_slots.update(
+        row_slots.update(
             spelling
             for spelling in (
                 getattr(claim.slot, "key", None),
@@ -235,7 +263,7 @@ async def _remove_slot_for_history_key(
             proved.add(served)
         crew_log_units = frozenset(proved)
     if crew_log_units:
-        spellings = frozenset(crew_log_slots)
+        spellings = frozenset(row_slots | _row_crew_log_slots(key))
 
         def live_units() -> "frozenset[str]":
             return _live_session_units(state) | frozenset(
@@ -252,7 +280,8 @@ async def _remove_slot_for_history_key(
             live_units=live_units,
         )
 
-    await _remove_browser_recordings(state, key, crew_log_slots)
+    # Replays carry no proof of their chat, so only the row's own spellings are removed.
+    await _remove_browser_recordings(state, key, row_slots)
 
     # Cron ownership is different from the independent sidecars above: every key
     # here came from the strict store scan or from linked_session_key while the
@@ -286,6 +315,10 @@ async def _remove_slot_for_history_key(
                 key,
                 ", ".join(released),
             )
+    from kiro_crew.chat_sandbox_floor import retire_floor
+
+    await retire_floor(state, key)
+
     # A deleted conversation keeps no MCP resource subscription (RFC §4.7); a key a
     # live slot or runtime still owns keeps them, as its cron jobs are kept above.
     # Bounded and fail-soft: the row is already gone. Call-time: keeps the gateway
@@ -295,7 +328,6 @@ async def _remove_slot_for_history_key(
         retire_within_bound,
     )
 
-    stems = set(transcript_stems(key)) | {transcript_stem(key)}
     try:
         await retire_within_bound(
             retire_sessions_with_stems(stems, keep=live_runtime_owns_session), key
@@ -304,6 +336,16 @@ async def _remove_slot_for_history_key(
         logger.warning(
             "History delete: resource subscription removal failed for %s", key, exc_info=True
         )
+    # Deleted messages stop counting against their senders' storage limit. A failure
+    # leaves them counted until their work records are purged.
+    from kiro_crew.shared_crew.admission_gate import installed_service
+
+    service = installed_service()
+    if service is not None:
+        try:
+            await service.release_session_storage(stems)
+        except Exception:
+            logger.warning("History delete: storage release failed for %s", key, exc_info=True)
 
 
 #: The bound on EACH of the delete funnel's two waits before it takes the lease: the
@@ -313,6 +355,32 @@ async def _remove_slot_for_history_key(
 #: lease this removal must claim. A timeout is not a failure -- the removal is refused
 #: as ``owned`` and the unit is left to the retention sweep.
 _CREW_LOG_TEARDOWN_FLUSH_SECONDS = 2.0
+
+
+async def _retire_deleted_scratch_binding(
+    state: DashboardState, session_key: str, torn_provider: Any
+) -> None:
+    """Retire the destroyed session's scratch binding, never a successor's.
+
+    Only the tree the destroyed provider used is retired (``abandon_tree``'s
+    *only*), and only while no provider holds the key again: a successor that
+    registered during the teardown keeps its binding, whichever tree it is on.
+    """
+    tree = getattr(torn_provider, "work_scratch_dir", None)
+    if not isinstance(tree, Path):
+        return
+    try:
+        if state.sessions.get_provider(session_key) is not None:
+            return
+        from kiro_crew import agent_scratch_trees
+
+        await asyncio.to_thread(agent_scratch_trees.abandon_tree, session_key, tree)
+    except Exception:
+        logger.warning(
+            "History delete: could not retire the scratch binding of %s",
+            session_key,
+            exc_info=True,
+        )
 
 
 async def _remove_browser_recordings(

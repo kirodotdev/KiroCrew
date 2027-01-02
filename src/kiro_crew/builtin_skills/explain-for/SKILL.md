@@ -1,6 +1,6 @@
 ---
 name: explain-for
-description: Explain a topic, code, error or design decision for one named audience (a 5-year-old, a manager, a designer, a grad student, a parent). Resolves who it is for, pins the ground truth first, then tunes vocabulary, analogy, tone and depth to that audience. Use when an audience is named.
+description: "Use when an audience is named (5-year-old, manager, designer, grad student, parent): explain a topic, code, error or design decision, facts first, then fit vocabulary, analogy, tone and depth."
 triggers: explain like i am, explain like im, explain like a, explain to my, break down for, dumb it down, simplify this for, in plain english
 ---
 
@@ -151,7 +151,7 @@ What is available, in ascending cost:
 |---|---|---|
 | ` ```mermaid ` fence | a sequence, flow, state machine, hierarchy or ER | cheapest by far; renders inline, click to enlarge |
 | ` ```excalidraw ` fence | the drawing should look hand-made rather than official | informal register, full colour control from the scene |
-| `<mcwidget>` | quantities, a colour-coded comparison, a real chart, a before/after panel, a small interactive probe | sandboxed iframe with **Tailwind preloaded**, the dashboard theme palette as CSS variables, and Chart.js / D3 from the allowed CDNs |
+| `<mcwidget>` | quantities, a colour-coded comparison, a real chart, a before/after panel, a small interactive probe | sandboxed iframe with **Tailwind preloaded**, the dashboard theme palette as CSS variables, and self-contained inline SVG charts |
 | an image file via `image-authoring` | the result must outlive the chat or be pasted elsewhere | a real file you can attach or save as an artifact |
 
 Two rules that matter more than the picture:
@@ -205,8 +205,9 @@ machinery.
 `<mcwidget>` is not only the interaction escape hatch, and it is under-used for
 explanations. It is the right call whenever the honest answer is a **chart, a
 colour-coded table, or two states side by side** — things markdown cannot
-express. Inside one you get Tailwind with no setup, Chart.js or D3 from the
-allowed CDNs, and the dashboard's own palette as CSS variables (`var(--accent)`,
+express. Use only inline SVG for charts; do not load a chart library from a
+CDN. Inside a widget you get Tailwind with no setup and the dashboard's own
+palette as CSS variables (`var(--accent)`,
 `var(--ok)`, `var(--warn)`, `var(--danger)`, `var(--card)`, plus the `-subtle`
 tints).
 

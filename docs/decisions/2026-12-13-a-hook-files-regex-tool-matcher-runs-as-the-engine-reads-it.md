@@ -1,5 +1,6 @@
 # A hook file's regex tool matcher runs as the engine reads it
 
+Summary: In a `~/.kiro/hooks` or turned-on `.kiro/hooks` file Kiro Crew runs on the Kiro Agent backend, a `PreToolUse`/`PostToolUse` matcher written as a regular expression is tested against the one tool id the engine states for the call (no id: `PreToolUse` runs, `PostToolUse` does not, except on a shell command, named by the engine's shell id); it is numbered and fired after its file's other hooks, and a folder turned on before asks once more.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-13
 

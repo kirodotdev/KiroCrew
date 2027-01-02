@@ -254,6 +254,35 @@ class TestAgentSyncPrune:
         with pytest.raises(UnknownMemoryStore, match="member identity is missing or ambiguous"):
             require_member_memory_store(KiroCrewConfig.load(), "stale-package")
 
+    @pytest.mark.asyncio
+    async def test_a_prune_may_take_every_bot_at_once(self):
+        """Uninstalling a package removes all its Bots in one write; their stores stay."""
+        from kiro_crew.dashboard.handlers.agents import _do_agents_sync
+
+        cfg = KiroCrewConfig.load()
+        cfg.agents["live"] = KiroCrewAgentConfig(kiro_agent="live", source="package")
+        stores = set()
+        for name in ("gone-a", "gone-b"):
+            cfg.agents[name] = KiroCrewAgentConfig(kiro_agent=name, source="package")
+            stores.add(provision_member_memory(cfg, name))
+        cfg.save()
+        request = MagicMock()
+        request.get.return_value = "dashboard"
+        request.app = {}
+        with (
+            patch(
+                "kiro_crew.dashboard.handlers.agents.list_agents",
+                return_value=[_make_aim_agent("live")],
+            ),
+            patch("kiro_crew.dashboard.handlers.agents._sel", return_value=MagicMock()),
+        ):
+            response = await _do_agents_sync(request)
+
+        assert json.loads(response.body)["pruned"] == ["gone-a", "gone-b"]
+        left = KiroCrewConfig.load()
+        assert not [row for row in left.agents.values() if row.member_id]
+        assert stores <= set(left.memory_stores)
+
 
 class TestSyncRefusesCredentialShapedNames:
     """The SECOND way a name reaches `cfg.agents`, which the create route cannot see.

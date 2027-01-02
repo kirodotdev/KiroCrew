@@ -1098,11 +1098,15 @@ class TestTheReclaimRefreshIsCheapToCallPerSession:
     index must be rebuilt that often, and cheaply: selections reach six figures.
     """
 
-    def _write_map(self, payload: dict[str, str]) -> Path:
+    def _write_map(self, payload: dict[str, dict[str, str]]) -> Path:
         """Land a session map the way ``SessionMap`` does: replace, never edit.
 
         The token includes ``st_ino`` precisely because every real write arrives
         through ``os.replace``, so an in-place rewrite is not the case under test.
+
+        Rows are in today's shape. A map in an older one is written again as it loads:
+        that frees the first inode, and a later map of the same size can then get the
+        same inode in the same clock tick, which is the same token.
         """
         target = handler.config_dir() / handler.SESSION_MAP_FILENAME
         tmp = target.with_suffix(".tmp")
@@ -1118,10 +1122,10 @@ class TestTheReclaimRefreshIsCheapToCallPerSession:
         ``move_to_trash`` reads an unchanged index by identity, so returning an
         equal-but-new object would still pay for re-deriving its sets per session.
         """
-        self._write_map({"dashboard:chat-1": "aaaa1111"})
+        self._write_map({"dashboard:chat-1": {"sid": "aaaa1111"}})
         built = []
 
-        def _spy() -> handler.SessionIndex:
+        def _spy(**_kwargs: object) -> handler.SessionIndex:
             built.append(1)
             return handler.SessionIndex()
 
@@ -1136,15 +1140,20 @@ class TestTheReclaimRefreshIsCheapToCallPerSession:
 
     def test_a_mapping_write_forces_a_rebuild(self, stores: tuple[Path, Path]) -> None:
         """A resume maps the session, which replaces the file. That must be seen."""
-        self._write_map({"dashboard:chat-1": "aaaa1111"})
+        self._write_map({"dashboard:chat-1": {"sid": "aaaa1111"}})
 
-        def _spy() -> handler.SessionIndex:
+        def _spy(**_kwargs: object) -> handler.SessionIndex:
             return handler.SessionIndex()
 
         refresh = handler._MapBackedRefresh()
         with patch.object(handler, "_build_index", _spy):
             before = refresh()
-            self._write_map({"dashboard:chat-1": "aaaa1111", "dashboard:chat-2": "bbbb2222"})
+            self._write_map(
+                {
+                    "dashboard:chat-1": {"sid": "aaaa1111"},
+                    "dashboard:chat-2": {"sid": "bbbb2222"},
+                }
+            )
             after = refresh()
 
         assert before is not after
@@ -1160,7 +1169,7 @@ class TestTheReclaimRefreshIsCheapToCallPerSession:
         assert not (handler.config_dir() / handler.SESSION_MAP_FILENAME).exists()
         built = []
 
-        def _spy() -> handler.SessionIndex:
+        def _spy(**_kwargs: object) -> handler.SessionIndex:
             built.append(1)
             return handler.SessionIndex()
 
@@ -1181,13 +1190,13 @@ class TestTheReclaimRefreshIsCheapToCallPerSession:
         the rebuild had already raced past, and the next call would report the map
         unchanged — losing the very resume this exists to catch.
         """
-        self._write_map({"dashboard:chat-1": "aaaa1111"})
+        self._write_map({"dashboard:chat-1": {"sid": "aaaa1111"}})
         raced = {"yet": False}
 
-        def _spy_that_races() -> handler.SessionIndex:
+        def _spy_that_races(**_kwargs: object) -> handler.SessionIndex:
             if not raced["yet"]:
                 raced["yet"] = True
-                self._write_map({"dashboard:chat-2": "bbbb2222"})
+                self._write_map({"dashboard:chat-2": {"sid": "bbbb2222"}})
             return handler.SessionIndex()
 
         refresh = handler._MapBackedRefresh()
@@ -1196,6 +1205,46 @@ class TestTheReclaimRefreshIsCheapToCallPerSession:
             second = refresh()
 
         assert first is not second
+
+
+class TestAnUnreadMapReclaimsNothing:
+    """A map that could not be used names no session, which is not "none is mapped"."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("fault", ["unread", "truncated", "not a map", "no usable row"])
+    @pytest.mark.parametrize("route", ["cleanup", "trash"])
+    async def test_a_mapped_session_stays_when_the_map_cannot_be_used(
+        self, stores: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, route: str, fault: str
+    ) -> None:
+        crew_home, kiro_home = stores
+        _retired(kiro_home, "aaaa1111")
+        saved = json.dumps({"dashboard:chat-1": {"sid": "aaaa1111"}})
+        text = {
+            "unread": saved,
+            "truncated": saved[:-2],
+            "not a map": f"[{saved}]",
+            "no usable row": '{"dashboard:chat-1": {"slack_thread_ts": "1.2"}}',
+        }[fault]
+        (crew_home / "session_map.json").write_text(text, encoding="utf-8")
+        real = Path.read_bytes
+
+        def refused(self: Path) -> bytes:
+            if self.name == "session_map.json" and fault == "unread":
+                raise OSError(5, "Input/output error", str(self))
+            return real(self)
+
+        monkeypatch.setattr(Path, "read_bytes", refused)
+        call, body = {
+            "cleanup": (handler.api_session_storage_cleanup, {"older_than_days": 30}),
+            "trash": (handler.api_session_inventory_trash, {"uids": ["aaaa1111"]}),
+        }[route]
+
+        with patch.object(handler, "_sel", return_value=_sel_stub()):
+            resp = await call(_request("POST", f"/api/system/session-storage/{route}", body))
+
+        assert resp.status == 400
+        assert json.loads(resp.body)["code"] == f"{route}_refused"
+        assert (kiro_home / "sessions" / "cli" / "aaaa1111.jsonl").is_file()
 
 
 class TestWhyAReclaimIsRefused:

@@ -1,5 +1,6 @@
 # An ended or paused grant's turn is stopped even while its session compacts
 
+Summary: When a local grant ends or is paused while its turn's session is compacting, that turn is force-stopped at once and a turn the stop cuts short reads `cancelled`; the stop stays cooperative otherwise, and the owner's own first Stop during a compaction is still declined.
 Decided by: Bolin (maintainer, @bolichen97)
 Date: 2026-12-11
 

@@ -40,6 +40,10 @@ from conftest import requires_symlinks
 # the file's own privacy contract gates the bundle, not only the live slot
 # --------------------------------------------------------------------------- #
 
+#: The moment the staging tests take as this process's start: a whole even second after 1980, so
+#: the stamps a minute to either side are ones a volume with two-second stamps stores as set.
+_STARTED = 946_684_800.0
+
 MSGS = [
     {"role": "user", "content": "PRIVATE-1", "ts": ""},
     {"role": "assistant", "content": "PRIVATE-2", "ts": ""},
@@ -706,7 +710,7 @@ def test_staging_sweep_removes_only_files_older_than_this_process(monkeypatch, t
     subdirectory are never touched."""
     from kiro_crew.dashboard import session_transfer as st
 
-    started = 1_000_000.0
+    started = _STARTED
     monkeypatch.setattr(st, "_PROCESS_STARTED_AT", started)
     monkeypatch.setattr(st, "_swept_staging_dirs", set())
     d = tmp_path / "staging"
@@ -751,7 +755,7 @@ def test_a_symlinked_staging_dir_is_never_swept(monkeypatch, tmp_path):
     sweep onto the files it points at."""
     from kiro_crew.dashboard import session_transfer as st
 
-    started = 1_000_000.0
+    started = _STARTED
     monkeypatch.setattr(st, "_PROCESS_STARTED_AT", started)
     monkeypatch.setattr(st, "_swept_staging_dirs", set())
     victim = tmp_path / "victim"
@@ -778,7 +782,7 @@ def test_staging_helpers_sweep_orphans_on_first_use(monkeypatch, tmp_path, helpe
     # so load a private copy whose helpers are the real ones.
     st = load_private_copy(patched.__name__, "_st_unpatched", monkeypatch)
 
-    started = 1_000_000.0
+    started = _STARTED
     monkeypatch.setattr(st, "_PROCESS_STARTED_AT", started)
     monkeypatch.setattr(st, "_swept_staging_dirs", set())
     monkeypatch.setattr(st, "data_home", lambda: tmp_path)

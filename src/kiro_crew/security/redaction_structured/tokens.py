@@ -364,11 +364,18 @@ def detect_jose(
         else:
             run_from, run_to = i, run_end(text, i, B64URL_DOT)
             r = run_to
+            # Listed once per run, and only as far back as a multi row can read.
+            most = cached(rows, _most_segments)
+            dots = _inner_dots(text, max(i, r - hold), r, most)
         if not final and r == n and r - i <= hold:
             opens.append(i)
             i = text.find("eyJ", i + 1)
             continue
-        found = _jose_hits(text, i, r, prev, multi, link, formats, final, opens)
+        # A token holding ``most`` dots or more before its trailing ones splits into more
+        # segments than any multi row has, however many trailing dots are kept
+        # (``_segments_ok``), so it is not sliced and split for them.
+        some = multi if not dots or len(dots) - bisect.bisect_left(dots, i) < most else []
+        found = _jose_hits(text, i, r, prev, some, link, formats, final, opens)
         hits += found
         if i >= origin:
             pair = _jose_pair(text, i, r, prev, rows, formats, final, opens)
@@ -376,6 +383,24 @@ def detect_jose(
                 hits.append(pair)
         i = text.find("eyJ", i + 1)
     return hits, opens
+
+
+def _most_segments(rows: tuple[JoseRow, ...]) -> int:
+    """The segment count of the multi row with most segments; 0 with no multi row."""
+    return max((row.segments for row in cached(rows, _jose_plan)[0]), default=0)
+
+
+def _inner_dots(text: str, lo: int, r: int, most: int) -> list[int]:
+    """Where the dots of ``text[lo:r]`` are, its trailing dots aside; none when under ``most``."""
+    if text.count(".", lo, r) < most:
+        return []
+    r = lo + len(text[lo:r].rstrip("."))
+    dots: list[int] = []
+    p = text.find(".", lo, r)
+    while p != -1:
+        dots.append(p)
+        p = text.find(".", p + 1, r)
+    return dots
 
 
 def _jose_hits(

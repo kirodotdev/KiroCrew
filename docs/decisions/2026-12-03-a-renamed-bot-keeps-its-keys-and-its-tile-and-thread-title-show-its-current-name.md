@@ -1,5 +1,6 @@
 # A renamed bot keeps its keys, and its Workspace tile and thread title show its current name
 
+Summary: Renaming a bot renames none of its keys (workspace, folder on disk, chat thread key, memory store); its own thread's title follows its current name unless a person titled it, or its agent did when a person asked; the Workspace tile rule of the 2026-11-11 entry is unchanged (supersedes that entry, wording only).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-03
 Supersedes: 2026-11-11-a-renamed-bot-keeps-its-workspace-and-the-tile-shows-the-bots-current-name.md

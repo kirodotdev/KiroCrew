@@ -26,6 +26,7 @@ if TYPE_CHECKING:
         LLMProvider,
         _app_cancel_denied,
         _append_session_switch_notice,
+        _background_jobs_response,
         _ChatSlot,
         _CommitToken,
         _configured_backend_for_slot,
@@ -136,6 +137,10 @@ async def reload_slot_session(
     notice: str,
     after_reset_in_lock: Callable[[str], Awaitable[None]] | None = None,
     start_priority: StartPriority = StartPriority.BACKGROUND,
+    refuse_if: Callable[[str], bool] | None = None,
+    refuse_on_subagents: bool = True,
+    wake_jobs: bool = True,
+    on_respawn_ended: Callable[[Exception | None], None] | None = None,
 ) -> web.Response:
     """Tear down *slot*'s agent process and re-arm its resume spawn.
 
@@ -163,12 +168,18 @@ async def reload_slot_session(
       returned as-is.
     * ``busy(session_key)`` -- the fast-path busy probe, refusing with
       ``turn_in_flight``.
+    * ``refuse_if(session_key)`` -- optional: busy-ness the reset cannot see, read
+      in its pop's lock hold; true declines that reset. Passed on only when set.
 
     Refused with 409 while a turn is in flight (killing an in-flight ACP
     process orphans the streaming prompt: resume refusals, empty responses)
     and while sub-agent children are attached (their shared runtime is torn
     down with the parent session -- see ``SessionManager.reset`` -- so a
-    reload under a working child silently discards its work). The ``busy``
+    reload under a working child silently discards its work). Only the owner's
+    Bot restart passes ``refuse_on_subagents=False``: it stops the children
+    itself first, and one that is slow to end must not refuse it. It also passes
+    ``wake_jobs=False``, since its contract starts no stopped job again, and
+    *on_respawn_ended*, called as ``schedule_eager_spawn``'s ``on_ended``. The ``busy``
     check is a best-effort fast path; the authoritative guard is the reset's
     skip_if_busy, which evaluates busyness atomically with the session pop
     (see _reset_slot_session for why the unblock half of the chokepoint is
@@ -230,9 +241,10 @@ async def reload_slot_session(
         # Children guard, shared with api_chat_slot_continue: RUNNING children
         # die with the parent runtime, and _subagents_attached_response
         # documents why queued children and in-flight deliveries count too.
-        denied_409 = await _subagents_attached_response(state, slot, session_key, "reload")
-        if denied_409 is not None:
-            return denied_409
+        if refuse_on_subagents:
+            denied_409 = await _subagents_attached_response(state, slot, session_key, "reload")
+            if denied_409 is not None:
+                return denied_409
         if _test_interleave is not None:
             # Reload now holds slot._lock and _slot_switch_session_lock across
             # its probe-then-teardown, so its teardown is serialized against a
@@ -261,6 +273,7 @@ async def reload_slot_session(
                 {"error": "a turn is in flight", "code": "turn_in_flight"}, status=409
             )
         teardown_incomplete = False
+        declines = {} if refuse_if is None else {"refuse_if": lambda: refuse_if(session_key)}
 
         async def _reset() -> bool:
             # SessionManager.reset pops the session before its shutdown can
@@ -273,7 +286,9 @@ async def reload_slot_session(
             nonlocal teardown_incomplete
             prior_provider = state.sessions.get_provider(session_key)
             try:
-                return await _reset_slot_session(state, slot, session_key, skip_if_busy=True)
+                return await _reset_slot_session(
+                    state, slot, session_key, skip_if_busy=True, wake_jobs=wake_jobs, **declines
+                )
             except Exception:
                 if (
                     prior_provider is not None
@@ -379,14 +394,20 @@ async def reload_slot_session(
             meta={"kind": SESSION_RELOAD_KIND},
         )
     )
+
     # Respawn + session/load now rather than on the next message, so the fresh
     # process (and its rebuilt toolset) is ready when the user comes back.
+    def _ended(failure: Exception | None) -> None:
+        if on_respawn_ended is not None:
+            on_respawn_ended(failure)
+        _report_reload_respawn(state, slot, failure, notice_mid)
+
     respawn = schedule_eager_spawn(
         state,
         slot,
         allow_resume=not unused_start,
         start_priority=start_priority,
-        on_ended=lambda failure: _report_reload_respawn(state, slot, failure, notice_mid),
+        on_ended=_ended,
     )
     if respawn is None:
         # Eager spawn is off or held back: nothing starts before a message.
@@ -545,6 +566,10 @@ async def api_chat_slot_workspace(request: web.Request) -> web.Response:
             return web.json_response(
                 {"error": "a turn is in flight", "code": "turn_in_flight"}, status=409
             )
+        # The reset below would stop a background job of this chat (the agent switch's check).
+        jobs_409 = _background_jobs_response(pre_provider, "change the workspace")
+        if jobs_409 is not None:
+            return jobs_409
         prior_workspace = slot.workspace
         prior_project = slot.project
         # Commit as identity tokens (the agent handler's _CommitToken
@@ -695,8 +720,9 @@ def probe_project_dir(raw: str) -> tuple[str, bool, bool] | None:
     """Judge a project directory the way a person's pick is judged.
 
     Returns ``(resolved, is_dir, sensitive)``, or ``None`` when the text cannot
-    name a path. Blocking: call it off the loop. Shared by the project route and
-    a create that carries its project (``slot_create``), so both refuse alike.
+    name a path or its lookup fails. Blocking: call it off the loop. Shared by the
+    project route and a create that carries its project (``slot_create``), so both
+    refuse alike.
     """
     # A NUL byte, or a lone surrogate the filesystem encoding cannot carry,
     # makes expanduser/realpath raise ValueError; refuse it lexically first.
@@ -705,7 +731,12 @@ def probe_project_dir(raw: str) -> tuple[str, bool, bool] | None:
             return None
     except UnicodeEncodeError:
         return None
-    resolved = os.path.realpath(os.path.expanduser(raw))
+    try:
+        resolved = os.path.realpath(os.path.expanduser(raw))
+    except OSError:
+        # Such as a relative path once the gateway's own start folder is deleted.
+        logger.warning("A project folder could not be looked up", exc_info=True)
+        return None
     is_dir = os.path.isdir(resolved)
     # *resolved* is canonical, so the canonical gate judges it: it answers
     # inline off the loop, where a resolver stall cannot read as a match.
@@ -782,7 +813,8 @@ async def api_chat_slot_project(request: web.Request) -> web.Response:
         if not is_dir:
             from kiro_crew.dashboard.chat_folders_paths import wsl_spelling_hint
 
-            hint = wsl_spelling_hint(typed)
+            # Off the loop: the WSL probes read /proc and binfmt_misc, which can automount.
+            hint = await asyncio.to_thread(wsl_spelling_hint, typed)
             return web.json_response(
                 {"error": f"Not a directory. {hint}" if hint else "Not a directory"}, status=400
             )
@@ -877,6 +909,14 @@ async def api_chat_slot_project(request: web.Request) -> web.Response:
         denied = _app_cancel_denied(request, slot, "chat.slot_project", session_key)
         if denied is not None:
             return denied
+        if project != slot.project:
+            # The next message restarts the agent in the new folder, which would stop a
+            # background job of this chat (the agent switch's check).
+            jobs_409 = _background_jobs_response(
+                state.sessions.get_provider(session_key), "change the folder"
+            )
+            if jobs_409 is not None:
+                return jobs_409
         if not project:
             try:
                 await state.sessions.aprepare_cwd_clear()

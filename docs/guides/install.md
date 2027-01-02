@@ -38,7 +38,6 @@ Builds use plain `pip` + `npm`/Vite + `pytest`, driven by the repo-root
 |-------------|------------|-------|
 | **Python** | Backend | `>= 3.12` (`requires-python` in `pyproject.toml`; `make build` provisions a 3.12 `.venv` by default) |
 | **Node.js + npm** | Building the dashboard | `>= 22.12.0` (`website/package.json` `engines`; Node 24 LTS recommended); on x86_64 Amazon Linux 2, the glibc-217 fallback installs Node 24 because official builds need a newer glibc (no glibc-217 arm64 build is available) |
-| **`kiro-cli`** | Driving the LLM | Used by the default KAS backend when installed; required for the `kiro` backend; see below |
 
 Node is only needed to *build* the dashboard. The prebuilt wheel, the DMG, the
 AppImage, and the Linux `.deb` / `.rpm` packages all ship the dashboard already
@@ -49,29 +48,18 @@ bundled, so end users of those artifacts need neither Node nor a compiler.
 Kiro Crew drives its agent over the
 [Agent Client Protocol](https://github.com/zed-industries/agent-client-protocol)
 (ACP). Other ACP backends can be selected with `agent.acp_backend`. A fresh
-configuration uses the KAS harness: it runs through `kiro-cli`'s own ACP relay
-(`kiro-cli acp --agent-engine v3`) when `kiro-cli` is installed and can sign in,
-and through Kiro Crew's own bundled KAS engine otherwise. The `route:` line in
-the KAS backend section of `kirocrew doctor` names the one this host uses. Setting `agent.acp_backend` to `kiro` keeps
-`kiro-cli`: it still uses the relay when `kiro-cli` offers v3, and
-`kiro-cli acp --agent <name>` when it does not.
+configuration uses the KAS harness, which always runs Kiro Crew's own bundled
+KAS engine, at the version this release pins. A saved `agent.acp_backend: kiro`
+runs on it too, so no `kiro-cli` is needed. The `route:` line in the KAS backend
+section of `kirocrew doctor` names the engine this host uses.
 
-Install `kiro-cli` per its own docs, put it on your `PATH`, and log in:
-
-```bash
-kiro-cli login
-```
-
-With `agent.acp_backend` set to `kiro`, a missing `kiro-cli` makes spawning a
-session fail with `kiro-cli not found (<searched directories>)`, followed by the
-install link and the `KIROCREW_KIRO_BIN` override for a binary outside those
-directories; the default backend runs the bundled engine instead. On the first
-dashboard launch the **Set up Kiro** page detects the missing prerequisite,
-shows copyable installer commands for the host's platform and the login commands
-to run yourself, and offers a **Use other coding agents** picker so another
-configured harness can finish setup instead. Kiro Crew does not run the install
-or the login itself. `kirocrew doctor` reports both the binary and the login
-state.
+The engine signs in with Kiro Crew's own sign-in: sign in to Kiro on the dashboard's **Kiro account** page, or run
+`kirocrew kas login` on the gateway host.
+An existing `kiro-cli login` is not read. On the first dashboard launch the
+**Set up Kiro** page shows the sign-in, or the reason the engine cannot start
+here (the engine download or its error, the sandbox, the agent specs), and
+offers a **Use other coding agents** picker so another configured harness can
+finish setup instead. On a host the engine cannot run on, pick another harness.
 
 ### Embeddings: nothing to install
 
@@ -177,9 +165,8 @@ platform, or a glibc older than the engine needs), Kiro Crew stays installed and
 the installer says why a chat on the default agent cannot start there in place
 of its next steps. A first install then exits 3; a re-run over an existing
 install, which is what `kirocrew update` does, exits 0. Pass `--no-kas` (or set
-`KIROCREW_INSTALL_KAS=0`) to use Kiro CLI only: the installer skips the download
-and saves `agent.kas_bundle` off, and the gateway installs the engine when it
-starts. Settings → Agent Harness changes the choice later:
+`KIROCREW_INSTALL_KAS=0`) to skip the download; nothing is saved, and the gateway
+installs the engine when it starts:
 
 ```bash
 curl -fsSL https://download.crew.kiro.dev/cli.sh | sh -s -- --no-kas
@@ -234,15 +221,16 @@ interpreter. The selected channel is recorded to `~/.kiro/crew/channel`.
 
 Before it downloads anything, the installer checks free space. It stops, naming
 the directory, when the disk beside the data home (where the managed venv and
-Python go) has less than about 500 MB free or the temp directory has less than
-about 100 MB (set `TMPDIR` to use another). A step that still runs out of space
+Python go) has less than about 1800 MB free or the temp directory has less than
+about 400 MB (set `TMPDIR` to use another). An update of a managed venv asks for
+the same 1800 MB beside the data home before it downloads anything. A step that still runs out of space
 says so in plain words, and a failed first install removes the managed venv it
 started. The Python it downloaded to `~/.kiro/crew-python` stays, so a re-run
 does not fetch it again.
 
 Updates to a managed venv (`kirocrew update`, an approved in-app update, and the
 gateway's automatic update) build each new version as its own tree beside it,
-`crew-venv-<version>` (about 350 MiB with its dependencies), and switch the
+`crew-venv-<version>` (about 1100 MiB with its dependencies), and switch the
 `crew-venv-current` link to it. After each update the engine keeps the current
 tree, the previous one (a recovery target), and any tree a running `kirocrew`
 process still uses; older ones are removed. A direct installer run still
@@ -307,7 +295,9 @@ interpreter cannot be downloaded and a usable system Python 3.12+ exists, the
 run falls back to it with a warning (and retries the managed default next
 time); air-gapped hosts can point `KIROCREW_UV_URL` at a mirror of the uv
 release tree and `UV_PYTHON_INSTALL_MIRROR` at a mirror of the interpreter
-archives — the pinned SHA-256 digests are enforced either way. Behind a
+archives — the pinned SHA-256 digests are enforced either way. With no usable
+system Python, a failed download stops the install, and its last line names the
+download that failed and these settings. Behind a
 TLS-intercepting proxy, uv's own bundled certificate roots refuse the
 interpreter download (`UnknownIssuer`) even when the system trusts the proxy's
 CA, so the installer retries that download once on the system certificate store
@@ -367,7 +357,9 @@ reset would discard the local commits; `kirocrew update --force` discards them
 deliberately. A clone that is only ahead is reported up to date. A detached
 checkout, such as a release tag, is on no branch: `kirocrew update` moves it to
 the first of `main`, `mainline` and `master` that `origin` has, and refuses <!-- wokeignore:rule=master -->
-when `origin` has none of them. A checkout detached exactly at a release tag can
+when `origin` has none of them. When the release has commits that branch lacks, the
+update is refused and names both ways on: `kirocrew update --force` moves to the
+branch, and the release tag keeps the release's commits. A checkout detached exactly at a release tag can
 instead take `kirocrew update --release VERSION`, which fetches only the release
 tag of VERSION and moves to it, and does nothing when the checkout is already on
 that release or a newer one; this is what **Update** runs on a cloud crew from a
@@ -378,10 +370,14 @@ that output is not kept. If the build fails, the update still installs the new
 revision's dependencies, then stops before restarting, names that file (or, with
 no log, says so: run `npm ci` and `npm run build` in `website/` to see the
 output), and the gateway keeps running its current version: a restart would
-pair the new backend with the previous dashboard bundle. The checkout already
-holds the new revision, so a second update reports it up to date: fix the cause
-the log names, then run the frontend and stage steps below before restarting. A clone with no `website/` or no `npm` skips the build and keeps its
-shipped bundle, as before. To follow a release lane on a laptop or server,
+pair the new backend with the previous dashboard bundle. Fix the cause the log
+names, then run `kirocrew update` again before restarting: it builds the
+dashboard when the one in place comes from another version, also when the code
+is already up to date, as after a `git pull`. With uncommitted changes or local
+commits it tells you to run `make build` instead; on a release tag, run
+`make build` yourself, because a plain `kirocrew update` moves to a branch. A clone with no `website/` or
+no `npm` skips the build and keeps the bundle it has; the update says so when
+that bundle is from another version. To follow a release lane on a laptop or server,
 use the one-line install: it updates from the channel's signed release feed and
 has no git history to diverge.
 
@@ -451,6 +447,9 @@ skips any interpreter whose throwaway `--without-pip` venv cannot run python,
 such as a shared-libpython build behind a launcher wrapper (Toolbox's kirocrew
 Python), and moves on to the next candidate or mise.
 
+`setup.sh` asks before it adds `~/.local/bin` to `~/.bashrc` or `~/.zshrc`; it
+only ever appends to them, and on `n` leaves them untouched.
+
 `make.ps1` resolves the same toolchain but installs none of it: the bootstrap
 scripts' install paths are `curl … | sh`, so on Windows it searches (`py`
 launcher first, then `PATH`, skipping the Microsoft Store alias stub) and prints
@@ -472,7 +471,7 @@ Any CLI subcommand works the same way, for example
 The equivalent by hand:
 
 ```bash
-git clone https://github.com/kirodotdev/KiroCrew.git
+git clone --filter=blob:none --single-branch https://github.com/kirodotdev/KiroCrew.git
 cd KiroCrew
 cd website && npm install && npm run build && cd ..
 pip install --only-binary :all: -e ".[dev]"   # contributor tooling, matching `make backend`
@@ -515,13 +514,10 @@ supported forms below take `kirocrew` from one source only:
 ```bash
 # 1. Track a channel with uv. The channel index is a PEP 503 simple index, and
 #    uv's default index strategy (first-index) takes `kirocrew` only from the
-#    first index that lists it; PyPI serves only the dependencies. The CDN
-#    answers 403 for a package it does not host, so the index needs
-#    ignore-error-codes for uv to move on to PyPI for those.
+#    first index that lists it; PyPI serves only the dependencies.
 cat > kirocrew-uv.toml <<'EOF'
 [[index]]
 url = "https://updates.crew.kiro.dev/feed/stable/simple/"
-ignore-error-codes = [403]
 EOF
 uv tool install --config-file kirocrew-uv.toml kirocrew
 #    uv stores the index in the tool's receipt, so `uv tool upgrade kirocrew`
@@ -579,7 +575,7 @@ command installed on `PATH`.
 Optional extras. Kiro Crew is not on PyPI, so `pip install "kirocrew[voice]"`
 would fetch the unrelated PyPI project of that name — install an extra's own
 distributions into the environment that runs the gateway instead (e.g. `pip install "boto3>=1.34,<2"
-"amazon-transcribe>=0.6.3,<1" "pywhispercpp>=1.5,<2"` for `voice`). The dashboard
+"amazon-transcribe>=0.6.3,<1" "pywhispercpp>=1.5.3,<2"` for `voice`). The dashboard
 prints the exact command, already pointed at the right interpreter. On a
 `cli.sh` managed-venv install, an update and an installer re-run keep every
 extra the existing install has, and name any other package they did not carry,
@@ -617,9 +613,7 @@ on Linux, and an assisted NSIS Setup.exe on Windows, under
 drag-to-Applications layout carrying the opening animation's artwork. The
 Windows wizard keeps native controls and its
 per-user default while carrying matching Kiro Crew artwork through its sidebar
-and header. Its Finish page links to the external Kiro CLI setup guide and names
-the login command required by the default agent before offering to launch Kiro
-Crew. On macOS the default is ONE universal DMG: the Electron shell is
+and header. Its Finish page offers to launch Kiro Crew. On macOS the default is ONE universal DMG: the Electron shell is
 lipo-merged, and the backend, which cannot be lipo-merged, ships as two complete
 PBS trees selected at launch by `process.arch`. The x86_64 backend is built
 under Rosetta 2, so a universal build needs an Apple-Silicon host;
@@ -628,19 +622,21 @@ and the three Linux formats come from one backend tree packaged three times.
 
 The published, signed apps ([prebuilt downloads](../../README.md#app-downloads))
 update themselves, and the gateway bundled inside them, through the
-app's own updater. By default a new release downloads in the background and
-installs shortly after midnight in your time zone (on macOS, Windows and a Linux
-AppImage; from a .deb or .rpm it waits for your quit), or the next time you
-quit the app, whichever comes first; chats that were running pick up where they stopped
+app's own updater. With **Update overnight** turned on (it is off by default) a
+new release downloads in the background and installs shortly after midnight in
+your time zone (on macOS, Windows and a Linux AppImage; from a .deb or .rpm it
+waits for your quit), or the next time you quit the app, whichever comes first;
+chats that were running pick up where they stopped
 (by default closing the window only hides it to the tray, and the first time it
 does a notification says so; quit with **Quit Kiro Crew** (**Quit Kiro Crew and Stop Background Sessions** while the app runs a gateway it started) from the tray or the menu bar, or turn off **Keep running in the background
-after closing the window** in Settings → General → Desktop app so the close button quits). To update only when you
-choose, turn off **Update overnight** on the About page; the app then shows each
-release on the About page, and downloads it when you click Download there.
+after closing the window** in Settings → General → Desktop app so the close button quits). With it off, the
+app shows each release on the About page, and downloads it when you click
+Download there.
 A locally built app is stamped ahead of the stable channel, so on stable it gets
 no update until a newer release ships. The updater is also off when the app runs from the DMG or
-another read-only volume, from a macOS translocated copy (move it to
-Applications), as an AppImage in a directory it cannot write, as an unknown
+another read-only volume, from a macOS translocated copy (the app
+offers to move itself to Applications, or to restart from there when it is there
+already), as an AppImage in a directory it cannot write, as an unknown
 package format, under a bare `EXTERNALLY-MANAGED` marker, or as an unpackaged
 build; About then says automatic updates are unavailable, or managed elsewhere,
 instead of showing the switch. Details:
@@ -663,9 +659,14 @@ step is required. The fixed install path is what makes all of that durable.
 Updates arrive through the app's updater described above (or **Check for
 updates** on the About page), which hands the package to `dpkg` / `rpm`. That needs root, so expect one
 elevation prompt (`pkexec` or `sudo`) at install time — it is the package
-manager doing the write, not the app. If that install fails, the app says so
-before it quits and shows the `sudo dpkg -i` / `sudo rpm -U` command that
-installs the downloaded package by hand. `sudo apt remove kirocrew` /
+manager doing the write, not the app. If that install fails, the app
+quits without installing and without a message (updates never pop up). The
+`sudo dpkg -i` / `sudo dnf install` command that installs the downloaded package by
+hand is written to `gateway-launch.log` in the app's log folder
+(`~/.config/kirocrew-desktop/logs/` for the stable app), and the same update is
+offered again at the next launch. A copy that an older version restarted after an update
+cannot ask for the password: About then says to quit the app and open it from the
+applications menu before you install. `sudo apt remove kirocrew` /
 `sudo dnf remove kirocrew` uninstalls; see
 [Uninstalling](#uninstalling) for what happens to your data.
 
@@ -683,6 +684,11 @@ supports Linux write leases. If your XDG data directory is on NFS, FUSE, or
 another filesystem that rejects leases, Kiro Crew leaves managed files
 untouched and defers repair. Keep the AppImage at its prior path or use a desktop
 package on that host.
+
+If the AppImage stops with "No suitable fusermount binary found on the $PATH"
+although `fuse3` is installed, its `fusermount3` is not on the `PATH`. Start the
+AppImage once with `FUSERMOUNT_PROG=<full path of fusermount3>` set. The launcher
+it writes keeps that setting, so menu launches and `kirocrew://` links work too.
 
 A launcher or icon that existed before this feature, or whose contents or
 metadata you changed, remains user-owned and is not replaced. Deleting a managed
@@ -726,7 +732,7 @@ Linux, `.\make.ps1 <target>` on Windows.
 | `make wheel` | Self-contained pip wheel with the dashboard bundled, into `dist/` |
 | `make backend-bin` | Frozen standalone backend binary (host arch only) |
 | `make desktop` | Full desktop app: DMG on macOS, AppImage plus `.deb` and `.rpm` on Linux, NSIS installer on Windows |
-| `make test` | Build, then run the `pytest` suite |
+| `make test` | Build, then run the whole `pytest` suite, which is CI's job: before a push run the [gate](../../AGENTS.md#the-gate-before-you-commit) instead |
 | `make clean` | Remove build artifacts, dists, and caches |
 
 Override the Python interpreter with `make PY=python3.12 build`, or
@@ -746,40 +752,29 @@ app" interstitial.
 
 ## First run
 
-After any install, the desktop app included, install Kiro CLI from
-<https://kiro.dev/cli/> and sign in for the default agent:
+After any install, the desktop app included, sign Kiro Crew in to Kiro for the
+default agent, from the **Kiro sign-in** card on Settings → Kiro account or in a
+terminal:
 
 ```bash
-kiro-cli login
+kirocrew kas login
 ```
 
-On Linux the Kiro CLI installer needs `unzip`; the one-line install (`cli.sh`)
-says so before its next steps when the host has neither `unzip` nor `kiro-cli`.
+The default agent runs Kiro Crew's own built-in KAS engine. No install (the
+desktop app, the Docker image, a Run on AWS box, the one-line install or a source
+checkout) installs kiro-cli. The desktop app and the Docker image carry the
+engine (`BUNDLE_KAS=1` at build time), so there is nothing to download. The
+one-line install (`cli.sh`) and `bash install.sh` download the engine version this
+release pins by running `kirocrew kas install` once Kiro Crew is installed,
+unless the platform wheel already carries it, and the gateway installs it when it
+starts and finds none; a failed install is reported as an error by
+`kirocrew kas status` and `kirocrew doctor`. To retry, run `kirocrew kas install`
+yourself.
 
-The desktop app does not carry its own kiro-cli: it detects the one you
-installed, and the **Set up Kiro** page shows the install and sign-in commands
-until it finds one. (A build made with `BUNDLE_KIRO_CLI=1` stages a copy inside
-the app; that copy is not on your shell `PATH`, so the page then serves the
-login command with the bundled binary's absolute path.) If you updated from a
-version that included kiro-cli and never installed your own, install it from
-<https://kiro.dev/cli/>; your sign-in carries over, since both copies read the
-same account store.
-
-The built-in KAS engine is an alternative that needs no Kiro CLI. Every install
-(the desktop app, the one-line install or a source checkout) prefers it once you
-are signed in to Kiro Crew; a host signed in only to kiro-cli keeps kiro-cli, and
-Settings > Kiro account says that a sign-in there moves new chats to the engine. The one-line install (`cli.sh`) and `bash install.sh` download
-the engine version this release pins by default, by running `kirocrew kas
-install` once Kiro Crew is installed, unless the platform wheel already carries
-it. `--no-kas` skips that download and saves the Kiro CLI choice
-(`agent.kas_bundle: false`), and the gateway then installs the engine when
-it starts; a failed install is reported as an error by `kirocrew kas status` and
-`kirocrew doctor`. To retry, run `kirocrew kas install` yourself. The desktop app ships that engine inside the app
-(`BUNDLE_KAS=1` at build time), so there is nothing to download. To pick the
-engine yourself, choose **Built-in engine** or **Kiro CLI** on the KAS row of
-Settings → Agent Harness (or `kirocrew config set agent.kas_bundle true|false`)
-and restart; on the built-in engine you sign in from the **Kiro sign-in** card on
-Settings → Kiro account, and `kiro-cli login` is not used.
+A kiro-cli you installed yourself is not used: chats run on the engine and ask
+for the Kiro sign-in until Kiro Crew is signed in once. `bash install.sh
+--no-kas` skips the installer's engine download; the gateway then tries it at
+startup, and a Kiro chat installs it if it is still missing.
 
 Then start Kiro Crew:
 
@@ -957,9 +952,13 @@ On a Linux host that systemd did not boot (no `/run/systemd/system`, as in a
 container whose PID 1 is something else, or WSL without systemd),
 `service install` refuses before anything is written, because no system unit
 could start there. Run `kirocrew gateway` under that host's own supervisor or
-boot script instead. On Linux and macOS, `kirocrew restart` keeps that gateway
-under its supervisor when the supervisor runs it inside its own process group
-with no terminal on stdin, as a supervisor script or loop does: the gateway
+boot script instead, and set `KIROCREW_SUPERVISED=1` in the environment it
+gives the gateway so the automatic loop-stall budget uses the managed-service
+default of 90 seconds instead of the 25-second desktop default. An explicit
+`dashboard.loop_stall_exit_after_secs` still overrides it. On Linux and
+macOS, `kirocrew restart` keeps that gateway under its supervisor when the
+supervisor runs it inside its own process group with no terminal on stdin, as
+a supervisor script or loop does: the gateway
 restarts itself in place, with the same pid. Any other gateway is stopped and
 started again detached, as before.
 
@@ -990,6 +989,12 @@ sudo loginctl disable-linger <uid>
 If that step fails, the install still succeeds and prints the command to run by
 hand, `sudo loginctl enable-linger <uid>`. `kirocrew service uninstall` leaves
 linger as it is.
+
+When a gateway you started yourself (`kirocrew gateway` in another shell) already
+serves the same data home, `kirocrew service install` refuses before anything is
+written and says to stop that gateway first (Ctrl+C where it runs, or
+`kirocrew stop --port <port>`). On Linux it also checks that the unit stays up for
+the first two seconds, and exits 1 with the journal command when it does not.
 
 When another gateway already serves the same data home, the unit exits 78 and
 goes `failed` once instead of restarting, because the unit's
@@ -1144,8 +1149,8 @@ On Linux, Kiro Crew isolates the agent by entering a **user namespace** and then
 a **mount namespace**, over-mounting credential paths with empty directories so
 the agent cannot read them. Which paths depends on the tier: the default
 `agent.sandbox: "auto"` runs the **standard** tier, which hides `~/.gnupg`,
-`~/.docker`, `~/.azure`, `~/.config/gcloud` and Kiro Crew's own secret vault but
-deliberately leaves `~/.aws`, `~/.ssh` and `~/.kube` visible so the `aws` CLI,
+`~/.docker`, `~/.azure`, `~/.config/gcloud`, Kiro Crew's own secret vault and
+the desktop app's cookie jar but deliberately leaves `~/.aws`, `~/.ssh` and `~/.kube` visible so the `aws` CLI,
 `credential_process`, git-over-SSH and `kubectl` keep working inside the agent.
 `agent.sandbox: "strict"` additionally hides `~/.aws` (including the
 `sso/cache` grant store remote-MCP OAuth uses), `~/.ssh` (except
@@ -1197,15 +1202,23 @@ profile cannot be written, loaded, or verified, you get a warning and the
 install continues. `kirocrew service uninstall` unloads and removes it, so a
 host is left as it was found rather than carrying an orphaned userns permission.
 
+**Without sudo rights**, run it anyway: when sudo refuses and no profile for Kiro Crew
+is on disk yet, it prints one command that installs it, for an administrator to run, or
+why there is none.
+
 The one-line installer (`cli.sh`) reads the same sysctl. When it is `1` and
 `/etc/apparmor.d/kirocrew-userns` is not there, the installer says, before its
-next steps, that agents cannot run until this command installs the profile.
+next steps, that agents cannot run until this command installs the profile. Those
+steps then name `kirocrew service install` before `kirocrew gateway`: the install
+refuses while a gateway runs, and the service starts the dashboard itself.
 
-The installer skips the profile silently, with a reason it can print, when
-AppArmor is not an active LSM, when the sysctl is not `1`, when
-`apparmor_parser` is absent, or when the parser is older than 4.x (the `userns`
-rule needs 4.x or newer). So on Debian, Arch, RHEL and Amazon Linux nothing
-changes.
+The installer skips the profile, with a reason it can print, when AppArmor is
+not an active LSM or when the sysctl is not `1`. So on Debian, Arch, RHEL and
+Amazon Linux nothing changes. When the sysctl is `1` but `apparmor_parser` is
+absent, unreadable or older than 4.x (the `userns` rule needs 4.x or newer),
+the profile is needed and cannot be installed: `kirocrew service install`
+prints a warning that names the `apparmor` package, and `kirocrew sandbox
+install-profile` exits 1.
 
 **Running the gateway outside systemd** (for example `kirocrew gateway` in a
 terminal) is covered *only when the launch goes through the attached launcher
@@ -1272,7 +1285,9 @@ This writes `/etc/apparmor.d/kirocrew-launcher`, granting the same single
 kernel can apply it at exec time with no cooperation from the process. The
 backend the app spawns inherits it. It is the same mechanism stock Ubuntu uses
 for `/etc/apparmor.d/chrome`, `brave`, `1password` and `Discord`.
-`kirocrew sandbox remove-profile` unloads and removes it.
+`kirocrew sandbox remove-profile` unloads and removes it. Without sudo rights,
+run `install-profile` anyway: it prints one command for an administrator to run, or
+names the profile that is there already and has to be removed first.
 
 Three things the command refuses to do, because an attachment is a permission
 grant keyed on a path:
@@ -1287,7 +1302,9 @@ grant keyed on a path:
 - **A world-writable location** (`/tmp`, `/var/tmp`, `/dev/shm`, `/run`, or any
   directory in the path whose permissions let others write). Anyone with a local
   account could put their own file at that path and inherit the grant. Keep the
-  AppImage somewhere durable such as `~/Applications`. This also rules out the
+  AppImage somewhere durable such as `~/Applications`. On Ubuntu a file or folder
+  you make is group-writable, so the command refuses both and prints the one
+  `chmod go-w` line that clears them. This also rules out the
   AppImage's own `/tmp/.mount_XXXXXX` runtime directory, which is a fresh random
   path on every launch and could never match twice.
 - **A shared interpreter** such as `/usr/bin/python3`. That would grant
@@ -1328,11 +1345,13 @@ sandbox probe names the failing step so you can tell them apart:
 
 | Symptom | Mechanism | Remedy |
 |---|---|---|
-| `unshare(CLONE_NEWNS)` fails `EPERM`, sysctl is `1` | Ubuntu >= 23.10 AppArmor userns restriction | `kirocrew service install`, or `kirocrew sandbox install-profile` for the AppImage (this page) |
+| `unshare(CLONE_NEWNS)` fails `EPERM`, sysctl is `1` (token `apparmor_userns`) | Ubuntu >= 23.10 AppArmor userns restriction | `kirocrew service install`, or `kirocrew sandbox install-profile` for the AppImage (this page) |
+| The same failure in a container (token `container_apparmor_userns`) | The same restriction, on the host of the container | A host profile named with `--security-opt`, see [Hosts that restrict user namespaces](docker.md#hosts-that-restrict-user-namespaces) |
 | `unshare(CLONE_NEWUSER)` fails `ENOSPC` / `EUSERS` and `/proc/sys/user/max_user_namespaces` reads `0` (token `userns_cap_zero`) | User namespaces are disabled: `user.max_user_namespaces=0`, a deliberate hardening setting on CIS-hardened and IT-managed hosts | Check with whoever manages the host, then raise it (`sudo sysctl -w user.max_user_namespaces=15000`) and persist it in a file under `/etc/sysctl.d/`. On ENOSPC the result is not cached, so no restart is needed once the value is raised. On EUSERS the result is cached for the life of the gateway, so restart the gateway after raising the value. |
 | `unshare(CLONE_NEWUSER)` fails `ENOSPC` / `EUSERS` and that file reads non-zero or cannot be read (token `max_user_namespaces`) | The per-user cap was reached, or (`ENOSPC` only) momentary resource pressure | Retry; if it keeps happening, raise that sysctl |
 | `unshare` fails and `kernel.unprivileged_userns_clone=0` | Debian-family legacy knob (defaults to 1 since Debian 11) | Set it to 1 |
-| `unshare` fails `EINVAL` / `ENOSYS` | Kernel built without `CONFIG_USER_NS` | None short of a different kernel |
+| `unshare` fails `EINVAL` / `ENOSYS` (token `no_user_ns`) | Kernel built without `CONFIG_USER_NS` | None short of a different kernel |
+| `unshare` fails `EINVAL` / `ENOSYS` on WSL (token `wsl_no_user_ns`) | WSL 1 has no user namespaces, or a WSL 2 custom kernel was built without `CONFIG_USER_NS` | WSL 1: back up your files, then run `wsl --set-version <distribution name> 2` in Windows PowerShell, with the name `wsl -l -v` lists. WSL 2 custom kernel: use one built with `CONFIG_USER_NS` |
 | Fails inside Docker/Podman | The container's seccomp filter denies `unshare` | Container run flags, **not** host config |
 | Both `unshare` steps pass, `mount(MS_REC\|MS_PRIVATE)` on `/` fails `EACCES` (or `EPERM`) | The container runtime's default AppArmor profile (`deny mount`), or a seccomp filter without `mount`; the Kubernetes default on AppArmor nodes | `--security-opt apparmor=unconfined` / Pod `appArmorProfile: Unconfined` plus a seccomp profile permitting `unshare` and `mount`, or `agent.sandbox_allow_unsandboxed_exec=true` — see [Kubernetes and AppArmor](docker.md#kubernetes-and-apparmor) |
 | RHEL/Fedora/Rocky/AL2023 | SELinux, not AppArmor | userns is enabled there; the profile is inert |
@@ -1348,8 +1367,8 @@ sb.reset_backend(); print(sb.detect_backend(), sb._last_unshare_failure)"
 `kirocrew doctor` reports the same verdict without the one-liner, and the
 dashboard's **Sandbox unavailable** screen names the mechanism and the command
 for it directly — the probe classifies the failing step into one of
-`apparmor_userns`, `userns_cap_zero`, `max_user_namespaces`, `userns_denied`,
-`no_user_ns` or `mount_denied`, which is the row of the table above that applies
+`apparmor_userns`, `container_apparmor_userns`, `userns_cap_zero`, `max_user_namespaces`, `userns_denied`,
+`no_user_ns`, `wsl_no_user_ns` or `mount_denied`, which is the row of the table above that applies
 to you.
 
 ## Troubleshooting
@@ -1358,15 +1377,15 @@ Always start with `kirocrew doctor`.
 
 ### `AcpTimeoutError: ACP prompt timed out`
 
-The `kiro-cli` backend did not answer in time. Five common causes:
+The agent backend did not answer in time. Five common causes:
 
-1. **`kiro-cli` is not installed.** With `agent.acp_backend` set to `kiro`,
-   the gateway raises `kiro-cli not found (<searched directories>)`. Install
-   it, point `KIROCREW_KIRO_BIN` at the binary, or use the dashboard's
-   **Set up Kiro** page.
-2. **Not logged in.** Run `kiro-cli login`. An expired session normally
-   surfaces as the distinct, non-retryable "kiro-cli is not logged in" error
-   rather than a timeout, so check this even when the message differs.
+1. **The engine is not installed.** Run `kirocrew kas install`, or use the
+   dashboard's **Set up Kiro** page, which shows the engine download and any
+   error.
+2. **Not signed in.** Sign in on the dashboard's **Kiro account** page, or run
+   `kirocrew kas login`. An expired sign-in normally surfaces as a distinct,
+   non-retryable sign-in error rather than a timeout, so check this even when
+   the message differs.
 3. **A broken or stale MCP config.** Rebuild it with
    `kirocrew setup --agent-only --clean`. A single unreachable MCP server can
    consume the whole initialization window.
@@ -1377,15 +1396,13 @@ The `kiro-cli` backend did not answer in time. Five common causes:
    all for 10 minutes is treated as a dead stall and the agent is killed to
    recover the slot.
 5. **The host needs a proxy and the service does not have one.** On a
-   corporate network, `kiro-cli` must reach its backend through your proxy. A
+   corporate network, the KAS engine must reach Kiro through your proxy. A
    systemd service inherits none of your shell's `HTTPS_PROXY`/`HTTP_PROXY`
    exports, so a gateway that works when run from your terminal can still time
    out as a service. Set the proxy variables on the unit with a
    [systemd drop-in](#setting-other-environment-variables-systemd-drop-in),
    then `sudo systemctl daemon-reload && sudo systemctl restart kirocrew`.
-   Agent sessions inherit the service environment, so this fixes them, and the
-   first-run setup gate's sign-in probe forwards the same `HTTP_PROXY`,
-   `HTTPS_PROXY`, `NO_PROXY` and `ALL_PROXY` variables to `kiro-cli whoami`.
+   Agent sessions inherit the service environment, so this fixes them.
 
 ### Memory or knowledge search returns nothing
 

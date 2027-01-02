@@ -646,7 +646,7 @@ class TestCronPoolQueueWait:
                 verdicts.append(verdict)
                 return verdict
 
-            async def _admitted(_job, dispatch):
+            async def _admitted(_job, dispatch, **_kw):
                 return await dispatch
 
             # Reaching the session is the dispatch this test is about; the LLM

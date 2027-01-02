@@ -10,6 +10,7 @@ on Windows by ``test_computer_use_windows_ffi.py``.
 
 from __future__ import annotations
 
+import ctypes
 from contextlib import contextmanager
 
 import pytest
@@ -91,6 +92,44 @@ class TestWindowPidAndRoot:
     def test_a_window_with_no_ancestor_is_its_own_root(self, monkeypatch) -> None:
         _install(monkeypatch, user32=_Lib(GetAncestor=lambda handle, flags: 0))
         assert ffi.window_root(0x10) == 0x10
+
+
+class TestWindowMenuOwner:
+    @staticmethod
+    def _menu(monkeypatch, *, thread: int = 7, answered: int = 1, owner: int = 0x51) -> list[int]:
+        asked: list[int] = []
+
+        def gui_thread_info(tid, info_ref):
+            asked.append(tid)
+            info = info_ref._obj
+            assert info.cbSize == ctypes.sizeof(info), "Windows refuses an unset cbSize"
+            info.hwndMenuOwner = owner
+            return answered
+
+        _install(
+            monkeypatch,
+            user32=_Lib(
+                GetWindowThreadProcessId=lambda handle, pid_ref: thread,
+                GetGUIThreadInfo=gui_thread_info,
+                GetAncestor=lambda handle, flags: {0x51: 0x50}[handle.value],
+            ),
+        )
+        return asked
+
+    def test_the_root_of_the_threads_menu_owner_is_returned(self, monkeypatch) -> None:
+        asked = self._menu(monkeypatch)
+        assert ffi.window_menu_owner(0x60) == 0x50
+        assert asked == [7]
+
+    def test_a_dead_menu_never_asks_about_the_foreground_thread(self, monkeypatch) -> None:
+        asked = self._menu(monkeypatch, thread=0)
+        assert ffi.window_menu_owner(0x60) == 0
+        assert asked == []
+
+    @pytest.mark.parametrize("answer", [{"answered": 0}, {"owner": 0}], ids=["failed", "no-menu"])
+    def test_no_named_owner_is_zero(self, monkeypatch, answer: dict[str, int]) -> None:
+        self._menu(monkeypatch, **answer)
+        assert ffi.window_menu_owner(0x60) == 0
 
 
 class TestWindowBounds:

@@ -55,6 +55,9 @@ from kiro_crew.messaging.queue_drain import owner_token
 from kiro_crew.messaging.queue_receipt import ReceiptQueue, receipt_text
 from kiro_crew.testing.synthetic_credentials import github_classic
 
+# These tests start runs; a new install starts with Task Runner off.
+pytestmark = pytest.mark.usefixtures("task_runner_on")
+
 
 class _Surface:
     """A receipt surface with its address already bound (what a channel supplies).
@@ -260,6 +263,11 @@ class TestParseYoloAction:
         assert parse_yolo_action("") == ""
 
 
+def _no_refusal(_caller: str, _source: str, _resource: str = "yolo_on") -> str:
+    """YOLO is not off in Settings, or this gateway serves none."""
+    return ""
+
+
 class TestRunYoloCommand:
     """One ladder, one set of replies, one SEL row shape for every channel."""
 
@@ -271,6 +279,7 @@ class TestRunYoloCommand:
                 caller="7",
                 caller_is_owner=True,
                 phrasing=YOLO_PHRASING_PLAIN,
+                settings_refusal=_no_refusal,
             )
         )
         assert grant.is_active() is True
@@ -297,11 +306,47 @@ class TestRunYoloCommand:
                 caller="u@example.com",
                 caller_is_owner=True,
                 phrasing=YOLO_PHRASING_MARKDOWN,
+                settings_refusal=_no_refusal,
             )
         )
         assert reply.startswith("🟢 YOLO is already ON (")
         assert audit.rows[0]["operation"] == "teams.yolo_mode"
         assert audit.rows[0]["source"] == "teams"
+
+    @pytest.mark.parametrize("source", ["telegram", "teams", "webex"])
+    @pytest.mark.parametrize("scope", ["off", "chat"])
+    def test_on_is_refused_only_while_yolo_is_off_in_settings(
+        self,
+        grant: Any,
+        audit: _Sel,
+        monkeypatch: pytest.MonkeyPatch,
+        source: str,
+        scope: str,
+    ) -> None:
+        """Settings is the one place that turns YOLO on: with it off there, a chat app gives
+        Slack's answer and the refusal is on record."""
+        from kiro_crew import safety_override as grants
+        from kiro_crew.dashboard import chat_yolo
+
+        monkeypatch.setattr(chat_yolo, "settings_served", lambda: True)
+        monkeypatch.setattr(chat_yolo, "scope", lambda: scope)
+        monkeypatch.setattr(grants, "sel", lambda: audit)
+        reply = asyncio.run(
+            run_yolo_command(
+                "on",
+                source=source,
+                caller="owner",
+                caller_is_owner=True,
+                phrasing=YOLO_PHRASING_PLAIN,
+                settings_refusal=chat_yolo.chat_app_refusal,
+            )
+        )
+        refused = scope == chat_yolo.SCOPE_OFF
+        assert (reply == chat_yolo.YOLO_OFF_REPLY) is refused
+        assert grant.is_active() is not refused
+        assert audit.rows[-1]["operation"] == f"{source}.yolo_mode"
+        assert audit.rows[-1]["outcome"] == ("denied" if refused else "allowed")
+        assert audit.rows[-1].get("error", "") == (chat_yolo.YOLO_OFF_CODE if refused else "")
 
     def test_off_revokes_and_reports(self, grant: Any, audit: _Sel) -> None:
         grant.activate("test")
@@ -312,6 +357,7 @@ class TestRunYoloCommand:
                 caller="7",
                 caller_is_owner=True,
                 phrasing=YOLO_PHRASING_PLAIN,
+                settings_refusal=_no_refusal,
             )
         )
         assert reply == "🔴 YOLO OFF — tools ask for approval again."
@@ -338,6 +384,7 @@ class TestRunYoloCommand:
                 caller="7",
                 caller_is_owner=True,
                 phrasing=YOLO_PHRASING_PLAIN,
+                settings_refusal=_no_refusal,
             )
         )
         # Synced after the off, before the reply that confirms it.
@@ -365,6 +412,7 @@ class TestRunYoloCommand:
                 caller="7",
                 caller_is_owner=True,
                 phrasing=YOLO_PHRASING_PLAIN,
+                settings_refusal=_no_refusal,
             )
         )
         # Off in memory, and the answer says the disk may not keep it off.
@@ -381,6 +429,7 @@ class TestRunYoloCommand:
                 caller="7",
                 caller_is_owner=True,
                 phrasing=YOLO_PHRASING_PLAIN,
+                settings_refusal=_no_refusal,
             )
         )
         coded = asyncio.run(
@@ -390,21 +439,135 @@ class TestRunYoloCommand:
                 caller="u",
                 caller_is_owner=True,
                 phrasing=YOLO_PHRASING_MARKDOWN,
+                settings_refusal=_no_refusal,
             )
         )
         assert plain == "🔴 YOLO is not active — use /yolo on first."
         assert coded == "🔴 YOLO is not active — use `/yolo on` first."
         assert grant.is_active() is False
 
-    def test_a_failed_activation_is_audited_as_denied(
-        self, grant: Any, audit: _Sel, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize("scope", ["off", "chat"])
+    def test_renew_names_settings_only_while_yolo_is_off_there(
+        self, grant: Any, audit: _Sel, monkeypatch: pytest.MonkeyPatch, scope: str
     ) -> None:
+        """``on`` is refused while YOLO is off in Settings, so renew must not suggest it."""
+        from kiro_crew import safety_override as grants
+        from kiro_crew.dashboard import chat_yolo
+
+        monkeypatch.setattr(chat_yolo, "settings_served", lambda: True)
+        monkeypatch.setattr(chat_yolo, "scope", lambda: scope)
+        monkeypatch.setattr(grants, "sel", lambda: audit)
+        reply = asyncio.run(
+            run_yolo_command(
+                "renew",
+                source="telegram",
+                caller="owner",
+                caller_is_owner=True,
+                phrasing=YOLO_PHRASING_PLAIN,
+                settings_refusal=chat_yolo.chat_app_refusal,
+            )
+        )
+        off = scope == chat_yolo.SCOPE_OFF
+        plain = "🔴 YOLO is not active — use /yolo on first."
+        assert reply == (chat_yolo.YOLO_OFF_REPLY if off else plain)
+        assert grant.is_active() is False
+        rows = [row for row in audit.rows if row["operation"] == "telegram.yolo_mode"]
+        assert [(row["resources"], row["outcome"]) for row in rows] == [
+            ("yolo_renew", "denied" if off else "allowed")
+        ]
+
+    @pytest.mark.parametrize("expired", [False, True])
+    def test_a_failed_renew_reports_the_current_lifetime(
+        self, grant: Any, audit: _Sel, monkeypatch: pytest.MonkeyPatch, expired: bool
+    ) -> None:
+        from kiro_crew.safety_override_records import RenewResult
+
+        grant.activate("test")
+        refused = RenewResult(renewed=False, ttl=0, source="telegram", reason="audit_failed")
+        monkeypatch.setattr(grant, "renew", lambda _source: refused)
+        if expired:
+            monkeypatch.setattr(commands, "describe_grant_lifetime", lambda: "off")
+        reply = asyncio.run(
+            run_yolo_command(
+                "renew",
+                source="telegram",
+                caller="owner",
+                caller_is_owner=True,
+                phrasing=YOLO_PHRASING_PLAIN,
+                settings_refusal=_no_refusal,
+            )
+        )
+        if expired:
+            assert reply == "🔴 YOLO is not active — use /yolo on first."
+        else:
+            assert reply.startswith("⚠ YOLO was not renewed. It is still ON (")
+            assert (audit.rows[-1]["resources"], audit.rows[-1]["outcome"]) == (
+                "yolo_renew",
+                "denied",
+            )
+
+    def test_a_refused_renew_expires_a_lapsed_grant_on_the_loop(
+        self, grant: Any, audit: _Sel
+    ) -> None:
+        """The expiry notices are sent from the running loop, so a worker must not be the
+        first to read a grant that lapsed."""
+        on_loop: list[bool] = []
+
+        def _read() -> bool:
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                on_loop.append(False)
+            else:
+                on_loop.append(True)
+            return False
+
+        def _refusal(_caller: str, _source: str, _resource: str = "yolo_on") -> str:
+            grant.is_active()
+            return "off"
+
+        grant.is_active = _read
+        try:
+            reply = asyncio.run(
+                run_yolo_command(
+                    "renew",
+                    source="telegram",
+                    caller="owner",
+                    caller_is_owner=True,
+                    phrasing=YOLO_PHRASING_PLAIN,
+                    settings_refusal=_refusal,
+                )
+            )
+        finally:
+            del grant.is_active
+        assert reply == "off"
+        assert on_loop[0] is True and on_loop[-1] is False
+
+    @pytest.mark.parametrize(
+        ("policy_permits_yolo", "expected"),
+        [
+            (True, "❌ YOLO mode was not turned on. Nothing changed; try again."),
+            (False, "🔒 YOLO mode is disabled by your organization's policy."),
+        ],
+    )
+    def test_a_failed_activation_is_audited_as_denied(
+        self,
+        grant: Any,
+        audit: _Sel,
+        monkeypatch: pytest.MonkeyPatch,
+        policy_permits_yolo: bool,
+        expected: str,
+    ) -> None:
+        # A policy denial is named, so the owner is not told to retry it.
+        from kiro_crew import safety_override_grant
         from kiro_crew.safety_override import ActivationResult
 
+        monkeypatch.setattr(safety_override_grant, "_yolo_policy_resolved", True)
+        monkeypatch.setattr(safety_override_grant, "_yolo_policy_permitted", policy_permits_yolo)
         monkeypatch.setattr(
             grant,
             "activate",
-            lambda source: ActivationResult(
+            lambda source, **_kw: ActivationResult(
                 active=False, ttl=0, source=source, activated_at_iso=""
             ),
         )
@@ -415,9 +578,10 @@ class TestRunYoloCommand:
                 caller="7",
                 caller_is_owner=True,
                 phrasing=YOLO_PHRASING_PLAIN,
+                settings_refusal=_no_refusal,
             )
         )
-        assert reply == "❌ Couldn't turn YOLO on (audit system unavailable)."
+        assert reply == expected
         assert audit.rows[0]["outcome"] == "denied"
 
     @pytest.mark.parametrize("arg", ["", "maybe", "   "])
@@ -433,6 +597,7 @@ class TestRunYoloCommand:
                 caller="7",
                 caller_is_owner=True,
                 phrasing=YOLO_PHRASING_PLAIN,
+                settings_refusal=_no_refusal,
             )
         )
         assert reply == "YOLO is OFF 🔴.\nUsage: /yolo on | off | renew"
@@ -448,6 +613,7 @@ class TestRunYoloCommand:
                 caller="u",
                 caller_is_owner=True,
                 phrasing=YOLO_PHRASING_MARKDOWN,
+                settings_refusal=_no_refusal,
             )
         )
         assert reply.startswith("YOLO is ON 🟢 (")
@@ -465,9 +631,9 @@ class TestRunYoloCommand:
         ran_on: list[int] = []
         original = grant.activate
 
-        def _recording(source: str) -> Any:
+        def _recording(source: str, **kwargs: Any) -> Any:
             ran_on.append(threading.get_ident())
-            return original(source)
+            return original(source, **kwargs)
 
         monkeypatch.setattr(grant, "activate", _recording)
 
@@ -479,6 +645,7 @@ class TestRunYoloCommand:
                 caller="7",
                 caller_is_owner=True,
                 phrasing=YOLO_PHRASING_PLAIN,
+                settings_refusal=_no_refusal,
             )
             assert ran_on and loop_thread not in ran_on
 

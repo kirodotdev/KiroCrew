@@ -25,6 +25,7 @@ from html.parser import HTMLParser
 from typing import Any, Final
 
 from kiro_crew.dashboard_templates import Unsaid
+from kiro_crew.dashboard_templates.shown import shown, shown_lines, shown_tag
 
 __all__ = [
     "CONTROL_TAGS",
@@ -395,8 +396,8 @@ class _FieldScanner(HTMLParser):
                     # reads that one, so a second name here is a field the contract is
                     # then required to carry and the page will never show.
                     self.unbindable.append(
-                        f"{text or '<empty>'!r} is a repeated {_BINDING} on one "
-                        f"<{tag}>; only the first is read"
+                        f"{shown(text) if text else repr('<empty>')} is a repeated {_BINDING} on one "
+                        f"<{shown_tag(tag)}>; only the first is read"
                     )
                     continue
                 if not text:
@@ -411,20 +412,20 @@ class _FieldScanner(HTMLParser):
                     # blank. Trimming here would report the field as bound and let the
                     # equality gate agree with a contract the page cannot reach.
                     self.unbindable.append(
-                        f"{raw!r} carries surrounding whitespace; the binder looks the "
-                        f"name up exactly, so it never matches {text!r}"
+                        f"{shown(raw)} carries surrounding whitespace; the binder looks the "
+                        f"name up exactly, so it never matches {shown(text)}"
                     )
                     continue
                 unreachable = self._unreachable(tag)
                 if unreachable is not None:
-                    self.unbindable.append(f"{text!r} is bound {unreachable}")
+                    self.unbindable.append(f"{shown(text)} is bound {unreachable}")
                     continue
                 outer = next(
                     (field for _, field in reversed(self._stack) if field is not None), None
                 )
                 if outer is not None:
                     self.unbindable.append(
-                        f"{text!r} is bound inside the element bound to {outer!r}; "
+                        f"{shown(text)} is bound inside the element bound to {shown(outer)}; "
                         f"filling the outer one replaces its children, so this value is "
                         f"written to a detached node"
                     )
@@ -465,16 +466,17 @@ class _FieldScanner(HTMLParser):
             self._head_depth -= 1
         if tag in _VOID_TAGS:
             self.unclosed.append(
-                f"</{tag}> is an end tag for a void element, which html has none of"
+                f"</{shown_tag(tag)}> is an end tag for a void element, which html has none of"
             )
             return
         if not self._stack:
-            self.unclosed.append(f"</{tag}> closes nothing; no element is open here")
+            self.unclosed.append(f"</{shown_tag(tag)}> closes nothing; no element is open here")
             return
         innermost = self._stack[-1][0]
         if innermost != tag:
             self.unclosed.append(
-                f"</{tag}> does not close the innermost open element, which is " f"<{innermost}>"
+                f"</{shown_tag(tag)}> does not close the innermost open element, which is "
+                f"<{shown_tag(innermost)}>"
             )
             return
         self._stack.pop()
@@ -518,7 +520,7 @@ def html_fields(html: str) -> set[str]:
     # describing the document from that point on. A verdict drawn from it after that --
     # which binding is nested in which -- is a guess wearing a precise message.
     if scanner.unclosed:
-        listed = "; ".join(scanner.unclosed)
+        listed = shown_lines(scanner.unclosed)
         raise ExtractionRefused(
             f"{len(scanner.unclosed)} end tag(s) do not match the element they close: "
             f"{listed}. This reader requires every element to be closed where it opens, "
@@ -527,7 +529,7 @@ def html_fields(html: str) -> set[str]:
             f"each element explicitly."
         )
     if scanner.open_at_end:
-        left = ", ".join(f"<{tag}>" for tag in scanner.open_at_end)
+        left = shown_lines([f"<{shown_tag(tag)}>" for tag in scanner.open_at_end], ", ")
         raise ExtractionRefused(
             f"the page ends with {len(scanner.open_at_end)} element(s) still open: {left}. "
             f"An unclosed element makes every following binding read as its child, so "
@@ -539,7 +541,7 @@ def html_fields(html: str) -> set[str]:
             "such an element renders blank forever and names nothing to fix"
         )
     if scanner.unbindable:
-        listed = "; ".join(scanner.unbindable)
+        listed = shown_lines(scanner.unbindable)
         raise ExtractionRefused(
             f"{len(scanner.unbindable)} binding(s) the host will never fill: {listed}. "
             "Counting them would let the equality gate pass on a page whose cell is "

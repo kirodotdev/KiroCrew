@@ -86,6 +86,14 @@ def _section_for(data: dict, parents: list[str]) -> dict:
         if not isinstance(child, dict):
             # A missing or malformed section carries no setting, the same recovery
             # the dashboard's own config write makes.
-            child = section[part] = {}
+            child = {}
+            if section is data and part == "dashboard" and part in data:
+                # A non-object ``dashboard`` reads as every default-on preview off.
+                from kiro_crew.config.sections_dashboard import (
+                    dashboard_replacing_non_object,
+                )
+
+                child = dashboard_replacing_non_object(child)
+            section[part] = child
         section = child
     return section

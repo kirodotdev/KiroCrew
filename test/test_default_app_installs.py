@@ -499,6 +499,21 @@ async def test_a_failure_after_the_app_landed_keeps_its_grant(home, monkeypatch)
 
 
 @pytest.mark.asyncio
+async def test_a_version_that_landed_keeps_its_grant_though_its_record_does_not_read(
+    home, monkeypatch
+):
+    world = _World(monkeypatch, registries=_pinned())
+
+    async def _landed_then_failed(name):
+        return {"ok": False, "name": name, "error": "failed late", "version_landed": True}
+
+    world.install_hook = _landed_then_failed
+
+    assert await di.reconcile_default_installs() == {"chorus": "install_failed"}
+    assert _agent()["apps_trusted"] == ["chorus"]
+
+
+@pytest.mark.asyncio
 async def test_a_failed_install_restores_an_operator_local_marker(home, monkeypatch):
     _seed_agent({"apps_trusted": ["chorus"], "apps_trusted_local": ["chorus"]})
     _World(monkeypatch, registries=_pinned(), install_ok=False)

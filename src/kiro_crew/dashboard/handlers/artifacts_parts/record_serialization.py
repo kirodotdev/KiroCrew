@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import base64
 import copy
+import itertools
 from typing import Any
 
+from kiro_crew.artifact_body_masking import masked_body
 from kiro_crew.dashboard.state import _normalize_slot_key
 from kiro_crew.messaging.link import is_channel_session_key
 from kiro_crew.security import (
@@ -19,6 +21,7 @@ from kiro_crew.security import (
     redact_credentials,
     redact_exfiltration_urls,
 )
+from kiro_crew.security.redaction import _wrapped_b64_runs
 from kiro_crew.validation import infer_use_case
 
 #: Shown in the Source column when an artifact's originating session does not
@@ -86,6 +89,18 @@ def _redact_audit_metadata(obj: Any) -> Any:
     return obj
 
 
+def _mask_content(text: str, token_param_prefixes: tuple[str, ...] | None = None) -> str:
+    """The two passes on a body, as ``_serialize`` has always run them. ``None`` reads
+    the live companion prefix set; a tuple is the set the caller read."""
+    if token_param_prefixes is None:
+        cleaned, _ = redact_exfiltration_urls(text)
+        cleaned, _ = redact_credentials(cleaned)
+        return cleaned
+    cleaned, _ = redact_exfiltration_urls(text, token_param_prefixes=token_param_prefixes)
+    cleaned, _ = redact_credentials(cleaned, token_param_prefixes=token_param_prefixes)
+    return cleaned
+
+
 def _serialize(art: Any, *, include_content: bool = False, state: Any = None) -> dict[str, Any]:
     """Serialize an Artifact for response.
 
@@ -117,9 +132,9 @@ def _serialize(art: Any, *, include_content: bool = False, state: Any = None) ->
             out["tags_redacted"] = True
     if include_content and out.get("content"):
         original = out["content"]
-        cleaned = original
-        cleaned, _ = redact_exfiltration_urls(cleaned)
-        cleaned, _ = redact_credentials(cleaned)
+        # Once per body for every caller at once, and a large one off the gateway's
+        # threads (``artifact_body_masking``); the same two passes, byte for byte.
+        cleaned = masked_body(original, _mask_content)
         out["content"] = cleaned
         # Says the shown content is not the stored content, so an editor that
         # saves what it shows (a canvas autosaves the whole document) must not
@@ -228,12 +243,18 @@ def _id_embeds_hard_credential(value: str) -> bool:
     text. A benign high-entropy id decodes to non-credential bytes (or fails to
     decode), so this preserves the exemption while closing the encoded-token
     hole. Only the hard floor is applied to the decoded bytes — NOT the entropy
-    heuristic — so a benign id that merely *looks* base64 is not rewritten."""
+    heuristic — so a benign id that merely *looks* base64 is not rewritten.
+
+    A base64 block wrapped over lines is read as the run it wraps
+    (``_wrapped_b64_runs``), by the same hard floor, so a wrapped id answers as
+    its one-run form does."""
     if _HARD_CREDENTIAL_RE.search(value):
         return True
-    for m in _B64_CHUNK_RE.finditer(value):
+    chunks = (m.group() for m in _B64_CHUNK_RE.finditer(value))
+    joined = (run for run in _wrapped_b64_runs(value) if _B64_CHUNK_RE.fullmatch(run))
+    for chunk in itertools.chain(chunks, joined):
         try:
-            decoded = base64.b64decode(m.group(), validate=True).decode("utf-8", errors="ignore")
+            decoded = base64.b64decode(chunk, validate=True).decode("utf-8", errors="ignore")
         except Exception:
             continue
         if _HARD_CREDENTIAL_RE.search(decoded):

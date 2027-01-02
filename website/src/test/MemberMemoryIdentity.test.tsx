@@ -71,7 +71,9 @@ describe('scheduled member identity', () => {
     renderWithProviders(<JobForm job={job} agents={[]} defaultAgent="default" onSaved={() => {}} />)
     expect(screen.getByTestId('jobform-locked-agent')).toHaveTextContent('reviewer')
     expect(screen.queryByLabelText('Switch agent')).not.toBeInTheDocument()
+    // The binding is never resent, so a save cannot move it.
+    fireEvent.change(screen.getByLabelText('Time limit in minutes'), { target: { value: '45' } })
     fireEvent.click(screen.getByRole('button', { name: /Save/i }))
-    await waitFor(() => expect(calls.update).toHaveBeenCalledWith('job-one', expect.objectContaining({ member_id: 'reviewer', agent: 'shared-template' })))
+    await waitFor(() => expect(calls.update).toHaveBeenCalledWith('job-one', { timeout_secs: 2700 }))
   })
 })

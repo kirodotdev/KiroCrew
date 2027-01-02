@@ -324,19 +324,26 @@ class TestBundledFfmpeg:
         assert probe.authentic is False
         assert probe.code == transcribe.DECODER_UNAUTHENTIC
 
-    def test_windows_loader_statuses_are_named_in_the_detail(self):
-        """0xC0000135 is the observed Server Core refusal, and a bare signed
-        integer in a build log is not something a reader can act on."""
+    @pytest.mark.parametrize(
+        ("returncode", "hex_code", "name"),
+        [
+            # subprocess on Windows reports the unsigned DWORD.
+            (0xC0000135, "0xC0000135", "STATUS_DLL_NOT_FOUND"),
+            (0xC0000139, "0xC0000139", "STATUS_ENTRYPOINT_NOT_FOUND"),
+            # A signed spelling of the same status names it too.
+            (-1073741515, "0xC0000135", "STATUS_DLL_NOT_FOUND"),
+        ],
+    )
+    def test_windows_loader_statuses_are_named_in_the_detail(self, returncode, hex_code, name):
+        """0xC0000135 is the observed Server Core refusal, and a bare integer in a
+        build log is not something a reader can act on."""
 
-        class _Refused:
-            returncode = -1073741515
-            stdout = b""
-            stderr = b""
+        refused = subprocess.CompletedProcess(
+            args=[], returncode=returncode, stdout=b"", stderr=b""
+        )
+        detail = transcribe._decoder_exit_detail("/x/ffmpeg", refused)
 
-        detail = transcribe._decoder_exit_detail("/x/ffmpeg", _Refused())
-
-        assert "0xC0000135" in detail
-        assert "STATUS_DLL_NOT_FOUND" in detail
+        assert f"({hex_code}, {name})" in detail
 
     def test_probe_detail_is_bounded(self):
         """A decoder can emit unbounded output; the report stays log-sized."""
@@ -826,6 +833,40 @@ class TestBundledFfmpeg:
         flag = "-protocol_whitelist"  # wokeignore:rule=whitelist
         assert captured[0][:2] == (flag, "file,pipe")
         assert captured[0].index(flag) < captured[0].index("-i")
+
+    @pytest.mark.asyncio
+    async def test_the_local_decode_never_reads_the_gateways_stdin(self, tmp_path, monkeypatch):
+        """FFmpeg takes a ``q`` on an inherited stdin as "stop" and still exits
+        0, so the decode would return part of the recording as the whole."""
+        spawns: list[tuple[tuple[str, ...], dict]] = []
+
+        async def fake_spawn(execution_path, *args, **kwargs):
+            spawns.append((args, kwargs))
+            raise OSError("no decoder in this test")
+
+        async def fake_resolve():
+            return "ffmpeg"
+
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_spawn)
+        monkeypatch.setattr(transcribe, "_resolve_ffmpeg_for_execution", fake_resolve)
+        assert await transcribe._pcm_via_ffmpeg(str(tmp_path / "memo.webm"), 1) is None
+        [(args, kwargs)] = spawns
+        assert args.index("-nostdin") < args.index("-i")
+        assert kwargs["stdin"] == asyncio.subprocess.DEVNULL
+
+    @pytest.mark.asyncio
+    async def test_a_spawn_keeps_the_stdin_its_caller_names(self, monkeypatch):
+        stdins: list[object] = []
+
+        async def fake_spawn(execution_path, *args, **kwargs):
+            stdins.append(kwargs["stdin"])
+
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_spawn)
+        await transcribe._create_ffmpeg_subprocess("ffmpeg", "-version")
+        await transcribe._create_ffmpeg_subprocess(
+            "ffmpeg", "-version", stdin=asyncio.subprocess.PIPE
+        )
+        assert stdins == [asyncio.subprocess.DEVNULL, asyncio.subprocess.PIPE]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("name", ["memo.m3u8", "memo.pls", "memo.bin", "memo"])

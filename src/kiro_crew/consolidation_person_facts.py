@@ -5,6 +5,9 @@ session reads that memory back as if the person had said it. So the prompt asks
 for "the user" unless the person named themselves, and the code keeps a NEW name
 fact only when its value appears in a turn the person wrote.
 
+The same holds for what the person wants. The assistant's own habit is no preference,
+and a permission given for one chat or one hour is no rule for the next chat.
+
 shortcut: the code check reads no meaning. It stops a name that appears nowhere
 in the person's words (an email address does not count as their words), and
 cannot tell a quoted coworker from the person speaking about themself. A name
@@ -32,6 +35,18 @@ PERSON_FACTS_RULE = (
     "in this prompt, and never guess one. Store a name exactly as the user wrote it, "
     "in their script. When the user states a name that differs from one in memory, "
     "theirs is right."
+    "\n\nA preference is what the user asked for or said they want. How the assistant "
+    "answered (its language, length, format or tone) is not one, and neither is the "
+    "language of the chat. Write a preference about the reply language as a sentence "
+    'that says so ("The user wants replies in <language>"), never as the bare name of '
+    "the language."
+    "\n\nAn instruction or a permission the user gave for one chat, for one task or for "
+    "the work of the next while ends with it. It is never a fact, a preference, a project "
+    "rule or a lesson. A summary or an episode that tells what was done under it also says "
+    "that it held only there, and that such a permission does not cover later work. An "
+    "instruction or a prohibition the user gave without such a limit is kept as they said "
+    "it. One they gave for every chat until a date is kept together with that date."
+    "\n\nThese rules leave out nothing else: facts about a project are kept as before."
 )
 
 # ``user.name`` and its spellings; ``user.pet.name`` and ``user.team_name`` are

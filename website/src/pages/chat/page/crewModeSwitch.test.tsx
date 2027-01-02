@@ -220,6 +220,30 @@ describe('useCrewModeSwitch entering a conductor mode root', () => {
     expect(openView).toHaveBeenCalledWith('workers')
   })
 
+  it('opens and offers the Board when a live released conductor becomes a root with its birth stamp intact', () => {
+    const openView = vi.fn<(kind: ViewKind) => void>()
+    const { hook, store } = setup(openView)
+    const slot = { ...plain('released', 'kirocrew-conductor'), created_by: 'parent', crew_mode_root: false }
+    hook.rerender({ slot })
+    expect(store.getState().chat.activityOpen).toBe(false)
+    expect(openView).not.toHaveBeenCalled()
+    expect(hook.result.current.openTaskBoard).toBeUndefined()
+
+    hook.rerender({ slot: { ...slot, crew_mode_root: true } })
+    expect(store.getState().chat.activityOpen).toBe(true)
+    expect(openView.mock.calls).toEqual([['workers']])
+    expect(hook.result.current.openTaskBoard).toBeTypeOf('function')
+  })
+
+  it('does not open or offer the Board to a plain worker on a conductor template', () => {
+    const openView = vi.fn<(kind: ViewKind) => void>()
+    const { hook, store } = setup(openView)
+    hook.rerender({ slot: { ...plain('worker', 'kirocrew-conductor'), created_by: 'parent', crew_mode_root: false } })
+    expect(store.getState().chat.activityOpen).toBe(false)
+    expect(openView).not.toHaveBeenCalled()
+    expect(hook.result.current.openTaskBoard).toBeUndefined()
+  })
+
   it('leaves a phone on the chat', () => {
     mobile.value = true
     const { store, openView } = enter(true)

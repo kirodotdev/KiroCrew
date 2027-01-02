@@ -119,8 +119,9 @@ MAX_SEL_SCAN_BYTES: Final[int] = 8 * 1024 * 1024
 #: refusal appears either as a ``tool_denial`` row or as a ``tool_invocation`` /
 #: ``api_access`` row whose outcome is denied or rejected. Reading the real
 #: vocabulary rather than the spec's wording is the approved reading; the spec is
-#: being corrected to match. The batch write guard's, the transport floor's and the
-#: channel loop's own rows are read too, under their own outcomes (:func:`_read_refusals`).
+#: being corrected to match. The batch write guard's, the transport floor's, the
+#: channel loop's, other subsystems' and a running turn's own rows are read too, under
+#: their own outcomes (:func:`_read_refusals`).
 REFUSAL_OUTCOMES: Final[frozenset[str]] = frozenset({"denied", "rejected"})
 
 #: The batch write guard's own audit row: its ``source``, ``outcome`` and metadata
@@ -149,6 +150,85 @@ CHANNEL_OUTCOMES: Final[frozenset[str]] = frozenset(
         "rejected_over_bound_title",
     }
 )
+
+#: Other subsystems' own refusal outcomes. Each refusal is one ``tool_invocation``
+#: row, written by the subsystem that refused, under the refused caller's session:
+#:
+#: - sub-agent admission (``source=subagent``, the parent session):
+#:   ``subagent_manager/admission/gate.py``, ``subagent_parts/admission_surface.py``
+#:   and ``subagent_backend_guards.py``, some with a reason in ``metadata.reason``,
+#:   and a spawn whose task-store row could not be written with it in
+#:   ``metadata.error`` (:data:`TASK_STORE_OUTCOME`);
+#: - MCP server policy at dispatch (``source=mcp``, the reason in ``error``):
+#:   ``mcp_shared_dispatch.py``;
+#: - the session tools: ``mcp_tools/sessions.py`` (a private-memory refusal with its
+#:   reason in ``error``, the others with none) and
+#:   ``session_control_parts/session_create_guards.py`` (``metadata.reason``).
+#:
+#: Such a row is listed ``unclassified`` with its recorded reason. That reason is no
+#: gate's wording: it can quote a path, a configured root or an exception, so the
+#: keyword classifier would read a root named ``profile-service`` as a governance
+#: refusal. ``rejected_on_cancel`` is left out on purpose: an approval still pending
+#: when its session is cancelled is no policy refusal. Literals, which
+#: ``test_debug_refusals_subsystems.py`` pins to the refusers' source and reads back
+#: from their real rows.
+SUBSYSTEM_OUTCOMES: Final[frozenset[str]] = frozenset(
+    {
+        "rejected_spawn",
+        "rejected_depth_cap",
+        "rejected_batch_owner",
+        "rejected_empty_task",
+        "rejected_invalid_isolate",
+        "rejected_invalid_cwd",
+        "rejected_card_origin_turn",
+        "rejected_remote_credential_turn",
+        "refused_task_store",
+        "rejected_policy_unresolved",
+        "rejected_excluded",
+        "rejected_not_included",
+        "rejected_bad_key",
+        "rejected_create",
+        "refused_incognito",
+        "denied_cross_workspace",
+        "denied_private_memory",
+    }
+)
+
+#: The spawn refusal whose reason, the task store's error, is in ``metadata.error``.
+TASK_STORE_OUTCOME: Final[str] = "refused_task_store"
+
+#: Refusal outcomes of one tool call in a running turn, each the only row its refusal
+#: leaves:
+#:
+#: - the dashboard chat runner: a PreToolUse hook's block (``hook_blocked``, which keeps
+#:   no reason) or failure (``hook_error``, the exception in ``error``), and the
+#:   person's Reject once (``rejected_once``, ``metadata.reason``);
+#: - ``kas_workflows/router.py``: a workflow step's request refused without a card
+#:   (``auto_rejected``, ``metadata.reason``);
+#: - ``eval/runner.py``: the path check (``rejected_sensitive``, ``rejected_no_path``).
+#:
+#: Listed ``unclassified``, as a hook's exception text is no gate's wording.
+#: ``test_debug_refusals_turns.py`` reads each back from its refuser's real row.
+TURN_OUTCOMES: Final[frozenset[str]] = frozenset(
+    {
+        "hook_blocked",
+        "hook_error",
+        "rejected_once",
+        "auto_rejected",
+        "rejected_sensitive",
+        "rejected_no_path",
+    }
+)
+
+#: Listed with no reason. A ``hook_error`` row and a workflow step's ``auto_rejected``
+#: row can carry a hook's own text, and this read cannot know every audience its answer
+#: reaches. A ``hook_blocked`` row's ``metadata.reason`` says how the call was approved.
+NO_REASON_OUTCOMES: Final[frozenset[str]] = frozenset(
+    {"hook_blocked", "hook_error", "auto_rejected"}
+)
+
+#: The outcomes whose refuser writes the only row, so it is listed once.
+_OWN_ROW_OUTCOMES: Final[frozenset[str]] = CHANNEL_OUTCOMES | SUBSYSTEM_OUTCOMES | TURN_OUTCOMES
 
 #: Event types whose rows can carry a refusal at all. ``tool_approval`` is excluded
 #: on purpose: an approval row with a refusal outcome would be a contradiction, and
@@ -754,12 +834,15 @@ def _systemd_drop_ins() -> list[str]:
     """
     names: list[str] = []
     try:
-        from kiro_crew.service.linux import SERVICE_NAME, USER_UNIT_SUBDIR
+        # The Make Live cutover's own unit directory and unit names, so this
+        # lists the drop-in where the cutover writes it.
+        from kiro_crew.gateway_cutover.service import _LIVE_GATEWAY_UNITS, _user_unit_dir
     except Exception:
         return names
     candidates = [
-        Path.home() / USER_UNIT_SUBDIR / f"{SERVICE_NAME}.service.d",
-        _SYSTEM_UNIT_ROOT / f"{SERVICE_NAME}.service.d",
+        root / f"{unit}.d"
+        for root in (_user_unit_dir(), _SYSTEM_UNIT_ROOT)
+        for unit in _LIVE_GATEWAY_UNITS
     ]
     for directory in candidates:
         try:
@@ -962,7 +1045,9 @@ def _read_refusals(*, keys: set[str] | None, since_ts: float | None, limit: int)
     A batch-guard or transport-floor refusal is read from the refuser's own row
     (:data:`GUARD_SOURCE`, :data:`FLOOR_SOURCE`), which names the session and the
     reason; a consumer's row for the same request is skipped, so it is listed once.
-    A channel-loop refusal (:data:`CHANNEL_OUTCOMES`) has only the loop's own row.
+    A channel-loop refusal (:data:`CHANNEL_OUTCOMES`) and a sub-agent admission, MCP
+    server policy or session-tool refusal (:data:`SUBSYSTEM_OUTCOMES`), and one call
+    refused in a running turn (:data:`TURN_OUTCOMES`), have only the refuser's own row.
     """
     from datetime import datetime
 
@@ -1005,7 +1090,19 @@ def _read_refusals(*, keys: set[str] | None, since_ts: float | None, limit: int)
                 # The same for a transport-floor refusal, from the floor's own row.
                 if row.get("source") != FLOOR_SOURCE:
                     continue
-            elif outcome not in REFUSAL_OUTCOMES and outcome not in CHANNEL_OUTCOMES:
+            elif outcome not in REFUSAL_OUTCOMES and outcome not in _OWN_ROW_OUTCOMES:
+                continue
+            # The approval route's ``api_access`` row repeats a click's outcome; the
+            # refused call is the refuser's ``tool_invocation`` row.
+            if outcome in TURN_OUTCOMES and row.get("event_type") != "tool_invocation":
+                continue
+            # The Crew API's row for a deny it delivered names the route; the call is
+            # listed from the chat runner's row. A failed request keeps its ``error``.
+            if (
+                row.get("source") == "crew-api"
+                and str(row.get("resources") or "").startswith("approval=")
+                and not row.get("error")
+            ):
                 continue
             identity = str(row.get("caller_identity") or "")
             if keys is not None and identity not in keys:
@@ -1019,14 +1116,30 @@ def _read_refusals(*, keys: set[str] | None, since_ts: float | None, limit: int)
                     continue
             raw_metadata = row.get("metadata")
             metadata: dict[str, Any] = raw_metadata if isinstance(raw_metadata, dict) else {}
+            # Only a person's click on an open card. A stopped call was refused by
+            # nobody, and a late answer's call is already listed from the ``rejected``
+            # row written when it was declined for now.
+            if outcome == "rejected_once" and metadata.get("reason") != "interactive":
+                continue
             guarded = metadata.get("mechanism") == GUARD_MECHANISM
-            # A guard, floor or channel-loop row keeps its reason in its metadata, and
-            # a floor or channel-loop row is classed by it; every other row is
-            # classed by its ``error``.
+            # A guard, floor, channel-loop or subsystem row may keep its reason in its
+            # metadata, and a task-store refusal keeps the store's error there. A
+            # floor or channel-loop row is classed by that reason, a subsystem row is
+            # listed unclassified (:data:`SUBSYSTEM_OUTCOMES`), and every other row
+            # is classed by its ``error``.
             reason = str(row.get("error") or metadata.get("reason") or "")
+            if not reason and outcome == TASK_STORE_OUTCOME:
+                reason = str(metadata.get("error") or "")
+            if outcome in NO_REASON_OUTCOMES:
+                reason = ""
             by_reason = outcome == FLOOR_OUTCOME or outcome in CHANNEL_OUTCOMES
             judged = {**row, "error": reason} if by_reason else row
-            kind = "batch_guard" if guarded else _classify_refusal(judged)
+            if guarded:
+                kind = "batch_guard"
+            elif outcome in SUBSYSTEM_OUTCOMES or outcome in TURN_OUTCOMES:
+                kind = "unclassified"
+            else:
+                kind = _classify_refusal(judged)
             entry: dict[str, Any] = {
                 "ts": stamp,
                 "session": identity,

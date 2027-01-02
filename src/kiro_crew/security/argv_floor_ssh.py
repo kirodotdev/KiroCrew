@@ -102,6 +102,7 @@ from .argv_floor_ssh_words import (  # noqa: F401  (served under these names fro
     _unmask_separators,
 )
 from .argv_floor_ssh_written import _resolves_no_option_word, _written_bodies, _written_nested
+from .call_views import once_per_call
 from .shell_commands import (
     _double_quoted_substitution_bodies,
     _proven_body_spans,
@@ -420,6 +421,13 @@ def _ssh_family_verbs(token: str) -> "tuple[str, ...]":
     )
 
 
+@once_per_call(words=True)
+def _verbs_of_words(tokens: "list[str]") -> "tuple[tuple[tuple[str, ...], bool], ...]":
+    """For each word of a frame, the verbs it can invoke and whether only as a glob."""
+    found = ((_ssh_family_verbs(token), token) for token in tokens)
+    return tuple((v, bool(v) and _ssh_verb_basename(token) not in v) for v, token in found)
+
+
 def _ssh_family_verb(token: str) -> "str | None":
     """The first verb ``_ssh_family_verbs`` gives for *token*, or None."""
     verbs = _ssh_family_verbs(token)
@@ -442,12 +450,10 @@ def _frame_verb_choices(
     That test reads *run_globs*, *executed* plus the glued-split run positions.
     A ``case`` arm's pattern word (*case_patterns*) is never a verb.
     """
-    for i, token in enumerate(tokens):
+    for i, (token, (verbs, globbed)) in enumerate(zip(tokens, _verbs_of_words(tokens))):
         if i in case_patterns:
             yield i, token, None, False
             continue
-        verbs = _ssh_family_verbs(token)
-        globbed = bool(verbs) and _ssh_verb_basename(token) not in verbs
         if globbed and i not in executed and token.endswith((";", "|")):
             verbs = ()
         glob_verb = (
@@ -532,7 +538,12 @@ _FUNCTION_DEF_RE = re.compile(
     # alternatives are disjoint on their first character, so the group is
     # backtracking-safe; a body nesting braces two deep stays unmatched -- same
     # one-level scope as the binder (a function calling a function is the residual).
-    r"(?:function\s+([a-z_][a-z0-9_]*)\s*(?:\(\s*\))?|([a-z_][a-z0-9_]*)\s*\(\s*\))\s*"
+    # The ``name()`` form starts only where a word starts (its leading digits are
+    # skipped too): a start inside a long word would rescan the rest of it.
+    # The keyword form's whitespace before ``()`` sits inside the optional group:
+    # two ``\s*`` side by side would share a whitespace run in every split of it.
+    r"(?:function\s+([a-z_][a-z0-9_]*)(?:\s*\(\s*\))?"
+    r"|(?<![a-z0-9_])[0-9]*([a-z_][a-z0-9_]*)\s*\(\s*\))\s*"
     r"\{((?:[^{}]|\{[^{}]*\})*)\}",
     re.DOTALL,
 )
@@ -833,7 +844,9 @@ def _plain_case_word(word: str) -> bool:
     return bool(word) and all((c.isascii() and c.isalnum()) or c in "@/.-_*?|" for c in word)
 
 
-def _plain_case_patterns(written: "list[str]") -> "list[str] | None":
+def _plain_case_patterns(
+    written: "list[str]", spans: "list[tuple[int, int]] | None" = None
+) -> "list[str] | None":
     """The ``)``-ending pattern words of each ``case`` in *written*, or ``None``.
 
     *written* is the frame's words as the user wrote them, quotes, backslashes
@@ -887,6 +900,8 @@ def _plain_case_patterns(written: "list[str]") -> "list[str] | None":
             if not _plain_case_word(pattern) or written[start] in ("esac", "esac;"):
                 return None
             found.append(written[i].lower())
+            if spans is not None:
+                spans.append((start, i))
             i += 1
             # The arm body: simple words up to the ``;;`` that ends the arm, or an
             # ``esac`` right after the last arm's body.
@@ -932,6 +947,47 @@ def _plain_case_pattern_indices(tokens: "list[str]", written: "str | None") -> "
     )
     patterns = _plain_case_patterns(_shell_normalizer._split_shell_words(spaced))
     return reader if patterns == [tokens[i] for i in sorted(reader)] else set()
+
+
+def _case_pattern_globs(written: str) -> "set[int]":
+    """Offsets in *written* of each unquoted ``*`` and ``?`` in the pattern words of its
+    cases, when every case in it is plainly written (:func:`_plain_case_patterns`, on the
+    words :func:`_plain_case_pattern_indices` splits); else nothing. Nothing, too, for a
+    command with a backslash escape or a ``#`` outside quotes, a pattern list whose
+    blank-separated words no ``|`` joins (``(s?h 0)`` is a subshell) or that starts with
+    ``esac``, or a here-document whose text the letters would move."""
+    words: "list[str]" = []
+    globs: "list[list[int]]" = []
+    buf: "list[str]" = []
+    marks: "list[int]" = []
+    for step in _shell_normalizer._iter_shell_chars(written):
+        if step.text[:1] == "\\" and not step.state or step.active and step.char == "#":
+            return set()
+        if step.active and step.char.isspace():
+            if buf:
+                words.append("".join(buf))
+                globs.append(marks)
+                buf, marks = [], []
+            if step.char == "\n":
+                words.append(";")
+                globs.append([])
+            continue
+        if step.active and step.char in "*?":
+            marks.append(step.offset)
+        buf.append(step.text)
+    if buf:
+        words.append("".join(buf))
+        globs.append(marks)
+    spans: "list[tuple[int, int]]" = []
+    if not _plain_case_patterns(words, spans) or any(
+        words[a].startswith("esac")
+        or any(not (words[w].endswith("|") or words[w + 1].startswith("|")) for w in range(a, e))
+        for a, e in spans
+    ):
+        return set()
+    found = {o for a, e in spans for w in range(a, e + 1) for o in globs[w]}
+    letters = "".join("x" if i in found else c for i, c in enumerate(written))
+    return found if heredoc_text_spans(letters) == heredoc_text_spans(written) else set()
 
 
 def _bounded_ssh_reading(read: "Callable[..., bool]") -> "Callable[..., bool]":

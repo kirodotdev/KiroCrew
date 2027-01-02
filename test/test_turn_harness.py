@@ -197,6 +197,35 @@ class TestVirtualTime:
         assert clock.now >= 57.0
         assert clock.elapsed() == clock.now - 50.0
 
+    def test_a_wait_ends_at_its_exact_time_where_the_real_clock_is_coarse(self) -> None:
+        """A timer due 5 ms before a wait's end does not end the wait with it, even
+        on a base loop that takes Windows' clock resolution, as asyncio does there."""
+
+        class _WindowsTick(asyncio.SelectorEventLoop):
+            def __init__(self, selector: Any = None) -> None:
+                super().__init__(selector)
+                self._clock_resolution = 0.015625
+
+        class _OnWindowsTick(_VirtualTimeLoop, _WindowsTick):
+            pass
+
+        clock = VirtualClock(start=0.0)
+        woke: list[float] = []
+
+        async def _main() -> None:
+            loop = asyncio.get_running_loop()
+            loop.call_later(600 - 0.005, lambda: None)
+            # The 600 s wait, armed as asyncio.sleep(600) arms one: a timer that
+            # wakes a future.
+            wake = loop.create_future()
+            loop.call_later(600, wake.set_result, None)
+            await wake
+            woke.append(loop.time())
+
+        with asyncio.Runner(loop_factory=lambda: _OnWindowsTick(clock)) as runner:
+            runner.run(_main())
+        assert woke == [600.0]
+
     def test_executor_work_finishes_before_virtual_time_moves(self) -> None:
         """A timer never fires past work still running on a thread: virtual time
         jumps only when the loop has nothing else it could be doing."""

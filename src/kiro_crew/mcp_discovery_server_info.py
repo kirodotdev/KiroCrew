@@ -13,6 +13,7 @@ every name here; that module's comment lists the owners.
 
 from __future__ import annotations
 
+import itertools
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -283,6 +284,19 @@ def _configured_value_spans(error: str, values: dict[str, bool]) -> list[tuple[i
     return [m.span() for m in re.finditer(pattern, error, flags=re.IGNORECASE)]
 
 
+def crew_grant_refused(key: str, held: bool | None) -> bool:
+    """Whether the grant Crew holds under *key* is the one its proxy found refused. Blocking.
+
+    The proxy's ``needs_auth`` record (``connect_card_raise.note_dead_grant``),
+    keyed by vault revision, so a fresh sign-in never reads as refused.
+    """
+    if held is not True:
+        return False
+    from kiro_crew.dashboard.connect_card_raise import grant_needs_auth
+
+    return grant_needs_auth(key)
+
+
 @dataclass
 class McpServerInfo:
     """Metadata for a single MCP server (local stdio or remote HTTP)."""
@@ -417,6 +431,9 @@ class McpServerInfo:
     # Crew holds this server's sign-in (``dashboard.feature_previews.crew_oauth`` on KAS), so
     # ``auth_grant_present`` is Crew's vault, and a KAS chat uses it via Crew.
     auth_crew_held: bool = False
+    # Crew holds this grant and its proxy found the provider refusing it
+    # (:func:`crew_grant_refused`): the row offers Sign in again.
+    auth_grant_refused: bool = False
     # Spec-declared temp keys the local probe refused, one dict per key:
     # ``key``, ``path`` (redacted like the WARNING) and ``cause`` (``sealed``,
     # ``unclassifiable`` or ``check-failed``). Same facts as the journal line,
@@ -425,6 +442,13 @@ class McpServerInfo:
     # The entry's ``type`` (``stdio``, ``http``, ``sse``), empty when it declares
     # none. Read by ``is_remote`` only; never serialized.
     declared_type: str = ""
+    # Rises with every record built, so of two setups of one server the probe cache
+    # can tell which was read later. Never serialized.
+    read_seq: int = field(default_factory=itertools.count(1).__next__, compare=False, repr=False)
+    # Whether the url entry runs a ``headersHelper`` (the KAS bridge's own sign-in).
+    # The command itself is never kept here; ``to_dict`` sends only this flag, so
+    # routing, status and probe rows agree that the entry signs in by itself.
+    runs_headers_helper: bool = False
 
     @property
     def is_remote(self) -> bool:
@@ -485,6 +509,8 @@ class McpServerInfo:
                 d["clientId"] = self.client_id
             if self.oauth_withheld:
                 d["oauthWithheld"] = True
+            if self.runs_headers_helper:
+                d["runsHeadersHelper"] = True
             # Gated on ``auth_challenge`` being set, so an absent key means "this
             # probe learned nothing about authorization" and a present
             # ``authGrantPresent`` is always a real observation. A client that
@@ -499,6 +525,13 @@ class McpServerInfo:
                     d["authGrantPresent"] = self.auth_grant_present
                 if self.auth_crew_held:
                     d["authCrewHeld"] = True
+                    if self.auth_grant_refused:
+                        d["authGrantRefused"] = True
+            elif self.auth_crew_held and self.auth_grant_refused:
+                # The provider refused the Crew-held grant on a tool call, and the
+                # anonymous probe met no challenge, whatever else it answered.
+                d["authCrewHeld"] = True
+                d["authGrantRefused"] = True
         # Omitted when empty, like ``authChallenge``: absent means no refusal.
         if self.temp_refusals:
             d["tempRefusals"] = [dict(r) for r in self.temp_refusals]

@@ -1,5 +1,6 @@
 # The crewmate chat draws the spawn_run launch card, and no other tool row
 
+Summary: The crewmate chat draws one tool row, the `spawn_run` launch card, because it is the only sign that delegated work is alive after the crewmate's turn ends; every other rule of the 2026-10-09 entry stands. Supersedes the 2026-10-09 crewmate-chat entry.
 Decided by: Zezhen Xu (maintainer, @CrysisDeu)
 Date: 2026-10-16
 Supersedes: 2026-10-09-crewmate-chat-draws-messages-only.md

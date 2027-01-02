@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 from unittest import mock
 
@@ -30,6 +31,7 @@ from plugin_import_helpers import (
 
 from kiro_crew.apps import plugin_import
 from kiro_crew.apps.plugin_import import PluginImportError, convert_plugin_package
+from kiro_crew.testing.links import make_dir_link
 
 
 def _probe_before_link_offenders(source: str) -> list[str]:
@@ -625,7 +627,7 @@ class TestALinkedPackageRootIsRefusedBeforeItIsProbed:
         real.mkdir()
         (real / plugin_import.MANIFEST_FILENAME).write_text("{}", encoding="utf-8")
         linked = tmp_path / "linked"
-        linked.symlink_to(real, target_is_directory=True)
+        make_dir_link(linked, real)
 
         with pytest.raises(plugin_import.PluginImportError) as caught:
             plugin_import.find_plugin_manifest(linked)
@@ -639,7 +641,7 @@ class TestALinkedPackageRootIsRefusedBeforeItIsProbed:
         real = tmp_path / "real"
         real.mkdir()
         linked = tmp_path / "linked"
-        linked.symlink_to(real, target_is_directory=True)
+        make_dir_link(linked, real)
         probed: list[str] = []
         real_is_dir = Path.is_dir
 
@@ -866,13 +868,14 @@ class TestALinkedANCESTORIsRefusedBeforeAnyProbe:
     """
 
     @pytest.mark.skipif(not hasattr(os, "symlink"), reason="no symlinks on this platform")
-    def test_a_package_under_a_linked_ancestor_is_refused(self, tmp_path):
+    def test_a_package_under_a_linked_ancestor_is_refused_on_windows(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(plugin_import, "IS_WINDOWS", True)
         elsewhere = tmp_path / "elsewhere"
         (elsewhere / "pkg").mkdir(parents=True)
         (elsewhere / "pkg" / "plugin.json").write_text("{}", encoding="utf-8")
         # The link stands at an ANCESTOR of the root, not at the root.
         link = tmp_path / "via"
-        link.symlink_to(elsewhere, target_is_directory=True)
+        make_dir_link(link, elsewhere)
         root = link / "pkg"
 
         with pytest.raises(plugin_import.PluginImportError) as exc:
@@ -884,13 +887,28 @@ class TestALinkedANCESTORIsRefusedBeforeAnyProbe:
         assert "via" not in str(exc.value) or str(root) in str(exc.value)
 
     @pytest.mark.skipif(not hasattr(os, "symlink"), reason="no symlinks on this platform")
+    def test_a_package_under_a_linked_ancestor_is_found_off_windows(self, tmp_path):
+        if sys.platform == "win32":
+            pytest.skip("Windows refuses a linked ancestor")
+        elsewhere = tmp_path / "elsewhere"
+        (elsewhere / "pkg" / ".claude-plugin").mkdir(parents=True)
+        (elsewhere / "pkg" / ".claude-plugin" / "plugin.json").write_text(
+            '{"name": "x"}', encoding="utf-8"
+        )
+        make_dir_link(tmp_path / "via", elsewhere)
+
+        _path, fmt = plugin_import.find_plugin_manifest(tmp_path / "via" / "pkg")
+
+        assert fmt == plugin_import.FORMAT_VENDOR_DIRECTORY
+
+    @pytest.mark.skipif(not hasattr(os, "symlink"), reason="no symlinks on this platform")
     def test_the_leaf_itself_is_still_refused(self, tmp_path):
         # The ancestor check must ADD to the leaf check, not replace it.
         real = tmp_path / "real"
         real.mkdir()
         (real / "plugin.json").write_text("{}", encoding="utf-8")
         root = tmp_path / "leaf"
-        root.symlink_to(real, target_is_directory=True)
+        make_dir_link(root, real)
 
         with pytest.raises(plugin_import.PluginImportError) as exc:
             plugin_import.find_plugin_manifest(root)

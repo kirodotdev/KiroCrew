@@ -6,27 +6,37 @@ F2: attach/detach backend helpers must NEVER spawn AWS commands without the
     sandbox chokepoint — the ImportError fallback must fail closed.
 """
 
+import threading
 from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from kiro_crew.dashboard import server
 
 REPO = Path(__file__).resolve().parents[1]
-SERVER_PY = REPO / "src" / "kiro_crew" / "dashboard" / "server.py"
 SCRIPTS = REPO / "src" / "kiro_crew" / "deploy" / "skills" / "artifact-deploy" / "scripts"
 
 
 class TestF1MigrationOffLoop:
-    def test_cleanup_runs_via_to_thread(self):
-        # Read here, not at module scope: server.py holds one astral-plane
-        # character, so CPython stores the whole text as UCS-4 and the string
-        # costs 4x the file size. At module scope every xdist worker would pay
-        # that during collection and hold it for the session.
-        server = SERVER_PY.read_text(encoding="utf-8")
-        # the migration loop must be dispatched with asyncio.to_thread, and
-        # the direct on-loop call shape must be gone.
-        block = server.split("_MIGRATED_BUILTINS", 1)[1][:1600]
-        assert "asyncio.to_thread(_run_migrated_cleanup)" in block
-        # no bare cleanup call at statement level inside start_dashboard's
-        # loop body (it now lives inside the worker function only)
-        assert "def _run_migrated_cleanup" in block
+    @pytest.mark.asyncio
+    async def test_cleanup_runs_off_the_loop_and_outlives_one_failure(self, monkeypatch):
+        from kiro_crew.apps import builtins
+
+        monkeypatch.setattr(builtins, "_MIGRATED_BUILTINS", ["broken", "deploy_web"])
+        ran: list[tuple[str, int]] = []
+
+        def cleanup(name: str) -> SimpleNamespace:
+            ran.append((name, threading.get_ident()))
+            if name == "broken":
+                raise OSError("wedged")
+            return SimpleNamespace(ok=True, message="", error="")
+
+        monkeypatch.setattr(server, "cleanup_migrated_builtin", cleanup)
+        await server._retire_migrated_builtins()
+
+        assert [name for name, _ in ran] == ["broken", "deploy_web"]
+        assert threading.get_ident() not in {thread for _, thread in ran}
 
 
 class TestF2FailClosedSandbox:

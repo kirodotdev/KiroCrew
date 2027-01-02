@@ -80,6 +80,44 @@ test("the configured chords stay reserved from apps while unbound, and follow a 
   assert.strictEqual(shellShortcutReservations.isReserved(TOGGLE), false);
 });
 
+/** A window host serving *app* that binds TOGGLE whenever it may, as syncShortcuts does. */
+function hostServing(app, state) {
+  const { shellShortcutReservations } = require("../../shell-shortcut-reservations");
+  const host = { holds: false, clashes: 0 };
+  host.sync = () => {
+    if (shellShortcutReservations.isReserved(TOGGLE, app)) host.holds = false;
+    else if (state.registered[TOGGLE]) host.clashes += 1;
+    else host.holds = true;
+  };
+  host.stop = shellShortcutReservations.onChange(host.sync);
+  return host;
+}
+
+test("the chords have one owner at every step between this code and the window host", (t) => {
+  const { mod, state } = loadModule();
+  const mochi = hostServing("mochi", state);
+  const other = hostServing("other", state);
+  t.after(() => {
+    mochi.stop();
+    other.stop();
+    mod.unregisterMochiShortcuts();
+  });
+  const handlers = { onToggleWindow() {} };
+  const owners = () => [mochi.holds, !!state.registered[TOGGLE]];
+
+  mod.reserveMochiShortcuts(undefined);
+  mochi.sync();
+  assert.deepStrictEqual(owners(), [true, false], "nothing here binds them, so the host may");
+  // The record loses its windows: this code takes them back, and the host lets go first.
+  mod.registerMochiShortcuts(handlers);
+  assert.deepStrictEqual(owners(), [false, true]);
+  // The record declares windows again: the host binds them within the hand-over itself.
+  mod.releaseMochiShortcuts(undefined);
+  assert.deepStrictEqual(owners(), [true, false]);
+  assert.strictEqual(mochi.clashes, 0, "the host never found a chord still bound here");
+  assert.strictEqual(other.holds, false, "another app is refused in every state");
+});
+
 test("registers exactly the ported toggleWindow + hideAll accelerators", () => {
   const { mod, state } = loadModule();
   mod.registerMochiShortcuts({ onToggleWindow() {}, onHideAll() {} });

@@ -173,21 +173,14 @@ def env_facts(env: Mapping[str, str]) -> EnvFacts:
     )
 
 
-#: The upstream driver's Windows limit: it delivers input in the background, which
-#: some surfaces refuse. It says nothing about the native driver, so setup drops it
-#: there.
-LIMIT_WINDOWS_BACKGROUND_SURFACES = (
-    "background clicks on some surfaces (browsers, GTK, WPF text) are refused; "
-    "the model must address the control by element instead"
-)
-
-
 def detect_windows(session_id: "int | None" = None) -> SessionInfo:
     """The session for a Windows process: *session_id*, or this process's when omitted.
 
     Session 0 is ``KIND_SESSION0`` and an id that cannot be read is ``KIND_NONE``,
     both unsupported with the reason as their one limitation, so setup reports no
-    desktop session and the upstream backend refuses every call.
+    desktop session. An interactive session claims no background input: the built-in
+    Windows driver sends a key press to the keyboard focus, which it takes first for
+    an addressed element (``WindowsBackend._focus``), and its results say so.
     """
     sid = windows_desktop.session_id() if session_id is None else session_id
     reason = windows_desktop.refusal_reason(sid)
@@ -197,9 +190,8 @@ def detect_windows(session_id: "int | None" = None) -> SessionInfo:
             detail=f"interactive Windows session {sid}",
             supported=True,
             capabilities=capability_flags(
-                tree=True, shot=True, background=True, foreground=True, window=True
+                tree=True, shot=True, background=False, foreground=True, window=True
             ),
-            limitations=(LIMIT_WINDOWS_BACKGROUND_SURFACES,),
         )
     if sid == 0:
         kind, detail = KIND_SESSION0, "Windows Session 0 (a service or a remote shell)"
@@ -270,9 +262,8 @@ def macos_check_identity() -> tuple[tuple[str, str], ...]:
 def detect(platform: str, *, linux: Callable[[], SessionInfo]) -> SessionInfo:
     """The session of THIS process on *platform* (a ``PLATFORM_*`` id).
 
-    macOS and Windows read the same for every driver. What a Linux session
-    supports is the driver's own claim, so *linux* is the reader of the driver
-    in use.
+    What a Linux session supports is the Linux driver's own claim, read by
+    *linux*, which keeps this module free of that driver's imports.
     """
     if platform == PLATFORM_WINDOWS:
         return detect_windows()
@@ -300,7 +291,6 @@ __all__ = [
     "KIND_WAYLAND",
     "KIND_WINDOWS_INTERACTIVE",
     "KIND_X11",
-    "LIMIT_WINDOWS_BACKGROUND_SURFACES",
     "NO_CAPS",
     "DiscoveredEnv",
     "EnvFacts",

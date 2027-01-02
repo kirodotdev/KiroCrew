@@ -12,6 +12,8 @@ vi.mock('../../api/client', async () => ({
     connectionsOAuthClients: vi.fn(),
     connectionsOAuthClientSave: vi.fn(),
     connectionsOAuthClientDelete: vi.fn(),
+    viewerOwnerOk: async () => true,
+    viewerOwnerOnlyActions: async () => ['saved_credentials.write'],
   },
 }))
 
@@ -168,7 +170,7 @@ describe('OAuthAppPanel — one part per pre-registered provider', () => {
   it('explains a provider the gateway does not list, and a failed list read', async () => {
     listMock.mockResolvedValue(listResponse([]))
     renderWithProviders(<OAuthAppPanel slugs={['github']} settingSlug="github" />)
-    expect(await screen.findByText(/nothing to configure here/)).toBeInTheDocument()
+    expect(await screen.findByText(/nothing to set up here/)).toBeInTheDocument()
 
     listMock.mockRejectedValue(new Error('gateway down'))
     renderWithProviders(<OAuthAppPanel slugs={['asana']} settingSlug="asana" />)
@@ -849,6 +851,16 @@ describe('OAuthAppPanel — one Google app for every Google card', () => {
     fireEvent.click(within(google).getByRole('button', { name: 'Remove OAuth app' }))
     await waitFor(() => expect(deleteMock).toHaveBeenCalledTimes(2))
     expect(deleteMock.mock.calls.map(c => c[0])).toEqual(['google-drive', 'google-docs'])
+  })
+
+  it('lets a teammate copy the redirect URI and change nothing', async () => {
+    vi.spyOn(api, 'viewerOwnerOk').mockResolvedValue(false)
+    await mount([github()])
+    expect(await screen.findByTestId('owner-only-notice')).toBeInTheDocument()
+    const card = cardFor('github')
+    expect(within(card).getByLabelText('Client ID')).toBeDisabled()
+    fireEvent.click(within(card).getByRole('button', { name: 'Copy redirect URI' }))
+    await waitFor(() => expect(copyMock).toHaveBeenCalledWith(GITHUB_REDIRECT))
   })
 
   it('edits the first Google product the environment does not own', async () => {

@@ -14,23 +14,29 @@ import { useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, LoaderCircle } from 'lucide-react'
 import { Btn } from '../components/ui'
 import ErrorNotice from '../components/ErrorNotice'
+import { OwnerOnlyNotice } from '../components/OwnerOnly'
+import { fmtNextRunIn } from '../components/NextRunIn'
 import { i18nT } from '../i18n/t'
-import { fmtRelative, fmtUnit, toDate, type FormatUnit } from '../i18n/format'
+import { fmtUnit, toDate, type FormatUnit } from '../i18n/format'
 import { cardsApi, CARD_FINISHED_STATUSES, HOOKS_QUERY_KEY, WORKFLOW_DEFINITIONS_QUERY_KEY, type Card, type CardChange } from '../api/cards'
 import { CardChanges, reachNames } from './CardChanges'
-import { cardChanges, cardTitle, FALLBACK_ICON, scopeRepeatsTitle, specFor } from './cardRegistry'
+import { cardChanges, cardTitle, FALLBACK_ICON, scopeRepeatsTitle, selfChangeName, specFor } from './cardRegistry'
+import { knownUndoUnavailableText } from './undoUnavailable'
 import { oneShotRunAt } from './oneShot'
 import { CardRow, UserInputs } from './kindBodies'
 import CardResultLine from './CardResultLine'
 import { runCardPlan, userFields } from './runPlan'
-import { isTerminalProblem, problemFrom, problemText, wantsRefresh, type CardProblem } from './refusals'
+import { isTerminalProblem, problemFrom, problemText, recordedProblem, wantsRefresh, type CardProblem } from './refusals'
 import ConnectionNoSignInNotice, { noSignInOutcome, useCrewSignInRead } from './ConnectionNoSignInNotice'
 import { ConnectionDraftHoldContext, useConnectionAppNeed } from './ConnectionAppSetup'
 import { useCardCorners } from './cardCorners'
 import { useCardAuthor } from './cardAuthor'
 import { ImportNameField, isImportNameEditable } from './ImportNameField'
+import { declinesOwnLines } from './RestartCardRows'
+import { useRestartCensus } from './RestartCardBody'
 import { MEMBER_GOALS_QUERY_PREFIX, MEMBERS_ROSTER_QUERY_KEY } from '../api/membersQuery'
 import { useMeasuredHeight } from '../hooks/useMeasuredHeight'
+import { useOwnerOnlyAction } from '../hooks/sharedCrew/useOwnerOnlyAction'
 import { useAppDispatch } from '../store'
 import { stageToMainComposer } from '../store/chatSlice'
 
@@ -41,6 +47,11 @@ const GOALS_CARD_KINDS = new Set(['crewmate.goal', 'crewmate.key_results', 'crew
 
 /** How often a waiting card re-reads the clock for its countdown and expiry. */
 export const CLOCK_TICK_MS = 15_000
+
+/** How long an apply this view is not running must sit between two steps before
+ *  it reads as stopped (its line, and its Continue): another view's apply passes
+ *  through that state between a step's result and its next step's admission. */
+export const STOPPED_LINE_GRACE_MS = 1_500
 
 export function isCardExpired(card: Card, now = Date.now()): boolean {
   if (card.status === 'expired') return true
@@ -71,7 +82,8 @@ function safeHttpUrl(value: string): string {
 }
 
 
-/** The widen warning; an import card names the servers it would run unasked. */
+/** The widen warning of a kind with no words of its own (`widenNote`, `widenAck`); an
+ *  import card names the servers it would run unasked. */
 function widenText(card: Card): string {
   const row = card.kind === 'crewmate.import' ? card.changes.find(c => c.field === 'template_auto_approve') : undefined
   const servers = row ? reachNames(row.after) : ''
@@ -79,15 +91,19 @@ function widenText(card: Card): string {
   return i18nT('components.changeCards.risk_widen')
 }
 
-interface ChangeCardProps {
+export interface ChangeCardProps {
   card: Card
   store: (c: Card | null) => void
   refresh: () => void
   remove: (id: string) => void
+  /** The chat the card is drawn in: a restart card several chats asked for is
+   *  declined there only (`declinesOwnLines`). */
+  slot?: string
 }
 
-export default function ChangeCard({ card, store, refresh, remove }: ChangeCardProps) {
+export default function ChangeCard({ card, store, refresh, remove, slot }: ChangeCardProps) {
   const spec = specFor(card.kind)
+  const declineIn = declinesOwnLines(card, slot) ? slot : undefined
   const reduce = useReducedMotion()
   const corners = useCardCorners()
   const author = useCardAuthor()
@@ -146,14 +162,16 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
   // row decides the line, the link and whether Try again can lead anywhere.
   const noSignInSlug = card.status === 'failed' && card.error?.code === 'mint_no_sign_in_request' && typeof card.params.slug === 'string' ? card.params.slug : null
   const noSignInRead = useCrewSignInRead(noSignInSlug)
-  const retryUseless = noSignInSlug !== null && !noSignInOutcome(noSignInRead).retry
+  // A sign-in not saved is the owner's setting: no press saves it, so Try again is not offered.
+  const retryUseless = (card.status === 'failed' && card.error?.code === 'mint_sign_in_not_saved')
+    || (noSignInSlug !== null && !noSignInOutcome(noSignInRead).retry)
   // A Connect whose provider has no OAuth app yet: the card shows the app's form,
   // and the press waits for the app, since the sign-in is refused without one.
   const appNeed = useConnectionAppNeed(card)
   // A form on the card that holds unsaved input also holds the press: the
   // finished card shows no body, so the input would be dropped.
   const [appDrafted, setAppDrafted] = useState(false)
-  // When the time passes, or the status row takes Try again away, under the
+  // When the time passes, or Try again stops leading anywhere, under the
   // person's focus on the button, focus moves to the control that is still
   // there instead of falling to the page.
   const footerRef = useRef<HTMLDivElement>(null)
@@ -182,15 +200,37 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
   // from the step the gateway expects.
   const stranded = card.status === 'applying' && running === null && !stepRunning && !!card.resume
     && (card.resume.step > 0 || !!card.progress?.waiting)
-  const busy = running !== null || (card.status === 'applying' && !stranded) || previewing
+  // Only a stranded apply that stays so reads as stopped, its line and its Continue
+  // together; until then it reads as applying. A card waiting on a poll reads steady.
+  const [stoppedAt, setStoppedAt] = useState<number | null>(null)
+  const strandedAt = stranded ? card.progress?.done ?? -1 : null
+  useEffect(() => {
+    if (strandedAt === null) return
+    const id = window.setTimeout(() => setStoppedAt(strandedAt), STOPPED_LINE_GRACE_MS)
+    return () => {
+      window.clearTimeout(id)
+      setStoppedAt(null)
+    }
+  }, [strandedAt])
+  const stopped = stranded && (!!card.progress?.waiting || stoppedAt === strandedAt)
+  const busy = running !== null || (card.status === 'applying' && !stopped) || previewing
   // The acknowledgement is required whenever the change grants something the
   // member runs without asking. The gateway carries that as the `widen` flag
   // SEPARATELY from `risk`, because a capabilities card that also launches code
   // reads `risk: 'code_exec'` while still expanding auto-approval. `risk ===
   // 'widen'` always implies the flag for every other kind.
   const widen = card.widen === true || card.risk === 'widen'
+  // The consent box in the kind's own words, which then stands for the warning,
+  // unless the kind also has a warning that says what the box does not.
+  const ackText = card.risk === 'widen' ? spec?.widenAck?.(card) ?? null : null
+  const widenNote = card.risk === 'widen' ? spec?.widenNote?.(card) : undefined
+  // Applying a widen card is the machine owner's (`OWNER_RULES` change_card.widen_press).
+  const widenHeld = useOwnerOnlyAction('change_card.widen_press') && widen
   const acknowledged = !widen || ackRevision === card.revision
-  const canApply = !!spec && !expired && !timePassed && !busy && acknowledged
+  // A restart card's Apply waits until it can say what the restart would cut.
+  const censusHeld = useRestartCensus(card).holdsApply
+  const canApply = !!spec && (spec.applies?.(card) ?? true) && !expired && !timePassed && !busy && acknowledged && !widenHeld
+    && !censusHeld
     && (card.status === 'pending' || card.status === 'failed' || stranded)
     && fields.every(f => (inputs[f] ?? '').trim().length > 0)
     && !(nameEditable && nameHeld)
@@ -257,7 +297,7 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
           setSigninUrl(typeof url === 'string' ? safeHttpUrl(url) || null : null)
         },
       })
-      if (!outcome.ok) report(problemFrom(outcome.error))
+      if (!outcome.ok) report(problemFrom(outcome.error, op))
       else if (outcome.card) store(outcome.card)
     } catch (error) {
       // A step's own refusal comes back as a PlanOutcome; anything else the plan
@@ -286,8 +326,8 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
     acted.current = true
     setProblem(null)
     setInputs({})
-    cardsApi.cancel(card).then(store).catch(e => report(problemFrom(e)))
-  }, [card, store, report])
+    cardsApi.cancel(card, declineIn).then(store).catch(e => report(problemFrom(e)))
+  }, [card, declineIn, store, report])
 
   const dismiss = useCallback(() => {
     cardsApi.dismiss(card).then(() => remove(card.id)).catch(e => report(problemFrom(e)))
@@ -296,9 +336,12 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
   // After a terminal refusal the card's one control: a refused press leaves the
   // card failed, a refused re-preview leaves it pending, which is declined first.
   const dismissCard = useCallback(() => {
-    const done = card.status === 'pending' ? cardsApi.cancel(card).then(c => cardsApi.dismiss(c ?? card)) : cardsApi.dismiss(card)
+    // Declined in one asking chat, a joined restart card goes on in the others.
+    const done = card.status === 'pending' && declineIn ? cardsApi.cancel(card, declineIn).then(store)
+      : card.status === 'pending' ? cardsApi.cancel(card).then(c => cardsApi.dismiss(c ?? card))
+      : cardsApi.dismiss(card)
     done.then(() => remove(card.id)).catch(e => report(problemFrom(e)))
-  }, [card, remove, report])
+  }, [card, declineIn, store, remove, report])
 
   const dispatch = useAppDispatch()
   const stageAsk = useCallback((text: string) => {
@@ -314,13 +357,18 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
   }, [card, preview, reload, report])
 
   const failure: CardProblem | null = problem
-    ?? (card.error && (card.status === 'failed' || card.status === 'partial' || card.status === 'applied') ? { code: card.error.code, message: card.error.message } : null)
+    ?? (card.status === 'failed' || card.status === 'partial' || card.status === 'applied' ? recordedProblem(card.error) : null)
   const failureKey = failure ? JSON.stringify([failure.code, failure.message]) : null
   // The kind's lead row (what the change does) reads above the warning; the rest below it.
   const rows = cardChanges(card)
   const leadFields = spec?.leadFields ?? []
   const lead = leadFields.flatMap(f => rows.filter(c => c.field === f))
-  const rest = rows.filter(c => !c.field || !leadFields.includes(c.field))
+  // A trust row naming only the app says what the widen warning, or the consent box
+  // standing for it, says above it (see `widenNote`, `widenAck`), so that carries it
+  // alone; one naming a repository stays.
+  const trusted = card.risk === 'widen' ? selfChangeName(card) : ''
+  const saidByWarning = (c: CardChange) => !!trusted && c.field === 'app_trust' && c.after === trusted
+  const rest = rows.filter(c => (!c.field || !leadFields.includes(c.field)) && !saidByWarning(c))
   const shownProblem: CardProblem | null = failure && failureKey !== closedProblem ? failure : null
   // A terminal refusal (the bot or folder is gone) leaves no press to make, even
   // once its line is closed; the line asks for a new card.
@@ -331,6 +379,8 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
   const progress = card.progress
   const statusText = progress?.waiting ? i18nT('components.changeCards.status_waiting_signin')
     : running === 'undo' || progress?.op === 'undo' ? i18nT('components.changeCards.status_undoing')
+    // A stranded apply is not running: its line says where it stopped, beside Continue.
+    : stopped && progress ? i18nT('components.changeCards.status_stopped_step', { step: Math.min(progress.done + 1, progress.total), total: progress.total })
     : running === 'apply' || card.status === 'applying'
       ? (progress && progress.total > 1
         ? i18nT('components.changeCards.status_applying_step', { done: Math.min(progress.done + 1, progress.total), total: progress.total })
@@ -369,7 +419,7 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
           headingId={headingId}
           undoing={running === 'undo' || stepRunning}
           statusText={running === 'undo' || stepRunning ? statusText : ''}
-          problem={problem ?? (card.error && errorKey !== dismissedError ? { code: card.error.code, message: card.error.message } : null)}
+          problem={problem ?? (errorKey !== dismissedError ? recordedProblem(card.error) : null)}
           onUndo={() => void run('undo')}
           onRecover={recover}
           onClearError={() => {
@@ -394,7 +444,7 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
               </div>
               {runAt !== null && !timePassed && !expired && card.status === 'pending' ? (
                 <span className="min-w-0 break-words @min-[480px]:ml-auto @min-[480px]:text-right" data-testid="change-card-due">
-                  {i18nT('components.changeCards.due', { when: fmtRelative(runAt, { now, style: 'long' }) })}
+                  {i18nT('components.changeCards.due', { when: fmtNextRunIn(runAt / 1000, now, 'long') })}
                 </span>
               ) : expiresAt && !expired && !timePassed && card.status === 'pending' && (
                 <span className="min-w-0 break-words @min-[480px]:ml-auto @min-[480px]:text-right" data-testid="change-card-expires">
@@ -414,26 +464,29 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
 
             {(card.risk === 'widen' || card.risk === 'code_exec') && (
               <div className="mt-3 rounded-md border border-warn/30 bg-warn-subtle px-3 py-2 text-[13px] leading-5 text-text" data-testid="change-card-risk">
-                <div className="flex items-start gap-2">
-                  <AlertTriangle size={14} className="mt-[3px] shrink-0 text-warn" aria-hidden="true" />
-                  <span>{card.risk === 'widen' ? widenText(card) : (spec?.riskNote?.() ?? i18nT('components.changeCards.risk_code_exec'))}</span>
-                </div>
+                {/* A consent box in the kind's own words says the warning itself. */}
+                {(!ackText || widenNote) && (
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle size={14} className="mt-[3px] shrink-0 text-warn" aria-hidden="true" />
+                    <span className="min-w-0 [overflow-wrap:anywhere]">{card.risk === 'widen' ? widenNote ?? widenText(card) : (spec?.riskNote?.(card) ?? i18nT('components.changeCards.risk_code_exec'))}</span>
+                  </div>
+                )}
                 {/* What the press does, read beside the warning, before any code. */}
                 {spec?.pressNote && card.status === 'pending' && !expired && (
                   <p className="m-0 mt-1 pl-[22px]" data-testid="change-card-press-note">{spec.pressNote(card)}</p>
                 )}
                 {widen && (
-                  <label className="mt-1 flex min-h-11 items-center gap-2 cursor-pointer">
+                  <label className={`${ackText && !widenNote ? '' : 'mt-1 '}flex min-h-11 items-center gap-2 cursor-pointer`}>
                     <input
                       type="checkbox"
-                      aria-label={i18nT('components.changeCards.risk_widen_ack')}
+                      aria-label={ackText ?? i18nT('components.changeCards.risk_widen_ack')}
                       data-testid="change-card-widen-ack"
                       checked={ackRevision === card.revision}
                       disabled={expired || busy}
                       onChange={e => setAckRevision(e.target.checked ? card.revision : null)}
                       className="h-5 w-5 shrink-0 accent-[var(--accent)]"
                     />
-                    {i18nT('components.changeCards.risk_widen_ack')}
+                    <span className="min-w-0 [overflow-wrap:anywhere]">{ackText ?? i18nT('components.changeCards.risk_widen_ack')}</span>
                   </label>
                 )}
               </div>
@@ -454,7 +507,9 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
                   onHeldChange={setNameHeld}
                 />
               )}
-              <CardChanges changes={rest.filter(c => !nameEditable || c.field !== 'name')} />
+              {spec?.Rows
+                ? <spec.Rows card={card} changes={rest} slot={slot} />
+                : <CardChanges changes={rest.filter(c => !nameEditable || c.field !== 'name')} />}
               {/* Affects only when it says more than the title already does. */}
               {card.scope && !scopeRepeatsTitle(title, card.scope) && (
                 <CardRow label={i18nT('components.changeCards.scope_label')}>
@@ -530,6 +585,19 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
               </Btn>
             )}
 
+            {widenHeld && !expired && (card.status === 'pending' || card.status === 'failed') && (
+              <div className="mt-3" data-testid="change-card-owner-only">
+                <OwnerOnlyNotice message={i18nT('components.changeCards.refusal_owner_only')} />
+              </div>
+            )}
+            {/* Read before the press: what this card's change cannot take back, styled as
+                the warning it is, so a quiet line does not read like a reversible press. */}
+            {card.status === 'pending' && !expired && knownUndoUnavailableText(card.undo_unavailable_reason) && (
+              <p className="mt-3 mb-0 flex items-start gap-2 rounded-md border border-warn/30 bg-warn-subtle px-3 py-2 text-[13px] leading-5 text-text" data-testid="change-card-no-undo">
+                <AlertTriangle size={14} className="mt-[3px] shrink-0 text-warn" aria-hidden="true" />
+                <span>{knownUndoUnavailableText(card.undo_unavailable_reason)}</span>
+              </p>
+            )}
             {expired && <p className="mt-3 mb-0 text-[12px] text-muted" data-testid="change-card-expired">{i18nT('components.changeCards.expired', { name: author })}</p>}
 
             <p role="status" aria-live="polite" className="m-0 mt-2 text-[12px] text-muted empty:hidden" data-testid="change-card-status" data-time-passed={timePassed && !expired ? 'true' : undefined}>
@@ -551,7 +619,7 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
                 disabled={busy}
                 data-testid="change-card-cancel"
               >
-                {spec?.decline?.() ?? i18nT('components.changeCards.cancel')}
+                {spec?.decline?.(card, slot) ?? i18nT('components.changeCards.cancel')}
               </Btn>
             )}
             {(card.status === 'failed' || expired) && (
@@ -570,7 +638,7 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
               // A label naming a long server wraps inside the card, like the value chips.
               primary className="min-h-11 max-w-full px-4 [overflow-wrap:anywhere]" onClick={() => void run('apply')} disabled={!canApply} data-testid="change-card-apply">
               {(running === 'apply' || stepRunning) && <LoaderCircle size={14} className="animate-spin" aria-hidden="true" />}
-              {stranded ? i18nT('components.changeCards.continue_apply')
+              {stopped ? i18nT('components.changeCards.continue_apply')
                 : card.status === 'failed' ? i18nT('components.changeCards.retry')
                 : spec?.primary(card) ?? i18nT('components.changeCards.apply_fallback')}
             </Btn>}

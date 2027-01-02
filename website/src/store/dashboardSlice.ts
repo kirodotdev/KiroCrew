@@ -2,6 +2,7 @@ import { savePrefExplicitly } from '../lib/uiPrefs'
 import { newerTs } from '../lib/slotReadRelay'
 import { jsonEqual } from '../utils/structuralEqual'
 import { slotSurfaceKey } from './slotIdentity'
+import { slotDraftByKey } from './slotIndex'
 import { createSlice, createAsyncThunk, createSelector, current as currentPlain, isDraft, type PayloadAction } from '@reduxjs/toolkit'
 import { api } from '../api/client'
 import { streamFlush } from './streamFlush'
@@ -14,6 +15,8 @@ import { isChatPageSurface } from '../utils/channelOrigin'
 import { slotListHoldTest } from '../utils/slotListHold'
 import { crewModeEnabled } from '../lib/crewMode'
 import { closeWatchReducer, isCloseWatchAction } from './dashboard/closeWatch'
+import { ORDER_GATES, noteFramedRows, ordersBehind, shownRow, type OrderGate } from './dashboard/listRows'
+import { holdsBackList, holdsShortList, isShortListAction, shortListReducer } from './dashboard/shortList'
 import { MANUAL_UNREAD, _relayUnreadToParent, clearSharedUnreadIfCovered, crewMemberKeys, drainUnreadKeys, dropQueuedSharedUnreadCoveredBy, dropUnreadFrom, persistUnreadFrom, restoreUnreadFrom, hasUnreadRelayHold, heldOrphanTest, persistManualSentinels, persistSharedUnread, queueSharedUnread, readCovers, relayUnreadCount, relayUnreadIfHolding, relayedUnreadKeys, restoreUnreadBadges, restoreUnreadSince, retireSharedUnreadIfUnchanged, sharedUnreadWatermark } from './dashboard/unread'
 import type { DashboardState } from './dashboard/state'
 
@@ -69,6 +72,9 @@ const initialState: DashboardState = {
   ...(() => { const since = restoreUnreadSince(); return { unreadSlots: restoreUnreadBadges(since), unreadSince: since, unreadFrom: restoreUnreadFrom(since) } })(),
   unreadDrainHeld: true,
   slotsListPartial: false,
+  slotsRestoring: null,
+  slotsAwaitSocketList: false,
+  slotsListUnconfirmed: false,
   slotsHeldKeys: [],
   slotsHoldChannels: false,
   slotsLoaded: false,
@@ -135,11 +141,19 @@ export const changeApprovalMode = createAsyncThunk<
       // YOLO to Trust or Reads would see YOLO come back on the next status
       // frame. Send `normal` first: it is the documented way to turn YOLO off,
       // and the chosen mode is then applied to this slot alone.
-      const current = (getState() as { dashboard?: DashboardState }).dashboard?.approvalMode
+      const dashboard = (getState() as { dashboard?: DashboardState }).dashboard
+      // While YOLO is on for the whole gateway, a pick in one chat would turn it off
+      // for every chat (the picker is locked; Settings turns it off).
+      if (slot && mode !== 'yolo' && dashboard?.status?.yolo_scope === 'gateway') {
+        return rejectWithValue({ code: 'gateway_yolo_on', message: 'gateway_yolo_on' })
+      }
+      const current = dashboard?.approvalMode
       if (current === 'yolo' && slot && (mode === 'trust' || mode === 'trust_reads')) {
         await api.chatMode('normal', slot)
       }
-      await api.chatMode(mode, slot)
+      const answer = await api.chatMode(mode, slot) as { scope?: string } | undefined
+      // One chat's own YOLO is not the gateway's mode: the slot list carries it.
+      if (mode === 'yolo' && answer?.scope === 'chat') return ''
     } catch (e) {
       const body = e instanceof ApiError ? e.body : ''
       let code = ''
@@ -487,6 +501,21 @@ const retainUnlistedMembers = (state: DashboardState, rows: ChatSlot[]): ChatSlo
   return kept ?? rows
 }
 
+/** The rows a list from a gateway that still restores sessions should be applied as: its own, then
+ *  the rows on screen it does not list. A GET reply that lands before this socket's first list
+ *  carries no label, so it may be such a list and is applied the same way. A page that stays
+ *  open over a restart holds sessions the gateway has not restored yet, and dropping them would empty the
+ *  sidebar and close the open chat. A chat closed meanwhile leaves through its own
+ *  hold or `removed` patch, and the first list after the restore drops whatever is gone.
+ *  *unlabelled*: a GET reply over the rows of a short list, which no complete list has replaced. */
+const retainUnrestored = (state: DashboardState, rows: ChatSlot[], unlabelled = false): ChatSlot[] => {
+  if (!listRestoring(state) && !state.slotsAwaitSocketList && !unlabelled) return rows
+  const listed = new Set(rows.map(s => s.key))
+  const kept = (state.slots ?? []).filter(s =>
+    !listed.has(s.key) && !state.closingSlots?.[s.key] && !state.durablyRemoved?.[s.key])
+  return kept.length ? [...rows, ...kept] : rows
+}
+
 /** A `fetchSlots` request settled. Its reply was serialized after every add
  *  stamped at or below its mark, so for those keys it is the answer
  *  `retainUnlistedMembers` waited for: their entries end, and the reply's own
@@ -573,7 +602,7 @@ const slotPatchCurrent = (slot: Record<string, unknown>, field: string): unknown
   field === 'lineage_pending' ? (slot[field] ?? false) : slot[field]
 
 const patchSlotRow = (state: DashboardState, key: string, patch: RowPatch): void => {
-  const slot = (state.slots ?? []).find(s => s.key === key) // row-write: via patchSlotRow
+  const slot = slotDraftByKey(state.slots ?? [], key) // row-write: via patchSlotRow
   if (!slot) return
   if (patch(slot) === false) return
   stampSlotWrite(state, key)
@@ -583,7 +612,7 @@ const patchSlotRow = (state: DashboardState, key: string, patch: RowPatch): void
  *  An unsettled bump on a row that has `last_turn_ts` goes to the
  *  `slotLastTs` overlay instead of the row (see `store/slotLastTs`). */
 const applySlotActivity = (state: DashboardState, { key, ts, settled }: { key: string; ts: string; settled?: boolean }): void => {
-  const row = state.slots.find(s => s.key === key) // row-read: picks the overlay or a row write
+  const row = slotDraftByKey(state.slots, key) // row-read: picks the overlay or a row write
   if (row && !settled && row.last_turn_ts) {
     // Stamped like a row write, so an older fetchSlots reply cannot undo it.
     if (bumpLastTsOverlay(state, key, ts)) stampSlotWrite(state, key)
@@ -673,36 +702,6 @@ const membersOutranking = (state: DashboardState, requestId: string | undefined)
   return added
 }
 
-/** The gateway orders a slot row carries a place in: the place field, the
- *  revision field beside it, and the state field holding the highest revision
- *  whose places the rows hold. */
-const ORDER_GATES = [
-  { rank: 'pin_rank', rev: 'pin_rev', applied: 'pinOrderRev' },
-  { rank: 'manual_rank', rev: 'manual_rev', applied: 'manualOrderRev' },
-] as const
-type OrderGate = typeof ORDER_GATES[number]
-
-/** *rows* with one order's revision folded into its state field. The revision
- *  is not kept on the rows (every row would change on every reorder). Rows
- *  from a list older than the places already applied keep the places they
- *  have. A list with no revision (a scoped stream) passes as is. */
-const gateOrder = (state: DashboardState, rows: ChatSlot[], gate: OrderGate): ChatSlot[] => {
-  let rev = -1
-  for (const row of rows) {
-    const value = row[gate.rev]
-    if (typeof value === 'number' && value > rev) rev = value
-  }
-  if (rev < 0) return rows
-  const stale = rev < (state[gate.applied] ?? 0)
-  if (!stale) state[gate.applied] = rev
-  const current = stale ? new Map((state.slots ?? []).map(s => [s.key, s])) : null
-  return rows.map(row => {
-    const { [gate.rev]: _rev, ...rest } = row
-    const existing = current?.get(row.key)
-    return existing ? { ...rest, [gate.rank]: existing[gate.rank] ?? null } : rest
-  })
-}
-
 /** Paint one order onto the rows. A bare list is the person's own gesture,
  *  shown before the gateway answers; `{order, rev}` is the gateway's answer,
  *  applied only if no newer revision of that order has landed since. A row
@@ -728,16 +727,12 @@ const paintOrder = (
   })
 }
 
-/** *rows* gated by every order's revision (see `gateOrder`). */
-const gatePinOrder = (state: DashboardState, rows: ChatSlot[]): ChatSlot[] =>
-  ORDER_GATES.reduce((gated, gate) => gateOrder(state, gated, gate), rows)
-
 /** *rows* as plain objects: the base row for every row no reducer in this
  *  update touched, a plain copy for one it did (see `applySlots`). */
 const plainSlots = (rows: ChatSlot[]): ChatSlot[] => (isDraft(rows) ? currentPlain(rows) : rows)
 
-const applySlots = (state: DashboardState, rawRows: ChatSlot[]): void => {
-  const incomingRows = gatePinOrder(state, rawRows)
+const applySlots = (state: DashboardState, incomingRows: ChatSlot[]): void => {
+  const behind = ordersBehind(state, incomingRows)
   // `durablyRemoved` is the durable fast path for browser-history rewrites: a
   // full list naming the key proves it is live again and clears that evidence.
   // This does not change slot-list visibility; the hold and frame budget below
@@ -818,7 +813,7 @@ const applySlots = (state: DashboardState, rawRows: ChatSlot[]): void => {
     // dispatch and treats a changed identity as "an authoritative frame
     // altered this row mid-flight" to disarm itself — see the catch in
     // switchSlot and switchSlotCallsiteClassification/rejection tests.
-    const reused = existing !== undefined && jsonEqual(existing, incoming) ? existing : incoming
+    const reused = shownRow(incoming, existing, behind)
     // Positional compare, so a pure reorder counts as changed even though every
     // row is individually reusable.
     if (reused !== prev[i]) changed = true
@@ -899,19 +894,39 @@ const dashboardSlice = createSlice({
       state.slotsLoaded = false
       state.unreadDrainHeld = true
       state.slotsListPartial = false
+      state.slotsRestoring = null
+      state.slotsAwaitSocketList = true
       state.slotsHeldKeys = []
       state.slotsHoldChannels = false
       relayUnreadIfHolding(state, hadUnreadRelayHold)
     },
-    sseDisconnected(state, action: PayloadAction<OfflineCause | null | undefined>) { state.connected = false; state.firstSocketPending = false; state.offlineCause = action.payload ?? null; state.unreadDrainHeld = true },
+    sseDisconnected(state, action: PayloadAction<OfflineCause | null | undefined>) {
+      if (state.slotsAwaitSocketList || state.firstSocketPending) state.slotsListUnconfirmed = true
+      state.connected = false
+      state.firstSocketPending = false
+      state.offlineCause = action.payload ?? null
+      state.unreadDrainHeld = true
+      // No list comes from a closed socket; the next one waits for its own again.
+      state.slotsAwaitSocketList = false
+    },
     /** The `slotsPartial` label on a `slots` frame (see `unreadDrainHeld`).
      *  Dispatched for every frame, before its list: an absent field is an
      *  older gateway and reads as complete. */
     sseSlotsPartial(state, action: PayloadAction<boolean>) {
       state.unreadDrainHeld = action.payload
+      state.slotsListUnconfirmed = false
+      if (state.slotsAwaitSocketList) state.slotsAwaitSocketList = false
       if (state.slotsListPartial === action.payload) return
       state.slotsListPartial = action.payload
       _relayUnreadToParent(JSON.stringify(relayedUnreadKeys(state)))
+    },
+    /** The restore count on a `slots` frame. Written only on a real change, since
+     *  this runs for every frame. */
+    sseSlotsRestoring(state, action: PayloadAction<[number, number] | null>) {
+      const next = action.payload
+      const held = state.slotsRestoring ?? null
+      if (next?.[0] === held?.[0] && next?.[1] === held?.[1]) return
+      state.slotsRestoring = next
     },
     sseSlotListHolds(
       state,
@@ -936,10 +951,9 @@ const dashboardSlice = createSlice({
       // A frame the socket drops as an exact repeat never reaches here, so the
       // mark keeps its hold until the next differing frame; that errs toward
       // keeping a dot.
-      if (!state.unreadDrainHeld) {
-        for (const mark of Object.values(state.slotFetchWriteMark ?? {})) {
-          mark.completeKeys = action.payload.map(s => s.key)
-        }
+      for (const mark of Object.values(state.slotFetchWriteMark ?? {})) {
+        mark.listedKeys = action.payload.map(s => s.key)
+        if (!state.unreadDrainHeld) mark.completeKeys = mark.listedKeys
       }
       // Read before `slotsLoaded` is set: an empty frame is ambiguous, and this
       // is what disambiguates it. Not yet loaded means a reconnect delivered it
@@ -951,8 +965,11 @@ const dashboardSlice = createSlice({
       // the sidebar until restoration finishes, and marking it loaded would
       // claim a snapshot arrived when none has.
       if (action.payload.length === 0 && !state.slotsLoaded) return
-      const rows = retainUnlistedMembers(state, action.payload)
+      if (holdsBackList(state, action.payload)) return
+      const rows = retainUnlistedMembers(state, retainUnrestored(state, action.payload))
+      const before = plainSlots(state.slots ?? [])
       applySlots(state, rows)
+      noteFramedRows(state, before, plainSlots(state.slots ?? []))
       state.slotsGeneration = (state.slotsGeneration ?? 0) + 1
       state.slotsLoaded = true
       reconcileSlots(state, new Set(rows.map(s => s.key)))
@@ -1551,6 +1568,8 @@ const dashboardSlice = createSlice({
           heldKeys: [...(state.slotsHeldKeys ?? [])],
           holdChannels: state.slotsHoldChannels,
           completeKeys: null,
+          listedKeys: [],
+          framedKeys: [],
         }
         // This request is newer than every add tracked so far, so it is the
         // read a kept session was waiting for.
@@ -1595,6 +1614,12 @@ const dashboardSlice = createSlice({
         // not be resurrected, since its row may since have been deleted by
         // another client (GPT F1).
         const addedWhileInFlight = membersOutranking(state, requestId)
+        // Rows a list frame changed, added or dropped while the request was in
+        // flight. The frame wins: what the server changed after it comes on the
+        // same socket, while a row an older reply set back would stay that way
+        // until the next list frame.
+        const framed = new Set(requestMark?.framedKeys)
+        const listed = new Set(requestMark?.listedKeys)
         // For a stale key the reply's row is pre-pop and is NOT trusted, but the
         // key may since have been recreated (a resume on another client): keep
         // whatever row is on screen for it rather than dropping the key, so a
@@ -1602,18 +1627,20 @@ const dashboardSlice = createSlice({
         // `addedWhileInFlight` is included because a membership add stamps only
         // `slotMemberAt`, so a pure add (no content stamp) leaves `outranked`
         // empty yet still needs the live-row map to re-add its omitted key.
-        const current = staleKeys.size || outranked.size || addedWhileInFlight.size
-          ? new Map((state.slots ?? []).map(s => [s.key, s]))
+        const current = staleKeys.size || outranked.size || framed.size || addedWhileInFlight.size
+          ? new Map(plainSlots(state.slots ?? []).map(s => [s.key, s]))
           : undefined
         const rows: ChatSlot[] = current
           ? action.payload.flatMap((s: ChatSlot) => {
-            if (!staleKeys.has(s.key) && !outranked.has(s.key)) return [s]
+            const ours = staleKeys.has(s.key) || outranked.has(s.key)
+            if (!ours && !framed.has(s.key)) return [s]
             const live = current.get(s.key)
-            if (live) return [live]
-            // No live row: a stale close's key stays dropped. An outranked key
-            // always has one (the write had to find it), so this only ever
-            // resolves the stale-close case.
-            return staleKeys.has(s.key) ? [] : [s]
+            // Only a reply says who is drafting, so no frame is newer on that.
+            if (live) return [ours ? live : { ...live, owner_drafting: s.owner_drafting }]
+            // No live row: a stale close's key stays dropped, and so does one the
+            // last frame dropped. One that frame lists left by a close here, which
+            // its own hold decides.
+            return staleKeys.has(s.key) || (framed.has(s.key) && !listed.has(s.key)) ? [] : [s]
           })
           : action.payload
         // A key MEMBERSHIP-added while this request was in flight, which the
@@ -1645,16 +1672,22 @@ const dashboardSlice = createSlice({
         // unread drain still runs — that is this path's documented job, and a
         // badge self-heals — but eviction is withheld once the stream is live.
         const fresh = !state.slotsLoaded
+        // A frame that arrived while this request was in flight outranks the reply,
+        // so its rows still on screen stay when the reply omits them.
+        // Kept out of `replyKeys`: the reply did not list them.
+        const completeKeys = requestMark?.completeKeys ?? null
+        const replyKeys = new Set(rows.map(s => s.key))
+        const kept = (state.slots ?? []).filter(s => listed.has(s.key) && !replyKeys.has(s.key))
+        const applied = retainUnrestored(state, [...rows, ...kept], holdsShortList(state))
         // `awaitCloseOutcome` pairs every fetch already in flight at the 404, so
         // an unfiltered reply was requested afterwards and serialized after the
         // pop. Membership there is a live restored or recreated key, not a
         // straggler, and releases the awaiting hold without spending its budget.
-        const replyKeys = new Set(rows.map((s: ChatSlot) => s.key))
         for (const key of Object.keys(state.closingSlots ?? {})) {
           const hold = state.closingSlots[key]
           if (hold.awaitingOutcome && replyKeys.has(key)) delete state.closingSlots[key]
         }
-        applySlots(state, rows)
+        applySlots(state, applied)
         state.slotsGeneration = (state.slotsGeneration ?? 0) + 1
         state.slotsLoaded = true
         // A complete frame that arrived while this request was in flight is the
@@ -1663,7 +1696,6 @@ const dashboardSlice = createSlice({
         // stale the reply, and a key both omit is genuinely gone. That is what
         // releases the hold this request was dispatched under. A key deleted
         // after the frame lingers until the next frame, which drains it.
-        const completeKeys = requestMark?.completeKeys ?? null
         reconcileSlots(
           state,
           completeKeys ? new Set([...replyKeys, ...completeKeys]) : replyKeys,
@@ -1693,7 +1725,7 @@ const dashboardSlice = createSlice({
         state.unreadSlots = state.unreadSlots.filter(k => k !== slot)
         _relayUnreadToParent(JSON.stringify(relayedUnreadKeys(state)))
       })
-      .addCase(changeApprovalMode.fulfilled, (state, action) => { state.approvalMode = action.payload })
+      .addCase(changeApprovalMode.fulfilled, (state, action) => { if (action.payload) state.approvalMode = action.payload })
       // The created slot joins the list on the SAME action that activates it
       // (chatSlice's createSlot.fulfilled), so the sidebar row and the empty
       // transcript land in one commit. A separate optimistic dispatch ahead of
@@ -1773,10 +1805,11 @@ const dashboardSlice = createSlice({
         },
       )
       .addMatcher(isCloseWatchAction, closeWatchReducer)
+      .addMatcher(isShortListAction, shortListReducer)
   },
 })
 
-export const { triggerRefreshExceptCatalog, sseStatus, sseYolo, setYoloDuration, sseConnected, sseDisconnected, sseSlots, sseSlotsPartial, sseSlotListHolds, setSidebarOrder, sseTodoUpdate, sseMcpReportUpdate, touchSlotActivity, setChannelTrusted, sseSlotTitle, sseSlotPatch, addSlotOptimistic, removeSlotOptimistic, releaseCloseHold, awaitCloseOutcome, expireCloseHold, confirmCloseHold, armInFlightCloseHold, extendInFlightCloseHold, armConfirmedCloseHold, updateSlot, updateSlotFolder, updateSlotPin, updateSlotMuteFlag, setSlotMuteFlagError, triggerRefresh, triggerLiveRefresh, triggerCronRefresh, markSlotUnread, markSlotUnreadFrom, markSlotRead, remoteSlotRead, setUpdateProgress,
+export const { triggerRefreshExceptCatalog, sseStatus, sseYolo, setYoloDuration, sseConnected, sseDisconnected, sseSlots, sseSlotsPartial, sseSlotsRestoring, sseSlotListHolds, setSidebarOrder, sseTodoUpdate, sseMcpReportUpdate, touchSlotActivity, setChannelTrusted, sseSlotTitle, sseSlotPatch, addSlotOptimistic, removeSlotOptimistic, releaseCloseHold, awaitCloseOutcome, expireCloseHold, confirmCloseHold, armInFlightCloseHold, extendInFlightCloseHold, armConfirmedCloseHold, updateSlot, updateSlotFolder, updateSlotPin, updateSlotMuteFlag, setSlotMuteFlagError, triggerRefresh, triggerLiveRefresh, triggerCronRefresh, markSlotUnread, markSlotUnreadFrom, markSlotRead, remoteSlotRead, setUpdateProgress,
   setDesktopUpdateAvailable, sseSlotColor, setSessionDefaultColor, setSessionColorsMode, setSessionColorsPalette, setSessionColorsIntensity, setSessionHeaderBand, setEnabledAppIds, patchSlotSourceLinks, patchSlotLink, dropSlotLinks, setPinRanks, setPendingPinOrder, setPinOrderError, setManualRanks, setPendingManualOrder, setManualOrderError } = dashboardSlice.actions
 
 export { slotSurfaceKey, slotIsRemoteBound } from './slotIdentity'
@@ -1868,6 +1901,59 @@ export const selectSlotListPending = (state: { dashboard: DashboardState }): boo
   const d = state.dashboard
   return !d.slotsLoaded && (d.slotsGeneration ?? 0) === 0 && !d.slotsFetchFailed
 }
+
+/**
+ * True while a restarted gateway is still restoring sessions (`slotsRestoring`).
+ * `slotsListPartial` alone lasts longer: a chat that could not be read keeps it on for
+ * up to ten minutes so its unread dot is not dropped, and nothing more is on its way then.
+ */
+const listRestoring = (d: DashboardState): boolean => d.slotsListPartial && d.slotsRestoring != null
+/**
+ * True until the socket sends its first list: the page's first socket is still on its way
+ * (a socket that fails ends that wait), or it is open and has sent none yet.
+ */
+export const selectAwaitsSocketList = (state: { dashboard: DashboardState }): boolean =>
+  (!state.dashboard.connected && !!state.dashboard.firstSocketPending) || !!state.dashboard.slotsAwaitSocketList
+/**
+ * True while a chat the list leaves out may still exist: ask this before deleting
+ * anything saved for a chat that is not listed.
+ */
+export const selectSlotListMayBeShort = (state: { dashboard: DashboardState }): boolean =>
+  selectSlotListWaiting(state) || !!state.dashboard.slotsListUnconfirmed
+/**
+ * True while the list on screen was read over HTTP and the socket has not sent its first
+ * list: an HTTP reply carries no label. A plain reconnect clears `slotsLoaded`, so the list
+ * it keeps stays as it is and the page does not flash "Loading" each time.
+ */
+const listUnlabelled = (state: { dashboard: DashboardState }): boolean =>
+  state.dashboard.slotsLoaded && selectAwaitsSocketList(state)
+/** True while the list on screen may be one from a gateway that still restores sessions. */
+export const selectSlotListRestoring = (state: { dashboard: DashboardState }): boolean =>
+  listRestoring(state.dashboard) || listUnlabelled(state)
+
+/**
+ * True while the session list on screen may still be missing chats: the first list
+ * has not landed, or the gateway says it is still restoring sessions. An empty list
+ * then reads as loading, never as "No sessions", also while the first socket opens. A
+ * short list that names every chat leaves nothing to wait for on screen.
+ */
+export const selectSlotListLoading = (state: { dashboard: DashboardState }): boolean =>
+  state.dashboard.shortList !== 'whole' && (state.dashboard.connected || (!!state.dashboard.firstSocketPending && !state.dashboard.slots?.length)) && (selectSlotListRestoring(state) || selectSlotListPending(state))
+
+/** True while the sidebar says "Loading" under its rows. On a healthy page load the HTTP
+ *  list can land just before the socket's first list, so rows that are there show alone. */
+export const selectSlotListLoadingLine = (state: { dashboard: DashboardState }): boolean =>
+  selectSlotListLoading(state) && (listRestoring(state.dashboard) || !state.dashboard.slots?.length)
+
+/** True while a chat the list leaves out may still be on its way: the gateway is still
+ *  restoring sessions, or this socket has not sent its first list yet. */
+export const selectSlotListWaiting = (state: { dashboard: DashboardState }): boolean =>
+  selectSlotListRestoring(state) || selectAwaitsSocketList(state)
+
+/** True once a list has landed and no chat it leaves out is on its way, so a chat the
+ *  list leaves out does not exist. */
+export const selectSlotListComplete = (state: { dashboard: DashboardState }): boolean =>
+  state.dashboard.slotsLoaded && !selectSlotListWaiting(state)
 
 export default dashboardSlice.reducer
 

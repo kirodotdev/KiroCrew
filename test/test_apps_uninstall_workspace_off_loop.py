@@ -15,6 +15,7 @@ from dashboard_owner_helpers import owner_claims
 import kiro_crew.apps.routes as routes_mod
 from kiro_crew import platform_compat
 from kiro_crew.apps import registry
+from kiro_crew.apps.bridges import RegistrationResult
 from kiro_crew.apps.manager import app_lifecycle_lock
 
 _FAKE_APP = {
@@ -69,7 +70,7 @@ async def test_registry_workspace_removal_runs_off_the_loop_thread(tmp_path: Pat
         patch("kiro_crew.apps.registry.app_source_dir", return_value=ws_dir),
         patch.object(routes_mod, "uninstall_app", return_value=result),
         patch.object(routes_mod, "stop_app_backend", return_value=None),
-        patch.object(routes_mod, "deregister_app", return_value=None),
+        patch.object(routes_mod, "deregister_app", return_value=RegistrationResult()),
         patch("kiro_crew.apps.teardown.on_app_disable", new_callable=AsyncMock),
         patch.object(routes_mod, "sel", return_value=MagicMock()),
         patch.object(routes_mod, "classify_and_clean_for_uninstall", return_value=_NO_DEPS),
@@ -112,7 +113,7 @@ async def _uninstall_demo_recorded_with(source: str) -> tuple[Any, MagicMock]:
         patch.object(routes_mod, "get_app", return_value={**_FAKE_APP, "source": source}),
         patch.object(routes_mod, "uninstall_app", return_value=result) as uninstall,
         patch.object(routes_mod, "stop_app_backend", return_value=None),
-        patch.object(routes_mod, "deregister_app", return_value=None),
+        patch.object(routes_mod, "deregister_app", return_value=RegistrationResult()),
         patch("kiro_crew.apps.teardown.on_app_disable", new_callable=AsyncMock),
         patch.object(routes_mod, "sel", return_value=MagicMock()),
         patch.object(routes_mod, "classify_and_clean_for_uninstall", return_value=_NO_DEPS),

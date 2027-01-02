@@ -1063,6 +1063,14 @@ class TestNonFiniteRateLimitNumbersCannotWedgeTheClient:
     def test_a_non_finite_value_reads_as_absent(self, raw: str) -> None:
         assert dc._coerce_float(raw) is None
 
+    def test_an_int_past_float_range_reads_as_absent(self) -> None:
+        # A JSON integer of 310+ digits: ``float()`` raises OverflowError on it.
+        try:
+            value = dc._coerce_float(10**400)
+        except OverflowError as exc:
+            pytest.fail(f"an int past float range raised {exc!r}")
+        assert value is None
+
     @pytest.mark.parametrize("raw", ["0", "0.5", "12", "1.75", 3, 2.5])
     def test_a_finite_value_still_parses(self, raw: object) -> None:
         value = dc._coerce_float(raw)

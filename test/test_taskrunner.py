@@ -36,6 +36,9 @@ from kiro_crew.testing.wait import await_until
 from kiro_crew.workflows.service import WorkflowService
 from kiro_crew.workflows.store import WorkflowRunStore
 
+# These tests start runs; a new install starts with Task Runner off.
+pytestmark = pytest.mark.usefixtures("task_runner_on")
+
 # ── Fixtures ──
 
 
@@ -529,9 +532,9 @@ class TestWorkflowRunIntegration:
         runner._apersist_runs = AsyncMock(side_effect=lambda: timeline.append("persist"))
         original_finish = workflows.finish
 
-        async def finish(run_id, result):
+        async def finish(run_id, result, *, duration_s=0.0):
             timeline.append("finish")
-            await original_finish(run_id, result)
+            await original_finish(run_id, result, duration_s=duration_s)
 
         workflows.finish = AsyncMock(side_effect=finish)
 
@@ -790,6 +793,39 @@ class TestWorkflowRunIntegration:
         assert workflows.list_runs() == []
         restored = TaskRunner(sessions=sessions, auto_test=False, work_dir=tmp_path)
         assert restored._runs == {}
+
+    @pytest.mark.asyncio
+    async def test_saved_task_plan_refused_by_a_draining_gateway_says_so(
+        self, tmp_path: Path
+    ) -> None:
+        sessions = _make_mock_sessions()
+        workflows = WorkflowService(sessions=sessions, persist=False)
+        runner = TaskRunner(
+            sessions=sessions,
+            auto_test=False,
+            work_dir=tmp_path,
+            workflow_service=workflows,
+        )
+        plan = runner.plan
+
+        async def plan_then_drain(*args, **kwargs):
+            run = await plan(*args, **kwargs)
+            sessions.admission_closed = True
+            return run
+
+        runner.plan = plan_then_drain  # type: ignore[method-assign]
+        definition = {
+            "id": "wfd_test",
+            "slug": "test-project",
+            "name": "Test project",
+            "revision": 1,
+            "source": "agents:\n  test:\n    prompt: run tests\n",
+        }
+
+        started = await runner.start_workflow_definition(definition)
+
+        assert started == {"error": "gateway admission is closed", "admission_closed": True}
+        assert runner._runs == {}
 
     @pytest.mark.asyncio
     async def test_concurrent_plans_get_distinct_ids_when_the_clock_repeats(

@@ -1,5 +1,6 @@
 # A pull-request watch can also wake on a few other pull requests
 
+Summary: A pull-request watch can name a few extra pull requests in `also_wake_on`; an extra only ever wakes the session, shares the watch's one budget, retires itself when unreadable, holds off the stall rule while open, and never reads under the watched pull request's credential grant.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-24
 

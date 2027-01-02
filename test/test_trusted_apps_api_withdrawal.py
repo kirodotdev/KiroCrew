@@ -13,6 +13,7 @@ from __future__ import annotations
 import contextlib
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -208,7 +209,7 @@ def test_uninstall_reports_a_trust_grant_it_could_not_drop(home: Path, tmp_path:
     # grant, while the name stays armed for whatever is installed under it next.
     assert result.ok is False
     assert result.error_code == "trust_grant_not_removed"
-    assert "not uninstalling" in result.error
+    assert "could not be removed" in result.error
     assert "code" in result.to_dict()
     # Nothing was destroyed, so the user can fix the cause and retry.
     assert appmanager.get_app(_APP) is not None
@@ -838,9 +839,41 @@ async def test_uninstall_route_refuses_before_running_anything_destructive(
             body = await resp.json()
             assert body["code"] == "trust_grant_not_removed"
             assert body["retryable"] is True
-            assert "Nothing has been changed" in body["error"]
+            assert "was not uninstalled" in body["error"]
 
     assert destructive == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("purge", [False, True])
+async def test_uninstall_route_asks_about_kept_data_before_running_anything_destructive(
+    home: Path, tmp_path: Path, mock_sel, purge: bool
+):
+    from kiro_crew.apps import routes as approutes
+
+    _install(tmp_path, _APP, enabled=False)
+    (home / "apps" / f".{_APP}-data-tmp").write_text("planted", encoding="utf-8")
+    router = as_owner(web.Application())
+    router.router.add_delete("/api/apps/{name}", approutes.handle_uninstall_app)
+
+    destructive: list[str] = []
+
+    def deregister(*_args, **_kwargs):
+        destructive.append("deregister_app")
+        return SimpleNamespace(agents=[], skills=[], crons=[], mcp_servers=[], errors=[])
+
+    with patch.object(approutes, "deregister_app", deregister):
+        async with TestClient(TestServer(router)) as client:
+            resp = await client.delete(f"/api/apps/{_APP}", json={"purge_data": purge})
+            body = await resp.json()
+
+    # Deleting the data asks nothing of the name: only a kept one needs its place.
+    assert (body.get("code") == "kept_data_blocked") is not purge
+    assert (destructive == []) is not purge
+    assert (_read_installed(_APP) is None) is purge
+    if not purge:
+        assert resp.status == 409
+        assert f".{_APP}-data-tmp" in body["error"]
 
 
 @pytest.mark.asyncio

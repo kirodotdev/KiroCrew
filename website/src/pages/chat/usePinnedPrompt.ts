@@ -24,6 +24,7 @@ import {
 } from '../../utils/pinnedPrompt'
 import { attachUserScrollIntent } from '../../utils/searchScroll'
 import { glideDurationMs, runConvergingGlide } from '../../utils/convergingGlide'
+import { HEIGHT_REST_MS, afterQuiet } from '../../utils/afterQuiet'
 import { afterSlideSettles, releaseReadingPosition, slideSettling } from '../../utils/panelSlide'
 
 /**
@@ -153,6 +154,7 @@ export function usePinnedPrompt({ scrollerRef, requiresMountedHandoff = false }:
   // then, where an updater returning `prev` still makes React re-run the page
   // body to discover it whenever the page has other work pending.
   const pinnedRef = useRef<PinnedPromptState | null>(null)
+  const ceilingRested = useRef(afterQuiet(HEIGHT_REST_MS))
   const setPinned = useCallback<Dispatch<SetStateAction<PinnedPromptState | null>>>((action) => {
     const next = typeof action === 'function' ? action(pinnedRef.current) : action
     if (Object.is(next, pinnedRef.current)) return
@@ -181,14 +183,20 @@ export function usePinnedPrompt({ scrollerRef, requiresMountedHandoff = false }:
   // `pointer-events-none` overlay that is a SIBLING of this scroller, so a wheel
   // over it finds no scrollable ancestor and the transcript would not move at all.
   // The card reports the delta and this applies it, because the scroller is ours.
-  const scrollTranscriptBy = useCallback((dy: number) => {
+  // Returns whether the transcript moved, so a fling the card drives stops at
+  // an edge instead of pressing against it.
+  const scrollTranscriptBy = useCallback((dy: number): boolean => {
     const el = scrollerRef.current
-    if (!el || !dy) return
+    if (!el || !dy) return false
+    const before = el.scrollTop
     el.scrollTop += dy
+    return el.scrollTop !== before
   }, [scrollerRef])
   // Recompute which prompt is pinned, and how far the incoming prompt has
   // pushed it out, from the current scroll position.
   const recomputePinned = useCallback(() => {
+    // A ceiling still waiting for the pane to rest is out of date from here, whichever way this ends.
+    ceilingRested.current.cancel()
     const el = scrollerRef.current
     if (!el) return
     // A side panel sliding, or the transcript settling its place after it
@@ -204,14 +212,17 @@ export function usePinnedPrompt({ scrollerRef, requiresMountedHandoff = false }:
     // that opens a session (its transcript still empty) runs this, and the
     // first read there forces a layout of the whole page.
     if (displayItemsRef.current.length === 0) { setPinned(null); return }
+    // A page hidden with `display: none` lays every row out at 0, and a card placed
+    // by that is a sliver in the frame the page comes back in. So the card holds.
+    const frame = el.getBoundingClientRect()
+    if (frame.width === 0 && frame.height === 0) return
     // Measure with getBoundingClientRect (viewport-relative) so the origin
     // matches the scroller regardless of which ancestor is the items'
     // offsetParent — consistent with useScrollManager, which also deliberately
     // avoids offsetTop. The fold sits BELOW the scroller's top edge (under the
     // title row), which is what the sentinel gives us.
     const items = el.querySelectorAll('[data-display-index]')
-    const foldY = pinFoldRef.current?.getBoundingClientRect().top
-      ?? el.getBoundingClientRect().top
+    const foldY = pinFoldRef.current?.getBoundingClientRect().top ?? frame.top
     // A prompt hands over to the banner once its row TOP has risen above the
     // card's own resting top, so the bubble stops travelling at the pixel the
     // card occupies. Independent of the card's height — see pinHandoffY.
@@ -514,6 +525,17 @@ export function usePinnedPrompt({ scrollerRef, requiresMountedHandoff = false }:
     // payload to substitute a label for.
     // Stored content is COLLAPSED (recollapsePastes), so a big paste is a
     // `[ Paste #N ]` token; the reducer unwraps it and decides whether to derive.
+    //
+    // A pane that opens or closes over some frames moves `maxH` on each, and each
+    // new one renders the page. While the card ends clear of both the old ceiling and
+    // the new, nothing on screen reads it, so the old one stays until the pane rests.
+    const before = pinnedRef.current
+    const cardH = pinCardRef.current?.getBoundingClientRect().height ?? 0
+    const clear = liveH == null && cardH > 0 && before?.maxH != null && before.idx === pinIdx && before.ts === pinItem.msg.ts
+      && cardH + ROW_PAD_Y < Math.min(before.maxH, maxH)
+    if (clear && before.maxH !== maxH) {
+      ceilingRested.current.ask(() => setPinned(p => (p && p.idx === pinIdx && p.ts === pinItem.msg.ts && p.maxH !== maxH ? { ...p, maxH } : p)))
+    }
     setPinned(prev => nextPinnedPromptState(prev, {
       idx: pinIdx,
       ts: pinItem.msg.ts,
@@ -523,11 +545,12 @@ export function usePinnedPrompt({ scrollerRef, requiresMountedHandoff = false }:
       push,
       bannerH,
       liveH,
-      maxH,
+      maxH: clear ? before.maxH : maxH,
       stripUncovered,
       markCovered,
     }))
   }, [requiresMountedHandoff, scrollerRef, setPinned])
+  useEffect(() => () => ceilingRested.current.cancel(), [])
   // How far the title row and the pinned card reach down over the scroller:
   // the line a code block's sticky header stops at (CodeBlock). The card's
   // part is its displayed height (byline included, so an expanded or peeked

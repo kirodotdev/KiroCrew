@@ -1,4 +1,4 @@
-"""Serve Strands Decider 2B on this machine's CPU for Kiro Crew's decision seam.
+"""Serve Strands Decider 2B for Kiro Crew's decision seam.
 
 Runs inside the model's own environment, never the gateway's: it imports torch,
 transformers, peft and strands_decider, which Kiro Crew does not depend on. The
@@ -9,10 +9,13 @@ nothing here reaches the network.
 
 import argparse
 import asyncio
+import contextlib
+import gc
 import json
 import os
 import sys
 import threading
+import time
 from typing import Any
 
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
@@ -37,6 +40,8 @@ QUEUE_WAIT_SECS = 1.0
 # The gateway counts this server ready only once it echoes this secret, so a
 # program that took the port while the weights loaded is never mistaken for it.
 ATTEST = os.environ.pop("KIROCREW_LOCAL_ATTEST", "")
+# Recent decisions the attest route's typical run time is the median of.
+_HOLDS_KEPT = 32
 
 
 def _wait_for_end_of_input() -> None:
@@ -101,12 +106,48 @@ def _from_json_local_base(path: str) -> "modeling.StrandsDeciderConfig":
 
 modeling.StrandsDeciderConfig.from_json = staticmethod(_from_json_local_base)  # type: ignore[method-assign]
 
-app = create_app(args.weights, device="cpu", model_name="strands-decider-2b")
+
+def _model_device() -> str:
+    try:
+        if torch.backends.mps.is_available():
+            return "mps"
+    except Exception:
+        return "cpu"
+    return "cpu"
+
+
+def _release_mps() -> None:
+    gc.collect()
+    try:
+        torch.mps.empty_cache()
+    except Exception:
+        pass
+
+
+def _load_app(weights: str) -> Any:
+    device = _model_device()
+    try:
+        app = create_app(weights, device=device, model_name="strands-decider-2b")
+    except Exception as exc:
+        if device == "cpu":
+            raise
+        print(f"strands-decider: loading on {device} failed ({exc!r})", file=sys.stderr, flush=True)
+        app = None
+    if app is None:
+        _release_mps()
+        device = "cpu"
+        app = create_app(weights, device=device, model_name="strands-decider-2b")
+    print(f"strands-decider device={device}", file=sys.stderr, flush=True)
+    return app
+
+
+app = _load_app(args.weights)
 
 
 @app.get("/kirocrew-attest", include_in_schema=False)
 def _attest() -> PlainTextResponse:
-    return PlainTextResponse(ATTEST, status_code=200 if ATTEST else 404)
+    status = 200 if ATTEST else 404
+    return PlainTextResponse(ATTEST, status_code=status, headers=gate.clock.headers())
 
 
 def _blank_null_criteria(body: bytes) -> bytes:
@@ -159,6 +200,78 @@ class _NullCriteriaToEmpty:
         await self.inner(dict(scope, headers=headers), replay, send)
 
 
+def _disk_waits() -> tuple[int, int | None]:
+    """This process's major page faults and bytes read from disk so far.
+
+    Windows reports neither (0 faults), and only Linux has the bytes (else None).
+    """
+    try:
+        import resource
+
+        faults = resource.getrusage(resource.RUSAGE_SELF).ru_majflt
+    except ImportError:
+        faults = 0
+    try:
+        with open("/proc/self/io", encoding="utf-8") as f:
+            return faults, next(int(line[12:]) for line in f if line.startswith("read_bytes: "))
+    except (OSError, StopIteration, ValueError):
+        return faults, None
+
+
+@contextlib.contextmanager
+def _log_disk_waits(name: str):  # type: ignore[no-untyped-def]
+    """Log one decision's time and disk reads when it waited for pages from disk.
+
+    Weights served from their mapped file are read back when memory cannot hold
+    them, which makes every decision slow while the machine still shows memory
+    free. A decision that found its pages in memory logs nothing. The first one
+    after a start may log a line for weights nothing has read yet.
+    """
+    faults, read = _disk_waits()
+    started = time.monotonic()
+    try:
+        yield
+    finally:
+        took = time.monotonic() - started
+        faults_after, read_after = _disk_waits()
+        if faults_after > faults:
+            line = f"{name}: decision took {took:.1f} s, {faults_after - faults} major page faults"
+            if read is not None and read_after is not None:
+                line += f", {(read_after - read) / (1 << 20):.0f} MiB read from disk"
+            print(line, file=sys.stderr, flush=True)
+
+
+class _SlotClock:
+    """How long the decision holding the slot has run, and how long recent ones took.
+
+    The attest route reports both and answers while a decision runs, so the gateway
+    can tell a wedged decision from a slow one without sending a decision itself.
+    """
+
+    def __init__(self) -> None:
+        self.since: "float | None" = None
+        self.holds: "list[float]" = []
+
+    def start(self) -> None:
+        self.since = time.monotonic()
+
+    def stop(self) -> None:
+        # Cleared first: the attest route reads both fields from another thread.
+        since, self.since = self.since, None
+        if since is not None:
+            self.holds = [*self.holds[-(_HOLDS_KEPT - 1) :], time.monotonic() - since]
+
+    def headers(self) -> "dict[str, str]":
+        since, holds = self.since, sorted(self.holds)
+        busy = 0.0 if since is None else time.monotonic() - since
+        out = {"X-KiroCrew-Busy-Ms": str(int(busy * 1000))}
+        if holds:
+            mid = len(holds) // 2
+            typical = holds[mid] if len(holds) % 2 else (holds[mid - 1] + holds[mid]) / 2
+            out["X-KiroCrew-Typical-Ms"] = str(int(typical * 1000))
+        return out
+
+
 class _OneAtATime:
     """ASGI wrapper running one decision request at a time.
 
@@ -180,6 +293,7 @@ class _OneAtATime:
         self.lock = asyncio.Lock()
         # Set once the client of the decision in progress has gone.
         self.client_gone = threading.Event()
+        self.clock = _SlotClock()
 
     def stop_if_client_gone(self, _layer: object, _inputs: object) -> None:
         # Runs on the endpoint's worker thread before each model layer.
@@ -219,12 +333,15 @@ class _OneAtATime:
                 watching.append(asyncio.create_task(watch_client()))
             return message
 
+        self.clock.start()
         try:
-            await self.inner(scope, receive_then_watch, send)
+            with _log_disk_waits("strands-decider-2b"):
+                await self.inner(scope, receive_then_watch, send)
         except ConnectionAbortedError:
             # Its client has gone: there is no one to answer and no error to log.
             pass
         finally:
+            self.clock.stop()
             for task in watching:
                 task.cancel()
             self.lock.release()

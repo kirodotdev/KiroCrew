@@ -182,6 +182,26 @@ async def test_a_recorded_run_continues_and_its_parent_agent_is_told(monkeypatch
     assert sent2 == []
 
 
+@pytest.mark.asyncio
+async def test_a_resumed_run_follows_no_chats_mode(monkeypatch):
+    """No record says which turn asked for the cut run, so its chat's Trust or YOLO answers
+    none of its asks: a teammate's or a channel's turn may have started it."""
+    from kiro_crew.dashboard.deny_override import SPAWN_FOLLOWS_CHAT_MODE
+
+    _cut_run("run1")
+    rr.write_record(["run1"], stop=False, build=BUILD)
+    manager, _sent, _continued = _boot(monkeypatch)
+    follows: list[bool] = []
+
+    async def _continue(conversation, _task, **_kw):
+        follows.append(SPAWN_FOLLOWS_CHAT_MODE.get())
+        return SimpleNamespace(id=f"new-{conversation}", done=False, error="")
+
+    monkeypatch.setattr(manager, "continue_conversation_async", _continue)
+    await manager._reconcile_orphans()
+    assert follows == [False]
+
+
 #: Each launch field of a run's record, and how to read it back from the
 #: ``spawn_async`` keywords of the run that resumes it.
 _CARRIED = {
@@ -208,15 +228,25 @@ _CARRIED = {
     "reasoning_effort": lambda kw: kw["reasoning_effort"],
     "cwd": lambda kw: kw["cwd"],
 }
-#: Record fields that are not launch settings: the run's identity, its task
+#: Record fields that are not launch settings: the run's identity, its task and label
 #: (a resume has its own), its parent (the same chat) and its progress.
-_NOT_LAUNCH = {"id", "task", "parent_session", "started", "pid", "turns", "last_tool", "updated_at"}
+_NOT_LAUNCH = {
+    "id",
+    "task",
+    "label",
+    "parent_session",
+    "started",
+    "pid",
+    "turns",
+    "last_tool",
+    "updated_at",
+}
 
 
 def test_every_launch_field_the_record_writes_is_carried():
     """A new launch field fails here until the resume carries it (``_CARRIED``)."""
     d = sp.create_agent_folder(
-        "probe", backend="b", depth=1, silent=True, delegation={"a": "b"}, max_turns=1
+        "probe", backend="b", depth=1, silent=True, delegation={"a": "b"}, max_turns=1, label="l"
     )
     written = set(json.loads((d / "state.json").read_text(encoding="utf-8")))
     assert written - _NOT_LAUNCH == set(_CARRIED) - {"pinned_model", "reasoning_effort", "cwd"}
@@ -405,3 +435,63 @@ async def test_the_manager_passes_an_agent_only_notice_to_the_gateway():
     manager._on_orphan_notify = _notify
     assert await manager._try_inject_orphan_notification(PARENT, "x", visible=False)
     assert calls == [(PARENT, "x", False)]
+
+
+@pytest.mark.parametrize("at", ["1" + "0" * 400, "1e999", "-1e999"])
+def test_a_count_stamp_past_float_range_is_dropped_not_raised(at):
+    rr.counts_path().write_text(
+        '{"c": {"count": 2, "at": %s}, "d": {"count": 1, "at": %s}}' % (at, time.time())
+    )
+    assert rr.resumes_so_far("c") == 0
+    assert rr.resumes_so_far("d") == 1
+    assert rr.note_resumes(["c"]) and json.loads(rr.counts_path().read_text())["c"]["count"] == 1
+
+
+def test_two_writers_of_the_counts_file_lose_no_count(monkeypatch):
+    """The sweep and the crash wake write it from worker threads: one waits for the other.
+
+    Writer ``a`` is held after its read. Writer ``b`` is let go once it reaches the
+    lock (or, with none, once it has written), and then ``a`` goes on.
+    """
+    import threading
+
+    a_read, a_go, b_reached = threading.Event(), threading.Event(), threading.Event()
+    real_load = rr._load_counts
+
+    def _load(now: float):  # type: ignore[no-untyped-def]
+        found = real_load(now)
+        if threading.current_thread().name == "a":
+            a_read.set()
+            assert a_go.wait(10)
+        return found
+
+    class _Lock:
+        def __init__(self) -> None:
+            self._lock = threading.Lock()
+
+        def __enter__(self) -> None:
+            if threading.current_thread().name == "b":
+                b_reached.set()
+            self._lock.acquire()
+
+        def __exit__(self, *_exc: object) -> None:
+            self._lock.release()
+
+    def _b() -> None:
+        rr.note_resumes(["k"])
+        b_reached.set()
+
+    monkeypatch.setattr(rr, "_load_counts", _load)
+    monkeypatch.setattr(rr, "_COUNTS_LOCK", _Lock())
+    a = threading.Thread(target=rr.note_resumes, args=(["k"],), name="a", daemon=True)
+    b = threading.Thread(target=_b, name="b", daemon=True)
+    a.start()
+    assert a_read.wait(10)
+    b.start()
+    assert b_reached.wait(10)
+    a_go.set()
+    a.join(10)
+    b.join(10)
+    assert not a.is_alive() and not b.is_alive()
+
+    assert rr.resumes_so_far("k") == 2

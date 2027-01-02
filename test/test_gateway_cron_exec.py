@@ -50,6 +50,9 @@ class _Handoff:
         self._calls.append("abandon")
         return self._started
 
+    async def withdraw_starved(self, _job: Any) -> bool:
+        return False
+
 
 class _Arm:
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:

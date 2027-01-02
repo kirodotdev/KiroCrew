@@ -326,7 +326,7 @@ async def test_requested_move_stop_blocks_readiness_through_captured_kill(
             return
         raise AcpError("set mode failed")
 
-    async def _direct_leftovers(_pid, _start_id, kill) -> None:
+    async def _direct_leftovers(_pid, _start_id, kill, _note_running) -> None:
         await kill()
 
     def _scan(pid):
@@ -1103,7 +1103,7 @@ async def test_a_failed_pin_move_stops_the_process_it_held_before_set_mode(tmp_p
     """The starting-mode pin's failed move stops, through ``_claude_stop_session``, the
     process it read before sending ``set_mode``, even if the client holds another one
     by the time the answer fails."""
-    from kiro_crew.acp.client_claude_session import _set_claude_pinned_mode_or_stop
+    from kiro_crew.acp.client_claude_starting_mode import _set_claude_pinned_mode_or_stop
     from kiro_crew.acp.transport_errors import AcpError
 
     rig = _teardown_rig(tmp_path, monkeypatch, gate="none")

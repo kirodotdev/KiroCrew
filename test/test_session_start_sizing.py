@@ -265,7 +265,7 @@ def test_doctor_shows_resolved_auto_value_and_inputs(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "session_start_concurrency=16 (auto: cpus=64" in out
     assert "available=200.0GB" in out
-    assert "[probed now; running gateway: boot log]" in out
+    assert "[probed now; running gateway: gateway log]" in out
 
 
 def test_doctor_explicit_value_is_not_labelled_as_a_probe(capsys):
@@ -319,7 +319,9 @@ def test_gateway_boot_sizes_only_after_the_socket_binds():
 
     src = inspect.getsource(GatewayOrchestrator.run)
     assert "await self._log_session_start_sizing()" not in src
-    schedule_at = src.index("self._schedule_session_start_sizing()")
+    behind = inspect.getsource(GatewayOrchestrator._start_behind_saved_chats)
+    assert "self._schedule_session_start_sizing()" in behind
+    schedule_at = src.index("self._start_behind_saved_chats()")
     assert schedule_at > src.index("await self._init_dashboard()")
     assert schedule_at > src.index("await self._init_api_server()")
 

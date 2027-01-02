@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { renderWithProviders } from '../../test/helpers'
 import RepeatedFailuresNoticeToggle, { REPEATED_FAILURES_NOTICE_KEY } from './RepeatedFailuresNoticeToggle'
+import { ApiError } from '../../api/apiError'
 
 const { api } = vi.hoisted(() => ({
   api: {
@@ -69,5 +70,21 @@ describe('RepeatedFailuresNoticeToggle', () => {
     await userEvent.click(theSwitch())
 
     expect(await screen.findByRole('alert')).toHaveTextContent('denied')
+  })
+
+  it('names an unreadable config.json when the save is refused, and links its note', async () => {
+    api.kirocrewConfig.mockResolvedValue({ memory: {} })
+    api.patchConfig.mockRejectedValue(new ApiError(500, 'failed to read config file', JSON.stringify({
+      error: 'failed to read config file', code: 'config_unreadable',
+    })))
+    renderWithProviders(<RepeatedFailuresNoticeToggle />)
+    await waitFor(() => expect(theSwitch()).not.toBeDisabled())
+
+    await userEvent.click(theSwitch())
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent("Failed to save. config.json can't be read.")
+    expect(screen.getByRole('link', { name: 'Open the note in Notifications' })).toBeInTheDocument()
+    expect(alert).not.toHaveTextContent('failed to read config file')
   })
 })

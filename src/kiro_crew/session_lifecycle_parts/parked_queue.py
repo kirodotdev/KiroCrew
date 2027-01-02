@@ -252,6 +252,10 @@ def allocation_identity(owner: Any, key: str, session: Any) -> dict[str, Any]:
     ``reasoning_effort_override`` the caller passed, an app's launch copy, a
     sub-agent's ``include_memory=False``, and the app whose governance profile the
     session ran under (its provider's ``owning_app``).
+
+    ``subagent_run`` is left out: it belongs to one run, and a successor built
+    from here may serve whoever uses the key next, a person in a linked tab among
+    them. The compaction restart, which goes on with the same run, passes it itself.
     """
     backend = getattr(session, "backend_override", None)
     required = getattr(session, "required_pick", None)

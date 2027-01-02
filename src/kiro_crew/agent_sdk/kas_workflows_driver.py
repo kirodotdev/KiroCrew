@@ -15,6 +15,9 @@ driver live here, each imported lazily so loading this module starts nothing:
   request, which a step's tool-input screen reads;
 - :func:`spawn_query_runtime` -- a session-less KAS process for catalog and
   history reads;
+- :func:`bind_waiting_sinks` and :func:`existing_router` -- the router's hold on
+  the Kiro Agent runtimes started before it, and a read of the router that
+  builds none;
 - the ``session/update`` names a step's transcript and a turn's end are read
   with, re-exported from the ACP layer (:data:`_OWNED`): ``kas_wire``'s
   ``turn_boundary``, ``KIND_TURN_END`` and ``kiro_meta``, and the seven
@@ -103,6 +106,22 @@ def reject_option_id(params: dict) -> str | None:
     return _reject_option_id(params)
 
 
+def host_reject_meta(
+    params: dict, option_id: str, reason: str, cause: str
+) -> dict[str, Any] | None:
+    """The response ``_meta`` telling KAS's model why Crew itself refused a step's call.
+
+    None unless *option_id* is the request's one-time Deny.
+    """
+    from kiro_crew.acp._dispatch import rejects_once
+    from kiro_crew.acp.types import rejection_reason_meta
+    from kiro_crew.deny_notice import host_reject_reason
+
+    if not rejects_once(params, option_id):
+        return None
+    return rejection_reason_meta(host_reject_reason(reason, cause=cause))
+
+
 def step_permission_event(params: dict) -> Any | None:
     """The permission event a chat turn builds from this request, or None when unreadable.
 
@@ -131,3 +150,24 @@ async def spawn_query_runtime(sandbox_mode: str) -> Any:
     )
     await runtime.spawn()
     return runtime
+
+
+def bind_waiting_sinks(router: Any) -> None:
+    """Bind every Kiro Agent runtime's waiting sink to *router*, the one router just built.
+
+    ``acp.workflow_sink.bind_waiting_sinks``: a runtime its sink cannot be given for
+    is logged and keeps waiting.
+    """
+    from kiro_crew.acp.workflow_sink import bind_waiting_sinks as _bind
+
+    _bind(router)
+
+
+def existing_router() -> Any | None:
+    """The gateway's workflow router if something already built it, else None.
+
+    ``acp.workflow_sink.existing_router``: builds nothing and imports no router module.
+    """
+    from kiro_crew.acp.workflow_sink import existing_router as _existing
+
+    return _existing()

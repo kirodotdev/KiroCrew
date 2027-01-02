@@ -355,5 +355,38 @@ def test_the_bare_update_on_a_tag_checkout_still_follows_main(origin, crew, caps
     assert exc.value.code == 1
     out = capsys.readouterr().out
     assert "updating from origin/main" in out
-    assert "diverged from origin/main" in out
+    # The commits ahead are the release's own, so the text names the release, not local work.
+    assert "This checkout is on release v0.13.0-rc.5" in out
+    assert "local commit" not in out
+    assert "kirocrew update --release VERSION" in out
+    assert "kirocrew update --force" in out
     assert _git(proj, "rev-parse", "HEAD") == head
+
+
+def test_a_commit_made_on_top_of_a_release_tag_reads_as_local_work(origin, crew, capsys) -> None:
+    proj = crew(origin["url"], "v0.13.0-rc.5")
+    head = _commit(proj, "mine")
+
+    with pytest.raises(SystemExit):
+        cli_server._update()
+
+    out = capsys.readouterr().out
+    assert "diverged from origin/main" in out
+    assert "local commit(s) not on origin/main" in out
+    assert _git(proj, "rev-parse", "HEAD") == head
+
+
+def test_a_named_branch_at_a_release_tag_is_not_sent_to_the_release_option(
+    origin, crew, capsys
+) -> None:
+    # --release moves only a checkout on no branch.
+    proj = crew(origin["url"], "v0.13.0-rc.5")
+    _git(proj, "checkout", "-q", "-B", "main")
+    _git(proj, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+
+    with pytest.raises(SystemExit):
+        cli_server._update()
+
+    out = capsys.readouterr().out
+    assert "local commit(s) not on origin/main" in out
+    assert "--release" not in out

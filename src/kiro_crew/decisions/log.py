@@ -112,16 +112,22 @@ _sweep_lock = threading.Lock()
 _swept_on: date | None = None
 
 
-#: Most answers written to one row. A point asks a handful of questions; a
-#: mapping larger than this is a broken implementation, and the row exists to
-#: record that it happened, not to hold the whole of it.
-_MAX_ANSWERS = 8
+#: Most answers written to one row. The gate writes answers only when they match
+#: the questions one for one, so this is at least the most questions any point asks
+#: at once (``memory_recall.MAX_CANDIDATES``, 20, and
+#: ``compaction_keep.QUESTIONS_PER_REQUEST``, 25; a test holds it there) and a
+#: real row keeps every answer. It bounds a caller that hands ``build_row`` more.
+_MAX_ANSWERS = 25
 
 #: Longest rendered answer ``value``. A ``Choice`` value is one of the options the
 #: point declared, so this is not a truncation anyone should ever see -- it is the
 #: bound that keeps one malformed provider reply from writing an unbounded line
 #: into a file every later row shares.
 _MAX_VALUE_CHARS = 200
+
+MAX_LOGGED_PROBABILITIES = 100
+PROBABILITY_ROUNDING = 0.005
+MAX_PROBABILITY_SUM_ERROR = 0.05
 
 #: Most ``extra`` fields one row may carry, and the longest list inside one. A
 #: point's extra is a fixed handful of names and counts, so both bounds are far
@@ -177,17 +183,43 @@ def _bounded_value(value: object) -> object:
 
 
 def _answers_json(answers: Answers | None) -> dict[str, dict[str, Any]] | None:
-    """``{id: {value, p, confidence}}`` -- bounded -- or ``None`` when empty."""
+    """``{id: {value, p, confidence, probs?}}`` -- bounded -- or ``None`` when empty."""
     if not answers:
         return None
     out: dict[str, dict[str, Any]] = {}
     for qid, answer in list(answers.items())[:_MAX_ANSWERS]:
-        out[str(qid)[:_MAX_VALUE_CHARS]] = {
+        entry: dict[str, Any] = {
             "value": _bounded_value(answer.value),
             "p": answer.p,
             "confidence": answer.confidence,
         }
+        probs = _probabilities_json(getattr(answer, "probabilities", None))
+        if probs is not None:
+            entry["probs"] = probs
+        out[str(qid)[:_MAX_VALUE_CHARS]] = entry
     return out
+
+
+def _probabilities_json(probabilities: object) -> list[float] | None:
+    if not isinstance(probabilities, (list, tuple)):
+        return None
+    if not 0 < len(probabilities) <= MAX_LOGGED_PROBABILITIES:
+        return None
+    vector: list[float] = []
+    for value in probabilities:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return None
+        try:
+            number = float(value)
+        except OverflowError:
+            return None
+        if not math.isfinite(number) or not 0.0 <= number <= 1.0:
+            return None
+        vector.append(number)
+    allowed = min(PROBABILITY_ROUNDING * len(vector), MAX_PROBABILITY_SUM_ERROR) + 1e-9
+    if abs(math.fsum(vector) - 1.0) > allowed:
+        return None
+    return vector
 
 
 def _extra_json(extra: dict[str, Any] | None) -> dict[str, Any]:

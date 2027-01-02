@@ -1,5 +1,6 @@
 # First-run setup opens Use other coding agents when Kiro Agent cannot start because the host has no sandbox
 
+Summary: On first-run setup, "Use other coding agents" starts open when the configured Kiro Agent cannot start because the host cannot provide Kiro Crew's sandbox (not on a workload pod showing its own hint); every other Kiro Agent case keeps it collapsed.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-23
 

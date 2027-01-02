@@ -1,5 +1,6 @@
 ---
 title: A person can override a command deny rule for one call or one session
+summary: "Built by [#27574](https://github.com/kirodotdev/KiroCrew/pull/27574) (the override card for one call or the session), [#29427](https://github.com/kirodotdev/KiroCrew/pull/29427) and [#33626](https://github.com/kirodotdev/KiroCrew/pull/33626) (the `agent.deny_override` switch). Re-audited 2026-11-14 against `1d08e941b3`."
 status: implemented
 author: Bolin Chen
 created: 2026-11-01
@@ -13,6 +14,20 @@ superseded-by: []
 ---
 
 # RFC: A person can override a command deny rule for one call or one session
+
+> **Note, 2026-12-21.** Which mode answers this card, on which turns, and how long a yes
+> lasts are set by three later decisions, which replace this RFC wherever they differ:
+> Trust shows the card once a session per kind of rule and YOLO shows it only for the
+> rules held for a person, in every kind of session, a sub-agent's call and a background
+> turn included
+> ([decision](../decisions/2026-12-21-trust-asks-once-a-session-and-yolo-asks-only-for-the-held-class-in-every-session.md));
+> only that held class reaches the YOLO stop
+> ([decision](../decisions/2026-12-21-only-the-class-held-for-a-person-reaches-the-yolo-stop.md));
+> and a background job's wake takes the chat's Trust and YOLO
+> ([decision](../decisions/2026-12-21-a-job-wake-takes-the-chats-trust-and-yolo.md)).
+> A command that breaks several rules passes each one a mode or an earlier yes answers.
+> How the code works today is in [security](../system-specs/modules/security.md), "A
+> person's in-session override".
 
 ## The decision
 

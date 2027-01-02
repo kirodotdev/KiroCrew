@@ -31,7 +31,8 @@ from kiro_crew.slack import handler as h
 
 #: These tests start background helper turns, which are skipped while the host's
 #: memory posture is critical (see ``ample_host_free_memory``).
-pytestmark = pytest.mark.usefixtures("ample_host_free_memory")
+# Some tests start runs; a new install starts with Task Runner off.
+pytestmark = pytest.mark.usefixtures("ample_host_free_memory", "task_runner_on")
 
 # doubles
 
@@ -552,7 +553,7 @@ class TestAutoTitle:
             "C1",
             "slack:t1",
             None,
-            "hello",
+            "deploy the gateway to staging",
             "hi there",
             pin=_PRESENT_PIN,
         )
@@ -569,7 +570,7 @@ class TestAutoTitle:
             "C1",
             "slack:t1",
             log,
-            "hello",
+            "deploy the gateway to staging",
             "hi there",
             pin=_PRESENT_PIN,
         )
@@ -589,7 +590,7 @@ class TestAutoTitle:
             "C1",
             "slack:t1",
             None,
-            "hello",
+            "deploy the gateway to staging",
             "hi",
             pin=_PRESENT_PIN,
         )

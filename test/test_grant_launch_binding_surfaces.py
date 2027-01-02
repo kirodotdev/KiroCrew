@@ -285,11 +285,209 @@ def test_a_slack_monitor_wake_checks_the_binding(quiet, monkeypatch, launch):
 
 
 def test_a_channel_gate_with_no_served_agent_approves_a_bound_grant_as_before():
-    # The other chat channels stamp no served agent: the binding is not checked.
+    # A gate built with no served agent has no spec: the binding is not checked.
     from kiro_crew.messaging.dispatch_tools import build_tool_gate
 
     gate = build_tool_gate(SimpleNamespace(hooks=_served("changed")), session_key="t:1", agent="a")
     assert gate(_event()) == "auto_approve"
+
+
+# ── the other chat channels, Telegram and webhook turns ─────────────────────
+
+
+class _GateRecorder:
+    """A ``TurnDriver`` stand-in that keeps the gate a channel hands it and runs no turn."""
+
+    gates: list[Any]
+    last_stop_reason = ""
+    completion_observed = True
+
+    def __init__(self, *_a: Any, **kwargs: Any) -> None:
+        type(self).gates.append(kwargs["tool_gate"])
+
+    async def run(self, _message: str) -> str:
+        return "ok"
+
+
+@LAUNCHES
+def test_a_shared_dispatcher_channel_checks_the_binding(quiet, monkeypatch, tmp_path, launch):
+    """A turn on the shared ``ChannelDispatcher`` (Weixin here; Discord and the
+    other channels build the same gate)."""
+    import test_weixin_dispatch as weixin
+
+    import kiro_crew.messaging.dispatch as mod
+
+    recorder = type("_Rec", (_GateRecorder,), {"gates": []})
+    monkeypatch.setattr(mod, "TurnDriver", recorder)
+    provider = weixin.FakeProvider()
+    provider._agent = "a"
+    d, _client, _sessions = weixin._make(tmp_path, provider=provider)
+    d.ctx_builder.hooks = _served(launch)
+
+    asyncio.run(asyncio.wait_for(d.handle_message(weixin._msg("run a tool")), _BOUND))
+    assert recorder.gates, "the channel turn never built its driver"
+    verdict = recorder.gates[0](_event())
+    audit._wait_for_tests()
+    # "" hands the call to the driver's own ladder (the channel's approval prompt).
+    assert verdict == ("auto_approve" if launch == "match" else "")
+
+
+@LAUNCHES
+def test_a_telegram_turn_checks_the_binding(quiet, monkeypatch, launch):
+    import telegram_helpers as telegram
+
+    recorder = type("_Rec", (_GateRecorder,), {"gates": []})
+    monkeypatch.setattr("kiro_crew.telegram.transport_dispatch.TurnDriver", recorder)
+    # Each turn gets a fresh provider; every one serves agent ``a``.
+    monkeypatch.setattr(telegram.FakeProvider, "_agent", "a", raising=False)
+    dispatcher, _client, _sessions = telegram._dispatcher({7})
+    dispatcher.ctx_builder.hooks = _served(launch)
+
+    asyncio.run(asyncio.wait_for(dispatcher.handle_message(telegram._dm("hi")), _BOUND))
+    assert recorder.gates, "the Telegram turn never built its driver"
+    verdict = recorder.gates[0](_event())
+    audit._wait_for_tests()
+    assert verdict == ("auto_approve" if launch == "match" else "")
+
+
+@LAUNCHES
+def test_a_webhook_turn_checks_the_binding(quiet, monkeypatch, launch):
+    """A webhook turn is headless: a call the bound grant does not approve is refused."""
+    import test_webhook_permission_requests as webhook
+
+    import kiro_crew.dashboard.handlers as handlers_pkg
+    from kiro_crew.dashboard.handlers import usage
+    from kiro_crew.dashboard.handlers.hooks import _run_hook_inner
+
+    monkeypatch.setattr(handlers_pkg, "sel", lambda: webhook._RecordingSel())
+    monkeypatch.setattr(usage, "_write_token_record", lambda _record, _now: None)
+    client = webhook._FakeClient(_event())
+    client._agent = "a"
+    state = webhook._FakeState(
+        client, SimpleNamespace(hooks=_served(launch), conversation_log=None)
+    )
+
+    asyncio.run(asyncio.wait_for(_run_hook_inner(state, "hook:test:1", "go", None), _BOUND))
+    audit._wait_for_tests()
+    if launch == "match":
+        assert (client.approved, client.rejected) == (["r1"], [])
+    else:
+        assert (client.approved, client.rejected) == ([], ["r1"])
+
+
+# ── a channel session's own agent switch ─────────────────────────────────────
+
+
+@pytest.mark.parametrize("plain", [False, True], ids=["shared", "discord"])
+@pytest.mark.parametrize("runtime_global", [False, True], ids=["own", "co-tenant"])
+def test_a_channel_gate_follows_the_sessions_own_agent_switch(quiet, plain, runtime_global):
+    """``a`` mounts ``ops`` as granted and ``b`` with a changed command. After a
+    switch of the session's own to ``b`` the grant does not approve; a co-tenant's
+    switch (``runtime_global``) leaves the gate on ``a``."""
+    from channel_turn_fakes import RecordingRenderer, ScriptedProvider, complete
+
+    from kiro_crew.messaging import APPROVAL_AUTO, TurnDriver
+    from kiro_crew.messaging.dispatch_tools import _without_deny_reason, build_tool_gate
+
+    gate = build_tool_gate(
+        SimpleNamespace(hooks=_served("match")), session_key="t:1", agent="a", served_agent="a"
+    )
+    if plain:
+        gate = _without_deny_reason(gate)
+    assert gate(_event()) == "auto_approve"
+    provider = ScriptedProvider([_switch_to_b(runtime_global=runtime_global), complete()])
+    driver = TurnDriver(provider, RecordingRenderer(), approval_mode=APPROVAL_AUTO, tool_gate=gate)
+
+    asyncio.run(asyncio.wait_for(driver.run("hi"), _BOUND))
+    verdict = gate(_event("r2"))
+    audit._wait_for_tests()
+    assert verdict == ("auto_approve" if runtime_global else "")
+
+
+@pytest.mark.parametrize("surface", ["shared", "telegram"])
+def test_a_later_turns_gate_starts_from_the_agent_the_session_switched_to(
+    quiet, monkeypatch, tmp_path, surface
+):
+    """A KAS session that switched to ``b`` on an earlier turn records it
+    (``kas_projected_agent``): the next turn's gate checks ``b``'s changed launch."""
+    _switch_to_b()
+    recorder = type("_Rec", (_GateRecorder,), {"gates": []})
+    if surface == "shared":
+        import test_weixin_dispatch as weixin
+
+        import kiro_crew.messaging.dispatch as mod
+
+        monkeypatch.setattr(mod, "TurnDriver", recorder)
+        provider = weixin.FakeProvider()
+        provider._agent = "a"
+        provider.kas_projected_agent = "b"
+        d, _client, _sessions = weixin._make(tmp_path, provider=provider)
+        d.ctx_builder.hooks = _served("match")
+        asyncio.run(asyncio.wait_for(d.handle_message(weixin._msg("run a tool")), _BOUND))
+    else:
+        import telegram_helpers as telegram
+
+        monkeypatch.setattr("kiro_crew.telegram.transport_dispatch.TurnDriver", recorder)
+        monkeypatch.setattr(telegram.FakeProvider, "_agent", "a", raising=False)
+        monkeypatch.setattr(telegram.FakeProvider, "kas_projected_agent", "b", raising=False)
+        dispatcher, _client, _sessions = telegram._dispatcher({7})
+        dispatcher.ctx_builder.hooks = _served("match")
+        asyncio.run(asyncio.wait_for(dispatcher.handle_message(telegram._dm("hi")), _BOUND))
+    verdict = recorder.gates[0](_event())
+    audit._wait_for_tests()
+    assert verdict == ""
+
+
+def test_a_telegram_gate_follows_the_sessions_own_agent_switch(quiet, monkeypatch):
+    import telegram_helpers as telegram
+
+    from kiro_crew.tool_grant_launch_audit import follow_agent_switch
+
+    recorder = type("_Rec", (_GateRecorder,), {"gates": []})
+    monkeypatch.setattr("kiro_crew.telegram.transport_dispatch.TurnDriver", recorder)
+    monkeypatch.setattr(telegram.FakeProvider, "_agent", "a", raising=False)
+    dispatcher, _client, _sessions = telegram._dispatcher({7})
+    dispatcher.ctx_builder.hooks = _served("match")
+    asyncio.run(asyncio.wait_for(dispatcher.handle_message(telegram._dm("hi")), _BOUND))
+    gate = recorder.gates[0]
+    assert gate(_event()) == "auto_approve"
+
+    follow_agent_switch(gate, telegram.FakeProvider(), _switch_to_b())
+    verdict = gate(_event("r2"))
+    audit._wait_for_tests()
+    assert verdict == ""
+
+
+def test_a_webhook_turn_follows_the_sessions_own_agent_switch(quiet, monkeypatch):
+    """A headless webhook turn refuses a call the bound grant does not approve after the switch."""
+    import test_webhook_permission_requests as webhook
+
+    import kiro_crew.dashboard.handlers as handlers_pkg
+    from kiro_crew.dashboard.handlers import usage
+    from kiro_crew.dashboard.handlers.hooks import _run_hook_inner
+
+    monkeypatch.setattr(handlers_pkg, "sel", lambda: webhook._RecordingSel())
+    monkeypatch.setattr(usage, "_write_token_record", lambda _record, _now: None)
+    switch = _switch_to_b()
+
+    class _Switching(webhook._FakeClient):
+        async def stream(self, _message: str):  # type: ignore[no-untyped-def]
+            yield _event("r1")
+            yield switch
+            yield _event("r2")
+            yield webhook.AcpEvent(
+                kind=webhook.EVENT_COMPLETE, usage=webhook.TurnUsage(duration_ms=0)
+            )
+
+    client = _Switching(_event())
+    client._agent = "a"
+    state = webhook._FakeState(
+        client, SimpleNamespace(hooks=_served("match"), conversation_log=None)
+    )
+
+    asyncio.run(asyncio.wait_for(_run_hook_inner(state, "hook:test:2", "go", None), _BOUND))
+    audit._wait_for_tests()
+    assert (client.approved, client.rejected) == (["r1"], ["r2"])
 
 
 # ── subagents ────────────────────────────────────────────────────────────────

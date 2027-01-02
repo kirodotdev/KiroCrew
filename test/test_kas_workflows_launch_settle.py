@@ -472,6 +472,102 @@ class _CronTab(_Agent):
         return provider
 
 
+async def test_a_persons_turn_in_a_cron_tab_resets_the_idle_scheduled_batch_only_at_its_claim(
+    monkeypatch,
+):
+    import turn_harness
+    from turn_harness import SlotSpec, TurnScript, run_turn
+
+    from kiro_crew.agent_sdk import kas_project_hooks
+    from kiro_crew.agent_sdk.spec_hooks import PROJECTION_FRESH
+    from kiro_crew.dashboard import chat_runner
+
+    # Given: a cron tab whose live session is a scheduled run's idle batch that leaves
+    # out the person's folder hooks, and the step that would reset it before a claim,
+    # recorded
+    cron_key = "cron:job-1"
+    before_claim: list[str] = []
+    asked: list[str] = []
+
+    async def fresh(_sessions, _key, _agent):
+        return PROJECTION_FRESH
+
+    async def projection(_state, _slot, session_key, _agent_id):
+        before_claim.append(session_key)
+        return PROJECTION_FRESH
+
+    async def scheduled_batch(provider, _agent_id, _pending):
+        # The first claim finds the scheduled batch; the one after the reset, the person's.
+        asked.append("asked")
+        return len(asked) == 1
+
+    # The turn's phases read these through the runner's namespace.
+    monkeypatch.setattr(chat_runner, "invalidate_stale_kas_session", fresh)
+    monkeypatch.setattr(chat_runner, "_person_projection", projection)
+    monkeypatch.setattr(kas_project_hooks, "person_turn_reprojects", scheduled_batch)
+
+    # The healthy manager's answers in a tab bound to a session: this turn holds the
+    # session's lease, no reset leaves it unclaimed, and the claim after the reset
+    # adopts the turn.
+    monkeypatch.setitem(turn_harness._SESSION_ANSWERS, "is_busy", True)
+    monkeypatch.setitem(turn_harness._SESSION_ANSWERS, "has_open_replay_gap", False)
+    monkeypatch.setitem(turn_harness._SESSION_ANSWERS, "adopt_turn", None)
+
+    # When: a person sends a message in the cron tab
+    record = await run_turn(TurnScript(user_row=True), slot=SlotSpec(linked_session_key=cron_key))
+
+    # Then: nothing ran before the claim, and the claim reset the batch and claimed again
+    assert before_claim == []
+    names = [(call.name, call.args[:1]) for call in record.session_calls]
+    claims = [n for n in names if n[0] in ("get_or_create", "reset")]
+    assert claims == [
+        ("get_or_create", (cron_key,)),
+        ("reset", (cron_key,)),
+        ("get_or_create", (cron_key,)),
+    ]
+
+
+async def test_a_persons_turn_that_resets_the_scheduled_batch_drops_its_model_facts(monkeypatch):
+    import turn_harness
+    from turn_harness import SlotSpec, TurnScript, run_turn
+
+    from kiro_crew.agent_sdk import kas_project_hooks
+    from kiro_crew.agent_sdk.spec_hooks import PROJECTION_FRESH
+    from kiro_crew.dashboard import chat_runner
+
+    # Given: a cron tab whose chat recorded an engine promotion of the scheduled run's
+    # idle batch, a batch that leaves out the person's folder hooks
+    cron_key = "cron:job-1"
+    slots = []
+    asked: list[str] = []
+
+    async def fresh(_sessions, _key, _agent):
+        return PROJECTION_FRESH
+
+    async def scheduled_batch(provider, _agent_id, _pending):
+        asked.append("asked")
+        return len(asked) == 1
+
+    def promoted(ctx):
+        ctx.slot._engine_promoted_model = "m-promoted"
+        slots.append(ctx.slot)
+
+    monkeypatch.setattr(chat_runner, "invalidate_stale_kas_session", fresh)
+    monkeypatch.setattr(kas_project_hooks, "person_turn_reprojects", scheduled_batch)
+    monkeypatch.setitem(turn_harness._SESSION_ANSWERS, "is_busy", True)
+    monkeypatch.setitem(turn_harness._SESSION_ANSWERS, "has_open_replay_gap", False)
+    monkeypatch.setitem(turn_harness._SESSION_ANSWERS, "adopt_turn", None)
+
+    # When: a person sends a message in the cron tab, and its claim resets the batch
+    record = await run_turn(
+        TurnScript(user_row=True, setup=promoted), slot=SlotSpec(linked_session_key=cron_key)
+    )
+
+    # Then: the chat names no promotion of the session the reset ended
+    assert [call.name for call in record.session_calls].count("reset") == 1
+    assert slots[0]._engine_promoted_model == ""
+
+
 @pytest.mark.parametrize("running", [False, True], ids=["idle", "turn-reserved"])
 async def test_a_launch_in_a_cron_tab_on_the_scheduled_runs_batch_never_runs_on_it(
     monkeypatch, layout, running  # noqa: F811 -- the folder fixture

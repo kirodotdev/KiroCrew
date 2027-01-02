@@ -1,5 +1,6 @@
 # A command or script cron job's result goes to its `--channel` only under the job's own profile
 
+Summary: A command job's clean output and a script job's `Done`/`Report` go to the job's `--channel` when the run started with no other destination, to the channel it started with, only while the job's own cron profile permits that service under `channels` and, for an app-created job, the app may send messages; a denial posts nothing more and is audited, `silent` posts nothing, and the failure alert keeps its delivery.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-01
 

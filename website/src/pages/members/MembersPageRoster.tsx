@@ -13,10 +13,6 @@
  * live readings, so `useMembersPageRosterSignals` (useMembersPageRoster.ts)
  * computes them.
  *
- * CAPTURED: Settings > Developer > Feature Previews shows a screenshot of the
- * Crewmates page in its "See what it looks like" dialog. A visible change here
- * makes that picture stale — re-shoot with `scripts/capture-feature-previews.mjs`.
- *
  * The `MembersPage` facade calls each hook here at the point its code sits in
  * the page's hook order, which `MembersPage.owners.test.tsx` pins: React runs
  * a component's effects in registration order, so moving one is a behaviour
@@ -29,6 +25,8 @@ import { Btn } from '../../components/ui'
 import { CrewMemberMark } from '../../components/CrewMemberMark'
 import { useTranslation } from 'react-i18next'
 import { api, type MemberRosterRow } from '../../api/client'
+import { RosterChannelRows } from './botMessaging/BotMessagingRosterChannels'
+import { closeOpenChannel, useBotMessagingOn, useOpenChannel } from './botMessaging/useBotMessaging'
 import { crewDisplayName } from '../../components/AgentSelector'
 import { MEMBERS_ROSTER_QUERY_KEY } from '../../api/membersQuery'
 import { useMutation, type QueryClient } from '@tanstack/react-query'
@@ -37,7 +35,7 @@ import { usePersistedBool } from '../../hooks/usePersistedBool'
 import { usePersistedString } from '../../hooks/usePersistedString'
 import { useMenuOpensDialog } from '../../hooks/useMenuOpensDialog'
 import { findReport, reportForError, type ErrorReport } from '../../utils/errorReport'
-import ErrorNotice from '../../components/ErrorNotice'
+import ErrorNotice, { HiddenWhileWaiting } from '../../components/ErrorNotice'
 import { SearchFilterBar, FilterMenuButton, FilterChip, FILTER_CHIP_ROW_CLS, FilterMenuLabel, FilterMenuContent } from '../../components/SearchFilterBar'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '../../components/ui/dropdown-menu'
 import { hasNoCrewmates, listedByDefault, parseSort, parseSourceFilter, parseStatusFilters, rosterPopulation, sortRoster, SORT_OPTIONS, SOURCE_FILTERS, STATUS_FILTERS, type MemberSort, type MemberSourceFilter, type MemberStatusFilter, type RosterQuery } from './rosterFilter'
@@ -196,9 +194,10 @@ export function useMembersPageRosterView({
   // change. A starter is one line, so a line break is a safe separator.
   const startersKey = (activeView?.starters ?? []).join('\n')
   const crewmateStarters = useMemo(() => (startersKey ? startersKey.split('\n') : undefined), [startersKey])
+  const crewmatePaused = activeView?.paused === true
   const crewmateIdentity = useMemo<CrewmateIdentity | undefined>(
-    () => (crewmateName ? { name: crewmateName, avatar: crewmateAvatar, label: crewmateLabel, starters: crewmateStarters } : undefined),
-    [crewmateName, crewmateAvatar, crewmateLabel, crewmateStarters],
+    () => (crewmateName ? { name: crewmateName, avatar: crewmateAvatar, label: crewmateLabel, starters: crewmateStarters, paused: crewmatePaused } : undefined),
+    [crewmateName, crewmateAvatar, crewmateLabel, crewmateStarters, crewmatePaused],
   )
   // Most-recently-active first (like any IM member list); never-talked
   // members fall to the bottom alphabetically. Sorted from the cached roster,
@@ -465,6 +464,10 @@ interface MembersPageRosterColumnProps {
   scrollActiveRowIntoView: (el: HTMLButtonElement | null) => void
   gone: GoneNotice | null
   createOpen: boolean
+  /** The open Bot's thread failed to open (a failed POST, or a slug collision):
+   *  a click on its row retries the open instead of showing or hiding the side
+   *  panel, as on the session row. */
+  threadFailed: boolean
   openAdvanced: () => void
   openQuick: () => void
   postCreateError: PostCreateFailure | null
@@ -483,14 +486,15 @@ interface MembersPageRosterColumnProps {
 export function MembersPageRosterColumn({
   rosterRead, teamsRead, layout, drawers, rosterView, rosterSignals, profileFlight, navigation, teamView,
   activeName, scrollActiveRowIntoView, gone, createOpen, openAdvanced, openQuick, postCreateError, createHeld,
-  importHeld, ownerCheckFailed, slotKeyOf, faceOnStageFor,
+  importHeld, ownerCheckFailed, slotKeyOf, faceOnStageFor, threadFailed,
 }: MembersPageRosterColumnProps) {
   const { t } = useTranslation()
   const [importing, setImporting] = useState(false)
   const importLayer = useMenuOpensDialog()
-  const { rosterQuery, loaded, loadError, collidingSlugs, members } = rosterRead
+  const { rosterQuery, loaded, loadError, rowsUnconfirmed, collidingSlugs, members } = rosterRead
   const { teamsNoticeShown, dismissTeamsNotice, activeTeam, collapsedTeams, toggleTeamCollapsed } = teamsRead
   const { roster, rosterPinned, rosterFolded, rosterShown, rosterAsideRef, setRosterPin, isMobile } = layout
+  const rosterFailure = loadError ? t('pages.membersPage.roster_load_failed') : t('pages.membersPage.roster_refresh_failed')
   // The starred rows' moves: a drag needs a pointer and room, so a phone
   // keeps the order without the drag, as the dock's phone tiles do.
   const starOrder = useRosterStarOrder(members)
@@ -502,10 +506,15 @@ export function MembersPageRosterColumn({
   } = rosterView
   const {
     patrol, automationOf, signalsOf, sortedMembers, filterCounts, narrowed, filteredOut, allHidden,
-    hiddenCount, hiddenNames,
   } = rosterSignals
   const { reduceMotion } = profileFlight
   const { openMember, pickFromRosterDrawer } = navigation
+  // bot messaging (with its bot_messaging Feature Preview on): channels above the Bots. A Bot row closes
+  // an open channel; while one is open, the channel row is the lit one.
+  const openChannel = useOpenChannel()
+  const botMessagingOn = useBotMessagingOn()
+  const pickRow = rosterDrawerAvailable ? pickFromRosterDrawer : openMember
+  const pickBot = botMessagingOn ? (m: MemberRosterRow) => { closeOpenChannel(); pickRow(m) } : pickRow
   const { openTeam, rosterGroups, grouped } = teamView
   const countUnknown = !!loadError || postCreateError?.kind === 'roster' || !rowsReady
   // The pause menu's Bots: the listed ones (`shownMembers`) in the order the list
@@ -583,7 +592,7 @@ export function MembersPageRosterColumn({
                 ? 'flex h-full'
                 : rosterFolded && !activeTeam
                   ? 'hidden'
-                  : activeName || activeTeam || createOpen || postCreateError
+                  : activeName || activeTeam || openChannel || createOpen || postCreateError
                     ? 'hidden md:flex'
                     : 'flex'
             } ${LIST_SHELL_CLS} relative w-full md:w-[var(--roster-w)] shrink-0 flex-col min-h-0`}
@@ -712,7 +721,7 @@ export function MembersPageRosterColumn({
                 count reads as a dash until the retry refreshes the list — the SAME
                 dash a failed arrival read shows: one treatment of "count unknown",
                 not a dash in one case and a vanished line in the other. */}
-            <div className={`px-4 pb-2 ${ROW_STATUS_CLS} text-muted flex items-center justify-between gap-2`} data-testid="member-count">
+            <div className={`${rosterDrawerAvailable ? 'px-4' : 'pl-rail-offset-4 pr-rail-offset-4'} pb-2 ${ROW_STATUS_CLS} text-muted flex items-center justify-between gap-2`} data-testid="member-count">
               {/* "N of M" while any filter (not the search) narrows the list, so
                   the header never contradicts a 1-row or empty view below it.
                   With no roster to count (the read failed, or the post-create
@@ -741,9 +750,10 @@ export function MembersPageRosterColumn({
                 drawer block; a read failure on a page holding no draft is safe
                 to hand to the agent. */}
             {patrol.failed && (
-              <div className="px-4 pb-2">
+              <div className="px-4 pb-2 empty:hidden">
                 <ErrorNotice
                   message={t('pages.membersPage.patrol_error_roster')}
+                  read
                   variant="inline"
                   askAgent
                   testId="member-roster-patrol-error"
@@ -757,9 +767,10 @@ export function MembersPageRosterColumn({
                 said here, where it would have been, not dropped. No draft on this
                 page, so the hand-off is safe. */}
             {ownerCheckFailed && (
-              <div className="px-4 pb-2">
+              <div className="px-4 pb-2 empty:hidden">
                 <ErrorNotice
                   message={t('pages.membersPage.owner_check_failed')}
+                  read
                   variant="inline"
                   askAgent
                   testId="member-roster-owner-check-error"
@@ -767,9 +778,10 @@ export function MembersPageRosterColumn({
               </div>
             )}
             {teamsNoticeShown && (
-              <div className="px-4 pb-2">
+              <div className="px-4 pb-2 empty:hidden">
                 <ErrorNotice
                   message={t('pages.membersPage.teams_load_failed')}
+                  read
                   variant="inline"
                   askAgent
                   onDismiss={dismissTeamsNotice}
@@ -968,35 +980,46 @@ export function MembersPageRosterColumn({
                   <CrewmateEmptyHero onCreate={openQuick} onAdvanced={openAdvanced} held={createHeld} onImport={importHeld ? undefined : () => setImporting(true)} />
                 </li>
               )}
-              {loadError && (
-                /* The shared notice, not a bare alert: a read failure on a list
-                   that holds no draft, so the agent hand-off is safe here. Below
+              {(loadError || rowsUnconfirmed) && (
+                /* The shared notice, not a bare alert. With no rows there is no
+                   draft to lose, so the agent hand-off is safe there. Below
                    md only: at md and up the chat column carries this same notice
                    (`member-column-load-error`), and the two side by side read as
-                   one message doubled. */
-                <li className="px-2 py-4 md:hidden flex flex-col items-start gap-2">
+                   one message doubled. Over rows that are only unconfirmed it
+                   stands here at every width: the chat column has a copy only while
+                   this column is folded (`member-main-roster-errors`). */
+                <li className={`px-2 py-4 ${loadError ? 'md:hidden ' : ''}flex flex-col items-start gap-2 empty:hidden`}>
                   <ErrorNotice
-                    message={t('pages.membersPage.roster_load_failed')}
+                    // Over rows that did load, "could not load" contradicts the list
+                    // under it: say the refresh failed and the list is the last one.
+                    message={rosterFailure}
+                    // Over rows the connection banner says it during an outage, as for
+                    // the copy above the chat (`member-main-roster-load-error`).
+                    read={!loadError}
                     variant="inline"
-                    askAgent
+                    // No hand-off over unconfirmed rows: the Bots page may hold a Bot's
+                    // unsaved Profile or schedule draft.
+                    askAgent={!!loadError}
                     // Same label as the chat-column notice for the same failure:
                     // two names for one helper on one screen reads as two helpers.
-                    askAgentLabel={t('pages.membersPage.roster_load_failed_ask')}
+                    askAgentLabel={loadError ? t('pages.membersPage.roster_load_failed_ask') : undefined}
                     // The roster column is narrow: let the link drop to its own
                     // line rather than squeeze the sentence to a word per line.
-                    className="flex-wrap"
+                    className={loadError ? 'flex-wrap' : undefined}
                     testId="member-roster-error"
                   />
                   {/* The plain retry first: a failed read is usually transient,
                       and "ask about it" alone reads as the only way out. */}
-                  <Btn
-                    onClick={() => { if (!rosterQuery.isFetching) void rosterQuery.refetch() }}
-                    aria-disabled={rosterQuery.isFetching || undefined}
-                    className="aria-disabled:opacity-30 aria-disabled:cursor-not-allowed"
-                    data-testid="member-roster-retry"
-                  >
-                    {t('pages.membersPage.roster_load_retry')}
-                  </Btn>
+                  <HiddenWhileWaiting message={rosterFailure} read={!loadError}>
+                    <Btn
+                      onClick={() => { if (!rosterQuery.isFetching) void rosterQuery.refetch() }}
+                      aria-disabled={rosterQuery.isFetching || undefined}
+                      className="aria-disabled:opacity-30 aria-disabled:cursor-not-allowed"
+                      data-testid="member-roster-retry"
+                    >
+                      {t('pages.membersPage.roster_load_retry')}
+                    </Btn>
+                  </HiddenWhileWaiting>
                 </li>
               )}
               {allHidden && (
@@ -1024,6 +1047,7 @@ export function MembersPageRosterColumn({
                   group hides its rows; the fold persists per team. A group's
                   starred rows lead it under a Starred label (none under the
                   Starred filter) and move among themselves only. */}
+              {rowsReady && <RosterChannelRows onOpened={rosterDrawerAvailable ? closeRosterDrawer : undefined} />}
               {rowsReady && rosterGroups.map((group) => {
                 const collapsed = grouped && collapsedTeams.has(group.id)
                 const starredNames = starredByGroup.get(group.id) ?? []
@@ -1050,10 +1074,10 @@ export function MembersPageRosterColumn({
                         <MemberRow
                           key={m.name}
                           m={m}
-                          activeName={activeName}
+                          activeName={openChannel ? '' : activeName}
                           // In the drawer a pick closes it first, so the switch
                           // lands on the entry below the drawer's duplicate.
-                          openMember={rosterDrawerAvailable ? pickFromRosterDrawer : openMember}
+                          openMember={pickBot}
                           toggleStar={toggleStar}
                           starPending={starPending}
                           slotKeyOf={slotKeyOf}
@@ -1068,6 +1092,7 @@ export function MembersPageRosterColumn({
                           faceOnStage={faceOnStageFor === m.name}
                           place={(groupStarts.get(group.id) ?? 0) + i}
                           reorderable={!isMobile && !!m.starred}
+                          reclickPanel={!isMobile && !createOpen && !threadFailed}
                           onStarMove={m.starred ? moveStar : undefined}
                         />
                       ))}
@@ -1076,26 +1101,6 @@ export function MembersPageRosterColumn({
                   </Fragment>
                 )
               })}
-              {/* The crewmates the listing rule hides, counted at the list's end
-                  (#21852): the count above covers the listed rows only, so
-                  without this a crew of three read as "2 crewmates". */}
-              {rowsReady && hiddenCount > 0 && (
-                <li className="px-4 py-3 text-xs text-muted" data-testid="member-hidden-hint">
-                  {hiddenCount <= hiddenNames.length
-                    ? t('pages.membersPage.hidden_named_hint', {
-                        count: hiddenNames.length,
-                        names: fmtList(hiddenNames),
-                      })
-                    : t('pages.membersPage.hidden_more_hint', {
-                        // "N more bots" is the list's last item, so each language
-                        // places its one conjunction and its own separator.
-                        names: fmtList([
-                          ...hiddenNames,
-                          t('pages.membersPage.hidden_more_count', { count: hiddenCount - hiddenNames.length }),
-                        ]),
-                      })}
-                </li>
-              )}
               {/* The bots on the user's other crews, in a section of their own
                   below the local list; nothing when there is no other crew. It
                   waits for the local rows, and a star, origin or status filter

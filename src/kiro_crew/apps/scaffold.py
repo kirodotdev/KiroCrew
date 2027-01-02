@@ -186,9 +186,11 @@ APP_NAME = os.environ.get("KIROCREW_APP_NAME", "{name}")
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path == "/health":
+        # The gateway forwards /apps/{name}/api/status?x=1 as /api/status?x=1.
+        path = self.path.partition("?")[0]
+        if path == "/health":
             self._json(200, {{"status": "ok", "app": APP_NAME}})
-        elif self.path == "/api/apps/{name}/status":
+        elif path == "/api/status":
             self._json(200, {{"app": APP_NAME, "version": "0.1.0"}})
         else:
             self._json(404, {{"error": "not found"}})
@@ -222,6 +224,11 @@ if __name__ == "__main__":
     Server(("127.0.0.1", PORT), Handler).serve_forever()
 '''
 
+# The dashboard provides ``@kirocrew/app-sdk`` and ``lucide-react`` at runtime
+# (the build marks them external), and ``@kirocrew/app-sdk`` is not on the npm
+# registry. npm 7+ installs a REQUIRED peer dependency, so a plain peer entry
+# makes ``npm install`` fail with a 404; marking both optional keeps them
+# declared as host-provided without npm fetching them.
 _UI_PACKAGE_JSON_TEMPLATE = """\
 {{
   "name": "{name}-ui",
@@ -242,6 +249,14 @@ _UI_PACKAGE_JSON_TEMPLATE = """\
   "peerDependencies": {{
     "@kirocrew/app-sdk": "*",
     "lucide-react": "*"
+  }},
+  "peerDependenciesMeta": {{
+    "@kirocrew/app-sdk": {{
+      "optional": true
+    }},
+    "lucide-react": {{
+      "optional": true
+    }}
   }}
 }}
 """
@@ -307,6 +322,13 @@ _UI_GITIGNORE_TEMPLATE = """\
 node_modules/
 """
 
+# Where a scaffolded app's developer reads how to declare each `app.json`
+# field; `app init --help` names the same pages (test_app_scaffold pins both).
+APP_KIT_DOCS_URL = "https://github.com/kirodotdev/KiroCrew/blob/main/docs/app-kit/README.md"
+MANIFEST_REFERENCE_URL = (
+    "https://github.com/kirodotdev/KiroCrew/blob/main/docs/app-kit/manifest-reference.md"
+)
+
 _README_TEMPLATE = """# {display_name}
 
 {description}
@@ -323,6 +345,10 @@ kirocrew app enable {name}
 Edit agents, skills, and backend code. Changes to agents and skills
 take effect on next agent invocation. Backend changes require restart.
 
+If the app has a backend, the dashboard reaches it at `/apps/{name}/api/<path>`.
+The gateway forwards that as `/api/<path>`, with its query except `token`, which is
+reserved for signing in to the gateway.
+
 ## Cron jobs
 
 Declare scheduled jobs under `crons` in `app.json`, with `"permissions": {{"cron": true}}`.
@@ -330,6 +356,16 @@ Each entry names `every` (seconds) or `cron_expr`, and one of: `agent` and `mess
 for an agent turn, `command` for a shell command, or `script` as `"path.py:func"`, a
 Python file in this app and the function to call (for example `"scripts/tick.py:run"`).
 `script` takes a Python file only; a shell command goes in `command`.
+
+## Extension points and permissions
+
+The App Kit docs describe every `app.json` field: {app_kit_docs_url}
+
+- `contributes`: `messageActions`, `composerActions`, `selectionActions`,
+  `linkOpen`, `linkPreviews`, `commands`, `panelTabs` and more
+  ({manifest_reference_url}#declarative-contributions).
+- `permissions`: `cron`, `sessionApproval`, `spawn`, `storage`, `network` and more
+  ({manifest_reference_url}#permissions).
 
 ## Structure
 
@@ -675,7 +711,11 @@ def scaffold_app(
     # README
     _resolve_for_write(app_dir, "README.md").write_text(
         _README_TEMPLATE.format(
-            name=name, display_name=display_name, description=description
+            name=name,
+            display_name=display_name,
+            description=description,
+            app_kit_docs_url=APP_KIT_DOCS_URL,
+            manifest_reference_url=MANIFEST_REFERENCE_URL,
         ),
         encoding="utf-8",
     )

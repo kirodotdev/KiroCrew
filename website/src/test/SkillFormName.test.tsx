@@ -75,6 +75,17 @@ describe('sanitizeSkillName', () => {
     ['///a///', 'a'],
     // Leading/trailing hyphens are stripped too.
     ['---leading-and-trailing---', 'leading-and-trailing'],
+    // Accents and compatibility letters fold first, as in
+    // test/test_skill_create_name_length.py; the last two stay one hyphen.
+    ['Caf\u00e9', 'cafe'],
+    ['Cafe\u0301', 'cafe'],
+    ['\u00dcber uns', 'uber-uns'],
+    ['\u0130stanbul', 'istanbul'],
+    ['\ufb01le', 'file'],
+    ['\uff23afe', 'cafe'],
+    ['utils\uff0fcode', 'utils/code'],
+    ['sm\u00f8r', 'sm-r'],
+    ['a\uc2a4b', 'a-b'],
   ])('reduces %j to %j', (raw, want) => {
     expect(sanitizeSkillName(raw)).toBe(want)
   })
@@ -127,8 +138,14 @@ describe('sanitizeSkillName', () => {
       '../../../src/kiro_crew/dashboard/handlers/prompts_skill_edits.py',
     )
     const source = readFileSync(handler, 'utf-8')
+    // The fold `foldSkillName` copies, in the handler's order.
+    expect(source).toContain([
+      'folded = unicodedata.normalize("NFKD", name)',
+      'folded = "".join(c for c in folded if unicodedata.category(c) != "Mn")',
+      'folded = unicodedata.normalize("NFC", folded)',
+    ].join('\n    '))
     expect(source).toContain(
-      'safe_name = re.sub(r"[^a-z0-9\\-/]", "-", name.lower()).strip("-").strip("/")',
+      'safe_name = re.sub(r"[^a-z0-9\\-/]", "-", folded.lower()).strip("-").strip("/")',
     )
     expect(source).toContain('safe_name = re.sub(r"/+", "/", safe_name)')
     // Containment alone is blind to a rule ADDED after those two lines -- a length
@@ -337,7 +354,25 @@ describe('skillPathProblem', () => {
   })
 })
 
+describe('skillPathProblem on a folded name', () => {
+  it('splits at a full-width slash, which the server stores as a separator', () => {
+    expect(skillPathProblem('utils\uff0fcode', '')).toBeNull()
+    expect(skillPathProblem(`utils\uff0f${NON_LATIN_NAMES.japanese}`, '')).toBe('no-stem')
+  })
+
+  it('reports a category of one lone accent, which folds to a blank and would be dropped', () => {
+    expect(sanitizeSkillName('\u00b4/code')).toBe('code')
+    expect(skillPathProblem('code', '\u00b4')).toBe('no-stem')
+  })
+})
+
 describe('SkillForm name hint', () => {
+  it('previews an accented name with its letter kept', () => {
+    const { typeName } = renderForm()
+    typeName('Caf\u00e9')
+    expect(screen.getByText(/Saved as cafe\./)).toBeInTheDocument()
+  })
+
   it('states the rule generically before anything is typed', () => {
     render(<SkillForm data={EMPTY} onChange={() => {}} />)
     // The literal placeholder, rendered through the SAME string the preview

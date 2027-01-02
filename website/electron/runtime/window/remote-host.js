@@ -164,7 +164,19 @@ async function promptRemoteHost(deps) {
           (0, deps.onConnectionEdited)();
           const message = `Remote host for :${focusedPort} set to ${host}`;
           console.log(message);
-          deps.dialog.showMessageBox(parent, { message, type: "info" });
+          // This app's own gateway keeps the port until a quit stops it: until then
+          // the window stays on it, and no tunnel can open there. A crew saved with the
+          // tunnel unticked needs the user's own one up before the app opens again.
+          // Windows gets the short advice on purpose, though the app opens no tunnel
+          // there: with none up, the page after the restart names the host, says to
+          // bring its tunnel up and offers Retry (describeGatewayFailure).
+          const steps = offerTunnel && !fields.manageTunnel
+            ? `quit Kiro Crew, start your own tunnel to it on port ${focusedPort}, then open Kiro Crew again.`
+            : "quit Kiro Crew and open it again.";
+          const detail = isLaunchPort && deps.stopsGatewayOnQuit()
+            ? `This window still shows Kiro Crew on this computer. To connect to ${host}, ${steps}`
+            : "";
+          deps.dialog.showMessageBox(parent, { message, detail, type: "info" });
         }
       } catch (error) {
         console.error("Failed to parse remote host settings:", error.message);

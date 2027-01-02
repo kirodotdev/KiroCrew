@@ -100,3 +100,23 @@ def kept_across_exec() -> Iterator[tuple[int, ...]]:
     finally:
         for number, previous in held.items():
             signal.signal(number, previous)
+
+
+#: The signals CPython sets to ``SIG_IGN`` at startup that a program started by
+#: ``exec`` would otherwise inherit.
+_INTERPRETER_IGNORES = ("SIGPIPE", "SIGXFSZ")
+
+
+def default_interpreter_ignores() -> None:
+    """Set SIGPIPE and SIGXFSZ to their defaults, as the last step before an ``exec``.
+
+    Call it only where the exec replaces this process: it leaves this process
+    without the ignores that make a closed pipe raise ``BrokenPipeError``. A no-op
+    off POSIX and off the main thread.
+    """
+    if not _can_set_handlers():
+        return
+    for name in _INTERPRETER_IGNORES:
+        number = getattr(signal, name, None)
+        if number is not None:
+            signal.signal(number, signal.SIG_DFL)

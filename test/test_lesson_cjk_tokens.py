@@ -7,7 +7,8 @@ shares a token with a lesson about the same topic.
 The vector store's read paths (findings admission, ranking and per-turn lessons)
 add the same pieces and pairs on both the request and the lesson side.
 ``vector_memory_runtime.lessons.lesson_keywords`` (the lesson dedup) keeps an
-unspaced CJK run whole. These tests pin the tokenizers on CJK and Latin text.
+unspaced CJK run whole. A follow-up message's two-syllable Hangul word is a
+request word. These tests pin the tokenizers on CJK and Latin text.
 """
 
 from __future__ import annotations
@@ -142,3 +143,24 @@ def test_a_chinese_follow_up_message_earns_its_lesson(vector_store, message) -> 
         message, shown=lambda _text: False, max_rows=3, max_chars=2_000
     )
     assert [text for _, text in chosen] == [REDIS_LESSON]
+
+
+KOREAN_DEPLOY_RULE = "배포 전에 테스트를 돌린다"
+
+
+def test_a_korean_follow_up_message_earns_its_lesson_through_two_syllable_words(
+    vector_store,
+) -> None:
+    vector_store.write_lesson(KOREAN_DEPLOY_RULE)
+    vector_store.write_lesson("Keep commit messages short")
+    assert len(vector_store.get_lessons()) == 2, "dedup merged fixture rows"
+
+    def chosen(message: str) -> list[str]:
+        picked = vector_store.turn_lessons(
+            message, shown=lambda _text: False, max_rows=3, max_chars=2_000
+        )
+        return [text for _, text in picked]
+
+    # Two shared words ("배포" deploy, "전에" before) meet the two-stem bar; one does not.
+    assert chosen("배포 전에 확인") == [KOREAN_DEPLOY_RULE]
+    assert chosen("배포 확인") == []

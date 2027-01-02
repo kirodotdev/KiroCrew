@@ -57,6 +57,11 @@ from kiro_crew.providers.acp import AcpProvider
 from kiro_crew.providers.base import LLMEvent, LLMProvider
 from kiro_crew.recovery import ladder as lad
 
+# On one worker: this module grows a worker by about 15 MiB,
+# which the worker keeps for the rest of the run (testing-conventions.md,
+# "Writing a test that is cheap on memory", rule 6).
+pytestmark = pytest.mark.xdist_group(name="memory_once_test_recovery_l1_chat_runner")
+
 
 class _Runtime:
     def __init__(self, queue: asyncio.Queue) -> None:
@@ -172,8 +177,8 @@ class TestHandleClassifies:
     @pytest.mark.parametrize(
         "text",
         [
-            "src/kiro_crew/mcp_gateway/pool.py:41:class BackendGone(RuntimeError):",
-            "docs/x.md:12: if the backend is gone, the stub retries",
+            "src/kiro_crew/mcp_gateway/admission.py:41:class SpawnGateTimeout(RuntimeError):",
+            "docs/x.md:12: if the gateway daemon is unavailable, the stub retries",
             "test.py:3: ERR = -32001  # MCP gateway at capacity",
         ],
     )
@@ -196,9 +201,15 @@ class TestHandleClassifies:
     def test_gateway_recoverable_infra_marker(self):
         h = _handle()
         h._handle_update(_tool_call("t1"))
-        h._handle_update(_tool_result("t1", "BackendGone: the pooled backend exited"))
+        h._handle_update(_tool_result("t1", "spawn queue timed out after 600s"))
         assert h.last_infra_error is not None
         assert h.last_infra_error.error_class == lad.CLASS_RECOVERABLE_INFRA
+
+    def test_a_server_that_died_during_the_call_is_an_ordinary_failure(self):
+        h = _handle()
+        h._handle_update(_tool_call("t1"))
+        h._handle_update(_tool_result("t1", "MCP error -32000: backend gone: exit rc=-9"))
+        assert h.last_infra_error is None
 
 
 class _BareProvider(LLMProvider):
@@ -373,7 +384,19 @@ class TestRunnerBranch:
         # The happy-path reset only runs when a cycle COMPLETES, so each arm that
         # ENDS the turn clears it too — otherwise the slot reads "recovering" on
         # the health panel until some later turn happens to land.
-        assert src.count("slot._infra_retries = 0") == src.count("slot._transient_5xx_retries = 0")
+        #
+        # One reset is left out, because it ends no turn: a refusal by Kiro's per-user
+        # limit after output queues a continue, and its 5xx count starts over so that the
+        # next refusal waits a full window. The slot is still recovering there.
+        continues = re.compile(
+            r"if request_limit_gate\.paces\(exc\) or slot\._transient_ladder_paced:\n"
+            r"(?:[ \t]*#.*\n)*[ \t]*slot\._transient_5xx_retries = 0\n"
+        )
+        exits, left_out = continues.subn("", src)
+        assert left_out == 1
+        assert src.count("slot._infra_retries = 0") == exits.count(
+            "slot._transient_5xx_retries = 0"
+        )
 
     def test_first_turn_history_debt_arms_only_on_a_fresh_non_resumed_claim(self, src):
         # Armed from the FRESH observation; a natively-resumed session replayed
@@ -615,6 +638,23 @@ class TestAnInterruptDuringTheL1Backoff:
         assert lad.default_ladder().attempts(lad.L1_TOOL_CALL, run.slot.key) == 0
         assert run.measured == []
         assert _notices(run.slot)[-1].endswith("your message takes over.")
+
+    @pytest.mark.asyncio
+    async def test_a_cron_steer_does_not_drop_the_requeue(self, tmp_path):
+        """A script cron's steer is not a person stepping in, so the retry still runs."""
+        from kiro_crew.dashboard.chat_utils_injected_rows import WIRE_AUTOMATION_META_KEY
+
+        def _cron_steer(_state, slot):
+            text = '[Cron notification from "nightly"]\nstill red\n[End of cron notification]'
+            slot._pending_steers = [text]
+            slot._steer_attachment_meta[text] = {WIRE_AUTOMATION_META_KEY: True}
+            slot._steer_admissions[text] = containment_meta(_state, slot)
+
+        run = await _turn_interrupted_during_the_backoff(tmp_path, "chat-1-l1cron", _cron_steer)
+
+        # The continuation is requeued and the attempt stays charged, as without the steer.
+        assert run.slot.recovery_inserts != []
+        assert not _notices(run.slot)[-1].endswith("your message takes over.")
 
     @pytest.mark.asyncio
     async def test_a_user_followup_drops_the_requeue(self, tmp_path):
@@ -1104,7 +1144,12 @@ class _RecordingNudgeSvc:
         self.charges: list[tuple[str, str, int]] = []
 
     async def notify_cycle_failed(
-        self, slot_key: str, *, loop_id: str, expected_generation: int
+        self,
+        slot_key: str,
+        *,
+        loop_id: str,
+        expected_generation: int,
+        spent_limit: bool = False,
     ) -> None:
         self.charges.append((slot_key, loop_id, expected_generation))
 

@@ -10,13 +10,18 @@ import asyncio
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from kiro_crew.dashboard.agent_folders import announce_moved as announce_moved_agent_folders
-from kiro_crew.dashboard.chat_utils import SYNTHESIS_HELD, SYNTHESIS_UNKNOWN
+from kiro_crew.dashboard.chat_utils import SYNTHESIS_HELD, SYNTHESIS_UNKNOWN, TURN_END_WIRE_CLS
+from kiro_crew.dashboard.external_turns import after_unsaved_turn
 from kiro_crew.dashboard.slot_queue_repository import RESTORED_QUEUE_KEY, RESTORED_SEND_CHOSEN_KEY
 from kiro_crew.dashboard.state import SUBAGENT_FINAL_COMPLETION_NOTE, SUBAGENT_SYNTHESIS_PROMPT
 from kiro_crew.dashboard.turn_end_event import announce_turn_end
+from kiro_crew.external_message_contract import with_out_of_memory
 from kiro_crew.messaging.driver import strip_steering_markers
 
 if TYPE_CHECKING:
+    from kiro_crew.agent_sdk.drivers.acp_turn_vocab import TurnUsage
+    from kiro_crew.computer_use.live_source import TurnRecord
+    from kiro_crew.dashboard import desktop_run
     from kiro_crew.dashboard.chat_runner import (
         SYNTHESIS_CLEAR,
         DashboardState,
@@ -35,13 +40,17 @@ if TYPE_CHECKING:
         synthesis_fire_verdict,
         teardown_hold_active,
         title_then_refresh,
+        turn_credit_cap,
     )
-    from kiro_crew.dashboard.chat_turn.agent_started import AGENT_STARTED_ACTOR
+    from kiro_crew.dashboard.chat_turn.agent_started import (
+        AGENT_STARTED_ACTOR,
+        _goes_on_after_job_turn,
+        _waiting_job_wake,
+    )
     from kiro_crew.dashboard.chat_turn.eager_spawn import schedule_eager_spawn
     from kiro_crew.dashboard.chat_turn.queue_drain import (
         _arm_parked_queue_drain,
         _is_own_recovery,
-        _mark_turn_end,
         _next_queued_is_recovery_continuation,
         _start_next_queued_turn,
         idle_slot_admits_drain,
@@ -54,9 +63,11 @@ if TYPE_CHECKING:
         _restore_consumed_merge_contexts,
         _stamp_and_reconcile_consumed_merge_contexts,
     )
+    from kiro_crew.dashboard.chat_turn.turn_end_row import _mark_turn_end, _tell_turn_end
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
     from kiro_crew.dashboard.chat_turn.turn_marker import _gateway_shutdown_requested
     from kiro_crew.dashboard.chat_turn.turn_reply_seams import (
+        _notify_turn_tail,
         _turn_full_reply_text,
         _turn_reply_segments,
     )
@@ -109,8 +120,8 @@ async def _run_pending_synthesis(state: DashboardState, slot: _ChatSlot) -> None
     try:
         from kiro_crew import crew_pause
 
-        # A Pause all that landed after the caller's verdict holds it too, armed.
-        if not slot._pending_synthesis or crew_pause.holds_slot(slot):
+        # A Pause all or a close that landed after the caller's verdict holds it too, armed.
+        if not slot._pending_synthesis or slot.is_closing or crew_pause.holds_automatic(slot):
             await _finish_queue_cycle(state, slot)
             return
         from kiro_crew.dashboard import stop_report_hold
@@ -129,8 +140,8 @@ async def _run_pending_synthesis(state: DashboardState, slot: _ChatSlot) -> None
             # batch: no second read.
             if await _start_next_queued_turn(state, slot, end_batch=True):
                 return
-            # That drain awaited: a Pause all or a Stop published meanwhile holds this too.
-            if crew_pause.holds_slot(slot) or stop_report_hold.holds(slot):
+            # That drain awaited: a close, a Pause all or a Stop meanwhile holds this too.
+            if slot.is_closing or crew_pause.holds_automatic(slot) or stop_report_hold.holds(slot):
                 await _finish_queue_cycle(state, slot)
                 return
         # The fire gate's verdict was taken by the caller (`_finish_queue_cycle`
@@ -155,11 +166,14 @@ async def _run_pending_synthesis(state: DashboardState, slot: _ChatSlot) -> None
         # resurfaced attributed to the USER. `inject` is the role every other
         # runner-authored continuation already uses, which is exactly what
         # SUBAGENT_SYNTHESIS_PREFIX's own docstring promises.
-        slot.append(
+        # It sums up what the batch reported, so it is kept out of memory when that was.
+        meta: dict[str, Any] = {"injectKind": "synthesis"}
+        unsaved = after_unsaved_turn(slot.messages)
+        row = slot.append(
             "inject",
             SUBAGENT_SYNTHESIS_PROMPT,
             "msg msg-inject",
-            meta={"injectKind": "synthesis"},
+            meta=with_out_of_memory(meta) if unsaved else meta,
         )
         state.push_slots_update()
         synthesis_task = spawn_guarded_turn(
@@ -178,6 +192,7 @@ async def _run_pending_synthesis(state: DashboardState, slot: _ChatSlot) -> None
                 SUBAGENT_SYNTHESIS_PROMPT,
                 _synthetic_payload=True,
                 _turn_actor="subagent",
+                _current_message=row if unsaved else None,
             ),
         )
         try:
@@ -387,7 +402,12 @@ async def _finish_queue_cycle(
             and not teardown_hold_active(state, slot)
             # Conductor mode "Pause all" holds this session: the synthesis stays
             # armed, and the turn end after Resume all (or its Continue) fires it.
-            and not crew_pause.holds_slot(slot)
+            and not crew_pause.holds_automatic(slot)
+            # A closing chat starts nothing, as in the queue drain.
+            and not slot.is_closing
+            # A background job's turn waits unread, and a prompt would cancel it: it runs
+            # once this turn lets go of the slot, and its end fires the synthesis.
+            and _waiting_job_wake(state, slot) is None
         )
         if verdict == SYNTHESIS_UNKNOWN:
             _arm_synthesis_recheck(state, slot)
@@ -404,11 +424,14 @@ async def _finish_queue_cycle(
 
     # The cycle's end is also the end of the turn that ran it, and it is marked
     # before the held-note flush below: that note is owed to the next turn.
-    _mark_turn_end(slot)
-    # So is the desktop agent's run, which a turn that left its own retry queued
-    # kept going. Here the ending turn still holds the slot, so no new run can
-    # have started.
-    _end_desktop_agent_turn(slot)
+    # A recovery that is held at the queue's head (a sign-in) goes on with this turn: the
+    # stream still hears of the boundary, and the row is marked once another turn starts.
+    if _next_queued_is_recovery_continuation(slot):
+        slot.push_wire_frame(TURN_END_WIRE_CLS, "")
+    else:
+        _mark_turn_end(slot)
+    if will_synthesize:
+        _tell_turn_end(slot)
 
     # Before any successor is dispatched. A held note's CONTEXT half drains into
     # the next turn, so flushing after that turn started would let the note shape
@@ -449,6 +472,10 @@ async def _finish_queue_cycle(
     held = {entry.get("id") for entry in slot._queue}
     while True:
         queued = [entry.get("id") for entry in slot._queue]
+        # The cycle's end is also the end of the desktop agent's run, which a turn that left
+        # its own retry queued kept going. Here the ending turn still holds the slot, so no
+        # new run can have started.
+        await _end_desktop_agent_turn(state, slot)
         payload = await chat_done_payload(state, slot, queue_held=not drain)
         if [entry.get("id") for entry in slot._queue] == queued:
             break
@@ -655,6 +682,9 @@ async def _hand_off_queue(
             and await synthesis_fire_verdict(state, slot) == SYNTHESIS_CLEAR
         )
         state.push_slots_update()
+        predecessor_actor, predecessor_turn_id = _goes_on_after_job_turn(
+            slot, (predecessor_actor, predecessor_turn_id)
+        )
         if await _start_next_queued_turn(
             state,
             slot,
@@ -703,6 +733,22 @@ def _notify_autonudge_turn_end(
             )
     except Exception:
         logger.debug("autonudge.notify_turn_complete failed", exc_info=True)
+
+
+def _notify_watch_turn_end(slot: _ChatSlot, *, landed: bool, facts: dict[str, Any]) -> None:
+    """Tell a gated pull request watch on MCP events what its wake turn did, the facts the
+    loop's judge label reads above (``mcp_watch_turns.turn_facts``). Looked up, not
+    imported: without the watch module loaded no watch runs here. A failure is logged and
+    never fails the turn or its hand-off."""
+    import sys  # Imported here: this body runs on the chat runner module's globals.
+
+    watch_turns = sys.modules.get("kiro_crew.dashboard.mcp_watch_turns")
+    if watch_turns is None:
+        return
+    try:
+        watch_turns.turn_facts(slot, landed=bool(landed), **facts)
+    except Exception:
+        logger.debug("mcp_watch_turns.turn_facts failed", exc_info=True)
 
 
 def _memory_preparation_settled(state: DashboardState) -> bool:
@@ -762,18 +808,26 @@ class _TurnExit:
 
     __slots__ = (
         "actor",
+        "bell_settled",
+        "billed",
+        "capped_from",
         "depth",
         "ended",
+        "engine_ended",
         "failed",
         "handed_off",
         "landed",
+        "live_turn",
         "local_command",
         "monitor_wake",
         "outcome",
+        "ran_on",
         "reached_provider",
         "responsive_owner",
         "runner",
+        "session_key",
         "stop_reason",
+        "turn",
         "turn_id",
         "turn_no",
     )
@@ -783,24 +837,43 @@ class _TurnExit:
         # this turn's own recovery from a new turn (``_start_next_queued_turn``).
         self.actor = ""
         self.turn_id = ""
+        # The turn rang its own dead-turn note, or a person stopped it: its time
+        # limit rings none (``_notify_turn_tail``).
+        self.bell_settled = False
+        # What the engine billed the turn it ended itself (``turn_end_event.note_engine_end``);
+        # None for nothing.
+        self.billed: TurnUsage | None = None
+        # Set when the turn is a capped request's own: the row its rows start after.
+        self.capped_from: str | None = None
         self.depth = 0
         # How the turn ended (``turn_end_event.RESULTS``), for its
         # ``chat.turn.completed`` frame; None while it recorded none.
         self.ended: str | None = None
+        # The engine itself ended the prompt (``turn_end_event.note_engine_end``).
+        self.engine_ended = False
         # An exception escaped the turn; a missing result must not imply cancellation.
         self.failed = False
         self.handed_off = False
         # The turn landed, so its transcript save ran even inside a shutdown.
         self.landed = False
+        # Holds the live view's number of the turn this runner runs, written as that turn
+        # starts (``live_source.track_turn``); None while the runner tracks none.
+        self.live_turn: TurnRecord | None = None
         self.local_command = ""
         # A structured monitor's wake: depth 1 only to keep recovery inside the
         # watch's one turn, yet the outermost frame on its slot.
         self.monitor_wake = False
         self.outcome: _TurnOutcome | None = None
+        # The model, engine and engine version that served it (``turn_end_event.served_by``).
+        self.ran_on: dict[str, str] = {}
         self.reached_provider = False
         self.responsive_owner: Any = None
+        # The slot's session as the turn started; a channel rebind moves the slot's own.
+        self.session_key = ""
         # The terminal event's stop reason; None while the turn reached none.
         self.stop_reason: str | None = None
+        # The turn, once it reached its ``finally``, for the tail's note (``_notify_turn_tail``).
+        self.turn: _ChatTurn | None = None
         # The turn's crew-log turn number, set as its crew-log turn opens: the
         # ``turn`` of the Crew API's ``chat.turn.completed``. None while none opened.
         self.turn_no: int | None = None
@@ -820,23 +893,50 @@ def _end_browser_live_turn(slot: _ChatSlot) -> None:
         logger.debug("browser live turn_ended failed", exc_info=True)
 
 
-def _end_computer_use_live_turn(slot: _ChatSlot) -> None:
-    """End the turn the Computer Use live stream reads, so the stream stops with it."""
+def _end_computer_use_live_turn(own: TurnRecord | None) -> None:
+    """End the runner's *own* turn, which the live stream reads, so the stream stops with it.
+
+    A runner that started none, as one refused before its prompt went out, ends none.
+    """
+    if own is None or own.turn is None:
+        return
     try:
         from kiro_crew.computer_use.live_source import driving
 
-        driving().turn_ended(slot.key)
+        driving().turn_ended(own.session_key, turn=own.turn, final=True)
     except Exception:  # noqa: BLE001 - the stream never fails the turn's hand-off
         logger.debug("computer use live turn_ended failed", exc_info=True)
 
 
-def _end_desktop_agent_turn(slot: _ChatSlot) -> None:
-    """End the desktop agent's run when its chat's turn ends, so the panel shows done."""
+def _note_owner_wake_end(
+    state: DashboardState, slot: _ChatSlot, turn_exit: _TurnExit, result: str | None
+) -> None:
+    """Tell the owner's wake that ran as this turn, if one did, how it ended."""
     try:
-        from kiro_crew.computer_use.desktop_agent import hold
-        from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+        from kiro_crew.dashboard import crew_api_owner_bot_wake, wake_lineage
 
-        hold.get_hold().turn_ended(effective_session_key(slot))
+        wake_lineage.note_turn_end(state, slot, actor=turn_exit.actor, turn_id=turn_exit.turn_id)
+
+        crew_api_owner_bot_wake.note_turn_end(
+            state,
+            slot,
+            result,
+            actor=turn_exit.actor,
+            turn_id=turn_exit.turn_id,
+            billed=turn_exit.billed,
+            ran_on=turn_exit.ran_on,
+        )
+    except Exception:  # noqa: BLE001 - a wake's event never fails the turn's hand-off
+        logger.warning("owner wake turn end not noted", exc_info=True)
+
+
+async def _end_desktop_agent_turn(state: DashboardState, slot: _ChatSlot) -> None:
+    """End the desktop agent's run when its chat's turn ends, so the panel shows done, or
+    leave it to the sub-agents still at work (``desktop_run_end``)."""
+    try:
+        from kiro_crew.dashboard import desktop_run_end
+
+        await desktop_run_end.turn_over(state, slot)
     except Exception:  # noqa: BLE001 - the panel never fails the turn's hand-off
         logger.debug("desktop agent turn_ended failed", exc_info=True)
 
@@ -869,6 +969,7 @@ async def _end_turn_tail(
       queued entry in turn.
     """
     turn_exit.handed_off = True
+    turn_credit_cap.note_ended(slot, turn_exit)
     outcome = turn_exit.outcome
     # A Regenerate replaces the previous reply only now that the turn is over
     # and before a queued successor can start (``regenerate_swap``). Whatever
@@ -905,7 +1006,9 @@ async def _end_turn_tail(
             # full cold start the eager path exists to hide. Keyed on what
             # actually tore down, not on what was queued -- a discard left armed
             # behind attached sub-agents changed nothing to respawn for.
-            if await _consume_pending_reset(state, slot, allow_discard=True, own_turn=True):
+            if await _consume_pending_reset(
+                state, slot, allow_discard=True, own_turn=True, holds_for_jobs=True
+            ):
                 schedule_eager_spawn(state, slot, start_priority=outcome.start_priority)
         except Exception:
             logger.debug("_consume_pending_reset failed", exc_info=True)
@@ -917,15 +1020,26 @@ async def _end_turn_tail(
     # gateway abort cannot leave a record behind to silence the next turn.
     slot._steer_audience_fences.clear()
     slot._steer_audience_fence_holders.clear()
+    # Before the marks go: a Continue of this turn rests on everyone it ran by its end, and
+    # so does what goes on by itself once the person is through with the browser.
+    from kiro_crew.dashboard import browser_continue
+    from kiro_crew.shared_crew.turn_sender import row_noted_at_end
+
+    row_noted_at_end(slot)
+    browser_continue.turn_ends(slot)
     if turn_exit.depth == 0:
         # A channel steer's narrowing of this turn's directive provenance ends
         # with the turn; the next turn's provenance is its own opener's.
         # Outermost frame only: the depth-1 re-entry's exit is not the turn's end.
         slot._turn_channel_narrowed = False
+        slot._turn_out_of_memory = False
         slot._turn_run_from_channel = False
         slot._turn_foreign_steered = False
+        slot._turn_steered = False
+        slot._turn_takes_completion_steer = False
         slot._turn_channel_origin = False
         slot._turn_user_sent = False
+        slot._turn_person_asked = False
         slot._turn_row = None
     # The owner mark is cleared on EVERY exit, the handed-off depth-1 exit
     # included: a `/prompts get` hand-off ends the turn from the nested frame
@@ -933,6 +1047,14 @@ async def _end_turn_tail(
     # authority left lying on the slot. Clearing at a nested exit that was not
     # the turn's end costs only a refusal, the direction that cannot be wrong.
     slot._turn_owner_sent = False
+    slot._turn_teammate_sent = False
+    slot._turn_teammate_who = ()
+    slot._turn_contributors = ()
+    slot._turn_steer_holds = {}
+    slot._turn_pre_steer = None
+    slot._running_turn = None
+    # The check-in mark lets a self-apply list skip a card, so it goes the same way.
+    slot._turn_goal_checkin = False
     slot._turn_mode_opener = False
     # A healthy `wait` clears its own state with a final keepalive ping, but
     # that ping is best-effort and cannot run at all if the MCP subprocess died
@@ -959,6 +1081,9 @@ async def _end_turn_tail(
     # a loop's cycles, and the fire path cleared no due time for it.
     if turn_exit.actor != AGENT_STARTED_ACTOR:
         _notify_autonudge_turn_end(slot, **(outcome.nudge_facts if outcome is not None else {}))
+    # Every exit, so an ended turn's entry never outlives it; one with no outcome landed nothing.
+    facts = outcome.nudge_facts if outcome is not None else {}
+    _notify_watch_turn_end(slot, landed=outcome is not None and turn_exit.landed, facts=facts)
     # The live browser card's turn ends with the agent's: the screencast stops,
     # the input lock opens and the card folds to its done line. The turn was
     # opened by the first ``browser`` op (``handlers/browser_ops``), so a turn
@@ -970,13 +1095,14 @@ async def _end_turn_tail(
         _end_browser_live_turn(slot)
         # The Computer Use live stream reads the same end: a session drives only
         # while its turn is open.
-        _end_computer_use_live_turn(slot)
-        # So does the desktop agent's run: a running run is done when its turn ends.
+        _end_computer_use_live_turn(turn_exit.live_turn)
+        # So does the desktop agent's run: a running run is done when its turn ends and no
+        # sub-agent it started still works.
         # Not while the queue head is this turn's own retry (a throttle or a
         # transient error requeues it): that is the same turn again, and the
         # cycle's end ends the run if the retry does not start.
         if not _is_own_recovery(slot._queue[:1], turn_exit.actor, turn_exit.turn_id):
-            _end_desktop_agent_turn(slot)
+            await _end_desktop_agent_turn(state, slot)
     # A monitor wake ends its turn too, once it reached the provider: a wake its
     # gates refused ran nothing and must not replace a report already pending.
     if turn_exit.depth == 0 or (turn_exit.monitor_wake and turn_exit.reached_provider):
@@ -1017,11 +1143,12 @@ async def _end_turn_tail(
     # The turn's rows are in the slot and its successor has not started, so a read
     # made on this frame returns the reply and turn N's frame precedes turn N+1's.
     result = announce_turn_end(state, slot, turn_exit)
+    _note_owner_wake_end(state, slot, turn_exit, result)
     if turn_exit.turn_no is not None:
         # The live turn stream ends with the turn's own result, after its rows.
         from kiro_crew.dashboard import crew_api_chat_stream
 
-        crew_api_chat_stream.close_turn(state, slot.key, turn_exit.turn_no, result)
+        result = crew_api_chat_stream.close_turn(state, slot.key, turn_exit.turn_no, result)
     if result is not None and turn_exit.turn_no is not None:
         # Queued here, in turn order, and written off the loop: turn N's event is
         # on the Crew API's streams before turn N+1's, and nothing here can stop
@@ -1041,6 +1168,7 @@ async def _end_turn_tail(
             result,
             replied=bool((_mate_report_text(turn_exit.outcome) or "").strip()),
         )
+    generation = getattr(slot, "_turn_generation", None)
     await _hand_off_queue(
         state,
         slot,
@@ -1049,6 +1177,12 @@ async def _end_turn_tail(
         predecessor_actor=turn_exit.actor,
         predecessor_turn_id=turn_exit.turn_id,
     )
+    # Taken off the record, which the turn holds too: the cycle would keep an ended turn
+    # and its client alive until a collection.
+    turn, turn_exit.turn = turn_exit.turn, None
+    # After the hand-off: a chat whose next turn started has not stopped.
+    if getattr(slot, "_turn_generation", None) == generation:
+        _notify_turn_tail(state, slot, turn_exit, turn)
 
 
 def _hand_off_unstarted_turn(
@@ -1202,13 +1336,15 @@ async def _turn_record_outcome(turn: _ChatTurn) -> None:
             # replay guard a twin reads while the stamp is in flight -- and
             # leave the durable stamp to the tracked task started after the
             # lock handback and outcome record below: this phase and the ones
-            # before it in _run_chat's finally await nothing ahead of them,
-            # because a cancel landing in such an await would skip them. A
+            # before it in _run_chat's finally let no cancel out ahead of them
+            # (the stream's close holds its own), because it would skip them. A
             # later full save removes the hold with row proof.
             _pending_merge_stamp = _register_consumed_merge_contexts(
                 state, turn._drained_merge_contexts
             )
     slot._inflight_merge_contexts = []
+    if getattr(turn, "_desktop_run_told", ()) and _merge_cards_reached_the_model(turn):
+        desktop_run.delivered(turn)
     # First: hand back the session-switch lock if this turn exited between
     # its acquire and its post-registration release. Before anything that
     # can await, and before _restore_refusal_fallback (chat_turn/model_fallback.py) takes the
@@ -1229,9 +1365,9 @@ async def _turn_record_outcome(turn: _ChatTurn) -> None:
     # cannot tell a read from a write, which made that label constant-true;
     # this is the same tuple the read-only-preparation check already reads,
     # so the names cost nothing extra to collect. None is retained: the
-    # service reduces them to one boolean and two numbers. A nudge turn
-    # labels its verdict only when its response lands; failed and cancelled
-    # turns keep the retry unlabelled.
+    # service reduces them to one boolean and two numbers. The landing includes
+    # a quiet repeat whose cancelled prompt the provider confirmed it kept.
+    # A synthetic completion settles the monitor but cannot label the verdict.
     turn_exit.outcome = _TurnOutcome(
         auth_required=turn._auth_required,
         memory_admitted=turn._memory_preparation_admitted,
@@ -1255,8 +1391,16 @@ async def _turn_record_outcome(turn: _ChatTurn) -> None:
     # turn, or a turn whose only text is narration before a tool call has none.
     # ``turn.assistant_text`` is that trailing segment: every tool boundary
     # flushes and resets it, and the end-of-turn flush leaves it in place.
+    # The final note also reaches a turn as a completion steered into it
+    # (`completion_steer`).
     slot._synthesis_final_turn_ran = (
-        turn._incoming_message.rstrip().endswith(SUBAGENT_FINAL_COMPLETION_NOTE)
+        (
+            turn._incoming_message.rstrip().endswith(SUBAGENT_FINAL_COMPLETION_NOTE)
+            or slot._turn_took_final_completion_steer
+        )
+        # Text written before a final steer answers what came before it: the cut
+        # it owes (`_steer_break_owed`) clears only at text after it.
+        and (not slot._turn_took_final_completion_steer or turn._steer_break_owed is None)
         and turn._turn_landed
         and turn._stop_class.is_success
         and isinstance(turn.assistant_text, str)

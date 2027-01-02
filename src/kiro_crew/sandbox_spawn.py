@@ -25,16 +25,13 @@ from kiro_crew.constants import (
     KIROCREW_SPAWNED_ENV,
     KIROCREW_SPAWNED_VALUE,
 )
-from kiro_crew.sandbox_argv import (
-    _LAUNCHER_INTERPRETER_FLAGS,
-    _SANDBOX_ARTIFACT_PREFIX,
-    _unset_env_argv,
-    session_services_kept,
-)
+from kiro_crew.sandbox_argv import _LAUNCHER_INTERPRETER_FLAGS, _unset_env_argv
 from kiro_crew.sandbox_cgroup import _probe_cgroup_scope
 from kiro_crew.sandbox_delegation import kiro_internal_sandbox_enabled
 from kiro_crew.sandbox_probe import enclosing_sandbox_tier
 from kiro_crew.sandbox_rlimit import run_limited
+from kiro_crew.sandbox_run_dir import _SANDBOX_ARTIFACT_PREFIX
+from kiro_crew.sandbox_session_services import session_services_kept
 from kiro_crew.sandbox_slice import cgroup_scope_argv
 from kiro_crew.sandbox_tiers import (
     _AGENT_DENIED_ENV_KEYS,
@@ -45,6 +42,8 @@ from kiro_crew.sandbox_tiers import (
     _floor_mandates_sandbox,
     _governance_sandbox_floor,
     _mode_to_level,
+    has_coder_agent_env,
+    scrub_prefixes_for,
 )
 from kiro_crew.sandbox_unavailable import (
     _TRUSTED_LAUNCHER_TIMEOUT_SECS,
@@ -367,10 +366,10 @@ def remember_namespace_launcher(
     Called by the agent spawn with the pid it created, the argv ``wrap_argv``
     returned and the cleanup path ``wrap_argv`` returned beside it. Records only
     when that path is a launcher script the wrap just generated AND the argv runs
-    exactly it (``<this interpreter> -I -S <that script> ...``). Both values come
-    from the wrap's own return, never from a configured command: an argv token
-    that merely looks like a launcher name, with no generated script behind it,
-    records nothing.
+    exactly it (``<this interpreter> -I -S <that script> ...``, the interpreter head
+    being ``supervised_tree.running_interpreter_prefix()``). Both values come from the
+    wrap's own return, never from a configured command: an argv token that merely
+    looks like a launcher name, with no generated script behind it, records nothing.
 
     Entries whose process is gone or replaced are dropped on each call, so the
     record stays as small as the live set. Never raises: a spawn must not fail on
@@ -385,7 +384,7 @@ def remember_namespace_launcher(
         ):
             return
         expected = [
-            supervised_tree.running_interpreter_path(),
+            *supervised_tree.running_interpreter_prefix(),
             *_LAUNCHER_INTERPRETER_FLAGS,
             launcher_script,
         ]
@@ -413,7 +412,8 @@ def _namespace_launcher_child_is_confined(pid: int, gateway_pid: int) -> bool:
       unconfined records its harness pid, never a launcher, so it cannot pass by
       exec-ing anything later;
     * *pid* has exactly one direct child, and that child names *pid* as its
-      parent. A launcher only ever forks once, so a second child refuses;
+      parent. A launcher has one child at a time (it reaps a child before it
+      forks the next), so a second child refuses;
     * that child's namespaces are not the gateway's
       (``process_namespaces_match`` is ``False``);
     * both incarnations are unchanged after the reads, so pid reuse cannot join
@@ -454,6 +454,7 @@ async def wrap_argv_async(
     strip_python_env: bool = False,
     forward_ssh_auth_sock: bool = False,
     forward_ssh_auth_sock_out: list[bool] | None = None,
+    applied_tier_out: list[str] | None = None,
     extra_hidden_dirs: tuple[str, ...] = (),
     extra_visible_dirs: tuple[str, ...] = (),
     extra_private_dirs: tuple[str, ...] = (),
@@ -483,6 +484,8 @@ async def wrap_argv_async(
         options["forward_ssh_auth_sock"] = True
     if forward_ssh_auth_sock_out is not None:
         options["forward_ssh_auth_sock_out"] = forward_ssh_auth_sock_out
+    if applied_tier_out is not None:
+        options["applied_tier_out"] = applied_tier_out
     if extra_hidden_dirs:
         options["extra_hidden_dirs"] = extra_hidden_dirs
     if extra_visible_dirs:
@@ -534,16 +537,17 @@ def scrub_env(
     keys removed.
 
     Drops every key whose name starts with one of ``_SPAWN_SCRUB_ENV_PREFIXES``
-    (the AWS key variables, SSH_AUTH_SOCK, GNUPGHOME, GIT_ASKPASS, and the
-    Slack/owner tokens seeded into ``os.environ`` for trusted children). Callers use it to
-    build the environment for agent-influenced spawns so a spawned process
-    cannot read secrets straight out of the inherited environment.
+    (the AWS key variables, SSH_AUTH_SOCK, GNUPGHOME, GIT_ASKPASS, the Coder
+    agent variables unless the owner keeps them, and the Slack/owner tokens
+    seeded into ``os.environ`` for trusted children). Callers use it to build the
+    environment for agent-influenced spawns so a spawned process cannot read
+    secrets straight out of the inherited environment.
 
     *extra_prefixes* adds more name prefixes to drop (e.g.
     ``_PYTHON_ENV_PREFIXES`` when the spawn is a foreign Python child).
     """
-    prefixes = _SPAWN_SCRUB_ENV_PREFIXES + (extra_prefixes or [])
     src = os.environ if env is None else env
+    prefixes = scrub_prefixes_for(_SPAWN_SCRUB_ENV_PREFIXES, src) + (extra_prefixes or [])
     # Windows env names are case-insensitive: a lower-case spelling there IS the
     # upper-case variable, so the (all upper-case) prefixes judge the folded name.
     # POSIX keeps the raw spelling: there the two spellings are different variables.
@@ -688,11 +692,16 @@ def scrub_agent_subprocess_env(
     no synchronous config read runs on the asyncio event loop here); it defaults
     False, so a caller that does not opt in scrubs the socket as before. When
     set, the socket value is preserved across the scrub for the agent child
-    alone.
+    alone. The Coder choice is read by :func:`scrub_env` itself, and only when a
+    Coder agent variable is present.
     """
     scrubbed = scrub_env(env, extra_prefixes=_PYTHON_ENV_PREFIXES)
     src = os.environ if env is None else env
     _log_dropped_aws_keys(src)
+    if has_coder_agent_env(src.keys() - scrubbed.keys()):
+        from kiro_crew import ssh_auth_sock_consent  # circular import: config.loader reaches here
+
+        ssh_auth_sock_consent.log_coder_env_withheld()
     if forward_ssh_auth_sock:
         # scrub_env removed it unconditionally; re-add the socket for the agent
         # child only. Restricted to the exact key, matched in the spelling the
@@ -773,7 +782,7 @@ def sandboxed_spawn_argv(
             pods as user units (Dev Fleet's ``kirocrew pod up|down|restart|status|ls``)
             or the gateway's own unit (``gateway_cutover.host_tools.run_tool``'s
             ``systemctl --user`` / ``systemd-run --user`` calls): its plan leaves the user service manager and the session buses reachable
-            and keeps the bus address it was handed (``sandbox_argv.session_services_kept``).
+            and keeps the bus address it was handed (``sandbox_session_services.session_services_kept``).
             A call site names it; nothing about the argv grants it. Inside a sandbox the
             spawn passes through the enclosing one, so it reaches nothing more there.
         first_party_fixed_argv: Threaded to :func:`wrap_argv`. True ONLY for
@@ -878,8 +887,7 @@ def sandboxed_spawn_argv(
     #
     # It describes the TREE, not each process in it, and this function is not limited
     # to non-harness argv: ``is_kiro_cli`` exists precisely so a DELEGATING spawn can
-    # route here, and callers do (a pod child probe, an unattended fix-authoring
-    # agent). Since the marker is inherited, a harness can carry it without being tool
+    # route here, and callers do (an unattended fix-authoring agent). Since the marker is inherited, a harness can carry it without being tool
     # work, so the reconciler's exclusion requires this marker AND a non-harness argv0
     # -- see ``runtime_reconcile.RuntimeReconciler._unowned``. Stamping it here is
     # therefore safe for any argv: it never decides an exclusion on its own.

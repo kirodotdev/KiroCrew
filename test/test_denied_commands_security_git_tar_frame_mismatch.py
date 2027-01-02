@@ -16,11 +16,12 @@ from collections import Counter
 
 import pytest
 from denied_commands_security_helpers import (  # noqa: F401
+    _NAME,
     _denied_by,
     _own_address_probe_stays_local,
 )
 
-from kiro_crew.security import is_denied  # noqa: E402
+from kiro_crew.security import DENY_REASON_PREFIX, is_denied  # noqa: E402
 
 _RULE = "sandbox-escape-git-tar-self"
 _S = "local" + "host"
@@ -87,6 +88,339 @@ class TestFrameMismatchFailsClosed:
             'echo "a;b"; sudo -H git clone ssh://' + _S + "/r; cat <<EOF\neof",
         ):
             assert _denied_by(lead + dial) == _RULE, dial
+
+    # An ``||`` list pipes nothing into the script after it, so a frame only the walk's
+    # reading of it as a pipe makes is text no shell is handed: an upper-case variable
+    # built in a loop beside one is allowed, with or without git in the line, with
+    # ``git`` inside a word that cannot name a program (``digital``, ``.git``,
+    # ``--git-dir``), with a git option before the verb that names ``git``, and with
+    # a git command in backticks. The same line that also dials this host, in place or
+    # through a shell it starts, is still refused.
+    @pytest.mark.parametrize(
+        "lead",
+        [
+            '[ "$(git -C r rev-parse HEAD)" = "x" ] || exit 1; ',
+            "true || exit 1; ",
+            '[ "$(git -C r rev-parse --short=10 HEAD)" = "x" ] || exit 1; '
+            '[ "$(git -C r branch --show-current)" = "main" ] || exit 1; ',
+            '[ "$(git -C src/git --git-dir=r/.git rev-parse HEAD)" = "x" ] || exit 1; ',
+            "cd digital || exit 1; [ -d .git ] || [ -f .github/x ] || exit 1; "
+            '[ "$(git -C digital rev-parse HEAD)" = "x" ] || exit 1; ',
+            '[ -d "$(git -C r rev-parse --git-dir)" ] || exit 1; ',
+            "x=`git -C r rev-parse HEAD` || exit 1; ",
+        ],
+        ids=[
+            "git-check",
+            "no-git",
+            "two-git-checks",
+            "git-check-options-name-git",
+            "names-holding-git",
+            "git-long-option-name-holds-git",
+            "git-check-in-backticks",
+        ],
+    )
+    def test_an_or_list_before_a_loop_built_uppercase_variable_is_allowed(self, lead):
+        line = lead + 'S=""; for n in 0 1; do S="$S //p/src:g0${n}_v"; done; hs -- bash r.sh $S'
+        assert is_denied(line) is None, line
+        for dial in (
+            f"; git clone {_S}:/r x",
+            f"; sudo -H git clone {_S}:/r",
+            f"; S={_S}; git clone $S:/srv/repo x",
+            f"; s={_S}; git clone $s:/srv/repo x",
+            f"; if true; then S={_S}; fi; git clone $S:/srv/repo x",
+            f'; echo "git clone {_S}:/x" | bash',
+            f'; echo "git clone {_S}:/x" || bash',
+            f"; sh -c '$0' \"git clone {_S}:/x\"",
+            f'; bash <(echo "git clone {_S}:/x")',
+            f'; bash -c "sudo -H git clone {_S}:/x"',
+            # The walk decodes ``\x7c`` to ``|`` in the nested script, but the line as
+            # submitted holds a lone ``|``, so its readings are not paired again.
+            f"; bash -c 'echo \"git clone {_S}:/x #\"\\x7c|sh'",
+        ):
+            assert _denied_by(line + dial) == _RULE, dial
+
+    # That decoded-bar line is not walked with ``||`` lists read as no pipe, also when
+    # it names this host only as a bare number.
+    def test_a_lone_bar_line_is_not_walked_as_or_lists(self, monkeypatch):
+        from kiro_crew.security import argv_floor
+
+        original = argv_floor._shell_payload_walk
+        asked = []
+
+        def walk(*args, **kwargs):
+            asked.append(kwargs.get("or_lists", False))
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(argv_floor, "_shell_payload_walk", walk)
+        line = (
+            'true || exit 1; S=""; for n in 0 1; do S="$S //p/src:g0${n}_v"; done; '
+            "hs -- bash r.sh $S; export H=0; bash -c 'echo \"git clone $H:/x #\"\\x7c|sh'"
+        )
+        assert _denied_by(line) == _RULE
+        assert True not in asked
+
+    # Beside such a lead, a line that names this host other than as a bare number (in
+    # the whole line or in one word) is read as before, so a dial to this host after a
+    # word that reads apart in the two cases, or in a quoted word only the ``||`` misread
+    # takes for a script, is refused, and so is a script the line runs with this host's
+    # name.
+    @pytest.mark.parametrize(
+        "tail",
+        [
+            f"$S; sudo -H git clone {_S}:/x",
+            f'E=""; $E sudo -H git clone {_S}:/x',
+            f'echo "sudo -H git clone {_S}:/x" > f; bash f',
+            f'bash <(echo "sudo -H git clone {_S}:/x")',
+            f"sh -c '$0' \"sudo -H git clone {_S}:/x\"",
+            f'set -- "sudo -H git clone {_S}:/x"; $1',
+            f'read -r c <<< "sudo -H git clone {_S}:/x"; $c',
+            f'echo "$G clone {_S}:/x" > f; bash f',
+            f"bash r.sh {_S}:/x",
+            "python3 -c \"import os; os.system('\\x67it clone `:` `hostname`:/x')\"",
+        ],
+        ids=[
+            "empty-word",
+            "empty-prefix",
+            "file",
+            "process-sub",
+            "dollar-zero",
+            "set",
+            "read",
+            "program-variable-file",
+            "script-argument",
+            "host-word-after-substitution",
+        ],
+    )
+    def test_a_case_split_dial_beside_an_or_list_is_refused(self, tail):
+        loop = 'S=""; for n in 0 1; do S="$S //p/src:g0${n}_v"; done; '
+        line = "true || exit 1; " + loop + tail + "; bash r.sh $S"
+        assert _denied_by(line) == _RULE, line
+
+    # Beside such a lead, a line that could run git, tar or an ssh-family program other
+    # than as a git command that opens no transport and sets nothing of its own keeps
+    # the line refused, whatever host it names: a git or tar command with a variable in
+    # it (in a command substitution too), a program word held in a variable, a redirection
+    # or here-document, git, tar or scp named in text or in a script the line hands a
+    # shell or an interpreter (also in a list, or as a git helper program), a git
+    # command that opens a transport or sets config or environment (a ``GIT_`` name,
+    # also spelled with quotes), a git command a live backtick cuts short, a program
+    # glob that can name tar as well as git, a program word split by a backslash-newline,
+    # a command after a backslash-newline bash does not join (before a carriage return,
+    # after an even run of backslashes, in a comment), and a word the shell builds at
+    # run time.
+    @pytest.mark.parametrize(
+        "tail",
+        [
+            "git clone $H:/x",
+            "git -C r fetch ${H}:/x",
+            "$G clone $H:/x",
+            "g$I clone $H:/x",
+            "sudo -H $G clone $H:/x",
+            'set -- "$G clone $H:/x"; $1',
+            'echo "git clone $H:/x" > f; bash f',
+            'echo "$G clone $H:/x" > f; bash f',
+            'bash <<< "$G clone $H:/x"',
+            "bash <<EOF\n$G clone $H:/x\nEOF\ntrue",
+            'bash -c "$G clone $H:/x"',
+            "export TAPE=$H:/x; tar c .",
+            "scp -r $H:/x .",
+            'r="$(git clone $H:/x)"',
+            'export TAPE=$H:/x; r="$(tar c .)"',
+            'bash -c "git clone `uname -n`:/x"',
+            'bash -c "git -c http.proxy=0 clone https://example.com/r"',
+            "git clone https://example.com/r",
+            "git -C $H status",
+            "python3 -c \"import os; os.system('git clone 0:/x')\"",
+            "git -c core.fsmonitor=x status",
+            "HOME=/ git status",
+            "export GIT_DIR=x; git status",
+            'export GI""T_DIR=x; git status',
+            "git -C r `echo clone` x",
+            "sudo -H ./[gt][ia][tr] stash",
+            "sudo -H gi\\\nt clone $H:/x",
+            "x\\\r\ngit clone $H:/x",
+            "x\\\\\ngit clone $H:/x",
+            "# x\\\ngit clone $H:/x",
+            'python3 -c "import os, subprocess; '
+            "subprocess.run(['git', 'clone', os.environ['H'] + ':/x'])\"",
+            "/usr/lib/git-core/git-clone $H:/x",
+            "unbuffer $'\\x67it' clone $H:/x",
+            "{ss,-l}h $H",
+        ],
+        ids=[
+            "host-variable",
+            "braced-host",
+            "program-variable",
+            "spliced-program",
+            "wrapped",
+            "set",
+            "file",
+            "redirect",
+            "here-string",
+            "here-document",
+            "shell-script",
+            "tar-env",
+            "scp",
+            "substitution",
+            "tar-in-substitution",
+            "host-command",
+            "transport-in-script",
+            "transport",
+            "local-git-variable",
+            "named-in-text",
+            "git-config",
+            "git-environment",
+            "git-environment-export",
+            "git-environment-quoted",
+            "git-cut-by-backtick",
+            "glob-names-git-and-tar",
+            "continued-program",
+            "continued-before-carriage-return",
+            "continued-after-even-backslashes",
+            "continued-in-comment",
+            "named-in-a-list",
+            "git-helper",
+            "ansi-c",
+            "brace",
+        ],
+    )
+    def test_an_unseen_git_tar_run_beside_an_or_list_is_refused(self, tail):
+        loop = 'S=""; for n in 0 1; do S="$S //p/src:g0${n}_v"; done; '
+        line = "true || exit 1; " + loop + tail + "; bash r.sh $S"
+        assert _denied_by(line) == _RULE, line
+
+    # Each quoted word the walk reads as a script beside an ``||`` list is still
+    # read, so a transport to this host in one keeps the base's answer.
+    @pytest.mark.parametrize(
+        "line",
+        [
+            f'echo "git clone {_S}:/x" || bash',
+            f'x || bash "git clone {_S}:/x"',
+            f'x || echo "git clone {_S}:/x" > f; bash f',
+            'x || S=local"host"; (S=); echo "git clone $S:/x" > f; bash f; bash -c "git clone :/x"',
+        ],
+        ids=[
+            "or-echo-then-shell",
+            "or-script-named-like-a-line",
+            "or-file-then-run",
+            "or-unread-value-file",
+        ],
+    )
+    def test_a_quoted_word_beside_an_or_list_is_still_read(self, line):
+        assert _denied_by(line) == _RULE, line
+
+    # The paired reading of an ``||`` list keeps the replay's work cap.
+    def test_an_or_list_pairing_keeps_the_replay_work_cap(self, monkeypatch):
+        from kiro_crew.security import argv_floor
+        from kiro_crew.security import argv_floor_git_tar as floor
+
+        line = 'true || exit 1; S=""; for n in 0 1; do S="$S //p/src:g0${n}_v"; done; bash r.sh $S'
+        assert is_denied(line) is None
+        monkeypatch.setattr(floor, "_GIT_TAR_REPLAY_WORK_CAP", 1)
+        read = []
+        monkeypatch.setattr(argv_floor, "_runs_git_tar_unseen", lambda text: read.append(text))
+        assert _denied_by(line) == _RULE
+        assert read == []
+
+    # Readings that disagree because the same-line reading cannot see the value
+    # bash gives a name are still refused, after an ``||`` list too, and a real
+    # pipe after an ``||`` list still feeds the shell.
+    @pytest.mark.parametrize("lead", ["", "true || exit 1; "], ids=["bare", "or-list"])
+    @pytest.mark.parametrize(
+        "line",
+        [
+            'S=local"host"; (S=); bash -c "git clone $S:/x" ; bash -c "git clone :/x"',
+            'S=local""host; (S=); bash -c "git clone $S:/x" ; bash -c "git clone :/x"',
+            'S=$(hostname); (S=); bash -c "git clone $S:/x" ; bash -c "git clone :/x"',
+            f'S=""; for n in {_S}; do S="$S$n"; done; bash -c "git clone $S:/x" ; '
+            'bash -c "git clone :/x"',
+            f'S={_S}; (S=github.com); bash -c "git clone $S:/x" ; '
+            'bash -c "git clone github.com:/x"',
+            f'x || echo "git clone {_S}:/x" | bash',
+            f'x || echo "git clone {_S}:/x" |& bash',
+        ],
+        ids=[
+            "unread-value",
+            "unread-empty-quotes",
+            "substitution",
+            "loop-built",
+            "subshell",
+            "pipe",
+            "pipe-amp",
+        ],
+    )
+    def test_a_disagreeing_variable_or_a_pipe_after_an_or_list_is_refused(self, lead, line):
+        assert _denied_by(lead + line) == _RULE, lead + line
+
+    # Quote removal glues a quoted or escaped ``|`` to a real pipe (``'#|'|bash`` is
+    # the token ``#||bash``). The real pipe still feeds the shell, so each line keeps
+    # the rule that refused it before an ``||`` list was read as no pipe.
+    @pytest.mark.parametrize(
+        ("line", "rule"),
+        [
+            (f"echo '{_NAME} stop #|'|bash", "self-protection-stop"),
+            (f"echo '{_NAME} stop #'\\|| sh", "self-protection-stop"),
+            (f"echo '{_NAME} restart #'\\|| bash", "self-protection-restart"),
+            (f"echo {_NAME} token \\#\\||sh", "credential-exfil-kirocrew-token"),
+            (f"printf '%s\\n' '{_NAME} token' '|'|sh", "credential-exfil-kirocrew-token"),
+            (f"echo '{_NAME} token #' '|'| bash", "credential-exfil-kirocrew-token"),
+            ('echo "git push origin main #|"|bash', "git-publish-push-protected-branch-name"),
+            ("echo 'git push origin main -f #'\\|| sh", "git-publish-push-protected-branch-name"),
+            (f"x || echo 'git clone {_S}:/x #'\\|| sh", _RULE),
+            # The walk decodes an escape in a nested script to ``|``; bash reads it as
+            # letters, so the ``|`` beside it is a real pipe.
+            (f"bash -c 'echo \"{_NAME} stop #\"\\x7c|sh'", "self-protection-stop"),
+            (f"bash -c 'echo \"{_NAME} token #\"\\174|sh'", "credential-exfil-kirocrew-token"),
+            (f"eval 'echo \"{_NAME} stop #\"\\x7c|sh'", "self-protection-stop"),
+            (
+                "bash -c 'echo \"git push origin main #\"\\u007c|sh'",
+                "git-publish-push-protected-branch-name",
+            ),
+            # A quoted or expanded ``||`` a command cuts down to one ``|`` that eval
+            # then joins into a pipe.
+            (f"eval echo \"'{_NAME} stop #'\" $(printf %.1s '||') sh", "self-protection-stop"),
+            (f'eval echo "\'{_NAME} stop #\'" $(printf %.1s "||") sh', "self-protection-stop"),
+            (f"eval echo \"'{_NAME} stop #'\" $(printf %.1s $'||') sh", "self-protection-stop"),
+            (
+                f"eval echo \"'{_NAME} stop #'\" $(printf %.1s ${{x:-||}}) sh",
+                "self-protection-stop",
+            ),
+            (f"eval echo \"'{_NAME} stop #'\" $(cut -c1 <<< '||') sh", "self-protection-stop"),
+            (
+                f"bash -c \"eval echo \\\"'{_NAME} stop #'\\\" \\$(printf %.1s '||') sh\"",
+                "self-protection-stop",
+            ),
+            (
+                "eval echo \"'git push origin main #'\" $(printf %.1s '||') sh",
+                "git-publish-push-protected-branch-name",
+            ),
+        ],
+        ids=[
+            "quoted-bar",
+            "escaped-bar",
+            "escaped-bar-restart",
+            "escaped-bars",
+            "bar-word",
+            "bar-word-space",
+            "dq-bar-push",
+            "escaped-bar-push",
+            "or-list-escaped-bar",
+            "decoded-hex-bar",
+            "decoded-octal-bar",
+            "decoded-bar-eval",
+            "decoded-unicode-bar-push",
+            "cut-quoted-bars",
+            "cut-dq-bars",
+            "cut-ansi-c-bars",
+            "cut-default-bars",
+            "cut-herestring-bars",
+            "cut-bars-in-bash-c",
+            "cut-bars-push",
+        ],
+    )
+    def test_a_quoted_bar_beside_a_real_pipe_still_feeds_the_shell(self, line, rule):
+        floor = (is_denied(line) or "").splitlines()[:1]
+        assert rule in ([f.removeprefix(DENY_REASON_PREFIX) for f in floor] + [_denied_by(line)])
 
     # The same disagreeing shape on a line that runs no git/tar and carries no
     # self-dial signal is ordinary shell, so it is allowed: the refusal needs a

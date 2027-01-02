@@ -11,7 +11,8 @@
  * copy names the switch itself ("switching <app> to its App Store version"), so
  * no line rests on an unexplained "the move". A record still owned by the
  * built-in also says it stays one, which answers "is my app broken?" without
- * claiming it runs: the page's own Enabled/Disabled tag says that.
+ * claiming it runs: the page's own Enabled/Disabled tag says that. With no
+ * built-in copy left (`copyGone`) it says that the app and its scheduled work wait.
  */
 import { Info, ShieldAlert } from 'lucide-react'
 import type { AdoptionReasonCode, AppAdoptionRow } from '../components/appstore/types'
@@ -96,7 +97,9 @@ export function adoptionFailureLines(
     : undefined
   if (!remedy) return []
   const lines = [remedyText(remedy, name)]
-  if (builtinOwned) {
+  if (adoption.copyGone) {
+    lines.push(i18nT('pages.appDetailPage.adoption.unavailable_until'))
+  } else if (builtinOwned) {
     // Only a remedy the user or a retry can complete has a "then" for the
     // record to stay a built-in until.
     lines.push(REMEDY_HAS_A_THEN[remedy]

@@ -1,10 +1,12 @@
 """Clear what an earlier gateway life left on Kiro's Chromium profile before a launch.
 
 A gateway that exits without its teardown (a crash, an ended process, a power
-loss) leaves Kiro's Chromium running: on Windows it is started in a process group
-of its own and no job ends it with the gateway. Chromium hands a second browser on
-the same ``--user-data-dir`` to the first one and exits, so every later start on the
-profile would fail while the old browser keeps it.
+loss) can leave Kiro's Chromium running: on Windows it is started in a process group
+of its own and no job ends it with the gateway. A browser on the debugging pipe
+closes once the gateway's ends of the pipe are gone; one on the fallback debugging
+port keeps running. Chromium hands a second browser on the same ``--user-data-dir``
+to the first one and exits, so every later start on the profile would fail while
+the old browser keeps it.
 
 The earlier browser is found through what it left in this data home's own
 owner-only profile, and only when all three hold: Chromium's ``lockfile`` is there
@@ -181,7 +183,7 @@ def _lock_released(lock: Path) -> bool:
 async def reclaim_profile(profile: Path) -> None:
     """Close an earlier Kiro's Chromium proven to hold *profile*, within one grace.
 
-    The port launcher runs after this. By then ``ensure()`` has torn down every
+    The launch runs after this. By then ``ensure()`` has torn down every
     browser this supervisor started, so a browser proven to hold the profile
     belongs to an earlier gateway life. Raises
     :class:`~kiro_crew.browser_harness.supervisor.BrowserUnavailable` when that

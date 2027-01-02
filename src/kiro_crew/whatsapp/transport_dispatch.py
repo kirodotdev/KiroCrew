@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_switch_command import LiveDefaultAgent
+from kiro_crew.approval_mode_live import ApprovalModeSource, LiveApprovalMode
 from kiro_crew.config import live
 from kiro_crew.config.loader import config_local_path, config_path, read_merged_config_files
 from kiro_crew.config.sections import _normalize_threshold_pair
@@ -24,6 +25,7 @@ from kiro_crew.embeddings_shared import warm_embedder_for_person_soon
 from kiro_crew.history import _redact_at_write_boundary, mint_row_mid
 from kiro_crew.messaging.approval import (
     TextReplyApprovalDecider,
+    answers_prompt,
     deliver_verdict,
     parse_approval_reply,
     pending_for,
@@ -120,13 +122,15 @@ REACTION_CLEAR = ""
 class WhatsAppDispatcher:
     """Owns per-conversation state and drives turns for the WhatsApp channel."""
 
+    approval_mode = LiveApprovalMode()
+
     def __init__(
         self,
         cfg: Any,
         sessions: Any,
         ctx_builder: Any,
         *,
-        approval_mode: str,
+        approval_mode: ApprovalModeSource,
         agent: str = "",
     ) -> None:
         self.cfg = cfg
@@ -256,7 +260,8 @@ class WhatsAppDispatcher:
         session_key = self._session_key(
             inbound.conversation_id, is_operator=transport.is_operator(inbound)
         )
-        if pending_for(session_key, inbound.conversation_id) is None:
+        entry = pending_for(session_key, inbound.conversation_id)
+        if entry is None or not answers_prompt(entry, inbound.text):
             return ""
         return deliver_verdict(
             session_key, verdict, inbound.conversation_id, sessions=self.sessions
@@ -520,6 +525,10 @@ class WhatsAppDispatcher:
         # the interactive ladder. So an untrusted sender's turn also carries the
         # explicit switch. They can talk to the agent; they cannot make it act.
         deny_all_tools = not is_operator
+        # The agent the turn runs on, for the transcript: the dashboard starts the
+        # chat's session on the agent its transcript names, and one started on
+        # another agent refuses the sender's next turn.
+        turn_agent = TOOLLESS_TURN_AGENT if deny_all_tools else agent
         decider = (
             TextReplyApprovalDecider(session_key, sessions=self.sessions)
             if approval_mode == APPROVAL_INTERACTIVE and may_approve
@@ -580,6 +589,7 @@ class WhatsAppDispatcher:
             decider=decider,
             auto_approve_session=(decider.trusted if decider is not None else None),
             deny_all_tools=deny_all_tools,
+            staged_paths=tuple(inbound.attachments),
             unprompted=unprompted,
             # Private context is withheld whenever the SESSION is shared, not
             # merely when the current sender is not the operator. Denying
@@ -600,7 +610,7 @@ class WhatsAppDispatcher:
             persist=(
                 None
                 if unprompted
-                else lambda u, r, n: self._persist_turn(session_key, u, r, n, images)
+                else lambda u, r, n: self._persist_turn(session_key, u, r, n, turn_agent, images)
             ),
             # The channel's ONLY reach into context accounting: this is what
             # calls check_context_usage, which is in turn the sole trigger
@@ -851,6 +861,7 @@ class WhatsAppDispatcher:
         user_text: str,
         reply_text: str,
         is_new: bool,
+        agent: str | None = None,
         images: Sequence[str] = (),
     ) -> None:
         """Record the turn to conversation_log (dashboard visibility + restart).
@@ -862,10 +873,12 @@ class WhatsAppDispatcher:
         if self.conv_log is None:
             return
         self.conv_log.append(
-            session_key, "user", user_text, mid=mint_row_mid(), ingested_images=images
+            session_key, "user", user_text, agent=agent, mid=mint_row_mid(), ingested_images=images
         )
         if reply_text:
-            self.conv_log.append(session_key, "assistant", reply_text, mid=mint_row_mid())
+            self.conv_log.append(
+                session_key, "assistant", reply_text, agent=agent, mid=mint_row_mid()
+            )
         if is_new:
             title = (
                 _redact_at_write_boundary("user", user_text or "").strip().replace("\n", " ")[:40]

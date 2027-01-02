@@ -158,7 +158,7 @@ def _gateway_wiring(info: dict[str, Any]):
             hooks_mod, "register_app_crons_with_service", mock.AsyncMock(return_value=[])
         ),
         mock.patch.object(hooks_mod, "record_loaded_hook_signature", mock.AsyncMock()),
-        mock.patch.object(hooks_mod, "list_apps", lambda: [info]),
+        mock.patch.object(hooks_mod, "get_app", lambda _name: info),
         mock.patch.object(LifecycleDispatcher, "cache_shutdown_for", mock.AsyncMock()),
     ):
         yield
@@ -177,12 +177,12 @@ async def test_on_app_enable_creates_data_dir_off_loop(harness) -> None:
 
 @pytest.mark.asyncio
 async def test_on_gateway_startup_creates_data_dir_off_loop(harness) -> None:
-    """Gateway boot builds the same context, once per enabled app, off the loop."""
+    """An app's start after a gateway start builds the same context, off the loop."""
     data_dir, mkdir_threads, invoked = harness
     info = {**_app_info(), "enabled": True}
 
     with _gateway_wiring(info):
-        await hooks_mod.on_gateway_startup()
+        await hooks_mod.on_gateway_startup(_APP)
 
     _assert_created_off_loop(data_dir, mkdir_threads, invoked)
 

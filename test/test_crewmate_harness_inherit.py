@@ -28,7 +28,7 @@ from kiro_crew.config import loader_builders
 from kiro_crew.config.loader_builders import _build_agent_config
 
 #: Every harness the tests choose between, Kiro CLI (``""``) included.
-SELECTABLE = {"", "kas", "claude", "codex", "goose", "opencode", "strands", "pi", "deepseek"}
+SELECTABLE = {"kas", "claude", "codex", "goose", "opencode", "strands", "pi", "deepseek"}
 
 
 @pytest.fixture(autouse=True)
@@ -105,7 +105,7 @@ class TestLoadedField:
 
     def test_a_kiro_cli_settings_harness_on_the_bundle_route_gives_crewmates_kas(self):
         cfg = _build_agent_config({"acp_backend": "kiro", "kas_bundle": True})
-        assert cfg.acp_backend == acp_backends.ACP_BACKEND_KIRO
+        assert cfg.acp_backend == "kas"
         assert cfg.member_acp_backend == "kas"
 
     @pytest.mark.parametrize(
@@ -142,21 +142,23 @@ class TestLoadedField:
 
     def test_a_policy_denied_settings_harness_lands_crewmates_on_kas(self, _floor_monkeypatch):
         # Governance narrows the registry: claude is gone, so the Settings harness
-        # takes the floor (Kiro CLI) and Crew bots read that as KAS.
-        _floor_monkeypatch.setattr(registry, "_selectable", {"", "kas"})
+        # takes the floor (KAS) and Crew bots run on it too.
+        _floor_monkeypatch.setattr(registry, "_selectable", {"kas"})
         cfg = _build_agent_config({"acp_backend": "claude"})
-        assert cfg.acp_backend == acp_backends.ACP_BACKEND_KIRO
+        assert cfg.acp_backend == "kas"
         assert cfg.member_acp_backend == "kas"
 
     def test_a_policy_denied_legacy_value_still_degrades_at_the_gate(self, _floor_monkeypatch):
-        _floor_monkeypatch.setattr(registry, "_selectable", {"", "kas"})
+        _floor_monkeypatch.setattr(registry, "_selectable", {"kas"})
         assert _member({"acp_backend": "kas", "member_acp_backend": "claude"}) != "claude"
 
-    def test_a_denied_kas_takes_the_floor_without_a_fallback_line(self, _floor_monkeypatch, caplog):
-        _floor_monkeypatch.setattr(registry, "_selectable", {"", "goose"})
+    def test_a_denied_kas_takes_what_is_left_without_a_fallback_line(
+        self, _floor_monkeypatch, caplog
+    ):
+        _floor_monkeypatch.setattr(registry, "_selectable", {"goose"})
         with caplog.at_level(logging.WARNING, logger=loader_builders.logger.name):
             member = _member({"acp_backend": "claude"})
-        assert member == acp_backends.ACP_BACKEND_KIRO
+        assert member == "goose"
 
 
 def _cfg(
@@ -388,14 +390,14 @@ class TestPanelReadout:
             "kiro_crew.agent_sdk.kas_bundle.bundle_route_lacks_sign_in", _lacks
         )
         _floor_monkeypatch.setattr(
-            "kiro_crew.agent_sdk.kas_bundle.crew_sign_in_lapsed", lambda: state["lapsed"]
+            "kiro_crew.agent_sdk.kas_bundle.crew_sign_in_lapsed", lambda pin="": state["lapsed"]
         )
         return state
 
     def test_the_agent_harness_panel_reports_the_crewmate_harness(
         self, declared, _floor_monkeypatch
     ):
-        from kiro_crew.crewmate_harness import kas_bot_route_pins
+        from kiro_crew.crewmate_harness import crewmate_harnesses, kas_bot_route_pins
         from kiro_crew.dashboard.handlers import acp_backend_status
 
         _floor_monkeypatch.setattr(
@@ -407,9 +409,31 @@ class TestPanelReadout:
             "source": "fallback",
             "settings_harness": "goose",
             "kept_on_kas": [],
+            "inherits_kas": [],
+            "pins": {},
+            "harnesses": crewmate_harnesses(_cfg("goose", "kas")),
             "bots_need_sign_in": False,
         }
         assert kas_bot_route_pins(_cfg("goose", "kas"))
+
+    @pytest.mark.parametrize(
+        "stored, shown",
+        [
+            ("claude", {"atlas": "claude"}),
+            ("kiro", {"atlas": "kas"}),
+            ("", {}),
+            ("not-a-harness", {"atlas": "unknown"}),
+        ],
+    )
+    def test_the_panel_lists_each_bots_own_pick(self, declared, stored, shown, _floor_monkeypatch):
+        """The Bot list shows them; a hand-written value never leaves as it was typed."""
+        from kiro_crew.dashboard.handlers import acp_backend_status
+
+        _floor_monkeypatch.setattr(
+            "kiro_crew.config.loader.KiroCrewConfig.load",
+            staticmethod(lambda *a, **k: _cfg("kas", "kas", pin=stored)),
+        )
+        assert acp_backend_status._crewmate_harness()["pins"] == shown
 
     def test_the_line_names_the_unpinned_bots_their_own_settings_keep_on_kas(
         self, declared, limits, _floor_monkeypatch
@@ -430,6 +454,8 @@ class TestPanelReadout:
         load["cfg"] = _cfg("claude", "claude", pin="claude", inherited=True)
         got = acp_backend_status._crewmate_harness()
         assert (got["kept_on_kas"], bool(kas_bot_route_pins(load["cfg"]))) == ([], False)
+        # What no pick would give it is still Kiro Agent.
+        assert got["inherits_kas"] == ["atlas"]
 
     def test_a_bot_pinned_to_kas_needs_the_kiro_sign_in_but_is_not_named(
         self, declared, limits, _floor_monkeypatch
@@ -467,11 +493,11 @@ class TestPanelReadout:
         assert acp_backend_status._crewmate_harness()["bots_need_sign_in"] is False
         # An unpinned Bot its file keeps on KAS goes by the installation's route.
         load["cfg"] = _cfg("claude", "claude", inherited=True)
-        limits["value"] = ("hooks",)
+        limits["value"], limits["revision"] = ("hooks",), ("r", 1)
         assert acp_backend_status._crewmate_harness()["bots_need_sign_in"] is True
         assert lacks_sign_in["asked"][-1] == ""
         # No Bot on KAS: nothing needs the sign-in, and the gateway is not asked.
-        limits["value"], limits["revision"] = (), ("r", 1)
+        limits["value"], limits["revision"] = (), ("r", 2)
         asked = list(lacks_sign_in["asked"])
         assert acp_backend_status._crewmate_harness()["bots_need_sign_in"] is False
         assert lacks_sign_in["asked"] == asked
@@ -611,7 +637,7 @@ class TestWorkerSpecFallback:
     def test_no_fallback_when_kas_is_not_selectable(self, limits, _floor_monkeypatch):
         from kiro_crew.crewmate_harness import inherited_falls_back
 
-        _floor_monkeypatch.setattr(registry, "_selectable", {"", "claude"})
+        _floor_monkeypatch.setattr(registry, "_selectable", {"claude"})
         limits["value"] = ("tool limits",)
         assert not inherited_falls_back(_cfg("claude", "claude", inherited=True), "atlas")
 
@@ -829,6 +855,8 @@ class TestKasOnlyWorkerFields:
         _floor_monkeypatch.setattr(
             "kiro_crew.agent_sdk.agent_specs.load_agent_spec", lambda _d, _n: dict(state["spec"])
         )
+        # A worker base that holds nothing, so every field the file sets is its own.
+        _floor_monkeypatch.setattr("kiro_crew.mate_worker_kit._worker_base_or_none", lambda: {})
         return state
 
     def test_every_field_only_kas_carries_is_named(self, spec):
@@ -1262,7 +1290,7 @@ class TestPinFallbackNeedsKas:
         from kiro_crew import crewmate_harness, crewmate_harness_notice
 
         _floor_monkeypatch.setattr(crewmate_harness_notice, "_announced", set())
-        _floor_monkeypatch.setattr(registry, "_selectable", {"", "claude", "deepseek"})
+        _floor_monkeypatch.setattr(registry, "_selectable", {"claude", "deepseek"})
         cfg = _cfg("claude", "claude", pin="deepseek", inherited=True)
         with caplog.at_level(logging.ERROR, logger=crewmate_harness.logger.name):
             pin = crewmate_harness.crewmate_backend_pin(cfg, DM_KEY)

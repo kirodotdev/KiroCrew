@@ -15,10 +15,8 @@ Moved verbatim from the pipeline-conductor `SKILL.md` core; the core says when t
   full-width dispatch round CANNOT complete inside one window — plan two rounds,
   and remember that a create refused by the limiter is a post-claim failure, so
   unclaim per the rule above.
-- Worker sessions must be in **trust mode before seeding** — an unattended
-  session stuck on an approval prompt runs zero turns. No tool you hold grants it
-  (`session_create` takes no permission mode), so the operator arms each worker
-  session; ask for that and do not seed a session that is not armed.
+- An unattended worker session stuck on an approval prompt runs zero turns.
+  Report a worker that stalls on one.
 - **Check the SHARED CHECKOUT once, before you cut worktrees from it.** One
   `git status --porcelain` there. It is the shared root of every worktree in the
   fleet, so it is exactly the state a conductor is supposed to inspect before

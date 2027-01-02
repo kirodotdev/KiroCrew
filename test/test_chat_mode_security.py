@@ -77,8 +77,9 @@ class _FakeOverride:
         self.deactivate_calls: list[str] = []
         self.is_declared = False
         self.is_cli_launch = False
+        self.off_epoch = 0
 
-    def activate(self, source: str) -> _FakeOverride:
+    def activate(self, source: str, *, off_fence: int | None = None) -> _FakeOverride:
         self.activate_calls.append(source)
         return self
 
@@ -1504,6 +1505,7 @@ async def test_deactivate_runs_off_the_event_loop(state) -> None:
 
     class _TrackingOverride:
         is_declared = False
+        off_epoch = 0
 
         def deactivate(self, source: str) -> None:
             captured["thread"] = threading.get_ident()

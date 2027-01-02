@@ -19,7 +19,7 @@ from kiro_crew.apps.seams_sdk import REGISTER_OPERATION, SeamsSDK
 
 APP = "probe-app"
 OTHER = "other-app"
-#: The declared seam; :func:`registry` frees it from the wheel copy that holds it.
+#: The declared seam; :func:`registry` frees it of any holder.
 SEAM = seams.SEAM_AWS_ACCOUNT_POLICY
 
 

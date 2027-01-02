@@ -6,7 +6,7 @@
  * survives leaving the page. This module supplies both, on top of the identity
  * `./identity` publishes.
  *
- *   useAppQuery(['drive', account], { queryFn })  →  ['aws-control', 'drive', account]
+ *   useAppQuery(['drive', account], { queryFn })  →  ['my-app', 'drive', account]
  *
  * The prefix comes from React context, so an app cannot forge it, and code that
  * genuinely wants the HOST's cache keeps using plain `useQuery`. That difference

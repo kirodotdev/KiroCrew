@@ -1,5 +1,6 @@
 # The Remote Crew credentials row folds the AWS CLI's own text behind Details
 
+Summary: On the Remote Crew checklist, the AWS CLI's own text under the sentence that names why the AWS credentials check failed goes behind a collapsed Details toggle.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-12
 

@@ -97,7 +97,10 @@ describe('a card settled by someone else', () => {
     const icon = strip.querySelector('svg')?.getAttribute('class') ?? ''
     expect(icon).toMatch(/check/)
     expect(icon).not.toMatch(/lock/)
-    await act(async () => { store.dispatch({ type: 'chat/appendMessage', payload: permission('ap-2') }) })
+    await act(async () => {
+      store.dispatch({ type: 'chat/appendMessage', payload: permission('ap-2') })
+      store.dispatch(resolveApprovalRow({ target: { origin: 'native', id: 'ap-1', slot: 'slot-1', mid: 'mid-ap-1' }, decision: 'approved' }))
+    })
     await waitFor(() => expect(screen.queryByText('Alice Example approved')).toBeNull())
   })
 

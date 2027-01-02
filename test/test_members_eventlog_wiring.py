@@ -15,6 +15,8 @@ at ``tmp_path`` and calls ``set_service(None)``, so no test sees another's log.
 
 from __future__ import annotations
 
+import logging
+
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
@@ -245,7 +247,7 @@ class TestApiMembersProjections:
 
     @pytest.mark.asyncio
     async def test_a_config_degraded_to_defaults_reconciles_nothing(
-        self, tmp_path, monkeypatch, live_config_stamp_matches
+        self, tmp_path, monkeypatch, caplog, live_config_stamp_matches
     ):
         """Current is not enough: the config must also be what the operator wrote.
 
@@ -284,6 +286,12 @@ class TestApiMembersProjections:
         assert (
             folded == "opus"
         ), f"the projected value was replaced by a default from a degraded config: {folded!r}"
+        assert not [
+            record.getMessage()
+            for record in caplog.records
+            if record.name == "kiro_crew.dashboard.handlers.members"
+            and record.levelno > logging.DEBUG
+        ], "every roster read logged the withheld config write, in internal terms"
 
     @pytest.mark.asyncio
     async def test_a_cached_config_under_a_colliding_fingerprint_reconciles_nothing(

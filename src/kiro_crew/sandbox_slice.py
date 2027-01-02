@@ -21,6 +21,7 @@ from pathlib import Path
 from kiro_crew import platform_compat
 from kiro_crew.sandbox_cgroup import (
     _CGROUP_AGENTS_SLICE,
+    _USER_MANAGER_CGROUP_BASE,
     _agents_slice_name,
     _cgroup_limits_from_config,
     _cgroup_scope_epoch,
@@ -568,7 +569,7 @@ def cgroup_scope_argv(argv: list[str]) -> list[str]:
     Prepends ``systemd-run --user --scope`` with ``TasksMax`` (pids.max, the
     fork-bomb ceiling), ``MemoryMax`` + ``MemorySwapMax=0`` (memory.max, the
     RSS balloon ceiling), ``MemoryHigh`` (memory.high, a soft ceiling at
-    ``resource_limits.scope_memory_high_pct`` of MemoryMax, default 90%, so a
+    ``resource_limits.scope_memory_high_pct`` of MemoryMax, default 99%, so a
     runtime that fills page cache reclaims and is throttled on its own before
     the shared slice ceiling slows every runtime; see
     :func:`_scope_memory_high_mb`), and — when the cpu controller is delegated —
@@ -1042,13 +1043,6 @@ def ensure_agents_slice_limits() -> bool:
     return True
 
 
-# cgroup v2 directory of the systemd user manager's subtree (transient
-# --user units always live under user@<uid>.service on the unified
-# hierarchy); ``{uid}`` is filled at resolve time. Module-level so tests can
-# point the resolver at a fabricated tree.
-_USER_MANAGER_CGROUP_BASE = "/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service"
-
-
 def _agents_slice_cgroup_dir() -> Path | None:
     """Resolve the agents slice's cgroup directory, or None when absent.
 
@@ -1073,6 +1067,21 @@ def _agents_slice_cgroup_dir() -> Path | None:
     except OSError:
         pass
     return None
+
+
+def _agents_slice_expected_cgroup_dir() -> Path | None:
+    """Where systemd places the agents slice: under ``kirocrew.slice`` in the user manager.
+
+    The path holds whether or not the slice is active, so a reader that must know
+    which cgroups the next wrapped spawn lands under can place it before the first
+    scope brings the directory up (:func:`_agents_slice_cgroup_dir` is None then).
+    None off Linux.
+    """
+    uid = platform_compat.effective_uid()
+    if sys.platform != "linux" or uid is None:
+        return None
+    base = Path(_USER_MANAGER_CGROUP_BASE.format(uid=uid))
+    return base / "kirocrew.slice" / _CGROUP_AGENTS_SLICE
 
 
 def _read_cgroup_counters(path: Path) -> dict[str, int]:

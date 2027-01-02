@@ -25,6 +25,10 @@ reads anything else:
   is an undeclared option), names the record ``ctx.chat_launch.prepare`` checked, and starts
   a key that holds nothing; the create alone applies it (``app_chat_launch_resume``).
 
+The page's ``requestDelete`` (level 121) is held to the same declaration: the person's own
+``DELETE /api/sessions/{key}`` names the app in ``?app_launch=`` and passes
+:func:`app_delete_refusal` first.
+
 What passes is the ordinary create, unchanged: the chat is the person's, with the
 person's approval rules. A refusal is one uniform 403 whatever the reason; the
 reason goes to the security-event log under the app's name.
@@ -43,8 +47,10 @@ if TYPE_CHECKING:
 
 #: The body key that marks a create as an app launch, naming the app.
 APP_LAUNCH_FIELD = "app_launch"
-#: The SEL operation every refusal is recorded under.
+#: The SEL operation every refused launch is recorded under.
 _OPERATION = "chat_launch"
+#: The SEL operation of a delete an app's page asked for, allowed and refused.
+_DELETE_OPERATION = "chat_launch_delete"
 #: The fields an app launch may carry. ``embed_app`` names the app on the
 #: conversation the create begins, as the scoped client does for a page's create.
 _LAUNCH_FIELDS = frozenset(
@@ -54,14 +60,20 @@ _LAUNCH_FIELDS = frozenset(
 _RESUME_FIELD = "resume"
 
 
-def _refused(app: str, resource: str, reason: str) -> web.Response:
+def _refused(app: str, resource: str, reason: str, operation: str = _OPERATION) -> web.Response:
     from kiro_crew.dashboard.handlers.sessions import _audit_app_denial
 
-    _audit_app_denial(app or "-", _OPERATION, resource, reason)
+    _audit_app_denial(app or "-", operation, resource, reason)
     return web.json_response(
         {"error": "this app may not open that chat", "code": "app_chat_launch_refused"},
         status=403,
     )
+
+
+def launch_name_refusal() -> web.Response:
+    """The 403 for a launch whose key holds a credential. Its audit row has neither the key nor
+    the app, whose name nothing has checked yet."""
+    return _refused("", "session=?", "the key holds a credential")
 
 
 def _live_slot_reason(state: Any, key: str) -> str:
@@ -174,33 +186,88 @@ def _shape_reason(body: dict[str, Any], launch: ChatLaunch, state: Any) -> tuple
     return name, _live_slot_reason(state, name)
 
 
+async def _declared(
+    request: web.Request, app: Any, operation: str = _OPERATION
+) -> ChatLaunch | web.Response:
+    """*app*'s declaration when a person's request may act on it now, else the refusal."""
+    from kiro_crew.apps.manifest import app_name_error
+
+    if not isinstance(app, str) or app_name_error(app):
+        return _refused("", "app=?", "the launching app is not a valid name", operation)
+    reason = ""
+    launch: ChatLaunch | None = None
+    if request.get("app"):
+        reason = "an app token cannot launch a person's chat"
+    else:
+        try:
+            launch, holders = await asyncio.to_thread(_declaration, app)
+        except OSError:
+            reason = "the installed apps could not be read"
+        else:
+            if launch is None:
+                reason = "the app is not enabled or declares no chatLaunch"
+            elif holders:
+                reason = (
+                    "another installed app declares an overlapping key prefix: "
+                    f"{', '.join(holders)}"
+                )
+    if launch is None or reason:
+        return _refused(app, "app=" + app, reason, operation)
+    return launch
+
+
+async def app_delete_refusal(
+    request: web.Request, state: Any, session_key: str
+) -> web.Response | None:
+    """The 403 for a delete an app's page asked for outside its declaration, else ``None``.
+
+    The chat must be one the app may launch: a declared key, held by no app-owned or
+    non-chat slot, whose transcript is readable and not another app's. Both answers leave
+    an audit row under the app's name; a key that holds a credential is left out of it.
+    """
+    from kiro_crew.chat_names import holds_credential
+    from kiro_crew.dashboard.chat_utils_slots import _history_key_for
+    from kiro_crew.dashboard.handlers.sessions import _audit_app_allow
+    from kiro_crew.dashboard.slot_ownership import app_reserved_key_reason
+    from kiro_crew.dashboard.state import _normalize_slot_key
+
+    app = request.query.get(APP_LAUNCH_FIELD)
+    if not isinstance(app, str):
+        return None
+    launch = await _declared(request, app, _DELETE_OPERATION)
+    if isinstance(launch, web.Response):
+        return launch
+    key = session_key.removeprefix("dashboard:")
+    history_key = _history_key_for(key)
+    if history_key != session_key or _normalize_slot_key(key) != key or not launch.covers_key(key):
+        reason = "the key is outside the declared prefix"
+    else:
+        reason = app_reserved_key_reason(key, history_key) or _live_slot_reason(state, key)
+    log = getattr(state, "conversation_log", None)
+    if not reason and log is not None:
+        reason = await asyncio.to_thread(_transcript_reason, log, history_key, app)
+    hidden = await asyncio.to_thread(holds_credential, session_key)
+    resource = "session=?" if hidden else f"session={session_key}"
+    if reason:
+        return _refused(app, resource, reason, _DELETE_OPERATION)
+    _audit_app_allow(app, _DELETE_OPERATION, resource)
+    return None
+
+
 async def app_launch_refusal(
     request: web.Request, state: Any, body: dict[str, Any]
 ) -> web.Response | None:
     """The 403 for an ``app_launch`` create outside the app's declaration, else ``None``."""
-    from kiro_crew.apps.manifest import app_name_error
     from kiro_crew.dashboard.chat_utils_slots import _history_key_for
 
     app = body.get(APP_LAUNCH_FIELD)
-    if not isinstance(app, str) or app_name_error(app):
-        return _refused("", "app=?", "the launching app is not a valid name")
-    if request.get("app"):
-        return _refused(app, "app=" + app, "an app token cannot launch a person's chat")
+    launch = await _declared(request, app)
+    if isinstance(launch, web.Response):
+        return launch
+    assert isinstance(app, str)
     embed_app = body.get("embed_app")
     if embed_app is not None and embed_app != app:
         return _refused(app, "app=" + app, "embed_app names another app")
-    try:
-        launch, holders = await asyncio.to_thread(_declaration, app)
-    except OSError:
-        return _refused(app, "app=" + app, "the installed apps could not be read")
-    if launch is None:
-        return _refused(app, "app=" + app, "the app is not enabled or declares no chatLaunch")
-    if holders:
-        return _refused(
-            app,
-            "app=" + app,
-            f"another installed app declares an overlapping key prefix: {', '.join(holders)}",
-        )
     key, reason = _shape_reason(body, launch, state)
     if reason:
         return _refused(app, f"session={key or '?'}", reason)
@@ -218,4 +285,10 @@ async def app_launch_refusal(
     return None
 
 
-__all__ = ["APP_LAUNCH_FIELD", "app_launch_refusal", "live_slot_refusal"]
+__all__ = [
+    "APP_LAUNCH_FIELD",
+    "app_delete_refusal",
+    "app_launch_refusal",
+    "launch_name_refusal",
+    "live_slot_refusal",
+]

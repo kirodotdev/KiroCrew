@@ -32,7 +32,6 @@ from acp_runtime_helpers import (
 )
 
 from kiro_crew import cli_doctor, kiro_sandbox_conflict, sandbox
-from kiro_crew.acp import kas_route
 from kiro_crew.acp.client import AcpClient
 from kiro_crew.acp.session_handle import AcpRuntimeError
 from kiro_crew.acp.transport_errors import AcpError
@@ -45,9 +44,6 @@ from kiro_crew.agent_sdk.backends import (
 )
 from kiro_crew.doctor_checks import confinement
 from kiro_crew.testing.wait import await_until
-
-#: Rule 2 as shipped, captured at import, before conftest's per-test floor closes it.
-_REAL_AUTOMATIC_SWITCH_ALLOWED = kas_route.automatic_switch_allowed
 
 #: The reporter's error ``data``, verbatim from the issue.
 _REPORTED = (
@@ -71,40 +67,13 @@ def _flat(text: str) -> str:
     return " ".join(text.split())
 
 
-def _kas_route_on_host(
-    monkeypatch: pytest.MonkeyPatch, *, saved: bool | None, build_prefers_bundle: bool
-) -> None:
-    """Pin every input of ``resolve_kas_route`` but the saved setting, the build's
-    preference and the Bot pin: installation backend KAS, Crew signed in, and a
-    usable kiro-cli relay (found and signed in)."""
-    from kiro_crew.acp import client as acp_client
-    from kiro_crew.acp import kas_build_default
-    from kiro_crew.auth import bridge
-    from kiro_crew.config import loader_document
+def _kas_saved_as(monkeypatch: pytest.MonkeyPatch, saved: bool) -> None:
+    """A configuration whose saved ``agent.kas_bundle`` is *saved*; it is ignored."""
     from kiro_crew.config.loader import KiroCrewConfig
 
     cfg = KiroCrewConfig()
-    cfg.agent.kas_bundle = bool(saved)
+    cfg.agent.kas_bundle = saved
     monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls: cfg))
-    monkeypatch.delenv("KIROCREW_KIRO_BIN", raising=False)
-    monkeypatch.setattr(loader_document, "kas_bundle_declared", lambda: saved is not None)
-    monkeypatch.setattr(
-        kas_build_default, "kas_bundle_preferred_by_build", lambda: build_prefers_bundle
-    )
-    monkeypatch.setattr(kas_build_default, "first_switch_cooling_down", lambda: False)
-    monkeypatch.setattr(kas_build_default, "engine_has_run", lambda: False)
-    monkeypatch.setattr(kas_route, "sharing_preview_selects_bundle", lambda **_: False)
-    # conftest closes the switch for every test; reopen it with rule 2 as written,
-    # for an installation whose stored backend is KAS (not a Kiro CLI pick).
-    monkeypatch.setattr(kas_route, "_stored_as_kiro_pick", lambda: False)
-    monkeypatch.setattr(
-        kas_route, "automatic_switch_allowed", _REAL_AUTOMATIC_SWITCH_ALLOWED, raising=True
-    )
-    monkeypatch.setattr(kas_route, "_crew_signed_in", lambda: True)
-    monkeypatch.setattr(acp_client, "_resolve_kiro_bin", lambda **_: "/opt/kiro-cli")
-    monkeypatch.setattr(bridge, "vault_holds_identity", lambda: True)
-    monkeypatch.setattr(kas_route, "crew_entry_skips_launcher", lambda *_: False)
-    monkeypatch.setattr(kas_route, "relay_unusable_reason", lambda **_: "")
 
 
 class TestSessionStartHint:
@@ -181,69 +150,17 @@ class TestSessionStartHint:
         for backend in (ACP_BACKEND_DEEPSEEK, ACP_BACKEND_CLAUDE):
             assert kiro_sandbox_conflict.session_start_hint(_REPORTED, backend) is None
 
-    @pytest.mark.parametrize(
-        ("saved", "build_prefers_bundle", "route_reason", "hinted"),
-        [
-            # Explicit true: the configured engine, never kiro-cli.
-            (True, False, kas_route.REASON_CONFIGURED, False),
-            # Unset on a build that prefers the engine: the bundle, no kiro-cli.
-            (None, True, kas_route.REASON_BUILD_DEFAULT, False),
-            # Unset on a build that does not: kiro-cli's relay.
-            (None, False, "", True),
-            # Explicit false wins over the build's preference: kiro-cli's relay.
-            (False, True, "", True),
-        ],
-    )
-    def test_kas_is_hinted_only_on_the_route_the_spawn_takes(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        saved: bool | None,
-        build_prefers_bundle: bool,
-        route_reason: str,
-        hinted: bool,
+    @pytest.mark.parametrize("saved", [False, True])
+    @pytest.mark.parametrize("pin", ["", STORED_BACKEND_KIRO])
+    def test_kas_is_never_hinted(
+        self, monkeypatch: pytest.MonkeyPatch, saved: bool, pin: str
     ) -> None:
-        """Relay KAS runs inside kiro-cli; Kiro Crew's own KAS bundle does not.
-
-        The route is the spawn's own (``resolve_kas_route``), not the
-        ``agent.kas_bundle`` setting alone: an insider or stable build runs the
-        bundle with the setting unset.
-        """
+        """KAS runs Kiro Crew's own engine, never inside kiro-cli, whatever a saved
+        ``agent.kas_bundle`` or the session's Bot pin says."""
         _host(monkeypatch, platform="darwin", enabled=True)
-        _kas_route_on_host(monkeypatch, saved=saved, build_prefers_bundle=build_prefers_bundle)
-        assert kas_route.resolve_kas_route().reason == route_reason
+        _kas_saved_as(monkeypatch, saved)
 
-        hint = kiro_sandbox_conflict.session_start_hint(_REPORTED, ACP_BACKEND_KAS)
-
-        assert (hint is not None) is hinted
-
-    def test_kas_bot_pinned_to_kiro_cli_is_hinted_on_a_bundle_host(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """A Bot pinned to the Kiro CLI keeps the relay where the installation
-        takes the bundle, so its failed start still gets the hint."""
-        _host(monkeypatch, platform="darwin", enabled=True)
-        _kas_route_on_host(monkeypatch, saved=None, build_prefers_bundle=True)
-        assert kas_route.resolve_kas_route().bundle
-        assert not kas_route.resolve_kas_route(pin=STORED_BACKEND_KIRO).bundle
-
-        pinned = kiro_sandbox_conflict.session_start_hint(
-            _REPORTED, ACP_BACKEND_KAS, STORED_BACKEND_KIRO
-        )
-        unpinned = kiro_sandbox_conflict.session_start_hint(_REPORTED, ACP_BACKEND_KAS)
-
-        assert pinned is not None
-        assert unpinned is None
-
-    def test_kas_unresolvable_route_gives_no_hint(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """A route that cannot be resolved is no evidence KAS runs inside kiro-cli."""
-        _host(monkeypatch, platform="darwin", enabled=True)
-
-        def _boom(**_: object) -> kas_route.KasRoute:
-            raise RuntimeError("route could not be resolved")
-
-        monkeypatch.setattr(kas_route, "resolve_kas_route", _boom)
-
-        assert kiro_sandbox_conflict.session_start_hint(_REPORTED, ACP_BACKEND_KAS) is None
+        assert kiro_sandbox_conflict.session_start_hint(_REPORTED, ACP_BACKEND_KAS, pin) is None
 
     def test_unreadable_setting_gives_no_hint(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _host(monkeypatch, platform="darwin", enabled=True)
@@ -387,7 +304,7 @@ async def _runtime_session_error(*, backend: str = "", pin: str = "") -> AcpRunt
 
 
 class TestRuntimeSessionStartErrorCarriesTheHint:
-    """The dashboard's kiro and relay-KAS sessions start on the shared runtime."""
+    """The dashboard's kiro and KAS sessions start on the shared runtime."""
 
     @pytest.mark.asyncio
     async def test_session_new_error_names_the_setting(
@@ -405,18 +322,18 @@ class TestRuntimeSessionStartErrorCarriesTheHint:
         assert f'Set "{key}" to false' in emitted
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(("pin", "hinted"), [(STORED_BACKEND_KIRO, True), ("", False)])
-    async def test_kas_runtime_judges_the_route_by_its_own_bot_pin(
-        self, monkeypatch: pytest.MonkeyPatch, pin: str, hinted: bool
+    @pytest.mark.parametrize("pin", [STORED_BACKEND_KIRO, ""])
+    async def test_a_kas_runtime_start_is_never_hinted(
+        self, monkeypatch: pytest.MonkeyPatch, pin: str
     ) -> None:
-        """The runtime passes its Bot pin: a Kiro CLI pin keeps the relay on a host
-        whose installation takes the bundle, so only that start gets the hint."""
+        """A KAS runtime runs Kiro Crew's own engine, so kiro-cli's sandbox is not the
+        cause of its failed start, whatever its Bot pin."""
         _host(monkeypatch, platform="darwin", enabled=True)
-        _kas_route_on_host(monkeypatch, saved=None, build_prefers_bundle=True)
 
         exc = await _runtime_session_error(backend=ACP_BACKEND_KAS, pin=pin)
 
-        assert ("Likely cause" in str(exc)) is hinted
+        assert "Likely cause" not in str(exc)
+        assert "mcp-client(kirocrew-core)" in str(exc)
 
     @pytest.mark.asyncio
     async def test_unchanged_when_the_setting_is_off(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -484,37 +401,12 @@ class TestWhichRolesRunKiroCli:
         [
             (_cfg(ACP_BACKEND_KIRO, ACP_BACKEND_CLAUDE), True),
             (_cfg(ACP_BACKEND_CLAUDE, ACP_BACKEND_KIRO), True),
-            (_cfg(ACP_BACKEND_KAS, ACP_BACKEND_CLAUDE), True),
+            # KAS runs Kiro Crew's own engine, whatever a saved kas_bundle says.
+            (_cfg(ACP_BACKEND_KAS, ACP_BACKEND_CLAUDE), False),
             (_cfg(ACP_BACKEND_KAS, ACP_BACKEND_CLAUDE, kas_bundle=True), False),
+            (_cfg(ACP_BACKEND_CLAUDE, ACP_BACKEND_KAS), False),
             (_cfg(ACP_BACKEND_CLAUDE, ACP_BACKEND_CLAUDE), False),
         ],
     )
     def test_required(self, cfg: SimpleNamespace, expected: bool) -> None:
-        assert any(cli_doctor._selected_roles_run_kiro_cli(cfg)) is expected
-
-    @pytest.mark.parametrize(
-        ("saved", "build_prefers_bundle", "relay"),
-        [
-            # Unset on a build that prefers the engine: the bundle, no kiro-cli.
-            (None, True, False),
-            # Unset on a build that does not: kiro-cli's relay.
-            (None, False, True),
-            # Explicit false wins over the build's preference: kiro-cli's relay.
-            (False, True, True),
-        ],
-    )
-    def test_kas_role_follows_the_route_the_spawn_takes(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        saved: bool | None,
-        build_prefers_bundle: bool,
-        relay: bool,
-    ) -> None:
-        """A KAS role runs kiro-cli only on the relay route the spawn resolves, not
-        whenever ``agent.kas_bundle`` is unset."""
-        _kas_route_on_host(monkeypatch, saved=saved, build_prefers_bundle=build_prefers_bundle)
-        assert kas_route.resolve_kas_route().bundle is not relay
-
-        cfg = _cfg(ACP_BACKEND_KAS, ACP_BACKEND_CLAUDE, kas_bundle=bool(saved))
-
-        assert cli_doctor._selected_roles_run_kiro_cli(cfg) == (False, relay)
+        assert cli_doctor._selected_roles_run_kiro_cli(cfg) is expected

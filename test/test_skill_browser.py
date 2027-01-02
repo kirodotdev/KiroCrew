@@ -613,7 +613,7 @@ class TestOneRowPerSkillFile:
         md.parent.mkdir()
         md.write_text("---\nname: s\n---\n")
         alias = tmp_path / "alias"
-        alias.symlink_to(md.parent)  # a second spelling of the same file
+        make_dir_link(alias, md.parent)  # a second spelling of the same file
         rows = [
             {"key": "s", "source": "kirocrew", "owned": False,
              "path": str(alias / "SKILL.md"), "loaded_by_agents": ["a"]},

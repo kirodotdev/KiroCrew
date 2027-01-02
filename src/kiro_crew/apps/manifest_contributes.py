@@ -177,14 +177,14 @@ _MAX_PANEL_TABS_PER_APP = 8
 
 #: Most file-menu rows one app may contribute, mirroring `MAX_FILE_MENU_ITEMS_PER_APP`
 #: in `fileMenuContributions.tsx`. Lower than the command cap because these rows are not
-#: a searchable list: every one of them lands in three menus a reader opens by hand, and
+#: a searchable list: every one of them lands in menus a reader opens by hand, and
 #: a menu long enough to scroll is worse than a missing row. Enforced on both sides --
 #: a cap only the manifest enforces truncates silently in the menu instead.
 _MAX_FILE_MENU_ITEMS_PER_APP = 10
 
 #: The file-menu surfaces a contributed row may attach to. Data rather than a branch, so
 #: adding a surface is this line plus a render site, never an evaluator edit.
-FILE_MENU_SURFACES = frozenset({"file-overflow", "tree-context", "folder-row"})
+FILE_MENU_SURFACES = frozenset({"file-overflow", "tree-context", "folder-row", "file-change-row"})
 
 #: The node kinds a `when.kinds` filter may name.
 _FILE_MENU_KINDS = frozenset({"file", "dir"})
@@ -797,7 +797,10 @@ class LinkPreviewConfig:
                     f"{where}: textPatterns[{i}] pattern exceeds "
                     f"{MAX_LINK_PREVIEW_TEXT_PATTERN_LEN} characters"
                 )
-            if not _TEXT_PATTERN_FLAGS_RE.fullmatch(tp.get("flags", "")):
+            flags = tp.get("flags", "")
+            # Three distinct letters at most, so a longer value is refused before the
+            # pattern runs: its no-repeat lookahead is quadratic in the value's length.
+            if len(flags) > 3 or not _TEXT_PATTERN_FLAGS_RE.fullmatch(flags):
                 errors.append(f"{where}: textPatterns[{i}] flags must be a subset of 'giu'")
             if "id" in tp and not _PANEL_TAB_ID_RE.fullmatch(tp["id"]):
                 errors.append(f"{where}: textPatterns[{i}] id must be a storage-safe slug")

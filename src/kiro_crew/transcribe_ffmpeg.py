@@ -790,12 +790,12 @@ DECODER_NOT_EXECUTABLE = "decoder_not_executable"
 
 #: Windows loader refusals worth naming in the build gate's report. Both mean the
 #: image was rejected BEFORE its entry point ran -- a missing or wrong-version
-#: import -- which is a property of the host, never of the bytes. Spelled as the
-#: signed values ``subprocess`` reports, because CPython surfaces the Windows exit
-#: DWORD through a signed C int.
+#: import -- which is a property of the host, never of the bytes. Keyed by the
+#: unsigned DWORD, which ``subprocess`` reports on Windows; the lookup masks the
+#: code, so a signed spelling of the same status names it too.
 _WINDOWS_LOADER_STATUS: dict[int, str] = {
-    -1073741515: "STATUS_DLL_NOT_FOUND",
-    -1073741511: "STATUS_ENTRYPOINT_NOT_FOUND",
+    0xC0000135: "STATUS_DLL_NOT_FOUND",
+    0xC0000139: "STATUS_ENTRYPOINT_NOT_FOUND",
 }
 
 
@@ -830,9 +830,9 @@ class PackagedDecoderProbe:
 def _decoder_exit_detail(source_path: str, result: subprocess.CompletedProcess[bytes]) -> str:
     """Describe a decoder that authenticated but would not run."""
     code = result.returncode
-    named = _WINDOWS_LOADER_STATUS.get(code)
-    # The unsigned spelling is what a reader can look up; the signed one is what
-    # the log of a failing build will actually have shown them.
+    named = _WINDOWS_LOADER_STATUS.get(code & 0xFFFFFFFF)
+    # The hex spelling is what a reader can look up; the decimal one is what the
+    # log of a failing build will actually have shown them.
     status = f"exit {code} (0x{code & 0xFFFFFFFF:08X}{f', {named}' if named else ''})"
     # Decoded here rather than by asking subprocess for text mode: a loader or
     # dynamic-linker complaint arrives in the host's console encoding, not
@@ -1025,7 +1025,12 @@ async def _create_ffmpeg_subprocess(
     validated local file and writes a local temp file, a null sink, or a pipe,
     so nothing legitimate needs a network protocol; the pin applies to nested
     opens (playlist segments) as well as the top-level input.
+
+    The child's stdin is empty unless the caller names one: FFmpeg reads an
+    inherited stdin as its keyboard, where a ``q`` ends the run early with
+    exit 0, so a truncated output would pass for the whole recording.
     """
+    kwargs.setdefault("stdin", asyncio.subprocess.DEVNULL)
     guarded = ("-protocol_whitelist", "file,pipe", *args)  # wokeignore:rule=whitelist
     if not platform_compat.IS_WINDOWS:
         # A descriptor-path input (``/dev/fd/N``) is only readable by the child

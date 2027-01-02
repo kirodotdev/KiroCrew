@@ -1,7 +1,7 @@
-import { Fragment, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, Check, ExternalLink, ListChecks, RefreshCw, Server as ServerIcon, Share2 } from 'lucide-react'
+import { AlertTriangle, Check, ExternalLink, ListChecks, RefreshCw, Server as ServerIcon } from 'lucide-react'
 import {
   api,
   ApiError,
@@ -10,6 +10,7 @@ import {
   type McpManagedServer,
   type McpMeasureProgress,
 } from '../../api/client'
+import { frontUntilRead } from '../../api/readGate'
 import {
   Tabs,
   TabsContent,
@@ -19,8 +20,6 @@ import {
   type TabItem,
 } from '../../components/ui/tabs'
 import { TABS_RAIL_ROW_CLASS } from '../../components/ui/tabsPill'
-import { uiLocation } from '../../uiLocations/uiLocation'
-import { guideAnchor } from '../../uiLocations/targetRegistry'
 import { Btn } from '../../components/ui'
 import {
   Dialog,
@@ -59,6 +58,7 @@ import {
   staleDisplayLaunch,
   waitingForApproval,
   withCurrentLaunch,
+  remoteShareView,
 } from './mcpManagementModel'
 import {
   DetailsToggle,
@@ -91,8 +91,8 @@ export const REVIEW_PARAM = 'review'
 /**
  * MCP Management, top to bottom: the hero (title, Learn more, the page-wide
  * sharing switch, the measured numbers, the open-chats banner), the approval
- * card, then (on the MCP Servers page) the Servers and Sharing views. Sharing
- * holds the per-server table, npm pre-install and the Sharing assessment.
+ * card, then the per-server table, npm pre-install and the Sharing assessment.
+ * It is the Sharing view of the MCP Servers page.
  *
  * Turning sharing ON asks first, naming every server it shares: the ones
  * enabled by hand and the shareable ones nobody chose for, which it enables,
@@ -124,20 +124,10 @@ export const REVIEW_PARAM = 'review'
 /** The pre-install row's one-line explanation, which also describes its button. */
 const RESOLVE_DESC_ID = 'mcp-resolve-desc'
 
-/** The MCP Servers page's two views under the sharing hero. */
-export type McpPageView = 'servers' | 'sharing'
+/** The line on what a Share press does to open chats, which also describes the controls. */
+const RESTARTS_ID = 'mcp-share-restarts-chats'
 
-export function McpManagement({
-  serversList,
-  pageView = 'servers',
-  onPageViewChange,
-}: {
-  /** The server list, shown as the page's Servers view. Without it the
-   *  sharing body renders on its own, with no view strip. */
-  serversList?: ReactNode
-  pageView?: McpPageView
-  onPageViewChange?: (view: McpPageView) => void
-} = {}) {
+export function McpManagement() {
   const qc = useQueryClient()
   // While the sibling MCP Servers list holds unapplied edits, an ErrorNotice
   // "Ask the agent" hand-off here would navigate to /chat and drop them, so
@@ -186,17 +176,19 @@ export function McpManagement({
   const reviewAsked = searchParams.get(REVIEW_PARAM) === '1'
   const statusQ = useQuery<GatewayStatus>({
     queryKey: ['mcpGatewayStatus'],
-    queryFn: () => api.mcpGatewayStatus(),
+    queryFn: ctx => frontUntilRead(ctx, () => api.mcpGatewayStatus()),
     ...(reviewAsked ? { refetchOnMount: 'always' as const } : {}),
   })
   const serversQ = useQuery<{ servers: McpManagedServer[] }>({
     queryKey: ['mcpGatewayServers'],
-    queryFn: () => api.mcpGatewayServers(),
+    queryFn: ctx => frontUntilRead(ctx, () => api.mcpGatewayServers()),
     ...(reviewAsked ? { refetchOnMount: 'always' as const } : {}),
   })
 
   const status = statusQ.data
-  const servers = useMemo(() => serversQ.data?.servers ?? [], [serversQ.data])
+  // One read of the rows for every view, count and bulk action below: a remote server
+  // the gateway shares is drawn as a switchable row once, here.
+  const servers = useMemo(() => (serversQ.data?.servers ?? []).map(remoteShareView), [serversQ.data])
   const stubCount = useMemo(() => servers.filter(s => s.stub).length, [servers])
   // Marked servers the assessment argues against: they start the moment
   // page-wide sharing turns on, so the page names them before that press.
@@ -439,7 +431,7 @@ export function McpManagement({
   // the launch read here. A launch that cannot be approved is named as
   // skipped, never shared.
   const [sharePlan, setSharePlan] = useState<{
-    auto: Array<{ name: string; expected: string }>
+    auto: Array<{ name: string; expected: string; remote?: boolean }>
     skipped: string[]
     failed: string[]
   } | null>(null)
@@ -448,17 +440,20 @@ export function McpManagement({
       const [freshStatus, fresh] = await Promise.all([api.mcpGatewayStatus(), api.mcpGatewayServers()])
       qc.setQueryData(['mcpGatewayStatus'], freshStatus)
       qc.setQueryData(['mcpGatewayServers'], fresh)
-      const auto: Array<{ name: string; expected: string }> = []
+      const auto: Array<{ name: string; expected: string; remote?: boolean }> = []
       const skipped: string[] = []
       // A read that failed is an error, not "cannot be approved": kept apart
       // so the confirm shows it through the error notice.
       const failed: string[] = []
-      const candidates = autoShareCandidates(fresh?.servers ?? [], freshStatus?.launch_refused)
+      const candidates = autoShareCandidates((fresh?.servers ?? []).map(remoteShareView), freshStatus?.launch_refused)
       // A candidate its env keeps unshared once sharing is on is named as
       // skipped: the write after the switch would skip it anyway.
       const envBlocked = candidates.filter(s => s.pooling_blocked_by_env_when_shared === true)
       skipped.push(...envBlocked.map(s => s.name))
-      const names = candidates.filter(s => s.pooling_blocked_by_env_when_shared !== true).map(s => s.name)
+      const shareable = candidates.filter(s => s.pooling_blocked_by_env_when_shared !== true)
+      // A remote server has no launch to read: its opt-out is dropped as it is.
+      for (const s of shareable) if (s.remote_share === true) auto.push({ name: s.name, expected: '', remote: true })
+      const names = shareable.filter(s => s.remote_share !== true).map(s => s.name)
       for (const { name, preview } of await readLaunchPreviews(names)) {
         if (!preview) failed.push(name)
         else if (launchIsApprovable(preview)) auto.push({ name, expected: preview.expected_launch as string })
@@ -476,7 +471,7 @@ export function McpManagement({
   // pooled copy; then each auto server is written, pinned to its launch. The
   // endpoint's eligibility check may still skip one, and that is reported.
   const turnOn = useMutation({
-    mutationFn: async (auto: Array<{ name: string; expected: string }>) => {
+    mutationFn: async (auto: Array<{ name: string; expected: string; remote?: boolean }>) => {
       const res = await api.mcpGatewayEnable(true)
       const out = await shareMany(auto)
       return {
@@ -559,7 +554,7 @@ export function McpManagement({
   // and list the candidates by name. Nothing is shared until the person presses
   // the button under the list, and each share is pinned to the launch read for
   // it here. No command is shown.
-  const [allPlan, setAllPlan] = useState<Array<{ name: string; expected: string }> | null>(null)
+  const [allPlan, setAllPlan] = useState<Array<{ name: string; expected: string; remote?: boolean }> | null>(null)
   // Candidates whose launch could not be approved: named inside the list, so a
   // server left out does not just vanish from it.
   const [allSkipped, setAllSkipped] = useState<string[]>([])
@@ -578,10 +573,13 @@ export function McpManagement({
       // server's `_stub_eligibility` decides and reports what it skipped.
       // A server waiting for the working-folder answer is asked one at a time
       // from its own row, never shared in bulk.
-      const candidates = (fresh?.servers ?? [])
-        .filter(s => s.can_stub && !s.stub && !needsCwdAnswer(s))
+      const rows = (fresh?.servers ?? []).map(remoteShareView)
+      const candidates = rows
+        .filter(s => s.can_stub && !s.stub && !needsCwdAnswer(s) && s.remote_share !== true)
         .map(s => s.name)
-      const plan: Array<{ name: string; expected: string }> = []
+      const plan: Array<{ name: string; expected: string; remote?: boolean }> = []
+      // A remote server has no launch to read: its opt-out is dropped as it is.
+      for (const s of rows) if (s.remote_share === true && s.declined === true) plan.push({ name: s.name, expected: '', remote: true })
       const unreadable: string[] = []
       const failed: string[] = []
       for (const { name, preview } of await readLaunchPreviews(candidates)) {
@@ -616,7 +614,7 @@ export function McpManagement({
     onError: () => setError(i18nT('pages.mcpManagement.stub_failed')),
   })
   const enableAll = useMutation({
-    mutationFn: async (plan: Array<{ name: string; expected: string }>) => {
+    mutationFn: async (plan: Array<{ name: string; expected: string; remote?: boolean }>) => {
       const out = await shareMany(plan)
       // What the writes themselves report, not the status read before them:
       // another tab may have turned sharing on in between.
@@ -796,6 +794,7 @@ export function McpManagement({
           >
             {i18nT('pages.mcpManagement.enable_all')}
           </Btn>
+          <p id={RESTARTS_ID} className="basis-full text-[12.5px] text-[var(--text)]">{i18nT('pages.mcpManagement.share_restarts_chats')}</p>
           {(prepareAll.isPending || enableAll.isPending || notice) && (
             <span role="status" className="basis-full text-[12.5px] text-[var(--muted)]">
               {prepareAll.isPending && (measureProgress?.running || unmeasuredCount > 0)
@@ -833,6 +832,7 @@ export function McpManagement({
                 primary
                 className={SHARE_BUTTON_CLASS}
                 disabled={enableAll.isPending || busy}
+                aria-describedby={RESTARTS_ID}
                 onClick={() => enableAll.mutate(allPlan)}
               >
                 <Check size={14} aria-hidden="true" />
@@ -897,7 +897,7 @@ export function McpManagement({
               // Shared before the working-folder question existed: asked once here.
               const cwdUnanswered = s.stub && needsCwdAnswer(s)
               const detailsOpen = openDetails.has(s.name)
-              const describedBy = hint ? hintId : detailsOpen ? detailsWhyId(s.name) : undefined
+              const describedBy = `${hint ? hintId : detailsOpen ? detailsWhyId(s.name) : ''} ${RESTARTS_ID}`.trim()
               return (
                 <Fragment key={s.name}>
                   <tr className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] gap-x-4 gap-y-2 border-t border-[var(--border)] px-3 py-3 md:table-row md:px-0 md:py-0">
@@ -962,7 +962,10 @@ export function McpManagement({
                           setError(null)
                           setRestartNotice(null)
                           setLaunchMovedFor(null)
-                          if (needsCwdAnswer(s)) setCwdAsk({ name: s.name, routed: false })
+                          // A remote server has no launch to read or approve: its switch only
+                          // drops the opt-out.
+                          if (s.remote_share === true) setStub.mutate({ name: s.name, stub: true })
+                          else if (needsCwdAnswer(s)) setCwdAsk({ name: s.name, routed: false })
                           else previewLaunch.mutate({ name: s.name })
                         }}
                         onConfirm={expectedLaunch => {
@@ -1006,6 +1009,7 @@ export function McpManagement({
                           type="button"
                           disabled={busy}
                           aria-labelledby={`mcp-cwd-answer-${s.name} ${serverNameId(s.name)}`}
+                          aria-describedby={RESTARTS_ID}
                           onClick={() => {
                             setError(null)
                             setRestartNotice(null)
@@ -1029,6 +1033,8 @@ export function McpManagement({
                           type="button"
                           busy={busy}
                           aria-labelledby={`mcp-roots-answer-${s.name} ${serverNameId(s.name)}`}
+                          // On any other row this answer is only saved.
+                          aria-describedby={s.in_allowlist || s.cwd_use === 'uses_cwd' ? RESTARTS_ID : undefined}
                           onClick={() => {
                             setError(null)
                             setRestartNotice(null)
@@ -1179,42 +1185,7 @@ export function McpManagement({
 
       <ApprovalCard waiting={waiting} onReview={openReview} />
 
-      {serversList === undefined ? sharingBody : (
-        // Servers | Sharing sit under the hero and the approval card, so the
-        // page-wide switch stays in view however many servers are installed.
-        <Tabs
-          value={pageView}
-          onValueChange={v => onPageViewChange?.(v as McpPageView)}
-          layoutId="mcp-page-view"
-          className="min-w-0"
-        >
-          <div className={`${TABS_RAIL_ROW_CLASS} mb-4`}>
-            <TabsList aria-label={i18nT('pages.mcpPage.title')}>
-              <TabsTrigger value="servers">
-                <ServerIcon size={14} />
-                {/* On the label: the index and the guide need an element that
-                    takes the markers as-is. One spread: the anchor's
-                    registering ref rides in as the location's own. */}
-                <span {...uiLocation('mcp.servers-view', guideAnchor('mcp.servers-tab').ref)} data-guide-anchor="mcp.servers-tab">
-                  {i18nT('pages.mcpPage.view_servers')}
-                </span>
-              </TabsTrigger>
-              <TabsTrigger value="sharing">
-                <Share2 size={14} />
-                <span {...uiLocation('mcp.sharing-view')}>{i18nT('pages.mcpPage.view_sharing')}</span>
-              </TabsTrigger>
-            </TabsList>
-          </div>
-          {/* Mounted on the Sharing view too (hidden): the server list holds staged,
-              unapplied scope and tool edits in its own state. */}
-          <TabsContent value="servers" guideScope="open:mcp.servers-view" className="min-w-0" forceMount hidden={pageView !== 'servers'}>
-            {serversList}
-          </TabsContent>
-          <TabsContent value="sharing" className="min-w-0">
-            {sharingBody}
-          </TabsContent>
-        </Tabs>
-      )}
+      {sharingBody}
 
       <ConfirmSharing
         open={confirmSharing}

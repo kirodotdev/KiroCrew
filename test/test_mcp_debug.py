@@ -806,10 +806,27 @@ class TestTheRouteAuthorizationMatrix:
         (unit_dir / "notes.txt").write_text("ignored")
         monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))
 
+        monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+
         names = mod._systemd_drop_ins()
         assert any(n.endswith("10-override.conf") for n in names)
         assert not any(n.endswith("notes.txt") for n in names)
         assert not any("SECRET" in n for n in names)
+
+    def test_the_make_live_drop_in_is_listed_where_the_cutover_writes_it(
+        self, monkeypatch, tmp_path
+    ) -> None:
+        """The cutover writes under ``$XDG_CONFIG_HOME/systemd/user`` beside whichever
+        live unit the host has, so the debug route must look in that same place."""
+        from kiro_crew.dashboard.handlers import debug as mod
+
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+        monkeypatch.setattr(mod, "_SYSTEM_UNIT_ROOT", tmp_path / "system")
+        drop_in = tmp_path / "cfg" / "systemd" / "user" / "kirocrew-gateway.service.d"
+        drop_in.mkdir(parents=True)
+        (drop_in / "make-live.conf").write_text("[Service]\n")
+
+        assert mod._systemd_drop_ins() == ["kirocrew-gateway.service.d/make-live.conf"]
 
     def test_a_continued_subagent_is_not_dropped_from_the_parent_scope(self) -> None:
         """A subagent's real session key is its ``conversation_key`` when it has one,

@@ -63,6 +63,12 @@ export default [
       // the module may contain ONLY paint data, so the filename IS the
       // boundary and its consumer (FolderGlyph.tsx) stays fully covered.
       'src/components/folderColorPaint.ts',
+      // A failed chunk's retry: its only string is Vite's `vite:preloadError` event
+      // name, dispatched so main.tsx takes its stale-chunk reload. Same named-boundary
+      // idiom as `folderColorPaint.ts` above. Verified copy-free: no render path and
+      // no user-visible text; its callers' notices stay covered. False-negative
+      // class, stated: copy added here would not be reported.
+      'src/lib/freshChunkImport.ts',
       // The memory graph's topic-name glow: one CSS `text-shadow` template of
       // lengths, `rgba()` and `var(--bg-elevated)`, never read as words. Same
       // named-boundary idiom as `folderColorPaint.ts` above. Stated as a
@@ -70,6 +76,22 @@ export default [
       // copy-free -- no imports, no render path; its consumer `graphColors.ts`
       // stays fully covered.
       'src/utils/graphLabelGlowPaint.ts',
+      // The MCP loading ring's paint: a conic-gradient of theme variables and
+      // degrees, and its radial-gradient mask, never read as words. Same
+      // named-boundary idiom as `folderColorPaint.ts` above; copy added here
+      // would not be reported. Its consumer `McpLoadingBar.tsx` stays covered.
+      'src/pages/chat/mcpRingPaint.ts',
+      // The decision tray's paint: mask gradients, a clip polygon and a transition of
+      // lengths and theme-free colours, never read as words. Same named-boundary idiom
+      // as `folderColorPaint.ts` above; copy added here would not be reported. Its
+      // consumers `liftShadows.ts`, `realCard.ts`, `rowFade.ts` and `trayHold.ts` stay covered.
+      'src/decisionCards/tray/trayPaint.ts',
+      // A decision card's paint: the base stylesheet of its page, font stacks, system
+      // colour names, a clip polygon and the SVG markup of a filter, never read as
+      // words. Same named-boundary idiom as `folderColorPaint.ts` above; copy added here
+      // would not be reported. Verified copy-free -- no imports, no render path; its
+      // consumers `CardFrame.tsx` and `cardLook.ts` stay covered.
+      'src/decisionCards/cardPaint.ts',
       // The MCP App (SEP-1865) host theme token map: every string is a CSS custom
       // property name (`--bg`), a protocol variable key (`--color-text-primary`), a
       // CSS value (`400`, `9999px`) or the `color-mix()` wash template that derives
@@ -459,6 +481,13 @@ export default [
               // real copy ('Preview (', 'Rotate the image') is still reported.
               String.raw`^(?:(?:translate|translateX|translateY|rotate|scale|scaleX|scaleY|matrix)\(|px|deg|[-\d.%,\s()])+$`,
 
+              // The head of a page height built from a number, `calc(100dvh + ${n}px)`. It is
+              // written into el.style.height, not copy. The number is measured from the page
+              // while the phone's keyboard is up, so no stylesheet can know it. The whole-value
+              // `calc` shape below cannot match: interpolation cuts this one before its `)`.
+              // The plugin trims a string before it matches, so there is no space at the end.
+              String.raw`^calc\(100dvh \+$`,
+
               // A region-qualified BCP-47 language tag (`zh-CN`, `pt-PT`). These are
               // protocol identifiers handed to libraries that ship their own
               // translations (Excalidraw's `langCode`, Intl APIs), never rendered
@@ -500,6 +529,18 @@ export default [
               // Exact capability-retention wire sentinel, never input copy.
               // Translating it would turn a retained credential into a new value.
               String.raw`^\[REDACTED\]$`,
+
+              // What the gateway answers in place of a saved MCP header or env value
+              // (`MCP_REDACTED_HEADER_VALUE`), compared to tell a kept value from a typed
+              // one. Never shown: a translated one would save the mark as the value.
+              String.raw`^\[REDACTED: credential\]$`,
+
+              // The open prefix every server redaction mark starts with (`[REDACTED: credential]`
+              // and the like), matched with `startsWith`/`includes` to tell a masked text from
+              // a plain one, e.g. `REDACTION_MARK` in store/chat/crewApiItems.ts. Never shown:
+              // a translated prefix would stop matching the gateway's marks and let an unmasked
+              // text replace a masked one.
+              String.raw`^\[REDACTED$`,
 
               // The same sentinel standing in for a URL QUERY, e.g. `?token=<redacted>`
               // and `?<query>` — the two values `safePaneUrl` substitutes for a query it
@@ -700,6 +741,10 @@ export default [
               // that also holds a bracketed term is exempt. Copy does not take that
               // shape — a bracket in copy sits inside a phrase, not as a list member.
               '^(?=[^\\[]*\\[)(?:[a-z][a-z0-9]*|\\[[a-z\\-]+(?:[~|^$*]?=(?:"[^"]*"|\'[^\']*\'))?\\])(?:\\s*,\\s*(?:[a-z][a-z0-9]*|\\[[a-z\\-]+(?:[~|^$*]?=(?:"[^"]*"|\'[^\']*\'))?\\]))*$',
+              // A RESERVED MACHINE ID, e.g. `_typed`: one lowercase word behind an
+              // underscore, which marks a value no user-chosen id may take. Copy
+              // never opens with an underscore.
+              '^_[a-z]+$',
               // Identifiers, paths, URLs, mime types, storage keys.
               // camelCase identifiers only. A plain lowercase word must NOT be excluded
               // here: `saved`, `active` and `done` are all real UI copy, and a pattern of
@@ -904,6 +949,14 @@ export default [
               // above. Matched with `startsWith` and sliced off before render;
               // byte-identical to HOOK_HALTED_RECOVERY_PREFIX in state.py.
               '^\\[Stop-hook nudge cap reached\\]$',
+              // Leads the prompt that tells the agent of a late approval answer, enumerated
+              // for the same reason; byte-identical to APPROVAL_ANSWERED_RECOVERY_PREFIX in injected_turns.py.
+              '^\\[Approval answered\\]$',
+              // Three lines inside that prompt, found by RecoveryCard and sliced off before
+              // render; byte-identical to the lines approval_defer.py writes.
+              '^It is a further question about this call:$',
+              '^It did not run\\.\\nThey wrote:$',
+              '^Do not make it again\\.$',
               // The knowledge envelope's close marker, enumerated for the same
               // closed-set reason. `expandKnowledgeBlock` writes it into the
               // model-facing wire text (`pages/chat/useKnowledgeFetch.ts`), so it
@@ -1023,7 +1076,7 @@ export default [
               // The local editor brands the "Open in {{editor}}" row names
               // (utils/remoteEditorUrl.ts `REMOTE_EDITORS`): a product name, the same in
               // every language. Whole-value-anchored like the entries above.
-              '^(VS Code|Kiro)$',
+              '^(VS Code|Kiro IDE)$',
               // Physical modifier key caps, chosen by platform (`isMac ? '⌘' : 'Ctrl'`).
               // The glyph half is already exempt for having no letters; this exempts the
               // spelled half on the same do-not-translate grounds `en.context.json`
@@ -1046,15 +1099,13 @@ export default [
               // string is compared, never shown. Anchored with the colon so it cannot
               // swallow the word "queued" used as prose.
               '^QUEUED:$',
-              // Persisted IDENTITY, not copy: this prefix builds the chat-folder NAME that
-              // is also the lookup key (`folders.find(f => f.name === name)`, because there
-              // is no upsert endpoint). Translating it would make a language switch fail to
-              // find the existing folder and silently create a second one per language,
-              // orphaning every prior session. Anchored WITHOUT the trailing space: the
-              // plugin trims the literal before matching (`no-literal-string.js`: `const
-              // trimed = value.trim()`), so a pattern that requires the space can never
-              // match. Verified — the space-bearing version left the warning in place.
-              '^Auto-Improve -$',
+              // What a backend writes before a tool's name in a call's title: kiro-cli's
+              // `Running: @<server>/`, and `mcp__<server>__` from Claude and others (pi
+              // folds the server's name). `pages/desktop-agent/desktopAgentSteps.ts`
+              // compares them and slices them off, so none is shown. Enumerated, so
+              // "Running" as prose stays reported.
+              '^Running: @$',
+              '^mcp__(?:kirocrew_computer__)?$',
               // Electron accelerator API tokens, which are the INPUT side of the key
               // caps above: `accelerator: "CmdOrCtrl+R"` is the string Electron parses
               // to bind the shortcut, and the Windows titlebar menu rewrites those
@@ -1187,6 +1238,9 @@ export default [
               // (often a template literal carrying a query string), which is the
               // same machine value `fetch` above is excluded for.
               '^(get|send)JSON$',
+              // The argument is an action id from `teammate_rules.py`, compared with the
+              // ids `/api/auth/me` sends. The hook returns a boolean and renders nothing.
+              '^useOwnerOnlyAction$',
               'setAttribute', 'getAttribute', 'removeAttribute', 'classList\\.\\w+',
               // STRING COMPARISON. The argument is the value being compared AGAINST,
               // so that call cannot render it — the same reason the plugin already
@@ -1334,6 +1388,9 @@ export default [
               // LexicalComposerInput.tsx), zero baseline entries touched, so the
               // exemption hands back no other file's debt.
               'namespace',
+              // `namedCurve: 'P-256'` -- the Web Crypto name of an elliptic curve,
+              // matched by value. One occurrence in the tree, no baseline entry.
+              'namedCurve',
               // `error` on a VALIDATION RESULT object (`{ ok: false, error }`) — the
               // same class as `errors.push` in `callees` above, and exempt for the same
               // reason. A user-facing failure message belongs in a toast or a rendered
@@ -1510,6 +1567,18 @@ export default [
   // centralizing suppression here exists to prevent.
   {
     files: ['src/components/commandBar/sessionFolder.ts'],
+    rules: {
+      'i18next/no-literal-string': 'off',
+    },
+  },
+
+  // DURABLE SERVER-SIDE NAMES ONLY, same category as `sessionFolder.ts` above: the
+  // KAS workflows chat-folder name (the key `ensureChatFolder` looks the folder up
+  // by, so a translation would fork a second folder per language) and the
+  // `Workflow: ` chat-title prefix the backend itself writes for workflow chats
+  // (`dashboard/workflow_inject.py`). Scoped to this one copy-free module.
+  {
+    files: ['src/components/workflows/kas/wireNames.ts'],
     rules: {
       'i18next/no-literal-string': 'off',
     },

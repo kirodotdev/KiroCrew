@@ -40,8 +40,8 @@
 // rather than a new burden, and the fix for a red is to change the chunking (see
 // the `codeSplitting` comment in website/vite.config.ts) rather than to waive it.
 import path from 'path'
-import { pathToFileURL } from 'url'
 import { failGate, findChunkCycles, loadSummaryOrExit } from './lib/bundleReport.mjs'
+import { isMain } from './lib/isMain.mjs'
 
 const REPORT_PATH = path.resolve('dist', 'bundle-report.json')
 
@@ -105,6 +105,6 @@ export function main(argv = process.argv.slice(2)) {
   )
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isMain(import.meta.url)) {
   main()
 }

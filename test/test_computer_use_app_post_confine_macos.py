@@ -335,9 +335,11 @@ class TestAPointUnderTheAppsOwnPopup:
 
 
 def test_an_unlisted_target_window_refuses_an_app_post_click(
-    fakes: _Fakes, bounds_asked, window_list
+    fakes: _Fakes, bounds_asked, window_list, monkeypatch: pytest.MonkeyPatch
 ):
     window_list.clear()
+    elsewhere = apps_macos.other_space_macos
+    monkeypatch.setattr(elsewhere, "target_may_be_driven", lambda *_: True)
     result = _click(_INSIDE)
     assert result.ok is False
     assert "is not in the on-screen window list" in result.text
@@ -552,12 +554,13 @@ class _ObservedLock:
         self._entered = entered
         self.held = False
 
-    def __enter__(self) -> "_ObservedLock":
-        self._entered()
-        self.held = True
-        return self
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        if blocking:
+            self._entered()
+            self.held = True
+        return blocking
 
-    def __exit__(self, *_exc) -> None:
+    def release(self) -> None:
         self.held = False
 
 
@@ -576,6 +579,7 @@ class _SkyLight:
         monkeypatch.setattr(macos_skylight, "_DELAY_BEFORE_FOCUS_RELEASE", 0.0)
 
     capability = macos_skylight.SkyLightCapability()
+    get_front_process = None
 
     @staticmethod
     def _built(*_args, **_kwargs):
@@ -630,6 +634,19 @@ class TestASkyClickChecksTheRectUnderItsLock:
         assert "moved or changed size" in result.text
         assert sky.log == ["focus", "release"]
 
+    def test_a_tab_that_changed_while_the_click_waited_for_the_lock_is_refused(
+        self, fakes: _Fakes, live_rect, sky: _SkyLight, monkeypatch: pytest.MonkeyPatch
+    ):
+        """The window keeps its id and its rect, and the title is a refused one now."""
+        listed = [_TARGET]
+        retitled = replace(_TARGET, title="Kiro Crew - Browser")
+        monkeypatch.setattr(macos_ffi, "window_list", lambda titles=True: list(listed))
+        lock = _ObservedLock(lambda: listed.__setitem__(0, retitled))
+        monkeypatch.setattr(macos_skylight, "_dispatch_lock", lock)
+        result = _click(_INSIDE, CLICK_METHOD_SKY_CLICK)
+        assert result.ok is False and "shows something else now" in result.text
+        assert sky.log == ["focus", "release"]
+
     def test_an_unmoved_window_is_clicked_inside_the_lock(
         self, fakes: _Fakes, live_rect, sky: _SkyLight, monkeypatch: pytest.MonkeyPatch
     ):
@@ -641,3 +658,31 @@ class TestASkyClickChecksTheRectUnderItsLock:
         assert result.ok is True, result.text
         assert sky.log == ["focus", "post", "release"]
         assert held == [True]
+
+
+@pytest.mark.parametrize("front", [False, None])
+@pytest.mark.parametrize("count", [1, 2])
+def test_a_click_posted_to_an_app_behind_names_the_click_that_reaches_it(
+    fakes: _Fakes, bounds_asked, monkeypatch: pytest.MonkeyPatch, front: "bool | None", count: int
+) -> None:
+    monkeypatch.setattr(apps_macos, "is_frontmost", lambda _pid: front)
+    req = ClickRequest(method=CLICK_METHOD_APP_POST, point=_INSIDE, count=count)
+    result = macos_driver.MacOSBackend().click(_APP, None, req)
+    assert result.ok is True
+    assert 'click_method "sky_click"' in result.text
+
+
+@pytest.mark.parametrize(
+    "front, button, count", [(True, "left", 1), (False, "right", 1), (False, "left", 3)]
+)
+def test_a_click_that_sky_click_would_not_serve_better_does_not_name_it(
+    fakes: _Fakes, bounds_asked, monkeypatch: pytest.MonkeyPatch, front, button, count
+) -> None:
+    asked: list[int] = []
+    monkeypatch.setattr(apps_macos, "is_frontmost", lambda pid: asked.append(pid) or front)
+    req = ClickRequest(method=CLICK_METHOD_APP_POST, point=_INSIDE, button=button, count=count)
+    result = macos_driver.MacOSBackend().click(_APP, None, req)
+    assert result.ok is True
+    assert "sky_click" not in result.text
+    # A busy app can take two seconds to say it, so it is asked only where it matters.
+    assert bool(asked) is front

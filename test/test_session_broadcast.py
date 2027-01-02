@@ -1212,14 +1212,14 @@ class TestTheShieldedSteerDelivery:
         # `_pending_steers` is NOT asserted empty: the steered tail deliberately
         # leaves it for the turn, whose `steering_consumed` echo settles it and
         # whose teardown otherwise degrades it to a visible queue card. Popping it
-        # here would delete a steer the turn may never confirm.
-        assert (
-            target._pending_steers.count(
-                sc._SEND_PROVENANCE.format(caller=caller.key, via=sc.BROADCAST_VIA)
-                + "stop, the issue was already fixed"
-            )
-            == 1
+        # here would delete a steer the turn may never confirm. Its origin record
+        # is held with it (a peer's, so False) until that settle releases it.
+        steered = (
+            sc._SEND_PROVENANCE.format(caller=caller.key, via=sc.BROADCAST_VIA)
+            + "stop, the issue was already fixed"
         )
+        assert target._pending_steers.count(steered) == 1
+        assert target._steer_user_origin == {steered: False}
 
     @pytest.mark.asyncio
     async def test_an_orphaned_delivery_that_comes_back_unavailable_is_queued(
@@ -1635,6 +1635,7 @@ def test_the_audit_records_which_audience_the_caller_chose(tmp_path):
     assert kinds == ["created", "explicit"]
 
 
+@pytest.mark.usefixtures("no_disk_sync")
 def test_a_steer_broadcast_reaches_a_busy_target_through_the_real_delivery(tmp_path):
     """End to end on the steer arm: a busy target with a steer-capable client is
     cut into, and the report says `steered` rather than `queued`."""

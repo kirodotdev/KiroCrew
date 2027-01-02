@@ -26,6 +26,7 @@ def test_gateway_unit_name_defaults_to_live_unit(monkeypatch, tmp_path):
 def test_gateway_unit_name_uses_pod_instance(monkeypatch, tmp_path):
     home = tmp_path / ".kirocrew-pods" / "feat"
     monkeypatch.setattr("kiro_crew.config.loader.config_dir", lambda: home)
+    monkeypatch.delenv("KIROCREW_POD_UNIT_PREFIX", raising=False)
     assert cutover_mod._gateway_unit_name() == "kirocrew-pod@feat.service"
 
 

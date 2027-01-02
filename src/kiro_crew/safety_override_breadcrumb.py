@@ -1,6 +1,7 @@
 """The restart-drop breadcrumb: a record that a timed grant was live, so a restart can say it ended.
 
-A grant lives in memory only. This module writes, on one daemon worker, the
+A live grant is held in memory; ``kept_yolo`` keeps the one a restart should
+restore, and this record covers a grant that was not restored. This module writes, on one daemon worker, the
 wall-clock deadline and source of the live grant to
 ``safety_override_last_grant.json`` in the data home, and at startup
 ``take_dropped_grant`` reads it once, deletes it, and returns a ``DroppedGrant``
@@ -59,8 +60,8 @@ class DroppedGrant:
 # time is gone, and the next unattended run waits for an approval nobody gives.
 #
 # So the file below records that a grant WAS live, never that it may resume. It
-# holds the wall-clock deadline (the in-memory deadlines are
-# ``time.monotonic()``, which means nothing to another process), the source, and
+# holds the wall-clock deadline (the in-memory deadlines are on
+# ``platform_compat.deadline_now()``, which means nothing to another process), the source, and
 # whether the grant had an expiry at all. Startup reads it once, tells the
 # operator when a TIMED grant still had time left, and deletes it.
 #

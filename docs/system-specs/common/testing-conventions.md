@@ -30,7 +30,8 @@ Every backend test MUST keep these thirteen rules. Each line names the shape to 
 links the class that explains it; the rest of this document is the evidence behind
 them. The shared shapes live in `kiro_crew.testing` (`clock`, `wait`, `ids`), which
 ships in the wheel, so the in-package app suites use them too; the rootdir
-`conftest.py` adds the `manual_clock`, `seeded_rng` and `local_tz` fixtures.
+`conftest.py` adds the `manual_clock`, `frozen_prompt_clock`, `seeded_rng` and
+`local_tz` fixtures.
 `AUTOSDE.yaml`'s `tests-are-deterministic` rule holds review to them, and the SAST
 job's `semgrep/test-determinism.yaml` refuses one of the commonest shapes on a line a
 change adds or rewrites (a fixed sleep in a test body outside a poll loop, a bare
@@ -64,7 +65,11 @@ promise-sleep, `waitForTimeout`); a deliberate one says why with
 - **D2. One clock, injected or frozen at the seam the code reads.** Replace the module's
   own `time` / `datetime` name with a `ManualClock` (`kiro_crew.testing.clock`, or the
   `manual_clock` fixture): `clock.install(monkeypatch, module)`. Never rebind a stdlib
-  clock or `time.sleep` for the whole worker. [Class 2](#2-wall-clock-races),
+  clock or `time.sleep` for the whole worker. Two outputs that each embed a clock
+  reading (a built message's `[CURRENT DATE]` minute, a record's `updated_at` second)
+  are compared for equality only with that clock frozen for both reads:
+  `frozen_prompt_clock` for `build_message`, the store's own clock seam for a record.
+  [Class 2](#2-wall-clock-races),
   [class 4](#4-order-dependence-and-shared-state).
 - **D3. Never sleep to make two timestamps differ: set them** (`os.utime(path, ns=...)`
   as `write_config` in `test/_hot_reload_helpers.py` does, a stepped clock such as
@@ -94,6 +99,8 @@ promise-sleep, `waitForTimeout`); a deliberate one says why with
   `unallocatable_pids()` in `kiro_crew.testing.ids`). A substring absence check over
   a payload that carries random ids first replaces each id, matched by its exact
   shape, with a fixed stand-in: a short fragment turns up inside a random id by chance.
+  When the test picks the "must not appear" value itself, pick a phrase with a space
+  in it: no hex, uuid or url-safe id can hold one. Never a short run of digits or hex.
   [Class 1](#1-nondeterministic-input).
 - **D7. No upper bound on a measured duration, rate or sample count, except a lost-run
   bound or a lower bound.** Assert the work, the schedule or the order. A wait's
@@ -115,7 +122,14 @@ promise-sleep, `waitForTimeout`); a deliberate one says why with
   `started = time.monotonic()`), and a span only a helper returns
   (`elapsed = run_timed()`) goes by its name. A clock alias or import
   (`clock = time`, `from time import monotonic as now`) reaches only its own function
-  and the functions inside it, or the whole file at module level. A loop is `loop`,
+  and the functions inside it, or the whole file at module level. A second pass, which
+  only adds sites, follows a helper the same file defines (`_gate_seconds(cmd) < 2.0`,
+  `_, cost = _thread_cpu(run)`), a list the span is appended to (`elapsed[0] < 5.0`), a
+  list literal or comprehension, `min` / `max` / `sum` / `round` / `sorted` / `median` /
+  `mean` of those, and a span with a constant added. It counts such a span only against a
+  limit that is certainly a fixed amount (a literal, a constant, or a local assigned
+  nothing else), so a limit that may hold a timing reading is left alone. A helper
+  imported from another file is not followed. A loop is `loop`,
   `self._loop`, pytest-asyncio's `event_loop`, a getter's result or a name bound from
   one, not any name ending in `_loop`. It exempts a span off a clock the test drives
   (`clock.monotonic() - t0` where `clock` is a fixture, `vclock.time() - 5`), time
@@ -323,7 +337,7 @@ module through any binding is the semgrep rule's), a `sys.modules` eviction with
 no restore in the same function, raw environment writes, duration bounds, literal waits
 under two seconds (the too-tight lost-run bound of class 6; a negative such as
 `assert not done.wait(0.3)` is not one), literal listener ports, fixed crew-log flush
-ceilings, crew-log removals outside `eager.paused()`, Event waits a test parks on a thread-pool executor, direct writes of asyncio Tasks or TimerHandles to a ``kiro_crew`` module attribute from a test function (K16), ``pytest.mark.xfail(strict=False)`` overrides (K18), a non-zero numeric literal used as a duration-named keyword argument or as a ``setattr`` value on a duration-named attribute — the production-deadline-as-test-boundary shape (K19), an `update_metadata` or `update_metadata_if` call in a coroutine's own frame, or a call there to a sync function of the same file that makes one (K20, [Async tests](#async-tests)), a wait on `p.exists` followed in the same function by a read of `p` (K23, [Filesystem tests](#filesystem-tests)), a bare `<obj>.wait(N)` statement with a literal `N` of two seconds or more, whose expiry it ignores, on a receiver that is not a process or a barrier (K24), an assertion that the whole `caplog` capture is empty or holds exactly or at most N records, with nothing narrowing it but a level, or a count of records (inline or through a list bound first) whose filter never reads the logger name (K25, [Leaked async objects](#3-leaked-async-objects)), a shared total pinned exactly in a module that walks the product tree: a count asserted `==` an integer literal of 10 or more in a function that reads the walk, or a count compared `==` / `!=` with a module-level ALL-CAPS constant whose name holds `BASELINE`, `COUNT`, `TOTAL`, `EXPECTED` or `ROWS` (K21, [Merge-safe ratchets and counts](#merge-safe-ratchets-and-counts)), a product registry's size or members pinned to literals (K22 and its frontend twin J7, [No change-detector tests](#no-change-detector-tests)), a lower bound on a real-clock span against a positive literal or constant with no tick of slack taken off (K26, D7), and the frontend shapes in `test/flake_pattern_js_detectors.py`. In a file
+ceilings, crew-log removals outside `eager.paused()`, Event waits a test parks on a thread-pool executor, direct writes of asyncio Tasks or TimerHandles to a ``kiro_crew`` module attribute from a test function (K16), ``pytest.mark.xfail(strict=False)`` overrides (K18), a non-zero numeric literal used as a duration-named keyword argument or as a ``setattr`` value on a duration-named attribute — the production-deadline-as-test-boundary shape (K19), an `update_metadata`, `update_metadata_if` or `_save_slot_to_history` call in a coroutine's own frame, or a call there to a sync function of the same file that makes one (K20, [Async tests](#async-tests)), a wait on `p.exists` followed in the same function by a read of `p` (K23, [Filesystem tests](#filesystem-tests)), a bare `<obj>.wait(N)` statement with a literal `N` of two seconds or more, whose expiry it ignores, on a receiver that is not a process or a barrier (K24), an assertion that the whole `caplog` capture is empty or holds exactly or at most N records, with nothing narrowing it but a level, or a count of records (inline or through a list bound first) whose filter never reads the logger name (K25, [Leaked async objects](#3-leaked-async-objects)), a shared total pinned exactly in a module that walks the product tree: a count asserted `==` an integer literal of 10 or more in a function that reads the walk, or a count compared `==` / `!=` with a module-level ALL-CAPS constant whose name holds `BASELINE`, `COUNT`, `TOTAL`, `EXPECTED` or `ROWS` (K21, [Merge-safe ratchets and counts](#merge-safe-ratchets-and-counts)), a product registry's size or members pinned to literals (K22 and its frontend twin J7, [No change-detector tests](#no-change-detector-tests)), a lower bound on a real-clock span against a positive literal or constant with no tick of slack taken off (K26, D7), and the frontend shapes in `test/flake_pattern_js_detectors.py`. In a file
 the pinned semgrep reads no line of, it counts the `time` patches the semgrep rule would
 refuse as well: a file over 1,000,000 bytes, or one holding both a lambda with a bare `*`
 (`lambda a, *, b: ...`) and a parenthesized `with (a as b, ...):`, which semgrep 1.78
@@ -401,6 +415,14 @@ run = sdk.get(run_id); time.sleep(0.02)
 run = await asyncio.to_thread(sdk.get, run_id); await asyncio.sleep(0.02)
 ```
 
+The loops tests build answer a thread call in the order the gateway's loop does:
+`test/conftest_loop_thread_answers.py` applies `loop_thread_answers.through_the_queue` to
+`asyncio.BaseEventLoop.run_in_executor`, so a call the thread queued on the loop, and a
+task created before the await, run before the test continues
+([platform-compat](platform-compat.md#a-threads-answer-waits-behind-the-calls-it-queued)).
+The apps' tests under `src/kiro_crew/apps/builtins` do not load that conftest and read
+the interpreter's own order.
+
 A test that waits for a child's signal file has the same race on the read side.
 `path.exists()` turns true the instant a child's `os.replace` lands, while the
 rename's own handle (or a scanner's) can still refuse an open with
@@ -428,6 +450,22 @@ rename into a wrong return value, `[] == ['lj1']`, with the `PermissionError` on
 in the captured log. The gateway runs such helpers on its memory worker thread, so
 a coroutine that drives one does the same, `await asyncio.to_thread(helper, ...)`.
 
+The holder is often the code under test, not a scanner. A synchronous restore on a
+running loop (`_rehydrate_slot_from_history` from an `async def` test) hands its
+`tab_id` backfill to an executor thread, and that backfill reads the transcript
+outside the lock. The test's next `_save_slot_to_history` on the loop then makes its
+one rename attempt while the backfill holds the file, and fails with `[WinError 5]`
+(`test_cron_tab_channel_origin.py`, main, 12-24). The read side lost the same way on
+12-19: a `store.load` predicate in `async_wait_until` without `off_loop=True` raced
+the record writer's rename (`test_crew_api_schedules.py`). So a test that awaits
+nothing is a plain `def`; with no running loop the backfill runs inline and every
+sharing-window retry applies. A coroutine restores with
+`await rehydrate_slot_from_history_async(state, name)`, which waits for the backfill
+to finish before it returns, and saves through
+`await save_slot_off_loop(state, slot, closed=False, best_effort=False)`, as the
+dashboard does (#59170). K20 counts a direct `_save_slot_to_history`
+call in a coroutine too.
+
 A test that drives code to `RecursionError` on purpose must hold the cyclic
 collector off for the walk. Its innermost frames have no headroom, and a gen0
 sweep lands wherever the allocation counter says -- sometimes there. Whatever
@@ -442,6 +480,21 @@ every run. Fix: `gc.collect()` once at depth zero so inherited garbage pays its
 finalizers where there is stack, `gc.disable()` around the walk, re-enable and
 collect in `finally` (`no_cyclic_gc_at_the_recursion_limit`). Reference counting
 still frees the walk's own objects; only cycles wait for teardown.
+
+Take the depth of a document the JSON codec must refuse from
+`test/stray_line_helpers.py`, never from a number. CPython 3.12 counts levels and
+refuses near 10,000. 3.14 measures the C stack of the calling thread instead, so
+the ceiling moves with `ulimit -s`: about 16,000 levels in a 2 MiB thread and
+65,000 on an 8 MiB main thread, and a fixed 10,000 or 20,000 parses there and tests
+nothing. `too_deep_to_decode()` and `too_deep_to_encode(**dumps_kwargs)` probe the
+running thread. An `indent=2` dump grows with the square of the depth and takes
+4 GiB or more at the 8 MiB ceiling, so a test that reaches it carries
+`@on_a_small_stack`, which runs it in a 1.5 MiB thread on 3.14. Do not ask for
+2 MiB: glibc hands a new thread the stack of a finished one when that is at most four
+times the size asked for, and an ordinary thread's is 8 MiB. Check a depth on the
+build CI installs (`actions/python-versions`), not on another one of the same version:
+there the parser takes 1.2 times as many nested objects as the encoder, on a Clang
+build 1.9 times.
 
 ### Mocking kiro-cli
 Never spawn real `kiro-cli` in tests. Mock the subprocess:
@@ -610,6 +663,21 @@ Use `monkeypatch` to override config paths:
 def test_load_from_file(self, tmp_path, monkeypatch):
     monkeypatch.setattr("kiro_crew.config.loader.config_path", lambda: cfg_file)
 ```
+
+A `config.json` outside the data home loses the config write lock: a load's
+migration writes it back with an unlocked read-modify-write
+(`loader_writeback.py`, the `_inside_data_home` branch). When the code under test
+saves the config while a thread it started (such as the memory history line) also loads
+it, the late unlocked write puts the old content back. Such a test moves the data
+home instead, so `config_path()` is inside it and both writes take the lock:
+```python
+monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+(tmp_path / "config.json").write_text(json.dumps(raw), encoding="utf-8")
+```
+The failure looks like an assert that a save had no effect. With `config_path`
+patched, `test_remove_unshares_a_gone_server_and_restarts_chats` in
+`test/test_mcp_server_request_card.py` kept `'weather'` in `stub_servers` in 17
+of 210 Windows repeats under CPU load.
 
 Chat-runner fixtures that resolve agent bindings must use a concrete
 `KiroCrewConfig`. A bare `MagicMock` can claim to contain agents while yielding
@@ -830,6 +898,20 @@ is not a fix for a slow call: the step time shows it, and the call is fixed in
 the code. Look for it first when a PowerShell call is fast in a terminal and
 slow on CI.
 
+### A git child on the Windows CI runner runs in the C locale
+
+The Windows backend shards set `LANG: C` (`backend-test-windows` in
+`.github/workflows/ci.yml`). The CodeBuild Windows runner is a process-isolated
+Windows Server 2022 container. There every Git for Windows start spent ~85 ms in
+`setlocale(LC_CTYPE, "")`, and ~430 ms when seven xdist workers started git at
+once. `hostname.exe` took 11 ms and `python -c pass` 21 ms. Under the C locale
+git takes ~8 ms, and a full shard ran 26-32% faster (probe PR #63099).
+`C.UTF-8` still costs ~23 ms, and `LC_MESSAGES=C` alone changes nothing. A test
+must therefore not need a UTF-8 locale in the inherited environment. A test of
+non-ASCII text through git or an msys tool sets the locale it needs on that
+child (`env={**os.environ, "LC_ALL": "C.UTF-8"}`). It does not drop `LANG` from
+the job.
+
 ### Shell stand-ins that trap a group signal
 
 A shell stand-in that must run a TERM/INT trap when the test signals its
@@ -863,6 +945,23 @@ boundaries](#production-deadlines-are-not-test-boundaries)). A product helper
 whose grace default is bound at `def` time cannot be raised by a fixture; read
 the module constant at call time so its binding is the one seam.
 `test/test_update_installer_graceful_stop.py` is the example.
+
+### Shell limits: `ulimit -f` counts 1024-byte blocks on macOS
+
+macOS `/bin/sh` is bash 3.2. Outside POSIX mode every bash counts `ulimit -f`
+in 1024-byte blocks, and bash uses 512 in POSIX mode only from 4.0. dash, the
+Linux CI `sh`, counts 512. A script that converts bytes to blocks with `// 512`
+therefore gets twice the cap on macOS, and Linux CI stays green (#60667: a
+512 MiB fetch cap allowed 1 GiB).
+
+Code that sets a shell limit from bytes picks the block size from the shell it
+runs in. Its test stands bash, run by its own name, in for the trusted `sh`, so
+the 1024-byte count is also exercised on Linux, and asserts the number of bytes
+the file stops at. A test that only asserts "the write failed" passes with the
+cap doubled.
+
+A change to such a script runs the macOS shards before it merges (the
+`ci:macos` label): the on-demand gate does not pick them for it.
 
 ### Shell stand-ins run in the background: stdin is /dev/null
 
@@ -917,6 +1016,31 @@ an unconditional skip drops the whole assertion on Windows. Reach for a skip onl
 where the *link kind itself* is the subject (a file symlink's `lstat` mode bits,
 say), and then still pair it with a Windows counterpart.
 
+### A symlink-loop test accepts the step where Windows refuses the loop
+
+On Linux and macOS, Python 3.12's non-strict `Path.resolve()` raises
+`RuntimeError` on a symlink loop, and `resolve_refusing_loops` raises it on 3.13+.
+On Windows, a path that is itself the loop (a self-linked `loop`) is refused the
+same way, but a path *under* it (`loop\hooks`) is not: the stat check `resolve()`
+runs gets `WinError 2` (file not found) there, which it ignores, so both
+`resolve()` and `resolve_refusing_loops` return the path. The loop first raises
+when the folder is read: `iterdir()` raises `OSError [WinError 1921]`. A
+`stat()` or `exists()` probe on that path reads it as missing instead.
+
+So a loop test asserts the caller's own outcome on every host, and pins the
+resolve-time branch only off Windows. On Windows it also accepts the branch the
+caller takes next: the read branch for a caller that reads first, the missing-path
+branch for one that probes first. `_autoimport_kiro_hooks` reads first: it returns
+`{}`, logs a warning and records one audit row, whose reason is
+`cannot resolve hooks_dir` off Windows and may be `cannot read hooks_dir` on
+Windows, as
+`test/test_agent_hooks_autoimport.py::TestKiroHooksAutoimport::test_kiro_hooks_autoimport_skips_a_looping_hooks_dir`
+accepts.
+
+MEASURED: on Windows Server 2025 with Python 3.12.10, requiring
+`cannot resolve hooks_dir` on every host (#60688) failed 20 of 20 runs; accepting
+`cannot read hooks_dir` on Windows as well (#60826) passed 20 of 20.
+
 ### Patch the defining module, not a re-export
 
 `monkeypatch.setattr`/`patch` rebind a NAME in one module namespace. Code
@@ -938,8 +1062,7 @@ monkeypatch.setattr("kiro_crew.dashboard.handlers.sessions._SHUTDOWN_TIMEOUT_SEC
 One exception: a **forwarding facade** sends a write or delete of a re-exported
 name to the module that owns it, so a test patches through the facade and reaches
 the owner. `kiro_crew.agent`, `acp.client`, `acp.runtime`, `apps.backend`,
-`apps.registry`, `artifacts`, `cli_doctor`, `onboarding_import` and the AWS Control
-`backup` / `packaging` modules are facades of this kind (see `_ReExportModule` in
+`apps.registry`, `artifacts`, `cli_doctor` and `onboarding_import` are facades of this kind (see `_ReExportModule` in
 `agent.py`). Never `mock.patch(..., create=True)` a forwarded name: on restore it
 skips the set and leaves the owner without the name, which
 `test/test_agent_refactor_create_guard.py` catches. A module-valued name (a shared
@@ -966,6 +1089,48 @@ A module first imported while a patch is active binds the patched object by name
 module. For `kiro_agents_dir` and `kiro_sessions_dir`, redirect through
 `config.paths._agents_dir_override` / `_sessions_dir_override`, which every
 binding reads inside the function body.
+
+#### A patch on a gate's source reaches modules imported under it
+
+The owner gates have the same hazard and no install to catch it. MEASURED:
+`test/test_crewmate_import_route.py` replaces
+`kiro_crew.dashboard.handlers._shared.require_owner_dashboard_request` with a
+stand-in, and its card press is the first code on the worker to import
+`kiro_crew.dashboard.handlers.agent_capabilities`. That module's body runs
+`from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request`
+while the patch is live, so it keeps the stand-in after the undo. A later test on the
+same xdist worker, `test_mate_capabilities_field_types.py::test_the_page_answer_names_the_field`,
+got the stand-in's `{"code": "owner_only"}` 403 where the real gate lets the request
+reach the 409 it checks. Linux shards put the two files on different workers, so only
+`Backend Tests (macOS) (8)` went red, on four pull requests with four different bases
+(#59087, #60014, #60015, #60043). The new test was green alone and in its own file: the
+fault is the ORDER, not the platform.
+
+Why this class appears: a test that patches a source module looks local, but its
+reach is every module whose body runs for the first time inside it. A handler that
+imports lazily (to keep the dashboard's start fast) moves that first run into
+whichever test calls it first, and file sharding decides which test that is.
+
+The fix (#60121): the rootdir floor (`test/conftest_floor_facades.py`) imports every
+`src/kiro_crew` module with a top-level `from ... import` of an owner gate once per
+worker, before any test runs. The list is found by parsing the source
+(`owner_gate_binding_module_names`), so a new binder is covered on the commit that adds
+it. To keep it from coming back:
+
+- Patch an owner gate on the module that reads it when the test means one handler, or
+  drive the real gate with an owner request.
+- A test that patches a NEW gate on its source adds that gate's name to
+  `OWNER_GATE_NAMES`, so the floor preimports the modules that bind it, and adds the
+  real gate to `_REAL` in `test/test_owner_gate_preimport_floor.py`, which asserts the
+  two sets are equal.
+- Never narrow the floor's preimport to "the modules I know about"; a lazily imported
+  handler is exactly the one a hand list forgets.
+- Suspect this leak when an owner request passes alone but gets `owner_only` in a
+  shard: look for an earlier test on the same worker that patches the gate's source.
+  A non-owner request that gets `owner_only` is the gate working.
+
+Item 30 of the AUTOSDE rule `tests-are-deterministic` flags the shapes that bring it
+back.
 
 The opposite mistake is a patch WIDER than the caller under test. A patch on a
 module global is seen by every thread in the process, so a stub with a side effect
@@ -1029,6 +1194,89 @@ shared fixture, and keep one test that drops it and proves the "no" branch
 (a `home` case in the same class). A fake in a shared fixture outlives the check it
 was written for, and nothing reports that it now hides a branch.
 
+A test that hands the code a real host path as plain data (a `PluginRefusal`
+whose `path` is `/opt/homebrew/bin/session-manager-plugin`) is safe only while
+nothing reads that path. Once a check resolves it or stats what it points at,
+the verdict is the host's. MEASURED: #56216 made
+`reinstall_cannot_clear_refusal` resolve the refused path and stat the folders
+under `/usr/local/sessionmanagerplugin`. The GitHub macOS runner has the
+Homebrew cask, so that link leads into an AWS tree another account owns, and
+`test_a_refusal_with_no_known_fix_still_installs` was red on every macOS backend
+shard (`assert True is False`, run 50684552800), blocking 7 pull requests,
+while Linux and `main`'s own push runs stayed green. Give such a test paths
+under `tmp_path`, and point every module constant the check reads
+(`_AWS_PKG_PLUGIN_PREFIX`) at `tmp_path` too.
+
+### An exact list built per platform runs every branch
+
+Some lists differ by platform in the product: the tools a chat is given, the
+steps of a plan, the arguments of a command. A test that asserts the exact list
+and reads the platform from the host checks one branch per host. Linux CI checks
+the Linux branch only.
+
+MEASURED: `mcp_tools.given_domains()` gives two screen tools on a Mac only.
+Three tests in `test/test_mcp_tools_desktop_sessions.py` still expected the
+three session tools. Linux CI was green, and the three tests failed on every
+macOS run (fixed in #59951).
+
+Set the platform value in the test, once for each branch that gives a different
+list, so every host checks every branch:
+
+```python
+@pytest.fixture(params=[True, False], ids=["macos", "not-macos"])
+def given_here(request, monkeypatch):
+    monkeypatch.setattr(platform_compat, "IS_MACOS", request.param)
+    return [name for domain in given_domains() for name in GIVEN_DOMAINS[domain]]
+```
+
+- Patch the value where the product reads it (see "Patch the defining module,
+  not a re-export"). A module that copied the flag at import keeps its own value.
+- When Windows or Linux also changes the list, set those values too.
+
+### A test of a platform-branched path pins the branch
+
+The section above covers lists. The same holds for behaviour. When the code a
+test drives reads `IS_MACOS`, `IS_LINUX` or `IS_WINDOWS`, a test that leaves the
+value to the host checks one branch per host.
+
+A change that adds such a branch, or a new condition inside one, can break a test
+it never edits, on one platform only. So in the same pull request:
+
+- Find the tests that reach the branch (`git grep` the function and its callers).
+- Set the platform value in each, once for each branch with a different result.
+- Give the fake every field the new condition reads.
+- If the macOS or Windows branch still depends on the host, get a result on that
+  platform for your head before the merge:
+  - Windows: `ci.yml` does not listen for `labeled`. On a fork pull request, add
+    `ci:windows` and then push.
+  - macOS: `ci:macos` works only on a pull request that targets `main`. For any
+    other base, run `platform-tests.yml` against the head.
+  - `PR Readiness` does not wait for the macOS run. Leave auto-merge off until
+    that run passes.
+
+MEASURED: #60835 made macOS match a process group only to a job whose call KAS
+had named (`background_job_relief.job_start` needs `tool_call_id`). An existing
+test in `test/test_kas_background_jobs.py` gave its jobs none and read the
+platform from the host. The macOS shards were skipped on that pull request. After
+the merge, `test_rss_relief_stops_the_heaviest_job_even_when_it_is_the_newer_one`
+was red on macOS shard 12 of unrelated pull requests (#61051).
+
+One flag is not the whole platform. A test that sets `IS_WINDOWS` to True on a Mac
+still has `IS_MACOS` True, so code that asks for macOS first runs the real macOS
+branch. If the test also replaced `subprocess.Popen` itself, that branch's own spawn
+lands in the fake. Set every platform flag the path reads, and replace the spawn in
+the module under test only (D11). For pod tests, `_systemd_backend` in
+`test/pod_helpers.py` sets both flags and keeps the host's service manager out.
+
+MEASURED: #63587 made `pod_context` ask the service manager for engine pins. The
+`test_exec_in_pod_on_windows_*` tests in `test/test_pod_self_contained.py` set only
+`IS_WINDOWS` and replaced `subprocess.Popen` with a fake that takes `(args, env)`. On
+macOS, `launchctl getenv` reached that fake: `_popen() got an unexpected keyword
+argument 'text'`, four tests red on three pull requests (run 53109720689), while
+Linux stayed green.
+
+AutoSDE rule: `a-platform-branch-pins-the-tests-that-reach-it` in `AUTOSDE.yaml`.
+
 ### A status test pins the cached runtime result it does not test
 
 Some health fields read a cached probe of the host, not the test's own setup.
@@ -1050,6 +1298,28 @@ which test runs first on a worker changes from run to run, so the cached
 runtime result did too. Main pushes skip the macOS backend shards, so main
 never showed it.
 
+### A real-sandbox control path is one no backend seals
+
+A test that runs a child under the real sandbox needs a control: a write that
+must land, so that "every locked write failed" cannot pass for a child that
+could write nothing. Pick a name under `tmp_path` that no mask or seal list
+names. Check `src/kiro_crew/sandbox_leaves.py` before you use a name under the
+crew home.
+
+The two backends differ for a path that does not exist yet. Seatbelt (macOS)
+denies a sealed leaf by path, so the write fails with `EPERM`. The Linux
+namespace backend binds nothing over an absent name, so the same write lands. A
+sealed control is therefore green on Linux and red on every macOS run.
+
+Pull requests run the macOS shards only when the on-demand gate picks them. Add
+the `ci:macos` label to a pull request that adds or changes a
+`*_real_sandbox.py` test.
+
+MEASURED: #58983 added `test/test_app_tree_seal_real_sandbox.py` with
+`crew / "scratch" / "x"` as its control. Its macOS shards were skipped. After the
+merge, `assert 'EPERM' == 'ok'` was red on macOS shard 13 of unrelated pull
+requests (#60459, fixed in #60495).
+
 ### Transport readiness before event assertions
 
 Before triggering a broadcast, a WebSocket test waits for each connection's
@@ -1060,6 +1330,27 @@ the snapshot is queued (`ws_snapshot_hold.HELD_FRAMES_KEY` is `None` once it is)
 For SSE, the initial `dashboard` frame proves registration. A delivery fence
 orders events within registered queues; it cannot establish that a connection
 joined before an earlier event. Use bounded frame receives to establish readiness.
+
+### Startup tasks: a serving app has not finished starting
+
+Some `on_startup` steps only schedule their work so readiness never waits on the
+disk (`open_chat_event_streams`). `TestServer` serves while that task is still
+running. Work a test does in that window can be held back and replayed when the
+task ends, so a count taken later includes it. Wait for the task's own result
+before the test acts (D1), in the fixture that starts the app.
+`test_a_list_reads_each_chat_once` counted one read of the chat's row per list.
+On a slow runner the stream scan ended after the spy was in, then read the row
+once for each of the three questions asked before it: `assert 4 == 1` (#60830).
+
+```python
+# WRONG: the scan may still run, and it replays what the test does next
+async with _serve(state) as client:
+    yield client
+# RIGHT: the scan ended, so nothing is held back
+async with _serve(state) as client:
+    await async_wait_until(lambda: crew_api_chat_events._chats(state).loaded)
+    yield client
+```
 
 ### Fake servers and threads: wait for the fake to record
 
@@ -1477,6 +1768,64 @@ handle._mcp_report = McpSessionReport()
   factory's `settle_kas_model_select` stub: the real runtime alone is enough. On a
   branch where #38761's file still used `__new__`, the guard failed and named it.
 
+### A shared scan narrowed or widened while another change tests through it
+
+`limit_continue.usage_limit_row` walks a chat backwards to find the usage limit it
+ends on. [#61528](https://github.com/kirodotdev/KiroCrew/pull/61528) made it walk
+past every assistant row worded like a sub-agent card.
+[#60046](https://github.com/kirodotdev/KiroCrew/pull/60046), merged four seconds
+later, added a test in which a model's answer with that wording ends the wait. Each
+was green on its base. Merged, `test_a_reply_worded_like_a_completion_ends_the_hold[sub-agent]`
+failed with `assert 0 == 1` on Linux, Windows and macOS (fixed in
+[#61861](https://github.com/kirodotdev/KiroCrew/pull/61861)). On a pull request it
+looked like a macOS-only flake, because a PR may run that lane in a separate workflow.
+
+- **Tell it from a flake first.** The same assertion fails on every OS, again on the
+  shard retry, and only on heads tested with a `main` that holds both changes. Do not
+  rerun it; search the open issues for the test name, then fix `main`.
+- **Decide who wrote a row by its tag, not its wording.** A scan that skips gateway
+  rows requires the gateway's own `meta` key. A model can write any text.
+- **A change to a shared predicate or scan lists its callers and their tests**, and
+  rebases onto the latest `main` and lets CI run again right before it merges:
+  `main` has no merge queue ([Merge-safe ratchets and counts](#merge-safe-ratchets-and-counts)).
+
+### A test double takes the signature of what it replaces
+
+A hand-written stand-in copies the parameter list the real function has when the test is
+written. When the function gains a parameter, the product passes it and the stand-in
+raises `TypeError`. Raised in a worker thread or a background task, that error does not
+reach the test's own call, so the test times out instead of naming it.
+
+```python
+pending_ids = rig.source._events.pending_ids
+
+# WRONG: accepts fewer arguments than the product passes
+def looked() -> list[str]:
+    loop.call_soon_threadsafe(armed.set)  # called from a worker thread
+    return pending_ids()
+
+# RIGHT: a wrapper forwards whatever it is called with, so a new parameter reaches the
+# real function
+def looked(*args: Any, **kwargs: Any) -> list[str]:
+    loop.call_soon_threadsafe(armed.set)  # called from a worker thread
+    return pending_ids(*args, **kwargs)
+```
+
+- **A stand-in that wraps the real function forwards `*args, **kwargs`.**
+- **A stand-in that replaces it declares the same parameters**, names and keyword-only
+  markers included, or is built with `mock.create_autospec(real)`, which refuses a call
+  the real signature refuses. A bare `MagicMock` or a `lambda *a, **k:` accepts every
+  call, so it cannot show that the product calls the function wrongly.
+- **A stand-in handles every value the real parameter takes**, not only the ones the test
+  passes first. `LimitClock._wait_for_a_read` stands in for `restore_files._wait(answer,
+  seconds)`, whose `seconds` is `float | None`, `None` meaning "no limit". Typed
+  `seconds: float`, the stand-in did `now + seconds`; a merge that reached the `None` path
+  on a slow Windows runner raised `TypeError` in its task, wrote nothing, and its chat came
+  back without the copy's turn (#61179). Give the stand-in the real type hints, and handle
+  each value they allow.
+- **When a change adds a parameter, grep `test/` for the function's name** and update
+  the stand-ins in the same change.
+
 ### Channel wire fakes: borrow the library's read side, do not model it
 
 `kiro_crew.testing.fake_channel_wire` fakes a channel's `aiohttp` session one layer
@@ -1618,7 +1967,7 @@ floor is under your file before you decide what to isolate yourself:
 | Your test lives in | It inherits |
 |---|---|
 | `test/` | the rootdir `conftest.py` **and** `test/conftest.py` |
-| `src/kiro_crew/apps/builtins/**/tests/` (one level down) | the rootdir `conftest.py`, plus that app's own `tests/conftest.py` where one exists (currently `auto_improvement`) |
+| `src/kiro_crew/apps/builtins/**/tests/` (one level down) | the rootdir `conftest.py`, plus that app's own `tests/conftest.py` where one exists (no app that ships has one) |
 | `src/kiro_crew/crew_image/runtime/container_tests/` | the rootdir `conftest.py`, plus its own `conftest.py`, which puts the docker build context on `sys.path` so the suite imports `container.*` the way the image does. Patterns written as `**/tests/**` skip it. |
 
 The **rootdir `conftest.py` is the host-mutation floor**: everything in it protects the
@@ -1635,6 +1984,40 @@ checkout.
 It also pins the other real host paths a test must not reach: the subagent registry (a
 running gateway sweeps stray entries there as orphans), the 610MB embedding-model
 download, and the agent-state sidecar.
+
+It also hides the `KIROCREW_*` names that a developer's shell, or a shell a gateway or
+agent started, exports and that change what a test reads, such as
+`KIROCREW_KAS_VERSION`, which outranks the host's KAS pin, and `KIROCREW_BIND`, which
+turns a staged start off. `_SHELL_OVERRIDES` in `test/conftest_floor_home.py` lists
+them, and `_isolate_kirocrew_home` clears each one for the test; a test of one sets it
+itself with `monkeypatch`. They are also dropped once when the rootdir conftest loads
+that part: a module- or session-scoped fixture is set up before that clear, a gateway
+it starts copies the environment, and some of the names are read at import. A name
+that another process reads from a process's environment to find it stays off the
+list: `KIROCREW_POD_RUN_ID`, by which `pod down` finds a pod run's processes, and
+`KIROCREW_SPAWNED`, `KIROCREW_SPAWN_HOME` and `KIROCREW_SPAWN_INSTANCE`, by which the
+gateway's orphan sweep finds a session's leftover processes. A test one of them changes
+clears it itself. `KIROCREW_SCRATCH` stays off too, because the floor reads it when it
+loads. The legacy SSO probe name is cleared beside the profile pin in
+`_reset_platform_context` instead.
+
+The floor holds only in a run that loads that `conftest.py`. A shared helper can also be
+imported by a file outside the checkout, a `--noconftest` run or a plain script, where
+`config.json` is the developer's live one. So a helper that saves a config or writes under
+`config_dir()`, `kiro_agents_dir()` or `mate_agents_dir()` calls `refuse_real_home()` from
+`test/real_data_home.py` before its first write, and before `config_dir()` or
+`config_path()`, which create the data home. A plain call judges a config save; any other
+write passes the files or folders it writes. Each path must resolve to a place strictly
+inside the system temp folder, `$KIROCREW_SCRATCH` or a folder the run registered (the
+rootdir `conftest.py` registers pytest's basetemp); anywhere else raises. A home, its
+`.kiro`, `.kiro/crew` and `.kiro/crew/scratch` folders, the `KIROCREW_HOME` data home and
+its `scratch` folder, `KIROCREW_SCRATCH_ROOT`, a file system root and a relative path permit nothing. A registered folder is resolved when it is registered. On Windows the profile folder the system keeps for the account, `HOMEDRIVE` + `HOMEPATH` and `USERPROFILE`, read when the module loads, name the account's home; with none of them, only the temp folder permits. This stops a mistaken write, not a deliberate bypass. A file swapped between the
+check and the write is out of scope, a hard link inside a temporary folder to a live file
+is not detected, and a data home kept inside a permitted folder counts as temporary.
+`test/test_real_data_home.py` fails a helper that writes without the call.
+A script that writes under a root its caller names (the harness probes, the nested Codex
+probe) calls `refuse_outside_root()` from the same module first: `HOME` and `KIROCREW_HOME`
+must be inside that root, and a root that is a real home, or links into one, is refused.
 
 It also carries the [Determinism contract](#determinism-contract-read-this-first)'s
 floors. Two of them act: `_kiro_crew_package_attr_floor` puts back every `kiro_crew.*`
@@ -1674,8 +2057,8 @@ one scope down:
   is what makes it order-independent: the six `test_sandbox_*.py` files legitimately
   reset that cache in their own teardown.
 * `pytest_runtest_setup` also lifts a truststore injection, first
-  (`_lift_truststore_injection`). Importing `kiro_crew.cli`, `kiro_crew.__main__` or
-  `kiro_crew.mcp_gateway.gatewayd` runs the TLS prelude, which on macOS and Windows calls
+  (`_lift_truststore_injection`). Importing `kiro_crew.cli`, `kiro_crew.gateway_entry`,
+  `kiro_crew.__main__` or `kiro_crew.mcp_gateway.gatewayd` runs the TLS prelude, which on macOS and Windows calls
   `truststore.inject_into_ssl()`: `ssl.SSLContext` and urllib3's copy of it name
   truststore's subclass for the rest of the process. Production runs the prelude at each
   entry point before it imports anything that binds the class; a worker runs it when
@@ -1712,7 +2095,11 @@ one scope down:
   the pins lift. The write sleeps a debounce on the gateway's `mc-maint` pool, which no
   loop join reaches, so without the cancel it fires inside a LATER test. Its paths are
   pinned when it is armed (the caller-resolves rule), so this is the owner paying for its
-  own queued work rather than a repair of the resolution.
+  own queued work rather than a repair of the resolution. The same cancel also runs once
+  BEFORE `_join_shared_pool_work`: that join waits on every future the test handed a
+  shared pool, and an armed checkpoint is one, so without the early cancel each test that
+  appends a crew-log entry waited out the whole 1 s debounce in teardown (1,032 such
+  teardowns on one Windows main run, about 130 worker-seconds a shard).
 * `_restore_log_record_factory` puts `logging`'s record factory back. There is one such
   slot per process, and `log_redaction`'s wrapper ALWAYS renders and clears
   `exc_info` (frame locals are unscannable), and clears `args` on any record that
@@ -2056,6 +2443,24 @@ in `_KNOWN_SECOND_BOOT_CHANGES` fails there. When startup grows a home-derived
 global, that test names it; put it on the reset list, or on the known list
 with its reason, in the same PR.
 
+The witness only sees what its own host and timing reach, so a green CI run does
+not prove the list complete. A Linux host whose namespace sandbox works creates
+the sealed keystone files (`denied_commands.json` as `{}`) at a boot's first
+spawn, and a global that caches one changes there and nowhere else. The
+`config_history` group (`config_history`, `bots_missing` and
+`config_history_note`) has one list, `config_history_fresh_values`, which both the
+unit suite's per-test reset and the harness apply, so a global added to it reaches
+both:
+
+```python
+# WRONG: the unit suite's per-test guard gains a global, this copy does not.
+bots_missing._known = bots_missing._seen = None
+
+# RIGHT: both layers read the list (test/conftest_resets_config_history.py).
+for module, name, value in config_history_fresh_values():
+    setattr(module, name, value)
+```
+
 A global that startup fills from a job it hands to an executor and never joins
 (`loop.run_in_executor`, `asyncio.to_thread` it does not await) needs both: the
 reset, and a teardown wait until no such job is queued or running. Reset alone
@@ -2065,6 +2470,10 @@ usually passes its own CI and later PRs go red. Make the late landing happen
 before you trust the reset: a throwaway `-p` plugin that delays the job's first
 run by a few seconds (see *Proving a determinism fix*) must turn the witness red
 on the parent and leave it green on the fix.
+
+Each boot gets its own default executor, and teardown joins it before the
+reset, so a job already running there when teardown starts is waited for. A job
+that queues another one, or runs on another pool, still needs its own wait.
 
 ```python
 # WRONG: reset only; a refresh still queued on the default executor
@@ -2307,6 +2716,21 @@ measures, never above.
   the singleton to a per-test, per-xdist-worker directory built `sync=True` — no
   background writer at all — so no concurrent writer exists to contend with.
 
+  A singleton also outlives a **patch on its instance**. pytest's
+  `monkeypatch.setattr(obj, "method", fake)` records `getattr(obj, "method")`, a bound
+  method, and `undo()` sets that bound method ON THE INSTANCE. For the rest of the
+  worker the instance attribute hides any class patch of the same name: a later
+  `monkeypatch.setattr(SecurityEventLog, "log_api_access", MagicMock())` sees no call
+  and its `call_args` is `None`. MEASURED on main (#61132 → Windows shard 6, 12-28):
+  `test_app_update_ask.py` patched `sel().log_api_access`, and two
+  `test_chat_rename_directive.py` tests failed only on the xdist worker that ran it
+  first. Patch the class (`type(sel())`) or a private `object.__new__` instance. The
+  rootdir floor `test/conftest_floor_monkeypatch.py` also makes `undo()` delete an
+  instance attribute that the patch created over a class attribute, so an object-form
+  patch (`setattr(obj, "name", ...)`) cannot leak past the test. A dotted-string
+  target, a property, and objects with their own `__setattr__`/`__delattr__` (mocks)
+  keep pytest's behaviour.
+
   The **lazy-resolving worker** is the second shape, and it writes into the operator's
   REAL home rather than a stray temp dir. `install_receipt.dispatch()` handed the
   receipt write to a daemon thread that called `beacon.config_dir()` *on that thread*.
@@ -2339,7 +2763,8 @@ measures, never above.
   prefix-free). MEASURED by replaying one Windows shard's file list with a probe on
   every `os.mkdir` of a per-test home: this thread was the only off-main-thread
   creator of a home that was not the running test's own. The rootdir teardown hook
-  joins it (`_join_telemetry_consent_worker`, bounded by `_EXECUTOR_JOIN_SECS`) beside
+  waits until it is over, by its in-flight flag (`_join_telemetry_consent_worker`,
+  bounded by `_EXECUTOR_JOIN_SECS`), beside
   the receipt-worker join, and fails the test that left one wedged past the bound.
   The first rule closes the rest: `_schedule_consent_check_locked` resolves the home
   and the thread runs through `config.paths.run_with_data_home` (and
@@ -2358,7 +2783,8 @@ measures, never above.
   `unittest.TestCase`, the same pin is `pytest.MonkeyPatch()` with its `undo` in
   `addCleanup`; it restores with one write.
   When you see a per-test directory appear with no test writing it, list the threads
-  first: `threading.enumerate()` names the lazy resolver, the filesystem never will.
+  first: `threading.enumerate()` names the lazy resolver (`sys._current_frames()` shows
+  one that `_thread` started, as this worker), the filesystem never will.
 
 - **A cwd-relative default in a constructor is a write into the checkout.**
   `TaskRunner(work_dir=None)` falls back to `Path.cwd()`, which under pytest is the repo
@@ -2707,7 +3133,24 @@ measures, never above.
   `start_new_session=True` + `os.killpg` on POSIX, `CREATE_NEW_PROCESS_GROUP` +
   `taskkill /T /F` on Windows. `test/installer_test_helpers.run_bounded` is the
   cross-platform reference and `verify_finding.reap` the stdlib-only one. Reap on EVERY
-  exit path, not only the timeout.
+  exit path, not only the timeout. A raw `os.killpg` in a test's reap catches
+  `PermissionError` beside `ProcessLookupError`: macOS answers EPERM, not ESRCH, when
+  every member of the group is a zombie (an exited leader not yet reaped), so a
+  teardown that catches only ESRCH errors on macOS alone. The reap still waits for the
+  leader's exit, so a leader that really lives on fails there, not at the signal.
+  `platform_compat_kill._killpg` reads the same EPERM for `src/`.
+
+- **A stand-in that signals itself waits for the signal; it never falls through to an
+  exit.** `os.kill(os.getpid(), SIGKILL)` from a thread can return before the kill
+  lands: macOS may hand a signal sent to the process to another thread (the one the
+  event loop blocks in), and the caller runs on. A next line of `os._exit(1)` then
+  races the kill, and the process ends with 1, not -9. MEASURED:
+  `test_script_hooks_gateway_death.py::test_a_running_hook_is_killed_when_its_gateway_dies[sigkill]`
+  (#57704) asserted -9 and got `(1, '')` on macOS backend shards of four pull
+  requests (run 51430066434), while Linux and `main`'s push runs (which skip the
+  macOS backend shards) stayed green. After a self-signal, block (`while True:
+  time.sleep(1)`) and let the run's own bound fail a signal that never comes, or send
+  the signal with `signal.raise_signal`, which aims it at the calling thread.
 
 - **A walker rooted at the REPO ROOT must prune `.worktrees/`.** It is gitignored and
   holds other branches' entire checkouts, so a corpus or ratchet gate that descends it
@@ -2728,7 +3171,21 @@ measures, never above.
   and one git call is several spawns. A test of worktree or git logic runs plain git;
   only a case that tests the sandbox composition asks for it, the way
   `test_crewmate_worktree.py`'s `sandboxed_git` fixture does. The wrapper itself is
-  tested in `test_worktree_create.py`.
+  tested in `test_worktree_create.py`. A sandboxed case still stubs the hook scan (next
+  rule) unless the scan under the sandbox is its subject: keep ONE case for that, and
+  keep it minimal (one `_run_git` call: 3 scan spawns + 1 real spawn = 4).
+  MEASURED: the removal case, sandboxed and scanned, made 230 spawns and took 109 s,
+  164 s, then 177 s on `Backend Tests (macOS) (7)` over three nights, and ran past
+  `--timeout=180`. All logged #54100 occurrences pre-date #54182 and ran that 230-spawn
+  version: runs 49705914933 job 153114744458, 49813309359 job 153476483567 (shard 7;
+  sibling 79.43 s), and 49923886712 job 153870184735 (shard 7; sibling 69.54 s).
+  #54182 stubbed the removal case's scan, leaving 56 spawns (22 ensure + 34 removal);
+  the first post-#54182 nightly (run 50237192372 job 154940891998, shard 12) had it
+  below the shard's 40.3 s slowest-duration cutoff while the sibling took 64.05 s. The
+  removal case now runs plain git via `git_here` (0 sandboxed spawns),
+  `test_two_crewmates_on_one_repo_get_their_own_worktree_and_branch` stubs the scan
+  (22 sandboxed spawns), and the one unstubbed scan case is the minimal
+  `test_one_git_call_runs_its_hook_scan_under_the_sandbox` (4 sandboxed spawns).
 
 - **Scan only the cases whose subject is the hook scan.** Every git call through
   `worktree._run_git` (so every `git_ops` read) first runs `git_config_hooks`' scan: three
@@ -2871,8 +3328,7 @@ Two things the survey CANNOT tell you, both of which misled the first pass:
   default, add it to the floor and the ratchet in the same change.
 - **The checkout's own git dir.** A watcher that ran `git -C ""` (an empty clone path)
   operated on whatever repository contained the process CWD — the real checkout's
-  `.git/info`. An empty path is not "no repository"; refuse it (`pr_watchers` now returns
-  early when no clone is configured).
+  `.git/info`. An empty path is not "no repository"; refuse it.
 - **Fixed `/tmp/<name>` paths race across files.** One suite wrote `/tmp/x`
   and `test_deploy_round3_fixes.py` `rmtree`'d it; under xdist whichever ran second
   decided the other's outcome. There is no fixed name that is safe under `-n auto`; use
@@ -2905,7 +3361,11 @@ Two things the survey CANNOT tell you, both of which misled the first pass:
   (`test/test_tmp_path_memo_guard.py` fails on such a memo). Bound the retention — the corpus helper
   streams file text and caches only the tree's path list, and exposes `_clear_caches()`
   for a module-scoped teardown; it used to memoise ~160 MB of source text for the life of
-  the worker, paid by every later test on it (see the [tenth pass](testing-sweep-findings.md#what-a-tenth-five-run-pass-found-linux-16-workers-126905-tests-per-run)). And mark the module
+  the worker, paid by every later test on it (see the [tenth pass](testing-sweep-findings.md#what-a-tenth-five-run-pass-found-linux-16-workers-126905-tests-per-run)).
+  Keep no table of parsed trees, not even inside one test: about 1,300 trees at once are over
+  1 GiB, and Python keeps most of it after they are gone, so the worker carries it to the end of
+  the run. Take the facts from each tree and drop it, or, when a scan needs the trees together,
+  run it in a child process (`tree_scan` in `test/test_tmp_path_memo_guard.py`). And mark the module
   as one `xdist_group` (see "Keeping the suite fast"): a per-module cache that xdist
   spreads over five workers is warmed five times.
 - **A repo-WIDE corpus scan enumerates via git, never the filesystem.** `rglob` and
@@ -2989,6 +3449,18 @@ found these further classes. Each one passed on the host that wrote it.
   directory to `0o555` and never restored it; pytest's `rm_rf` cannot unlink inside it,
   renames the tree to `/tmp/pytest-of-<user>/garbage-<uuid>/` and leaves it there forever,
   one per run. Restore the mode in a finalizer (`request.addfinalizer`).
+- **A test's own `os` stand-in still holds while pytest deletes `tmp_path`.** The shared
+  `monkeypatch` is undone after `tmp_path` goes (`_a_shared_monkeypatch_first`), so a fake
+  `os.fstat` that raises broke two teardowns on Python 3.12.3 (Ubuntu 24.04), and fakes of
+  `open`, `unlink`, `scandir`, `lstat` and `rmdir` left the directories of 50 more tests
+  behind in silence, because pytest passes `ignore_errors`. The rootdir conftest's
+  `_delete_tmp_path_with_the_real_calls` sets such fakes aside for that one deletion. A
+  fixture that deletes a tree of its own undoes its fakes first
+  (`pytest.MonkeyPatch.context()`).
+- **A tree deeper than the stack cannot be deleted by pytest everywhere.**
+  `shutil.rmtree` recurses once per level on Python 3.12.3, so a test that builds one
+  takes it down itself, bottom up, in a finalizer
+  (`test_a_folder_deeper_than_the_stack_is_refused_not_crashed`).
 - **A process-wide descriptor census is not a leak check.** Three tests compared
   `len(os.listdir("/proc/self/fd"))` before and after, or re-probed a closed fd with
   `os.fstat`; the xdist worker has ten-plus live threads (executors, the SEL writer) that
@@ -3081,9 +3553,11 @@ tests; the classes below are what the rest was made of.
   child it spawns; with no companion installed that profile FAILS CLOSED, and 150+
   builtin-app tests were red (every governance-gated route 500, every gated
   notification dropped) while `test/` was green. The pin is a rootdir autouse fixture
-  now (`_reset_platform_context`). The rule generalises: anything an operator's shell
-  can export that changes what production resolves is pinned at the ROOTDIR, and
-  `test_host_isolation_floor.py` asserts it for every testpath.
+  now (`_reset_platform_context`). That fixture also clears the legacy SSO probe name
+  through `profile._LEGACY_SSO_PROBE_ENV`, so a test that lifts the pin to resolve the
+  profile does not read a deployed launcher's opt-in. The rule generalises: anything
+  an operator's shell can export that changes what production resolves is pinned at
+  the ROOTDIR, and `test_host_isolation_floor.py` asserts it for every testpath.
 - **A metric emitted at import builds the recorder from the operator's config.**
   `ToolHookResult.allow()` as a module-level DEFAULT ARGUMENT ran during collection,
   before any pin existed; the recorder's first build read the real `config.json`
@@ -3125,6 +3599,19 @@ tests; the classes below are what the rest was made of.
   worker reads the home off each wake and folds each home's share through it, and the
   crew-log cold-cell prime (`crew_log.slot_prime`) resolves it in `schedule` on the
   caller's thread and submits `_run` through it (#41332).
+  The Crew API streams' pool does the same for every piece of work it takes
+  (`executors.submit_crew_stream` resolves the home as it is called): a cancel ends
+  only the caller's wait, and the startup stream sweep of one
+  test's app, run late on that pool, read the next test's grant record, so a credential
+  that test never stored read as revoked. The product side of this class is a line of
+  the `recurring-defect-patterns` rule in `AUTOSDE.yaml`.
+  Pinning the home was not enough there: the late sweep, on the earlier test's home,
+  rebound the process-wide `gateway_instance_log()` away from the next test's, so that
+  test's route built a fresh log beside the one it held (#60843). So the teardown floor
+  (`_join_shared_pool_work`, right after the loop join) waits up to `_POOL_JOIN_SECS` on
+  the future of each call the test handed a shared pool (`_track_pool_calls` records them
+  from the test's setup on) while its pins still hold; a call still running then is
+  reported as before.
   The `mc-maint` pool is the gateway's own, so `_join_test_loop_executor` (which joins
   the TEST LOOP's default executor at teardown) cannot reach it; the caller-resolves rule
   is the fix there. The loop's executor is covered: a cache write-through in
@@ -3169,6 +3656,15 @@ tests; the classes below are what the rest was made of.
   tmux attach redirect test input into a developer's live pane. Tests whose subject IS login
   profile behavior replace `HOME` with their own temporary profile; the fixture detects that
   explicit handoff and preserves the real `bash -l` path for those tests only.
+  That path still reads the host's own `/etc/profile` first, so a test that asserts
+  nothing else runs or prints at the prompt drops, before its own lines run, the array
+  elements the host appended to `PROMPT_COMMAND`, and `PS0`, keeping element zero
+  (`HOST_PROMPT_OFF` in `test/test_terminal_bash_end_mark.py`). Recent systemd ships
+  `/etc/profile.d/80-systemd-osc-context.sh` (Ubuntu 26.04, the image of the
+  `kirocrew-linux-4-core` runners fork PRs run on): it turns `PROMPT_COMMAND` into an
+  array with a function that runs `$(...)` and prints OSC 3008, and it sets `PS0`. Nine
+  tests that assert "nothing else runs or prints" failed on every fork PR and passed on
+  the CodeBuild runners main runs on, whose image has no such hook.
 - **A PTY close that deadlocks on macOS: a hang is a lost run.** `_kill_session` closed
   the PTY's controller descriptor first, to unblock the reader's `os.read()`. True on Linux
   (the read returns EIO), false on macOS/BSD, where `close()` WAITS for the outstanding
@@ -3274,6 +3770,79 @@ about the code. Each is a hermeticity gap, and each has one fix:
   auto-update tests passed vacuously on the refusal branch. When the subject is what the
   seam does with the tool's ANSWERS, pin the resolver (to the fixture's own `git`, or to a
   fake absolute path when the spawn is faked); the resolver's own tests patch it explicitly.
+- **On macOS the fixture's git and the code's git are two programs.** A fixture runs the
+  `git` on `PATH` (Homebrew's, 2.56 on the macOS runner). Code that spawns
+  `platform_compat.trusted_git_bin()` runs `/usr/bin/git`, Apple Git, which is older than
+  2.45 and reads no `GIT_NO_LAZY_FETCH`. On Linux CI the two are one program, so a test
+  whose verdict turns on what only a newer git does is green there and red on every macOS
+  shard. MEASURED: #57516 added eight `test_cloud_host_pod_job.py` cases that build a
+  `--filter=blob:none` clone with the `PATH` git and assert that `host_pod_bundle` names
+  the file versions the clone lacks. Apple Git's `cat-file --batch-check` tried to fetch
+  the first absent version, was refused any transport and exited 128 with no output, and
+  the code read that as "nothing missing" (`[] == ['f0.txt']`, `'thin' == 'whole'`, run
+  51845236892, red on ten pull requests while Linux and `main`'s push runs stayed green;
+  the product fix is #59528). When the code under test runs the trusted git and the test
+  asserts a version-dependent behaviour (`GIT_NO_LAZY_FETCH`, `--no-lazy-fetch`, a
+  partial clone's `missing` lines), add a case that runs the code through an older-git
+  stand-in on every platform. For the variable, that is a wrapper that unsets
+  `GIT_NO_LAZY_FETCH` before it execs git, as the `older_git` fixture #59528 adds to
+  `test/test_host_pod_bundle_git.py` does. For the flag, it is a wrapper that exits 129
+  with `unknown option: --no-lazy-fetch` on stderr, as a git before 2.44 does; a wrapper
+  that only unsets the variable passes the flag on to a modern git, which accepts it.
+  Then Linux CI sees the path every Mac user takes. Do not pin the resolver to the
+  fixture's git to turn macOS green: the pin above is for a test about what the seam
+  does with git's answers, not one about which git answers.
+- **A fixture's patch does not reach a child process.** `monkeypatch.setattr` changes
+  the module object in the pytest worker only. A test that runs the code in a new
+  interpreter (a `python -c` script, a `subprocess` of Python, a re-exec, a `spawn`
+  start method) gets a new import of that module, with the real function back, so the
+  child reads the real host. A `fork` child without an exec keeps the patch. When the
+  patch pins a host trait (`sys.platform`, the runner OS, a backend probe), Linux CI
+  is the host the patch stands for and stays green, and the macOS shards read the
+  real Mac. MEASURED:
+  the `host` fixture in `test/test_host_pod_driver.py` (#57516) pinned
+  `job_mod.pod_runner` to `detached`, but `_on_host` runs the job in a `python -c`
+  child that imports `host_pod_job` again. There `pod_runner()` read `darwin` and
+  returned `launchd`, so seven driver tests and two `test_host_pod_job_env.py` tests
+  (which call `_on_host`) were red on macOS shards 15 and 16 of every pull request
+  whose macOS suite ran (`('bootstrap' == 'installed'`, `this Mac has no launchd
+  session`, run 51864304156), while Linux and `main`'s push runs stayed green. #59580
+  writes the pin into the child's own script. Put a pin that the code in a child must
+  see into that child: in the script it runs, in its environment, or in a file it
+  reads. A patch in the worker covers only code the worker itself runs.
+- **A socket nobody accepts on fills up, and macOS refuses the next connect.** A test
+  that stands up a listening `AF_UNIX` socket for a connect probe usually never calls
+  `accept()`, so each probe stays in the listen backlog, closed or not. When the
+  backlog is full, Linux answers a non-blocking connect with `EAGAIN` and macOS
+  answers `ECONNREFUSED`. A probe that counts `EAGAIN` as "something listens" (as
+  `protected_store._socket_answers` does) stays green on Linux and turns false on the
+  Mac at the probe past the backlog. MEASURED: `_Listening` in
+  `test/test_connected_computers_cov_protected.py` (#59552) called `listen(1)`, and
+  `test_a_runtime_bus_socket_is_enough` probes twice (its own assert, then
+  `LibsecretStore.for_account`). The first probe passed and the second raised `this
+  login has no session bus for the Secret Service` on the macOS backend shard of six
+  pull requests (run 51897699644), while Linux stayed green. Give a test listener a
+  backlog larger than the probes the test makes (`listen(16)`), or accept each
+  connection. Do not make the product count `ECONNREFUSED`: on a real host it means no
+  daemon.
+- **A port that is bound but not listening is refused only on Linux.** Linux answers a
+  connect to it with a reset (`ECONNREFUSED`). macOS drops the SYN, because the socket
+  on that port is in the CLOSED state, so the connect waits until its timeout. Code
+  that reads a timeout the same way as a refusal stays green on both (the 0.5 s probes
+  in `test_port_reclaim.py` and `test_snapshot_gateway_guard_port.py`). Code that tells
+  the two apart does not. MEASURED: `browser` reads a refusal as "is Kiro Crew
+  running?" and any other transport error as "the outcome is unknown". The
+  `no_gateway` fixture of `test/test_browser_lost_reply.py` (#59487) held a port bound
+  but not listening, so all six cases of
+  `test_an_op_no_gateway_listens_for_still_reads_as_down` got the "unknown" text on
+  macOS (Nightly run 51906845058), while Linux stayed green. #59487 did not run the
+  macOS suite. Closing the socket first and connecting to the freed number is not the
+  fix either: another xdist worker can take that number (D9). When the subject is how
+  the code reads a refusal, raise the refusal at the seam the code calls (for
+  `browser`, `mcp_core._api_urlopen` raising
+  `urllib.error.URLError(ConnectionRefusedError())`), the same way the test injects
+  its timeout. Keep a real bound port only where a timeout and a refusal give the same
+  verdict.
 - **`tmp_path` has ancestors.** A walk that runs to the filesystem root — the kirocrew
   launcher resolver's `.venv` search, `artifact_source`'s project-marker walk — finds what
   sits above the temp root: with `TMPDIR` inside a checkout that is a real
@@ -3348,6 +3917,42 @@ about the code. Each is a hermeticity gap, and each has one fix:
   the operator's home can be a symlink out of it (`~/.claude` on a dev box mounting a
   shared one), and a target that resolves outside the root is correctly not emitted, so
   a test that asserts every store under `HOME` gives the test a fresh `HOME`.
+- **The umask is the host's.** Ubuntu gives a normal user `002`, so a file a test writes is
+  `0664` there and a folder `0775`; a hardened host's `077` narrows even
+  `mkdir(mode=0o755)` to `0700`. An assertion of `0o644`, a "restored" `chmod 0o755`, and a
+  fixture folder handed to a check that refuses a group-writable one all fail there while
+  the product is right. A test that depends on those modes requests `umask_022`.
+- **Whose group owns `tmp_path` is the host's.** `validate_provider_directory` accepts a
+  group-writable folder when its group holds the gateway user alone, so under `002` it
+  accepts a fixture folder on a host with user-private groups and refuses it on one whose
+  users share a primary group. It asks `os.geteuid()` who that user is: a test that fakes
+  the uid makes the account's own private group somebody else's. Fake it only for a suite
+  run as root (`_ask_only_the_directory_rules` in `test/test_deploy_web_engine.py`), and
+  request `umask_022` where the group is not the subject.
+- **Node need not be on `PATH`.** A test whose verdict comes from running a script in Node
+  takes the binary from `node_vm_child.require_node()`: it skips by name on a machine
+  without Node and fails on CI, where a skip would drop the assertions. One that needs more
+  than the binary (a version floor, a POSIX shell, `website/node_modules`) keeps a check of
+  its own. A test that only names `node` or `npx` (an argv it never launches, an MCP entry's
+  command) pins the lookup instead.
+- **Whether the OS sandbox can be built is the host's.** A container whose seccomp profile
+  refuses user namespaces, as Docker's default one does, has no backend, so `wrap_argv`
+  refuses the spawn and code with a fallback takes it. The grep endpoint then answers with
+  its python engine: five tests read `'python' == 'rg'` there, and eleven more rg arms
+  passed while they covered python. A test whose subject is what a real child answers
+  gives the operator's consent,
+  `monkeypatch.setattr(sandbox, "_allow_unsandboxed_exec", lambda: True)`, under which a
+  host with a backend still confines the child, and asserts which side answered
+  (`_use_engine` and `_grep(..., engine=engine)` in `test/test_file_grep.py`). CI's
+  Linux and Windows shards have no `rg` and skip those arms; `backend-test-sandbox`
+  installs one and runs them.
+- **What a git setting or flag does is the version's.** Ubuntu 24.04 ships git 2.43, which
+  reads neither `diff.srcPrefix` nor `diff.dstPrefix` (2.45 does) and runs no textconv for
+  `git diff --quiet` (2.46 does), so a positive control measured on a newer git is red
+  there while the product is right. Gate that control alone on
+  `git_version_helpers.git_version()`, and keep a control every git passes beside it where
+  there is one: `test_up_to_date_diff_runs_no_textconv_planted_during_the_fetch` proves its
+  driver live with a content `git diff` on any git.
 - **Probe a tool on the `PATH` the child gets.** The LFS test checked
   `shutil.which("git-lfs")` on pytest's own `PATH` and then ran git with `CLIENT_PATH`,
   where a git-lfs found only through a launcher directory does not exist; look it up with
@@ -3355,14 +3960,21 @@ about the code. Each is a hermeticity gap, and each has one fix:
 - **"A port nothing listens on" is a property of the host.** Endpoint agents on managed
   machines intercept loopback connects and answer every port with HTTP 200 (a SOAP envelope
   from `127.0.0.1:1`), so a test that provoked `transfer_unreachable` by POSTing to port 1
-  got a delivered bundle instead. Model the connect failure at the client seam.
+  got a delivered bundle instead. The OS differs too: Linux refuses a connect to a port
+  that is bound but not listening, and macOS does not, so `test_browser_lost_reply` read
+  a lost answer there. A port freed first can go to another worker's server. Model the
+  connect failure at the client seam.
 - **Real symlinks and long paths are capabilities, not platforms.** An unelevated Windows
   shell cannot create a symlink (WinError 1314); a stock one refuses a path past 260
   characters. Tests whose contract IS the link go in `test/requires-real-symlinks.txt`
   (89 added this pass — the conftest skips them only when the probe fails); tests that
   need a directory that resolves elsewhere use `make_dir_link` (a junction) and keep their
   Windows coverage; a test that needs a 240-character leaf probes the path first and skips
-  on the host that cannot hold it.
+  on the host that cannot hold it. An existing test gets no long-path skip or list entry
+  (`a-ratchet-may-only-tighten`): where its path is long only because of the names or the
+  temp folder it picks, shorten the names or take a shorter folder from
+  `tmp_path_factory.mktemp` until the path stays under 260 characters with a short temp
+  root, and keep what the test checks.
 - **`"python3"` is not on PATH on Windows.** Spawn the interpreter as `sys.executable`; a
   literal name fails with cmd's 9009 and every verdict downstream reads as a plain failure.
 - **A distribution can rewrite `sys.executable` outside a virtual environment.** Homebrew's
@@ -3480,12 +4092,25 @@ about the code. Each is a hermeticity gap, and each has one fix:
 
 ## Running the suite: the defaults, and how to narrow safely
 
-The checkpoint run before a commit is the change-related set on both surfaces,
-with a bounded worker count -- the full suite is CI's job:
+The tests to run before a commit are the change-related set on both surfaces,
+with a bounded worker count and a CPU budget -- the full suite is CI's job. The
+[gate before you commit](../../../AGENTS.md#the-gate-before-you-commit) runs them; this
+command runs them alone:
 
 ```bash
 python3 scripts/local-gate.py
 ```
+
+**The budget.** A widely used module is related to most of the suite, which is hours
+of CPU. So the set is put in order, the tests most likely to fail first, and cut at 20
+CPU minutes over both surfaces (`--budget-minutes N` or `LOCAL_GATE_BUDGET_MINUTES`;
+0 is no limit). Test files the diff edits go first, and one that does not fit is named.
+The rest are ordered by a score: how closely the test is tied to a changed file, plus
+how often it failed on pull requests lately (`scripts/local_gate_failures.txt`), over the
+seconds it takes (`scripts/run_scoped_tests_budget.py`). The gate prints how many files
+it left to CI. Replayed on pull requests whose first push had a failing test, 20 CPU
+minutes caught 63 to 65% of the failing backend test files and 93 to 94% of the failing
+frontend ones. A pass here is therefore not a prediction that CI's full suite passes.
 
 A command that already passed on this exact tree is not run again. The gate keeps one
 proof per command under `<git-dir>/local-gate-proofs/`, keyed by the tree (HEAD plus
@@ -3557,7 +4182,15 @@ output, exception text, locals or absolute paths are recorded.
 The controller emits a bounded `CI_PROGRESS` summary at most once per 30 seconds
 of incoming phase reports, with the last phase, last completed test and slowest
 phase since the previous summary. Worker-ready/collected and session-end markers
-are also logged. These are event-driven, not a heartbeat: a stuck collection or
+are also logged. At session start, before collection, every process records a
+`machine` event and the controller logs it once: `cpu_model` (`/proc/cpuinfo`'s
+first `model name`, the registry's `ProcessorNameString` on Windows, else the
+architecture) and `cpus` (the usable cores, as `nproc` counts them). So a shard
+cut off at its time limit still names the machine it ran on. On Linux,
+`session_end` adds `steal_share`, the part of the host's CPU time since the
+recorder started that the hypervisor gave to another tenant (`/proc/stat`); a run
+that never reaches `session_end` has none.
+These are event-driven, not a heartbeat: a stuck collection or
 worker can leave no new summary, and the last summary need not name the test active
 at cancellation. JSONL preserves prior events on process termination, but a job
 limit can skip artifact upload and a machine loss can lose the files entirely.
@@ -3884,6 +4517,53 @@ Measured: before the rootdir conftest shared the per-item fixture bookkeeping, t
 collection from 3,248 to 3,126 MiB. `TestCollectionCostPerItem` budgets what is left
 per item.
 
+**5. Build an exception a test raises inside the test, never in a module table.** A
+raised exception keeps `__traceback__`, and the traceback keeps every frame it passed
+through, with the test's gateway, mocks and state. pytest keeps every test module for
+the session, so an exception instance in a module-level scenario table or `parametrize`
+value keeps its last raise alive in every worker that ran it.
+
+```python
+# Wrong: each row's error keeps the frames of the last test that raised it
+_SCENARIOS = {"a delivery error": _Scenario(delivery_error=RuntimeError("delivery failed"))}
+
+# Right: the table holds a factory, and the test builds the error it raises
+_SCENARIOS = {"a delivery error": _Scenario(delivery_error=lambda: RuntimeError("delivery failed"))}
+```
+
+The rootdir conftest backs this up for the common shapes: `release_module_tracebacks`
+(`test/conftest_floor_restores.py`) drops the tracebacks of exceptions in an item's own
+parameters after its teardown, and in the module's plain containers, exception chains and
+instances of the module's own classes when the worker leaves the module. It does not look
+inside mocks, closures or a helper module's classes, so a `side_effect` exception or a row
+class imported from a helper still keeps its frames: build those inside the test.
+
+Measured: `test_cron_agent_arm_parity.py`'s `_SCENARIOS` kept 45,499 mocks and 529 MiB
+alive after its 46 tests (`-n0`, tracemalloc after `gc.collect()`). With this release and
+the per-test resets of `turn_gate._UNADMITTED_RUNNING` and `taskq.dependency._current`
+(two more process globals that held a finished test's mocks), Windows shard 5 on a 16 GiB
+8-vCPU host at `-n 8` peaked at 13,511 MiB in 1,416 s, against 14,881 MiB in 1,595 s
+before.
+
+**6. Pin a module that grows every worker it runs on to one worker.** A worker rarely
+gives memory back to the host, so a module whose tests parse a tree or build a large
+state grows each worker that runs part of it, and `--dist loadgroup` can spread an
+unmarked module over several workers. A module-level mark sends its tests to one worker,
+so the run pays the growth once:
+
+```python
+pytestmark = pytest.mark.xdist_group(name="memory_once_<module>")
+```
+
+Do this only when the growth is the module's own work. A first use of a library or a
+model that other modules also reach (an embedding index, a dictionary) moves to the
+next module on each worker instead of going away. Measured on Windows shard 5 (the CI
+command at `-n 8` on a 16 GiB 8-vCPU EC2 host, summed over the workers):
+`test/metrics/test_metrics_schema.py` grew them by 212 MiB unmarked and 71 MiB marked;
+marking `test_history_cjk_words.py` and `test_memory_dream.py` saved nothing, because
+their first-use cost moved to `test_memory_graph_slots.py` and
+`test_memory_graph_progress.py`.
+
 ### Where the temp root points, and what else is running
 
 Two things about the HOST decided the outcome of a full run before any test did:
@@ -3990,7 +4670,7 @@ rest of the list, which is why a single-file run needs no `--override-ini` at al
 | Debugging a specific failure | `pytest --lf` with the override, or `-k "test_name" -n0` |
 | One file | `pytest test/test_foo.py -n0 -q` |
 | Small-RAM laptop | Run a subset. For a full run, let the budget clamp `-n auto` and expect it to be slow; do not raise it. |
-| Checkpoint before committing | `scripts/check_black_formatting.py && scripts/check_subprocess_encoding.py && isort && flake8 && mypy && python3 scripts/local-gate.py` (related tests; the full suite is CI's) |
+| Checkpoint before committing | `pre_push_gate.py --working-tree` ([the gate before you commit](../../../AGENTS.md#the-gate-before-you-commit): lint, types, ratchets and the related tests; the full suite is CI's) |
 
 ## Determinism: the seven flake classes
 
@@ -4023,6 +4703,17 @@ and do not lengthen the fragment: the half is the scenario. Prove it by pinning 
 source to a value holding the fragment
 (`monkeypatch.setattr(reveal_store, "new_handle", lambda: handle)`), and assert that
 handle reaches the payload, so the test fails if the id stops being sent.
+
+When the test picks the value that must not appear, the cheaper fix is a value no id
+can hold. An approval id is `apr_` and `secrets.token_hex(16)`: a four-digit string is
+inside one in about 2,200, so `test_crew_api_approvals.py` saw a flag reason that
+quoted `1234` "leak" when it was only the id (`apr_...234cfdf80`). The reason now
+quotes `QUOTED = "rm the quoted call"`: the spaces are outside the hex, uuid and
+url-safe alphabets, so no id can hold it. A letter outside one alphabet is not enough:
+`apr_` holds `r`, and a url-safe id holds any letter. Keep the stand-in replacement
+above for a value the scenario fixes, such as a credential half. No lint rule refuses
+the short shape: the same `"403" not in json.dumps(body)` is sound over a fixed payload,
+and a pattern cannot tell the two apart.
 
 **The host is an input too, and a PID is the one that catches people.** `999999` is
 not an impossible PID: Linux `pid_max` is 4194304, so on a long-running host it names
@@ -4202,6 +4893,36 @@ The flake-pattern ratchet counts a bare `Date.now()` in a test file as
 `J3-unpinned-date`, so the line that reads the real clock once carries a
 `flake-ok:` reason naming where the value is pinned.
 
+**Two renders compared whole read the clock twice.** A built message carries the
+`[CURRENT DATE]` line at minute resolution, and a stored record carries an
+`updated_at` in whole seconds. A test that renders or writes twice and compares the
+two outputs for equality fails whenever a minute or a second ends between the reads,
+which a loaded Windows runner hits on main:
+`test_a_repeat_follow_up_rebuilds_no_config_from_the_turn_rail` saw `22:47` against
+`22:48`, and
+`test_a_grant_stopped_before_a_later_turn_keeps_the_callers_conversation` saw
+`updated_at` 1798318319 against 1798318320. Freeze the clock both reads use: request
+the rootdir `frozen_prompt_clock` fixture for `build_message` (it installs
+`manual_clock` on `kiro_crew.context`'s `datetime`), and set a store's own clock seam
+for a record (`monkeypatch.setattr(store, "clock", lambda: now)`, as the
+conversation-store test does). Dropping the date
+line from both sides before the compare is the other correct form, when the test
+compares a block that never holds it. `test/test_prompt_clock_compare_ratchet.py`
+refuses an `==` of two whole `build_message` results whose test freezes no clock. A
+compare of two prompts with some blocks cut out (`first.replace(block, "") == second`)
+still carries both date lines, and neither it nor a record compare has a scan, so
+review holds them to this rule.
+
+```python
+# WRONG: two builds a minute apart differ in the date line alone
+first = _follow_up(builder)
+assert _follow_up(builder) == first
+# RIGHT: both builds read one instant
+def test_repeat(builder, frozen_prompt_clock):
+    first = _follow_up(builder)
+    assert _follow_up(builder) == first
+```
+
 **A request budget the test spends in real seconds measures the runner.** A 3 s recall
 deadline with a 1 s `time.sleep` "burn" left the judge's wait at the mercy of every
 cold step before it (store, pool, embedding): on loaded Windows runners the remaining
@@ -4359,7 +5080,12 @@ More shapes this class hides, all Windows-only and all green on every Linux run:
   write, tens of milliseconds where the loop has to return from an IOCP wait, and
   `assert 1 == 0` when it loses. Wait on the CONJUNCTION the assertions then read
   (`test_runloop_integration._await_parked`: waiters, slot count and row state
-  together) with a generous ceiling, never on the first half to become true. That
+  together) with a generous ceiling, never on the first half to become true. A
+  multi-step removal is the same shape: `remove_job_async` drops the job from the
+  store before its history cleanup and the caller's `end_removed_runs` run off the
+  loop, so a barrier on `get_job(id) is None` reads a removal still in flight
+  (`test_a_deleted_chat_loses_its_repeating_schedule_a_closed_one_keeps_it` saw
+  `assert [] == [True]`). Wait on the LAST step the assertions read. That
   ceiling is a lost-run guard, so reaching it RAISES with the conjunction it last read:
   a barrier that returns anyway hands its caller a state nobody asked about, and the
   run then fails as whichever later assertion happens to touch it first — a park that
@@ -4484,6 +5210,24 @@ More shapes this class hides, all Windows-only and all green on every Linux run:
   child still initialising fails with `ERROR_INVALID_HANDLE` (6), and process creation
   returns before the child's console connection exists, so a helper started straight
   after creation fails as `helper did not attach`.
+- **An owner's teardown is one bounded drain pass.** `AcpRuntime.kill` and
+  `AcpClient.shutdown` drain a native tree in one pass of
+  `_WINDOWS_TREE_REAP_TIMEOUT_SECS`. On a loaded shard that pass can end before every
+  member is confirmed, out of its budget or on a member caught mid-exit, and the
+  product keeps the exact pins for the cleanup sweep. The members it did not signal
+  keep running until that sweep, and the root's PID records stay. A native test that
+  asserts the end state straight after the owner call is betting on the host:
+  `test_windows_owner_shutdown_reclaims_children_after_root_exit` waited out the
+  fixture workers' own 60 s escape hatch and then failed as `assert ['6860'] == []`
+  on the root's `kiro_pids.txt` line, on a PR that did not touch cleanup. Assert
+  that the owner call left the tree retired or pending under its root's pin, then
+  drive `session_pid.cleanup_orphaned_session_roots` off the loop, as the cleanup
+  loop does, until the pending registry is empty (`_finish_left_pending` in
+  `test/test_runtime_cleanup_windows.py`). Then reject any member that ended through
+  the workers' own escape hatch (`_assert_reclaimed`): a sweep that finds the tree
+  already exited must not pass for one that reclaimed it. An exited root that anchors its live
+  descendants, and a pass that ends pending and is finished by the sweep, stay pinned
+  on a fake kernel in `test/test_windows_tree_reap.py`.
 - **A fixed drain ceiling over a batch of fsync-priced writes is a rate assertion.**
   Every test in `test_crew_log_edge_concurrency` hands the session log's single writer
   thread 30 to 160 appends, and `assert emit.flush(timeout=10.0)` across that batch
@@ -4508,6 +5252,21 @@ More shapes this class hides, all Windows-only and all green on every Linux run:
   job resolves the data home when it runs, so a batch still in flight lands in the
   next test's home (read there as a duplicate append). A test whose subject is the
   records rather than their durability takes the fsync out with `unsync_appends`.
+- **A wait that spans a real chat turn is a wait on the disk.** A turn fsyncs several
+  times before its prompt reaches the provider (transcript saves, event log appends),
+  each off the loop, so `async_wait_until` polls normally while nothing is hung.
+  `test_a_message_waits_while_its_connection_cannot_be_read[roster]` waits on 3 fsyncs
+  in a row between releasing one turn and the next queued prompt, and timed out at 60 s
+  on a Linux runner whose log showed one save holding the transcript lock for 27 s.
+  Pricing each fsync at 22 s after the release reproduces it, with the default wait
+  kept at 60 s and `--timeout` raised. A shared fixture that drives real
+  turns and is not about durability stubs the sync
+  (`monkeypatch.setattr(os, "fsync", lambda _fd: None)`, as `desk` in
+  `test/webhook_connection_helpers.py` does). A longer timeout only moves the ceiling.
+  A test or module asks for the same stub with `usefixtures("no_disk_sync")`
+  (`test/conftest_opt_in.py`). To find such waits, price every fsync at 1 s: on 8 cores,
+  22 of 39 tests with a wait of at most 1 s per fsync it spans failed that way and all 39
+  passed unpriced; with their syncs stubbed, 39 of 39 passed priced.
 - **With Defender on, repeated opens of a growing file can dominate test setup, so set
   up big files in one write.** `test_crew_api_chat_list_events.py::test_a_first_start_with_many_chats_keeps_a_recent_cursor_and_happens_once`
   filled an event stream to near 8 MiB with some 35,000 announces; each one opens the
@@ -4518,25 +5277,36 @@ More shapes this class hides, all Windows-only and all green on every Linux run:
   in 34 s with real-time scanning off. Building the filler lines in memory and writing them in one `_store`
   call brought the test to 23-24 s, 24 of 24 green, scanning on. Grow only what the
   test is about one event at a time; write the background state whole.
+- **A fixture that fills a SQLite store row by row pays one fsync per commit.**
+  `_fill` in `test/test_knowledge_agent_search.py` adds 2,000 chunks through
+  `KnowledgeStore.add_item`, which commits each row, and then stamps each row in an
+  autocommit `UPDATE`: some 4,000 durable WAL commits. They took 10 s of the 11 s test
+  on a c6i.2xlarge box and about 20 s on CI's large runners, but ran past the 180 s
+  `--timeout` on every `kirocrew-windows-4-core` shard 7 that ran both filled-library
+  tests at once. Pricing each durable commit at 40 ms reproduced the timeout 40 of 40
+  times, in `_fill`, as on CI. When the rows are background, not the subject, turn the
+  fsync off on the filling connection (`PRAGMA synchronous=OFF`) and restore the
+  previous value in a `finally` before the test body runs; the store's own commit path
+  is unchanged. With that, `_fill` took 0.7 s and both tests passed 40 of 40 under the
+  same pricing.
 
-- **A PRODUCTION write budget sitting on the assertion's path.** `tool_risk._record_outcome`
-  bounds its off-loop append with `asyncio.wait_for(to_thread(_log.append, row), 0.05)` and
-  returns `None` -- no badge -- when the budget expires; that is the product's contract, and
-  it is deliberate. But a test that asserts `record is not None` and reads the row back is
-  then ALSO asserting that a new-file `CreateFile` + lock + write beats 50 ms on the host.
-  It does on a warm Linux host (0.4 ms measured); on the Windows shard the same five tests
-  (`test_decisions_tool_risk`, `..._end_to_end`) came in `None` on 26 unrelated heads in two
-  days, green on every rerun. Reproduced on Linux by pricing `_log.append` at 60 ms alone
-  (8 of 40 fail, every run). The fix is in the FIXTURE, not the constant: lift the budget
-  to a 20 s lost-run ceiling (`GENEROUS_LOG_BUDGET_SECS`), under the suite's `--timeout=120`, for every test whose subject
-  is the record -- raised, never removed, so a wedged writer still fails by name -- and pin
-  the budget's own branch with the value set to `0`, which expires before the append is
-  even dispatched and so carries no clock. The e2e file's `_generous_append_deadline`
-  fixture is the shape (a new autouse fixture patches through `_floor_monkeypatch`,
-  D11): it lifts both budgets on that path (`platform_log_append._APPEND_TIMEOUT_SECONDS`
-  and `gate._LOG_BUDGET_SECS`), because lifting one leaves the assertion racing the next.
-  `test_decisions_tool_risk.py` lifts `tool_risk.LOG_BUDGET_SECS` to
-  `GENEROUS_LOG_BUDGET_SECS` the same way.
+- **A PRODUCTION write budget sitting on the assertion's path.** `gate.decide` bounds
+  its off-loop append of the call row with `asyncio.wait_for(shield(append), _LOG_BUDGET_SECS)`
+  (50 ms), and a caller that asks for no receipt returns when the budget expires while the
+  shielded write lands later; that is the product's contract, and it is deliberate. But a
+  test that reads the row back once the call returns is then ALSO asserting that a
+  new-file `CreateFile` + lock + write beats 50 ms on the host. It does on a warm Linux
+  host (0.4 ms measured); on the Windows shard a test reading a decision row back this way
+  came in empty on unrelated heads, green on every rerun, and pricing `_log.append` at
+  60 ms reproduces it on Linux. The fix is in the FIXTURE, not the constant: lift the
+  budget to a 20 s lost-run ceiling, under the suite's `--timeout=120`, for every test
+  whose subject is the row -- raised, never removed, so a wedged writer still fails by
+  name -- and pin the budget's own branch with the value set to `0`, which expires before
+  the append is even dispatched and so carries no clock (`test_decisions_gate.py` does).
+  `test_decisions_end_to_end.py`'s `_generous_append_deadline` fixture is the shape (an
+  autouse fixture patching through `_floor_monkeypatch`, D11): it lifts both budgets on
+  that path (`platform_log_append._APPEND_TIMEOUT_SECONDS` and `gate._LOG_BUDGET_SECS`),
+  because lifting one leaves the assertion racing the next.
 - **`TerminateProcess` returns before the process has exited.** It starts the
   termination and the object is signalled later, so a test that reads a member as
   exited on the line after a drain signalled it asserts on scheduling.
@@ -4569,6 +5339,61 @@ publishes itself, then `rt._answer_tasks` draining for the answers those frames 
 For state published on the way to a broadcast, the frame arriving on the owner's queue IS
 the barrier — the demux snapshots before it broadcasts, so the frame proves the snapshot
 ran.
+
+**A fake clock awaits the work, it does not poll for it.** A fake `sleep` often holds
+fake time still until background work is done. Written as
+`while busy(): await asyncio.sleep(0)`, the loop thread never rests while that work runs
+on `asyncio.to_thread`: the worker thread contends for the GIL at every step, and a
+coverage tracer makes every turn of the loop dearer. Measured on the flood test in
+`test_events_resource_source.py` under coverage on Python 3.12.16: the polling loop takes
+274 s, past `--timeout`; awaiting the drainer tasks takes 3.75 s. `sleep(0)` yields one
+turn; it is not a way to wait.
+
+```python
+# WRONG: spins the loop thread for as long as the worker thread needs
+async def sleep(self, secs: float) -> None:
+    while self.busy():
+        await asyncio.sleep(0)
+    self.now += secs
+
+# RIGHT: busy() returns the pending tasks, and the loop idles until they finish
+async def sleep(self, secs: float) -> None:
+    while tasks := self.busy():
+        await asyncio.wait(tasks)
+    self.now += secs
+    await asyncio.sleep(0)
+```
+
+Where there is no task to hold, await an `asyncio.Event` the work sets (from a thread,
+through `loop.call_soon_threadsafe`).
+
+**A turn counter runs only across the code whose turns it counts.** A ticker
+(`while True: turns += 1; await asyncio.sleep(0)`) proves that a long on-loop pass yields.
+Left running over an `asyncio.to_thread` step in the same call, it spins the loop for that
+whole step, as above, and `assert turns >= n` passes on the turns counted there, with or
+without the yields under test. Start the ticker when the thread work returns. Measured on
+`test_desktop_agent_sessions_whole_roster.py`, 8 cores with branch coverage on the C
+tracer: the threaded file reads take 0.22 s alone and 17.5 s beside the ticker, which
+counts 1.38 million turns against a bar of 500. Over 24 runs, 2 workers, starting the
+ticker when the reads return takes the test's longest call from 24.5 s to 1.8 s.
+
+```python
+# WRONG: read_roster reads files on a thread while the ticker spins beside it
+ticking = asyncio.ensure_future(_tick())
+await das.read_roster(state)
+
+# RIGHT: the ticker starts when the reads are done and sees only the slicing loop
+listed = das._listed
+ticking: list[asyncio.Future[None]] = []
+
+async def _listed(*args: Any) -> Any:
+    answer = await listed(*args)
+    ticking.append(asyncio.ensure_future(_tick()))
+    return answer
+
+monkeypatch.setattr(das, "_listed", _listed)
+await das.read_roster(state)
+```
 
 **A scripted stream that ends at once races any task its events start.** The stream
 loop schedules a held peer steer's boundary flush as a TASK on a tool result
@@ -4642,6 +5467,73 @@ long it waits. Shield the cleanup, and close any handle on the file in that same
 the delete, since Windows refuses to delete an open file. Reproduce by holding the job in a
 default executor that queues it unstarted (`test_session_export._HeldExecutor`).
 
+**A first `findBy` on a `React.lazy` chunk times an import (Vitest).** `findBy*` and
+`waitFor` give up after 1 s, and the first test in a file to open a lazy page waits for
+the dynamic import inside that second. On a busy CI shard the import can take longer, and
+the test fails with `Unable to find an element`. Load the chunk with the test file. Load
+every lazy module under the same `Suspense` boundary, mocked or not, because the boundary
+draws nothing until all of them have loaded.
+
+```tsx
+// WRONG: the 1 s default covers the lazy import of the page and its sibling
+vi.mock('../pages/connections/ConnectionsPage', () => ({ default: () => <div data-testid="connections-page" /> }))
+import SettingsPage from '../pages/SettingsPage'
+
+// RIGHT: both chunks are loaded before any test runs; the mock still applies
+import '../pages/connections/ConnectionsPage'
+import '../pages/settings/McpSignInsSection'
+import SettingsPage from '../pages/SettingsPage'
+```
+
+To prove the fix, make the mock factory `async` and hold it 1.5 s. In
+`SettingsPage.connectionsMcp.test.tsx` the WRONG form then fails 1 of 13 after 1084 ms, and
+the RIGHT form passes 13 of 13 with that test at 139 ms. Where the test is about the lazy
+load itself, do not preload: give that one wait a named, longer `timeout`.
+
+**Preload in `beforeAll` and keep the named timeout.** The preload takes the chunk's first
+load out of the wait. The timeout covers the render after it on a starved worker, and the
+`frontend-tests-are-deterministic` review rule asks for it on a wait behind a lazy boundary,
+so a preload is no reason to remove it. A change that turns a static import into
+`React.lazy` needs this in every test that renders the real child through the lazy
+boundary, including tests the change does not edit.
+
+```tsx
+// WRONG: the 1 s default covers the split view's first import
+await waitFor(() => expect(document.querySelector('[data-split-slot="slot-a"]')).not.toBeNull())
+
+// RIGHT: loaded before any test runs, and the wait names its boundary and limit
+beforeAll(async () => { await import('../components/SessionGridView') })
+// Waits for the lazy SessionGridView boundary.
+await waitFor(() => expect(document.querySelector('[data-split-slot="slot-a"]')).not.toBeNull(), { timeout: 5000 })
+```
+
+Measured on an 8-core Linux host with 16 busy loops, on `ChatPage.splitViewDrafts.test.tsx`
+with no preload and the 1 s default: its first split view test failed in 3 of 6 runs. With
+both halves it failed in 0 of 6. The numbers are for the two together and do not say what
+either gives alone.
+
+**A product poll on the real clock makes the call list vary.** After a click, a
+`computer_perform_action` or a key, `ComputerUseService.snapshot` walks the window again
+until `what_changed.Watch` sees the outcome or `what_changed.WAIT_SECS` ends. When the
+fake changes nothing, as many walks run as fit in that time, so the fake backend's call
+list is longer on a fast runner than on a slow one. A test that compares that list
+exactly, or counts the walks, pins the wait first. The same holds for any product poll
+on the real clock that repeats a call a test records. A test of the wait itself
+controls the clock, as the `page` fixture in `test_computer_use_what_changed.py`
+does. A walk count can pick the state the fake shows, but on the real clock a
+slow walk can end the wait before that walk runs. Measured:
+`test_asking_and_hearing_none_leaves_every_answer_as_it_was` compared the calls of two
+runs and recorded one extra `snapshot` on macOS shards of unrelated pull requests
+(#63414, fixed in #63435).
+
+```python
+# WRONG: how many walks follow the press depends on the runner's speed
+assert _list_read_press_end() == expected
+assert asked.calls == expected_calls
+# RIGHT: one walk after the press on every host
+monkeypatch.setattr(what_changed, "WAIT_SECS", 0.0)
+```
+
 ### 3. Leaked async objects
 
 An `AsyncMock` standing in for a **synchronous** method (`StreamWriter.write`,
@@ -4680,6 +5572,16 @@ or through a list bound to a name first in the same function
 (`assert not late`, `== 0`) keeps the level-only rule above. K25 holds each file to
 its count at the merge base, so the sites already on main (about 440 when the
 widening landed) block nothing until their file is touched, and a new one is refused.
+
+The same leftover worker fires a SIGNAL as well as a log record. A test that wraps a
+process-wide function to learn when its subject got there
+(`monkeypatch.setattr(stuck_windows, "leave", leave)` with a `cleared.set()` inside)
+hears every caller of that function, and an earlier test's hung capture, released at
+that test's teardown and never awaited, calls it too. On macOS shard 4 window 0x20's
+late return set `cleared` during the next test, which then found its own window 0x22
+still held (`assert 34 not in {34: [...]}`, run 50338807016). Set the event only for
+the subject's own key or id (`if entry.key == 0x22: cleared.set()`), the way a log
+count names the subject's id in the message.
 
 The other member of this class is a **module-level asyncio primitive** in production
 code — a `Lock`, `Event`, `Future`, or an in-flight `dict` of tasks created at import.
@@ -4837,6 +5739,38 @@ def counting(path=".", *args, **kwargs):
 
 monkeypatch.setattr(os, "scandir", counting)
 ```
+
+**A cancelled task does not stop its thread, and a spy on `open` counts that thread.**
+Cancelling `asyncio.to_thread(...)` ends the await; the function goes on to its end.
+`task.cancel()` followed by `gather` therefore proves nothing about the thread. Since
+[#62792](https://github.com/kirodotdev/KiroCrew/pull/62792) a start ends with a search of
+every transcript (`ConversationLog.search_state_lines`) on such a thread.
+`test_each_archived_chat_is_opened_once` counted `builtins.open` of every `.jsonl` until
+the restore returned and its tasks were cancelled, so on a slow macOS runner the search's
+reads fell into the count (`chat-28-28: 2 != 1`,
+[#63074](https://github.com/kirodotdev/KiroCrew/issues/63074)). The same search also
+asked a test's stuck file and stretched a wait measured on the test's clock. Filtering by
+thread does not help when the code under test reads on worker threads too. When the
+background work is not the subject, keep it from starting, and leave its own tests to
+prove it:
+
+```python
+# Wrong: the search's thread outlives the cancel and reads into the count.
+with monkeypatch.context() as m:
+    m.setattr(builtins, "open", counting)
+    await _restore(state)
+
+# Right: the start does not search (test/restore_window_helpers.py).
+no_search_after_the_restore(monkeypatch)
+with monkeypatch.context() as m:
+    m.setattr(builtins, "open", counting)
+    await _restore(state)
+```
+
+A change that adds threaded work to a start or a shutdown path forces it to matter before
+it merges: make the path wait for that work, and run the test files that reach the path.
+In [#63091](https://github.com/kirodotdev/KiroCrew/pull/63091) that run found the two
+tests above and a third that expected the search to be still running.
 
 **A reload or a `sys.modules` eviction leaves the parent package pointing somewhere
 else.** A string target (`monkeypatch.setattr("kiro_crew.agent_state.config_dir", ...)`)
@@ -5143,6 +6077,11 @@ measured ~1.7s of CPU bare and >5s under coverage, and a shard that runs `--no-c
 while an instrumented one fails **at the identical commit**. The tell is a timing test whose
 verdict depends on whether coverage was enabled rather than on machine load.
 
+CI does not measure every event the same way (`scripts/ci/coverage_core.py`): a pull-request
+run uses coverage.py's `sysmon` core without branch arcs, while a push to `main` uses the C
+tracer with branch arcs. One pure-Python scan measured 0.35 s of CPU under the first and
+0.95 s under the second, so a timing test that passes on a pull request can still fail on `main`.
+
 `time.process_time` fixes only the other half: it removes co-tenant scheduling noise, but CPU time
 still includes the instrumentation, so an absolute ceiling stays version-dependent.
 
@@ -5380,7 +6319,7 @@ through a module-level alias of `subprocess.run`
 ([platform-compat](platform-compat.md)).
 
 **A production budget a test passes only to bound a broken run is one of these
-ceilings, and is sized like one.** `test_auto_improvement_members.py` handed each member
+ceilings, and is sized like one.** A suite of the Auto-Improvement app handed each member
 assignment `timeout_s=5` around ~0.3s of config loads, sqlite commits and fsyncs; with
 four Windows CI workers in that file at once the same work took 6-8s, and the
 assignment came back `TimeoutError: timeout after 5s` with nothing wrong. When no
@@ -5414,6 +6353,32 @@ test's timeout, `kiro_crew.testing.wait.default_timeout()`. A literal equal to
 `--timeout` (it was `120` against `--timeout=120`) is never reached: pytest-timeout fires
 first, and the child's own deadline names nothing.
 
+A module-scoped child is still one child PER WORKER without the group: pytest builds a
+module- or session-scoped fixture once in every worker that runs one of its cases.
+MEASURED on Windows `Backend Tests (Windows) (1)`: `test_mirrored_owner_storage.py`'s probe
+child imports every mirroring module and its owners, its ~200 cases were spread over six
+to seven workers, and their concurrent children died of `MemoryError` near the end of the
+shard, erroring every case. On an 8-vCPU Windows box the file alone peaked at ~8.0 GiB of
+commit with eight children and ~1.8 GiB with the group. `test/test_interpreter_child_fixture_group.py`
+refuses a top-level test module whose module-, package- or session-scoped fixture starts a
+`sys.executable` child unless the module, or every case requesting that fixture, carries
+an `xdist_group` mark.
+
+The same holds for the cases of ONE parametrized test that each start a heavy child, such
+as a whole nested pytest session. MEASURED on Windows `Backend Tests (Windows) (1)`:
+`test_xdist_escaped_failure_guard.py`'s three escape-site cases each start an xdist
+session (a controller and a worker, each importing the root conftest). The file sorts
+near the end of the shard, so the cases started in the same second on three workers at
+the shard's memory peak (~14.5 of 16.1 GiB), and in five pull request runs on 12-26 all
+three died together of `MemoryError`, `WinError 1450`, `can't start new thread` or exit
+`0xC0000005`. Put such cases in one `xdist_group`, start the nested session with `-n 1`
+when its tests are one group anyway, and point the child's `TMPDIR`/`TEMP`/`TMP` at a
+directory under `tmp_path`: a child that dies before its teardown then leaves its
+`kc-pytest-*` root inside the test's own `tmp_path`, not under the worker's temp root,
+where the residue report blames the last test that worker ran. macOS is the exception:
+there the root conftest's `pytest_configure` moves the child's temp base to `/tmp` for
+its short paths, so a dead child's root stays in `/tmp`.
+
 **What a lost-run ceiling is.** A bound on a condition wait (`wait_for`, `join`,
 `communicate`, a poll deadline) that only ends a broken run, and fails the test loudly
 when it expires, is fine as a literal well under the module's timeout: the `RIGHT`
@@ -5430,6 +6395,35 @@ declares its own larger `pytest.mark.timeout` with the derivation beside it, whi
 the run rather than loosening a race. And its failure message quotes the elapsed time
 and the last state the wait observed. It bounds a broken run; it never decides a passing
 one, so it is never the thing a fix tunes.
+
+**A loop that waits for a task set to empty must yield on every pass.** A task leaves a
+`task.add_done_callback(tasks.discard)` set one event loop pass after it finishes. On
+Python 3.12, awaiting a `gather` whose tasks are all done does not yield, also through
+`asyncio.wait_for`, and neither does awaiting one finished task. So a loop that starts in
+that gap never gives the callback its turn and spins forever. No `asyncio` timeout can
+end it, because the loop itself never runs; only pytest-timeout does (#63211,
+`Timeout >180.0s` on macOS shards).
+
+```python
+# WRONG: hangs when every task is done and still in the set
+while tasks:
+    await asyncio.gather(*list(tasks))
+
+# RIGHT: gather everything in the set, then yield
+while tasks:
+    await asyncio.gather(*list(tasks))
+    await asyncio.sleep(0)  # let the discard callbacks run
+
+# ONLY when the test observes task failures some other way
+while pending := [t for t in tasks if not t.done()]:
+    await asyncio.gather(*pending)
+```
+
+The second form leaves out a task that failed before the wait started, so its exception
+never reaches the test. Prefer the first.
+
+`kiro_crew.testing.wait.await_until(asyncio.gather(*tasks))` also yields: it waits
+through `asyncio.wait`.
 
 ### 7. Data order and timestamp ties
 
@@ -5501,6 +6495,8 @@ pid-scoped `kill()` runs only when the tree kill was skipped or failed.
 - When a test reads `returncode 255` with that warning in its captured log, look for
   the second reaper. A retry or a wider `assert rc in (...)` hides a lost exit status
   in product code.
+
+AutoSDE rule: `one-reaper-for-an-asyncio-child` in `AUTOSDE.yaml`.
 
 ### Proving a determinism fix
 
@@ -5587,7 +6583,8 @@ the spec would have hidden a real defect. So before you touch the spec, read the
   reached the Done column. The page's own `GET /api/chat/slots` was serialized before the
   drop and applied after the drop's push, so the old row came back and nothing pushed
   again. Wait for the page's read to finish before the write
-  ([PR #37286](https://github.com/kirodotdev/KiroCrew/pull/37286)):
+  ([PR #37286](https://github.com/kirodotdev/KiroCrew/pull/37286)). The first list a page
+  reads is now `GET /api/chat/short-list`, so that is the read to wait for:
 
   ```ts
   // WRONG: the column renders before the page's slot read has returned
@@ -5597,7 +6594,7 @@ the spec would have hidden a real defect. So before you touch the spec, read the
 
   // RIGHT: arm the wait BEFORE goto, so a fast reply is not missed
   const slotListRead = page.waitForResponse(r =>
-    r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/chat/slots')
+    r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/chat/short-list')
   await page.goto('/chat')
   await page.waitForSelector(`[data-testid="column-${col.id}"]`)
   await (await slotListRead).finished()
@@ -5631,7 +6628,7 @@ the spec would have hidden a real defect. So before you touch the spec, read the
 
   // RIGHT: the same barrier as test 8, armed before goto
   const slotListRead = page.waitForResponse(r =>
-    r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/chat/slots')
+    r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/chat/short-list')
   await page.goto('/chat')
   await page.waitForSelector(`[data-testid="column-${colTodo.id}"] [data-slot-key="${slotKey}"]`)
   await (await slotListRead).finished()
@@ -5683,6 +6680,47 @@ the spec would have hidden a real defect. So before you touch the spec, read the
   appears. Here the tab list appeared 150 ms after the 5 s deadline, with no error and no
   request refused. Measured on an 8-core Linux DevSpace, 4 workers, 6 cores held busy,
   `--repeat-each=50 --retries=0`: 36 of 50 before the fix (13 at this step), 50 of 50 after.
+
+- **Received is the state from before a tap that landed elsewhere.**
+  `sidebar-mobile-row-menu.spec.ts` tapped the phone sessions toggle as soon as it showed,
+  and it stayed `aria-expanded="false"`. The failure's page snapshot shows what took the
+  tap: the crew switcher's `Local dashboard` chip, focused, with its tooltip up. The
+  switcher mounts at the top bar's left end when the instances read or the Team Crews read
+  (`GET /api/relay-viewer/crews`) answers with something to show, and a failed Team Crews
+  read counts. The offline gate cannot reach the relay, so that read answers 502, and the
+  switcher moves the toggle right. Playwright checks the tap's target at the first touch
+  event only, so a move between the touch and the click it makes goes unseen. Before the
+  first tap on the bar's left group, settle the bar with
+  `website/playwright/helpers/phoneTopBar.ts` together with `goto` in `Promise.all`. It
+  waits for both reads, and for the switcher whenever the Team Crews answer mounts it (a
+  failure such as the offline gate's 502, or a list with a Crew, an `offDomain` count, or
+  a named account while the instances feature is on): its code is a lazy chunk that can
+  arrive after the read.
+
+  ```ts
+  // WRONG: the toggle can still move after it first shows
+  await page.goto('/chat')
+  await expect(toggle).toBeVisible({ timeout: 15000 })
+  await toggle.tap()
+
+  // RIGHT
+  await Promise.all([phoneTopBarSettled(page), page.goto('/chat')])
+  await expect(toggle).toBeVisible({ timeout: 15000 })
+  await toggle.tap()
+  ```
+
+  Measured on Linux x86_64, `--retries=0`, forced (the Team Crews read held, then
+  answered 502 as the first touch lands, with that touch held 250 ms): 29 of 30 red before
+  the fix, every one a tap on the chip; 30 of 30 green after. With the read answered at
+  once and the switcher's chunk held until the first touch instead, a wait for the two
+  reads alone was 10 of 10 red, and the helper 10 of 10 green. A person's quick tap can hit
+  the same move. If that ever matters, the fix is in the product, a bar that keeps the
+  switcher's place, not a wait.
+
+- **The error names `route.fetch` and no value.** `Target page, context or browser has been
+  closed`: the test ended while its `page.route` handler was still inside `route.fetch()`.
+  Here the spec is at fault. Drop its handlers in `afterEach` with
+  `page.unrouteAll({ behavior: 'ignoreErrors' })`.
 
 To check a fix, run the spec through the harness gateway (`test/test_playwright_e2e.py`) with
 `--repeat-each=30 --retries=0` and expect 30 of 30. A spec that stays green idle can still
@@ -5757,12 +6795,13 @@ port-verdict sites. They are the right design: an unclassifiable site fails rath
 than passing, so a new one cannot join quietly.
 
 The trap is that `scripts/local-gate.py` selects tests by diff relevance, and a pin
-that scans everything is relevant to a diff that names none of its files. So adding
-a guarded call site passes the local gate, merges, and reds every pull request
-opened afterwards.
+that scans everything is relevant to a diff that names none of its files. So on its own
+it passes a new guarded call site. `--tree-scans` adds those pins, inside the same CPU
+budget, and the pre-push gate passes it.
 
 When your change adds a call of a guarded shape — a link screen, a tree walk, an
-`unlink`/`rmdir`, a port verdict — run the tree-scan pins explicitly. Registering a
+`unlink`/`rmdir`, a port verdict — run its pin by path to be sure: the gate says how many
+tests its budget left to CI, not which. Registering a
 site is one line, and the pin's own message says which list it belongs in; what it
 will not do is guess.
 
@@ -6210,6 +7249,22 @@ Two more, from a 5x full-suite run whose per-test probe recorded wall time and R
   with the splitter names the pattern has to spell) and it is a dozen files; the
   general rule is that a module-level walk must cost a few files, not the tree, because
   nothing bounds where it runs.
+- **A YAML file parsed at import is parsed by every worker.** A module-level
+  `yaml.safe_load` runs at collection on every xdist worker of every shard, and the
+  pure-Python parse is slow on Windows: about 0.26 s for `ci.yml` and over 1 s for
+  `crew-public.yaml`. On Windows shard 8, collection made 1,547 such parses across
+  its seven workers, about 20 s of each worker's collection. At module scope, read a
+  checked-in YAML file with `load_yaml_file(path)` from `test/yaml_helpers.py`, and
+  text you already hold with `load_yaml_text(text)`. Both return what
+  `yaml.safe_load` returns, parse with `yaml.CSafeLoader` when libyaml is present,
+  keep one parse per distinct text in the worker, and give each caller a deep copy,
+  so a test that edits its copy changes nothing another test reads.
+  `test/test_yaml_helpers_cached_load.py` refuses a module or class statement, or a
+  decorator, that calls `yaml.safe_load` directly or through a chain of defs in the
+  same module (`RESOLVERS = _resolvers()`, a `parametrize` list built from a
+  workflow). A shared helper module such as `test/macos_lane_helpers.py` reads
+  workflows through `load_yaml_file` too. Inside a
+  test either form is fine; prefer the helper for a large file several tests read.
 - **A whole-tree scan that outgrows the suite timeout.** A slow scan takes 30-50 s of
   CPU on a fast host and about three times that on a hosted runner, past the
   suite-wide `--timeout=120`. In order of preference:
@@ -6232,6 +7287,13 @@ Two more, from a 5x full-suite run whose per-test probe recorded wall time and R
      first caller of any cache), give it an explicit `pytest.mark.timeout` of at
      least eight times its cost. Five times its cost timed out on a loaded host.
 
+  A scan passes 30 s on a loaded runner while taking well under 30 s alone, so
+  judge by the call time in CI's `linux-pytest-progress` artifacts: a source scan
+  over 30 s there takes step 1 or step 2. Pausing the tracer is no substitute:
+  `source_corpus.untraced()` saves time only under the C tracer (a push or a
+  merge-queue run). Pull-request shards measure with `sysmon`, which
+  `sys.settrace(None)` does not stop, so there the group's budget is the margin.
+
   `test/test_tree_scan_budget.py` pins the hook. The hook reads the closest
   `xdist_group`, so a `tree_scan` group on one test gives that test alone the
   default. Nothing finds scans or measures cost, so the eight-times rule in step 3 is
@@ -6243,6 +7305,82 @@ Neither of these shows up as a *failure*, which is why they survive: the suite i
 green, just three times slower than it needs to be, and every timing-sensitive test
 in the same shard inherits the load.
 
+### Filter the source tree before parsing it
+
+A test that asks "who calls `X`" or "who passes `Y=`" reads names, so only a file
+whose text spells `X` or `Y` can answer. Parsing the rest of `src/kiro_crew` costs
+tens of seconds per test under coverage and finds nothing.
+
+```python
+# Wrong: parses every module to find one name
+for path in sorted(SRC.rglob("*.py")):
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        ...
+
+# Right: parses only the modules that spell the name
+for path, _text, tree in source_corpus.parsed_candidates(
+    require_any=("is_shared_user",), skip_syntax_errors=False
+):
+    for node in ast.walk(tree):
+        ...
+```
+
+Pass `skip_syntax_errors=False` so a module that spells the name and does not
+parse still fails the test. A module that spells none of the names is never
+parsed. Name in `require_any` every identifier the
+assertions can match: a missed one hides an offender. Where a scan has no literal
+to filter on, wrap a pure read in `@source_corpus.untraced()`, so the coverage
+tracer does not run on it.
+
+Measured on an eight-vCPU Linux host with `-n0` and `--cov` (C tracer), two runs
+each: fourteen source-scan tests took 386 s and 369 s parsing the whole package,
+and about 43 s once thirteen of them filtered. Those thirteen went from 14-48 s
+each to under 3 s. The other cannot filter: reading statements only took it from
+29-30 s to 16 s, and `untraced()` from 16 s to 14 s.
+
+After filtering, plant one violation per assertion in a scratch module under
+`src/kiro_crew/`, see every test go red, and delete the module.
+
+### Ask an expensive source once per test, not once per item
+
+A helper that looks like a lookup can rebuild everything on each call. A managed
+MCP server's `tools/list` builds every descriptor, so a sum that calls it per tool
+pays that once per tool.
+
+```python
+# Wrong: one full tools/list for every tool in the sum
+cost = sum(
+    _schema_tokens(f"{server}::{name}", _served_tools(server)[name])
+    for name in _served_tools(server)
+)
+
+# Right: one tools/list, then read each descriptor from it
+cost = sum(_schema_tokens(f"{server}::{name}", tool) for name, tool in _served_tools(server).items())
+```
+
+### A fake that never changes makes a wait for change run to its deadline
+
+Product code that walks until a window settles runs until its time is up when the
+staged tree stays the same, and a test that sends hundreds of actions pays that
+for each. Set the wait's length to zero in the test that only reads the outcome;
+the tests of the wait itself keep the real one. For a test that is about the
+deadline, see [Production deadlines are not test
+boundaries](#production-deadlines-are-not-test-boundaries).
+
+```python
+# Wrong: every click that is sent polls an unchanging fake tree for WAIT_SECS
+for there in lives:
+    _dispatch(TOOL_CLICK, **call)
+
+# Right: the wait has nothing to see here
+monkeypatch.setattr(what_changed, "WAIT_SECS", 0)
+```
+
+Measured on an eight-vCPU Linux host, `-n0` with `--cov --cov-branch`, three runs
+each, call time: the per-tool `tools/list` sum took 75 s, and 0.8 s once it
+listed each server once; one case of the unchanging-tree click test took 81 s and
+about 3 s with the wait at zero.
+
 ### Verify an optimization did not weaken the test
 
 **Prefer the command.** `prove.py` in the `kirocrew-prepare-pr` skill does this for a whole
@@ -6253,6 +7391,7 @@ and it refuses to run while a file under proof carries uncommitted edits.
 ```bash
 python3 src/kiro_crew/builtin_skills/kirocrew-dev/kirocrew-prepare-pr/scripts/prove.py
 # 0 PROVEN · 20 NOT_PROVEN · 21 INCONCLUSIVE · 10 nothing to prove · 11 frontend tests · 30 baseline red
+# 2 environment: no pytest in this interpreter (use the checkout's .venv one), no git, a timeout
 # it also prints the `Proof:` line a fix PR pastes under `## Tests`
 # add --per-hunk to name the hunks no test catches
 ```
@@ -6300,7 +7439,9 @@ and for Windows (`scripts/ci_file_shard_pins_refresh.py --platform`): from the
 runners, it plans pins from 15 and replays them and the checked-in pins on the 5
 newest, and it rewrites the platform's pin and weights files, on a branch for a
 person to merge, only when the checked-in pins leave the heaviest shard over
-1.10 times the mean and the new ones bring it to 1.10 or under. Without `--every-file` the script pins the 800 heaviest files
+1.04 times the mean and the new ones bring it to 1.04 or under. Each
+platform's shard count is the one its checked-in pin file's `# shards: N`
+header names. Without `--every-file` the script pins the 800 heaviest files
 and hashes the rest, and the hashed rest is uneven: planned from 11 green runs
 and replayed on the one held out (12 runs, 2026-11-18), the heaviest Linux shard
 carried a median 1.07x the mean test seconds with 800 pins and 1.02x with every
@@ -6318,8 +7459,27 @@ file drifts as the Linux one does: on 10 green
 `main` runs of 2026-11-19 and 2026-11-20, the file generated on 2026-11-19 left the
 heaviest Windows shard at a median 1.18x the mean test seconds, and a file planned
 from 9 of those runs and replayed on the one held out at 1.06x (#39955); no file
-outside the 800 took more than 30 s in any of them. macOS and release keep pure
-hash ownership.
+outside the 800 took more than 30 s in any of them. The macOS run has no pin
+file made for its own 16 shards: it passes `--file-shard-weights
+scripts/ci_file_shard_weights.txt` with no targets list, and the plugin places
+every measured file by the rule a targets list gets (below), with the Linux
+weights standing in until that lane measures its own. Release keeps pure hash
+ownership.
+
+**The pins balance the fleet; the job cap covers the slower runners.** The
+refresh plans only from fleet runs, and a file's cost on another runner type is
+not a fixed multiple of its fleet cost: on a fork pull request's
+`kirocrew-windows-4-core` runner (four workers) `test/test_lesson_turn_injection.py`
+took about 417 worker-seconds where its fleet time predicts about 73 (#60202).
+So one pin file cannot fit both: pins planned from the fork runner's times leave
+the heaviest fleet shard at 1.27 times the mean, and a refresh planned from the
+fleet moved the fork runner's slowest shard from 3 to 4 and 5 instead of
+shortening it. A job's `timeout-minutes` is therefore picked per runner, with
+the `startsWith(needs.changes.outputs.<runner>, 'codebuild-') && <fleet> ||
+<hosted>` form both backend jobs use. The Windows shards take 25-32 minutes on
+CodeBuild and 45-60 on the fork runner, slowest on an AMD EPYC 7763 host, so
+they get 60 there and 70 off the fleet. Size the hosted value from the fork runs'
+own shard times, never from the fleet's.
 
 A `--file-shard-targets` list (the reduced scope, the leaf corpus gates, the docs
 contract readers) is placed by neither hash nor pins: both are made for the whole
@@ -6378,7 +7538,8 @@ job. `test/test_ci_rewrite_prewarm.py` owns the proof that pytest reads those
 pycs; a change to the cache root in `test/conftest_floor_configure.py` must keep
 `ci_rewrite_prewarm.pycache_prefix` equal to it.
 
-macOS assigns whole files like the other platforms, in eight shards. The shard
+macOS assigns whole files like the other platforms, in sixteen shards placed from
+the Linux weights (above). The shard
 count is the knob to reach for when the suite grows, not the 60-minute cap,
 because that cap is a spend guard as much as a hang guard on a lane billed at ten
 times Linux: a higher cap bounds a runaway more loosely, while a higher count is
@@ -6431,7 +7592,8 @@ passed review.
 3. **Open the PR.**
 4. **While CI runs, verify the PR head** on the same machine with the same command. A
    flaky fix shows the forced condition green on the head and the same repeats.
-   Re-verify when a later push changes what runs.
+   Re-verify when a later push changes what runs, and move the After line to that
+   head's sha; a push of tests or docs only may keep the older one.
 5. **Clean up** (below) and record the result.
 6. **Write the section**:
 

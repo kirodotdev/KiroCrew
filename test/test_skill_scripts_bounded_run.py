@@ -10,13 +10,15 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
 from skill_script_helpers import load_skill_script
 
+from kiro_crew import platform_compat
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
 ROOT = Path(__file__).resolve().parent.parent
 SKILLS = ROOT / "src" / "kiro_crew" / "builtin_skills"
@@ -168,6 +170,7 @@ def test_off_windows_or_under_a_stand_in_it_is_subprocess_run(br, monkeypatch, l
 def test_the_tree_kill_runs_taskkill_by_absolute_path(br, monkeypatch, status, direct_kill):
     taskkill = "C:\\Windows\\System32\\taskkill.exe"
     calls: list = []
+    monkeypatch.setattr(br, "IS_WINDOWS", True)
     monkeypatch.setattr(br, "taskkill", lambda: taskkill)
     monkeypatch.setattr(
         br,
@@ -183,6 +186,7 @@ def test_the_tree_kill_runs_taskkill_by_absolute_path(br, monkeypatch, status, d
 
 
 def test_without_taskkill_the_direct_child_is_killed(br, monkeypatch):
+    monkeypatch.setattr(br, "IS_WINDOWS", True)
     monkeypatch.setattr(br, "taskkill", lambda: None)
     proc = _Launcher(["git"])
     br.kill_tree(proc)
@@ -201,6 +205,56 @@ def test_taskkill_is_found_in_the_system_directory_off_c(br, monkeypatch, tmp_pa
 @pytest.mark.skipif(sys.platform == "win32", reason="the API exists there")
 def test_off_windows_there_is_no_system_directory(br):
     assert br.system_dir() is None
+
+
+_POSIX_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="taskkill /T is used there")
+_PARENT_OF_A_SLEEPER = (
+    "import subprocess, sys; c = subprocess.Popen([sys.executable, '-c', 'import time;"
+    " time.sleep(600)']); print(c.pid, flush=True); c.wait()"
+)
+
+
+def _wait_until_gone(pid: int) -> None:
+    # A container whose first process reaps nothing keeps the ended one as a zombie.
+    wait_until(
+        lambda: not platform_compat.pid_exists(pid) or platform_compat.pid_is_zombie(pid) is True
+    )
+
+
+# Long enough for the parent to print its child's id; the wait then ends by timeout.
+_TREE_TIMEOUT_SECS = 3
+
+
+@_POSIX_ONLY
+def test_a_timeout_with_tree_ends_the_grandchildren_too(br):
+    """npm starts node, and node its workers: the direct kill left those running."""
+    with pytest.raises(subprocess.TimeoutExpired) as raised:
+        br.run(
+            [sys.executable, "-c", _PARENT_OF_A_SLEEPER],
+            tree=True,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=_TREE_TIMEOUT_SECS,  # flake-ok: the call is meant to time out
+        )
+    _wait_until_gone(int(raised.value.stdout))
+
+
+@_POSIX_ONLY
+def test_end_all_ends_a_run_of_another_thread_and_lets_none_start(br):
+    done: list = []
+    call = {"tree": True, "capture_output": True, "text": True, "encoding": "utf-8"}
+    call["timeout"] = FALLBACK_TIMEOUT_SECS
+    argv = [sys.executable, "-c", _PARENT_OF_A_SLEEPER]
+    worker = threading.Thread(target=lambda: done.append(br.run(argv, **call)))
+    worker.start()
+    wait_until(lambda: any(br._descendants(p.pid) for p in list(br._live)))
+    br.end_all()
+    worker.join(FALLBACK_TIMEOUT_SECS)
+    assert done and done[0].returncode != 0
+    _wait_until_gone(int(done[0].stdout))
+    with pytest.raises(OSError, match="stopped"):
+        br.run(argv, **call)
 
 
 def test_preflight_worktree_root_lookup(monkeypatch, tmp_path, launchers):
@@ -252,8 +306,12 @@ def test_pre_push_gate_gate_command_and_git_call(monkeypatch, launchers):
     ended = _windows(monkeypatch, mod._bounded_run)
     monkeypatch.setattr(mod._tool_argv, "resolve", lambda args: ([sys.executable, *args[1:]], None))
 
-    timed_out = f"timed out after {mod.GATE_TIMEOUT_S} s"
-    assert mod.run([sys.executable, "-c", "pass"]) == (124, "", timed_out)
+    # Read at the call, not when run() was defined.
+    monkeypatch.setattr(mod, "GATE_TIMEOUT_S", FALLBACK_TIMEOUT_SECS)
+    # What the gate had written by then is kept: it says where it hung.
+    timed_out = f"\ntimed out after {FALLBACK_TIMEOUT_SECS} s"
+    ran = mod.run([sys.executable, "-c", "pass"])
+    assert ran == (124, "drained outdrained err", timed_out)
     with pytest.raises(ValueError, match="could not run"):
         mod.toplevel()
     assert ended == launchers and len(launchers) == 2
@@ -362,7 +420,7 @@ def test_a_launchers_child_does_not_hold_the_call_past_its_timeout(monkeypatch, 
     survived = False
     try:
         rc, _out, err = gate.run([sys.executable, "-c", _LAUNCHER], cwd=str(tmp_path))
-        assert (rc, err) == (124, f"timed out after {FALLBACK_TIMEOUT_SECS} s")
+        assert (rc, err) == (124, f"\ntimed out after {FALLBACK_TIMEOUT_SECS} s")
         assert held.exists(), "the sleeper never started, so nothing held the pipes"
         assert not (tmp_path / "finished").exists(), "the call waited out the sleeper"
     finally:

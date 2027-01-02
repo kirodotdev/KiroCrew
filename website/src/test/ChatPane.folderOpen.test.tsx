@@ -16,7 +16,7 @@ import notificationsReducer from '../store/notificationsSlice'
  * this the pane carried `onFileOpen` but no `onFolderOpen`, so the path chip
  * fell back to the OS file manager, which a remote or headless gateway can
  * only answer by copying the path ("Couldn't open this path on the machine
- * running Kiro Crew, so it was copied instead."). Both assistant paths are
+ * running Kiro Crew. The path was copied instead."). Both assistant paths are
  * pinned: the SDK default `assistant` entry (split panes) and the transcript
  * factory's crewmate bubble (member DMs). The pane's contract is the plumbing
  * -- `onFolderOpen` reaching `AssistantMessage` -- so the renderer is stubbed

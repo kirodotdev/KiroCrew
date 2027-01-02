@@ -1,5 +1,6 @@
 ---
 title: Append-only ledger — one record per unit, every view a fold
+summary: "The `kiro_crew.crew_log` store, session emitter, message entries, projections, paging routes, and session-ledger fold are on main. They remain opt-in behind `KIROCREW_CREW_LOG`; the legacy transcript and conductor work-ledger stores still exist, so the full cutover is incomplete. Verified at `80bd0a81f`: `crew_log/store.py`, `crew_log/emit.py`, `crew_log/projection.py`, and `dashboard/handlers/crew_log.py` are live, while `history.py` still exposes `rewrite_session` / `sliding_window` and `work_ledger.py` remains a separate store. Re-audited 2026-11-14 against `1d08e941b3`: the crew log is on by default (`crew_log_enabled` in `src/kiro_crew/constants.py`); a falsy `KIROCREW_CREW_LOG` turns it off."
 status: partial
 revision: v2
 author: mingweic, with Kiro

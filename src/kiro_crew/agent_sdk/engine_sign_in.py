@@ -8,15 +8,20 @@ list is recorded under, the credit reading, the sign-in status the dashboard and
 and :func:`auth.bridge.api_key_sign_in_applies`.
 
 The order is the spawn's: machine mode, the workload identity, a stored Kiro Crew
-sign-in, ``KIRO_API_KEY`` under ``agent.kas_api_key_sign_in``, nothing.
+sign-in, ``KIRO_API_KEY`` under ``agent.kas_api_key_sign_in``, nothing. With
+``agent.kas_api_key_first`` on, the key comes before the stored sign-in.
 """
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import logging
 import os
 import secrets
 from typing import Any, NamedTuple
+
+logger = logging.getLogger(__name__)
 
 #: The engine reads its own token file (``agent_sdk/kas_machine.py``).
 MACHINE = "machine"
@@ -77,27 +82,28 @@ def engine_route_api_key() -> str:
     """The ``KIRO_API_KEY`` a new chat on Crew's own engine would find set, else ``""``.
 
     Read as a launch reads it (``config.loader.inject_kiro_cli_api_key``): this
-    process's environment, then the data home's ``.env``. ``""`` with no key, off
-    KAS or off the engine bundle route, and when it cannot be worked out. The
-    value is for a caller that sends it to Kiro or digests it; never log it.
-    Blocking; never raises.
+    process's environment, then the data home's ``.env``. ``""`` with no key, when
+    no session here runs on KAS (``crewmate_harness.kas_runs_here``: the main
+    harness or a Bot, whose KAS spawn is handed the same key) or off the engine
+    bundle route, and when it cannot be worked out. The value is for a caller that
+    sends it to Kiro or digests it; never log it. Blocking; never raises.
     """
     try:
+        from kiro_crew.agent_discovery import agents_dir_revision_scope
         from kiro_crew.agent_sdk import kas_bundle
-        from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
         from kiro_crew.config.loader import (
             CRED_KIRO_API_KEY,
             KiroCrewConfig,
             inject_kiro_cli_api_key,
         )
+        from kiro_crew.crewmate_harness import kas_runs_here
 
         key = str(inject_kiro_cli_api_key(dict(os.environ)).get(CRED_KIRO_API_KEY) or "").strip()
-        if (
-            key
-            and KiroCrewConfig.load().agent.acp_backend == ACP_BACKEND_KAS
-            and kas_bundle.kas_route().bundle
-        ):
-            return key
+        if key and kas_bundle.kas_route().bundle:
+            # One walk per folder for all the Bots whose worker spec is read.
+            with agents_dir_revision_scope():
+                if kas_runs_here(KiroCrewConfig.load()):
+                    return key
     except Exception:  # noqa: BLE001 - unknown says nothing about a key
         pass
     return ""
@@ -139,12 +145,92 @@ def engine_sign_in(machine: object = CONFIGURED, *, warn: bool = True) -> Engine
         vault_identity_fingerprint,
     )
 
+    # The key first: ``api_key_sign_in_applies`` already holds the stored sign-in
+    # back when ``agent.kas_api_key_first`` is off, so it is asked before the vault.
+    if key and api_key_sign_in_applies(os.environ, warn=warn):
+        return EngineSignIn(API_KEY, api_key_identity(key))
     fingerprint = vault_identity_fingerprint()
     if fingerprint:
         return EngineSignIn(LOGIN, fingerprint, bool(key))
-    if key and api_key_sign_in_applies(os.environ, warn=warn):
-        return EngineSignIn(API_KEY, api_key_identity(key))
     # A stored sign-in that is lapsed or cannot be read still owns the spawn.
     if for_new_chat and vault_holds_identity(warn=warn):
         return EngineSignIn(LOGIN, "", bool(key))
     return EngineSignIn(NONE, "", bool(key))
+
+
+class LaunchSignIn(NamedTuple):
+    """What an engine process started now would sign in with."""
+
+    #: ``KIRO_API_KEY`` signs Crew's engine in (``api_key_sign_in_applies``).
+    key_signs_in: bool
+    #: The set key's :func:`api_key_identity`, or ``""`` with no key set.
+    key: str
+    #: Crew's vault holds a sign-in (``vault_holds_identity``; ``True`` if unreadable).
+    stored: bool
+
+
+def read_launch_sign_in() -> LaunchSignIn:
+    """Read :class:`LaunchSignIn` with the spawn's own rules. Blocking; may raise.
+
+    Raises :class:`OSError` when no key is found and the ``.env`` read cannot say
+    there is none: an unreadable file must not read as a removed key.
+    """
+    from kiro_crew.auth.bridge import api_key_sign_in_applies, vault_holds_identity
+    from kiro_crew.config.loader import (
+        CRED_KIRO_API_KEY,
+        inject_kiro_cli_api_key,
+        read_env_file_credential,
+    )
+
+    key = inject_kiro_cli_api_key(dict(os.environ)).get(CRED_KIRO_API_KEY) or ""
+    if not key:
+        definitive: list[bool] = []
+        read_env_file_credential(CRED_KIRO_API_KEY, definitive=definitive)
+        if definitive != [True]:
+            raise OSError("KIRO_API_KEY could not be read")
+    return LaunchSignIn(
+        api_key_sign_in_applies(dict(os.environ), warn=False),
+        api_key_identity(key),
+        vault_holds_identity(warn=False),
+    )
+
+
+async def launch_sign_in_off_loop() -> LaunchSignIn | None:
+    """:func:`read_launch_sign_in` off the loop, or ``None`` when it cannot be read."""
+    try:
+        return await asyncio.to_thread(read_launch_sign_in)
+    except Exception:  # noqa: BLE001 - unknown proves nothing about a running process
+        logger.debug("Launch sign-in unreadable", exc_info=True)
+        return None
+
+
+def launch_signs_in_otherwise(runtime: Any, now: LaunchSignIn) -> bool:
+    """Whether a process started *now* would sign in otherwise than *runtime*'s did.
+
+    Crew's engine records its auth owner at launch (``_kas_host_auth``: the stored
+    sign-in, else the key) and a digest of a key it was handed
+    (``spawn_api_key_identity``). Any other process handed the key shows it in its
+    spawn stamp, so a removed key is visible. Machine mode and a process started
+    with its own ``KIRO_API_KEY`` overlay answer ``False``, and so does a missing
+    record.
+    """
+    from kiro_crew.kiro_prerequisite import (
+        _identity_components,
+        overlay_sets_api_key,
+        receives_kiro_cli_api_key,
+        spawn_identity_of,
+    )
+
+    if getattr(runtime, "_kas_machine_auth", None) is not None or overlay_sets_api_key(runtime):
+        return False
+    if getattr(runtime, "_kas_engine_bundle", None) is not True:
+        had_key = _identity_components(spawn_identity_of(runtime))[1]
+        return bool(had_key) and not now.key and receives_kiro_cli_api_key(runtime)
+    if runtime._kas_host_auth is now.key_signs_in:
+        return True
+    if runtime._kas_host_auth:
+        # Signed out: its spawn stamp names a stored sign-in and none is stored now.
+        return not now.stored and bool(_identity_components(spawn_identity_of(runtime))[2])
+    # Empty unless its launch recorded the key it handed; empty proves nothing.
+    handed = getattr(getattr(runtime, "_harness_resolved", None), "spawn_api_key_identity", "")
+    return bool(handed) and handed != now.key

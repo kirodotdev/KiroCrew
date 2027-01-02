@@ -67,6 +67,10 @@ def _stat_from(child_map: dict[int, list[int]]) -> object:
     return _stat
 
 
+def _token_of(pid: int) -> str:
+    return f"tok-{pid}"
+
+
 @_POSIX_ONLY
 class TestOrphanMcpSubtreeReap:
     """kill_orphan_mcps must reap the whole orphaned launcher tree."""
@@ -210,7 +214,7 @@ class TestOrphanMcpSubtreeReap:
             patch("kiro_crew.session_pid._build_child_map", return_value={}),
             patch(
                 "kiro_crew.session_pid._orphan_descendants",
-                side_effect=lambda _pid, _map: order.append("enumerate") or [],
+                side_effect=lambda _pid, _token, _map: order.append("enumerate") or [],
             ),
             # The root's own recycle guard reads this twice; a stable answer
             # means "not recycled", which is what this test is about.
@@ -419,12 +423,13 @@ class TestOrphanDescendantWalk:
         child_map = {10: [11, 20], 11: [12, 13], 20: [21]}
         with (
             patch("kiro_crew.session_pid._prune_from_orphan_walk", return_value=False),
+            patch("kiro_crew.session_pid._pid_start_token", side_effect=_token_of),
             patch(
                 "kiro_crew.session_pid._pid_parent_and_token",
                 side_effect=_stat_from(child_map),
             ),
         ):
-            walked = _orphan_descendants(10, child_map)
+            walked = _orphan_descendants(10, "tok-10", child_map)
 
         # Depth-first: 11's whole subtree before 20's, and siblings in map order.
         assert [pid for pid, _ in walked] == [11, 12, 13, 20, 21]
@@ -435,12 +440,13 @@ class TestOrphanDescendantWalk:
 
         with (
             patch("kiro_crew.session_pid._prune_from_orphan_walk", return_value=False),
+            patch("kiro_crew.session_pid._pid_start_token", side_effect=_token_of),
             patch(
                 "kiro_crew.session_pid._pid_parent_and_token",
                 side_effect=_stat_from({10: [11]}),
             ),
         ):
-            walked = _orphan_descendants(10, {10: [11]})
+            walked = _orphan_descendants(10, "tok-10", {10: [11]})
 
         assert walked == [(11, "tok-11")]
 
@@ -450,12 +456,13 @@ class TestOrphanDescendantWalk:
         cyclic = {10: [11], 11: [10]}
         with (
             patch("kiro_crew.session_pid._prune_from_orphan_walk", return_value=False),
+            patch("kiro_crew.session_pid._pid_start_token", side_effect=_token_of),
             patch(
                 "kiro_crew.session_pid._pid_parent_and_token",
                 side_effect=_stat_from(cyclic),
             ),
         ):
-            walked = _orphan_descendants(10, cyclic)
+            walked = _orphan_descendants(10, "tok-10", cyclic)
 
         assert [pid for pid, _ in walked] == [11]
 
@@ -463,7 +470,7 @@ class TestOrphanDescendantWalk:
         from kiro_crew.session_pid import _orphan_descendants
 
         with patch("kiro_crew.session_pid._prune_from_orphan_walk", return_value=False):
-            assert _orphan_descendants(10, {}) == []
+            assert _orphan_descendants(10, "tok-10", {}) == []
 
 
 @_POSIX_ONLY
@@ -497,12 +504,18 @@ class TestGatewaySubtreePrune:
                 "kiro_crew.session_pid._pid_cmdline",
                 side_effect=lambda pid: self._ARGV.get(pid, b"npm\x00exec\x00x@latest"),
             ),
+            patch("kiro_crew.session_pid._pid_start_token", side_effect=_token_of),
             patch(
                 "kiro_crew.session_pid._pid_parent_and_token",
                 side_effect=_stat_from(self._MAP),
             ),
         ):
-            return [pid for pid, _ in _orphan_descendants(self._ROOT_PID, self._MAP)]
+            return [
+                pid
+                for pid, _ in _orphan_descendants(
+                    self._ROOT_PID, f"tok-{self._ROOT_PID}", self._MAP
+                )
+            ]
 
     def test_gateway_worker_is_never_enumerated(self) -> None:
         """The worker must not even reach the kill list."""
@@ -589,9 +602,15 @@ class TestStaleMapEdge:
 
         with (
             patch("kiro_crew.session_pid._prune_from_orphan_walk", return_value=False),
+            patch("kiro_crew.session_pid._pid_start_token", side_effect=_token_of),
             patch("kiro_crew.session_pid._pid_parent_and_token", side_effect=_stat),
         ):
-            return [pid for pid, _ in _orphan_descendants(self._ROOT_PID, self._MAP)]
+            return [
+                pid
+                for pid, _ in _orphan_descendants(
+                    self._ROOT_PID, f"tok-{self._ROOT_PID}", self._MAP
+                )
+            ]
 
     def test_recycled_pid_with_a_different_live_parent_is_dropped(self) -> None:
         """The PID now belongs to someone else's tree -- never signal it."""
@@ -623,11 +642,102 @@ class TestStaleMapEdge:
 
         with (
             patch("kiro_crew.session_pid._prune_from_orphan_walk", return_value=False),
+            patch("kiro_crew.session_pid._pid_start_token", side_effect=_token_of),
             patch("kiro_crew.session_pid._pid_parent_and_token", side_effect=_stat),
         ):
-            walked = [pid for pid, _ in _orphan_descendants(self._ROOT_PID, child_map)]
+            walked = [
+                pid
+                for pid, _ in _orphan_descendants(
+                    self._ROOT_PID, f"tok-{self._ROOT_PID}", child_map
+                )
+            ]
 
         assert walked == []
+
+
+@_POSIX_ONLY
+class TestRecycledParentEdge:
+    _MAP = {10: [11], 11: [12]}
+    _EDGES: dict[int, tuple[int, str | None]] = {11: (10, "a"), 12: (11, "b")}
+
+    def _walk(
+        self, tokens: dict[int, str | None], root_token: str | None = "root"
+    ) -> tuple[list[tuple[int, str | None]], list[tuple[str, int]]]:
+        from kiro_crew.session_pid import _orphan_descendants
+
+        calls: list[tuple[str, int]] = []
+
+        def _stat(pid: int) -> tuple[int | None, str | None]:
+            calls.append(("edge", pid))
+            return self._EDGES.get(pid, (None, None))
+
+        def _token(pid: int) -> str | None:
+            calls.append(("token", pid))
+            return tokens.get(pid)
+
+        with (
+            patch("kiro_crew.session_pid._prune_from_orphan_walk", return_value=False),
+            patch("kiro_crew.session_pid._pid_parent_and_token", side_effect=_stat),
+            patch("kiro_crew.session_pid._pid_start_token", side_effect=_token),
+        ):
+            walked = _orphan_descendants(10, root_token, self._MAP)
+        return walked, calls
+
+    @pytest.mark.parametrize(
+        "parent_live_token", ["a-recycled", pytest.param(None, id="unreadable")]
+    )
+    def test_child_of_a_recycled_parent_is_dropped(self, parent_live_token: str | None) -> None:
+        walked, _ = self._walk({10: "root", 11: parent_live_token})
+
+        assert walked == [(11, "a")], "a child of an unproven parent would be SIGKILLed"
+
+    def test_parents_that_keep_their_tokens_keep_the_whole_chain(self) -> None:
+        walked, _ = self._walk({10: "root", 11: "a"})
+
+        assert walked == [(11, "a"), (12, "b")]
+
+    def test_parent_token_is_read_after_the_childs_edge(self) -> None:
+        _, calls = self._walk({10: "root", 11: "a"})
+
+        assert calls.index(("token", 11)) > calls.index(("edge", 12))
+        assert calls.index(("token", 10)) > calls.index(("edge", 11))
+
+    @pytest.mark.parametrize("root_token", [None, "root-before"])
+    def test_root_without_its_token_yields_nothing(self, root_token: str | None) -> None:
+        walked, _ = self._walk({10: "root", 11: "a"}, root_token=root_token)
+
+        assert walked == []
+
+    def test_unreadable_tokens_never_match_each_other(self) -> None:
+        walked, _ = self._walk({}, root_token=None)
+
+        assert walked == []
+
+    def test_child_kept_without_a_token_hides_its_children(self) -> None:
+        self._EDGES = {11: (10, None), 12: (11, "b")}
+
+        walked, _ = self._walk({10: "root"})
+
+        assert walked == [(11, None)]
+
+    def test_parent_token_is_read_again_for_each_sibling(self) -> None:
+        from kiro_crew.session_pid import _orphan_descendants
+
+        reads = iter(["root", "root-recycled"])
+        with (
+            patch("kiro_crew.session_pid._prune_from_orphan_walk", return_value=False),
+            patch(
+                "kiro_crew.session_pid._pid_parent_and_token",
+                side_effect=lambda pid: (10, f"tok-{pid}"),
+            ),
+            patch(
+                "kiro_crew.session_pid._pid_start_token",
+                side_effect=lambda pid: next(reads) if pid == 10 else None,
+            ),
+        ):
+            walked = _orphan_descendants(10, "root", {10: [11, 12]})
+
+        assert walked == [(11, "tok-11")]
 
 
 @_POSIX_ONLY
@@ -647,12 +757,13 @@ class TestWalkIsIterative:
 
         with (
             patch("kiro_crew.session_pid._prune_from_orphan_walk", return_value=False),
+            patch("kiro_crew.session_pid._pid_start_token", side_effect=_token_of),
             patch(
                 "kiro_crew.session_pid._pid_parent_and_token",
                 side_effect=_stat_from(chain),
             ),
         ):
-            walked = _orphan_descendants(9000, chain)
+            walked = _orphan_descendants(9000, "tok-9000", chain)
 
         assert len(walked) == depth
         assert [pid for pid, _ in walked] == list(range(9001, 9001 + depth))

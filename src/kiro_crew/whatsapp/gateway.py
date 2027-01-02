@@ -6,9 +6,9 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING
 
+from kiro_crew.approval_mode_live import transport_approval_mode as _resolve_approval_mode
 from kiro_crew.config.paths import data_home
 from kiro_crew.messaging.dispatch import warn_if_toolless_turns_unservable
-from kiro_crew.messaging.driver import APPROVAL_AUTO, APPROVAL_INTERACTIVE
 from kiro_crew.messaging.spool_notice_after_connect import NoticeAfterConnect
 from kiro_crew.whatsapp.client import (
     FAILED_STATES,
@@ -92,13 +92,6 @@ def _warn_if_non_operator_turns_unservable(cfg) -> None:
         backend=backend if isinstance(backend, str) else "",
         admission=f"groups={len(live_groups)}, dm_policy={policy}, allowed={len(allowlist)}",
     )
-
-
-def _resolve_approval_mode(orch: "GatewayOrchestrator") -> str:
-    if getattr(orch, "_approval_mode", None) == "yolo":
-        return APPROVAL_AUTO
-    mode = getattr(orch, "_approval_mode", None) or orch._cfg.agent.approval_mode
-    return APPROVAL_AUTO if mode == APPROVAL_AUTO else APPROVAL_INTERACTIVE
 
 
 def _configured_group_jids(groups: object) -> list[str]:
@@ -196,7 +189,7 @@ async def maybe_start_whatsapp(orch: "GatewayOrchestrator") -> "WhatsAppClient |
             orch._cfg,
             orch.sessions,
             orch.ctx_builder,
-            approval_mode=_resolve_approval_mode(orch),
+            approval_mode=lambda: _resolve_approval_mode(orch),
         )
         dispatcher.client = client
         dispatcher.conv_log = getattr(orch, "conv_log", None)

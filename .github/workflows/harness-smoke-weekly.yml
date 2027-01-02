@@ -1,0 +1,239 @@
+# Weekly live smoke of each harness Crew drives, at the pin AND at latest.
+#
+# The Real Adapter Contract lane (ci.yml `real-adapter-contract`) runs the real
+# adapters only on backend pull requests and only at their pins, so a release that
+# breaks Crew shows up when someone opens the upgrade PR, or when a user reports it.
+# This runs the lane's smoke checks (test_real_adapter_harness_probe.py
+# `test_the_harness_passes_the_smoke_scenario`: turn, tool call, permission denied,
+# cancel mid-tool, close then resume, close) twice every Monday: once on the
+# lockfile's tree, once on a tree `install_adapters.py --latest` resolves to the
+# release KAS Node Watch would move each pin to today: the highest one at least 7
+# days old (`kas_node_watch.newer_release`, the pin when there is none). Both runs
+# use the loopback stub model and
+# placeholder keys, so no secret and no sign-in is involved.
+#
+# The report job merges both into one `harness-smoke` artifact (per harness: pin and
+# latest version, status, failed scenarios, verdict). A harness red at latest ONLY
+# opens one issue under `harness-watch-<id>`, the label KAS Node Watch files its pin
+# issues under, or comments on the open one; a later green run at latest closes it.
+# KAS Node Watch leaves these issues alone (`SMOKE_MARK` in kas_node_watch.py). A
+# red at the pin files nothing here: that is the lane's own failure.
+#
+# What turns the run red, which scheduled-failure-watch.yml then reports: a smoke
+# red at the pin, either leg's install or setup failing (such a leg never reaches
+# its smoke step, which alone copies versions.json into its records: the report
+# files and closes nothing from it, then fails), or the report job failing to act
+# on its plans. A red at latest only leaves the run green: its harness-watch issue
+# is the one signal for it.
+#
+# 12:00 UTC: before KAS Node Watch's 15:00, so its run reads this week's issues.
+name: Harness Smoke Weekly
+
+on:
+  schedule:
+    - cron: "0 12 * * 1" # Mondays 12:00 UTC
+  workflow_dispatch: {}
+
+# Nothing here writes but the report job, which asks for issues: write itself.
+permissions:
+  contents: read
+
+concurrency:
+  group: harness-smoke-weekly
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    name: Smoke at ${{ matrix.versions }}
+    # Hosted, as every `schedule:` job here: a scheduled run has no collaborator
+    # actor for the CodeBuild fleet's allowlist. The hosted runner user is not root,
+    # which Crew's session code requires to spawn a provider.
+    runs-on: ubuntu-latest
+    # Worst case: ~15 min of installs, then six harnesses that each hang until the
+    # probe's 600 s run bound (each is started once; its later checks fail at once),
+    # 15 + 6 x 10 = 75 min, plus 15 min for the upload and margin. A cancelled job
+    # uploads nothing, and the report then files nothing for that leg.
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        versions: [pin, latest]
+    env:
+      # As in the lane: an adapter that did not install is a red check, never a skip.
+      KIROCREW_E2E_REQUIRE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+
+      # The pinned leg alone caches: the latest leg runs unlocked releases, which
+      # must not write a cache a later run restores. setup-node caches nothing here.
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          enable-cache: ${{ matrix.versions == 'pin' }}
+          cache-dependency-glob: |
+            pyproject.toml
+            setup.cfg
+
+      - name: Install dependencies
+        run: uv pip install --system -e "." --group dev
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+
+      # Pinned: `npm ci` on a copy of the committed lockfile, as the lane installs.
+      # Latest: the manifest's versions moved by the pin watch's 7-day rule in a temp
+      # copy; the committed files are not touched. Either way goose is refused
+      # unless its sha256 matches (goose.json, or GitHub's published asset digest).
+      - name: Install the adapters (${{ matrix.versions }})
+        env:
+          VERSIONS: ${{ matrix.versions }}
+        run: |
+          set -euo pipefail
+          # Where the probe test copies each record (`runner` is not a job-level context).
+          out="$RUNNER_TEMP/smoke-$VERSIONS"
+          echo "HARNESS_SMOKE_OUT=$out" >> "$GITHUB_ENV"
+          latest=()
+          [ "$VERSIONS" = latest ] && latest=(--latest)
+          python3 test/real_adapters/install_adapters.py --dest "$RUNNER_TEMP/adapters" \
+            ${latest[@]+"${latest[@]}"} >> "$GITHUB_ENV"
+          cat "$RUNNER_TEMP/adapters/versions.json"
+
+      - name: Build the Strands project environment from its lock
+        working-directory: test/real_adapters
+        run: |
+          python3 -m venv "$RUNNER_TEMP/strands-venv"
+          "$RUNNER_TEMP/strands-venv/bin/pip" install --quiet --no-deps --require-hashes \
+            -r strands-requirements.txt
+          echo "STRANDS_PROBE_VENV=$RUNNER_TEMP/strands-venv" >> "$GITHUB_ENV"
+
+      # The smoke checks only: the lane's other probe checks are exact measurements
+      # of the pinned release and red on any newer one by design.
+      # At latest a red is the report's to judge (it files the issue), not the run's;
+      # the install above still fails either leg. versions.json reaches the leg's
+      # records only here, once every setup step has passed: a leg without it did
+      # not run, and the report files nothing from it.
+      - name: Run the smoke scenarios
+        continue-on-error: ${{ matrix.versions == 'latest' }}
+        run: |
+          mkdir -p "$HARNESS_SMOKE_OUT"
+          cp "$RUNNER_TEMP/adapters/versions.json" "$HARNESS_SMOKE_OUT/versions.json"
+          echo "::remove-matcher owner=python::"
+          pytest -v -n0 --no-cov --timeout=1800 -m real_adapter \
+            --junitxml="$HARNESS_SMOKE_OUT/junit.xml" \
+            "test/test_real_adapter_harness_probe.py::test_the_harness_passes_the_smoke_scenario"
+
+      - name: Upload this run's records
+        if: success() || failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: harness-smoke-${{ matrix.versions }}
+          path: ${{ runner.temp }}/smoke-${{ matrix.versions }}
+          retention-days: 30
+          if-no-files-found: warn
+
+  report:
+    name: Report and file latest-only reds
+    needs: smoke
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions/gh-rate-limit
+            .github/scripts/harness_smoke_report.py
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: harness-smoke-*
+          path: ${{ runner.temp }}/runs
+
+      - name: Install rate-limit-aware gh
+        uses: ./.github/actions/gh-rate-limit
+        with:
+          max-wait: "1200"
+
+      - name: Merge the two runs and plan each harness's issue
+        id: merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          report=.github/scripts/harness_smoke_report.py
+          runs="$RUNNER_TEMP/runs"
+          mkdir -p "$runs/harness-smoke-pin" "$runs/harness-smoke-latest" "$RUNNER_TEMP/issues"
+          # The labels' issues through the REST API by label, never search (see
+          # kas-node-watch.yml: the search index lags behind a create).
+          for backend in claude goose opencode pi deepseek strands; do
+            label="harness-watch-$backend"
+            gh api --paginate "repos/$REPO/issues?state=all&labels=$label&per_page=100" \
+              --jq '.[] | select(.pull_request == null) | {number, title, state, login: .user.login} | tojson' \
+              > "$RUNNER_TEMP/issues/$label.jsonl"
+          done
+          # Under pipefail the pipeline's status is the report's. 3 means a leg did not
+          # run: the summary and plans are written, so this step passes and the last
+          # step fails the job after acting on them. Any other failure stops here.
+          status=0
+          python3 "$report" --pin "$runs/harness-smoke-pin" --latest "$runs/harness-smoke-latest" \
+            --out "$runs/summary.json" --issues "$RUNNER_TEMP/issues" \
+            --plan-dir "$RUNNER_TEMP/plan" --run-url "$RUN_URL" | tee -a "$GITHUB_STEP_SUMMARY" \
+            || status=$?
+          echo "report_exit=$status" >> "$GITHUB_OUTPUT"
+          if [ "$status" -ne 0 ] && [ "$status" -ne 3 ]; then exit "$status"; fi
+
+      - name: Upload the merged record
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: harness-smoke
+          path: ${{ runner.temp }}/runs/summary.json
+          retention-days: 90
+
+      - name: Open, update or close each harness's smoke issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REPORT_EXIT: ${{ steps.merge.outputs.report_exit }}
+        run: |
+          set -euo pipefail
+          failed=0
+          for plan in "$RUNNER_TEMP"/plan/*.plan; do
+            backend="$(basename "$plan" .plan)"
+            label="harness-watch-$backend"
+            body="$RUNNER_TEMP/plan/$backend.md"
+            IFS=$'\t' read -r action first second < "$plan" || true
+            case "$action" in
+              create)
+                gh label create "$label" --repo "$REPO" --force --color 0E8A16 \
+                  --description "A harness pin fell behind its releases; filed by kas-node-watch.yml" \
+                  >/dev/null || echo "Could not ensure the $label label (continuing)."
+                gh issue create --repo "$REPO" --title "$first" --label "$label" \
+                  --body-file "$body" || failed=1 ;;
+              comment)
+                gh issue edit "$first" --repo "$REPO" --title "$second" || failed=1
+                gh issue comment "$first" --repo "$REPO" --body-file "$body" || failed=1 ;;
+              close)
+                gh issue close "$first" --repo "$REPO" \
+                  --comment "The weekly smoke passes $backend at latest again." || failed=1 ;;
+              *) echo "$backend: nothing to file." ;;
+            esac
+          done
+          if [ "$REPORT_EXIT" = 3 ]; then
+            echo "::error::A smoke leg wrote no versions.json (its install failed); nothing was filed from it."
+            failed=1
+          fi
+          exit "$failed"

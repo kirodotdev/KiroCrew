@@ -22,6 +22,7 @@ from member_memory_helpers import (
     member_manifest,
     write_member_home,
 )
+from stray_line_helpers import too_deep_to_decode
 
 from kiro_crew import member_memory_backup as member_backup
 from kiro_crew import memory_backup, memory_stores, platform_compat, platform_owner_compat
@@ -364,7 +365,7 @@ def test_a_too_deeply_nested_snapshot_manifest_is_refused(env, cyclic_gc_quiesce
     bad = backup.parent / "nested-manifest.zip"
 
     def mutate(content):
-        content[member_backup.MANIFEST] = b"[" * 15000
+        content[member_backup.MANIFEST] = too_deep_to_decode().encode()
 
     rewrite_bundle(backup, bad, mutate)
     with pytest.raises(ValueError, match="Snapshot manifest is invalid"):
@@ -717,7 +718,7 @@ def test_a_too_deeply_nested_pending_journal_reads_as_invalid(env, cyclic_gc_qui
     member_backup.stage_restore(backup, path)
     env.tiers["alice"].close()
     before = path.read_bytes()
-    (backup.parent / member_backup.PENDING).write_bytes(b"[" * 15000)
+    (backup.parent / member_backup.PENDING).write_bytes(too_deep_to_decode().encode())
     status = member_backup.pending_restore_status(path)
     assert status["pending"] and status["restore_error"]
     with pytest.raises(ValueError, match="Invalid member snapshot metadata"):

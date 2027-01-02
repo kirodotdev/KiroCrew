@@ -30,6 +30,7 @@ from kiro_crew.hooks import safe_read_file_bytes_nolink, validate_file_path
 from kiro_crew.member_essential_context import _MAX_DOCUMENTS, _MAX_SOURCE_BYTES
 from kiro_crew.memory import WORKSPACE_DIR_NAME
 from kiro_crew.memory_stores import MEMORY_STORES_DIR_NAME
+from kiro_crew.messaging.split import cut_head_fence_safe
 
 logger = logging.getLogger(__name__)
 
@@ -1056,8 +1057,8 @@ def _render_bounded(documents: list[tuple[str, str]], notices: list[str], max_ch
             _assemble_section([*kept, head + _cut_marker(len(stripped)), *notices, notice])
         )
         if room > 0:
-            keep = stripped[:room]
-            block = head + keep + _cut_marker(len(stripped) - len(keep))
+            keep, carried = cut_head_fence_safe(stripped, room)
+            block = head + keep + _cut_marker(len(stripped) - carried)
             return _assemble_section([*kept, block, *notices, notice])
         # Not even a useful head fits: drop the straddler whole and say so.
         section = _assemble_section([*kept, *notices, _budget_notice(remaining, 0, max_chars)])

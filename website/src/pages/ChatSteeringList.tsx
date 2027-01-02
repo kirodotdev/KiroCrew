@@ -138,7 +138,7 @@ export function ChatSteeringList({ slot, revision }: { slot: string; revision?: 
   const saving = useRef(false)
   const { data, error } = useQuery<ChatSteering>({
     queryKey,
-    queryFn: () => api.chatSlotSteering(slot),
+    queryFn: ({ signal }) => api.chatSlotSteering(slot, signal),
     enabled: !!slot && typeof api.chatSlotSteering === 'function',
     // Steering files change on disk, not by a pushed frame: read on every mount.
     refetchOnMount: 'always',

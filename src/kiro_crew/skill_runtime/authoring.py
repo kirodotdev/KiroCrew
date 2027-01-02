@@ -66,9 +66,7 @@ def create_skill(loader: SkillsLoader, name: str, content: str) -> bool:
     # the create and the rollback pointing at different directories.
     try:
         parent_fd = sk.pinned_fs.open_dir_pinned(skill_dir.parent, what="skill directory")
-    except sk.pinned_fs.PinnedPathRefusal:
-        return False
-    except OSError:
+    except (sk.pinned_fs.PinnedPathRefusal, OSError):
         return False
     try:
         return loader._create_skill_pinned(name, content, skill_dir, parent_fd)
@@ -92,6 +90,9 @@ def _write_new_skill_md(skill_dir: Path, content: str) -> None:
             info = os.fstat(f.fileno())
             ident = (info.st_dev, info.st_ino)
             f.write(content)
+            if not sk.on_event_loop():
+                f.flush()
+                os.fsync(f.fileno())
     except BaseException:
         # After the with: Windows refuses to unlink an open file.
         if ident is not None:
@@ -182,8 +183,14 @@ def _create_skill_pinned(
         # changes no default. This is the mode prompts_authoring.py's own pinned O_EXCL
         # create of user content passes, for the same reason. A tighter default
         # for user-authored skill bodies is a policy change that has to cover
-        # both branches and both platforms, so it does not ride a migration.
-        sk.pinned_fs.write_new_file_pinned(dir_fd, "SKILL.md", content.encode("utf-8"), mode=0o666)
+        # both branches and both platforms.
+        sk.pinned_fs.write_new_file_pinned(
+            dir_fd,
+            "SKILL.md",
+            content.encode("utf-8"),
+            mode=0o666,
+            fsync=not sk.on_event_loop(),
+        )
     except BaseException:
         # Roll the directory back through its descriptor. Caught broadly rather
         # than on OSError: a KeyboardInterrupt or a MemoryError building the buffer
@@ -193,10 +200,9 @@ def _create_skill_pinned(
         # remove_dir_verified renames the directory aside under the pinned
         # parent, re-checks (st_dev, st_ino), and only then rmdirs -- a directory
         # swapped in at the name is reported rather than removed. A bare rmdir by
-        # name would delete whatever answers to the name, which is the step this
-        # whole migration exists to remove.
+        # name would delete whatever answers to the name.
         outcome = sk.pinned_fs.remove_dir_verified(
-            parent_fd, skill_dir.name, expect=(created.st_dev, created.st_ino)
+            parent_fd, skill_dir.name, expect=(created.st_dev, created.st_ino), held_fd=dir_fd
         )
         if not outcome.removed:
             # Reported, not raised over: the original failure is the one the caller
@@ -240,7 +246,7 @@ def update_skill(loader: SkillsLoader, name: str, content: str) -> bool:
     # Pin the skill directory so the atomic replace stages and renames
     # through the walked descriptor rather than by name.
     #
-    # open_dir_pinned, not pin_parent: ``self._dir / name`` is a lexical join
+    # open_dir_pinned, not pin_parent: ``loader._dir / name`` is a lexical join
     # that nothing canonicalized, so this realpath is the FIRST resolution of
     # the chain rather than a second one, and there is no earlier canonical form
     # for pin_parent to walk. pin_parent here would instead refuse the ordinary
@@ -248,9 +254,7 @@ def update_skill(loader: SkillsLoader, name: str, content: str) -> bool:
     # is the common one -- and break every update on such a host.
     try:
         dir_fd = sk.pinned_fs.open_dir_pinned(skill_dir, what="skill directory")
-    except sk.pinned_fs.PinnedPathRefusal:
-        return False
-    except OSError:
+    except (sk.pinned_fs.PinnedPathRefusal, OSError):
         return False
     try:
         if not loader._write_skill_md(skill_file, content, dir_fd=dir_fd):
@@ -308,13 +312,12 @@ def _write_skill_md(skill_file: Path, content: str, *, dir_fd: int | None) -> bo
             preserve_access_control_from=src_fd,
             parent_dir_fd=dir_fd,
             preserve_windows_dacl=True,
+            fsync=not sk.on_event_loop(),
         )
     finally:
         if src_fd is not None:
-            try:
+            with suppress(OSError):
                 os.close(src_fd)
-            except OSError:
-                pass
     return True
 
 
@@ -405,7 +408,7 @@ def set_pinned(loader: SkillsLoader, name: str, pinned: bool) -> bool:
     # Atomic write (temp + rename): a partial write must never truncate the
     # live SKILL.md and lose the skill's content on a full-disk failure.
     # newline="" writes the text as built, with no line-ending translation.
-    sk.atomic_write(skill_file, new_content, newline="")
+    sk.atomic_write(skill_file, new_content, newline="", fsync=not sk.on_event_loop())
     loader._invalidate_iter_cache()
     logger.info("%s auto skill: %s", "Pinned" if pinned else "Unpinned", name)
     return True

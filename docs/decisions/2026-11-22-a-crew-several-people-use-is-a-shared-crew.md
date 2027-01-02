@@ -1,5 +1,6 @@
 # A Crew several people use is a Shared Crew, never a Team Crew
 
+Summary: Everywhere a person reads it, a Crew several people use is a Shared Crew, never a Team Crew; a sentence pointing at the Crew switcher's relay group or its Notifications channel names that group's heading, Remote Crews; identifiers keep their spelling.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-22
 

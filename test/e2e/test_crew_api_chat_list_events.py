@@ -3,7 +3,7 @@
 One gateway (``e2e.test_gateway_boot_matrix._booted``, the packaged fake ACP backend as
 its engine, bound to loopback) runs one scripted chat: it opens, takes one turn, regenerates its reply, is
 renamed and closes, beside an incognito chat that takes a turn too. The owner's
-WebSocket records every ``slots`` frame and ``chat.turn.completed`` frame; the owner and
+WebSocket records every ``slots``, ``chat.turn.completed`` and ``chat_done`` frame; the owner and
 an app holding ``chats:list`` read the instance stream of ``GET /v1/crew/events``.
 
 What it checks: the events and the frames report the same open, the same close, the
@@ -168,7 +168,7 @@ async def _record_frames(gateway: Gateway, frames: list[dict[str, Any]], ready: 
             async for message in ws:
                 if message.type == aiohttp.WSMsgType.TEXT:
                     frame = json.loads(message.data)
-                    if frame.get("type") in ("slots", "chat.turn.completed"):
+                    if frame.get("type") in ("slots", "chat.turn.completed", "chat_done"):
                         frames.append(frame)
 
 
@@ -261,6 +261,12 @@ async def test_the_events_and_the_frames_tell_one_chats_story_in_one_order(
             )
 
         await asyncio.to_thread(_read_until, gateway, owner, owner_start, turned)
+        # The turn still holds the chat then, and a regenerate is refused with 409:
+        # chat_done says that the chat is free.
+        deadline = time.monotonic() + FALLBACK_TIMEOUT_SECS
+        while not any(f["type"] == "chat_done" and f["data"].get("slot") == key for f in frames):
+            assert time.monotonic() < deadline, "the chat_done frame never came"
+            await asyncio.sleep(0.05)  # flake-ok: polls a frame list another task fills
         # Regenerate the reply: the turn runs again under the same turn number.
         await asyncio.to_thread(_dash, gateway, "POST", f"/api/chat/slots/{key}/regenerate", {})
 

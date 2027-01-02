@@ -144,7 +144,9 @@ class TestKeylessBuildOnASession:
         )
         assert BODY_SENTINEL in again
 
-    def test_naming_the_session_changes_nothing_else_in_the_prompt(self, tmp_path: Path) -> None:
+    def test_naming_the_session_changes_nothing_else_in_the_prompt(
+        self, tmp_path: Path, frozen_prompt_clock
+    ) -> None:
         skills = tmp_path / "skills"
         _write_skill(skills, "foundation")
         loader = _loader(skills)

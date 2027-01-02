@@ -1,5 +1,6 @@
 ---
 title: ErrorNotice looks as serious as the failure is, through an impact level and a nested form
+summary: "Accepted 2026-11-14 when the document merged as [#37124](https://github.com/kirodotdev/KiroCrew/pull/37124); implementation tracked in [#37262](https://github.com/kirodotdev/KiroCrew/issues/37262). Phase 1a is on main from [#37263](https://github.com/kirodotdev/KiroCrew/pull/37263): `ErrorNotice` takes `impact` and `nested`, with the tokens and six example call sites; Phase 1b, the other call sites, is not done (re-audited 2026-11-20 at `cdb601611f`). The baseline, verified at `8a1b4d3855`: `ErrorNotice` has no `impact` or `nested` prop, its block variant paints `bg-danger/10` with `text-danger-text` on the whole body (its root `className`) and sets `role=\"alert\"` at every call site, and `errors-use-error-notice` (`website/AUTOSDE.yaml`) bans a warn- or muted-toned failure."
 status: partial
 author: kirocrew agent session, directed by buluoray
 created: 2026-11-14

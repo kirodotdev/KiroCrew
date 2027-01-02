@@ -4,13 +4,14 @@
 import { useMemo, useRef } from 'react'
 import type { QueryClient } from '@tanstack/react-query'
 import { store, type AppDispatch } from '../../store'
-import { sseSlots, sseSlotsPartial, sseSlotListHolds, sseYolo, setChannelTrusted, sseSlotPatch, fetchSlots, readUnlistedMembers, omitsUnlistedMember, type SlotPatchFrame } from '../../store/dashboardSlice'
+import { sseSlots, sseSlotsPartial, sseSlotsRestoring, sseSlotListHolds, sseYolo, setChannelTrusted, sseSlotPatch, fetchSlots, readUnlistedMembers, omitsUnlistedMember, type SlotPatchFrame } from '../../store/dashboardSlice'
 import { reconcileSubagentQueuedFromSlots, refreshSlot, warmSlotCache, wireTurnIdentity } from '../../store/chatSlice'
+import { slotRowByKey } from '../../store/slotIndex'
 import type { ChatSlot, ChatFolder } from '../../types'
 import type { FrameData } from './frames'
 import type { StreamBuffers } from './streamBuffers'
-import { clearIdleRowRefreshes, recordIdleRowRefresh, settleIdleRowRefresh, type WireIdentity } from './idleRowRefresh'
-import { clearBehindReads, reReadPanesBehindServer, settleStatusOfIdleRows } from './paneResync'
+import { clearIdleRowRefreshes, idleRowReadTaken, recordIdleRowRefresh, settleIdleRowRefresh, type WireIdentity } from './idleRowRefresh'
+import { clearBehindReads, relayLandedRead, reReadPanesBehindServer, settleStatusOfIdleRows } from './paneResync'
 import { CHAT_FOLDERS_WRITE_KEY } from '../../api/chatFoldersWrite'
 import { observedPaneSlots } from '../../api/slotMessagesQuery'
 import { autoBatched } from '../../lib/streamBatch'
@@ -19,6 +20,11 @@ import { createSlotStorageSweep } from '../../utils/slotStorageSweep'
 import { applyServerReads } from './serverReads'
 import { resendKeptReads } from '../../lib/readOutbox'
 import { resendSlotRead } from '../../lib/slotReadRelay'
+import { awaitsShortList } from '../../store/dashboard/shortList'
+import { badgeShortListWith, boundHeldList } from '../../store/shortList'
+
+// A short list is badged as the socket's own lists are.
+badgeShortListWith(applyServerReads)
 
 export interface SlotListSync {
   /** A new connection: forget the last-seen generations and raw frame. */
@@ -45,6 +51,10 @@ export interface SlotsDiffFrame {
   rows?: SlotsDiffRow[]
   removed?: string[]
   envelope?: Record<string, unknown>
+  /** Rows the list gained at its end, in order (`slot_diff.2`). */
+  added?: SlotsDiffRow[]
+  /** Envelope fields that went away (`slot_diff.2`). */
+  envelopeGone?: string[]
 }
 
 /** The last slot list the gateway sent this tab, as sent, and its sequence. */
@@ -67,12 +77,25 @@ export function applySlotsDiff(held: ServerSlotList, frame: SlotsDiffFrame): Cha
     rows.push(next ?? row)
   }
   // A delta for a row the held list does not have means the two disagree.
-  return changed.size ? null : rows
+  if (changed.size) return null
+  if (!frame.added?.length) return rows
+  // So does one that adds a row the list holds.
+  const here = new Set(rows.map(row => row.key))
+  if (frame.added.some(row => here.has(row.key))) return null
+  return [...rows, ...frame.added.map(row => row.row)]
 }
 
 /** What a row says about its transcript: the row count and the last line. */
 function rowActivity(row: ChatSlot): string {
   return [row.messages ?? '', row.last_message ?? ''].join('\u0000')
+}
+
+/** The `[done, total]` a restoring gateway puts on its list (total 0: no count), or
+ *  null when the list names no restore. */
+export function restoringCount(raw: unknown): [number, number] | null {
+  if (!Array.isArray(raw)) return null
+  const [done, total] = raw as unknown[]
+  return typeof done === 'number' && typeof total === 'number' && done >= 0 && total >= 0 ? [done, total] : null
 }
 
 /** Tell AppHost apps (`useAppEvents('slots')`) the session list changed.
@@ -116,11 +139,15 @@ export function useSlotListSync(
     // The same rule for the active slot's completion refresh: a failed read
     // drops the record, so a `_done` that follows refreshes as before, and a
     // `_done` that already skipped its refresh for this read gets one again.
+    // A read that lands with no `_done` taken for its turn relays the read
+    // that `_done` would have relayed.
     const refreshActiveForIdleRow = (slot: string, identity: WireIdentity | null): void => {
       void dispatch(refreshSlot(slot)).then((result) => {
         const failed = refreshSlot.rejected.match(result)
         if (!identity) { if (failed) recordIdleRowRefresh(slot, null); return }
+        const doneRelayed = idleRowReadTaken(slot, identity)
         if (settleIdleRowRefresh(slot, identity, failed)) void dispatch(refreshSlot(slot))
+        else if (!doneRelayed && refreshSlot.fulfilled.match(result) && result.payload !== null) relayLandedRead(slot)
       })
     }
     let stopConfigWait = (): void => {}
@@ -191,6 +218,7 @@ export function useSlotListSync(
         holdChannels: msg.slotsHoldChannels === true,
       })))
       dispatch(autoBatched(sseSlotsPartial(msg.slotsPartial === true)))
+      dispatch(autoBatched(sseSlotsRestoring(restoringCount(msg.slotsRestoring))))
       // An identical repeat carries identical values for every arm below, but
       // only while no other writer (fetchSlots) has since replaced the list.
       // Current history replies carry turn identity and cannot restore busy
@@ -257,6 +285,7 @@ export function useSlotListSync(
       const prevHeldDepth = new Map(openPanes.map(slot =>
         [slot, store.getState().dashboard.slots.find(s => s.key === slot)?.queue_held_depth ?? 0] as const))
       dispatch(sseSlots(data))
+      boundHeldList(dispatch)
       lastSlotsArrayRef.current = store.getState().dashboard.slots
       runServerReads(lastSlotsArrayRef.current)
       // localStorage is a side effect, so the orphan sweep runs here, after the
@@ -319,7 +348,9 @@ export function useSlotListSync(
       // panes are warmed by the turn-end loop below, once per frame.
       const activeRow = Array.isArray(data) && activeKey ? data.find(s => s.key === activeKey) : undefined
       if (activeRow && !refreshedActive && (activeRow.queue_held_depth ?? 0) !== prevHeldDepth.get(activeKey!)) {
-        dispatch(refreshSlot(activeKey!))
+        void dispatch(refreshSlot(activeKey!)).then((result) => {
+          if (refreshSlot.fulfilled.match(result) && result.payload !== null) relayLandedRead(activeKey!)
+        })
       }
       // Seed the ['chat-folders'] query cache from the folder tree carried
       // on this frame so the sidebar groups sessions correctly on the FIRST
@@ -511,10 +542,13 @@ export function useSlotListSync(
       }
       const envelope = frame.envelope ?? {}
       const unchanged = !frame.rows?.length && !frame.removed?.length && !Object.keys(envelope).length
+        && !frame.added?.length && !frame.envelopeGone?.length
+      const kept = { ...held.envelope }
+      for (const field of frame.envelopeGone ?? []) delete kept[field]
       // The list goes through the full-frame handler, as the full frame would.
       // An empty delta is that frame's repeat, so it carries the repeat's raw text.
       onSlots(
-        { ...held.envelope, ...envelope, data: rows, slotsSeq: frame.seq },
+        { ...kept, ...envelope, data: rows, slotsSeq: frame.seq },
         rows,
         unchanged ? (lastSlotsRawRef.current ?? raw) : raw,
       )
@@ -527,10 +561,11 @@ export function useSlotListSync(
         typeof row?.key === 'string'
         && !removed.has(row.key)
         && !Object.prototype.hasOwnProperty.call(dashboard.closingSlots ?? {}, row.key)
-        && !dashboard.slots.some(slot => slot.key === row.key))
+        && !slotRowByKey(dashboard.slots, row.key))
       // A stale list can remove a newly created row; its later patch cannot
-      // restore that row, so the authoritative list repairs the omission.
-      if (hasUnknownRow) dispatch(fetchSlots())
+      // restore that row, so the authoritative list repairs the omission. Not while the
+      // list is still kept back for the short one, which has the row.
+      if (hasUnknownRow && !awaitsShortList(dashboard)) dispatch(fetchSlots())
       // A sub-agent patch row carries `subagents_queued` and is ordered with the
       // `subagent_queued` frames on this socket, so it heals a missed depth frame
       // exactly as a full `slots` push does (see onSlots). A metadata patch (pin,

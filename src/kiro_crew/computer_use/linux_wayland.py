@@ -83,8 +83,9 @@ MAX_FRAMES_PER_APP = 32
 #: Past it the application is counted as cut, so one that answers every call, only
 #: slowly, leaves the listing's time to the applications after it.
 APP_LIST_SECS = 2 * CALL_TIMEOUT_SECS
-#: Characters of a frame's name kept as its window title, as an X window title keeps.
-MAX_TITLE_CHARS = 512
+#: Characters of a frame's name kept as its window title, as an X window title keeps:
+#: more than any ``text_limit`` shows, so a title is not cut through a credential.
+MAX_TITLE_CHARS = 25_000
 #: Program files of the desktop shells whose own surfaces are top-level children on
 #: the registry: GNOME Shell's stage (a showing ``ROLE_WINDOW``, which holds the top
 #: bar, the overview and the shell's own dialogs), the title bars Mutter draws round

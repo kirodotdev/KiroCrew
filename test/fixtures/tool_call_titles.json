@@ -4995,6 +4995,49 @@
       }
     },
     {
+      "name": "MCP server: a minted session key target names no argument",
+      "input": {
+        "kind": "other",
+        "title": "kirocrew-dashboard: session_send",
+        "rawInput": {
+          "target": "chat-4-1796516625",
+          "message": "Check in on the downloads folder"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "mcp",
+          "tool": "session_send",
+          "title": "Send to session"
+        },
+        "more": 0,
+        "title": "Send to session",
+        "kind": "other",
+        "derived": true
+      }
+    },
+    {
+      "name": "MCP server: a prefixed minted session key target names no argument",
+      "input": {
+        "kind": "other",
+        "title": "@kirocrew-core/session_send",
+        "rawInput": {
+          "target": "dashboard:chat-4-1796516625",
+          "message": "Check in"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "mcp",
+          "tool": "session_send"
+        },
+        "more": 0,
+        "title": "Session send",
+        "kind": "other",
+        "derived": true
+      }
+    },
+    {
       "name": "MCP server: tool title of another server's tool is unchanged",
       "input": {
         "kind": "other",

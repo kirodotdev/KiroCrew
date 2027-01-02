@@ -417,7 +417,7 @@ class TestExtremeTimestamps:
         assert usage_mod._parse_row_ts("0001-01-01T00:00:00") is None
 
     def test_parse_row_day_answers_none_for_a_year_one_stamp(self):
-        assert usage_mod._parse_row_day("0001-01-01T00:00:00") is None
+        assert usage_mod._parse_row_day("0001-01-01T00:00:00", None) is None
 
     def test_reader_skips_an_extreme_row_instead_of_raising(self, _isolated_shards):
         _write(

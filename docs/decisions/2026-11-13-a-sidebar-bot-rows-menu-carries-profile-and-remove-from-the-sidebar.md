@@ -1,5 +1,6 @@
 # A sidebar bot row's "..." menu carries Profile and Remove from the sidebar, on the expanded desktop rail only
 
+Summary: A sidebar Bot row's "..." menu carries Profile and Remove from the sidebar, on the expanded desktop rail only; Rename and Copy are separate requests.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-13
 

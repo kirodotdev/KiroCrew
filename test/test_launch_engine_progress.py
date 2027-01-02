@@ -16,6 +16,7 @@ import pytest
 
 from kiro_crew import platform_compat
 from kiro_crew.cloud import launch_engine as le
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import wait_until
 
 CREATING = [{"resource": "Instance", "status": "CREATE_IN_PROGRESS"}]
@@ -244,3 +245,39 @@ def test_a_cancel_ends_the_blocked_deploy_and_the_cli_under_it(engine, tag, monk
     # The CLI the sandbox launcher forked holds the deploy's pipes: it is listed while
     # the launcher lives, ended by its start identity, and then the launcher is killed.
     assert events == ["list the tree", ("end", [(cli, f"start-{cli}")]), "kill the deploy"]
+
+
+def test_a_cancel_also_ends_a_deploy_started_after_it_ended_one(engine, tag, monkeypatch):
+    """``run_aws`` starts a launch a config save refused once more, on the same sink."""
+    monkeypatch.setattr(le, "_CANCEL_POLL_S", 0.001)  # flake-ok: poll interval
+    events: list = []
+    first, again, cancel = _DeployProc(events), _DeployProc(events), threading.Event()
+    again.pid = UNALLOCATABLE_PID
+
+    def descendants(pid: int) -> list:
+        events.append(("list the tree", pid))
+        return []
+
+    monkeypatch.setattr(platform_compat, "process_descendants", descendants)
+    monkeypatch.setattr(platform_compat, "get_process_start_id", lambda pid: f"start-{pid}")
+    monkeypatch.setattr(platform_compat, "terminate_pids_pinned", lambda targets, **_kw: 0)
+
+    def deploy(*, proc_sink: Any = None, **_kw: Any) -> SimpleNamespace:
+        proc_sink(first)
+        cancel.set()
+        wait_until(first.killed.is_set, describe=lambda: events)
+        proc_sink(again)
+        wait_until(again.killed.is_set, describe=lambda: events)
+        raise RuntimeError("aws cloudformation deploy was killed")
+
+    monkeypatch.setattr(le.ec2, "deploy", deploy)
+    with pytest.raises(RuntimeError, match="was killed"):
+        engine.provision(
+            tag=tag, size_key="balanced", profile="", region="us-east-1", cancelled=cancel.is_set
+        )
+    assert events == [
+        ("list the tree", first.pid),
+        "kill the deploy",
+        ("list the tree", again.pid),
+        "kill the deploy",
+    ]

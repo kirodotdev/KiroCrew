@@ -989,6 +989,26 @@ def _refuse(
     return REFUSED
 
 
+def _floor_refusal_remedy(spec: str, target_py: Path, repo: Path) -> str:
+    """The remedy for a venv whose interpreter is below *spec*: a new venv, then the reinstall.
+
+    A reinstall into the same venv is no remedy, since pip refuses it with
+    ``Requires-Python`` for the reason the refusal names. uv is handed the
+    declared spec itself, so a patch-level, exact or exclusive floor picks an
+    interpreter pip then accepts. The gateway is stopped first: it may run from
+    that venv, and on Windows a running one holds the console script. Each
+    argument is quoted for the shell the person pastes into: POSIX quoting off
+    Windows, and cmd's double quotes on it, which ``_refuse`` also uses.
+    """
+    interpreter = Path(os.path.abspath(target_py))
+    quote = (lambda s: f'"{s}"') if sys.platform == "win32" else shlex.quote
+    return (
+        "Stop the gateway and rebuild that venv on a supported interpreter "
+        f"(e.g. `uv venv --python {quote(spec)} --seed {quote(str(interpreter.parent.parent))}` "
+        f"then `{quote(str(interpreter))} -m pip install -e {quote(str(repo))}`)."
+    )
+
+
 def sync(
     repo: Path, target_py: Path, emit: Emit = _print_emit, timeout: float | None = None
 ) -> int:
@@ -1051,6 +1071,7 @@ def sync(
                 "cannot be imported.",
                 target_py,
                 repo,
+                remedy=_floor_refusal_remedy(floor_spec, target_py, repo),
             )
 
     if not specs:
@@ -1098,10 +1119,14 @@ def sync(
             # killed mid-install may well have installed some of the set. A killed
             # install is rerunnable and a partial set is this module's already
             # accepted exposure; an unbounded one hangs the caller instead.
+            # The remedy is the reinstall, so it says to stop the gateway first, as
+            # `_refuse` does: `sync_or_reinstall` runs this branch while a process
+            # holds the console script, and a reinstall run then deletes the
+            # editable .pth before it fails on that script.
             emit(
                 f"dep-sync: installing the declared requirements exceeded "
                 f"{timeout}s and was stopped, so the set may be partially "
-                f"installed. Finish the sync from a terminal: "
+                f"installed. Stop the gateway and finish the sync from a terminal: "
                 f'"{target_py}" -m pip install -e "{repo}"',
                 True,
             )
@@ -1266,6 +1291,7 @@ def sync_or_reinstall(
                 "so pip will refuse to install it.",
                 target_py,
                 repo,
+                remedy=_floor_refusal_remedy(floor_spec, target_py, repo),
             )
 
     # `-e <repo>` rather than `-e .` with a cwd: the target is explicit in the argv

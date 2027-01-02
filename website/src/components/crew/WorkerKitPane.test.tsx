@@ -67,6 +67,25 @@ beforeEach(() => {
 })
 
 describe('WorkerKitPane', () => {
+  it('says before Add when the add restarts the shared MCP servers for every chat, and says nothing when it does not', async () => {
+    renderPane()
+    await previewAdd()
+    expect(screen.queryByTestId('worker-kit-restart')).toBeNull()
+    fireEvent.click(screen.getByTestId('worker-kit-cancel'))
+    mockKit.preview.mockResolvedValue({
+      ...PREVIEW,
+      restarts: [
+        { field: 'restarts_part', part: 'mcp_broker', label: 'Restarts', after: 'the shared MCP servers' },
+        { field: 'restart_interrupts', part: 'mcp_broker', label: 'Interrupts', after: '...' },
+        { field: 'restart_scope', part: 'mcp_broker', label: 'Affects', after: 'Every chat on this gateway, not only this Bot' },
+      ],
+    })
+    await previewAdd('kirocrew')
+    const note = screen.getByTestId('worker-kit-restart')
+    expect(note.textContent).toContain('Changing this restarts the shared MCP servers')
+    expect(screen.getByTestId('worker-kit-restart-scope').textContent).toBe('This reaches every chat on this gateway, not only this Bot.')
+  })
+
   it('previews an agent the door already picked, and still writes only on Add', async () => {
     const onApplied = vi.fn()
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })

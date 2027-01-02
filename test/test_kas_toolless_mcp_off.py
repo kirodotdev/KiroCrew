@@ -9,6 +9,7 @@ before any session exists, and only for a spec that mounts nothing.
 from __future__ import annotations
 
 import asyncio
+import logging
 from types import SimpleNamespace
 from typing import Any
 
@@ -86,6 +87,50 @@ def test_a_handshake_that_read_no_spec_leaves_the_read_here() -> None:
     rt._spawn_spec = None
     asyncio.run(launch._switch_off_mcp_for_toolless_spawn(rt))
     assert sent == [("_kiro/mcp/toggle", {"enabled": False})]
+
+
+#: Agent names no other test starts, so a runtime another test left running cannot add a record.
+_LOG_AGENTS = ("b122-lite", "b122-helper")
+
+
+def _start_as(agent: str, spec: Any = None) -> None:
+    rt, _ = _runtime(dict(LITE) if spec is None else spec)
+    rt._agent = agent
+    asyncio.run(launch._switch_off_mcp_for_toolless_spawn(rt))
+
+
+def _off_levels(caplog) -> list[tuple[str, str]]:
+    return [
+        (r.levelname, agent)
+        for r in caplog.records
+        for agent in _LOG_AGENTS
+        if r.name == launch.logger.name
+        and r.getMessage().startswith(f"AcpRuntime: agent={agent} mounts no tool")
+    ]
+
+
+def test_a_repeated_start_says_mcp_off_at_info_once(caplog) -> None:
+    """Each ``kirocrew-lite`` start said it at INFO: 96 lines in 8 hours on one install."""
+    caplog.set_level(logging.DEBUG, logger=launch.logger.name)
+    _start_as("b122-lite")
+    _start_as("b122-lite")
+    assert _off_levels(caplog) == [("INFO", "b122-lite"), ("DEBUG", "b122-lite")]
+
+
+def test_another_agent_or_a_start_that_leaves_mcp_on_says_it_again(caplog) -> None:
+    caplog.set_level(logging.DEBUG, logger=launch.logger.name)
+    _start_as("b122-lite")
+    _start_as("b122-helper")
+    _start_as("b122-lite", {**LITE, "tools": ["read"]})
+    _start_as("b122-lite")
+    _start_as("b122-lite", OSError("unreadable"))
+    _start_as("b122-lite")
+    assert _off_levels(caplog) == [
+        ("INFO", "b122-lite"),
+        ("INFO", "b122-helper"),
+        ("INFO", "b122-lite"),
+        ("INFO", "b122-lite"),
+    ]
 
 
 def test_unreadable_spec_or_failed_send_does_not_raise() -> None:

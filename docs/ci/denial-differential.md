@@ -128,7 +128,8 @@ not the hooks gate's own composition of them. That composition lives in
 `hooks.py` and `src/kiro_crew/hook_runtime/`: how the targets are built
 (`hook_runtime/search_targets.py` builds the search target), the effective
 denied set (`hook_runtime/denied_commands.py`), the context-derived enabled set, and
-the tier bodies themselves (`hook_runtime/gate_tiers.py`).
+the tier bodies themselves (`hook_runtime/gate_tiers.py`, and
+`hook_runtime/gate_spec_tiers.py` for the rows that read the agent spec).
 A tightening implemented in `hooks.py` or `hook_runtime/` runs this gate — both
 are in its trigger paths — and comes back empty, because none of the three
 functions changed.

@@ -69,6 +69,9 @@ class SlotPass(NamedTuple):
     #: ``slot_list_hold_channels() is True`` when the rows were taken; False for any
     #: audience but the dashboard's.
     hold_channels: bool
+    #: ``restore_progress`` when the rows were taken; None for any audience but the
+    #: dashboard's.
+    restoring: tuple[int, int] | None = None
 
 
 #: The loop a pass runs on, ``include_check_status``, ``dashboard_user`` and whether
@@ -191,6 +194,7 @@ def _serialize(state: DashboardState, audience: _Audience) -> SlotPass:
         partial=partial,
         held_keys=tuple(state.slot_list_held_keys()),
         hold_channels=state.slot_list_hold_channels() is True,
+        restoring=getattr(state, "restore_progress", None) if partial else None,
     )
 
 

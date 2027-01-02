@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { Trans } from 'react-i18next'
+import { CheckCircle2 } from 'lucide-react'
 
 import SignInCommands, { KiroCliCheckAgain } from '../../components/KiroCliSignInCommands'
 import { KiroSignInDialog } from '../../components/KiroSignInDialog'
@@ -24,6 +25,9 @@ import { i18nT } from '../../i18n/t'
  * dialog, and keeps that button alone once kiro-cli reads signed in. A Shared
  * Crew teammate reads the Crew's-owner notice in that button's place, under
  * "This Crew isn't signed in to Kiro" in place of the row's text and the commands.
+ *
+ * A Check sign-in again that finds kiro-cli signed in leaves one line in the row's
+ * place: signed in, send the message again.
  */
 export default function KiroCliSignInRow({
   fallback,
@@ -34,28 +38,39 @@ export default function KiroCliSignInRow({
 }) {
   const { statusQuery, checkAgain, checking } = useKiroPrerequisite({ poll: false })
   const [open, setOpen] = useState(false)
+  // Set when this row's own Check sign-in again answered signed in: only that
+  // probe of the host, never the boot-time latch, may say the sign-in works again.
+  const [checked, setChecked] = useState(false)
   // Kiro Crew's own sign-in is the Crew's owner's: a teammate is not offered it.
   const { notOwner } = useViewerIsNotOwner()
   const status = statusQuery.data
   // The row's way out. Check sign-in again (the welcome screen's primary) stays the
   // one primary; on the relay Kiro Crew's own sign-in follows it as the outlined
   // fallback after "or". On a phone the two stack, so neither label wraps.
-  const actions = (checkable: boolean) => {
+  // Under the signed-in line it stays that named fallback: a primary "Sign in" there
+  // would contradict the line.
+  const actions = (checkable: boolean, crewIsFallback = checkable) => {
     const crew = crewSignIn && !notOwner ? (
       <>
         <Btn
-          primary={!checkable}
-          className={checkable ? 'rounded-lg px-4 min-h-9 text-sm font-semibold whitespace-nowrap' : undefined}
+          primary={!crewIsFallback}
+          className={crewIsFallback ? 'rounded-lg px-4 min-h-9 text-sm font-semibold whitespace-nowrap' : undefined}
           onClick={() => setOpen(true)}
           data-testid="kiro-sign-in-open"
         >
-          {i18nT(checkable ? 'components.kiroSignInPrompt.use_crew_sign_in' : 'components.kiroSignInPrompt.sign_in')}
+          {i18nT(crewIsFallback ? 'components.kiroSignInPrompt.use_crew_sign_in' : 'components.kiroSignInPrompt.sign_in')}
         </Btn>
         <KiroSignInDialog open={open} onOpenChange={setOpen} reauth />
       </>
     ) : null
     if (!checkable && !crew) return null
-    const check = <KiroCliCheckAgain installed busy={checking} onClick={() => void checkAgain()} />
+    const check = (
+      <KiroCliCheckAgain
+        installed
+        busy={checking}
+        onClick={() => void checkAgain().then(s => setChecked(!!s?.installed && !!s.authenticated))}
+      />
+    )
     return (
       <div className="mt-3 flex flex-col items-start gap-2 sm:flex-row sm:items-center sm:gap-3">
         {checkable && crew ? (
@@ -94,10 +109,37 @@ export default function KiroCliSignInRow({
   // can leave it stale), it keeps the row's own text, which names the same
   // commands, with Check sign-in again where kiro-cli is installed and, on a relay
   // Kiro Crew's sign-in starts, the Sign in fallback.
+  // A Check sign-in again that found kiro-cli signed in: the row says so and that
+  // the turn is sent again by hand, in place of the failed turn's text and Check
+  // button. On the relay the failed sign-in may be Kiro Crew's own, so its outlined
+  // fallback button (or a teammate's owner notice) stays under the line.
+  const signedIn = checked && !statusQuery.isError && !!status?.installed && status.authenticated
+  // First child of every card below, so it is already mounted, empty, when the line
+  // arrives: a screen reader announces only a change inside a live region it knows.
+  const signedInLine = (
+    <div aria-live="polite" data-testid="kiro-cli-sign-in-live">
+      {signedIn && (
+        <p className="m-0 text-[13px] leading-5 text-text-strong" data-testid="kiro-cli-sign-in-ok">
+          <CheckCircle2 size={14} className="lucide-inline text-ok mr-1" aria-hidden="true" />
+          {i18nT('pages.chat.errorCard.kiro_cli_signed_in')}
+        </p>
+      )}
+    </div>
+  )
+  if (signedIn) {
+    return (
+      <Card className="mb-0 p-3 self-center w-full max-w-full min-w-0" data-testid="error-card" data-kiro-cli-sign-in="true">
+        {signedInLine}
+        {actions(false, true)}
+        {ownerOnly}
+      </Card>
+    )
+  }
   if (!commandsShow) {
     const checkable = !!status?.installed
     return (
       <Card className="mb-0 p-3 self-center w-full max-w-full min-w-0" data-testid="error-card" data-kiro-cli-sign-in="true">
+        {signedInLine}
         <p className="m-0 text-[13px] leading-5 text-text-strong" style={{ overflowWrap: 'anywhere' }}>{text}</p>
         {actions(checkable)}
         {ownerOnly}
@@ -107,6 +149,7 @@ export default function KiroCliSignInRow({
   }
   return (
     <Card className="mb-0 p-3 self-center w-full max-w-full min-w-0" data-testid="error-card" data-kiro-cli-sign-in="true">
+      {signedInLine}
       <p className="m-0 text-[13px] leading-5 text-text-strong">
         {i18nT('pages.chat.errorCard.kiro_cli_signed_out')}
       </p>

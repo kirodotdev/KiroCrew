@@ -24,10 +24,12 @@ from kiro_crew.messaging.commands import (
     compact_unsupported_reply,
     cron_command_reply,
     format_ttl,
+    keeps_session_on_unhelpful_compaction,
     normalize_task_arg,
     parse_dashboard_ttl,
     run_yolo_command,
     spawn_task_reply,
+    start_compaction,
     task_arg_reply,
 )
 from kiro_crew.messaging.link import (
@@ -172,12 +174,15 @@ async def _handle_yolo(
     deny-by-default before dispatch ever runs, which is why the user id is
     trustworthy as the audited caller; only the owner (``_is_owner``) changes it.
     """
+    from kiro_crew.dashboard.chat_yolo import chat_app_refusal
+
     reply = await run_yolo_command(
         arg,
         source="telegram",
         caller=str(user_id),
         caller_is_owner=self._is_owner(user_id),
         phrasing=YOLO_PHRASING_PLAIN,
+        settings_refusal=chat_app_refusal,
     )
     await self._reply(chat_id, reply, thread=thread)
 
@@ -244,7 +249,11 @@ async def _handle_spawn(
         target=target,
     ):
         return
-    reply = await spawn_task_reply(arg, self.subagent_manager, key)
+    from kiro_crew.messaging import owner_grants
+
+    # A task someone else starts gets none of the owner's grants, as their turn's spawn.
+    with owner_grants.dispatching(user_id is None or not self._is_owner(user_id)):
+        reply = await spawn_task_reply(arg, self.subagent_manager, key)
     if reply is None:
         await self._reply(chat_id, "Usage: /spawn <task>  ·  /spawn list", thread=thread)
         return
@@ -290,7 +299,10 @@ async def _handle_task(
         target=target,
     ):
         return
-    reply = await task_arg_reply(arg, self.task_runner, session_key=key)
+    from kiro_crew.messaging import owner_grants
+
+    with owner_grants.dispatching(user_id is None or not self._is_owner(user_id)):
+        reply = await task_arg_reply(arg, self.task_runner, session_key=key)
     if reply is None:
         await self._reply(
             chat_id,
@@ -803,9 +815,7 @@ async def _handle_compact(
             # nested inside another timeout, or the graceful "timed out"
             # branch is unreachable and a slow-but-healthy session gets
             # destroyed by the outer TimeoutError.
-            await asyncio.wait_for(
-                provider.compact(focus) if focus else provider.compact(), timeout=120
-            )
+            await start_compaction(provider, focus)
             cr = await provider.wait_for_compaction(
                 timeout=self.sessions.compact_wait_budget_secs()
             )
@@ -826,10 +836,13 @@ async def _handle_compact(
             # ``destroy`` would silently unlink a mirrored conversation.
             # Housekeeping never unlinks (see ``SessionMap.prune`` and
             # ``SessionManager._recycle_held``).
-            try:
-                await self.sessions.discard_conversation(target_key)
-            except Exception:
-                logger.debug("Telegram: discard after compact failure failed", exc_info=True)
+            # Not on a backend that keeps its session: ``start_compaction`` ended
+            # the turn, so nothing is wedged and the conversation stays.
+            if not keeps_session_on_unhelpful_compaction(provider):
+                try:
+                    await self.sessions.discard_conversation(target_key)
+                except Exception:
+                    logger.debug("Telegram: discard after compact failure failed", exc_info=True)
 
         final = result_text or "✅ Context compacted."
         # The status line is only a placeholder: when it cannot be edited (deleted

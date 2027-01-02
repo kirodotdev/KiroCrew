@@ -1,5 +1,6 @@
 ---
 title: One exploratory tip beside "Thinking..." while a turn runs, on by default
+summary: "Nothing on main follows it; it changes no code. Verified at `cb3c2f0703`: the chat's \"Thinking...\" row shows only the ghost and the word, and tips reach users through the card above the composer and the Settings list of curated tips, under `dashboard.tips_enabled` (default `True`). Proposes one tip per turn beside \"Thinking...\" from a shipped list of 11, on by default under the same Feature Tips switch, dismissible per tip, counted as `source=exploratory` on `kirocrew.tips.feedback`, with a per-user daily cap as the follow-up if more than 30% of `shown` end in `dismiss` over the first two weeks. Built in [#39769](https://github.com/kirodotdev/KiroCrew/pull/39769); tracking issue [#39753](https://github.com/kirodotdev/KiroCrew/issues/39753); acceptance requested from a maintainer."
 status: draft
 author: chenmingwei23, with a kirocrew agent session
 created: 2026-11-22
@@ -14,7 +15,7 @@ superseded-by: []
 
 # RFC: Exploratory tips beside "Thinking..."
 
-- Status: draft. Its implementation is on main, and main has moved past the Design below: no divider sits before the tip, "Tip:" is in the accent color, keys and commands are keycaps (`<kbd>`), the tip shows only once the turn has run 3 seconds (`TIP_DELAY_MS` in `website/src/pages/chat/ThinkingTip.tsx`), it shows on a phone as well as a desktop, crew worker chats show none (`website/src/pages/chat/page/ChatTranscriptView.tsx`), and the shipped list holds 12 tips: the 11 below plus `e15-stash-draft`, which teaches the prompt stash, Cmd+S or Ctrl+S, and shows only while that chord is drawn (`src/kiro_crew/data/tips_exploratory.json`). The Design below is the design as proposed. It asks a maintainer to accept one change to what the chat shows by default while a turn runs. A maintainer records acceptance on this Status line, in the `status` field and in the index row.
+- Status: draft. Its implementation is on main, and main has moved past the Design below: no divider sits before the tip, "Tip:" is in the accent color, keys and commands are keycaps (`<kbd>`), the tip shows only once the turn has run 3 seconds (`TIP_DELAY_MS` in `website/src/pages/chat/ThinkingTip.tsx`), it shows on a phone as well as a desktop, crew worker chats show none (`website/src/pages/chat/page/ChatTranscriptView.tsx`), an edition pool may ship its own Thinking-row bank (`TipsPool.exploratory` in `src/kiro_crew/tips.py`), served instead of the public list, and the shipped list holds 12 tips: the 11 below plus `e15-stash-draft`, which teaches the prompt stash, Cmd+S or Ctrl+S, and shows only while that chord is drawn (`src/kiro_crew/data/tips_exploratory.json`). The Design below is the design as proposed. It asks a maintainer to accept one change to what the chat shows by default while a turn runs. A maintainer records acceptance on this Status line, in the `status` field and in the index row.
 - Tracking issue: [#39753](https://github.com/kirodotdev/KiroCrew/issues/39753) (its design comment has the same screenshots).
 - Implementation: [#39769](https://github.com/kirodotdev/KiroCrew/pull/39769), merged on 2026-11-25; it was read at head `02e732ded1` while still a draft. Main was read at `cb3c2f0703`.
 - Why this lands first: the First Principles lane blocked #39769 because the tip shows on every desktop turn by default and the only tips RFC on the base, [rfc-tips-kit.md](rfc-tips-kit.md), is `draft`. That lane reads the decision off the base branch, so it needs this document merged with a non-draft status.
@@ -100,7 +101,7 @@ The list is its own file, `src/kiro_crew/data/tips_exploratory.json`, separate f
 - One tip per turn. It is picked at random when the turn starts, never changes mid-turn, and leaves with the "Thinking..." row when the turn ends.
 - Showing it does not start the card's cadence gate, and the card's gate does not hold it back.
 
-The server side is `GET /api/tips/exploratory`, which returns the list minus the tips this user dismissed. It returns an empty list when `dashboard.tips_enabled` is off, the user opted out, the tips state cannot be read, or an edition pool is active. It uses the same dashboard auth as the other `/api/tips/*` routes. The browser checks `requires`, because most of those facts (pointer, microphone, Terminal popped out) exist only there.
+The server side is `GET /api/tips/exploratory`, which returns the list minus the tips this user dismissed. It returns an empty list when `dashboard.tips_enabled` is off, the user opted out, the tips state cannot be read, or an edition pool with no exploratory bank is active. An edition pool with a bank serves that bank, never the public list. It uses the same dashboard auth as the other `/api/tips/*` routes. The browser checks `requires`, because most of those facts (pointer, microphone, Terminal popped out) exist only there.
 
 ### How a user dismisses it or turns it off
 

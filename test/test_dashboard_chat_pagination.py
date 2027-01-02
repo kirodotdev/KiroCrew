@@ -227,10 +227,10 @@ class TestSlotDetailPagination:
             assert body["code"] == "history_corpus_unreadable"
 
     @pytest.mark.asyncio
-    async def test_undecodable_transcript_bytes_fail_closed_on_bounded_page(
+    async def test_undecodable_transcript_bytes_cost_only_their_row_on_bounded_page(
         self, tmp_path, monkeypatch
     ):
-        """Invalid UTF-8 past the first page is a 503, never a shorter transcript."""
+        """Invalid UTF-8 reads as U+FFFD in its row, never a shorter transcript."""
         state = await self._slot_with_history(tmp_path, monkeypatch, "bad-utf8", count=30)
         path = state.conversation_log._path("dashboard:bad-utf8")
         corrupt = path.read_bytes().replace(b'"msg 25"', b'"msg 2\xff"', 1)
@@ -240,9 +240,14 @@ class TestSlotDetailPagination:
 
         async with TestClient(TestServer(_make_app(state))) as client:
             resp = await client.get("/api/chat/slots/bad-utf8?limit=10")
-            assert resp.status == 503, await resp.text()
-            body = await resp.json()
-            assert body["code"] == "history_corpus_unreadable"
+            assert resp.status == 200, await resp.text()
+            data = await resp.json()
+        # Never a shorter transcript. The slot's own window still holds the row
+        # as it was written ("msg 25"), so the disk row with U+FFFD is shown beside it.
+        assert data["total"] >= 30
+        contents = [m["content"] for m in data["messages"]]
+        assert "msg 2\ufffd" in contents
+        assert contents[-1] == "msg 29"
 
     @pytest.mark.asyncio
     async def test_splitlines_boundary_row_uses_full_reader_without_retrying(
@@ -257,13 +262,13 @@ class TestSlotDetailPagination:
             handle.write(b'{"role": "user", "content": "a\xe2\x80\xa8b"}\n')
         state.conversation_log._invalidate_cache("dashboard:u2028-row")
         attempts: list[int] = []
-        original = chat_handlers._bounded_slot_page
+        original = chat_handlers._bounded_page_suffix
 
         def counting(*args, **kwargs):
             attempts.append(1)
             return original(*args, **kwargs)
 
-        monkeypatch.setattr(chat_handlers, "_bounded_slot_page", counting)
+        monkeypatch.setattr(chat_handlers, "_bounded_page_suffix", counting)
         async with TestClient(TestServer(_make_app(state))) as client:
             resp = await client.get("/api/chat/slots/u2028-row?limit=10")
             assert resp.status == 200, await resp.text()
@@ -309,13 +314,13 @@ class TestSlotDetailPagination:
         # Force the two counters apart the way a half-finished flush leaves them.
         slot._disk_older_durable_count = slot._disk_older_count + 1
         attempts: list[int] = []
-        original = chat_handlers._bounded_slot_page
+        original = chat_handlers._bounded_page_suffix
 
         def counting(*args, **kwargs):
             attempts.append(1)
             return original(*args, **kwargs)
 
-        monkeypatch.setattr(chat_handlers, "_bounded_slot_page", counting)
+        monkeypatch.setattr(chat_handlers, "_bounded_page_suffix", counting)
         with caplog.at_level(logging.DEBUG, logger=chat_handlers.logger.name):
             async with TestClient(TestServer(_make_app(state))) as client:
                 resp = await client.get("/api/chat/slots/prefix-skew?limit=10")

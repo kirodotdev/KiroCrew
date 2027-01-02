@@ -107,9 +107,13 @@ def resolve_dm_binding_outcome(slot_key: str) -> dict | DmBindingOutcome:
 def _resolve_canonical_binding(
     slug: str, data: dict, *, require_healthy_config: bool = False
 ) -> dict | DmBindingOutcome:
-    """Share identity checks with the legacy reader without changing its answers."""
-    # And the member must actually BELONG to this slug: a tampered dm.json in
-    # slug A's directory naming crew B (a real, registered crew whose slug
+    """The crewmate check :func:`read_dm_binding` and :func:`resolve_dm_binding_outcome` share.
+
+    The resolved binding, or a :class:`DmBindingOutcome` when it does not resolve to one
+    crewmate.
+    """
+    # And the member must actually BELONG to this slug: a tampered binding file
+    # for slug A naming crew B (a real, registered crew whose slug
     # differs) would otherwise pin A's thread — and A's restored transcript —
     # to B's identity. Colliding names are fine: every name that slugifies to
     # this slug passes; anything else reads as absent.
@@ -193,8 +197,10 @@ def _read_canonical_binding(slug: str) -> dict | None:
         return None
     # A binding is only usable if it names the thread's slot and the exact
     # member it belongs to. Slugification is lossy (two crew names can share
-    # one slug and therefore one dm.json), so the member name inside the
-    # payload — not the directory — is what attributes the thread.
+    # one slug and therefore one binding file), so the slug alone does not
+    # attribute the thread: :func:`_resolve_canonical_binding` resolves the
+    # crewmate from the payload, by a ``member_id`` equal to the slug (looked
+    # up in the Crew config) or by a ``member`` name that slugifies to it.
     if (
         not isinstance(data, dict)
         or not isinstance(data.get("slot_key"), str)
@@ -204,7 +210,7 @@ def _read_canonical_binding(slug: str) -> dict | None:
     ):
         return None
     # The slot key is a pure derivation of the slug; any other value is a
-    # malformed or tampered binding. Accepting it would let dm.json point the
+    # malformed or tampered binding. Accepting it would let the binding point the
     # roster (and the page, which trusts `bound` rows enough to skip the
     # create POST) at an arbitrary unrelated session. Treat non-canonical as
     # absent — the thread endpoint then repairs it to the derived key.
@@ -298,7 +304,7 @@ def member_identity_for_session(session_key: str | None) -> dict[str, str] | Non
     """``{"slug", "name"}`` of the crewmate whose pinned DM session this is, else ``None``.
 
     Accepts every spelling :func:`is_member_session_key` does. The name comes
-    from the slot's live ``dm.json`` binding, never from the key: slugification
+    from the slot's live DM binding, never from the key: slugification
     is lossy, and a key whose binding is gone or belongs to another generation
     names no crewmate. Total, and blocking file IO like :func:`read_dm_binding`.
     """

@@ -45,6 +45,15 @@ describe('PhoneAccessSection — tailnet-mobile suppression seam', () => {
     expect(screen.queryByTestId('tailnet-mobile-card')).toBeNull()
   })
 
+  it.each([false, true])('is offered by Settings search only while the build draws it (suppressed: %s)', async (suppress) => {
+    await mountFresh(suppress)
+    const { SETTINGS_REGISTRY } = await import('../components/commandPalette/settingsRegistry.gen')
+    const { settingEntryOffered } = await import('../components/commandPalette/settingsSearchCore')
+    const entry = SETTINGS_REGISTRY.find(e => e.id === 'instances.phone-access')!
+    const governance = { decisionsEnabled: true, tipsEnabled: true, updateSwitches: { app: true, gateway: true } }
+    expect(settingEntryOffered(entry, governance)).toBe(!suppress)
+  })
+
   it('leaves no empty spacing wrapper behind when suppressed', async () => {
     // The gate sits OUTSIDE the wrapper, so a suppressed build leaves no gap.
     const { container } = await mountFresh(true)

@@ -1,7 +1,7 @@
-"""Conductor worker guidance and conductor rules, behind a default-off Feature Preview.
+"""Conductor worker guidance and conductor rules.
 
-``docs/request-for-change/rfc-conductor-worker-profiles.md`` (v0). While
-``dashboard.feature_previews.conductor_worker_guidance`` is on:
+``docs/request-for-change/rfc-conductor-worker-profiles.md`` (v0). In every build
+but LTS (:func:`enabled`):
 
 * A **worker guidance** file is ``<layer>/workers/<name>.md``: frontmatter ``name``
   and ``description``, then a body. The global layer is the data home
@@ -11,7 +11,8 @@
 * Every usable file of both layers is offered to a conductor chat at once: its
   turn note lists each name and description (:func:`conductor_note`). A conductor
   passes ``work_dispatch(guidance=<name>)`` for a ``kirocrew-worker`` item whose
-  work fits a description; the gateway resolves the name, keeps the body by its
+  work fits a description, and a Bot's chat that dispatches in one call does the
+  same for a ``kirocrew-mate-worker`` item; the gateway resolves the name, keeps the body by its
   content hash and records ``{name, path, hash}`` on the item. The worker's
   contract then carries the body after the stock worker prompt, under
   ``Worker guidance (from <path>)``. An item that omits ``guidance`` runs with none.
@@ -20,7 +21,8 @@
 * **Conductor rules** are ``<layer>/conductor.md``, global then project, appended
   after a shipped conductor's prompt under a heading naming each path.
 
-Off, nothing here reads a file and every caller behaves as on ``main``.
+In the LTS edition, which does not offer conductor mode, nothing here reads a file
+and ``work_dispatch(guidance=)`` is refused with :data:`CODE_LTS_OFF`.
 
 Repo files are untrusted text. They only ever add prompt text, under a heading that
 names their path, with structural markers neutralized; nothing read here can grant a
@@ -39,16 +41,19 @@ from typing import Any, Final
 
 logger = logging.getLogger(__name__)
 
-#: The preview's name under ``dashboard.feature_previews``.
-PREVIEW: Final[str] = "conductor_worker_guidance"
-
 #: Refusal codes of the dispatch route.
-CODE_PREVIEW_OFF: Final[str] = "guidance_preview_off"
+CODE_LTS_OFF: Final[str] = "guidance_off_in_lts"
 CODE_UNRESOLVED: Final[str] = "guidance_unresolved"
 CODE_WRONG_AGENT: Final[str] = "guidance_wrong_agent"
 
-#: The one agent guidance is appended to, started from its shared template.
+#: The conductor's worker, one of the two agents guidance is appended to.
 WORKER_AGENT: Final[str] = "kirocrew-worker"
+#: The agents guidance is appended to, each started from its shared template: the
+#: conductor's worker and a Bot's worker (``mate_worker.MATE_WORKER_AGENT``).
+WORKER_AGENTS: Final[frozenset[str]] = frozenset({WORKER_AGENT, "kirocrew-mate-worker"})
+#: The Bot's chat (``mate_worker.MATE_CONDUCTOR_AGENT``): offered the list as a
+#: shipped conductor is, for its ``kirocrew-mate-worker`` items.
+_BOT_CHAT_AGENT: Final[str] = "kirocrew-mate-conductor"
 
 #: A guidance name: the file's stem, lower-case words joined by hyphens.
 NAME_RE: Final[re.Pattern[str]] = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
@@ -59,17 +64,20 @@ MAX_DESCRIPTION_CHARS: Final[int] = 300
 #: Most guidance files read per layer.
 MAX_FILES_PER_LAYER: Final[int] = 50
 
-_PREVIEW_OFF_MESSAGE: Final[str] = (
-    "guidance is not taken: the 'Worker guidance for conductor chats' feature preview "
-    "is off (Settings > Developer > Feature previews). Omit guidance to dispatch as before."
+_LTS_OFF_MESSAGE: Final[str] = (
+    "guidance is not taken: worker guidance is turned off in the LTS edition. "
+    "Omit guidance to dispatch as before."
 )
 
 
-def enabled(cfg: Any = None) -> bool:
-    """Whether the preview is on. ``False`` on any read failure and in an LTS build."""
-    from kiro_crew.edition_locks import preview_on
+def enabled() -> bool:
+    """Whether this build offers worker guidance: every build but LTS.
 
-    return preview_on(PREVIEW, cfg)
+    The same edition lock as conductor mode (``slack.features.conductor_mode_offered``).
+    """
+    from kiro_crew.edition_locks import local_enable_locked
+
+    return not local_enable_locked("feature_previews")
 
 
 # ── files ─────────────────────────────────────────────────────────────────
@@ -340,7 +348,7 @@ def worker_section(path: str, body: str) -> str:
 def conductor_rules_section(agent: str | None, workspace: str | Path | None) -> str:
     """The rules appended after a shipped conductor's prompt, or ``""``.
 
-    Only a conductor mode conductor, only while the preview is on.
+    Only a conductor mode conductor, never in the LTS edition.
     """
     from kiro_crew.crew_mode import CONDUCTOR_TEMPLATES
 
@@ -388,7 +396,7 @@ def worker_guidance_for_session(session_key: str) -> str:
     """The guidance section *session_key*'s worker contract carries, or ``""``.
 
     Read through the session's binding to its item, so a worker re-bound to another
-    item follows that item's guidance. ``""`` while the preview is off.
+    item follows that item's guidance. ``""`` in the LTS edition.
     """
     if not session_key or not enabled():
         return ""
@@ -432,20 +440,21 @@ def resolve_for_dispatch(
     """The guidance a ``work_dispatch`` create runs with, or ``None``.
 
     *requested* is the call's ``guidance``; omitted (``None`` or empty), the item
-    runs with none. Raises :class:`GuidanceRefused`: the preview is off, the agent
-    is not the stock worker, or no usable file of *workspace*'s two layers has
+    runs with none. Raises :class:`GuidanceRefused`: an LTS build, the agent
+    is not one of :data:`WORKER_AGENTS`, or no usable file of *workspace*'s two layers has
     that name.
     """
     if not enabled():
         if requested is not None:
-            raise GuidanceRefused(CODE_PREVIEW_OFF, _PREVIEW_OFF_MESSAGE)
+            raise GuidanceRefused(CODE_LTS_OFF, _LTS_OFF_MESSAGE)
         return None
     if not requested:
         return None
-    if not (agent == WORKER_AGENT and agent_kind in ("", "template")):
+    if not (agent in WORKER_AGENTS and agent_kind in ("", "template")):
+        names = " or ".join(sorted(WORKER_AGENTS))
         raise GuidanceRefused(
             CODE_WRONG_AGENT,
-            f"guidance applies to agent={WORKER_AGENT} with agent_kind omitted or template only; "
+            f"guidance applies to agent={names} with agent_kind omitted or template only; "
             "omit guidance for any other agent",
         )
     match = find_guidance(workspace, requested)
@@ -471,10 +480,10 @@ def offered(workspace: str | Path | None) -> list[GuidanceFile]:
 
 
 def mcp_refusal(args: dict[str, Any]) -> str | None:
-    """The MCP reply refusing *args*' ``guidance`` while the preview is off, else ``None``."""
+    """The MCP reply refusing *args*' ``guidance`` in an LTS build, else ``None``."""
     if args.get("guidance") is None or enabled():
         return None
-    return f"Error: {_PREVIEW_OFF_MESSAGE} (code `{CODE_PREVIEW_OFF}`); nothing was created."
+    return f"Error: {_LTS_OFF_MESSAGE} (code `{CODE_LTS_OFF}`); nothing was created."
 
 
 def with_guidance_schema(tools: list[dict[str, Any]], on: bool) -> list[dict[str, Any]]:
@@ -496,12 +505,15 @@ def conductor_note(agent: str | None, workspace: str | Path | None) -> str:
     """The turn paragraph listing the worker guidance a conductor may pick, or ``""``.
 
     One row per :func:`offered` file, ``- <name>: <description>``. ``""`` when none
-    is usable, so a chat with no files pays nothing.
+    is usable, so a chat with no files pays nothing. A Bot's chat is offered it for
+    its ``kirocrew-mate-worker`` items; its caller offers it only while that chat
+    dispatches in one call, since the four calls carry no guidance.
     """
     from kiro_crew.crew_mode import CONDUCTOR_TEMPLATES
 
-    if not agent or agent not in CONDUCTOR_TEMPLATES or not enabled():
+    if not agent or agent not in (*CONDUCTOR_TEMPLATES, _BOT_CHAT_AGENT) or not enabled():
         return ""
+    worker = "kirocrew-mate-worker" if agent == _BOT_CHAT_AGENT else WORKER_AGENT
     try:
         files = offered(workspace)
     except Exception:  # noqa: BLE001 - a failed read costs the note, never the turn
@@ -511,7 +523,7 @@ def conductor_note(agent: str | None, workspace: str | Path | None) -> str:
         return ""
     rows = "\n".join(f"- {f.name}: {f.description}" for f in files)
     return _untrusted(
-        "\n\n(Worker guidance files. For each kirocrew-worker item "
+        f"\n\n(Worker guidance files. For each {worker} item "
         '(agent_kind="template"), pick the one name whose description fits its work and '
         "pass work_dispatch guidance=<name>: the worker gets that file's text after its "
         "prompt. When nothing fits, omit guidance: the item runs with none. A name with "

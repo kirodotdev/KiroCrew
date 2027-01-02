@@ -1,5 +1,6 @@
 ---
 title: Local pictures in the HTML file preview, approved per report
+summary: "Nothing built; it changes no code. Answers [#47480](https://github.com/kirodotdev/KiroCrew/issues/47480); a maintainer ruling is requested. Verified at `140c7d8e74`: `HtmlViewer` in `website/src/components/FileRenderers.tsx` renders an HTML file as `srcDoc` in an `<iframe sandbox=\"\">` and fetches nothing for it, so a relative `<img>` resolves against the dashboard page and shows as broken. Proposes releasing local pictures into that frame only after the user approves the report: a notice with **Load pictures** (lasts until the report or its pictures change) and a smaller **Always load for this report**, approvals kept in a gateway-owned store the sandbox seals read-only and listed in Settings with Remove. Three phases, each shippable alone; phase 1 stores nothing."
 status: draft
 author: wangryan7720
 created: 2026-12-15
@@ -26,7 +27,7 @@ This RFC proposes that the preview releases local pictures into the frame only a
 
 ### Current state
 
-`HtmlViewer` (`website/src/components/FileRenderers.tsx`) renders the file text as `srcDoc` in an `<iframe sandbox="">`. A `srcDoc` frame resolves relative URLs against the dashboard page, so `../figma/shot0.png` asks the gateway for a path that does not exist, and the picture is broken.
+`HtmlViewer` (`website/src/components/FileRenderers.tsx`) loads the file text as a minted `/sandbox-doc/` document (`useSandboxDoc`) in an `<iframe sandbox="">`. The document has its own URL, so a `#section` link stays inside the file, but a relative URL resolves against `/sandbox-doc/`: `../figma/shot0.png` asks the gateway for a path that does not exist, and the picture is broken. Before `34da4e0fa0` the frame was a `srcDoc` one, which resolved relative URLs against the dashboard page; the tests below ran on that frame.
 
 The use case that prompted this: an agent writes `html/report.html` next to a `figma/` folder of screenshots, 10 to 30 MB in total, and regenerates the report several times while the user reads it.
 

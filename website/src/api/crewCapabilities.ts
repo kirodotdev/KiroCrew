@@ -1,6 +1,7 @@
 import { withDeadline } from '../lib/withDeadline'
 import { agentPath } from './agentPath'
 import { apiTransport } from './apiTransport'
+import { asFrontRead } from './readGate'
 
 /** `toolsSettings` is a Bot's worker row only: one tool's settings its file carries, which Remove takes out. */
 export type CapabilitySection = 'mcpServers' | 'tools' | 'allowedTools' | 'autoApprove' | 'skills' | 'prompt' | 'model' | 'resources' | 'toolsSettings'
@@ -64,6 +65,9 @@ export interface CapabilityPreview extends CapabilityView {
    * profile governs the server, the member has no enabled connection to it,
    * or Kiro Crew rebuilds that connection without approvals. */
   withheld_approvals?: (CapabilityRef & { reason: 'governed' | 'not_connected' | 'managed' | 'unexplained' })[]
+  /** The part this save restarts, when the running broker cannot take a new server in
+   *  place: the `restarts_part`, `restart_interrupts` and `restart_scope` rows. */
+  restarts?: PartRestartRow[]
 }
 /** Deadline for the two reads the Bot editor's Abilities pane waits on, which
  *  shows its spinner until they settle. Longer than the gateway's own 20s bound
@@ -72,8 +76,9 @@ export interface CapabilityPreview extends CapabilityView {
  *  ends the wait when no answer comes back at all. */
 export const ABILITIES_READ_TIMEOUT_MS = 30_000
 const { getWithSignal, post, put, j } = apiTransport
+// The pane shows its spinner until these land, so they go ahead of the background re-reads.
 const getWithDeadline = (url: string): Promise<unknown> =>
-  withDeadline(ABILITIES_READ_TIMEOUT_MS, undefined, signal => getWithSignal(url, signal).then(j))
+  asFrontRead(() => withDeadline(ABILITIES_READ_TIMEOUT_MS, undefined, signal => getWithSignal(url, signal).then(j)))
 const endpoint = (member: string) => agentPath(member, '/capabilities')
 export const crewCapabilitiesApi = {
   get: (member: string): Promise<CapabilityView> => getWithDeadline(endpoint(member)) as Promise<CapabilityView>,
@@ -107,8 +112,17 @@ export interface WorkerKitChange {
    *  written once under this key with the stricter of their settings. */
   merged_from?: string[]
 }
+/** One row of a preview naming the part a save restarts (`config.component_restart.part_rows`). */
+export interface PartRestartRow {
+  field: 'restarts_part' | 'restart_interrupts' | 'restart_scope'
+  part: string
+  label: string
+  after: string
+}
 export interface WorkerKitPreview {
   member: string
+  /** As on {@link CapabilityPreview}: the part this add restarts, if any. */
+  restarts?: PartRestartRow[]
   template: string
   revision: string
   runs_unasked: boolean

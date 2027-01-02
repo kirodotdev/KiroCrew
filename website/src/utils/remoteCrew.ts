@@ -38,6 +38,16 @@ export const crewTransportLabel = (inst: { connection_method?: string }): string
 export const hasDashboardPane = (inst: { connection_method?: string }): boolean =>
   inst.connection_method !== 'fargate'
 
+/** Provisioner id of the MicroVM lane, as HEADLESS_CREW_PROVISIONERS in
+ *  src/kiro_crew/instances/registry.py names it. */
+const MICROVM_PROVISIONER_ID = 'microvm'
+
+/** Whether a crew's gateway answers dashboard reads through the hub. A MicroVM crew
+ *  connects over SSM and has a tab, but like a fargate crew it serves turns only and
+ *  mints no token, so every such read is refused. */
+export const answersDashboardReads = (inst: { connection_method?: string; provisioner_id?: string }): boolean =>
+  hasDashboardPane(inst) && inst.provisioner_id !== MICROVM_PROVISIONER_ID
+
 /** An ECS target as the crew list should print it. The full form is
  *  `ecs:<cluster>_<task id>_<runtime id>`, two 32-hex ids after the cluster,
  *  so two tasks in one cluster differ only far to the right and the row's

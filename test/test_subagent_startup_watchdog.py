@@ -210,6 +210,24 @@ class TestFirstPromptSilent:
     def test_inside_window_is_not_silent(self):
         assert self._check(self._silent(last_activity=self.NOW - 60.0)) is False
 
+    def test_a_slow_first_answer_is_not_silent_before_nine_minutes(self):
+        """A model that reasons before it answers may send nothing for minutes, and
+        the window is the same for every model: 539 s of silence is no wedge, 541 s is."""
+        assert self._check(self._silent(last_activity=self.NOW - 301.0)) is False
+        assert self._check(self._silent(last_activity=self.NOW - 539.0)) is False
+        assert self._check(self._silent(last_activity=self.NOW - 541.0)) is True
+
+    def test_the_window_ends_a_sweep_before_the_turns_stale_window(self):
+        """At its stale window the turn's own watchdog cancels and re-sends a prompt that
+        got no frame, and the completion that brings disarms this check: a first prompt
+        no frame answers is reaped here first, with this error, one reaper sweep early."""
+        from kiro_crew.acp.session_handle_watchdog import WatchdogSettings
+        from kiro_crew.subagent_manager.monitoring import _FIRST_PROMPT_SILENT_SECS
+        from kiro_crew.subagent_parts.run_limits import _REAPER_INTERVAL
+
+        stale = WatchdogSettings().stale_window_secs
+        assert _FIRST_PROMPT_SILENT_SECS + _REAPER_INTERVAL <= stale
+
     def test_no_pid_is_left_to_the_startup_watchdog(self):
         assert self._check(self._silent(_pid=None)) is False
 
@@ -223,8 +241,9 @@ class TestFirstPromptSilent:
 
         mgr = _make_manager()
         mgr._drain_queue = MagicMock()
-        # Clock last moved at the gate grant, 400 s ago: a long session/new.
-        info = self._silent(last_activity=self.NOW - 400.0)
+        # Clock last moved at the gate grant, past the window: a long session/new.
+        info = self._silent()
+        assert mgr._monitor._is_first_prompt_silent(info, self.NOW) is True
         monkeypatch.setattr(
             subagent_mod, "time", SimpleNamespace(time=lambda: self.NOW, monotonic=lambda: 0.0)
         )

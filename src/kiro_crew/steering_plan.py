@@ -21,7 +21,10 @@ verdict is read from the writer itself; where a harness loads it, the plan says 
    Code). Codex, OpenCode and Pi read the project's ``AGENTS.md`` themselves, and so
    does a Claude Code session that loads the project's memory files when its
    ``CLAUDE.md`` imports or links to it (:func:`claude_memory_imports_agents_md`), so
-   there the load and the list leave it out.
+   there the load and the list leave it out. A steering file a live Claude Code
+   session loads itself from ``~/.claude/rules``
+   (:func:`claude_user_memory_files`) is ``harness`` for any agent, a member's
+   chat included: Crew leaves its own copy out.
 5. Every other harness has no path for them: ``no``.
 
 Folder steering (``steering_dirs``) is rendered by Crew on every harness; the caller
@@ -32,10 +35,15 @@ which documents the bounded section kept. A member chat's folder guides are
 
 from __future__ import annotations
 
+import contextvars
+import hashlib
+import itertools
 import logging
 import os
 import re
-from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+import threading
+import time
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Final, TypeGuard
 
@@ -93,6 +101,12 @@ _CLAUDE_IMPORT: Final = re.compile(r"(?:^|(?<=\s))@((?:\\ |\S)+)")
 _BACKTICK_RUN: Final = re.compile(r"`+")
 #: Bytes of each memory or imported file scanned, the steering listing's per-file cap.
 _CLAUDE_MEMORY_READ_BYTES: Final = 262_144
+#: Seconds one read of the user's rules may hold a session start or a turn.
+_USER_MEMORY_READ_S: Final = 5.0
+#: Held by the one read that runs, until its disk answers.
+_user_memory_reading = threading.Lock()
+#: Set while that read is past its time.
+_user_memory_late = threading.Event()
 
 
 def declared_steering_targets(agent: str | None, project: str | None) -> frozenset[Path] | None:
@@ -101,29 +115,16 @@ def declared_steering_targets(agent: str | None, project: str | None) -> frozens
     Read the way :func:`kiro_crew.context._load_steering_resources` reads
     ``kirocrew.json``: through the hardened agent-spec reader, each entry anchored by
     ``_steering_glob_anchor``. ``None`` means the plan cannot tell which spec kiro-cli
-    serves, so the caller must not claim either way: a pinned name, a project spec of
-    that name (kiro-cli reads it first), or a spec that cannot be read.
+    serves (:func:`_served_spec`), so the caller must not claim either way.
     """
-    from kiro_crew import context as ctx
-    from kiro_crew.agent_discovery import _read_agent_spec
-    from kiro_crew.agent_spec_pins import spec_pin_for
-    from kiro_crew.config.paths import project_agents_dir
     from kiro_crew.context_assembly.agent_spec import _steering_glob_anchor
     from kiro_crew.file_uri import file_uri_path_text
 
-    name = agent or "kirocrew"
-    if spec_pin_for(name) is not None:
+    served = _served_spec(agent, project)
+    if served is None:
         return None
     project_root = Path(project).expanduser() if project else None
-    if project_root and (project_agents_dir(project_root) / f"{name}.json").exists():
-        return None
-    spec_path = ctx.kiro_agents_dir() / f"{name}.json"
-    if not spec_path.is_file():
-        return None
-    spec = _read_agent_spec(spec_path, operation="steering_plan", source="dashboard")
-    if spec is None:
-        return None
-    declared = spec.get("resources", [])
+    declared = served[1].get("resources", [])
     targets: set[Path] = set()
     for res in declared if isinstance(declared, list) else []:
         if not isinstance(res, str) or not res.startswith("file://"):
@@ -140,6 +141,80 @@ def declared_steering_targets(agent: str | None, project: str | None) -> frozens
         except (OSError, ValueError, RuntimeError):
             continue
     return frozenset(targets)
+
+
+def _served_spec(agent: str | None, project: str | None) -> tuple[Path, dict[str, Any]] | None:
+    """The spec file kiro-cli serves for *agent* and what it holds, or ``None`` for one that
+    cannot be told: a pinned name, a project spec of that name (kiro-cli reads it first),
+    or a spec that cannot be read."""
+    from kiro_crew import context as ctx
+    from kiro_crew.agent_discovery import _read_agent_spec
+    from kiro_crew.agent_spec_pins import spec_pin_for
+    from kiro_crew.config.paths import project_agents_dir
+
+    name = agent or "kirocrew"
+    if spec_pin_for(name) is not None:
+        return None
+    if project and (project_agents_dir(Path(project).expanduser()) / f"{name}.json").exists():
+        return None
+    spec_path = ctx.kiro_agents_dir() / f"{name}.json"
+    if not spec_path.is_file():
+        return None
+    spec = _read_agent_spec(spec_path, operation="steering_plan", source="dashboard")
+    return None if spec is None else (spec_path, spec)
+
+
+def may_load(path: Path, agent: str | None, project: str) -> bool:
+    """Whether a session of *agent* in *project* can load *path*, by the agent's own
+    ``file://`` resources and prompt or a ``CLAUDE.md``. Blocking; a disk error is raised.
+
+    ``True`` when the spec cannot be told. Each file is looked for as the loader looks for it
+    (``_steering_glob_anchor``, with the entries it adds itself; the walk of the imports), so a
+    link that it follows counts for what it leads to.
+    """
+    from kiro_crew.agent_sdk.agent_specs import expand_prompt_ref, spec_prompt
+    from kiro_crew.config.paths import at_or_under
+    from kiro_crew.context_assembly import agent_spec
+    from kiro_crew.file_uri import file_uri_path_text
+
+    served = _served_spec(agent, project)
+    if served is None or not isinstance(served[1].get("resources", []), list):
+        return True
+    spec_path, spec = served
+    places = [*_claude_memory_targets(project, with_missing=True)]
+    prompt = spec_prompt(spec)
+    if isinstance(prompt, str) and prompt.startswith("file://"):
+        places.append(spec_path.parent / expand_prompt_ref(file_uri_path_text(prompt)))
+    is_new = not os.path.lexists(path)
+    project_root = Path(project).expanduser() if project else None
+    for entry in (
+        *spec.get("resources", []),
+        agent_spec._GLOBAL_DEFAULT_RESOURCE,
+        *agent_spec._PROJECT_DEFAULT_RESOURCES,
+    ):
+        if not isinstance(entry, str) or not entry.startswith("file://"):
+            continue
+        anchor, pattern = agent_spec._steering_glob_anchor(file_uri_path_text(entry), project_root)
+        places += anchor.glob(pattern)
+        if is_new:
+            places += _places_of_a_new_file(anchor, Path(pattern), path.suffix)
+    plain = (strip_extended_length_prefix(place.resolve()) for place in places)
+    return any(at_or_under(path, place, candidate=True) for place in plain)
+
+
+def _places_of_a_new_file(anchor: Path, pattern: Path, ending: str) -> Iterator[Path]:
+    """Where *pattern* can find a file with *ending* that is not there yet: the place it names,
+    or the folder where its wildcards start and each one that they find. *anchor* is no pattern."""
+
+    def is_open(text: str) -> bool:
+        return any(mark in text for mark in "*?[")
+
+    named = list(itertools.takewhile(lambda part: not is_open(part), pattern.parts))
+    asked = pattern.suffix.casefold()
+    if len(named) == len(pattern.parts) or asked in ("", ending) or is_open(asked):
+        yield anchor.joinpath(*named)
+        if is_open(str(pattern.parent)):
+            yield from anchor.glob(str(pattern.parent))
 
 
 def entries_matching_a_file(entries: Sequence[str], project: str | None) -> list[str]:
@@ -191,6 +266,7 @@ def tree_verdict(
     declared: Collection[Path] | None = None,
     loaded: str | None = None,
     linked: bool = False,
+    harness_loaded: Collection[Path] = frozenset(),
 ) -> tuple[str, str]:
     """``(reaches, reason)`` for one global or project steering document.
 
@@ -199,9 +275,13 @@ def tree_verdict(
     the chat's agent. *loaded* is the document's state in Crew's steering load
     (:data:`LOADER_KEPT`, :data:`LOADER_WITHHELD`, or ``None`` when that load does
     not pick it up), and *linked* whether the listing found it through a link.
+    *harness_loaded* are resolved files this session's Claude Code loads itself
+    (``claude_loaded_user_files``), whoever the chat's agent is.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
 
+    if target is not None and target in harness_loaded:
+        return REACHES_HARNESS, REASON_HARNESS_NATIVE
     if is_member:
         return REACHES_BRIEFING, REASON_MEMBER_BRIEFING
     if native_steering:
@@ -273,7 +353,7 @@ def _inside_tree(target: Path, entry: dict[str, Any], project: str | None) -> bo
         return False
 
 
-def _claude_memory_targets(project: str | None) -> frozenset[Path]:
+def _claude_memory_targets(project: str | None, *, with_missing: bool = False) -> frozenset[Path]:
     """Resolved targets of the memory files Claude Code reads by itself.
 
     ``CLAUDE.md`` in the user's Claude config directory (the one the ``claude``
@@ -282,7 +362,8 @@ def _claude_memory_targets(project: str | None) -> frozenset[Path]:
     above it. A memory file that is a link into a steering tree makes that tree
     file natively read, and so does every file it imports: ``@path`` imports are
     followed relative to the importing file, ``~/`` expanded, outside fenced code
-    blocks, up to five hops and :data:`_CLAUDE_IMPORT_TARGETS` targets.
+    blocks, up to five hops and :data:`_CLAUDE_IMPORT_TARGETS` targets. *with_missing*
+    adds what would be read once a file is there: the names and imports with none yet.
     """
     # The resolution the ``claude`` CLI makes; ``acp.claude_settings_sources`` holds
     # the same rule, which application code may not import.
@@ -297,16 +378,19 @@ def _claude_memory_targets(project: str | None) -> frozenset[Path]:
             names += [folder / "CLAUDE.md", folder / "CLAUDE.local.md"]
             names.append(folder / ".claude" / "CLAUDE.md")
     found: set[Path] = set()
+    missing: set[Path] = set()
     held: list[Path] = []
     for name in names:
         try:
             if name.is_file():
                 found.add(strip_extended_length_prefix(name.resolve()))
                 held.append(name)
+            elif with_missing:
+                missing.add(strip_extended_length_prefix(name.resolve()))
         except (OSError, RuntimeError):
             continue
-    _walk_claude_imports(held, found)
-    return frozenset(found)
+    _walk_claude_imports(held, found, missing=missing)
+    return frozenset(found | missing) if with_missing else frozenset(found)
 
 
 def claude_imports_inside(holders: Sequence[Path], root: Path) -> list[Path]:
@@ -325,14 +409,21 @@ def claude_imports_inside(holders: Sequence[Path], root: Path) -> list[Path]:
 
 
 def _walk_claude_imports(
-    held: list[Path], found: set[Path], *, inside: Path | None = None
+    held: list[Path],
+    found: set[Path],
+    *,
+    inside: Path | None = None,
+    missing: set[Path] | None = None,
 ) -> list[Path]:
     """Follow the ``@`` imports of *held*, adding each admitted target to *found*.
 
     Up to :data:`_CLAUDE_IMPORT_HOPS` hops and :data:`_CLAUDE_IMPORT_TARGETS` targets.
     Returns the targets newly reached, resolved, in walk order; with *inside*, only
-    those under it.
+    those under it. *missing* receives each target that the path gate lets through and
+    where nothing is yet.
     """
+    from kiro_crew.dashboard.chat_folders_paths import _share_as_drive
+
     reached_all: list[Path] = []
     judged = 0
     for _hop in range(_CLAUDE_IMPORT_HOPS):
@@ -344,8 +435,10 @@ def _walk_claude_imports(
             # The path gate before any stat: the target is file text, and on Windows
             # a stat of a UNC path it names is an SMB lookup of that host. Judged
             # inline (off the loop here), not one resolver round trip per token.
-            canonical = validate_file_path(str(target), canonical_gate=True)
+            canonical = validate_file_path(_share_as_drive(str(target)), canonical_gate=True)
             if not _claude_import_admitted(canonical):
+                if missing is not None and canonical and not os.path.lexists(canonical):
+                    missing.add(Path(strip_extended_length_prefix(canonical)))
                 continue
             plain = Path(strip_extended_length_prefix(canonical))
             if plain in found or (inside is not None and not plain.is_relative_to(inside)):
@@ -357,6 +450,205 @@ def _walk_claude_imports(
     return reached_all
 
 
+def _sandbox_masks() -> tuple[str, ...]:
+    """The folders Crew's sandbox can hide from the Claude Code process in any tier: each
+    tier's own under the home folder, and Crew's data home, taken whole. Each resolved
+    and in one letter case, with a separator at its end."""
+    from kiro_crew.config.paths import config_dir
+    from kiro_crew.platform.context import current_context
+
+    policy = current_context().sandbox
+    home = Path.home()
+    tiers = {*policy.strict_dirs(), *policy.cc_dirs()}
+    folders = (config_dir(), *(home / name for name in tiers))
+    return tuple(f"{os.path.realpath(folder)}{os.sep}".casefold() for folder in folders)
+
+
+def _is_plain(path: Path, masks: tuple[str, ...]) -> bool:
+    """Whether *path*, as written, has no link in it, is not on a network path, is not
+    under one of *masks*, and passes the path gate.
+
+    The written path is judged first: on Windows the gate contacts a share it names.
+    """
+    if path.as_posix().startswith(("//", "/net/", "/Network/")):
+        return False
+    if f"{path}{os.sep}".casefold().startswith(masks):
+        return False
+    canonical = validate_file_path(str(path), canonical_gate=True)
+    return canonical is not None and strip_extended_length_prefix(canonical) == str(path)
+
+
+def _plain_file(entry: Path, home: Path, masks: tuple[str, ...]) -> Path | None:
+    """The file *entry* is, or the one its single link names, when nothing else on either
+    path is a link (:func:`_is_plain`); otherwise ``None``. *entry* sits in a plain folder.
+
+    So the path as written is the path the disk takes, and no folder the sandbox hides
+    can be on it unseen. *home* is the resolved home folder, which is often a link.
+    """
+    if not entry.is_symlink():
+        return entry if _is_plain(entry, masks) else None
+    named = Path(strip_extended_length_prefix(os.readlink(entry)))
+    below = named.as_posix()
+    while below.startswith("../"):
+        below = below[3:]
+    if ".." in Path(below).parts:
+        return None  # a step up from a folder that may itself be a link
+    named = Path(os.path.normpath(entry.parent / named))
+    if named.is_relative_to(Path.home()):
+        named = home / named.relative_to(Path.home())
+    return named if _is_plain(named, masks) else None
+
+
+def _markdown_in(folder: Path) -> list[Path]:
+    """The ``.md`` names directly in *folder*, hidden ones aside."""
+    names = sorted(os.listdir(folder)) if folder.is_dir() else []
+    return [folder / name for name in names if name.endswith(".md") and name[0] != "."]
+
+
+def _claude_whole_rule(path: Path) -> bytes | None:
+    """The bytes of the rule at *path* when Claude Code loads it whole at a session's
+    start, else ``None``.
+
+    Not one whose front matter names ``paths`` (it loads only beside a matching file),
+    nor one past the read cap.
+    """
+    if not _claude_import_admitted(str(path)):
+        return None
+    head = safe_read_prefix(str(path), _CLAUDE_MEMORY_READ_BYTES + 1)
+    if head is None or len(head) > _CLAUDE_MEMORY_READ_BYTES:
+        return None
+    opened = head.decode("utf-8", errors="replace").removeprefix("\ufeff").lstrip()
+    if opened.startswith("---"):
+        # A quoted key can spell the name with escapes, so a backslash is a doubt.
+        front = opened[3:].partition("\n---")[0]
+        if "paths" in front or "\\" in front:
+            return None
+    return head
+
+
+def _shared_claude_rules(project: str | None, *, launched: bool) -> dict[str, Path]:
+    """The files :func:`claude_user_memory_files` names, under the stamps
+    :func:`claude_user_memory_stamps` describes."""
+    from kiro_crew.agent_sdk.claude_user_memory import (
+        a_source_withholds_user_memory,
+        next_launch_loads_user_memory,
+    )
+
+    if os.environ.get("CLAUDE_CONFIG_DIR") or not Path.home().is_absolute():
+        return {}
+    if a_source_withholds_user_memory(project):
+        return {}
+    if not launched and not next_launch_loads_user_memory():
+        return {}
+    masks = _sandbox_masks()
+    home = Path(os.path.realpath(Path.home()))
+    claude, steering = home / ".claude", home / ".kiro" / "steering"
+    rules = claude / "rules"
+    if not (_is_plain(rules, masks) and _is_plain(steering, masks)):
+        return {}
+    sent = {_plain_file(entry, home, masks) for entry in _markdown_in(steering)}
+
+    def times(rule: Path, file: Path) -> list[tuple[int, int, int]]:
+        way = [rule.lstat(), file.stat(), rules.stat()]
+        # Claude Code itself writes in ``~/.claude``, and most programs in the home folder.
+        if file.parent not in (home, claude):
+            way.append(file.parent.stat())
+        settings = claude / "settings.json"
+        if settings.exists():
+            way += [settings.lstat(), settings.stat()]
+        # On Windows ``st_ctime_ns`` is when a file was made, so neither time is enough alone.
+        return [(step.st_ctime_ns, step.st_mtime_ns, step.st_size) for step in way]
+
+    found: dict[str, Path] = {}
+    for rule in _markdown_in(rules):
+        try:
+            file = _plain_file(rule, home, masks)
+            if file is None or file not in sent:
+                continue
+            seen = times(rule, file)
+            # The system opens the link itself here: text such as ``team.md/`` names no file.
+            body = _claude_whole_rule(file) if os.path.samefile(rule, file) else None
+            if (
+                body is not None
+                and _plain_file(rule, home, masks) == file
+                and times(rule, file) == seen
+            ):
+                digest = hashlib.sha256(repr(seen).encode() + body).hexdigest()
+                found[f"{digest}:{file}"] = file
+        except OSError:
+            continue
+    return found
+
+
+def _read_in_time(read: Callable[[], dict[str, Path]]) -> dict[str, Path]:
+    """What *read* answers, or nothing when it fails or takes too long.
+
+    A file can be on a disk that does not answer, and nothing ends a system call that
+    waits for one. So the read has a thread of its own, which never holds the process
+    open. One runs at a time, and nobody waits behind a late one.
+    """
+    end = time.monotonic() + _USER_MEMORY_READ_S
+    wait = 0.0 if _user_memory_late.is_set() else _USER_MEMORY_READ_S
+    if not _user_memory_reading.acquire(timeout=wait):
+        return {}
+    answers: list[dict[str, Path]] = []
+
+    def run() -> None:
+        try:
+            answers.append(read())
+        except Exception as exc:  # noqa: BLE001 - a steering read must never fail a turn
+            logger.debug("claude user memory not read: %s", type(exc).__name__)
+        finally:
+            _user_memory_late.clear()
+            _user_memory_reading.release()
+
+    reader = threading.Thread(
+        target=contextvars.copy_context().run, args=(run,), name="claude-user-memory", daemon=True
+    )
+    try:
+        reader.start()
+    except RuntimeError as exc:  # no thread to be had
+        _user_memory_reading.release()
+        logger.debug("claude user memory not read: %s", type(exc).__name__)
+        return {}
+    reader.join(max(0.0, end - time.monotonic()))
+    if reader.is_alive():
+        _user_memory_late.set()
+        logger.debug("claude user memory not read in time")
+        return {}
+    return answers[0] if answers else {}
+
+
+def claude_user_memory_files(project: str | None) -> frozenset[Path]:
+    """Files directly in both ``~/.kiro/steering`` and ``~/.claude/rules`` that Claude
+    Code is certain to load whole.
+
+    On each side the file itself or one link to it, with no other link on the way
+    (:func:`_plain_file`). Empty with a ``CLAUDE_CONFIG_DIR``, or when a settings file or
+    the environment of a process launched now can keep Claude Code from a rule. Read from
+    disk on every call. A file left out here is only sent twice; one wrongly listed would
+    reach the chat never, so every doubt leaves the file out.
+    """
+    return frozenset(_read_in_time(lambda: _shared_claude_rules(project, launched=False)).values())
+
+
+def claude_user_memory_stamps(project: str | None) -> dict[str, Path]:
+    """The :func:`claude_user_memory_files` of a running process, whose own environment
+    its session answers for (``LLMProvider.user_memory_loaded``).
+
+    Each is under a stamp: a digest of its bytes and of the times and sizes of it, its
+    link, their folders and the user's settings file, then its path. So a file that was
+    edited, or taken out and put back, gets a new stamp: Claude Code may have read its
+    folder in between.
+    """
+    return _read_in_time(lambda: _shared_claude_rules(project, launched=True))
+
+
+def stamped_paths(stamps: Iterable[str]) -> frozenset[str]:
+    """The path in each of *stamps* (:func:`claude_user_memory_stamps`)."""
+    return frozenset(stamp.split(":", 1)[1] for stamp in stamps)
+
+
 def claude_memory_imports_agents_md(project: str | None) -> bool:
     """Whether the project's own Claude Code memory file brings ``<project>/AGENTS.md``.
 
@@ -366,6 +658,8 @@ def claude_memory_imports_agents_md(project: str | None) -> bool:
     file in a folder above, ``CLAUDE.local.md`` and the user's own ``CLAUDE.md`` are not
     counted: a miss only leaves Crew's copy in.
     """
+    from kiro_crew.dashboard.chat_folders_paths import _share_as_drive
+
     if not project:
         return False
     try:
@@ -385,7 +679,7 @@ def claude_memory_imports_agents_md(project: str | None) -> bool:
         holders.append(name)
     for target in _claude_imports(holders):
         # The path gate before any stat, as in :func:`_claude_memory_targets`.
-        canonical = validate_file_path(str(target), canonical_gate=True)
+        canonical = validate_file_path(_share_as_drive(str(target)), canonical_gate=True)
         if _claude_import_admitted(canonical) and Path(canonical) == agents_md:
             return True
     return False
@@ -440,12 +734,15 @@ def _without_code_spans(line: str) -> str:
 def _claude_imports(holders: Iterable[Path]) -> Iterator[Path]:
     """The ``@path`` imports in *holders*, outside fenced code blocks and inline code
     spans, read lazily."""
+    from kiro_crew.dashboard.chat_folders_paths import _share_as_drive
+
     for holder in holders:
         # Through the sensitive-path gate: an import can name a credential file.
-        head = safe_read_prefix(str(holder), _CLAUDE_MEMORY_READ_BYTES)
+        head = safe_read_prefix(_share_as_drive(str(holder)), _CLAUDE_MEMORY_READ_BYTES)
         if head is None:
             continue
-        text = head.decode("utf-8", errors="replace")
+        # A byte-order mark is not part of line 1: left in, it hides an import there.
+        text = head.decode("utf-8", errors="replace").removeprefix("\ufeff")
         # The shared fence machine decides what is inside a block. Lines reach it with
         # their indentation removed, as this reader has always read them, so a fence
         # nested in a list item still counts as one.
@@ -473,8 +770,10 @@ def chat_steering_plan(
     is_member: bool,
     folder_cut: Sequence[str] = (),
     loader_documents: Sequence[tuple[str, Path, bool]] = (),
+    loader_omitted: Collection[Path] = frozenset(),
     folder_resolved: Mapping[str, str] | None = None,
     steering_off: Collection[str] = frozenset(),
+    harness_loaded: Collection[Path] | None = None,
 ) -> list[dict[str, str]]:
     """One row per steering file this chat may receive.
 
@@ -484,12 +783,16 @@ def chat_steering_plan(
     the same spelling. A listed file the folder delivers (a folder that declares a
     tree the harness does not load) keeps one row, marked ``yes``.
     *loader_documents* is ``(display path, resolved path, kept)`` for each document
-    Crew's steering load admits. *folder_resolved* maps a folder document's display
-    path to its resolved path, and *steering_off* holds the resolved paths this chat
-    switched off (:mod:`kiro_crew.steering_off`); the caller still lists those.
+    Crew's steering load admits, one the harness loads itself included, and
+    *loader_omitted* the resolved paths of the kept ones its budget leaves out.
+    *folder_resolved* maps a folder document's display path to its resolved path, and
+    *steering_off* holds the resolved paths this chat switched off (:mod:`kiro_crew.steering_off`); the caller still lists those.
+    *harness_loaded* is :func:`tree_verdict`'s, ``None`` for a chat with no live session.
     """
     from kiro_crew import context as ctx
 
+    no_session = harness_loaded is None
+    harness_loaded = harness_loaded or frozenset()
     folder_resolved = folder_resolved or {}
 
     declared = (
@@ -503,10 +806,15 @@ def chat_steering_plan(
     # (Claude Code today); Codex runs the same load but is not offered it.
     from kiro_crew.steering_off import honoured_for as steering_off_honoured
 
-    switchable = via_seam and steering_off_honoured(provider_type)
-    # Files Claude Code reads by itself through a memory file that resolves to them:
-    # Crew's copy is then not the only one, so no switch is offered for them.
-    natively_read = _claude_memory_targets(project) if switchable else frozenset()
+    honoured = steering_off_honoured(provider_type)
+    switchable = via_seam and honoured
+    # Files Claude Code reads by itself through a memory file or a user rule that
+    # resolves to them: Crew's copy is then not the only one, so no switch is offered
+    # for them. With no session yet, the user rules are those one starting now would load.
+    natively_read: frozenset[Path] = frozenset()
+    user_rules = claude_user_memory_files(project) if no_session and honoured else harness_loaded
+    if switchable:
+        natively_read = _claude_memory_targets(project).union(user_rules)
     load = {resolved: kept for _display, resolved, kept in loader_documents} if via_seam else {}
     rows: list[dict[str, str]] = []
     seen: set[str] = set()
@@ -549,10 +857,26 @@ def chat_steering_plan(
                 declared=declared,
                 loaded=loaded,
                 linked=bool(entry.get("linked")),
+                harness_loaded=harness_loaded,
             )
             # The folder would have carried it, and its section cap is why it does not.
             if reaches == REACHES_NO and path in cut_by_folder:
                 reason = REASON_FOLDER_CAP
+            # Crew's load keeps it, but past the load's own budget, and nothing else
+            # (a folder document, a file Claude Code reads itself) sends it.
+            if (
+                reaches == REACHES_YES
+                and target in loader_omitted
+                and target not in natively_read
+                and str(target) not in folder_sent
+            ):
+                reaches, reason = REACHES_NO, REASON_NOT_LOADED
+        # What Crew leaves out, the session's own start still brings.
+        if reaches == REACHES_NO and target is not None and target in user_rules:
+            reaches, reason = REACHES_HARNESS, REASON_HARNESS_NATIVE
+        # Claude Code reads no ``inclusion``: a file it loads is there from the start.
+        if target is not None and target in user_rules:
+            applies = _ALWAYS
         seen.add(path)
         # Crew's load drops a stored switch-off for this file's text whichever row
         # was switched, so a row for the same file through a link reads it too.
@@ -590,15 +914,24 @@ def chat_steering_plan(
         if resolved in used or display in seen or str(resolved) in folder_sent:
             continue
         seen.add(display)
+        if resolved in harness_loaded:
+            verdict = (REACHES_HARNESS, REASON_HARNESS_NATIVE)
+        elif kept and resolved in loader_omitted and resolved not in natively_read:
+            verdict = (REACHES_NO, REASON_NOT_LOADED)
+        elif kept:
+            verdict = (REACHES_YES, "")
+        else:
+            verdict = (REACHES_NO, REASON_INCLUSION_WITHHELD)
         rows.append(
             _switched(
                 {
                     "name": display.replace("\\", "/").rsplit("/", 1)[-1],
                     "path": display,
                     "source": "agent",
-                    "applies": _ALWAYS if kept else APPLIES_UNKNOWN,
-                    "reaches": REACHES_YES if kept else REACHES_NO,
-                    "reason": "" if kept else REASON_INCLUSION_WITHHELD,
+                    # A document past the budget still always applies.
+                    "applies": _ALWAYS if kept or verdict[0] != REACHES_NO else APPLIES_UNKNOWN,
+                    "reaches": verdict[0],
+                    "reason": verdict[1],
                 },
                 resolved=str(resolved),
                 # Outside the two trees: the harness may load it by itself.

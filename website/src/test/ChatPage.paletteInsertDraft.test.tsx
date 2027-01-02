@@ -187,7 +187,7 @@ describe('command palette insert into the open chat', { timeout: 15_000 }, () =>
     await press()
     await waitFor(() => expect(input().value).toBe('@knowledge Notes\n\nsummarize this\nand that'), { timeout: 5_000 })
     await send()
-    await waitFor(() => expect(api.knowledgeSearch).toHaveBeenCalledWith('Notes'), { timeout: 5_000 })
+    await waitFor(() => expect(api.knowledgeSearch).toHaveBeenCalledWith('Notes', 'slot-a'), { timeout: 5_000 })
     expect(api.sendChat).not.toHaveBeenCalled()
     expect(input().value).toBe('summarize this\nand that')
   })

@@ -51,6 +51,26 @@ its install commands (the Strands CLI from npm and a Python 3.10+ environment wi
 Saving refuses a base URL or key that breaks these rules, and says which field to
 fix. The refusal never repeats the URL or the key.
 
+## Extra headers
+
+Some relays want one more header beside the API key, such as a tenant id or a
+second token. For the three API formats with a base URL, the editor's
+**Extra headers** takes up to 8 of them:
+
+- The **name** is letters, digits and dashes, up to 64 characters, and each name
+  appears once. Names the key or the client already sets are refused:
+  `Authorization`, `Proxy-Authorization`, `x-api-key`, `api-key`, `Cookie`, `Host`,
+  `Content-Type`, `Content-Length`, `Transfer-Encoding`, `Connection`,
+  `Keep-Alive`, `TE`, `Trailer`, `Upgrade`, and any name starting `anthropic-`,
+  `openai-`, `x-stainless-`, `proxy-` or `sec-`.
+- The **value** is stored in **Settings > Secrets** as
+  `STRANDS_P_<name>_HEADER_<n>` and the entry keeps only its `secret://`
+  reference. It is never shown again, never logged, and never reaches the
+  agent's shell. It must be one line of printable ASCII, up to 4096 characters.
+
+Each chat request and Test connection send the headers to the base URL only.
+They never follow a redirect.
+
 ## Presets
 
 Until a vendor's live check has run, the list offers **Custom** only.
@@ -92,6 +112,23 @@ The test checks the base URL first, never follows a redirect, and gives up after
 A base URL on this machine skips the environment proxy. Any other base URL uses
 `HTTPS_PROXY` when it is set.
 
+## Fetch models
+
+When you edit a saved provider on one of the three base-URL API formats, the
+**Models** field has **Fetch models**. It asks the provider's base URL for its model
+list (`GET <base URL>/models`; on the Anthropic format, `/v1/models`) with the saved
+key, under the same rules as Test connection: the base URL is checked first, a
+redirect is never followed, and it gives up after 10 seconds.
+
+The ids the vendor lists are added under the ones already typed, so nothing you typed
+is lost. Only ids Save accepts are kept (letters, digits and `. _ : / @ - [ ]`, up to
+200 characters), and the list stops at 50 models, the most one provider holds; the
+card says so when the vendor listed more. Nothing is saved until you press **Save**,
+and you can delete the ids you do not want first.
+
+Fetch models uses the saved base URL and key. After you change either, press Save
+before you fetch. A vendor that answers 404 does not list its models; type the ids in.
+
 ## Bedrock
 
 Bedrock can be a list entry too, for example to keep two regions or two accounts
@@ -110,14 +147,15 @@ so a Bedrock entry needs its own API key and region.
 ## Remove a provider
 
 **Remove** takes the provider out of the list. A chat that still uses it is
-refused at its next start, with a message that names the provider. The key stays
-in Settings > Secrets. When nothing else uses it, the card offers **Delete key**.
+refused at its next start, with a message that names the provider. The key and
+any header values stay in Settings > Secrets. When nothing else uses them, the
+card offers **Delete key**.
 
 ## Where it is stored
 
 The list is `agent.strands_providers` in `config.json`. Each entry has `id`,
-`preset`, `wire`, `base_url`, `key` (a `secret://` reference), `models` and, for
-the Bedrock wires, `region`. An agent cannot propose a change card for this
+`preset`, `wire`, `base_url`, `key` (a `secret://` reference), `models`, for
+the Bedrock wires `region`, and `headers` (header name to `secret://` reference). An agent cannot propose a change card for this
 setting: a new base URL would send your key to that host, so only you add or edit
 an entry. The built-in settings `agent.strands_provider`,
 `agent.strands_model` and `agent.strands_env` keep working as before; a chat on a

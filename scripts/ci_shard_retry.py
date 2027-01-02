@@ -54,6 +54,8 @@ Rules (each is pinned by `test/test_ci_shard_retry.py`):
    counts as a test path there, and once that value names a folder the session
    made (the CI progress folder, outside the checkout) a pass left to pick
    again places its rootdir above the checkout. It never retries again.
+   Under xdist it starts only once the session's workers have ended, so its
+   collection never holds memory beside theirs.
 4. The job turns green only when every retried test passed, the retry pass
    exited 0 and the record was written. A test that fails again keeps the job
    red.
@@ -507,6 +509,12 @@ class _Retry:
             coverage_options(config),
         )
         self._say(session, f"shard-retry: retrying {len(nodeids)} failed test(s) once.")
+        # xdist ends its workers in its own sessionfinish, after this one, and each
+        # still holds its share of the collection. End them first, so the pass's
+        # collection does not add to theirs.
+        nodes = getattr(config.pluginmanager.get_plugin("dsession"), "nodemanager", None)
+        if nodes is not None:
+            nodes.teardown_nodes()
         with tempfile.TemporaryDirectory(prefix="ci-shard-retry-") as scratch:
             results = Path(scratch) / "results.json"
             env = retry_env(dict(os.environ))

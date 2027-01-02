@@ -19,14 +19,17 @@ from kiro_crew.mcp_dashboard_caller_scope import (
     _visible_chat_slots,
 )
 from kiro_crew.mcp_dashboard_folder_tree import (
+    SESSION_SORT_MANUAL,
     _chat_folder_created,
     _chat_folder_order,
     _chat_folder_paths,
     _chat_folder_render_order,
     _chat_folder_siblings,
     _chat_folder_sort_mode,
+    _chat_session_sort_mode,
     _free_slot_order,
     _sidebar_group_order,
+    _stored_pin_order_note,
 )
 from kiro_crew.mcp_dashboard_references import (
     _MAX_FOLDER_NAME,
@@ -106,6 +109,14 @@ def _run_chat_folder_tree(args: dict[str, Any], ctx: ToolContext) -> str:
                 "(made before the stamp existed) list last, in the stored (custom) "
                 "order, not by date."
             )
+    if any(r.get("pinned") for r in chat_slots):
+        # Pinned rows list in their stored order, the one chat_session_pin_move's
+        # anchors refer to. The sidebar draws that order only under the Manual
+        # session sort; say so under any other, or an agent will move a pin,
+        # re-read this tree, and report a change the person never sees.
+        session_sort, session_sort_err = _chat_session_sort_mode()
+        if session_sort != SESSION_SORT_MANUAL:
+            tree_lines.append(_stored_pin_order_note(session_sort, session_sort_err))
     # Sidebar ORDER, not alphabetical (unless the person's mode IS by name).
     # This tool is how an agent reads the tree before repositioning a folder,
     # so listing it in any order the sidebar does not draw would show a

@@ -16,6 +16,9 @@ import pytest
 from kiro_crew import session_directive
 
 _CLOSE = "reply with one line"
+_WORK_FIRST = "other work the request still needs; with none left, "
+# ``monitor_start`` states it in fewer words: its ack and its description have size limits.
+_WORK_FIRST_SHORT = "other work; with none left, "
 
 
 def _lower(text: str) -> str:
@@ -26,7 +29,7 @@ def test_monitor_start_ack_asks_for_a_closing_line():
     from kiro_crew.mcp_tools.control_parts.monitor import monitor_start
 
     out = _lower(monitor_start("monitor_start", {"message": "watch the build"}))
-    assert _CLOSE in out
+    assert _WORK_FIRST_SHORT + _CLOSE in out
     assert "end your turn now" not in out
 
 
@@ -49,7 +52,7 @@ def test_monitor_watch_ack_asks_for_a_closing_line():
                 },
             )
         )
-    assert _CLOSE in out
+    assert _WORK_FIRST + _CLOSE in out
     assert "end your turn now" not in out
 
 
@@ -60,6 +63,7 @@ def test_armed_monitor_outcome_asks_for_a_closing_line():
     from kiro_crew.dashboard import session_directive_apply_monitor as m
 
     src = inspect.getsource(m._monitor_start).lower()
+    assert _WORK_FIRST in src
     assert "reply with one line saying the watch is armed" in src
     assert "end your turn now" not in src
 
@@ -68,7 +72,7 @@ def test_monitor_start_schema_asks_for_a_closing_line():
     from kiro_crew.mcp_tools.control_parts.schemas import schemas
 
     desc = next(t for t in schemas() if t["name"] == "monitor_start")["description"]
-    assert "reply with one line and end your turn" in desc.lower()
+    assert _WORK_FIRST_SHORT + "reply with one line and end your turn" in desc.lower()
 
 
 @pytest.mark.parametrize("can_work", [True, False])

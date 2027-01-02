@@ -50,23 +50,23 @@ _GUARDED_CONSTRUCTS = (
     (r"build_hardened_runner\(app", 2, {"server": 1, "api_entrypoint": 1}),
     (r"KiroPrerequisiteService,$", 2, {"server": 1, "api_entrypoint": 1}),
     (r"register_skill_read_observer\(", 2, {"server": 1, "api_entrypoint": 1}),
-    (r"^    from kiro_crew\.apps\.builtins import _MIGRATED_BUILTINS$", 1, {"server": 1}),
+    (r"^    from kiro_crew\.apps\.builtins import _MIGRATED_BUILTINS$", 1, {"app_platform": 1}),
     (r"_internal_secret = os\.urandom\(16\)\.hex\(\)$", 2, {"server": 1, "api_entrypoint": 1}),
     (r"current_context\(\)\.dashboard\.contribute_routes\(app\)", 1, {"server": 1}),
     (
-        r"await asyncio\.to_thread\(state\.load_cron_folders\)",
+        r"await _load_dashboard_records\(state\)",
         2,
         {"server": 1, "api_entrypoint": 1},
     ),
 )
 
 
-#: The server's two pure-data modules, beside it in ``dashboard/``.
-_DATA_STEMS = ("server_internal_paths", "server_response_headers")
+#: The server's pure-data modules, beside it in ``dashboard/``.
+_DATA_STEMS = ("server_internal_paths", "server_listener_values", "server_response_headers")
 
 
 def _guarded_sources() -> dict[str, str]:
-    """The server, its owners and its two pure-data modules, by stem."""
+    """The server, its owners and its pure-data modules, by stem."""
     data = {
         stem: (_FACADE_PATH.parent / f"{stem}.py").read_text(encoding="utf-8")
         for stem in _DATA_STEMS

@@ -57,6 +57,18 @@ async def _parent_end_recorded(self: _PumpMixin, agent_id: str) -> bool:
     return isinstance(tombstone, dict) and tombstone.get("cause") == PARENT_END_TOMBSTONE_CAUSE
 
 
+async def _read_before_retry(self: _PumpMixin, agent_id: str) -> bool:
+    """:func:`_parent_end_recorded` for the retained claim *agent_id*. The scheduled job behind
+    it is read from the store too: it can have left Trust since the claim was kept."""
+    from kiro_crew.dashboard import answering_mode
+
+    point, _generation, _reenter, params = self._manager._retained_claims[agent_id]
+    root = str(params.get("_root_session_key") or "") or point.parent_session_key
+    state = getattr(self._manager, "spawn_dashboard_state", None)
+    await answering_mode.refresh_job(root, state)
+    return await self._parent_end_recorded(agent_id)
+
+
 async def _record_parent_end(self: _PumpMixin, point: ClaimPoint, generation: int) -> None:
     """Record on the run folder that a retained claim's parent conversation ended.
 

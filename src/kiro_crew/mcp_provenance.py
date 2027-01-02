@@ -36,6 +36,7 @@ agent spec is rendered rather than owned, so both stay unmarked.
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from typing import Any, Final
 
 logger = logging.getLogger(__name__)
@@ -88,6 +89,12 @@ DERIVED_KEY = "x-kirocrew-derived"
 # routing switch must not read it as the user turning the server off.
 WITHHELD_KEY = "x-kirocrew-withheld"
 
+#: The :data:`WITHHELD_KEY` value of a mute the rebuild wrote because the organization's
+#: policy refuses the server (``mcp_server_policy``). Never ``True``, so
+#: :func:`is_withheld_mute` is false for it: routing a server through the gateway lifts
+#: the other mute and must not lift this one. The rebuild lifts both, on every pass.
+WITHHELD_BY_POLICY = "policy"
+
 # A FOURTH reserved key: the ``{app}:{server}`` source key of the app manifest
 # declaration this agent-spec entry was mounted from. Written only by the two
 # writers of app entries (the agent-spec rebuild and the app bridge's
@@ -107,10 +114,163 @@ SOURCE_KEY = "x-kirocrew-app-source"
 # carries none and is never removed.
 COPIED_KEY = "x-kirocrew-copied"
 
+# A SIXTH reserved key: the agent-spec rebuild wrote this entry's
+# ``disabled: true`` itself, because its program was not found and the agent
+# spec is the entry's only copy (no MCP config file declares it). Dropping it
+# would lose the declaration for good; the mute keeps it out of every session
+# instead, and the rebuild lifts it the first pass the program resolves again.
+# It is not the user's mute: the MCP page lists the server with its "program not
+# found" note, and the drop record still names it.
+MISSING_KEY = "x-kirocrew-missing"
+
+# A SEVENTH reserved key, on an entry in the MCP page's store: a change card added
+# this server, so the rebuild mounts it and never gives it the whole-server grant
+# a page add gets. The card shows the launch line, not an approval, so its calls
+# keep asking. Only ever withholds: a hand-planted stamp costs that server its
+# grant alone, and removing the server removes the stamp with it.
+MOUNT_ONLY_KEY = "x-kirocrew-mount-only"
+
+# An EIGHTH reserved key, beside the stamp above on an entry in the MCP page's store:
+# the tools a person set to Ask on a server they added there. The stamp withholds the
+# whole-server grant, and with this list the rebuild grants each other known tool by
+# name. Read from that store and only beside the stamp, so a build without this key
+# asks for every tool of the server and never runs one of these unasked.
+ASK_TOOLS_KEY = "x-kirocrew-ask-tools"
+
+
+# A NINTH reserved key, in the Ask list's place beside the same stamp: the only tools of
+# the server the rebuild may grant by name. A tool that is not on it asks, one the server
+# gains later too. Read from the page's store alone, as the Ask list is, so a build without
+# this key asks for every tool it has no grant for.
+CHOSEN_TOOLS_KEY = "x-kirocrew-chosen-tools"
+
+_TOOL_LIST_KEYS = (ASK_TOOLS_KEY, CHOSEN_TOOLS_KEY)
+
+
+def _is_tool_name(name: Any) -> bool:
+    """Whether *name* is one tool's exact name, as a per-tool grant takes it: no wildcard, no
+    ``/``, no control character and no space around it."""
+    return (
+        isinstance(name, str)
+        and bool(name)
+        and name == name.strip()
+        and not any(ch in "*?[/" or ord(ch) < 32 for ch in name)
+    )
+
+
+def _tool_list(entry: Any, key: str) -> list[str] | None:
+    if not isinstance(entry, dict) or entry.get(MOUNT_ONLY_KEY) is not True:
+        return None
+    listed = entry.get(key)
+    if not isinstance(listed, list) or not all(map(_is_tool_name, listed)):
+        return None
+    return listed
+
+
+def ask_tools(entry: Any) -> list[str] | None:
+    """The tools a stamped store *entry* keeps on Ask, or ``None`` when it holds no list."""
+    return _tool_list(entry, ASK_TOOLS_KEY)
+
+
+def chosen_tools(entry: Any) -> list[str] | None:
+    """The only tools a stamped store *entry* lets run unasked, or ``None`` with no list."""
+    return _tool_list(entry, CHOSEN_TOOLS_KEY)
+
+
+def tool_choice_unreadable(entry: Any) -> bool:
+    """Whether *entry* holds tool lists that cannot be read: one that is not a list of exact
+    names or has no stamp beside it, or both kinds at once, which contradict each other. Such a
+    server gets no grant at all until a person saves a new one.
+    """
+    if not isinstance(entry, dict):
+        return False
+    held = [key for key in _TOOL_LIST_KEYS if key in entry]
+    return len(held) > 1 or any(_tool_list(entry, key) is None for key in held)
+
+
+def asked_by_mount(
+    store: Mapping[str, Any], mounts: Mapping[str, str], mount_only: frozenset[str]
+) -> dict[str, set[str]]:
+    """The tools set to Ask on each mount the page's *store* keeps such a list for.
+
+    *mounts* maps each server name to its mount. Names that share one share its lists,
+    and one of them in *mount_only* with no list leaves the mount out: that one takes no
+    grant at all.
+    """
+    asked: dict[str, set[str]] = {}
+    for name, mount in mounts.items():
+        if (listed := ask_tools(store.get(name))) is not None:
+            asked.setdefault(mount, set()).update(listed)
+    return _without_undecided(asked, store, mounts, mount_only)
+
+
+def chosen_by_mount(
+    store: Mapping[str, Any], mounts: Mapping[str, str], mount_only: frozenset[str]
+) -> dict[str, set[str]]:
+    """The only tools that may run unasked on each mount *store* keeps such a list for.
+
+    Read as :func:`asked_by_mount` reads its list; names that share a mount leave the
+    tools every one of their lists holds. A list that cannot be read
+    (:func:`tool_choice_unreadable`) leaves none.
+    """
+    chosen: dict[str, set[str]] = {}
+    for name, mount in mounts.items():
+        if (listed := chosen_tools(store.get(name))) is not None:
+            chosen[mount] = chosen.get(mount, set(listed)) & set(listed)
+    chosen = _without_undecided(chosen, store, mounts, mount_only)
+    for name, mount in mounts.items():
+        if tool_choice_unreadable(store.get(name)):
+            chosen[mount] = set()
+    return chosen
+
+
+def _without_undecided(
+    lists: dict[str, set[str]],
+    store: Mapping[str, Any],
+    mounts: Mapping[str, str],
+    mount_only: frozenset[str],
+) -> dict[str, set[str]]:
+    """*lists* less each mount a *mount_only* name with no list shares."""
+    for name, mount in mounts.items():
+        entry = store.get(name)
+        if name in mount_only and ask_tools(entry) is None and chosen_tools(entry) is None:
+            lists.pop(mount, None)
+    return lists
+
+
+def mount_only_entry_names(*scopes: Mapping[str, Any]) -> frozenset[str]:
+    """The server names any of *scopes* lists with the :data:`MOUNT_ONLY_KEY` stamp, or
+    with a tool list that cannot be read (:func:`tool_choice_unreadable`).
+
+    Every scope counts: an unstamped copy of the entry in another file must not
+    hand back the grant the stamp withholds.
+    """
+    return frozenset(
+        name
+        for scope in scopes
+        for name, entry in scope.items()
+        if isinstance(entry, dict)
+        and (entry.get(MOUNT_ONLY_KEY) is True or tool_choice_unreadable(entry))
+    )
+
 
 def is_withheld_mute(entry: Any) -> bool:
     """True when *entry*'s mute is the rebuild's :data:`WITHHELD_KEY` mute."""
     return isinstance(entry, dict) and entry.get(WITHHELD_KEY) is True
+
+
+def is_missing_mute(entry: Any) -> bool:
+    """True when *entry*'s mute is the rebuild's :data:`MISSING_KEY` mute."""
+    return isinstance(entry, dict) and entry.get(MISSING_KEY) is True
+
+
+def is_rebuild_mute(entry: Any) -> bool:
+    """True when the rebuild muted *entry*, for whichever reason, and not the user."""
+    return (
+        is_withheld_mute(entry)
+        or is_missing_mute(entry)
+        or (isinstance(entry, dict) and entry.get(WITHHELD_KEY) == WITHHELD_BY_POLICY)
+    )
 
 
 # Inside the record: what the field was derived FROM, and what we EMITTED. The

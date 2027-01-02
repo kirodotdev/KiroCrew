@@ -415,6 +415,37 @@ class TestLocalStreamingSession:
         assert outcomes == ["ok"]
 
     @pytest.mark.asyncio
+    async def test_a_long_backlog_asks_the_client_to_stop_and_loses_nothing(self, monkeypatch):
+        """A recogniser slower than the speaker: the client is asked once to stop, and
+        everything it sent before it did is transcribed."""
+        from kiro_crew.dashboard import stt_stream
+
+        frames = [bytes([n, 1]) * 16 for n in range(5)]
+        monkeypatch.setattr(stt_stream, "_STOP_LOCAL_BUFFER_BYTES", len(frames[0]) * 2)
+        session = self._install(monkeypatch, _FakeLocalSession(final_text="all of it"))
+        outcomes = self._record_end_audits(monkeypatch)
+
+        class TalkingWS(_RecordingWS):
+            async def __aiter__(self):
+                for frame in frames:
+                    yield SimpleNamespace(type=web.WSMsgType.BINARY, data=frame)
+                yield SimpleNamespace(type=web.WSMsgType.TEXT, data='{"type":"stop"}')
+
+        ws = TalkingWS()
+        await await_until(
+            asyncio.ensure_future(
+                stt_stream._run_local_session(ws, _cfg(provider="local"), MagicMock(), "test")
+            ),
+            what="the local session ending",
+        )
+        assert ws.sent[1:] == [
+            {"type": "stop", "code": stt_stream._CODE_MAX_DURATION},
+            {"type": "final", "text": "all of it"},
+        ]
+        assert session.fed == frames
+        assert outcomes == ["ok"]
+
+    @pytest.mark.asyncio
     async def test_an_overflowing_pcm_backlog_reports_one_error(self, monkeypatch):
         from kiro_crew.dashboard import stt_stream
 
@@ -598,9 +629,11 @@ class TestLocalStreamingSession:
             ),
         )
         endpoint = SimpleNamespace(
+            note_audio=MagicMock(),
             note_partial=MagicMock(),
             note_final=MagicMock(),
             note_audio_final=MagicMock(),
+            after_audio_final=AsyncMock(),
             aclose=AsyncMock(),
         )
         monkeypatch.setattr(stt_stream, "_build_endpointer", lambda *_args, **_kwargs: endpoint)
@@ -617,7 +650,8 @@ class TestLocalStreamingSession:
             await ws.send_json({"type": "stop"})
             await ws.close()
         endpoint.note_final.assert_not_called()
-        endpoint.note_audio_final.assert_called_once_with("")
+        endpoint.note_audio_final.assert_called_once_with("", cut=False, began_at_ms=None)
+        endpoint.after_audio_final.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_local_relays_a_partial_then_a_final(self, monkeypatch):

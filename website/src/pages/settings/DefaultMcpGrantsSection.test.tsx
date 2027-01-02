@@ -133,7 +133,7 @@ describe('DefaultMcpGrantsSection', () => {
     vi.mocked(api.kirocrewConfig).mockResolvedValue({ agent: { session_control: false } })
     wrap(<DefaultMcpGrantsSection />)
     const note = await screen.findByTestId('default-mcp-session-control-note')
-    expect(note.textContent).toMatch(/Session Control is off, so this set's session tools refuse every call/)
+    expect(note.textContent).toMatch(/“Let agents control your other sessions” is off, and this set's session tools refuse every call/)
   })
 
   it('says the Session Control read failed and retries it', async () => {

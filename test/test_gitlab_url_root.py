@@ -220,7 +220,7 @@ def test_issue_search_result_keeps_the_url_root(rooted_allowlist) -> None:
 
 
 def test_blocking_allowlist_leaves_out_a_rooted_entry(monkeypatch) -> None:
-    # Its one caller, the auto-improvement clone path, cannot carry a URL root.
+    # Its one caller, the Auto-Improvement app's clone path, cannot carry a URL root.
     monkeypatch.setattr(
         hosts,
         "_gitlab_hosts_snapshot",
@@ -228,28 +228,3 @@ def test_blocking_allowlist_leaves_out_a_rooted_entry(monkeypatch) -> None:
     )
     monkeypatch.setattr(hosts, "_gitlab_hosts_fresh", lambda: True)
     assert hosts.gitlab_hosts_blocking() == frozenset({"plain.example.com:8443"})
-
-
-def test_auto_improvement_refuses_a_rooted_host(monkeypatch, rooted_allowlist) -> None:
-    # Its clone URL and project path carry no root, so the rooted host stays refused
-    # rather than cloning ``git@host:gitlab/group/project.git``.
-    from kiro_crew.apps.builtins.auto_improvement.backend import clone_setup
-
-    monkeypatch.setattr(hosts, "_gitlab_hosts_fresh", lambda: True)
-    monkeypatch.setattr(clone_setup, "_host_is_blocked", lambda host: False)
-    monkeypatch.setattr(clone_setup, "_glab_prefers_ssh", lambda host: True)
-    assert clone_setup._gitlab_hosts() == frozenset()
-    spec, err = clone_setup.validate_target_url("https://gitlab.example.com/gitlab/group/project")
-    assert spec is None and err
-
-
-def test_auto_improvement_keeps_a_host_served_at_the_root(monkeypatch) -> None:
-    from kiro_crew.apps.builtins.auto_improvement.backend import clone_setup
-
-    monkeypatch.setattr(
-        hosts,
-        "_gitlab_hosts_snapshot",
-        frozenset({"gitlab.example.com/gitlab", "plain.example.com"}),
-    )
-    monkeypatch.setattr(hosts, "_gitlab_hosts_fresh", lambda: True)
-    assert clone_setup._gitlab_hosts() == frozenset({"plain.example.com"})

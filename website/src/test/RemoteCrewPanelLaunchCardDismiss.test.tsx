@@ -216,8 +216,11 @@ describe('a failed launch card', () => {
     expect(!!notice).toBe(shown)
   })
 
-  it('closing one that may have left a machine only hides it here', async () => {
-    useJob(job({ ...FAILED, left_nothing: false }))
+  it.each([
+    ['may have left a machine', { left_nothing: false }],
+    ['an app launched, which still reads its record', { left_nothing: true, launched_by: 'host-check' }],
+  ])('closing one that %s only hides it here', async (_why, extra) => {
+    useJob(job({ ...FAILED, ...extra }))
     const u = userEvent.setup()
     renderWithProviders(<RemoteCrewPanel />)
     await openSetup(u)
@@ -238,6 +241,36 @@ describe('a failed launch card', () => {
     await u.click(screen.getByRole('button', { name: 'Hide log' }))
     expect(screen.queryByTestId('launch-failure-log')).toBeNull()
   })
+})
+
+it.each([
+  ['removed host', { removed_at: nowS() }],
+  ['removed host with a code still on it', { removed_at: nowS(), signin: { url: 'https://x/?user_code=KEEP', code: 'KEEP' } }],
+  ['host whose removal is not confirmed yet', { removal_requested_at: nowS() }],
+  ['host asked to go while its sign-in retry waits on a code', { removal_requested_at: nowS(), status: 'awaiting_signin' as const, signin: { url: 'https://x/?user_code=KEEP', code: 'KEEP' } }],
+])('an unsigned %s gets no launch card and no sign-in', async (_name, over) => {
+  useJob(job({ launched_by: 'host-check', signin_detected: false, ...over }))
+  const u = userEvent.setup()
+  renderWithProviders(<RemoteCrewPanel />)
+  await openSetup(u)
+  await waitFor(() => expect(api.cloudLaunchStatus).toHaveBeenCalledWith('aaaaaaaaaaaa'))
+  await act(async () => { await vi.mocked(api.cloudLaunchStatus).mock.results[0].value })
+  await waitFor(() => expect(screen.queryByText('Kiro Crew Cloud (kc-00fcd1)')).toBeNull())
+  expect(screen.queryByText(doneLine)).toBeNull()
+  expect(screen.queryByRole('button', { name: /new code|start sign-in/i })).toBeNull()
+})
+
+it('a removal the list knows takes the card away although the polled copy is older', async () => {
+  const before = job({ launched_by: 'host-check', signin_detected: false, updated_at: nowS() - 600 })
+  vi.mocked(api.cloudLaunchStatus).mockResolvedValue(before as never)
+  vi.mocked(api.cloudLaunches).mockResolvedValue({ jobs: [{ ...before, removal_requested_at: nowS(), updated_at: nowS() }] } as never)
+  const u = userEvent.setup()
+  renderWithProviders(<RemoteCrewPanel />)
+  await openSetup(u)
+  await waitFor(() => expect(api.cloudLaunchStatus).toHaveBeenCalledWith('aaaaaaaaaaaa'))
+  await act(async () => { await vi.mocked(api.cloudLaunchStatus).mock.results[0].value })
+  expect(screen.queryByText('Kiro Crew Cloud (kc-00fcd1)')).toBeNull()
+  expect(screen.queryByRole('button', { name: /new code|start sign-in/i })).toBeNull()
 })
 
 describe('every other launch card is as before', () => {

@@ -1,37 +1,63 @@
 /**
  * The desktop agent panel's feed: which rows are steps, what each step says,
- * where the current request starts, which steps were not done, and which steps
- * in a row read the same and show as one row with a count.
+ * where the current request starts and which steps were not done.
  */
 import { describe, expect, it } from 'vitest'
 import type { ChatMessage, ToolActivity } from '../../types'
-import { computerToolIn, desktopAgentFeed, isToolErrorOutput, stepFromRow, stepLabel, stepRows, type DesktopAgentStep } from './desktopAgentSteps'
+import { computerToolNamed, desktopAgentFeed, stepFromRow, stepLabel } from './desktopAgentSteps'
+import { isToolErrorOutput } from '../../utils/computerCallFailed'
 
 const tool = (title: string, meta: Record<string, unknown> = {}): ChatMessage =>
   ({ role: 'tool', content: `Tool: ${title}`, cls: 'msg msg-t', meta })
 const user = (content: string): ChatMessage => ({ role: 'user', content, cls: 'msg msg-u' })
 const assistant = (content: string, role = 'assistant'): ChatMessage => ({ role, content, cls: 'msg msg-a' })
 
-describe('computerToolIn', () => {
-  it('reads a bare or a qualified tool name', () => {
-    expect(computerToolIn('computer_click')).toBe('computer_click')
-    expect(computerToolIn('mcp__kirocrew__computer_press_key')).toBe('computer_press_key')
-    expect(computerToolIn('@kirocrew/computer_get_state')).toBe('computer_get_state')
-    expect(computerToolIn('server.computer_scroll')).toBe('computer_scroll')
-    expect(computerToolIn('Running computer_type_text')).toBe('computer_type_text')
+/** Every form a backend names a Computer Use call in, from the recorded frames under
+ *  `test/fixtures/acp_frames/` (Codex: `test_acp_runtime_dispatch_tools.py`; the pooled
+ *  gateway: `test/fixtures/tool_call_titles.json`), with this server and tool in place. */
+const NAMED: [string, string][] = [
+  ['Strands, or a stamped name', 'computer_get_state'],
+  ['kiro-cli', 'Running: @kirocrew-computer/computer_get_state'],
+  ['KAS', '@kirocrew-computer/computer_get_state'],
+  ['the pooled gateway', 'kirocrew-computer___computer_get_state'],
+  ['DeepSeek, Strands and Claude\'s stamp', 'mcp__kirocrew-computer__computer_get_state'],
+  ['pi', 'mcp__kirocrew_computer__computer_get_state'],
+  ['Codex', 'mcp.kirocrew-computer.computer_get_state'],
+  ['opencode, MiMo Code and Antigravity', 'kirocrew-computer_computer_get_state'],
+  ['Claude', 'kirocrew-computer: computer_get_state'],
+  ['goose', 'kirocrew-computer: computer get state'],
+]
+/** Titles that only mention a tool: a shell call's command, a test filter, a path, prose. */
+const MENTIONED = [
+  'grep -rn computer_click src',
+  'Running: grep computer_click src',
+  'Running: computer_click',
+  'pytest -k computer_click',
+  'test/computer_click',
+  'cat src/kiro_crew/computer_use/computer_click',
+  'Read notes on computer_click',
+  'Running computer_type_text',
+  'computer_click then computer_scroll',
+  'computer_click in Notes',
+  'kirocrew-computer: use computer_click',
+]
+
+describe('computerToolNamed', () => {
+  it.each(NAMED)('reads the name as %s writes it', (_backend, title) => {
+    expect(computerToolNamed(title)).toBe('computer_get_state')
+    expect(stepFromRow(tool(title), 0)?.tool).toBe('computer_get_state')
   })
 
-  it('refuses a name glued to another word, or one the gateway does not ship', () => {
-    expect(computerToolIn('mycomputer_click')).toBeNull()
-    expect(computerToolIn('computer_clicks')).toBeNull()
-    expect(computerToolIn('computer_')).toBeNull()
-    expect(computerToolIn('shell')).toBeNull()
-    expect(computerToolIn('')).toBeNull()
+  it.each(MENTIONED)('is no call for a title that mentions a tool: %s', title => {
+    expect(computerToolNamed(title)).toBeNull()
+    expect(stepFromRow(tool(title), 0)).toBeNull()
   })
 
-  it('takes the last tool name when a title holds two', () => {
-    expect(computerToolIn('computer_click then computer_scroll')).toBe('computer_scroll')
-    expect(computerToolIn('computer_click then xcomputer_scroll')).toBe('computer_click')
+  it('refuses another server\'s tool of the same name, and a name the gateway does not ship', () => {
+    for (const title of [
+      '@other/computer_click', 'mcp__other__computer_click', 'other: computer_click', 'other_computer_click', 'mycomputer_click',
+      'computer_clicks', 'computer_', '@kirocrew-computer/computer_clicks', 'kirocrew-computer', 'shell', '',
+    ]) expect(computerToolNamed(title), title).toBeNull()
   })
 })
 
@@ -82,6 +108,18 @@ describe('stepFromRow', () => {
 })
 
 describe('desktopAgentFeed', () => {
+  const routine = (ts: string): ChatMessage => ({ role: 'notice', content: 'Routine: Notes', cls: 'msg msg-info', ts, meta: { routine: 'Notes' } })
+
+  it('reads only the newest run of a routine, which works in one chat each time', () => {
+    const before = [routine('09:00'), tool('computer_click', { tool_call_id: 'old', input: { app: 'Mail' } }), assistant('Written at nine.')]
+    const begun = desktopAgentFeed([...before, routine('10:00')])
+    expect(begun).toMatchObject({ steps: [], reply: '', routine: 'Notes' })
+    expect(begun.request).not.toBe(desktopAgentFeed(before).request)
+    const after = desktopAgentFeed([...before, routine('10:00'), assistant('Written at ten.'), user('and Mail')])
+    expect(after).toMatchObject({ steps: [], reply: '' })
+    expect(after).not.toHaveProperty('routine')
+  })
+
   it('reads only the request sent last, and its reply', () => {
     const feed = desktopAgentFeed([
       user('first'),
@@ -100,7 +138,7 @@ describe('desktopAgentFeed', () => {
 
   it('marks a reply that is still streaming', () => {
     const feed = desktopAgentFeed([user('hi'), assistant('Work', 'streaming')])
-    expect(feed).toEqual({ steps: [], reply: 'Work', streaming: true })
+    expect(feed).toEqual({ steps: [], reply: 'Work', replyLast: true, streaming: true, request: '\u0000hi' })
   })
 
   it('a reply carries the words the chat shows, with none of its choice or card markup', () => {
@@ -109,14 +147,29 @@ describe('desktopAgentFeed', () => {
     expect(desktopAgentFeed([user('hi'), assistant('Done. Next? [OPTION: Save | Discard]')]).reply).toBe('Done. Next?')
     // While it streams, a marker still being written shows no part of itself.
     expect(desktopAgentFeed([user('hi'), assistant('Pick one\n[OPTIONS: Ye', 'streaming')]).reply).toBe('Pick one')
+    for (const note of ['[ST', '[STEERING steer-398b', '[STEERING steer-398b: I did not repeat'])
+      expect(desktopAgentFeed([user('hi'), assistant(`Not added yet.\n\n${note}`, 'streaming')]).reply).toBe('Not added yet.')
+  })
+
+  it('a reply covers a credential that a steering note stood inside', () => {
+    expect(desktopAgentFeed([user('hi'), assistant('Use AKIAIOSF[STEERING steer-1a: ok]ODNN7EXAMPLE.')]).reply).toBe('Use [REDACTED].')
   })
 
   it('a reply that is only a marker offering choices has no words to show', () => {
     expect(desktopAgentFeed([user('hi'), assistant('[OPTIONS: Yes | No]')]).reply).toBe('')
   })
 
+  it('a reply that leaves a step to the person says so, until a later one is in its place', () => {
+    const left = (ending: unknown) => ({ ...assistant('I did not press it.'), meta: { ending } })
+    expect(desktopAgentFeed([user('hi'), left('needs-you')]).ending).toBe('needs-you')
+    expect(desktopAgentFeed([user('hi'), left('not-done')]).ending).toBe('not-done')
+    expect(desktopAgentFeed([user('hi'), left('done')]).ending).toBeUndefined()
+    expect(desktopAgentFeed([user('hi'), left('needs-you'), assistant('Sent.')]).ending).toBeUndefined()
+    expect(desktopAgentFeed([user('hi'), left('needs-you'), user('thanks')]).ending).toBeUndefined()
+  })
+
   it('is empty before anything was asked', () => {
-    expect(desktopAgentFeed([])).toEqual({ steps: [], reply: '', streaming: false })
+    expect(desktopAgentFeed([])).toEqual({ steps: [], reply: '', replyLast: false, streaming: false, request: '' })
   })
 
   // A steer guides the running request; it starts none, so the request's steps
@@ -144,6 +197,75 @@ describe('desktopAgentFeed', () => {
       tool('computer_press_key', { tool_call_id: 'b', input: { app: 'Calculator', key: '4' } }),
     ])
     expect(feed.steps.map(s => s.id)).toEqual(['b'])
+  })
+})
+
+describe('a step of another tool', () => {
+  const SECRET = 'budget-2026'
+  const labels = (...rows: ChatMessage[]) => desktopAgentFeed([user('go'), ...rows]).steps.map(stepLabel)
+
+  it.each<[string, string, Record<string, unknown>]>([
+    ['Read a file', `Reading ${SECRET}.txt`, { tool_name: 'fs_read', kind: 'read', input: { operations: [{ mode: 'Line', path: `/Users/me/${SECRET}.txt` }] } }],
+    ['Read a file', SECRET, { tool_name: 'fs_read', kind: 'read', input: { operations: [{ mode: 'Line', path: '/a' }, { mode: 'Line', path: `/${SECRET}` }] } }],
+    ['Read a file', `Running: cat ${SECRET}.txt`, { kind: 'execute', is_shell: true, input: { command: `cat ${SECRET}.txt` } }],
+    ['Read a file', `grep ${SECRET}`, { kind: 'search' }],
+    ['Change a file', `Editing ${SECRET}`, { tool_name: 'fs_write', kind: 'edit', input: { command: 'create', path: `/Users/me/${SECRET}` } }],
+    ['Change a file', SECRET, { kind: 'move' }],
+    ['Run a command', `Running: open -g ${SECRET}.xlsx`, { kind: 'execute', is_shell: true, input: { command: `open -g ${SECRET}.xlsx` } }],
+    ['Run a command', `Running: cat a && rm ${SECRET}`, { is_shell: true, input: { command: `cat a && rm ${SECRET}` } }],
+    ['Run a command', SECRET, { is_shell: true }],
+    ['Search the web', `Searching ${SECRET}`, { tool_name: 'web_search', kind: 'fetch', input: { query: SECRET } }],
+    ['Read a web page', SECRET, { tool_name: 'web_fetch', kind: 'read', input: { url: `https://ex.com/${SECRET}` } }],
+    ['Search the web', SECRET, { tool_name: 'web_search', kind: 'search', input: { query: SECRET } }],
+    ['Read a web page', SECRET, { tool_name: 'web_fetch', kind: 'fetch', input: { url: `https://ex.com/${SECRET}` } }],
+    ['Use the browser', SECRET, { tool_name: 'browser', mcp_server: 'kirocrew-core', input: { url: SECRET } }],
+    ['Work with a helper', `Spawn: ${SECRET}`, { tool_name: 'spawn_run' }],
+    ['Work with a helper', 'mcp__kirocrew-core__workflow_run', {}],
+    ['Use reminders', `Remind ${SECRET}`, { tool_name: 'mcp__kirocrew-cron__cron_add' }],
+    ['Use memory', SECRET, { tool_name: 'memory_recall', mcp_server: 'kirocrew-core' }],
+    ['Draw on the screen', SECRET, { tool_name: 'screen_draw', mcp_server: 'kirocrew-core' }],
+    ['Use Kiro Crew', SECRET, { tool_name: 'sessions_find', mcp_server: 'kirocrew-core' }],
+    ['Use Jira', SECRET, { tool_name: 'create_issue', mcp_server: 'jira-mcp', input: { title: SECRET } }],
+    ['Use Slack', 'Running: @slack-mcp/post_message', {}],
+    ['Use Other', 'Running: @other/computer_click', {}],
+    ['Use a tool', SECRET, { tool_name: 'todo_list' }],
+    ['Use a tool', `${SECRET}: computer_click`, {}],
+  ])('says %s for %s, and nothing of what it was given', (label, title, meta) => {
+    expect(labels(tool(title, meta))).toEqual([label])
+    expect(label).not.toContain(SECRET)
+  })
+
+  it('shows no step for a question, a turn that says nothing or the end of a turn', () => {
+    expect(labels(
+      tool('ask_question', { tool_name: 'ask_question', mcp_server: 'kirocrew-core' }),
+      tool('nothing_to_do', { tool_name: 'nothing_to_do', mcp_server: 'kirocrew-core' }),
+      tool('computer_end_turn'),
+    )).toEqual([])
+  })
+
+  it('stands among the app steps in order', () => {
+    const read = (id: string) => tool('Reading', { tool_call_id: id, kind: 'read', done: true })
+    const { steps } = desktopAgentFeed([user('go'), read('a'), read('b'), tool('computer_click', { tool_call_id: 'c', input: { app: 'Notes' } })])
+    expect(steps.map(stepLabel)).toEqual(['Read a file', 'Read a file', 'Click in Notes'])
+  })
+
+  it('is not done when it was denied, and not for an answer that starts as an error does', () => {
+    const call = (id: string) => tool('Running: tail app.log', { tool_call_id: id, is_shell: true, done: true, output: 'Error: from the log' })
+    const log: ToolActivity[] = [{ type: 'tool', text: 'shell', tool_call_id: 'a', ts: 0, output: 'Error: from the log' }, { type: 'tool', text: 'shell', tool_call_id: 'b', ts: 0, rejected: true }]
+    expect(desktopAgentFeed([user('go'), call('a'), call('b')], log).steps.map(s => s.failed)).toEqual([false, true])
+    // What its row says of it is no text: `failed` would also say how the run ended.
+    const [read] = desktopAgentFeed([user('go'), tool('Reading', { kind: 'read', done: true, tool_failed: true })]).steps
+    expect([read.error, read.failed]).toEqual([true, false])
+  })
+})
+
+describe('the feed of a routine', () => {
+  const notice: ChatMessage = { role: 'notice', content: 'Routine: Weekday summary', cls: 'msg msg-info', meta: { routine: 'Weekday summary' } }
+
+  it('names the routine that runs, until the person asks for something else', () => {
+    expect(desktopAgentFeed([notice, tool('computer_click')]).routine).toBe('Weekday summary')
+    expect(desktopAgentFeed([notice, assistant('Written.'), user('and now mail')])).not.toHaveProperty('routine')
+    expect(desktopAgentFeed([{ ...notice, meta: {} }])).not.toHaveProperty('routine')
   })
 })
 
@@ -200,45 +322,5 @@ describe('stepLabel', () => {
   it('falls back when the step named no app or key', () => {
     expect(stepLabel({ id: '1', tool: 'computer_click', app: '', key: '' })).toBe('Click in an app')
     expect(stepLabel({ id: '1', tool: 'computer_press_key', app: 'Notes', key: '' })).toBe('Press a key in Notes')
-  })
-})
-
-describe('stepRows', () => {
-  const step = (id: string, extra: Partial<DesktopAgentStep> = {}): DesktopAgentStep =>
-    ({ id, tool: 'computer_click', app: 'Notes', key: '', done: true, failed: false, ...extra })
-
-  it('makes steps in a row that read the same one row with their count, keeping the first one\'s id', () => {
-    const rows = stepRows([step('a'), step('b'), step('c')])
-    expect(rows).toEqual([{ ...step('a'), count: 3 }])
-  })
-
-  it('starts a new row on another tool, app, key or mark', () => {
-    const steps = [
-      step('a'),
-      step('b', { tool: 'computer_scroll' }),
-      step('c', { tool: 'computer_scroll', app: 'Safari' }),
-      step('d', { tool: 'computer_press_key', app: 'Safari', key: '3' }),
-      step('e', { tool: 'computer_press_key', app: 'Safari', key: '4' }),
-      step('f', { tool: 'computer_press_key', app: 'Safari', key: '4', failed: true }),
-      step('g', { tool: 'computer_press_key', app: 'Safari', key: '4', failed: true, done: false }),
-    ]
-    expect(stepRows(steps).map(row => [row.id, row.count])).toEqual([['a', 1], ['b', 1], ['c', 1], ['d', 1], ['e', 1], ['f', 1], ['g', 1]])
-  })
-
-  it('folds only steps next to each other', () => {
-    const rows = stepRows([step('a'), step('b'), step('c', { app: 'Safari' }), step('d'), step('e')])
-    expect(rows.map(row => [row.id, row.app, row.count])).toEqual([['a', 'Notes', 2], ['c', 'Safari', 1], ['d', 'Notes', 2]])
-  })
-
-  it('keeps a step still out as its own row until it returns', () => {
-    expect(stepRows([step('a'), step('b'), step('c', { done: false })]).map(row => [row.id, row.count, row.done]))
-      .toEqual([['a', 2, true], ['c', 1, false]])
-  })
-
-  it('is empty for no steps, and leaves the steps it read as they were', () => {
-    expect(stepRows([])).toEqual([])
-    const steps = [step('a'), step('b')]
-    stepRows(steps)
-    expect(steps).toEqual([step('a'), step('b')])
   })
 })

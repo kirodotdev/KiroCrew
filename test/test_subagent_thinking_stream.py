@@ -17,6 +17,7 @@ from redaction_structured_cases import aws_key_id
 from subagent_helpers import _mock_ctx_builder_auto_spawn, _mock_sessions
 
 import kiro_crew.dashboard.handlers.messaging as messaging
+from kiro_crew.agent_sdk.drivers.acp_vocab import EVENT_TOOL_CALL_FACTS
 from kiro_crew.execution_context import execution_for_store
 from kiro_crew.providers.base import (
     EVENT_SUBAGENT_ACTIVITY,
@@ -25,7 +26,7 @@ from kiro_crew.providers.base import (
     EVENT_TOOL_CALL,
     LLMEvent,
 )
-from kiro_crew.security import REDACTED_CREDENTIAL_TAG, redact
+from kiro_crew.security import REDACTED_CREDENTIAL_TAG, StreamRedactor, redact
 from kiro_crew.subagent import SubagentInfo, SubagentManager
 from kiro_crew.subagent_scale import SubagentEventCoalescer
 from kiro_crew.testing.synthetic_credentials import ALNUM, SAMPLE_AWS_SECRET, synth
@@ -114,6 +115,29 @@ async def test_a_managed_run_streams_its_thinking_apart_from_its_reply(
     assert info.streaming_text == "Done."
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chunk", [EVENT_THINKING_CHUNK, EVENT_TEXT_CHUNK])
+async def test_a_tool_calls_facts_release_no_held_text(chunk: str) -> None:
+    # They show nothing, so what the redactors hold stays held across them.
+    async def releases(*between: LLMEvent) -> int:
+        with patch.object(
+            StreamRedactor,
+            "release_at_boundary",
+            autospec=True,
+            side_effect=StreamRedactor.release_at_boundary,
+        ) as release:
+            await _run_managed(
+                [LLMEvent(kind=chunk, text="One "), *between, LLMEvent(kind=chunk, text="two.")]
+            )
+        return release.call_count
+
+    none = await releases()
+    assert await releases(LLMEvent(kind=EVENT_TOOL_CALL_FACTS, tool_call_id="c1")) == none
+    # An event that shows on the card does release it.
+    shown = LLMEvent(kind=EVENT_SUBAGENT_ACTIVITY, sub_session_id="child-1", text="reading")
+    assert await releases(shown) > none
+
+
 _TOKEN = synth(600, ALNUM, 7)
 _SIGNATURE = synth(64, "0123456789abcdef", 8)
 _LINK = (
@@ -146,6 +170,45 @@ async def test_a_managed_runs_text_cut_inside_a_link_reaches_its_card_hidden(cut
     assert sent == info.streaming_text == redact(_REPLY)
     for value in (_TOKEN, _SIGNATURE):
         assert all(value[i : i + 12] not in sent for i in range(len(value) - 11))
+
+
+_CALL = LLMEvent(kind=EVENT_TOOL_CALL, tool_call_id="c1", title="Read file")
+_CHILDS = LLMEvent(kind=EVENT_SUBAGENT_ACTIVITY, sub_session_id="child-1", tool_call_id="c1")
+_HALF = len(_REPLY) // 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("first", "between", "second", "result"),
+    [
+        ("It runs.", [_CALL], "It ended.", "It runs.\n\nIt ended."),
+        ("Look at foo.py", [_CALL], "It ended.", "Look at foo.py\n\nIt ended."),
+        ("It runs. ", [_CALL], "It ended.", "It runs. It ended."),
+        ("It ru", [_CHILDS, _CALL], "ns.", "It runs."),
+        (_REPLY[:_HALF], [_CALL], _REPLY[_HALF:], redact(_REPLY)),
+    ],
+    ids=["own-call", "held-word", "own-space", "child-call", "inside-a-value"],
+)
+async def test_a_report_sets_the_runs_own_parts_apart(first, between, second, result) -> None:
+    # The last case: no blank line may hide a value from the redaction of the whole reply.
+    info, _frames = await _run_managed(
+        [
+            LLMEvent(kind=EVENT_TEXT_CHUNK, text=first),
+            *between,
+            LLMEvent(kind=EVENT_TEXT_CHUNK, text=second),
+        ]
+    )
+
+    assert info.result == result
+
+
+def test_an_answer_that_a_fallback_replaces_takes_its_part_ends_along() -> None:
+    from kiro_crew.subagent_manager.turn_support import Parts
+
+    parts = Parts()
+    parts.ends = [8, 12]
+    assert parts.cut("It runs.half an answer", 14) == "It runs."
+    assert parts.apart("It runs.The whole answer.") == "It runs.\n\nThe whole answer."
 
 
 @pytest.mark.parametrize("query", [{}, {"offset": "1", "limit": "1"}])

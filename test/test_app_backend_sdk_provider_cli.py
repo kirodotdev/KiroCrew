@@ -86,6 +86,7 @@ def test_a_path_hit_follows_the_well_known_paths(monkeypatch, tmp_path) -> None:
         path
         for path in github_runner.PROVIDER_EXECUTABLE_CANDIDATES["glab"]
         if not (platform_compat.IS_WINDOWS and path.startswith("/"))
+        and not (platform_compat.IS_MACOS and path.startswith("/home/"))
     )
 
 

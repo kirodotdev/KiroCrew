@@ -20,6 +20,7 @@ const mockApi = vi.hoisted(() => ({
 vi.mock('../api/client', () => ({ api: mockApi }))
 
 import ChatInput from '../components/ChatInput'
+import { applyViewportScale, __resetViewportScaleForTests } from '../utils/viewportScale'
 
 type Listener = () => void
 
@@ -142,6 +143,50 @@ describe('ChatInput lifts above the on-screen keyboard', () => {
     act(() => { fire('resize') })
     await act(() => new Promise<void>(r => requestAnimationFrame(() => r())))
     expect(lift()).toBe('calc(0.25rem + 100px)')
+  })
+
+  it('still lifts at a Zoom Level page scale, which is not a pinch', async () => {
+    // A touch browser at 150% reads visualViewport.scale 1.5 with no pinch at all.
+    const meta = document.createElement('meta')
+    meta.name = 'viewport'
+    meta.content = 'width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no'
+    document.head.appendChild(meta)
+    __resetViewportScaleForTests()
+    applyViewportScale(150)
+    try {
+      renderWithProviders(<Host />)
+      layOut(LAYOUT_HEIGHT)
+      focusComposer()
+      openKeyboard(600, 0, 1.5)
+      await waitFor(() => expect(lift()).toBe('calc(0.25rem + 424px)'))
+      // A real pinch on top of the page scale still leaves it to the browser.
+      openKeyboard(600, 0, 3)
+      await waitFor(() => expect(lift()).toBe(''))
+    } finally {
+      __resetViewportScaleForTests()
+      meta.remove()
+    }
+  })
+
+  it('still lifts when a rotation dropped the browser scale below Zoom Level', async () => {
+    // At 150% a rotation with the keyboard open can leave visualViewport.scale at 1
+    // until the page scale is written back. That is not a pinch.
+    const meta = document.createElement('meta')
+    meta.name = 'viewport'
+    meta.content = 'width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no'
+    document.head.appendChild(meta)
+    __resetViewportScaleForTests()
+    applyViewportScale(150)
+    try {
+      renderWithProviders(<Host />)
+      layOut(LAYOUT_HEIGHT)
+      focusComposer()
+      openKeyboard(600, 0, 1)
+      await waitFor(() => expect(lift()).toBe('calc(0.25rem + 424px)'))
+    } finally {
+      __resetViewportScaleForTests()
+      meta.remove()
+    }
   })
 
   it('does not lift for a pinch-zoom or when the composer is not focused', async () => {

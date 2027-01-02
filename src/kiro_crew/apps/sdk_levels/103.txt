@@ -1,0 +1,2 @@
+#54649
+The chat slots' set_hidden, and an app's own id as the mode PATCH /api/chat/slots/{slot}/mode takes from that app: an app moves its own idle chat out of the session lists, or back, after it is created.

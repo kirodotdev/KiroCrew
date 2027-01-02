@@ -137,13 +137,58 @@ export function resolveSourcePos(range: Range, root: HTMLElement, content: strin
  * element at or above `node` inside its `[data-block-start]` block, shifted by
  * the block's own first line as in `resolveSourcePos`.
  */
-function sourceLines(node: Node, root: HTMLElement): [number, number] | undefined {
+export function sourceLines(node: Node, root: HTMLElement): [number, number] | undefined {
   let el = node.nodeType === Node.ELEMENT_NODE ? node as Element : node.parentElement
   while (el && el !== root && !el.hasAttribute('data-block-start') && !el.hasAttribute('data-sourcepos')) el = el.parentElement
   const m = /^(\d+):\d+-(\d+):\d+$/.exec(el?.getAttribute('data-sourcepos') ?? '')
   if (!el || !m) return undefined
   const shift = +(el.closest('[data-block-start]')?.getAttribute('data-block-start') ?? '1') - 1
   return [+m[1] + shift, +m[2] + shift]
+}
+
+/**
+ * Where the body's text begins in `root`'s text when a frontmatter block of
+ * `frontmatterLines` lines shows as plain text (no strip): the start of the
+ * first text from a source line past the block (a fenced code block's text by
+ * its fence's lines), or the text's length when none is.
+ */
+export function plainFrontmatterEnd(root: HTMLElement, frontmatterLines: number): number {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  let at = 0
+  let node: Node | null
+  while ((node = walker.nextNode())) {
+    const fence = node.parentElement?.closest('[data-source-lines]')
+    const lines = sourceLines(node, root) ?? (fence && root.contains(fence) ? fenceLines(fence) : undefined)
+    if ((lines?.[0] ?? 0) > frontmatterLines) return at
+    at += (node as Text).nodeValue?.length ?? 0
+  }
+  return at
+}
+
+/**
+ * The frontmatter strip field (`[data-fm-key]`) holding characters `start` to
+ * `end` of `root`'s text, and where `start` falls in that field's text. Found
+ * from the text nodes holding the first and last characters, not from the
+ * selection's ends: a triple-click ends the range at the next block, past the
+ * text it selected. Undefined when the text is not wholly in one field.
+ */
+export function fieldAt(root: HTMLElement, start: number, end: number): { field: Element; offset: number } | undefined {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  let at = 0
+  let current: Element | null = null
+  let currentStart = 0
+  let first: { field: Element | null; start: number } | undefined
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    const len = (n as Text).length
+    const field = n.parentElement?.closest('[data-fm-key]') ?? null
+    if (field !== current) { current = field; currentStart = at }
+    if (!first && len > 0 && start < at + len) first = { field, start: currentStart }
+    if (first && len > 0 && end - 1 < at + len) {
+      return first.field && field === first.field ? { field: first.field, offset: start - first.start } : undefined
+    }
+    at += len
+  }
+  return undefined
 }
 
 /** A fenced code block's own source lines, opening fence to closing, as `CodeBlock` stamps them. */

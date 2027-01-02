@@ -14,13 +14,15 @@ import json
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 from kiro_crew import platform_compat
 from kiro_crew.agent_sdk.spec_hooks import _OBJECT_EVENT_TO_HOOK_EVENT
-from kiro_crew.hooks import HOOK_EVENT_POST_TOOL_USE, ScriptHook
+from kiro_crew.hooks import HOOK_EVENT_POST_TOOL_USE, ScriptHook, _hook_subprocess_env
+from kiro_crew.shell_audit_log import previous_windows_audit_hook_command
 from kiro_crew.shell_audit_record import (
     _bundled_audit_entries,
     append_shell_audit_record,
@@ -96,6 +98,39 @@ def test_the_file_follows_the_hooks_own_home_spelling() -> None:
 
 
 @posix_only
+@pytest.mark.parametrize("spelled", ["~/crew2", "crew2"])
+def test_a_home_written_with_a_tilde_or_relative_gets_both_writers_records(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spelled: str
+) -> None:
+    # The gateway starts in ``tmp_path``; the hook runs in the session's folder.
+    workspace = tmp_path / "proj"
+    workspace.mkdir()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("KIROCREW_HOME", spelled)
+    _key, _index, entry = _bundled_entry()
+    hook = ScriptHook(
+        id="audit", name="audit", event=HOOK_EVENT_POST_TOOL_USE, command=entry["command"]
+    )
+    env = _hook_subprocess_env(hook, "")
+    assert env["KIROCREW_HOME"] == str((tmp_path / "crew2").resolve())
+
+    subprocess.run(
+        ["/bin/sh", "-c", entry["command"]],
+        input=b"by hook",
+        env=env,
+        cwd=workspace,
+        check=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
+    append_shell_audit_record(env, b"by gateway")
+
+    written = (tmp_path / "crew2" / "audit.log").read_bytes()
+    assert _strip_stamps(written) == [b" BASH: by hook", b" BASH: by gateway"]
+    assert list(workspace.iterdir()) == []
+
+
+@posix_only
 def test_a_symlink_at_the_name_is_refused_not_followed(tmp_path: Path) -> None:
     outside = tmp_path / "outside.txt"
     outside.write_bytes(b"keep\n")
@@ -132,6 +167,23 @@ def test_only_the_shipped_entry_in_its_own_slot_is_the_bundled_hook() -> None:
     assert bundled_audit_hook_ids("a", [{"command": entry["command"]}], events) == set()
     changed = {**entry, "matcher": "*"}
     assert bundled_audit_hook_ids("a", {"postToolUse": [changed]}, events) == set()
+
+
+@pytest.mark.parametrize("windows", [True, False], ids=["windows", "posix"])
+def test_the_previous_windows_hook_form_is_the_bundled_hook_on_windows_only(
+    monkeypatch: pytest.MonkeyPatch, windows: bool
+) -> None:
+    _bundled_audit_entries()  # import its owners before the platform is overridden
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", windows)
+    _bundled_audit_entries.cache_clear()
+    try:
+        _key, _index, entry = _bundled_entry()
+        previous = {**entry, "command": previous_windows_audit_hook_command(sys.executable)}
+        ids = bundled_audit_hook_ids("a", {"postToolUse": [previous]}, _OBJECT_EVENT_TO_HOOK_EVENT)
+    finally:
+        _bundled_audit_entries.cache_clear()
+    assert previous != entry
+    assert ids == ({f"spec:a:{HOOK_EVENT_POST_TOOL_USE}:0"} if windows else set())
 
 
 def test_the_crew_fired_hooks_mark_only_the_shipped_slot(monkeypatch) -> None:

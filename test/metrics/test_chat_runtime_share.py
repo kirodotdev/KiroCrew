@@ -484,7 +484,7 @@ class _Backend:
     def mark_turn_active(self, session_id: str, active: bool) -> None:
         pass
 
-    async def send_request(self, method: str, params: dict) -> int:
+    async def send_request(self, method: str, params: dict, **_kwargs: object) -> int:
         from kiro_crew.acp.types import METHOD_SESSION_UPDATE, JsonRpcMessage
 
         async def answer():
@@ -568,6 +568,7 @@ class _UnsharedClient:
     def __init__(self, clock: _Clock, *, delay: float, backend: str) -> None:
         self._acp_backend = backend
         self._registered_session = False
+        self._relay_notes_due = False
         # The injected turn clock, moved by this double's backend instead of by waiting.
         self._turn_clock = clock.monotonic
         self._turn_done = asyncio.Event()

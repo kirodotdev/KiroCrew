@@ -17,6 +17,13 @@ items, one small file per worker under ``work-ledger/undelivered/``
 directory, which a rebuild from the crew log prunes. The whole ``work-ledger`` tree
 is withheld from agent file tools, so a model cannot write the record itself.
 
+A WORKER THAT NEVER STARTED IS KEPT HERE TOO. Its turn ended in an error before its
+prompt reached the agent, so it can neither read its item nor report (:data:`NOT_STARTED`,
+written by the turn's end). It is no undelivered call, so :func:`read_undelivered` does
+not answer it: :func:`not_started_at` does, and the conductor's reads take it as a stall
+that needs no quiet window (``is_stale(not_started=)``). A worker reads its brief first,
+so a later start that works clears it as below.
+
 CLEARED BY THE CALL GETTING THROUGH. Every ``work_brief`` or ``work_report`` that
 reaches the ledger deletes its worker's record (:func:`clear_undelivered`, called by
 the two route handlers), so the flag lasts exactly as long as the worker has not
@@ -65,6 +72,10 @@ from kiro_crew.work_ledger_writes import read_binding
 #: conductor tool (``work_ledger_*``) is not recorded: the conductor is the one who
 #: would read the flag, and it already saw its own call fail.
 WORKER_TOOLS: frozenset[str] = frozenset({"work_brief", "work_report"})
+
+#: What :func:`note_undelivered` takes in the place of a tool when the worker's turn
+#: never started. The record keeps it apart from the tool, under ``not_started_at``.
+NOT_STARTED = "not_started"
 
 #: The operation order. ``_pending`` holds, per worker, the numbers of failures seen
 #: whose note has not finished; ``_cleared_at`` holds the number of the newest clear
@@ -116,7 +127,8 @@ def _undelivered_stamp() -> str:
 def note_undelivered(
     worker_slot_key: str, tool: str, *, seen: int | None = None
 ) -> dict[str, Any] | None:
-    """Record that *worker_slot_key*'s *tool* call never reached its item.
+    """Record that *worker_slot_key*'s *tool* call never reached its item, or, with
+    :data:`NOT_STARTED`, that its turn ended before its prompt reached the agent.
 
     Only for a session bound to an OPEN item that names it back, which is what makes
     it a dispatched worker; any other session's failed call records nothing.
@@ -131,7 +143,7 @@ def note_undelivered(
     written, ``None`` when nothing was. Never raises (cancellation aside): this runs
     inside a worker's turn, and a bookkeeping failure must not cost that turn.
     """
-    if tool not in WORKER_TOOLS:
+    if tool not in WORKER_TOOLS and tool != NOT_STARTED:
         if seen is not None:
             settle_undelivered(worker_slot_key, seen)
         return None
@@ -139,6 +151,8 @@ def note_undelivered(
         if seen is None:
             seen = undelivered_seen(worker_slot_key)
         key = ledger_key(worker_slot_key)
+        if read_binding(key) is None:
+            return None  # no worker, so its failed start leaves no lock file either
         with binding_lock(key):
             binding = read_binding(key)
             if binding is None:
@@ -151,13 +165,18 @@ def note_undelivered(
                 cleared = _cleared_at.get(key)
             if cleared is not None and cleared > seen:
                 return None
+            at = _undelivered_stamp()
             record = {
                 "schema": SCHEMA_VERSION,
                 "conductor_slot_key": conductor_slot_key,
                 "item_id": item_id,
-                "tool": tool,
-                "at": _undelivered_stamp(),
             }
+            if tool == NOT_STARTED:
+                # A report lost before it stays lost, so its half is kept.
+                record.update(read_undelivered(conductor_slot_key, item) or {})
+                record["not_started_at"] = at
+            else:
+                record.update(tool=tool, at=at)
             _write_record(undelivered_path(key), record)
     except Exception:  # noqa: BLE001 - best effort inside a worker's turn
         logger.warning("could not record an undelivered %s call", tool, exc_info=True)
@@ -165,7 +184,7 @@ def note_undelivered(
     finally:
         if seen is not None:
             settle_undelivered(worker_slot_key, seen)
-    return {k: record[k] for k in ("conductor_slot_key", "item_id", "tool", "at")}
+    return {"conductor_slot_key": conductor_slot_key, "item_id": item_id, "tool": tool, "at": at}
 
 
 def clear_undelivered(worker_slot_key: str) -> None:
@@ -202,24 +221,36 @@ def read_undelivered(conductor_slot_key: str, item: Any) -> dict[str, str] | Non
     a closed item, or a record that does not read back whole is not this item's.
     Never raises.
     """
+    raw = _read_record(conductor_slot_key, item)
+    tool, at = raw.get("tool"), raw.get("at")
+    if not isinstance(tool, str) or tool not in WORKER_TOOLS or not isinstance(at, str):
+        return None
+    return {"tool": tool, "at": at}
+
+
+def not_started_at(conductor_slot_key: str, item: Any) -> str:
+    """When *item*'s worker last failed to start, or ``""``: it has not read its brief
+    or reported since. Never raises."""
+    at = _read_record(conductor_slot_key, item).get("not_started_at")
+    return at if isinstance(at, str) else ""
+
+
+def _read_record(conductor_slot_key: str, item: Any) -> dict[str, Any]:
+    """The record *item*'s worker has for this very item, else ``{}``. Never raises."""
     worker = getattr(item, "worker_session_key", None) or ""
     if not worker or getattr(item, "is_terminal", False):
-        return None
+        return {}
     try:
         raw = _read_json_record(undelivered_path(worker))
     except Exception:  # noqa: BLE001 - an unreadable record is no record
-        return None
-    if not isinstance(raw, dict):
-        return None
-    tool, at, item_id = raw.get("tool"), raw.get("at"), raw.get("item_id")
+        return {}
+    item_id = raw.get("item_id") if isinstance(raw, dict) else None
     if (
-        not isinstance(tool, str)
-        or tool not in WORKER_TOOLS
-        or not isinstance(at, str)
+        not isinstance(raw, dict)
         or not isinstance(item_id, str)
         or not _ITEM_ID_RE.fullmatch(item_id)
         or item_id != getattr(item, "item_id", None)
         or raw.get("conductor_slot_key") != conductor_slot_key
     ):
-        return None
-    return {"tool": tool, "at": at}
+        return {}
+    return raw

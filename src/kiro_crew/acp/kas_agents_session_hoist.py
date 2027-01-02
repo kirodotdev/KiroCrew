@@ -29,6 +29,7 @@ from kiro_crew.acp.kas_settings_mcp import (
     _with_timeout,
     excluded_whole,
 )
+from kiro_crew.acp.kas_tool_limits import with_switched_off_tools
 from kiro_crew.acp.mcp_mount_check import stub_server
 from kiro_crew.mcp_cleanup import mcp_entry_is_registry_governed
 
@@ -689,6 +690,29 @@ def without_subagent_refused_servers(
                 copied[key] = [t for t in copied[key] if not _names_refused_server(t)]
         out.append(copied)
     return out
+
+
+#: Crew's own tools that refuse every ``subagent:`` caller, as ``(server, tool)``:
+#: ``autonudge_stop`` (``mcp_core._autonudge_binding_key``). Only a tool that refuses the key
+#: belongs here, because the key does not say who runs the turn: a person can open a
+#: sub-agent's conversation in a tab and set a loop on it, and that loop's quiet turn ends on
+#: ``nothing_to_do``.
+SUBAGENT_DEAD_TOOLS = frozenset({("kirocrew-core", "autonudge_stop")})
+
+
+def without_subagent_dead_tools(
+    custom_agents: list[dict[str, Any]], session_key: str
+) -> list[dict[str, Any]]:
+    """*custom_agents* with :data:`SUBAGENT_DEAD_TOOLS` excluded.
+
+    Only for a ``subagent:`` session; every other session is returned as is. The process
+    lists these tools for its founder's agent (``toolSearch.neverDefer``), and no session
+    can shorten that list. An ``excludedTools`` entry takes a tool off one session's own
+    list and out of its loader's catalogue. Pure: the caller's list is not changed.
+    """
+    if not session_key.startswith("subagent:"):
+        return custom_agents
+    return with_switched_off_tools(custom_agents, SUBAGENT_DEAD_TOOLS)
 
 
 def _is_managed_local_launch(name: str, entry: Mapping[str, Any]) -> bool:

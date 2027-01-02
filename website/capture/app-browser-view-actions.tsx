@@ -6,7 +6,7 @@
  * scene needs no gateway and no Chrome. The view, the store, the canvas painter,
  * the stylesheet and the theme tokens are the shipped ones.
  *
- * Scenes: ?scene=open | folded | waiting
+ * Scenes: ?scene=open | folded | waiting | done (turn over, tab open); &readonly=1 for a read-only app's slot
  * Theme:  &theme=dark|light
  */
 import { createRoot } from 'react-dom/client'
@@ -63,8 +63,10 @@ async function mockFrame(): Promise<DecodedBrowserFrame> {
 const LABELS = ['Open youtube.com', 'Search "Travel is Meaningful"', 'Click the first result', 'Play the video', 'Read the player state', 'Add the next song to the queue', 'Check the queue']
 const steps = LABELS.map((label, i) => ({ label, status: i === LABELS.length - 1 ? 'active' : 'done' }))
 browserLiveStore.applyEvent({
-  session_key: SLOT, turn_id: 'turn-1', state: 'live', url: 'https://www.youtube.com/watch?v=x', title: 'Cheer Chen - Travel is Meaningful - YouTube',
+  session_key: SLOT, turn_id: 'turn-1', state: scene === 'done' ? 'done' : 'live', url: 'https://www.youtube.com/watch?v=x', title: 'Cheer Chen - Travel is Meaningful - YouTube',
   browser: 'user_chrome', headless: false, steps, step: { index: 6, label: 'Check the queue' },
+  ...(scene === 'done' ? { tab: 'open', turn_over: true } : {}),
+  ...(params.get('readonly') === '1' ? { read_only: true } : {}),
 })
 if (scene !== 'waiting') browserLiveStore.applyFrame(await mockFrame())
 

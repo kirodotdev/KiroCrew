@@ -12,7 +12,7 @@ import asyncio
 import json
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 import pytest_asyncio
@@ -27,7 +27,7 @@ from test_crew_api_responses import (  # noqa: F401 -- the autouse fixture regis
     _valid,
 )
 
-from kiro_crew.dashboard import crew_api_grant_turn
+from kiro_crew.dashboard import crew_api_grant_turn, crew_api_instance
 from kiro_crew.dashboard import crew_api_responses as responses
 from kiro_crew.dashboard import local_authorization as la
 from kiro_crew.dashboard.chat_delivery import COMMANDS_OFF_META_KEY, EXPANSIONS_OFF_META_KEY
@@ -52,7 +52,26 @@ AS_OWNER = {"X-Test-User": OWNER}
 
 
 def _as_grant(grant_id: str = GRANT, scopes: str = CHAT) -> dict[str, str]:
-    return {"X-Test-Grant": grant_id, "X-Test-Scopes": scopes}
+    return {
+        "Authorization": f"Bearer test.{grant_id}.{scopes.replace(' ', '+')}",
+        "X-Test-Grant": grant_id,
+        "X-Test-Scopes": scopes,
+    }
+
+
+def _credential(grant_id: str, scopes: str) -> LocalCredential:
+    return LocalCredential(
+        client_id="notely-desktop",
+        grant_id=grant_id,
+        scopes=frozenset(scopes.split()),
+        namespace="default",
+    )
+
+
+def _verify(token: str, **_expired_ok: bool) -> LocalCredential:
+    """The credential of an :func:`_as_grant` token, as local authorization reads one."""
+    _test, grant_id, scopes = token.split(".")
+    return _credential(grant_id, scopes.replace("+", " "))
 
 
 @web.middleware
@@ -66,19 +85,19 @@ async def _identity(request: web.Request, handler: Any) -> web.StreamResponse:
     request["user"] = f"app:{grant_id}"
     request["app"] = f"local-grant:{grant_id}"
     request["is_dashboard_user"] = False
-    request[CREDENTIAL_KEY] = LocalCredential(
-        client_id="notely-desktop",
-        grant_id=grant_id,
-        scopes=frozenset(request.headers["X-Test-Scopes"].split()),
-        namespace="default",
-    )
+    request[CREDENTIAL_KEY] = _credential(grant_id, request.headers["X-Test-Scopes"])
     return await handler(request)
 
 
 @pytest.fixture
 def grants(monkeypatch) -> Mock:
     """The grant store: grant ``GRANT`` may run ``BOT``, with memory setting ``read``."""
-    store = Mock(spec=["bots_a_turn_may_run", "memory_setting"])
+    names = ["bots_a_turn_may_run", "memory_setting", "holds_scope", "verify", "grant"]
+    store = Mock(spec=[*names, "_working_grant"])
+    store._working_grant.return_value = {"kind": "local", "status": "active"}
+    store.verify.side_effect = _verify
+    store.holds_scope.return_value = True
+    store.grant.return_value = {"status": "active"}
     store.bots_a_turn_may_run.side_effect = lambda grant_id, now_is: (
         [BOT] if grant_id in (GRANT, OTHER_GRANT) else []
     )
@@ -86,6 +105,10 @@ def grants(monkeypatch) -> Mock:
     monkeypatch.setattr(la, "gateway_local_authorization", lambda: store)
     monkeypatch.setattr(crew_api_grant_turn, "_bot_identities", lambda cfg: dict(ROSTER))
     monkeypatch.setattr(crew_api_grant_turn.KiroCrewConfig, "load", lambda: object())
+    # ``test_crew_api_result_agents.py`` reads the agents' specs.
+    can_answer = AsyncMock(return_value=frozenset())
+    monkeypatch.setattr(crew_api_instance, "without_result_tool_off_loop", can_answer)
+    monkeypatch.setattr(responses, "without_result_tool_off_loop", can_answer)
     return store
 
 
@@ -146,8 +169,11 @@ async def test_an_app_runs_a_turn_with_a_bot_of_its_grant(client) -> None:
     slot = entered["slot"]
     assert slot.key == "resp-g-" + body["id"].removeprefix("resp_")
     assert (slot._app, slot.agent, slot.memory_mode) == (f"local-grant:{GRANT}", BOT, "incognito")
+    assert (slot.workspace, slot._workspace_from_bot) == ("default", False)
     assert [key for key in client.state._slots if key.startswith("resp-")] == []
-    client.grants.bots_a_turn_may_run.assert_called_once_with(GRANT, ROSTER)
+    # At its admission, at its lease's first check and before its answer: one same question.
+    asked = [call.args for call in client.grants.bots_a_turn_may_run.call_args_list]
+    assert asked and all(args == (GRANT, ROSTER) for args in asked)
     # The turn's record and its conversation are the grant's, and nobody else's.
     record = await asyncio.to_thread(client.app[STORE_KEY].load, body["id"])
     assert record["created_by_grant"] == GRANT
@@ -200,6 +226,7 @@ async def test_the_owners_turn_is_as_it_was(client) -> None:
     slot = client.turn.entered[0]["slot"]
     assert slot.key == "resp-" + body["id"].removeprefix("resp_")
     assert (slot._app, slot.memory_mode) == ("", "persistent")
+    assert slot._workspace_from_bot is True
     record = await asyncio.to_thread(client.app[STORE_KEY].load, body["id"])
     assert record["created_by_grant"] is None
     client.grants.bots_a_turn_may_run.assert_not_called()
@@ -404,11 +431,11 @@ async def test_a_running_turn_is_named_only_by_the_caller_that_started_it(
     conversations = SimpleNamespace(kept_turn=lambda _store, _id, _caller: None)
 
     if found:
-        named = await responses._conversation_of(store, conversations, response_id, caller)
+        named = await responses._conversation_of({}, store, conversations, response_id, caller)
         assert named == "conv_" + "1" * 32
     else:
         with pytest.raises(responses.Refusal) as refused:
-            await responses._conversation_of(store, conversations, response_id, caller)
+            await responses._conversation_of({}, store, conversations, response_id, caller)
         assert (refused.value.status, refused.value.code) == (404, "not_found")
 
 
@@ -646,6 +673,8 @@ async def test_a_kept_result_that_names_another_callers_turn_is_gone_to_this_one
     def asking(credential: Any) -> Any:
         request = MagicMock()
         request.app = app
+        request.path = PATH
+        request.headers = _as_grant(OTHER_GRANT)
         request.get = {CREDENTIAL_KEY: credential, "user": "x"}.get
         return request
 
@@ -688,6 +717,7 @@ async def test_pausing_a_grant_stops_the_turn_the_route_started_for_it(client) -
         "scopes": CHAT.split(),
         "bots": {"mode": "selected", "ids": [BOT]},
         "entitlements": [],
+        "workspace_roots": [],
         "memory": "read",
         "chat_titles": None,
         "status": "paused",

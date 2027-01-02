@@ -39,8 +39,8 @@
  * The session-key-authenticated request helpers, identical to those the core
  * `api` methods use. `get`/`post`/`put`/`del`/`patch` issue the request with the
  * `X-Session-Key` header; `getWithSignal` is `get` aborted by `signal`, for a
- * read the caller bounds with `lib/withDeadline`; `j`/`jNullable` parse the
- * `Response` and run the session-expiry / auth-banner / `ApiError` recovery
+ * read the caller bounds with `lib/withDeadline`, and `postWithSignal` is `post`
+ * aborted the same way; `j`/`jNullable` parse the `Response` and run the session-expiry / auth-banner / `ApiError` recovery
  * pipeline.
  *
  * Intentionally frozen — see the module header. Add methods, never change these.
@@ -49,6 +49,7 @@ export interface ApiTransport {
   get: (url: string) => Promise<Response>
   getWithSignal: (url: string, signal: AbortSignal) => Promise<Response>
   post: (url: string, body?: object) => Promise<Response>
+  postWithSignal: (url: string, body: object, signal: AbortSignal) => Promise<Response>
   put: (url: string, body: object) => Promise<Response>
   del: (url: string, body?: object) => Promise<Response>
   patch: (url: string, body: object) => Promise<Response>
@@ -100,6 +101,7 @@ export const apiTransport: ApiTransport = {
   get: (url) => _resolve().get(url),
   getWithSignal: (url, signal) => _resolve().getWithSignal(url, signal),
   post: (url, body) => _resolve().post(url, body),
+  postWithSignal: (url, body, signal) => _resolve().postWithSignal(url, body, signal),
   put: (url, body) => _resolve().put(url, body),
   del: (url, body) => _resolve().del(url, body),
   patch: (url, body) => _resolve().patch(url, body),

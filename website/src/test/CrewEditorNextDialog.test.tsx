@@ -478,7 +478,7 @@ describe('CrewEditorNextDialog — section rail', () => {
     fireEvent.click(await within(dialog).findByTestId('next-rail-builtFrom'))
     const added = await within(dialog).findByTestId('next-band-added')
     const bandRow = within(added).getByTestId('next-band-added-row')
-    const label = within(bandRow).getByTitle(id)
+    const label = within(bandRow).getByText(id)
     const remove = within(bandRow).getByRole('button', { name: 'Remove' })
     expect(remove).toBeInTheDocument()
     expect(remove).toHaveClass('shrink-0')
@@ -550,11 +550,16 @@ describe('CrewEditorNextDialog — section rail', () => {
     expect(await within(dialog).findByTestId('worker-kit-unenforced-current')).toBeInTheDocument()
     expect(within(added).getByTestId('next-band-added-group-toolsSettings')).toHaveTextContent('Tool settings')
     // The row and its confirm name what goes in words, never the file's keys.
+    // The tool's id is only the name's description, a `hidden` copy that is
+    // not shown, so the row's shown words are read without it.
     const row = within(added).getByTestId('next-band-added-row')
-    expect(row).toHaveTextContent('Terminal')
-    expect(row).toHaveTextContent('blocked commands')
-    expect(row).not.toHaveTextContent('deniedCommands')
-    expect(row).not.toHaveTextContent('shell')
+    const shown = row.cloneNode(true) as HTMLElement
+    shown.querySelectorAll('[hidden]').forEach(n => n.remove())
+    expect(shown).toHaveTextContent('Terminal')
+    expect(shown).toHaveTextContent('blocked commands')
+    expect(shown).not.toHaveTextContent('deniedCommands')
+    expect(shown).not.toHaveTextContent('shell')
+    expect(within(row).getByText('Terminal')).toHaveAccessibleDescription('shell')
     fireEvent.click(within(added).getByTestId('next-band-remove-toolsSettings-shell'))
     const ask = await screen.findByRole('dialog', { name: 'Remove “Terminal: blocked commands”?' })
     expect(ask).toHaveTextContent("This bot stops applying these settings and every limit that comes from them, such as blocked terminal commands. Anything they allow goes through this bot's approvals again. This is saved right away.")
@@ -735,17 +740,43 @@ describe('CrewEditorNextDialog — section rail', () => {
 
     const comesWith = await within(dialog).findByTestId('next-band-comes-with')
     expect(within(comesWith).getByTestId('next-band-comes-with-group-resources')).toHaveTextContent('Resources')
-    expect(within(comesWith).getByTitle(steering)).toHaveTextContent('.kiro/steering/**/*.md')
+    expect(within(comesWith).getByText('.kiro/steering/**/*.md')).toHaveAccessibleDescription(steering)
     expect(within(comesWith).queryByTestId(`next-band-remove-resources-${steering}`)).toBeNull()
 
     const added = within(dialog).getByTestId('next-band-added')
     expect(within(added).getByTestId('next-band-added-group-resources')).toHaveTextContent('Resources')
-    expect(within(added).getByTitle(notes)).toHaveTextContent('/home/x/kit/kit-notes.md')
+    expect(within(added).getByText('/home/x/kit/kit-notes.md')).toHaveAccessibleDescription(notes)
     fireEvent.click(within(added).getByTestId(`next-band-remove-resources-${notes}`))
     const ask = await screen.findByRole('dialog', { name: 'Remove “/home/x/kit/kit-notes.md”?' })
     fireEvent.click(within(ask).getByRole('button', { name: 'Remove' }))
     await waitFor(() => expect(mockCaps.save).toHaveBeenCalled())
     expect(mockCaps.preview.mock.calls[0][1].operations).toEqual([{ section: 'resources', id: notes, action: 'remove' }])
+  })
+
+  it("shows a cut-off band row's whole name and its id in the tip on keyboard focus, never in a native title", async () => {
+    const id = 'file:///home/x/projects/payments-service/docs/runbooks/oncall/**/*.md'
+    mockCaps.get.mockResolvedValue({
+      ...CAPS_VIEW, mode: 'mate', template: { ...CAPS_VIEW.template, name: 'c0ffee12', scope: 'mate' },
+      worker: {
+        rows: [{
+          section: 'resources', id, label: id, state: 'local', present: true, value: id,
+          managed: false, shared_reference: true, remove: { section: 'resources', id },
+        }],
+      },
+    })
+    mockKit.get.mockResolvedValue({ member: 'oncall', revision: 'r1' })
+    const dialog = await openNew()
+    fireEvent.click(await within(dialog).findByTestId('next-rail-builtFrom'))
+    const bandRow = within(await within(dialog).findByTestId('next-band-added')).getByTestId('next-band-added-row')
+    const label = within(bandRow).getByText('/home/x/projects/payments-service/docs/runbooks/oncall/**/*.md')
+    expect(label.getAttribute('title')).toBe('')
+    expect(label.getAttribute('tabindex')).toBe('0')
+    expect(label).toHaveClass('truncate')
+    fireEvent.focus(label)
+    // The bubble leads with the name the row shows, then the id the Bot's file names it by.
+    expect(screen.getByRole('tooltip').textContent).toBe(`/home/x/projects/payments-service/docs/runbooks/oncall/**/*.md${id}`)
+    fireEvent.blur(label)
+    expect(screen.queryByRole('tooltip')).toBeNull()
   })
 
   it('offers no Remove for an added row that names no stored row', async () => {
@@ -980,7 +1011,7 @@ describe('CrewEditorNextDialog — Capabilities view (read-only two bands)', () 
     const dialog = await openNew()
     fireEvent.click(within(dialog).getByTestId('next-rail-builtFrom'))
     const added = await within(dialog).findByTestId('next-band-added')
-    expect(within(added).getByTestId('next-band-added-empty')).toHaveTextContent('oncall is a built-in agent, so nothing can be added to it here.')
+    expect(within(added).getByTestId('next-band-added-empty')).toHaveTextContent('oncall is a built-in agent. Nothing can be added to it here.')
     expect(added).not.toHaveTextContent('Add abilities')
     expect(within(dialog).queryByTestId('next-pane-advanced')).toBeNull()
   })
@@ -1310,7 +1341,7 @@ describe('CrewEditorNextDialog — Behavior / Approvals', () => {
     await within(approvals).findByRole('button', { name: 'Save approvals' })
     fireEvent.click(within(approvals).getByTestId('next-approvals-save'))
     const refusal = await within(approvals).findByTestId('next-approvals-op-error')
-    expect(refusal).toHaveTextContent("oncall's agent file crew-3f9a1c2e7b4d.json was edited outside this page in a setting this page cannot show, so Save cannot write the fix.")
+    expect(refusal).toHaveTextContent("oncall's agent file crew-3f9a1c2e7b4d.json was edited outside this page in a setting this page cannot show.")
     expect(refusal).toHaveTextContent('Undo that outside edit in crew-3f9a1c2e7b4d.json, then reload this page.')
     // The agents folder depends on KIRO_HOME, a pod, or the file's scope, and the 409 names only the file.
     expect(refusal).not.toHaveTextContent('~/.kiro')
@@ -1433,6 +1464,25 @@ describe('CrewEditorNextDialog — Behavior / Approvals', () => {
     expect(await within(dialog).findByTestId('next-approvals-expanded')).toBeInTheDocument()
   })
 
+  it('says before Save when the save restarts the shared MCP servers for every chat', async () => {
+    mockCaps.preview.mockResolvedValue({
+      ...CAPS_VIEW, preview_token: 'tok-1', impact: [],
+      restarts: [
+        { field: 'restarts_part', part: 'mcp_broker', label: 'Restarts', after: 'the shared MCP servers' },
+        { field: 'restart_interrupts', part: 'mcp_broker', label: 'Interrupts', after: '...' },
+        { field: 'restart_scope', part: 'mcp_broker', label: 'Affects', after: 'Every chat on this gateway, not only this Bot' },
+      ],
+    } as CapabilityPreview)
+    const dialog = await openNew()
+    fireEvent.click(within(dialog).getByTestId('next-rail-approvals'))
+    const approvals = await within(dialog).findByTestId('next-approvals')
+    fireEvent.click(within(approvals).getByTestId('next-approval-toggle-fs_read'))
+    fireEvent.click(await within(approvals).findByTestId('next-approvals-save'))
+    const note = await within(dialog).findByTestId('next-approvals-restart')
+    expect(note.textContent).toContain('Changing this restarts the shared MCP servers')
+    expect(within(dialog).getByTestId('next-approvals-restart-scope')).toBeInTheDocument()
+  })
+
   it('threads hideKindBadge and the slug member_id to the Schedules pane', async () => {
     wakeProps.last = null
     const dialog = await openNew()
@@ -1465,7 +1515,7 @@ describe('CrewEditorNextDialog — Behavior / Approvals', () => {
     expect(within(dialog).queryByTestId('next-model-pin-unserved')).toBeNull()
     // It says why the pick is not the model in use: which harness lacks it.
     expect(readout).toHaveTextContent(
-      `${acpBackendName({ id: 'codex' })} doesn't offer claude-fable-5, so this bot runs on openai.gpt-5.6-terra.`,
+      `${acpBackendName({ id: 'codex' })} does not offer claude-fable-5. This bot runs on openai.gpt-5.6-terra.`,
     )
     expect(within(dialog).queryByTestId('next-model-uses-line')).toBeNull()
   })
@@ -1485,7 +1535,7 @@ describe('CrewEditorNextDialog — Behavior / Approvals', () => {
     })
     const dialog = await openNew()
     const line = await within(dialog).findByTestId('next-model-auto-instead')
-    expect(line).toHaveTextContent("Codex doesn't offer claude-fable-5, so a model is picked automatically.")
+    expect(line).toHaveTextContent("Codex does not offer claude-fable-5. A model is picked automatically.")
     expect(within(dialog).queryByTestId('next-model-uses-line')).toBeNull()
     expect(within(dialog).queryByTestId('next-model-runs-instead')).toBeNull()
   })

@@ -29,7 +29,9 @@ import os
 import threading
 from collections import OrderedDict
 from collections.abc import Callable
+from types import ModuleType
 
+from kiro_crew.platform.context import _redact_degrades, current_context, redact_via_context
 from kiro_crew.search_fold import fold_text
 from kiro_crew.security import redact
 
@@ -103,24 +105,72 @@ def _digest(text: str) -> int:
     return int.from_bytes(raw, "big")
 
 
+_epoch_modules: tuple[ModuleType, ...] | None = None  # process-cache-ok: module objects only
+
+
+def _epoch_sources() -> tuple[ModuleType, ...]:
+    """The modules the epoch and the bypass check read, imported on first use.
+
+    A search reads the epoch once per title, and the imports cost more than the
+    epoch's own reads. Each call still reads the modules' attributes, so a changed
+    rule table, setting or prefix list is seen on the very next title.
+    """
+    global _epoch_modules
+    if _epoch_modules is None:
+        from kiro_crew import redaction_seams
+        from kiro_crew.dashboard import display_battery
+        from kiro_crew.security import redaction, redaction_switch
+
+        _epoch_modules = (display_battery, redaction_seams, redaction, redaction_switch)
+    return _epoch_modules
+
+
 def redaction_epoch() -> tuple[object, ...]:
     """What the memo's answers depend on besides the text itself."""
-    from kiro_crew import redaction_seams
-    from kiro_crew.dashboard import display_battery
-    from kiro_crew.security.redaction import _token_param_exempt_prefixes
-
+    display_battery, redaction_seams, redaction, _switch = _epoch_sources()
     return (
         display_battery.LOADED_DIGEST,
         redaction_seams.published_off(),
         redaction_seams.generation(),
-        _token_param_exempt_prefixes(),
+        redaction._token_param_exempt_prefixes(),
     )
 
 
 def _bypassed() -> bool:
-    from kiro_crew.security.redaction_switch import credential_pass_bypassed
+    return bool(_epoch_sources()[3].credential_pass_bypassed())
 
-    return credential_pass_bypassed()
+
+#: Shown in place of a text the added rules failed on, or that could not be read again.
+WITHHELD = "[REDACTED]"
+
+
+def rules_added() -> bool:
+    """Whether the installed edition adds redaction rules, or could not be composed. A result
+    is then cut from its whole message, read again: a rule can need a label a cut drops."""
+    from kiro_crew.platform.defaults import DefaultCredentialPolicy
+
+    try:
+        return type(current_context().credentials) is not DefaultCredentialPolicy
+    except Exception:  # noqa: BLE001 -- ``installed_text`` then withholds the text
+        return True
+
+
+def installed_text(text: str) -> str:
+    """The whole *text* under the core and the added rules, or :data:`WITHHELD`: when the added
+    rules fail, when they find more once white space is folded, or when the order of the two
+    matters, since one then hides from the other the label it needs. A policy that runs the core rules itself gives one answer in both orders.
+    """
+    if not rules_added():
+        return redact(text)
+    before = _redact_degrades()
+    try:
+        shown = redact(redact_via_context(text))
+        agreed = shown == redact_via_context(redact(text))
+        flat = " ".join(shown.split())  # as an excerpt shows it: that can join a label
+        agreed = agreed and redact_via_context(flat) == flat
+    except Exception:  # noqa: BLE001 -- the core rules alone could leave a value in it
+        return WITHHELD
+    return shown if agreed and _redact_degrades() == before else WITHHELD
 
 
 def shown_text(text: str) -> str:

@@ -140,7 +140,8 @@ async def test_a_bots_held_rule_holds_the_step_on_the_chats_agent_or_a_bound_ste
         profiles("step", ("task", STEP_AGENT), [])
     event = _edit_event()
     assert mate_held_rules.held_for(event, session_key=KEY, agent=bot), "a turn of it is held"
-    assert await _judge(event) == policy.StepGate(held=held)
+    verdict = await _judge(event)
+    assert (verdict.refusal, verdict.held, bool(verdict.limits)) == (None, held, held)
 
 
 def _started(router) -> tuple[FakeRuntime, Any]:
@@ -174,6 +175,7 @@ async def test_a_step_whose_chats_agent_and_app_cannot_be_read_is_refused(reader
     await async_wait_until(lambda: router.approvals() or rt.responses)
     assert _sent(rt) == ["no"] and router.approvals() == []
     assert audits[-1]["metadata"]["reason"] == f"tool gate: {policy.REASON_NO_CHAT_IDENTITY}"
+    assert "own checks of it failed to run" in str(rt.responses[-1])
 
 
 @pytest.mark.asyncio

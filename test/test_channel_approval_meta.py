@@ -159,6 +159,17 @@ async def test_card_says_when_this_host_refuses_every_name_grant(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("command", "refused"), [("xargs rm", "1"), ("echo hi | wc -l", "")])
+async def test_card_says_when_this_commands_own_text_is_always_refused(
+    monkeypatch, command, refused
+):
+    monkeypatch.setattr(name_grant, "environment_refusal", lambda **_: None)
+    monkeypatch.setattr(name_grant.platform_compat, "IS_WINDOWS", False)
+    event = _perm_event(tool_input=json.dumps({"command": command}), is_shell=True)
+    assert (await _approval_meta(event)).get("name_grants_refused") == refused
+
+
+@pytest.mark.asyncio
 async def test_a_failed_environment_check_still_posts_the_card(monkeypatch):
     """The read must not wedge the turn; an unknown answer reads as refused."""
 
@@ -375,18 +386,17 @@ def _write_config(document):
 async def _expire_one_card(monkeypatch, *, loader=None):
     """Run one approval to expiry; return (waited, steered reasons, client).
 
-    The module's ``asyncio`` is swapped so ``wait_for`` records its window and expires at
+    The card module's ``asyncio`` is swapped so ``wait_for`` records its window and expires at
     once, with no wall clock. ``loader`` replaces ``KiroCrewConfig`` for a read that raises.
     """
     import asyncio
     import types
 
     import kiro_crew.channel as channel_mod
+    from kiro_crew import channel_approval_card as card_mod
 
     if loader is not None:
-        # ``raising=False``: on a channel module that never read the setting, the
-        # name is absent, and the test must still reach its window assertion.
-        monkeypatch.setattr(channel_mod, "KiroCrewConfig", loader, raising=False)
+        monkeypatch.setattr(card_mod, "KiroCrewConfig", loader)
     waited: list = []
 
     async def _expiring_wait_for(aw, timeout=None):
@@ -397,7 +407,7 @@ async def _expire_one_card(monkeypatch, *, loader=None):
 
     fake_asyncio = types.SimpleNamespace(**vars(asyncio))
     fake_asyncio.wait_for = _expiring_wait_for
-    monkeypatch.setattr(channel_mod, "asyncio", fake_asyncio)
+    monkeypatch.setattr(card_mod, "asyncio", fake_asyncio)
     steered = AsyncMock()
     monkeypatch.setattr(channel_mod, "_steer_host_deny", steered)
 

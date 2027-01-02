@@ -78,7 +78,6 @@ _KEPT = frozenset(
         "get_sdk",
         "forget_sdk",
         "registered_apps",
-        "reconcile_all",
     }
 )
 

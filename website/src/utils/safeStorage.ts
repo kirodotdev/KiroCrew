@@ -186,6 +186,21 @@ export function safeSetItem(key: string, value: string): boolean {
 }
 
 /**
+ * `safeSetItem` without the reclaim: for a one-time entry that a full storage
+ * should refuse, so the caller falls back, rather than evict caches to make room.
+ */
+export function safeSetItemNoReclaim(key: string, value: string): boolean {
+  try {
+    if (typeof localStorage === 'undefined') return false
+    localStorage.setItem(key, value)
+    return true
+  } catch (err) {
+    warnDev(key, err)
+    return false
+  }
+}
+
+/**
  * Non-throwing localStorage delete — the counterpart of `safeSetItem` for a
  * caller that wants the key GONE rather than set to some empty value.
  *

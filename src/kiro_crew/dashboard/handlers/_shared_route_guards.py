@@ -119,6 +119,15 @@ async def cron_slot_creator(request: web.Request) -> str:
     return session
 
 
+def script_run_creator(request: web.Request, cron_creator: str) -> str:
+    """The script-run proof for a cron's own chat, separate from its slot attribution."""
+    if not cron_creator:
+        return ""
+    from kiro_crew.cron_script import live_script_key
+
+    return live_script_key(request.headers.get("X-Session-Token", ""), cron_creator)
+
+
 def cron_creator_stamp(state: Any, cron_creator: str) -> str:
     """The creator a slot the cron *cron_creator* opens records.
 
@@ -209,10 +218,12 @@ async def cron_creator_admission(
 
         history_key = slot_transcript_key(key)
 
+        history: Any = log  # the None check above does not reach into the closure
+
         def _persisted_slot() -> tuple[bool, dict[str, Any]]:
-            if not log.has_log(history_key):
+            if not history.has_log(history_key):
                 return False, {}
-            return True, log.get_metadata(history_key)
+            return True, history.get_metadata(history_key)
 
         try:
             persisted, persisted_meta = await asyncio.to_thread(_persisted_slot)
@@ -366,10 +377,9 @@ async def private_chat_route_refusal(request: web.Request) -> web.Response | Non
 #: covers). Concretely: a member creates folders and renames/reparents its OWN
 #: (POST + PATCH on the tree), but does NOT delete folders (delete is refused for
 #: every agent principal); it READS the shared tag vocabulary (GET) but does NOT
-#: coin/rename/delete tags (``chat_tags.api_chat_tag_delete`` has no
-#: vocabulary fence at all, so admitting DELETE would let a member remove a
-#: shared tag); it files/tags only its own or created sessions, and a tag it
-#: assigns is still subject to the agent tag-grants policy
+#: coin/rename/delete tags (``_refuse_vocabulary_write`` fences all three, so
+#: a member that reached one would be refused); it files/tags only its own or
+#: created sessions, and a tag it assigns is still subject to the agent tag-grants policy
 #: (``chat_tags.agent_tag_change_refusal``): it may apply a tag the owner opened
 #: to agents (``add-only``/``add-remove``) or any rowless ordinary label, but a
 #: tag the owner reserved (a protected ``none`` row) is refused the same as for

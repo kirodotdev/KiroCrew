@@ -18,6 +18,7 @@ def _crewmate_worker_spec(
     *,
     tool_limits_honoured: bool = False,
     spec_policy_honoured: bool = False,
+    spec_policy_backend: str = "",
     mcp_tool_limits_honoured: bool = False,
     native_tool_limits_honoured: bool = False,
     mounted: bool | None = None,
@@ -40,11 +41,13 @@ def _crewmate_worker_spec(
     honours native-tool excludes (*native_tool_limits_honoured*) refuses only a native
     entry its built-in table does not cover.
     On a host that applies no ``hooks``, ``permissions`` or ``toolsSettings``
-    (*spec_policy_honoured* False, the default), a crewmate file that sets any
-    refuses the worker, naming them.
+    (*spec_policy_honoured* False, the default, and *spec_policy_backend* not one
+    that applies them), a crewmate file that sets any refuses the worker, naming
+    them, less what the base holds and *spec_policy_backend* runs.
     *mounted* is whether this session's start mounts session control, handed down
     to the seam so the conducting kit follows that start; ``None`` reads the switch.
     """
+    from kiro_crew.mate_spec_policy import applies_spec_policy
     from kiro_crew.mate_worker import MATE_WORKER_AGENT, WorkerKitUnreadable, worker_session_spec
 
     if agent != MATE_WORKER_AGENT or not session_key:
@@ -58,7 +61,8 @@ def _crewmate_worker_spec(
         dict(spec),
         session_key,
         refuse_tool_limits=not tool_limits_honoured,
-        refuse_spec_policy=not spec_policy_honoured,
+        refuse_spec_policy=not (spec_policy_honoured or applies_spec_policy(spec_policy_backend)),
+        spec_policy_backend=spec_policy_backend,
         mcp_tool_limits_carried=mcp_tool_limits_honoured,
         native_tool_limits_carried=native_tool_limits_honoured,
         mounted=mounted,
@@ -102,16 +106,20 @@ def _crewmate_conductor_spec(
     ``kirocrew-mate-conductor`` is the base every Bot's chat shares, and the session's
     own chat is that base plus the app servers its owner turned on for THIS Bot
     (``bot_chat_app_tools.conductor_session_spec``; nothing with its preview off) and
-    the channel servers granted to it (``channel_host.bot_grant``).
-    Any other agent, no session key or no spec keeps *spec*. Never narrows.
+    the channel servers granted to it (``channel_host.bot_grant``). A Bot's own chat
+    on any other agent but the worker's gets its channel servers alone
+    (``bot_grant.granted_chat_spec``), since the app servers' decision covers the
+    conductor only. No session key or no spec keeps *spec*. Never narrows.
     """
-    from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT
+    from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT, MATE_WORKER_AGENT
 
-    if agent != MATE_CONDUCTOR_AGENT or not session_key or not isinstance(spec, dict):
+    if agent == MATE_WORKER_AGENT or not session_key or not isinstance(spec, dict):
         return spec
-    from kiro_crew.channel_host.bot_grant import bot_chat_spec
+    from kiro_crew.channel_host.bot_grant import bot_chat_spec, granted_chat_spec
 
-    return bot_chat_spec(spec, session_key)
+    if agent == MATE_CONDUCTOR_AGENT:
+        return bot_chat_spec(spec, session_key)
+    return granted_chat_spec(spec, session_key)
 
 
 def crewmate_worker_deny_rules(
@@ -151,6 +159,7 @@ def crewmate_worker_deny_rules(
         agent,
         work_dir=work_dir,
         session_key=session_key,
+        spec_policy_backend=backend,
         worker_tool_limits_honoured=backend in ACP_BACKENDS_MATE_WORKER_TOOL_LIMITS,
         worker_mcp_tool_limits_honoured=backend in ACP_BACKENDS_MATE_WORKER_MCP_TOOL_LIMITS,
         worker_native_tool_limits_honoured=backend in ACP_BACKENDS_MATE_WORKER_NATIVE_TOOL_LIMITS,

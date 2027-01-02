@@ -25,10 +25,8 @@ from kiro_crew.computer_use.types import AppRef, SnapshotRequest
 from kiro_crew.dashboard import computer_use_live_hub as hub_mod
 from kiro_crew.dashboard.handlers import computer_use_live as mod
 from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
-from kiro_crew.shared_crew.teammate_access import (
-    COMPUTER_USE_LIVE_PATH_PREFIXES,
-    is_owner_only_for_teammates,
-)
+from kiro_crew.shared_crew.teammate_access import is_owner_only_for_teammates
+from kiro_crew.shared_crew.teammate_rules import owner_rule_for
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 pytestmark = pytest.mark.asyncio
@@ -67,8 +65,8 @@ class Facts:
         return self.facts
 
 
-@pytest.fixture
-def facts(monkeypatch: pytest.MonkeyPatch) -> Facts:
+@pytest.fixture(name="facts")
+def facts_fixture(monkeypatch: pytest.MonkeyPatch) -> Facts:
     reader = Facts()
     monkeypatch.setattr(hub_mod, "computer_use_on", lambda: reader.facts.computer_use_enabled)
     monkeypatch.setattr(
@@ -79,8 +77,8 @@ def facts(monkeypatch: pytest.MonkeyPatch) -> Facts:
     return reader
 
 
-@pytest.fixture
-def hub(monkeypatch: pytest.MonkeyPatch, facts: Facts) -> hub_mod.ComputerUseLiveHub:
+@pytest.fixture(name="hub")
+def hub_fixture(monkeypatch: pytest.MonkeyPatch, facts: Facts) -> hub_mod.ComputerUseLiveHub:
     """A fresh hub as the gateway's, which never starts its thread here."""
     registry = ls.DrivingRegistry()
     fresh = hub_mod.ComputerUseLiveHub(
@@ -191,7 +189,7 @@ async def test_a_teammate_is_refused_owner_only(hub, monkeypatch, path: str) -> 
 
 @pytest.mark.parametrize("publish", [publish_teammate, publish_relay_teammate])
 async def test_the_teammate_row_is_what_refuses_them(monkeypatch, publish) -> None:
-    """The same teammate passes the owner gate on the Computer Use settings next door."""
+    """The same teammate passes the owner gate on the Computer Use frame next door."""
     enable_teammates(monkeypatch)
 
     def request(path: str, method: str = "POST", who: Any = publish) -> Any:
@@ -206,7 +204,7 @@ async def test_the_teammate_row_is_what_refuses_them(monkeypatch, publish) -> No
         req["is_dashboard_user"] = True
         req["user"] = OWNER
 
-    assert is_owner_dashboard_request(request("/api/computer-use/config", "PUT"))
+    assert is_owner_dashboard_request(request("/api/computer-use/frame"))
     for path in ROUTES:
         assert is_owner_only_for_teammates(request(path))
         assert not is_owner_dashboard_request(request(path))
@@ -214,9 +212,10 @@ async def test_the_teammate_row_is_what_refuses_them(monkeypatch, publish) -> No
 
 
 async def test_the_teammate_row_covers_the_whole_prefix() -> None:
-    assert COMPUTER_USE_LIVE_PATH_PREFIXES == ("/api/computer-use/live",)
-    for path in ROUTES:
-        assert path.startswith(COMPUTER_USE_LIVE_PATH_PREFIXES[0] + "/")
+    for path in (*ROUTES, "/api/computer-use/live", "/api/computer-use/live/added-later"):
+        for method in ("GET", "POST"):
+            rule = owner_rule_for(method, path)
+            assert rule is not None and rule.action == "desktop.watch"
 
 
 # ── what the owner sends ──
@@ -245,6 +244,16 @@ async def test_computer_use_off_is_refused(hub, facts, path: str) -> None:
     status, body = await _post("owner", path, GOOD[path])
     assert (status, body["code"]) == (403, "computer_use_disabled")
     assert hub.source.idle() is True
+
+
+@pytest.mark.parametrize("path", ROUTES)
+async def test_a_policy_over_computer_use_is_refused_as_one(hub, facts, monkeypatch, path) -> None:
+    monkeypatch.setattr(hub_mod, "computer_use_locked", lambda: True)
+    # While Computer Use reads as on, no policy is over it.
+    assert (await _post("owner", path, GOOD[path]))[0] == 200
+    facts.facts = ls.LiveFacts(False, True, 5, True, True)
+    status, body = await _post("owner", path, GOOD[path])
+    assert (status, body["code"]) == (403, "computer_use_not_allowed")
 
 
 @pytest.mark.parametrize("path", ROUTES)

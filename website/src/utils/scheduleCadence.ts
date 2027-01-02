@@ -75,8 +75,9 @@ export function formatCadence(prefill: CronPrefill): string {
       if (WEEKDAY_RANGE.has(c.dow)) return i18nT('utils.scheduleCadence.weekdays_at', { time })
       if (c.dow === '*') return i18nT('utils.scheduleCadence.daily_at', { time })
       const single = Number(c.dow)
-      if (Number.isInteger(single) && single >= 1 && single <= 7) {
-        return i18nT('utils.scheduleCadence.weekly_on_day', { day: fmtWeekday(single, 'long'), time })
+      const isoDay = single === 0 ? 7 : single
+      if (Number.isInteger(isoDay) && isoDay >= 1 && isoDay <= 7) {
+        return i18nT('utils.scheduleCadence.weekly_on_day', { day: fmtWeekday(isoDay, 'long'), time })
       }
     }
     // An expression this helper does not model renders verbatim: a wrong

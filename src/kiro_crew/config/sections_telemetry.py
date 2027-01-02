@@ -27,9 +27,9 @@ class TelemetryConfig:
 
     Default ON for local recording: a local-first JSONL sink under
     ``~/.kiro/crew/metrics`` records how the app is used, bounded on disk by the
-    ``retention_days`` and ``max_total_mb`` defaults below. Every user is told in
-    the dashboard's Privacy chapter (or by a one-line notice on a CLI or headless
-    start) and can turn it off there, in Settings > Privacy, with ``kirocrew
+    ``retention_days`` and ``max_total_mb`` defaults below. Every user is told by
+    a one-line notice at start-up (``metrics/notice.py``) and in Settings >
+    Privacy, and can turn it off in Settings > Privacy, with ``kirocrew
     telemetry disable``, ``KIROCREW_TELEMETRY=0`` or ``DO_NOT_TRACK=1``. A value
     written in either config file wins over the default, and an install that
     turned the heartbeat off without setting this switch loads as off. When off,
@@ -45,7 +45,8 @@ class TelemetryConfig:
         metadata=_meta(
             "Enabled",
             "Main switch for usage metrics. On by default: a local-first JSONL "
-            "sink under ~/.kiro/crew/metrics records how long things take and how "
+            "sink in the data directory (~/.kiro/crew/metrics by default) records "
+            "how long things take and how "
             "often features are used (no prompts, files or credentials). While it "
             "is on, the public build also sends product usage metrics to Kiro "
             "telemetry with a hashed install ID; Settings > Privacy lists where "
@@ -59,7 +60,8 @@ class TelemetryConfig:
         default="",
         metadata=_meta(
             "Local Metrics Dir",
-            "Directory for local JSONL metric shards. Empty = ~/.kiro/crew/metrics. "
+            "Directory for local JSONL metric shards. Empty = metrics in the data "
+            "directory (~/.kiro/crew/metrics by default). "
             "Supports ~ expansion.",
         ),
     )
@@ -152,7 +154,7 @@ class TelemetryConfig:
             "Record OpenTelemetry traces of agent turns: one trace per turn, "
             "with the model, credits, tokens where reported, and one span per "
             "tool call. Off by default, and off loads nothing. When on, spans "
-            "go to a local JSONL sink under ~/.kiro/crew/traces, pruned by the "
+            "go to a local JSONL sink under ~/.kiro/crew/traces by default, pruned by the "
             "Retention and Max Total Size settings above, which the traces "
             "directory gets as its own budget; they leave the host only when "
             "Traces OTLP Endpoint below (or OTEL_EXPORTER_OTLP_TRACES_ENDPOINT / "

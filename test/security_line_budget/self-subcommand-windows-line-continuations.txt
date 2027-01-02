@@ -1,0 +1,6 @@
++40
+On Windows cmd joins a line that ends in `^` to the next line and PowerShell one that ends
+in a backtick after a blank, so a self-management subcommand continued that way passed the
+subcommand floors. `deny_gate.py` judges each of those floors' readings, on Windows only,
+also with those lines joined, by a small reader in `deny_gate_windows.py`; a call only a
+remote workspace's `sh` runs is not joined. It adds refusals on Windows only.

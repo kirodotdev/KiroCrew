@@ -515,10 +515,10 @@ def shared_ceiling() -> ConversationTurnCeiling:
 
 #: Set once, by whoever owns a notification feed. Module-level rather than
 #: per-channel, so a channel that forgets to wire it cannot hide its pauses.
-_notification_sink: Optional[Callable[[str, str], None]] = None
+_notification_sink: Optional[Callable[[str, str], object]] = None
 
 
-def set_notification_sink(sink: Optional[Callable[[str, str], None]]) -> None:
+def set_notification_sink(sink: Optional[Callable[[str, str], object]]) -> None:
     """Register the ``(session_key, surface) -> None`` observer for a pause.
 
     Called by the process that owns a notification feed. Passing ``None``
@@ -529,6 +529,18 @@ def set_notification_sink(sink: Optional[Callable[[str, str], None]]) -> None:
     """
     global _notification_sink
     _notification_sink = sink
+
+
+#: Set once, by the process that starts turns in a chat by itself. A seam, as the sink above
+#: is: this package imports neither the dashboard nor a channel.
+_person_message_sink: Optional[Callable[[str], object]] = None
+
+
+def set_person_message_sink(sink: Optional[Callable[[str], object]]) -> None:
+    """Register the ``(session_key) -> None`` observer of a person's message, told as the
+    channel turn that runs it starts (:func:`gate`). ``None`` unregisters."""
+    global _person_message_sink
+    _person_message_sink = sink
 
 
 def surface_of(session_key: str) -> str:
@@ -583,6 +595,8 @@ def gate(
     inner: Optional[Callable[[], None]] = None,
     *,
     ceiling: Optional[ConversationTurnCeiling] = None,
+    admitted: Optional[Callable[[], None]] = None,
+    person: bool = True,
 ) -> Callable[[], None]:
     """Compose the ceiling onto a channel's existing pre-stream gate.
 
@@ -596,6 +610,15 @@ def gate(
     only the FIRST such gate in that span: see :data:`_generated_turn` for why a
     span-wide pass would also exempt a queue drain's replayed inbound messages.
 
+    *admitted* runs last, once both have let the turn through (``Asker.admitted``), so
+    a refused turn never reaches it.
+
+    Every channel turn that runs a received message passes here as it starts, so here the
+    message calls off the turn the chat would start by itself (:func:`set_person_message_sink`;
+    the dashboard sets ``browser_continue.channel_message``). Not *person*: another program
+    wrote the text, a trusted bot or a background job of the agent's own. It counts, and calls
+    nothing off.
+
     Yield-free, because the gate it replaces must not await: the gate, monitor
     acceptance, and the stream's turn registration are one event-loop span.
     """
@@ -603,8 +626,14 @@ def gate(
     def _gate() -> None:
         if inner is not None:
             inner()
-        if _spend_generated_turn():
-            return
-        (ceiling or _SHARED).check(session_key)
+        if not _spend_generated_turn():
+            (ceiling or _SHARED).check(session_key)
+            if person and _person_message_sink is not None:
+                _person_message_sink(session_key)
+        if admitted is not None:
+            admitted()
 
+    # For a turn that sends its message again (``retry_refused_model``): it is counted
+    # already, and it was admitted already.
+    setattr(_gate, "again", inner)
     return _gate

@@ -188,6 +188,7 @@ class _PendingWindowsTreeCleanup:
     __slots__ = (
         "handles",
         "key",
+        "live",
         "lock",
         "retired",
         "root_pid",
@@ -209,6 +210,9 @@ class _PendingWindowsTreeCleanup:
         self.terminally_scanned: set[int] = set()
         self.signalled: set[int] = set()
         self.lock = threading.Lock()
+        #: Pinned while it runs, by ``pin_windows_process_tree``: it takes no slot of
+        #: ``_WINDOWS_CLEANUP_ROOT_LIMIT`` until its cleanup is owed.
+        self.live = False
         self.retired = False
         self.manual_required = False
         # Only a subprocess.Handle (an int with Close/__del__), NEVER Popen or
@@ -229,9 +233,13 @@ _WINDOWS_TREE_ADMISSIONS: set[_PendingWindowsTreeCleanup] = set()
 
 
 def reserve_windows_tree_cleanup(
-    key: tuple[int, int] | None = None,
+    key: tuple[int, int] | None = None, *, live: bool = False
 ) -> _PendingWindowsTreeCleanup:
-    """Atomically admit a physical tree, or reuse its already charged identity."""
+    """Atomically admit a physical tree, or reuse its already admitted identity.
+
+    A *live* one is admitted at any count and charged from its first drain on, for as long
+    as it stays pending, so trees that merely run leave every slot to the starts.
+    """
     with _PENDING_WINDOWS_TREE_CLEANUPS_LOCK:
         if key is not None:
             for state in _WINDOWS_TREE_ADMISSIONS:
@@ -254,9 +262,14 @@ def reserve_windows_tree_cleanup(
                 f"pid {roots} could not be accounted for, so its surviving processes must "
                 "be ended by hand; starts resume after this gateway restarts"
             )
-        if len(_WINDOWS_TREE_ADMISSIONS) >= _WINDOWS_CLEANUP_ROOT_LIMIT:
+        charged = sum(
+            not state.live or state.key in _PENDING_WINDOWS_TREE_CLEANUPS
+            for state in _WINDOWS_TREE_ADMISSIONS
+        )
+        if not live and charged >= _WINDOWS_CLEANUP_ROOT_LIMIT:
             raise WindowsCleanupCapacityError("Windows cleanup root capacity exhausted")
         state = _PendingWindowsTreeCleanup()
+        state.live = live
         if key is not None:
             state.key = key
         _WINDOWS_TREE_ADMISSIONS.add(state)
@@ -375,6 +388,22 @@ def windows_tree_job_member_pids(root_pid: int) -> list[int] | None:
     if read is None or read[0] != len(read[1]):
         return None
     return read[1]
+
+
+def windows_tree_keeps_job(root_pid: int) -> bool:
+    """Whether an admitted, unretired tree pins *root_pid* and keeps a Job object.
+
+    Tells the two meanings of None from :func:`windows_tree_job_member_pids` apart:
+    True, the job is there and its members could not be read; False, there is no job.
+    """
+    with _PENDING_WINDOWS_TREE_CLEANUPS_LOCK:
+        return any(
+            state.root_pid == root_pid
+            and root_pid in state.handles
+            and not state.retired
+            and state.job is not None
+            for state in _WINDOWS_TREE_ADMISSIONS
+        )
 
 
 def _terminate_windows_tree_job(job: int) -> None:
@@ -523,8 +552,14 @@ async def finish_windows_cleanup_owned_spawn(factory: Any) -> Any:
     return result
 
 
-def _drain_windows_process_tree(state: _PendingWindowsTreeCleanup) -> bool:
-    """Advance one exact-handle tree; retain every handle when the pass fails."""
+def _drain_windows_process_tree(
+    state: _PendingWindowsTreeCleanup, *, deadline: float | None = None
+) -> bool:
+    """Advance one exact-handle tree; retain every handle when the pass fails.
+
+    *deadline* is a ``time.monotonic()`` bound a caller retrying the pass shares
+    across its attempts; ``None`` gives this pass the full reap timeout.
+    """
 
     if state.manual_required:
         raise WindowsCleanupCapacityError("Windows tree requires manual handling")
@@ -537,7 +572,8 @@ def _drain_windows_process_tree(state: _PendingWindowsTreeCleanup) -> bool:
                 del _PENDING_WINDOWS_TREE_CLEANUPS[state.key]
             state.key = identity[:2]
             _PENDING_WINDOWS_TREE_CLEANUPS[state.key] = state
-    deadline = time.monotonic() + _WINDOWS_TREE_REAP_TIMEOUT_SECS
+    if deadline is None:
+        deadline = time.monotonic() + _WINDOWS_TREE_REAP_TIMEOUT_SECS
     while True:
         for pid, handle in tuple(state.handles.items()):
             if pid in state.terminally_scanned:

@@ -172,12 +172,15 @@ def _baseline_fields(item: Any, header: Any) -> dict[str, Any]:
         "pr": item.pr,
         "created_at": item.created_at or None,
         "last_report_at": item.last_report_at or None,
+        "last_report_status": getattr(item, "last_report_status", None) or None,
         "closed_at": item.closed_at or None,
         "decided_at": getattr(item, "decided_at", None) or None,
         "pending_since": getattr(item, "pending_since", None) or None,
         "pending_wake_at": getattr(item, "pending_wake_at", None) or None,
         "ask": getattr(item, "ask", None) or None,
         "discussion": getattr(item, "discussion", None) or None,
+        "deliverables": getattr(item, "deliverables", None) or None,
+        "wake_ref": getattr(item, "wake_ref", None),
     }
 
 

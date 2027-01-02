@@ -40,7 +40,7 @@ def _crons(get_job_async: AsyncMock) -> SimpleNamespace:
         get_job=_JOBS.get,
         get_job_async=get_job_async,
         get_history=lambda: history,
-        trigger_run=lambda _job_id: True,
+        trigger_run=lambda _job_id, **_kw: True,
     )
 
 

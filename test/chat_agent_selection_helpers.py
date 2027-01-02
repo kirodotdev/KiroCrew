@@ -13,9 +13,11 @@ from unittest.mock import AsyncMock, MagicMock
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_app_with_agent_routes, _make_state, drain_background_tasks
 from dashboard_owner_helpers import as_owner
+from real_data_home import refuse_real_home
 
 from kiro_crew.agent_discovery import AgentInfo
 from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.config.paths import kiro_agents_dir, mate_agents_dir
 from kiro_crew.context import ContextBuilder
 from kiro_crew.dashboard import chat_handlers, chat_runner
 from kiro_crew.dashboard.handlers import agents
@@ -80,6 +82,9 @@ def _turn_state(tmp_path, monkeypatch):
 
 
 async def _template_chat(tmp_path, monkeypatch, *, first_turn=True):
+    # The real agent sync below writes agent specs as well as the config.
+    refuse_real_home()
+    refuse_real_home(kiro_agents_dir(), mate_agents_dir())
     cfg = KiroCrewConfig.load()
     assert TEMPLATE not in cfg.agents
     cfg.save()

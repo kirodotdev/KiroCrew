@@ -17,7 +17,7 @@ import pytest
 from telegram_helpers import _drop_live_config_snapshot  # noqa: F401
 from telegram_helpers import _dispatcher, _dm, _origin, _tg_origin
 
-from kiro_crew import safety_override_grant
+from kiro_crew import platform_compat
 from kiro_crew.messaging.session_resume import RoutingDecision
 from kiro_crew.telegram.commands import build_help_text
 from kiro_crew.telegram.dispatch import commands as dispatch_commands
@@ -71,7 +71,7 @@ class TestYoloCommand:
         """
         so = self._reset()
         clock = ManualClock()
-        clock.install(monkeypatch, safety_override_grant)
+        monkeypatch.setattr(platform_compat, "deadline_now", clock.monotonic)
         d, cli, _ = _dispatcher({7})
         try:
             asyncio.run(d.handle_message(_dm("/yolo on")))

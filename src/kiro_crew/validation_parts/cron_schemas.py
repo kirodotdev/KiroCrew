@@ -14,11 +14,13 @@ from kiro_crew.constants import MAX_SHORT_STRING
 # Per-job auto-pause cap: ``cron_service.model`` owns it. Import-safe: the model
 # module pulls in only ``cron_service.schedule`` and ``platform_compat``, neither
 # of which imports validation at module load, so no cycle back into validation.
+from kiro_crew.cron_service import approval_modes as job_modes
 from kiro_crew.cron_service.model import _AUTO_PAUSE_MAX, ON_TAB_CLOSE_VALUES
 from kiro_crew.validation_parts.field_engine import FieldSpec, ToolSchema, ValidationError
 from kiro_crew.validation_parts.input_bounds import (
     _JOB_ID_RE,
     _MODEL_NAME_RE,
+    _REMOVE_JOB_ID_RE,
     CHANNEL_ID_RE,
     CHANNEL_MAX_LEN,
     MAX_CRON_MESSAGE,
@@ -58,7 +60,7 @@ CRON_ADD_SCHEMA = ToolSchema(
         FieldSpec("silent", bool),
         FieldSpec("channel", str, max_len=CHANNEL_MAX_LEN, pattern=CHANNEL_ID_RE),
         FieldSpec("thread_ts", str, max_len=30, pattern=re.compile(r"^\d+\.\d+$")),
-        FieldSpec("approval_mode", str, max_len=10, pattern=re.compile(r"^(auto)?$")),
+        FieldSpec("approval_mode", str, max_len=16, pattern=job_modes.SCHEMA_PATTERN),
         FieldSpec(
             "skip_dates",
             list,
@@ -77,6 +79,7 @@ CRON_ADD_SCHEMA = ToolSchema(
         FieldSpec("notify_only", bool),
         FieldSpec("on_tab_close", str, allowed=frozenset(ON_TAB_CLOSE_VALUES)),
         FieldSpec("strict_schedule", bool),
+        FieldSpec("wait_for_host_sign_in", bool),
         # SECURITY NOTE: the patterns below are input-SHAPE checks, NOT security
         # sanitizers. The "command" regex only rejects control bytes and the
         # "script" regex only enforces a path:func shape — neither makes the
@@ -111,6 +114,7 @@ CRON_ADD_SCHEMA = ToolSchema(
         FieldSpec("timeout_secs", int, min_val=1, max_val=86400),
         FieldSpec("auto_pause_after_failures", int, min_val=0, max_val=_AUTO_PAUSE_MAX),
         FieldSpec("alert_after_failures", int, min_val=1, max_val=_AUTO_PAUSE_MAX),
+        FieldSpec("works_in_apps", bool),
     ],
     custom_validator=_validate_cron_add_requires_message_or_script,
 )
@@ -127,7 +131,6 @@ CRON_LIST_SCHEMA = ToolSchema(
             "ids",
             list,
             item_type=str,
-            item_max_len=16,
             max_items=200,
             item_pattern=_JOB_ID_RE,
         ),
@@ -137,21 +140,21 @@ CRON_LIST_SCHEMA = ToolSchema(
 CRON_REMOVE_SCHEMA = ToolSchema(
     tool_name="cron_remove",
     fields=[
-        FieldSpec("job_id", str, required=True, max_len=16, pattern=_JOB_ID_RE),
+        FieldSpec("job_id", str, required=True, max_len=16, pattern=_REMOVE_JOB_ID_RE),
     ],
 )
 
 CRON_PAUSE_SCHEMA = ToolSchema(
     tool_name="cron_pause",
     fields=[
-        FieldSpec("job_id", str, required=True, max_len=16, pattern=_JOB_ID_RE),
+        FieldSpec("job_id", str, required=True, pattern=_JOB_ID_RE),
     ],
 )
 
 CRON_RESUME_SCHEMA = ToolSchema(
     tool_name="cron_resume",
     fields=[
-        FieldSpec("job_id", str, required=True, max_len=16, pattern=_JOB_ID_RE),
+        FieldSpec("job_id", str, required=True, pattern=_JOB_ID_RE),
     ],
 )
 
@@ -179,7 +182,7 @@ MCP_CRON_SCHEMAS: dict[str, ToolSchema] = {
     "cron_update": ToolSchema(
         tool_name="cron_update",
         fields=[
-            FieldSpec("job_id", str, required=True, max_len=16, pattern=_JOB_ID_RE),
+            FieldSpec("job_id", str, required=True, pattern=_JOB_ID_RE),
             FieldSpec("name", str, max_len=MAX_SHORT_STRING),
             FieldSpec("message", str, max_len=MAX_CRON_MESSAGE),
             FieldSpec("cron_expr", str, max_len=100),
@@ -194,9 +197,10 @@ MCP_CRON_SCHEMAS: dict[str, ToolSchema] = {
             ),
             FieldSpec("channel", str, max_len=CHANNEL_MAX_LEN, pattern=CHANNEL_ID_RE),
             FieldSpec("thread_ts", str, max_len=30, pattern=re.compile(r"^\d+\.\d+$")),
-            FieldSpec("approval_mode", str, max_len=10, pattern=re.compile(r"^(auto)?$")),
+            FieldSpec("approval_mode", str, max_len=16, pattern=job_modes.SCHEMA_PATTERN),
             FieldSpec("silent", bool),
             FieldSpec("strict_schedule", bool),
+            FieldSpec("wait_for_host_sign_in", bool),
             FieldSpec(
                 "skip_dates",
                 list,
@@ -226,7 +230,7 @@ MCP_CRON_SCHEMAS: dict[str, ToolSchema] = {
     "cron_trigger": ToolSchema(
         tool_name="cron_trigger",
         fields=[
-            FieldSpec("job_id", str, required=True, max_len=16, pattern=_JOB_ID_RE),
+            FieldSpec("job_id", str, required=True, pattern=_JOB_ID_RE),
         ],
     ),
     # Agent-initiated vault-secret REQUEST for a script cron. Records a
@@ -237,7 +241,7 @@ MCP_CRON_SCHEMAS: dict[str, ToolSchema] = {
         tool_name="cron_secret_request",
         custom_validator=_validate_cron_secret_request,
         fields=[
-            FieldSpec("job_id", str, required=True, max_len=16, pattern=_JOB_ID_RE),
+            FieldSpec("job_id", str, required=True, pattern=_JOB_ID_RE),
             FieldSpec("secrets", dict),
             FieldSpec("withdraw", bool),
         ],

@@ -13,7 +13,8 @@ watched and still moved by a person.
 
 | Part | Runs | Does |
 |---|---|---|
-| KAS Node Watch, `.github/workflows/kas-node-watch.yml` | Mondays 15:00 UTC, on GitHub | Files one issue per harness whose pin is behind a release 7 days old. Changes no code. |
+| Harness Smoke Weekly, `.github/workflows/harness-smoke-weekly.yml` | Mondays 12:00 UTC, on GitHub | Runs the probe's smoke checks (turn, tool call, permission denied, cancel, close then resume, close) at the pins and at latest (the release the KAS Node Watch row below would move each pin to: the highest one 7 days old or more), against the loopback stub model. A harness red at latest only gets one issue under its `harness-watch-<id>` label, updated each week and closed once latest passes. Changes no code. |
+| KAS Node Watch, `.github/workflows/kas-node-watch.yml` | Mondays 15:00 UTC, on GitHub | Files one issue per harness whose pin is behind a release 7 days old; leaves the smoke's issues under the same label alone. Changes no code. |
 | The weekly job | Mondays 16:00 UTC, on a maintainer's Kiro Crew | Lists the harnesses due an upgrade and starts one chat for each. |
 | The upgrade chat | Once per harness due | Moves every file a bump moves, opens the pull request and arms auto-merge. |
 
@@ -118,7 +119,8 @@ The message:
    each id or number of an old recording that its new one replaces. Change a line about
    this harness that states the tested or pinned release, or such a value. Leave a line
    that says what an older release did, and a measurement you did not take again.
-7. **Tests.** `python3 scripts/local-gate.py`, and the lane once more on the final tree.
+7. **Tests.** The [gate before you commit](../../AGENTS.md#the-gate-before-you-commit),
+   which runs the related tests, and the lane once more on the final tree.
    Run the lane's fixture-pin step (`test/test_real_adapter_fixture_pins.py`) here,
    after the recordings are re-taken: it is red until then.
    The frontend half is not needed: an upgrade changes no file under `website/`.

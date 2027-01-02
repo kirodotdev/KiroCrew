@@ -116,6 +116,8 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 async def _drain(c: HistoryConsolidator) -> None:
     while c._tasks:
         await asyncio.wait_for(asyncio.gather(*list(c._tasks), return_exceptions=True), 30)
+        # A gather of done tasks does not yield; let their discard callbacks run.
+        await asyncio.sleep(0)
 
 
 async def _idle(c: HistoryConsolidator, key: str = KEY) -> None:

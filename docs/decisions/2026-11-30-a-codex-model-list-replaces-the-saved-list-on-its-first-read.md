@@ -1,5 +1,6 @@
 # A Codex model list replaces the saved model list on its first read
 
+Summary: When a Codex chat reads a model list that drops models the saved list holds, the saved list takes it at once, so the picker with no chat open and after a restart offers only what Codex listed last; every other harness still waits for a second chat to report the same smaller list.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-30
 

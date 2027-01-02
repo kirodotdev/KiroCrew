@@ -201,13 +201,31 @@ def render_plist(cfg: PodConfig, name: str) -> dict[str, object]:
         "StandardOutPath": str(out_log),
         "StandardErrorPath": str(err_log),
     }
-    env = environment_vars(cfg)
+    env = {**environment_vars(cfg), **_moved_home()}
     if env:
         body["EnvironmentVariables"] = env
     # NOTE: no MemoryMax/CPUQuota analogue is emitted. See the module docstring —
     # macOS cannot enforce the cgroup ceiling and a weaker key here would read as
     # if it could.
     return body
+
+
+def _moved_home() -> dict[str, str]:
+    """``HOME`` when the CLI runs with one other than the account's own, else ``{}``.
+
+    launchd starts an agent with the account's home, so without this a pod whose CLI was
+    given another (an attached host's job keeps every place in its own folder) would boot
+    with the real one. The systemd unit needs nothing: systemd reads the unit from the
+    account's home, so such a job never moves it there.
+    """
+    home = os.environ.get("HOME", "")
+    try:
+        import pwd  # POSIX only; launchd is macOS
+
+        own = pwd.getpwuid(os.getuid()).pw_dir
+    except (ImportError, KeyError, AttributeError):
+        return {}
+    return {"HOME": home} if home and os.path.realpath(home) != os.path.realpath(own) else {}
 
 
 def launchd_exit_code(code: int) -> int:
@@ -416,7 +434,7 @@ def active_names(cfg: PodConfig) -> set[str]:
     prefix = pod_label(cfg, "")  # e.g. "dev.kirocrew.pod.kirocrew-pod." (trailing dot kept)
     names: set[str] = set()
     for tok in re.findall(rf"{re.escape(prefix)}[A-Za-z0-9._-]+", cp.stdout or ""):
-        candidate = tok[len(prefix):]
+        candidate = tok[len(prefix) :]
         if candidate and is_active(cfg, candidate):
             names.add(candidate)
     return names
@@ -449,9 +467,7 @@ def recent_journal(
             if since is None:
                 text = path.read_text(errors="replace")
             else:
-                text = log_mark.read_since(path, since.get(path.name, 0)).decode(
-                    errors="replace"
-                )
+                text = log_mark.read_since(path, since.get(path.name, 0)).decode(errors="replace")
         except OSError:
             continue
         tail = text.splitlines()[-lines:]

@@ -585,6 +585,14 @@ describe('SubagentProgressBar — histogram counts speak in words', () => {
     }
   })
 
+  it('counts a rejected start as rejected, not as stopped', () => {
+    const store = makeStore(['a1', 'a2'])
+    store.dispatch(sseSubagentDone({ slot: SLOT, id: 'a2', elapsed: 0, outcome: 'stopped', start_rejected: true }))
+    renderBar(store)
+    expect(screen.getByTestId('subagent-rejected-count').textContent).toBe(' 1 Rejected')
+    expect(screen.queryByTestId('subagent-stopped-count')).toBeNull()
+  })
+
   it('labels the awaiting count', () => {
     renderBar(makeStore(['a1'], 'p1'))
     expect(screen.getByTestId('subagent-awaiting-count').querySelector('.sr-only')?.textContent)

@@ -25,6 +25,7 @@ const { createCloseHideWiring } = require("./close-hide-notice");
 const { getTrayIcon, setTrayIcon } = require("./tray-icon");
 const { createMinimizeToTray } = require("./minimize-to-tray");
 const { attachHtmlFullScreen } = require("./html-fullscreen");
+const { onResizeSettled } = require("./runtime/window/resize-settle");
 const { menuBarCanOverlap } = require("./fullscreen-top-reserve");
 const {
   watchFullScreenTransitions,
@@ -37,9 +38,9 @@ const {
   createWindowOpenHandler,
   sendOpenFailed,
 } = require("./external-scheme");
-const { sanitizeWindowState, captureWindowState } = require("./window-state");
+const { sanitizeWindowState, trackFrameDrift, captureWindowState } = require("./window-state");
 const { stepZoomFactor } = require("./zoom");
-const { registerCaptureSurface } = require("./capture-trust");
+const { isPopoutUrl, registerCaptureSurface } = require("./capture-trust");
 const { isLoopbackUrl } = require("./browser-view");
 const { shownRelayPane } = require("./relay-crew-window");
 const { runAnnotateOp } = require("./browser-annotate");
@@ -90,6 +91,7 @@ const { injectLinuxCaptionControls } = require("./runtime/window/linux-captions"
 const { wireWillDownloadOnce } = require("./download-handler");
 const { attachBrowserPanels } = require("./runtime/window/browser-panels");
 const { createRelaunchWindows } = require("./runtime/window/relaunch-windows");
+const { showBehind } = require("./opened-behind");
 
 const BROWSER_PARTITION = "persist:kirocrew-browser";
 const FULLSCREEN_SETTLE_MS = [250, 1500];
@@ -166,6 +168,9 @@ function createWindowLifecycle(options) {
     fetchRemoteToken,
     isQuitting = () => false,
     requestQuit,
+    // Runs the quit it is handed, after asking when a window holds an unsaved
+    // edit (unsaved-edits.js). Only the roads a person starts go through it.
+    quitAsking = (quit) => quit(),
     stopsGatewayOnQuit = () => false, // a gateway this app started is running
     connectWindow,
     // Re-apply the launch port's managed-tunnel choice after a save here, so
@@ -186,9 +191,15 @@ function createWindowLifecycle(options) {
     // Another shell owner's tray menu items, read on every tray rebuild
     // (close-hide-notice.js places them).
     trayExtraItems = () => [],
+    // Called once the person turned the menu bar icon off.
+    onTrayRemoved = () => {},
     // Whether a webContents's mic request may raise macOS's one-shot prompt
     // (runtime/window/session-security.js).
     mayAskForMic = () => true,
+    // Told about every main window as it is built, the first and any rebuilt
+    // one, so a per-window listener (main.js's Windows session-end stop) is
+    // armed on a rebuilt window too.
+    onMainWindowCreated = () => {},
   } = options || {};
 
   if (!electron) throw new Error("createWindowLifecycle: electron is required");
@@ -242,6 +253,16 @@ function createWindowLifecycle(options) {
   const LINUX_FRAMELESS = !!(LINUX_FRAME_DECISION && LINUX_FRAME_DECISION.frameless);
 
   let mainWindow = null;
+  // Whether the main window has shown since it was built. One built hidden (a
+  // launch for the Ask app) has not taken its saved frame yet, so its state is
+  // never saved over the person's.
+  let mainWindowShown = false;
+  let correctMainFrame = null; // trackFrameDrift's correction, Windows only
+  // Whether the person asked to see the main window before it was built: a
+  // Dock click or a relaunch while the boot still waits (an update apply, a
+  // dialog) reaches no window. The window is then built shown, even on a
+  // launch that would start it hidden.
+  let showRequestedBeforeWindow = false;
   let tray = null;
   let appMenu = null;
   // The fullscreen-transition watch for the current main window. Its `pending()`
@@ -393,12 +414,14 @@ function createWindowLifecycle(options) {
       get DISPLAY_SETTLE_MS() { return DISPLAY_SETTLE_MS; },
       get downloadExpectations() { return downloadExpectations; },
       get FULLSCREEN_SETTLE_MS() { return FULLSCREEN_SETTLE_MS; },
+      get onResizeSettled() { return onResizeSettled; },
       get getRemoteHostDefaultNameForUrl() { return getRemoteHostDefaultNameForUrl; },
       get glog() { return glog; },
       get injectLinuxCaptionControls() { return injectLinuxCaptionControls; },
       get IS_MAC() { return IS_MAC; },
       get IS_WIN() { return IS_WIN; },
       get isGatewayLocalForWindow() { return isGatewayLocalForWindow; },
+      get isPopoutUrl() { return isPopoutUrl; },
       get LINUX_FRAMELESS() { return LINUX_FRAMELESS; },
       get Menu() { return Menu; },
       get menuBarCanOverlap() { return menuBarCanOverlap; },
@@ -459,6 +482,7 @@ function createWindowLifecycle(options) {
   }
 
   function persistMainWindowState() {
+    if (!mainWindowShown) return;
     const state = captureWindowState(mainWindow, {
       // DOM fullscreen belongs to the playing element, not the user's launch
       // preference. The bridge is the only owner that can identify it.
@@ -466,11 +490,27 @@ function createWindowLifecycle(options) {
         mainWindow?._mcHtmlFullScreen?.raisedWindow() === true,
       // The fallback restore frame while maximized (window-state.js explains).
       saved: store.get("windowState"),
+      correctFrame: correctMainFrame,
     });
     if (state) store.set("windowState", state);
   }
 
-  function createWindow() {
+  /** A person asked to see the main window; remembered only before it exists. */
+  function noteShowRequest() {
+    if (mainWindow === null) showRequestedBeforeWindow = true;
+  }
+
+  // `show: false` builds the window without showing it (main.js, for a launch
+  // from the Ask app), unless a show was asked for before it existed
+  // (noteShowRequest). Its saved maximized or fullscreen frame then waits for
+  // its first show, since either one would show it now, and nothing saves its
+  // state before then.
+  // `behind` shows it behind every other window (opened-behind.js), with the same
+  // exception. What would bring it in front waits until the person comes to it.
+  function createWindow({ show = true, behind = false } = {}) {
+    const hidden = show === false && !showRequestedBeforeWindow;
+    const back = behind && !hidden && !showRequestedBeforeWindow;
+    showRequestedBeforeWindow = false;
     const state = sanitizeWindowState(store.get("windowState"), {
       displays: screen.getAllDisplays().map((display) => ({
         workArea: display.workArea,
@@ -491,16 +531,36 @@ function createWindowLifecycle(options) {
 
     // Restore fullscreen/always-on-top as constructor options so the window
     // never flashes in the wrong state. Normal bounds remain the restore frame.
-    if (state.fullScreen) opts.fullscreen = true;
-    if (state.alwaysOnTop) opts.alwaysOnTop = true;
+    if (state.fullScreen && !hidden && !back) opts.fullscreen = true;
+    if (state.alwaysOnTop && !back) opts.alwaysOnTop = true;
     if (typeof state.x === "number" && typeof state.y === "number") {
       opts.x = state.x;
       opts.y = state.y;
     }
+    if (hidden || back) opts.show = false;
 
     mainWindow = new BaseWindow(opts);
+    mainWindowShown = !hidden && !back;
+    correctMainFrame = IS_WINDOWS
+      ? trackFrameDrift(mainWindow, state, (frame) => screen.getDisplayMatching(frame).scaleFactor)
+      : null;
+    try {
+      onMainWindowCreated(mainWindow);
+    } catch (error) {
+      glog("main window: created hook failed: " + (error && error.message));
+    }
     // Maximized has no constructor option; the bounds above stay its restore frame.
-    if (state.maximized) mainWindow.maximize();
+    if (hidden || back) {
+      const win = mainWindow;
+      if (back) showBehind(win, { maximized: state.maximized, osPlatform: platform, BaseWindow });
+      win.once(back ? "focus" : "show", () => {
+        if (win.isDestroyed()) return;
+        if (win === mainWindow) mainWindowShown = true;
+        if (back && state.alwaysOnTop) win.setAlwaysOnTop(true);
+        if (hidden && state.maximized) win.maximize();
+        if (state.fullScreen) win.setFullScreen(true);
+      });
+    } else if (state.maximized) mainWindow.maximize();
     if (IS_WINDOWS && typeof mainWindow.setMenuBarVisibility === "function") {
       mainWindow.setMenuBarVisibility(false);
     }
@@ -731,7 +791,7 @@ function createWindowLifecycle(options) {
         glog("close: quitting (closeAction=quit)");
         cancelPendingTrayHide(mainWindow);
       },
-      requestQuit,
+      requestQuit: () => quitAsking(requestQuit),
       hide: () => {
         // macOS must leave its native fullscreen Space before hiding or the Space
         // becomes an orphaned black surface, and the hide that follows is an
@@ -826,7 +886,7 @@ function createWindowLifecycle(options) {
   const showFromTray = () => { showMainWindow({ focus: true }); }; // tray Show item and icon click
   const closeHide = createCloseHideWiring({
     app, Menu, Notification: electron.Notification, store, platform, log: glog, stopsGatewayOnQuit,
-    getMainWindow: () => mainWindow, getTray: () => tray, showMainWindow, onShow: showFromTray, onQuit: requestQuit,
+    getMainWindow: () => mainWindow, getTray: () => tray, showMainWindow, onShow: showFromTray, onQuit: () => quitAsking(requestQuit),
     onNewConnection: () => openNewConnectionWindow(), onOpenConfig: () => openPathHardened(shell, store.path),
     trayExtraItems,
   });
@@ -866,6 +926,7 @@ function createWindowLifecycle(options) {
     } else if (!show && tray) {
       tray.destroy();
       tray = null;
+      onTrayRemoved();
     }
   }
 
@@ -907,6 +968,7 @@ function createWindowLifecycle(options) {
       get retireLegacyEmptyPortHost() { return retireLegacyEmptyPortHost; },
       get saveRemoteCrewConfig() { return saveRemoteCrewConfig; },
       get setRemoteHostConfig() { return setRemoteHostConfig; },
+      get stopsGatewayOnQuit() { return stopsGatewayOnQuit; },
       get store() { return store; },
       get syncTunnel() { return syncTunnel; },
       get onConnectionEdited() { return onConnectionEdited; },
@@ -1048,8 +1110,14 @@ function createWindowLifecycle(options) {
 
   // A relaunch brings back each connection window the last run kept open, on
   // its own gateway port, at the dashboard root: a New Session Window's
-  // one-shot /chat?new=1 is not replayed.
+  // one-shot /chat?new=1 is not replayed. A main window built hidden (a launch
+  // for the Ask app) brings them back at its first show, which its own show
+  // listener, added at build, has marked shown by then.
   function restoreConnectionWindows() {
+    if (mainWindow && !mainWindowShown) {
+      mainWindow.once("show", restoreConnectionWindows);
+      return;
+    }
     for (const connectionPort of relaunchWindows.takeRemembered()) {
       const connectionBackendUrl = `http://localhost:${connectionPort}`;
       const connWin = createConnectionWindow(connectionBackendUrl, connectionPort);
@@ -1163,6 +1231,10 @@ function createWindowLifecycle(options) {
       appName: app.name,
       openSettings: () => openSettingsPage(),
       openAbout: () => openSettingsPage("about"),
+      // The quit role's own quit (`app.quit()`), asked first when a window
+      // holds an unsaved edit.
+      quitApp: () => quitAsking(() => app.quit()),
+      isWindows: IS_WINDOWS,
       // A relay Crew tab in front takes Reload, as its own window did,
       // instead of the dashboard reloading and closing every tab.
       reload: () => {
@@ -1464,6 +1536,7 @@ function createWindowLifecycle(options) {
     createConnectionWindow,
     connectionWindows: {
       rememberOnQuit: relaunchWindows.rememberOnQuit,
+      keepForSuccessor: relaunchWindows.keepForSuccessor,
       restore: restoreConnectionWindows,
     },
     openNewSessionWindow,
@@ -1490,6 +1563,7 @@ function createWindowLifecycle(options) {
     focusedDashboardWebContents,
     showMainWindow,
     activateMainWindow,
+    noteShowRequest,
     windowForWebContents,
     positionTrafficLights,
     persistMainWindowState,

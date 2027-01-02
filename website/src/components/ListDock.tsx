@@ -77,10 +77,13 @@ export function ListDock({ field, shelf, children }: {
       style={{ '--list-dock-h': `${height + REST_GAP_PX}px`, '--list-dock-pin-inset': `${REST_GAP_PX}px` } as CSSProperties}
     >
       <div ref={dockRef} className="absolute top-0 inset-x-0 z-30 pointer-events-none [&_.liquid-glass]:pointer-events-auto [&_button]:pointer-events-auto [&_a]:pointer-events-auto [&_input]:pointer-events-auto [&_select]:pointer-events-auto [&_textarea]:pointer-events-auto [&_[tabindex]]:pointer-events-auto [&_[role=button]]:pointer-events-auto [&_[role=alert]]:pointer-events-auto [&_[role=status]]:pointer-events-auto" data-testid="list-dock">
-        {field}
+        {/* The field and the shelf's contents clear a side rail's clock
+            (narrow-viewport.md); the shelf's own surface stays full width, so
+            rows never show through, or take a tap, beside it. */}
+        <div className="pl-rail-offset-0 pr-rail-offset-0">{field}</div>
         {/* The scrim fades in from the pane's edge; `pt-1` keeps the chips off
             it. Hidden when empty, so a bare field's dock ends at the glass. */}
-        <div className="list-dock-shelf pt-1 pointer-events-auto empty:hidden" data-testid="list-dock-shelf">
+        <div className="list-dock-shelf pt-1 pl-rail-offset-0 pr-rail-offset-0 pointer-events-auto empty:hidden" data-testid="list-dock-shelf">
           {shelf}
         </div>
       </div>

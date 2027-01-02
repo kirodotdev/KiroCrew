@@ -1,19 +1,24 @@
 ---
 title: Let the owner start scheduled jobs while the host sign-in has expired
-status: accepted
+summary: "Superseded 2026-12-17 by [rfc-cron-host-sign-in-per-job.md](rfc-cron-host-sign-in-per-job.md): the maintainer buluoray ruled one gateway-wide switch the wrong shape. Nothing of it shipped."
+status: superseded
 author: buluoray
 created: 2026-12-16
-last-audited: 2026-12-16
+last-audited: 2026-12-17
 audited-at: 09be67772f
 doc-pr: 54411
 implementation-prs: []
 tracking-issues: [54407]
 supersedes: []
-superseded-by: []
+superseded-by: [rfc-cron-host-sign-in-per-job.md]
 ---
 
 # RFC: Let the owner start scheduled jobs while the host sign-in has expired
 
+- Status: superseded by [rfc-cron-host-sign-in-per-job.md](rfc-cron-host-sign-in-per-job.md)
+  on 2026-12-17: the maintainer buluoray ruled one switch for all jobs the wrong
+  shape, since whether a job needs the host sign-in differs per job. Nothing of
+  this design shipped. The original status line follows.
 - Status: accepted. The maintainer buluoray decided it on 2026-12-16: add an
   option so the person chooses whether scheduled jobs run only while the host
   sign-in is valid, with a seam if one is needed. Nothing is on main yet. Claims about today's code were
@@ -77,7 +82,7 @@ def has_host_credential(self) -> bool:
 - The core calls it under `safe_context_call` with fallback `False`, so a
   companion built before the method lists nothing and breaks nothing.
 
-`dashboard/handlers/config_all_settings.py` lists `cron.wait_for_host_sign_in`
+`dashboard/config_all_settings.py` lists `cron.wait_for_host_sign_in`
 (Settings > Advanced) only when the seam answers `True`. Where it is not listed,
 the generic PATCH route refuses it too. A hand-written value in `config.json`
 still works on any edition; on the public edition it changes nothing, because

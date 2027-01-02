@@ -15,20 +15,19 @@ from kiro_crew.dashboard.chat_utils import _history_key_for, slot_history_key
 from kiro_crew.dashboard.create_rate_limit import SESSION_CREATE, allow_create
 from kiro_crew.dashboard.session_control_parts.caller_access import (
     UNATTENDED_SLOT_PREFIXES,
+    UNVERIFIED_CREATOR,
     SessionControlError,
     _audit,
     _caller_is_ownership_fenced,
     _created_by_other,
+    _creation_parent,
     prewarm_enabled_check,
 )
 from kiro_crew.dashboard.session_control_parts.delivery_containment import (
     _has_channel_mirror,
     _probe_channel_mirror_for_key,
 )
-from kiro_crew.dashboard.session_control_parts.session_status import (
-    _bounded_status_title,
-    _creation_parent,
-)
+from kiro_crew.dashboard.session_control_parts.session_status import _bounded_status_title
 from kiro_crew.dashboard.session_control_parts.session_tree import _slot_tree_parent
 from kiro_crew.dashboard.session_control_parts.target_authorization import (
     _check_caller_slot_fields,
@@ -49,8 +48,8 @@ from kiro_crew.dashboard.state import (
     creator_slot_cap_refusal,
     note_new_worker,
     read_worker_execution,
+    worker_cap_refusal,
 )
-from kiro_crew.mate_worker_conducts import effective_worker_cap_refusal, holds_conducting_kit
 from kiro_crew.sel import sel
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -275,12 +274,6 @@ def _revived_slot_refusal(slot: "_ChatSlot", caller_slot: "_ChatSlot") -> tuple[
     ):
         return ("target session belongs to a different workspace", "workspace_mismatch")
     return None
-
-
-#: The creator a revived slot carries when its transcript names one that the creation
-#: records do not confirm. Non-empty, so the slot stays FENCED (an agent made it), and it
-#: contains ``:``, so no slot key and no caller key can ever equal it.
-UNVERIFIED_CREATOR = "unverified:creator"
 
 
 def reconfirm_restored_creators(state: Any) -> int:
@@ -725,9 +718,7 @@ async def revive_session(
             return ResumeRefusal(f"slot cap reached ({MAX_LIVE_SLOTS})", "slot_cap_reached", 409)
         if (cap_reason := creator_slot_cap_refusal(state, caller_key)) is not None:
             return ResumeRefusal(cap_reason, "creator_slot_cap_reached", 409)
-        # A conducting worker that revives keeps the bound its own start gave it.
-        caller_conducts = holds_conducting_kit(state, live_caller)
-        worker_reason = effective_worker_cap_refusal(state, revived_execution[0], caller_conducts)
+        worker_reason = worker_cap_refusal(state, revived_execution[0])
         if worker_reason is not None:
             return ResumeRefusal(worker_reason, "bot_worker_cap_reached", 409)
         note_new_worker(built.key, revived_execution[0])
@@ -1145,8 +1136,10 @@ async def revive_own_archived_worker(
     target: str,
     *,
     caller_fenced: bool | None = None,
-) -> str:
+) -> tuple[str, bool]:
     """*target*, or the live key of the archived worker it names, revived for its crewmate.
+
+    The second value is whether this call opened that worker.
 
     Only for a caller whose attested record is a crewmate's conductor
     (``mate_worker.is_conductor_execution``) naming a session that is not open.
@@ -1164,9 +1157,9 @@ async def revive_own_archived_worker(
 
     try:
         if _resolve_slot(state, target) is not None:
-            return target
+            return target, False
     except Exception:  # noqa: BLE001 - an unresolvable target keeps its own answer
-        return target
+        return target, False
 
     def _caller_is_conductor() -> bool:
         from kiro_crew.config.loader import KiroCrewConfig
@@ -1177,14 +1170,14 @@ async def revive_own_archived_worker(
     try:
         is_conductor = await asyncio.to_thread(_caller_is_conductor)
     except Exception:  # noqa: BLE001 - an unreadable caller record revives nothing
-        return target
+        return target, False
     if not is_conductor:
-        return target
+        return target, False
     try:
         revived = await revive_session(
             state, caller_session_key=caller_session_key, target=target, caller_fenced=caller_fenced
         )
     except SessionControlError as exc:
         logger.info("own-worker revive declined for %r: %s", target, exc.code)
-        return target
-    return str(revived.get("target") or target)
+        return target, False
+    return str(revived.get("target") or target), True

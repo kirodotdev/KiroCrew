@@ -56,7 +56,7 @@ from kiro_crew.hooks import (
 )
 from kiro_crew.llm_helpers import record_interaction_event
 from kiro_crew.memory_stores import UnknownMemoryStore
-from kiro_crew.messaging import turn_ceiling
+from kiro_crew.messaging import owner_grants, turn_ceiling
 from kiro_crew.messaging.dispatch_admission import (
     conversation_is_muted,
     delivery_is_muted,
@@ -73,6 +73,7 @@ from kiro_crew.messaging.dispatch_contract import (
     TurnOutcome,
     TurnRecord,
     Verdict,
+    _channel_yolo,
     _monitor_result,
     _MonitorGenerationChanged,
     _SenderNoLongerAdmitted,
@@ -100,11 +101,12 @@ from kiro_crew.messaging.dispatch_tools import (
     _refuse_before_spawn_unless_toolless,
     _refuse_unless_toolless,
     _repair_toolless_spec,
+    _toolless_allocation_kwargs,
     _toolless_spec_before_spawn,
-    _toolless_turn_work_dir,
     _without_deny_reason,
     build_auto_approve,
     build_tool_gate,
+    toolless_prompt_agent,
 )
 from kiro_crew.messaging.driver import APPROVAL_INTERACTIVE, DirectiveConsumer, TurnDriver
 from kiro_crew.messaging.empty_turn_copy import UNFINISHED_TURN_NOTICE
@@ -146,12 +148,14 @@ from kiro_crew.security import (
     redact_local_paths,
 )
 from kiro_crew.sel import sel
+from kiro_crew.session import process_shutdown_requested
 
 # Imported from the kiro_crew.session_allocation facade rather than through kiro_crew.session:
 # this module deliberately types ``sessions`` as ``Any`` to stay off the session
 # package's import graph, and session_allocation imports nothing from messaging,
 # so this direction cannot cycle.
 from kiro_crew.session_allocation import SessionBusyError, SessionClosingError
+from kiro_crew.tool_grant_launch_audit import session_served_agent
 
 logger = logging.getLogger("kiro_crew.messaging.dispatch")
 
@@ -368,6 +372,9 @@ class _TransientCompactionRetryGuard(Renderer):
 
     async def on_turn_start(self) -> None:
         await self.inner.on_turn_start()
+
+    async def on_person_wait(self) -> None:
+        await self.inner.on_person_wait()
 
     def localize_notice(self, notice: str) -> str:
         localize = getattr(self.inner, "localize_notice", None)
@@ -638,6 +645,7 @@ class ChannelTurns:
         landed: bool = False,
         is_new: bool = False,
         stop_reason: str | None = None,
+        spooled: bool | None = None,
     ) -> TurnOutcome:
         return TurnOutcome(
             verdict,
@@ -645,6 +653,7 @@ class ChannelTurns:
             landed=landed,
             is_new=is_new,
             stop_reason=stop_reason,
+            spooled=spooled,
             monitor=(
                 _monitor_result(verdict, accepted=bool(monitor.hook.accepted), acquired=acquired)
                 if monitor is not None
@@ -785,6 +794,7 @@ class ChannelTurns:
         # operator's. Decided here, on the shared seam, so no adopter can set the
         # flag and forget the agent that gives it teeth.
         session_agent = TOOLLESS_TURN_AGENT if deny_all_tools else bot_start.get("agent", agent)
+        prompt_agent = await toolless_prompt_agent(agent) if deny_all_tools else None
         crew: dict[str, str] = (
             {} if deny_all_tools or not bot_start else {"crew_agent": bot_start["crew_agent"]}
         )
@@ -839,6 +849,8 @@ class ChannelTurns:
         # every later gate reads, never the live session, so a hard Stop and a
         # successor claim landing while the renderer is set up cannot slip past.
         _claim_token: Any = None
+        # Whether a shutdown refusal's spool entry was written (see SessionClosingError).
+        refusal_spooled: bool | None = None
         # The token from THIS pass's acquisition: the fence reads its entry, so a
         # compaction replay fences against the session the replay reacquired, not
         # the first acquisition's entry that an earlier reset already popped.
@@ -967,21 +979,7 @@ class ChannelTurns:
             extra: dict[str, Any] = {"model": asker.model} if asker.model else {}
             extra.update(crew)
             if deny_all_tools:
-                # ``crew_agent=""`` is the explicit "no crew" answer
-                # (``config.loader.resolve_crew_identity``): without it a crew
-                # ENROLLED under the tool-less agent's name would be made canonical by
-                # the crew-namespace fallback, and its tooled template would start
-                # under a binding that reads as the tool-less agent. The spec named
-                # here must be the template itself, never a namesake crew.
-                extra["crew_agent"] = ""
-                # And the process must be a COLD start in this session's own work
-                # directory: a warm-pool process was spawned in the operator's project
-                # cwd, where a project-local spec under the same name (tools and all)
-                # shadows the generated one the harness would otherwise load. An
-                # explicit cwd that is not the pool's makes the pool ineligible
-                # (``cwd_blocks_pool``) and the per-session directory carries no
-                # project-local agents of its own.
-                extra["cwd"] = str(await asyncio.to_thread(_toolless_turn_work_dir, session_key))
+                extra.update(await _toolless_allocation_kwargs(session_key))
             # Bounded by the guard's own countdown: it holds a DONE only while it
             # still has a retry to grant, so this loop runs at most
             # ``1 + _COMPACTION_FAILED_RETRIES`` times. The driver renders through the
@@ -1263,7 +1261,8 @@ class ChannelTurns:
                     is_new,
                     session_key,
                     channel_id=asker.conversation_id,
-                    agent=agent,
+                    agent=TOOLLESS_TURN_AGENT if deny_all_tools else agent,
+                    prompt_agent=prompt_agent,
                     memory_store=memory_store,
                     resumed=resumed,
                     needs_reinjection=needs_reinjection,
@@ -1290,6 +1289,7 @@ class ChannelTurns:
                     session_key=session_key,
                     agent=agent,
                     unattended=monitor is not None,
+                    served_agent=session_served_agent(provider),
                 )
                 if Drift.GENERIC_DENY_REASON in drift:
                     tool_gate = _without_deny_reason(tool_gate)
@@ -1316,7 +1316,9 @@ class ChannelTurns:
                         _require_admitted()
                         sessions.begin_turn(session_key)
 
-                    closing_gate = turn_ceiling.gate(session_key, _begin_turn)
+                    closing_gate = turn_ceiling.gate(
+                        session_key, _begin_turn, admitted=asker.admitted
+                    )
                     # Asked again by the provider after its own pre-prompt awaits.
                     driver_extra = (
                         {} if asker.still_admitted is None else {"prompt_gate": _require_admitted}
@@ -1327,10 +1329,13 @@ class ChannelTurns:
                     approval_mode=approval_mode,
                     decider=decider,
                     # The process-wide YOLO grant channels honour (``PROCESS_GRANT``).
-                    # A monitor wake has nobody watching: it runs as before, audited.
+                    # A monitor wake has nobody to ask: its cloud commands run audited,
+                    # and YOLO still lifts a held limit (``person_holds.yolo_answers``).
                     soft_confirm_yolo=_channel_yolo if monitor is None else None,
                     auto_approve_session=auto_approve_session if honor_auto_approve else None,
+                    owners_turn=honor_auto_approve,
                     deny_all_tools=deny_all_tools,
+                    staged_paths=asker.staged_paths,
                     auto_approve_tool=(
                         build_auto_approve(ctx_builder) if honor_auto_approve else None
                     ),
@@ -1343,6 +1348,12 @@ class ChannelTurns:
                     script_hooks=hook_turn,
                     hook_agent=session_agent,
                     is_new_session=is_new,
+                    stopped=lambda: session_stop_generation(sessions, session_key)
+                    != stop_gen_at_entry,
+                    gateway_exiting=lambda: process_shutdown_requested(sessions),
+                    turn_awaited=(
+                        None if monitor is not None else lambda: sessions.turn_awaited(session_key)
+                    ),
                     **driver_extra,
                 )
                 if replaying and retry_guard is not None:
@@ -1397,7 +1408,9 @@ class ChannelTurns:
                     )
                     verdict = Verdict.ABANDONED
                     return self._outcome(verdict, monitor, acquired=True)
-                accumulated = await driver.run(full_message)
+                # The grants this turn's sender is denied do not reach what it dispatches.
+                with owner_grants.withheld_turn(session_key, honor_auto_approve):
+                    accumulated = await driver.run(full_message)
 
                 # Defensive lookup, like every other attribute read on this seam: a
                 # driver stand-in may predate this field. A missing reason means "no
@@ -1475,8 +1488,14 @@ class ChannelTurns:
             if landed:
                 # Per-interaction telemetry, on the landed verdict alone and
                 # before delivery is judged: a reply the channel failed to carry
-                # was still a model turn. On the provider this turn ran on.
-                record_interaction_event(_turn_provider, session_key, channel)
+                # was still a model turn. On the provider this turn ran on, with the
+                # driver's completion usage, which folds every prompt of a continued turn.
+                record_interaction_event(
+                    _turn_provider,
+                    session_key,
+                    channel,
+                    usage=getattr(driver, "completion_usage", None),
+                )
             stop_reason = (
                 (getattr(driver, "last_stop_reason", "") or "")
                 if getattr(driver, "completion_observed", False)
@@ -1664,7 +1683,7 @@ class ChannelTurns:
             if monitor is None and not (
                 self._restricted is not None and await self._restricted(session_key)
             ):
-                await spool_refused_turn(channel_type=channel, route=asker.route)
+                refusal_spooled = await spool_refused_turn(channel_type=channel, route=asker.route)
         except ToollessTurnUnavailable as exc:
             # Refused before the prompt opened; the sender gets one neutral line so
             # the silence is not read as being ignored, the SEL row already names why.
@@ -1784,15 +1803,16 @@ class ChannelTurns:
                     # a turn that never opened one (or whose reset raised) costs a
                     # dictionary lookup.
                     _set_replay_gap(sessions, session_key, opened=False)
-        return self._outcome(verdict, monitor, acquired=_acquired)
+        return self._outcome(verdict, monitor, acquired=_acquired, spooled=refusal_spooled)
 
 
-async def drive_turn(turn: ChannelTurn, *, sessions: Any, ctx_builder: Any) -> None:
+async def drive_turn(turn: ChannelTurn, *, sessions: Any, ctx_builder: Any) -> TurnOutcome:
     """Run one authorized inbound message end to end, from a :class:`ChannelTurn`.
 
     The compatibility entry for the dispatchers that still describe each turn
     field by field: every field maps one-to-one onto :class:`ChannelTurns`, so this
-    is the same pipeline with no divergence of its own.
+    is the same pipeline with no divergence of its own. Returns the turn's
+    :class:`TurnOutcome`; callers that need nothing from it ignore it.
     """
     persist = turn.persist
     notice = turn.notice
@@ -1817,7 +1837,7 @@ async def drive_turn(turn: ChannelTurn, *, sessions: Any, ctx_builder: Any) -> N
         surface=turn.after_persist,
         restricted=_restricted,
     )
-    await turns._run_admitted(
+    return await turns._run_admitted(
         Asker(
             turn.session_key,
             turn.conversation_id,
@@ -1829,6 +1849,7 @@ async def drive_turn(turn: ChannelTurn, *, sessions: Any, ctx_builder: Any) -> N
             display_name=turn.user_display_name,
             model=turn.model,
             still_admitted=turn.still_admitted,
+            staged_paths=turn.staged_paths,
         ),
         turn.user_text,
         _given(turn.renderer),
@@ -1878,12 +1899,17 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _breaker_threshold,
     )
     from kiro_crew.messaging.dispatch_tools import (  # noqa: F401
+        _MINIMAL_GROUP_CHANNELS,
         _guest_resets_failed,
         _guest_spec_repair_tasks,
         _guest_spec_repairs_finished,
         _guest_spec_repairs_started,
         _provider_backend,
         _restore_guest_spec,
+        _toolless_turn_work_dir,
+        guest_allocation_kwargs,
+        is_guest_session_key,
+        is_shared_session_key,
         toolless_turns_supported,
         warn_if_toolless_turns_unservable,
     )
@@ -1970,11 +1996,3 @@ _EXPORTS.update(_facade_mirror.install(_sys.modules[__name__], _OWNERS, excluded
 _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 #: What a star import binds: every public name of the unsplit module's namespace.
 __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
-
-
-def _channel_yolo() -> bool:
-    """Whether YOLO answers a channel turn's approvals: the process-wide grant, as
-    ``dispatch_contract.PROCESS_GRANT`` reads it."""
-    from kiro_crew.safety_override import safety_override as _override
-
-    return _override().is_active()

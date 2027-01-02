@@ -1,4 +1,4 @@
-"""A Crew Mode card trust reaches the worker's subagents, not its sessions (R4 H1, H3)."""
+"""A Crew Mode card trust reaches the worker's subagents and its sessions (R4 H1, H3)."""
 
 from __future__ import annotations
 
@@ -45,7 +45,7 @@ async def _owner(request: web.Request, handler):
 
 
 @pytest.mark.asyncio
-async def test_H1_card_trust_reaches_subagents_not_sessions_on_any_path(tmp_path):
+async def test_H1_card_trust_reaches_subagents_and_sessions_on_any_path(tmp_path):
     from kiro_crew.dashboard.chat_turn.tool_approval import _persistable_session_policy
     from kiro_crew.dashboard.handlers.crew_workers import api_crew_worker_approve
     from kiro_crew.dashboard.server import (
@@ -76,13 +76,13 @@ async def test_H1_card_trust_reaches_subagents_not_sessions_on_any_path(tmp_path
         writes = [c.args[1] for c in policy.call_args_list if c.args[0] == key]
         return writes[-1] if writes else ""
 
-    def children_ask() -> None:
+    def children_trusted() -> None:
         # Subagents: the spawn gate and each subagent's policy read the stored value.
         assert stored() == "auto"
         assert _persistable_session_policy(worker, False) == "auto"
         assert trust_reaches_subagents(worker) is True
-        # Sessions and forks the worker opens are born asking.
-        assert trust_carries(worker) is False
+        # Sessions and forks the worker opens are born trusted.
+        assert trust_carries(worker) is True
 
     app = web.Application(middlewares=[_owner])
     app["state"] = state
@@ -98,12 +98,12 @@ async def test_H1_card_trust_reaches_subagents_not_sessions_on_any_path(tmp_path
         )
         assert resp.status == 200, await resp.text()
         assert worker._trust is True and worker._trust_card_scoped is True
-        children_ask()
+        children_trusted()
         # A mode change on ANOTHER slot, every mode.
         for mode in ("normal", "trust_reads", "trust"):
             resp = await client.post("/api/chat/mode", json={"mode": mode, "slot": "plain"})
             assert resp.status == 200, await resp.text()
-            children_ask()
+            children_trusted()
     # The safety override's expiry and suspension.
     policy(key, "auto")  # as a yolo arm writes it
     # A slot holding only the override's inherited "auto", so suspend/restore run.
@@ -112,17 +112,17 @@ async def test_H1_card_trust_reaches_subagents_not_sessions_on_any_path(tmp_path
     state._slots["plain"]._trust_reads = False
     with patch("kiro_crew.messaging.session_trust.clear_trusted_sessions"):
         _clear_override_derived_trust(state, "test")
-    children_ask()
+    children_trusted()
     state.sessions.get_approval_policy = MagicMock(return_value="auto")
     restore = _suspend_override_derived_trust(state)
     assert restore is not None  # the plain slot was suspended
     assert policy.call_args_list[-1].args == (plain_key, "")
-    children_ask()
+    children_trusted()
     state.sessions.get_approval_policy = MagicMock(return_value="")
     restore()
     assert policy.call_args_list[-1].args == (plain_key, "auto")
-    children_ask()
-    # Revoking the worker's trust: a subagent spawned after it asks again.
+    children_trusted()
+    # Revoking the worker's trust: a subagent or a session started after it asks again.
     app2 = web.Application(middlewares=[_owner])
     app2["state"] = state
     app2.router.add_post("/api/chat/mode", api_chat_mode)
@@ -132,6 +132,7 @@ async def test_H1_card_trust_reaches_subagents_not_sessions_on_any_path(tmp_path
     assert stored() == ""
     assert _persistable_session_policy(worker, False) == ""
     assert trust_reaches_subagents(worker) is False
+    assert trust_carries(worker) is False
     # A trust the person sets on the conductor itself keeps its inheritance.
     root._trust = True
     assert trust_carries(root) and _persistable_session_policy(root, False) == "auto"

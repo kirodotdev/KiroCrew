@@ -1,4 +1,6 @@
 import { memo, useState, useRef, useEffect, useCallback, useMemo, type ReactNode, type RefObject } from 'react'
+import { offlineMenuRow, offlineProps } from '../../utils/offline'
+import { usePaneOnline } from '../../lib/offlineReading'
 import { parseSessionSeed } from '../../lib/crewSeed'
 import { MessageByline, OtherSenderBubble, SpeakerHeading, useSeedSender } from './shared-crew/MessageByline'
 import { QueuedSendLabel } from './shared-crew/QueuedSendLabel'
@@ -31,6 +33,9 @@ import EditResendCodeView, { type EditResendCodeViewHandle } from './EditResendC
 import { draftHasCode } from './editDraftParts'
 import { isMacOSPlatform } from '../../utils/platform'
 import QuoteCard from './QuoteCard'
+import { AnsweredCard, answeredFaceOf } from '../../decisionCards/AnsweredCard'
+import { cardLook } from '../../decisionCards/cardLook'
+import { DECLINED_ANSWER_ID } from '../../api/decisionCards'
 import PinnedMark from './PinnedMark'
 import { QuoteJumpCtx } from '../../components/markdown/contexts'
 import MessageContextMenu, { type MessageMenuItem } from './MessageContextMenu'
@@ -145,11 +150,12 @@ interface UserMessageProps {
    *  work that ended (#9037 UX review). Fail-closed: no claim without a
    *  running turn. */
   slotRunning?: boolean
-  /** Shared Crew: this is the session's newest user message, so it carries the
-   *  "Queued" line and its Cancel while the host holds a chat turn for capacity.
-   *  The host passes it only while the session has no queue-stack rows: a busy
-   *  session's queued sends are those rows instead. */
+  /** Shared Crew: this row owns the turn waiting in fair admission, so it
+   *  carries the queued line and Cancel. A parked follow-up may add a later
+   *  queue-stack row; the slot's admission fields keep Start now on this turn. */
   showQueuedSend?: boolean
+  admissionQueued?: boolean
+  admissionWorkId?: string
   /** Shared Crew: the message above is the same person's, so this one's byline
    *  is left off and the run is named once (`continuesAuthorRun`). */
   continuesRun?: boolean
@@ -209,9 +215,18 @@ interface UserMessageProps {
   steerActionRefusal?: SteerRetractRefusalNotice
   /** The take-back request failed before its outcome was known. */
   steerActionRequestFailed?: boolean
+  /** Why Edit & resend is refused for THIS message right now (a Kiro Workflows
+   *  run started from it or after it is still live). Set, the edit control
+   *  stays visible but disabled, with this as its tooltip / menu hint, and no
+   *  gesture opens the editor. */
+  editBlockedReason?: string
+  /** One line shown in the editor beside Send, for what the edit will NOT do
+   *  (a workflow run from this message on has ended: editing does not undo it). */
+  editNote?: string
 }
 
-const UserMessage = memo(function UserMessage({ content, meta, timestamp: timestampProp, timestampTitle, renderContent, canEdit, messageIndex, messageTs, onEditResend, doubleClickToEdit = false, slotKey, slotTitle, editSkillPicker, sessions, onSessionOpen, mode, pinned, onTogglePin, onShowPins, onReplyInThread, slotRunning, showQueuedSend, continuesRun, hideSteerBadge, steerSlot, tone = 'default', editRequest, onEditConsumed, onQuoteMessage, onJumpToQuote, onJumpToQuotedText, onSteerAction, steerActionPending, steerActionRefusal, steerActionRequestFailed }: UserMessageProps) {
+const UserMessage = memo(function UserMessage({ content, meta, timestamp: timestampProp, timestampTitle, renderContent, canEdit, messageIndex, messageTs, onEditResend, doubleClickToEdit = false, slotKey, slotTitle, editSkillPicker, sessions, onSessionOpen, mode, pinned, onTogglePin, onShowPins, onReplyInThread, slotRunning, showQueuedSend, admissionQueued, admissionWorkId, continuesRun, hideSteerBadge, steerSlot, tone = 'default', editRequest, onEditConsumed, onQuoteMessage, onJumpToQuote, onJumpToQuotedText, onSteerAction, steerActionPending, steerActionRefusal, steerActionRequestFailed, editBlockedReason, editNote }: UserMessageProps) {
+  const paneOnline = usePaneOnline()
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   // Settings -> Chat -> Show Timestamps, read here so every surface that draws
   // this bubble follows it, as AssistantMessage does.
@@ -397,6 +412,7 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
   // bubble, and the matching `>` block is dropped from the rendered body so the
   // same text is not shown twice. See `messageQuote.ts`.
   const carriedQuote = readMessageQuote(meta)
+  const answered = useMemo(() => answeredFaceOf(meta), [meta])
   // A message another session delivered: its `[sent by session <key> ...]` line
   // is for the agent, so the bubble shows the text under who sent it, by role.
   // The gateway-set `meta.relay` (only the delivery path writes it) names the
@@ -410,6 +426,8 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
   const senderTitle = relay && sessions && onSessionOpen ? sessions.get(relay.senderKey) : undefined
   const unseeded = unseededUserText(content, meta)
   const startEdit = useCallback(() => {
+    // Refused for this message (editBlockedReason): no gesture opens the editor.
+    if (editBlockedReason) return
     // Expand any collapsed paste tokens into their original content so the
     // user can actually edit the pasted text. Once edited, the message is
     // resent as plain expanded text — no chip reconstruction. The carried
@@ -421,7 +439,7 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
     setDraft(initial)
     setCodeEdit(draftHasCode(initial))
     setEditing(true)
-  }, [content, meta, carriedQuote])
+  }, [content, meta, carriedQuote, editBlockedReason])
 
   // ⌘↑ / Ctrl+Up edit request: fire on the rising edge only, so a
   // re-render that re-delivers the same seq (or a memo-compare miss elsewhere)
@@ -438,12 +456,16 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
       else codeViewRef.current?.focus()
       onEditConsumed?.()
     } else if (canEdit && onEditResend) {
+      // A refused edit (editBlockedReason) opens nothing but still consumes the request.
       startEdit()
       onEditConsumed?.()
     }
   }, [editRequest, editing, canEdit, onEditResend, onEditConsumed, startEdit])
   const cancel = useCallback(() => setEditing(false), [])
   const submit = useCallback(() => {
+    // A block that arrived while the editor was open (a run started): send
+    // nothing and keep the editor open on the draft.
+    if (editBlockedReason) return
     const trimmed = draft.trim()
     if (!trimmed) { setEditing(false); return }
     // The block the editor hid goes back on the head, so the resent text
@@ -451,7 +473,7 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
     const resend = carriedQuote && content.startsWith(quoteBlock(carriedQuote)) ? prependQuote(trimmed, carriedQuote) : trimmed
     if (onEditResend?.(messageIndex ?? 0, messageTs ?? '', resend) === false) return
     setEditing(false)
-  }, [draft, onEditResend, messageIndex, messageTs, carriedQuote, content])
+  }, [draft, onEditResend, messageIndex, messageTs, carriedQuote, content, editBlockedReason])
 
   const userRef = useRef<HTMLDivElement>(null)
   const { term, caseSensitive } = useSearchHighlight()
@@ -523,7 +545,7 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
 
   // The gesture is attached only when the user opted in: it takes the
   // double-click that would otherwise select a word in the bubble.
-  const dblClickEdits = !!(canEdit && onEditResend && doubleClickToEdit)
+  const dblClickEdits = !!(canEdit && onEditResend && doubleClickToEdit && !editBlockedReason)
 
   // Declared before the editing early-return so hook order stays stable across
   // the read-only and editing renders.
@@ -695,11 +717,12 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
     const editActions = (
       <>
         {/* Send rewinds: say what it costs, beside the button that does it. */}
+        {editNote ? <span className="text-[12px] leading-4 text-muted" data-testid="edit-note">{editNote}</span> : null}
         <span className="text-[12px] leading-4 text-muted">{i18nT('pages.chat.userMessage.edit_replaces_below')}</span>
         <button onClick={cancel} className="px-3 py-1 text-[13px] leading-5 text-muted hover:text-text rounded border border-border hover:bg-bg-hover transition-colors" title={i18nT('pages.chat.userMessage.cancel_esc')}>
           {i18nT('pages.chat.userMessage.cancel')}
         </button>
-        <button onClick={submit} className="flex items-center gap-1 px-3 py-1 text-[13px] leading-5 bg-accent text-accent-fg rounded hover:bg-accent/80 transition-colors" title={sendTitle}>
+        <button onClick={submit} disabled={!!editBlockedReason} className="flex items-center gap-1 px-3 py-1 text-[13px] leading-5 bg-accent text-accent-fg rounded hover:bg-accent/80 transition-colors disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-accent" title={editBlockedReason || sendTitle} {...(paneOnline ? {} : offlineProps(false, i18nT('utils.offline.edit_messages')))}>
           <Send size={10} /> {i18nT('pages.chat.userMessage.send')}
         </button>
       </>
@@ -787,6 +810,9 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
   }
   const canCopyLink = !!(messageTs && slotKey)
   const canPin = !!(messageTs && onTogglePin)
+  // Pin writes to the gateway: offline its row and button dim, name why and
+  // refuse, as the reply's do.
+  const pinOffline = paneOnline ? {} : offlineProps(false, i18nT('utils.offline.change_pin'))
   const canEditResend = !!(canEdit && onEditResend)
   // Row shape with Quote offered: seat + Copy + More. The seat is Reply in
   // thread on a surface that offers it, else Quote. Copy always follows the
@@ -822,15 +848,20 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
     // the same on both rows (UX review).
     { id: 'copy', label: i18nT('pages.chat.assistantMessage.copy_text'), icon: <Copy size={14} />, onSelect: copyMessage, separatorBefore: quoteOffered },
     ...(canCopyLink ? [{ id: 'copy-link', label: i18nT('pages.chat.userMessage.copy_link_to_message'), icon: <Link2 size={14} />, onSelect: copyLink }] : []),
-    ...(canPin ? [{ id: 'pin', label: pinned ? i18nT('pages.chat.userMessage.unpin_message') : i18nT('pages.chat.userMessage.pin_message'), icon: pinned ? <PinOff size={14} /> : <Pin size={14} />, onSelect: () => onTogglePin?.() }] : []),
-    ...(canEditResend && !standIn ? [{ id: 'edit', label: i18nT('pages.chat.userMessage.edit_resend'), icon: <Pencil size={14} />, onSelect: startEdit }] : []),
+    ...(canPin ? [{ id: 'pin', label: pinned ? i18nT('pages.chat.userMessage.unpin_message') : i18nT('pages.chat.userMessage.pin_message'), icon: pinned ? <PinOff size={14} /> : <Pin size={14} />, onSelect: () => onTogglePin?.(), offlineVerb: paneOnline ? undefined : i18nT('utils.offline.change_pin') }] : []),
+    ...(canEditResend && !standIn ? [{ id: 'edit', label: i18nT('pages.chat.userMessage.edit_resend'), icon: <Pencil size={14} />, onSelect: startEdit, ...(editBlockedReason ? { hint: editBlockedReason } : {}) }] : []),
   ] : []
 
   // `outlined`: a Shared Crew teammate wrote this, or it is not known yet whose
   // it is (`OtherSenderBubble`'s `other` and `held`, the byline's own rule), so
   // the bubble is outlined rather than filled and reads apart from the viewer's.
   // It wins over the accent fill; a steer keeps its own surface.
-  const bubble = (outlined: boolean) => (
+  const bubble = (outlined: boolean) => answered ? (
+    // An answered decision card stands as the card it was, not as the line that went to the Bot.
+    <div ref={userRef} data-hl-scope="" onCopy={handleCopy} className={`message-bubble relative ${answered.chosen === DECLINED_ANSWER_ID ? 'w-fit' : 'mt-4 w-[420px]'} max-w-full min-w-0 rounded-[var(--card-radius,14px)] border border-border bg-card text-card-fg`} style={cardLook(answered)}>
+      <AnsweredCard face={answered} meta={meta} ts={messageTs} slotKey={steerSlot ?? slotKey} />
+    </div>
+  ) : (
     // 'message-bubble' is a stable theming hook — see website/docs/theming-contract.md
     // `max-w-full`, not a pixel cap: the bubble's maximum is the content column
     // the transcript row clamps to --mc-content-width, so Settings → Chat →
@@ -995,7 +1026,14 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
           {/* Shared Crew: who sent this, when it was someone other than the viewer. */}
           <MessageByline meta={meta} slotKey={slotKey} continuesRun={continuesRun} />
           {/* Shared Crew: the host is holding this send for capacity. */}
-          {showQueuedSend && slotKey && <QueuedSendLabel slotKey={slotKey} meta={meta} />}
+          {showQueuedSend && slotKey && (
+            <QueuedSendLabel
+              slotKey={slotKey}
+              meta={meta}
+              admissionQueued={admissionQueued}
+              admissionWorkId={admissionWorkId}
+            />
+          )}
           {pendingSend && (
             /* The plain send's counterpart to the steer line below: same slot,
                same muted weight, same pulse for a wait still open (a late echo
@@ -1035,7 +1073,7 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
                      races the agent, so the most used one is the one-click one. The
                      divider makes these actions a separate region from status/help. */
                   <span className="inline-flex items-center gap-0.5 border-l border-border pl-1 ml-0.5" data-testid="steer-take-back">
-                    <Btn type="button" onClick={() => onSteerAction?.(steerMid, 'queue')} className="px-1 py-0 border-none bg-transparent text-[12px] font-medium text-muted hover:text-text hover:bg-bg-hover rounded transition-colors" title={i18nT('pages.chat.userMessage.steer_queue_instead_hint')} data-testid="steer-queue-instead">
+                    <Btn type="button" onClick={() => onSteerAction?.(steerMid, 'queue')} className="px-1 py-0 border-none bg-transparent text-[12px] font-medium text-muted hover:text-text hover:bg-bg-hover rounded transition-colors" title={i18nT('pages.chat.userMessage.steer_queue_instead_hint')} data-testid="steer-queue-instead" {...(paneOnline ? {} : offlineProps(false, i18nT('utils.offline.stop_or_steer_replies')))}>
                       {i18nT('pages.chat.userMessage.steer_queue_instead')}
                     </Btn>
                     <DropdownMenu>
@@ -1046,15 +1084,16 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
                           title={i18nT('pages.chat.userMessage.steer_take_back_more')}
                           aria-label={i18nT('pages.chat.userMessage.steer_take_back_more')}
                           data-testid="steer-take-back-more"
+                          {...(paneOnline ? {} : offlineProps(false, i18nT('utils.offline.stop_or_steer_replies')))}
                         >
                           <MoreHorizontal size={14} aria-hidden="true" />
                         </Btn>
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end" className="min-w-[180px]">
-                        <DropdownMenuItem data-testid="steer-edit" onSelect={() => onSteerAction?.(steerMid, 'edit')}>
+                        <DropdownMenuItem data-testid="steer-edit" {...offlineMenuRow(paneOnline, i18nT('utils.offline.stop_or_steer_replies'), i18nT('pages.chat.userMessage.steer_edit'), () => onSteerAction?.(steerMid, 'edit'))}>
                           <Pencil size={14} aria-hidden="true" /> {i18nT('pages.chat.userMessage.steer_edit')}
                         </DropdownMenuItem>
-                        <DropdownMenuItem data-testid="steer-unsend" onSelect={() => onSteerAction?.(steerMid, 'unsend')}>
+                        <DropdownMenuItem data-testid="steer-unsend" {...offlineMenuRow(paneOnline, i18nT('utils.offline.stop_or_steer_replies'), i18nT('pages.chat.userMessage.steer_unsend'), () => onSteerAction?.(steerMid, 'unsend'))}>
                           <Undo2 size={14} aria-hidden="true" /> {i18nT('pages.chat.userMessage.steer_unsend')}
                         </DropdownMenuItem>
                       </DropdownMenuContent>
@@ -1149,10 +1188,12 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
             // `data-message-edit`: dropped while the row is the pinned
             // banner's stand-in, like the pencil on the row without More below.
             data-message-edit=""
-            className="text-muted hover:text-text p-0.5 rounded transition-colors"
+            className="text-muted hover:text-text p-0.5 rounded transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             data-testid="edit-message"
-            title={i18nT('pages.chat.userMessage.edit_resend')}
+            disabled={!!editBlockedReason}
+            title={editBlockedReason || i18nT('pages.chat.userMessage.edit_resend')}
             aria-label={i18nT('pages.chat.userMessage.edit_resend')}
+            {...(paneOnline ? {} : offlineProps(false, i18nT('utils.offline.edit_messages')))}
           >
             <Pencil size={14} />
           </button>
@@ -1191,7 +1232,7 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
                 </DropdownMenuItem>
               )}
               {canPin && (
-                <DropdownMenuItem data-testid="pin-menu-item" aria-pressed={!!pinned} onSelect={() => onTogglePin?.()}>
+                <DropdownMenuItem data-testid="pin-menu-item" aria-pressed={!!pinned} {...pinOffline} offline={!paneOnline || undefined} onSelect={(e) => { if (!paneOnline) { e.preventDefault(); return } onTogglePin?.() }}>
                   {/* Layout and the touch floor live on this span: the primitive owns its own classes (shadcn/no-restyle). */}
                   <span className="flex items-center gap-2 [@media(hover:none)]:min-h-7">
                     {pinned ? <PinOff className="lucide-inline shrink-0" /> : <Pin className="lucide-inline shrink-0" />}<span>{pinned ? i18nT('pages.chat.userMessage.unpin_message') : i18nT('pages.chat.userMessage.pin_message')}</span>
@@ -1199,11 +1240,12 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
                 </DropdownMenuItem>
               )}
               {editInMore && (
-                <DropdownMenuItem data-testid="edit-menu-item" onSelect={startEdit}>
+                <DropdownMenuItem data-testid="edit-menu-item" disabled={!!editBlockedReason} title={editBlockedReason} onSelect={startEdit}>
                   {/* Layout and the touch floor live on this span: the primitive owns its own classes (shadcn/no-restyle). */}
                   <span className="flex items-center gap-2 [@media(hover:none)]:min-h-7">
                     <Pencil className="lucide-inline shrink-0" /><span>{i18nT('pages.chat.userMessage.edit_resend')}</span>
                   </span>
+                  {editBlockedReason ? <span className="block text-[11.5px] text-muted whitespace-normal" data-testid="edit-blocked-reason">{editBlockedReason}</span> : null}
                 </DropdownMenuItem>
               )}
               <MessageActionMenuItems actions={appActions} messageRole="user" markdown={quotableContent} anchor={() => userRef.current} />
@@ -1227,6 +1269,7 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
             title={pinned ? i18nT('pages.chat.userMessage.unpin_message') : i18nT('pages.chat.userMessage.pin_message')}
             aria-label={pinned ? i18nT('pages.chat.userMessage.unpin_message') : i18nT('pages.chat.userMessage.pin_message')}
             aria-pressed={!!pinned}
+            {...pinOffline}
           >
             {pinned ? <PinOff size={14} /> : <Pin size={14} />}
           </button>
@@ -1241,8 +1284,9 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
             // no one can see, focus or leave. Edit is offered again once the row
             // scrolls back below the fold.
             data-message-edit=""
-            className="text-muted hover:text-text p-0.5 rounded transition-colors"
-            title={i18nT('pages.chat.userMessage.edit_resend')}
+            className="text-muted hover:text-text p-0.5 rounded transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+            disabled={!!editBlockedReason}
+            title={editBlockedReason || i18nT('pages.chat.userMessage.edit_resend')}
             aria-label={i18nT('pages.chat.userMessage.edit_resend')}
           >
             <Pencil size={14} />

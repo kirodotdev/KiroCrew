@@ -1511,3 +1511,54 @@ class TestSampledProcessHistograms:
         assert self._only(store, PROCESS_CPU_UTILIZATION) == []
         # The resident set is a single reading, so it needs no pair and still publishes.
         assert len(self._only(store, PROCESS_RSS_SAMPLED)) == 2
+
+
+@pytest.mark.asyncio
+async def test_tick_follows_memory_lines_that_moved_without_a_config_edit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Building the controller reads no memory total (GB floors); each tick reads it off
+    the loop, so the agents slice appearing moves the gate's memory lines with
+    ``resource_status.probe``'s, critical unclamped."""
+    from kiro_crew import resource_status
+
+    total = {"gb": 256.0}
+    reads: list[float] = []
+
+    def _read() -> float:
+        reads.append(total["gb"])
+        return total["gb"]
+
+    monkeypatch.setattr(resource_status, "_read_agent_total_gb", _read)
+    ctl, _clock = _controller(FakeManager(), cfg=_cfg(resource_pressure_gb=3.0))
+    assert reads == []
+    thresholds = ctl._policy.params.thresholds
+    assert thresholds.mem_pressure_mb == pytest.approx(3.0 * 1024)
+    assert thresholds.mem_critical_mb == pytest.approx(2.0 * 1024)
+    await ctl.tick()
+    assert ctl._policy.params.thresholds.mem_critical_mb == pytest.approx(12.8 * 1024)
+    total["gb"] = 204.8
+    await ctl.tick()
+    thresholds = ctl._policy.params.thresholds
+    assert thresholds.mem_pressure_mb == pytest.approx(3.0 * 1024)
+    assert thresholds.mem_critical_mb == pytest.approx(10.24 * 1024)
+
+
+@pytest.mark.asyncio
+async def test_config_edit_during_the_total_read_is_not_overwritten(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A config edit applied while a tick's total read is pending wins: the tick
+    resolves the lines against the config in force after the read."""
+    from kiro_crew import resource_status
+
+    ctl, _clock = _controller(FakeManager(), cfg=_cfg())
+
+    def _read() -> float:
+        ctl.apply_config(_cfg(resource_critical_gb=0.0))
+        return 256.0
+
+    monkeypatch.setattr(resource_status, "_read_agent_total_gb", _read)
+    await ctl.tick()
+    assert ctl._policy.params.thresholds.mem_critical_mb == 0.0
+    assert ctl._policy.params.thresholds.mem_pressure_mb == pytest.approx(38.4 * 1024)

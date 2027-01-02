@@ -36,7 +36,7 @@ import GuideLayer, { GUIDE_FINISHED_DISMISS_MS, guideReturnFor, memberSlugOfSlot
 import GuideOfferCard from './GuideOfferCard'
 import { loadGuideEngine } from './guideEngineLoader'
 import { GUIDE_ANCHORS, resolveGuideAction } from './guideActions'
-import McpCustomServerModal from '../components/McpCustomServerModal'
+import McpOwnServerDialog from '../pages/overview/McpOwnServerDialog'
 import { SETTINGS_REGISTRY } from '../components/commandPalette/settingsRegistry.gen'
 import {
   tickTracker,
@@ -57,9 +57,8 @@ let pending: Guide[]
 let onWrite: (path: string, body: Record<string, unknown>) => Guide | null
 
 /**
- * The native MCP surfaces, reduced to what the guide touches: the Connections
- * tab (starting on Services), McpTab's Add Custom button, and the REAL add
- * dialog. The anchors are the same literals the pages carry (pinned below).
+ * The native MCP surfaces, reduced to what the guide touches: another
+ * view (starting on it), the page's Add button, and the REAL add dialog. The anchors are the same literals the pages carry (pinned below).
  */
 function NativeMcpHost({ startOn = 'services' }: { startOn?: 'services' | 'mcp-servers' }) {
   const [tab, setTab] = useState(startOn)
@@ -68,7 +67,7 @@ function NativeMcpHost({ startOn = 'services' }: { startOn?: 'services' | 'mcp-s
     <>
       <Target anchor="mcp.servers-tab" testId="native-mcp-tab" onClick={() => setTab('mcp-servers')} />
       {tab === 'mcp-servers' && <Target anchor="mcp.add-custom" testId="native-add-custom" onClick={() => setOpen(true)} />}
-      <McpCustomServerModal open={open} onClose={() => setOpen(false)} />
+      <McpOwnServerDialog open={open} onClose={() => setOpen(false)} onSaved={() => {}} />
     </>
   )
 }
@@ -177,7 +176,7 @@ describe('MCP: navigate to the native add form, never install', () => {
     expect(resolveGuideAction({ id: 'mcp.add_review', params: { name: 'files', spec: { command: 'x' } } })).toEqual({ ok: false, reason: 'unknown_action' })
   })
 
-  it('walks Services -> MCP Servers tab -> Add Custom -> empty native form, with zero MCP writes', async () => {
+  it('walks another view -> Installed -> Add -> empty native form, with zero MCP writes', async () => {
     pending = [mcpGuide()]
     let current = claimed(mcpGuide())
     onWrite = (name, b) => {
@@ -202,15 +201,15 @@ describe('MCP: navigate to the native add form, never install', () => {
     await waitFor(() => expect(writes('/api/guide/progress')).toHaveLength(1))
     expect(writes('/api/guide/progress')[0].body).toMatchObject({ step_index: 0, outcome: 'observed' })
 
-    // Step 2: the arrow is on the existing Add Custom button; the human opens it.
+    // Step 2: the arrow is on the page's Add button; the human opens the form.
     expect(await screen.findByText(L('step_mcp_add_custom'))).toBeTruthy()
     expect(document.querySelector('[data-guide-anchor="mcp.custom-form"]')).toBeNull()
     fireEvent.click(screen.getByTestId('native-add-custom'))
     await waitFor(() => expect(layOutCustomForm()).not.toBeNull())
     // The native form is exactly as an unguided open leaves it: nothing pre-filled.
-    const editor = screen.getByRole('textbox', { name: i18nT('components.mcpCustomServerModal.servers_json') }) as HTMLTextAreaElement
+    const editor = screen.getByRole('textbox', { name: i18nT('pages.mcpServers.own_paste') }) as HTMLTextAreaElement
     expect(editor.value).toBe('')
-    editor.getBoundingClientRect = () => ({ top: 160, left: 110, width: 380, height: 200, right: 490, bottom: 360, x: 110, y: 160, toJSON: () => ({}) }) as DOMRect
+    editor.closest<HTMLElement>('[data-guide-anchor="mcp.custom-json"]')!.getBoundingClientRect = () => ({ top: 160, left: 110, width: 380, height: 200, right: 490, bottom: 360, x: 110, y: 160, toJSON: () => ({}) }) as DOMRect
     await waitFor(() => expect(writes('/api/guide/progress')).toHaveLength(2))
     expect(writes('/api/guide/progress')[1].body).toMatchObject({ step_index: 1, outcome: 'observed' })
 
@@ -221,7 +220,7 @@ describe('MCP: navigate to the native add form, never install', () => {
     fireEvent.click(screen.getByTestId('guide-next'))
     await waitFor(() => expect(writes('/api/guide/progress')).toHaveLength(3))
     expect(writes('/api/guide/progress')[2].body).toMatchObject({ step_index: 2, outcome: 'observed' })
-    expect(screen.queryByLabelText(i18nT('components.mcpCustomServerModal.server_name_2'))).toBeNull()
+    expect(screen.queryByLabelText(i18nT('pages.mcpServers.own_name'))).toBeNull()
     // Completion says the guide ended, never that a server was added.
     expect((await screen.findByTestId('guide-result')).textContent).toContain(L('finished_completed'))
     expect(screen.queryByTestId('guide-saved-server')).toBeNull()
@@ -250,13 +249,13 @@ describe('MCP: navigate to the native add form, never install', () => {
 
   it('the native pages carry the registered anchors and no guide prefill', () => {
     const src = (rel: string) => readFileSync(path.join(__dirname, rel), 'utf-8')
-    const mcpPage = src('../pages/settings/McpManagement.tsx')
-    const mcpTab = src('../pages/overview/McpTab.tsx')
-    const modal = src('../components/McpCustomServerModal.tsx')
+    const mcpPage = src('../pages/McpPage.tsx')
+    const dialog = src('../pages/overview/McpOwnServerDialog.tsx')
     expect(mcpPage).toContain(`guideAnchor('${GUIDE_ANCHORS.mcpServersTab}')`)
-    expect(mcpTab).toContain(`guideAnchor('${GUIDE_ANCHORS.mcpAddCustom}')`)
-    expect(modal).toContain(`'${GUIDE_ANCHORS.mcpCustomForm}'`)
-    for (const text of [mcpPage, mcpTab, modal]) {
+    expect(mcpPage).toContain(`guideAnchor('${GUIDE_ANCHORS.mcpAddCustom}')`)
+    expect(dialog).toContain(`'${GUIDE_ANCHORS.mcpCustomForm}'`)
+    expect(dialog).toContain(`'${GUIDE_ANCHORS.mcpCustomJson}'`)
+    for (const text of [mcpPage, dialog]) {
       expect(text).not.toMatch(/guide\/GuideContext|useGuide|X-Guide|draft=/)
     }
   })

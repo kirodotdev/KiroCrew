@@ -36,6 +36,11 @@ from kiro_crew.embeddings import (
 from kiro_crew.embeddings_child import ChildEmbeddingError, ChildLlama
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
+# Fake pids for the parent watch, distinct from this process and its parent, so
+# a fake liveness or token answer never stands for a real process here.
+_GATEWAY = max(os.getpid(), os.getppid()) + 1_000_000
+_LAUNCHER = _GATEWAY + 1
+
 _reset_embedding_singletons = embeddings_helpers._reset_embedding_singletons
 
 _TEST_DIR = str(Path(__file__).resolve().parent)
@@ -626,16 +631,136 @@ class TestChildSide:
 
     def test_parent_gone_reads_the_parent_pid_on_posix(self, monkeypatch):
         monkeypatch.setattr(child_mod, "_IS_WINDOWS", False)
-        assert child_mod._parent_gone(os.getppid()) is False
-        assert child_mod._parent_gone(os.getppid() + 1) is True
+        assert child_mod._parent_gone(os.getppid(), None) is False
+        assert child_mod._parent_gone(os.getppid() + 1, None) is True
+        # A token is a Windows check only.
+        assert child_mod._parent_gone(os.getppid(), "1000") is False
 
-    def test_parent_gone_asks_liveness_on_windows(self, monkeypatch):
+    @staticmethod
+    def _windows(monkeypatch, alive, tokens):
+        """Look like Windows, with *alive* pids and each pid's creation tokens in turn.
+
+        A pid with no entry reads as unreadable, so no real pid can match a fake one.
+        """
         import kiro_crew.platform_compat as platform_compat
 
         monkeypatch.setattr(child_mod, "_IS_WINDOWS", True)
-        monkeypatch.setattr(platform_compat, "pid_exists", lambda pid: pid == 42)
-        assert child_mod._parent_gone(42) is False
-        assert child_mod._parent_gone(43) is True
+        monkeypatch.setattr(platform_compat, "pid_exists", lambda pid: pid in alive)
+        reads = {pid: iter(times) for pid, times in tokens.items()}
+        monkeypatch.setattr(
+            platform_compat,
+            "process_start_time",
+            lambda pid: next(reads[pid], None) if pid in reads else None,
+        )
+
+    def test_parent_gone_asks_liveness_on_windows(self, monkeypatch):
+        self._windows(monkeypatch, {_GATEWAY}, {_GATEWAY: ["1000"]})
+        assert child_mod._parent_gone(_GATEWAY, "1000") is False
+        assert child_mod._parent_gone(_LAUNCHER, "1000") is True
+
+    def test_parent_gone_on_windows_when_its_pid_names_another_process(self, monkeypatch):
+        # The gateway exited and Windows gave its pid to another process.
+        self._windows(monkeypatch, {_GATEWAY}, {_GATEWAY: ["2000"]})
+        assert child_mod._parent_gone(_GATEWAY, "1000") is True
+
+    def test_a_clock_step_does_not_end_a_live_gateway_on_windows(self, monkeypatch):
+        # The gateway's token reads later, and earlier, than this child's own
+        # start: the same process either way.
+        self._windows(
+            monkeypatch,
+            {_GATEWAY},
+            {_GATEWAY: ["9000", "100"], os.getpid(): ["5000", "5000"]},
+        )
+        assert child_mod._parent_gone(_GATEWAY, "9000") is False
+        assert child_mod._parent_gone(_GATEWAY, "100") is False
+
+    def test_an_unreadable_token_on_windows_proves_nothing(self, monkeypatch):
+        # Unreadable at the poll.
+        self._windows(monkeypatch, {_GATEWAY}, {_GATEWAY: [None]})
+        assert child_mod._parent_gone(_GATEWAY, "1000") is False
+        # Unreadable at the spawn: liveness alone, whatever the pid now reads.
+        self._windows(monkeypatch, {_GATEWAY}, {_GATEWAY: ["2000"]})
+        assert child_mod._parent_gone(_GATEWAY, None) is False
+
+    def test_the_gateway_identity_is_its_pid_and_windows_token(self, monkeypatch):
+        monkeypatch.setattr(child_mod, "_IS_WINDOWS", False)
+        assert child_mod.parent_identity_argv() == [str(os.getpid()), ""]
+        self._windows(monkeypatch, set(), {os.getpid(): ["1000", None]})
+        assert child_mod.parent_identity_argv() == [str(os.getpid()), "1000"]
+        assert child_mod.parent_identity_argv() == [str(os.getpid()), ""]
+
+    def test_the_child_watches_the_gateway_its_command_line_names(self, monkeypatch):
+        module = "embeddings_child.py"
+        assert child_mod._watched_parent([module, str(_GATEWAY), "1000"]) == (_GATEWAY, "1000")
+        assert child_mod._watched_parent([module, str(_GATEWAY), ""]) == (_GATEWAY, None)
+        # No identity (a hand-run child): its own parent, liveness alone.
+        assert child_mod._watched_parent([module]) == (os.getppid(), None)
+        assert child_mod._watched_parent([module, "x1", "1000"]) == (os.getppid(), None)
+
+    @staticmethod
+    def _one_poll_clock(monkeypatch, module, sleeps):
+        watcher = threading.get_ident()
+
+        class _Clock:
+            def __getattr__(self, name):
+                return getattr(time, name)
+
+            def sleep(self, secs: float) -> None:
+                if threading.get_ident() != watcher:
+                    time.sleep(secs)
+                    return
+                if len(sleeps) == 3:
+                    raise AssertionError("the watch kept a gateway that is gone")
+                sleeps.append(secs)
+
+        def fake_exit(code: int) -> None:
+            raise SystemExit(code)
+
+        monkeypatch.setattr(module, "time", _Clock())
+        monkeypatch.setattr(module.os, "_exit", fake_exit)
+
+    def test_the_watch_exits_once_the_gateway_pid_names_another_process(self, monkeypatch):
+        self._windows(monkeypatch, {_GATEWAY}, {_GATEWAY: ["1000", "2000"]})
+        sleeps: list[float] = []
+        self._one_poll_clock(monkeypatch, child_mod, sleeps)
+        with pytest.raises(SystemExit) as exited:
+            child_mod._watch_parent(_GATEWAY, "1000")
+        assert exited.value.code == 0
+        assert sleeps == [child_mod._PARENT_POLL_SECS]
+
+    def test_a_live_venv_launcher_does_not_keep_a_gone_gateway(self, monkeypatch):
+        # The child's own parent is a venv redirector that outlives the gateway.
+        monkeypatch.setattr(child_mod.os, "getppid", lambda: _LAUNCHER)
+        self._windows(monkeypatch, {_GATEWAY, _LAUNCHER}, {_GATEWAY: ["1000", "2000"]})
+        sleeps: list[float] = []
+        self._one_poll_clock(monkeypatch, child_mod, sleeps)
+        parent = child_mod._watched_parent(["embeddings_child.py", str(_GATEWAY), "1000"])
+        with pytest.raises(SystemExit):
+            child_mod._watch_parent(*parent)
+        assert sleeps == [child_mod._PARENT_POLL_SECS]
+
+    def test_the_spawn_names_the_gateway_on_the_child_command_line(self, monkeypatch):
+        import kiro_crew.platform_compat as platform_compat
+
+        seen: list[list[str]] = []
+
+        class _Subprocess:
+            def __getattr__(self, name):
+                return getattr(subprocess, name)
+
+            def Popen(self, argv, **kwargs):  # noqa: N802 - stands in for subprocess.Popen
+                seen.append(argv)
+                raise OSError("not started")
+
+        monkeypatch.setattr(child_mod, "subprocess", _Subprocess())
+        with pytest.raises(OSError):
+            child_mod._ChildState({}, "factory:attr").spawn()
+        assert seen == [
+            platform_compat.isolated_python_argv(
+                "-P", "-m", child_mod._CHILD_MODULE, *child_mod.parent_identity_argv()
+            )
+        ]
+        assert seen[0][-2] == str(os.getpid())
 
     def test_windows_child_gets_no_console_and_below_normal_priority(self, monkeypatch):
         monkeypatch.setattr(child_mod, "_SUBPROCESS_NO_WINDOW", 0x08000000)

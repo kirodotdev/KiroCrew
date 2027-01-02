@@ -583,9 +583,11 @@ class TestCommandOutputUsesLocaleDecoding:
     encoding. ``encoding="utf-8", errors="replace"`` turns every non-UTF-8 byte
     into U+FFFD before the output is persisted and delivered -- the original byte
     is gone, so this is irreversible corruption of the thing the user asked to
-    see, not a display quirk. An ungranted script run is read as bytes instead,
-    and ``_script_text`` puts U+FFFD only in a line that neither UTF-8 nor the
-    locale's encoding reads.
+    see, not a display quirk. So the command spawn names no encoding. It does pass
+    ``errors="replace"``, which then replaces only a byte the host's own encoding
+    cannot read: raising on that byte lost the command's exit code. An ungranted
+    script run is read as bytes instead, and ``_script_text`` puts U+FFFD only in a
+    line that neither UTF-8 nor the locale's encoding reads.
     """
 
     @pytest.fixture
@@ -618,10 +620,10 @@ class TestCommandOutputUsesLocaleDecoding:
 
         assert seen, "popen_limited was never reached, so nothing was asserted"
         assert seen.get("text") is True
-        # The defect, stated as the assertion: forcing either of these is what
-        # replaced non-UTF-8 bytes with U+FFFD.
+        # The defect, stated as the assertion: forcing UTF-8 is what replaced every
+        # non-UTF-8 byte with U+FFFD.
         assert "encoding" not in seen
-        assert "errors" not in seen
+        assert seen.get("errors") == "replace"  # with the host's encoding, not UTF-8
 
     def test_forcing_utf8_replacement_really_does_destroy_the_bytes(self):
         """The mechanism, with a positive control, so the risk is not theoretical.
@@ -651,11 +653,13 @@ class TestCommandOutputUsesLocaleDecoding:
             and any(kw.arg == "abort_retry" for kw in node.keywords)
         ]
         assert len(cron_spawns) == 2, f"expected both cron spawns, saw {len(cron_spawns)}"
+        with_errors = 0
         for node in cron_spawns:
             kwargs = {kw.arg for kw in node.keywords if kw.arg}
             assert "encoding" not in kwargs
-            assert "errors" not in kwargs
+            with_errors += "errors" in kwargs
             assert "text" in kwargs
+        assert with_errors == 1, "only the command spawn replaces what its encoding cannot read"
 
 
 class TestAnOverlappingWakeCostsNoFailureStrike:

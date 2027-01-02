@@ -14,7 +14,7 @@ reference.
 Run commands from the repository root:
 
 ```bash
-# Related backend and frontend checks for the current diff:
+# The tests related to the current diff, on both surfaces, within a CPU budget:
 python3 scripts/local-gate.py
 
 # One test file (serial startup is faster for a narrow selection):

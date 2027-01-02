@@ -1,7 +1,7 @@
 """Startup guard that WARNS when the served SPA bundle is stale.
 
 The gateway serves the dashboard from a gitignored, build-copied ``dist/``
-(``handlers/core.py``). Nothing verifies that the served bundle was built from
+(``page_files.py``). Nothing verifies that the served bundle was built from
 the same frontend source as the running backend, so a restart that did NOT
 rebuild/copy the frontend keeps serving an OLD bundle — the dashboard renders
 (assets are *present*), so the gap is silent until a behavioral test fails.
@@ -9,8 +9,8 @@ rebuild/copy the frontend keeps serving an OLD bundle — the dashboard renders
 This guard is the FRESHNESS counterpart to ``stale_asset_watchdog.py``'s
 PRESENCE check, and it deliberately does NOT share that watchdog's response:
 
-  * The vanish watchdog fires when assets are *gone* — the process can serve
-    nothing useful, so it shuts down and lets a supervisor restart a fresh one.
+  * The vanish watchdog fires when assets are *gone* — the dashboard can serve
+    nothing useful, so it keeps the gateway up and posts a restart notice.
   * This guard fires when assets are *present but stale* — the dashboard still
     works, and a restart alone would serve the *same* stale ``dist`` (a restart
     does not rebuild the frontend). Shutting down would loop forever. So it

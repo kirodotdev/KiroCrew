@@ -31,13 +31,13 @@ def install_root_write(path_str: str, base_dir: str | None = None) -> bool:
         return False
     # Call-time imports: both modules import the security package at load.
     from kiro_crew.sandbox_tiers import _resolved_install_root_targets
-    from kiro_crew.security.paths_targets import _candidate_forms
+    from kiro_crew.security.paths_targets import _candidate_forms, _match_fold
 
-    roots = [r.casefold().rstrip("/\\") for r in _resolved_install_root_targets() if r]
+    roots = [_match_fold(r).rstrip("/\\") for r in _resolved_install_root_targets() if r]
     if not roots:
         return False
     for cand in _candidate_forms(path_str, base_dir):
-        cand_cf = cand.casefold()
+        cand_cf = _match_fold(cand)
         for root in roots:
             if cand_cf == root or cand_cf.startswith(root + os.sep):
                 return True

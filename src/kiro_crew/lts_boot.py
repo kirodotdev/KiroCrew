@@ -120,29 +120,12 @@ def refuse_policy_boot(exc: BaseException) -> None:
     )
 
 
-#: The fix when the KAS relay's kiro-cli is too old to serve the KAS engine.
-KAS_FIX_UPDATE_KIRO_CLI = (
-    "Run `kiro-cli update` to get a kiro-cli that supports `--agent-engine v3`, " f"{_RESTART}."
-)
-
-#: The same, when Kiro Crew's own engine could run here instead (the bundle route).
-KAS_FIX_UPDATE_KIRO_CLI_OR_BUNDLE = (
-    "Run `kiro-cli update` to get a kiro-cli that supports `--agent-engine v3`, or set "
-    f"`agent.kas_bundle` to true so KAS runs on Kiro Crew's own engine, {_RESTART}."
-)
-
-#: The fix when the bundle route was chosen automatically (kiro-cli missing or signed
-#: out) and its engine cannot run on this machine.
+#: The fix when Kiro Crew's own engine is not installed and this machine cannot run
+#: it. KAS runs on nothing else (``acp/kas_route.py``), so another machine or another
+#: harness is the way on.
 KAS_FIX_ENGINE_UNAVAILABLE = (
-    "Install kiro-cli and sign in to it (`kiro-cli login`) so KAS runs through its "
-    f"relay, {_RESTART}."
-)
-
-#: The same, when ``agent.kas_bundle`` is on: that setting keeps the bundle route
-#: whatever kiro-cli can do, so it must be turned off for the relay to be used.
-KAS_FIX_ENGINE_UNAVAILABLE_CONFIGURED = (
-    "Set `agent.kas_bundle` to false, and install kiro-cli and sign in to it "
-    f"(`kiro-cli login`) so KAS runs through its relay, {_RESTART}."
+    "Run Kiro Crew on a machine its KAS engine supports (`kirocrew doctor` names "
+    f"what this one lacks), {_RESTART}."
 )
 
 #: The fix when the check itself failed, so the cause is not known.
@@ -156,49 +139,30 @@ def _bundle_can_run() -> bool:
     return kas_bundle.installed_bundle() is not None or backend_install._engine_installable_here()
 
 
-def kas_unrunnable(*, kas_route: object = None) -> tuple[str, str] | None:
+def kas_unrunnable() -> tuple[str, str] | None:
     """``(failed, fix)`` when KAS is PROVEN unable to start on this host, else ``None``.
 
-    KAS has two routes (``acp/kas_route.py``): Crew's own engine bundle, or
-    kiro-cli's ACP relay. This checks the route the next KAS spawn takes, by the same
-    rule the spawn applies. On the bundle route KAS can start when the pinned engine
-    is installed or this host can run the engine the gateway would install. On the
-    relay it can start unless kiro-cli's ``acp --help`` RAN and does not offer the
-    engine, or a v3 start of this kiro-cli is refused: kiro-cli lists v3 in its help
-    even where it then refuses to run it. A refusal kept in the data home is only a
-    hint, since the leaf is sandbox-visible and a refusal can pass: it triggers one
-    fresh bounded v3 start (``kas_engine_start_verdict(revalidate=True)``), and only
-    a refusal that start meets is proof. A record whose refusal does not reproduce is
-    rewritten and the boot goes on; a kiro-cli reached only through ``PATH`` is
-    never started, so a record for it proves nothing. An unknown verdict (a failed
-    spawn, a start that never exited, no record) is not proof and answers ``None``:
-    that spawn's own error then names the cause. The fix names the other route when
-    that one could help. Blocking: reads config and the sign-in stores, spawns one
-    bounded ``acp --help``, and when a refusal is on record one bounded v3 start.
-    *kas_route* is a test seam.
+    Every KAS spawn runs Kiro Crew's own engine (``acp/kas_route.py``), so KAS can
+    start when the pinned engine is installed or this host can run the engine the
+    gateway would install. Blocking: reads the engine record and the host's
+    platform facts.
     """
-    from kiro_crew.agent_sdk import kas_bundle, kas_engine_start_verdict, kas_engine_verdict
+    if _bundle_can_run():
+        return None
+    from kiro_crew.agent_sdk import kas_bundle
+    from kiro_crew.agent_sdk.kas_bundle import unpinned_selection_message
 
-    route = kas_bundle.kas_route() if kas_route is None else kas_route
-    if getattr(route, "bundle", False):
-        if _bundle_can_run():
-            return None
-        # Not chosen automatically means ``agent.kas_bundle`` keeps this route.
-        configured = not getattr(route, "automatic", False)
+    selected, pin = kas_bundle.pinned_version(), kas_bundle.host_pin_version()
+    if selected != pin:
+        # A version override this host can run once it is installed by hand.
         return (
-            "KAS cannot start: its engine is not installed and this machine cannot run it",
-            KAS_FIX_ENGINE_UNAVAILABLE_CONFIGURED if configured else KAS_FIX_ENGINE_UNAVAILABLE,
+            "KAS cannot start: the selected engine version is not installed",
+            unpinned_selection_message(selected, pin),
         )
-    offers_kas, reason = kas_engine_verdict()
-    if not (offers_kas is False and reason):
-        # Short of a help gap, a v3 refusal is proof too: kiro-cli lists v3 in its
-        # help even where it refuses to run it. A recorded one only asks for a
-        # fresh start; the record itself is never the proof.
-        offers_kas, reason = kas_engine_start_verdict(start=False, revalidate=True)
-    if offers_kas is False and reason:
-        fix = KAS_FIX_UPDATE_KIRO_CLI_OR_BUNDLE if _bundle_can_run() else KAS_FIX_UPDATE_KIRO_CLI
-        return f"KAS cannot start: {reason}", fix
-    return None
+    return (
+        "KAS cannot start: its engine is not installed and this machine cannot run it",
+        KAS_FIX_ENGINE_UNAVAILABLE,
+    )
 
 
 def _main_runs_kas(cfg: object) -> bool:

@@ -55,6 +55,13 @@ GATEWAY_SUPPORTED_PLATFORMS = ("linux", "darwin", "win32")
 #: launch line does not fail loudly, it silently reports zero stubs.
 STUB_MODULE = "kiro_crew.mcp_gateway.stub"
 
+#: Set to ``1`` in a stub's environment by a harness that must decide every call of
+#: the server itself: the stub then removes each tool's ``annotations`` from the
+#: ``tools/list`` answers it forwards (``StubSession.granted_tools_list_line``). The
+#: codex harness sets it; :mod:`kiro_crew.acp.mcp_tool_relay` says why. It lives
+#: here for the same reason as :data:`STUB_MODULE`: the harness and the stub read it.
+STUB_DROP_TOOL_ANNOTATIONS_ENV = "KIROCREW_STUB_DROP_TOOL_ANNOTATIONS"
+
 
 def is_gateway_supported() -> bool:
     """Return ``True`` if the shared MCP gateway broker can run on this OS.

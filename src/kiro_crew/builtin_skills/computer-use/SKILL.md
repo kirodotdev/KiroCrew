@@ -1,7 +1,7 @@
 ---
 name: computer-use
 description: Read and drive desktop apps through the accessibility layer. Snapshot a window as numbered elements, then click/type/scroll/drag by index or coordinates. Use for a desktop app, not a web page. macOS, Windows and Linux (X11, and a Wayland desktop by element only); off unless enabled in Settings.
-triggers: desktop, desktop app, native app, app window, on screen, click button, type into, accessibility, a11y, AXUIElement, computer use, drive the app, =Finder, =Preview, TextEdit, =Excel, =Word, System Events, !browser, !web page, !playwright
+triggers: desktop app, desktop window, my desktop, native app, app window, on my screen, on the screen, what on screen, visible on screen, click app button, click button screen, click button dialog, type into app, type into window, type into notepad, a11y tree, accessibility tree, AXUIElement, computer use, drive the app, =Finder, =Preview, TextEdit, =Excel, =Word, System Events, !browser, !web page, !playwright
 ---
 
 # Computer Use — driving native desktop apps
@@ -34,25 +34,22 @@ Internalise these before your first call:
   the user it will stay behind theirs: an app `computer_launch_app` opens can come
   forward as it starts, and an app can bring itself forward while it handles an
   action. On Windows, `computer_set_value` sends no keys, but WPF, XAML and
-  Chromium windows may still come forward. On the open-source driver background is
-  the only delivery: when the desktop cannot do it, the refusal says what to do.
+  Chromium windows may still come forward.
 - **Relay what a result says about the user's pointer and focus.** On every driver,
   when an action moved the user's real pointer or took their keyboard focus, the
   result says so, a refusal included. Nothing moves either back, so tell the user.
   On macOS and on the built-in Windows driver a result also says when the app came
   to the front during the call or as it started: tell the user, since their next
-  keystrokes go to it. On Linux and on the open-source driver no result says so:
-  when the next state shows it, tell the user.
+  keystrokes go to it. On Linux no result says so: when the next state shows it,
+  tell the user.
 
 ### Which driver runs
 
-Kiro Crew drives the desktop with one of two drivers, chosen in `computer_use.json`:
-its built-in driver (the default everywhere), or the open-source driver it
-downloads and checks when the owner chose it on Linux or Windows.
-The tools, element indexes and refusals are the same with either. What
+Kiro Crew drives the desktop with its own built-in driver on macOS, Windows and
+Linux. The tools, element indexes and refusals are the same on each. What
 differs:
 
-- **Windows, or the open-source driver**: read `references/drivers.md` before acting.
+- **Windows**: read `references/drivers.md` before acting.
 - **Linux**: read `references/linux.md` before acting.
 
 ## The loop
@@ -63,11 +60,12 @@ differs:
 computer_list_apps()
 ```
 
-Returns the on-screen applications with their bundle ids (on Windows, image names),
-pids and window titles. Skip this if the user named an app you can pass straight
-through — `app` accepts a display name (`"Finder"`, `"Preview"`) or a bundle id
-(`"com.apple.finder"`) on macOS, and an app name (`"Notepad"`) or an image name
-(`"notepad.exe"`) on Windows, matched case-insensitively.
+Returns the open apps with bundle ids (on Windows, image names), pids and window
+titles. One marked hidden or minimized (macOS) works like any other: do not ask the
+user to open it. `app="TextEdit#4312"` there is one window of several. Skip this if the
+user named an app you can pass straight through: `app` accepts a display name
+(`"Finder"`, `"Preview"`) or a bundle id (`"com.apple.finder"`) on macOS, and an app name
+(`"Notepad"`) or an image name (`"notepad.exe"`) on Windows, in any case.
 
 **If the app you need is not running, open it:**
 
@@ -75,19 +73,20 @@ through — `app` accepts a display name (`"Finder"`, `"Preview"`) or a bundle i
 computer_launch_app(app="Paint")
 ```
 
-Give the app's NAME as the OS knows it — the name in the Start menu or the
-Applications folder. **A filesystem path, a command line and a document are all
-refused**, because this opens an application and nothing else: launch the app, then
-open the file from inside it with the tools below.
+Give the app's NAME, as in the Start menu or the Applications folder. **A filesystem
+path, a command line and a document are all refused**. On macOS open a document or web
+page with the shell's `open -g`, else inside the app.
 
-It returns the new window's element tree, so you can act immediately without a
-separate `computer_get_state`. Two things to remember:
+It returns the new window's element tree, so act without a `computer_get_state`:
 
-- **A cold start can take ten seconds.** The result says how long it took. Do NOT
-  call it twice for one app — a second call is how you end up with two copies and two
-  unsaved documents.
+- **A cold start can take ten seconds.** Do NOT call it twice for one app: that is
+  how you end up with two copies and two unsaved documents.
 - **If the app already has a window it is not launched again.** The refusal names
   that window and carries its tree: act on it.
+- **It stays behind the user's window.** When they asked to OPEN or SEE an app ("open the
+  calculator", "go back to it"), bring it forward (macOS):
+  `computer_perform_action(app, element_index=0, action="AXRaise")` on its window, not a
+  terminal command such as `open -a`. Not for an app you only work in.
 
 **2. Snapshot the window. Do this FIRST, every turn — with a screenshot.**
 
@@ -127,6 +126,9 @@ every action. `[AXPress]` and friends are the actions that element advertises
 `computer_perform_action`; an element without it refuses). The indentation is
 containment, so you can tell a toolbar button from a table cell. Then, in order:
 
+- **`(on)`, `(off)`, `(mixed)`**: a switch, a check box or a radio button now. Read it
+  before you press: a press turns an on one off. On Windows and Linux on and off are `= "1"` and `= "0"`.
+  A box on a web page without any of these has not said it yet: Chrome does after the first press.
 - **`(editable)`, `(selected)`, `(expanded)`, `(disabled)`** — state the role
   cannot carry. `(editable)` is the one to check before typing: a read-only
   field looks identical to a writable one otherwise, and typing into it
@@ -151,8 +153,8 @@ that it exists.
 
 | Tool | Use it for |
 |---|---|
-| `computer_click(app, element_index)` | press a button, checkbox, menu item or link; select a row (`click_count: 2` opens it) |
-| `computer_type_text(app, element_index, text)` | type text into that element. `element_index` is **required** (see the note below). A newline is the character U+000A, which each app handles its own way; for Enter, use `computer_press_key` with `"return"` |
+| `computer_click(app, element_index)` | press a button, checkbox, menu item or link; select a row (`click_count: 2` opens it; on Windows one click can open it too, and the action `select` only selects) |
+| `computer_type_text(app, element_index, text)` | type text into that element. `element_index` is **required** (see the note below). Spaces and newlines at the start and end are typed too. Where a newline could count as Enter (a field of one line, a terminal, any field on Windows) one at the start or end is left out, and the result says so. In a terminal, and in a terminal panel inside another app, a newline inside the text can run the line before it: type one line at a time there. For Enter, use `computer_press_key` with `"return"`; for a new line in a document on macOS type `"\n"`, since an open spelling suggestion can use up that key |
 | `computer_set_value(app, element_index, value)` | replace a field's whole contents in one step. Prefer it to typing whenever you mean the field's whole value: it sends no keys. Type instead into search boxes and autocompletes, which react to each key |
 | `computer_press_key(app, element_index, key)` | a key or chord — `"return"`, `"tab"`, `"escape"`, `"cmd+s"`, `"cmd+shift+a"`. Paste (`cmd+v`) is allowed, but you cannot see the clipboard — when you know the text, prefer `computer_type_text` with the literal text |
 | `computer_scroll(app, element_index, direction, pages?)` | scroll a scrollable area (`up`/`down`/`left`/`right`) |
@@ -204,8 +206,11 @@ Optional on both: `mouse_button` (`left`/`right`/`middle`), `click_count` (1-3 f
 single/double/triple), and `click_method`:
 
 - **`auto`** (the default) — element index → the accessibility press; coordinates →
-  an app-scoped mouse event. Correct almost always; do not override it without a
-  reason. `auto` will **never** pick the pointer-moving path, so leaving it alone is
+  a press of the button, link or other control there when your last state has it (the
+  result names it). Where nothing is to press there, a single left click on macOS is made with
+  `sky_click`, and the result says so; any other is an app-scoped mouse event. Correct almost
+  always; do not
+  override it without a reason. `auto` will **never** pick the pointer-moving path, so leaving it alone is
   always the pointer-safe choice.
 - **`app_post`** — send the click to the target app at that point *without moving the
   user's mouse*. This is what makes clicking a background window safe.
@@ -221,14 +226,17 @@ single/double/triple), and `click_method`:
   it is refused, do not retry: use `app_post` or find another route.
 
 - **`sky_click`** — clicks a window that is **behind other windows**, without
-  raising it and without moving the pointer. Ask for it by name when `app_post`
+  raising it and without moving the pointer. `auto` uses it by itself where nothing is to press
+  at the point. Ask for it by name when `app_post`
   reached the app but nothing happened. That is the signature of an app whose
   renderer does its own hit-testing and so ignores a posted click while another
   window is in front — browser-based and iPad-ported apps behave this way (Chrome,
-  VS Code, Slack, Freeform are the ones you will meet). It is the
+  VS Code, Slack, Freeform, Office pages). Also when an `auto` click says that no single
+  control to press was found at the point, but not when it says that the control there changed:
+  read the window again first. It is the
   one method built on a private Apple API, so it can stop working on a future macOS —
   when it is unavailable the refusal says so and names `app_post`. Do not reach for it
-  first; reach for it when a covered window is the reason a click did nothing.
+  first; reach for it when a click at a point did nothing.
   It is a **left-button recipe only**: pairing it with `mouse_button: right` or
   `middle` is refused, and the refusal names `app_post` as the route for those,
   since that reaches the same application through a public API.
@@ -296,7 +304,7 @@ The ladder, in order. Go down one rung per failure; never repeat a rung:
 4. **Keyboard** — `computer_press_key`. Menus, dropdowns, date pickers and
    scrollbars are frequently keyboard-reachable when they are click-hostile
 5. **Coordinates** — `x`/`y` from the element's own position, not from the screenshot
-6. **`click_method: "sky_click"`** if the window is covered by another window
+6. **`click_method: "sky_click"`** if a click at a point changed nothing and was not made with it
 7. **Stop and tell the user what you tried.** Two sentences, naming the rungs. That
    is a better outcome than a twentieth call
 
@@ -320,7 +328,7 @@ became disabled.
 ### What the Effect line means
 
 Every action that worked returns one `Effect:` line; a launch and a refusal have
-none. It says what the element read back, never more. Find the line, and where it
+none. It says what the element read back, or what is different in the window. Find the line, and where it
 sits in the reply, in `references/effect-line.md` (next to this file) before you act
 on it.
 
@@ -343,20 +351,8 @@ the path to render. Use `screenshot=false` only for unwatched, structure-only wo
 
 ## A request from the desktop agent panel
 
-A user message after a `[Desktop agent request]` context entry came from the desktop
-agent panel the person opened over an app on their Mac. The entry is Kiro Crew's, not
-the person's words.
-
-- **Act on its `Front app:`** unless the person names another; the window list is
-  the truth, the entry a hint.
-- **`Screen: on-screen text only`**: no screenshot reaches this chat. Work from the
-  tree; do not ask for an image again.
-- **The person is at the machine.** A pointer-moving call is refused while they use
-  the mouse or keyboard, and after Pause, Stop or taking the app back every acting
-  call is refused. Once the request has ended (its turn finished, or this turn did
-  not start from the panel) every acting call is refused too, sub-agents included.
-  Relay the refusal; do not retry around it.
-- **Keep replies to a sentence or two**: the panel is small.
+A user message after a `[Desktop agent request]` context entry is from the panel
+over a Mac app. Read `references/desktop-panel.md` before you answer or act on it.
 
 ## Reading the refusals correctly
 
@@ -415,29 +411,5 @@ this is what stops you clicking the same wrong index four times:
 
 ## Worked example
 
-> "Rename the top file in my Documents Finder window to notes-2026.md"
-
-```
-computer_get_state(app="Finder", screenshot=True)    # screenshot=True opens the live view
-  → 0 window "Documents"
-      12 row "draft.md"
-      ...
-computer_click(app="Finder", element_index=12)       # select the row
-computer_press_key(app="Finder", element_index=12, key="return")   # rename shortcut
-computer_get_state(app="Finder", screenshot=True)     # rename mode = a visible change
-  → 13 textfield "draft.md"
-computer_set_value(app="Finder", element_index=13, value="notes-2026.md")
-computer_press_key(app="Finder", element_index=13, key="return")   # commit
-computer_get_state(app="Finder", screenshot=True)     # show the user the renamed file
-```
-
-Two things to copy from this:
-
-- **Take the new index from the refreshed tree after the keypress**: entering rename
-  mode changed the tree, so the old index for the row is no longer the index of the
-  field. Never carry an index across a UI change. The `computer_get_state` call is
-  there for the screenshot (a visible change), not to re-read indices.
-- **Three screenshots, not seven.** One to open the live view, one when the row turned
-  into a field, one to show the result. The `click`, `set_value` and the first
-  `press_key` produced no separate frame — they are steps toward one visible change,
-  and their refreshed trees already told me what I needed.
+Read `references/worked-example.md` before your first multi-step task: a Finder
+rename showing when to take a new index and when to push a screenshot.

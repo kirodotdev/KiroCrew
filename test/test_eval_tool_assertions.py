@@ -395,7 +395,7 @@ class _ToolProvider:
     async def approve_tool(self, request_id: Any) -> None:
         pass
 
-    async def reject_tool(self, request_id: Any) -> None:
+    async def reject_tool(self, request_id: Any, *, reason: str = "") -> None:
         pass
 
     def context_usage_pct(self) -> float:

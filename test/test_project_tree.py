@@ -679,10 +679,10 @@ class TestProjectTree:
             calls = 0
             real = paths_mod._resolve_root_anchors
 
-            def counting(logical_home: str):
+            def counting(logical_home: str, **options: bool):
                 nonlocal calls
                 calls += 1
-                return real(logical_home)
+                return real(logical_home, **options)
 
             def walk() -> None:
                 files_mod._project_tree_walk(

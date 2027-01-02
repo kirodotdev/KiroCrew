@@ -1,9 +1,8 @@
 # Conductor rules and worker guidance
 
 Two kinds of plain markdown files let you steer a conductor chat and its
-workers without changing any agent. Both work only while
-**Settings → Developer → Feature previews → Worker guidance for conductor
-chats** is on. Off, Kiro Crew reads neither.
+workers without changing any agent. Both work in every edition that offers
+conductor mode; the LTS edition reads neither.
 
 Each file only adds text to a prompt. It cannot give a conductor or a worker a
 tool, an MCP server, a model, an approval, a sandbox tier or a memory change.
@@ -71,12 +70,20 @@ Add one small test for each new branch. Run only the tests near the change.
 - `description` is what the conductor reads to choose a file.
 - Any other front matter key is ignored and listed as ignored on the chip.
 - A workspace file replaces a global file with the same name.
+- A file over 32 KB is not read, and a `description` is cut to 300
+  characters.
+- Each folder offers at most its first 50 files, in name order. A later
+  workspace file still replaces a listed global file with the same name, so
+  the list shows the workspace file. Other files past the first 50 are left
+  out, and the conductor chooses only from the usable files in the list.
 
 Every usable file in both folders is offered to the conductor at once; there
 is nothing to tick. Each turn, the conductor reads the list of names and
 descriptions. For each `kirocrew-worker` task it picks the one file whose
 description fits the work, and the worker gets that file's text after its own
 prompt. When nothing fits, it picks none, and the worker gets no added text.
+A Bot's chat that hands out work in one `work_dispatch` call is offered the
+same list and picks a file the same way for each `kirocrew-mate-worker` task.
 So write each `description` to say plainly which work the file is for.
 
 The worker guidance chip on the conductor Board's Status view lists every file

@@ -1066,10 +1066,10 @@ class TestMcpSecretRequest:
         svc, job = self._pending_request(cron_home)
 
         unknown = mcp_cron._call_tool_locally("cron_secret_request", {"job_id": "0123abcd", **args})
+        assert unknown == mcp_cron._not_found("0123abcd")
         monkeypatch.setenv("KIROCREW_SESSION_KEY", "dashboard:chat-other")
         foreign = mcp_cron._call_tool_locally("cron_secret_request", {"job_id": job.id, **args})
 
-        assert unknown == mcp_cron._not_found("0123abcd")
         assert foreign == mcp_cron._not_found(job.id)
         after = CronService(base_dir=svc._dir).get_job(job.id)
         assert after is not None and after.secret_env_pending == {"MY_TOKEN": "slack-sandbox"}

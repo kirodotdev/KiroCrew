@@ -12,7 +12,14 @@ import json
 import os
 
 import pytest
-from agent_plugins_helpers import MCP_SCHEMA, install, mcp, symlink
+from agent_plugins_helpers import (
+    MCP_SCHEMA,
+    MCP_SCHEMA_1_1,
+    PLUGIN_SCHEMA_1_1,
+    install,
+    mcp,
+    symlink,
+)
 
 from kiro_crew.agent_plugins import RemoteServer, StdioServer, discover_plugins
 from kiro_crew.agent_plugins import mcp_config as mcp_config_module
@@ -230,6 +237,69 @@ class TestRemote:
     def test_legacy_http_type_is_unknown(self, tmp_path):
         rec = _load(tmp_path, {"bad": {"type": "http", "url": "https://x.test"}})
         assert rec.servers == () and "unknown type" in _skipped(rec)["bad"]
+
+
+def _load_1_1(tmp_path, servers):
+    install(
+        tmp_path,
+        "p",
+        manifest={"$schema": PLUGIN_SCHEMA_1_1, "name": "p"},
+        **{"mcp.json": mcp(servers, MCP_SCHEMA_1_1)},
+    )
+    (rec,) = discover_plugins(tmp_path)
+    assert rec.state == "off"
+    return rec
+
+
+class TestServerExtensions:
+    """1.1.0 per-server ``extensions`` (§7.2.1, §8.1)."""
+
+    REMOTE = {"type": "streamable-http", "url": "https://x.test/mcp"}
+
+    def test_extensions_are_kept_unvalidated_on_both_kinds(self, tmp_path):
+        ext = {"dev.kiro": {"disabled": "not-a-bool"}, "com.x": {}}
+        rec = _load_1_1(
+            tmp_path,
+            {"s": {**VALID, "extensions": ext}, "r": {**self.REMOTE, "extensions": ext}},
+        )
+        assert rec.issues == ()
+        assert rec.servers == (
+            StdioServer(name="s", command="node", args=("${PLUGIN_ROOT}/x.mjs",), extensions=ext),
+            RemoteServer(
+                name="r", type="streamable-http", url="https://x.test/mcp", extensions=ext
+            ),
+        )
+
+    @pytest.mark.parametrize(
+        "ext, why",
+        [
+            (None, "extensions must be an object"),
+            ([], "extensions must be an object"),
+            ({"com.x": "v"}, "extensions['com.x'] must be an object"),
+        ],
+    )
+    @pytest.mark.parametrize("entry", [VALID, REMOTE])
+    def test_a_malformed_value_skips_that_server_only(self, tmp_path, entry, ext, why):
+        rec = _load_1_1(tmp_path, {"bad": {**entry, "extensions": ext}, "good": VALID})
+        assert [s.name for s in rec.servers] == ["good"]
+        assert _skipped(rec) == {"bad": f"server skipped: {why}"}
+
+    def test_a_10_server_with_extensions_is_skipped_as_an_unknown_field(self, tmp_path):
+        rec = _load(tmp_path, {"bad": {**VALID, "extensions": {}}, "good": VALID})
+        assert [s.name for s in rec.servers] == ["good"]
+        assert _skipped(rec) == {
+            "bad": "server skipped: unknown field 'extensions' for a stdio server"
+        }
+
+    def test_the_other_11_rules_are_unchanged(self, tmp_path):
+        rec = _load_1_1(
+            tmp_path,
+            {"bad": {"type": "sse", "url": "http://example.test/x"}, "good": VALID},
+        )
+        assert [s.name for s in rec.servers] == ["good"]
+        assert _skipped(rec) == {
+            "bad": "server skipped: url must use https unless the host is loopback"
+        }
 
 
 class TestConformanceRecoveryCommandLinks:

@@ -50,8 +50,10 @@ import { IS_MAC } from '../hooks/useKeyboardShortcuts'
 import type { ComposerEscapeKey } from './chat-input/optimizeEscape'
 import { BACKSPACE_KEY, DELETE_KEY } from './domDeleteKeys'
 import type { ComposerControl, ComposerSelection } from './composerControl'
+import { registerCaretToEnd } from './composerCaretEnd'
 import type { MentionKeyMods } from './chat-input/props'
-import { livePromptHistoryCursor, promptHistoryKeyEngages, stepPromptHistory, type PromptHistoryCursor, type PromptHistoryItem } from './composerPromptHistory'
+import { livePromptHistoryCursor, promptHistoryAtOldest, promptHistoryKeyEngages, replayPromptHistory, stepPromptHistory, type PromptHistoryCursor, type PromptHistoryItem, type PromptHistoryStep } from './composerPromptHistory'
+import type { HeldPromptRecall } from './chat-input/heldPromptRecall'
 import {
   isRawPasteChord,
   clipboardFiles,
@@ -86,7 +88,9 @@ const CONTROLLED_SYNC_TAG = 'kirocrew-controlled-composer-sync'
 interface LexicalComposerInputProps {
   value: string
   blocks: PasteBlock[]
-  onChange: (value: string) => void
+  /** `own`: an edit in the editor, so the person's (`ownDraft.ts`). A recalled prompt is not one:
+   *  it can be an option's text. */
+  onChange: (value: string, own?: boolean) => void
   onBlocksChange?: (blocks: PasteBlock[]) => void
   /** Leave a long paste as full editable text instead of collapsing it into a
    *  paste-token chip. Defaults false; Cmd/Ctrl+Shift+V is the per-paste
@@ -137,6 +141,8 @@ interface LexicalComposerInputProps {
   sentMessages?: PromptHistoryItem[]
   /** Owner of `sentMessages` (the slot); a change ends prompt-history browsing. */
   historyScope?: string | null
+  /** Holds an ↑ that needs the chat's server prompts until they are read. */
+  heldRecall?: HeldPromptRecall
   /** ⌘↑ (macOS) / Ctrl+↑ elsewhere — edit the last user message.
    *  Fired by the editor only from an EMPTY composer, so it cannot shadow
    *  ordinary caret movement or the ↑/↓ history recall below. */
@@ -408,6 +414,31 @@ function ComposerControlPlugin({
   return null
 }
 
+/** Lets the shared focus helpers put the caret at the end in this editor's own
+ *  model (see composerCaretEnd), never through a DOM point it has to map back. */
+function CaretToEndPlugin() {
+  const [editor] = useLexicalComposerContext()
+
+  // A layout effect, so the root is registered within the commit that mounts
+  // it: a mutation observer waiting for the lazy editor (the side chat's seed
+  // nudge) runs after that commit, before passive effects may have.
+  useLayoutEffect(() => {
+    let unregister = () => {}
+    const unlisten = editor.registerRootListener(root => {
+      unregister()
+      unregister = root
+        ? registerCaretToEnd(root, () => editor.update(() => { $getRoot().selectEnd() }, { discrete: true }))
+        : () => {}
+    })
+    return () => {
+      unlisten()
+      unregister()
+    }
+  }, [editor])
+
+  return null
+}
+
 function ControlledValuePlugin({
   value,
   blocks,
@@ -462,13 +493,17 @@ function EditableStatePlugin({ editable }: { editable: boolean }) {
   return null
 }
 
+/** The selected text with its paste chips written out, or null when the
+ *  selection holds no chip. It only reads: `RangeSelection.extract()` splits
+ *  the text nodes at the selection's edges, and when it splits more than one
+ *  the history plugin takes that for an edit, so a copy across lines or a chip
+ *  would add an undo step and drop the redo. */
 function expandedSelectionText(): string | null {
   const selection = $getSelection()
   if (!selection) return null
-  const nodes = $isRangeSelection(selection) ? selection.extract() : selection.getNodes()
-  const blocks = nodes.filter($isPasteTokenNode).map(node => node.getBlock())
+  const blocks = selection.getNodes().filter($isPasteTokenNode).map(node => node.getBlock())
   if (!blocks.length) return null
-  return expandAll(nodes.map(node => node.getTextContent()).join(''), blocks)
+  return expandAll(selection.getTextContent(), blocks)
 }
 
 function InteractionPlugin({
@@ -480,6 +515,7 @@ function InteractionPlugin({
   onUploadFiles,
   sentMessages,
   historyScope,
+  heldRecall,
   onEditLastRequest,
   disabled,
   readOnly,
@@ -489,7 +525,7 @@ function InteractionPlugin({
   onEndUndoBurst,
   onMentionKey,
   onEscapeKey,
-}: Pick<LexicalComposerInputProps, 'blocks' | 'onBlocksChange' | 'onChange' | 'onSend' | 'onOptimizeChord' | 'onUploadFiles' | 'sentMessages' | 'historyScope' | 'onEditLastRequest' | 'disabled' | 'readOnly' | 'sendOnEnter' | 'showFullPastes' | 'onEndUndoBurst' | 'onMentionKey' | 'onEscapeKey'> & { fencePastedCode: boolean }) {
+}: Pick<LexicalComposerInputProps, 'blocks' | 'onBlocksChange' | 'onChange' | 'onSend' | 'onOptimizeChord' | 'onUploadFiles' | 'sentMessages' | 'historyScope' | 'heldRecall' | 'onEditLastRequest' | 'disabled' | 'readOnly' | 'sendOnEnter' | 'showFullPastes' | 'onEndUndoBurst' | 'onMentionKey' | 'onEscapeKey'> & { fencePastedCode: boolean }) {
   const [editor] = useLexicalComposerContext()
   const endUndoBurstRef = useRef(onEndUndoBurst)
   endUndoBurstRef.current = onEndUndoBurst
@@ -789,6 +825,16 @@ function InteractionPlugin({
         editor.focus()
       })
     }
+    const applyRecall = (step: PromptHistoryStep, current: string, cursor: PromptHistoryCursor | null) => {
+      historyCursorRef.current = step.cursor
+      // ↑ on the oldest entry resolves to the text already shown: consume the
+      // key so the caret does not jump, but leave the value alone.
+      if (step.writes || step.cursor === null || step.text !== current || cursor === null) {
+        onChange(step.text)
+        onBlocksChange?.(step.pastes ?? [])
+        moveToEndAfterRecall(step.text)
+      }
+    }
     const navigateHistory = (event: KeyboardEvent, direction: 'up' | 'down') => {
       // ⌘↑ / Ctrl+↑: edit the last user message. Claimed only from an
       // empty composer — with content present the chord falls through so it
@@ -801,7 +847,7 @@ function InteractionPlugin({
         onEditLastRequest()
         return true
       }
-      if (!sentMessages?.length || event.isComposing || event.metaKey || event.ctrlKey ||
+      if (!sentMessages || event.isComposing || event.metaKey || event.ctrlKey ||
         event.altKey || event.shiftKey) return false
       const selection = $canonicalSelection()
       if (!selection || selection.start !== selection.end) return false
@@ -809,18 +855,30 @@ function InteractionPlugin({
       const cursor = livePromptHistoryCursor(historyCursorRef.current, current)
       historyCursorRef.current = cursor
       const historyDirection = direction === 'up' ? 'older' : 'newer'
+      if (heldRecall?.join(historyDirection)) {
+        event.preventDefault()
+        return true
+      }
       if (!promptHistoryKeyEngages(historyDirection, current, selection.start, cursor !== null)) return false
+      if (historyDirection === 'older' && heldRecall?.hold(current, (items, { text, keys }) => {
+        // A held ↑ lands only where the person still is: in this editor,
+        // editable, on the draft it was pressed on.
+        const root = editor.getRootElement()
+        if (!root || !root.contains(document.activeElement) || !editor.isEditable()) return
+        editor.update(() => {
+          if ($getRoot().getTextContent() !== text) return
+          const at = livePromptHistoryCursor(historyCursorRef.current, text)
+          const step = replayPromptHistory(items, at, keys, text, selection.start, blocksRef.current)
+          if (step) applyRecall(step, text, at)
+        })
+      }, promptHistoryAtOldest(sentMessages, cursor))) {
+        event.preventDefault()
+        return true
+      }
       const step = stepPromptHistory(sentMessages, cursor, historyDirection, current, blocksRef.current)
       if (!step) return false
       event.preventDefault()
-      historyCursorRef.current = step.cursor
-      // ↑ on the oldest entry resolves to the text already shown: consume the
-      // key so the caret does not jump, but leave the value alone.
-      if (step.cursor === null || step.text !== current || cursor === null) {
-        onChange(step.text)
-        onBlocksChange?.(step.pastes ?? [])
-        moveToEndAfterRecall(step.text)
-      }
+      applyRecall(step, current, cursor)
       return true
     }
     const unregisterArrowUp = editor.registerCommand(
@@ -869,7 +927,7 @@ function InteractionPlugin({
       // timer cannot write to the latch after teardown (useImeGuard contract).
       latch.reset()
     }
-  }, [disabled, editor, onBlocksChange, onChange, onEditLastRequest, onOptimizeChord, onSend, onUploadFiles, readOnly, sendOnEnter, sentMessages, showFullPastes, fencePastedCode])
+  }, [disabled, editor, heldRecall, onBlocksChange, onChange, onEditLastRequest, onOptimizeChord, onSend, onUploadFiles, readOnly, sendOnEnter, sentMessages, showFullPastes, fencePastedCode])
 
   return null
 }
@@ -901,6 +959,7 @@ export default function LexicalComposerInput({
   onUploadFiles,
   sentMessages,
   historyScope,
+  heldRecall,
   onEditLastRequest,
   onMentionKey,
   onEscapeKey,
@@ -925,7 +984,7 @@ export default function LexicalComposerInput({
     let next = { value: '', blocks: [] as PasteBlock[] }
     editorState.read(() => { next = $composerSnapshot() })
     lastEmittedRef.current = next
-    if (next.value !== value) onChange(next.value)
+    if (next.value !== value) onChange(next.value, true)
     if (onBlocksChange && !sameBlocks(next.blocks, blocks)) onBlocksChange(next.blocks)
   }, [blocks, onBlocksChange, onChange, value])
 
@@ -969,6 +1028,7 @@ export default function LexicalComposerInput({
           onReady={onReady}
           onSelectionChange={onSelectionChange}
         />
+        <CaretToEndPlugin />
         {editorRef && <EditorRefPlugin editorRef={editorRef} />}
         <OnChangePlugin onChange={handleChange} ignoreSelectionChange />
         <ControlledValuePlugin value={value} blocks={blocks} lastEmittedRef={lastEmittedRef} />
@@ -985,6 +1045,7 @@ export default function LexicalComposerInput({
           onUploadFiles={onUploadFiles}
           sentMessages={sentMessages}
           historyScope={historyScope}
+          heldRecall={heldRecall}
           onEditLastRequest={onEditLastRequest}
           disabled={disabled}
           readOnly={readOnly}

@@ -186,7 +186,7 @@ function viewStateKey(appId: string, name: string, scope?: string): string {
   return scope ? `${base}:${encodeURIComponent(scope)}` : base
 }
 
-/** A declared string field. The common case, and the only one AWS Control needs. */
+/** A declared string field. The common case. */
 export function isViewString(value: unknown): value is string {
   return typeof value === 'string'
 }

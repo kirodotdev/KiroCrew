@@ -427,6 +427,13 @@ describe('ChatPanel — Composer', () => {
     )
   })
 
+  it("turning Session summaries off refreshes the bell's inbox briefs, which carry a chat's summary intent", async () => {
+    const { qc } = wrap('sessions')
+    const invalidate = vi.spyOn(qc, 'invalidateQueries')
+    fireEvent.click(await settledSwitch('Session summaries'))
+    await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ['notifications', 'inbox'] }))
+  })
+
   it('persists Merge Queued Messages', async () => {
     wrap('composer')
     fireEvent.click(await settledSwitch('Merge Queued Messages'))
@@ -523,7 +530,7 @@ describe('ChatPanel — Messages', () => {
       for (const width of widths) {
         expect(within(group).getByRole('radio', { name: i18nT(`pages.settings.chatPanel.${width}`) })).toBeVisible()
       }
-      expect(within(group.closest('[data-setting-label]') as HTMLElement).getByTitle(i18nT('pages.settings.chatPanel.content_width_phone_desc'))).toBeInTheDocument()
+      expect(within(group.closest('[data-setting-label]') as HTMLElement).getByText(i18nT('pages.settings.chatPanel.content_width_phone_note'))).toBeInTheDocument()
     } finally {
       layout.phone = false
     }
@@ -532,7 +539,7 @@ describe('ChatPanel — Messages', () => {
   it('off the phone layout shows no phone line', async () => {
     wrap()
     await screen.findByRole('radiogroup', { name: 'Content Width' })
-    expect(screen.queryByText(i18nT('pages.settings.chatPanel.content_width_phone_desc'))).toBeNull()
+    expect(screen.queryByText(i18nT('pages.settings.chatPanel.content_width_phone_note'))).toBeNull()
   })
 
   it('steps the message font size up and down from the default', async () => {
@@ -668,72 +675,29 @@ describe('ChatPanel — Messages', () => {
     await waitFor(() => expect(storedChat().sidePanelSwipe).toBe(false))
   })
 
-  it('offers Approval Mode for New Chats as Normal, Reads or Trust and saves the pick', async () => {
+  it('shows Click Active Session to Open and Close Side Panel on by default and stores turning it off locally', async () => {
+    wrap('sidepanel')
+    const sw = await screen.findByRole('switch', { name: 'Click Active Session to Open and Close Side Panel' })
+    expect(sw).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(sw)
+    await waitFor(() => expect(storedChat().sidePanelReclick).toBe(false))
+  })
+
+  it('saving one chat switch keeps a change another tab stored after this one loaded', async () => {
+    wrap('sidepanel')
+    const sw = await screen.findByRole('switch', { name: 'Click Active Session to Open and Close Side Panel' })
+    // Another tab turns swipe off after this panel read the config.
+    localStorage.setItem('mc-chat-config', JSON.stringify({ ...storedChat(), sidePanelSwipe: false }))
+    fireEvent.click(sw)
+    await waitFor(() => expect(storedChat().sidePanelReclick).toBe(false))
+    expect(storedChat().sidePanelSwipe).toBe(false)
+  })
+
+  it('offers no old Approval Mode for New Chats picker: Default Approval Mode sets the start mode', async () => {
     wrap('sessions')
-    const opts = await openSelect('Approval Mode for New Chats')
-    expect(opts.map(o => o.textContent)).toEqual(['Normal', 'Reads', 'Trust'])
-    fireEvent.click(opts[1])
-    await waitFor(() =>
-      expect(updateDashboardConfigMock).toHaveBeenCalledWith({ default_approval_mode: 'trust_reads' })
-    )
-  })
-
-  it('saves Trust as the start mode for new chats', async () => {
-    wrap('sessions')
-    const opts = await openSelect('Approval Mode for New Chats')
-    fireEvent.click(opts[2])
-    await waitFor(() =>
-      expect(updateDashboardConfigMock).toHaveBeenCalledWith({ default_approval_mode: 'trust' })
-    )
-  })
-
-  it('leaves out Trust and says why when the policy denies it', async () => {
-    const store = createTestStore()
-    store.dispatch({ type: 'dashboard/sseStatus', payload: { disabled_approval_modes: ['trust'] } })
-    wrap('sessions', { store })
-    const opts = await openSelect('Approval Mode for New Chats')
-    expect(opts.map(o => o.textContent)).toEqual(['Normal', 'Reads'])
-    const row = document.querySelector('[data-setting-key="dashboard.default_approval_mode"]') as HTMLElement
-    expect(within(row).getByText(i18nT('pages.settings.chatPanel.default_approval_mode_some_denied'))).toBeInTheDocument()
-  })
-
-  it('marks Approval Mode for New Chats and its portalled choices as a trust root no guide points at', async () => {
-    wrap('sessions')
-    const opts = await openSelect('Approval Mode for New Chats')
-    expect(opts[1].closest('[data-guide-trust-root]')).not.toBeNull()
-  })
-
-  it('refuses a second Approval Mode for New Chats pick until the first save settles', async () => {
-    let settle!: (value: unknown) => void
-    updateDashboardConfigMock.mockImplementationOnce(
-      () => new Promise(resolve => { settle = resolve }) as never,
-    )
-    const view = wrap('sessions')
-    await pickOption('Approval Mode for New Chats', 1)
-    await waitFor(() => expect(updateDashboardConfigMock).toHaveBeenCalledTimes(1))
-    const trigger = screen.getByRole('combobox', { name: 'Approval Mode for New Chats' })
-    await waitFor(() => expect(trigger).toHaveAttribute('aria-busy', 'true'))
-    fireEvent.click(trigger)
-    expect(updateDashboardConfigMock).toHaveBeenCalledTimes(1)
-    await act(async () => { settle({}) })
-    view.unmount()
-  })
-
-  it('disables Approval Mode for New Chats with the policy reason when the policy denies Reads and Trust', async () => {
-    const store = createTestStore()
-    store.dispatch({ type: 'dashboard/sseStatus', payload: { disabled_approval_modes: ['trust_reads', 'trust'] } })
-    wrap('sessions', { store })
-    const trigger = await screen.findByRole('combobox', { name: 'Approval Mode for New Chats' })
-    expect(trigger).toHaveAttribute('data-disabled')
-    const row = document.querySelector('[data-setting-key="dashboard.default_approval_mode"]') as HTMLElement
-    expect(within(row).getByText(i18nT('pages.settings.chatPanel.default_approval_mode_all_denied'))).toBeInTheDocument()
-  })
-
-  it('says what each Approval Mode for New Chats choice asks about', async () => {
-    wrap('sessions')
-    await screen.findByRole('combobox', { name: 'Approval Mode for New Chats' })
-    const row = document.querySelector('[data-setting-key="dashboard.default_approval_mode"]') as HTMLElement
-    expect(within(row).getByText(/^Trust: runs tools without asking, with a few safety stops\. Reads: .*still asks before changing anything\. Normal: asks before every action\./)).toBeVisible()
+    await screen.findByRole('switch', { name: /Previous Chat's Working Directory/i })
+    expect(screen.queryByTestId('new-chat-mode-moved')).toBeNull()
+    expect(screen.queryByRole('combobox', { name: 'Approval Mode for New Chats' })).toBeNull()
   })
 
   it('offers Start New Chats in conductor mode with no preview turned on, and persists it', async () => {
@@ -741,9 +705,6 @@ describe('ChatPanel — Messages', () => {
     wrap('sessions')
     const sw = await settledSwitch(label)
     expect(sw).toHaveAttribute('aria-checked', 'false')
-    // What conductor mode does is in the row's info tip.
-    const row = document.querySelector('[data-setting-key="dashboard.new_chat_crew_mode"]') as HTMLElement
-    expect(within(row).getByTitle(/Conductor mode runs each task in its own chat/)).toBeInTheDocument()
     fireEvent.click(sw)
     await waitFor(() =>
       expect(updateDashboardConfigMock).toHaveBeenCalledWith({ new_chat_crew_mode: true })
@@ -754,27 +715,50 @@ describe('ChatPanel — Messages', () => {
     wrap('sessions')
     const sw = await settledSwitch("Use the Previous Chat's Working Directory for New Chats")
     expect(sw).toHaveAttribute('aria-checked', 'false')
-    const row = document.querySelector('[data-setting-key="dashboard.new_chat_previous_project"]') as HTMLElement
-    expect(within(row).getByTitle(/New opens in the working directory of the chat you opened last/)).toBeInTheDocument()
     fireEvent.click(sw)
     await waitFor(() =>
       expect(updateDashboardConfigMock).toHaveBeenCalledWith({ new_chat_previous_project: true })
     )
   })
 
+  it.each([
+    ['PR and Issue Chips on Session Cards', 'sessions', 'Checks linked pull requests for updates with your provider account.'],
+    ['Style Markdown While Typing', 'composer', 'Uses a message editor that is still in beta.'],
+  ])('%s says on the row what the name does not', async (label, page, text) => {
+    wrap(page)
+    const row = (await screen.findByRole('switch', { name: label })).closest('[data-setting-label]') as HTMLElement
+    expect(within(row).getByText(text)).toBeInTheDocument()
+  })
+
+  it("keeps where a bot's sessions show in the row's tip, not in a line on the page", async () => {
+    wrap('sessions')
+    const row = (await screen.findByRole('switch', { name: "Show every bot's sessions in Sessions" })).closest('[data-setting-label]') as HTMLElement
+    expect(row.querySelector('[data-settings-hint]')).not.toBeNull()
+    expect(within(row).queryByText("The sessions your bots open, each in its bot's folder.")).toBeNull()
+  })
+
   it('names Session summaries on the Pin Summary row while they are off, and drops it once they are on', async () => {
     const { qc } = wrap('sidepanel')
     const row = () => document.querySelector('[data-setting-key="dashboard.side_panel_pin_summary"]') as HTMLElement
-    const needs = 'Session summaries are off. Turn them on in Settings → Chat → Sessions to pin Summary.'
+    const needs = () => within(row()).queryByRole('button', { name: 'Session summaries' })
     // BASE_MC carries no session_summary section: summaries are off.
-    await waitFor(() => expect(within(row()).getByText(needs)).toBeInTheDocument())
+    await waitFor(() => expect(needs()).toBeInTheDocument())
+    expect(row()).toHaveTextContent('Turn on Session summaries first.')
     // The toggle stays usable while they are off.
     fireEvent.click(await settledSwitch('Pin Summary in Side Panel'))
     await waitFor(() =>
       expect(updateDashboardConfigMock).toHaveBeenCalledWith({ side_panel_pin_summary: true })
     )
     act(() => { qc.setQueryData(['kirocrewConfig'], { ...BASE_MC, session_summary: { enabled: true } }) })
-    await waitFor(() => expect(within(row()).queryByText(needs)).toBeNull())
+    await waitFor(() => expect(needs()).toBeNull())
+  })
+
+  it('opens the page of Session summaries from the Pin Summary row, inside the same settings', async () => {
+    wrap('sidepanel')
+    const row = await waitFor(() => document.querySelector('[data-setting-key="dashboard.side_panel_pin_summary"]') as HTMLElement)
+    fireEvent.click(await within(row).findByRole('button', { name: 'Session summaries' }))
+    expect(await settledSwitch('Session summaries')).toHaveAttribute('aria-checked', 'false')
+    expect(updateDashboardConfigMock).not.toHaveBeenCalled()
   })
 
   it('refreshes every chat\'s cached summary state when Session summaries saves', async () => {
@@ -868,6 +852,16 @@ describe('ChatPanel — Messages', () => {
 })
 
 describe('ChatPanel — Sessions', () => {
+  it('says in the memory menu what a mode does with memory, never that the chat is not saved', async () => {
+    wrap('sessions')
+    const options = await openSelect('Default Memory Mode')
+    expect(options.map(o => o.textContent)).toEqual([
+      expect.stringContaining('Uses memory, learns new things'),
+      expect.stringContaining('Uses memory, learns nothing new'),
+      expect.stringContaining('No memory, learns nothing new'),
+    ])
+  })
+
   it('makes an in-flight default mode authoritative for new chats', async () => {
     let settle!: (value: unknown) => void
     updateDashboardConfigMock.mockImplementationOnce(
@@ -962,7 +956,6 @@ describe('ChatPanel — Sessions', () => {
   })
 
   it.each([
-    ['History Expanded', 'historyExpanded', false],
     ['Confirm Before Closing Session', 'confirmCloseSession', true],
     ['Open Sessions in Their Own Tab', 'sidebarClickOpensTab', true],
   ])('stores %s locally when flipped', async (label, key, expected) => {
@@ -1055,7 +1048,6 @@ describe('ChatPanel — Context', () => {
     await waitFor(() => expect(input).toHaveValue(63.5))
     expect(input).toHaveAttribute('min', '5')
     expect(input).toHaveAttribute('max', '90')
-    expect(screen.getByTitle(/Type any value from 5 to 90/)).toBeInTheDocument()
   })
 
   it('hides the exact field while a preset is picked, and opens it from Custom… without saving', async () => {
@@ -1265,6 +1257,67 @@ describe('ChatPanel — Context', () => {
     await pickOption('Auto-Compact Threshold', 0)
     expect(await screen.findByText(/Failed to save auto-compact threshold/)).toBeInTheDocument()
   })
+
+  it('PATCHes the compaction method with the picked value', async () => {
+    wrap('advanced')
+    await pickOption('Compaction Method', 1)
+    await waitFor(() =>
+      expect(patchConfigMock).toHaveBeenCalledWith('session.compaction_method', 'soft')
+    )
+    await waitFor(() => expect(kirocrewConfigMock).toHaveBeenCalledTimes(2))
+  })
+
+  it('shows a picked compaction method immediately, before the PATCH settles', async () => {
+    let release!: () => void
+    patchConfigMock.mockImplementationOnce(
+      () => new Promise(res => { release = () => res({}) }) as never
+    )
+    wrap('advanced')
+    await openSelect('Compaction Method')
+    fireEvent.click(screen.getByRole('option', { name: 'Soft — rotate session, keep recent turns' }))
+    // The PATCH is still in flight — the trigger must already show the choice.
+    const trigger = screen.getByRole('combobox', { name: 'Compaction Method' })
+    await waitFor(() => expect(trigger).toHaveTextContent('Soft'))
+    expect(patchConfigMock).toHaveBeenCalledTimes(1)
+    release()
+    await waitFor(() => expect(kirocrewConfigMock).toHaveBeenCalledTimes(2))
+  })
+
+  it('offers native and soft, with native as the marked default', async () => {
+    // The backend's PATCH allowlist accepts exactly native/soft; the full list is
+    // asserted so the '(Default)' marker cannot drift onto a second option. Each
+    // label is one catalog value.
+    wrap('advanced')
+    const opts = await openSelect('Compaction Method')
+    expect(opts.map(o => o.textContent)).toEqual([
+      'Native (Default)',
+      'Soft — rotate session, keep recent turns',
+    ])
+  })
+
+  it('shows the whole selected label on the trigger, with no hover-only copy', async () => {
+    // The trigger text is the whole label, and the hover title SettingsSelect puts
+    // on every trigger repeats it, so no copy lives only in the title (a title is
+    // invisible to keyboard and touch).
+    seedMc({ session: { compaction_method: 'soft' } })
+    wrap('advanced')
+    const trigger = await screen.findByRole('combobox', { name: 'Compaction Method' })
+    await waitFor(() =>
+      expect(trigger).toHaveTextContent('Soft — rotate session, keep recent turns')
+    )
+    expect(trigger).toHaveAttribute('title', 'Soft — rotate session, keep recent turns')
+  })
+
+  it('shows the stored method, surfaces a failed write and rolls the pick back', async () => {
+    seedMc({ session: { compaction_method: 'soft' } })
+    rejectOnce(patchConfigMock)
+    wrap('advanced')
+    const trigger = await screen.findByRole('combobox', { name: 'Compaction Method' })
+    await waitFor(() => expect(trigger).toHaveTextContent('Soft'))
+    await pickOption('Compaction Method', 0)
+    expect(await screen.findByText(/Failed to save compaction method/)).toBeInTheDocument()
+    await waitFor(() => expect(trigger).toHaveTextContent('Soft'))
+  })
 })
 
 describe('ChatPanel — Compaction Wait Budget', () => {
@@ -1305,12 +1358,6 @@ describe('ChatPanel — Compaction Wait Budget', () => {
     fireEvent.blur(input)
     expect(await screen.findByRole('status')).toHaveTextContent(/outside the allowed range/)
     expect(input).toHaveValue(60)
-  })
-
-  it('says the unit and what 0 means in the row tip', async () => {
-    wrap('advanced')
-    await field()
-    expect(screen.getByTitle(/^Longest a compaction may run: 0 for the default \(300 s\), or 60 to 3,600 s\./)).toBeInTheDocument()
   })
 
   it('locks the field while a save is in flight, so its result cannot erase a newer draft', async () => {
@@ -1378,6 +1425,62 @@ describe('ChatPanel — Compaction Wait Budget', () => {
     await waitFor(() => expect(patchConfigMock).toHaveBeenCalledWith('agent.chat_turn_timeout_secs', 7200))
     // The retry landed, so its failure banner goes.
     await waitFor(() => expect(screen.queryByText(/Failed to save turn time limit/)).not.toBeInTheDocument())
+  })
+})
+
+describe('ChatPanel — typed numbers with no Save button', () => {
+  it.each([
+    ['Turn Time Limit (seconds)', 'advanced', 'agent.chat_turn_timeout_secs', 7200],
+    ['Compaction Time Limit (seconds)', 'advanced', 'session.compact_wait_secs', 600],
+    ['Completion event characters', 'advanced', 'agent.completion_keep_chars', 8000],
+    ['Soft-stop budget (seconds)', 'composer', 'agent.soft_stop_budget_secs', 12],
+  ] as const)('saves %s on Enter, once', async (label, tab, path, value) => {
+    wrap(tab)
+    const input = await settledInput(label)
+    input.focus()
+    fireEvent.change(input, { target: { value: String(value) } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(patchConfigMock).toHaveBeenCalledWith(path, value))
+    expect(patchConfigMock).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['Completion event characters', 'advanced', 'agent.completion_keep_chars', 8000],
+    ['Soft-stop budget (seconds)', 'composer', 'agent.soft_stop_budget_secs', 12],
+  ] as const)('saves %s only when edited, and locks it while the save runs', async (label, tab, path, value) => {
+    let failSave!: (err: Error) => void
+    patchConfigMock.mockImplementationOnce(() => new Promise((_resolve, reject) => { failSave = reject }))
+    wrap(tab)
+    const input = await settledInput(label)
+    const enter = () => { input.focus(); fireEvent.keyDown(input, { key: 'Enter' }) }
+    enter() // untouched: a save here would be the first call below
+    fireEvent.change(input, { target: { value: String(value) } })
+    enter()
+    await waitFor(() => expect(patchConfigMock).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(input).toBeDisabled())
+    failSave(new Error('boom'))
+    await screen.findByText(/Failed to save/)
+    await waitFor(() => expect(input).toBeEnabled())
+    expect(input).toHaveValue(value)
+    enter() // the failed edit goes again
+    await waitFor(() => expect(patchConfigMock).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(input).toBeEnabled())
+    enter() // saved: nothing left to send
+    fireEvent.change(input, { target: { value: String(value + 1) } })
+    enter()
+    await waitFor(() => expect(patchConfigMock).toHaveBeenLastCalledWith(path, value + 1))
+    expect(patchConfigMock.mock.calls).toEqual([[path, value], [path, value], [path, value + 1]])
+  })
+
+  it('leaves the Enter that commits an IME composition to the IME', async () => {
+    wrap('advanced')
+    const input = await settledInput('Turn Time Limit (seconds)')
+    input.focus()
+    fireEvent.compositionStart(input)
+    fireEvent.change(input, { target: { value: '7200' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(input).toHaveFocus()
+    expect(patchConfigMock).not.toHaveBeenCalled()
   })
 })
 
@@ -1684,6 +1787,16 @@ describe('ChatPanel — optimistic model selection (#6848)', () => {
     return () => release()
   }
 
+  /**
+   * Answer the held PATCH and wait until that save has settled. The stubbed
+   * gateway still serves the seeded config, so the re-read that ends the save
+   * takes the picked value off the trigger again.
+   */
+  async function settle(release: () => void, trigger: HTMLElement, picked: string) {
+    release()
+    await waitFor(() => expect(trigger).not.toHaveTextContent(picked))
+  }
+
   it.each([
     ['Default Model', 'claude-opus-4.8'],
     ['Background Model', 'claude-opus-4.8'],
@@ -1699,7 +1812,7 @@ describe('ChatPanel — optimistic model selection (#6848)', () => {
     const trigger = screen.getByRole('combobox', { name: label })
     await waitFor(() => expect(trigger).toHaveTextContent(model))
     expect(patchConfigMock).toHaveBeenCalledTimes(1)
-    release()
+    await settle(release, trigger, model)
   })
 
   it('shows a picked reasoning effort immediately, before the PATCH settles', async () => {
@@ -1712,7 +1825,7 @@ describe('ChatPanel — optimistic model selection (#6848)', () => {
     const trigger = screen.getByRole('combobox', { name: 'Default Reasoning Effort' })
     await waitFor(() => expect(trigger).toHaveTextContent('High'))
     expect(patchConfigMock).toHaveBeenCalledTimes(1)
-    release()
+    await settle(release, trigger, 'High')
   })
 
   it('rolls the selector back to the server value when the PATCH fails', async () => {

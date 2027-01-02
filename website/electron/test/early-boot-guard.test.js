@@ -193,6 +193,8 @@ describe("main.js executes under a stubbed electron (load test)", () => {
     const run = runDriver("ok");
     assert.equal(run.status, 0, `driver exited ${run.status}\n${run.stdout}\n${run.stderr}`);
     assert.match(run.stdout, /^MAIN_LOADED$/m);
+    // The network files belong in <userData>/Network, beside what the user turned on.
+    assert.match(run.stdout, /^FEATURES:FromTheUser,TriggerNetworkDataMigration$/m);
     assert.doesNotMatch(run.stdout, /SHOW_ERROR_BOX/, "no error box on a clean boot");
     // The boot span actually ran: these log lines come from armCrashCollector
     // and initNativeLogging, which sit after the guard and before whenReady.
@@ -223,11 +225,12 @@ describe("main.js executes under a stubbed electron (load test)", () => {
     assert.equal(run.status, 0, `driver exited ${run.status}\n${run.stdout}\n${run.stderr}`);
     assert.match(run.stdout, /^APP_EXIT:0$/m);
     assert.doesNotMatch(run.stdout, /MAIN_LOADED/);
-    assert.match(run.log, /single-instance lock held by another process; exiting/);
     if (process.platform === "win32") {
-      assert.match(run.log, /forwarded to the Kiro Crew process already running with userData .*userData/);
-      assert.doesNotMatch(run.log, /SingletonLock/);
+      assert.match(run.log, /single-instance lock not acquired; exiting\. Either a Kiro Crew process .*userData/);
+      assert.match(run.log, /or Chromium could not create .*userData\\lockfile\./);
+      assert.doesNotMatch(run.log, /forwarded|SingletonLock/);
     } else {
+      assert.match(run.log, /single-instance lock held by another process; exiting/);
       assert.match(run.log, /stale SingletonLock in .*userData/);
       assert.match(run.log, /no SingletonLock file/);
     }

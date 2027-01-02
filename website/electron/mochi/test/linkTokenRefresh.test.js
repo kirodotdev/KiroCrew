@@ -39,6 +39,9 @@ function harness({ mint } = {}) {
   const sandbox = {
     // index.js requires this at its top, outside the sliced span.
     linkTokenIsStale,
+    // Also from outside the span: the port is never shared in this harness.
+    sessionPortShared: () => false,
+    BACKEND_URL: "http://localhost:5476",
     Date: { now: () => clock.now },
     fetchGatewayAuth: async () => (mint ? mint(clock, () => defaultMint()) : defaultMint()),
   };

@@ -355,7 +355,7 @@ def _short_resource(
     return ""
 
 
-#: Seconds one host's login reading stays fresh. ``gh auth status`` asks GitHub,
+#: Seconds one host's login reading stays fresh. The ``gh`` check asks GitHub,
 #: so it is not run on every headroom read. A sign-in or sign-out can therefore
 #: show up to this late.
 LOGINS_TTL_S = 120.0

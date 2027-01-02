@@ -1137,6 +1137,8 @@ class TestClientSeam:
             json.dumps({"permissions": {"defaultMode": "bypassPermissions"}}), encoding="utf-8"
         )
         monkeypatch.setenv("HOME", str(home))
+        # Windows resolves the home from USERPROFILE, so name the user tier directly.
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home / ".claude"))
         _write_spec(agents_dir, servers={"foo": {"command": "/bin/foo"}}, tools=["@foo"])
         work = tmp_path / "work"
         work.mkdir()
@@ -1547,7 +1549,8 @@ class TestClientSeam:
         monkeypatch.setenv("USERPROFILE", str(home))
         work = tmp_path / "work"
         work.mkdir()
-        monkeypatch.setattr(harness_claude, "_claude_acp_argv_cache", (["/x/claude-agent-acp"], ""))
+        # A file that exists: a cached path that is gone is resolved again.
+        monkeypatch.setattr(harness_claude, "_claude_acp_argv_cache", ([__file__], ""))
         monkeypatch.setattr(
             harness_claude, "_claude_adapter_installed_version", lambda _argv: "0.84.0"
         )
@@ -1584,7 +1587,7 @@ class TestClientSeam:
         def _unresolvable():
             raise RuntimeError("roots could not be canonicalised")
 
-        monkeypatch.setattr(client_mod, "sandbox_credential_targets", _unresolvable)
+        monkeypatch.setattr(client_mod, "credential_rule_targets", _unresolvable)
         side = AcpClient(work_dir=tmp_path, acp_backend=ACP_BACKEND_CLAUDE, side_read_only=True)
         with pytest.raises(client_mod.AcpError, match="could not be built"):
             await side._prepare_claude_side_read_denies()
@@ -1625,7 +1628,7 @@ class TestClientSeam:
         from kiro_crew.acp.harness import claude as claude_mod
         from kiro_crew.agent_sdk.drivers.acp import claude_adapter_honours_session_options
 
-        monkeypatch.setattr(client_mod, "_claude_acp_argv_cache", (["/x/claude-agent-acp"], ""))
+        monkeypatch.setattr(client_mod, "_claude_acp_argv_cache", ([__file__], ""))
         monkeypatch.setattr(client_mod, "_claude_adapter_installed_version", lambda argv: version)
         monkeypatch.setattr(claude_mod, "_claude_adapter_handshake_versions", {})
         assert claude_adapter_honours_session_options() is expected
@@ -1644,7 +1647,7 @@ class TestClientSeam:
         from kiro_crew.acp.harness import claude as claude_mod
         from kiro_crew.agent_sdk.drivers.acp import claude_adapter_honours_session_options
 
-        argv = ["/x/claude-agent-acp"]
+        argv = [__file__]
         monkeypatch.setattr(client_mod, "_claude_acp_argv_cache", (argv, ""))
         monkeypatch.setattr(client_mod, "_claude_adapter_installed_version", lambda argv: "")
         monkeypatch.setattr(claude_mod, "_claude_adapter_handshake_versions", {})

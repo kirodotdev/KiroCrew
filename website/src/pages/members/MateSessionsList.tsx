@@ -1,6 +1,7 @@
 /**
  * A crewmate's Sessions tab: the sessions it dispatched, at any depth, in the Crew
- * panel's groups (approval, working, waiting on the mate, waiting, done).
+ * panel's groups (approval, working, waiting on the mate, turn interrupted, waiting,
+ * done).
  *
  * The rows come from the same two sources the Crew tab reads (`CrewWorkerList`):
  * the open slots the store carries (`liveMateWorkers`) and the mate's
@@ -15,8 +16,10 @@
  * The recap is read from records only, with no model call
  * (`GET .../crew-workers/{worker}/recap`).
  */
-import { useId, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useAppSelector } from '../../store'
+import { selectSlotListRestoring } from '../../store/dashboardSlice'
 import { useQuery } from '@tanstack/react-query'
 import { ChevronRight } from 'lucide-react'
 import { api } from '../../api/client'
@@ -26,10 +29,12 @@ import type { ChatSlot, CrewWorker, CrewWorkerRecap } from '../../types'
 import {
   CREW_FINISHED_GROUP,
   CREW_GROUP_LABEL_KEY,
+  CREW_GROUP_ORDER,
   CREW_GROUP_TONE,
   crewRouteNotServed,
   groupCrewWorkers,
   liveMateWorkers,
+  liveWakeWorkers,
   mergeCrewWorkers,
   type CrewWorkerGroup,
 } from '../../lib/crewWorkers'
@@ -37,6 +42,10 @@ import { CrewShowOlder, crewWorkersPollMs, crewWorkersQueryKey, useCrewWorkersPu
 import { readCrewWorkers } from '../../lib/crewWorkersPoll'
 import { isBrowsingNow, useBrowserLiveCurrent } from '../../hooks/useBrowserLive'
 import { timeAgo } from '../../utils/timeAgo'
+import { Btn } from '../../components/ui'
+import { useBackgroundTasksRead } from '../chat/backgroundTasks/backgroundTasksData'
+import { smallBtn, taskLabel, useStopTask, useTaskCommands, useTick } from '../chat/backgroundTasks/BackgroundTaskParts'
+import BotTaskRow, { useRunningBotTasks } from './BotTaskRows'
 import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
 import { parseSourceLinkUrl } from '../../utils/pullRequestLinks'
 
@@ -51,7 +60,7 @@ function listNotServed(error: unknown): boolean {
 
 /** The recap's session left this mate's tree (a 404 that is not the mate's own
  *  thread still restoring): stop asking. */
-function recapGone(error: unknown): boolean {
+export function recapGone(error: unknown): boolean {
   return isNotFoundError(error) && apiErrorCode(error) !== 'not_crew_mode_root'
 }
 
@@ -85,6 +94,13 @@ const STATE_KEY: Record<string, string> = {
 export interface MateSessionsListProps {
   /** The mate thread's slot key: the root its sessions are stamped with. */
   root: string
+  /** The Bot's own chat, whose running background tasks join Working. Only once the
+   *  gateway confirmed it: Stop acts on this key. */
+  taskSlot?: string
+  /** The list is mounted but not on screen (a hidden side panel). */
+  hidden?: boolean
+  /** A Stop that failed once this list is closed or hidden: the page says it. */
+  onStopFailed?: (message: string, slot: string) => void
   /** The mate's display name, for "With <name>". */
   mateName: string
   /** The mate's open sessions from the store. */
@@ -110,26 +126,66 @@ export function useMateSessionWorkers(root: string, liveSlots: readonly ChatSlot
   useCrewWorkersPush(root, true)
   const listed = useQuery({
     queryKey: crewWorkersQueryKey(root),
-    queryFn: () => readCrewWorkers(root),
+    queryFn: ({ signal }) => readCrewWorkers(root, signal),
     enabled: !!root,
     refetchInterval: q => (listNotServed(q.state.error) ? false : crewWorkersPollMs(root, q.state)),
   })
-  const live = useMemo(() => liveMateWorkers(liveSlots, root), [liveSlots, root])
+  const live = useMemo(() => [...liveMateWorkers(liveSlots, root), ...liveWakeWorkers(liveSlots, root)], [liveSlots, root])
   const workers = useMemo(() => mergeCrewWorkers(listed.data?.workers, live), [listed.data?.workers, live])
   return { listed, workers }
 }
 
-export default function MateSessionsList({ root, mateName, liveSlots, slotsLoaded, empty, onOpen, onWatch, notice, header }: MateSessionsListProps) {
+export default function MateSessionsList({ root, taskSlot = '', hidden = false, onStopFailed, mateName, liveSlots, slotsLoaded, empty, onOpen, onWatch, notice, header }: MateSessionsListProps) {
   const { t } = useTranslation()
   const { listed, workers } = useMateSessionWorkers(root, liveSlots)
-  const groups = useMemo(() => groupCrewWorkers(workers), [workers])
+  const listRestoring = useAppSelector(selectSlotListRestoring)
+  const tasks = useRunningBotTasks(taskSlot)
+  const taskRead = useBackgroundTasksRead(taskSlot)
+  const commands = useTaskCommands(taskSlot, tasks)
+  const now = useTick(tasks.length > 0)
+  const [stopFailed, setStopFailed] = useState<Record<string, string>>({})
+  // Read when the answer comes: the person may have closed the list by then.
+  const away = useRef(hidden)
+  useEffect(() => { away.current = hidden; return () => { away.current = true } }, [hidden])
+  const { stop, pendingIds } = useStopTask(taskSlot)
+  const clearStopFailed = (id: string) => setStopFailed(prev => {
+    const next = { ...prev }
+    delete next[id]
+    return next
+  })
+  const stopTask = (id: string) => {
+    if (pendingIds.has(id)) return
+    clearStopFailed(id)
+    const task = tasks.find(x => x.id === id)
+    const message = t('pages.membersPage.sessions_task_stop_failed', { name: task ? taskLabel(task) : id })
+    stop(id, () => {
+      if (away.current) onStopFailed?.(message, taskSlot)
+      else setStopFailed(prev => ({ ...prev, [id]: message }))
+    })
+  }
+  // Running tasks sit in Working, after the sessions, also when no session works.
+  const groups = useMemo(() => {
+    const out = groupCrewWorkers(workers)
+    if (tasks.length > 0 && !out.some(g => g.group === 'working')) out.push({ group: 'working', workers: [] })
+    return out.sort((a, b) => CREW_GROUP_ORDER.indexOf(a.group) - CREW_GROUP_ORDER.indexOf(b.group))
+  }, [workers, tasks.length])
+  // No hand-off: the Members page holds unsaved drafts (see below).
+  const taskNotices = (
+    <>
+      {taskRead.failed && <ErrorNotice message={t('pages.chat.backgroundTasks.list_failed')} read impact={taskRead.list ? 'partial' : undefined}
+        actions={<Btn className={smallBtn} onClick={taskRead.refetch}>{t('pages.chat.backgroundTasks.retry')}</Btn>} testId="bot-task-list-error" />}
+      {Object.entries(stopFailed).map(([id, message]) => <ErrorNotice key={id} variant="inline" message={message} onDismiss={() => clearStopFailed(id)} testId="bot-task-stop-error" />)}
+    </>
+  )
   const [finishedOpen, setFinishedOpen] = useState(false)
   const failed = listed.isError && !crewRouteNotServed(listed.error)
   // Closed sessions the answer left out: all done, so the Done count includes them.
   const closedOmitted = listed.data?.closed_omitted ?? 0
+  // Ended app wakes past the ones the server keeps: said under Done, never loadable.
+  const wakesOmitted = listed.data?.wakes_omitted ?? 0
 
   // No root (the thread slot is still resolving) reads nothing, so it is never pending.
-  if (root && workers.length === 0 && (!slotsLoaded || listed.isPending) && !failed && !crewRouteNotServed(listed.error)) {
+  if (root && workers.length === 0 && tasks.length === 0 && (!slotsLoaded || listRestoring || listed.isPending) && !failed && !crewRouteNotServed(listed.error)) {
     return (
       <>
         {header}
@@ -140,10 +196,11 @@ export default function MateSessionsList({ root, mateName, liveSlots, slotsLoade
       </>
     )
   }
-  if (workers.length === 0) {
+  if (workers.length === 0 && tasks.length === 0) {
     return (
       <>
         {header}
+        {taskNotices}
         {/* No hand-off: the Members page holds unsaved Profile, schedule and
             crew-editor drafts, and Ask the agent navigates away from them. */}
         {failed && <ErrorNotice variant="inline" message={t('pages.membersPage.sessions_read_failed')} />}
@@ -160,12 +217,16 @@ export default function MateSessionsList({ root, mateName, liveSlots, slotsLoade
           crew-editor drafts, and Ask the agent navigates away from them. */}
       {failed && <ErrorNotice variant="inline" message={t('pages.membersPage.sessions_read_failed')} />}
       {notice}
+      {taskNotices}
       {groups.map(({ group, workers: rows }) => {
         const finished = group === CREW_FINISHED_GROUP
         const list = (
           <ul className="list-none m-0 p-0 rounded-2xl border border-border bg-bg overflow-hidden">
             {rows.map(w => (
-              <MateSessionRow key={w.key} worker={w} onOpen={() => onOpen(w)} onWatch={onWatch ? () => onWatch(w) : undefined} />
+              <MateSessionRow key={w.key} worker={w} onOpen={() => onOpen(w)} onWatch={onWatch && !w.woken_by ? () => onWatch(w) : undefined} />
+            ))}
+            {group === 'working' && tasks.map(task => (
+              <BotTaskRow key={task.id} task={task} command={commands.get(task.id) ?? null} now={now} stopping={pendingIds.has(task.id)} onStop={stopTask} />
             ))}
           </ul>
         )
@@ -179,6 +240,7 @@ export default function MateSessionsList({ root, mateName, liveSlots, slotsLoade
               </summary>
               <div className="mt-1">{list}</div>
               <CrewShowOlder root={root} omitted={closedOmitted} />
+              {wakesOmitted > 0 && <p className="m-0 mt-1 text-[11.5px] text-muted" data-testid="mate-sessions-wakes-omitted">{t('pages.membersPage.sessions_wakes_omitted', { count: wakesOmitted })}</p>}
             </details>
           )
         }
@@ -186,7 +248,7 @@ export default function MateSessionsList({ root, mateName, liveSlots, slotsLoade
           <section key={group} data-testid={`mate-sessions-group-${group}`} aria-label={label(group)}>
             <h3 className="m-0 mb-1.5 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[1px] text-muted">
               <span className={`inline-block h-1.5 w-1.5 rounded-full bg-current ${CREW_GROUP_TONE[group]}`} aria-hidden="true" />
-              {`${label(group)} · ${rows.length}`}
+              {`${label(group)} · ${rows.length + (group === 'working' ? tasks.length : 0)}`}
             </h3>
             {list}
           </section>
@@ -239,7 +301,7 @@ export function MateSessionRecap({ root, worker, rowTitle }: { root: string; wor
   const { t } = useTranslation()
   const recap = useQuery({
     queryKey: mateRecapQueryKey(root, worker),
-    queryFn: () => api.crewWorkerRecap(root, worker),
+    queryFn: ({ signal }) => api.crewWorkerRecap(root, worker, signal),
     // A 404 is final (the session left this mate's tree): stop asking. A 404 that
     // names the mate as no root yet (its thread still restoring) keeps polling.
     refetchInterval: q => (recapGone(q.state.error) ? false : MATE_SESSIONS_POLL_MS),
@@ -253,8 +315,8 @@ export function MateSessionRecap({ root, worker, rowTitle }: { root: string; wor
   return <>{recap.isError && notice}<RecapBody recap={recap.data} rowTitle={rowTitle} /></>
 }
 
-/** The recap's lines, exactly the RFC table's: title, status, last report, PR link,
- *  conductor's decision, last update, open approvals and questions. */
+/** The recap's lines: title, status, last report (else the task the Bot last gave),
+ *  PR link, conductor's decision, last update, open approvals and questions. */
 export function RecapBody({ recap, rowTitle }: { recap: CrewWorkerRecap; rowTitle: string }) {
   const { t } = useTranslation()
   const status = [
@@ -264,9 +326,14 @@ export function RecapBody({ recap, rowTitle }: { recap: CrewWorkerRecap; rowTitl
   ].filter(Boolean).join(' · ')
   const updated = recap.last_update ? Date.parse(recap.last_update) : 0
   const hasReport = !!(recap.summary || recap.status)
+  const taskAt = recap.task_at ? Date.parse(recap.task_at) : 0
   const lines: [string, ReactNode][] = []
   if (status) lines.push([t('pages.membersPage.recap_status'), status])
   if (recap.summary) lines.push([t('pages.membersPage.recap_last_report'), recap.summary])
+  if (!hasReport && recap.task) {
+    lines.push([t('pages.membersPage.recap_last_task'), recap.task])
+    if (taskAt > 0) lines.push([t('pages.membersPage.recap_task_sent'), timeAgo(taskAt)])
+  }
   if (recap.pr_url || recap.pr) {
     const label = recap.pr_url ? prLabel(recap.pr_url) : `#${recap.pr}`
     lines.push([t('pages.membersPage.recap_pr'), recap.pr_url
@@ -284,7 +351,7 @@ export function RecapBody({ recap, rowTitle }: { recap: CrewWorkerRecap; rowTitl
   return (
     <div className="border-l-2 border-border pl-3 text-[12.5px] leading-relaxed" data-testid="mate-recap">
       {recap.title && recap.title !== rowTitle && <p className="m-0 mb-1 font-semibold" data-testid="mate-recap-title">{recap.title}</p>}
-      {!hasReport && <p className="m-0 text-muted" data-testid="mate-recap-empty">{t('pages.membersPage.recap_no_report')}</p>}
+      {!hasReport && !recap.task && <p className="m-0 text-muted" data-testid="mate-recap-empty">{t('pages.membersPage.recap_no_report')}</p>}
       {lines.length > 0 && (
         <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
           {lines.map(([k, v]) => (

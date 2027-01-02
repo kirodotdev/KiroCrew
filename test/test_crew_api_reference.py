@@ -131,6 +131,27 @@ def test_an_available_operation_says_which_callers_it_serves() -> None:
         "| Status | Available now: owner and apps |" in generator.render(docs)["public-widgets.md"]
     )
 
+    for callers, status in (
+        (["owner", "teammate"], "owner and teammates"),
+        (["owner", "app", "teammate"], "owner, apps and teammates"),
+    ):
+        read["x-crew-available-to"] = callers
+        page = generator.render(docs)["public-widgets.md"]
+        assert f"| Status | Available now: {status} |" in page
+        assert "A teammate the owner let into this Kiro Crew" in page
+
+    read["x-crew-available-to"] = ["owner", "app"]
+    read["description"] = (
+        'Proposed: a remote owner credential (RFC, "Remote owner credential") is served\n'
+        "too, with owner:read or bots:manage. More."
+    )
+    page = generator.render(docs)["public-widgets.md"]
+    assert "| Status | Available now: owner, remote owner credential and apps |" in page
+    assert "a remote owner credential that holds `owner:read` or `bots:manage`." in page
+    read["x-crew-available-to"] = "owner"
+    page = generator.render(docs)["public-widgets.md"]
+    assert "| Status | Available now: owner and remote owner credential |" in page
+
     read["x-crew-available-to"] = "anyone"
     with pytest.raises(ValueError, match="x-crew-available-to"):
         generator.render(docs)
@@ -172,6 +193,27 @@ def test_what_is_not_served_yet_is_named_at_the_top_and_on_its_row() -> None:
 
     read["x-crew-not-served-yet"] = {"request-cookies": ["x"]}
     with pytest.raises(ValueError, match="x-crew-not-served-yet"):
+        generator.render(docs)
+
+
+def test_event_types_not_served_yet_are_listed_apart() -> None:
+    docs = _docs()
+    read = docs["crew-public.yaml"]["paths"]["/v1/widgets/{widget_id}"]["get"]
+    read["responses"]["200"]["content"]["text/event-stream"] = {
+        "schema": {"type": "string"},
+        "x-crew-sse-data": {"$ref": "./components.yaml#/components/schemas/Widget"},
+        "x-crew-sse-events": ["widget.made", "widget.lost"],
+    }
+    read["x-crew-not-served-yet"] = {"events": ["widget.lost"]}
+
+    page = generator.render(docs)["public-widgets.md"].split("## DELETE ")[0]
+
+    assert "Not served yet:\n\n- Event types: `widget.lost`.\n" in page
+    assert "Event types: `widget.made`.\n" in page
+    assert "Event types not served yet: `widget.lost`.\n" in page
+
+    read["x-crew-not-served-yet"] = {"events": ["widget.gone"]}
+    with pytest.raises(ValueError, match="widget.gone"):
         generator.render(docs)
 
 

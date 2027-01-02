@@ -155,12 +155,32 @@ class TestSelection:
         with pytest.raises(AttributeError):
             found.profile_arn = _OTHER_ARN  # type: ignore[misc]
 
+    def test_lts_with_neither_sign_in_names_only_crews_sign_in(self, store) -> None:
+        # RFC D4: an LTS build never sends the user to kiro-cli.
+        with pytest.raises(sign_in.SignInError) as exc:
+            sign_in.resolve(policy=sign_in.LTS)
+        assert exc.value.cause == sign_in.CAUSE_NO_SIGN_IN
+        assert str(exc.value) == (
+            f"no Kiro sign-in was found; sign in with `{sign_in.vault_sign_in_command()}` "
+            "followed by your organisation's start URL"
+        )
+        assert "kiro-cli" not in _prose(exc.value)
+
     def test_neither_sign_in_names_both_ways_to_sign_in(self, store) -> None:
         with pytest.raises(sign_in.SignInError) as exc:
             sign_in.resolve(policy=sign_in.OSS)
         assert exc.value.cause == sign_in.CAUSE_NO_SIGN_IN
         assert "`kiro-cli login`" in str(exc.value)
         assert "kas login --provider idc" in str(exc.value)
+
+
+def _prose(exc: BaseException) -> str:
+    """*exc*'s message without the sign-in command, whose launcher path is this host's.
+
+    A checkout path can hold ``kiro-cli`` (a worktree named for the removal), which
+    says nothing about whether the message sends the user to kiro-cli.
+    """
+    return str(exc).replace(sign_in.vault_sign_in_command(), "")
 
 
 class TestLapsed:
@@ -172,6 +192,25 @@ class TestLapsed:
             sign_in.resolve(with_token=True)
         assert exc.value.cause == sign_in.CAUSE_SIGN_IN_UNUSABLE
         assert "kas login --provider idc" in str(exc.value)
+        assert "kiro-cli" not in _prose(exc.value)
+
+    def test_a_lapsed_vault_in_oss_says_logout_hands_over_to_kiro_cli(self, vault) -> None:
+        vault(expires_in=-3600, refresh_token=None, auth_method="external_idp")
+        with pytest.raises(sign_in.SignInError) as exc:
+            sign_in.resolve(policy=sign_in.OSS)
+        assert "kas logout" in str(exc.value) and "kiro-cli's sign-in instead" in str(exc.value)
+
+    def test_an_unreadable_vault_in_lts_names_only_crews_sign_in(self, monkeypatch) -> None:
+        class Broken:
+            def holds_no_identity(self) -> bool:
+                raise OSError("unreadable")
+
+        monkeypatch.setattr("kiro_crew.auth.bridge.default_token_store", lambda: Broken())
+        for policy, names_kiro_cli in ((sign_in.LTS, False), (sign_in.OSS, True)):
+            with pytest.raises(sign_in.SignInError) as exc:
+                sign_in.resolve(policy=policy)
+            assert exc.value.cause == sign_in.CAUSE_SIGN_IN_UNUSABLE
+            assert ("kiro-cli" in _prose(exc.value)) is names_kiro_cli
 
     def test_a_refused_refresh_is_unusable(self, vault, store) -> None:
         vault(expires_in=-3600)
@@ -204,7 +243,32 @@ class TestKiroCli:
         with pytest.raises(sign_in.SignInError) as exc:
             sign_in.resolve()
         assert exc.value.cause == sign_in.CAUSE_SIGN_IN_UNUSABLE
-        assert "`kiro-cli login`" in str(exc.value)
+        # LTS names only Kiro Crew's own sign-in (RFC D4).
+        assert "kas login --provider idc" in str(exc.value)
+        assert "kiro-cli login" not in str(exc.value)
+
+    def test_an_expired_kiro_cli_token_names_kiro_cli_login_in_oss(self, store, kiro_cli) -> None:
+        kiro_cli(expires_in=-60)
+        with pytest.raises(sign_in.SignInError) as exc:
+            sign_in.resolve(policy=sign_in.OSS)
+        assert str(exc.value) == (
+            "kiro-cli's own sign-in has expired; sign in again with `kiro-cli login`"
+        )
+
+    @pytest.mark.parametrize("policy", ["LTS", "OSS"])
+    def test_a_damaged_store_names_the_edition_s_sign_in(self, store, kiro_cli, policy) -> None:
+        kiro_cli().write_bytes(b"SQLite format 3\x00" + b"\xff" * 4096)
+        with pytest.raises(sign_in.SignInError) as exc:
+            sign_in.resolve(policy=getattr(sign_in, policy))
+        assert exc.value.cause == sign_in.CAUSE_SIGN_IN_UNUSABLE
+        assert exc.value.source is sign_in.Source.KIRO_CLI
+        if policy == "LTS":
+            assert "kiro-cli login" not in str(exc.value)
+            assert "kas login --provider idc" in str(exc.value)
+        else:
+            assert str(exc.value) == (
+                "kiro-cli's own sign-in could not be read; sign in again with `kiro-cli login`"
+            )
 
     def test_a_store_with_no_token_row_is_no_sign_in(self, store, kiro_cli) -> None:
         kiro_cli(token_row=False)
@@ -316,7 +380,39 @@ class TestKiroCli:
     def test_a_builder_id_sign_in_counts_in_oss_only(self, store, kiro_cli) -> None:
         kiro_cli(profile_arn=None)
         assert sign_in.resolve(policy=sign_in.OSS).source is sign_in.Source.KIRO_CLI
-        assert _cause() == sign_in.CAUSE_NOT_ELIGIBLE
+        # LTS: kiro-cli's sign-in is only a fallback, and one with no profile cannot
+        # serve, so an empty vault beside it is "no sign-in" that points at Crew's own.
+        with pytest.raises(sign_in.SignInError) as exc:
+            sign_in.resolve()
+        assert exc.value.cause == sign_in.CAUSE_NO_SIGN_IN
+        assert exc.value.source is sign_in.Source.KIRO_CLI
+        assert "kiro-cli's own sign-in has no profile" in str(exc.value)
+        assert "kas login --provider idc" in str(exc.value)
+
+    def test_a_builder_id_kiro_cli_beside_an_empty_vault_gets_the_sign_in_screen(
+        self, store, kiro_cli, monkeypatch
+    ) -> None:
+        from kiro_crew import lts_signin_gateway as signin
+        from kiro_crew.platform import enterprise_policy_fetch as epf
+        from kiro_crew.platform.context import PlatformCompositionError
+
+        kiro_cli(profile_arn=None)
+        monkeypatch.setattr("kiro_crew.edition.EDITION", "lts")
+        monkeypatch.delenv("KIROCREW_SANDBOX_ACTIVE", raising=False)
+        monkeypatch.setattr(epf, "_last_failure", ("", ""))
+        # The rules fetch refuses, and the start serves the sign-in screen instead
+        # of exiting: signing in to Kiro Crew is the fix.
+        with pytest.raises(epf.EnterprisePolicyError) as exc:
+            epf.signed_in_identity()
+        assert exc.value.cause == sign_in.CAUSE_NO_SIGN_IN
+        assert not signin.signed_in()
+        assert signin.applies(PlatformCompositionError(f"rules not loaded: {exc.value}"))
+
+    def test_a_builder_id_kiro_cli_never_shadows_the_vault(self, vault, kiro_cli) -> None:
+        vault()
+        kiro_cli(profile_arn=None)
+        found = sign_in.resolve(with_token=True)
+        assert (found.source, found.token) == (sign_in.Source.VAULT, "vault-access")
 
     def test_both_present_the_vault_wins(self, vault, kiro_cli) -> None:
         vault()

@@ -3,7 +3,7 @@
  *  a crew that works, keeps one mark after its title, with the glyph and label
  *  the full card's line already uses. `SessionRow` places them. */
 import type { ReactNode } from 'react'
-import { Bot, ExternalLink, EyeOff, Goal, Hand, MessageCircleQuestionMark, Moon, Pause, Pin, TriangleAlert, VenetianMask, Zap } from 'lucide-react'
+import { Bot, ExternalLink, EyeOff, Goal, Hand, MessageCircleQuestionMark, Moon, Pause, Pin, TriangleAlert, VenetianMask, Workflow, Zap } from 'lucide-react'
 import MonitorRadar from '../../components/MonitorRadar'
 import { attentionGlyph } from '../../lib/attentionIcon'
 import { i18nT } from '../../i18n/t'
@@ -36,6 +36,7 @@ export function compactAttentionMark(a: {
     return { key: 'code_channel_crew', label, glyph }
   }
   if (a.key === 'pending_approval') return { key: a.key, label: a.label, glyph: attentionGlyph('approval', px) }
+  if (a.key === 'workflow_needs_you') return { key: a.key, label: a.label, glyph: <Workflow size={px} className="shrink-0 text-warn" aria-hidden /> }
   if (a.key === 'subagent_awaiting') return { key: a.key, label: a.label, glyph: <Bot size={px} className="shrink-0" style={{ color: 'var(--warn)' }} aria-hidden /> }
   if (a.key === 'needs_input') return { key: a.key, label: a.label, glyph: attentionGlyph('question', px) }
   if (a.key === 'loop_waiting') {
@@ -163,16 +164,19 @@ export const COMPACT_WIDE_ACTION_CLS = '[@media(hover:hover)]:@max-[192px]/sessi
  *  them. While a guide step forces the open row's actions on (`forced`, the
  *  action it points at), the line ends before them at rest too: `pr-20`, and
  *  under 192px `pr-14` beside More options and Fork or Close, `pr-7` beside
- *  More options.
+ *  More options. While a fork from the row is pending (`pending`), its strip
+ *  stays on at rest too, so the line ends before it the same way: `pr-20`, and
+ *  `pr-7` beside the More options a narrow pointer card keeps.
  *  All of this only where the row draws that absolute strip (`actions`). Off
  *  (a full card, or a rename in progress), it renders the title element alone,
  *  unchanged. */
-export function CompactTitleRow({ on, actions, forced, marks, children }: { on: boolean; actions: boolean; forced: string | undefined; marks: ReactNode; children: ReactNode }) {
+export function CompactTitleRow({ on, actions, forced, pending = false, marks, children }: { on: boolean; actions: boolean; forced: string | undefined; pending?: boolean; marks: ReactNode; children: ReactNode }) {
   if (!on) return <>{children}</>
   return (
     <div className={'flex items-center min-w-0 [&>[data-session-title]]:flex-1 [&>[data-session-title]]:min-w-[50%]'
       + (actions && forced ? ' pr-20' + (forced === 'sessions.row-menu' ? ' [@media(hover:hover)]:@max-[192px]/sessionrow:pr-7' : ' [@media(hover:hover)]:@max-[192px]/sessionrow:pr-14') : '')
-      + (actions && !forced ? ' group-hover:pr-20 group-focus-visible:pr-20 group-has-[:focus-visible]:pr-20'
+      + (actions && !forced && pending ? ' pr-20 [@media(hover:hover)]:@max-[192px]/sessionrow:pr-7' : '')
+      + (actions && !forced && !pending ? ' group-hover:pr-20 group-focus-visible:pr-20 group-has-[:focus-visible]:pr-20'
       + ' @max-[192px]/sessionrow:group-hover:pr-7 [@media(hover:hover)]:@max-[192px]/sessionrow:group-focus-visible:pr-7 [@media(hover:hover)]:@max-[192px]/sessionrow:group-has-[:focus-visible]:pr-7' : '')}>
       {children}
       <span className="inline-flex min-w-0 overflow-x-clip items-center gap-1.5 pl-1.5" data-testid="session-compact-marks">{marks}</span>

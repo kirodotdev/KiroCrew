@@ -53,7 +53,8 @@ export interface LocalRowIndex {
   /** Local slot key -> the folder it is filed in (valid folders only). */
   folderOf: Readonly<Record<string, string>>
   pinned: ReadonlySet<string>
-  /** Position inside the pinned section (the manual pinned order). */
+  /** Position inside the pinned section as drawn: the manual pinned order
+   *  under Manual, the sort's order otherwise. */
   pinnedRank: ReadonlyMap<string, number>
   unread: ReadonlySet<string>
   /** The widened running signal: own turn, a live workflow or an active loop. */
@@ -560,7 +561,7 @@ function makeLaneOrder(
     const aPinned = isPinned(a)
     const bPinned = isPinned(b)
     if (aPinned !== bPinned) return aPinned ? -1 : 1
-    if (aPinned && bPinned) return comparePinnedThenSort(a, b, sortKey, pinned, pinnedRank)
+    if (aPinned && bPinned) return comparePinnedThenSort(a, b, sortKey, pinned, pinnedRank, isLifted)
     if (sortKey === 'manual') {
       // Manual places are LOCAL, so a peer row, which no drag can place, sits
       // after the local rows instead of floating above them as unplaced.
@@ -688,11 +689,12 @@ function makeDimensions(
     const container = folderOf(slot)
     if (search.scope && !(container && search.scope.has(container))) return false
     if (!searching) return true
-    const q = search.text.toLowerCase()
+    const text = search.text.trim()
+    const q = text.toLowerCase()
     // The row's own CONTAINER matched by name: the query named the folder, so
     // everything filed in it is what was asked for.
     if (search.folderMatches && container && search.folderMatches.has(container)) return true
-    const titleMatch = includesFolded(slot.title || '', search.text)
+    const titleMatch = includesFolded(slot.title || '', text)
     // Both id spellings match by PREFIX, so progressive typing works while an
     // interior run of the digits -- an accident, not an id -- does not.
     const sourceMatch = (slot.source_links ?? []).some(link =>
@@ -704,7 +706,7 @@ function makeDimensions(
       return (key !== null && searchRanks.has(key)) || titleMatch || sourceMatch
     }
     return sourceMatch
-      || includesFolded((slot.title || '') + slot.key + (slot.agent || ''), search.text)
+      || includesFolded((slot.title || '') + slot.key + (slot.agent || ''), text)
   }
   // While searching, the tag and status `hides` answer only for a row the SEARCH
   // drops. List membership (`excluded`) is the wrong test there: the model, creator

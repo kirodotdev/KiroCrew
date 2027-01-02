@@ -113,6 +113,9 @@ _WHOLE_SHAPES: dict[str, Callable[[int], str]] = {
     "name_far_token": lambda n: "cookie: " * (n // 16) + "sesstoken=" + "x" * (n // 2),
     # A ``name:`` followed by a long blank run, repeated: the per-anchor blank skip.
     "blank_run": lambda n: ("cookie:" + " " * 64) * (n // 71),
+    # Every anchor's value ends at one far quote after a long backslash run: whether the
+    # last backslash escapes that quote (and stays) is counted once for that end.
+    "cookie_sid_escape_run": lambda n: "cookie=sid=" * (n // 22) + "\\" * (n // 2 + 1) + '"',
 }
 
 

@@ -61,6 +61,7 @@ class _Gateway:
     """The gateway environment one test sets, and the forward verdict it gives."""
 
     def __init__(self, tmp_path):
+        (tmp_path / SOCK_LEAF).touch()
         self.sock = str(tmp_path / SOCK_LEAF)
         self.ccache = f"FILE:{tmp_path / CACHE_LEAF}"
         self.forward = True
@@ -234,11 +235,26 @@ class TestInheritedAuthEnv:
 
     def test_a_socket_is_relayed_only_with_the_forward(self, gateway, monkeypatch, tmp_path):
         monkeypatch.setattr(platform_compat, "IS_LINUX", False)
+        (tmp_path / SOCK_LEAF).touch()
         monkeypatch.setenv("SSH_AUTH_SOCK", str(tmp_path / SOCK_LEAF))
         assert kas_env_launch.inherited_auth_env(True) == {
             "SSH_AUTH_SOCK": str(tmp_path / SOCK_LEAF)
         }
         assert kas_env_launch.inherited_auth_env(False) == {}
+
+    @pytest.mark.parametrize("windows", [False, True])
+    def test_a_gone_socket_is_left_to_the_engines_own(
+        self, gateway, monkeypatch, tmp_path, windows
+    ):
+        """A stale gateway path would cover the socket the engine's spawn found;
+        a Windows value passes as before, as the spawn's own repair leaves it."""
+        monkeypatch.setattr(platform_compat, "IS_LINUX", False)
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", windows)
+        gone = str(tmp_path / "agent.gone")
+        monkeypatch.setenv("SSH_AUTH_SOCK", gone)
+        assert kas_env_launch.inherited_auth_env(True) == (
+            {"SSH_AUTH_SOCK": gone} if windows else {}
+        )
 
 
 @pytest.mark.asyncio

@@ -26,6 +26,12 @@ export interface SchemaEntry {
    */
   requiresRestart?: boolean
   /**
+   * The part of Kiro Crew that restarts alone to adopt a new value, by the
+   * backend's name for it (`cron_pool`); the badge words it from the catalog
+   * (`partRestartWords`). Omitted for every other field.
+   */
+  restartsComponent?: string
+  /**
    * This build ignores the local value: only the organization's policy can turn
    * it on. Omitted for every field that is not locked, and always on oss.
    */

@@ -82,10 +82,12 @@ class _GateTally:
     call's work simply never happened, and the only record of it was the SEL
     audit row. ``all_blocked`` decides the FAILURE budget; ``partially_blocked``,
     ``none_approved`` and ``hook_refused_some`` decide whether the run's status
-    and its delivery name the refusal.
+    and its delivery name the refusal. A ``clean`` run keeps its status and
+    names its unresolved calls in its delivery only, batch-guard deferrals
+    aside (``lost_calls``).
     """
 
-    # How many calls of each kind (refused, unresolved, refused hook) are kept
+    # How many calls of each kind (refused, unresolved, refused hook, lost) are kept
     # by name: the number ``refusal_summary`` names. The counts stay exact past it.
     _NAMED_CALLS = 3
     # How much of a long title ``refusal_summary`` keeps beside a long rule.
@@ -104,6 +106,12 @@ class _GateTally:
         # Unresolved calls blocked because a policy refused to run a spec hook.
         self.hook_refused = 0
         self.hook_refused_calls: list[tuple[str, str]] = []
+        # Unresolved calls the batch guard did not defer: what a clean run names.
+        self.lost = 0
+        self.lost_calls: list[tuple[str, str]] = []
+        # A lost call asked for approval and got none: only such a call has no
+        # reason, or the one of a card still open when the turn ended.
+        self.asked_in_vain = False
         # An approved call whose bare tool name is ``send_message``. Titles
         # arrive as ``Running: @server/send_message`` (kiro-cli) or
         # ``mcp__server__send_message`` (ACP); ``_bare_tool_name`` strips
@@ -124,6 +132,8 @@ class _GateTally:
         security_blocked: bool,
         reason: str = "",
         hook_refused: bool = False,
+        *,
+        deferred: bool = False,
     ) -> None:
         if approved:
             self.approved += 1
@@ -138,6 +148,14 @@ class _GateTally:
             if hook_refused:
                 self.hook_refused += 1
                 self._keep(self.hook_refused_calls, title, reason)
+            if not deferred:
+                # Imported here: this module's functions run on the gateway's globals.
+                from kiro_crew.llm_helpers import WAITING_FOR_APPROVAL
+
+                self.lost += 1
+                self._keep(self.lost_calls, title, reason)
+                if reason in ("", WAITING_FOR_APPROVAL):
+                    self.asked_in_vain = True
 
     def note_deny_hit(self, title: str, reason: str, waivable: bool) -> None:
         """Keep the first refused call of each deny rule. One entry per rule, so the
@@ -178,14 +196,18 @@ class _GateTally:
         line it can appear in. The cut comes after :func:`display_safe`, so it
         cannot split a credential the redactor would have matched whole. First
         reason line only: it is the rule; later lines are operator notes and
-        diagnostics.
+        diagnostics. A zero-width break in each ``![`` keeps a field literal
+        text, so a channel's upload extraction never takes it for an image.
         """
         from kiro_crew.cron_history import keep_ends
+
+        def _literal(text: str) -> str:
+            return display_safe(text).replace("![", "!\u200b[")
 
         if len(calls) < self._NAMED_CALLS:
             rule = (reason or "").strip().split("\n", 1)[0].strip()
             cap = _CRON_FAILURE_DETAIL_CAP
-            calls.append((keep_ends(display_safe(title), cap), display_safe(rule)[:cap]))
+            calls.append((keep_ends(_literal(title), cap), _literal(rule)[:cap]))
 
     def _empty_reply_text(self, count: str) -> str:
         """The empty-reply shape this tally names, with *count* in the count slot.
@@ -307,7 +329,10 @@ class _GateTally:
         tell which rule fired or whether it was the right one. A run in which
         no call was approved (``none_approved``) names its unresolved calls
         the same way, with "not approved" for a rejected or timed-out approval,
-        which records no reason. A run that lost calls to a hook a policy
+        which records no reason. A ``clean`` run names its unresolved calls
+        other than batch-guard deferrals (``lost_calls``) the same way, under
+        ``N of M tool call(s) did not run``; only the delivered result reads
+        that line, never ``last_error``. A run that lost calls to a hook a policy
         refused to run while another call ran (``hook_refused_some``) names
         those calls alone, each with the hook and the refusal. A partially
         blocked run that also lost such calls names them after its
@@ -343,6 +368,11 @@ class _GateTally:
             head = f"none of {self.unresolved} tool call(s) ran, all refused or not approved: "
             calls = [(t, r or "not approved") for t, r in self.unresolved_calls]
             return _summary(head, calls, self.unresolved)
+        if self.clean:
+            n, total = self.lost, self.approved + self.lost
+            head = f"{n} of {total} tool call(s) did not run, refused or not approved: "
+            calls = [(t, r or "not approved") for t, r in self.lost_calls]
+            return _summary(head, calls, n)
         if self.hook_refused_some:
             head = f"{self.hook_refused} of {self.approved + self.unresolved} {hook_head}"
             return _summary(head, self.hook_refused_calls, self.hook_refused)
@@ -380,16 +410,31 @@ def _annotate_partial_block(result_text: str, tally: _GateTally) -> str:
     security-blocked (``none_approved``) is prefixed the same way, naming its
     unresolved calls, and so is a run that lost calls to a hook a policy refused
     to run while another call ran (``hook_refused_some``), naming those calls.
-    A fully blocked run is not annotated: its verdict is a
-    failure alert in its own right, and a tool-free or clean run has nothing
-    to name.
+    The first also names the job's Approval field when one of its calls asked
+    and nobody approved it (``asked_in_vain``).
+    A clean run that lost a call to a rejected or unanswered approval or a
+    governance denial, beside a call that ran, is prefixed too, without the
+    ``Blocked:`` head and without naming a batch-guard deferral: it stays
+    ``ok``, but its prose may still report the lost step as done. A fully
+    blocked run is not annotated: its verdict is a failure alert in its own
+    right, and a tool-free or fully approved run has nothing to name.
     """
-    if not (tally.partially_blocked or tally.none_approved or tally.hook_refused_some):
-        return result_text
-    return f"Blocked: {tally.refusal_summary()} — that work did not happen.\n\n{result_text}"
+    if tally.partially_blocked or tally.none_approved or tally.hook_refused_some:
+        line = f"Blocked: {tally.refusal_summary()} — that work did not happen."
+        if tally.none_approved and tally.asked_in_vain:
+            # Says where the setting is, not that a change there lets this call run.
+            # So it stands too while Trust is off (Reads may still help) and over a
+            # call that a policy or a Bot's limit holds for a person in every mode.
+            line += " This job's Approval field on the Schedule page sets which calls ask."
+        return f"{line}\n\n{result_text}"
+    if tally.clean and tally.lost:
+        # Only the named calls are known not to have run: a later approved retry
+        # may have done the same work, so this line claims nothing about it.
+        return f"{tally.refusal_summary()}.\n\n{result_text}"
+    return result_text
 
 
-def _cron_stopped_early(stop_reason: str | None, *, teardown: str = "") -> str:
+def _cron_stopped_early(stop_reason: str | None, *, teardown: str = "", jobs_note: str = "") -> str:
     """Why a cron agent turn did not finish, or ``""`` when it did.
 
     ``stream_and_collect`` returns the text of a turn the engine ended at its
@@ -406,10 +451,19 @@ def _cron_stopped_early(stop_reason: str | None, *, teardown: str = "") -> str:
     the reaper already took is theirs to record: its completion (an
     ``error: cancel unacked`` answering the teardown's own cancel) is not read
     as a failure, and the run ends as it does today.
+
+    *jobs_note* is what the run's wait for its background jobs ended with
+    (``background_settle.read_wakes``). A run that ended before its jobs did carries
+    ``WAKE_UNFINISHED``, which is Kiro Crew's own mark and not the engine's, so its
+    reason is that note.
     """
     stop = classify_stop_reason(stop_reason)
     if teardown in ("cancelled", "reaped") or stop.is_success or stop.name == STOP_CLASS_CANCELLED:
         return ""
+    from kiro_crew.agent_sdk.background_settle import WAKE_UNFINISHED
+
+    if stop.stop_reason == WAKE_UNFINISHED:
+        return f"Stopped early: {jobs_note or 'a turn of its background jobs was not read.'}"
     if stop.stop_reason == STOP_REASON_MAX_TURN_REQUESTS:
         why = f"it hit {STEP_LIMIT_WHAT}"
     elif stop.stop_reason == STOP_REASON_MAX_TOKENS:

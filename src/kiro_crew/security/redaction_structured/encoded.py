@@ -136,12 +136,14 @@ def _percent_decoded(run: str) -> str | None:
     parts = run.split("%")
     if len(parts) - 1 < _PERCENT_MIN_ESCAPES:
         return None
-    raw = bytearray(parts[0].encode())
+    # ``surrogatepass``: a run may hold a lone surrogate (text decoded from bytes
+    # that are not UTF-8); the decoded text is only scanned.
+    raw = bytearray(parts[0].encode("utf-8", "surrogatepass"))
     for part in parts[1:]:
         if len(part) < 2 or part[0] not in _HEX or part[1] not in _HEX:
             return None
         raw.append(int(part[:2], 16))
-        raw += part[2:].encode()
+        raw += part[2:].encode("utf-8", "surrogatepass")
     return _text(raw)
 
 

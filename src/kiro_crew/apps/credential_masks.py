@@ -20,8 +20,8 @@ temp file a write stages beside its target and renames over it. A file mask cann
 that temp, and a rename over a masked file detaches the mask from every running session,
 so an app that rewrites its credential by rename keeps it in a declared directory. Before
 each Linux spawn the sandbox creates the directory when absent inside the app's existing
-``data/``, or its moved-aside ``apps/.<name>-data-tmp/`` while the lifecycle holds the tree
-there (``sandbox_staging._materialize_declared_mask_dirs``), so the mask is in place
+``data/``, or the ``apps/.<name>-data-tmp/`` a killed older version left its data
+in (``sandbox_staging._materialize_declared_mask_dirs``), so the mask is in place
 before the backend first writes into it; a file or a link at the name refuses the spawn. Its backend gets the directory back only
 while it is absent or a real directory. A declared directory gets the protection a core
 ``HIDDEN`` directory has: its files are not judged one by one for a second hard link,
@@ -29,14 +29,14 @@ because nothing outside the app's backend can name them. A directory entry needs
 level 8, and an older host refuses a manifest carrying one (its grammar has no ``/``
 ending), so it never runs the app with the directory unmasked.
 
-**Wherever the data is.** The app lifecycle moves ``data/`` aside to
-``apps/.<name>-data-tmp/`` while an install over kept data or a keep-data uninstall
-replaces the app's files (an update leaves it in place), and a default uninstall removes
+**Wherever the data is.** The app lifecycle never moves ``data/``, so a running
+sandbox's masks stay on it. An older version set it aside at ``apps/.<name>-data-tmp/``,
+where a killed step can have left it, and a default uninstall removes
 the manifest and keeps the data. So each entry is masked at both locations, and the
 declaration is also kept in a record beside the app directory,
 ``apps/.<name>-credential-masks.json``, which :func:`remember_declaration` refreshes
 whenever the gateway records the installed app and before an update removes the manifest
-or an uninstall moves the data. The record is read with the manifests and only ever adds
+or an uninstall does. The record is read with the manifests and only ever adds
 masks, so a data
 directory with no manifest beside it stays masked, and only a manifest that reads
 cleanly rewrites or removes it.

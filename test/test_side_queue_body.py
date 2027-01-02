@@ -45,8 +45,18 @@ def _code(response: object) -> str:
         (_StubRequest({}), "invalid_content"),
         (_StubRequest({"content": "   \n"}), "empty_content"),
         (_StubRequest({"content": "é" * 6}), "content_too_long"),
+        (_StubRequest({"content": "hi \ud83d"}), "content_not_encodable"),
     ),
-    ids=("no-body", "bad-json", "not-object", "not-string", "absent", "blank", "too-long"),
+    ids=(
+        "no-body",
+        "bad-json",
+        "not-object",
+        "not-string",
+        "absent",
+        "blank",
+        "too-long",
+        "lone-surrogate",
+    ),
 )
 async def test_a_refused_edit_names_its_reason(request_: _StubRequest, code: str) -> None:
     response = await read_side_queue_body(request_, max_bytes=10)  # type: ignore[arg-type]

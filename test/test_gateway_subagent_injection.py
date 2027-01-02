@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Iterator
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, call
 
@@ -577,6 +578,8 @@ async def test_each_channel_attempt_builds_the_parent_turn_from_its_session(
         "context_provider": done.client,
         "resumed": False,
         "skill_trigger_text": "",
+        # An ordinary thread: the builder's own default, so reads stay on.
+        "blocks_reads": False,
     }
     assert ("stream", f"built:{args[0]}") in done.calls
     assert info._report_delivered is True
@@ -860,6 +863,22 @@ async def test_an_open_cron_tab_takes_the_turn_and_the_cron_session_still_resets
     )
     done.orch.cron_svc.retire_finished_session_key.assert_called_once_with("j1", "cron:j1:r1")
     assert done.orch._cron_injecting == {}
+
+
+@pytest.mark.asyncio
+async def test_a_run_beside_its_job_s_open_tab_gets_the_result_itself(done: _Done) -> None:
+    """The tab has another agent picked, so it takes no turn for the run's sub-agent."""
+    key = "cron:j1:alpha"
+    _cron_tab(done, key)
+    job = SimpleNamespace(persistent_session=True, agent_sequence=[])
+    done.orch.cron_svc.get_job.return_value = job
+
+    await done.done(make_info(parent=key))
+    await done.drain()
+
+    assert done.chats == []
+    assert ("acquire", key) in done.calls
+    done.orch._deliver_cron_response.assert_awaited_once_with(key, "parent reply", silent=False)
 
 
 @pytest.mark.asyncio

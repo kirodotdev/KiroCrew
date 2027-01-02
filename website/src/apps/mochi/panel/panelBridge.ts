@@ -417,6 +417,7 @@ export function permissionApprovalFromFrame(
   fullCommand?: string
   baseCommand?: string
   trustGrantable?: boolean
+  safetyFlagged?: boolean
   purpose?: string
   target?: ApprovalTarget
 } | null {
@@ -440,6 +441,7 @@ export function permissionApprovalFromFrame(
     fullCommand?: string
     baseCommand?: string
     trustGrantable?: boolean
+    safetyFlagged?: boolean
     purpose?: string
     target?: ApprovalTarget
   } = { id, tool }
@@ -455,6 +457,7 @@ export function permissionApprovalFromFrame(
   // Proof is server-authored on the pending card. Scope strings are display
   // values and their absence must never make the pet fall back to broad Trust.
   if (m.trust_grantable === '1') req.trustGrantable = true
+  if (m.safety_flagged === '1') req.safetyFlagged = true
   // The row's delivery identity binds a decide to this exact request.
   const rowMeta = data.meta
   const mid =
@@ -1743,21 +1746,41 @@ export async function setModel(model: string): Promise<SetModelResult> {
  * Edit a previous user message and re-run from it.
  *
  * Core's contract is {ts, content} — the message is addressed by its TIMESTAMP,
- * not an index, which is what the ported call site already passes. Returns the
+ * not an index, which is what the ported call site already passes — plus the
+ * row's server id (`meta.mid`) when it has one. Returns the
  * `{ok}` shape that call site checks so a failure falls back to a plain send
- * instead of silently dropping the edit.
+ * instead of silently dropping the edit. A refusal that ran nothing comes back
+ * as `refused` with its code and the gateway's text, so the caller shows it
+ * instead of sending: a chat whose history was rotated refuses an edit it cannot
+ * place by that id (`rewind_rotated_chat`), and a busy, closing or paused chat
+ * refuses this one.
+ * Any failed answer that names a code is such a refusal (a 409, a save that
+ * failed with 503); only a failure without one falls back.
  */
+
 export async function editResend(
   text: string,
   ts: string,
-): Promise<{ ok: boolean; message?: string }> {
+  mid?: string,
+): Promise<{ ok: boolean; refused?: boolean; code?: string; message?: string }> {
   try {
     const res = await fetch(`/api/chat/slots/${MOCHI_SLOT}/edit-resend`, {
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ts, content: text }),
+      body: JSON.stringify({ ts, content: text, ...(mid ? { at_message_id: mid } : {}) }),
     })
+    if (!res.ok) {
+      const body = await res.json().catch(() => null)
+      if (typeof body?.code === 'string' && body.code !== '') {
+        return {
+          ok: false,
+          refused: true,
+          code: body.code,
+          message: typeof body.error === 'string' ? body.error : '',
+        }
+      }
+    }
     return { ok: res.ok }
   } catch {
     return { ok: false }

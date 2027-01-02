@@ -138,4 +138,4 @@ def test_the_chat_says_once_why_auto_runs_as_default(
     text = rows[0][3]
     assert "Default mode" in text and "auto" in text
     assert ".claude/settings.local.json" in text
-    assert "remove that file" in text and "Kiro CLI harness" in text
+    assert "remove that file" in text and "Kiro Agent harness" in text

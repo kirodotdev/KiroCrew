@@ -38,7 +38,6 @@ from kiro_crew.computer_use import (
 )
 from kiro_crew.computer_use import service as cu_service
 from kiro_crew.computer_use.backend import UnsupportedBackend
-from kiro_crew.computer_use.driver_runtime.backend import CuaBackend
 from kiro_crew.computer_use.index import SnapshotIndex
 from kiro_crew.computer_use.linux_driver import LinuxBackend
 from kiro_crew.computer_use.macos_driver import MacOSBackend
@@ -140,7 +139,7 @@ class TestWhichDriversSerialize:
 
     @pytest.mark.parametrize(
         "cls",
-        [LinuxBackend, CuaBackend, FakeComputerUseBackend, UnsupportedBackend],
+        [LinuxBackend, FakeComputerUseBackend, UnsupportedBackend],
         ids=lambda cls: cls.__name__,
     )
     def test_every_other_backend_leaves_it_off(self, cls: type) -> None:
@@ -380,6 +379,8 @@ class TestMacOSGlobalGestures:
         monkeypatch.setattr(macos_ffi, "post_mouse_click", poster("post app click"))
         monkeypatch.setattr(macos_skylight, "sky_click", poster("sky click"))
         monkeypatch.setattr(apps_macos, "window_bounds", bounds)
+        elsewhere = apps_macos.other_space_macos
+        monkeypatch.setattr(elsewhere, "target_may_be_driven", lambda *_: True)
         monkeypatch.setattr(
             apps_macos, "window_above_target", lambda *_: apps_macos.PointVerdict(True)
         )

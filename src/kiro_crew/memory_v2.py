@@ -16,7 +16,7 @@ import re
 import threading
 import unicodedata
 from collections import OrderedDict
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from typing import Final
 
 from kiro_crew.sentence_marks import (
@@ -47,6 +47,41 @@ _STOP_WORDS = frozenset(
 )
 _CJK = re.compile(r"[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]+")
 _WORD = re.compile(r"[^\W_]+", re.UNICODE)
+
+
+class _IndicWordTable(dict[int, int]):
+    """``str.translate`` table keeping letters, digits and the combining marks of the Indic
+    scripts (Devanagari to Sinhala, which space their words); any other character splits.
+    ``lesson_validation``'s table keeps every mark: here a Thai run would be one sentence."""
+
+    def __missing__(self, cp: int) -> int:
+        char = chr(cp)
+        self[cp] = mapped = cp if char.isalnum() or _is_indic_mark(char) else 0x20
+        return mapped
+
+
+def _is_indic_mark(char: str) -> bool:
+    """A mark of the Indic scripts: a vowel sign, a virama or a nukta. Most vowel signs
+    have combining class 0, so ``unicodedata.combining`` does not count them."""
+    return "\u0900" <= char <= "\u0dff" and unicodedata.category(char)[0] == "M"
+
+
+_INDIC_WORD = _IndicWordTable()
+_INDIC = re.compile(r"[\u0900-\u0dff]")
+#: A zero-width joiner or non-joiner after an Indic letter shapes it (a Sinhala conjunct), unless
+#: a letter of another script follows.
+_INDIC_JOINER = re.compile(r"(?<=[\u0900-\u0dff])[\u200c\u200d](?![^\W\u0900-\u0dff])")
+#: An Indic word of one or two code points, digits aside: mostly a postposition, an
+#: auxiliary or a question word ("है", "की", "कब"), which most sentences share.
+_SHORT_INDIC = re.compile(r"(?!\d+$)[\u0900-\u0dff]{1,2}")
+_SPACED_WORD = re.compile(r"\S+")
+
+
+def is_indic_term(term: str) -> bool:
+    """Whether *term* holds an Indic character: FTS5's unicode61 cuts such a word at each
+    vowel sign, so a reader matches it as a whole word of a text's own :func:`terms`
+    (:func:`holds_term`) rather than as a phrase of its letters."""
+    return bool(_INDIC.search(term))
 
 
 def _cjk_pairs(run: str) -> list[str]:
@@ -82,7 +117,7 @@ def _rest(piece: str) -> list[str]:
     return [piece] if any(char.isalnum() for char in piece) else []
 
 
-def spellings(text: str) -> dict[str, set[str]]:
+def spellings(text: str, *, marked_words: bool = True) -> dict[str, set[str]]:
     """Each term of *text* that ``str.lower()`` spells apart from a piece of *text* as
     typed, with the pieces that spell it: "Straße" for ``strasse``, "ＡＰＩ" for ``api``,
     "ｶﾀ" for ``カタ``, and "Μαΐου" for both ``μαι`` and ``ου``.
@@ -92,11 +127,12 @@ def spellings(text: str) -> dict[str, set[str]]:
     with the marks it carries ("ｶ" with "ﾞ" reads as "ガ"). :func:`terms` folds each
     piece on its own, so a piece spells exactly the terms of its own fold: both of
     "Μαΐου", whose casefold cuts it in two ("ΐ" is "ι" and two marks), and all four of
-    "㍿の" ("株式会社の"). A CJK pair spells only CJK terms, a word only the others."""
-    wanted = terms(text)
+    "㍿の" ("株式会社の"). A CJK pair spells only CJK terms, a word only the others.
+    *marked_words* is :func:`terms`'s."""
+    wanted = terms(text, marked_words=marked_words)
     result: dict[str, set[str]] = {}
     for cjk, piece in _typed_pieces(text):
-        for term in terms(piece) & wanted:
+        for term in terms(piece, marked_words=marked_words) & wanted:
             if piece.lower() != term and bool(_CJK.search(term)) == cjk:
                 result.setdefault(term, set()).add(piece)
     return result
@@ -135,17 +171,24 @@ def _unit_kind(unit: str) -> str | None:
     return "word" if _WORD.search(form) else None
 
 
-def terms(text: str) -> frozenset[str]:
-    """Return normalized task terms, including CJK pairs and identifier parts."""
+def terms(text: str, *, marked_words: bool = True) -> frozenset[str]:
+    """Return normalized task terms, including CJK pairs, identifier parts and each Indic
+    word whole (a Latin letter or digit glued to one stays in it); with *marked_words*
+    false, the alphanumeric split (and no Indic floor)."""
     normalized = unicodedata.normalize("NFKC", text).casefold()
     result: set[str] = set()
     for run in _CJK.findall(normalized):
         result.update(_cjk_pairs(run))
     without_cjk = _CJK.sub(" ", normalized)
+    if marked_words and _INDIC.search(without_cjk):
+        # An Indic word with a vowel sign or virama counts whole, not as the letters
+        # ``\w`` cuts it into, and any Indic word from three code points on.
+        tokens = _INDIC_JOINER.sub("", without_cjk).translate(_INDIC_WORD).split()
+        words = [w for w in tokens if not _SHORT_INDIC.fullmatch(w)]
+    else:
+        words = _WORD.findall(without_cjk)
     result.update(
-        token
-        for token in _WORD.findall(without_cjk)
-        if token not in _STOP_WORDS and (len(token) > 1 or token.isdigit())
+        token for token in words if token not in _STOP_WORDS and (len(token) > 1 or token.isdigit())
     )
     return frozenset(result)
 
@@ -202,6 +245,34 @@ def _row_terms(text: str) -> tuple[str, ...]:
         while _row_terms_size > ROW_TERMS_BUDGET and _row_terms_cache:
             _row_terms_size -= len(_row_terms_cache.popitem(last=False)[1]) + ROW_TERMS_ENTRY_COST
     return found
+
+
+def holds_term(text: str, term: str) -> bool:
+    """Whether *term* is one of :func:`terms` of *text*, so a whole word of it however
+    *text* writes that word: NFKC writes a nukta letter or a vowel sign whole or in parts
+    one way, a joiner inside an Indic word is dropped, and casefold folds case. Read
+    through the row-terms cache, keyed by *text*. No other character folds into an Indic
+    one, so a *text* without one holds no Indic *term* and is not cut for it."""
+    if _INDIC.search(term) and not _INDIC.search(text):
+        return False
+    return term in _row_terms(text)
+
+
+def indic_word_at(text: str, wanted: Collection[str]) -> int:
+    """Where the first space-delimited word of *text* whose :func:`terms` hold one of the
+    Indic terms *wanted* starts, or -1. Each distinct word is read once, and only one
+    holding an Indic character (no other character folds into one)."""
+    held = {term for term in wanted if holds_term(text, term)}
+    read: dict[str, bool] = {}
+    for word in _SPACED_WORD.finditer(text) if held else ():
+        found = read.get(word[0])
+        if found is None:
+            found = read[word[0]] = bool(_INDIC.search(word[0])) and not held.isdisjoint(
+                terms(word[0])
+            )
+        if found:
+            return word.start()
+    return -1
 
 
 def visible_json(value_json: str) -> str:

@@ -51,10 +51,7 @@ def test_scan_covers_the_surfaces_it_claims_to() -> None:
     assert len(files) > 20, f"expected the full skill/agent corpus, got {len(files)}"
     names = {p.name for p in files}
     assert "prompt.md" in names
-    apps = SRC / "apps" / "builtins"
-    app_files = [p.relative_to(apps).parts for p in files if apps in p.parents]
-    assert any(parts[1] == "agents" for parts in app_files), "app agent specs must be in scope"
-    assert any(parts[1] == "skills" for parts in app_files), "app skill trees must be in scope"
+    # No built-in app ships an agent or a skill; the two globs above pick one up if it does.
 
 
 def test_no_agent_facing_file_names_a_removed_browser_tool() -> None:
@@ -89,7 +86,9 @@ def test_every_spelled_out_op_list_is_the_tools_own() -> None:
     """A list that lags the tool's enum tells the agent an op does not exist.
 
     The prompt's list once stopped at ``tabs``, and an agent refused to call
-    ``ask`` because of it, while the tool's own schema offered it.
+    ``ask`` because of it, while the tool's own schema offered it. The prompt now
+    carries an op index with arguments instead, held to the same enum by
+    ``test_prompt_compact_contract.py``.
     """
     from kiro_crew.browser_harness.ops import OPS
 
@@ -98,4 +97,4 @@ def test_every_spelled_out_op_list_is_the_tools_own() -> None:
         for match in _OP_LIST.finditer(path.read_text(encoding="utf-8")):
             seen += 1
             assert tuple(match.group(1).split("|")) == OPS, path.relative_to(ROOT)
-    assert seen >= 2, "the prompt and the kirocrew-commands skill both spell the list"
+    assert seen >= 1, "the kirocrew-commands skill spells the list"

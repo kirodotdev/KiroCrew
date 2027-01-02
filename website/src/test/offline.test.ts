@@ -10,6 +10,7 @@ describe('offlineProps', () => {
   it('returns the offline tooltip + aria-disabled when offline (no label)', () => {
     expect(offlineProps(false, 'switch sessions')).toEqual({
       'aria-disabled': true,
+      'data-offline': '',
       title: 'Gateway offline — reconnect to switch sessions',
     })
   })
@@ -17,6 +18,7 @@ describe('offlineProps', () => {
   it('adds a disabled aria-label when a label is supplied and offline', () => {
     expect(offlineProps(false, 'send', 'Send')).toEqual({
       'aria-disabled': true,
+      'data-offline': '',
       title: 'Gateway offline — reconnect to send',
       'aria-label': 'Send disabled — gateway offline',
     })

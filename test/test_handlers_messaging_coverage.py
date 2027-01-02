@@ -407,12 +407,13 @@ class TestApiSpawnContinue:
         assert resp.status == 409
         assert _payload(resp)["code"] == "stopped_before_start"
 
-    def test_success_clamps_max_turns_and_echoes_conversation(self) -> None:
+    def test_success_passes_max_turns_through_and_echoes_conversation(self) -> None:
         mgr = _mgr()
         mgr.continue_conversation.return_value = _info(id="run2")
         resp = _run(mod.api_spawn_continue, self._req(mgr, {"task": "x", "max_turns": 5000}))
         assert _payload(resp) == {"id": "run2", "conversation": "conv1", "status": "spawned"}
-        assert mgr.continue_conversation.call_args.kwargs["max_turns"] == 1000
+        # A turn limit is the caller's own choice: it has no upper bound.
+        assert mgr.continue_conversation.call_args.kwargs["max_turns"] == 5000
 
     def test_unparsable_max_turns_falls_back_to_zero(self) -> None:
         mgr = _mgr()
@@ -544,7 +545,7 @@ class TestApiSpawnLost:
             {
                 "batch_id": "w1",
                 "batch_total": "abc",
-                "reason": "r" * 400,
+                "reason": "word " * 80,
                 "parent_session": "dashboard:chat-1",
             },
         )
@@ -553,6 +554,12 @@ class TestApiSpawnLost:
         args = mgr.record_lost_submission.call_args.args
         assert args[0] == "w1" and args[1] == 0
         assert len(args[2]) == 300
+
+    def test_a_reason_that_is_one_run_with_no_space_keeps_only_the_mark(self) -> None:
+        mgr = _mgr()
+        req = _Req(_state(subagents=mgr), {"batch_id": "w1", "reason": "r" * 400})
+        _run(mod.api_spawn_lost, req)
+        assert mgr.record_lost_submission.call_args.args[2] == "\u2026"
 
     @pytest.mark.parametrize("raw", ["1e999", "-1e999"])
     def test_infinite_batch_total_reconciles_as_zero(self, raw: str) -> None:
@@ -1191,7 +1198,9 @@ class TestApiSpawnDelete:
 
     def test_native_cancel_marks_tracker_and_broadcasts(self) -> None:
         record: dict[str, Any] = {"done": False}
-        slot = SimpleNamespace(_native_subagent_tracker={"sess1": record})
+        slot = SimpleNamespace(
+            _native_subagent_tracker={"sess1": record}, _native_subagent_output={}
+        )
         state = _state()
         state._native_cards = {
             "native:c1": {"slot": "chat-1", "session_id": "sess1", "started": 1.0}
@@ -1201,6 +1210,7 @@ class TestApiSpawnDelete:
         resp = _run(mod.api_spawn_delete, req)
         assert _payload(resp) == {"ok": True, "cancelled": True}
         assert record["stopped"] is True and record["outcome"] == "stopped"
+        assert record["result"] == "(cancelled)"
         assert "native:c1" not in state._native_cards
         assert state.broadcast_ws.call_args.args[0] == "subagent_done"
 

@@ -16,9 +16,12 @@ import asyncio
 import logging
 import time
 import uuid
+from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
+
+from kiro_crew import platform_compat
 
 if TYPE_CHECKING:
     from kiro_crew.cron_service.model import CronJob
@@ -36,6 +39,10 @@ async def _manual_run_refused() -> bool:
     return False
 
 
+async def _begun() -> None:
+    """``_RunClaim.begins`` of a run that has begun."""
+
+
 @dataclass(eq=False)
 class _RunClaim:
     """One run's claim on its job: every piece of per-run state, in one object.
@@ -45,8 +52,8 @@ class _RunClaim:
     identity. ``eq=False`` keeps identity semantics, so a copied or reconstructed
     claim can never pass a fence (:meth:`RunClaims.holds`).
 
-    ``trigger``, ``claimed_at`` and ``marker_run`` are fixed at claim time; the
-    other stamps are set by ``_run_job_isolated`` as the run body reaches them.
+    ``trigger``, ``claimed_at``, ``marker_run`` and ``initiator`` are fixed at claim
+    time; the other stamps are set by ``_run_job_isolated`` as the run body reaches them.
     Releasing a claim is popping it, so a field added here inherits every fence
     instead of needing its own pop at every release site.
     """
@@ -59,6 +66,10 @@ class _RunClaim:
     #: Per-run token in the on-disk in-flight marker's file name, so the
     #: finalizer clears only its own run's marker (see ``cron_inflight``).
     marker_run: str = field(default_factory=lambda: uuid.uuid4().hex)
+    #: The fair-admission budget key the manual run's request is charged to
+    #: (``admission_entry.run_initiator``); empty for the due-scan, an app's SDK run
+    #: and a run started with an app's own credential.
+    initiator: str = ""
     #: The run generation drawn at the run's first step (:meth:`RunClaims.next_generation`),
     #: stamped on the record the finalizer merges. None until drawn.
     generation: int | None = None
@@ -67,9 +78,44 @@ class _RunClaim:
     #: None while a manual claim is still parked in its store refresh (the
     #: reaper then measures on the wall clock from ``claimed_at``).
     started_monotonic: float | None = None
-    #: Jitter seconds the run slept before executing; the reaper's allowance.
+    #: The write of the run's in-flight marker that began last.
+    marker_write: "asyncio.Future[None] | None" = field(default=None, repr=False)
+    #: Seconds the run waited before executing, its jitter and a routine's wait for the
+    #: person's screen; the reaper's allowance.
     jitter: float | None = None
-    #: Epoch time the run's jitter wait ends, while it is in that wait; None before
+    #: When the time of a routine's scheduled run came (``schedule.routine_time``), which the
+    #: scheduler can have found late. None: as it was claimed.
+    due_at: float | None = None
+    #: How the wait of a routine's run for the person's screen ended (``set_routine_gate``).
+    gate_said: tuple[str, str] = ("", "")
+    #: Whether the job was on when it was claimed. One by hand works on a paused job too, and a
+    #: pause that comes after it ends its wait.
+    #: None: the job was not listed.
+    was_on: bool | None = None
+    #: The job's ``user_pause_generation`` then.
+    pauses: int = 0
+    #: The job was changed while a routine's run waited, so that this is no run of it any more: the
+    #: run ends and leaves the job's last run as it was.
+    superseded: bool = False
+    #: Awaited by a routine's run right before its work begins, which it does not at its first
+    #: step: until then a gateway that ends leaves a run that has done nothing.
+    begins: "Callable[[], Awaitable[None]]" = field(default=_begun, repr=False)
+    #: ``platform_compat.awake_now()`` as the claim was taken: a Stop from before it is not its.
+    claimed_awake: float = field(default_factory=platform_compat.awake_now)
+    #: The same clock when a routine's run first found the panel's page not loaded. None: it
+    #: did not, or something else kept the run since.
+    no_panel_since: float | None = None
+    #: The run found the screen taken after all, did nothing and waits for it again.
+    waits_again: bool = False
+    #: ``platform_compat.awake_now()`` at which the execution deadline ends the run, set
+    #: when ``_execute_with_timeout`` arms it; a run waiting for its background jobs
+    #: stops them before it (``held_fires.background_jobs_until``). None until armed.
+    deadline_awake: float | None = None
+    #: The run waits for the app that owns the job to start, which has no bound: the
+    #: reaper leaves it alone. Nothing of the run is on record yet.
+    waits_for_app: bool = False
+    #: Epoch time the run's jitter wait (or a routine's wait for the person's screen) ends at
+    #: the latest, while it is in that wait; None before
     #: the wait and from the moment it ends. A run that holds this has executed
     #: nothing yet, so a reader shows it as waiting, not running.
     waiting_until: float | None = None
@@ -99,6 +145,9 @@ class _RunClaim:
     #: the reaper killed this run and writes its terminal row, so the run's
     #: finalizer writes none. Same lifetime as ``cancelled``.
     reaped: bool = False
+    #: Set by ``stop()`` before it cancels the run's task: the service is going away, so
+    #: a script or command run still being prepared in the cron pool starts no child.
+    stopped: bool = False
     #: Set as the run's ``finally`` begins. ``stop()`` cancels a run, and cancels
     #: it again when a bound cuts the stop, only while this is unset: a cancel
     #: landing in the finally would end its settle before its row and its merge.
@@ -107,6 +156,17 @@ class _RunClaim:
     #: the job still holds the previous run's ``last_status`` / ``last_error``,
     #: so a run stopped before this point has no outcome of its own.
     outcome_reset: bool = False
+    #: Set by ``_run_job_isolated`` once this run's history row is written. A Crew API
+    #: one-shot's repeated refusal stays quiet only behind a run whose row was. It is
+    #: set after the claim is released, so a run that reads it before the write ends
+    #: writes a row of its own.
+    history_written: bool = False
+    #: The check made when this run's wait for a cron worker ends, whether it got one or not:
+    #: why the run is withdrawn, or "" (``run_execution._withdraw_at_worker``). None until the
+    #: run executes.
+    withdraw: Callable[[], str] | None = field(default=None, repr=False)
+    #: That check's answer, set by the hand-off that asked, and only when it came in time.
+    withdrawn: str = ""
 
 
 #: The job id and claim of the run whose callback this task is in (``_execute``): a
@@ -133,7 +193,7 @@ class RunClaims:
         self.claims: dict[str, _RunClaim] = {}
         self.generations: dict[str, int] = {}
 
-    def claim(self, job_id: str, trigger: str) -> _RunClaim:
+    def claim(self, job_id: str, trigger: str, initiator: str = "") -> _RunClaim:
         """Claim ``job_id`` for a new run and return the claim. Loop-side, await-free.
 
         The caller has just established that the job is idle in this same loop
@@ -141,7 +201,7 @@ class RunClaims:
         so the claim is stored unconditionally and becomes the job's occupancy at
         once. The claim is handed to the run task rather than read back by it.
         """
-        claim = _RunClaim(trigger=trigger, claimed_at=time.time())
+        claim = _RunClaim(trigger=trigger, claimed_at=time.time(), initiator=initiator)
         self.claims[job_id] = claim
         return claim
 
@@ -251,8 +311,7 @@ class RunClaims:
         """Return the epoch start time of a running job, or None.
 
         Silent for a run ``cancel()`` or the reaper has taken: its terminal row
-        is being written and the badge clears, as it did when they popped the
-        run's start stamp ahead of their kill awaits.
+        is being written and the badge clears.
         """
         claim = self.claims.get(job_id)
         if claim is None or claim.taken:

@@ -243,7 +243,7 @@ class TestTheExpiryCallbackFiresExactlyOnce:
         anchor = override._activated_at
 
         with _quiet_sel(), patch(
-            "kiro_crew.safety_override.time.monotonic", return_value=anchor + 700
+            "kiro_crew.platform_compat.deadline_now", return_value=anchor + 700
         ):
             for _ in range(5):
                 assert override.is_active() is False
@@ -261,7 +261,7 @@ class TestTheExpiryCallbackFiresExactlyOnce:
         with _quiet_sel():
             override.activate_declared()
         with _quiet_sel(), patch(
-            "kiro_crew.safety_override.time.monotonic",
+            "kiro_crew.platform_compat.deadline_now",
             return_value=override._activated_at + 30 * 24 * 3600,
         ):
             assert override.is_active() is True

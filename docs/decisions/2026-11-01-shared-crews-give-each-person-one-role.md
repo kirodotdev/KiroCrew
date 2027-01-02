@@ -1,5 +1,6 @@
 # A shared Crew gives each admitted person one role, once the operator turns roles on
 
+Summary: Once the operator creates `people_policy.json`, each admitted person resolves to one role that sets their dashboard rights, narrows their agent and names the account their turns run as; with no file, everyone keeps the equal rights Shared Crew gives today.
 Decided by: Bolin Chen (@bolichen97), maintainer
 Date: 2026-11-01
 

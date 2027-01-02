@@ -21,7 +21,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from kiro_crew import mediated_request_capability
+from kiro_crew import mediated_request_capability, platform_compat
 from kiro_crew.dashboard.handlers import mediated_secrets as sessions_mod
 from kiro_crew.secrets_mediation import dispatch as dispatch_mod
 from kiro_crew.secrets_mediation.dispatch import SanitizedResponse
@@ -794,7 +794,7 @@ def test_pending_grant_outlives_a_full_queue_of_slow_calls(monkeypatch):
     )
 
     clock = ManualClock()
-    clock.install(monkeypatch, cap)
+    monkeypatch.setattr(platform_compat, "deadline_now", clock.monotonic)
     _reset_capability_registries()
     try:
         token = _mint(SESSION, "tc-queued")
@@ -810,7 +810,7 @@ def test_pending_grant_outlives_a_full_queue_of_slow_calls(monkeypatch):
 def test_claimed_grant_gets_the_short_lifetime_and_expiry_is_logged(monkeypatch, caplog):
     cap = mediated_request_capability
     clock = ManualClock()
-    clock.install(monkeypatch, cap)
+    monkeypatch.setattr(platform_compat, "deadline_now", clock.monotonic)
 
     _reset_capability_registries()
     try:
@@ -828,3 +828,18 @@ def test_claimed_grant_gets_the_short_lifetime_and_expiry_is_logged(monkeypatch,
         assert "expired before the call ran" in caplog.text
     finally:
         _reset_capability_registries()
+
+
+@pytest.mark.parametrize(("use_id", "found"), [("toolu_claim_own", True), ("toolu_other", False)])
+def test_a_claude_claim_finds_its_grant_only_under_its_tool_use_id(use_id, found) -> None:
+    """The approval mints under the ACP call id, which Claude Code's request names as
+    ``claudecode/toolUseId``; its ``progressToken`` is a counter."""
+    from kiro_crew.mcp_caller import harness_call_id
+
+    intent = {"secret_name": "K", "method": "POST", "url": "https://api.example.com"}
+    assert _mint(SESSION, "toolu_claim_own")
+    call_id = harness_call_id({"claudecode/toolUseId": use_id, "progressToken": 2})
+    try:
+        assert bool(mediated_request_capability.claim(SESSION, call_id, intent)) is found
+    finally:
+        mediated_request_capability.invalidate_call(SESSION, "toolu_claim_own")

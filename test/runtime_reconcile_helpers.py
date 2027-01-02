@@ -263,6 +263,7 @@ def _cleanup(
         provider_has_active_turn=lambda provider: False,
         emit_counter=lambda event, dims: None,
         get_persistent_keys=frozenset,
+        idle_kept_keys=frozenset,
         get_channel_prefix=lambda: "channel:",
         get_stuck_turn_report_secs=lambda: 1e9,
         get_pycache_gc_interval_secs=lambda: 1e9,

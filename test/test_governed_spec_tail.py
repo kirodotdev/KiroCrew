@@ -484,11 +484,11 @@ def test_inherit_narrowing_audits_nothing_when_it_drops_nothing(
     assert not [r for r in recorder.records if "inherited `permissions`" in r["resources"]]
 
 
-def test_inherit_narrowing_withholds_the_block_from_a_refusing_kiro_cli(
+def test_inherit_narrowing_withholds_the_block_from_a_refusing_engine(
     _floor_monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A release that refuses the field refuses the whole spec, ``deny`` or not."""
-    _floor_monkeypatch.setattr("kiro_crew.kiro_cli.installed_kiro_cli_version", lambda: None)
+    """An engine that refuses the field refuses the whole spec, ``deny`` or not."""
+    _floor_monkeypatch.setattr(auto_approve, "_bundled_engine_accepts_permissions", lambda: False)
     config = {
         "tools": ["fs_read"],
         "allowedTools": ["fs_read"],

@@ -11,7 +11,7 @@ import { screen, fireEvent, waitFor, cleanup } from '@testing-library/react'
 
 import { renderWithProviders } from '../../test/helpers'
 
-vi.mock('../../api/client', () => ({ api: { setSoftConfirmRow: vi.fn(), addSoftConfirmAllow: vi.fn(), viewerOwnerOk: vi.fn() } }))
+vi.mock('../../api/client', () => ({ api: { setSoftConfirmRow: vi.fn(), addSoftConfirmAllow: vi.fn(), viewerOwnerOk: vi.fn(), viewerOwnerOnlyActions: vi.fn() } }))
 
 import { api } from '../../api/client'
 import { SoftConfirmActions, SoftConfirmWarning, SOFT_CONFIRM_SETTINGS_URL } from './SoftConfirmCard'
@@ -107,20 +107,22 @@ describe('SoftConfirmActions', () => {
     }
   })
 
-  it.each([
-    ['the owner', true, ['exact', 'root', 'rule']],
-    ['a teammate', false, ['rule']],
-  ])('offers %s only the tiers the route lets them save', async (_who, ownerOk, shown) => {
-    ownerOkRead.mockResolvedValue(ownerOk)
+  it('offers the owner every tier', async () => {
+    ownerOkRead.mockResolvedValue(true)
     renderActions(true)
     await waitFor(() => expect(ownerOkRead).toHaveBeenCalled())
     fireEvent.keyDown(screen.getByTestId('soft-confirm-always'), { key: 'Enter' })
-    await screen.findByTestId('soft-confirm-always-rule')
-    await waitFor(() => {
-      for (const tier of ['exact', 'root', 'rule']) {
-        expect(!!screen.queryByTestId(`soft-confirm-always-${tier}`)).toBe(shown.includes(tier))
-      }
-    })
+    for (const tier of ['exact', 'root', 'rule']) {
+      expect(await screen.findByTestId(`soft-confirm-always-${tier}`)).toBeInTheDocument()
+    }
+  })
+
+  it('offers a teammate Allow once alone: every tier writes a security setting', async () => {
+    ownerOkRead.mockResolvedValue(false)
+    vi.mocked(api.viewerOwnerOnlyActions).mockResolvedValue(['security_policy.write'])
+    renderActions(true)
+    await waitFor(() => expect(screen.queryByTestId('soft-confirm-always')).toBeNull())
+    expect(screen.getByTestId('soft-confirm-allow-once')).toBeEnabled()
   })
 
   it('offers only the rule tier when the server named no narrower one', async () => {

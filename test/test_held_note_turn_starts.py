@@ -47,11 +47,18 @@ _AUTOMATIC = (
 #: the package and function. A row that names no such turn start fails, so an
 #: exemption cannot outlive the code it describes.
 _DOES_NOT_FLUSH: dict[tuple[str, str], str] = {
-    ("dashboard/chat_turn/agent_started.py", "_on_agent_turn"): (
+    ("dashboard/chat_turn/agent_started.py", "_spawn_agent_turn"): (
         f"a turn the agent started between prompts: {_AUTOMATIC}"
     ),
     ("dashboard/crew_api_responses.py", "_run"): (
         "a session made for this one request and removed when it returns: it is born "
+        "with no hold and nothing restores one into it"
+    ),
+    ("dashboard/crew_api_responses.py", "_start_nudge"): (
+        "the json_schema retry on that same one-request session: no hold reaches it"
+    ),
+    ("dashboard/crew_api_schedule_runs.py", "_turn"): (
+        "a session made for this one schedule run and removed when it ends: it is born "
         "with no hold and nothing restores one into it"
     ),
     ("dashboard/crew_api_bot_wake.py", "_run_turn"): (
@@ -68,6 +75,9 @@ _DOES_NOT_FLUSH: dict[tuple[str, str], str] = {
     ("slack/gateway_runtime/nudge_dashboard_fire.py", "_start_dashboard_wake_turn"): (
         f"a monitor loop wake: {_AUTOMATIC}"
     ),
+    ("channel_host/deliver.py", "_start_loop_turn"): (
+        f"a loop job's wake, the same wake on the schedules' engine: {_AUTOMATIC}"
+    ),
     ("slack/gateway_runtime/result_egress.py", "_deliver_result"): (
         f"a heartbeat result: {_AUTOMATIC}"
     ),
@@ -76,6 +86,10 @@ _DOES_NOT_FLUSH: dict[tuple[str, str], str] = {
     ),
     ("dashboard/server_runtime/workflow_startup.py", "_initialize_workflow_service"): (
         f"a finished workflow's result: {_AUTOMATIC}"
+    ),
+    ("dashboard/gateway_wake.py", "start_turn"): (
+        "a terminal command the user ran has ended, or a person answered a change card "
+        f"the chat asked for: {_AUTOMATIC}"
     ),
     ("dashboard/handlers/taskrunner.py", "api_taskrunner_to_chat"): (
         "starts a turn only on the fresh slot it just created, which holds no note"
@@ -87,6 +101,11 @@ _DOES_NOT_FLUSH: dict[tuple[str, str], str] = {
     ("dashboard/handlers/kas_workflows.py", "observe_turn_starter"): (
         "the turn that reads a finished run's result from the turn Kiro Agent started "
         f"on the chat, with no prompt of its own: {_AUTOMATIC}"
+    ),
+    ("dashboard/handlers/kas_workflows.py", "_marker_runner"): (
+        "the runner _send_reconnect and observe_turn_starter hand to "
+        "enqueue_or_run_prompt for the two marker turns listed above; it starts no "
+        f"turn itself: {_AUTOMATIC}"
     ),
     ("dashboard/chat_turn/slash_commands.py", "_turn_slash_gate"): (
         "re-enters the turn already running with the expanded prompt; that turn's "

@@ -78,7 +78,7 @@ function defaultSchemeFor(u: URL): 'http' | 'https' {
  *     so an `http://` document on them is exempt. `0.0.0.0` is the unspecified
  *     address rather than loopback, so it is not exempt and really is blocked.
  *  2. **The dashboard's own CSP must admit the origin.** `frame-src` carries
- *     `http://127.0.0.1:*` and `http://localhost:*` unconditionally (`server.py`
+ *     `http://127.0.0.1:*` and `http://localhost:*` unconditionally (`server_response_headers.py`
  *     `_LOOPBACK_FRAME_SRC`), while `http://*.localhost:*` is added only in
  *     instances mode, and no wildcard-port entry for the rest of `127.0.0.0/8`
  *     or for a bracketed IPv6 literal exists at all — the latter is invalid CSP
@@ -90,7 +90,7 @@ function defaultSchemeFor(u: URL): 'http' | 'https' {
  *  before the target is ever framed.
  *
  *  `WebPreviewPanel.frameSrcPin.test.ts` reads `_LOOPBACK_FRAME_SRC` out of
- *  `server.py` and fails if any host here lacks its `http://<host>:*` entry. */
+ *  `server_response_headers.py` and fails if any host here lacks its `http://<host>:*` entry. */
 export const EMBEDDABLE_LOOPBACK_HOSTS: ReadonlySet<string> = new Set(['127.0.0.1', 'localhost'])
 
 /** Whether an `http://` document on *h* is a potentially trustworthy origin under
@@ -186,7 +186,7 @@ export function isDashboardOrigin(url: string, dashboardOrigin?: string): boolea
  * dashboard CSP and cookie-isolated from the dashboard. Two rewrites, in order:
  *
  * 1. **IPv6 loopback → IPv4.** The dashboard CSP admits loopback preview origins
- *    (see `server.py` `_LOOPBACK_FRAME_SRC`), but a bracketed IPv6 literal with a
+ *    (see `server_response_headers.py` `_LOOPBACK_FRAME_SRC`), but a bracketed IPv6 literal with a
  *    wildcard port — `http://[::1]:*` — is INVALID CSP grammar, so Chromium drops
  *    the whole source and can never admit it. The panel's no-cors liveness probe
  *    to `[::1]` is therefore refused and a perfectly healthy dev server shows as

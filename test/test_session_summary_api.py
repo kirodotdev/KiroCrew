@@ -776,9 +776,8 @@ class TestPanelGateDrift:
 class TestGenerateState:
     """``_generate_state`` — which affordance the panel offers.
 
-    Three values because the panel has three honest things to say: a bool could
-    only carry two, and collapsing "unavailable" into "too few messages" would
-    print a reason that is untrue for an incognito session.
+    One value per honest thing the panel has to say: any other answer for a
+    private session would print a reason, or ask for a message, that is untrue.
     """
 
     async def test_ready_for_a_long_enough_session(self):
@@ -832,7 +831,7 @@ class TestGenerateState:
         slot._summary_in_flight = True
         assert await chat_handlers._generate_state(cfg, slot) == "unavailable"
 
-    async def test_unavailable_for_an_incognito_or_temporary_slot(self):
+    async def test_private_for_an_incognito_or_temporary_slot(self):
         cfg = KiroCrewConfig()
         cfg.session_summary = SessionSummaryConfig(enabled=True, min_user_turns=2)
         for mode in ("incognito", "Incognito", "temporary"):
@@ -842,7 +841,10 @@ class TestGenerateState:
                 {"role": "user", "content": "one"},
                 {"role": "user", "content": "two"},
             ]
-            assert await chat_handlers._generate_state(cfg, slot) == "unavailable"
+            assert await chat_handlers._generate_state(cfg, slot) == "private"
+            # The lasting reason wins over the passing one.
+            slot._summary_in_flight = True
+            assert await chat_handlers._generate_state(cfg, slot) == "private"
 
     async def test_a_turn_in_flight_is_still_reported_ready(self):
         """Mid-turn is deliberately NOT a value of this field.

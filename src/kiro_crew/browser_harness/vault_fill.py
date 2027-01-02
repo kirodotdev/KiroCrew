@@ -10,7 +10,9 @@ outcome words. Only the card adds:
 * The person types (none matched, or "Other account" beside a match), and may untick "Save to Secrets store" (on
   by default). After a fill that landed, the typed username and password are
   stored as a NEW login item named after the host, with ``urls`` = the bound
-  origin, under a free name (an existing item is never overwritten).
+  origin, under a free name (an existing item is never overwritten). So a new
+  password typed for an account the vault already holds is a second item: the
+  card offers only the newest login per username, and older ones stay in Secrets.
 
 Matching is by BASE DOMAIN, as 1Password's and Bitwarden's defaults do: a
 stored URL matches when its host and the ask's host have the same registrable
@@ -150,7 +152,8 @@ def _matches(fields: dict[str, Any], origin: str) -> bool:
 
 def offer(origin: str) -> tuple[list[tuple[str, str]], int] | None:
     """``(offers, more)``: ``(name, username)`` of each login the card offers for
-    *origin*, sorted by name, and how many more matched past :data:`MAX_OFFERED`;
+    *origin* (the newest one per username), sorted by name, and how many more
+    matched past :data:`MAX_OFFERED`;
     ``None`` = no vault part. The username is shown to the person on the card so
     two accounts on one site differ; the password never leaves the vault here.
 
@@ -163,15 +166,60 @@ def offer(origin: str) -> tuple[list[tuple[str, str]], int] | None:
         return None
     try:
         vault = _vault()
-        names = [r["name"] for r in vault.list_items() if r.get("type") == ITEM_TYPE_LOGIN]
-        logins = _login_fields(vault, names)
+        rows = [r for r in vault.list_items() if r.get("type") == ITEM_TYPE_LOGIN]
+        logins = _login_fields(vault, [r["name"] for r in rows])
     except Exception:  # noqa: BLE001 -- an unreadable vault offers nothing; no detail
         logger.warning("vault sign-in: the vault could not be read")
         return None
-    matched = sorted(
-        (n, _username(f)) for n, f in logins.items() if _offerable(n) and _matches(f, origin)
-    )
+    # A save never overwrites, so a new password typed for an account the vault
+    # holds is a second item, and the older one must not be the row that fills.
+    # Logins for the same account -- the same non-empty stored username under
+    # the same stored URLs (a site root and its origin are one) -- fold to the
+    # newest; older ones stay in Secrets. Newest is the later store entry: the
+    # store keeps creation order across edits, so editing an older item's notes
+    # does not bring its password back. Only fillable passwords fold, so one the
+    # card cannot fill never hides one it can.
+    picked: dict[Any, str] = {}
+    for row in rows:
+        name = row["name"]
+        fields = logins.get(name)
+        if fields is None or not _offerable(name) or not _matches(fields, origin):
+            continue
+        picked[_account(fields) or ("item", name)] = name  # later entries win
+    matched = sorted((name, _username(logins[name])) for name in picked.values())
     return matched[:MAX_OFFERED], max(0, len(matched) - MAX_OFFERED)
+
+
+def _account(fields: dict[str, Any]) -> tuple[str, str, tuple[str, ...]] | None:
+    """The account a fillable login is for: its full username and stored URLs.
+
+    ``None`` when its password is one the card's fill would refuse
+    (``quick_ask.check_values``' per-value rule): that login stays its own row.
+    """
+    password, username, urls = fields.get("password"), fields.get("username"), fields.get("urls")
+    if not isinstance(password, str) or not 0 < len(password) <= qa.VALUE_MAX:
+        return None
+    if "\n" in password or "\r" in password:
+        return None
+    if not isinstance(username, str) or not username:
+        return None  # no username: nothing says two items are one account
+    stored = (
+        tuple(sorted({_url_key(u) for u in urls if isinstance(u, str)}))
+        if isinstance(urls, list)
+        else ()
+    )
+    return ("account", username, stored)
+
+
+def _url_key(url: str) -> str:
+    """A stored URL as an account key: a site root (``https://a.com/``) is its origin."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return url
+    if parts.path in ("", "/") and not parts.query and not parts.fragment:
+        return qa.origin_of(url) or url
+    return url
 
 
 def _username(fields: dict[str, Any]) -> str:

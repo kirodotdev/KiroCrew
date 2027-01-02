@@ -59,6 +59,13 @@ def harness_loads_global_steering(provider_type: str | None) -> bool:
     return os.path.realpath(kiro_home()) == os.path.realpath(Path.home() / ".kiro")
 
 
+def essential_envelope_cap(allowance: int = 0) -> int:
+    """The member essentials ceiling, including generated prompt text."""
+    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+
+    return ctx.ESSENTIAL_MAX_CHARS + allowance
+
+
 def _essential_part_cost(source: str, body: str) -> int:
     """The characters one document adds, exactly as ``render_essentials`` renders it."""
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
@@ -70,6 +77,13 @@ def _essential_part_cost(source: str, body: str) -> int:
     )
 
 
+def _held_natively(native: dict[str, str], execution_template: str, source: str, body: str) -> bool:
+    """Whether the engine's launch record *native* holds *body* for *source* verbatim."""
+    return (
+        native.get(source) == body or native.get(f"template://{execution_template}#prompt") == body
+    )
+
+
 def _fit_folder_steering_into_envelope(
     documents: list[tuple[str, str]],
     folder_docs: "SteeringCollection | list[tuple[str, str]]",
@@ -77,6 +91,7 @@ def _fit_folder_steering_into_envelope(
     identity: str,
     owner: str,
     allowance: int = 0,
+    quiet: bool = False,
 ) -> list[tuple[str, str]]:
     """The prefix of *folder_docs* that fits the essentials envelope beside *documents*.
 
@@ -92,10 +107,11 @@ def _fit_folder_steering_into_envelope(
     documents are given back from the tail until it fits, so the notice is the
     last thing to go. If even a minimal notice does not fit, the turn gets no
     folder steering, logged at warning. *allowance* is ``render_essentials``'s.
+    *quiet* logs at debug and records no omission, as the guide fit's does.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
 
-    cap = ctx.ESSENTIAL_MAX_CHARS + allowance
+    cap = essential_envelope_cap(allowance)
     if isinstance(folder_docs, ctx.SteeringCollection):
         candidates = folder_docs.documents
         ceilings = folder_docs.omissions
@@ -133,13 +149,14 @@ def _fit_folder_steering_into_envelope(
         # carries, so a later record replaces this one.
         from kiro_crew import context_omissions
 
-        context_omissions.record(
-            context_omissions.FOLDER_STEERING,
-            "cap",
-            omitted=dropped,
-            total=len(candidates),
-            budget_chars=cap,
-        )
+        if not quiet:
+            context_omissions.record(
+                context_omissions.FOLDER_STEERING,
+                "cap",
+                omitted=dropped,
+                total=len(candidates),
+                budget_chars=cap,
+            )
         lines = [ctx.render_omission_notice(omission) for omission in ceilings]
         if dropped:
             lines.append(
@@ -170,12 +187,14 @@ def _fit_folder_steering_into_envelope(
                 "beside this member's own essentials; none of it is loaded.]",
             )
             if used + _essential_part_cost(*minimal) <= cap:
-                logger.warning(
+                logger.log(
+                    logging.DEBUG if quiet else logging.WARNING,
                     "folder steering omitted entirely for member %s: only the minimal notice fits",
                     owner,
                 )
                 return [minimal]
-            logger.warning(
+            logger.log(
+                logging.DEBUG if quiet else logging.WARNING,
                 "folder steering omitted entirely for member %s: the essentials envelope "
                 "has no room even for the omission notice",
                 owner,
@@ -191,6 +210,8 @@ def _fit_member_guides_into_envelope(
     identity: str,
     owner: str,
     allowance: int = 0,
+    held: frozenset[str] = frozenset(),
+    quiet: bool = False,
 ) -> tuple[list[tuple[str, str]], int]:
     """``(documents, guides left out)`` so an over-budget envelope renders, not refuses.
 
@@ -204,11 +225,17 @@ def _fit_member_guides_into_envelope(
     ``render_essentials`` refuses it with its own diagnostic. Nothing is read
     here: a source the readers refused has already raised. *allowance* is
     ``render_essentials``'s.
+
+    *held* names guides the engine already loaded verbatim, which the caller
+    passes with empty bodies: they leave only after every other guide, and are
+    never named or counted in the notice, since the model has them. *quiet*
+    logs at debug and records no omission, for a form the session is not
+    expected to receive.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
     from kiro_crew.member_essential_context import ESSENTIAL_OMISSION_SOURCE
 
-    cap = ctx.ESSENTIAL_MAX_CHARS + allowance
+    cap = essential_envelope_cap(allowance)
     try:
         used = len(ctx.render_essentials([], identity=identity, allowance=allowance))
     except ctx.MemberEssentialContextError:
@@ -218,9 +245,16 @@ def _fit_member_guides_into_envelope(
     if used <= cap:
         return documents, 0
 
+    def _named(out: list[int]) -> list[int]:
+        return [i for i in out if documents[i][0] not in held]
+
     def _notice(out: list[int], used: int) -> tuple[str, str] | None:
+        """The notice for *out*; ``("", "")`` when only held guides are out."""
+        named = _named(out)
+        if not named:
+            return ("", "") if used <= cap else None
         lead = (
-            f"ESSENTIAL CONTEXT INCOMPLETE. {len(out)} guide document(s) for this agent were "
+            f"ESSENTIAL CONTEXT INCOMPLETE. {len(named)} guide document(s) for this agent were "
             f"left out of this snapshot because the essential context is limited to {cap} "
             "characters"
         )
@@ -228,7 +262,9 @@ def _fit_member_guides_into_envelope(
             ". They are left out for size, not removed. Do not assume their contents; if one "
             "matters for this task, read the file directly or ask the user."
         )
-        listed = ", ".join(f"{documents[i][0]} ({len(documents[i][1]):,} characters)" for i in out)
+        listed = ", ".join(
+            f"{documents[i][0]} ({len(documents[i][1]):,} characters)" for i in named
+        )
         for body in (f"{lead}: {listed}{tail}", lead + tail):
             if used + _essential_part_cost(ESSENTIAL_OMISSION_SOURCE, body) <= cap:
                 return (ESSENTIAL_OMISSION_SOURCE, body)
@@ -237,8 +273,12 @@ def _fit_member_guides_into_envelope(
     out: list[int] = []
     notice = None
     guide_indices = [i for i, (source, _) in enumerate(documents) if source in guides]
-    for index in reversed(guide_indices):
-        out.insert(0, index)
+    # Taken from the end: every other guide, tail first, then the held headers.
+    order = [i for i in guide_indices if documents[i][0] in held] + [
+        i for i in guide_indices if documents[i][0] not in held
+    ]
+    for index in reversed(order):
+        out = sorted([*out, index])
         used -= costs[index]
         notice = _notice(out, used)
         if notice is not None:
@@ -250,24 +290,28 @@ def _fit_member_guides_into_envelope(
         given_back = _notice(rest, used + costs[index]) if rest else None
         if given_back is not None:
             out, used, notice = rest, used + costs[index], given_back
-    from kiro_crew import context_omissions
+    named = _named(out)
+    if not quiet:
+        from kiro_crew import context_omissions
 
-    context_omissions.record(
-        context_omissions.MEMBER_GUIDES,
-        "cap",
-        omitted=len(out),
-        total=len(guide_indices),
-        budget_chars=cap,
-    )
-    logger.warning(
+        context_omissions.record(
+            context_omissions.MEMBER_GUIDES,
+            "cap",
+            omitted=len(named),
+            total=len(guide_indices),
+            budget_chars=cap,
+        )
+    logger.log(
+        logging.DEBUG if quiet or not named else logging.WARNING,
         "essential context for member %s is over its %d-character limit; %d guide(s) left out: %s",
         owner,
         cap,
-        len(out),
-        ", ".join(f"{documents[i][0]} ({len(documents[i][1])} characters)" for i in out),
+        len(named),
+        ", ".join(f"{documents[i][0]} ({len(documents[i][1])} characters)" for i in named),
     )
     left = set(out)
-    return [d for i, d in enumerate(documents) if i not in left] + [notice], len(out)
+    kept = [d for i, d in enumerate(documents) if i not in left]
+    return kept + ([notice] if notice[0] else []), len(out)
 
 
 def _prompt(key: str) -> str:
@@ -419,6 +463,10 @@ def build_member_section(
     briefing_out: list[str] | None = None,
     soul_override: tuple[str, bool] | None = None,
     dashboard_state: Any = None,
+    crew_text_out: list[str] | None = None,
+    own_library: bool = True,
+    own_worker: bool = False,
+    session_key: str | None = None,
 ) -> str:
     """Assemble the four-layer identity for a member's bound execution.
 
@@ -426,6 +474,18 @@ def build_member_section(
     ``[DASHBOARD]`` block after it, exactly as they sit in the section, so a
     delivery can acknowledge them apart from the rest: both change on their own,
     the briefing on an edit and the block on every ``dashboard_save``.
+
+    ``crew_text_out``, when given, receives each piece of Kiro Crew's own text
+    the identity carries (the Slack seat's brief), so the essentials cap can
+    count it on top as it counts a conductor's charter.
+
+    ``own_library`` is ``mate_worker.is_told_of_own_library`` for the turn: false when its
+    documents go to the Global library, and for a delegate on another template.
+    ``own_worker`` is ``mate_worker.is_own_worker_execution`` for the turn.
+
+    ``session_key`` is the chat the section is built for: the pinned-memory sentence is
+    left out of one that may not pin (``pinned_memory.is_told``). ``None`` names no chat,
+    as a Soul or profile save measures the largest section, and keeps the sentence.
 
     ``dashboard_state`` is the dashboard's state (``ContextBuilder.dashboard_state``),
     handed to the ``[DASHBOARD]`` block so it reads the session folds of the unit
@@ -575,6 +635,15 @@ def build_member_section(
         # ordinary chat, a cron turn or a delegate on this member's store is
         # not that thread, so the sentence goes with the desk layers.
         identity.append(_prompt("conductor.dm_thread"))
+        # A Slack grant delivers into this thread, and only a tool call answers on
+        # Slack: said once here, where a compaction re-injects it.
+        from kiro_crew.channel_host.bot_grant import slack_chat_brief
+
+        slack_brief = slack_chat_brief(crew_key)
+        if slack_brief:
+            identity.append(slack_brief)
+            if crew_text_out is not None:
+                crew_text_out.append(slack_brief)
         # The member's own record, named here so the model knows the tools exist
         # (Tool Search defers their schemas): what is its to change at once and
         # what is the user's to grant through a card. Only when its sessions
@@ -626,13 +695,24 @@ def build_member_section(
             )
             + _MEMBER_DASHBOARD_ITEM
         )
-        # One sentence on pinned memory while it is on; nothing while it is off.
+        # One sentence on pinned memory while it is on and this chat may pin.
         from kiro_crew import pinned_memory
 
-        if pinned_memory.configured_mode() != pinned_memory.MODE_OFF:
+        if (
+            pinned_memory.configured_mode() != pinned_memory.MODE_OFF
+            if session_key is None
+            else pinned_memory.is_told(session_key)
+        ):
             parts.append(_prompt("conductor.pinned_memory_item"))
         # Every crewmate-only concept and tool, named once in one compact block.
         parts.append(_prompt("conductor.crew_log_section"))
+    # Only a Bot with a member id has a knowledge library of its own; without one
+    # its documents go to the Global library, so it is told nothing of this.
+    row_member_id = getattr(crew, "member_id", "")
+    if own_library and row_member_id:
+        parts.append(_prompt("worker.knowledge" if own_worker else "conductor.knowledge_item"))
+        if crew_text_out is not None:
+            crew_text_out.append(parts[-1])
     if rules:
         # The header names what it outranks. Without the protocol layer there
         # is no "working protocol above" to name, so that clause goes with it.
@@ -724,9 +804,17 @@ def build_v2_essentials(
     dispatch_mounted: bool | None = None,
     briefing_out: list[str] | None = None,
     loads_project_memory: bool = False,
+    user_memory_loaded: frozenset[str] = frozenset(),
     soul_override: tuple[str, bool] | None = None,
+    own_library: bool = True,
+    own_worker: bool = False,
+    recalls: bool = True,
+    session_key: str | None = None,
 ) -> str:
     """Refresh complete member essentials without opening learned memory.
+
+    ``recalls`` says whether the session's agent can call ``memory_recall``; the
+    on-demand memory note names it and is left out otherwise.
 
     ``soul_override``, when given, is a Soul save's candidate ``(text, voice)``,
     built in place of the stored Soul so the save can be refused when it would
@@ -756,16 +844,20 @@ def build_v2_essentials(
     the project's memory files (``LLMProvider.loads_project_memory``). With
     ``provider_type`` it decides whether the harness reads ``<project>/AGENTS.md``
     itself, the same answer the steering load takes, and the snapshot then leaves
-    that file out.
+    that file out. ``user_memory_loaded`` names the user's own memory files
+    Claude Code loaded (``LLMProvider.user_memory_loaded``): a guide that is one of them
+    is left out, a core document never is.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
     from kiro_crew.member_essential_context import (
         MemberEssentialContextError,
+        _readable_project,
         documents_for_member,
         member_context_identity,
         render_essentials,
     )
     from kiro_crew.memory import _DEFAULT_PREFERENCES, _DEFAULT_PROJECTS
+    from kiro_crew.steering_selection import message_paths
 
     owner, template = member_context_identity(member, member_is_id=member_is_id)
     template = member_template or template
@@ -787,6 +879,7 @@ def build_v2_essentials(
         context_groups, _inclusion.CONTEXT_GROUP_PROJECT
     )
     briefing: list[str] = []
+    crew_text: list[str] = []
     identity = builder._build_member_section(
         owner,
         strict=True,
@@ -795,6 +888,10 @@ def build_v2_essentials(
         dispatch_mounted=dispatch_mounted,
         briefing_out=briefing,
         soul_override=soul_override,
+        crew_text_out=crew_text,
+        own_library=own_library,
+        own_worker=own_worker,
+        session_key=session_key,
     )
     # A validation pass measures the largest envelope any harness can build,
     # so it keeps inheritance and never reads kiro-cli's opt-out. On a normal
@@ -817,12 +914,14 @@ def build_v2_essentials(
         and include_project
         and harness_loads_global_steering(provider_type)
     )
+    # ``None`` for a WSL folder whose files the essentials leave out, so none is opened here.
+    readable_project = _readable_project(project)
     # A validation pass keeps the file, as it keeps inheritance.
     reads_agents_md = (
         profile_overrides is None
         and include_project
         and _agent_spec.harness_reads_agents_md(
-            provider_type, project, loads_project_memory=loads_project_memory
+            provider_type, readable_project, loads_project_memory=loads_project_memory
         )
     )
     # The member's CORE (persona prompt, SOUL.md, context settings, the
@@ -873,8 +972,32 @@ def build_v2_essentials(
                 raise MemberEssentialContextError(
                     f"Essential source {source}: changed during preparation"
                 )
+            # A pointer wins over the other template's body, whose template lacked the longer
+            # name the message spells; a core body, such as a persona file, stays beside it.
+            guide = source.removesuffix("#selection")
+            if guide not in core_sources:
+                if source == guide and f"{guide}#selection" in sources:
+                    continue
+                if source != guide:
+                    sources.pop(guide, None)
             sources[source] = body
         documents = list(sources.items())
+    message_paths.cache_clear()  # every guide has read the message: keep none of it
+    # A guide Claude Code loads itself from ``~/.claude/rules`` would reach
+    # the member twice. A validation pass keeps it, as it keeps inheritance.
+    if profile_overrides is None and include_project:
+        from kiro_crew.platform_compat_links import strip_extended_length_prefix
+
+        harness_loaded = _agent_spec.claude_loaded_user_files(
+            provider_type, readable_project, user_memory_loaded=user_memory_loaded
+        )
+        documents = [
+            (source, body)
+            for source, body in documents
+            if source in core_sources
+            or not os.path.isabs(source)
+            or strip_extended_length_prefix(Path(source).resolve()) not in harness_loaded
+        ]
     # Folder steering rides INSIDE the member's essentials envelope, after the
     # template/project documents (which keep precedence) and before the memory
     # files; the native envelope keeps their bodies (none is host-native). The
@@ -888,6 +1011,18 @@ def build_v2_essentials(
     # carries the documents the template did not. Same decision as
     # _render_folder_steering_section.
     guide_sources = frozenset(source for source, _ in documents) - core_sources
+    # The guides the engine already loaded, word for word (*native_documents*,
+    # the launch record). The native form below carries their headers only, so
+    # its fit charges those and never names them as left out. A body that
+    # differs from the record is complete text, and so is every guide when
+    # there is no record (a resume, a validation pass, a kiro-cli record past
+    # its byte gate).
+    native = native_documents or {}
+    held = frozenset(
+        source
+        for source, body in documents
+        if source in guide_sources and _held_natively(native, execution_template, source, body)
+    )
     folder_docs: SteeringCollection = ctx.SteeringCollection()
     folder_insert_at = len(documents)
     if steering_dirs and include_project:
@@ -925,15 +1060,16 @@ def build_v2_essentials(
                 body = entry["content"]
             if body.strip() and body.strip() != empty.strip():
                 documents.append((str(path), body))
-        documents.append(
-            (
-                "on-demand memory",
-                "For a specific earlier fact, decision or experience, call memory_recall "
-                "with a precise question. Use only the returned relevant snippets and "
-                "their sources. No search runs automatically; skip recall when the "
-                "current conversation already answers the question.",
+        if recalls:
+            documents.append(
+                (
+                    "on-demand memory",
+                    "For a specific earlier fact, decision or experience, call memory_recall "
+                    "with a precise question. Use only the returned relevant snippets and "
+                    "their sources. No search runs automatically; skip recall when the "
+                    "current conversation already answers the question.",
+                )
             )
-        )
     # Guides first, then folder steering into what is left. Every guide
     # sits before ``folder_insert_at`` and the notice is appended last, so the
     # insertion point moves back by exactly the number left out.
@@ -942,40 +1078,74 @@ def build_v2_essentials(
         for source, body in documents
         if source in generated_sources
     )
-    documents, left_out = _fit_member_guides_into_envelope(
-        documents, guide_sources, identity=identity, owner=owner, allowance=allowance
-    )
-    folder_insert_at -= left_out
-    if folder_docs:
-        fitted = _fit_folder_steering_into_envelope(
-            documents, folder_docs, identity=identity, owner=owner, allowance=allowance
+    # Kiro Crew's own text in the identity (the Slack seat's brief) is not the
+    # user's: it rides on top of the cap too, so a grant never fails the desk.
+    # Measured from what the identity build inserted, never looked up again.
+    allowance += sum(len(ctx._neutralize_structural_markers(text)) + 1 for text in crew_text)
+
+    def _fit(
+        documents: list[tuple[str, str]], allowance: int, *, held: frozenset[str], quiet: bool
+    ) -> list[tuple[str, str]]:
+        documents, left_out = _fit_member_guides_into_envelope(
+            documents,
+            guide_sources,
+            identity=identity,
+            owner=owner,
+            allowance=allowance,
+            held=held,
+            quiet=quiet,
         )
-        documents[folder_insert_at:folder_insert_at] = fitted
-    envelope = render_essentials(documents, identity=identity, allowance=allowance)
+        documents = list(documents)
+        if folder_docs:
+            fitted = _fit_folder_steering_into_envelope(
+                documents,
+                folder_docs,
+                identity=identity,
+                owner=owner,
+                allowance=allowance,
+                quiet=quiet,
+            )
+            at = folder_insert_at - left_out
+            documents[at:at] = fitted
+        return documents
+
+    def _header_only(documents: list[tuple[str, str]]) -> list[tuple[str, str]]:
+        return [
+            (source, "" if _held_natively(native, execution_template, source, body) else body)
+            for source, body in documents
+        ]
+
+    # The complete form is fitted on full bodies whatever the engine holds: it
+    # is what a session that does not hold them receives. When the engine holds
+    # some guides, the native form is fitted apart on header-only bodies, and
+    # is the one whose drops are reported. The delivery receipt digests both.
+    native_fit = bool(held) and native_envelope_out is not None
+    complete = _fit(documents, allowance, held=frozenset(), quiet=native_fit)
+    native_envelope = ""
+    if native_fit:
+        native_form = _header_only(documents)
+        native_allowance = allowance - sum(
+            _essential_part_cost(source, body) - _essential_part_cost(source, header)
+            for (source, body), (_, header) in zip(documents, native_form)
+            if source in generated_sources
+        )
+        native_form = _fit(native_form, native_allowance, held=held, quiet=False)
+        native_envelope = render_essentials(
+            _header_only(native_form), identity=identity, allowance=native_allowance
+        )
+    envelope = render_essentials(complete, identity=identity, allowance=allowance)
     if briefing_out is not None and briefing:
         # Neutralized as render_essentials neutralizes the identity around it.
         briefing_out.append(ctx._neutralize_structural_markers(briefing[0]))
     if native_envelope_out is not None:
-        native = native_documents or {}
         native_envelope_out.append(
-            render_essentials(
-                [
-                    (
-                        (source, "")
-                        if native.get(source) == body
-                        or native.get(f"template://{execution_template}#prompt") == body
-                        else (source, body)
-                    )
-                    for source, body in documents
-                ],
-                identity=identity,
-                allowance=allowance,
-            )
+            native_envelope
+            or render_essentials(_header_only(complete), identity=identity, allowance=allowance)
         )
     return envelope
 
 
-def operating_mode_block(agent_label: str, *, ledger: bool = False) -> str:
+def operating_mode_block(agent_label: str, *, ledger: bool = False, one_call: bool = True) -> str:
     """The ``[CREW MEMBER OPERATING MODE]`` block for a member's pinned DM session.
 
     The member is a CONTROLLER: its DM thread stays the identity/management loop
@@ -990,7 +1160,8 @@ def operating_mode_block(agent_label: str, *, ledger: bool = False) -> str:
     the crewmate: only then is ``conductor.patrol`` appended, which teaches the
     record-create-bind-seed dispatch for tracked work and the gated
     ``watch="work-ledger"`` patrol with its renewal. Without it the worker report
-    is the patrol and no loop is armed.
+    is the patrol and no loop is armed. *one_call* is :func:`dispatches_in_one_call`
+    (:func:`ledger_rules_block`).
     """
     # The label is the crewmate's config key, a user-written payload: scrub it the
     # way build_member_section scrubs it for [MEMBER IDENTITY], so both blocks
@@ -999,11 +1170,70 @@ def operating_mode_block(agent_label: str, *, ledger: bool = False) -> str:
         "conductor.operating_mode", agent_label=_markers._scrub_member_payload(agent_label)
     )
     if ledger:
-        block += ledger_rules_block("conductor.patrol")
+        block += ledger_rules_block("conductor.patrol", one_call=one_call)
     return block
 
 
-def ledger_rules_block(key: str) -> str:
+def dispatches_in_one_call(record: Any) -> bool:
+    """Whether Bot *record*'s chats are taught one ``work_dispatch`` call per item.
+
+    Only while its approval mode is ``trust`` (an unset mode opens in trust) after
+    the approval-modes policy's clamp, as the thread's seed applies it:
+    ``work_dispatch`` is in no Bot grant, so in any other mode each call waits for
+    an approval, while the four calls it replaces are pre-approved. Read when the
+    prompt renders, so a later change takes effect at the next session start or
+    compaction. shortcut: the Profile mode, not a chat's own later mode or one
+    turn's grant; a per-turn choice needs a per-turn prompt part.
+    """
+    from kiro_crew.approval_mode_policy import clamp_session_mode
+    from kiro_crew.config.sections_agent_fields import (
+        MEMBER_APPROVAL_MODE_UNSET_EFFECTIVE,
+        coerce_member_approval_mode,
+    )
+
+    mode = coerce_member_approval_mode(getattr(record, "approval_mode", ""))
+    return clamp_session_mode(mode or MEMBER_APPROVAL_MODE_UNSET_EFFECTIVE) == "trust"
+
+
+def operating_mode_part(
+    cfg: Any,
+    *,
+    mode: str,
+    session_key: str | None,
+    dispatch_mounted: bool | None,
+    agent_label: str,
+) -> str:
+    """:func:`operating_mode_block` for a turn that carries it, or ``""``.
+
+    One gate for both turns that do: the session start, and the first turn after a
+    compaction, which drops the block with the rest of the session start. A member's
+    pinned DM slot gets it while its session holds the dispatch tools
+    (``member_gates._member_dispatch_held``).
+
+    A crewmate's chat runs on the shared conductor template, so *agent_label* names
+    that template. The block must name the crewmate, by the same name its
+    ``[MEMBER IDENTITY]`` block uses: the config key, not the slug-like ``member_id``.
+    """
+    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+    from kiro_crew.crewmate_harness import crewmate_for_session
+    from kiro_crew.member_mate_tools import binding_has_ledger_tools
+    from kiro_crew.members import DM_SLOT_MODE
+
+    if mode != DM_SLOT_MODE:
+        return ""
+    crewmate = crewmate_for_session(cfg, session_key)
+    if not ctx._member_dispatch_held(dispatch_mounted, cfg, crewmate):
+        return ""
+    record = cfg.agents.get(crewmate)
+    ledger = binding_has_ledger_tools(record)
+    return operating_mode_block(
+        crewmate or agent_label,
+        ledger=ledger,
+        one_call=ledger and dispatches_in_one_call(record),
+    )
+
+
+def ledger_rules_block(key: str, *, one_call: bool = True) -> str:
     """Crewmate piece *key* with each placeholder filled by the ledger-conductor rule
     of that name (``agent_parts/spec_prompts.py`` ``_LEDGER_CONDUCTOR_RULES``).
 
@@ -1011,13 +1241,16 @@ def ledger_rules_block(key: str) -> str:
     well, so a rule both conductors carry cannot drift between them. A placeholder
     that names no rule raises ``KeyError``, so a renamed rule fails at the first
     render rather than reaching a crewmate as a hole. The charter's own outer
-    spacing is stripped; the piece lays its rules out itself.
+    spacing is stripped; the piece lays its rules out itself. Without *one_call*
+    the ``dispatch_in_one_call`` rule gives way to ``conductor.four_calls``.
     """
     from kiro_crew import agent as agent_mod
     from kiro_crew import crewmate_prompts
 
-    rules = agent_mod._LEDGER_CONDUCTOR_RULES
-    return _fill(key, **{name: rules[name].strip() for name in crewmate_prompts.placeholders(key)})
+    rules = {name: text.strip() for name, text in agent_mod._LEDGER_CONDUCTOR_RULES.items()}
+    if not one_call:
+        rules["dispatch_in_one_call"] = _prompt("conductor.four_calls")
+    return _fill(key, **{name: rules[name] for name in crewmate_prompts.placeholders(key)})
 
 
 def resolve_turn_owner(

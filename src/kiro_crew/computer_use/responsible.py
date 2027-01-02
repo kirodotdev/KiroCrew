@@ -54,6 +54,8 @@ MAX_NAME_CHARS = 64
 KEY_RESPONSIBLE = "responsible"
 KEY_KIND = "kind"
 KEY_NAME = "name"
+#: Sent only when true, and never by the doctor.
+KEY_APP_STARTED_GATEWAY = "app_started_gateway"
 
 
 def clean_name(text: str) -> str:
@@ -68,13 +70,23 @@ def clean_name(text: str) -> str:
 
 @dataclass(frozen=True)
 class ResponsibleApp:
-    """One reading: a kind from :data:`RESPONSIBLE_KINDS` and a display name."""
+    """One reading: a kind from :data:`RESPONSIBLE_KINDS` and a display name.
+
+    ``app_started_gateway`` is true only on an ``other_app`` answer, where the desktop
+    app the gateway's program lies in is the gateway's live parent. Quitting that app
+    and opening it directly then changes the holder; in any other case, or when it is
+    not known, it is false.
+    """
 
     kind: str = KIND_UNKNOWN
     name: str = ""
+    app_started_gateway: bool = False
 
-    def as_dict(self) -> dict[str, str]:
-        return {KEY_KIND: self.kind, KEY_NAME: self.name}
+    def as_dict(self) -> dict[str, str | bool]:
+        out: dict[str, str | bool] = {KEY_KIND: self.kind, KEY_NAME: self.name}
+        if self.app_started_gateway:
+            out[KEY_APP_STARTED_GATEWAY] = True
+        return out
 
 
 def from_wire(raw: object) -> ResponsibleApp:
@@ -90,10 +102,15 @@ def from_wire(raw: object) -> ResponsibleApp:
     name = raw.get(KEY_NAME)
     if not isinstance(kind, str) or kind not in RESPONSIBLE_KINDS or not isinstance(name, str):
         return ResponsibleApp()
-    return ResponsibleApp(kind=kind, name=clean_name(name))
+    return ResponsibleApp(
+        kind=kind,
+        name=clean_name(name),
+        app_started_gateway=kind == KIND_OTHER_APP and raw.get(KEY_APP_STARTED_GATEWAY) is True,
+    )
 
 
 __all__ = [
+    "KEY_APP_STARTED_GATEWAY",
     "KEY_KIND",
     "KEY_NAME",
     "KEY_RESPONSIBLE",

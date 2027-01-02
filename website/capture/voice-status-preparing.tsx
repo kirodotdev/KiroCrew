@@ -8,7 +8,7 @@
  *
  * Scene from the query string:
  *   ?scene=recording-preparing|released-preparing|released-downloading
- *          |released-expired|audio-module-failed|audio-start-failed
+ *          |released-expired|audio-module-failed|audio-start-failed|length-limit
  *   &theme=dark|light&lang=en|zh-CN&width=<composer px, default 760>
  *
  * `released-*` is the scene the mic no longer holds: capture has ended, the
@@ -65,6 +65,13 @@ const scenes: Record<string, { recording: boolean; level: number; download: SttM
     download: null,
     error: i18nT('hooks.useStreamingStt.audio_start_failed'),
   },
+  // The gateway asked the page to stop; what was said is still being transcribed.
+  'length-limit': {
+    recording: false,
+    level: 0,
+    download: null,
+    error: i18nT('lib.sttProviders.stream_error_max_duration'),
+  },
 }
 const chosen = scenes[scene] || scenes['released-preparing']
 
@@ -90,14 +97,17 @@ createRoot(document.getElementById('root')!).render(
             on the page, so invented copy here is copy that gets reviewed and
             never shipped.
 
-            Every non-recording scene shows the DEFAULT prompt, which is what the
+            Every other non-recording scene but `length-limit`, whose words are
+            being transcribed, shows the DEFAULT prompt, which is what the
             composer shows in each of them. While a model is fetching or loading
             it withholds "Transcribing, please wait" -- the strip above names the
             stage and nothing is being transcribed yet -- and on expiry
             `cleanup()` clears `draining` as the error lands. */}
         {chosen.recording
           ? i18nT('components.chatInput.recording_click_mic_to_stop')
-          : i18nT('components.chatInput.message_placeholder', { bot: 'Kiro' })}
+          : scene === 'length-limit'
+            ? i18nT('components.chatInput.transcribing_please_wait')
+            : i18nT('components.chatInput.message_placeholder', { bot: 'Kiro' })}
       </div>
     </div>
   </div>,

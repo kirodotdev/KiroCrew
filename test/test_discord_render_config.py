@@ -131,6 +131,12 @@ class FakeClient:
         self.sealed.append(text)
         return str(self._mid)
 
+    async def send_message_result(
+        self, channel_id: str, text: str, *, files: Any = (), components: Any = None
+    ) -> DiscordApiResult:
+        mid = await self.send_message_with_files(channel_id, text, files, components=components)
+        return DiscordApiResult(outcome=DISCORD_OK, data={"id": mid}, status=200)
+
     async def api_json(
         self, method: str, path: str, payload: Any, *, timeout: int = 30
     ) -> DiscordApiResult:

@@ -403,6 +403,13 @@ def _venv(root: Path, *, copies: bool = False) -> Path:
         stderr=subprocess.DEVNULL,
         timeout=FALLBACK_TIMEOUT_SECS,
     )
+    if copies:
+        # ``venv`` copies the executable alone, and a build that loads ``libpython``
+        # from ``$ORIGIN/../lib`` starts only with the library in the environment's
+        # ``lib``.
+        libdir = Path(sysconfig.get_config_var("LIBDIR") or sys.base_prefix)
+        for shared in libdir.glob("libpython*"):
+            (venv / "lib" / shared.name).symlink_to(shared)
     return venv / "bin" / "python"
 
 

@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from kiro_crew import mcp_core
 from kiro_crew.artifacts import (
     ArtifactFolderStore,
     ArtifactNotFoundError,
@@ -248,6 +249,29 @@ class TestResolvePath:
     def test_case_insensitive_path(self, folders: ArtifactFolderStore) -> None:
         a = folders.create("Reports")
         assert folders.resolve_path("reports") == a["id"]
+
+    def test_a_pasted_name_and_an_agents_path_are_one_folder(
+        self, folders: ArtifactFolderStore
+    ) -> None:
+        """A name copied from macOS is decomposed; the MCP tools send a path composed."""
+        pasted = folders.create("Cafe\u0301")
+        assert pasted["name"] == "Caf\u00e9"
+        leaf = folders.resolve_path("Caf\u00e9/Reports", create_missing=True)
+        assert folders.get(leaf)["parent_id"] == pasted["id"]
+
+    @pytest.mark.parametrize("ids", [["old"], ["old", "twin"]])
+    def test_a_decomposed_name_on_disk_is_found_unless_its_composed_twin_is_there(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ids: list[str]
+    ) -> None:
+        """Where both exist, an agent's path keeps the folder it reached before."""
+        names = {"old": "Cafe\u0301", "twin": "Caf\u00e9"}
+        rows = [{"id": i, "name": names[i], "order": n} for n, i in enumerate(ids)]
+        path = tmp_path / "artifact_folders.json"
+        path.write_text(json.dumps(rows), encoding="utf-8")
+        assert ArtifactFolderStore(path=path).resolve_path("Caf\u00e9") == ids[-1]
+        listing = {"folders": [{**row, "path": row["name"]} for row in rows]}
+        monkeypatch.setattr(mcp_core, "_get", lambda _path: listing)
+        assert mcp_core._resolve_artifact_folder_id("Caf\u00e9") == (ids[-1], None)
 
     def test_missing_path_raises_without_create(self, folders: ArtifactFolderStore) -> None:
         with pytest.raises(ArtifactNotFoundError):

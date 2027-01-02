@@ -111,20 +111,20 @@ afterEach(() => {
 })
 
 describe('SessionControlHost — the bridge handed to the control', () => {
-  it('bridges host CustomEvents into a control subscription and unsubscribes on demand', () => {
+  it('bridges the slots signal of the dashboard into a control subscription and unsubscribes on demand', () => {
     renderHost()
 
     const cb = vi.fn()
-    const off = hosted().subscribeFn('scope:changed', cb)
+    const off = hosted().subscribeFn('slots', cb)
 
     act(() => {
-      window.dispatchEvent(new CustomEvent('mc:app:scope:changed', { detail: { scope: 'S-1' } }))
+      window.dispatchEvent(new CustomEvent('mc:app:slots', { detail: { scope: 'S-1' } }))
     })
     expect(cb).toHaveBeenCalledWith({ scope: 'S-1' })
 
     off()
     act(() => {
-      window.dispatchEvent(new CustomEvent('mc:app:scope:changed', { detail: { scope: 'S-2' } }))
+      window.dispatchEvent(new CustomEvent('mc:app:slots', { detail: { scope: 'S-2' } }))
     })
     expect(cb).toHaveBeenCalledTimes(1)
   })

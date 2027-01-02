@@ -168,9 +168,9 @@ test("the Windows port snapshot does not retry a netstat that names no listener"
 
 // --- An empty netstat answer is checked with a real bind ---------------------
 //
-// netstat can leave a held port out of its table: no row at all, a LISTENING row
-// whose foreign endpoint is not the wildcard, or a row with pid 0. Each parses to
-// "no owner". Recovery must not read that as "free" while a bind is refused.
+// netstat can leave a held port's owner out of its table: no row at all, connected
+// rows alone, or a row with pid 0. Each parses to "no owner". Recovery must not
+// read that as "free" while a bind is refused.
 
 const net = require("node:net");
 const { LOCAL_GATEWAY_WAIT_MS } = require("../gateway-wait");
@@ -197,8 +197,8 @@ function bindRefused(port, host) {
 
 const UNLISTED_SHAPES = {
   "no row for the port": () => "",
-  "a LISTENING row with a non-wildcard foreign endpoint": (port) =>
-    `  TCP    127.0.0.1:${port}         127.0.0.1:0            LISTENING       4242\r\n`,
+  "a connected row alone": (port) =>
+    `  TCP    127.0.0.1:${port}         127.0.0.1:61000        ESTABLISHED     4242\r\n`,
   "a LISTENING row with pid 0": (port) =>
     `  TCP    0.0.0.0:${port}           0.0.0.0:0              LISTENING       0\r\n`,
 };

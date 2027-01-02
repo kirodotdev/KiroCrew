@@ -20,6 +20,7 @@ import pytest
 
 import kiro_crew
 from kiro_crew.testing.module_table import load_private_copy
+from kiro_crew.testing.wait import async_wait_until, await_until, until_parked
 
 
 def test_shutdown_event_importable_without_running_loop() -> None:
@@ -135,6 +136,31 @@ def test_shutdown_event_pending_set_preserved_across_loops() -> None:
 
     assert asyncio.run(main()) is True
     kiro_crew.shutdown_event.clear()
+
+
+def test_a_read_on_another_loop_leaves_the_waiter_to_be_woken() -> None:
+    """The gateway parks on ``wait`` for its whole life, and a session a worker thread
+    starts on a loop of its own reads ``is_set``. If that read moved the event to its
+    loop, no later ``set`` would end the wait and the gateway would ignore SIGTERM."""
+
+    async def read() -> bool:
+        return kiro_crew.shutdown_event.is_set()
+
+    async def gateway() -> None:
+        loop = asyncio.get_running_loop()
+        waiter = asyncio.create_task(kiro_crew.shutdown_event.wait())
+        await async_wait_until(lambda: kiro_crew.shutdown_event._loop is loop)
+        await until_parked(kiro_crew.shutdown_event._event)
+        assert await asyncio.to_thread(asyncio.run, read()) is False
+        kiro_crew.shutdown_event.set()
+        assert await await_until(waiter) is True
+        assert await asyncio.to_thread(asyncio.run, read()) is True
+
+    kiro_crew.shutdown_event.clear()
+    try:
+        asyncio.run(gateway())
+    finally:
+        kiro_crew.shutdown_event.clear()
 
 
 def test_shutdown_event_get_raises_without_loop() -> None:

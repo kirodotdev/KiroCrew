@@ -20,6 +20,7 @@ import asyncio
 import logging
 import time
 
+from kiro_crew import kiro_cps_hosts
 from kiro_crew.agent_sdk import engine_sign_in
 from kiro_crew.dashboard.handlers import kiro_usage_api
 from kiro_crew.executors import subprocess_executor
@@ -43,11 +44,20 @@ def fetch_usage_limits_with_api_key(key: str) -> kiro_usage_api.UsageResult:
     if not key:
         return api.UsageResult(None, api.AUTH_NO_CREDENTIAL)
     deadline = time.monotonic() + api._TOTAL_DEADLINE_SECS
-    unauthorized = False
+    refused: list[bool] = []
     try:
         # Two regions share one host: ask each host once, in the table's order.
-        for endpoint in dict.fromkeys(api._USAGE_ENDPOINTS.values()):
+        # A key names no partition, so only the commercial hosts are asked and the key is
+        # never tried against GovCloud. A key they all refuse can still chat: its credits
+        # are then said to be unavailable.
+        commercial = (
+            url
+            for region, url in api._USAGE_ENDPOINTS.items()
+            if not kiro_cps_hosts.is_govcloud(region)
+        )
+        for endpoint in dict.fromkeys(commercial):
             if time.monotonic() > deadline:
+                refused.append(False)
                 break
             attempt = api._get_usage(
                 key,
@@ -68,13 +78,15 @@ def fetch_usage_limits_with_api_key(key: str) -> kiro_usage_api.UsageResult:
                 )
             if attempt.result is not None:
                 return attempt.result
-            unauthorized = unauthorized or attempt.unauthorized
+            refused.append(attempt.unauthorized)
     except Exception as exc:  # noqa: BLE001 - never let an unexpected shape escape
         # Type only: nothing about the request may reach a log.
         logger.debug("Kiro usage API: the read failed unexpectedly (%s)", type(exc).__name__)
         return api.UsageResult(None, api.AUTH_OTHER)
     api._note_api_outcome(False, "the KIRO_API_KEY read failed on every control-plane host")
-    return api.UsageResult(None, api.AUTH_REJECTED if unauthorized else api.AUTH_OTHER)
+    # Only when every host asked refused the key: one that could not answer may know it.
+    everywhere = bool(refused) and all(refused)
+    return api.UsageResult(None, api.AUTH_REJECTED if everywhere else api.AUTH_OTHER)
 
 
 async def read_key_usage(identity: str) -> kiro_usage_api.UsageResult | None:

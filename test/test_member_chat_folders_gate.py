@@ -189,7 +189,7 @@ class TestChatRouteGate:
     @pytest.mark.parametrize(
         "method,path",
         [
-            ("DELETE", "/api/chat/tags/t1"),  # tag DELETE has NO vocabulary fence
+            ("DELETE", "/api/chat/tags/t1"),  # tag delete is owner-only
             ("PATCH", "/api/chat/tags/t1"),  # tag rename is owner-only
             ("POST", "/api/chat/tags"),  # coining a tag is owner-only
             ("DELETE", "/api/chat/folders/abc123"),  # folder delete is owner-only

@@ -1,6 +1,6 @@
 "use strict";
 
-// Recover the system HTTP(S) proxy on macOS for the gateway spawn.
+// Recover the system HTTP(S) proxy on macOS and Windows for the gateway spawn.
 //
 // A GUI-launched .app inherits launchd's minimal environment rather than a
 // login shell's (mac-env.js fixes the PATH twin of this problem). Shell-profile
@@ -20,25 +20,34 @@
 // override: gateway-env.js calls it only when the gateway environment carries
 // none of the standard proxy variables, however they reached the app.
 //
-// Windows and Linux need no discovery here. A Windows GUI process inherits the
-// user's environment variables, the ordinary place proxy variables live; a
-// Linux desktop session starts from the session environment the app already
-// inherits. On both, `buildGatewayEnvironment` keeps passing the environment
-// through untouched.
+// Windows keeps the system proxy (Settings → Network → Proxy) in the registry
+// under `HKCU\...\Internet Settings`, not in the environment, so the gateway
+// starts with no proxy variable there too (issue #34152). `reg query` prints
+// that key, and the same rules apply. Linux needs no discovery: a desktop
+// session starts from the session environment the app already inherits, and
+// `buildGatewayEnvironment` passes it through untouched.
 //
 // Sits beside mac-env.js so it can be unit-tested without Electron: the one
-// system call is injected, and the parser is pure.
+// system call is injected, and the parsers are pure.
+
+const fs = require("fs");
+const { isIP } = require("net");
+const { windowsSystemRoot } = require("./find-bin");
 
 // Absolute path, never a bare name — the same rule mac-env.js applies to
 // launchctl, and cheap insurance against a shuffled PATH.
 const SCUTIL = "/usr/sbin/scutil";
 
-// `scutil --proxy` is a local configd round-trip and returns effectively
-// instantly. The timeout and the size bound exist so a wedged configd or a
-// pathological dump cannot hang the spawn path or slurp memory — never because
-// a slow read is expected. On any failure the answer is "nothing discovered":
-// the spawn falls back to the inherited environment, the documented behaviour
-// before this module existed.
+// The per-user WinINet settings Settings → Network → Proxy writes, the key
+// Python's own `urllib.request.getproxies_registry` reads.
+const INTERNET_SETTINGS_KEY = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings";
+
+// `scutil --proxy` (a local configd round-trip) and `reg query` (a local
+// registry read) return effectively instantly. The timeout and the size bound
+// exist so a wedged reader or a pathological dump cannot hang the spawn path
+// or slurp memory — never because a slow read is expected. On any failure
+// the answer is "nothing discovered": the spawn falls back to the inherited
+// environment, the documented behaviour before this module existed.
 const READ_TIMEOUT_MS = 2000;
 const MAX_READ_BYTES = 64 * 1024;
 
@@ -243,37 +252,146 @@ function proxyEnvFromScutilOutput(dump) {
 }
 
 /**
- * Read the system proxy from macOS's Network configuration store.
+ * `http://host:port` for one WinINet proxy address, or null.
  *
- * Mirrors `mac-env.js`'s `readLaunchdPath`: returns `null` on any non-darwin
- * platform, without an executor, on a missing/wedged `scutil`, or when the
- * store enables no manual proxy — every one of those means "nothing to
- * merge", and the inherited environment stands.
+ * WinINet speaks plain HTTP to a proxy and stores it as `host:port`; an
+ * `http://` typed into Settings names the same proxy. Another scheme, a
+ * missing port or a mangled host is no proxy these HTTP clients can use.
+ *
+ * @param {string | undefined} address
+ * @returns {string | null}
+ */
+function windowsProxyUrl(address) {
+  const bare = (address || "").replace(/^http:\/\//i, "");
+  const match = bare.match(/^(\[[0-9A-Fa-f:.]+\]|[\w.-]+):(\d{1,5})$/);
+  const port = match ? Number(match[2]) : 0;
+  return port > 0 && port <= 65535 ? `http://${match[1]}:${port}` : null;
+}
+
+/**
+ * Turn a `reg query` dump of the Internet Settings key into the standard
+ * proxy environment variables, by the same rules as the macOS reader.
+ *
+ * reg.exe prints each value of the queried key as `<name>    <type>    <data>`
+ * on an indented line and its subkeys by name only. `ProxyServer` is
+ * `host:port` for every protocol, or `http=host:port;https=host:port;...`,
+ * where a protocol it leaves out goes direct. A setup script
+ * (`AutoConfigURL`) alone enables no manual proxy, so it discovers nothing.
+ *
+ * @param {string | null | undefined} dump
+ * @returns {NodeJS.ProcessEnv | null}
+ */
+function proxyEnvFromRegQueryOutput(dump) {
+  if (typeof dump !== "string") return null;
+  const values = new Map();
+  for (const line of dump.split(/\r?\n/)) {
+    if (!/^\s/.test(line)) continue;
+    const [name, type, ...data] = line.trim().split("    ");
+    if (type && type.startsWith("REG_")) values.set(name.toLowerCase(), data.join("    ").trim());
+  }
+  if (values.get("proxyenable") !== "0x1") return null;
+
+  const server = values.get("proxyserver") || "";
+  const byProtocol = new Map(
+    server.includes("=")
+      ? server.split(";").map((part) => {
+          const [protocol, ...address] = part.split("=");
+          return [protocol.trim().toLowerCase(), address.join("=").trim()];
+        })
+      : [["http", server], ["https", server]],
+  );
+  const env = {};
+  const httpProxy = windowsProxyUrl(byProtocol.get("http"));
+  const httpsProxy = windowsProxyUrl(byProtocol.get("https"));
+  if (httpProxy) env.HTTP_PROXY = httpProxy;
+  if (httpsProxy) env.HTTPS_PROXY = httpsProxy;
+  if (Object.keys(env).length === 0) return null;
+
+  const listed = (values.get("proxyoverride") || "")
+    .split(";")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry !== "");
+  // `<local>` ("Don't use the proxy server for local (intranet) addresses")
+  // bypasses every dotless host name, which NO_PROXY has no spelling for, as
+  // macOS's ExcludeSimpleHostnames; a bare `*` or an inner wildcard (`10.*`)
+  // falls through the same way.
+  if (listed.some((entry) => entry.toLowerCase() === "<local>")) return null;
+  if (listed.some(isUnrepresentableWildcard)) return null;
+  const kept = listed.filter((entry) => !UNSAFE_ENTRY.test(entry) && toNoProxyEntry(entry) !== null);
+  // Windows reads `corp.example` as that one name and `*.corp.example` as its
+  // subdomains only; NO_PROXY reads either as both. Listed without its twin,
+  // an entry would send hosts direct that Windows proxies. An IP address has
+  // no subdomains, and the loopback names are always exported, so neither
+  // needs a twin.
+  const names = new Set([...kept.map((entry) => entry.toLowerCase()), ...LOOPBACK_BYPASS]);
+  const twin = (name) => (name.startsWith("*.") ? name.slice(2) : `*.${name}`);
+  const needsTwin = (name) => !LOOPBACK_BYPASS.includes(name) && isIP(name) === 0;
+  if ([...names].some((name) => needsTwin(name) && !names.has(twin(name)))) return null;
+  const exceptions = kept.map(toNoProxyEntry);
+  env.NO_PROXY = [...new Set([...exceptions, ...LOOPBACK_BYPASS])].join(",");
+  return env;
+}
+
+/**
+ * Read the system proxy: macOS's Network configuration store through
+ * `scutil --proxy`, Windows's Internet Settings key through `reg query`.
+ *
+ * Mirrors `mac-env.js`'s `readLaunchdPath`: returns `null` on any other
+ * platform, without an executor, on a missing/wedged reader, or when the
+ * system enables no manual proxy — every one of those means "nothing to
+ * merge", and the inherited environment stands. On Windows reg.exe is taken
+ * from the Windows directory the kernel names, never `%SystemRoot%`
+ * (find-bin.js says why), and nothing is read when that does not resolve.
  *
  * @param {object} deps
  * @param {Function} deps.execFileSync - `child_process.execFileSync`
  * @param {string} [deps.platform] - `process.platform` (defaults to it)
+ * @param {typeof import("fs")} [deps.fsModule] - Node fs (defaults to it)
  * @returns {NodeJS.ProcessEnv | null}
  */
-function readSystemProxyEnvironment({ execFileSync, platform = process.platform } = {}) {
-  if (platform !== "darwin" || typeof execFileSync !== "function") return null;
+function readSystemProxyEnvironment({
+  execFileSync,
+  platform = process.platform,
+  fsModule = fs,
+} = {}) {
+  if (typeof execFileSync !== "function") return null;
+  let file;
+  let args;
+  let parse;
+  if (platform === "darwin") {
+    file = SCUTIL;
+    args = ["--proxy"];
+    parse = proxyEnvFromScutilOutput;
+  } else if (platform === "win32") {
+    const root = windowsSystemRoot(fsModule);
+    if (!root) return null;
+    file = `${root}\\System32\\reg.exe`;
+    args = ["query", INTERNET_SETTINGS_KEY];
+    parse = proxyEnvFromRegQueryOutput;
+  } else {
+    return null;
+  }
   try {
-    const out = execFileSync(SCUTIL, ["--proxy"], {
+    const out = execFileSync(file, args, {
       encoding: "utf8",
       timeout: READ_TIMEOUT_MS,
       maxBuffer: MAX_READ_BYTES,
-      // scutil writes nothing useful to stderr here; a silent pipe keeps the
-      // spawn path's log file free of subprocess noise.
+      // Neither reader writes anything useful to stderr here; a silent pipe
+      // keeps the spawn path's log file free of subprocess noise.
       stdio: ["ignore", "pipe", "ignore"],
+      // No console window flashes up for reg.exe.
+      windowsHide: true,
     });
-    return proxyEnvFromScutilOutput(typeof out === "string" ? out : "");
+    return parse(typeof out === "string" ? out : "");
   } catch {
     return null;
   }
 }
 
 module.exports = {
+  INTERNET_SETTINGS_KEY,
   SCUTIL,
+  proxyEnvFromRegQueryOutput,
   proxyEnvFromScutilOutput,
   readSystemProxyEnvironment,
 };

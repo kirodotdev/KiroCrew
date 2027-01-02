@@ -624,6 +624,10 @@ async def _prime_peer_session(self: SshTunnelManager, instance_id: str) -> None:
 #: a larger frame (the dashboard's own ws uses small JSON frames).
 _WS_MAX_MSG_BYTES = 4 * 1024 * 1024
 _WS_IDLE_TIMEOUT_SECS = 300.0
+#: Deadline for the upstream WebSocket handshake. The session timeout bounds only
+#: the TCP connect, so a peer that accepts and never answers the upgrade would
+#: otherwise hold the relay's open-socket slot for that capability for good.
+_WS_HANDSHAKE_TIMEOUT_SECS = 30.0
 
 #: Message carried by the ConnectionError the WebSocket redirect trace raises to
 #: abort a remote's attempt to steer the hub's upstream socket off the loopback
@@ -689,15 +693,21 @@ async def proxy_websocket(
     trace.on_request_redirect.append(_refuse_redirect)
     session = aiohttp.ClientSession(timeout=tmo, trace_configs=[trace])
     try:
-        ws = await session.ws_connect(
-            url,
-            params=params,
-            headers=headers,
-            protocols=protocols,
-            max_msg_size=_WS_MAX_MSG_BYTES,
-            autoping=True,
-            heartbeat=None,
+        ws = await asyncio.wait_for(
+            session.ws_connect(
+                url,
+                params=params,
+                headers=headers,
+                protocols=protocols,
+                max_msg_size=_WS_MAX_MSG_BYTES,
+                autoping=True,
+                heartbeat=None,
+            ),
+            _WS_HANDSHAKE_TIMEOUT_SECS,
         )
+    except asyncio.CancelledError:
+        await session.close()
+        raise
     except Exception as e:  # handshake rejected, connection refused, timeout
         await session.close()
         logger.info(

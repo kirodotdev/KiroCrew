@@ -54,6 +54,12 @@ export function takeIdleRowRefresh(slot: string, done: TurnIdentityFields): bool
   return matched
 }
 
+/** Whether a `_done` already took `slot`'s record for `identity`. That `_done`
+ *  relayed the turn's read itself, so the idle row's read relays none. */
+export function idleRowReadTaken(slot: string, identity: WireIdentity): boolean {
+  return sameTurn(takenRefreshes.get(slot), identity)
+}
+
 /** The idle row's read for `identity` finished. On failure, says whether a
  *  `_done` already skipped its own read for that turn (#39620), so the caller
  *  must read again; otherwise it drops the record, so the `_done` that follows

@@ -35,6 +35,12 @@ def _config_value(path: str) -> Any:
     from kiro_crew.config.loader import KiroCrewConfig
 
     obj: Any = KiroCrewConfig.load()
+    if path == "memory.pinned_memory":
+        # The runtime's reading, so a half-read config reads off here too: the
+        # cards, find_setting and a PATCH's recorded before value all read it here.
+        from kiro_crew import pinned_memory
+
+        return pinned_memory.effective_mode(obj)
     for segment in path.split("."):
         if isinstance(obj, dict):
             obj = obj.get(segment)
@@ -160,6 +166,13 @@ def resolve_setting(params: dict[str, Any]) -> dict[str, Any]:
     if "setting_id" in params:
         sid = params["setting_id"]
         entry = _registry_entry(sid)
+        if entry is None and _is_path(sid, editable):
+            # A dotted config key given where a find_setting id goes: name the parameter.
+            raise err(
+                "unknown_setting",
+                f"'{sid[:80]}' is a dotted setting key, not a find_setting id: "
+                "setting.change takes `path` (the dotted setting key); got `setting_id`",
+            )
         if entry is None:
             raise err("unknown_setting", f"no setting '{sid[:80]}'; search with find_setting")
         label = str(entry.get("label") or sid)
@@ -186,7 +199,21 @@ def resolve_setting(params: dict[str, Any]) -> dict[str, Any]:
         return _dashboard_target(path.split(".", 1)[1], path)
     if path.startswith("dashboard.") and path.split(".", 1)[1] in catalog.DASHBOARD_LIST_KEYS:
         return _dashboard_list_target(path.split(".", 1)[1], path)
+    if _registry_entry(path) is not None:
+        raise err(
+            "setting_not_editable",
+            f"'{path[:80]}' is a find_setting id, not a dotted setting key: "
+            "setting.change takes `setting_id` (the find_setting id); got `path`",
+        )
     raise err("setting_not_editable", f"'{path}' is not a dashboard setting")
+
+
+def _is_path(path: str, editable: dict[str, Any]) -> bool:
+    """Whether *path* is a dotted config key, the value ``setting.change`` takes as ``path``."""
+    if path in editable:
+        return True
+    suffix = path.split(".", 1)[1] if path.startswith("dashboard.") else ""
+    return suffix in catalog.DASHBOARD_KEYS or suffix in catalog.DASHBOARD_LIST_KEYS
 
 
 def read_setting_value(target: dict[str, Any]) -> Any:
@@ -246,8 +273,37 @@ _FIND_STOPWORDS = frozenset(
     " up us was we what when where which who why will with would you your".split()
 )
 
+#: Former names people still ask for a setting by, keyed by the id the setting
+#: has. Each name is its words as :func:`find_settings` stems a query's words.
+#: A name counts only when the query holds every word of it; its words that the
+#: row holds nowhere are then words of the row's name. No answer carries them.
+_FORMER_NAMES: dict[str, tuple[frozenset[str], ...]] = {
+    # "KAS sub-agents", "KAS subagents": KAS is the engine's former name.
+    "developer.kiro-agent-sub-agents": (
+        frozenset({"kas", "sub", "agent"}),
+        frozenset({"kas", "subagent"}),
+    ),
+    # "Attach screenshots".
+    "computer-use.automatic-screenshots-in-chats": (frozenset({"attach", "screenshot"}),),
+    # "Max tree nodes", and the words for it that only that name explained.
+    "computer-use.controls-read-per-window": (
+        frozenset({"max", "tree", "nod"}),
+        frozenset({"accessibility", "tree", "size"}),
+        frozenset({"ui", "tree", "limit"}),
+        frozenset({"element", "limit"}),
+    ),
+    # "Dictation panel".
+    "voice.animation-while-recording": (
+        frozenset({"dictation", "panel"}),
+        frozenset({"dictation", "window"}),
+        frozenset({"transcript", "panel"}),
+    ),
+    # "Slide up and right to send".
+    "voice.slide-to-send-on-the-phone": (frozenset({"slide", "right", "send"}),),
+}
 
-# shortcut: two texts per registry row keeps 2,048 rows cached; raise the size
+
+# shortcut: three texts per registry row keeps 1,365 rows cached; raise the size
 # when the packaged registry outgrows that (test_find_setting_stem_cache.py's
 # packaged case then fails, as a full scan misses every cached text).
 @functools.lru_cache(maxsize=4096)
@@ -300,8 +356,17 @@ def find_settings(query: str) -> list[dict[str, Any]]:
         w: math.log((n + 1) / (sum(1 for _t, h in hays if _reaches(w, h)) or 1)) for w in words
     }
     for entry, (title, hay) in zip(entries, hays):
-        hit = [w for w in words if _reaches(w, hay)]
-        score = sum(weight[w] * max(3 * _fit(w, title), _fit(w, hay)) for w in hit)
+        for name in _FORMER_NAMES.get(entry["id"], ()):
+            if name.issubset(words):
+                lost = frozenset(w for w in name if not _reaches(w, hay))
+                title, hay = title | lost, hay | lost
+        # What people call the row (``settingsKeywords.ts``), which it need not show. Below
+        # the row's own text, so a word it shows always outranks one it does not.
+        called = _stems(entry.get("searchWords") or "")
+        hit = [w for w in words if _reaches(w, hay) or _reaches(w, called)]
+        score = sum(
+            weight[w] * max(3 * _fit(w, title), _fit(w, hay), 0.5 * _fit(w, called)) for w in hit
+        )
         if entry["id"] == query.strip():
             score += 100
         if hit:
@@ -334,6 +399,17 @@ def find_settings(query: str) -> list[dict[str, Any]]:
                 # Most settings apply live; only a schema-marked one waits for a
                 # restart, so the agent names a restart only when this says so.
                 row["restart_required"] = True
+            from kiro_crew.config.component_restart import restarts_part
+
+            part = (
+                restarts_part(str(target.get("key") or ""))
+                if target.get("store") == catalog.STORE_KIROCREW
+                else None
+            )
+            if part is not None:
+                # Restarts its part alone; the card names it and what it interrupts.
+                row["restarts_part"] = part.label
+                row["interrupts"] = part.interrupts
             if target.get("allowed") is not None:
                 row["allowed_values"] = target["allowed"]
             if target.get("list"):
@@ -487,15 +563,16 @@ def non_default_settings() -> list[dict[str, Any]]:
     The defaults are the dataclass defaults (``KiroCrewConfig()``), the same ones
     ``config.json`` falls back to, compared with the loaded configuration.
     """
+    from kiro_crew import pinned_memory
     from kiro_crew.config.loader import KiroCrewConfig
 
+    cfg = KiroCrewConfig.load()
+    live = _jsonable(cfg.to_dict(live=True))
+    if isinstance(live.get("memory"), dict):
+        # The runtime's reading, so a half-read config is not listed as the default.
+        live["memory"]["pinned_memory"] = pinned_memory.effective_mode(cfg)
     pairs: dict[str, tuple[Any, Any]] = {}
-    _flatten_like(
-        _jsonable(KiroCrewConfig().to_dict()),
-        _jsonable(KiroCrewConfig.load().to_dict(live=True)),
-        "",
-        pairs,
-    )
+    _flatten_like(_jsonable(KiroCrewConfig().to_dict()), live, "", pairs)
     registry = _registry_by_config_key()
     rows = []
     for key, (default, current) in pairs.items():
@@ -527,12 +604,13 @@ def recent_dashboard_changes(limit: int = DIAGNOSE_RECENT_MAX) -> list[dict[str,
     Those are the lines :func:`kiro_crew.dashboard.handlers.change_cards._record_memory`
     writes for every owner mutation through a settings route, by hand or by card.
     """
-    from datetime import date, timedelta
+    from datetime import timedelta
 
     from kiro_crew.context import ContextBuilder
+    from kiro_crew.memory import memory_now
     from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE
 
-    since = date.today() - timedelta(days=_DIAGNOSE_HISTORY_DAYS)
+    since = memory_now().date() - timedelta(days=_DIAGNOSE_HISTORY_DAYS)
     # The operator's own Global history, deliberately: that is where the
     # "Dashboard: ..." lines are written, whichever member is asking.
     memory = ContextBuilder.get_memory_for(memory_store=DEFAULT_MEMORY_STORE)
@@ -591,7 +669,7 @@ def _token_hits(tokens: list[str], *texts: Any) -> int:
 
 def _row_hits(tokens: list[str], row: dict[str, Any]) -> int:
     entry = _registry_entry(row["setting_id"]) if row.get("setting_id") else None
-    extra = (_help_text(entry), entry.get("tab")) if entry else ()
+    extra = (_help_text(entry), entry.get("searchWords"), entry.get("tab")) if entry else ()
     return _token_hits(tokens, row["key"], row.get("setting_id"), row.get("label"), *extra)
 
 
@@ -693,8 +771,12 @@ def check_setting_value(spec: dict[str, Any], value: Any) -> None:
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise err("invalid_value", "value must be a number")
         lo, hi = spec.get("min", 0), spec.get("max", 999999)
+        # ``off_value`` turns the setting off and lies outside the range, as the route reads it.
+        if "off_value" in spec and value == spec["off_value"]:
+            return
         if value < lo or value > hi:
-            raise err("invalid_value", f"value must be between {lo} and {hi}")
+            off = f", or {spec['off_value']}" if "off_value" in spec else ""
+            raise err("invalid_value", f"value must be between {lo} and {hi}{off}")
     elif kind == "str":
         if not isinstance(value, str) or len(value) > spec.get("max_len", 256):
             raise err("invalid_value", "value must be a short string")

@@ -74,7 +74,16 @@ excludes. Four things have to line up.
 
 A space is its OWN conversation, shared by everyone in it — not a branch of your
 DM. `/new` there resets the space's conversation and leaves your DM untouched,
-and `/sessions` there lists the space's history rather than yours.
+and `/sessions` there lists the space's history rather than yours. The agent answers
+a space without your memory, lessons, chat folder, board tags or the output of the hooks
+on your Hooks page, also when you write in the space's tab on the dashboard. When it is
+asked to look them up there, it says that they are left out. A project you
+pick for that tab still applies. The output of the agent's own hooks reaches it when
+someone writes in the space, not when you write in the tab. When a hook refuses a call,
+the agent is told the reason in the space, and in the tab only that a hook refused it.
+What the engine loads by itself applies there as in every chat: with Kiro the rules in
+`~/.kiro/steering`, with Claude Code your `~/.claude/CLAUDE.md` and your Claude Code
+hooks. Keep nothing private in those.
 
 ## Commands
 
@@ -142,11 +151,16 @@ is **denied** after five minutes.
   when that is unset, the one address on `allowed_emails`; with several and no
   `owner_email`, nobody is. Only the owner can turn `/yolo` on, off or renew it
   (it auto-approves tools for the whole process, and the dashboard toggle and CLI
-  drive the same grant), approve a tool (anyone else's Approve or `1` counts as a
+  drive the same grant). While YOLO is off in the dashboard, as it is by default,
+  `/yolo on` is refused: turn YOLO on in Settings > Security first. Only the owner
+  can also approve a tool (anyone else's Approve or `1` counts as a
   deny), or steer a running reply (anyone else's message is queued as its own
   turn). Under `interactive`, `/yolo` does not approve anyone else's tool calls,
   and a prompt in someone else's direct message ends denied, since only they see
-  it.
+  it. A sub-agent someone else's turn starts, continues or steers, and every run
+  under it, gets neither `/yolo` nor `hooks.auto_approve_subagent_spawn`: its
+  start asks, and only the owner answers. A Task Runner run their turn starts
+  gets no `/yolo` either.
 - **`/kirocrew dashboard` gives your own session only to `webex.owner_email`.**
   Anyone on the list can ask for a link in a direct message, but only that
   address gets your own dashboard session, chat included; anyone else's link
@@ -205,6 +219,24 @@ reply and no log line means the message did not @mention the bot (Webex never
 delivered it); a reply refusal with nothing in the log but a
 `denied_room_not_permitted` security event means the space is not in
 `allowed_room_ids`.
+
+In Settings:
+
+- **Enable Webex channel**: The channel starts with the gateway once a bot token is set. The
+  token is the bot's access token from developer.webex.com, under My Webex Apps.
+- **Allowed emails**: Webex account emails permitted to DM the bot. Empty = nobody (fail
+  closed). Anyone in an org can message a Webex bot. Add only your own.
+- **Answer in group spaces**: Off by default. A reply in a space is visible to everyone in it,
+  including people not on the allowed-emails list.
+- **Allowed space IDs**: Empty means no space is answered. Turning the switch on alone grants
+  nothing, and the sender must also be on the allowed-emails list. The steps above show how to
+  get the space's ID.
+- **Reply in thread**: Reply under the message's own thread when it has one, which keeps a busy
+  space readable.
+- **Soft context threshold %**: After a turn that passes this percentage, the bot suggests
+  `/compact` or `/new`.
+- **Hard context threshold %**: After a turn that passes this percentage, the bot compacts
+  without waiting for your reply. Both need an Agent Harness that takes `/compact`.
 
 ## Related docs
 

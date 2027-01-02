@@ -103,6 +103,9 @@ class _InboundCallbackAdmission:
         self._route = route
         self._restricted = restricted
         self._reservation: Any = None
+        #: Whether a refused callback's spool entry was written: None when the
+        #: callback was admitted or its spool is suppressed (restricted).
+        self.spooled: bool | None = None
 
     async def __aenter__(self) -> bool:
         note_user_input(self._sessions)
@@ -116,9 +119,13 @@ class _InboundCallbackAdmission:
             return True
         if not self._restricted:
             if getattr(self._sessions, "update_restart_fenced", False):
-                spool_refused_turn_sync(channel_type=self._channel_type, route=self._route)
+                self.spooled = spool_refused_turn_sync(
+                    channel_type=self._channel_type, route=self._route
+                )
             else:
-                await spool_refused_turn(channel_type=self._channel_type, route=self._route)
+                self.spooled = await spool_refused_turn(
+                    channel_type=self._channel_type, route=self._route
+                )
         return False
 
     async def __aexit__(self, _exc_type: Any, _exc: Any, _tb: Any) -> None:

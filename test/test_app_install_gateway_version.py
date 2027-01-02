@@ -17,6 +17,7 @@ from cli_commands_coverage_helpers import _FakeResponse, _http_error, _ns
 
 from kiro_crew import __version__ as cli_version
 from kiro_crew import cli_commands as cc
+from kiro_crew.app_lifecycle_client import gateway_version_lines
 
 _REFUSAL = {
     "error": "App requires Kiro Crew >= 99.0.0, but this Kiro Crew is version 0.0.1.",
@@ -85,6 +86,17 @@ def test_a_same_version_install_names_the_gateway_without_a_restart(
     captured = capsys.readouterr()
     assert f"   Decided by the running gateway, Kiro Crew {cli_version}.\n" in captured.out
     assert "kirocrew restart" not in captured.out + captured.err
+
+
+def test_a_gateway_that_spells_the_same_release_differently_needs_no_restart(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The desktop app's gateway reports ``-rc.3`` where the CLI wheel says ``rc3``."""
+    monkeypatch.setattr("kiro_crew.__version__", "0.18.0rc3")
+
+    lines = gateway_version_lines("0.18.0-rc.3", refused=True)
+
+    assert lines == ["   Decided by the running gateway, Kiro Crew 0.18.0-rc.3."]
 
 
 def test_a_gateway_that_does_not_name_its_version_keeps_the_plain_refusal(

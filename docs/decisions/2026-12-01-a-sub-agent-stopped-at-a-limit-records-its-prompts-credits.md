@@ -1,5 +1,6 @@
 # A sub-agent stopped at its turn or child-escalation limit records the credits its cancelled prompt reports
 
+Summary: At its turn or child-escalation limit a sub-agent run cancels the running prompt, reads it to its end, rejecting every later permission request with the same bail reason, and writes the usage that end reports as the prompt's one usage row; a cancel that is not acked, the transport's cancel-grace ending, no terminal or a terminal with no billing writes no row, and the error, failed count and tombstone stay as before.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-01
 

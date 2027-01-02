@@ -212,7 +212,7 @@ def test_save_preserves_the_exec_permission_once_declared(tmp_path, monkeypatch)
         )
         monkeypatch.setattr("kiro_crew.config.loader.config_path", lambda m=main: m)
         monkeypatch.setattr("kiro_crew.config.loader.config_local_path", lambda ll=local: ll)
-        cfg = KiroCrewConfig()
+        cfg = KiroCrewConfig.load()
         cfg.agent.sandbox_allow_unsandboxed_exec = declared
         cfg.save()
         written = json.loads(main.read_text(encoding="utf-8"))["agent"]
@@ -431,6 +431,13 @@ class TestDenyOverrideLoad:
             loaded = _load_from_dict({"agent": {"deny_override": bad}})
             assert loaded.agent.deny_override is False, bad
 
+    def test_the_help_says_how_long_a_yes_lasts_on_trust(self) -> None:
+        from kiro_crew.config.sections_agent import AgentConfig
+
+        help_text = AgentConfig.__dataclass_fields__["deny_override"].metadata["help"]
+        assert "On Trust, one yes covers that kind of command for the session" in help_text
+        assert "a rule held for you asks each time" in help_text
+
     def test_round_trips_through_to_dict(self) -> None:
         loaded = _load_from_dict({"agent": {"deny_override": False}})
         assert _load_from_dict(loaded.to_dict()).agent.deny_override is False
@@ -645,6 +652,17 @@ class TestDynamicSubagentSizingFields:
         with caplog.at_level(logging.WARNING, logger="kiro_crew.config.loader"):
             _load_from_dict(fresh)
         assert not [r for r in caplog.records if "deprecated field" in r.getMessage()]
+
+    @pytest.mark.parametrize("saved", [True, False])
+    def test_a_saved_kas_bundle_is_not_announced(self, monkeypatch, caplog, saved) -> None:
+        """Earlier builds wrote it with an API key; every command would warn about it."""
+        from kiro_crew.config import validation
+
+        monkeypatch.setattr(validation, "_REPORTED_DEPRECATED_FIELDS", set())
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.config.loader"):
+            loaded = _load_from_dict({"agent": {"kas_bundle": saved}})
+        assert loaded.agent.kas_bundle is saved
+        assert not [r for r in caplog.records if "kas_bundle" in r.getMessage()]
 
     def test_a_bool_is_never_a_numeric_default(self) -> None:
         """``False == 0`` in Python; a deprecated flag set to ``False`` was chosen."""

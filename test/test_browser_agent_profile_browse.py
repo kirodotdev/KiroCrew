@@ -93,7 +93,8 @@ def _state(*, run_agent: str = "", chat_agent: str = "", chat_app: str = "") -> 
 async def _op(state: MagicMock, key: str) -> tuple[int, str]:
     app = web.Application()
     app["state"] = state
-    req = make_mocked_request("POST", "/api/browser/op", app=app)
+    # The browser tool sends its body key as the X-Session-Key header too.
+    req = make_mocked_request("POST", "/api/browser/op", app=app, headers={"X-Session-Key": key})
     req["internal_auth"] = True
     req._read_bytes = json.dumps({"op": "snapshot", "args": {}, "session_key": key}).encode()
     resp = await browser_ops.api_browser_op(req)

@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
 
+from kiro_crew import mcp_dashboard
+from kiro_crew.config.loader import config_dir
 from kiro_crew.mcp_dashboard import TABLE
 from kiro_crew.mcp_tools.dashboard_client import DashboardRequest, InMemoryDashboardClient
 from kiro_crew.mcp_tools.table import Caller, ToolContext
@@ -181,7 +184,7 @@ def test_an_endpoint_error_is_reported() -> None:
     assert out.startswith("Error: could not reorder pinned sessions")
 
 
-def test_folder_tree_lists_pinned_sessions_first_in_sidebar_order() -> None:
+def test_folder_tree_lists_pinned_sessions_first_in_stored_order() -> None:
     out, _ = _call("chat_folder_tree", {})
     top = out[out.index("(unfiled") :]
     assert top.index("chat-2-200") < top.index("chat-1-100") < top.index("chat-3-300")
@@ -211,3 +214,68 @@ def test_a_private_pinned_session_keeps_its_place_and_stays_out_of_the_reply() -
     assert keys == ["chat-2-200", "chat-3-300", "chat-9-900", "chat-1-100", "chat-4-400"]
     assert "chat-9-900" not in out and "Private" not in out
     assert "pinned #2 of 3" in out
+
+
+def _set_session_sort(value: str) -> None:
+    """Write the person's session sort where the dashboard keeps it."""
+    (config_dir() / "config.json").write_text(
+        json.dumps({"dashboard": {"session_sort": value}}), encoding="utf-8"
+    )
+
+
+_STORED_ONLY = "sets the stored order without changing what the person sees"
+
+
+@pytest.mark.parametrize("sort", ["date-desc", "name-asc", "unread-then-date"])
+def test_a_move_outside_manual_says_the_sidebar_does_not_show_it(sort: str) -> None:
+    """Under any sort but Manual the sidebar draws pinned rows in that sort, so the
+    write lands but nothing moves; the result must not read as a visible move."""
+    _set_session_sort(sort)
+    out, posts = _move({"session": "chat-3-300", "before": "chat-2-200"})
+    assert len(posts) == 1
+    assert f"Sessions are sorted by {sort}," in out and _STORED_ONLY in out
+    assert "Manual session sort" in out
+
+
+def test_no_session_sort_setting_reads_as_the_default_and_says_so() -> None:
+    out, _ = _move({"session": "chat-3-300", "before": "chat-2-200"})
+    assert "Sessions are sorted by date-desc," in out and _STORED_ONLY in out
+
+
+def test_a_move_under_manual_carries_no_caveat() -> None:
+    _set_session_sort("manual")
+    out, _ = _move({"session": "chat-3-300", "before": "chat-2-200"})
+    assert "pinned #1 of 3" in out
+    assert "Sessions are sorted by" not in out
+
+
+def test_the_tree_warns_about_the_stored_pinned_order_outside_manual() -> None:
+    _set_session_sort("name-desc")
+    out, _ = _call("chat_folder_tree", {})
+    note = next(ln for ln in out.splitlines() if ln.startswith("Sessions are sorted by"))
+    assert "name-desc" in note and _STORED_ONLY in note
+    # Before the rows it qualifies.
+    assert out.index(note) < out.index("chat-2-200")
+
+
+def test_the_tree_carries_no_pinned_caveat_under_manual_or_without_pins() -> None:
+    _set_session_sort("manual")
+    out, _ = _call("chat_folder_tree", {})
+    assert "Sessions are sorted by" not in out
+    _set_session_sort("date-desc")
+    unpinned = [dict(s, pinned=False) for s in _SLOTS]
+    out, _ = _call("chat_folder_tree", {}, _routes(slots=unpinned))
+    assert "Sessions are sorted by" not in out
+
+
+def test_the_session_sort_reading_is_its_readers_answer() -> None:
+    def _raises() -> object:
+        raise OSError("gone")
+
+    assert mcp_dashboard._chat_session_sort_mode(lambda: "manual") == ("manual", None)
+    assert mcp_dashboard._chat_session_sort_mode(lambda: "sideways") == ("date-desc", None)
+    assert mcp_dashboard._chat_session_sort_mode(lambda: 7) == ("date-desc", None)
+    assert mcp_dashboard._chat_session_sort_mode(_raises) == ("date-desc", "OSError: gone")
+    assert "assumed; could not read the dashboard settings: OSError: gone" in (
+        mcp_dashboard._stored_pin_order_note("date-desc", "OSError: gone")
+    )

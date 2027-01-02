@@ -206,6 +206,14 @@ describe('useWebSocket slot_clear drops buffered chunks', () => {
     expect(queryClient.getQueryData(promptHistoryQueryKey('slot-1'))).toEqual({ prompts: [] })
   })
 
+  it('a slot_clear for a chat no composer holds leaves no prompt list behind', () => {
+    const { ws } = mount()
+    seedStore()
+    act(() => { ws.simulateMessage(slotClear('slot-1')) })
+    // The next composer to open the chat reads its list when ↑ needs it.
+    expect(queryClient.getQueryState(promptHistoryQueryKey('slot-1'))).toBeUndefined()
+  })
+
   it('streaming resumes normally after a slot_clear', () => {
     const { ws } = mount()
     seedStore()

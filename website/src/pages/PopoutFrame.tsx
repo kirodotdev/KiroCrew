@@ -7,6 +7,8 @@ import ChatPage from './ChatPage'
 import { i18nT } from '../i18n/t'
 import { slotRowByKey } from '../store/slotIndex'
 import { isUntitledSession } from '../utils/sessionDisplayTitle'
+import DataHomeNotSavingNotice from '../components/DataHomeNotSavingNotice'
+import HiddenProfilesNotice from '../components/HiddenProfilesNotice'
 
 /**
  * The window shell for a popped-out chat session (`/popout/chat/:slug?sid=…`).
@@ -39,6 +41,10 @@ export default function PopoutFrame() {
 
   return (
     <div className="h-screen w-screen overflow-hidden bg-bg flex flex-col relative">
+      {/* This window skips the shell's <main>, which holds the same notices. In
+          the column, so the chat shrinks and its composer stays on screen. */}
+      <DataHomeNotSavingNotice />
+      <HiddenProfilesNotice />
       <div className="flex-1 min-h-0">
         <ChatPage embedded embedMode="chat" popout />
       </div>

@@ -16,6 +16,7 @@ import sys
 import pytest
 
 from kiro_crew import env as env_mod
+from kiro_crew import platform_compat
 
 
 @pytest.fixture
@@ -50,12 +51,24 @@ def test_a_per_user_linuxbrew_launcher_resolves_by_bare_name(home) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Linuxbrew's system prefix is a POSIX path")
-def test_the_system_linuxbrew_prefix_is_searched(home) -> None:
+def test_the_system_linuxbrew_prefix_is_searched(home, monkeypatch) -> None:
     # Creating /home/linuxbrew needs root, so check the composed path instead.
+    monkeypatch.setattr(platform_compat, "IS_MACOS", False)
     dirs = env_mod.mcp_search_path("").split(os.pathsep)
 
     assert "/home/linuxbrew/.linuxbrew/bin" in dirs
     assert dirs.index("/home/linuxbrew/.linuxbrew/bin") < dirs.index("/usr/bin")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Linuxbrew's system prefix is a POSIX path")
+def test_macos_leaves_the_automounted_linuxbrew_prefix_off_path(home, monkeypatch) -> None:
+    # macOS automounts /home, so every command lookup that misses there is a
+    # directory-service query.
+    monkeypatch.setattr(platform_compat, "IS_MACOS", True)
+    dirs = env_mod.augmented_path("/usr/bin:/bin").split(os.pathsep)
+
+    assert "/home/linuxbrew/.linuxbrew/bin" not in dirs
+    assert "/opt/homebrew/bin" in dirs
 
 
 def test_linuxbrew_outranks_n_like_the_other_homebrew_dirs() -> None:

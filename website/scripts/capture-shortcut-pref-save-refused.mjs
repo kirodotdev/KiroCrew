@@ -109,7 +109,7 @@ async function main() {
     await page.goto(base + '/settings?tab=voice', { waitUntil: 'domcontentloaded' })
     await page.waitForTimeout(2600)
     await page.getByRole('button', { name: /fine-tuning/i }).first().click()
-    await page.getByRole('button', { name: /start dictation with a key/i }).first().click()
+    await page.getByRole('button', { name: /dictation key/i }).first().click()
     await page.waitForTimeout(300)
     await page.getByRole('switch', { name: /use a key to start dictation/i }).first().click()
     await page.waitForTimeout(500)

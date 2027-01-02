@@ -15,9 +15,13 @@ on the same PATH -- so the gate launcher can run pi under that Node by path. Onl
 when none qualifies is the session refused, with the Node found, its version and
 the floor in the message.
 
-Left exactly as it was, so the gate read-back still decides: Windows (the
-``pi.cmd`` shim picks its own Node), a ``pi`` that is not a Node script, a shebang
-this module does not parse, and a Node whose version cannot be read.
+On Windows npm installs a ``pi.cmd`` shim that runs a bare ``node``, which ``cmd.exe``
+looks up in the working directory, the project folder, before PATH. The script is run
+by path under the Node the shim would find anywhere else, with no version check.
+
+Left exactly as it was, so the gate read-back still decides: a Windows ``pi`` that is
+not npm's shim, a ``pi`` that is not a Node script, a shebang this module does not
+parse, and a Node whose version cannot be read.
 
 It also answers, for any Node script, whether its shebang finds a ``node`` at all
 (:func:`shebang_node_missing`): the Claude adapter's launch asks that before it
@@ -38,6 +42,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from kiro_crew import platform_compat
+from kiro_crew.acp.launch import AcpNodeMissing
+from kiro_crew.acp.npm_windows_shim import shim_script
 from kiro_crew.constants import format_node_version, parse_node_version
 
 __all__ = [
@@ -233,6 +239,34 @@ def _too_old_issue(
     )
 
 
+def _windows_npm_node(pi_bin: str, search_path: str, pathext: str, label: str) -> PiNodeChoice:
+    """The Node and script npm's ``.cmd`` shim *pi_bin* would run, each by full path.
+
+    The ``node.exe`` beside the shim, as the shim asks first, else the ``node`` on
+    *search_path*. With neither, the shim could only find one in the project folder, so
+    the launch is refused (:class:`~kiro_crew.acp.launch.AcpNodeMissing`). Anything but
+    npm's own shim is left as it is.
+
+    PATH is read as ``cmd.exe`` reads it: a folder may be quoted, and *pathext* orders
+    the suffixes, less the ``.JS`` npm's shim takes out. A relative folder would name one
+    in the project, so it is skipped.
+    """
+    script = shim_script(pi_bin, npm_only=True)
+    if script is None:
+        return PiNodeChoice()
+    candidates = [os.path.join(os.path.dirname(pi_bin), "node.exe")]
+    suffixes = (pathext or ".EXE;.BAT;.CMD").lower().split(";")
+    for folder in filter(os.path.isabs, (p.strip('"') for p in search_path.split(os.pathsep))):
+        candidates += (os.path.join(folder, _NODE + s) for s in suffixes if s not in ("", ".js"))
+    node = next(filter(os.path.isfile, candidates), None)
+    if node is None:
+        raise AcpNodeMissing(
+            f"{label} needs Node.js, but none is on the session's PATH. Install Node.js, "
+            "then start a new chat."
+        )
+    return PiNodeChoice(argv=(os.path.abspath(node), script))
+
+
 def choose_pi_node(
     pi_bin: str,
     floor: tuple[int, int, int],
@@ -241,16 +275,19 @@ def choose_pi_node(
     cwd: str = "",
     wrap: ProbeWrap = nullcontext,
     label: str = "pi",
+    pathext: str = "",
 ) -> PiNodeChoice:
     """How to run *pi_bin* so the Node under it meets *floor*.
 
     *search_path* is the PATH the pi child inherits, which is what its shebang's
     ``env`` searches; *floor* is the one pi's manifest declares. *wrap* confines each ``node --version`` child
     (:func:`_node_version`). *label* names the program in the refusal: the Strands
-    CLI is a Node script of the same shape and takes the same choice.
+    CLI is a Node script of the same shape and takes the same choice. On Windows only
+    the ``node`` lookup is settled (:func:`_windows_npm_node`), with the child's
+    ``PATHEXT`` as *pathext*; *floor* is not read.
     """
     if platform_compat.IS_WINDOWS:
-        return PiNodeChoice()
+        return _windows_npm_node(pi_bin, search_path, pathext, label)
     script = os.path.realpath(pi_bin)
     interpreter = _shebang_node(script)
     if interpreter is None:

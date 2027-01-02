@@ -18,11 +18,25 @@ from kiro_crew.config.loader import KiroCrewConfig, config_dir
 from kiro_crew.config.loader_config import KiroCrewAgentConfig
 from kiro_crew.config.memory_sections import MemoryStoreConfig
 from kiro_crew.history import ConversationLog
+from kiro_crew.history_archive_text import RECORD_DIR
+from kiro_crew.history_files import ARCHIVE_DIR_NAME
 
 
 def main() -> None:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # test/, for a bare child
+    from real_data_home import refuse_real_home
+
+    refuse_real_home()
     member, store, index_mode = sys.argv[1:4]
     sessions, messages = int(sys.argv[4]), int(sys.argv[5])
+    keys = [f"chat-{90000 + number}-1796000000" for number in range(sessions)]
+    if keys and messages > 0:
+        transcripts = Path(config_dir()) / "sessions"  # where ConversationLog writes
+        archive = transcripts / ARCHIVE_DIR_NAME  # where it moves the rows of a long transcript
+        # A dot folder holds what it keeps beside every transcript, such as message counts.
+        names = (".*", *(f"{key}.*" for key in keys))
+        found = (path for name in names for path in transcripts.glob(name))
+        refuse_real_home(transcripts, archive, archive / RECORD_DIR, *found)
     cfg = KiroCrewConfig.load()
     cfg.memory_stores[store] = MemoryStoreConfig(
         owner_member_id=member, owner_member=member, memory_version=2
@@ -42,8 +56,7 @@ def main() -> None:
         ]
     rng = random.Random(7)
     log = ConversationLog()
-    for number in range(sessions):
-        key = f"chat-{90000 + number}-1796000000"
+    for key in keys:
         for turn in range(messages):
             role = "user" if turn % 2 == 0 else "assistant"
             log.append(key, role, rng.choice(texts) if texts else f"message {turn}")

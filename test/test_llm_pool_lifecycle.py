@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import asyncio
 import functools
-import json
 import time
 from unittest.mock import AsyncMock, patch
 
@@ -24,17 +23,18 @@ from llm_pool_helpers import (  # noqa: F401 -- the autouse fixture registers by
     _zero_tool_client,
 )
 
-from kiro_crew.agent_sdk.backends import ACP_BACKEND_KIRO
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_KIRO
 from kiro_crew.knowledge.llm_pool import (
     DEFAULT_IDLE_TTL_SECS,
     WORKER_RECYCLE_CALLS,
     WORKER_RECYCLE_PCT,
     AcpWorker,
     LLMPool,
+    LLMPoolClosed,
     Worker,
     _get_idle_ttl,
 )
-from kiro_crew.testing.wait import async_wait_until, await_until
+from kiro_crew.testing.wait import async_wait_until, await_until, default_timeout, until_parked
 
 # Tests: idle-TTL config reader
 
@@ -264,6 +264,106 @@ class TestIdleReaper:
         assert all(not w.is_alive() for w in workers)
 
 
+# Tests: callers queued behind busy workers when the pool goes away under them
+
+
+class _HeldWorker(FakeWorker):
+    """Answers with the prompt it was sent, once ``gate`` is open."""
+
+    def __init__(self, gate: asyncio.Event):
+        super().__init__()
+        self._gate = gate
+
+    async def send_message(self, prompt: str, timeout: float = 60.0) -> str:
+        await self._gate.wait()
+        return f"R:{prompt}"
+
+
+class TestQueuedCallersSurviveARecycle:
+    """A caller that wakes on a permit it cannot use passes it to the next one."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "change, width",
+        [({"extraction_pool_size": 2}, 2), ({"extraction_backend": "kiro"}, 1)],
+        ids=["width", "backend pick"],
+    )
+    async def test_a_config_change_mid_batch_does_not_strand_the_batch(self, change, width):
+        before = {"pool_idle_ttl_secs": 0, "extraction_pool_size": 1}
+        config = {"knowledge": before}
+        gate = asyncio.Event()
+        created: list[_HeldWorker] = []
+
+        async def _create() -> _HeldWorker:
+            created.append(_HeldWorker(gate))
+            return created[-1]
+
+        pool = LLMPool(
+            1, config_pool_size_key="extraction_pool_size", backend_key="extraction_backend"
+        )
+        pool._create_worker = _create  # type: ignore[method-assign]
+        prompts = ["c0", "c1", "c2", "c3"]
+        with patch("kiro_crew.knowledge.llm_pool._read_config", side_effect=lambda: config):
+            await pool.start()
+            batch = asyncio.ensure_future(pool.send_batch(prompts))
+            try:
+                await until_parked(pool._semaphore, count=3)
+                config = {"knowledge": {**before, **change}}
+                await pool.reconfigure(config)
+                gate.set()
+                replies = await await_until(batch, what="the batch")
+            finally:
+                batch.cancel()
+                await pool.shutdown()
+
+        assert replies == [f"R:{p}" for p in prompts]
+        assert len(created) == 1 + width  # the old worker, then one respawn at the new width
+
+    @pytest.mark.asyncio
+    async def test_a_caller_cancelled_holding_a_permit_passes_it_on(self):
+        pool = _make_pool_with_fake_workers(pool_size=1)
+        idx, worker = await pool.acquire()
+        first = asyncio.ensure_future(pool.acquire())
+        second = asyncio.ensure_future(pool.acquire())
+        try:
+            await until_parked(pool._semaphore, count=2)
+            async with pool._start_lock:
+                pool.release(idx)
+                await until_parked(pool._start_lock)  # ``first`` has the permit
+                first.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await await_until(first, what="the cancelled caller")
+            assert await await_until(second, what="the next caller") == (idx, worker)
+        finally:
+            first.cancel()
+            second.cancel()
+
+    @pytest.mark.asyncio
+    async def test_shutdown_during_a_respawn_ends_every_queued_caller(self):
+        pool = _make_pool_with_fake_workers(pool_size=1)
+        pool._workers[0]._alive = False  # type: ignore[attr-defined]
+        spawning, spawned = asyncio.Event(), asyncio.Event()
+
+        async def _create() -> FakeWorker:
+            spawning.set()
+            await spawned.wait()
+            return FakeWorker()
+
+        pool._create_worker = _create  # type: ignore[method-assign]
+        callers = [asyncio.ensure_future(pool.acquire()) for _ in range(3)]
+        try:
+            await await_until(spawning, what="the respawn")
+            await until_parked(pool._semaphore, count=2)
+            await pool.shutdown()
+            spawned.set()
+            for caller in callers:
+                with pytest.raises(LLMPoolClosed):
+                    await await_until(caller, what="a queued caller")
+        finally:
+            for caller in callers:
+                caller.cancel()
+
+
 # Tests: conversation recycling (billed auto-compaction avoidance)
 
 
@@ -422,7 +522,7 @@ class TestWorkerConversationRecycle:
     async def test_acp_worker_reset_respawns_the_client(self):
         """``AcpWorker.reset_conversation`` must produce a NEW ACP session, not
         reuse the one carrying the transcript."""
-        worker = AcpWorker(sandbox_mode="off")
+        worker = AcpWorker(sandbox_mode="off", acp_backend=ACP_BACKEND_CLAUDE)
         old_client = AsyncMock()
         old_client.is_process_alive = lambda: True
         worker._client = old_client
@@ -447,6 +547,73 @@ class TestWorkerConversationRecycle:
         assert worker._client is new_client
         new_client.ensure_ready.assert_awaited_once()
         assert worker.calls_since_reset == 0
+
+    @pytest.mark.asyncio
+    async def test_acp_worker_shutdown_during_start_spawns_nothing(self):
+        """A shutdown that lands while start() is still before its spawn must not
+        leave a client running once both return."""
+        import threading
+
+        worker = AcpWorker(sandbox_mode="off", acp_backend=ACP_BACKEND_CLAUDE)
+        entered, release = threading.Event(), threading.Event()
+
+        def _blocking_repair(*_args, **_kwargs) -> bool:
+            entered.set()
+            # Held on the repair's own thread: the test releases it, nothing polls it.
+            assert release.wait(30)
+            return True
+
+        client = _zero_tool_client()
+        client._pid = 4243
+        with (
+            patch("kiro_crew.knowledge.llm_pool._repair_agent_spec", _blocking_repair),
+            patch("kiro_crew.knowledge.llm_pool.AcpClient", return_value=client),
+            patch("kiro_crew.knowledge.llm_pool.register_protected_pid"),
+            patch("kiro_crew.knowledge.llm_pool.unregister_protected_pid"),
+        ):
+            start = asyncio.create_task(worker.start())
+            await async_wait_until(entered.is_set)
+            await worker.shutdown()
+            release.set()
+            with pytest.raises(RuntimeError, match="shut down while starting"):
+                await start
+
+        client.ensure_ready.assert_not_awaited()
+        assert worker._client is None
+
+    @pytest.mark.asyncio
+    async def test_acp_worker_shutdown_during_ensure_ready_leaves_no_client(self):
+        """A shutdown landing while ensure_ready() spawns the child has no process to
+        stop; start() must close the client it just brought up and not register it."""
+        worker = AcpWorker(sandbox_mode="off", acp_backend=ACP_BACKEND_CLAUDE)
+        entered, release = asyncio.Event(), asyncio.Event()
+        client = _zero_tool_client()
+        client._pid = 4244
+
+        async def _ensure_ready() -> None:
+            entered.set()
+            await asyncio.wait_for(release.wait(), timeout=default_timeout())
+
+        client.ensure_ready = AsyncMock(side_effect=_ensure_ready)
+        with (
+            patch("kiro_crew.knowledge.llm_pool._repair_agent_spec", return_value=True),
+            patch("kiro_crew.knowledge.llm_pool.AcpClient", return_value=client),
+            patch("kiro_crew.knowledge.llm_pool.register_protected_pid") as register,
+            patch("kiro_crew.knowledge.llm_pool.unregister_protected_pid"),
+        ):
+            start = asyncio.create_task(worker.start())
+            try:
+                await asyncio.wait_for(entered.wait(), timeout=default_timeout())
+                await worker.shutdown()
+                shutdowns_before_spawn_ended = client.shutdown.await_count
+            finally:
+                release.set()
+            with pytest.raises(RuntimeError, match="shut down while starting"):
+                await asyncio.wait_for(start, timeout=default_timeout())
+
+        assert client.shutdown.await_count == shutdowns_before_spawn_ended + 1
+        register.assert_not_called()
+        assert worker._client is None
 
     @pytest.mark.asyncio
     async def test_acp_worker_context_pct_reads_client_stats(self):
@@ -509,66 +676,3 @@ class TestWorkerConversationRecycle:
 
         start.assert_awaited_once()
         assert not worker.resets_in_place()
-
-
-def _real_kiro_worker(tmp_path, monkeypatch) -> tuple[AcpWorker, object]:
-    """An ``AcpWorker`` on the packaged fake backend, run as a child process with its
-    native store on, which records the whole conversation each prompt would send and
-    the pid that served it. Returns the worker and the store directory."""
-    from kiro_crew import agent as agent_mod
-    from kiro_crew.agent_materialization.service_agents import _install_knowledge_agent
-    from kiro_crew.testing import fake_acp_backend
-    from kiro_crew.testing.harness import fake_acp_backend_launcher
-
-    store = tmp_path / "native-store"
-    store.mkdir()
-    monkeypatch.setenv("KIROCREW_KIRO_BIN", str(fake_acp_backend_launcher(tmp_path)))
-    monkeypatch.setenv(fake_acp_backend.NATIVE_STORE_ENV, str(store))
-    agent_mod.kiro_agents_dir_path().mkdir(parents=True, exist_ok=True)
-    _install_knowledge_agent()
-    return AcpWorker(sandbox_mode="off", acp_backend=ACP_BACKEND_KIRO), store
-
-
-@pytest.mark.asyncio
-async def test_acp_worker_sends_each_prompt_alone_on_one_process(tmp_path, monkeypatch):
-    """Each prompt is sent alone on the same child; then, on that same child (one
-    interpreter start for both cases), a failure after the old session id is
-    dropped ends the process, as a failed start does, so the client is never left
-    alive with no session."""
-    from kiro_crew.acp.transport_errors import AcpError
-    from kiro_crew.config.paths import kiro_sessions_dir
-    from kiro_crew.testing import fake_acp_backend
-
-    worker, store = _real_kiro_worker(tmp_path, monkeypatch)
-    pool = _pool_with(worker)
-    try:
-        await worker.start()
-        await pool.send("FIRST chunk about apples")
-        # The pool has already reset, so this is the session the next prompt uses.
-        next_sid = worker._client._session_id
-        transcript = kiro_sessions_dir() / f"{next_sid}.json"
-        transcript.parent.mkdir(parents=True, exist_ok=True)
-        transcript.write_text("{}")
-        await pool.send("SECOND chunk about pears")
-
-        log = store / fake_acp_backend.NATIVE_REQUEST_LOG
-        lines = log.read_text(encoding="utf-8").splitlines()
-        first, second = [json.loads(line) for line in lines]
-        assert [first["turn"], second["turn"]] == [1, 1]
-        assert "FIRST" not in second["request"]
-        assert first["pid"] == second["pid"]
-        assert second["sid"] == next_sid != first["sid"]
-        # The reset after the second prompt ended its session and deleted the transcript.
-        assert not transcript.exists()
-
-        # Last, as it ends the shared child.
-        client = worker._client
-        process = client._process
-        client._initialize_session = AsyncMock(side_effect=AcpError("session/new refused"))
-        with pytest.raises(AcpError):
-            await client.new_conversation()
-        assert not client.is_ready
-        assert client._process is None
-        assert process.returncode is not None
-    finally:
-        await worker.shutdown()

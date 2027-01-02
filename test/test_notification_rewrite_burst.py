@@ -11,14 +11,17 @@ from __future__ import annotations
 
 import asyncio
 import itertools
+import json
 import threading
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
 import pytest
 
+from kiro_crew.config import config_history
 from kiro_crew.dashboard.state import DashboardState, _load_notifications
 from kiro_crew.dashboard.state_parts.notification_log import _MAX_PERSISTED_NOTIFICATIONS
+from kiro_crew.notifications import config_history_note
 from kiro_crew.notifications.bus import NotificationPayload
 from kiro_crew.testing.wait import (
     async_wait_until,
@@ -181,6 +184,37 @@ async def test_a_change_after_the_snapshot_gets_a_rewrite_of_its_own(monkeypatch
     assert [note["ts"] for note in _load_notifications()] == held[2:]
 
 
+async def test_the_last_of_two_changes_to_one_note_is_the_one_made(monkeypatch, tmp_path):
+    state = _make_state(monkeypatch, tmp_path)
+    held = await _seed(state, 3)
+    frames: list[tuple[str, str]] = []
+    monkeypatch.setattr(state, "broadcast_ws", lambda kind, data: frames.append((kind, data["ts"])))
+    rewrites = _count_rewrites(state)
+
+    changed = await finished(
+        asyncio.gather(
+            state.ack_notification(held[0]),
+            state.unack_notification(held[0]),
+            state.delete_notification(held[1]),
+            # A note on its way out is not brought back by a later mark.
+            state.ack_notification(held[1]),
+            state.ack_notification(held[2]),
+        ),
+        what="every change returned",
+    )
+
+    assert all(changed)
+    assert rewrites[0] == 1
+    expected = [(held[0], False), (held[2], True)]
+    assert [(n["ts"], n.get("acked")) for n in state._notification_log] == expected
+    assert [(n["ts"], n.get("acked")) for n in _load_notifications()] == expected
+    assert frames == [
+        ("notification_unack", held[0]),
+        ("notification_dismiss", held[1]),
+        ("notification_ack", held[2]),
+    ]
+
+
 async def test_a_cancelled_caller_does_not_drop_the_rewrite_others_joined(monkeypatch, tmp_path):
     state = _make_state(monkeypatch, tmp_path)
     held = await _seed(state, 10)
@@ -193,7 +227,7 @@ async def test_a_cancelled_caller_does_not_drop_the_rewrite_others_joined(monkey
         await until_parked(state._notification_coordinator._rewrite_lock())
         callers.append(asyncio.create_task(state.delete_notification(held[2])))
         await async_wait_until(
-            lambda: held[2] not in {note["ts"] for note in state._notification_log}
+            lambda: held[2] in state._notification_coordinator._queued_rewrite[1]
         )
         callers[1].cancel()
     except BaseException:
@@ -208,3 +242,132 @@ async def test_a_cancelled_caller_does_not_drop_the_rewrite_others_joined(monkey
     assert blocked is True and joined is True
     assert written == [held[1:], held[3:]]
     assert [note["ts"] for note in _load_notifications()] == held[3:]
+
+
+# ── the config-history note is stored read and resolved together ──
+
+
+async def _open_history_note(state: DashboardState, monkeypatch) -> dict:
+    """Raise the note, then let a copy be kept again, so the next sync resolves it."""
+    config_history.note_failure(OSError(28, "No space left on device"))
+    await config_history_note.publish(state)
+    [note] = [n for n in state._notification_log if config_history_note.NOTE_KEY in n]
+    monkeypatch.setattr(config_history, "_failure", None)
+    monkeypatch.setattr(config_history, "_writes_land", True)
+    return note
+
+
+def _history_rows(state: DashboardState) -> list[tuple[bool, bool]]:
+    """Record, as each write happens, the note's (read, resolved) in the log it stores."""
+    coordinator = state._notification_coordinator
+    inner = coordinator._rewrite_all
+    stored: list[tuple[bool, bool]] = []
+
+    def recorded(rows):
+        key = config_history_note.NOTE_KEY
+        for row in json.loads(json.dumps(rows)):
+            if key in row:
+                stored.append((bool(row.get("acked")), row[key]["resolved"]))
+        return inner(rows)
+
+    coordinator._rewrite_all = recorded
+    return stored
+
+
+def _on_disk(ts: str) -> tuple[bool, bool]:
+    [row] = [row for row in _load_notifications() if row["ts"] == ts]
+    return bool(row.get("acked")), row[config_history_note.NOTE_KEY]["resolved"]
+
+
+@pytest.mark.parametrize("ahead", ["running", "waiting"])
+async def test_no_stored_log_holds_the_note_half_resolved(monkeypatch, tmp_path, ahead):
+    """Another note's change is being written, or waits for the lock ahead of the sync's ack."""
+    state = _make_state(monkeypatch, tmp_path)
+    others = await _seed(state, 2)
+    note = await _open_history_note(state, monkeypatch)
+    stored = _history_rows(state)
+    _written, entered, release = _gate_first_rewrite(state)
+    lock = state._notification_coordinator._rewrite_lock()
+    callers: list[asyncio.Task] = []
+    try:
+        callers.append(asyncio.create_task(state.ack_notification(others[0])))
+        await await_until(entered, what="the other note's write is running")
+        if ahead == "waiting":
+            # Not a rewrite the sync's ack can join: it takes its own snapshot of the log.
+            callers.append(
+                asyncio.create_task(
+                    state.clear_visible_notifications(lambda n: n["ts"] != others[1])
+                )
+            )
+            await until_parked(lock)
+        callers.append(asyncio.create_task(config_history_note.publish(state)))
+        await until_parked(lock, count=2 if ahead == "waiting" else 1)
+    except BaseException:
+        for caller in callers:
+            caller.cancel()
+        raise
+    finally:
+        settled = await _release_and_settle(release, callers)
+
+    assert not [r for r in settled if isinstance(r, BaseException)], settled
+    # A gateway that stops after any one write finds the note unread and open, or read and
+    # resolved: never resolved but unread, which no later sync would read.
+    assert set(stored) <= {(False, False), (True, True)}, stored
+    assert stored[-1] == (True, True)
+    assert _on_disk(note["ts"]) == (True, True)
+    assert (note["acked"], note[config_history_note.NOTE_KEY]["resolved"]) == (True, True)
+
+
+@pytest.mark.parametrize("read", [False, True], ids=["unread", "read by the owner"])
+async def test_a_failed_write_leaves_the_note_open_and_the_next_sync_saves_it(
+    monkeypatch, tmp_path, read
+):
+    state = _make_state(monkeypatch, tmp_path)
+    note = await _open_history_note(state, monkeypatch)
+    if read:
+        assert await state.ack_notification(note["ts"])
+    coordinator = state._notification_coordinator
+    inner = coordinator._rewrite_all
+    coordinator._rewrite_all = lambda rows: False
+    await config_history_note.publish(state)
+    key = config_history_note.NOTE_KEY
+    assert (bool(note.get("acked")), note[key]["resolved"]) == (read, False)
+    assert _on_disk(note["ts"]) == (read, False)
+
+    coordinator._rewrite_all = inner
+    await config_history_note.publish(state)
+    # Also a note the owner already read gets its record saved.
+    assert _on_disk(note["ts"]) == (True, True)
+    assert (note["acked"], note[key]["resolved"]) == (True, True)
+
+
+@pytest.mark.parametrize("read", [True, False], ids=["ack", "unack"])
+async def test_the_owners_click_that_joins_the_sync_keeps_resolved(monkeypatch, tmp_path, read):
+    state = _make_state(monkeypatch, tmp_path)
+    others = await _seed(state, 1)
+    note = await _open_history_note(state, monkeypatch)
+    _written, entered, release = _gate_first_rewrite(state)
+    coordinator = state._notification_coordinator
+
+    def queued() -> dict:
+        return coordinator._queued_rewrite[1] if coordinator._queued_rewrite else {}
+
+    callers: list[asyncio.Task] = []
+    try:
+        callers.append(asyncio.create_task(state.ack_notification(others[0])))
+        await await_until(entered, what="the other note's write is running")
+        callers.append(asyncio.create_task(config_history_note.publish(state)))
+        await async_wait_until(lambda: queued().get(note["ts"]) is not None)
+        click = state.ack_notification if read else state.unack_notification
+        callers.append(asyncio.create_task(click(note["ts"])))
+        await async_wait_until(lambda: queued()[note["ts"]]["acked"] is read)
+    except BaseException:
+        for caller in callers:
+            caller.cancel()
+        raise
+    finally:
+        settled = await _release_and_settle(release, callers)
+
+    assert settled == [True, None, True]
+    assert _on_disk(note["ts"]) == (read, True)
+    assert (note["acked"], note[config_history_note.NOTE_KEY]["resolved"]) == (read, True)

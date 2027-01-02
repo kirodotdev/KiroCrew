@@ -25,7 +25,7 @@ from unittest.mock import patch
 import pytest
 from denied_builtins_on import keystone_with_builtins_on
 
-from kiro_crew import platform_compat, portability, snapshot
+from kiro_crew import pinned_fs, platform_compat, portability, snapshot
 from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.portability import apply_import_zip
 
@@ -635,6 +635,26 @@ def test_a_refused_cron_merge_is_not_reported_as_merged(tmp_path, live_store_tex
     assert (target / _CRONS_FILE).read_text() == live_store_text
 
 
+@pytest.mark.parametrize("damaged", [b'{"jobs": [', b"[]"], ids=["torn", "not-an-object"])
+def test_a_replace_with_an_unreadable_jobs_file_keeps_the_schedule(tmp_path, damaged):
+    archive, target = tmp_path / "damaged.zip", tmp_path / "home"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("snap/MANIFEST.json", json.dumps({"version": 2}))
+        zf.writestr(f"snap/{_CRONS_FILE}", damaged)
+        zf.writestr("snap/plan_memory/note.md", "from the archive")
+    live = json.dumps({"jobs": [_cron_job("l1", "local-job", message="local")]})
+    (target / _CRONS_FILE).parent.mkdir(parents=True)
+    (target / _CRONS_FILE).write_text(live)
+    with (
+        patch.object(portability, "config_dir", return_value=target),
+        patch.dict(os.environ, {"KIROCREW_HOME": str(target)}),
+    ):
+        summary = apply_import_zip(archive, mode="replace")
+    assert (target / _CRONS_FILE).read_text() == live
+    assert len(summary["rejected_crons"]) == 1
+    assert (target / "plan_memory" / "note.md").read_text() == "from the archive"
+
+
 def test_an_archive_side_refusal_is_not_reported_as_merged(tmp_path):
     # The one archive-side refusal reachable end-to-end: a lone-surrogate job
     # name survives `_sanitize_imported_crons` (which only checks the name is
@@ -785,10 +805,20 @@ async def test_import_handler_outcome_reflects_a_refused_merge(
             "import_source_unsound",
             id="a-torn-archive-needs-a-different-archive",
         ),
+        pytest.param(
+            snapshot.LeftOutFilesHere("goes without 1 path(s) that this home still has: a.png"),
+            "import_source_unsound",
+            id="a-replace-that-would-lose-a-file-says-which",
+        ),
+        pytest.param(
+            pinned_fs.PinnedPathRefusal("config.json is not a file. Move it away and re-run."),
+            "import_path_refused",
+            id="a-file-that-cannot-be-replaced-says-what-to-do",
+        ),
     ],
 )
 async def test_a_refused_import_names_a_machine_readable_code(tmp_path, error, expected_code):
-    # The two refusals share a status and differ in what the caller should do next, so the
+    # The refusals share a status and differ in what the caller should do next, so the
     # code is what a client branches on rather than the sentence.
     from aiohttp import web
     from aiohttp.test_utils import make_mocked_request

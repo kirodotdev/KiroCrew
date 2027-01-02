@@ -9,6 +9,7 @@ empty and rewrite it. The stub's env sidecar reader had the same read shape.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import hashlib
 import json
@@ -176,7 +177,8 @@ async def test_stub_on_over_an_undecodable_store_writes_nothing_and_answers_503(
     mod._write(store, mod._document(mod.LaunchApprovals(), {}))
     _undecode(store)
     config = tmp_path / "config.json"
-    mcp_mod.KiroCrewConfig.load()
+    # In a thread: a load on the loop writes no upgrade.
+    await asyncio.to_thread(mcp_mod.KiroCrewConfig.load)
     before_config, before_store = config.read_bytes(), store.read_bytes()
     events = _audit(monkeypatch, mcp_mod)
 

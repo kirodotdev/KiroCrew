@@ -204,7 +204,10 @@ restored panel draws the stopped turn as the live one did; a cancel the stop did
 not make (a shutdown) stores nothing. The queue is held, not drained, until the
 next submit. The panel's Stop
 control (`SideChat`) calls this route; `website/src/test/SideChat.stop.test.tsx`
-pins it.
+pins it. It also ends a question that would start a turn and has no answer yet, in the
+page: one the panel still asks again because the chat is loading is not asked any more.
+A question that never went out has its text back in the composer without a notice, and the
+route's refusal is not shown for that press (`website/src/test/SideChat.sendReceipt.test.tsx`).
 
 **Reload.** A page reload empties the panel, but the sidecar lives on the slot
 until it is closed or the gateway restarts, and the next question joins it. So
@@ -472,7 +475,7 @@ a parent-slot turn.
 `SideState` dataclass: `open`, `messages`, `last_run_id`, `created_at`,
 `is_complete`, `queue`, `steers`, `gen` (the generation in the session key),
 `binding` (the `(derived agent, cwd, spec digest)` the live session was created
-under), `task` (the running side turn's asyncio task handle, so `/side/stop` can
+under, plus the model and effort it was given), `task` (the running side turn's asyncio task handle, so `/side/stop` can
 cancel it; `None` when idle) and `is_stopping` (the stop-in-progress busy flag).
 Helpers: `append_user` (with a `steer` marker), `append_assistant` (with an
 `is_error` marker, set on the stop row so a restored panel draws it as a notice,
@@ -562,6 +565,51 @@ Six prompt constants, two lifted from the upstream protocol:
 - `_format_side_history(slot)` — renders prior side turns for session
   cold-start recovery.
 
+### `dashboard/side_model_pick.py`
+
+`chat_model_pick(state, slot, config)` — the model and reasoning effort picked for the
+chat, which a side turn and a reply-thread turn start on. Read again on every turn:
+
+- The chat's own pick, else its Bot's setting. The Bot resolves as turn admission
+  resolves it (`resolve_session_agent_bindings`), so a template chat takes nothing
+  from a Bot that shares its name.
+- A chat with neither passes neither, and the session starts on the configured
+  defaults. An app's own model (`apps.<name>.model`) and a template's
+  (`templates.<name>.model`) are not picks and are not passed.
+- A chat set to Auto on KAS has its side or thread session moved to `auto` before the
+  first prompt (`apps/agent_turn_sdk.py:start_on_auto`): a KAS start drops the pick and
+  inherits kiro-cli's `chat.defaultModel`.
+- Nothing is passed when the chat runs on another harness than `agent.acp_backend`,
+  the one these turns run on: a model name or level picked for one harness means
+  nothing on another. The chat's harness is its live session's, else the one a new
+  session of the chat would start on (its own pick, its Bot's pin, the harness
+  Settings gives Bots, then the default).
+- On a harness that takes its effort at launch (`ACP_BACKENDS_EFFORT_AT_LAUNCH`) the
+  Bot's effort is left out, as it is for the chat itself. A level picked in the chat
+  is passed.
+
+The Bot's values travel as `model` and `reasoning_effort_override`, never as
+`crew_agent`. That argument has the allocation load the Bot's own agent spec
+(`session_capabilities.prepare_runtime`) when the Bot's capabilities are managed, in
+place of the `<agent>--readonly` spec the turn asked for, so the tools the Bot may run
+without asking would run here too.
+
+### `dashboard/side_turn_usage.py`
+
+- `persist_side_turn_usage(provider, session_key, slot, kiro_agent, t0)` — the
+  usage row of a side turn and of a reply-thread turn, written right after
+  `stream_and_collect` returns and before the answer is stored. It reads the
+  turn's billing back off the provider (`provider_last_turn_usage`) and calls
+  `persist_token_record_async` with the metric samples on, keyed by the turn's
+  own session (`side:<slot>:<gen>`, `thread:<slot>:<mid>`), the resolved agent
+  (never the derived read-only spec name), the slot's app and trigger `other`.
+  A turn cancelled before its stream returns, or whose stream raises or runs out
+  of prompt-busy retries, writes no row. Once the stream has returned (a stop the
+  harness ends as `cancelled` included), the row is written even if storing the
+  answer then fails. The write is shielded, as the main chat's is, so a Side Chat
+  stop that lands during it still ends the turn as a stop and the row is still
+  written.
+
 ### `dashboard/handlers/side.py`
 
 Eight aiohttp route handlers (`api_side_state`, `api_side_open`, `api_side_turn`,
@@ -635,8 +683,10 @@ native read runs outside the gate, and the guarantee holds because it is a
 read. kiro-cli trusts it only inside the session cwd; a read outside it raises
 a permission request. So the derived spec also adds `deniedPaths` under
 `toolsSettings` `grep`, `glob` and one read key (`read`, else `fs_read`), built from
-`security.sandbox_credential_targets()` (the list the claude side session
-denies), and kiro-cli refuses those reads itself even inside the cwd
+`security.sandbox_credential_targets()` and, on Windows, each profile-folder store
+under a moved `%APPDATA%` or `%LOCALAPPDATA%` as the environment names it (fully
+qualified), and each one where that folder resolves to, both from one root lookup
+(`security.credential_rule_targets()`, the list the claude side session denies), and kiro-cli refuses those reads itself even inside the cwd
 (`side_readonly_spec.credential_denied_paths`). FAIL CLOSED: a turn whose spec
 cannot be derived or published is refused with a coded error
 (`ReadOnlySpecError.code`: `unsafe_name`, `base_spec_missing`,
@@ -807,8 +857,9 @@ session confined (`ClaudeAcpClient._claude_session_meta`):
   either, so it does not cover a native read in a side turn.
 - Inline `permissions.deny` rules fence the host's sensitive paths from the read
   tools: `Read(//<target>)` and `Read(//<target>/**)` for every entry of
-  `security.sandbox_credential_targets()`, the set the sandbox mask denies
-  (`acp/client_claude_session._claude_side_read_deny_rules`). Claude Code checks a deny rule from
+  `security.sandbox_credential_targets()`, the set the sandbox mask denies, and of
+  each Windows profile-folder store as configured and where its folder resolves, both from one root lookup
+  (`security.credential_rule_targets()`, `acp/client_claude_session._claude_side_read_deny_rules`). Claude Code checks a deny rule from
   any source before an allow rule, applies Read rules to Grep and Glob (best
   effort, in its own words), and denies a symlink whose target a rule matches,
   so an inherited allow rule or
@@ -822,7 +873,7 @@ session confined (`ClaudeAcpClient._claude_session_meta`):
 
 In `default` mode Claude Code runs Read, Grep and Glob inside the work dir
 without asking; the `ask` rules above override that, so each such call reaches
-the gate and gets an SEL row (captured on claude-agent-acp 0.113.0,
+the gate and gets an SEL row (captured on claude-agent-acp 0.115.0,
 `test/fixtures/acp_frames/claude/side-read-ask-live.jsonl` and
 `side-read-no-ask-live.jsonl`). A call under a denied path is refused
 by claude before it asks. A call that reaches the gate is proven read-only by `harness_builtin_tool`: the kiro-cli
@@ -917,14 +968,18 @@ when its off-loop derivation returns drops out before touching any session.
 `sessions.get_or_create` reuses a live session for a key whatever agent or cwd
 the call names, and kiro-cli read the spec at spawn, so `SideState.binding`
 records the `(derived agent, cwd, spec digest)` the live session was created
-under; when a turn's binding differs — the slot's agent or project changed, or
-the base spec changed so the derived content did — or a live session exists
+under, plus the model and effort it was given (`dashboard/side_model_pick.py`);
+when a turn's binding differs — the slot's agent or project changed, the base
+spec changed so the derived content did, or the chat's model or effort changed,
+a return to Default included — or a live session exists
 that no binding vouches for, `_run_side_turn` destroys the session and the
 acquisition cold-starts under the current derived spec, sending that turn the
 full envelope rather than a bare follow-up; a close that lands while the
 destroy is in flight ends the turn before it acquires anything, and one that
 lands while `get_or_create` is in flight has the turn destroy the session it
-was handed, since no sidecar owns it. The turn reads the slot's project and
+was handed, since no sidecar owns it. The recorded binding is dropped before the
+acquisition and set again once the session is ready, so a stop in between leaves a
+session the next question destroys. The turn reads the slot's project and
 agent ONCE, before its first await: the shadow scan, the spawn cwd (where
 kiro-cli resolves `--agent` first) and the recorded binding all name that one
 project, so a project change landing mid-turn cannot have the check run in the
@@ -1259,6 +1314,8 @@ Backend invariants are covered by `test/test_side.py`:
 | A claude read tool is proven by its adapter stamp | `test_read_only_policy_approves_a_claude_read_tool`, `test_read_only_policy_rejects_a_claude_search_kind`, `test_read_only_policy_rejects_a_claude_builtin_name_with_a_server`, `test_read_only_policy_denies_a_claude_web_tool_an_operator_denied` (`test/test_llm_helpers_tool_gate.py`); `test_a_claude_permission_event_names_the_read_builtin_its_frame_stamped`, `test_a_claude_frame_without_its_stamp_is_not_named_by_its_title`, `test_a_main_chat_claude_permission_event_names_no_builtin` (`test/test_harness_tool_names.py`); `test_only_a_side_read_only_session_names_a_claude_read_builtin` (`test/test_acp_session_mcp_client_seam.py`) |
 | goose side turns run on their own goose home and prove only the builtin pair | `test_side_readonly_goose.py`; `test_side_turn_on_goose_runs_read_only_on_its_own_goose_home`, `test_side_tools_answers_what_a_side_turn_runs` (`test/test_side_turn_confinement.py`); `test_a_goose_turn_runs_read_only_on_its_own_goose_home` (`test/test_chat_threads.py`) |
 | A spec PreToolUse guard is asked before the read-only gate on a side or reply-thread turn | `test/test_side_thread_turn_spec_gate.py`: `test_a_read_only_turn_asks_its_sessions_guard`, `test_a_kas_turn_runs_the_users_hook_file_guard_not_the_base_specs`, `test_a_guard_a_dashboard_profile_does_not_let_run_refuses_the_call` |
+| A side or reply-thread turn starts on its chat's model and effort, on its Bot's when the chat picks none, on neither for a chat on Default or on another harness, and a change restarts the side session | `test/test_side_model_pick.py` |
+| A completed side or reply-thread turn writes one usage row keyed by its own session, with only its own credits, a Side Chat stop during the write included | `test/test_side_thread_turn_usage_row.py`: `test_a_reply_thread_turn_writes_its_usage_row`, `test_each_side_chat_turn_writes_its_own_usage_row`, `test_a_stop_during_the_usage_write_still_writes_the_row` |
 
 Busy-send invariants live in `test/test_side_steer_queue.py`:
 

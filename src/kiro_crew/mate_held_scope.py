@@ -193,7 +193,7 @@ def _forms(path: str) -> set[str] | None:
     if allowed_paths.ON_WINDOWS and not ntpath.splitdrive(path)[0]:
         return None
     try:
-        resolved = _resolved_forms_bounded(path)
+        resolved = _resolved_forms_bounded(path, long_names=True)
     except PathResolutionStalled:
         return None
     if not resolved:

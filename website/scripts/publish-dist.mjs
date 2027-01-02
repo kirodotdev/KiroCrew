@@ -19,7 +19,7 @@
  * keep Vite's own in-place output.
  */
 
-import { cpSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs'
+import { cpSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, rmdirSync, statSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import { performance } from 'node:perf_hooks'
 import path from 'node:path'
@@ -33,7 +33,7 @@ import path from 'node:path'
 const RENAME_RETRY_BUDGET_MS = 60_000
 
 /**
- * Budget for the rename made while the live tree is absent. Under the
+ * Budget for the rename made while an earlier build is offline. Under the
  * stale-asset watchdog's 2 s re-check (`_CONFIRM_DELAY_SECS`, pinned by
  * test_frontend_dist_resolve.py), so a swap that lands is never read as a
  * vanished install.
@@ -133,6 +133,32 @@ function lexists(p) {
   }
 }
 
+/**
+ * Whether `p`, seen a moment ago, holds no build: an empty directory, or nothing now.
+ * On Windows a starting gateway puts an empty one at the live path to make its junction
+ * (frontend._link_unbuilt_dist), and removes it again at any moment, or never, when it
+ * is stopped right there.
+ */
+function isEmptyOrGone(p) {
+  try {
+    return lstatSync(p).isDirectory() && readdirSync(p).length === 0
+  } catch (err) {
+    return err?.code === 'ENOENT'
+  }
+}
+
+/**
+ * Take such a directory out of the new tree's way: Windows renames over none.
+ * rmdir refuses a directory with anything in it, so a build is never removed.
+ */
+function removeEmptyDir(p) {
+  try {
+    rmdirSync(p)
+  } catch {
+    // Absent, the usual case, or not empty: the rename answers for it.
+  }
+}
+
 /** Whether `p` is a mount point. A link is not one: it is renamed like a file. */
 export function isMountPoint(p) {
   try {
@@ -205,7 +231,8 @@ export function publishDist({ next, live, warn = console.warn, ...renameOptions 
   // new tree once proves nothing holds it, and moving the live tree aside is
   // atomic, so a refusal there changes nothing.
   renameWithRetry(next, ready, renameOptions)
-  const hadLive = lexists(live) // lstat: a dangling link is still moved aside
+  let hadLive = lexists(live) // lstat: a dangling link is still moved aside
+  const mayVanish = isWindows && isEmptyOrGone(live) // asked second: it can go between
   if (hadLive) {
     try {
       renameWithRetry(live, previous, renameOptions)
@@ -216,18 +243,30 @@ export function publishDist({ next, live, warn = console.warn, ...renameOptions 
         removeBestEffort(ready, warn)
         return
       }
-      throw new Error(`could not move ${live} aside (${err?.code ?? err.message}): ${holdHint()} ${live} was left as it was; the new build is at ${ready}.`)
+      if (mayVanish && err?.code === 'ENOENT') hadLive = false
+      else throw new Error(`could not move ${live} aside (${err?.code ?? err.message}): ${holdHint()} ${live} was left as it was; the new build is at ${ready}.`)
     }
   }
+  const { rename = renameSync } = renameOptions
+  const intoGap = {
+    ...renameOptions,
+    rename: (from, to) => {
+      if (isWindows) removeEmptyDir(to)
+      rename(from, to)
+    },
+  }
+  // The short budget is for a build that is offline meanwhile. With none, as on a first
+  // build, nothing is lost by waiting out a scanner that holds the gateway's empty one.
+  const gapBudget = hadLive && !mayVanish ? { budgetMs: IN_GAP_BUDGET_MS } : {}
   try {
-    renameWithRetry(ready, live, { ...renameOptions, budgetMs: IN_GAP_BUDGET_MS })
+    renameWithRetry(ready, live, { ...intoGap, ...gapBudget })
   } catch (err) {
     // The old tree goes back with the full budget: giving up sooner would not
     // shorten the gap, only leave the live tree absent until someone notices.
     let kept = `there was no previous build; the new build is at ${ready}`
     if (hadLive) {
       try {
-        renameWithRetry(previous, live, renameOptions)
+        renameWithRetry(previous, live, intoGap)
         kept = `${live} was left as it was; the new build is at ${ready}`
       } catch {
         kept = `the previous build is at ${previous} and the new one at ${ready}`

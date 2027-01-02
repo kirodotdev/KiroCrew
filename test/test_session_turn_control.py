@@ -56,6 +56,25 @@ class TestStopTurn:
         await mgr.close_all()
 
     @pytest.mark.asyncio
+    async def test_stop_turn_waits_the_callers_ack_budget(self, cfg):
+        """*ack_budget* replaces the configured wait for the cancel's acknowledgement."""
+        mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
+        provider, _, _ = await mgr.get_or_create("key1")
+        mgr.release("key1")
+        provider.cancel = AsyncMock(return_value="acked")
+
+        assert await mgr.stop_turn("key1") == "soft"
+        assert provider.cancel.await_args.kwargs == {
+            "wait_ack_timeout": cfg.agent.soft_stop_budget_secs
+        }
+        provider.cancel.reset_mock()
+        longer = cfg.agent.soft_stop_budget_secs * 30
+        assert await mgr.stop_turn("key1", ack_budget=longer) == "soft"
+        assert provider.cancel.await_count == 1
+        assert provider.cancel.await_args.kwargs == {"wait_ack_timeout": longer}
+        await mgr.close_all()
+
+    @pytest.mark.asyncio
     async def test_stop_turn_hard_on_timeout(self, cfg):
         """Provider returns 'timeout' → stop_turn returns 'hard', on_hard called."""
         mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())

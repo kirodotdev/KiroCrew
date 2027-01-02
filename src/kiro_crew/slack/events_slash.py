@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import re
 from typing import TYPE_CHECKING, Any, Callable, Coroutine
 
@@ -331,6 +330,19 @@ async def _handle_yolo(
 
     arg = args.strip().lower()
     so = safety_override()
+    # Before any wait: an ``on`` sent before an off-switch never outlives it.
+    off_fence = so.off_epoch
+    from kiro_crew.slack import channel_yolo, slash_context  # local: see its docstring
+
+    if channel_yolo.applies():
+        # YOLO is per chat (Settings > Security): this channel's chat only.
+        reply = await channel_yolo.run(
+            arg, slash_context.room.get()[0], caller_id, f"/{orch.slack_command} yolo"
+        )
+        if orch.dashboard_state:
+            orch.dashboard_state.push_slots_update()
+        await respond(reply)
+        return
 
     # ``gateway --approval yolo``'s grant is the dashboard's only, so Slack reads it as off.
     slack_yolo = so.is_active() and so.is_cli_launch is not True
@@ -338,21 +350,60 @@ async def _handle_yolo(
         if slack_yolo:
             await respond(f"🟢 YOLO mode is already *ON* ({describe_grant_lifetime()}).")
             return
+        from kiro_crew.dashboard import chat_yolo
+
+        # On the loop, as every scope read is: a lapsed timed grant's expiry
+        # callback stops background jobs through this loop.
+        yolo_scope = chat_yolo.scope()
+        if yolo_scope == chat_yolo.SCOPE_CHAT:
+            # Per chat since ``applies`` was read: this channel's own YOLO only.
+            reply = await channel_yolo.run(
+                arg, slash_context.room.get()[0], caller_id, f"/{orch.slack_command} yolo"
+            )
+            if orch.dashboard_state:
+                orch.dashboard_state.push_slots_update()
+            await respond(reply)
+            return
+        # A ``--slack-only`` gateway has no Settings: there ``on`` arms the gateway grant.
+        settings = chat_yolo.settings_served()
+        if settings and chat_yolo.pick_refused_off(yolo_scope):
+            # Off in Settings: only Settings turns YOLO on, after its typed confirm.
+            await asyncio.to_thread(
+                chat_yolo.audit_off_refusal,
+                caller_id,
+                "slack.yolo_mode",
+                "yolo_on",
+                source="slack",
+            )
+            await respond(chat_yolo.YOLO_OFF_REPLY)
+            return
+        if settings and yolo_scope == chat_yolo.SCOPE_OFF:
+            # A policy deny, or a verdict still resolving, also reads as Off: never armed.
+            await asyncio.to_thread(
+                chat_yolo.audit_policy_refusal,
+                caller_id,
+                "slack.yolo_mode",
+                "yolo_on",
+                source="slack",
+            )
+            await respond("🔒 YOLO mode is disabled by your organization's policy.")
+            return
         # Off-loop: activate() writes a SEL event and consults the
         # ``approval_modes`` policy, so running it inline stalls the whole gateway
         # on a slow home. The sibling slash path in handler.py already offloads it.
-        result = await asyncio.to_thread(so.activate, "slack")
+        result = await asyncio.to_thread(so.activate, "slack", off_fence=off_fence)
         if not result.active:
-            # Arming can be REFUSED by policy, not just fail on audit. Reporting an
-            # audit fault for a policy denial sends the owner to the wrong place, so
-            # the two causes are told apart and they have two different places to
-            # look: the org's policy, or the audit system. Same split as the slash
-            # path in ``handler.py``, which must not drift from this one. The verdict
-            # is a memory read (pushed at ceiling install), so no thread.
+            # Arming can be REFUSED by policy, which the reply names. Any other
+            # refusal (the audit, the kept record's save, a newer change) gets one
+            # reply that names no cause, as the result cannot tell them apart. Same
+            # split as the bang path in ``handler.py``, which must not drift from this
+            # one. The verdict is a memory read (pushed at ceiling install), so no thread.
             if not yolo_policy_permits():
                 await respond("🔒 YOLO mode is disabled by your organization's policy.")
             else:
-                await respond("❌ Failed to activate YOLO mode (audit system unavailable).")
+                from kiro_crew.safety_override import ARM_REFUSED_TEXT
+
+                await respond(ARM_REFUSED_TEXT)
             return
         sel().log_api_access(
             caller=caller_id,
@@ -403,8 +454,18 @@ async def _handle_yolo(
             if orch.dashboard_state:
                 orch.dashboard_state.push_slots_update()
             await respond(f"🟢 YOLO mode *renewed* (auto-expires in {renew_result.ttl // 60}min).")
+        elif (
+            renew_result is not None
+            and so.is_active() is True
+            and (lifetime := describe_grant_lifetime()) != "off"
+        ):
+            await respond(f"⚠ YOLO mode was *not renewed*. It is still *ON* ({lifetime}).")
         else:
-            await respond("🔴 YOLO mode is not active. Use `on` to activate first.")
+            from kiro_crew.dashboard import chat_yolo
+
+            await respond(
+                chat_yolo.off_reply() or "🔴 YOLO mode is not active. Use `on` to activate first."
+            )
     else:
         if slack_yolo:
             await respond(
@@ -679,7 +740,12 @@ _RESTART_SESSION_CLOSE_SECS = 5.0
 async def _handle_restart(
     orch: GatewayOrchestrator, caller_id: str, args: str, respond: Callable
 ) -> None:
-    """Restart the gateway process (owner-only, requires systemd supervisor)."""
+    """Restart the gateway process (owner-only).
+
+    A gateway the generated service definition launched tears down and exits, and its
+    service manager starts it again. Any other one re-execs itself in place, as the
+    dashboard's Restart button does (:mod:`kiro_crew.slack.restart_in_place`).
+    """
     if not is_owner(caller_id):
         sel().log_tool_invocation(
             session_key="",
@@ -691,19 +757,38 @@ async def _handle_restart(
         await respond("⛔ Only the owner can restart the gateway.")
         return
 
-    if not os.environ.get("INVOCATION_ID"):
+    # Only the marker consumed at launch proves a service manager will start this
+    # process again: INVOCATION_ID and KIROCREW_POD pass to every descendant, so a
+    # gateway started from a shell under some unit or pod carries them too.
+    from kiro_crew.config.loader import launched_as_managed_service
+
+    relaunched = launched_as_managed_service()
+    state = orch.dashboard_state
+    if not relaunched and state is None:
         sel().log_tool_invocation(
             session_key="",
             source="slack",
             tool_name="/kirocrew restart",
             outcome="denied",
-            resources=f"user={caller_id},reason=no_supervisor",
+            resources=f"user={caller_id},reason=not_ready",
         )
-        await respond(
-            "⛔ Restart requires a process supervisor (systemd). "
-            "Running in bare mode — restart manually."
-        )
+        await respond("⛔ The gateway is still starting. Try again in a moment.")
         return
+    if relaunched:
+        # The in-place restart below asks this itself; the exit asks it here.
+        from kiro_crew.dashboard.handlers.updates_apply import _resolve_restart_target
+
+        unusable = (await _resolve_restart_target(policy_only=True))[2]
+        if unusable is not None:
+            sel().log_tool_invocation(
+                session_key="",
+                source="slack",
+                tool_name="/kirocrew restart",
+                outcome="denied",
+                resources=f"user={caller_id},reason={unusable[0]}",
+            )
+            await respond(f"⛔ {unusable[1]}")
+            return
 
     # The successor reaps every app backend, and the exit can land between a cutover's
     # writes: refused while a removal lease is live or a cutover is in flight, and
@@ -721,6 +806,7 @@ async def _handle_restart(
         return
     claim = object()
     restart_pending.hold(claim)
+    draining = False
     try:
         sel().log_tool_invocation(
             session_key="",
@@ -733,6 +819,20 @@ async def _handle_restart(
             await respond("♻️ Restarting gateway…")
         except Exception:
             logger.debug("Restart notification failed", exc_info=True)
+        if not relaunched and state is not None:
+            from kiro_crew.slack import restart_in_place
+
+            refused = await restart_in_place.start(state, respond)
+            if refused is not None:
+                sel().log_tool_invocation(
+                    session_key="",
+                    source="slack",
+                    tool_name="/kirocrew restart",
+                    outcome="denied",
+                    resources=f"user={caller_id},reason={refused[0]}",
+                )
+                await respond(f"⛔ {refused[1]}")
+            return
         # The exit below skips the gateway shutdown's app-update drain. An
         # unattended app update between stopping its app and putting it back gets
         # the same wait shutdown gives it, and the loop starts no other. One still
@@ -753,6 +853,19 @@ async def _handle_restart(
                 except Exception:
                     logger.debug("Restart refusal notification failed", exc_info=True)
                 return
+        from kiro_crew.dashboard import (
+            crash_dump_store,
+            crash_marks,
+            interrupted_job_turns,
+            tab_restore,
+        )
+
+        await crash_marks.mark_planned_exit()  # before any record (``_shutdown``)
+        # A chat built after the records and the save below would miss them.
+        await tab_restore.stop(orch.dashboard_state)
+        # The exit skips the gateway's _shutdown, which records these: done here, before
+        # the save below, which keeps the notice rows it writes.
+        await interrupted_job_turns.record_stop(orch.dashboard_state, restart=True)
         try:
             if orch.dashboard_state and hasattr(orch.dashboard_state, "push_update_progress"):
                 # circular import: dashboard.chat imports events via orchestrator
@@ -787,9 +900,14 @@ async def _handle_restart(
         # A planned restart: record the chats with a running turn that close_all() is
         # about to cut, so the next start tries to resume them, and wait for Owner
         # approval records still being written.
-        from kiro_crew.dashboard import restart_resume
+        from kiro_crew.dashboard import background_stop_notices, restart_resume
 
         await restart_resume.record_running_slots(orch.dashboard_state)
+        await background_stop_notices.threads_told(orch.dashboard_state)
+        # Copied while the sessions are still open; written as one of the last steps.
+        from kiro_crew.dashboard import kept_session_yeses  # loaded with the dashboard
+
+        yeses = kept_session_yeses.capture(orch.dashboard_state)
         if orch.sessions:
             # Bound the cleanup: a session close can hang waiting on a remote peer
             # or on a task that outlives its cancel, and os._exit() below would
@@ -809,12 +927,30 @@ async def _handle_restart(
         from kiro_crew.dashboard.chat_persistence import wait_for_unwinding_turns
 
         await wait_for_unwinding_turns(orch.dashboard_state)
+        # The exit below skips the shutdown tail that drains worker-report
+        # persistence, so drain it here, after cut turns recorded their reports.
+        if orch.dashboard_state is not None:
+            from kiro_crew.dashboard.mate_thread_wakes import drain_pending_writes
+
+            await drain_pending_writes(orch.dashboard_state)
+        # close_all() leaves a sub-agent run on its parent's shared runtime running:
+        # its tenancy refuses the kill. Stopped the way the gateway's shutdown stops
+        # it; one under an open chat is left for the next start to resume.
+        subagents = getattr(orch, "subagent_mgr", None)
+        if subagents is not None:
+            # Imported here, like the other restart helpers below, so the facade
+            # manifest in slack/events.py, one line short of its line cap, needs
+            # no line for it.
+            from kiro_crew.restart_session_close import stop_subagents_for_restart
+
+            await stop_subagents_for_restart(subagents.cancel_all())
         # os._exit() below skips the dashboard cleanup hook and atexit, so the writes
         # still queued in memory (the session's log, trace spans, the member event
         # log) would die with the process: drained here, bounded, before the SEL and
         # gateway.log tails, as the exit path orders them.
         from kiro_crew.pre_exec_stops import drain_queued_writes
 
+        draining = True
         await drain_queued_writes()
         # The skill-usage ledgers hold up to one debounce window (60 s) of hits in
         # memory, and os._exit() below would drop them. Bounded and off-loop, for
@@ -830,6 +966,15 @@ async def _handle_restart(
             )
         except Exception:
             logger.debug("Skill-usage flush before restart failed", exc_info=True)
+        # Refused app token exchanges still being counted live only in memory, and
+        # os._exit() below skips the cleanup hook that writes their summaries. Written
+        # here, into the SEL queue the flush below drains, and nothing is counted after.
+        try:
+            from kiro_crew.dashboard import app_token_denials
+
+            app_token_denials.close()
+        except Exception:
+            logger.debug("App token refusal summaries before restart failed", exc_info=True)
         # Flush the SEL audit queue: logging is async (background writer thread +
         # atexit flush) and os._exit() runs neither atexit handlers nor finalizers,
         # so the approved-restart audit event above would be lost. The shared
@@ -845,22 +990,28 @@ async def _handle_restart(
         # through a QueueListener thread, so its queued tail -- the restart
         # decision and everything logged during the teardown above -- dies with
         # the os._exit below unless it is drained first.
-        from kiro_crew.cli import drain_log_queue_before_hard_exit
+        from kiro_crew.cli_logging import drain_log_queue_before_hard_exit
 
         await drain_log_queue_before_hard_exit()
         # An owner-asked restart is an orderly exit too: once its teardown is done,
         # mark the crash dump clean so the next boot does not list it as unclean.
-        from kiro_crew.dashboard import crash_dump_store
-
         await crash_dump_store.mark_clean_exit()
         # hard_exit cancels an update apply in flight first (its build child
         # killed) rather than leaving it writing a tree after the exit.
         from kiro_crew import platform_compat
 
+        if orch.dashboard_state:
+            # The loop's last turn.
+            await kept_session_yeses.save_with_wake_marks(orch.dashboard_state, yeses)
         platform_compat.hard_exit(1)
     finally:
-        # Reached only when the restart raised instead of exiting.
+        # Reached when the restart raised or was refused, or once the in-place restart
+        # has a task, which holds restart_pending itself.
         restart_pending.release(claim)
+        if draining:
+            from kiro_crew.pre_exec_stops import restart_called_off
+
+            restart_called_off()
 
 
 register_slash_command("restart", _handle_restart, "restart the gateway (owner-only)")

@@ -378,29 +378,32 @@ def list_agents(
             )
         user_candidates = 0
         user_parsed = 0
-        for f in iter_agent_spec_files(d):
-            # An app launch copy is the spec kiro-cli runs a palette-opened app
-            # agent under, never an agent to offer: the app's own agent is
-            # listed under its own name already (apps.agent_launch).
-            if is_app_agent_launch_name(f.name):
-                continue
-            # AppleDouble sidecars are rejected by design, not by failure — a
-            # directory holding only sidecars is empty of specs, not broken.
-            if not f.name.startswith("._"):
-                user_candidates += 1
-            try:
-                data = _read_agent_spec(f, operation="list_agents", source="unknown")
-                if data is None:
+        from kiro_crew.gate_walk import one_walk  # noqa: PLC0415 - not a facade name
+
+        with one_walk():
+            for f in iter_agent_spec_files(d):
+                # An app launch copy is the spec kiro-cli runs a palette-opened app
+                # agent under, never an agent to offer: the app's own agent is
+                # listed under its own name already (apps.agent_launch).
+                if is_app_agent_launch_name(f.name):
                     continue
-                agents.append(_global_agent_info(f, data))
-                # Counted AFTER the append: a spec that parses but whose row
-                # construction raises into the handler below still ends in
-                # "discovery listed nothing", which is exactly what the
-                # systematic-failure warning exists to surface.
-                user_parsed += 1
-            except Exception:
-                logger.debug("Skipping invalid agent config: %s", f)
-                continue
+                # AppleDouble sidecars are rejected by design, not by failure — a
+                # directory holding only sidecars is empty of specs, not broken.
+                if not f.name.startswith("._"):
+                    user_candidates += 1
+                try:
+                    data = _read_agent_spec(f, operation="list_agents", source="unknown")
+                    if data is None:
+                        continue
+                    agents.append(_global_agent_info(f, data))
+                    # Counted AFTER the append: a spec that parses but whose row
+                    # construction raises into the handler below still ends in
+                    # "discovery listed nothing", which is exactly what the
+                    # systematic-failure warning exists to surface.
+                    user_parsed += 1
+                except Exception:
+                    logger.debug("Skipping invalid agent config: %s", f)
+                    continue
         _warn_on_systematic_scan_failure(d, user_candidates, user_parsed)
         # One sidecar read for the whole scan, not one per row. Global scope
         # only: forks are made from (and recorded against) user-level templates.
@@ -481,28 +484,31 @@ def list_agents(
     project_candidates = 0
     project_parsed = 0
     project_rows: list[AgentInfo] = []
-    for pf in project_files:
-        if not pf.name.startswith("._"):
-            project_candidates += 1
-        try:
-            data = _read_agent_spec(pf, operation="list_agents", source="unknown")
-            if data is None:
+    from kiro_crew.gate_walk import one_walk  # noqa: PLC0415 - not a facade name
+
+    with one_walk():
+        for pf in project_files:
+            if not pf.name.startswith("._"):
+                project_candidates += 1
+            try:
+                data = _read_agent_spec(pf, operation="list_agents", source="unknown")
+                if data is None:
+                    continue
+                info = _project_agent_info(pf, data)
+                project_rows.append(info)
+                shadowed = seen.get(info.name)
+                if shadowed is not None and shadowed.scope == SCOPE_GLOBAL:
+                    logger.warning(
+                        "Project agent '%s' (%s) shadows the user-level agent in %s",
+                        info.name,
+                        pf,
+                        shadowed.filename,
+                    )
+                seen[info.name] = info
+                project_parsed += 1
+            except Exception:
+                logger.debug("Skipping invalid project agent config: %s", pf)
                 continue
-            info = _project_agent_info(pf, data)
-            project_rows.append(info)
-            shadowed = seen.get(info.name)
-            if shadowed is not None and shadowed.scope == SCOPE_GLOBAL:
-                logger.warning(
-                    "Project agent '%s' (%s) shadows the user-level agent in %s",
-                    info.name,
-                    pf,
-                    shadowed.filename,
-                )
-            seen[info.name] = info
-            project_parsed += 1
-        except Exception:
-            logger.debug("Skipping invalid project agent config: %s", pf)
-            continue
     if scope:  # type narrowing only; without it candidates is 0 anyway
         _warn_on_systematic_scan_failure(
             project_agents_dir(scope), project_candidates, project_parsed

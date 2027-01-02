@@ -1,5 +1,6 @@
 import { pairedCloseIndices, singleTagName } from '../../utils/htmlTagGrammar'
 import { isGuideMarkerAttr } from '../../guide/guideMarkers'
+import { RESERVED_SCOPE_CLASSES } from './themeHooks'
 
 /**
  * Rehype plugin: ALLOWLIST-based HTML sanitization of the HAST tree.
@@ -88,8 +89,16 @@ const SVG_ATTRS = new Set([
   'gradienttransform', 'preserveaspectratio', 'markerwidth', 'markerheight',
   'refx', 'refy', 'orient',
 ])
-/** True when `key` is a permitted attribute for element `tag` (both lowercased). */
-function isAllowedAttr(tag: string, key: string): boolean {
+/** The markers the document-wide overlay checks (openModalDialog, paneCovered,
+ *  anotherEscapeOwnerIsOpen, the push-to-talk and open-failed-notice modal
+ *  probes) read as "a dialog is open". Only the product's own dialogs set
+ *  them; one minted in a message would hold those checks true for as long as
+ *  the message is mounted. Keys are normalized like the reservations below. */
+const OVERLAY_MARKER_ATTRS = new Set(['ariamodal', 'datacoverspane', 'dataescapeowner'])
+const OVERLAY_ROLES = new Set(['dialog', 'alertdialog'])
+
+/** True when `key` (with value `val`) is a permitted attribute for element `tag`. */
+function isAllowedAttr(tag: string, key: string, val: unknown): boolean {
   const k = key.toLowerCase()
   // `data-message-*` is reserved for the transcript's own UI hooks — the
   // `data-message-actions` strip, `data-message-edit` pencil and
@@ -117,6 +126,8 @@ function isAllowedAttr(tag: string, key: string): boolean {
   // The guide's own markers (`data-ui-location`, `data-guide-pick`, ...): a
   // message could otherwise draw a control a guide takes for the product's.
   if (isGuideMarkerAttr(k)) return false
+  if (OVERLAY_MARKER_ATTRS.has(k.replace(/-/g, ''))) return false
+  if (k === 'role' && typeof val === 'string' && OVERLAY_ROLES.has(val.trim().toLowerCase())) return false
   if (k.startsWith('aria') || k.startsWith('data')) return true
   if (GLOBAL_ATTRS.has(k)) return true
   if (TAG_ATTRS[tag]?.has(k)) return true
@@ -126,11 +137,13 @@ function isAllowedAttr(tag: string, key: string): boolean {
 
 /** The product's own classes whose rule is `position: fixed` (a pointer
  *  tooltip, a drag ghost, the Excalidraw scope its modal and tooltip layers
- *  need, the Wrapped story, share sheet, toast and banner layers). Pinned
- *  against the shipped stylesheets by markdownPositionClasses.test. */
+ *  need, the Wrapped story, share sheet, toast and banner layers, the widget
+ *  kit's tooltip). Pinned against the shipped stylesheets by
+ *  markdownPositionClasses.test. */
 export const FIXED_PRODUCT_CLASSES = new Set([
   'mc-comment-tooltip', 'le-ghost', 'excalidraw', 'excalidraw-tooltip',
   'kw-overlay', 'kw-close', 'kw-sheet', 'kw-offscreen', 'kw-toast', 'kw-banner',
+  'kc-tip',
 ])
 
 /** A class token that lifts content out of its message's own box: a fixed,
@@ -151,11 +164,17 @@ export function escapesFlow(token: string): boolean {
   return /^(fixed|sticky|absolute)$/.test(base) || /^z-/.test(base) || FIXED_PRODUCT_CLASSES.has(base)
 }
 
+/** A class token authored content may not carry: one that escapes the message
+ *  box, or a Markdown theme scope class, which only the renderer writes. */
+function droppedClass(token: string): boolean {
+  return escapesFlow(token) || RESERVED_SCOPE_CLASSES.has(token)
+}
+
 /** `className` as hast stores it (an array) or as a string, minus the tokens
- *  that escape the message box. Every other token is kept in order. */
+ *  `droppedClass` refuses. Every other token is kept in order. */
 function keepInFlow(val: unknown): unknown {
-  if (Array.isArray(val)) return val.filter(t => typeof t !== 'string' || !escapesFlow(t))
-  if (typeof val === 'string') return val.split(/\s+/).filter(t => t && !escapesFlow(t)).join(' ')
+  if (Array.isArray(val)) return val.filter(t => typeof t !== 'string' || !droppedClass(t))
+  if (typeof val === 'string') return val.split(/\s+/).filter(t => t && !droppedClass(t)).join(' ')
   return val
 }
 
@@ -261,7 +280,7 @@ export function rehypeSanitize() {
         // dangerous-protocol check below.
         if (node.properties) {
           for (const [key, val] of Object.entries(node.properties)) {
-            if (!isAllowedAttr(tagLower, key)) {
+            if (!isAllowedAttr(tagLower, key, val)) {
               delete node.properties[key]
               continue
             }

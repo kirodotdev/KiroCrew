@@ -18,7 +18,7 @@ from kiro_crew.dashboard import chat_runner
 PROMPT = "[Workflow `nightly` finished: finished] Its result was just posted above."
 
 
-async def _no_turn(state, slot, prompt):
+async def _no_turn(state, slot, prompt, **_kwargs):
     return None
 
 

@@ -7,6 +7,7 @@ message, so they would be read as its title.
 
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 from pathlib import Path
@@ -29,6 +30,17 @@ SCRIPT = (
 )
 
 local_review = load_skill_script("_pp_local_review_signed_commit", SCRIPT)
+
+
+def test_a_published_body_keeps_its_leading_whitespace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CI's capture counts it toward its cap, so the local cut falls on the same byte."""
+    for body, kept in (("\n\n  Why.\n\n", "\n\n  Why."), (" \n", " "), ("", "(none)")):
+        answer = json.dumps({"title": "feat: x", "body": body})
+        monkeypatch.setattr(local_review, "run", lambda *_a, _out=answer, **_k: (0, _out, ""))
+        intent, source = local_review.collect_intent(str(tmp_path), "(none)")
+        assert (intent, source) == (f"Title: feat: x\n\nDescription:\n{kept}", "pull request")
 
 
 def test_intent_title_is_the_subject_of_a_signed_commit_under_show_signature(

@@ -46,6 +46,7 @@ from kiro_crew.acp.types import (
     METHOD_SESSION_TERMINATE,
 )
 from kiro_crew.agent import ForkGovernanceUnresolved
+from kiro_crew.mcp_server_policy import bind_session_servers
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +63,12 @@ class KiroHarness(MembershipHarness):
     """The kiro-cli host."""
 
     backend = ACP_BACKEND_KIRO
+
+    async def note_mcp_servers(
+        self, handle: Any, agent: str, spec: Any, wire_servers: Any, custom_agents: Any
+    ) -> None:
+        """kiro-cli takes an edited agent file by itself, so the file says what runs."""
+        bind_session_servers(handle._session_key or "", None)
 
     # ── Seam 1: spawn ──
 
@@ -87,6 +94,7 @@ class KiroHarness(MembershipHarness):
         from kiro_crew.acp.client import _resolve_kiro_bin_for_spawn, kiro_cli_not_found_message
         from kiro_crew.acp.kiro_cli_missing import AcpKiroCliMissing
         from kiro_crew.acp.session_handle import AcpRuntimeError
+        from kiro_crew.crewmate_harness import note_kiro_cli_session_started
 
         kiro_bin = await _resolve_kiro_bin_for_spawn(environ=dict(ctx.environ), home=ctx.home)
         if not kiro_bin:
@@ -95,6 +103,8 @@ class KiroHarness(MembershipHarness):
                     kiro_cli_not_found_message, environ=dict(ctx.environ), home=ctx.home
                 )
             )
+        # kiro-cli is now part of this installation: its readers describe it again.
+        note_kiro_cli_session_started()
 
         try:
             await asyncio.to_thread(agent_mod.ensure_agent_materialized, ctx.agent)
@@ -272,7 +282,9 @@ class KiroHarness(MembershipHarness):
         """None. kiro-cli holds its own credential and asks Crew for nothing."""
         return ()
 
-    async def answer_request(self, method: str) -> dict[str, Any]:
+    async def answer_request(
+        self, method: str, *, rejected_digest: str | None = None
+    ) -> dict[str, Any]:
         raise NotImplementedError(f"kiro-cli answers its own requests; {method!r} is not Crew's")
 
     # ── Seam 5: notification aliases ──

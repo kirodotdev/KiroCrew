@@ -32,7 +32,8 @@ from kiro_crew import history_consolidation_skills as skills
 from kiro_crew.llm_helpers import background_turn, stream_and_collect
 from kiro_crew.session import CONSOLIDATE_KEY
 from kiro_crew.testing import fake_acp_backend
-from kiro_crew.testing.harness import fake_acp_backend_launcher
+from kiro_crew.testing.fake_kas_engine import fake_kas_engine_env
+from kiro_crew.testing.wait import finished
 
 #: These tests start background helper turns, which are skipped while the host's
 #: memory posture is critical (see ``ample_host_free_memory``).
@@ -60,7 +61,10 @@ def _real_manager(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[obje
     )
     store = tmp_path / "native-store"
     store.mkdir()
-    monkeypatch.setenv("KIROCREW_KIRO_BIN", str(fake_acp_backend_launcher(tmp_path)))
+    # Every KAS spawn runs Kiro Crew's own engine: here the packaged fake ACP
+    # backend behind the engine's install record (``testing.fake_kas_engine``).
+    for name, value in fake_kas_engine_env(tmp_path / "kas-engine").items():
+        monkeypatch.setenv(name, value)
     monkeypatch.setenv(fake_acp_backend.NATIVE_STORE_ENV, str(store))
     agent_mod.kiro_agents_dir_path().mkdir(parents=True, exist_ok=True)
     _install_lite_agent_fallback()
@@ -219,6 +223,29 @@ async def test_the_reset_fallback_on_bg_does_not_resume_the_judges_history(tmp_p
     assert [merge["turn"], title["turn"]] == [1, 1]
     assert "DEDUPE" not in title["request"] and "MERGE-BODY" not in title["request"]
     assert dedupe["process"] != merge["process"]
+
+
+@pytest.mark.asyncio
+async def test_turns_that_share_the_bg_conversation_resend_only_a_few_earlier_ones(
+    tmp_path, monkeypatch
+):
+    """A turn that asks for no fresh conversation joins ``_bg``'s, which starts anew at times."""
+    sessions, store = _real_manager(tmp_path, monkeypatch)
+    try:
+        for number in range(6):
+            async with background_turn(sessions, task="lesson") as client:
+                await stream_and_collect(client, f"LESSON-{number} apples")
+            starting = sessions._background_runtime.state.new_conversation
+            if starting is not None:
+                await finished(starting, "the start of the new conversation")
+    finally:
+        await sessions.close_all()
+
+    requests = _requests(store)
+    assert [r["turn"] for r in requests] == [1, 2, 3, 4, 1, 2]
+    assert "LESSON-0" in requests[3]["request"]
+    assert "LESSON-3" not in requests[4]["request"]
+    assert len({r["process"] for r in requests}) == 1
 
 
 # ── background_turn seams ──

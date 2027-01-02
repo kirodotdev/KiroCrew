@@ -8,11 +8,12 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import { createTestStore } from '../../../test/helpers'
 
+const asked = vi.hoisted(() => [] as { body: string }[])
 const api = vi.hoisted(() => ({ crewPause: vi.fn(), crewResume: vi.fn(), crewWorkers: vi.fn(), resumeChatSlot: vi.fn(), crewBoard: vi.fn(), crewBoardAction: vi.fn(), sessionSummary: vi.fn(), sendMessage: vi.fn() }))
 vi.mock('../../../api/client', () => ({ api }))
 vi.mock('../../../hooks/usePanelTabs', () => ({ openPanelView: vi.fn() }))
 vi.mock('../../../components/ConfirmDialog', () => ({
-  useConfirm: () => ({ confirm: async () => true, confirmDialog: null, cancel: () => {}, confirmOpen: false }),
+  useConfirm: () => ({ confirm: async (o: { body: string }) => { asked.push(o); return true }, confirmDialog: null, cancel: () => {}, confirmOpen: false }),
 }))
 vi.mock('../../../hooks/usePreviewFlag', async importOriginal => ({
   ...(await importOriginal<typeof import('../../../hooks/usePreviewFlag')>()),
@@ -48,6 +49,19 @@ describe('Conductor mode Pause all on the default conductor', () => {
     renderPanel()
     fireEvent.click(await screen.findByTestId('crew-pause-all'))
     await waitFor(() => expect(api.crewPause).toHaveBeenCalledWith('root-1'))
+  })
+
+  it('counts in the confirm what Pause all stops, not every worker that reads as working', async () => {
+    const worker = (key: string, pause_stops?: boolean) => ({ key, title: key, agent: 'kirocrew-worker', status: 'working', group: 'working', last_activity: '', ledger_item: '', created_by: 'root-1', pause_stops })
+    // w-1 runs a turn or a background command, w-2 only waits for its sub-agents, and
+    // w-3 comes from an older gateway that does not say.
+    api.crewWorkers.mockResolvedValue({ root: 'root-1', workers: [worker('w-1', true), worker('w-2', false), worker('w-3')] })
+    renderPanel()
+    await waitFor(() => expect(screen.getByTestId('crew-pause-summary').textContent).toContain('3 running'))
+    asked.length = 0
+    fireEvent.click(screen.getByTestId('crew-pause-all'))
+    await waitFor(() => expect(asked).toHaveLength(1))
+    expect(asked[0].body).toContain('Stops 2 running workers')
   })
 
   it('offers Resume all on a paused crew and calls the resume route', async () => {

@@ -1,5 +1,6 @@
 # An MCP sign-in that a chat harness does not use says so on its MCP Servers row and Connections card
 
+Summary: While chats run on a harness that does not use the dashboard's MCP sign-in and is not Kiro Agent, a row that asked for a sign-in Kiro Crew does not hold says those chats do not use it, linking to MCP sign-in by Kiro Crew where that harness reaches it and previews can change; a DCR Connections card carries the existing caveat unless Kiro Crew manages it.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-01
 

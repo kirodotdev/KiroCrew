@@ -19,6 +19,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from dashboard_owner_helpers import as_owner
 from redaction_structured_cases import github_classic
 
+from conftest import requires_symlinks
 from kiro_crew.dashboard.handlers import (
     _sanitize_blocks,
     api_file_read,
@@ -775,7 +776,7 @@ class TestFileWrite:
         )
 
     @pytest.mark.asyncio
-    @pytest.mark.skipif(os.name == "nt", reason="creating a symlink on Windows needs elevation")
+    @requires_symlinks
     async def test_write_follows_a_leaf_symlink_to_its_canonical_target(
         self, tmp_path, mock_sel, home_patch
     ):
@@ -858,6 +859,7 @@ class TestSendMessage:
                 member=None,
                 publisher_session=None,
                 dnd_exempt=False,
+                waits_on_person=False,
             )
 
     @pytest.mark.asyncio
@@ -882,6 +884,7 @@ class TestSendMessage:
                 member=None,
                 publisher_session=None,
                 dnd_exempt=False,
+                waits_on_person=False,
             )
             slack.open_dm.assert_called_once_with("U123")
             slack.post_message.assert_called_once_with(
