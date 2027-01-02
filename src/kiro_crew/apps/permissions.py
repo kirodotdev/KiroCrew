@@ -530,8 +530,9 @@ def format_permissions_summary(manifest: AppManifest) -> str:
             lines.append("             every other call follows your usual approval rules:")
             lines.extend(f"             {_unattended_tool_words(tool)}" for tool in crew_tools)
             if perms.members:
-                lines.append("             Its Bots' work does so only once you have approved that")
-                lines.append("             for them; the app's page shows what still waits.")
+                lines.append("             In work it gives its own Bots, it does so only once")
+                lines.append("             you have approved that too;")
+                lines.append("             the app's page shows what still waits.")
     if perms.awsCli:
         lines.append("  AWS:       runs these AWS commands with your AWS profiles; a command")
         lines.append("             that costs money runs only after you confirm that service")

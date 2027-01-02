@@ -293,6 +293,9 @@ _SETTING_ORDER: dict[str, tuple[Any, ...]] = {
     # On, a waiting schedule wake is judged when the chat takes it, and an older build
     # that takes it runs it unjudged.
     "channel_servers.wake_policy_at_claim": (False, True),
+    # On, a Bot's own Slack connection with listening rules hears the senders and channels
+    # they name, and a text reply where a message was delivered needs no approval.
+    "channel_servers.slack_listen_rules": (False, True),
     # On (with channel_servers.webhook_inbox on too), a webhook message for a chat or Bot
     # waits on disk in the chat's inbox and runs after a restart, with no one watching.
     "channel_servers.webhook_wake_inbox": (False, True),

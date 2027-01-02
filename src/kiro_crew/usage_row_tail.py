@@ -79,10 +79,12 @@ def _read_shard(
     """
     rows: list[TimedRow] = []
     try:
-        if held is not None and _stat_key(path.stat()) == held.stat:
+        # Never the open file's stat: on Windows its ``st_ctime`` is the change time and the
+        # path's the creation time, so an unchanged shard would be read whole every time.
+        stat = _stat_key(path.stat())
+        if held is not None and stat == held.stat:
             return (*held.rows, *held.open_rows), held
         with path.open("rb") as fh:
-            stat = _stat_key(os.fstat(fh.fileno()))
             end = last_start = 0
             last_digest = hashlib.sha256().digest()
             weight = _OBJECT_BYTES + len(str(path))

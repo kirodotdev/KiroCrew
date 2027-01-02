@@ -691,6 +691,13 @@ def test_the_loops_on_schedule_switch_is_the_owners() -> None:
     assert rule is not None and rule.action == "config.security"
 
 
+def test_the_slack_listen_rules_switch_is_the_owners() -> None:
+    """Whom a Bot's own Slack connection hears, and whether its replies ask first, is the
+    owner's to choose."""
+    rule = owner_rule_for_config_key("channel_servers.slack_listen_rules")
+    assert rule is not None and rule.action == "config.security"
+
+
 def test_the_wake_policy_at_claim_switch_is_the_owners() -> None:
     """When a schedule's wake is judged against policy is the owner's to choose."""
     rule = owner_rule_for_config_key("channel_servers.wake_policy_at_claim")

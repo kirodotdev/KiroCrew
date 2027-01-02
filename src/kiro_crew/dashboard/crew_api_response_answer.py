@@ -513,7 +513,10 @@ async def _answer_turn(
             return _as_data(answering, final, answering.response("cancelled"))
         # The second attempt's feed reads the first one's record again, so its answer
         # holds the tool items of both.
-        final = await _answer(request, state, slot, result.nudge(), answering, said, turn_stream)
+        # A turn continued after an engine cancel has had its one more attempt.
+        if not result.turn.cancel_continued:
+            again = result.nudge()
+            final = await _answer(request, state, slot, again, answering, said, turn_stream)
     if answering.kept["status"] != "completed":
         kept = {**answering.kept, "output": []}
         timed_out = kept["incomplete_details"] == {"reason": TIME_LIMIT}

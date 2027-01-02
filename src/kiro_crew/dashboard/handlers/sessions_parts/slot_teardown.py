@@ -14,6 +14,7 @@ import logging
 from pathlib import Path
 from typing import Any, Callable
 
+from kiro_crew.agent_sdk import background_tasks as bt
 from kiro_crew.dashboard.chat_utils import effective_session_key, slot_history_key
 from kiro_crew.dashboard.handlers.sessions_parts.delete_claim import (
     _capture_history_delete_claim,
@@ -177,6 +178,13 @@ async def _remove_slot_for_history_key(
         # so its tree waits the bound tree's longer idle time instead.
         await _retire_deleted_scratch_binding(state, target_session_key, torn_provider)
 
+    # The next chat on the key is told no background-job result this one left unread. The
+    # destroy above says so for an open chat; a closed one has no session to destroy.
+    stems = {*transcript_stems(key), transcript_stem(key)}
+    for owner in bt.STORE.session_keys():
+        if not stems.isdisjoint(transcript_stems(owner)) and not live_runtime_owns_session(owner):
+            bt.STORE.conversation_over(owner)
+
     # Remote dispatch: the hub item this transcript's slot was bound to closes with
     # it, as on a plain close, whether the slot was live or already archived. Only
     # an item bound to this key is touched, and not while a live slot holds the key.
@@ -320,7 +328,6 @@ async def _remove_slot_for_history_key(
         retire_within_bound,
     )
 
-    stems = set(transcript_stems(key)) | {transcript_stem(key)}
     try:
         await retire_within_bound(
             retire_sessions_with_stems(stems, keep=live_runtime_owns_session), key

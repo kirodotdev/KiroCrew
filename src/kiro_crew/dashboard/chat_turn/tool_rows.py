@@ -898,6 +898,7 @@ async def _on_tool_call(turn: _ChatTurn, event) -> None:
 
 async def _write_tool_call(turn: _ChatTurn, event) -> None:
     """Count a tool call, write its row and open its card."""
+    turn._compaction_flushed_reply = False
     _activity_after_terminal = turn._activity_after_terminal
     _crew_log_sid = turn._crew_log_sid
     _crew_log_turn_no = turn._crew_log_turn_no

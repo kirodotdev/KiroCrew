@@ -92,6 +92,12 @@ export function CuedMenuContent({ children, ...props }: Omit<ComponentPropsWitho
   )
 }
 
+/** Which chat "this chat" means, at the top of a menu whose rows say it. Only a view that stands outside the
+ *  chat passes one (the decision tray). A plain line, not a row: the menu names it as its description (*id*). */
+export function MenuChatNote({ id, text }: { id: string; text: string }) {
+  return <p id={id} data-testid="menu-chat-note" className="m-0 px-3 py-1.5 text-[11px] text-muted break-words">{text}</p>
+}
+
 /** The pending call as the card shows it: its command (if any), the rest of
  *  its input, and, for a call with no command, the tool it calls. */
 export interface PendingCall { command: string; input: string; tool?: { kind: string; name: string } }

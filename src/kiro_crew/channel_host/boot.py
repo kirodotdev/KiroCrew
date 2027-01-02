@@ -604,6 +604,10 @@ async def _start_channel_host(
 
     global _apply, _listens, _ui_call
     home = data_home()
+    from kiro_crew.channel_host import listen_rights
+
+    #: ``channel_servers.slack_listen_rules`` as this gateway started (restart only).
+    listen_on = listen_rights.switch_on()
     from kiro_crew.channel_host.slack_relay import relay_entry
     from kiro_crew.config.sections_slack import SLACK_TRANSPORT_RELAY
 
@@ -709,7 +713,8 @@ async def _start_channel_host(
         denied under its entries' names and its own."""
         nonlocal shared_read
         servers = root.channel_servers.servers
-        specs = await asyncio.to_thread(resolve_grants, parse_servers(servers), root)
+        parsed_specs = [listen_rights.switched(s, listen_on) for s in parse_servers(servers)]
+        specs = await asyncio.to_thread(resolve_grants, parsed_specs, root)
         bot_count = sum(
             len(raw["bots"])
             for raw in servers.values()
@@ -816,7 +821,9 @@ async def _start_channel_host(
         from kiro_crew.channel_host.slack_relay import BotRelay, without_own_app
 
         # Every Slack entry goes through the relay's shared app, never its own.
-        allowed = [without_own_app(s) if relay_entry(s) else s for s in allowed]
+        allowed = [
+            without_own_app(listen_rights.off_relay(s)) if relay_entry(s) else s for s in allowed
+        ]
         # Over the relay an empty conversation list claims nothing, so that Bot hears
         # nothing either: kept out, or the host's "empty means every conversation"
         # would hand it another Bot's channels.
@@ -919,8 +926,10 @@ async def _start_channel_host(
         conversation the Bot's ``allow_conversations`` lists: never a one-to-one
         direct message, and nobody while that list is empty.
         """
-        if members.get(server) not in TRUSTED_LIVE_MEMBERS:
-            # Any other chat app's listed senders get no Trust, so their tool calls ask.
+        if members.get(server) not in TRUSTED_LIVE_MEMBERS or not listen_rights.trusts(
+            bots.get((server, bot))
+        ):
+            # Any other chat app's listed senders, and listening rules, give no Trust.
             return False
         return server in real and listed_message(event, admits(server, bot, event))
 
@@ -944,7 +953,10 @@ async def _start_channel_host(
             server in real
             and callable(vouched)
             and vouched() is True
-            and heard_message(event, admits(server, bot, event))
+            and heard_message(
+                event,
+                listen_rights.reply_admits(bots.get((server, bot)), admits(server, bot, event)),
+            )
         )
 
     #: Per shared server, the last direct message no bot of it took: logged once,
@@ -958,20 +970,18 @@ async def _start_channel_host(
     limit_notices: set[asyncio.Task[None]] = set()
     gate = MessageGate(orch, lambda server, tool, args: host.ui_call(server, tool, args))
 
-    def takes(server: str, bot: str, conversation: str, event_id: str = "") -> bool:
-        """Whether *bot* takes an event from *conversation*: its own conversation
-        list, or on a shared server the one bot the conversation goes to."""
-        from kiro_crew.channel_host.settings import is_direct_message
-
+    def takes(server: str, bot: str, conversation: str, event_id: str = "", kind: str = "") -> bool:
+        """Whether *bot* takes an event from *conversation* (of Slack ``channel_type``
+        *kind*): its own list or rules, or on a routing server the one bot it goes to."""
         spec = judged[server]
-        if spec.takes(bots[(server, bot)], conversation):
+        if spec.takes(bots[(server, bot)], conversation, kind):
             return True
         if (
-            spec.shared
+            spec.routes
             and event_id
             and unclaimed.get(server) != event_id
-            and not any(spec.takes(b, conversation) for b in spec.bots)
-            and is_direct_message(conversation, members[server])
+            and not any(spec.takes(b, conversation, kind) for b in spec.bots)
+            and spec.direct(conversation, kind)
         ):
             unclaimed[server] = event_id
             logger.info(
@@ -1015,7 +1025,8 @@ async def _start_channel_host(
         # The bot's own conversation list, or on a shared server the one bot the
         # conversation goes to: an event from a conversation it does not take is
         # taken off the queue and never delivered, so it starts no turn.
-        if not takes(server, bot, conversation, str(event.get("eventId") or "")):
+        kind = str(event.get("data", {}).get("channel_kind") or "")
+        if not takes(server, bot, conversation, str(event.get("eventId") or ""), kind):
             return DROPPED
         # The owner id is asked per message: one set or changed since the start counts.
         workspace = str(event.get("data", {}).get("workspace") or "")
@@ -1242,20 +1253,22 @@ async def _start_channel_host(
     async def conversation_ok(member: str, conversation: str) -> bool:
         return await asyncio.to_thread(conversation_permitted, member, conversation)
 
-    async def may_stop(server: str, bot: str, conversation: str) -> bool:
+    async def may_stop(server: str, bot: str, conversation: str, kind: str = "") -> bool:
         member = members.get(server)
         if member is None or not await asyncio.to_thread(permitted, member):
             return False
         # A Stop checks whether the receiving bot takes the conversation, as it reads
         # now. Read after the wait above, with no wait before its use.
-        if (server, bot) not in bots or not takes(server, bot, conversation):
+        if (server, bot) not in bots or not takes(server, bot, conversation, "", kind):
             return False
         # A Stop from a conversation the posture does not list is dropped, as a
         # message from it is.
         return await conversation_ok(member, conversation)
 
-    async def stop(server: str, bot: str, session_key: str, conversation: str) -> None:
-        if await may_stop(server, bot, conversation):
+    async def stop(
+        server: str, bot: str, session_key: str, conversation: str, kind: str = ""
+    ) -> None:
+        if await may_stop(server, bot, conversation, kind):
             await stop_session(lambda: orch.dashboard_state, session_key)
 
     async def permitted_now(server: str) -> bool:

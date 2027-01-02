@@ -241,6 +241,7 @@ def test_rule_inventory() -> None:
         "huggingface.token",
         "docker.pat",
         "openai.legacy_key",
+        "openai.vendor_key",
         "labelled.secret",
         "encoded_credential",
         "http.bearer_token",

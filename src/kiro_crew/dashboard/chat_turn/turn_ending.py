@@ -9,6 +9,7 @@ import asyncio
 import time
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.dashboard import turn_credit_cap
 from kiro_crew.dashboard.chat_utils import (
     _PROMISE_ONLY_CONTINUE_MSG,
     DEFERRED_FOLLOWUP_NOTICE,
@@ -177,6 +178,7 @@ def _capacity_retry_owed(turn: _ChatTurn) -> bool:
         # serves the slot, and a provider (or test stand-in) that exposes an
         # auto-created attribute must not be read as a verdict.
         and isinstance(getattr(turn.client, "last_infra_error", None), InfraError)
+        and not turn_credit_cap.cancel_continued(turn)
         and not _should_suppress_requeue(slot)
         and getattr(slot, "_stop_generation", turn._stop_gen_turn_start)
         == turn._stop_gen_turn_start
@@ -240,6 +242,9 @@ async def _turn_ending_chain(turn: _ChatTurn) -> None:
     client = turn.client
     slot = turn.slot
     state = turn.state
+    promise_only_retries = (
+        1 if turn_credit_cap.cancel_continued(turn) else slot._promise_only_retries
+    )
     # Leaked tool-call notice: the turn ended NORMALLY with an
     # invoke block emitted as TEXT and zero tool calls — the model wrote
     # the invocation into the prose channel instead of executing it, so
@@ -481,7 +486,8 @@ async def _turn_ending_chain(turn: _ChatTurn) -> None:
         produced_visible_output=bool(turn.assistant_text.strip()) or turn._produced_visible_output,
         final_segment_text=turn.assistant_text,
         prompt_depth=_prompt_depth,
-        promise_only_retries=slot._promise_only_retries,
+        # A cancelled turn's one continuation has spent this attempt too.
+        promise_only_retries=promise_only_retries,
         is_cancelled=(_stop_reason == STOP_REASON_CANCELLED),
         refusal_reasons=_refusal_reasons,
         # A completed side-effecting tool this turn (e.g. send_message) followed
@@ -639,7 +645,7 @@ async def _turn_ending_chain(turn: _ChatTurn) -> None:
     elif (
         _prompt_depth == 0
         and not _agent_started
-        and slot._promise_only_retries >= 1
+        and promise_only_retries >= 1
         # Same derivation as the recovery arm above: the raw
         # `_produced_visible_output` flag is set True only on the reset-to-empty
         # paths, so a normal streamed-text SECOND promise-only turn leaves it

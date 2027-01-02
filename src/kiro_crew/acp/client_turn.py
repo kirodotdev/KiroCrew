@@ -141,7 +141,7 @@ from kiro_crew.acp.types import (
     JsonRpcMessage,
     claude_steer_runs,
 )
-from kiro_crew.acp.types_stop import engine_stop_reason
+from kiro_crew.acp.types_stop import engine_cancelled, engine_stop_reason, open_cancel_doubt
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_FORBIDDEN_MODES,
     ACP_BACKEND_PROMPT_COMMAND_ALLOWLIST,
@@ -975,6 +975,7 @@ async def stream_events(
     """
     timeout = await _effective_prompt_timeout_async(timeout)
     self._cancelled = False
+    open_cancel_doubt(self)
     self._turn_done.clear()
     try:
         async with launch_tuning.switch_barrier(self):
@@ -1045,6 +1046,7 @@ async def stream_unsolicited(
         ):
             return
         self._cancelled = False
+        open_cancel_doubt(self)
         self._turn_done.clear()
         try:
             async with aclosing(
@@ -1263,6 +1265,7 @@ async def _dispatch_events(
                     kind=EVENT_COMPLETE,
                     stop_reason=reason,
                     engine_stop_reason=engine_stop_reason(_stated, refused=_refusal is not None),
+                    engine_cancelled=engine_cancelled(self, _stated),
                     refusal=_refusal,
                     usage=self.last_prompt_stats.to_turn_usage(),
                 )

@@ -1216,6 +1216,7 @@ async def _on_steer_consumed(turn: _ChatTurn, event) -> None:
     if event.job_notice and turn._terminal_directive_applied:
         turn._held_after_job_notice = []
     if _consumed or (event.text and not event.runtime_global):
+        turn._compaction_flushed_reply = False
         # The text so far answers what came before the steer, whoever sent it: a person,
         # a hook's note, a job's notice. _on_text_chunk cuts it off at the next text,
         # when a person's steer normally has its own row. Text held after a quiet end is

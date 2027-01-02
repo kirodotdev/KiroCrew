@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.dashboard import turn_credit_cap
 from kiro_crew.dashboard.state import should_queue_refusal_recovery
 from kiro_crew.deny_notice import (
     DENY_CAUSE_ANSWER_FAILED,
@@ -88,8 +89,11 @@ def _owed_refusal_reasons(turn: _ChatTurn) -> list[tuple[str, str]]:
 
     That is every entry except the ones ``_fold_host_refusals`` recorded past the
     recovery cap, each removed once, so a policy refusal is never dropped for
-    sharing its text with one of them.
+    sharing its text with one of them. None for the one continuation of a cancelled
+    turn, which no automatic prompt follows.
     """
+    if turn_credit_cap.cancel_continued(turn):
+        return []
     unowed = list(turn._unowed_refusals)
     owed = []
     for entry in turn._refusal_reasons:
@@ -112,6 +116,8 @@ def _open_refusal_reasons(turn: _ChatTurn) -> list[tuple[str, str]]:
     the cap intends. A gate that asks whether a call was refused at all, such as the
     false-blocker replay, reads ``_refusal_reasons`` itself.
     """
+    if turn_credit_cap.cancel_continued(turn):
+        return []
     pending = len(turn._refusal_notices)
     unexplained = should_queue_refusal_recovery(
         turn._refusal_reasons,

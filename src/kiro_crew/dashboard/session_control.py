@@ -298,6 +298,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         landing_holds_lease,
         legacy_effort_base,
         model_switch_deferred,
+        owe_model_switch,
         schedule_channel_pick_landing,
         set_model_target,
     )

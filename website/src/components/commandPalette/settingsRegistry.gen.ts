@@ -3277,6 +3277,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "developer.slack-listening-rules",
+    "label": "Slack listening rules",
+    "labelKey": "pages.settings.devSwitchesSection.slack_listen_rules",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    },
+    "configKey": "channel_servers.slack_listen_rules"
+  },
+  {
     "id": "developer.tell-a-chat-when-a-file-or-page-it-follows-changes",
     "label": "Tell a chat when a file or page it follows changes",
     "labelKey": "pages.settings.devSwitchesSection.resource_subscriptions",
