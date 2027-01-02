@@ -66,6 +66,103 @@ def test_a_picture_that_could_pass_for_the_card_is_refused(svg: object, told: st
         pictures.check(svg, CMD, _same)
 
 
+def _drawn(*texts: str) -> str:
+    """A picture of *texts*, each in an element of its own."""
+    words = "".join(f'<text x="18" y="{36 + 20 * i}">{t}</text>' for i, t in enumerate(texts))
+    return f'<svg viewBox="0 0 384 112">{words}</svg>'
+
+
+@pytest.mark.parametrize(
+    ("svg", "told"),
+    [
+        (_drawn("Exact", "command"), "says"),
+        (_drawn("ex", "act com", "mand"), "says"),
+        (_drawn("命令", "原文"), "says"),
+        (_drawn(*"请求原文"), "says"),
+        (_drawn("Checked by Kiro", "Crew"), "says"),
+        (_drawn("测试站", "允", "许", "2.4.0"), "says"),
+        (_drawn("Run in", "terminal."), "says"),
+        (_drawn('Exact<tspan x="18" dy="20">command</tspan>'), "says"),
+        (_drawn('测试站<tspan x="18" dy="20">允许一次</tspan>'), "says"),
+        (_drawn('测试站<tspan x="18" dy="20">$ ls</tspan>'), "command"),
+        (_drawn("$", "ls"), "command"),
+        (_drawn("npm run deploy", "-- --stage test"), "command"),
+        (_drawn(*CMD.split()), "command"),
+        (_drawn('npm run<tspan x="18" dy="20">deploy -- --stage test</tspan>'), "command"),
+        (SVG.replace("<rect ", '<rect aria-label="exact command" '), "says"),
+        (SVG.replace("<rect ", f'<rect aria-label="{CMD}" '), "command"),
+        (
+            SVG.replace("<svg ", '<svg aria-label="Exact" ').replace(
+                "<rect ", '<rect aria-label="command" '
+            ),
+            "says",
+        ),
+        (SVG.replace("<rect ", "<title>命令</title><desc>原文</desc><rect "), "says"),
+        (_drawn('npm run<tspan x="18" dy="20"> deploy -- --stage test.</tspan>'), "command"),
+        (_drawn('先跑npm run<tspan x="18" dy="20">deploy -- --stage test。</tspan>'), "command"),
+        (_drawn('&gt;<tspan x="30"> npm test</tspan>'), "command"),
+        (_drawn('<tspan x="18">$</tspan>', '<tspan x="40">ls</tspan>'), "command"),
+        (_drawn("测试站 <text>Allow</text>"), "says"),
+        (
+            SVG.replace(
+                "<rect ", '<title>Exact <tspan aria-label="x">command</tspan></title><rect '
+            ),
+            "says",
+        ),
+        # What is only told does not stand between two drawn lines.
+        (_drawn("Exact", "command").replace("</text><", "</text><desc>or</desc><", 1), "says"),
+    ],
+)
+def test_words_in_several_parts_of_a_picture_are_read_together(svg: str, told: str) -> None:
+    with pytest.raises(PageFault, match=told):
+        pictures.check(svg, CMD, _same)
+
+
+@pytest.mark.parametrize(
+    "texts",
+    [
+        ("你的终端", "浏览器里确认", "只能看，不能改"),
+        ("测试站", "2.3.1", "2.4.0", "发完给你地址", "线上", "2.3.1", "不动"),
+        ("build", "&gt;", "deploy", "stage: test"),
+        ("npm", "test", "deploy"),
+        ("Exact", "copies", "of each command"),
+        ("kirocrew", "2.4.0"),
+        ("$", "25", "a month"),
+        ("CPU <tspan>&gt; 80%</tspan>", "3 hosts"),
+        ('CPU<tspan x="18" dy="20">&gt; 80%</tspan>', "3 hosts"),
+        ("$", "Billing"),
+        ("Trust store", "2.4"),
+        ("Allowed hosts", "Copy of the data", "Run in terminal 2"),
+        ("", "  "),
+    ],
+)
+def test_an_ordinary_picture_of_several_parts_is_kept(texts: tuple[str, ...]) -> None:
+    assert pictures.check(_drawn(*texts), CMD, _same)
+
+
+def test_a_short_command_is_not_found_inside_other_words() -> None:
+    assert pictures.check(_drawn("Roma", "Kenya"), "make", _same)
+
+
+def test_a_name_in_capitals_is_not_the_command() -> None:
+    assert pictures.check(_drawn("Terraform", "apply"), "terraform apply", _same)
+
+
+def test_a_command_is_found_whatever_spaces_it_has() -> None:
+    with pytest.raises(PageFault, match="command"):
+        pictures.check(SVG.replace("<rect ", '<rect aria-label="echo  hi" '), "echo  hi", _same)
+
+
+@pytest.mark.parametrize("part", ["tspan", 'text x=""'])
+def test_a_deeply_nested_picture_is_read_like_any_other(part: str) -> None:
+    deep = (pictures.PICTURE_MAX_BYTES - 400) // (len(part) + 10)
+    close = f"</{part.split()[0]}>"
+    words = f"<{part}>" * deep + "%s" + close * deep
+    assert pictures.check(_drawn(words % "v2"), CMD, _same)
+    with pytest.raises(PageFault, match="says"):
+        pictures.check(_drawn(words % "Allow"), CMD, _same)
+
+
 @pytest.mark.parametrize(
     "own",
     ['width="384" height="4000"', "height='4000' preserveAspectRatio='none'", 'width="100%"', ""],
