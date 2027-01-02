@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -311,6 +312,15 @@ def _stored() -> Any:
     return json.loads(remote_woken._path().read_text())
 
 
+async def _until_stored(holds: Callable[[Any], bool]) -> None:
+    """Wait until *holds* is true of what the file holds.
+
+    Windows refuses the open while the file is being replaced, so that read is made again.
+    On the loop, so that a pass is stopped at the step the test waits for.
+    """
+    await async_wait_until(lambda: holds(_stored()), ignoring=(PermissionError,))
+
+
 def _again(monkeypatch) -> dict[str, Any]:
     """What a gateway that starts now reads."""
     monkeypatch.setattr(remote_woken, "_woken", None)
@@ -552,7 +562,7 @@ async def test_an_end_pauses_the_bot_and_stops_what_a_pause_lets_go_on(ending, m
         ("worker", ""),
         ("worker", "the work of w1"),
     ]
-    await async_wait_until(lambda: _stored() == {})
+    await _until_stored(lambda rows: rows == {})
     await _stop(ending)
 
 
@@ -654,7 +664,7 @@ async def test_the_owner_resumes_once_nothing_is_left_and_is_not_stopped_again(
     await async_wait_until(lambda: len(ending.looks) > looks and not watch.ending)
     assert len(ending.calls["stop"]) == stops and trees.left == left
     assert crew_pause.record(BOT) is None  # never paused again
-    await async_wait_until(lambda: _stored() == {})
+    await _until_stored(lambda rows: rows == {})
     await _stop(ending)
 
 

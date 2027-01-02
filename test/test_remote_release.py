@@ -413,7 +413,7 @@ async def test_what_the_owner_types_during_the_pause_outlasts_a_restart(
         await async_wait_until(lambda: bool(stops))
     else:
         remote_woken.grant_ended(kit.state, GRANT)
-        await async_wait_until(lambda: woken._stored()[BOT]["stage"] == "paused")
+        await woken._until_stored(lambda rows: rows[BOT]["stage"] == "paused")
     assert crew_pause.holds_turn(BOT)
     await woken._stop(kit)
     if dies == "while the turns stop":
