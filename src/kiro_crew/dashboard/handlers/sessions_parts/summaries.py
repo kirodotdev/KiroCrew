@@ -33,7 +33,9 @@ from kiro_crew.label_guard import (
     PROSE_OPENERS,
     TITLE_WRAP_CHARS,
     is_verdict_reply,
+    keep_paired_marks,
     looks_like_prose,
+    without_outer_marks,
 )
 from kiro_crew.llm_helpers import run_bg_oneliner
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
@@ -212,14 +214,22 @@ async def _summarize_one(state: DashboardState, key: str, *, owner_app: str = ""
         return ""
     # First line only: the prompt asks for ONE line, and a verdict followed by
     # an explanation ("SKIP\n\nThe topic is unclear.") must reduce to the bare
-    # verdict rather than pass the checks below as a five-word "summary".
-    summary = text.strip().split("\n", 1)[0].strip().strip(TITLE_WRAP_CHARS).strip()
+    # verdict rather than pass the checks below as a five-word "summary". A CJK
+    # mark the trim took goes back when its partner is inside ("阅读《三体》").
+    line = text.strip().split("\n", 1)[0].strip()
+    stripped = line.strip(TITLE_WRAP_CHARS).strip()
+    # The verdict is read on the trimmed form: a restored opening mark
+    # ("「SKIP：...」") would hide the verdict word at its start.
+    if not stripped or is_verdict_reply(stripped, ("SKIP",)):
+        return ""
+    summary = keep_paired_marks(line, stripped)
     if not summary or is_verdict_reply(summary, ("SKIP",)):
         return ""
     summary, _ = redact_exfiltration_urls(summary)
     summary, _ = redact_credentials(summary)
-    if _summary_is_narrated_refusal(summary) or looks_like_prose(
-        summary,
+    bare = without_outer_marks(summary)
+    if _summary_is_narrated_refusal(bare) or looks_like_prose(
+        bare,
         max_words=_SUMMARIZE_PROSE_MAX_WORDS,
         max_unspaced_chars=_SUMMARIZE_PROSE_MAX_UNSPACED_CHARS,
         openers=_SUMMARIZE_PROSE_OPENERS,
