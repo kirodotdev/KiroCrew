@@ -230,9 +230,6 @@ AppRepository
 AppsFolder
 ignoreDefaultValue
 
-# Python stdlib `os` (memory-skills-hooks.md); only called, under `_vendor/`
-add_dll_directory
-
 # pytest-xdist scheduler (testing-conventions.md)
 LoadGroupScheduling
 
