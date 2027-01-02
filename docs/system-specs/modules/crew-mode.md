@@ -2128,7 +2128,9 @@ where the Stopped chip sits, from the row's `paused: true` (`GET /api/members`, 
 memory, omitted otherwise). The notice row Pause writes on the thread carries
 `meta.bot`, and its fallback text (for a linked channel's mirror and SSE readers)
 says "You paused this bot ... Resume from its profile."; `CrewPausedNoticeCard`
-draws the Bot string from that meta wherever notice rows are drawn. The Bot's own
+draws the Bot string from that meta wherever notice rows are drawn. When the end of a
+remote credential paused the Bot (`pause_for_ended_credential`), the meta carries
+`credential_ended` and the row says that the credential ended. The Bot's own
 chat draws none (`isCrewmateChatRow`, decision 2026-10-09 "the crewmate chat draws messages
 only"), so there the card head, the roster chip and the identity pill's second line
 (in place of "Idle") say it is paused. A message sent to it draws no typing bubble and
@@ -3535,11 +3537,20 @@ approvals and questions still show. The work item is looked up on the root's led
 first, then on each crew member's; a ledger with no store, the root's included, is
 passed on one stat (`crew_workers._store_present`), as the list's board reader does.
 
+The Bot's own running background tasks are rows of the same list, in Working after
+the sessions (`BotTaskRows.tsx`, read from the `background-tasks` list of the Bot's
+thread): name, a "task" tag, run time and Stop; an ended task leaves the list. They
+are read and stopped only on the thread the gateway confirmed (`taskSlot`). A Stop
+that failed is said above the list; once the list is closed or its panel hidden, the
+page says it above the chat (`onStopFailed`, `showActionError`). The Bot's chat draws
+no Background tasks bar.
+
 The side panel's **Sessions** tab (`BotSessionsPanelTab`, `CREW_SESSIONS_TAB_ID`)
 is the second host-owned leading tab, after Dashboard and before Workspace.
 Dashboard stays first, the load and preview focus target, and is unchanged. The
 Sessions chip counts the Bot's open sessions waiting on the person (a tool
-approval or an open question). The tab renders the same list as Profile >
+approval or an open question); with none waiting it counts, muted, the sessions
+and background tasks that run. The tab renders the same list as Profile >
 Sessions; a row click opens the session inside the tab: a header (back to
 Sessions, status dot, title, a Recap toggle that shows the recap above, and
 Open in chat, which leaves for `/chat` on that slot) over a `ChatPane` bound to

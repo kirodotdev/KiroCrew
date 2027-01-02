@@ -7,6 +7,8 @@ call is still decided by its own owner lookup.
 
 from __future__ import annotations
 
+import contextlib
+import ctypes
 import os
 import select
 import subprocess
@@ -28,7 +30,7 @@ from kiro_crew import (
 from kiro_crew.apps.backend_runtime import ports
 from kiro_crew.dashboard import app_backend_pass
 from kiro_crew.dashboard import token_auth_sessionless as sessionless
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
 APP = "demo-app"
 
@@ -73,43 +75,81 @@ def own_session():
     grandchild = fork(hold)
     say(os.getpid(), grandchild)
     hold()
+    os.waitpid(grandchild, 0)
 def leave_an_orphan():
     say(fork(hold))
-fork(own_session)
-os.waitpid(fork(leave_an_orphan), 0)
-os.close(out)
-pids = b""
-while pids.count(b"\\n") < 2:
-    chunk = os.read(back, 4096)
-    if not chunk:
-        break
-    pids += chunk
-print(os.getpid(), *pids.decode().split(), flush=True)
-sys.stdin.buffer.read()
+session = fork(own_session)
+try:
+    os.waitpid(fork(leave_an_orphan), 0)
+    os.close(out)
+    pids = b""
+    while pids.count(b"\\n") < 2:
+        chunk = os.read(back, 4096)
+        if not chunk:
+            break
+        pids += chunk
+    print(os.getpid(), *pids.decode().split(), flush=True)
+    sys.stdin.buffer.read()
+finally:
+    os.waitpid(session, 0)
 """
+
+
+def _reap_group(pgid: int) -> None:
+    """Reap this process's children in group *pgid* until none is left."""
+
+    def none_left() -> bool:
+        try:
+            os.waitpid(-pgid, os.WNOHANG)
+        except ChildProcessError:
+            return True
+        return False
+
+    wait_until(none_left, timeout=FALLBACK_TIMEOUT_SECS)
+
+
+@contextlib.contextmanager
+def _session_of(command: list[str]) -> Iterator[subprocess.Popen[bytes]]:
+    """*command* as the leader of a session whose processes all end when its stdin closes.
+
+    Inside, a process below this one whose parent exits becomes this one's child, and
+    is reaped at the end. An init that reaps nothing, as in some containers, would
+    keep it as a zombie.
+    """
+    prctl, set_child_subreaper, get_child_subreaper = (
+        ctypes.CDLL(None, use_errno=True).prctl,
+        36,
+        37,
+    )
+    before = ctypes.c_int()
+    assert prctl(get_child_subreaper, ctypes.byref(before), 0, 0, 0) == 0
+    assert prctl(set_child_subreaper, 1, 0, 0, 0) == 0, os.strerror(ctypes.get_errno())
+    try:
+        with subprocess.Popen(
+            command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True
+        ) as leader:
+            assert leader.stdin is not None
+            try:
+                yield leader
+            finally:
+                leader.stdin.close()
+                leader.wait(timeout=FALLBACK_TIMEOUT_SECS)
+                _reap_group(leader.pid)
+    finally:
+        prctl(set_child_subreaper, before.value, 0, 0, 0)
 
 
 @pytest.fixture(scope="module")
 def _tree() -> Iterator[tuple[subprocess.Popen[bytes], list[int]]]:
     """The running tree, started once for the module, and its pids, root first."""
-    child = subprocess.Popen(
-        [sys.executable, "-I", "-c", _TREE],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        start_new_session=True,
-    )
-    assert child.stdin is not None and child.stdout is not None
-    try:
+    with _session_of([sys.executable, "-I", "-c", _TREE]) as child:
+        assert child.stdout is not None
         # Leftover children hold stdout, so a parent that died early gives no EOF.
         ready, _, _ = select.select([child.stdout], [], [], FALLBACK_TIMEOUT_SECS)
         assert ready, "the tree did not print its pids"
         pids = [int(pid) for pid in child.stdout.readline().split()]
         assert len(pids) == 4, pids
         yield child, pids
-    finally:
-        child.stdin.close()  # Every process of the tree waits for this.
-        child.wait(timeout=FALLBACK_TIMEOUT_SECS)
-        child.stdout.close()
 
 
 @pytest.fixture
@@ -235,20 +275,31 @@ def test_a_root_the_listing_hides_is_not_taken_for_an_exited_one(backend_tree: l
 
 @walks_down
 def test_an_exited_backends_session_is_still_reached() -> None:
-    leader = subprocess.Popen(
-        ["/bin/sh", "-c", "exec 3<&0; cat <&3 3<&- & exit 0"],
-        stdin=subprocess.PIPE,
-        start_new_session=True,
-    )
-    try:
+    with _session_of(["/bin/sh", "-c", "exec 3<&0; cat <&3 3<&- & exit 0"]) as leader:
         leader.wait(timeout=FALLBACK_TIMEOUT_SECS)
         below = platform_compat_ancestry.child_map_below([leader.pid])
         assert below is not None
         (worker,) = below[leader.pid]
         assert os.getsid(worker) == leader.pid
+
+
+@walks_down
+@pytest.mark.parametrize("adopting", [0, 1])
+def test_a_failed_start_leaves_no_process_and_no_setting(adopting: int) -> None:
+    prctl, setting = ctypes.CDLL(None).prctl, ctypes.c_int()
+    prctl(37, ctypes.byref(setting), 0, 0, 0)
+    ours = setting.value
+    prctl(36, adopting, 0, 0, 0)
+    try:
+        with pytest.raises(RuntimeError, match="did not start"):
+            with _session_of(["/bin/sh", "-c", "exec 3<&0; cat <&3 3<&- & exit 0"]) as leader:
+                raise RuntimeError("did not start")
+        with pytest.raises(ProcessLookupError):
+            os.killpg(leader.pid, 0)
+        prctl(37, ctypes.byref(setting), 0, 0, 0)
+        assert setting.value == adopting
     finally:
-        assert leader.stdin is not None
-        leader.stdin.close()
+        prctl(36, ours, 0, 0, 0)
 
 
 def _request(server: Any, client: Any) -> Any:

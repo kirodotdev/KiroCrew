@@ -69,6 +69,7 @@ from kiro_crew.dashboard import (  # noqa: F401
     crewmate_feed,
     handlers,
     members_roster_goals,
+    remote_woken,
     slot_retention,
     tailnet,
     tailnet_live,
@@ -821,6 +822,7 @@ async def start_dashboard(
     # whichever thread happens to arrive first.
     state.bind_serving_loop(asyncio.get_running_loop())
     crewmate_feed.start(state)  # the goal and waiting folds a crewmate's page reads
+    remote_woken.start(state)  # the ends of remote credentials
     # The roster's has_goal / heartbeat_on re-read after every goal write.
     members_roster_goals.start_roster_refresh(state)
     # ── Tunnel teardown (FIRST cleanup hook, deliberately) ───────────────────

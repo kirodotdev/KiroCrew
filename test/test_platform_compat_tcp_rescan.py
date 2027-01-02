@@ -19,6 +19,7 @@ import pytest
 
 from kiro_crew import platform_compat
 from kiro_crew import platform_compat_ports as ports
+from kiro_crew import sock_diag
 
 _HEADER = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
 
@@ -69,6 +70,8 @@ def test_a_peer_pid_lookup_reads_the_table_again_when_a_pass_misses_the_row(tmp_
         lambda path: "socket:[555]" if pathlib.Path(path) == descriptor else "pipe:[1]",
     )
 
+    monkeypatch.setattr(sock_diag, "established_inode", lambda *_ends: None)
+
     assert ports._linux_tcp_peer_pid(("127.0.0.1", 7777), ("127.0.0.1", 40000)) == 4242
     assert reads == ["tcp", "tcp6", "tcp", "tcp6"]
 
@@ -82,6 +85,8 @@ def test_a_peer_pid_lookup_stops_after_its_passes_when_the_row_never_shows(tmp_p
     monkeypatch.setattr(
         platform_compat, "Path", lambda raw: tables[pathlib.PurePosixPath(raw).name]
     )
+
+    monkeypatch.setattr(sock_diag, "established_inode", lambda *_ends: None)
 
     assert ports._linux_tcp_peer_pid(("127.0.0.1", 7777), ("127.0.0.1", 40000)) is None
     assert reads.count("tcp") == ports._PROC_NET_TCP_PASSES

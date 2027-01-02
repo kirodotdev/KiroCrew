@@ -9,6 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.dashboard import remote_woken
 from kiro_crew.dashboard.chat_utils import effective_session_key, slot_history_key
 from kiro_crew.dashboard.ready_worker import unlisted as unlisted_ready_workers
 from kiro_crew.dashboard.session_control_parts.app_reach import (
@@ -1293,5 +1294,10 @@ def authorize_target(
             state, caller_key, caller_slot, precomputed_ownership_fenced
         )
         raise deny(fence_reason, "not_creator")
+    if operation in ("release", "handoff") and remote_woken.limited(state, caller_session_key):
+        # A worker let go or given away is not among those the credential's end stops.
+        raise deny(
+            "a Bot that a remote credential woke keeps its workers", "remote_credential_caller"
+        )
 
     return slot

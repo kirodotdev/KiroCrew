@@ -993,15 +993,17 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
         logger.info("Aborting dispatch for %s: its conductor mode crew is paused", session_key)
         # Its prompt is already in the transcript: Resume all must continue it,
         # whatever the pause's own Stop of this session answered.
+        owner = turn._directive_owner_origin is True
+        void = not owner and crew_pause.voids_turn(slot.key)
         try:
             owed = await asyncio.to_thread(
-                crew_pause.owe_turn, slot.key, asked=not turn._agent_started
+                crew_pause.owe_turn, slot.key, asked=not turn._agent_started, owner=owner
             )
         except Exception:
             owed = True  # end it, as the hold says; Continue still reaches it
             logger.warning("crew pause: could not record the turn owed to %s", slot.key)
-        ends = owed or crew_pause.holds_slot(slot) or _stop_pressed(turn)
-        if ends:
+        ends = void or owed or crew_pause.holds_slot(slot) or _stop_pressed(turn)
+        if ends and not void:
             # Also a turn that got here after Resume all read what the pause stopped.
             from kiro_crew.dashboard import pause_cut_note
 

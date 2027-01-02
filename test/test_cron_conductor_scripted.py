@@ -21,6 +21,8 @@ CONDUCTOR = SimpleNamespace(selection_kind="member", template_id=MATE_CONDUCTOR_
 class _Request(dict):
     """The parts of an aiohttp request ``api_cron_tools`` reads."""
 
+    path = "/api/crons/tools"
+
     def __init__(self, session: str) -> None:
         super().__init__(internal_auth=True)
         self.headers = {"X-Session-Key": session}
@@ -34,8 +36,10 @@ class _Request(dict):
 @pytest.mark.parametrize("field", ["script", "command"])
 def test_a_scripted_cron_from_the_conductor_is_dispatched(monkeypatch, field):
     from kiro_crew import mcp_cron, member_memory_auth
+    from kiro_crew.dashboard import remote_woken
     from kiro_crew.dashboard.handlers import cron
 
+    monkeypatch.setattr(remote_woken, "_woken", {})  # read, and no Bot is in it
     session = "dashboard_member-ada"
     dispatched = []
     arguments = {"name": "probe", "every": "1h", "message": "x", field: "echo hi"}

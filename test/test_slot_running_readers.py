@@ -303,6 +303,9 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 ("handlers/crew_pause.py", "drain_held_queue"),
                 # What waited for a Resume starts at its end only on an unreserved slot.
                 ("handlers/crew_pause.py", "_drain_waiting"),
+                # The end of a remote credential stops a reserved turn too, and is not
+                # done while the slot still has one.
+                ("remote_woken.py", "_nothing_left"),
                 ("chat_api/slot_note.py", "deliver_note"),
                 # A held merge card is delivered at once only to a slot no turn owns.
                 ("chat_api/slot_note.py", "_flush_held_notes_if_idle"),

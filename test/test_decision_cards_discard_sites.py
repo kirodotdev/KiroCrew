@@ -50,6 +50,7 @@ DELEGATE = {("dashboard/state_parts/slot_turns.py", "queue_remove_by_id")}
 BULK_REOPENS = {
     ("dashboard/chat_api/turn_stop.py", "stop_slot_turn"),
     ("dashboard/chat_rewind.py", "_commit_live_state"),
+    ("dashboard/remote_ended.py", "_drop_queued"),
 }
 
 

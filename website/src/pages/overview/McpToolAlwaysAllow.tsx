@@ -6,6 +6,7 @@ import { api } from '../../api/client'
 import { apiErrorCode } from '../../api/apiError'
 import type { McpToolGrants } from '../../api/client/mcp'
 import ErrorNotice from '../../components/ErrorNotice'
+import InfoTip from '../../components/InfoTip'
 import { Toggle } from '../../components/ui'
 import type { McpServer } from '../../types'
 import { fmtList } from '../../i18n/format'
@@ -112,6 +113,50 @@ export function McpToolGrantsNote({ server }: { server: string }) {
   )
   if (!text) return null
   return <div className="text-[12px] text-muted mb-1" data-testid="mcp-always-allow-refusal">{text}</div>
+}
+
+/** Whether a tool the server gains later asks first, above its tool list. The tools it has
+ *  now keep their rules. The switch shows only where the gateway says this page decides
+ *  it, the note about damaged choices always. */
+export function McpLaterTools({ server, locked = false, handOff = true }: {
+  server: string
+  locked?: boolean
+  /** Off where leaving the page would lose a draft it cannot see. */
+  handOff?: boolean
+}) {
+  const id = useId()
+  const exceptId = useId()
+  const qc = useQueryClient()
+  const { data } = useToolGrants(server)
+  const handoffWouldLoseEdits = useMcpHandoffWouldLoseEdits()
+  const handoffHint = useMcpHandoffHint()
+  const save = useMutation({
+    mutationFn: (ask: boolean) => api.mcpToolGrantsLater(server, ask),
+    onSuccess: snap => qc.setQueryData(toolGrantsKey(server), snap),
+    onSettled: () => qc.invalidateQueries({ queryKey: toolGrantsPrefix }),
+  })
+  const offered = typeof data?.askLater === 'boolean'
+  if (!data || (!offered && !data.choicesUnreadable)) return null
+  const label = i18nT('pages.overview.mcpTab.ask_later')
+  const except = data.askLater && data.laterAllowedBy?.length
+    ? i18nT('pages.overview.mcpTab.ask_later_except', { patterns: fmtList(data.laterAllowedBy), setting: fmtList(data.laterAllowedIn ?? []) }) : ''
+  const unreadable = [i18nT('pages.overview.mcpTab.choices_unreadable'), offered && !locked && i18nT('pages.overview.mcpTab.choices_unreadable_fix', { label })].filter(Boolean).join(' ')
+  return (
+    <div className="mb-1.5" data-testid="mcp-later-tools">
+      {data.choicesUnreadable && <ErrorNotice variant="inline" className="mb-1" message={unreadable} askAgent={handOff && !handoffWouldLoseEdits} handoffHint={handoffHint} />}
+      {offered && <div className="flex items-center justify-between gap-3">
+        <span className="flex items-center gap-1">
+          <label htmlFor={id} className="text-[13px] text-text">{label}</label>
+          {/* Not over choices that cannot be read: turning it on then makes the tools ask. */}
+          {!data.choicesUnreadable && <InfoTip placement="top" text={i18nT('pages.overview.mcpTab.ask_later_hint')} />}
+        </span>
+        <Toggle id={id} checked={!!data.askLater} disabled={locked} busy={save.isPending} describedBy={except ? exceptId : undefined} onChange={ask => save.mutate(ask)} />
+      </div>}
+      {except && <p id={exceptId} className="m-0 mt-0.5 text-[12px] text-muted">{except}</p>}
+      {/* A choice that was saved, with only its answer lost, needs no second try. */}
+      {save.isError && data.askLater !== save.variables && <ErrorNotice variant="inline" message={toolGrantErrorText(save.error, server, i18nT('pages.overview.mcpTab.ask_later_failed'))} report={reportForError(save.error)} askAgent={handOff && !handoffWouldLoseEdits} handoffHint={handoffHint} />}
+    </div>
+  )
 }
 
 /** Every Always allow grant the page offers no switch for: a server whose tools it

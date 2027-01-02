@@ -33,7 +33,7 @@ from kiro_crew.edition_locks import runtime_fabric_on
 # The worker spec this catalog reads; one name here, so a test can stand in for it.
 from kiro_crew.mate_worker import member_worker_spec as worker_spec  # noqa: F401
 from kiro_crew.mate_worker import server_selectors
-from kiro_crew.mcp_provenance import ASK_TOOLS_KEY, MOUNT_ONLY_KEY
+from kiro_crew.mcp_provenance import ASK_TOOLS_KEY, CHOSEN_TOOLS_KEY, MOUNT_ONLY_KEY
 from kiro_crew.validation import MAX_TRIGGER_SKILL_KEY_LEN
 
 logger = logging.getLogger(__name__)
@@ -42,9 +42,9 @@ logger = logging.getLogger(__name__)
 #: transport (``mate_capabilities._apply_operations`` refuses ``autoApprove``;
 #: the rest are per-scope switches the gateway's own copy carries, and the MCP
 #: page's records that a change card added the server, ``MOUNT_ONLY_KEY``, and which
-#: tools ask, ``ASK_TOOLS_KEY``).
+#: tools ask, ``ASK_TOOLS_KEY`` or ``CHOSEN_TOOLS_KEY``).
 _TRANSPORT_DROP = frozenset(
-    {"autoApprove", "disabled", "disabledTools", MOUNT_ONLY_KEY, ASK_TOOLS_KEY}
+    {"autoApprove", "disabled", "disabledTools"} | {MOUNT_ONLY_KEY, ASK_TOOLS_KEY, CHOSEN_TOOLS_KEY}
 )
 
 #: Where an addition comes from.

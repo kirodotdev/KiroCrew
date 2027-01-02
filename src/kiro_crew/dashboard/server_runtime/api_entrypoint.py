@@ -199,9 +199,10 @@ async def start_api_server(
     state.bind_serving_loop(asyncio.get_running_loop())
     crewmate_feed.start(state)  # the goal and waiting folds a crewmate's page reads
     # The hosts apps launched are removed once their lifetime passes in this mode too.
-    from kiro_crew.dashboard import cloud_app_hosts_sweep
+    from kiro_crew.dashboard import cloud_app_hosts_sweep, remote_woken
 
     cloud_app_hosts_sweep.start(state)
+    remote_woken.start(state)  # the ends of remote credentials
     # LTS build only: no kiro sign-in, no Crew. Checked here, still before
     # the bind, on the one LTS sign-in (Crew's vault sign-in) that
     # the rules fetch read. A plain store read, so a repeat costs nothing. A

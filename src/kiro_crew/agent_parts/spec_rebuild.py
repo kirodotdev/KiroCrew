@@ -862,6 +862,7 @@ def rebuild_agent_config(
         is_missing_mute,
         is_rebuild_mute,
         mount_only_entry_names,
+        tool_choice_unreadable,
     )
     from kiro_crew.mcp_utils import mcp_server_alias
 
@@ -894,6 +895,13 @@ def rebuild_agent_config(
         sources.kirocrew, sources.kiro_global, sources.provider_global
     )
     _mount_only |= _stamped | {mounted[n] for n in _stamped if n in mounted}
+    for _name, _entry in sources.kirocrew.items():
+        if tool_choice_unreadable(_entry):
+            logger.warning(
+                "The saved tool choices of MCP server %r cannot be read, so they approve"
+                " none of its tools. Save them again on the MCP Servers page.",
+                _name,
+            )
     from kiro_crew.platform import operator_deny_grants
 
     operator_deny_grants.spec_build_started()
