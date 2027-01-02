@@ -1992,9 +1992,20 @@ goes with the next ordinary message. A quick prompt (a built-in one or an opted-
 the context. A build that raises prints one `Session context not built` line to
 stderr and sends the typed text; the next turn tries the context again.
 
-The builder reads the store `resolve_agent_bindings` resolved, with no vector
-store attached. A kiro agent or a member on the default store gets the default
-store's memory and lessons. A member bound to a named store gets neither in the
+The builder reads the store `resolve_agent_bindings` resolved. A kiro agent or a member on the
+default store gets the default store's memory and lessons: the Markdown memory and what the
+store's database (`memory.db`) holds: Kiro Crew's own memory saves a `kirocrew learn add` lesson
+there, never in the lessons file. The database is attached for the build alone, as the gateway
+and `kirocrew run` attach theirs, and only while the lessons file holds no lesson: the builder
+reads lessons from a populated database alone, so a chat on an install that still has lessons
+in that file, or cannot read it, builds as before. The database is opened when the message is
+built, after a check that it exists, and closed when the build ends, so a chat holds no handle
+on it between turns. Every read stays in the chat's process, whatever
+`memory.recall_pool_processes` says. No embedding model is bound, so task facts and past
+episodes are matched against the typed text by their words, a search that records no use of a
+row. A database that cannot be opened prints one `Memory database not read` line to stderr and
+the message is built without it; a read that fails after the open is a build that raises. A
+member bound to a named store gets neither in the
 message, which names both as withheld: its tools read and write the store its run is
 bound to, and Global memory is not the member's to read. The builder reads the skill tree already on disk (the
 gateway owns the builtin sync), runs the message hooks of the CLI's own gate, and

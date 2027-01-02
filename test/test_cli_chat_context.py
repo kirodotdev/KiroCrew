@@ -10,14 +10,17 @@ skills. These drive ``cli_chat._chat`` end to end against a recording provider.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import json
+import logging
+import sqlite3
 import types
 from pathlib import Path
 
 import pytest
 
-from kiro_crew import cli_chat
+from kiro_crew import cli_chat, memory_startup, recall_pool
 from kiro_crew.acp import kas_hung_start
 from kiro_crew.acp.mcp_session_report import McpSessionReport
 from kiro_crew.acp.session_handle_mcp import turn_is_told
@@ -36,9 +39,13 @@ from kiro_crew.config.loader import KiroCrewAgentConfig
 from kiro_crew.config.paths import kiro_agents_dir
 from kiro_crew.config.sections import MemoryStoreConfig
 from kiro_crew.context import ContextBuilder
+from kiro_crew.learn import Lesson, LessonStore
 from kiro_crew.memory import MemoryStore
+from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE, resolve_store_path
 from kiro_crew.providers.base import EVENT_COMPLETE, LLMEvent, LLMProvider
 from kiro_crew.skills_discovery import skills_dir
+from kiro_crew.terminal_safe import safe_terminal_line
+from kiro_crew.vector_memory import VectorMemoryStore
 
 #: ``_chat`` builds a ``SkillsLoader``, whose index and catalog worker outlive the test.
 pytestmark = pytest.mark.usefixtures("close_skills_loaders")
@@ -432,3 +439,302 @@ async def test_only_a_session_on_the_default_store_reads_global_memory(
     assert _carries_the_agent(message, "say hello"), message
     assert (GLOBAL_PREFERENCE in message) is reads_global, message
     assert ("[CONTEXT SCOPE]" in message) is not reads_global, message
+
+
+TYPED = "please water the cactus today"
+#: What the default store's database holds below: a saved lesson, a preference record,
+#: a task fact whose words cover ``TYPED`` and a past episode that shares a word with it.
+STORED = {
+    "lesson": "Always water the cactus on Tuesdays (STORE-LESSON-ZETA).",
+    "preference": "viridian ink (STORE-PREF-THETA)",
+    "fact": "water the cactus today with rain water (STORE-FACT-IOTA)",
+    "episode": "The user repotted the cactus in March (STORE-EPISODE-KAPPA).",
+}
+#: A lesson in the lessons file, where an install from before the database keeps them.
+FILE_LESSON = "Always feed the goldfish at dawn (FILE-LESSON-OMEGA)"
+#: How the one-line notice of an unread database ends.
+NOTICE_END = "); this session's context is built without its lessons and memories."
+
+
+def _fill_default_store() -> Path:
+    """Write :data:`STORED` into the default store's database and return its path."""
+    store = VectorMemoryStore()
+    try:
+        store.init()
+        assert store.write_lesson(STORED["lesson"])
+        store.set_semantic(
+            "pref.ledger_ink", STORED["preference"], source="user_explicit", confidence=1.0
+        )
+        store.set_semantic(
+            "project.cactus_water", STORED["fact"], source="user_explicit", confidence=1.0
+        )
+        assert store.write_episodic(STORED["episode"], source="test", importance=0.8)
+    finally:
+        store.close()
+    return resolve_store_path(DEFAULT_MEMORY_STORE)
+
+
+def _stores_opened_from_here(monkeypatch) -> list[VectorMemoryStore]:
+    """Every store opened after this call, in order."""
+    stores: list[VectorMemoryStore] = []
+    real_init = VectorMemoryStore.init
+
+    def _init(self: VectorMemoryStore) -> None:
+        stores.append(self)
+        real_init(self)
+
+    monkeypatch.setattr(VectorMemoryStore, "init", _init)
+    return stores
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", sorted(STORED))
+async def test_a_chat_on_the_default_store_reads_what_its_database_holds(
+    monkeypatch, tmp_path, kind
+) -> None:
+    """A ``kirocrew learn add`` lesson is saved in the database, never in the lessons file."""
+    _pirate_agent(tmp_path / "agent-skills")
+    _fill_default_store()
+    provider = _RecordingSession(PROVIDER_LABEL_CLAUDE)
+    _run_on(monkeypatch, provider)
+
+    await cli_chat._chat(TYPED, None, agent="pirate")
+
+    (message,) = provider.sent
+    assert _carries_the_agent(message, TYPED), message
+    assert STORED[kind] in message, message
+
+
+@pytest.mark.asyncio
+async def test_a_chat_that_has_lessons_in_the_lessons_file_reads_as_before(
+    monkeypatch, tmp_path
+) -> None:
+    """The builder reads lessons from a populated database alone: attaching drops the file's."""
+    _pirate_agent(tmp_path / "agent-skills")
+    LessonStore().save(Lesson(ts="2026-01-01T00:00:00Z", rule=FILE_LESSON, category="knowledge"))
+    _fill_default_store()
+    opened = _stores_opened_from_here(monkeypatch)
+    provider = _RecordingSession(PROVIDER_LABEL_CLAUDE)
+    _run_on(monkeypatch, provider)
+
+    await cli_chat._chat(TYPED, None, agent="pirate")
+
+    (message,) = provider.sent
+    assert _carries_the_agent(message, TYPED) and FILE_LESSON in message, message
+    assert not [kind for kind, text in STORED.items() if text in message], message
+    assert opened == []
+
+
+@pytest.mark.asyncio
+async def test_memory_off_builds_despite_a_failed_memory_recovery(monkeypatch, tmp_path) -> None:
+    """Deciding on the database reads the lessons file: a read that raises attaches nothing."""
+    _pirate_agent(tmp_path / "agent-skills")
+    _fill_default_store()
+    opened = _stores_opened_from_here(monkeypatch)
+    provider = _RecordingSession(PROVIDER_LABEL_CLAUDE)
+    _run_on(monkeypatch, provider).memory.persistence_enabled = False
+    monkeypatch.setattr(memory_startup, "memory_store_startup_error", lambda store: "failed")
+
+    await cli_chat._chat(TYPED, None, agent="pirate")
+
+    assert _carries_the_agent(provider.sent[0], TYPED) and opened == [], provider.sent
+
+
+@pytest.mark.asyncio
+async def test_the_database_is_open_for_the_build_alone(monkeypatch, tmp_path) -> None:
+    """A chat holds no handle between turns and opens with the install's memory settings."""
+    _pirate_agent(tmp_path / "agent-skills")
+    _fill_default_store()
+    opened = _stores_opened_from_here(monkeypatch)
+    provider = _RecordingSession(PROVIDER_LABEL_CLAUDE)
+    cfg = _run_on(monkeypatch, provider)
+    cfg.memory.embedding_dim, cfg.memory.episodic_max_results = 384, 3
+    real_build = ContextBuilder.build_message
+    built_with: list[tuple[MemoryStore, object, tuple, object]] = []
+
+    def _build(self, *args, **kwargs):
+        built_with.append(
+            (self.memory, self.memory.vector_store, args[1:3], kwargs["memory_store"])
+        )
+        return real_build(self, *args, **kwargs)
+
+    monkeypatch.setattr(ContextBuilder, "build_message", _build)
+    _type(monkeypatch, "one", "two", "three")
+
+    await cli_chat._chat(None, None, agent="pirate")
+
+    ((memory, attached, told, store_name),) = built_with
+    assert opened == [attached], opened
+    assert (*told, store_name) == (True, cli_chat._CLI_SESSION_KEY, DEFAULT_MEMORY_STORE), told
+    assert memory.vector_store is None
+    assert attached._db is None
+    assert (attached._embedding_dim, attached._episodic_limit) == (384, 3)
+
+
+@pytest.mark.asyncio
+async def test_a_read_that_fails_is_a_failed_build_and_the_next_turn_opens_again(
+    monkeypatch, capsys, tmp_path
+) -> None:
+    _pirate_agent(tmp_path / "agent-skills")
+    _fill_default_store()
+    opened = _stores_opened_from_here(monkeypatch)
+    provider = _RecordingSession(PROVIDER_LABEL_CLAUDE)
+    _run_on(monkeypatch, provider)
+    real_read, offload = VectorMemoryStore.get_lessons_context, recall_pool.offload
+    reads: list[str] = []
+
+    def _fails_once(self, *args, **kwargs):
+        reads.append("read")
+        if len(reads) == 1:
+            raise sqlite3.OperationalError("disk I/O error")
+        return real_read(self, *args, **kwargs)
+
+    monkeypatch.setattr(VectorMemoryStore, "get_lessons_context", _fails_once)
+    _type(monkeypatch, "one", "two")
+
+    await cli_chat._chat(None, None, agent="pirate")
+
+    first, second = provider.sent
+    assert first == "one"
+    assert _carries_the_agent(second, "two") and STORED["lesson"] in second, second
+    assert [store._db for store in opened] == [None, None]
+    assert recall_pool.offload is offload
+    assert "Session context not built (disk I/O error)" in capsys.readouterr().err
+
+
+@pytest.mark.asyncio
+async def test_a_chat_creates_no_database(monkeypatch, tmp_path) -> None:
+    _pirate_agent(tmp_path / "agent-skills")
+    opened = _stores_opened_from_here(monkeypatch)
+    provider = _RecordingSession(PROVIDER_LABEL_CLAUDE)
+    _run_on(monkeypatch, provider)
+
+    await cli_chat._chat("say hello", None, agent="pirate")
+
+    (message,) = provider.sent
+    assert _carries_the_agent(message, "say hello"), message
+    assert opened == []
+    assert not resolve_store_path(DEFAULT_MEMORY_STORE).exists()
+
+
+@pytest.mark.asyncio
+async def test_a_database_that_cannot_be_opened_costs_only_its_part_of_the_context(
+    monkeypatch, capsys, tmp_path
+) -> None:
+    _pirate_agent(tmp_path / "agent-skills")
+    MemoryStore().add_preference(GLOBAL_PREFERENCE)
+    db_path = resolve_store_path(DEFAULT_MEMORY_STORE)
+    db_path.write_bytes(b"not a database " * 300)
+    provider = _RecordingSession(PROVIDER_LABEL_CLAUDE)
+    _run_on(monkeypatch, provider)
+
+    await cli_chat._chat("say hello", None, agent="pirate")
+
+    (message,) = provider.sent
+    assert _carries_the_agent(message, "say hello"), message
+    assert GLOBAL_PREFERENCE in message, message
+    err = capsys.readouterr().err
+    notices = [line for line in err.splitlines() if "Memory database not read" in line]
+    assert len(notices) == 1, err
+    assert notices[0].startswith("⚠  Memory database not read ("), err
+    assert notices[0].endswith(NOTICE_END), err
+    assert "Session context not built" not in err, err
+    assert db_path.read_bytes() == b"not a database " * 300
+
+
+@pytest.mark.asyncio
+async def test_the_notice_of_an_unread_database_is_safe_to_print(
+    monkeypatch, capsys, caplog, tmp_path
+) -> None:
+    _pirate_agent(tmp_path / "agent-skills")
+    _fill_default_store()
+    provider = _RecordingSession(PROVIDER_LABEL_CLAUDE)
+    _run_on(monkeypatch, provider)
+
+    refusal = "disk \x1b[2J gone"
+
+    def _refuses(self: VectorMemoryStore) -> None:
+        raise OSError(refusal)
+
+    monkeypatch.setattr(VectorMemoryStore, "init", _refuses)
+    caplog.set_level(logging.DEBUG, logger="kiro_crew.cli_chat_context")
+
+    await cli_chat._chat("say hello", None, agent="pirate")
+
+    (message,) = provider.sent
+    assert _carries_the_agent(message, "say hello"), message
+    err = capsys.readouterr().err
+    assert "\x1b" not in err, repr(err)
+    assert [line for line in err.splitlines() if "Memory database not read" in line] == [
+        f"⚠  Memory database not read ({safe_terminal_line(refusal)}{NOTICE_END}"
+    ], repr(err)
+    (record,) = [r for r in caplog.records if r.name == "kiro_crew.cli_chat_context"]
+    assert record.getMessage() == "The default memory store was not opened for a chat"
+    assert record.exc_info and record.exc_info[0] is OSError
+
+
+@pytest.mark.asyncio
+async def test_a_member_on_a_named_store_reads_nothing_from_the_default_database(
+    monkeypatch, tmp_path
+) -> None:
+    _pirate_agent(tmp_path / "agent-skills")
+    db_path = _fill_default_store()
+    opened = _stores_opened_from_here(monkeypatch)
+    provider = _RecordingSession(PROVIDER_LABEL_CLAUDE)
+    cfg = _run_on(monkeypatch, provider)
+    cfg.agents["acme"] = KiroCrewAgentConfig(kiro_agent="pirate", memory_store="acme")
+    cfg.memory_stores["acme"] = MemoryStoreConfig()
+
+    await cli_chat._chat(TYPED, None, agent="acme")
+
+    (message,) = provider.sent
+    assert _carries_the_agent(message, TYPED), message
+    assert not [kind for kind, text in STORED.items() if text in message], message
+    assert db_path not in [store._db_path for store in opened]
+
+
+@pytest.mark.asyncio
+async def test_a_kiro_harness_session_opens_no_database(monkeypatch, tmp_path) -> None:
+    _pirate_agent(tmp_path / "agent-skills")
+    _fill_default_store()
+    opened = _stores_opened_from_here(monkeypatch)
+    provider = _KiroHarnessSession("is_kas_backend")
+    _run_on(monkeypatch, provider)
+
+    await cli_chat._chat(TYPED, None, agent="pirate")
+
+    assert provider.sent == [TYPED]
+    assert opened == []
+
+
+@pytest.mark.asyncio
+async def test_the_build_reads_in_this_process_and_records_no_use(monkeypatch, tmp_path) -> None:
+    """No pool child (it would outlive the handle), no use stamp, all undone before the close."""
+    _pirate_agent(tmp_path / "agent-skills")
+    db_path = _fill_default_store()
+    provider = _RecordingSession(PROVIDER_LABEL_CLAUDE)
+    _run_on(monkeypatch, provider)
+    handed: list[object] = []
+    real_close = VectorMemoryStore.close
+
+    def _offload(store, kind, args):
+        handed.append(kind)
+        return None
+
+    def _close(self: VectorMemoryStore) -> None:
+        handed.append((ContextBuilder.get_memory_for().vector_store, recall_pool.offload))
+        real_close(self)
+
+    monkeypatch.setattr(recall_pool, "pool_enabled", lambda: True)
+    monkeypatch.setattr(recall_pool, "offload", _offload)
+    monkeypatch.setattr(VectorMemoryStore, "close", _close)
+
+    await cli_chat._chat(TYPED, None, agent="pirate")
+
+    (message,) = provider.sent
+    assert STORED["lesson"] in message and STORED["episode"] in message, message
+    assert handed == [(None, _offload)]
+    assert recall_pool.offload is _offload
+    with contextlib.closing(sqlite3.connect(db_path)) as db:
+        stamps = db.execute("SELECT last_accessed_at FROM episodic_memories").fetchall()
+    assert stamps == [(None,)]

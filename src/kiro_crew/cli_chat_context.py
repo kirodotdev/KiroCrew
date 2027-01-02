@@ -21,11 +21,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Any, Protocol
 
 from kiro_crew.agent_discovery import served_provider_label
 from kiro_crew.agent_sdk.capabilities import capabilities_of
+from kiro_crew.config import KiroCrewConfig
 from kiro_crew.context import ContextBuilder
 from kiro_crew.context_assembly.budget import window_for_provider_client
 from kiro_crew.context_assembly.inclusion import CONTEXT_GROUP_PROJECT
@@ -34,7 +37,7 @@ from kiro_crew.executors import run_in_embed_pool
 from kiro_crew.hooks import HookManager
 from kiro_crew.learn import LessonStore
 from kiro_crew.memory import MemoryStore
-from kiro_crew.memory_stores import named_store_or_empty
+from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE, named_store_or_empty, resolve_store_path
 from kiro_crew.quick_prompts import QUICK_PROMPTS, user_quick_prompt
 from kiro_crew.skills import SkillsLoader
 from kiro_crew.terminal_safe import safe_terminal_line
@@ -52,6 +55,59 @@ class _LiveSession(Protocol):
 #: The provider flags naming the harnesses whose saved session ``kirocrew chat
 #: --continue`` restores (``cli_chat_runs.start_run``).
 _KIRO_HARNESS_FLAGS = ("is_kiro_backend", "is_kas_backend")
+
+
+@contextmanager
+def _default_store_attached(
+    memory: MemoryStore, lessons: LessonStore, memory_store: str
+) -> Iterator[None]:
+    """Attach the default store's database to *memory* for one build.
+
+    Kiro Crew's own memory keeps a lesson saved with ``kirocrew learn add`` in that database,
+    never in the lessons file, and the gateway and ``kirocrew run`` build their first message
+    with it attached. Here it is opened for the build, after a check that it exists, and closed
+    after it, so a chat holds no handle between turns. It is not attached while the lessons file
+    holds a lesson or cannot be read: the builder reads lessons from a populated database alone,
+    so such a chat builds as it did before. Every read stays in this process, because a recall
+    pool child would outlive the handle it read for. No embedding model is bound, so facts and
+    episodes are matched by keyword, a search that records no use of a row. A database that
+    cannot be opened costs its part of the context, never the rest. A member bound to a named
+    store is left as it is: its context withholds memory and lessons.
+    """
+    db_path = resolve_store_path(DEFAULT_MEMORY_STORE)
+    try:
+        skip = named_store_or_empty(memory_store) or not db_path.exists() or lessons.load_all()
+    except Exception:  # noqa: BLE001 - what cannot be read is the build's to report
+        skip = True
+    if skip:
+        yield
+        return
+    # Imported here: a chat that attaches no database must not pay for the store's numpy.
+    from kiro_crew import recall_pool
+    from kiro_crew.vector_memory import VectorMemoryStore
+
+    try:
+        cfg = KiroCrewConfig.load()
+        store = VectorMemoryStore(db_path, embedding_dim=cfg.memory.embedding_dim, config=cfg)
+        store.init()
+    except Exception as exc:
+        logger.debug("The default memory store was not opened for a chat", exc_info=True)
+        print(
+            f"⚠  Memory database not read ({safe_terminal_line(str(exc))}); "
+            "this session's context is built without its lessons and memories.",
+            file=sys.stderr,
+        )
+        yield
+        return
+    offload = recall_pool.offload
+    recall_pool.offload = lambda *_args, **_kwargs: None
+    memory.vector_store = store
+    try:
+        yield
+    finally:
+        memory.vector_store = None
+        recall_pool.offload = offload
+        store.close()
 
 
 def _on_kiro_harness(provider: object) -> bool:
@@ -114,6 +170,14 @@ class CliSessionContext:
         """
         return delivered_to is None or provider.context_incarnation != delivered_to
 
+    def _build_message(self, text: str, **kwargs: Any) -> Any:
+        """``build_message`` for *text* as a new session's first message, the database attached."""
+        builder = self.builder
+        with _default_store_attached(builder.memory, builder.lessons, self.memory_store):
+            return self.builder.build_message(
+                text, True, self.session_key, memory_store=self.memory_store, **kwargs
+            )
+
     async def first_message(self, provider: object, text: str) -> str | None:
         """*text* as the first message of the session *provider* serves.
 
@@ -131,15 +195,12 @@ class CliSessionContext:
             # The hook result is not acted on, as on the dashboard and the task
             # runner: a transform or injected context is already in the message.
             message, _hook = await run_in_embed_pool(
-                self.builder.build_message,
+                self._build_message,
                 text,
-                True,
-                self.session_key,
                 # A terminal renders neither the dashboard's [OPTIONS:] chips nor
                 # its widgets, so their guidance is left out.
                 interactive=False,
                 agent=self.agent,
-                memory_store=self.memory_store,
                 context_groups=self.context_groups,
                 provider_type=served_provider_label(provider),
                 model_window=window_for_provider_client(provider),
