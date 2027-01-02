@@ -7717,7 +7717,7 @@
       "loading_workflows_enter_held": "Kayıtlı iş akışları yükleniyor… — Enter henüz göndermez; Esc tuşuna basın, ardından Enter mesajı gönderir",
       "no_matching_commands_ctrl_enter_sends": "Eşleşen komut yok — Ctrl+Enter mesajı gönderir",
       "no_matching_commands_enter_sends": "Eşleşen komut yok — Enter mesajı gönderir",
-      "desc_workflow_run": "Bir Kiro Workflow iş akışı çalıştır",
+      "desc_workflow_run": "Kiro Agent ile bir Kiro Workflow başlat",
       "desc_workflow_resume": "Duraklatılmış bir Kiro Workflow çalıştırmasını sürdür",
       "desc_workflow_status": "Bu sohbetin Kiro Workflow çalıştırmalarını göster",
       "desc_workflow_cancel": "Bir Kiro Workflow çalıştırmasını durdur",

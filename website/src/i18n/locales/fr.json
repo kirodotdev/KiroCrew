@@ -5979,7 +5979,7 @@
       "loading_commands_enter_held": "Chargement des commandes… — Enter n’envoie pas encore ; appuyez sur Esc, puis Enter envoie le message",
       "no_matching_commands_ctrl_enter_sends": "Aucune commande correspondante — Ctrl+Enter envoie le message",
       "no_matching_commands_enter_sends": "Aucune commande correspondante — Enter envoie le message",
-      "desc_workflow_run": "Exécuter un Kiro Workflow",
+      "desc_workflow_run": "Démarrer un Kiro Workflow avec Kiro Agent",
       "desc_workflow_resume": "Reprendre une exécution de Kiro Workflow en pause",
       "desc_workflow_status": "Afficher les exécutions de Kiro Workflow de ce chat",
       "desc_workflow_cancel": "Arrêter une exécution de Kiro Workflow",

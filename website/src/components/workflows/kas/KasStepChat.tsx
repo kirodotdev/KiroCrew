@@ -41,7 +41,7 @@ import { fmtCredits, fmtElapsed, fmtTimeNumeric } from '../../../i18n/format'
 import { i18nT } from '../../../i18n/t'
 import { activeElementIsEditable } from '../../../utils/editableTarget'
 import { isTouchDevice } from '../../../utils/isTouchDevice'
-import { useKasDraft } from './kasDrafts'
+import { clearSentKasDraft, useKasDraft } from './kasDrafts'
 import { foldReplies, parseParentMessage, spanMs, type StepChip } from './kasModel'
 import { SessionMessageCard } from '../../../pages/chat/SessionMessageCard'
 import { stepStatusLabel, useNow } from './KasRunBits'
@@ -367,7 +367,8 @@ function StepComposer({
   effort: string | null
   actions?: ReactNode
 }) {
-  const [kept, keep] = useKasDraft<string>(`reply:${workflowId}:${path ?? nodeId}`)
+  const draftKey = `reply:${workflowId}:${path ?? nodeId}`
+  const [kept, keep] = useKasDraft<string>(draftKey)
   const draft = kept ?? ''
   // Its own id per mounted composer, so a second copy's label never names this box.
   const inputId = useId()
@@ -387,8 +388,9 @@ function StepComposer({
   const send = () => {
     if (disabled) return
     // The promise, not the call's own callback: that one is dropped once the box is gone,
-    // and a reply that was sent would be there again.
-    reply.mutateAsync(trimmed).then(() => keep(null), () => {})
+    // and a reply that was sent would be there again. A box opened again meanwhile takes
+    // edits, so only the text held at the press is cleared.
+    reply.mutateAsync(trimmed).then(() => clearSentKasDraft(draftKey, draft), () => {})
   }
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {

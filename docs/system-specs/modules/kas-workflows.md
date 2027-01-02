@@ -1487,7 +1487,9 @@ leads to shows no run then.
   the draft stays when another step starts to wait. The box names its step, and takes
   the caret only when the person opened that step and is typing nowhere else. A reply
   and a question's picks not yet sent are kept in memory for the life of the page
-  (`kasDrafts.ts`), so they are there when the tab or the card is opened again. Mark done and Mark failed are in a
+  (`kasDrafts.ts`), so they are there when the tab or the card is opened again, and a
+  reply edited while an earlier send of it is under way stays when that send goes
+  through. Mark done and Mark failed are in a
   row of their own under it; while the step waits for a reply that row says
   ending the step this way sends no reply. Each mark first asks for a confirm
   (`useKasStepMarkConfirm`, `KasStepMarkConfirm.tsx`) that names the step and

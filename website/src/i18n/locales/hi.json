@@ -5864,7 +5864,7 @@
       "loading_commands_enter_held": "कमांड लोड हो रही हैं… — Enter अभी संदेश नहीं भेजेगा; Esc दबाएँ, फिर Enter संदेश भेज देगा",
       "no_matching_commands_ctrl_enter_sends": "कोई मेल खाता कमांड नहीं — Ctrl+Enter संदेश भेज देगा",
       "no_matching_commands_enter_sends": "कोई मेल खाता कमांड नहीं — Enter संदेश भेज देगा",
-      "desc_workflow_run": "कोई Kiro Workflow चलाओ",
+      "desc_workflow_run": "Kiro Agent से कोई Kiro Workflow शुरू करो",
       "desc_workflow_resume": "किसी रुके हुए Kiro Workflow रन को फिर से शुरू करो",
       "desc_workflow_status": "इस चैट के Kiro Workflow रन दिखाओ",
       "desc_workflow_cancel": "किसी Kiro Workflow रन को रोको",

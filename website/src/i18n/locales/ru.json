@@ -6094,7 +6094,7 @@
       "loading_commands_enter_held": "Загрузка команд... — Enter пока не отправляет; нажми Esc, затем Enter отправит сообщение",
       "no_matching_commands_ctrl_enter_sends": "Нет подходящих команд — Ctrl+Enter отправит сообщение",
       "no_matching_commands_enter_sends": "Нет подходящих команд — Enter отправит сообщение",
-      "desc_workflow_run": "Выполнить Kiro Workflow",
+      "desc_workflow_run": "Запустить Kiro Workflow с помощью Kiro Agent",
       "desc_workflow_resume": "Возобновить приостановленный запуск Kiro Workflow",
       "desc_workflow_status": "Показать запуски Kiro Workflow в этом чате",
       "desc_workflow_cancel": "Остановить запуск Kiro Workflow",

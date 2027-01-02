@@ -5979,7 +5979,7 @@
       "loading_commands_enter_held": "Caricamento dei comandi… — Invio non invia ancora; premi Esc, poi Invio invia il messaggio",
       "no_matching_commands_ctrl_enter_sends": "Nessun comando corrispondente — Ctrl+Invio invia il messaggio",
       "no_matching_commands_enter_sends": "Nessun comando corrispondente — Invio invia il messaggio",
-      "desc_workflow_run": "Esegui un Kiro Workflow",
+      "desc_workflow_run": "Avvia un Kiro Workflow con Kiro Agent",
       "desc_workflow_resume": "Riprendi un'esecuzione di Kiro Workflow in pausa",
       "desc_workflow_status": "Mostra le esecuzioni di Kiro Workflow di questa chat",
       "desc_workflow_cancel": "Interrompi un'esecuzione di Kiro Workflow",

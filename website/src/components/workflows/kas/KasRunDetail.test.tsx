@@ -587,6 +587,25 @@ describe('KasRunDetail: a reply the person has begun', () => {
     expect((await box()).value).toBe('')
   })
 
+  it('edited while an earlier send of it is under way, it stays when that send goes through', async () => {
+    let sent!: () => void
+    vi.spyOn(api, 'kasReplyToStep').mockReturnValue(new Promise(resolve => { sent = () => resolve({ sent: true }) }))
+    const open = (label: string) => fireEvent.click(within(screen.getByTestId('kas-steps-tree')).getByText(label))
+    // Given: a reply on its way, and the person gone to another step and back
+    renderWithProviders(<Detail row={twoSteps('second')} />)
+    fireEvent.change(await box(), { target: { value: 'use the small one' } })
+    fireEvent.click(screen.getByRole('button', { name: /send/i }))
+    open('First')
+    await waitFor(() => expect(screen.getByTestId('kas-composer-step')).toHaveTextContent('First'))
+    open('Second')
+    await waitFor(() => expect(screen.getByTestId('kas-composer-step')).toHaveTextContent('Second'))
+    // When: they edit it, and then the first send is confirmed
+    fireEvent.change(await box(), { target: { value: 'use the small one, in blue' } })
+    await act(async () => { sent() })
+    // Then: the edit is still there
+    expect((await box()).value).toBe('use the small one, in blue')
+  })
+
   it('takes the caret when the person opened the step, and never when the view moved there by itself or they type elsewhere', async () => {
     const Page = ({ row, chosen }: { row: ReturnType<typeof kasRow>; chosen?: string }) => (
       <>

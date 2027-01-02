@@ -57,6 +57,12 @@ describe('KAS workflows — one feature name "Kiro Workflows"', () => {
     expect(missing).toEqual([])
   })
 
+  it('tells /workflow-run from /workflow: it names the engine, and never says "recipe"', () => {
+    const run = enString('components.slashCommandMenu.desc_workflow_run')
+    expect(run).toMatch(/Kiro Agent/)
+    expect(run).not.toMatch(/recipe/i)
+  })
+
   it('names the feature alone in the switch label, and the engine in what it waits for', () => {
     expect(enString('pages.developer.featurePreviewsTab.kas_workflows')).toBe('Use Kiro Workflows')
     expect(enString('pages.developer.featurePreviewsTab.kas_workflows_off_backend')).toMatch(/backend is Kiro Agent/)

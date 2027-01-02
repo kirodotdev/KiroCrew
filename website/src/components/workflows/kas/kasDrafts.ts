@@ -28,6 +28,11 @@ export function useKasDraft<T>(key: string): [T | null, (next: T | null) => void
   return [draft, useCallback((next: T | null) => write(key, next), [key])]
 }
 
+/** Clear the draft under `key` once `sent` went through, unless the person has edited it since. */
+export function clearSentKasDraft(key: string, sent: string): void {
+  if (drafts.get(key) === sent) write(key, null)
+}
+
 /** Test seam: forget every draft. */
 export function clearKasDrafts(): void {
   drafts.clear()

@@ -5864,7 +5864,7 @@
       "loading_commands_enter_held": "কমান্ড লোড হচ্ছে… — Enter এখনই বার্তা পাঠাবে না; Esc চাপুন, তারপর Enter বার্তা পাঠাবে",
       "no_matching_commands_ctrl_enter_sends": "কোনো মিলে যাওয়া কমান্ড নেই — Ctrl+Enter বার্তা পাঠাবে",
       "no_matching_commands_enter_sends": "কোনো মিলে যাওয়া কমান্ড নেই — Enter বার্তা পাঠাবে",
-      "desc_workflow_run": "একটি Kiro Workflow চালাও",
+      "desc_workflow_run": "Kiro Agent দিয়ে একটি Kiro Workflow শুরু করো",
       "desc_workflow_resume": "একটি বিরতি দেওয়া Kiro Workflow রান আবার শুরু করো",
       "desc_workflow_status": "এই চ্যাটের Kiro Workflow রান দেখাও",
       "desc_workflow_cancel": "একটি Kiro Workflow রান থামাও",

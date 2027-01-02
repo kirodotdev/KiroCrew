@@ -3715,7 +3715,7 @@
       "desc_workflow": "List or run a saved workflow by name",
       "no_matching_commands_ctrl_enter_sends": "No matching commands — Ctrl+Enter sends the message",
       "no_matching_commands_enter_sends": "No matching commands — Enter sends the message",
-      "desc_workflow_run": "Run a Kiro Workflow recipe",
+      "desc_workflow_run": "Start a Kiro Workflow with Kiro Agent",
       "desc_workflow_resume": "Resume a paused Kiro Workflow run",
       "desc_workflow_status": "Show this chat's Kiro Workflow runs",
       "desc_workflow_cancel": "Stop a Kiro Workflow run",

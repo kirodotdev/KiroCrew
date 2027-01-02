@@ -5749,7 +5749,7 @@
       "loading_commands_enter_held": "正在加载命令… —— 按 Enter 暂时不会发送，按 Esc 关闭后可按 Enter 直接发送消息",
       "no_matching_commands_ctrl_enter_sends": "无匹配的命令 —— 按 Ctrl+Enter 直接发送消息",
       "no_matching_commands_enter_sends": "无匹配的命令 —— 按 Enter 直接发送消息",
-      "desc_workflow_run": "运行 Kiro Workflow",
+      "desc_workflow_run": "使用 Kiro Agent 启动 Kiro Workflow",
       "desc_workflow_resume": "恢复已暂停的 Kiro Workflow 运行",
       "desc_workflow_status": "显示此对话的 Kiro Workflow 运行",
       "desc_workflow_cancel": "停止 Kiro Workflow 运行",

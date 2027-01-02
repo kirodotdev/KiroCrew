@@ -5749,7 +5749,7 @@
       "loading_commands_enter_held": "명령을 불러오는 중… — Enter 키로는 아직 전송되지 않습니다. Esc 키를 누른 뒤 Enter 키를 누르면 메시지가 전송됩니다",
       "no_matching_commands_ctrl_enter_sends": "일치하는 명령 없음 — Ctrl+Enter 키를 누르면 메시지가 전송됩니다",
       "no_matching_commands_enter_sends": "일치하는 명령 없음 — Enter 키를 누르면 메시지가 전송됩니다",
-      "desc_workflow_run": "Kiro Workflow 실행",
+      "desc_workflow_run": "Kiro Agent로 Kiro Workflow 시작",
       "desc_workflow_resume": "일시 중지된 Kiro Workflow 실행 재개",
       "desc_workflow_status": "이 채팅의 Kiro Workflow 실행 표시",
       "desc_workflow_cancel": "Kiro Workflow 실행 중지",
