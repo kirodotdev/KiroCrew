@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 
 import pytest
@@ -621,6 +622,26 @@ def test_the_gate_budget_is_capped_below_the_wake_budget() -> None:
     # And it never grows without limit: a long-running job still gets a prompt
     # verdict instead of a gate allowed to sit for hours.
     assert ex.cron_gate_budget(86400) == float(ex._CRON_GATE_WAIT_SECS)
+
+
+@pytest.mark.asyncio
+async def test_a_bound_replaced_on_executors_is_the_one_a_cron_call_uses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The cron calls live in ``cron_pool_calls`` and read their bounds here at each call."""
+    monkeypatch.setattr(ex, "_CRON_GATE_WAIT_SECS", 7)  # flake-ok: compared, never waited out
+    assert ex.cron_gate_budget(86400) == 7.0
+
+    release = threading.Event()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pool.submit(release.wait, default_timeout())
+        # flake-ok: zero gives up at once, whatever the clock does
+        monkeypatch.setattr(ex, "_CRON_QUEUE_WAIT_SECS", 0)
+        try:
+            with pytest.raises(ex.CronQueueTimeout):
+                await ex.run_in_cron_pool(lambda: None, timeout=default_timeout(), executor=pool)
+        finally:
+            release.set()
 
 
 @pytest.mark.asyncio
