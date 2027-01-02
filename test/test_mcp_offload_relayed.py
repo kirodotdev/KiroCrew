@@ -56,6 +56,10 @@ class _Recorder(DeferredTool):
         self.heard.append(("abandon", None))
         return "abandoned"
 
+    def committed(self) -> bool:
+        self.heard.append(("committed", None))
+        return True
+
     def on_settled(self, text: str) -> None:
         self.heard.append(("on_settled", text))
 
@@ -89,6 +93,7 @@ _HOOKS: dict[str, tuple[Any, ...]] = {
     "cancel": (),
     "progress_phase": (),
     "abandon": (),
+    "committed": (),
     "on_settled": ("text",),
     "watch": (),
     "on_answered": (True,),

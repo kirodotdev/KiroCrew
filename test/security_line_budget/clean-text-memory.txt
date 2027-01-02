@@ -1,5 +1,5 @@
-+136
++134
 With the runtime fabric on, clean_text_fabric.py answers in front of the search in
 redaction._credential_redaction_plan for a text a search has found nothing in: a bounded set
-of salted digests, the scopes nothing is kept in, and the docstring that names what the
-digest covers. The plan has the one seam that asks it.
+of keyed hashes, the scopes nothing is kept in, and the docstring that names what the
+hash covers. The plan has the one seam that asks it.
