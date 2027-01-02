@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import reducer, { sseSlots, touchSlotActivity, markSlotUnread } from '../store/dashboardSlice'
 import { selectSlotsWithLiveLastTs, slotLastTsOf, withLiveLastTs } from '../store/slotLastTs'
+import { streamFlush } from '../store/streamFlush'
 import type { RootState } from '../store'
 import type { ChatSlot } from '../types'
 
@@ -48,6 +49,18 @@ describe('touchSlotActivity with the last_ts overlay', () => {
     const s2 = reducer(s1, touchSlotActivity({ key: 'a', ts: T1 }))
     expect(slotLastTsOf(s2, 'a')).toBe(T2)
     expect(reducer(s2, touchSlotActivity({ key: 'a', ts: T2 }))).toBe(s2)
+  })
+
+  it.each([false, true])('finds the row of each bump without walking the list for it (settled: %s)', settled => {
+    const keys = Array.from({ length: 100 }, (_, i) => `s${i}`)
+    let reads = 0
+    const slots = keys.map(key => Object.defineProperty(mk(key, { last_turn_ts: T0, last_ts: T0 }), 'key', {
+      enumerable: true, get: () => { reads += 1; return key },
+    }))
+    // From the last row to the first, so a walk would pass rows nothing has written yet.
+    const after = reducer({ ...loaded([]), slots }, streamFlush({ slots: [], subagents: [], recency: keys.map(key => ({ key, ts: T1, settled })).reverse() }))
+    expect(reads).toBeLessThan(10 * keys.length)
+    expect(keys.map(key => slotLastTsOf(after, key))).toEqual(keys.map(() => T1))
   })
 
   it('a settled bump writes the row and drops the entry it caught up with', () => {

@@ -951,7 +951,10 @@ export function useComposerSend({
     }
     // A send carries the revision it is based on (first submit wins); one
     // pressed before this tab learned it waits for the session's read, bounded.
-    const baseRevision = await baseRevisionForPress(slot, slot === entrySendSlot ? baseAtPress : baseRevisionFor(slot))
+    // A known revision is not awaited: any `await` here lets React draw the
+    // whole page before the POST leaves.
+    const baseKnown = slot === entrySendSlot ? baseAtPress : baseRevisionFor(slot)
+    const baseRevision = baseKnown ?? await baseRevisionForPress(slot, baseKnown)
     if (slot && stopHold?.signal.aborted) {
       // Stop landed during the wait above, so nothing left the browser. Known
       // unsent, unlike a cancelled POST: the bubble goes, the draft returns,
