@@ -779,6 +779,25 @@ the unit not removed (`assert (0, 1) == (1, 0)`). Call them through `off_loop(..
 as the product's executor-thread caller does; `test_crew_log_off_loop_pin.py` fails
 the direct call.
 
+**A test's "next start" begins with no read of the start before it.** A real next start is
+a new process, so no thread of the old one has a transcript open. In one test process,
+the reads a `LimitClock` held (`SilentTranscripts` is one) go on after `answer()`:
+each thread opens its file and reads it to the end. A second start begun at once can
+try to retire that file while one of them has it open, and on Windows `delete_session`'s
+unlink is refused and returns False with no log line. The copy stays, and
+`test_a_silent_copy_costs_its_own_chat_the_merge_and_nothing_else[three in a row]`
+failed on main that way (run 53266004587), after two fixes of the same test for other
+causes (#61179, #62092). Turning off the state-line search (#64044) still left the
+merge pass's own held reads: with each held copy kept open after it answers, the test
+failed 37 of 40 runs on Windows. `await silent.all_read()` before the next start: it answers and
+waits until no thread the clock held still has a `history_patience` reader. A read on
+another thread is not covered, so a test that restarts also turns off the first start's
+search of the state lines (`no_search_after_the_restore`), which reads one file after the
+other after its restore. With a `LimitClock` in use, `restore_window_helpers.next_start`
+refuses to begin while a thread that clock held still reads, naming the reads. It looks
+only at the clock's own threads, since another test's search may still run on the same
+worker, and only at that moment: a read that begins after it is not seen.
+
 **Hold the eager folder before patching a store read it also makes.** The folder scans
 the session slot index on its own thread, and a scan that read the headers before a
 test patched `_read_header_line` can assign `_slot_index` after the test's own read,

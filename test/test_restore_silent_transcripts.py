@@ -376,7 +376,7 @@ async def test_a_silent_copy_costs_its_own_chat_the_merge_and_nothing_else(
     # As after a merge that failed: the chat is there and the copy stays for the next start.
     assert set(SLACK) <= set(state._slots)
     assert _with_the_turn_of_the_copy(state) == [key for key in SLACK if key not in silent_ones]
-    silent.answer()
+    await silent.all_read()
     state = await _start_after_the_merge(slack)
     assert _with_the_turn_of_the_copy(state) == SLACK
     assert not list((slack / "sessions").glob("dashboard_slack_*.jsonl"))
