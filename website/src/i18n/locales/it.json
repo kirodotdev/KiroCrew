@@ -4837,6 +4837,22 @@
       "notificationCard": {
         "from_app": "Da {{name}}"
       },
+      "muteKind": {
+        "button": "Non ricordarmelo più",
+        "covers": "Disattiva tutte le notifiche “{{kind}}”.",
+        "covers_crew": "Disattiva tutte le notifiche “{{kind}}” su {{crew}}.",
+        "covers_like": "Disattiva tutte le notifiche di questo tipo, come “{{title}}”. Nelle impostazioni si chiama {{kind}}.",
+        "covers_like_crew": "Disattiva su {{crew}} tutte le notifiche di questo tipo, come “{{title}}”. Nelle sue impostazioni si chiama {{kind}}.",
+        "done": "Non riceverai più promemoria per “{{kind}}”. Puoi riattivarli in Impostazioni > Notifiche.",
+        "done_crew": "Non riceverai più promemoria per “{{kind}}” da {{crew}}. Puoi riattivarli su {{crew}}, in Impostazioni > Notifiche.",
+        "done_like": "Non riceverai più notifiche come “{{title}}”. Puoi riattivarle in Impostazioni > Notifiche, alla voce {{kind}}.",
+        "done_like_crew": "Non riceverai più notifiche come “{{title}}” da {{crew}}. Puoi riattivarle su {{crew}}, in Impostazioni > Notifiche, alla voce {{kind}}.",
+        "failed": "Impossibile disattivare questo tipo di promemoria. Riprova.",
+        "crew_old": "{{crew}} deve essere aggiornato prima che tu possa disattivarlo da qui.",
+        "repeated_one": "{{n}} volta · {{time}}",
+        "repeated_many": "{{n}} volte · {{time}}",
+        "repeated_other": "{{n}} volte · {{time}}"
+      },
       "notificationInbox": {
         "approve_leads_to": "Approva una volta: questa chiamata viene eseguita ora. La prossima chiamata che richiede approvazione chiederà di nuovo.",
         "approve_request_leads_to": "Approva: la richiesta qui sopra viene eseguita ora. Una richiesta successiva che ha bisogno di approvazione chiederà di nuovo.",

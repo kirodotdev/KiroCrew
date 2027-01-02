@@ -4665,6 +4665,20 @@
       "notificationCard": {
         "from_app": "来自 {{name}}"
       },
+      "muteKind": {
+        "button": "别再提醒我这个",
+        "covers": "会关掉所有“{{kind}}”通知。",
+        "covers_crew": "会关掉 {{crew}} 上所有“{{kind}}”通知。",
+        "covers_like": "会关掉所有这类通知，例如“{{title}}”。它在设置里叫 {{kind}}。",
+        "covers_like_crew": "会关掉 {{crew}} 上所有这类通知，例如“{{title}}”。它在那边的设置里叫 {{kind}}。",
+        "done": "不会再提醒你“{{kind}}”。可在“设置 > 通知”里重新打开。",
+        "done_crew": "不会再提醒你 {{crew}} 的“{{kind}}”。可在 {{crew}} 自己的“设置 > 通知”里重新打开。",
+        "done_like": "不会再收到“{{title}}”这类通知。可在“设置 > 通知”的 {{kind}} 里重新打开。",
+        "done_like_crew": "不会再收到 {{crew}} 的“{{title}}”这类通知。可在 {{crew}} 自己的“设置 > 通知”的 {{kind}} 里重新打开。",
+        "failed": "没能关掉这类提醒。请重试。",
+        "crew_old": "{{crew}} 需要先更新，才能在这里关掉。",
+        "repeated_other": "{{n}} 次 · {{time}}"
+      },
       "notificationInbox": {
         "approve_leads_to": "批准本次：这一次调用现在运行。下一次需要审批的调用仍会再问你。",
         "approve_request_leads_to": "批准：上面的请求现在运行。之后需要审批的请求仍会再问你。",

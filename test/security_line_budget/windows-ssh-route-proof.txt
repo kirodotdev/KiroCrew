@@ -1,0 +1,6 @@
++262
+ssh_config_route.py runs its ssh config proof on native Windows when unsandboxed exec
+is already allowed: a Python reader and glob in place of sh and head, a local drive
+check, the file reading rules of Windows OpenSSH, and a temporary snapshot file in
+place of /dev/stdin. argv_floor_hosts.py counts that proof only for a command that runs
+the same ssh client, and a config that makes ssh look up a path refuses.

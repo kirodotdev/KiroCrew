@@ -73,7 +73,10 @@ def _row(wakes: ChatWakes, listed: dict[str, Any]) -> dict[str, Any] | None:
 
 
 async def _rows(wakes: ChatWakes, chat: Conversation) -> list[dict[str, Any]]:
-    listed = await wakes.list(chat)
+    from kiro_crew.scheduling.api import listed as listed_of
+    from kiro_crew.scheduling.local_port import LocalScheduling
+
+    listed = await listed_of(LocalScheduling(wakes), to=chat.inbox)
     return [row for row in (_row(wakes, item) for item in listed) if row is not None]
 
 
@@ -258,8 +261,9 @@ async def api_chat_schedule_run(request: web.Request) -> web.Response:
 
 async def api_chat_schedule_delete(request: web.Request) -> web.Response:
     """DELETE /api/chat-schedules/slot/{slot_key}/{job_id}: stop and remove the schedule,
-    as the ``cancel`` tool does (``ChatWakes.cancel``)."""
+    as the ``cancel`` tool does (``SchedulingPort.delete``)."""
     from kiro_crew.cron_service.store import CronStoreBusy
+    from kiro_crew.scheduling.local_port import LocalScheduling
 
     operation = "chat_schedule_delete"
     wakes, chat, row, denied = await _owned(request, operation)
@@ -268,7 +272,9 @@ async def api_chat_schedule_delete(request: web.Request) -> web.Response:
     assert wakes is not None and chat is not None and row is not None
     job_id = row["id"]
     try:
-        gone = await wakes.cancel(chat, job_id, actor=_actor(request), source="dashboard")
+        gone = await LocalScheduling(wakes).delete(
+            to=chat.inbox, id=job_id, actor=_actor(request), source="dashboard"
+        )
     except CronStoreBusy:
         await _audit(request, operation, "denied", job_id, "store_busy")
         return _error("The schedule store is busy. Try again.", "store_busy", 503)

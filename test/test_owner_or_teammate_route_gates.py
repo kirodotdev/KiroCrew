@@ -365,6 +365,7 @@ FOLLOWUP_OWNER_DATA: frozenset[tuple[str, str]] = frozenset(
         ("DELETE", "/api/notifications"),
         ("POST", "/api/notifications/clear"),
         ("POST", "/api/notifications/inbox/dismiss"),
+        ("POST", "/api/notifications/mute"),
         ("POST", "/api/notifications/ack"),
         ("POST", "/api/notifications/unack"),
         ("POST", "/api/notifications/ack-all"),

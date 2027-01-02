@@ -4837,6 +4837,22 @@
       "notificationCard": {
         "from_app": "De {{name}}"
       },
+      "muteKind": {
+        "button": "Ne plus me le rappeler",
+        "covers": "Désactive toutes les notifications « {{kind}} ».",
+        "covers_crew": "Désactive toutes les notifications « {{kind}} » sur {{crew}}.",
+        "covers_like": "Désactive toutes les notifications de ce type, comme « {{title}} ». Dans les paramètres, il s'appelle {{kind}}.",
+        "covers_like_crew": "Désactive sur {{crew}} toutes les notifications de ce type, comme « {{title}} ». Dans ses paramètres, il s'appelle {{kind}}.",
+        "done": "Tu ne recevras plus de rappels pour « {{kind}} ». Tu peux les réactiver dans Paramètres > Notifications.",
+        "done_crew": "Tu ne recevras plus de rappels pour « {{kind}} » de {{crew}}. Tu peux les réactiver sur {{crew}}, dans Paramètres > Notifications.",
+        "done_like": "Tu ne recevras plus de notifications comme « {{title}} ». Tu peux les réactiver dans Paramètres > Notifications, sous {{kind}}.",
+        "done_like_crew": "Tu ne recevras plus de notifications comme « {{title}} » de {{crew}}. Tu peux les réactiver sur {{crew}}, dans Paramètres > Notifications, sous {{kind}}.",
+        "failed": "Impossible de désactiver ce type de rappel. Réessaie.",
+        "crew_old": "{{crew}} a besoin d'une mise à jour avant que tu puisses désactiver ceci d'ici.",
+        "repeated_one": "{{n}} fois · {{time}}",
+        "repeated_many": "{{n}} fois · {{time}}",
+        "repeated_other": "{{n}} fois · {{time}}"
+      },
       "notificationInbox": {
         "approve_leads_to": "Approuver une fois : cet appel s’exécute maintenant. Le prochain appel qui demande une approbation redemandera.",
         "approve_request_leads_to": "Approuver : la demande ci-dessus s’exécute maintenant. Une demande ultérieure qui nécessite une approbation redemandera.",

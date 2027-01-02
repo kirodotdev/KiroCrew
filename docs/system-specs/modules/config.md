@@ -1128,9 +1128,13 @@ the stored value on every update, so a rename or an edit written from a read mad
 keeps it. Two entries holding one `bot_id` (one copied by hand) own nothing until one is
 changed. It is not Slack's or WeCom's bot id, nor the Crew API's `{bot_id}` path segment,
 which is the Bot's name. A Bot made before `bot_id` gets one from
-`channel_host/bot_id.py` at its first MCP event subscription,
+`channel_host/bot_id.py` at the next gateway start (one locked write for every Bot missing
+one, none when none is), or at its first MCP event subscription if that comes first,
 only while its entry has none (or the empty one a whole-record save writes) and it owns no
 subscription; a value this build did not write is never written over ([bot-subscription-parity](bot-subscription-parity.md)).
+An older build keeps the field through a Bot update (it writes only the fields it knows
+over the stored entry); a whole-file save from an older build can drop it, and the next
+start writes a new one unless the Bot still owns rows.
 
 The template-picker roster withholds `member_id`; the full configuration view
 applies the same credential and exfiltration redaction to this hand-editable
