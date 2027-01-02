@@ -67,8 +67,8 @@ class TestMovedAsideRestore:
         """
         real_holds = ClaudeAcpClient._settings_path_holds
 
-        def verify_then_a_racer_lands(candidate: Path, expectation) -> bool:
-            held = real_holds(candidate, expectation)
+        def verify_then_a_racer_lands(candidate: Path, expectation, **at) -> bool:
+            held = real_holds(candidate, expectation, **at)
             if candidate.name.endswith(".crew-gc"):
                 path.write_text(racer, encoding="utf-8")
             return held
