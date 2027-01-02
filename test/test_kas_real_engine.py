@@ -318,6 +318,7 @@ def test_the_engine_starts_from_its_compiled_code(monkeypatch, runtime_fabric_on
     (held,) = Path(cache).glob("*/compiled-*")
     text = "v8.deserialize(fs.readFileSync(process.argv[1]).subarray(4)).text"
     script = subprocess.run(
+        # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args -- the pinned engine's own files, no shell
         [engine.node_bin, "-e", f"process.stdout.write({text})", held],
         capture_output=True,
         timeout=FALLBACK_TIMEOUT_SECS,
@@ -335,6 +336,7 @@ def test_the_engine_starts_from_its_compiled_code(monkeypatch, runtime_fabric_on
     said = []
     for one in (shipped, argv):
         done = subprocess.run(
+            # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args -- the pinned engine's own files, no shell
             one,
             input=json.dumps(hello) + "\n",
             env=env,

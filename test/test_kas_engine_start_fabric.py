@@ -93,6 +93,7 @@ class _Gateway:
         ncc.apply_node_compile_cache(env, engine_bundle=True)
         ncc.ensure_engine_bundle_cache(argv)
         done = subprocess.run(
+            # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args -- the test's own engine file, no shell
             argv,
             env=env,
             input=_INITIALIZE,
