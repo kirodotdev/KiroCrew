@@ -168,7 +168,7 @@ def test_the_pins_are_the_checked_pairs():
 
 #: Engine release -> sha256 of an ``acp-server.js`` it ships with no character above
 #: U+00FF, so the escape is a no-op and no pair exists. 0.66.191, 0.66.194, 0.66.197,
-#: 0.66.200 and 0.66.202: every tarball of both pins ships one such file; a scan found 0 such
+#: 0.66.200, 0.66.202 and 0.66.205: every tarball of both pins ships one such file; a scan found 0 such
 #: characters (each already holds over 118,000 ``\uXXXX`` escapes). The installer needs no entry for
 #: such a file: ``_store_source_one_byte`` leaves any digest not in
 #: ``_ONE_BYTE_SOURCES`` as shipped, so this map is the only record.
@@ -178,6 +178,7 @@ _SHIPPED_ONE_BYTE_RELEASES = {
     "0.66.197": "045ed882b356a87f33c2a3b11085e649fa139ea13361201d85e993ef5a8fe324",
     "0.66.200": "7fa1aa704f78801901a3b0bf722bff8bfefe4b44f19633ce6133c5b07df7239f",
     "0.66.202": "f10e0164000e1832e60db65fbd92a2d578877676646991fe36a6792531af8091",
+    "0.66.205": "fc21d002d8052176c7041bc702a2e8dbfe155b5e2c58faf5dfac61bbe8ecfe04",
 }
 
 
