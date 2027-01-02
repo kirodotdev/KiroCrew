@@ -24,8 +24,9 @@ from pathlib import Path
 import pytest
 
 from conftest import requires_symlinks
-from kiro_crew.security import paths_lists, paths_targets
+from kiro_crew.security import paths_lists, paths_resolver, paths_targets
 from kiro_crew.security.paths_targets import _ResolvedRoots
+from kiro_crew.testing.links import make_dir_link
 
 _LISTS = {
     "read": list(paths_lists._SENSITIVE_HOME_DIRS),
@@ -87,6 +88,11 @@ def _reference_targets(home_dirs: list[str], roots: _ResolvedRoots) -> tuple[set
         targets |= {anchor(home_real, entry) for entry in home_dirs}
     if roots.logical_home.casefold() != home.casefold():
         targets |= {anchor(roots.logical_home, entry) for entry in home_dirs}
+    # Git's home: its own leaves, lexical here; their resolved forms ride on the roots.
+    floor = [entry for entry in paths_targets._GIT_HOME_LEAVES if entry in home_dirs]
+    for git_home in roots.git_home:
+        targets |= {anchor(git_home, entry) for entry in floor}
+    targets |= {real.casefold() for entry, real in roots.git_home_leaves if entry in floor}
     if roots.crew_home:
         for entry in home_dirs:
             for prefix in paths_lists._CREW_HOME_PREFIXES:
@@ -179,6 +185,44 @@ def test_a_plain_home_builds_the_reference_set(monkeypatch, tmp_path, deep, ever
         _make_leaves(home, every)
     sets = _assert_same_set(_roots(monkeypatch, home))
     assert len(sets["read"]) >= len(_LISTS["read"])
+
+
+def test_a_git_for_windows_home_builds_the_reference_set(monkeypatch, tmp_path):
+    """Git's home (``HOME`` on Windows, not ``Path.home()``) is one more root."""
+    home = tmp_path / "home"
+    home.mkdir()
+    git_home = tmp_path / "githome"
+    _make_leaves(git_home, 3)
+    monkeypatch.setattr(paths_resolver, "_ON_WINDOWS", True)
+    monkeypatch.setenv("HOME", str(git_home))
+    roots = _roots(monkeypatch, home)
+    assert roots.git_home
+    sets = _assert_same_set(roots)
+    assert str(git_home / ".ssh").casefold() in sets["read"]
+    # Only Git's own leaves: every other floor or write row stays unanchored there.
+    others = (
+        set(paths_lists._SENSITIVE_HOME_DIRS) | set(paths_lists._WRITE_PROTECTED_HOME_PATHS)
+    ) - set(paths_targets._GIT_HOME_LEAVES)
+    assert ".docker/config.json" in others
+    for entry in others:
+        assert str(git_home.joinpath(*entry.split("/"))).casefold() not in sets["write"]
+
+
+def test_a_linked_git_for_windows_home_builds_the_reference_set(monkeypatch, tmp_path):
+    """Git's home behind a link is anchored under its link and its real spelling."""
+    home = tmp_path / "home"
+    home.mkdir()
+    real = tmp_path / "githome-real"
+    _make_leaves(real, 3)
+    link = tmp_path / "githome"
+    make_dir_link(link, real)
+    monkeypatch.setattr(paths_resolver, "_ON_WINDOWS", True)
+    monkeypatch.setenv("HOME", str(link))
+    roots = _roots(monkeypatch, home)
+    assert len(roots.git_home) == 2
+    sets = _assert_same_set(roots)
+    for root in (link, real):
+        assert str(root / ".ssh").casefold() in sets["read"]
 
 
 @requires_symlinks

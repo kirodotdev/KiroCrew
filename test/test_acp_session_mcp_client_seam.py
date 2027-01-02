@@ -1584,7 +1584,7 @@ class TestClientSeam:
         envelope with none to carry is refused, so no side session runs on the
         user's allow rules unfenced. Any other session is untouched."""
 
-        def _unresolvable():
+        def _unresolvable(**_):
             raise RuntimeError("roots could not be canonicalised")
 
         monkeypatch.setattr(client_mod, "credential_rule_targets", _unresolvable)

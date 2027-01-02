@@ -1155,11 +1155,34 @@ def sandbox_credential_targets(exclude_leaves: tuple[str, ...] = ()) -> tuple[st
     return _anchored_home_targets(exclude_leaves, _SENSITIVE_HOME_DIRS)
 
 
-def credential_rule_targets() -> tuple[str, ...]:
+def credential_rule_targets(*, complete: list[bool] | None = None) -> tuple[str, ...]:
     """:func:`sandbox_credential_targets`, then :func:`_profile_folder_written_targets`, from ONE
     root lookup: the paths Claude's credential rules and a Side Chat's denied paths name.
-    Blocking (resolves the roots); call it off the loop."""
-    roots = _resolve_root_anchors(str(Path.home()), profiles=False)  # these rows take none
+    Blocking (resolves the roots); call it off the loop.
+
+    Git's home resolves in a bounded call of its own, tried twice. When it still does not
+    answer, its paths are kept as written, every other target is kept, and ``False`` is
+    appended to *complete*: a link under Git's home may lead somewhere no target names, so
+    the caller must not treat the set as whole."""
+    roots = _resolve_root_anchors(str(Path.home()), profiles=False, git=False)  # rows take none
+    if roots.git_home:
+        from .paths_resolver import _run_resolution_bounded as _bounded
+        from .paths_targets import _git_home_anchored as _anchored
+
+        # Charged to Git's own prefix: a share that does not answer costs no other rule.
+        lexical, anchored = roots, None
+        for _attempt in range(2):
+            try:
+                anchored = _bounded(lexical.git_home[0], lambda _: _anchored(lexical))
+            except PathResolutionStalled:
+                anchored = None
+            if anchored is not None:
+                break
+        if anchored is None:
+            logger.warning("Git's home did not resolve in time; its rules use the path as written")
+            if complete is not None:
+                complete.append(False)
+        roots = anchored or lexical
     masked = _anchored_home_targets((), _SENSITIVE_HOME_DIRS, roots=roots)
     return (*masked, *_profile_folder_written_targets(roots))
 
@@ -1214,6 +1237,19 @@ def _anchored_home_targets(
     targets: set[str] = {
         os.path.join(anchor, *_leaf_segments(d)) for anchor in home_anchors for d in kept
     }
+    # Git for Windows' home (``paths_resolver._git_home_root``), both spellings, for
+    # Git's own credential leaves only. A folder that does not exist yet stays in the
+    # plan, as a default home leaf does, so the mask's keeper labels it once it appears;
+    # only a value naming a file (not a folder) adds no root. This runs off the loop.
+    # The file test was read by the bounded lookup (``git_home_is_file``), so nothing here
+    # stats Git's home; a set that keeps none of Git's leaves (write rows) skips it all.
+    git_leaves = [d for d in kept if d in _GIT_HOME_LEAVES]
+    if git_leaves and resolved.git_home_is_file is not True:
+        for git_home in resolved.git_home:
+            targets.update(os.path.join(git_home, *_leaf_segments(d)) for d in git_leaves)
+        # Where each Git leaf resolves (a dotfiles-linked ``.ssh``), so a rule built from
+        # these paths also names the file a link leads to.
+        targets.update(r for d, r in resolved.git_home_leaves if d in kept)
     # KIROCREW_HOME: the crew secrets (signing keys, governance ceiling, .env)
     # live directly under the override, not under either default crew prefix.
     if resolved.crew_home:
@@ -1268,7 +1304,9 @@ def write_protected_home_targets(exclude_leaves: tuple[str, ...] = ()) -> tuple[
     apps' read-only dirs) are not included, so two sessions build the same set.
     Blocking (resolves the roots); call it off the loop.
     """
-    return _anchored_home_targets(exclude_leaves, _WRITE_PROTECTED_HOME_PATHS)
+    # No write row is anchored under Git's home, so its folder is not resolved.
+    roots = _resolve_root_anchors(str(Path.home()), profiles=False, git=False)
+    return _anchored_home_targets(exclude_leaves, _WRITE_PROTECTED_HOME_PATHS, roots=roots)
 
 
 def write_protected_home_target_split(
@@ -1276,7 +1314,7 @@ def write_protected_home_target_split(
 ) -> tuple[tuple[str, ...], frozenset[str]]:
     """:func:`write_protected_home_targets`, and the targets only *leaves* add, from ONE root
     lookup, so the second set cannot fail apart from the first. Blocking; call it off the loop."""
-    roots = _resolve_root_anchors(str(Path.home()), profiles=False)
+    roots = _resolve_root_anchors(str(Path.home()), profiles=False, git=False)
     every = _anchored_home_targets((), _WRITE_PROTECTED_HOME_PATHS, roots=roots)
     rest = _anchored_home_targets(leaves, _WRITE_PROTECTED_HOME_PATHS, roots=roots)
     return every, frozenset(every) - frozenset(rest)
@@ -1389,6 +1427,7 @@ from kiro_crew import _facade_mirror  # noqa: E402
 
 from .paths_lists import (  # noqa: E402
     _CREW_HOME_PREFIXES,
+    _GIT_HOME_LEAVES,
     _KAS_KEYS_DIR,
     _KEYSTONE_ARTIFACT_PARENTS,
     _KEYSTONE_ARTIFACT_SUFFIXES,
@@ -1519,6 +1558,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _extend_cooldown,
         _fold_loopback_admin_share,
         _fold_windows_namespace,
+        _git_home_root,
         _held_off_drive,
         _inline_bounded,
         _is_unc_path,
@@ -1588,6 +1628,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _cached_home_dir_targets,
         _declarations_generation,
         _env_float,
+        _git_home_anchored,
         _home_dir_targets_uncached,
         _home_targets_cache,
         _home_targets_inline_lock,

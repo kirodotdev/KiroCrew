@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import functools
 import json
 import logging
 import os
@@ -327,10 +328,16 @@ def _claude_side_read_deny_rules() -> tuple[str, ...]:
     from one root lookup; each as itself and everything under it. Blocking (resolves the
     roots); call it off the loop.
     """
-    return tuple(f"Read({pattern})" for pattern in _claude_credential_rule_patterns())
+    complete: list[bool] = []
+    patterns = _claude_credential_rule_patterns(complete=complete)
+    if complete:
+        # A Git home that did not resolve may hold a link no rule names: the read-only
+        # session is not started on a partial deny list.
+        raise RuntimeError("Git's home did not resolve, so the credential paths are partial")
+    return tuple(f"Read({pattern})" for pattern in patterns)
 
 
-def _claude_credential_rule_patterns() -> tuple[str, ...]:
+def _claude_credential_rule_patterns(*, complete: list[bool] | None = None) -> tuple[str, ...]:
     """Each :func:`~kiro_crew.security.credential_rule_targets` entry as rule patterns.
 
     That is the mask's set, then each moved Windows profile-folder store as written and each one
@@ -339,13 +346,13 @@ def _claude_credential_rule_patterns() -> tuple[str, ...]:
     Blocking; call it off the loop.
     """
     patterns: list[str] = []
-    for target in credential_rule_targets():
+    for target in credential_rule_targets(complete=complete):
         pattern = _claude_root_pattern(target)
         patterns.extend((pattern, f"{pattern}/**"))
     return tuple(dict.fromkeys(patterns))
 
 
-def _claude_credential_ask_rules() -> tuple[str, ...]:
+def _claude_credential_ask_rules(*, complete: list[bool] | None = None) -> tuple[str, ...]:
     """The ``permissions.ask`` rules that bring a file-tool call on a credential path to Crew.
 
     One per :data:`_CLAUDE_CREDENTIAL_ASK_TOOLS` tool and credential rule
@@ -354,7 +361,7 @@ def _claude_credential_ask_rules() -> tuple[str, ...]:
     such a call arrives as ``session/request_permission`` and meets the
     sensitive-path floor at Crew's gate. Blocking; call it off the loop.
     """
-    patterns = _claude_credential_rule_patterns()
+    patterns = _claude_credential_rule_patterns(complete=complete)
     return tuple(
         f"{tool}({pattern})" for tool in _CLAUDE_CREDENTIAL_ASK_TOOLS for pattern in patterns
     )
@@ -1170,9 +1177,10 @@ async def _prepare_claude_credential_asks(client: ClaudeAcpClient) -> None:
     """
     client._claude_file_asks_incomplete = False
     client._claude_credential_asks = ()
+    complete: list[bool] = []
     try:
         rules = await asyncio.wait_for(
-            asyncio.to_thread(_claude_credential_ask_rules),
+            asyncio.to_thread(functools.partial(_claude_credential_ask_rules, complete=complete)),
             timeout=_CLAUDE_CREDENTIAL_ASK_BUILD_TIMEOUT_S,
         )
     except (OSError, RuntimeError, ValueError, asyncio.TimeoutError) as exc:
@@ -1183,6 +1191,14 @@ async def _prepare_claude_credential_asks(client: ClaudeAcpClient) -> None:
             type(exc).__name__,
         )
         return
+    if complete:
+        # Git's home did not resolve: its paths are kept as written beside every other
+        # rule, and the set counts as incomplete, so the session does not keep ``auto``.
+        client._claude_file_asks_incomplete = True
+        logger.warning(
+            "Git's home did not resolve while a claude session's credential rules were built; "
+            "a link under it may lead to a path no rule names"
+        )
     client._claude_credential_asks = rules
 
 

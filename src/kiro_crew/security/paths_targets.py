@@ -39,6 +39,7 @@ from .paths_app_rows import _AppRowsListing, _Listed
 from .paths_lists import (
     _APPDATA_ANCHORED_LEAVES,
     _CREW_HOME_PREFIXES,
+    _GIT_HOME_LEAVES,
     _KAS_KEYS_DIR,
     _KEYSTONE_ARTIFACT_PARENTS,
     _KIRO_CLI_WRITE_TIER_LEAVES,
@@ -60,10 +61,13 @@ from .paths_resolver import (
     _fold_same_file_alias,
     _fold_unc_namespace,
     _fold_windows_alias,
+    _git_home_root,
     _held_off_drive,
     _keeps_short_name,
     _lexical_root,
+    _non_folders,
     _on_drive_of,
+    _outside_bounded_call,
     _qualified_env_root,
     _realpaths_of_files_in_folders,
     _realpaths_or_none,
@@ -499,6 +503,12 @@ def _anchor_targets(
     # ``/home/x -> /local/home/x`` could not be followed in time.
     if logical_home.casefold() != home.casefold():
         sensitive_targets |= {_anchor(logical_home, d) for d in home_dirs}
+    # Git for Windows' home: Git's own credential leaves under each spelling, plus
+    # their resolved forms, which the roots carry (:func:`_git_home_anchored`), so
+    # this build never touches Git's home and a stall there never charges ``$HOME``.
+    for git_home in resolved.git_home:
+        sensitive_targets |= {_anchor(git_home, d) for d in _GIT_HOME_LEAVES if d in listed}
+    sensitive_targets |= {real.casefold() for d, real in resolved.git_home_leaves if d in listed}
     # Each WSL Windows profile is one more home for the floor entries and the publish-artifact
     # parents (not a write-only row): each is anchored there and resolved, as under ``$HOME``.
     # A profile that is a link is resolved under the folder the listing resolved it to.
@@ -1069,6 +1079,13 @@ class _ResolvedRoots(NamedTuple):
     # at the pod-path spelling while the identical bytes at ``~/.aws`` are
     # refused.
     os_home: str | None
+    #: Git for Windows' home, as spelled and resolved, when not ``Path.home()``.
+    git_home: tuple[str, ...] = ()
+    #: Each ``_GIT_HOME_LEAVES`` entry under it, with its resolved form.
+    git_home_leaves: tuple[tuple[str, str], ...] = ()
+    #: Whether Git's home names a file (no folder Git can use), read by the same bounded
+    #: lookup; ``None`` while it is unread (a lexical Git home).
+    git_home_is_file: bool | None = None
     #: The resolved file each ``_POLICY_FILE_ENVS`` variable names; ``None`` when unset, or
     #: when its loader's spelling walks to no folder or names one.
     policy_files: tuple[str | None, ...] = ()
@@ -1156,7 +1173,9 @@ def _held_roots(logical_home: str | None = None) -> dict[str, str]:
     return {env: r for env, r in named if r is not None and _held_off_drive(r, logical_home)}
 
 
-def _resolve_root_anchors(logical_home: str, *, profiles: bool = True) -> _ResolvedRoots:
+def _resolve_root_anchors(
+    logical_home: str, *, profiles: bool = True, git: bool = True
+) -> _ResolvedRoots:
     """Resolve every root the target set anchors on, in ONE child round trip.
 
     ``$HOME``, the override roots, every declared harness home and each profile-folder root as
@@ -1168,6 +1187,8 @@ def _resolve_root_anchors(logical_home: str, *, profiles: bool = True) -> _Resol
     mount every root ordinarily lives under, as the crash dumps named.  A named policy file is a
     second request, sent only while one is set (:func:`_realpaths_of_files_in_folders`).
     *profiles* also lists the WSL Windows profiles; the bounded gate lists them in its own hop.
+    *git* false leaves Git's home lexical: a caller that anchors none of its leaves, or that
+    resolves it under its own deadline (``paths.credential_rule_targets``), does not wait on it.
     """
     overrides = {field: _expanded_env_root(env) for field, env in _OVERRIDE_ROOT_ENVS}
     configured = {env: _qualified_env_root(env) for env in _PROFILE_FOLDER_ENVS}
@@ -1176,6 +1197,7 @@ def _resolve_root_anchors(logical_home: str, *, profiles: bool = True) -> _Resol
         (env, configured[env] if env in only else _expanded_env_root(env))
         for env in _ADAPTER_ROOT_ENVS
     )
+    git_home = _git_home_root(logical_home)
     held = _held_roots(logical_home)
     probed = (root for env, root in (*adapters, *configured.items()) if env not in held)
     wanted = [logical_home, *overrides.values(), *probed]
@@ -1193,16 +1215,41 @@ def _resolve_root_anchors(logical_home: str, *, profiles: bool = True) -> _Resol
             return None
         return answers.get(expanded) or _lexical_root(expanded)
 
-    return _ResolvedRoots(
+    roots = _ResolvedRoots(
         home=answers[logical_home] or logical_home,
         logical_home=logical_home,
         adapter_roots=tuple((env, _root(root)) for env, root in adapters),
-        **{field: _root(root) for field, root in overrides.items()},
+        git_home=(git_home,) if git_home else (),
+        git_home_leaves=(),
+        crew_home=_root(overrides["crew_home"]),
+        kiro_home=_root(overrides["kiro_home"]),
+        os_home=_root(overrides["os_home"]),
         policy_files=tuple(found[path] if path else None for path in files),
         profile_roots=tuple((e, r, answers.get(r) if r else None) for e, r in configured.items()),
         wsl_profiles=(
             _wsl_windows_profiles(oldest=_HOME_TARGETS_TTL_MAX_SECS) if profiles else ((), (), ())
         ),
+    )
+    # Off a bounded call nothing waits on the loop, so Git's home resolves here. Under
+    # one, :func:`_resolved_root_key` resolves it in its own call instead.
+    resolve_git = git and git_home and _outside_bounded_call()
+    return _git_home_anchored(roots) if resolve_git else roots
+
+
+def _git_home_anchored(roots: _ResolvedRoots) -> _ResolvedRoots:
+    """*roots* with Git's home and its ``_GIT_HOME_LEAVES`` resolved, in one batch.
+
+    Four paths, so each decision pays four more lookups, all charged to Git's home.
+    """
+    git_home = roots.git_home[0]
+    leaves = [os.path.join(git_home, *_leaf_segments(d)) for d in _GIT_HOME_LEAVES]
+    answers = _realpaths_or_none([git_home, *leaves])
+    return roots._replace(
+        git_home=tuple(dict.fromkeys(r for r in (git_home, answers[0]) if r)),
+        git_home_leaves=tuple((d, r) for d, r in zip(_GIT_HOME_LEAVES, answers[1:]) if r),
+        # Asked of the resolver child, within the caller's bound, so neither the loop nor a
+        # later step stats Git's home itself.
+        git_home_is_file=_non_folders([git_home])[0] is not None,
     )
 
 
@@ -1286,6 +1333,22 @@ def _resolved_root_key() -> _ResolvedRoots:
         raise PathResolutionStalled(
             logical_home, _stall_prefix(logical_home), cause=cause, stage=StallStage.ROOTS
         )
+    if roots.git_home:
+        # Git's home may sit on a share the profile does not, so it is resolved in a
+        # call of its own and a stall is charged to its own prefix. It still refuses,
+        # under the invariant above: the gate compares only against roots resolved
+        # fresh, and a stale or lexical Git home is neither.
+        git_home, lexical = roots.git_home[0], roots
+        cause = StallCause.RESOLUTION_FAILED
+        try:
+            anchored = _run_resolution_bounded(git_home, lambda _: _git_home_anchored(lexical))
+        except PathResolutionStalled as exc:
+            anchored, cause = None, exc.cause
+        if anchored is None:
+            raise PathResolutionStalled(
+                git_home, _stall_prefix(git_home), cause=cause, stage=StallStage.ROOTS
+            )
+        return anchored
     return roots
 
 

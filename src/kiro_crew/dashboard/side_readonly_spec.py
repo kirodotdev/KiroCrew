@@ -469,8 +469,14 @@ def credential_denied_paths() -> tuple[str, ...]:
     """
     from kiro_crew.security import credential_rule_targets
 
+    complete: list[bool] = []
+    targets = credential_rule_targets(complete=complete)
+    if complete:
+        # A Git home that did not resolve: a link under it may lead where no path here
+        # names, so the read-only session is not started on a partial list.
+        raise RuntimeError("Git's home did not resolve, so the credential paths are partial")
     paths: list[str] = []
-    for target in credential_rule_targets():
+    for target in targets:
         paths.extend((target, f"{target.rstrip('/')}/**"))
     return tuple(dict.fromkeys(paths))
 

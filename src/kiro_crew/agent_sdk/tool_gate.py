@@ -436,12 +436,20 @@ def adapter_expose_files(backend: str, hidden: tuple) -> tuple:
     # re-exposure fails a session closed with a nameable error, while honouring one
     # exposes a file silently.
     home = os.path.expanduser("~")
+    # Host trust also under Git for Windows' own home when the mask hides its ``.ssh``:
+    # its ``known_hosts`` is what Git verifies a remote against. Read from the
+    # environment only (``_git_home_root``), so nothing here touches the disk.
+    from kiro_crew.security.paths_resolver import _git_home_root
+
+    git_home = _git_home_root(home)
+    trust_homes = [home]
+    if git_home and os.path.join(git_home, ".ssh") in hidden:
+        trust_homes.append(git_home)
+    wanted = [(home, leaf) for leaf in ADAPTER_EXPOSED_CREDENTIAL_LEAVES.get(backend, ())]
+    wanted += [(root, leaf) for root in trust_homes for leaf in ADAPTER_EXPOSED_HOST_TRUST_LEAVES]
     exposed = []
-    for leaf in (
-        *ADAPTER_EXPOSED_CREDENTIAL_LEAVES.get(backend, ()),
-        *ADAPTER_EXPOSED_HOST_TRUST_LEAVES,
-    ):
-        full = os.path.join(home, *PurePosixPath(leaf).parts)
+    for root, leaf in wanted:
+        full = os.path.join(root, *PurePosixPath(leaf).parts)
         if _sits_under_any(full, hidden):
             exposed.append(full)
         else:

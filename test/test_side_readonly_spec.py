@@ -263,7 +263,9 @@ def test_denied_read_paths_land_on_every_read_tool_and_keep_the_base_denies():
 def test_credential_denied_paths_come_from_the_claude_side_source(monkeypatch):
     """One list for both side chats: the claude deny rules' own targets."""
     monkeypatch.setattr(
-        "kiro_crew.security.credential_rule_targets", lambda: ("/h/.ssh", "/h/.aws"), raising=False
+        "kiro_crew.security.credential_rule_targets",
+        lambda **_: ("/h/.ssh", "/h/.aws"),
+        raising=False,
     )
     assert srs.credential_denied_paths() == ("/h/.ssh", "/h/.ssh/**", "/h/.aws", "/h/.aws/**")
 

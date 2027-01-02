@@ -777,7 +777,7 @@ async def test_a_second_chat_holds_auto_when_either_file_ask_build_fails(
     _write_spec(agents_dir, servers={"foo": {"command": "/bin/foo"}}, tools=["@foo"])
     second = _client(tmp_path, agent="kirocrew", session_key="second")
 
-    def _credential_rules():
+    def _credential_rules(**_):
         if failed_build == "credential":
             raise OSError("credential rules unavailable")
         return ("Read(//credential)",)
@@ -875,7 +875,7 @@ async def test_a_fresh_conversation_shows_the_notice_of_its_own_answer(
     from kiro_crew.acp import client_claude_session as session_mod
 
     monkeypatch.setattr(
-        session_mod, "_claude_credential_ask_rules", lambda: ("Read(//credential)",)
+        session_mod, "_claude_credential_ask_rules", lambda **_: ("Read(//credential)",)
     )
     monkeypatch.setattr(
         file_asks_mod, "_claude_write_ask_rule_sets", lambda: (("Edit(//protected)",), frozenset())

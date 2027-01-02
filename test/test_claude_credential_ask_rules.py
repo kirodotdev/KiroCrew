@@ -63,7 +63,7 @@ _REFUSAL = "too long for the command line with Crew's credential-path ask rules"
 def _fake_targets(_floor_monkeypatch):
     """A fixed credential target set and a cold model cache, so the payload is exact."""
     _floor_monkeypatch.setattr(
-        client_mod, "credential_rule_targets", lambda: _FAKE_TARGETS, raising=False
+        client_mod, "credential_rule_targets", lambda **_: _FAKE_TARGETS, raising=False
     )
     # The write-protected asks have their own tests (test_claude_write_protected_ask_rules).
     _floor_monkeypatch.setattr(client_claude_file_asks, "_claude_write_ask_rules", lambda: ())
@@ -552,7 +552,7 @@ class TestCredentialAskRules:
         # Paths long enough that the Read asks alone pass the budget: the copy carries
         # the bare edit asks, so only those are needed.
         long_targets = tuple(f"{t}-{'x' * 40}" for t in _FAKE_TARGETS)
-        monkeypatch.setattr(client_mod, "credential_rule_targets", lambda: long_targets)
+        monkeypatch.setattr(client_mod, "credential_rule_targets", lambda **_: long_targets)
         _resave_seed(tmp_path)
         monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 200)
         monkeypatch.setattr(client_claude_session, "_CLAUDE_SETTINGS_ARG_LIMIT", 200)
@@ -593,7 +593,7 @@ class TestCredentialAskRules:
         """The same at the real limits: settings between the budget and Linux's
         131,071-byte argument limit keep every credential ask."""
         targets = tuple(f"/fake-home/{'d' * 56}{i:04}" for i in range(375))
-        monkeypatch.setattr(client_mod, "credential_rule_targets", lambda: targets)
+        monkeypatch.setattr(client_mod, "credential_rule_targets", lambda **_: targets)
         _resave_seed(tmp_path)
         client = _client(tmp_path)
         client._claude_adapter_disk_version = "0.84.0"
@@ -623,7 +623,7 @@ class TestCredentialAskRules:
         """Windows' limit counts UTF-16 code units: settings whose non-ASCII paths fit it
         in code units but not in UTF-8 bytes keep the copy of the asks there only."""
         targets = ("/fake-home/\u043a\u043b\u044e\u0447\u0438", "/fake-home/\u79d8\u5bc6")
-        monkeypatch.setattr(client_mod, "credential_rule_targets", lambda: targets)
+        monkeypatch.setattr(client_mod, "credential_rule_targets", lambda **_: targets)
         _resave_seed(tmp_path)
         monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 120)
         measured = []
@@ -691,7 +691,7 @@ class TestCredentialAskRules:
     def test_a_target_set_that_cannot_be_built_starts_without_them(
         self, tmp_path, monkeypatch, caplog
     ):
-        def _unresolvable():
+        def _unresolvable(**_):
             raise OSError("the home root cannot be resolved")
 
         monkeypatch.setattr(client_mod, "credential_rule_targets", _unresolvable)
@@ -708,6 +708,24 @@ class TestCredentialAskRules:
         assert _seed(tmp_path / "own")["permissions"]["ask"] == _CREW_ASKS
         # One warning per session that starts without them.
         assert len(_logged(caplog, _BUILD_WARNING)) == 2
+
+    def test_a_partial_target_set_keeps_its_rules_and_counts_as_incomplete(
+        self, tmp_path, monkeypatch
+    ):
+        """Git's home did not resolve: the rules built stay, and the set is not whole."""
+
+        def _partial(*, complete=None):
+            if complete is not None:
+                complete.append(False)
+            return _FAKE_TARGETS
+
+        monkeypatch.setattr(client_mod, "credential_rule_targets", _partial)
+        client = _client(tmp_path)
+        asyncio.run(client_claude_session._prepare_claude_credential_asks(client))
+        assert client._claude_credential_asks
+        assert client._claude_file_asks_incomplete is True
+        with pytest.raises(RuntimeError):
+            client_claude_session._claude_side_read_deny_rules()
 
 
 _STDIN_REFUSAL = (
@@ -1062,7 +1080,7 @@ _ARG_LIMIT_REFUSAL = "too long for the command line, where claude-agent-acp belo
 def _orphaned_seed(tmp_path, monkeypatch, targets=_FAKE_TARGETS):
     """A project file with no provenance record whose rules are Crew's own credential
     asks, as a seed whose record is gone leaves, and a session excluding it."""
-    monkeypatch.setattr(client_mod, "credential_rule_targets", lambda: targets)
+    monkeypatch.setattr(client_mod, "credential_rule_targets", lambda **_: targets)
     rules = [
         f"{tool}(/{path})" for tool in ("Read", "Edit") for t in targets for path in (t, f"{t}/**")
     ]
