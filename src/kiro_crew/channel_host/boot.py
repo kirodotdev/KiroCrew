@@ -929,17 +929,20 @@ async def _start_channel_host(
         if members.get(server) not in TRUSTED_LIVE_MEMBERS or not listen_rights.trusts(
             bots.get((server, bot))
         ):
-            # Any other chat app's listed senders, and listening rules, give no Trust.
+            # Any other chat app's listed senders, and stored listening rules, give no
+            # Trust; a moved legacy entry's lists still do (``listen_rights.trusts``).
             return False
         return server in real and listed_message(event, admits(server, bot, event))
 
     def admits(server: str, bot: str, event: dict[str, Any]) -> Callable[[str], bool]:
         """Whether a sender id is one *bot*'s ``allow_senders`` lists for *event*'s
         conversation: by name, or ``*`` in a conversation it lists."""
-        named = listed.get((server, bot), frozenset())
-        conversation = str(event["data"].get("conversation_id") or "")
-        everyone = "*" in named and bots[(server, bot)].lists_channel(conversation, members[server])
-        return lambda user_id: user_id != "*" and (user_id in named or everyone)
+        return listen_rights.sender_admits(
+            bots[(server, bot)],
+            listed.get((server, bot), frozenset()),
+            members[server],
+            event["data"],
+        )
 
     def heard(server: str, bot: str, event: dict[str, Any]) -> bool:
         """Whether *event* is a plain message from a sender *bot*'s list admits
@@ -1045,9 +1048,7 @@ async def _start_channel_host(
         data = event["data"]
         thread = f"{server}:{bot}:{conversation}:{data.get('thread_id') or ''}"
         person = person_message(event)
-        wild_bot = (
-            data.get("sender_is_bot") == "true" and data.get("user_id") not in spec.allow_senders
-        )
+        wild_bot = data.get("sender_is_bot") == "true" and not listen_rights.named_bot(spec, data)
         limit = wildcard_bot_turn_limit(orch)
         if limit_bots and wild_bot and wild_bot_turns.count(thread) >= limit:
             logger.info("channel host: %s: a thread reached the bot turn limit; dropped", server)

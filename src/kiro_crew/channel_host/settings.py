@@ -13,7 +13,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from kiro_crew.channel_host import listening
+from kiro_crew.channel_host import listen_trust, listening
+from kiro_crew.channel_host.listen_trust import TrustCarry
 from kiro_crew.channel_host.listening import Claims, ListenRules
 
 logger = logging.getLogger(__name__)
@@ -89,6 +90,14 @@ class BotSpec:
     #: The valid rules the entry holds, read whatever the switch says; :attr:`listen`
     #: is set from it only with the switch on (``listen_rights.switched``).
     listen_read: ListenRules | None = None
+    #: True when the rules are worked out from the legacy lists with the switch on
+    #: (``listen_rights.switched``, :func:`listening.from_legacy`). The lists stay as
+    #: stored: they keep each sender's Trust (``listen_rights.trusts``).
+    moved: bool = False
+    #: The Trust a rules entry keeps from the legacy lists it was written from
+    #: (:mod:`kiro_crew.channel_host.listen_trust`), None for none: a missing, malformed
+    #: or unsigned record, and every entry that stores no ``listen``.
+    trust_carry: TrustCarry | None = None
 
     def claims(self) -> Claims:
         """The conversations this bot takes on a shared connection, in either shape."""
@@ -151,7 +160,7 @@ class ClaimConflict:
 def claim_conflict(bots: tuple[BotSpec, ...]) -> ClaimConflict | None:
     """The first pair of *bots* that would take one conversation on a shared server
     (:func:`listening.conflict`, which reads each bot in its own shape)."""
-    found = listening.conflict((bot, bot.claims()) for bot in bots)
+    found = listening.conflict((bot, grouped(bot).claims()) for bot in bots)
     if found is None:
         return None
     code, first, second, conversation = found
@@ -174,6 +183,12 @@ class ServerSpec:
     #: The server answers ``message.stop``, the Stop side query the shim asks while a
     #: message is held: every Slack server; Bot messaging has no Stop button.
     stops: bool = True
+
+    def __post_init__(self) -> None:
+        if self.shared:
+            # One place, so the gateway's routing and the server's (``CHANNEL_LISTEN``)
+            # read every shared spec's moved bots the same way.
+            object.__setattr__(self, "bots", tuple(grouped(b) for b in self.bots))
 
     @property
     def policy_member(self) -> str:
@@ -283,11 +298,27 @@ def _bot(server: str, name: object, raw: object, channel_type: str = "") -> BotS
         owner_id.strip(),
     )
     if "listen" in raw:
-        return _with_listen(server, spec, raw["listen"], channel_type)
+        return _with_listen(server, spec, raw["listen"], channel_type, raw.get(listen_trust.KEY))
     return spec
 
 
-def _with_listen(server: str, spec: BotSpec, raw: object, channel_type: str) -> BotSpec:
+def grouped(bot: BotSpec) -> BotSpec:
+    """*bot* as a server shared with other Bots reads it: a moved legacy entry's rules
+    worked out for a shared connection (:func:`listening.from_legacy`), so each Bot
+    keeps the DMs and conversations it takes today. Else *bot* itself."""
+    if not bot.moved:
+        return bot
+    rules = listening.from_legacy(bot.allow_senders, bot.allow_conversations, shared=True)
+    if rules == bot.listen_read:
+        return bot
+    if rules is None:
+        return replace(bot, listen=None, listen_read=None, moved=False)
+    return replace(bot, listen_read=rules, listen=rules if bot.listen is not None else None)
+
+
+def _with_listen(
+    server: str, spec: BotSpec, raw: object, channel_type: str, trust: object = None
+) -> BotSpec:
     """*spec* as hearing nobody, with its valid rules kept for the switch
     (:attr:`BotSpec.listen_read`) or why they are refused.
 
@@ -318,7 +349,9 @@ def _with_listen(server: str, spec: BotSpec, raw: object, channel_type: str) -> 
             "channel host: server %r bot %r hears nobody: %s", server, spec.name, refused
         )
         return replace(nobody, listen_refused=refused)
-    return replace(nobody, listen_refused="listen_off", listen_read=rules)
+    assert rules is not None
+    carry = listen_trust.read(trust, server, spec.name, rules)
+    return replace(nobody, listen_refused="listen_off", listen_read=rules, trust_carry=carry)
 
 
 def parse_server(name: str, raw: dict[str, Any]) -> ServerSpec | None:

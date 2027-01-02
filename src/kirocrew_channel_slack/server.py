@@ -38,8 +38,9 @@ Environment (all set by the channel host):
 * ``CHANNEL_LISTEN``: JSON ``{bot: listen}``, the bots read by their Slack listening
   rules (``kiro_crew.channel_host.listening``; set only while
   ``channel_servers.slack_listen_rules`` is on). Such a bot's ``CHANNEL_ALLOW_SENDERS``
-  is empty and its ``CHANNEL_CONVERSATIONS`` the rules' placeholder, which routing
-  here ignores for it. A value this server cannot read hears nobody; over the relay
+  is empty and its ``CHANNEL_CONVERSATIONS`` the rules' placeholder, or for a legacy
+  entry read by the rules its lists say (``listening.from_legacy``) its stored lists;
+  either way the rules, not the lists, decide here. A value this server cannot read hears nobody; over the relay
   none is read (``unsupported_filter``). Followed threads are kept in
   ``follows.json`` beside the inbox (``follows``).
 * ``CHANNEL_WORK_DIRS``: JSON ``{bot: absolute dir}``, each bot's session work dir

@@ -286,10 +286,11 @@ def test_over_the_relay_rules_are_unsupported_and_hear_nobody() -> None:
     assert (bot.listen, bot.allow_senders, bot.listen_refused) == (None, (), "unsupported_filter")
 
 
-def test_an_entry_without_listen_is_untouched_either_way() -> None:
+def test_an_entry_without_listen_is_read_by_its_lists_with_the_switch_off() -> None:
+    # With the switch on it is read by the rules its lists say: test_channel_listen_move.py.
     raw = _entry(allow_senders=["U_ANA"], allow_conversations=["C1"])
-    assert _bot(raw, on=False) == _bot(raw, on=True)
-    assert _bot(raw).listen is None and _bot(raw).listen_refused == ""
+    bot = _bot(raw, on=False)
+    assert bot.listen is None and bot.listen_refused == ""
 
 
 # --- shared connections ------------------------------------------------------------
@@ -331,7 +332,7 @@ def test_all_takes_what_no_other_bot_names() -> None:
 
 
 def test_a_rules_bot_with_channels_none_claims_nothing() -> None:
-    legacy = _entry("lego", allow_senders=["U_ANA"])  # no list: the rest is mine
+    legacy = _entry("lego", allow_senders=["*"])  # no list: the rest is mine
     spec = _shared(legacy, _new_form("rulo"))
     assert claim_conflict(spec.bots) is None
     assert _taker(spec, "C_ANY") == ["lego"]
@@ -341,7 +342,7 @@ def test_a_rules_bot_with_channels_none_claims_nothing() -> None:
 @pytest.mark.parametrize(
     ("second", "code"),
     [
-        (_entry("lego", allow_senders=["U_ANA"]), "shared_all"),
+        (_entry("lego", allow_senders=["*"]), "shared_all"),
         (_new_form("two", channels=[{"channel": "all", "hear": "mentions"}]), "shared_all"),
         (_new_form("two", dms=["U_ANA"]), "shared_direct_messages"),
         (_new_form("two", channels=[{"channel": "C1", "hear": "mentions"}]), "shared_conversation"),
@@ -356,7 +357,7 @@ def test_two_bots_that_take_one_thing_are_refused(second: dict[str, Any], code: 
 
 
 def test_two_legacy_bots_with_no_list_keep_today_s_refusal() -> None:
-    spec = _shared(_entry("a", allow_senders=["U1"]), _entry("b", allow_senders=["U2"]))
+    spec = _shared(_entry("a", allow_senders=["U1"]), _entry("b", allow_senders=["U2"]), on=False)
     conflict = claim_conflict(spec.bots)
     assert conflict is not None and conflict.code == "shared_no_list"
 
@@ -494,7 +495,7 @@ def test_a_rules_bot_gets_no_trust_and_a_reply_for_what_was_delivered() -> None:
 
 
 def test_a_legacy_bot_keeps_its_own_answer() -> None:
-    bot = _bot(_entry(allow_senders=["U_ANA"]))
+    bot = _bot(_entry(allow_senders=["U_ANA"]), on=False)
     assert listen_rights.trusts(bot)
     legacy = lambda user_id: user_id == "U_ANA"  # noqa: E731
     assert listen_rights.reply_admits(bot, legacy) is legacy
@@ -606,6 +607,7 @@ def test_the_host_hands_the_server_rules_only_for_bots_read_by_them(
     env = host.ServerProcess(spec, tmp_path, dict)._child_env()
     assert json.loads(env["CHANNEL_ALLOW_SENDERS"]) == {"lego": ["U_ANA"], "rulo": []}
     if on:
+        # lego, named people with no list, stays on its lists: only rulo has rules.
         assert json.loads(env["CHANNEL_LISTEN"]) == {"rulo": _rules("everyone")}
     else:
         assert "CHANNEL_LISTEN" not in env
@@ -638,7 +640,8 @@ def test_a_control_in_a_channel_all_covers_reaches_the_bot() -> None:
         ([{"channel": "G7", "hear": "mentions"}], True, False, DELIVER),
         ([{"channel": "G7", "hear": "all_messages"}], True, False, DELIVER),
         ([{"channel": "G7", "hear": "all_messages"}], False, False, DROP),  # only mentions
-        ([{"channel": "all", "hear": "all_messages"}], True, False, KNOCK),
+        # Both as a channel and as a group DM these rules deliver it: delivered.
+        ([{"channel": "all", "hear": "all_messages"}], True, False, DELIVER),
         ([{"channel": "all", "hear": "all_messages"}], False, False, DROP),
         ("none", True, False, KNOCK),
         ("none", True, True, DROP),  # a bot never knocks
@@ -648,10 +651,24 @@ def test_a_mention_slack_named_no_kind_for(
     channels: Any, mention: bool, bot: bool, verdict: str
 ) -> None:
     """An ``app_mention`` in a private channel names no kind: the id the owner named
-    hears its mentions, any other person's mention knocks, ``all`` never delivers it."""
+    hears its mentions; any other is delivered only where the rules would deliver it
+    both as a channel and as a group DM, else a person's mention knocks."""
     rules = listening.parse(_rules("everyone", channels))
     data = _data("G7", mention=mention, bot=bot, channel_kind="")
     assert listening.decide(rules, data) == verdict
+
+
+@pytest.mark.parametrize(
+    ("dms", "verdict"),
+    [("everyone", DELIVER), (["U_ANA"], DELIVER), (["U_BO"], KNOCK), ("nobody", KNOCK)],
+)
+def test_an_untyped_mention_under_all_is_delivered_only_where_both_readings_deliver(
+    dms: Any, verdict: str
+) -> None:
+    """A group DM would follow the DM rule, a channel the ``all`` entry: delivered only
+    when both let Ana in, so no reading widens what the rules say."""
+    rules = listening.parse(_rules(dms, [{"channel": "all", "hear": "mentions"}]))
+    assert listening.decide(rules, _data("G7", "U_ANA", mention=True, channel_kind="")) == verdict
 
 
 def test_a_known_group_dm_follows_the_dm_rule_even_when_its_id_is_named() -> None:

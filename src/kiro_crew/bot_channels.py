@@ -528,6 +528,10 @@ def build_entry(
     )
     if carry:
         grant["listen"] = stored["listen"]
+        # The Trust kept from the lists it was written from, as stored: it is signed for
+        # these rules, so no save here can add to it (``channel_host.listen_trust``).
+        if "listen_trust" in stored:
+            grant["listen_trust"] = stored["listen_trust"]
     elif "listen" in stored:
         # A sender or conversation edit would silently replace the Bot's listening
         # rules with the legacy lists, the switch on or off: refused, nothing written.
