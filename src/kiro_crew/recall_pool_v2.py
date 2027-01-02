@@ -954,9 +954,10 @@ def offload(tier: Any, kind: str, args: dict[str, Any]) -> str | None:
             frame.get("message"),
         )
         return None
-    if _space_stale(tier):
-        # As in :func:`in_child`: the embedding model moved while the child read,
-        # which a child cannot see, so the gateway reads this one again itself.
+    if tier.space_generation != job["space_generation"] or _space_stale(tier):
+        # The embedding model moved while the child read, which a child cannot see,
+        # so the gateway reads this one again itself. A swap that finished meanwhile
+        # leaves the store current: only the job's generation shows the old space.
         return None
     recall_pool._replay_records(frame)
     uses = frame.get("uses")
