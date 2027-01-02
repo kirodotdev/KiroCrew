@@ -536,6 +536,33 @@ class TestMountIdentity:
         assert len(calls) == 1
 
 
+class TestChangeNs:
+    """``change_ns``: the time that a look at a path and one at an open handle agree on."""
+
+    def test_a_path_and_a_handle_agree_about_a_file_that_changed(self, tmp_path):
+        path = tmp_path / "file"
+        path.write_bytes(b"one")
+        with open(path, "ab") as handle:
+            handle.write(b" and two")
+            handle.flush()
+            assert pc.change_ns(os.fstat(handle.fileno())) == pc.change_ns(os.stat(path))
+
+    @pytest.mark.parametrize(
+        ("windows", "info", "expected"),
+        [
+            (False, {"st_ctime_ns": 7}, 7),
+            (False, {"st_ctime_ns": 7, "st_birthtime_ns": 3}, 7),
+            # Python 3.12 and later, where a handle gives the last change in st_ctime_ns.
+            (True, {"st_ctime_ns": 7, "st_birthtime_ns": 3}, 3),
+            (True, {"st_ctime_ns": 3, "st_birthtime_ns": 3}, 3),
+            (True, {"st_ctime_ns": 3}, 3),
+        ],
+    )
+    def test_windows_gives_the_creation_time(self, monkeypatch, windows, info, expected):
+        monkeypatch.setattr(pc, "IS_WINDOWS", windows)
+        assert pc.change_ns(types.SimpleNamespace(**info)) == expected
+
+
 class TestPublishDirNoreplace:
     """Workspace installs must never replace a raced empty
     destination -- POSIX os.rename silently replaces an empty directory, so

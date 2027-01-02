@@ -1,4 +1,4 @@
-import { useState, useRef, useCallback, useEffect, useMemo } from 'react'
+import { memo, useState, useRef, useCallback, useEffect, useMemo } from 'react'
 import { cancelReclickPanelToggle } from '../lib/reclickPanelToggle'
 import { useDrawnPageStart } from '../hooks/useDrawnPageStart'
 import { useAnchoredTriggerRect } from '../hooks/useAnchoredTriggerRect'
@@ -18,6 +18,7 @@ import { DeliveryWarningStrip } from '../components/DeliveryWarningStrip'
 import { useDeliveryWarningStrip } from '../components/useDeliveryWarningStrip'
 import { mergeSentTurns, parseSentTurn, type SentTurnRestore } from './chat/page/composerSend'
 import { selectSlotListComplete, slotIsRemoteBound } from '../store/dashboardSlice'
+import { ViewHoldHost, useViewHold, useViewHoldGate } from './chat/ViewHold'
 import { useScrollManager } from './chat/useScrollManager'
 import { useStableCallbackProps } from './chat/useStableCallbackProps'
 import { EngineSubagentLiveCard } from './chat/EngineSubagentRecord'
@@ -82,15 +83,17 @@ import ChatSidePanels from './chat/page/ChatSidePanels'
 import { busySteerFlag, slotBusySteer } from '../components/chat-input/busySend'
 import { useSessionAutomation } from './chat/page/sessionAutomation'
 import { useTranscriptJumps } from './chat/page/transcriptJumps'
+import { drawnListId, transcriptList, useDrawnTranscript, useScrollToLiveEnd } from './chat/page/drawnTranscript'
+import { useFarJump } from './chat/page/farJump'
 import { useTranscriptWidth } from './chat/TranscriptScrollShell'
 import OlderMessagesSpinner from './chat/OlderMessagesSpinner'
 import { useEndJumpOnScroll, useReaderScrollBy } from './chat/page/useEndJumpOnScroll'
 
 
-// No arbitrary cap on pinned-jump page loads: the loop terminates when the
-// target message is found OR history is exhausted (!slotHasMore / null result).
-// The `cancelled` flag in the useEffect cleanup and the loadOlderMessages null
-// sentinel prevent infinite loops.  A ref tracks loads for diagnostics only.
+// A jump reads the rows around its message in one request. A gateway that cannot
+// answer that is paged back, with no arbitrary cap on the page loads: the loop
+// terminates when the target message is found OR history is exhausted
+// (!slotHasMore / null result).  A ref tracks loads for diagnostics only.
 // Canonical home is utils/navIntent (shared with the popout nav-intent
 // applier); re-exported here for this page's historical importers.
 export { PREFILL_STORAGE_KEY } from '../utils/navIntent'
@@ -189,10 +192,18 @@ const activateHandoffSlot = (dispatch: AppDispatch, key: string) => dispatch(swi
 // can never disagree about what counts as a boundary.
 
 
-export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync }: { mode?: string; embedded?: boolean; embedMode?: 'chat' | 'sessions'; popout?: boolean; noUrlSync?: boolean } = {}) {
+interface ChatPageProps { mode?: string; embedded?: boolean; embedMode?: 'chat' | 'sessions'; popout?: boolean; noUrlSync?: boolean }
+
+/** The page under its hold: a click on a session changes it once, when that session's rows are here. */
+export default function ChatPage(props: ChatPageProps) {
+  return <ViewHoldHost><ChatPageView {...props} /></ViewHoldHost>
+}
+
+/** Memoized: what the shell around the page redraws at a click is not this page's. */
+const ChatPageView = memo(function ChatPageView({ mode, embedded, embedMode, popout, noUrlSync }: ChatPageProps) {
   const {
     dispatch, moveSlotToFolder, navigate, navigationType, location, queryClient, provider, deleteTerminalSessionRef, searchParams, address, isMobile, topbarSlot, topbarTrailSlot,
-    mobileNavRail, titleInTopbar, langGen, slots, switchSlotGone, filteredSlots, filteredSlotsRef, personSlots, surfaceUnreadSlots, catalogRefreshTrigger, connected, creatingSlot, foregroundCreateId,
+    mobileNavRail, titleInTopbar, langGen, slots, switchSlotGone, bound, filteredSlots, filteredSlotsRef, personSlots, catalogRefreshTrigger, connected, creatingSlot, foregroundCreateId,
     foregroundCreateIdRef, lastCreatedActivationRef, unresumableResume, undeletableHistory, activeSlot, boundStore, voiceRecoverySlot, setVoiceRecoverySlot, appToolCallIds, mcpAppPanel,
     autoOpenGitPanel, autoOpenGitPanelKnown, sidePanelAlwaysOpen, sidePanelAlwaysOpenKnown, sidePanelPinSummary, autoOpenConductorBoard,
   } = useChatPageEnvironment({
@@ -553,7 +564,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     vScrollToBottomRef,
   })
   const {
-    scrollBottom,
+    scrollBottom: scrollListEnd,
     autoFollowAllowed,
     handleSurveyLayoutChange,
     composerBandRef,
@@ -577,6 +588,9 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     pinnedJumpChrome,
     scrollToPinnedPrompt,
   } = transcriptEarly
+  // Set by the pins hook while the chat is on its way back to the place it was left at.
+  const endReturnRef = useRef(() => {})
+  const { scrollBottom, followAllowed } = useScrollToLiveEnd({ dispatch, scrollListEnd, autoFollowAllowed, endReturnRef })
 
   // Sticky-bottom scroll state is owned by the virtualizer (`virt.isAtBottom`,
   // wired by useTranscriptPaging in transcriptPaging.ts). No local mirror — a single source of truth avoids
@@ -679,7 +693,9 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     connected ? sessionTitles : undefined,
   )
   const pageLoaded = useAppSelector(s => selectPageLoaded(s, activeSlot ?? ''))
-  const { announcement, announceSent } = useTranscriptAnnouncement(announcementTail(messages), isStreaming || !!slotRunning, undefined, activeSlot, pendingApprovals, messages.length, tailUserSpeaker, pageLoaded)
+  const { announcement, announceSent: speakSent } = useTranscriptAnnouncement(announcementTail(messages), isStreaming || !!slotRunning, undefined, activeSlot, pendingApprovals, messages.length, tailUserSpeaker, pageLoaded)
+  // Every message sent from this page passes here, whichever control sent it.
+  const announceSent = useCallback((text: string) => { endReturnRef.current(); speakSent(text) }, [speakSent])
   // Follow-up option chips and the ownership of the text they append.
   const {
     followUpOptions, followUpSourceKey, followUpMulti, followUpNotes,
@@ -696,6 +712,11 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     activeSlot, messages, splitMode, fileDrafts, saveDrafts, prevSlot, activeSlotRef, composerSlotRef, pendingFilesRef, setPendingFiles,
   })
   const pageOwnsComposer = !(activeSlotRemoteBound || (splitMode && splitFeatureEnabled) || crewWindow)
+  // False while Split View draws the chat's panes in this transcript's place.
+  const transcriptShown = !(splitMode && splitFeatureEnabled)
+  // The rows on screen: the live list, or the old rows a jump put in its place.
+  // What is about the live chat reads `messages`; what is about the rows on screen reads `drawn`.
+  const drawn = useDrawnTranscript({ dispatch, activeSlot, transcriptShown })
   const {
     refusedPress, setRefusedPress, showRefusedPress,
   } = useRefusedPress()
@@ -714,7 +735,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     mode, dispatch, slots, connected, activeSlot, knowledgeFetchRef, slotRunning, drafts, fileDrafts, pasteDrafts, saveDrafts, sessionRefDrafts, activeSlotRef, composerSlotRef, composerMountedRef, forkUnavailable,
     setInput, inputRef, sendingRef, pendingAgentRef, pendingAgentKindRef, setPendingAgent, pendingModelRef, setPendingModel, pendingProjectRef, setPendingProject, setActionError, showActionError,
     messageQuote, setPrefillHint, autoSendRef, setAutoSendTick, newSessionRef, widgetPrefillRef, mergeSlotTokens, pasteBlocksRef, pendingFilesRef, pendingSessionsRef, pickedFileTokens, setPasteBlocks, readPasteBlocks, installPasteBlocks,
-    setPendingFiles, setPendingSessions, composerRef, currentProjectRef, colorThemeRef, autoFollowAllowed, scrollBottom, setRefusedPress, createFailReason, announceSent,
+    setPendingFiles, setPendingSessions, composerRef, currentProjectRef, colorThemeRef, autoFollowAllowed: followAllowed, scrollBottom, setRefusedPress, createFailReason, announceSent,
   })
 
   // Submit inline document comments to the session the file was opened from,
@@ -922,6 +943,8 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   const openingSession = useOpeningSession()
   // A send now would go to the chat being left; with none on screen it makes a chat of its own.
   const newChatOpening = useNewChatOpening() && !!activeSlot
+  const viewHold = useViewHold()
+  useViewHoldGate(!embedded && !popout && !embedMode && !(splitMode && splitFeatureEnabled) && !crewWindow && !openingSession && !newChatOpening)
   /** The chat the title row is about: the open one, or with none open the one opening. */
   const titleSlot = activeSlot ?? (openingSession && linkSlotKey(openingSession.key))
   const title = openingSession ? sessionDisplayTitle(openingSession) : currentSlot?.title && !isUntitledSession(currentSlot) ? currentSlot.title : activeSlot || ''
@@ -977,6 +1000,8 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     setProjectPickerOpen,
     showRefusedPress,
   })
+  // Continue, Retry, Regenerate and an edited request run the newest turn again.
+  useEffect(() => { if (continuing || regenerating) endReturnRef.current() }, [continuing, regenerating])
   const {
     inputAreaRef, dockH, dockGutter, dockRef, quoteWholeMessage, handleQuote, handleAsk, flyingQuote, endQuoteFlight,
   } = usePageSelectionActions({
@@ -991,7 +1016,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     handleEditResend, editLast, setEditLast, editSeqRef, farmPassRef, handleEditConsumed, renderUserContentCb, lastRole, streamTick, transcriptHot, railWidth, winW,
     effectiveSidebarWidth, toggleAct, handleSpeak, handleApplyPlan, sideTerminalAsk, dropSideTerminalAsk,
   } = useMessageActions({
-    dispatch, navigate, filteredSlotsRef, connected, activeSlot, messages, messagesRef, slotRunning, activityOpen, activeSlotRef, activeSlotRemoteBound, showActionError, showRefusedPress, handleFileOpen, handleFolderOpen, handleArtifactOpen,
+    dispatch, navigate, filteredSlotsRef, connected, activeSlot, messages, messagesRef: drawn.messagesRef, slotRunning, activityOpen, activeSlotRef, activeSlotRemoteBound, showActionError, showRefusedPress, handleFileOpen, handleFolderOpen, handleArtifactOpen,
     tabsCtl, sessionTitles, selectSessionTab, linkPreviewsOn, planTaskId, setSidebarPinned, sidebarAutoHidden, sidebarWidth, setRegenerating, announceSent,
     // The same document test appShell's `isEmbed` makes, plus the pop-out session window: a companion chat renders on its host's route.
     embedChatFrame: embedMode === 'chat' && (popout || location.pathname.startsWith('/embed/')),
@@ -1001,11 +1026,12 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   // on /api so cache restores, live merges and other consumers never reuse the overlay.
   const crewItemsPreview = usePreviewFlag(PREVIEW_CREW_API_DATA)
   const overlay = useAppSelector(s => crewItemsPreview ? s.chat.crewItemsOverlay : undefined)
-  const visibleMessages = crewItemsRows(messages, overlay)
+  const visibleMessages = crewItemsRows(drawn.messages, overlay)
   const drivingRuns = useDrivingRuns(activeSlot)
-  useForgetGoneRuns(activeSlot, drivingRuns, visibleMessages)
+  useForgetGoneRuns(activeSlot, drivingRuns, crewItemsRows(messages, overlay))
   const { renderedTranscript, renderedDisplayItems, turnLive } = useTranscriptRows({
     messages: visibleMessages, transcriptLoaded: !slotLoading && slotSwitchTarget !== activeSlot, slotRunning, activeSlot, crewItemsPreview, crewItemsOverlay: overlay, appToolCallIds, drivingRuns, displayItemsRef, scrollerRef,
+    inHistory: drawn.inHistory, listEntry: drawn.entry,
   })
   // The rows draw the deferred snapshot, which trails the live list while a
   // landed page waits to render: in that window a loaded message can have no
@@ -1042,16 +1068,17 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   // calls below are no-ops in this configuration but are kept invoked
   // for hook-call stability.
   const { stableMsgKey, stableAnchorId, anchorAltId, prefetchStartIndex, virtualKey } = useStableRowKeys({
-    renderedDisplayItems, appToolCallIds, activeSlot,
+    renderedDisplayItems, appToolCallIds, activeSlot, listId: drawnListId(activeSlot, drawn.entry), inHistory: renderedTranscript.inHistory,
   })
   // Set by the pins hook while a jump to a message is pending; read by the paging hook's scroll listener.
   const jumpWalkingRef = useRef(false)
   const {
-    handleLoadEarlier, virt, isAtBottom, visibleDisplayItems, spinnerNearTop, reportSlashRefusal, noteReaderInput,
+    handleLoadEarlier, retryNewer, virt, isAtBottom, visibleDisplayItems, spinnerNearTop, reportSlashRefusal, noteReaderInput,
   } = useTranscriptPaging({
     dispatch, activeSlot, slotRunning, slotHasMore, scrollerRef, canMeasure, scrollerWidthBucket, vGetFollowRef, vScrollerElRef, lastRealInputAtRef, sentinelPagesSinceInputRef, walkPagesSinceInputRef,
     walkLastInputAtRef, vScrollToBottomRef, vFarmIsMeasuredRef, earlierBarInViewRef, mountIndexRef, estimateRowTopRef, displayItemsRef, setPinExpanded, setPinned, updatePinnedPrompt, isStreaming,
     setRefusedPress, renderedDisplayItems, anchorAltId, prefetchStartIndex, stableAnchorId, virtualKey, jumpWalkingRef,
+    list: transcriptList({ activeSlot, drawn, rendered: renderedTranscript, displayItems: renderedDisplayItems, msgKey: stableMsgKey }),
   })
   // A busy turn: steer into it, answer its question card, stop it, and the queued-message cards.
   const {
@@ -1090,9 +1117,9 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   // render so the voice callback (composerHost.ts) always reaches the latest send() and steer().
   voiceSubmitRef.current = () => {
     // The composer is held (the Crew Mode switch in flight, a crew member's closed
-    // conductor, or a closed session opening): an endpoint sends nothing. Dictation stops, its text
-    // stays in the box, exactly as an upload hold does in send().
-    if (crewModeSwitching || crewRootClosed || openingSession) { composerRef.current?.voice()?.disarmForSend(); return }
+    // conductor, a closed session opening, or a picked session not on screen yet): an endpoint sends
+    // nothing. Dictation stops, its text stays in the box, exactly as an upload hold does in send().
+    if (crewModeSwitching || crewRootClosed || openingSession || viewHold.held()) { composerRef.current?.voice()?.disarmForSend(); return }
     const slot = activeSlotRef.current
     // send() owns the disconnected guard and upload hold, so route either state there before steer() can consume the composer.
     if (!connected || isComposerSendHeld(slot) || isComposerSendHeld(composerSlotRef.current)) { void send(); return }
@@ -1114,13 +1141,15 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     () => ({ ts: jumpTarget?.ts ?? null, mid: jumpMid, seq: jumpSeq, claimScroll: cancelNavScroll, scrollerEl: revealScrollerEl }),
     [jumpTarget, jumpMid, jumpSeq, cancelNavScroll, revealScrollerEl],
   )
+  const farJump = useFarJump({ dispatch, activeSlot, inHistory: drawn.inHistory, entry: drawn.entry })
   const {
     messageToDisplayIdx, navigateToTurn, chatNav, turnStepAnnouncement, chatPins, chatPinsLoading, isPinned, setPendingPinnedJump, handleEditLastRequest, handleJumpToPinnedMessage, handleJumpToQuote,
     handleJumpToPin, handleJumpToSearchHit, handlePutPinInComposer, handleTogglePinForMessage, handleUnpinById, handleShowPins, pinError, pinStatus, dismissPinStatus, pageWalkShown, cancelPageWalk, quoteJumpFor, quoteMark,
   } = useTranscriptPins({
-    embedded, dispatch, isMobile, activeSlot, messages, messagesRef, slotRunning, splitMode, crewWindow, slotHasMore, slotOldestIndex, cursorIsForActiveSlot, loadingOlder, activeViewIsBoundedPage,
+    embedded, dispatch, isMobile, activeSlot, messages: drawn.messages, messagesRef: drawn.messagesRef, liveMessagesRef: messagesRef, slotRunning, splitMode, crewWindow, slotHasMore, slotOldestIndex, cursorIsForActiveSlot, loadingOlder, activeViewIsBoundedPage,
     isWelcomeState, activeSlotRemoteBound, scrollerRef, search, navToDisplayIndex, navToMessage, pinnedJumpChrome, scrollToPinnedPrompt, rowOfMessage, markStep, markJump, splitFeatureEnabled, regenerating, setEditLast, editSeqRef,
-    renderedDisplayItems, renderedTranscript, rowsTrailList, insertIntoComposer: insertDashboardReply, jumpWalkingRef,
+    renderedDisplayItems, renderedTranscript, rowsTrailList, insertIntoComposer: insertDashboardReply, jumpWalkingRef, endReturnRef,
+    farJump: transcriptShown ? farJump : undefined, initialMsgRef, initialSidRef,
   })
   // The transcript's one older-messages spinner: for a page landing while the
   // reader is near the top, and for the whole wait of any jump to a message.
@@ -1138,8 +1167,8 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   useEndJumpOnScroll(pageWalkShown, liveScroller, endPageWalk)
   const scrollTranscriptByReader = useReaderScrollBy(pageWalkShown, scrollTranscriptBy, endPageWalk)
   // The banner's jump. A prompt older than the loaded rows (PROMPT_ABOVE_IDX)
-  // has no row to glide to, so the pinned-message jump pages older history in
-  // until it lands, under the card as a loaded prompt lands, with the "earlier
+  // has no row to glide to, so the pinned-message jump reads the rows around it,
+  // and it lands under the card as a loaded prompt lands, with the "earlier
   // messages" copy if the history is gone.
   const jumpToBannerPrompt = useCallback((target: number) => {
     if (target !== PROMPT_ABOVE_IDX) { scrollToPinnedPrompt(target); return }
@@ -1149,7 +1178,9 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   }, [scrollToPinnedPrompt, handleJumpToPinnedMessage, pinned?.ts, pinned?.meta])
   // The approval bar's "Show in chat", ?msg= deep links and Search all chats.
   useTranscriptJumps({
-    messages,
+    messages: drawn.messages,
+    liveMessages: messages,
+    farJump,
     messageToDisplayIdx,
     navToMessage,
     rowOfMessage,
@@ -1169,13 +1200,12 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   const transcriptHighlight = useMemo(() => ({
     term: search.isOpen ? historyTerm : '', caseSensitive: false, currentMessageIdx: -1, currentOccurrenceIdx: -1,
   }), [search.isOpen, historyTerm])
-  // "Show in chat" scrolls this transcript, which Split View does not draw.
-  const transcriptShown = !(splitMode && splitFeatureEnabled)
   // Quote and fork on the messages the history search previews,
   // offered where the transcript's own rows offer them.
   const closeHistorySearch = search.close
   const historyActions = useMemo<ChatHistoryHostActions>(() => ({
     onQueryChange: setHistoryTerm,
+    // It scrolls this transcript, which Split View does not draw.
     onShowInChat: transcriptShown ? (hit: ChatHistoryHit) => handleJumpToSearchHit(hit.ts ?? '', hit.mid) : undefined,
     onQuoteMessage: activeSlot && pageOwnsComposer ? messageQuote.quoteMessage : undefined,
     onForkMessage: embedded && !popout ? undefined : async (mid: string) => {
@@ -1185,14 +1215,16 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     },
   }), [activeSlot, pageOwnsComposer, messageQuote.quoteMessage, embedded, popout, handleFork, closeHistorySearch, transcriptShown, handleJumpToSearchHit])
   const replyUnread = useReplyUnreadMark(activeSlot)
+  // The regenerate controls address a live row by its index, which means another row in a list of old ones.
+  const liveRowsOnly = drawn.inHistory || renderedTranscript.inHistory ? { lastTextIdx: -1, regenerateIdx: -1 } : { lastTextIdx, regenerateIdx }
   const {
     activeSlotTitle, renderMessage, renderTurnItem, renderFarmItem,
   } = useTranscriptRendering({
     ...replyUnread,
-    embedded, mode, popout, filteredSlots, connected, activeSlot, voiceRecoverySlot, appToolCallIds, mcpAppPanel, messages, messagesRef, slotRunning, toolDisclosure, setToolDisclosureFor,
+    embedded, mode, popout, filteredSlots, connected, activeSlot, voiceRecoverySlot, appToolCallIds, mcpAppPanel, messages: drawn.messages, messagesRef: drawn.messagesRef, liveMessages: messages, inHistory: renderedTranscript.inHistory, slotRunning, toolDisclosure, setToolDisclosureFor,
     activityOpen, slotHasMore, slotOldestIndex, cursorIsForActiveSlot, loadingOlder, chatConfig, activeSlotRemoteBound, automationId, setAutomationOpen, handleArtifactOpen, handleFileOpen,
     handleFolderOpen, handleOpenDiff, handleSubagentPanelOpen, sessionTitles, handleFork, forkDirectionChoice, forkWorktreeSupported, highlightTs, landedTs, jumpMid, selectSessionTab, linkPreviewsOn, socialShareOn, connectionsUiOn, planTaskId, showRefusedPress, handleOpenCrewTab,
-    decideRow, revealAppInPanel, lastTextIdx, regenerateIdx, regenerating, handleRegenerate, replacingMids, continuable, continuing, freshSession, handleContinue, handleFreshSession, repairImages, handleRepairImages, interrupted,
+    decideRow, revealAppInPanel, ...liveRowsOnly, regenerating, handleRegenerate, replacingMids, continuable, continuing, freshSession, handleContinue, handleFreshSession, repairImages, handleRepairImages, interrupted,
     openDefaultModelSetting, openKiroSignIn, openMemberCapabilities, openModelPickerFromError, openTurnLimitSetting, quoteWholeMessage, handleAsk, handleQuote, handleEditResend, editLast, farmPassRef,
     setProject, openProjectPickerFromError, projectLocked,
     handleEditConsumed, renderUserContentCb, transcriptHot, crewItemsOverlay: renderedTranscript.crewItemsOverlay, toggleAct, handleSpeak, handleApplyPlan, renderedDisplayItems, turnLive, rowsShown: renderedTranscript.loaded && !rowsTrailList && renderedTranscript.messages.length > 0, stableMsgKey, handleLoadEarlier, isPinned, handleJumpToQuote, quoteJumpFor, quoteMark,
@@ -1333,8 +1365,8 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
       chatContainerRef={chatContainerRef} closedSessionActions={closedSessionActions} sidebarFolderActions={sidebarFolderActions}
     >
       <SessionsSidebarChrome
-        embedMode={embedMode} mode={mode} activeSlot={activeSlot} titleSlot={titleSlot} transcriptShown={renderedTranscript.loaded} connected={connected} creatingSlot={creatingSlot} dispatch={dispatch} filteredSlots={filteredSlots} personSlots={personSlots} isMobile={isMobile}
-        mobileNavRail={mobileNavRail} surfaceUnreadSlots={surfaceUnreadSlots} titleInTopbar={titleInTopbar} topbarSlot={topbarSlot} topbarTrailSlot={topbarTrailSlot} topbarSpinner={!pinned && pageWalkShown && titleInTopbar ? olderSpinner : null}
+        embedMode={embedMode} mode={mode} titleSlot={titleSlot} transcriptShown={renderedTranscript.loaded} connected={connected} creatingSlot={creatingSlot} dispatch={dispatch} filteredSlots={filteredSlots} personSlots={personSlots} boundSlot={bound} isMobile={isMobile}
+        mobileNavRail={mobileNavRail} titleInTopbar={titleInTopbar} topbarSlot={topbarSlot} topbarTrailSlot={topbarTrailSlot} topbarSpinner={!pinned && pageWalkShown && titleInTopbar ? olderSpinner : null}
         activityOpen={activityOpen} selectFromSidebar={selectFromSidebar} history={history} historyHasMore={historyHasMore} navigateToEmbeddedSlot={navigateToEmbeddedSlot}
         openEmbeddedCrewWindow={openEmbeddedCrewWindow} splitMode={splitMode} defaultAgent={defaultAgent} installedAgents={installedAgents} sidebarAgents={sidebarAgents} sidebarChoices={sidebarChoices}
         setActionError={setActionError} showActionError={showActionError} canStageSessionRef={canStageSessionRef && !openingSession} chatPaneEl={chatPaneEl} stageSessionRef={stageSessionRef}
@@ -1430,7 +1462,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
             {/* A run id in the chat's text opens that run (`RunChip`). The
                 header band is the transcript's `headerSpacer` rule; while the
                 scope's notice clears the title row, the transcript drops its spacer. */}
-            <KasRunLinkScope slotKey={activeSlot} messages={messages} headerBand={!titleInTopbar || workerBreadcrumb}>
+            <KasRunLinkScope slotKey={activeSlot} messages={drawn.messages} headerBand={!titleInTopbar || workerBreadcrumb}>
             {(noticeClearsHeader: boolean) => (
             /* The open history search's text, marked in the rows as the
                preview marks it; no current match, so nothing here scrolls. */
@@ -1448,9 +1480,9 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
               footerToolsReturned={footerToolsReturned}
               tipTurnId={tipTurnId}
               liveFoot={<EngineSubagentLiveCard slot={activeSlot} running={slotRunning} turnMark={`${currentSlot?.turn_gen ?? ''}:${currentSlot?.turn ?? ''}`} />}
-              toggleAct={toggleAct} renderedDisplayItems={renderedDisplayItems} turnLive={turnLive} stableMsgKey={stableMsgKey} virtualKey={virtualKey} handleLoadEarlier={handleLoadEarlier}
+              toggleAct={toggleAct} renderedDisplayItems={renderedDisplayItems} turnLive={turnLive} stableMsgKey={stableMsgKey} virtualKey={virtualKey} handleLoadEarlier={handleLoadEarlier} retryNewer={retryNewer}
               barSpinner={pinned || pageWalkShown ? null : olderSpinner} virt={virt} visibleDisplayItems={visibleDisplayItems} chatNav={chatNav} navigateToTurn={navigateToTurn} turnStepAnnouncement={turnStepAnnouncement} announcement={announcement}
-              renderFarmItem={renderFarmItem} renderMessage={renderMessage} renderTurnItem={renderTurnItem}
+              renderFarmItem={renderFarmItem} renderMessage={renderMessage} renderTurnItem={renderTurnItem} inHistory={renderedTranscript.inHistory}
             />
             </CronForkProvider>
             </SearchHighlightContext.Provider>
@@ -1547,4 +1579,4 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     </FilePopoutHost>
     </PinnedMemoryRevealContext.Provider>
   )
-}
+})

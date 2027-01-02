@@ -906,6 +906,20 @@ export function applyRunningState(grouped: GroupedTurns, slotRunning: boolean): 
   return out
 }
 
+/**
+ * The counterpart of {@link applyRunningState} for a window of old rows, which can
+ * end anywhere in a turn: its last turn is marked `cut`, unless it holds the reply
+ * that the runner stamped as the turn's last (`isTurnEnd`).
+ */
+export function applyWindowFoot(grouped: GroupedTurns): DisplayItem[] {
+  const { turns, trailingTurnIdx } = grouped
+  const t = turns[trailingTurnIdx]
+  if (t?.kind !== 'turn' || t.items.some(it => it.kind === 'single' && isTurnEnd(it.msg))) return turns
+  const out = turns.slice()
+  out[trailingTurnIdx] = { ...t, cut: true }
+  return out
+}
+
 /** Strip the machine provenance envelope from an MCP-App message's text.
  *  The banner is written in ONE place (the backend producer) and parsed in
  *  none — this is display-side removal only; classification is structural

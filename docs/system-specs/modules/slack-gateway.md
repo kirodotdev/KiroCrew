@@ -1957,6 +1957,14 @@ The Windows desktop build keeps about 7,900 of the 9,300 modules below `site-pac
 
 A new place that opens one of the package's own modules by path is found by the build's rules when it spells the file name, uses `__file__` or lists a folder in `KEPT_FOLDERS`. One that lists another folder has to be added there: `test_pack_python_modules.py` names every module that goes through `.py` files itself.
 
+### Switch interval of the interpreter lock
+
+`gateway_entry.start` calls `kiro_crew/switch_interval.py` `shorten()` once, before the loop runs: a thread that computes gives the interpreter lock to a waiting one after 0.5 ms instead of CPython's 5 ms. The loop and every worker thread give the lock up at each system call and each hand-over, and beside a computing thread a request waits that interval at every such step: while a gateway rebuilt a work board, the median chat page went from 174 ms to 54 ms. The cost is throughput of several computations at once, 14% for three. Work that holds the lock inside one C call (`json.loads` of one huge line) gains nothing.
+
+On Windows a wait for the lock ends only at a tick of the system timer, every 15.6 ms. So once the probe of the thread diagnostics has read a lasting wait, `switch_interval.FineTimer` asks for a tick every millisecond (a step beside one computing thread: 1.5 ms on average, not 7.5) and gives it back 10 s after the last one, because it costs the host power. An interval of `0` leaves the timer as it is. Windows 11 may ignore the request of a process with no visible window.
+
+Only the gateway's own process has it: the interval belongs to the running interpreter, so every program the gateway starts has CPython's, and a test that drives the start gets its worker's interval back (`test/conftest_resets_switch_interval.py`). On Windows it is at least 1 ms, because CPython waits there in whole milliseconds and a shorter wait would be none. `KIROCREW_SWITCH_INTERVAL_MS` in the environment names another number of milliseconds, and `0` keeps CPython's. The thread diagnostics report the one in force (`switch_interval_ms`, `diag/threads.py`).
+
 ### Cyclic GC
 
 A full (generation 2) collection stops every thread, the loop included, for as long as it takes to walk every long-lived tracked object. `kirocrew gateway` imports with GC off (`_bootstrap.prepare_gateway_imports`), and so does `python -m kiro_crew gateway` (`kiro_crew/__main__.py`), the entry the desktop app's launcher and the Windows `kirocrew.cmd` use; once the saved chats are back, or the API socket is bound in a gateway without a dashboard, the start calls `gc.freeze()` on the boot heap and turns GC back on (`slack/gateway_runtime/saved_chats_barrier.py`).

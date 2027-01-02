@@ -16,6 +16,8 @@ import io
 import re
 from contextvars import ContextVar
 
+from .deny_audit_rows import unread
+
 #: The call names a ``python -`` body may invoke as a top-level statement and still
 #: be inert: ``print`` writes to stdout; a ``Path(...)`` / ``open(...)`` write stores
 #: text. Any other call (``os.system``, ``pickle.loads``, ``getattr``, ``exec`` …)
@@ -262,8 +264,8 @@ def _python_text_is_inert(body: str) -> bool:
                     continue
                 return False
             return False  # if/for/while/def/class/with/try/import-star etc.
-    except (SyntaxError, ValueError, RecursionError):
-        return False
+    except (SyntaxError, ValueError, RecursionError) as exc:
+        return unread(exc, False)
     return True
 
 

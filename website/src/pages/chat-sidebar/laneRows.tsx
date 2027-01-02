@@ -15,7 +15,7 @@ import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import { uiLocation } from '../../uiLocations/uiLocation'
 import type { Slot } from './types'
 import { sessionRowIdentity } from './rowIdentity'
-import { type ConductorRowView } from './rows'
+import { sameRowView, type ConductorRowView } from './rows'
 import type { CodeChannelCrewView } from './codeChannelCrew'
 import { CrewGroupSection, LocalGroupHeader } from './CrewGroups'
 import { DisclosureChevron, FOLDER_BODY_CLS, FOLDER_BODY_OPEN_PADDING, SIDEBAR_TEXT_CONTROL_CLS } from './chrome'
@@ -198,10 +198,7 @@ export function createLaneRows(shell: SidebarScope) {
     // rows; the row model's `windowOf` names the rows that never stub.
     const { title, keepMounted } = rowViews.windowOf(s)
     return (
-      <OpenRowWindow key={view.identity} slot={s} rowId={view.identity} slotKey={s.key} navScope={navScope} holdContainer={holdContainer}
-        title={title} keepMounted={keepMounted}>
-        <SessionRow view={view} actions={rowActions} />
-      </OpenRowWindow>
+      <LaneRow key={view.identity} view={view} title={title} keepMounted={keepMounted} actions={rowActions} />
     )
   }
 
@@ -254,13 +251,23 @@ const RowOrderPulseNode = memo(function RowOrderPulseNode(_: { order: string }) 
   return <motion.div layout aria-hidden="true" data-row-order-pulse="" style={{ display: 'none' }} />
 })
 
-/** A windowed row that also never stubs while it is the open row, which it reads
- *  from the row-status store, so a chat switch re-renders this wrapper for the two
- *  rows involved and not the lane above them. */
-function OpenRowWindow({ slot, keepMounted, ...props }: ComponentProps<typeof WindowedSessionRow> & { slot: Slot }) {
+/** One session row behind its window stub, drawn again only when the row's own view
+ *  changed: the lanes render on every slots frame, and a frame is about one row.
+ *
+ *  A windowed row also never stubs while it is the open row, which it reads from the
+ *  row-status store, so a chat switch re-renders this wrapper for the two rows
+ *  involved and not the lane above them. */
+const LaneRow = memo(function LaneRow({ view, title, keepMounted, actions }: ComponentProps<typeof SessionRow> & Pick<ComponentProps<typeof WindowedSessionRow>, 'title' | 'keepMounted'>) {
+  useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
+  const { slot } = view
   const isOpen = useRowStatusSelect(useCallback((st: RowStatus) => isActiveIn(st, slot), [slot]))
-  return <WindowedSessionRow {...props} keepMounted={keepMounted || isOpen} />
-}
+  return (
+    <WindowedSessionRow rowId={view.identity} slotKey={slot.key} navScope={view.navScope} holdContainer={view.holdContainer}
+      title={title} keepMounted={keepMounted || isOpen}>
+      <SessionRow view={view} actions={actions} />
+    </WindowedSessionRow>
+  )
+}, (a, b) => a.title === b.title && a.keepMounted === b.keepMounted && a.actions === b.actions && sameRowView(a.view, b.view))
 
 /** What `createLaneRows` hands the folder blocks and the lanes. */
 export type LaneRows = ReturnType<typeof createLaneRows>

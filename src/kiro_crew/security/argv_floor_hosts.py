@@ -30,6 +30,7 @@ from collections.abc import Iterator
 
 from kiro_crew.atomic_write import on_event_loop as _event_loop_running
 
+from .deny_audit_rows import note_outside_read
 from .host_addresses import (
     _darwin_interface_addresses,
     _linux_netlink_addresses,
@@ -1122,6 +1123,9 @@ def _own_host_names() -> "frozenset[str]":
     at a time, retried after the backoff while it keeps failing.
     """
     global _OWN_HOST_NAMES_CACHE, _OWN_HOST_RESOLVE_NEXT_TRY, _OWN_HOST_RESOLVE_IN_FLIGHT
+    # Every host verdict past the loopback spellings asks this first, so the one note covers
+    # the hosts file, the resolver's verdicts and the kernel's addresses too.
+    note_outside_read("this machine's names")
     if (
         _OWN_HOST_RESOLVE_DONE
         and time.monotonic() - _OWN_HOST_RESOLVE_STAMP < _OWN_HOST_REFRESH_SECS

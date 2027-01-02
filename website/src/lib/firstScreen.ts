@@ -26,6 +26,7 @@ import { useEffect, useSyncExternalStore } from 'react'
 import { earlyChat } from '../api/earlyChat'
 import { appPathname } from './basePath'
 import { registerModuleStateReset } from './moduleStateReset'
+import { runAfterPaint } from './pageDrawn'
 import { featurePreviewLockKnown } from '../utils/editionLocks'
 import { rememberedSetupComplete } from '../utils/setupComplete'
 
@@ -157,11 +158,7 @@ export function beginFirstScreen(): void {
 /** Every chat pane says whether its chat is on screen: read, whether or not it holds a row. */
 export function useFirstChatShown(shown: boolean): void {
   useEffect(() => {
-    if (!shown || chatSettled) return
-    let task: ReturnType<typeof setTimeout> | undefined
-    // The frame callback runs before the paint, a task queued from it after the paint.
-    const frame = requestAnimationFrame(() => { task = setTimeout(noteFirstChatSettled, 0) })
-    return () => { cancelAnimationFrame(frame); clearTimeout(task) }
+    if (shown && !chatSettled) return runAfterPaint(noteFirstChatSettled)
   }, [shown])
 }
 

@@ -257,9 +257,10 @@ export function MeasureFarm({
           const target = batchRef.current.find((t) => t.index === idx)
           if (!target) return
           const px = measureEl ? measureEl(el) : el.offsetHeight
-          // px<=0 (jsdom, display:none edge) is not a measurement — leave the
-          // row unmeasured rather than cache a lie.
-          if (px > 0 && record(target.index, target.key, px)) landed++
+          // 0 px is a measurement only where the box has a width: the row was
+          // laid out and draws nothing. Without one (jsdom, display:none edge)
+          // leave the row unmeasured rather than cache a lie.
+          if ((px > 0 || (px === 0 && el.offsetWidth > 0)) && record(target.index, target.key, px)) landed++
         })
       }
       // A target the cache did not take is still unmeasured, and the pick

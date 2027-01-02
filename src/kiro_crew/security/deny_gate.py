@@ -45,6 +45,8 @@ from kiro_crew.sel import (  # noqa: F401
 )
 
 from .call_views import _SUBSTITUTION_NOTE, _SUBSTITUTION_REFUSAL, substitution_budget_spent
+from .deny_audit_rows import unread
+from .deny_gate_memory import remembering_allows
 from .deny_gate_narrowing import (
     _deny_exception_mechanism_for,
     _file_body_narrows,
@@ -276,9 +278,9 @@ def _deny_segment_views(segment: str, emit_self: bool = True) -> tuple[str, ...]
     # must cost the extra view, never the decision.
     try:
         start = _shell_normalizer._decode_shell_quoted_literals(segment).lower()
-    except Exception:
+    except Exception as exc:
         logger.debug("deny-view quote decode failed; raw view only", exc_info=True)
-        start = segment.lower()
+        start = unread(exc, segment.lower())
     seen_sources: set[str] = {start}
     # (source, parent_len, is_root, allow_join): a payload lives inside one token of
     # its parent, so it is strictly shorter than the parent's source text — which is
@@ -433,7 +435,7 @@ def _deny_segment_views(segment: str, emit_self: bool = True) -> tuple[str, ...]
                     if piece and piece not in seen_sources:
                         seen_sources.add(piece)
                         pending.append((piece, len(source), False, child_may_join))
-        except Exception:
+        except Exception as exc:
             # This runs INSIDE the permission gate, where an exception is a crash
             # rather than a security decision — the hazard ``_normalize_search_path``
             # documents for the same reason.  Losing one view only costs the EXTRA
@@ -441,7 +443,7 @@ def _deny_segment_views(segment: str, emit_self: bool = True) -> tuple[str, ...]
             # exactly as it did before this helper existed, so a failure here can
             # never turn a denied command into an allowed one.
             logger.debug("deny-view construction failed for a window", exc_info=True)
-            continue
+            unread(exc, None)
     return tuple(views)
 
 
@@ -505,7 +507,7 @@ def _inline_interpreter_bindings(text: str) -> str:
 SESSION_OVERRIDE_MECHANISM = "session_override"
 
 
-#: Set while an extra ``hash_readings`` text is judged: the :func:`_hard_keys` result.
+#: Set while an extra ``hash_readings`` text is judged: the ``hash_readings.hard_keys`` result.
 #: Every rule outside it that an owner could waive steps aside (``_DenyWaiver``).
 _LIFT_ALL_BUT: "ContextVar[tuple[set[str], tuple[str, ...]] | None]" = ContextVar(
     "deny_gate_lift_all_but", default=None
@@ -837,27 +839,12 @@ def _reading_script_blocks(judge):  # type: ignore[no-untyped-def]
     return run
 
 
-def _hard_keys() -> "tuple[set[str], tuple[str, ...]] | None":
-    """What :func:`~.deny_waiver.waivable_keys` filters a waiver by, or ``None`` when unreadable.
-
-    The ceiling's pins and the authority's own patterns, both held in memory, so
-    this is safe on the event loop. A rule pinned only by a profile is not in it.
-    """
-    from kiro_crew.platform.context import current_context
-
-    try:
-        pinned = _submodule("denied_rules").pinned_builtin_command_ids()
-        return pinned, current_context().security.effective_patterns()
-    except Exception:
-        return None
-
-
 def _refused_for_good(judge, text: str, args: tuple, kwargs: dict, hard) -> bool:  # type: ignore[type-arg,no-untyped-def]
     """Whether *judge* refuses *text* by a rule no override lifts.
 
     One judgement with every rule an owner could waive stepped aside, so what is
     left is a rule no waiver reaches: a self-guard rule or one of *hard*
-    (:func:`_hard_keys`). If that cannot be read, nothing is waivable, as at the
+    (``hash_readings.hard_keys``). If that cannot be read, nothing is waivable, as at the
     hook gate, and only a rule the caller already waived is stepped past.
     """
     token = _LIFT_ALL_BUT.set(hard)
@@ -873,9 +860,11 @@ def _reading_hashes_as_text(judge):  # type: ignore[no-untyped-def]
     The extra texts are judged first and silently, so only the added refusal or the
     command as written records anything. Only a refusal no override lifts counts, and
     only for a command the reading as written allows; a refused one keeps its own.
+    Outermost, so a repeated allow is answered here before any reading.
     """
 
     @functools.wraps(judge)
+    @remembering_allows(judge, _AUDIT_MUTED)
     def run(tool_name: str, *args, **kwargs):  # type: ignore[no-untyped-def]
         # Without a ``#`` there is no extra text, and the module stays unloaded.
         if "#" not in tool_name:
@@ -889,7 +878,7 @@ def _reading_hashes_as_text(judge):  # type: ignore[no-untyped-def]
             _emit_deny_event(tool_name, _DEPTH_REFUSAL, tool_name.lower())
             rules = _submodule("denied_rules")
             return rules._deny_reason(_DEPTH_REFUSAL, None, note_override=_DEPTH_NOTE)
-        hard = _hard_keys()
+        hard = hashes.hard_keys()
         muted = _AUDIT_MUTED.set(True)
         try:
             added = any(_refused_for_good(judge, text, args, kwargs, hard) for text in texts) and (
@@ -1165,13 +1154,13 @@ def is_denied(
     push_allow_pending = False
     try:
         payload_sources = _argv._shell_payload_sources(lower)
-    except Exception:
+    except Exception as exc:
         # This runs inside the PreToolUse gate, which must return a DECISION and
         # never raise. Degrade to the top-level reading -- precisely what this
         # floor checked before it learned to descend -- so a broken walk costs
         # the nested coverage and nothing else. Failing closed here instead
         # would refuse ordinary commands on any walk hiccup.
-        payload_sources = [lower]
+        payload_sources = unread(exc, [lower])
     # Tags are collected across EVERY publish source, not just the top-level
     # string, and gated once afterwards. Reading only ``lower`` made one wrapper a
     # complete bypass of the sole enforcement pushes have; gating once at the end
@@ -1347,7 +1336,7 @@ def is_denied(
             # another word (``--format``) are not a command the floor reads.
             logger.warning("rm floor could not read the command: %r", exc)
             rm_targets = set(_rm.RM_UNGATED_FLOOR_IDS) if _rm._names_rm_word(tool_name) else set()
-            note = _rm._RM_FLOOR_UNREAD_NOTE
+            note = unread(exc, _rm._RM_FLOOR_UNREAD_NOTE)
         for kind in sorted(rm_targets & _rm.RM_UNGATED_FLOOR_IDS.keys()):
             floor_id = _rm.RM_UNGATED_FLOOR_IDS[kind]
             # The raw input, not ``lower``: see the audit note below.
@@ -1490,6 +1479,8 @@ def _deny_pattern_passes(
     event still records *tool_name*, the command as submitted. *posix_shell_only* is
     :func:`is_denied`'s.
     """
+    if not all_patterns:
+        return None  # every reading below is only ever matched against a pattern
     _rules = _submodule("denied_rules")
     _shell = _submodule("shell_normalizer")
     text = tool_name if match_text is None else match_text
@@ -1524,8 +1515,9 @@ def _deny_pattern_passes(
     if windows:
         try:
             wholes += [r for r in map(_windows.env_read_view, wholes) if r not in wholes]
-        except Exception:
+        except Exception as exc:
             logger.debug("windows env whole view failed; other views only", exc_info=True)
+            unread(exc, None)
     for whole in wholes:
         for pattern, is_regex in all_patterns:
             if _rules._deny_pattern_matches(pattern, whole, is_regex):
@@ -1612,9 +1604,9 @@ def _deny_pattern_passes(
     if windows:
         try:
             env_read = _windows.env_read_view(folded.lower())
-        except Exception:
+        except Exception as exc:
             logger.debug("windows env segment view failed; other views only", exc_info=True)
-            env_read = folded.lower()
+            env_read = unread(exc, folded.lower())
         if env_read != folded.lower():
             extra = [s.strip() for s in _split_segments(env_read)]
             segments += [s for s in extra if s and s not in segments]
@@ -1915,6 +1907,8 @@ def _emit_deny_exception_event(
         # Built before the mute check: an exception is granted only if the log can be built.
         log = sel()
         if _AUDIT_MUTED.get():
+            # No row to note, but by the next call the log may have stopped working.
+            _submodule("deny_audit_rows").note_outside_read("the audit log")
             if isinstance(log, _UnavailableSecurityEventLog):
                 log._raise()  # a writer known not to work refuses, though nothing is written
             if getattr(log, "_no_write", False):  # a process that may not sign: same refusal

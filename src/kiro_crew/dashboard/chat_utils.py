@@ -686,6 +686,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         wire_session_subagent_probe,
     )
     from kiro_crew.dashboard.chat_utils_display import (  # noqa: F401
+        _AS_WRITTEN,
         _DISPLAY_CLEAN_GENERATION,
         _DISPLAY_PREVIEW_BY_OBJECT_MAX,
         _DISPLAY_PREVIEW_BY_OBJECT_MAX_CHARS,
@@ -746,6 +747,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _remember_redacted,
         _renders_links,
         _same_preview_context,
+        _scan_for_display,
         _sync_cache_mark,
         _variant_for_emit,
         adopt_variant_text,

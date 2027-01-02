@@ -52,8 +52,8 @@ No transcript is read without a limit, because a pass holds the lock every listi
 for: one that gives no answer (:mod:`kiro_crew.history_patience`) is not listed, makes the
 listing incomplete, and is asked again by the next one.
 
-A ``scandir`` error other than a missing directory keeps the rows, the order and the
-memoized listing; only a missing directory empties the index.
+An error while the directory's names are read keeps the rows, the order and the memoized
+listing; only a missing directory empties the index.
 
 The listing is the scan's dedup and sort over the rows, in the directory order of the
 last pass, so ties resolve as the scan resolves them. It is memoized until a row or
@@ -88,6 +88,7 @@ from kiro_crew.history_search import _jsonl_stem
 
 if TYPE_CHECKING:
     from kiro_crew.history import ConversationLog
+    from kiro_crew.platform_compat_dirs import DirectoryEntry
 
 logger = logging.getLogger(__name__)
 
@@ -732,15 +733,17 @@ class SessionListingIndex:
 
     # ---------------------------------------------------------------- passes
 
-    def _scan(self) -> "list[os.DirEntry[str]]":
+    def _scan(self) -> list[DirectoryEntry]:
         """The directory's transcript entries in directory order; none when it is gone.
 
         Any other ``OSError`` propagates, so the caller keeps the rows it holds. More
         than :data:`MAX_ROWS` entries raise :class:`_OverCeiling` before any row read.
         """
+        # Not at the top: a chat's helper servers load this module, and few of them scan.
+        from kiro_crew.platform_compat_dirs import read_directory
+
         try:
-            with os.scandir(self._base) as it:
-                found = [e for e in it if os.path.normcase(e.name).endswith(".jsonl")]
+            found = read_directory(self._base, ".jsonl")
         except FileNotFoundError:
             return []
         if len(found) > MAX_ROWS:
@@ -762,7 +765,7 @@ class SessionListingIndex:
         """
         fresh_bytes = 0
 
-        def _look(numbered: "tuple[int, os.DirEntry[str]]") -> _Entry | None:
+        def _look(numbered: tuple[int, DirectoryEntry]) -> _Entry | None:
             """A fresh entry, or None for a file *known* still matches."""
             nonlocal fresh_bytes
             i, de = numbered
@@ -1026,9 +1029,10 @@ class SessionListingIndex:
 
     # ------------------------------------------------------------------ rows
 
-    def _make_entry(self, path: str, stem: str, de: "os.DirEntry[str] | None") -> _Entry:
+    def _make_entry(self, path: str, stem: str, de: DirectoryEntry | None) -> _Entry:
         read = self._log._catalog_projection._listing_row(path, stem, de)
         canon = self._log._canonical_key(stem)
+        self._log._read_projection.found_tab(stem, read.tab_id)
         return _Entry(
             read.status,
             read.row,
@@ -1042,7 +1046,7 @@ class SessionListingIndex:
         )
 
     def _make_entries(
-        self, files: "list[tuple[str, str, os.DirEntry[str] | None]]"
+        self, files: list[tuple[str, str, DirectoryEntry | None]]
     ) -> dict[str, _Entry]:
         """:meth:`_make_entry` of each ``(path, stem, directory entry)``, by stem. A file that
         gives no answer holds nothing up: it is an ``unreadable`` entry."""

@@ -192,6 +192,11 @@ def configured_crew_mode_agent(cfg: Any = None) -> str:
     return _configured
 
 
+def conductor_in_force(configured: str) -> str:
+    """The conductor that runs for the *configured* name (see :func:`set_unusable`). No I/O."""
+    return _unusable.get(configured, configured)
+
+
 def crew_mode_agent(cfg: Any = None) -> str:
     """The agent a chat switches to when Crew Mode is turned on.
 
@@ -200,8 +205,7 @@ def crew_mode_agent(cfg: Any = None) -> str:
     (:func:`set_unusable`) reads as the conductor last applied. Never reads the
     config file, so the slot serializer can ask it on the event loop.
     """
-    name = configured_crew_mode_agent(cfg)
-    return _unusable.get(name, name)
+    return conductor_in_force(configured_crew_mode_agent(cfg))
 
 
 def remember(cfg: Any) -> None:

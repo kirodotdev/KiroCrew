@@ -212,6 +212,10 @@ export const OLDER_WALK_ACTIVE_MS = 1500
  * compensation writes scrollTop, and mid-momentum writes fight the fling. */
 export const OLDER_LANDING_SETTLE_MS = 400
 
+/** Least time between two tries of a page that failed, when scrolling asks for
+ * it again. One request per gesture on a dead link, not one per scroll event. */
+export const OLDER_RETRY_COOLDOWN_MS = 1500
+
 /** A transcript at least this much taller than its viewport is scrollable
  *  in earnest: the reader can climb to ask for history, so nothing fetches
  *  it for them. Below it, auto-fill is load-bearing (no scrollbar exists). */

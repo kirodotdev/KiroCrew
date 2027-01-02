@@ -347,16 +347,23 @@ describe('an abort is distinguishable from a real failure', () => {
 
     // Every notice inside the shared effect resolves through the selection, so
     // none of them can reach the raw pin string.
-    const effect = src.slice(src.indexOf('if (!pendingPinnedJump) return'))
+    const effect = src.slice(src.indexOf('if (!pendingPinnedJump || '))
     const body = effect.slice(0, effect.indexOf('const handleTogglePinForMessage'))
     expect(body).not.toContain("setPinNotice(i18nT('pages.chat.pins.message_unavailable'))")
     // A fetch error is transient. Only the genuinely-gone branches may claim
-    // the history no longer holds the row (no page left, the history ended, the
-    // row loaded but drawn by nothing); the catch gets its own copy.
-    expect(body.match(/setPinNotice\(notFoundNotice\)/g)).toHaveLength(3)
-    expect(body.match(/setPinLoadError\(loadFailedNotice\)/g)).toHaveLength(1)
-    const catchGuard = body.indexOf('if (isSupersededPagingRejection(err)) return')
-    expect(body.indexOf('setPinNotice(notFoundNotice)', catchGuard)).toBe(-1)
+    // the history no longer holds the row (the server has no such row, no page
+    // left, the history ended, the row loaded but drawn by nothing). They share
+    // one helper. A failed request gets its own copy, for the rows around the
+    // message and for the page walk alike.
+    expect(body.match(/setPinNotice\(notFoundNotice\)/g)).toHaveLength(1)
+    expect(body.match(/\bnotFound\(\)/g)).toHaveLength(4)
+    const failures = body.split('.catch(err => {').slice(1).map(after => after.slice(0, after.indexOf('endPendingJump()')))
+    expect(failures).toHaveLength(2)
+    for (const failure of failures) {
+      expect(failure).toContain('if (isSupersededPagingRejection(err))')
+      expect(failure).toContain('setPinLoadError(loadFailedNotice)')
+      expect(failure).not.toContain('notFound')
+    }
   })
 
   it('keeps the pin entry point on its own copy, so the transient string cannot regress it', async () => {

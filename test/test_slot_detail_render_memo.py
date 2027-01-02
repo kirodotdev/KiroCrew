@@ -20,8 +20,9 @@ from kiro_crew.dashboard import channel_slots
 from kiro_crew.dashboard import chat_utils as cu
 from kiro_crew.dashboard import mcp_oauth_provenance, wire_render
 from kiro_crew.history import _safe_key
-from kiro_crew.security import exfil
+from kiro_crew.security import exfil, redaction
 from kiro_crew.security.redaction_switch import owner_view
+from kiro_crew.testing.synthetic_credentials import ALNUM, synth
 
 SECRET = github_classic(seed=57)
 TENANT_URL = (
@@ -112,6 +113,25 @@ class TestSameBytesAsTheUnmemoizedRender:
         rows[1]["meta"]["tool"]["title"] = "changed nested value"
         assert _actual(rows) == _expected(rows)
 
+    def test_a_row_edited_while_its_page_renders_is_kept_as_it_was_read(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """What is kept under a row's text is the render of that text, whoever edits the row."""
+        row: dict[str, Any] = {"role": "assistant", "content": "as read", "ts": "1"}
+        as_read = dict(row)
+        edited = {**row, "content": "edited meanwhile"}
+        real = wire_render._render_row
+
+        def edited_first(m: dict[str, Any], running: bool, live_child: str) -> str | None:
+            row.update(edited)
+            return real(m, running, live_child)
+
+        monkeypatch.setattr(wire_render, "_render_row", edited_first)
+        assert _actual([row]) == _expected([as_read])
+        assert row == edited
+        assert _actual([dict(as_read)]) == _expected([as_read])
+        assert _actual([row]) == _expected([edited])
+
 
 class TestEveryOutsideInputIsInTheKey:
     def test_exempt_host_change_re_renders(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -159,87 +179,48 @@ class TestEveryOutsideInputIsInTheKey:
         assert dead == _expected(rows, live_child="c-2")
         assert '"expired": true' in dead and '"expired": true' not in alive
 
+    def test_a_long_text_read_on_an_event_loop_does_not_answer_a_read_off_it(self) -> None:
+        """On a loop the redactors read a very long text as written only, off it decoded too."""
+        token = "hf_" + synth(34, ALNUM, 7)
+        pad = "a line of a long log\n" * (redaction._DECODED_TEXT_MAX // 20)
+        text = pad + json.dumps({"out": "ok\n" + token})
+        rows = [{"role": "assistant", "content": text, "ts": "t"}]
+
+        async def on_loop() -> str:
+            return _actual(rows)
+
+        assert token in asyncio.run(on_loop())
+        assert token not in _actual(rows)
+
 
 class TestOwnerView:
-    def test_owner_view_neither_reads_nor_writes_the_memo(self) -> None:
-        redacted_row = [{"role": "assistant", "content": f"k {SECRET}", "ts": "a"}]
-        fresh_row = [{"role": "assistant", "content": f"other {SECRET}", "ts": "b"}]
-        _actual(redacted_row)
-        entries = wire_render.render_memo_info()[0]
-        with owner_view():
-            assert _actual(fresh_row) == _expected(fresh_row)
-            assert SECRET in _actual(fresh_row)
-            _actual(redacted_row)
-        assert wire_render.render_memo_info()[0] == entries
+    def test_each_scope_is_answered_from_its_own_rows(self) -> None:
+        rows = [{"role": "assistant", "content": f"k {SECRET}", "ts": "a"}]
+
+        def page() -> str:
+            (fragment,), _ = wire_render.prepare_message_rows(rows, False, live_child="c-1")
+            return f"[{fragment}]"
+
+        for _ in range(2):
+            assert page() == _expected(rows)
+            assert SECRET not in page()
+            with owner_view():
+                assert page() == _expected(rows)
+                assert SECRET in page()
+        assert wire_render.render_memo_info()[0] == 2, "both answers are kept"
 
 
-class TestPageScope:
-    SCOPE = ("session", None, False)
+class TestARowDoesNotDependOnTheRun:
+    """A row kept while the chat runs answers the read after the turn, and the other way."""
 
-    def test_page_uses_the_memo_only_after_its_fill(self) -> None:
-        assert wire_render.plan_read(self.SCOPE) == (False, True)
-        # A read while the fill is pending neither uses the memo nor asks again.
-        assert wire_render.plan_read(self.SCOPE) == (False, False)
-        wire_render._settle_scope(self.SCOPE, True)
-        assert wire_render.plan_read(self.SCOPE) == (True, False)
-        assert wire_render.plan_read(("session", 200, False)) == (False, True)
-
-    def test_a_fill_that_did_not_run_is_asked_for_again(self) -> None:
-        wire_render.plan_read(self.SCOPE)
-        wire_render._settle_scope(self.SCOPE, False)
-        assert wire_render.plan_read(self.SCOPE) == (False, True)
-
-    @pytest.mark.asyncio
-    async def test_schedule_fill_fills_off_the_caller(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setattr(wire_render, "FILL_DELAY_S", 0.0)
+    def test_the_running_flag_changes_neither_the_text_nor_the_identity(self) -> None:
         rows = _rows()
-        assert wire_render.plan_read(self.SCOPE) == (False, True)
-        wire_render.schedule_fill(self.SCOPE, rows, False, live_child="c-1")
-        assert wire_render.render_memo_info()[0] == 0
-        await _drain_fills()
+        idle = wire_render.prepare_message_rows(rows, False, live_child="c-1")
         entries = wire_render.render_memo_info()[0]
-        assert entries > 0
-        assert wire_render.plan_read(self.SCOPE) == (True, False)
-        assert _actual(rows) == _expected(rows)
+        assert wire_render.prepare_message_rows(rows, True, live_child="c-1") == idle
         assert wire_render.render_memo_info()[0] == entries
-
-    @pytest.mark.asyncio
-    async def test_fill_waits_for_its_delay(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(wire_render, "FILL_DELAY_S", 3600.0)
-        wire_render.plan_read(self.SCOPE)
-        wire_render.schedule_fill(self.SCOPE, _rows(), False, live_child="c-1")
-        for _ in range(5):
-            await asyncio.sleep(0)
-        assert not wire_render._fills
-        assert wire_render.render_memo_info()[0] == 0
-        assert wire_render.plan_read(self.SCOPE) == (False, False)
-
-    @pytest.mark.asyncio
-    async def test_fill_over_the_limit_leaves_the_page_unfilled(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setattr(wire_render, "FILL_DELAY_S", 0.0)
-        monkeypatch.setattr(wire_render, "_FILLS_MAX", 0)
-        wire_render.plan_read(self.SCOPE)
-        wire_render.schedule_fill(self.SCOPE, _rows(), False, live_child="c-1")
-        await _drain_fills()
-        assert wire_render.render_memo_info()[0] == 0
-        assert wire_render.plan_read(self.SCOPE) == (False, True)
-
-
-async def _drain_fills() -> None:
-    """Let zero-delay fills start, then wait for every one to finish.
-
-    Each pass yields to the loop: a finished task leaves ``_fills`` from its
-    done callback, which runs only once the loop gets a turn.
-    """
-    for _ in range(5):
-        await asyncio.sleep(0)
-    while wire_render._fills:
-        await asyncio.gather(*list(wire_render._fills))
-        await asyncio.sleep(0)
+        plain = json.dumps(cu._prepare_messages(rows, True, live_child="c-1"))
+        assert "[" + ", ".join(f for f in idle[0] if f is not None) + "]" == plain
 
 
 class TestContextMovedMidRender:
@@ -295,101 +276,73 @@ class TestContextMovedMidRender:
         assert wire_render.render_memo_info() == entries
 
 
-class TestEvictionForgetsTheFill:
-    """The cap evicting a row of a filled page sends that page back to the plain render."""
-
-    @staticmethod
-    def _fill(scope: tuple[object, ...], rows: list[dict]) -> None:
-        assert wire_render.plan_read(scope) == (False, True)
-        wire_render.prepare_messages_json(rows, False, live_child="c-1", scope=scope)
-        wire_render._settle_scope(scope, True)
-
-    @staticmethod
-    def _cap_for(rows: list[dict], pages: float) -> int:
-        """A byte cap holding about *pages* copies of *rows*' memo entries."""
-        wire_render.clear_render_memo()
-        wire_render.prepare_messages_json(rows, False, live_child="c-1")
-        _, charged = wire_render.render_memo_info()
-        wire_render.clear_render_memo()
-        return int(charged * pages)
-
-    def test_a_filled_page_whose_row_was_evicted_is_read_plain_and_refilled(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        page_a = [dict(r, ts=f"a-{r.get('ts')}") for r in _rows()]
-        page_b = [dict(r, ts=f"b-{r.get('ts')}") for r in _rows()]
-        monkeypatch.setattr(wire_render, "RENDER_MEMO_MAX_BYTES", self._cap_for(page_a, 1.5))
-        self._fill(("a",), page_a)
-        assert wire_render.plan_read(("a",)) == (True, False)
-        # Filling another page pushes some of page a's rows out of the memo.
-        self._fill(("b",), page_b)
-        # Page a is not read row by row through a memo that lost part of it:
-        # its next read is the plain render and asks for a fresh fill.
-        assert wire_render.plan_read(("a",)) == (False, True)
-        assert wire_render.plan_read(("b",)) == (True, False)
-
-    def test_a_page_that_cannot_stay_whole_through_its_fill_is_kept_plain(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        rows = _rows()
-        monkeypatch.setattr(wire_render, "RENDER_MEMO_MAX_BYTES", self._cap_for(rows, 0.5))
-        self._fill(("big",), rows)
-        # Refilling it at once would evict it again, so it is read plain for a
-        # few reads before one asks for a fill again.
-        for _ in range(wire_render._PLAIN_READS - 1):
-            assert wire_render.plan_read(("big",)) == (False, False)
-        assert wire_render.plan_read(("big",)) == (False, True)
-
-    def test_a_row_another_page_read_last_is_charged_to_that_page(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        shared = _rows()
-        other = [dict(r, ts=f"o-{r.get('ts')}") for r in _rows()]
-        monkeypatch.setattr(wire_render, "RENDER_MEMO_MAX_BYTES", self._cap_for(shared, 1.5))
-        self._fill(("first",), shared)
-        self._fill(("second",), shared)  # every row a hit, now read last by "second"
-        assert wire_render.plan_read(("first",)) == (True, False)
-        assert wire_render.plan_read(("second",)) == (True, False)
-        self._fill(("other",), other)
-        assert wire_render.plan_read(("second",)) == (False, True)
-        assert wire_render.plan_read(("first",)) == (True, False)
-
-    def test_a_fill_evicted_before_any_read_used_it_waits_before_refilling(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        # A reader cycling through more pages than the memo holds: each fill is
-        # evicted before the page is read again, so filling it on its next read
-        # would be wasted again. It is read plain for a few reads instead.
-        page_a = [dict(r, ts=f"a-{r.get('ts')}") for r in _rows()]
-        page_b = [dict(r, ts=f"b-{r.get('ts')}") for r in _rows()]
-        monkeypatch.setattr(wire_render, "RENDER_MEMO_MAX_BYTES", self._cap_for(page_a, 1.5))
-        self._fill(("a",), page_a)
-        self._fill(("b",), page_b)
-        for _ in range(wire_render._PLAIN_READS - 1):
-            assert wire_render.plan_read(("a",)) == (False, False)
-        assert wire_render.plan_read(("a",)) == (False, True)
-
-    def test_eviction_never_changes_the_bytes(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        rows = _rows()
-        monkeypatch.setattr(wire_render, "RENDER_MEMO_MAX_BYTES", self._cap_for(rows, 0.5))
-        for _ in range(3):
-            assert _actual(rows) == _expected(rows)
-
-
 class TestBounded:
     def test_accounted_bytes_stay_under_the_cap(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(wire_render, "RENDER_MEMO_MAX_BYTES", 4096)
-        rows = [{"role": "assistant", "content": f"row {i} " + "x" * 200} for i in range(200)]
-        assert _actual(rows) == _expected(rows)
-        entries, accounted = wire_render.render_memo_info()
-        assert 0 < entries < 200
-        assert accounted <= 4096
+        # One read keeps a quarter of the memo at most, so only several pages fill it.
+        for page in range(12):
+            rows = [
+                {"role": "assistant", "content": f"page {page} row {i} " + "x" * 200}
+                for i in range(20)
+            ]
+            # A cap that holds a few rows never changes the bytes.
+            assert _actual(rows) == _expected(rows)
+            assert wire_render.render_memo_info()[1] <= 4096
+        assert wire_render.render_memo_info()[1] > 3072, "the cap was never reached"
 
     def test_entry_cap_holds(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(wire_render, "RENDER_MEMO_MAX_ENTRIES", 10)
         rows = [{"role": "assistant", "content": f"row {i}"} for i in range(50)]
         _actual(rows)
         assert wire_render.render_memo_info()[0] == 10
+
+    def test_one_read_keeps_its_newest_rows_within_its_share(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A long page cannot push the pages of every other session out of the memo."""
+        other = [{"role": "assistant", "content": f"other {i}", "ts": "o"} for i in range(5)]
+        long = [{"role": "assistant", "content": f"long {i:04d}", "ts": "l"} for i in range(400)]
+        one_row = wire_render._ENTRY_OVERHEAD + len(_actual(long[:1])[1:-1])
+        wire_render.clear_render_memo()
+        monkeypatch.setattr(wire_render, "RENDER_MEMO_MAX_BYTES", one_row * 40)
+        _actual(other)
+        _actual(long)
+        rendered: list[str] = []
+        real = wire_render._render_row
+
+        def counting(m: dict, running: bool, live_child: str) -> str | None:
+            rendered.append(m["content"])
+            return real(m, running, live_child)
+
+        monkeypatch.setattr(wire_render, "_render_row", counting)
+        _actual(other)
+        assert rendered == []
+        share = 40 // wire_render._READ_SHARE
+        _actual(long)
+        assert rendered == [row["content"] for row in long[:-share]]
+
+    def test_a_row_too_large_to_keep_takes_nothing_from_the_share(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(wire_render, "_MAX_ENTRY_BYTES", 2048)
+        rows = [
+            {"role": "assistant", "content": "small", "ts": "a"},
+            {"role": "assistant", "content": "x" * 4096, "ts": "b"},
+        ]
+        monkeypatch.setattr(wire_render, "RENDER_MEMO_MAX_BYTES", 4096)
+        assert _actual(rows) == _expected(rows)
+        assert wire_render.render_memo_info()[0] == 1
+
+    def test_a_history_longer_than_the_memo_serves_is_rendered_without_it(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(wire_render, "WHOLE_READ_MEMO_ROWS", 11)
+        rows = _rows()
+        assert len(rows) == 12
+        assert _actual(rows) == _expected(rows)
+        assert wire_render.render_memo_info() == (0, 0)
+        assert _actual(rows[:11]) == _expected(rows[:11])
+        assert wire_render.render_memo_info()[0] > 0
 
 
 CHANNEL_KEY = "slack:1785370133.085469"
@@ -441,7 +394,6 @@ class TestEndpointDoesNotRehashUnchangedRows:
             return real(*args, **kwargs)
 
         monkeypatch.setattr(cu, "_display_redaction_cache_key", counted)
-        monkeypatch.setattr(wire_render, "FILL_DELAY_S", 0.0)
         async with TestClient(TestServer(_make_app(state))) as client:
             bodies = []
             counts = []
@@ -451,8 +403,6 @@ class TestEndpointDoesNotRehashUnchangedRows:
                 assert resp.status == 200
                 bodies.append(await resp.json())
                 counts.append(digests["n"])
-                # The first read fills the memo in the background; wait for it.
-                await _drain_fills()
 
         rows = len(bodies[0]["messages"])
         assert rows == (100 if query else 700)

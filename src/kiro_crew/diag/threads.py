@@ -62,7 +62,7 @@ import time
 from collections import deque
 from typing import Any, Callable
 
-from kiro_crew import perf_sampler, platform_compat
+from kiro_crew import perf_sampler, platform_compat, switch_interval
 from kiro_crew.diag.thread_cpu import MAX_SLACK_FRAC, thread_times
 
 logger = logging.getLogger(__name__)
@@ -72,9 +72,10 @@ logger = logging.getLogger(__name__)
 PROBE_SLEEP_SECONDS = 0.020
 
 #: Excess above which one probe reading counts as "the GIL was not available
-#: promptly". One default switch interval (``sys.getswitchinterval()`` is 5 ms),
-#: so a reading over this means the thread waited longer than the interpreter's
-#: own scheduling quantum.
+#: promptly". CPython's default switch interval, so a reading over this means the
+#: thread waited longer than one scheduling quantum of a plain interpreter. The
+#: gateway runs with a shorter one (``kiro_crew.switch_interval``), where such a
+#: wait takes several busy threads or one long C call.
 SWITCH_THRESHOLD_MS = 5.0
 
 #: Probe readings retained. At ~50/s this is ~80 s of history, comfortably more
@@ -274,6 +275,7 @@ class _Probe:
     # -- the loop ----------------------------------------------------------
 
     def _run(self) -> None:
+        timer = switch_interval.fine_timer()
         sleep = PROBE_SLEEP_SECONDS
         while not self._stop.is_set():
             t0 = time.perf_counter()
@@ -284,10 +286,14 @@ class _Probe:
             reading = max(0.0, excess_ms)
             with self._lock:
                 self._readings.append((time.time(), reading))
+            if timer is not None:
+                timer.waited(reading)
             try:
                 self._check_stall(platform_compat.awake_now())
             except Exception:  # noqa: BLE001 - never let the watch kill the probe
                 logger.debug("diag stall check raised", exc_info=True)
+        if timer is not None:
+            timer.close()
 
     # -- readings ----------------------------------------------------------
 

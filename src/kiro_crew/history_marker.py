@@ -227,7 +227,7 @@ def mark_consolidated(
     # the cross-process lock only if the file (and the path for this key) is
     # still exactly what it read; otherwise it runs it again under the lock, so
     # a concurrent append or restore cannot be lost or redirect the write.
-    def build(path: Path, head: str | None, rows: Callable[[], int]) -> bytes | None:
+    def build(path: Path, head: str | None, rows: Callable[[int], int]) -> bytes | None:
         if not head:
             return None
         meta = json.loads(head)
@@ -245,7 +245,7 @@ def mark_consolidated(
                 key,
             )
             safe_offset = 0
-        elif offset > (msg_count := rows()):
+        elif offset > (msg_count := rows(offset)):
             # Reconciles the caller's absolute *offset* against the messages
             # actually present now: every non-blank line after line 0.
             # A rotation truncated the file during the await. Clamping to
@@ -301,7 +301,7 @@ def advance_consolidation_sub_offset(
     still equals *generation*, and ``last_consolidated`` still equals *offset*.
     """
 
-    def build(path: Path, head: str | None, _rows: Callable[[], int]) -> bytes | None:
+    def build(path: Path, head: str | None, _rows: Callable[[int], int]) -> bytes | None:
         if not head:
             return None
         meta = json.loads(head)
@@ -382,7 +382,7 @@ def mark_prefs_consolidated(self: ConversationLog, key: str, end: int, generatio
     same generation, so the position never moves back.
     """
 
-    def build(path: Path, head: str | None, _rows: Callable[[], int]) -> bytes | None:
+    def build(path: Path, head: str | None, _rows: Callable[[int], int]) -> bytes | None:
         if not head:
             return None
         meta = json.loads(head)

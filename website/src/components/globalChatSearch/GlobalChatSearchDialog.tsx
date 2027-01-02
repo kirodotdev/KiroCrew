@@ -4,8 +4,8 @@
  *  `GET /api/sessions/search/messages`, grouped by chat, and can be narrowed by
  *  bot, speaker and date. Choosing a message opens its chat (the same resume the
  *  sidebar and the palette use) and asks the chat page to scroll to that message
- *  through `pendingMessageJump`, which pages back to an older message as the
- *  pins' jump does. Each hit that has a timestamp also offers "Copy link": the
+ *  through `pendingMessageJump`, which reaches an older message as the pins'
+ *  jump does. Each hit that has a timestamp also offers "Copy link": the
  *  same message link the chat's own "Copy link to message" gives. */
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { useNavigate } from 'react-router-dom'

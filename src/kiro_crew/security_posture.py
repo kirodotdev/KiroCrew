@@ -178,6 +178,14 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # `kirocrew project-settings status`: values and hook commands, redacted before
         # they are printed to the owner's own terminal.
         "project_settings_cli.py",
+        # No redactor: each asks which redaction rules a text it keeps was masked under
+        # (`redaction_epoch`, `mask_rules`), and whether the edition's redactor failed
+        # meanwhile (`last_redact_degrade`), to know whether the kept text still stands. The
+        # masks are the roster's for the agents catalog (`dashboard/agent_admin/roster.py`),
+        # and for the chat rows those of the registered sink `dashboard/crew_api_chat_rows.py`.
+        "dashboard/view_facts.py",
+        "dashboard/handlers/agent_catalog.py",
+        "dashboard/crew_api_chat_row_memo.py",
         # Pure derivation: `collect` redacts each trigger row's name, owner and
         # target as it builds the inventory and emits nothing; the
         # `GET /api/automations` route that serves the rows is the egress.

@@ -476,6 +476,40 @@ async def test_a_busy_worker_runs_only_the_item_it_is_bound_to_now():
 
 
 @pytest.mark.asyncio
+async def test_closed_items_read_as_their_workers_slots_while_the_worker_has_a_newer_item(
+    monkeypatch,
+):
+    """One worker is busy with its newer item, one chat is open, one is gone.
+
+    Then the busy worker's chat closes while the board reads its binding: nothing runs
+    for either of its items any more, and both say so.
+    """
+    for title, worker in (("old", WORKER), ("open", "w-idle"), ("gone", "w-gone")):
+        item_id = _item(title=title)
+        _bind(item_id, worker)
+        _accept(item_id)
+    _bind(_item(title="new"))
+    table = {WORKER: _slot(running=True), "w-idle": _slot()}
+    state = _state(table)
+
+    async def alive() -> dict[str, str]:
+        body, _ = await _call(state, CONDUCTOR)
+        return {row["title"]: row["alive"] for row in body["items"]}
+
+    assert await alive() == {"old": "idle", "open": "idle", "gone": "closed", "new": "running"}
+
+    real = wl.read_binding
+
+    def closing(worker_slot_key, **kwargs):
+        state._slots.pop(WORKER, None)
+        return real(worker_slot_key, **kwargs)
+
+    monkeypatch.setattr(wl, "read_binding", closing)
+    state = _state(table)  # a gateway that has kept no board yet
+    assert await alive() == {"old": "closed", "open": "idle", "gone": "closed", "new": "closed"}
+
+
+@pytest.mark.asyncio
 async def test_an_accepted_item_whose_worker_works_on_it_again_is_running():
     """An accepted item its worker is still bound to runs when the worker does."""
     item_id = _item(title="done once")

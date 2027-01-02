@@ -69,6 +69,8 @@ _StoreSignature = tuple[int, int, int, int, int]
 #: Cached ``(stat_signature, granted_paths, enforcement_tokens)``. Both sets are
 #: derived from one parse -- see :func:`_parse_store` for why they differ.
 _cache: tuple[_StoreSignature, frozenset[str], frozenset[str]] | None = None
+#: Writes of the store by this process, for :func:`trust_writes`.
+_writes = 0
 
 
 class TrustStoreUnreadable(RuntimeError):
@@ -521,9 +523,15 @@ def _read_entries_unlocked() -> list[dict[str, Any]]:
     return raw
 
 
+def trust_writes() -> int:
+    """How many times this process has written the store. From memory, for a caller on the
+    event loop that must not use an answer older than the last grant or revocation."""
+    return _writes
+
+
 def _write_entries_unlocked(entries: list[dict[str, Any]]) -> None:
     """Persist grant *entries*. Caller must hold the lock."""
-    global _cache
+    global _cache, _writes
     payload = {"version": _SCHEMA_VERSION, "granted": entries}
     try:
         _trust_dir()
@@ -542,6 +550,7 @@ def _write_entries_unlocked(entries: list[dict[str, Any]]) -> None:
     # The next read re-stats and re-parses rather than trusting a value this
     # process cached before the write.
     _cache = None
+    _writes += 1
 
 
 def grant_project_trust(

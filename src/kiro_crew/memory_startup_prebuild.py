@@ -1,8 +1,8 @@
 """Build the session-start memory reads' query-independent state before a session needs it.
 
 After a restart the first session-start builds each pay the cold half of the memory
-reads: the cached semantic scoring set, its term index (stemming every row once) and
-the lesson rows' tokens. None of that depends on the message being answered, so the
+reads: the cached semantic scoring set, its term indexes (reading the words of every row
+once) and the lesson rows' tokens. None of that depends on the message being answered, so the
 gateway builds it on a worker thread once its post-bind maintenance has run, and the
 first sessions find it warm.
 
@@ -44,7 +44,7 @@ def _groups_read(cfg: Any) -> tuple[bool, bool]:
 def prebuild_startup_reads(
     store: Any, cfg: Any = None, should_stop: Callable[[], bool] = lambda: False
 ) -> dict[str, float]:
-    """Build *store*'s scoring set, term index and lesson tokens; return each step's seconds.
+    """Build *store*'s scoring set, term indexes and lesson tokens; return each step's seconds.
 
     Blocking, so the caller runs it on a worker thread. *cfg* defaults to the loaded
     config. A step that fails is logged and skipped: the session-start build then pays
@@ -52,12 +52,16 @@ def prebuild_startup_reads(
     stopping gateway does not wait for the rest.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
+    from kiro_crew import memory_relevance_rule as _relevance_rule
+    from kiro_crew.config.memory_sections import relevance_rule_mode_from
     from kiro_crew.vector_memory_runtime import semantic as _semantic
     from kiro_crew.vector_memory_runtime.embedding import _RecallQuery
 
-    semantic_read, lessons_read = _groups_read(
-        cfg if cfg is not None else ctx.KiroCrewConfig.load()
-    )
+    if cfg is None:
+        cfg = ctx.KiroCrewConfig.load()
+    semantic_read, lessons_read = _groups_read(cfg)
+    rule = relevance_rule_mode_from(getattr(cfg.memory, "relevance_rule", None))
+    gated = rule != _relevance_rule.MODE_OFF
     spent: dict[str, float] = {}
 
     def step(name: str, fn: Callable[[], Any]) -> Any:
@@ -73,10 +77,7 @@ def prebuild_startup_reads(
     if semantic_read and not should_stop():
         scoring = step("scoring_set", store._semantic_scoring_set)
         if scoring is not None and not should_stop():
-            step(
-                "term_index",
-                lambda: _semantic._scoring_term_index(store, scoring, store._fact_identities()),
-            )
+            step("term_index", lambda: _semantic.build_fact_indexes(store, scoring, gated=gated))
     if lessons_read and not should_stop():
         step(
             "lessons",

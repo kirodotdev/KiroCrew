@@ -15,6 +15,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from kiro_crew import worker_ended
 from kiro_crew.crew_log import bus
 from kiro_crew.dashboard import crew_work
 from kiro_crew.dashboard.handlers.crew_log import CrewLogPublisher
@@ -59,10 +60,21 @@ def _item(item_id: str, **over):
 ASK = {"what": "pick one", "options": [], "written_at": "2026-11-01T05:59:00+00:00"}
 
 
-def _summary(items, *, closed=(), looping=()):
-    return crew_work.summarize(
-        items, closed=lambda k: k in closed, looping=lambda k: k in looping, now=NOW
-    )
+def _summary(items, *, closed=(), looping=(), now=NOW):
+    def at(now):
+        return crew_work.summarize(
+            items, closed=lambda k: k in closed, looping=lambda k: k in looping, now=now
+        )
+
+    summary = at(now)
+    # The same board a second later is the same field, or no chat list is ever unchanged.
+    assert at(now + timedelta(seconds=1)) == summary
+    return summary
+
+
+def _quiet_ms(minutes_ago: float) -> int:
+    """When an item last heard of *minutes_ago* minutes ago went, or goes, stale."""
+    return NOW_MS - int(minutes_ago * 60_000) + WINDOW_MS
 
 
 def test_summary_counts_open_items_and_splits_out_the_person():
@@ -120,12 +132,12 @@ def test_a_standing_ask_is_never_stalled_and_a_decide_for_a_hold_is():
     )
     summary = _summary([decided])
     assert summary["person"] == 0
-    assert summary["items"][0]["stale_at_ms"] == NOW_MS
+    assert summary["items"][0]["stale_at_ms"] == _quiet_ms(30)
 
 
 def test_a_quiet_item_is_stale_now_and_a_looping_worker_never():
     quiet = _item("q", last_report_at=_stamp(40))
-    assert _summary([quiet])["items"][0]["stale_at_ms"] == NOW_MS
+    assert _summary([quiet])["items"][0]["stale_at_ms"] == _quiet_ms(40)
     looped = _summary([quiet], looping={"dashboard:chat-w"})["items"][0]
     assert looped["stale_at_ms"] == 0
     # The row reads the loop itself, so a worker waiting on CI shows as running.
@@ -141,7 +153,7 @@ def test_a_worker_waiting_until_a_time_is_not_stalled_before_it():
     assert only["stale_at_ms"] == int(wake.timestamp() * 1000) + WINDOW_MS
     # A wait that already ended leaves the report's own window in force.
     ended = _item("e", last_report_at=_stamp(40), wake_at=_stamp(30))
-    assert _summary([ended])["items"][0]["stale_at_ms"] == NOW_MS
+    assert _summary([ended])["items"][0]["stale_at_ms"] == _quiet_ms(30)
 
 
 def test_a_looping_worker_whose_question_the_conductor_owes_is_not_shown_running():
@@ -151,8 +163,30 @@ def test_a_looping_worker_whose_question_the_conductor_owes_is_not_shown_running
     assert only["looping"] is False
 
 
-def test_a_closed_worker_that_reported_is_stale_at_once():
-    assert _summary([_item("a")], closed={"dashboard:chat-w"})["items"][0]["stale_at_ms"] == NOW_MS
+@pytest.mark.parametrize("wake_at", [None, _stamp(-120), _stamp(1)])
+@pytest.mark.parametrize("ended", ["closed", "stopped by a person"])
+def test_a_worker_that_is_gone_is_stale_from_its_last_report(monkeypatch, ended, wake_at):
+    """Whatever wait it declared, and still after the quiet window or that wait is over."""
+    closed = {"dashboard:chat-w"} if ended == "closed" else ()
+    if ended != "closed":
+        monkeypatch.setattr(worker_ended, "_ended", {})
+        worker_ended.note("dashboard:chat-w", worker_ended.STOPPED)
+    item = _item("a", wake_at=wake_at)
+    for later in (timedelta(0), timedelta(minutes=30), timedelta(hours=3)):
+        (only,) = _summary([item], closed=closed, now=NOW + later)["items"]
+        assert only["stale_at_ms"] == NOW_MS - 5 * 60_000
+
+
+@pytest.mark.parametrize("stamp", [_stamp(-5), "soon"])
+def test_a_gone_worker_whose_report_has_no_usable_time_is_stale_now(stamp):
+    """A clock that ran ahead, or a stamp nobody can read, never gives a stall of years."""
+    (only,) = crew_work.summarize(
+        [_item("a", last_report_at=stamp)],
+        closed=lambda _key: True,
+        looping=lambda _key: False,
+        now=NOW,
+    )["items"]
+    assert only["stale_at_ms"] == NOW_MS
 
 
 def test_a_remote_worker_is_never_flagged_stalled_here():
@@ -181,7 +215,7 @@ def test_a_silent_worker_and_a_reported_item_that_lost_its_worker_still_stall():
     silent = _item("s", status=None, last_report_at=None)
     released = _item("r", worker_session_key=None, last_report_at=_stamp(40))
     items = _summary([silent, released])["items"]
-    assert [i["stale_at_ms"] for i in items] == [NOW_MS, NOW_MS]
+    assert [i["stale_at_ms"] for i in items] == [_quiet_ms(60), _quiet_ms(40)]
 
 
 def test_remember_keeps_open_items_by_slot_and_reports_only_a_move():
@@ -361,6 +395,22 @@ def test_an_older_publish_never_replaces_newer_items():
     stale = {"items": [_item("a", status="question", reason="needs_human")]}
     assert crew_work.remember("chat-7", stale, 4) is None
     assert crew_work.summary_for_state("chat-7", SimpleNamespace(_slots={}))["person"] == 0
+
+
+def test_a_second_report_in_the_same_second_changes_the_field():
+    """The worker list is read again only when the field changes, and the quiet worker's
+    stale moment is a stamp of whole seconds."""
+    state = SimpleNamespace(_slots={})
+    fields = []
+    for revision, text in ((7, "tests pass"), (8, "the page is ready")):
+        item = _item("a", last_report_at=_stamp(90), last_report=text)
+        assert crew_work.remember("chat-7", {"items": [item]}, revision) == "chat-7"
+        # A publish that moves no open item leaves the field as it is.
+        assert crew_work.remember("chat-7", {"items": [item], "title": text}, revision) is None
+        fields.append(crew_work.summary_for_state("chat-7", state))
+        assert crew_work.summary_for_state("chat-7", state) == fields[-1]
+    first, second = fields
+    assert first["items"] == second["items"] and first != second
 
 
 def test_a_peer_report_stamp_with_no_offset_does_not_break_the_answer_check():

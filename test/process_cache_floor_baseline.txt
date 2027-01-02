@@ -277,8 +277,6 @@ dashboard/handlers/mcp_probe.py::_mcp_probe_cache
 dashboard/handlers/mcp_probe.py::_mcp_probe_task
 dashboard/handlers/member_dashboard.py::_grant_audited
 dashboard/handlers/plantuml_render.py::_release_verdict
-dashboard/handlers/prompts_skill_catalog.py::_catalog_handoff
-dashboard/handlers/prompts_skill_catalog.py::_catalog_waiters
 dashboard/handlers/relay_viewer.py::_FORCED_AT
 dashboard/handlers/remote_ingest.py::_CLOSE_RETRY
 dashboard/handlers/remote_ingest.py::_DOWN_SEEN
@@ -365,8 +363,6 @@ dashboard/token_secret.py::_EPHEMERAL_SECRET
 dashboard/token_secret.py::_SECRET
 dashboard/warm_task_brief.py::_skips_logged
 dashboard/warm_task_brief_inputs.py::_observed
-dashboard/wire_render.py::_memo
-dashboard/wire_render.py::_scopes
 dashboard/ws_event_scope.py::_exposeto_cache
 dashboard/ws_event_scope.py::_sel_last_audit
 dashboard_agentic.py::_UNSEEN_SINCE

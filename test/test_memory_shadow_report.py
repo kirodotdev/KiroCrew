@@ -588,6 +588,7 @@ _LOG_OWNERS = {
 _LOG_MODULES = tuple(f"kiro_crew.{name[:-3]}" for name in sorted(_LOG_OWNERS))
 _RENDERERS = (
     "vector_memory_runtime/lessons.py",
+    "vector_memory_runtime/facts_block.py",
     "vector_memory_runtime/semantic.py",
     "memory.py",
     "context_assembly/store_admission.py",

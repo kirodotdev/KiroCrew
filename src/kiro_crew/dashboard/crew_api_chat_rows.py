@@ -240,44 +240,72 @@ def build(
             continue
         kept.append(row)
     ids = {row["key"]: chat_id(id_key_bytes, row["history_key"]) for row in kept}
-    out: list[dict[str, Any]] = []
-    for row in kept:
-        parent = row.get("parent")
-        # Sidebar nesting can skip a closed creator, or follow the owner's display-only
-        # ``via: "nest"`` edge; the API names only the creator.
-        parent_key = (
-            parent.get("key")
-            if isinstance(parent, Mapping)
-            and parent.get("ancestor") is not True
-            and not is_nest_edge(parent)
-            else None
-        )
-        agent = row.get("agent")
-        saved = getattr(slots[row["key"]], "title", None)
-        whole = not (any_creator and (maybe_cut(saved) or maybe_cut(row.get("title"))))
-        built = {
-            "id": ids[row["key"]],
-            "object": OBJECT,
-            "instance": instance,
-            "title": (
-                redacted_title(row.get("title"))
-                if (titles and whole) or row["key"] in mine
-                else None
-            ),
-            "model": agent if isinstance(agent, str) and agent in models else None,
+    out = [
+        row_of(
+            row,
+            slots[row["key"]],
+            chat=ids[row["key"]],
             # Only a parent that is itself listed: an id never points at a chat the
             # caller may not see.
-            "parent_id": ids.get(parent_key) if isinstance(parent_key, str) else None,
-            "conductor": row.get("crew_mode_root") is True,
-            "created_at": unix_seconds(transcript_created(row, slots.get(row["key"]))),
-            "last_turn_at": unix_seconds(row.get("last_turn_ts")),
-            "last_activity_at": unix_seconds(row.get("last_activity_ts")),
-            "status": _status(row),
-            "last_speaker": _SPEAKERS.get(row.get("last_conv_role") or ""),
-        }
-        out.append({name: built[name] for name in FIELDS})
+            parent_id=ids.get(creator_key(row)),
+            instance=instance,
+            titles=titles,
+            models=models,
+            any_creator=any_creator,
+            mine=row["key"] in mine,
+        )
+        for row in kept
+    ]
     out.sort(key=sort_key)
     return out
+
+
+def creator_key(row: Mapping[str, Any]) -> str | None:
+    """The slot key of the chat that created *row*'s chat, or ``None``.
+
+    Sidebar nesting can skip a closed creator, or follow the owner's display-only
+    ``via: "nest"`` edge; the API names only the creator."""
+    parent = row.get("parent")
+    if not isinstance(parent, Mapping) or parent.get("ancestor") is True or is_nest_edge(parent):
+        return None
+    key = parent.get("key")
+    return key if isinstance(key, str) else None
+
+
+def row_of(
+    row: Mapping[str, Any],
+    slot: Any,
+    *,
+    chat: str,
+    parent_id: str | None,
+    instance: str,
+    titles: bool,
+    models: Collection[str],
+    any_creator: bool = False,
+    mine: bool = False,
+) -> dict[str, Any]:
+    """The chat row of one listed chat: *row* and its live *slot* under the id *chat*.
+
+    *mine* is an app's own chat, which always carries its title."""
+    agent = row.get("agent")
+    whole = not (
+        any_creator and (maybe_cut(getattr(slot, "title", None)) or maybe_cut(row.get("title")))
+    )
+    built = {
+        "id": chat,
+        "object": OBJECT,
+        "instance": instance,
+        "title": redacted_title(row.get("title")) if mine or (titles and whole) else None,
+        "model": agent if isinstance(agent, str) and agent in models else None,
+        "parent_id": parent_id,
+        "conductor": row.get("crew_mode_root") is True,
+        "created_at": unix_seconds(transcript_created(row, slot)),
+        "last_turn_at": unix_seconds(row.get("last_turn_ts")),
+        "last_activity_at": unix_seconds(row.get("last_activity_ts")),
+        "status": _status(row),
+        "last_speaker": _SPEAKERS.get(row.get("last_conv_role") or ""),
+    }
+    return {name: built[name] for name in FIELDS}
 
 
 def transcript_created(row: Mapping[str, Any], slot: Any) -> object:

@@ -11,7 +11,7 @@ grows with the archive.
 (``history_archive_text.rotated_row_count``), without opening the archive. The
 bounded readers then compose the page in live-chain positions and :func:`settle`
 moves it up by the count. Each function answers "the full reader" (``None``, or
-true from :func:`reaches`) whenever the page needs archived rows themselves or
+true from :func:`reaches`) whenever the page needs more of the archive than it reads, or
 the count is not known to be right. :func:`live_offset` hands the same count to
 the resume route, whose first page is counted in live rows, and reads the full
 corpus when the count cannot place that page. :func:`page_reader` gives the history
@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from kiro_crew.dashboard import prompt_above
 from kiro_crew.dashboard.state import _TRANSIENT_ROLES
+from kiro_crew.history_archive_tail import owns_segments
 from kiro_crew.history_archive_text import rotated_row_count
 from kiro_crew.history_projection import (
     ChainRevision,
@@ -58,6 +59,10 @@ def count(conv_log: ConversationLog | None, key: str) -> int | None:
     if conv_log is None:
         return 0
     keys = conv_log.chained_keys(key) or [key]
+    # Most chats never rotated. One stat of the archive folder says so, where the
+    # record's own check lists the folder for each file.
+    if not owns_segments(conv_log, keys):
+        return 0
     counts = (rotated_row_count(conv_log._dir, k, conv_log._path(k)) for k in keys)
     first = next(counts)
     return None if any(later != 0 for later in counts) else first
@@ -515,42 +520,24 @@ def window_starts_on_disk(
     )
 
 
-async def settle(
-    conv_log: ConversationLog,
-    key: str,
-    page: Page,
-    archived: int | None,
-    *,
-    total_only: bool = False,
-) -> Page | None:
-    """*page*, read from the live chain, at its place after *archived* rows; or ``None``.
+def settle(conv_log: ConversationLog, key: str, page: Page, archived: int | None) -> Page | None:
+    """*page*, read from the live chain, at its place after *archived* rows; or ``None``. BLOCKING.
 
     Counts again first. A rotation records its segment after it rewrites the
     live file, so a count that did not move says no rotation landed under the
     read, and one that did sends the request to the full reader.
 
-    The page's prompt scan is finished here, in live-chain positions. ``None``
-    as well when the page starts at the first live row (it may be short of rows
-    the archive holds) or the scan ran out of live rows with budget left (the
-    full reader's goes on into the archive). With *total_only* the caller serves
-    none of the page's rows, so a page at the first live row stands too: one row
-    larger than the rotation budget can be the whole live file.
+    ``None`` as well when the page's prompt scan, which the caller has finished, ran out
+    of live rows with budget left (the full reader's goes on into the archive). A page at
+    the first live row may be short of rows the archive holds: the caller adds them.
     """
-    if await asyncio.to_thread(count, conv_log, key) != archived:
+    if count(conv_log, key) != archived:
         return None
     if not archived:
         return page
     rows, total, _has_more, start, plan = page
-    found = None
-    if plan is not None:
-        found = (
-            await asyncio.to_thread(prompt_above.finish_scan, conv_log, key, plan)
-            if prompt_above.needs_disk(plan)
-            else plan[0]
-        )
-    if (start == 0 and not total_only) or (
-        plan is not None and found is None and start < prompt_above.PROMPT_ABOVE_SCAN_ROWS
-    ):
+    found = None if plan is None else plan[0]
+    if plan is not None and found is None and start < prompt_above.PROMPT_ABOVE_SCAN_ROWS:
         return None
     placed = found and (found[0] + archived, found[1])
     return rows, total + archived, True, start + archived, plan and (placed, 0, 0)
@@ -565,7 +552,7 @@ def in_archive(archived: int | None, before: int | None) -> bool:
     return bool(archived) and before is not None and 0 < before <= (archived or 0)
 
 
-async def archive_page(
+def archive_page(
     conv_log: ConversationLog,
     key: str,
     newest: Page,
@@ -575,9 +562,9 @@ async def archive_page(
     limit: int,
     with_prompt: bool,
 ) -> Page | None:
-    """The page of *limit* rows ending at *before*, read from the archive itself; or ``None``.
+    """The page of *limit* rows ending at *before*, from the archive itself; or ``None``. BLOCKING.
 
-    *newest* is the chat's newest page as :func:`settle` placed it, read only for
+    *newest* is a page of live rows as :func:`settle` placed it, read only for
     the corpus total, which counts the live rows and the unsaved tail the archive
     does not hold. Only the page's rows (and, *with_prompt*, the rows the prompt
     scan reads above it) are read, so a page deep in a long chat costs what a
@@ -588,31 +575,25 @@ async def archive_page(
 
     start = max(0, before - limit)
     scan = with_prompt and start > 0
-
-    def _read() -> tuple[list[dict], prompt_above.Found | None] | None:
-        # The archived rows are the first chain member's (``count`` vouches for that).
-        live = conv_log._path((conv_log.chained_keys(key) or [key])[0])
-        rows = read_rotated_range(conv_log._dir, live, start, before)
-        if rows is None:
-            return None
-        # Newest first, a chunk at a time, as the full reader's scan reads them:
-        # a prompt is usually a few rows up, and a chunk costs what a page does.
-        found: prompt_above.Found | None = None
-        end = start if scan else 0
-        stop = max(0, start - prompt_above.PROMPT_ABOVE_SCAN_ROWS)
-        while found is None and end > stop:
-            first = max(stop, end - _PROMPT_CHUNK_ROWS)
-            above = read_rotated_range(conv_log._dir, live, first, end)
-            if above is None:
-                return None
-            found = prompt_above.newest_prompt_in(above, first, budget=len(above))
-            end = first
-        return rows, found
-
-    got = await asyncio.to_thread(_read)
-    if got is None or await asyncio.to_thread(count, conv_log, key) != archived:
+    # The archived rows are the first chain member's (``count`` vouches for that).
+    live = conv_log._path((conv_log.chained_keys(key) or [key])[0])
+    rows = [] if start == before else read_rotated_range(conv_log._dir, live, start, before)
+    if rows is None:
         return None
-    rows, found = got
+    # Newest first, a chunk at a time, as the full reader's scan reads them:
+    # a prompt is usually a few rows up, and a chunk costs what a page does.
+    found: prompt_above.Found | None = None
+    end = start if scan else 0
+    stop = max(0, start - prompt_above.PROMPT_ABOVE_SCAN_ROWS)
+    while found is None and end > stop:
+        first = max(stop, end - _PROMPT_CHUNK_ROWS)
+        above = read_rotated_range(conv_log._dir, live, first, end)
+        if above is None:
+            return None
+        found = prompt_above.newest_prompt_in(above, first, budget=len(above))
+        end = first
+    if count(conv_log, key) != archived:
+        return None
     return rows, newest[1], start > 0, start, (found, 0, 0) if scan else None
 
 

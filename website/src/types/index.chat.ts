@@ -66,6 +66,9 @@ export interface CrewWorkFacts {
   /** The board's settled verdict; absent for a board with no item yet, and from a
    *  gateway that predates it. */
   run?: ConductorModeRun
+  /** Changes whenever the open items do, also when no other field here does; absent
+   *  from a gateway that predates it. */
+  rev?: number
   items: CrewWorkItemFacts[]
 }
 
@@ -760,6 +763,9 @@ export interface ChatSlotDetailResponse extends TurnIdentityFields {
   /** The newest prompt above the page, on a paged read that asked
    *  (`prompt_above=1`); null when none. See api/promptAbove. */
   prompt_above?: { index: number; message: ChatMessage } | null
+  /** The position in the chat of the row the read asked for (`around`, see
+   *  `api.chatSlotAround`). Absent from a gateway that does not know the question. */
+  around_index?: number
 }
 
 /** One finished call of a managed run, as its `subagent_tool_result` frame

@@ -27,9 +27,9 @@ from . import shell_normalizer_walk as _walk
 from .call_views import (  # noqa: F401  (also served to importers)
     _CALL_VIEWS,
     once_per_call,
-    read_cut_short,
     sharing_views,
 )
+from .deny_audit_rows import unread
 from .deny_gate_nesting import _MAX_SUBSTITUTION_DEPTH
 
 #: The step standing for a substitution read on its own: it may expand to nothing.
@@ -294,9 +294,8 @@ def read_commands(
                 if not _paren_close and not proven and budget > 0:
                     try:
                         past, past_proven, read = _reader_close(body)
-                    except RecursionError:  # a caller already deep in the stack: the paren walk's
-                        past, past_proven, read = close, False, budget
-                        read_cut_short()
+                    except RecursionError as exc:  # a caller deep in the stack: the paren walk's
+                        past, past_proven, read = unread(exc, (close, False, budget))
                     budget -= read
                     if past_proven:
                         close, proven, moved = past, True, True

@@ -21,3 +21,12 @@ export function afterPaint(): Promise<void> {
     else requestAnimationFrame(next)
   })
 }
+
+/** Runs *run* in the task after the next paint and returns the cancel. A hidden tab paints
+ *  nothing, so there it runs once someone looks at the tab. */
+export function runAfterPaint(run: () => void): () => void {
+  let task: ReturnType<typeof setTimeout> | undefined
+  // The frame callback runs before the paint, a task queued from it after the paint.
+  const frame = requestAnimationFrame(() => { task = setTimeout(run, 0) })
+  return () => { cancelAnimationFrame(frame); clearTimeout(task) }
+}

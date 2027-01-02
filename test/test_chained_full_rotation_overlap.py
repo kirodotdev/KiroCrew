@@ -84,8 +84,8 @@ def test_read_messages_chained_full_applies_the_rule() -> None:
         _lock = __import__("threading").RLock()
         _tab_id_index: dict | None = {}
 
-        def get_metadata(self, key: str) -> dict:
-            return {}
+        def _read_metadata_state(self, key: str) -> tuple[dict, str]:
+            return {}, "readable"
 
         def _read_messages(self, key: str) -> list[dict]:
             return list(live)

@@ -42,6 +42,7 @@ from kiro_crew.shared_crew.participants import other_participants_from_meta
 
 if TYPE_CHECKING:
     from kiro_crew.history import ConversationLog
+    from kiro_crew.platform_compat_dirs import DirectoryEntry
 
 #: ``scan_head`` title for a head whose read raised an I/O error; never cached.
 _UNREADABLE = object()
@@ -324,7 +325,7 @@ def listing_row(
     log: "ConversationLog",
     path: str,
     key: str,
-    entry: "os.DirEntry[str] | None",
+    entry: "DirectoryEntry | None",
     scan_head: Callable[[str], tuple[object, bool | None]],
     scan_head_lines: Callable[[IO[str]], tuple[object, bool | None]],
 ) -> ListingRow:

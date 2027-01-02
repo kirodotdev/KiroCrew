@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { runAfterPaint } from '../../../lib/pageDrawn'
 
 /**
  * Whether chat *slot* has been painted with its rows since it was opened. *shown* says its
@@ -13,11 +14,7 @@ export function useTranscriptPainted(slot: string | null, shown: boolean): boole
   const [painted, setPainted] = useState<string | null>(null)
   const waiting = shown && painted !== slot
   useEffect(() => {
-    if (!waiting) return
-    let task: ReturnType<typeof setTimeout> | undefined
-    // The frame callback runs before the paint, a task queued from it after the paint.
-    const frame = requestAnimationFrame(() => { task = setTimeout(() => setPainted(slot), 0) })
-    return () => { cancelAnimationFrame(frame); clearTimeout(task) }
+    if (waiting) return runAfterPaint(() => setPainted(slot))
   }, [slot, waiting])
   return slot !== null && painted === slot
 }

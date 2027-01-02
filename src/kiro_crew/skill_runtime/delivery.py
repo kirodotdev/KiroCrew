@@ -24,6 +24,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
 from kiro_crew.skill_runtime import listing as _listing
+from kiro_crew.skill_runtime import walked_origins
 
 if TYPE_CHECKING:
     from kiro_crew.skills import SkillsLoader
@@ -538,9 +539,7 @@ def get_context(
         # do not depend on directory iteration order.
         in_key_order = sorted(listable, key=lambda s: s["key"])
         named: set[str] = set()
-        for skill in loader._user_first(sorted(in_key_order, key=loader._rank_key, reverse=True))[
-            : sk._INDEX_HEAD_SLOTS
-        ]:
+        for skill in _ranked(loader, in_key_order)[: sk._INDEX_HEAD_SLOTS]:
             line = f"- {skill['key']}: {loader._short_desc(skill['description'])[:100]}\n"
             if len(wrap([pointer + line])) <= optional_budget:
                 pointer += line
@@ -576,7 +575,7 @@ def get_context(
             index_counts_out["listed"] = len(named) if optional else 0
             index_counts_out["total"] = len(on_demand)
     elif on_demand:
-        ranked = loader._user_first(sorted(listable, key=loader._rank_key, reverse=True))
+        ranked = _ranked(loader, listable)
         # The key read is offered only when every row shows its key (see _index_row).
         by_key = not any(_is_package_key(str(s["key"])) for s in ranked)
         header = _index_header(by_key)
@@ -829,6 +828,12 @@ def _append_project_skill_bodies(
         parts.append(part)
         used += next_separator + len(part)
     return skipped
+
+
+def _ranked(loader: SkillsLoader, rows: list[dict]) -> list[dict]:
+    """*rows* in index order: by rank, with the user's own skills leading."""
+    walked_origins.ask_together(loader, rows)
+    return loader._user_first(sorted(rows, key=loader._rank_key, reverse=True))
 
 
 def _recency_boost(loader: SkillsLoader, path_str: str, fingerprint: str = "") -> float:

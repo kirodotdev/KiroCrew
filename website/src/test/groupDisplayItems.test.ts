@@ -9,6 +9,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   applyRunningState,
+  applyWindowFoot,
   groupDisplayItems,
   isDroppedResourceSteerRow,
   isHiddenSupersededSteer,
@@ -675,6 +676,35 @@ describe('applyRunningState', () => {
       const out = applyRunningState(g, slotRunning)
       const trailing = out[g.trailingTurnIdx] as { complete: boolean }
       expect(trailing.complete).toBe(!slotRunning)
+    }
+  })
+})
+
+describe('applyWindowFoot', () => {
+  /** The reply the runner recorded as the turn's last. */
+  const lastReply = (): ChatMessage => ({ ...msg('assistant', 'b'), meta: { turn_stats: { duration_ms: 4000 } } } as unknown as ChatMessage)
+
+  it('marks the last turn of a window of old rows, and only that one', () => {
+    const grouped = groupDisplayItems([msg('user', 'u'), ...workingTurn(), msg('user', 'u'), ...workingTurn()])
+    const out = applyWindowFoot(grouped)
+    // Each turn follows the row of its prompt. The last one is as complete as it was.
+    expect(out[3]).toEqual({ ...grouped.turns[3], cut: true })
+    expect(out[3]).toMatchObject({ kind: 'turn', complete: true })
+    // Every other row keeps its identity, and the grouped list is left as it is.
+    for (const i of [0, 1, 2]) expect(out[i]).toBe(grouped.turns[i])
+    expect(out).toHaveLength(4)
+    expect(grouped.turns[3]).not.toHaveProperty('cut')
+  })
+
+  it('marks no turn that holds its last reply', () => {
+    const grouped = groupDisplayItems([msg('user', 'u'), msg('tool', 't'), lastReply()])
+    expect(applyWindowFoot(grouped)).toBe(grouped.turns)
+  })
+
+  it('marks nothing when the window ends with loose rows, or is empty', () => {
+    for (const messages of [[msg('user', 'u'), ...workingTurn(), msg('user', 'u')], []]) {
+      const grouped = groupDisplayItems(messages)
+      expect(applyWindowFoot(grouped)).toBe(grouped.turns)
     }
   })
 })

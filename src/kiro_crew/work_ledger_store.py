@@ -22,6 +22,7 @@ import stat
 import threading
 from collections import OrderedDict
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator, TypeVar
@@ -587,6 +588,28 @@ def _memo_read_bytes(path: Path, st: Any, read: Callable[[Path], bytes]) -> byte
     return _memo_read(path, st, read, bytes)
 
 
+#: Who wants to hear that something in the store is there and could not be read. A context
+#: variable, because one store is read for many callers at once.
+_UNREAD: ContextVar[Callable[[], None] | None] = ContextVar("work_ledger_unread", default=None)
+
+
+@contextmanager
+def telling_unread(tell: Callable[[], None]) -> Iterator[None]:
+    """Until the block ends, call *tell* when a read of this context answers as for something
+    absent because of an I/O error: no stamp moves when the file can be read again."""
+    token = _UNREAD.set(tell)
+    try:
+        yield
+    finally:
+        _UNREAD.reset(token)
+
+
+def _tell_unread() -> None:
+    tell = _UNREAD.get()
+    if tell is not None:
+        tell()
+
+
 def _read_json_record(path: Path, *, strict: bool = False, memo: bool = False) -> Any | None:
     """Parse a whole-file JSON record, or ``None`` when it cannot be trusted.
 
@@ -608,7 +631,7 @@ def _read_json_record(path: Path, *, strict: bool = False, memo: bool = False) -
     transient 503 instead of the already-bound refusal; the retry closes the window.
     On POSIX a ``PermissionError`` is a real access fault and is re-raised at once.
 
-    ``memo=True`` (item records) serves an unchanged file's bytes from
+    ``memo=True`` (item and remote records) serves an unchanged file's bytes from
     :data:`_READ_MEMO` on a non-strict read; a strict read ignores it.
     """
     try:
@@ -629,6 +652,7 @@ def _read_json_record(path: Path, *, strict: bool = False, memo: bool = False) -
     except OSError:
         if strict:
             raise
+        _tell_unread()
         return None
     except (ValueError, UnicodeDecodeError, RecursionError):
         # ``ValueError`` already covers ``json.JSONDecodeError``. A record nested
@@ -738,12 +762,12 @@ class _Listing:
 #:
 #: shortcut: a write by another process (a CLI sweep) moves no mark, so a listing that
 #: starts during a walk begun before such a write gets that walk's result; the next
-#: listing reads it.
+#: listing reads it. A caller that keeps what it lists passes *fresh* and walks itself.
 _LISTINGS: dict[str, _Listing] = {}
 _LISTINGS_LOCK = threading.Lock()
 
 
-def list_work_items(slot_key: str) -> list[WorkItem]:
+def list_work_items(slot_key: str, *, fresh: bool = False) -> list[WorkItem]:
     """Every readable item, oldest first by the instant of ``created_at``.
 
     DERIVED by listing the items directory rather than read from an index, so there
@@ -751,16 +775,17 @@ def list_work_items(slot_key: str) -> list[WorkItem]:
     to fall out of step with the files it names. An unreadable item is skipped: one
     torn file must not hide the rest. Only a file whose stat moved is parsed again
     (:data:`_LISTING_MEMO`), and overlapping listings of one board share one walk
-    (:data:`_LISTINGS`).
+    (:data:`_LISTINGS`). With *fresh* that walk is never one begun before this call.
     """
     try:
         directory = items_dir(slot_key)
     except OSError:
+        _tell_unread()
         return []
     key = str(directory)
     mark = change_mark(slot_key)
     with _LISTINGS_LOCK:
-        flight = _LISTINGS.get(key)
+        flight = None if fresh else _LISTINGS.get(key)
         lead = flight is None or flight.mark != mark
         if flight is None or flight.mark != mark:
             flight = _LISTINGS[key] = _Listing(mark)
@@ -791,7 +816,10 @@ def _walk_items(directory: Path) -> list[WorkItem]:
         # like the glob it replaces (``fnmatch`` folds case where the OS does).
         with os.scandir(directory) as listing:
             names = [e.name for e in listing if fnmatch.fnmatch(e.name, "it_*.json")]
+    except FileNotFoundError:
+        return []
     except OSError:
+        _tell_unread()
         return []
     key = str(directory)
     with _LISTING_MEMO_LOCK:
@@ -933,6 +961,7 @@ def _read_events_unlocked(
     except OSError:
         if strict:
             raise
+        _tell_unread()
         return []
     if limit is not None and limit >= 0:
         events = events[-limit:] if limit else ()

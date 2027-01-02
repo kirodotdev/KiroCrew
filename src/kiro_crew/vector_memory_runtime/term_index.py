@@ -9,14 +9,17 @@ to back in a single ``uint32`` array: the same store fits in ~11 MiB, and a quer
 finds every text's matched terms with one ``numpy.isin`` instead of one Python
 set intersection per text.
 
-A text's terms are exactly ``text_scoring._row_stem_tokens_uncached(text)``, so
-a matched-term set read from here equals the set intersection it replaces.
+A text's terms are what the index's *tokens* function returns for it, by default
+``text_scoring._row_stem_tokens_uncached``, so a matched-term set read from here
+equals the set intersection it replaces. *tokens* returns distinct terms and must be a
+pure function of the text: the terms of a text met again are copied, not computed again.
+A "text" can be any hashable value *tokens* accepts.
 """
 
 from __future__ import annotations
 
 from array import array
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Hashable, Iterable, Iterator
 from typing import Any
 
 from kiro_crew.vector_memory_runtime import text_scoring as _text_scoring
@@ -32,12 +35,39 @@ MAX_TERM_IDS = 16 * 1024 * 1024
 VOCAB_GROWTH_SLACK = 65536
 
 
+Tokens = Callable[[Any], Iterable[str]]
+
+
 class RowTermIndex:
-    """Terms of a fixed sequence of texts, as ids into one vocabulary."""
+    """Terms of a fixed sequence of texts, as ids into one vocabulary.
 
-    __slots__ = ("_vocab", "_terms", "_flat", "_offsets", "_np", "_built_vocab")
+    A row owns *texts_per_row* consecutive texts: two (key, value) for the fact score.
+    """
 
-    def __init__(self, vocab, terms, flat, offsets, np: Any, built_vocab: int | None = None):
+    __slots__ = (
+        "_vocab",
+        "_terms",
+        "_flat",
+        "_offsets",
+        "_np",
+        "_built_vocab",
+        "_tokens",
+        "_texts_per_row",
+    )
+
+    def __init__(
+        self,
+        vocab,
+        terms,
+        flat,
+        offsets,
+        np: Any,
+        built_vocab: int | None = None,
+        tokens: Tokens | None = None,
+        texts_per_row: int = 2,
+    ):
+        self._tokens = tokens
+        self._texts_per_row = texts_per_row
         self._vocab = vocab
         self._terms = terms
         self._flat = flat
@@ -49,9 +79,12 @@ class RowTermIndex:
     @classmethod
     def build(
         cls,
-        texts: list[str],
+        texts: Iterable[Hashable],
         np: Any,
-        previous: tuple[RowTermIndex, Iterable[str]] | None = None,
+        previous: tuple[RowTermIndex, Iterable[Hashable]] | None = None,
+        *,
+        tokens: Tokens | None = None,
+        texts_per_row: int = 2,
     ) -> RowTermIndex | None:
         """Index *texts* by position, or ``None`` past :data:`MAX_TERM_IDS` terms.
 
@@ -65,9 +98,10 @@ class RowTermIndex:
         past the bound :meth:`patched` applies, the build starts over without
         *previous*.
         """
+        texts = list(texts)
         vocab: dict[str, int] = {}
         terms: list[str] = []
-        known: dict[str, tuple[int, int]] = {}
+        known: dict[Hashable, tuple[int, int]] = {}
         old: RowTermIndex | None = None
         if previous is not None:
             old, old_texts = previous
@@ -78,7 +112,7 @@ class RowTermIndex:
         # objects until the end, and the heap they grow is not handed back.
         flat = array("I")
         offsets = array("q", [0])
-        stems = _text_scoring._row_stem_tokens_uncached
+        stems: Tokens = tokens or _text_scoring._row_stem_tokens_uncached
         for text in texts:
             span = known.get(text)
             if old is not None and span is not None:
@@ -97,7 +131,7 @@ class RowTermIndex:
         if old is not None:
             built_vocab = old._built_vocab
             if len(terms) > built_vocab + max(VOCAB_GROWTH_SLACK, built_vocab):
-                return cls.build(texts, np)
+                return cls.build(texts, np, tokens=tokens, texts_per_row=texts_per_row)
         return cls(
             vocab,
             terms,
@@ -105,13 +139,15 @@ class RowTermIndex:
             np.frombuffer(offsets, dtype=np.int64),
             np,
             built_vocab,
+            tokens,
+            texts_per_row,
         )
 
-    def patched(self, drop_row: int | None, new_texts: list[str]) -> RowTermIndex | None:
-        """A copy without row *drop_row*'s two texts and with *new_texts* appended.
+    def patched(self, drop_row: int | None, new_texts: Iterable[Hashable]) -> RowTermIndex | None:
+        """A copy without row *drop_row*'s texts and with *new_texts* appended.
 
-        Texts ``2r`` and ``2r + 1`` are row ``r``'s, so dropping a row removes
-        that pair and shifts every later text down by two. *new_texts* are indexed
+        Row ``r`` owns the ``texts_per_row`` texts from ``texts_per_row * r`` on, so
+        dropping a row removes those and shifts every later text down. *new_texts* are indexed
         after the surviving ones, exactly as :meth:`build` would index them at the
         end of the sequence. The vocabulary is shared with this index and only
         ever grows: an id no surviving text carries is never matched. ``None``
@@ -121,14 +157,17 @@ class RowTermIndex:
         np = self._np
         flat, offsets = self._flat, self._offsets
         if drop_row is not None:
-            first = 2 * drop_row
-            lo, hi = int(offsets[first]), int(offsets[first + 2])
+            owned = self._texts_per_row
+            first = owned * drop_row
+            lo, hi = int(offsets[first]), int(offsets[first + owned])
             flat = np.concatenate([flat[:lo], flat[hi:]])
-            offsets = np.concatenate([offsets[: first + 1], offsets[first + 3 :] - (hi - lo)])
+            offsets = np.concatenate(
+                [offsets[: first + 1], offsets[first + owned + 1 :] - (hi - lo)]
+            )
         vocab, terms = self._vocab, self._terms
         tail = array("I")
         tail_offsets = array("q")
-        stems = _text_scoring._row_stem_tokens_uncached
+        stems: Tokens = self._tokens or _text_scoring._row_stem_tokens_uncached
         base = len(flat)
         for text in new_texts:
             for term in stems(text):
@@ -142,7 +181,7 @@ class RowTermIndex:
             return None
         if len(terms) > self._built_vocab + max(VOCAB_GROWTH_SLACK, self._built_vocab):
             return None
-        if new_texts:
+        if tail_offsets:
             flat = np.concatenate([flat, np.frombuffer(tail, dtype=np.uint32)])
             offsets = np.concatenate([offsets, np.frombuffer(tail_offsets, dtype=np.int64)])
         return RowTermIndex(
@@ -152,6 +191,8 @@ class RowTermIndex:
             offsets.astype(np.int64, copy=False),
             np,
             self._built_vocab,
+            self._tokens,
+            self._texts_per_row,
         )
 
     def query(self, query_terms: set[str]) -> QueryHits:
@@ -167,8 +208,57 @@ class RowTermIndex:
                 hits.setdefault(owner, set()).add(terms[term_id])
         return QueryHits(hits)
 
+    def counts(self, query_terms: Iterable[str]) -> TermCounts:
+        """How many of *query_terms* each text holds, without a Python step per hit.
+
+        The array form of :meth:`query` for a caller that ranks every text and needs the
+        matched terms of a few.
+        """
+        np = self._np
+        ids = [self._vocab[t] for t in query_terms if t in self._vocab]
+        # A patch of a later set can be adding terms to the shared vocabulary right now.
+        wanted = np.zeros(max([len(self._terms), *(i + 1 for i in ids)]), dtype=bool)
+        wanted[ids] = True
+        # The lookup widens each id to a machine word, so it runs over a slice at a time.
+        found = [
+            np.flatnonzero(wanted[self._flat[start : start + _LOOKUP_IDS]]) + start
+            for start in range(0, len(self._flat), _LOOKUP_IDS)
+        ]
+        positions = np.concatenate(found) if found else np.zeros(0, dtype=np.int64)
+        owners = np.searchsorted(self._offsets, positions, side="right") - 1
+        return TermCounts(
+            np.bincount(owners, minlength=len(self._offsets) - 1),
+            owners,
+            self._flat[positions],
+            self._terms,
+        )
+
+
+#: Term ids :meth:`RowTermIndex.counts` looks up at a time.
+_LOOKUP_IDS = 256 * 1024
 
 _NO_TERMS: frozenset[str] = frozenset()
+
+
+class TermCounts:
+    """One query's matched terms in each indexed text, as arrays.
+
+    ``counts[t]`` is ``len(query_terms & terms_of(texts[t]))``: a text holds a term once.
+    """
+
+    __slots__ = ("counts", "_owners", "_ids", "_terms")
+
+    def __init__(self, counts: Any, owners: Any, ids: Any, terms: list[str]):
+        self.counts = counts
+        self._owners = owners
+        self._ids = ids
+        self._terms = terms
+
+    def matched(self, text_index: int) -> set[str]:
+        """``query_terms & terms_of(texts[text_index])``."""
+        first = int(self._owners.searchsorted(text_index, side="left"))
+        end = first + int(self.counts[text_index])
+        return {self._terms[i] for i in self._ids[first:end].tolist()}
 
 
 class QueryHits:

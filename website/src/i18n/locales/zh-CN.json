@@ -11099,6 +11099,7 @@
       "earlierMessagesBar": {
         "load_earlier_messages": "加载更早的消息",
         "load_failed": "无法加载更早的消息",
+        "load_newer_failed": "无法加载较新的消息",
         "retry": "重试"
       },
       "sectionMarkerRow": {

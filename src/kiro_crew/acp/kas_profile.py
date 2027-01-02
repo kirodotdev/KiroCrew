@@ -43,6 +43,7 @@ from kiro_crew.engine_context import (
 
 __all__ = [
     "BREAKDOWN_SCHEMA",
+    "FIELD_TTFT",
     "HISTORY_PARTS",
     "KNOWN_CATEGORIES",
     "MAX_COUNT",
@@ -58,6 +59,9 @@ __all__ = [
 #: prompt and strips them before parsing the rest of the bag, so they never echo
 #: back on a chunk. ``perf`` is not asked for: it stamps every streamed chunk.
 PROMPT_META: Final[dict[str, Any]] = {"kiro": {"contextBreakdown": "summary", "ttft": True}}
+
+#: The key of a chunk's ``_meta.kiro`` that holds the turn's ``ttft`` stamps.
+FIELD_TTFT: Final = "ttft"
 
 #: Categories one breakdown keeps. Schema 1 has fourteen; the rest of the room is for
 #: a category a newer engine adds, which is kept by name rather than dropped.
@@ -247,7 +251,7 @@ def record_ttft(stats: Any, kiro: dict[str, Any]) -> None:
     profile = getattr(stats, "kas_profile", None) or {}
     if "ttft" in profile:
         return
-    parsed = parse_ttft(kiro.get("ttft"))
+    parsed = parse_ttft(kiro.get(FIELD_TTFT))
     if parsed is None:
         return
     stats.kas_profile = {**profile, "ttft": parsed}

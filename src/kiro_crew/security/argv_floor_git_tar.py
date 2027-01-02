@@ -98,12 +98,20 @@ from .argv_floor_git_tar_parallel import (  # noqa: F401
     _PLACEHOLDER_RE,
     _SEPARATORS,
     _git_lead_without_paths,
+    _is_parallel,
     _parallel_replacements,
     _parallel_runs,
     _rewrites_any,
     _unmasked,
 )
-from .argv_floor_git_tar_programs import _FRAME_VERB_WORD_RE, _git_tar_verbs, _runs_git_tar_unseen
+from .argv_floor_git_tar_programs import (
+    _FRAME_VERB_WORD_RE,
+    _GLUE_MET,
+    _GLUE_SPLIT,
+    _git_tar_verbs,
+    _runs_git_tar_unseen,
+    _split_frame,
+)
 from .argv_floor_self import _SELF_FLOOR_MACHINERY_RE, _SELF_FLOOR_QUOTE_JUNK_RE
 from .argv_floor_ssh import (
     _ECHO_WORDS_MET,
@@ -136,9 +144,9 @@ from .argv_floor_tar import (
     _tar_operation_readings,
     _tar_option_takes_next_word,
 )
+from .deny_audit_rows import unread
 from .shell_normalizer import (
     _ends_argv,
-    _glob_could_expand_to,
     _nested_shell_payloads,
     _push_option_matches,
     _shell_join_continuations,
@@ -215,8 +223,8 @@ def _shell_read_views(source: str) -> "list[str] | None":
     text = _unmask_separators(source)
     try:
         commands = read_commands(text, heredocs=True)
-    except Exception:
-        return None
+    except Exception as exc:
+        return unread(exc, None)
     if any(command.steps and command.steps[-1].state for command in commands):
         return None
     return [
@@ -232,13 +240,6 @@ def _shell_read_views(source: str) -> "list[str] | None":
 # words multiplied by environment names and values, before copying or replaying.
 _GIT_TAR_REPLAY_WORK_CAP = 262_144
 
-
-#: Whether THIS read splits a command operator glued into a word (``glue_split``).
-#: ``_is_git_tar_to_self`` runs the floor twice over one command: once with this
-#: False -- main's exact command boundaries, so no denial main reaches can be lost
-#: -- and once True, which can only ADD refusals.  A read nested in either (a
-#: carried command, a double-quoted substitution body) inherits the pass's value.
-_GLUE_SPLIT: "ContextVar[bool]" = ContextVar("git_tar_floor_glue_split", default=False)
 
 #: True to match same-line variable names in their submitted case, False to match
 #: them lowercased as main does; judged both ways, so the exact read only ADDS.
@@ -1000,15 +1001,8 @@ def _git_tar_readings(text_lower: str, raw_text: "str | None") -> bool:
 def _git_tar_read_passes(text_lower: str, raw_text: "str | None") -> bool:
     """Every command-boundary and here-document reading for the current
     ``_EXACT_VARS`` setting; True if any refuses (each reading only ADDS one)."""
-    for glue in (False, True):
-        memo = _READ_MEMO.set({})
-        split = _GLUE_SPLIT.set(glue)
-        try:
-            if _git_tar_read(text_lower, typed=True):
-                return True
-        finally:
-            _GLUE_SPLIT.reset(split)
-            _READ_MEMO.reset(memo)
+    if _read_at_both_splits(text_lower):
+        return True
     if "<<" not in text_lower:
         return False
     cased = raw_text if raw_text is not None and raw_text.lower() == text_lower else None
@@ -1018,18 +1012,35 @@ def _git_tar_read_passes(text_lower: str, raw_text: "str | None") -> bool:
         return False
     restore = _RAW_COMMAND.set(reset_raw)
     try:
+        return _read_at_both_splits(reset)
+    finally:
+        _RAW_COMMAND.reset(restore)
+
+
+def _read_at_both_splits(text_lower: str) -> bool:
+    """True if the read of *text_lower* refuses at the exact boundaries or at the glued ones.
+
+    The boundary split is the only thing the two passes read differently
+    (:func:`_split_frame`), so the second runs only when the first met a word the glued
+    split cuts.
+    """
+    met: "list[bool]" = []
+    seen = _GLUE_MET.set(met)
+    try:
         for glue in (False, True):
+            if glue and not met:
+                return False
             memo = _READ_MEMO.set({})
             split = _GLUE_SPLIT.set(glue)
             try:
-                if _git_tar_read(reset, typed=True):
+                if _git_tar_read(text_lower, typed=True):
                     return True
             finally:
                 _GLUE_SPLIT.reset(split)
                 _READ_MEMO.reset(memo)
         return False
     finally:
-        _RAW_COMMAND.reset(restore)
+        _GLUE_MET.reset(seen)
 
 
 def _git_tar_read(text_lower: str, *, typed: bool = False) -> bool:
@@ -1038,7 +1049,7 @@ def _git_tar_read(text_lower: str, *, typed: bool = False) -> bool:
     *typed* is True for the outermost read only, whose text is the command as typed.
     """
     from .argv_floor_git_tar_programs import _runnable_frames
-    from .argv_rules import _program_index, _split_commands
+    from .argv_rules import _program_index
     from .shell_commands import _double_quoted_substitution_bodies, read_commands
 
     raw = _RAW_COMMAND.get()
@@ -1067,10 +1078,7 @@ def _git_tar_read(text_lower: str, *, typed: bool = False) -> bool:
     # as on main. A literal self dial in a body is read like a plain command.
 
     def _payload_key(source: str) -> "tuple[tuple[str, ...], ...]":
-        return tuple(
-            tuple(command)
-            for command in _split_commands(_frame_commands(source)[0], glue_split=_GLUE_SPLIT.get())
-        )
+        return tuple(tuple(command) for command in _split_frame(_frame_commands(source)[0]))
 
     def _names_self_or_override(text: str) -> bool:
         """Kinds 1 and 2 of ``_carries_self_dial_signal`` below, read on *text*."""
@@ -1143,7 +1151,7 @@ def _git_tar_read(text_lower: str, *, typed: bool = False) -> bool:
         unclosed: "list[str]" = []
         for view in (*redirect_free_sources, source):
             tokens, left_open = _frame_commands(view)
-            commands.extend(_split_commands(tokens, glue_split=_GLUE_SPLIT.get()))
+            commands.extend(_split_frame(tokens))
             if not left_open:
                 continue
             # The frame ended inside a quote, so every separator after that
@@ -1154,9 +1162,7 @@ def _git_tar_read(text_lower: str, *, typed: bool = False) -> bool:
                 unclosed.append(view)
                 continue
             for shell_view in shell_views:
-                commands.extend(
-                    _split_commands(_frame_commands(shell_view)[0], glue_split=_GLUE_SPLIT.get())
-                )
+                commands.extend(_split_frame(_frame_commands(shell_view)[0]))
         return commands, unclosed
 
     def _words(raw_command: "list[str]") -> "list[str]":
@@ -1175,8 +1181,8 @@ def _git_tar_read(text_lower: str, *, typed: bool = False) -> bool:
     ] = {}
     try:
         payload_frames = _shell_payload_walk(text_lower)
-    except Exception:
-        payload_frames = [(text_lower, [])]
+    except Exception as exc:
+        payload_frames = unread(exc, [(text_lower, [])])
     # A wrapper's option words are read in the case they were written in
     # (``sudo -H`` takes no value, ``sudo -h`` does; ``env -C`` takes one), as
     # the ssh floor reads them: the typed line goes through the same walk, and a
@@ -1219,8 +1225,8 @@ def _git_tar_read(text_lower: str, *, typed: bool = False) -> bool:
                     )
                 ):
                     cased_walk = again
-        except Exception:
-            pass  # the first typed walk, else the lowered reading only
+        except Exception as exc:
+            unread(exc, None)  # the first typed walk, else the lowered reading only
     cased_frames = [s for s, _ in cased_walk]
     # Fail closed when the two readings disagree. The floor reads the line in the
     # case it was written and lowered and pairs the two passes frame for frame to
@@ -1259,8 +1265,8 @@ def _git_tar_read(text_lower: str, *, typed: bool = False) -> bool:
                 return None
             or_low = _shell_payload_walk(text_lower, or_lists=True)
             or_cased = _shell_payload_walk(_ssh_floor_source_text(raw), or_lists=True)
-        except Exception:
-            return None
+        except Exception as exc:
+            return unread(exc, None)
         if len(or_low) != len(or_cased):
             return None
         kept = {f.lower() for f, _ in or_low + or_cased}
@@ -1460,8 +1466,8 @@ def _git_tar_read(text_lower: str, *, typed: bool = False) -> bool:
                 envs.append(env)
             try:
                 nested_payloads = _nested_shell_payloads(command)
-            except Exception:
-                nested_payloads = []
+            except Exception as exc:
+                nested_payloads = unread(exc, [])
             for payload in nested_payloads:
                 key = _payload_key(payload)
                 if key:
@@ -1583,12 +1589,6 @@ def _frame_cannot_run_git_tar(source: str) -> bool:
         return False
     words = _FRAME_VERB_WORD_RE.findall(_SELF_FLOOR_QUOTE_JUNK_RE.sub("", text))
     return not any(any(_git_tar_verbs(word)) for word in words)
-
-
-def _is_parallel(word: str) -> bool:
-    """Whether program *word* runs GNU ``parallel`` (a glob is read as every name it CAN be)."""
-    verb = _unmasked(_shell_normalizer._program_basename(word))
-    return verb == "parallel" or _glob_could_expand_to(verb, ("parallel",))
 
 
 def _script_commands(args: "list[str]") -> "list[str]":

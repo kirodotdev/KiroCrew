@@ -244,8 +244,11 @@ class TestOneStartReadsEachFileOnce:
     @pytest.mark.asyncio
     async def test_each_file_is_read_once_and_the_entries_do_not_move(self, kiro, monkeypatch):
         from kiro_crew import build_reuse, hooks
+        from kiro_crew.acp import kas_skill_scope
         from kiro_crew.apps import manager_lookup
 
+        # Too young to be kept across starts, however slowly this one runs.
+        monkeypatch.setattr(kas_skill_scope, "_SETTLED_NS", 10**18)
         spec_reads: list[str] = []
         skill_reads: list[str] = []
         app_reads: list[str] = []
@@ -281,6 +284,8 @@ class TestOneStartReadsEachFileOnce:
         app_reads.clear()
 
         monkeypatch.setattr(build_reuse, "reuse", real_reuse)
+        # Another program's write: this start reads what every file of the folder declares.
+        (kiro / "agents" / "other.json").write_text('{"name": "other"}', encoding="utf-8")
         after = await self._start()
 
         assert after == before
@@ -289,6 +294,7 @@ class TestOneStartReadsEachFileOnce:
         # The name scan reads each spec once for the whole start; each target's own
         # projection then loads its own spec, once, as before.
         assert [spec_reads.count(t) for t in targets] == [2] * len(targets), spec_reads
+        assert spec_reads.count("other.json") == 1, spec_reads
 
 
 class TestOneSpawnReadsEachInstalledAppOnce:

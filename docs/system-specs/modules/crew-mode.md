@@ -163,6 +163,22 @@ is refused before anything resolves it, and a refusal is SEL-audited as
 global templates only. Project templates shadow same-named global templates
 according to discovery's existing execution precedence, not member-name precedence.
 
+The answer is kept while nothing it was made from has changed
+([List answers kept while nothing changed](learn-cron-dashboard.md#list-answers-kept-while-nothing-changed-dashboardprepared_viewpy)),
+in two layers: the rows and every field no chat changes, per directory and reader (the
+owner, a masked reader), and the bytes of one chat (`session_backend`, `session_source`).
+Every fetch still runs the snapshot refresh and the owner's heal, so an agent file removed
+outside the gateway is noticed by the next fetch. What finds a change:
+
+| Changed | Found by |
+|---|---|
+| an agent file, global or of the project, by anyone | the discovery scan, asked again: it lists each agents folder and compares the stamp of every file |
+| the sidecar of private copies | its stamp, and `agent_state.state_writes()` for a write of this process |
+| the config | the loader's fingerprint of the files, and the cache generation for a write of this process |
+| the permanent rules, goals or briefing of a crewmate on the shared store | the stamp of each file and of each folder above it; a record that cannot be read is asked for on every fetch |
+| the harness a chat runs, the agent a crewmate runs, the conductor, the edition's policies | asked again from memory |
+| the redaction rules | `view_facts.mask_rules()` |
+
 Private copies and the runtime's two background-only specs, `kirocrew-lite` and
 `kirocrew-guest` (`_BACKGROUND_ONLY_FILES`, matched on
 the owned file, so a project checkout's own same-named spec stays an ordinary
@@ -9275,3 +9291,7 @@ say) renders as markdown under its title (`website/src/components/MarkdownWidget
 and keeps the artifact identity every widget has: the title links to the artifact
 page and the star pins it, through the same `useWidgetArtifact` hook the HTML frame
 uses (`website/src/components/WidgetArtifact.tsx`; see [artifacts](artifacts.md)).
+
+`crew_work.rev` on the root's row (`summary_for_state`) is the fold revision at which its
+open items last moved. It changes with every report, so the worker list is read again,
+also for a second report in the same second.

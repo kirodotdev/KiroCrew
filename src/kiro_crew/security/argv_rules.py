@@ -36,6 +36,7 @@ from .argv_rules_windows import (
 )
 from .call_views import once_per_call
 from .denied_rules import _SHELL_TITLE_PREFIX, BUILTIN_DENIED_RULES, PIN_ONLY_DENIED_RULES
+from .deny_audit_rows import unread
 from .shell_normalizer import _strip_win_program_suffix
 from .shell_normalizer_programs import _PYTHON_PROGRAM_RE
 
@@ -985,8 +986,8 @@ def argv_rule_hit(command: str, enabled_patterns: "set[str] | frozenset[str]") -
             win_commands = [
                 (name, a) for p, a in _commands(slashed) if (name := _program_name(p)) in wanted
             ]
-    except Exception:  # noqa: BLE001 - an unreadable command is not refused here
-        return None
+    except Exception as exc:  # noqa: BLE001 - an unreadable command is not refused here
+        return unread(exc, None)
     for rule_id, pattern in ARGV_RULE_BY_ID.items():
         if pattern not in enabled_patterns:
             continue

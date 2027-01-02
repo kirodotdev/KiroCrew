@@ -58,9 +58,7 @@ export function crewWorkCounts(
 /** The stalled items (same rule as `crewWorkCounts`), each as its worker's slot
  *  key ("" for a remote or unbound one) and its `stale_at_ms`, joined into one
  *  string so a selector can compare it by value. `stale_at_ms` only says THAT an
- *  item is stale: the gateway stamps every already-stale item with the moment it
- *  summarized, so it cannot rank them. The caller ranks by the worker's own last
- *  activity. */
+ *  item is stale. The caller ranks by the worker's own last activity. */
 export function stalledWorkKeys(
   facts: CrewWorkFacts | undefined | null,
   rows: readonly CrewWorkRow[],

@@ -57,7 +57,7 @@ describe('last-assistant scans skip system-notice rows', () => {
     // host built on the factory (ChatPane, SideChat, ChatEmbed), and the
     // dashboard row set does not override it: it must be the same rule.
     expect(SDK_RENDERERS).toContain('replyShowsFooter(m, ctx.messages, ctx.index, ctx.running)')
-    expect(CHAT_PAGE).toContain('replyShowsFooter(m, messagesRef.current, i, slotRunning)')
+    expect(CHAT_PAGE).toContain('replyShowsFooter(m, messagesRef.current, i, lastTurnOpen)')
   })
 
   it('the regenerate truncation walk passes over notice rows', () => {

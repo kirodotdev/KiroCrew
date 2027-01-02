@@ -112,6 +112,7 @@ def line_reads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         monkeypatch.setattr(ConversationLog, name, counted)
 
     count("_read_metadata_status")
+    count("_read_metadata_state")
     count("first_line_status")
     return read
 

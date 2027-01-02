@@ -17,6 +17,7 @@ from app_bridges_helpers import _stub_venv_probe  # noqa: F401
 from app_bridges_helpers import app_env_fixture  # noqa: F401
 from app_bridges_helpers import _make_app_source
 
+from kiro_crew.agent_discovery import spec_cache_generation
 from kiro_crew.apps.bridges import _register_agents, register_app
 from kiro_crew.apps.manager import APP_MANIFEST_FILENAME, install_app
 from kiro_crew.apps.manifest import AppManifest
@@ -1424,9 +1425,11 @@ class TestRegisterAgentsSnapshotUpkeep:
         monkeypatch.setattr(
             bridges, "schedule_materialized_agents_refresh", lambda: calls.append("refresh")
         )
+        before = spec_cache_generation()
 
         assert bridges._deregister_agents("someapp") == 1
         assert calls == ["refresh"]
+        assert spec_cache_generation() != before, "the agent lists still offer the removed agent"
 
     def test_deregister_without_removals_does_not_refresh(self, monkeypatch, tmp_path):
         from kiro_crew.apps import bridges
@@ -1458,12 +1461,14 @@ class TestRegisterAgentsSnapshotUpkeep:
             "publish_materialized_agents",
             lambda names: calls.append("publish"),
         )
+        before = spec_cache_generation()
 
         out = bridges._register_agents("someapp", SimpleNamespace(agents=[]), Path("/nonexistent"))
 
         assert out == []
         # Nothing to publish, but the directory is still reconciled.
         assert calls == ["refresh"]
+        assert spec_cache_generation() != before, "the agent lists answer from before the write"
 
 
 class TestRefreshAppAgentsReportsIoFailures:

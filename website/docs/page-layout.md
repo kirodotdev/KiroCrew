@@ -342,6 +342,12 @@ across the change re-measures and reports too.
 | When a new row height is allowed to move the page | `geometryScheduling.ts` |
 | Listening to the scroller, its rows and its own box | `observers.ts` |
 
+One scroller can show two lists of the same chat in turn: the live rows, and a
+window of old ones a jump far back opened. A host gives each its own `sessionId`,
+names the row a list opens at with `entryRow`, and passes `positionKey: null` for a
+list whose place it keeps itself. The first frame of the new list then already
+shows that row, and nothing scrolls there from the old one.
+
 The full owner map is in
 [history](../../docs/system-specs/modules/history.md#the-dashboard-transcript-window-frontend).
 

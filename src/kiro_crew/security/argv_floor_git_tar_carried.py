@@ -34,6 +34,7 @@ from .argv_floor_ssh import (
     _unmask_separators,
 )
 from .argv_floor_tar import _READ_MEMO
+from .deny_audit_rows import unread
 from .shell_normalizer import _decode_shell_quoted_literals
 
 if TYPE_CHECKING:
@@ -203,8 +204,8 @@ def _reenter_floors(command: str, *, alias: "str | None" = None, literal: bool =
     hosts = _LITERAL_HOSTS.set(literal)
     try:
         refused = _reentered_floor_hit(command) is not None
-    except Exception:  # incl. RecursionError: an unreadable carried command
-        return True
+    except Exception as exc:  # incl. RecursionError: an unreadable carried command
+        return unread(exc, True)
     finally:
         _REENTRY_CHAIN.reset(chain)
         _LITERAL_HOSTS.reset(hosts)

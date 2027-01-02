@@ -4,12 +4,11 @@
 // ResizeObserver delivers a 0×0 content box for every observed row the moment
 // an ancestor goes display:none (hidden tab, collapsed panel) — that is the
 // observer reporting visibility, not a row height. The RO write path must skip
-// those entries: writing them caches 0 for every mounted row (and HeightCache
-// persists per session), so on return the offset tree prices the region at
-// heightAt's 1px floor, offsetBefore collapses, and the transcript shows the
-// "blank area above" symptom until every row remounts and re-measures. The
-// measureRef seed path already applies an h > 0 floor; this suite pins the
-// same floor on the ResizeObserver path.
+// those entries: writing them caches 0 for every mounted row, so on return the
+// offset tree prices the region at nothing, offsetBefore collapses, and the
+// transcript shows the "blank area above" symptom until every row remounts and
+// re-measures. What tells them from a row that draws nothing is their width: a
+// box that was not laid out has none (blankRows.test.tsx holds the other half).
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { renderHook, act } from '@testing-library/react'

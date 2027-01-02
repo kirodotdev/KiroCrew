@@ -573,23 +573,36 @@ def _display_redaction_cache_key(
 _display_cache_epoch = 0
 
 
-def display_redaction_stamp() -> tuple[object, ...] | None:
+#: What the stamp holds in place of the rules where the battery hands every text back
+#: as written: no rule is read there.
+_AS_WRITTEN = "as written"
+
+
+def display_redaction_stamp() -> tuple[object, ...]:
     """Everything besides the text that the display battery's answer depends on.
 
     The same material :func:`_display_redaction_cache_key` folds into every
     digest -- the token-parameter prefixes and the verdict MAC base -- plus the
-    cache epoch and the published setting's mark. Equal
-    stamps mean ``_redact_for_display`` and ``_redacted_preview`` give the same
-    answer for the same text, so a caller may memo their outputs under it.
-    ``None`` inside a scope that changes the battery's answer, where nothing may
-    be memoized (:func:`_display_scope_changes_battery`). Read it once per pass:
-    it costs a few microseconds, the digest's set read.
+    cache epoch, the published setting's mark and how often that setting changed.
+    In a scope where the battery's credential pass stands down
+    (:func:`_display_scope_changes_battery`) the answer is the text itself: it reads
+    neither the rules nor the display caches, and the stamp says so instead of naming
+    them, so an answer as written is never found by a reader the rules apply to.
+    Equal stamps mean ``_redact_for_display`` and ``_redacted_preview`` give the same
+    answer for the same text, so a caller may memo their outputs under it. Read it
+    once per pass: it costs a few microseconds, the digest's set read.
+
+    The generation is read first and the scope last. A setting that changes in
+    between then leaves a stamp no later read equals, or names the answer as written.
+    The mark is read through :func:`_sync_cache_mark`, so a changed setting moves the
+    epoch before the stamp names it, not under the pass that read the stamp.
     """
+    generation = _display_verdicts.published_generation()
+    mark = _sync_cache_mark()
     if _display_scope_changes_battery():
-        return None
+        return (generation, _AS_WRITTEN)
     base = _display_verdicts.mac_base()
-    mark = _display_verdicts.published_mark()
-    return (_display_cache_epoch, mark, _token_param_exempt_prefixes(), base)
+    return (_display_cache_epoch, generation, mark, _token_param_exempt_prefixes(), base)
 
 
 #: The published setting's mark (``display_verdicts.published_mark``) the process caches
@@ -720,40 +733,53 @@ def _display_scope_changes_battery() -> bool:
     return bypassed_in(redaction_seams.CHAT)
 
 
-@redaction_seams.in_seam(redaction_seams.CHAT)
 def _redact_for_display(text: str) -> str:
     """Apply all display redactors, reusing only an exact content-hash match.
 
-    Inside a scope that changes the battery's answer
-    (:func:`_display_scope_changes_battery`) the battery runs uncached: no cache
-    and no stored verdict is read or written.
+    Where the battery's credential pass stands down
+    (:func:`_display_scope_changes_battery`) its answer is *text* itself, so *text* is
+    returned with no digest, no scan and no seam opened around one: a page holds
+    hundreds of strings, and none of that work could change a byte of it.
+    """
+    if _display_scope_changes_battery():
+        return text
+    return _scan_for_display(text)
+
+
+@redaction_seams.in_seam(redaction_seams.CHAT)
+def _scan_for_display(text: str) -> str:
+    """:func:`_redact_for_display` where the redactors apply.
 
     The pass-4 token-parameter prefix set is read ONCE and that snapshot feeds
     both the key and the battery. A second read inside the battery (in
     ``redact_credentials``) could see another set -- the platform read moves
     mid-process and degrades a failure to the empty set -- and the cache would
     store one set's output under another set's key.
+
+    The scope is asked again inside the seam, after the generation is read: a setting
+    turned off on the way in leaves a seam the battery stands down in, and an answer
+    as written must never be filed as what the redactors say.
     """
-    scoped = _display_scope_changes_battery()
     generation = _display_verdicts.published_generation()
+    if _display_scope_changes_battery():
+        return text
     mark = _sync_cache_mark()
-    stored, base = (None, None) if scoped else _display_verdicts.active()
+    stored, base = _display_verdicts.active()
     prefixes = _token_param_exempt_prefixes()
     key, input_bytes = _display_redaction_cache_key(text, base, token_param_prefixes=prefixes)
     ck = _clean_verdict_key(key)
     tag = key[0]
-    if not scoped:
-        with _display_redaction_cache_lock:
-            if _display_clean_seen(ck):
-                if stored is not None:
-                    stored.note(tag, _display_verdicts.CLEAN, from_memory=True)
-                return text
-            cached = _display_redaction_cache.get(key)
-            if cached is not None:
-                _display_redaction_cache.move_to_end(key)
-                if stored is not None:
-                    stored.note(tag, cached[0], from_memory=True)
-                return cached[0]
+    with _display_redaction_cache_lock:
+        if _display_clean_seen(ck):
+            if stored is not None:
+                stored.note(tag, _display_verdicts.CLEAN, from_memory=True)
+            return text
+        cached = _display_redaction_cache.get(key)
+        if cached is not None:
+            _display_redaction_cache.move_to_end(key)
+            if stored is not None:
+                stored.note(tag, cached[0], from_memory=True)
+            return cached[0]
 
     if stored is not None:
         # The session's stored verdicts (display_verdicts): read once per render,
@@ -770,8 +796,6 @@ def _redact_for_display(text: str) -> str:
             return verdict
 
     redacted = display_battery(text, token_param_prefixes=prefixes)
-    if scoped:
-        return redacted
     if _display_verdicts.published_generation() != generation:
         # The setting was published while the battery ran -- even back to the same
         # one, which the mark alone cannot see -- so the key may name the other
@@ -876,7 +900,7 @@ def _redacted_preview(text: str, limit: int) -> str:
     from kiro_crew.preview_text import strip_markdown_preview
 
     if _display_scope_changes_battery():
-        # _redact_for_display runs the battery uncached here too.
+        # _redact_for_display keeps nothing here either.
         return _cut_preview(_redact_for_display(strip_markdown_preview(text)), limit)
     _sync_cache_mark()
     # Every slots broadcast previews each tab's last message, and the same string

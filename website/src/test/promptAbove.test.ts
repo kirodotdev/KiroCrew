@@ -52,6 +52,14 @@ describe('api/promptAbove: the newest prompt above each page read', () => {
     expect(promptAboveFor('other-0', 50)).toBeNull()
   })
 
+  it('keeps the newest page of a slot however many older ones a reader goes through', () => {
+    for (const start of [3000, ...Array.from({ length: 40 }, (_, i) => 2000 - i * 100)].filter(n => n > 0)) {
+      notePromptAbove('s1', { next_before: start, prompt_above: { index: start - 1, message: prompt(`above ${start}`) } }, nextPromptAboveRead())
+    }
+    expect(promptAboveFor('s1', 3000)?.message.content).toBe('above 3000')
+    expect(promptAboveFor('s1', 2000)).toBeNull()
+  })
+
   it('a read that started earlier and answers later does not replace a newer answer', () => {
     const older = nextPromptAboveRead()
     const newer = nextPromptAboveRead()

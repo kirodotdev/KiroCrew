@@ -16,6 +16,7 @@ at ``tmp_path`` and calls ``set_service(None)``, so no test sees another's log.
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 
 import pytest
 from aiohttp import web
@@ -25,6 +26,7 @@ from members_eventlog_wiring_helpers import _fresh_eventlog  # noqa: F401
 from members_eventlog_wiring_helpers import CREW, FAKE_CONFIG_DIGEST, _agent, _fake_config
 
 from kiro_crew import eventlog_hooks, members
+from kiro_crew.config.paths import data_home
 from kiro_crew.dashboard.handlers import members as handlers_members
 from kiro_crew.dashboard.handlers.core import _SENSITIVE_MASK
 from kiro_crew.eventlog import types
@@ -64,6 +66,37 @@ def _members_app(state) -> web.Application:
     app["state"] = state
     app.router.add_get("/api/members", api_members)
     return app
+
+
+@pytest.mark.asyncio
+async def test_one_more_crewmate_adds_three_path_checks_to_a_roster_read(tmp_path, monkeypatch):
+    """One build is one pass, so the folders all crewmates share are resolved once.
+
+    A crewmate adds its binding file, and its log folder with the root that must hold it.
+    """
+    home, real, seen = data_home(), Path.resolve, []
+
+    def counted(self, *args, **kwargs):
+        if self == home or {"member-records", "crew-log"} & set(self.parts):
+            seen.append(self)
+        return real(self, *args, **kwargs)
+
+    async def resolves(*names: str) -> int:
+        cfg = _fake_config({name: _agent() for name in names})
+        monkeypatch.setattr("kiro_crew.dashboard.handlers.members.KiroCrewConfig.load", lambda: cfg)
+        for name in names:
+            members.write_dm_binding(name, member=name, slot_key=members.member_slot_key(name))
+            get_service().ensure(name, name)
+        async with TestClient(TestServer(_members_app(_make_state(tmp_path)))) as client:
+            await client.get("/api/members")
+            seen.clear()
+            data = await (await client.get("/api/members")).json()
+        assert [row["slot_key"] for row in data["members"]] == [f"member-{name}" for name in names]
+        return len(seen)
+
+    monkeypatch.setattr(Path, "resolve", counted)
+    one = await resolves("bot-a")
+    assert await resolves("bot-a", "bot-b", "bot-c", "bot-d") == one + 3 * 3
 
 
 class TestApiMembersProjections:

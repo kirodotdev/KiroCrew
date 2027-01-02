@@ -26,6 +26,7 @@ import importlib
 import itertools
 import json
 import os
+import threading
 import time
 import types
 from collections import Counter
@@ -124,6 +125,36 @@ def seed_one_line_history(directory: Path, n: int) -> None:
         os.utime(path, (base + i, base + i))
 
 
+def before_each_read_of_names(monkeypatch: pytest.MonkeyPatch, seen: Callable[[Any], None]) -> None:
+    """Call *seen* with the path before each read of a directory's names.
+
+    The names are read by ``os.scandir``, or by ``platform_compat_dirs`` where a version
+    has it. On Windows that reader calls ``os.scandir``, which is still one read.
+    """
+    real_scandir = os.scandir
+    inside = threading.local()
+
+    def _scandir(path: Any = ".") -> Any:
+        if not getattr(inside, "reader", False):
+            seen(path)
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", _scandir)
+    names = optional_module("kiro_crew.platform_compat_dirs")
+    real_read = getattr(names, "read_directory", None)
+    if real_read is not None:
+
+        def _read_directory(path: str, *asked: Any) -> Any:
+            seen(path)
+            inside.reader = True
+            try:
+                return real_read(path, *asked)
+            finally:
+                inside.reader = False
+
+        monkeypatch.setattr(names, "read_directory", _read_directory)
+
+
 class TranscriptIO:
     """Counts transcript opens (``*.jsonl`` under one directory) and transcript locks.
 
@@ -170,7 +201,6 @@ class TranscriptIO:
         real_io_open = io.open
         real_os_open = os.open
         real_stat = os.stat
-        real_scandir = os.scandir
         real_locked = ConversationLog._locked
 
         def _open(file: Any, *args: Any, **kwargs: Any) -> Any:
@@ -192,10 +222,9 @@ class TranscriptIO:
                 self.stats += 1
             return real_stat(path, *args, **kwargs)
 
-        def _scandir(path: Any = ".") -> Any:
+        def _count_names(path: Any) -> None:
             if isinstance(path, (str, bytes, os.PathLike)) and os.fspath(path) == self.directory:
                 self.scandirs += 1
-            return real_scandir(path)
 
         def _locked(log: Any, key: str) -> Any:
             self.locks += 1
@@ -205,7 +234,7 @@ class TranscriptIO:
         monkeypatch.setattr(io, "open", _io_open)
         monkeypatch.setattr(os, "open", _os_open)
         monkeypatch.setattr(os, "stat", _stat)
-        monkeypatch.setattr(os, "scandir", _scandir)
+        before_each_read_of_names(monkeypatch, _count_names)
         monkeypatch.setattr(ConversationLog, "_locked", _locked)
         return self
 

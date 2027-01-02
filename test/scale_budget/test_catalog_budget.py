@@ -4,7 +4,8 @@ The picker fetches the catalog several times per tab on every page load. Each
 fetch runs ``refresh_materialized_agents``, which parses every spec in the user
 and crewmate agents directories through ``_scan_materialized_index``. These
 tests drive the real handler over 150 user specs and 10 crewmate specs and count
-the scans of the user directory, one per refresh.
+the scans of the user directory, one per refresh, and what a fetch of an unchanged
+catalog asks of the disk and the worker threads.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from pathlib import Path
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
+from disk_calls_helpers import DiskCalls, ThreadHops
 
 from .conftest import harness_fail
 
@@ -39,6 +41,7 @@ def _write_spec(directory: Path, name: str, *, body: str | None = None, age: flo
 
 @pytest.fixture
 def catalog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from kiro_crew import member_records
     from kiro_crew.agent_discovery_parts import dir_revision, spec_reads
     from kiro_crew.config import loader_snapshots, paths
     from kiro_crew.dashboard.handlers import agent_catalog
@@ -51,6 +54,8 @@ def catalog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         _write_spec(user_dir, f"spec-{i}")
     for i in range(MATE_SPECS):
         _write_spec(mate_dir, f"mate-{i}")
+    # The first look for a record makes this folder, once in the life of a home.
+    member_records.records_dir("member-rules")
     monkeypatch.setattr(paths, "_agents_dir_override", lambda: user_dir)
     monkeypatch.setattr(paths, "_mate_agents_dir_override", lambda: mate_dir)
     # ``list_agents`` (the template rows) reads ``<kiro home>/agents`` unless this
@@ -159,3 +164,25 @@ def test_one_broken_spec_keeps_the_gate(catalog) -> None:
     assert (
         catalog.refreshes() == 1
     ), f"F4: with one broken spec, 4 fetches ran {catalog.refreshes()} refreshes (budget 1)"
+
+
+def test_an_unchanged_catalog_opens_no_file_and_hops_once(catalog, tmp_path, monkeypatch) -> None:
+    """The check lists the agents folders and looks at each spec; nothing is read or parsed."""
+    from kiro_crew.agent_discovery_parts import dir_revision
+    from kiro_crew.dashboard import read_facts
+
+    # The seeded files are as young as the test; an installed home is older.
+    monkeypatch.setattr(read_facts, "SETTLE_NS", 0)
+    # On Windows a walk reads every spec, and the last walk serves for half a second.
+    monkeypatch.setattr(dir_revision, "_recent_revision_clock", lambda: 0.0)
+    disk, hops = DiskCalls(monkeypatch, tmp_path), ThreadHops(monkeypatch)
+    with disk.counted() as first:
+        catalog.fetch()
+    if not first["opens"]:
+        harness_fail("the first fetch opened no file, so the count below measures nothing")
+    with disk.counted() as calls, hops.counted() as made:
+        catalog.fetch()
+    assert calls["opens"] == 0, disk.paths
+    assert len(made) == 1, made
+    assert calls["listings"] <= 4, disk.paths
+    assert calls["stats"] <= 40, disk.paths

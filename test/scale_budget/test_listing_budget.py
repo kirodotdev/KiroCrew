@@ -32,6 +32,7 @@ from kiro_crew.history import ConversationLog
 from .conftest import (
     FakeClock,
     TranscriptIO,
+    before_each_read_of_names,
     harness_fail,
     optional_module,
     seed_history,
@@ -288,7 +289,7 @@ def test_listing_past_the_metadata_cache_reads_no_heads(
 def test_concurrent_identical_listings_scan_once(tmp_path: Path, monkeypatch, fake_clock) -> None:
     """12 identical requests in flight together run one scan of the history directory.
 
-    The count is ``os.scandir`` of the directory, not calls to a listing method.
+    The count is reads of the directory's names, not calls to a listing method.
     A join placed in the handler, before the listing method it calls
     (``ConversationLog.list_sessions_indexed`` where it exists, else
     ``ConversationLog.list_sessions``), waits out :data:`LISTING_GATE_CEILING_S`
@@ -328,16 +329,13 @@ def test_concurrent_identical_listings_scan_once(tmp_path: Path, monkeypatch, fa
                     all_entered.set()
         return real_list_sessions(self, *args, **kwargs)
 
-    counting_scandir = os.scandir
-
-    def holding_scandir(path: Any = ".") -> Any:
+    def hold_the_first(path: Any) -> None:
         if isinstance(path, (str, os.PathLike)) and os.fspath(path) == os.fspath(history_dir):
             with lock:
                 hold = not gate["first_scan_held"]
                 gate["first_scan_held"] = True
             if hold and not all_entered.wait(timeout=LISTING_GATE_CEILING_S):
                 gate["timed_out"] = True
-        return counting_scandir(path)
 
     from kiro_crew.dashboard.handlers.sessions_parts import history_reads
     from kiro_crew.dashboard.handlers.sessions_parts.history_reads import api_sessions
@@ -358,7 +356,7 @@ def test_concurrent_identical_listings_scan_once(tmp_path: Path, monkeypatch, fa
 
         join_point = "history_listing_async.list_sessions_indexed"
         monkeypatch.setattr(history_reads, "list_sessions_indexed", entering_async_entry)
-    monkeypatch.setattr(os, "scandir", holding_scandir)
+    before_each_read_of_names(monkeypatch, hold_the_first)
 
     app = _app(log)
 

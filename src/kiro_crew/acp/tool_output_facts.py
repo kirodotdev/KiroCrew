@@ -35,8 +35,9 @@ from typing import Any
 from kiro_crew.acp.types import TERMINAL_TOOL_STATUSES, UPDATE_TOOL_CALL, UPDATE_TOOL_CALL_UPDATE
 
 #: Joined outputs shorter than this stay inline. A worker still holds the loop for
-#: about one GIL switch interval (5 ms) while it runs; inline redaction passes that
-#: near 10,000 characters (measured: 16 KiB costs the loop 8-15 ms inline, 5 ms here).
+#: about one GIL switch interval while it runs; inline redaction passes CPython's own
+#: 5 ms near 10,000 characters (measured with it: 16 KiB costs the loop 8-15 ms inline,
+#: 5 ms here).
 OFFLOAD_MIN_CHARS = 16 * 1024
 
 

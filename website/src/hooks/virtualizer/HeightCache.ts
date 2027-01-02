@@ -116,11 +116,12 @@ export class HeightCache {
   private readonly storageKey: string
   private dirty = false
   private flushTimer: FlushTimer | null = null
-  // Running sum of the LIVE measured heights, kept in lockstep with the map
-  // through set / overwrite / eviction / load / retire so averageHeight() is
-  // O(1). "Live" excludes retired keys (see `retired`), so the mean is
-  // measuredSum / (cache.size - retired.size).
+  // Running sum and count of the LIVE measured heights, kept in lockstep with
+  // the map through set / overwrite / eviction / load / retire so
+  // averageHeight() is O(1). "Live" excludes retired keys (see `retired`). Rows
+  // that draw nothing are in neither: see tally().
   private measuredSum = 0
+  private measuredRows = 0
   // Keys whose ROW HAS LEFT THE LIST but whose measurement is kept. They are
   // excluded from the mean and from the persisted blob, and revived by a later
   // set() -- see retire() for why the entry is kept rather than deleted.
@@ -214,9 +215,21 @@ export class HeightCache {
   averageHeight(fallback: number = DEFAULT_ESTIMATED_HEIGHT): number {
     // Retired entries are still in the map (their own rows can come back) but
     // must not price OTHER rows, so they are out of both halves of the mean.
-    const n = this.cache.size - this.retired.size
-    if (n <= 0) return fallback
-    return Math.min(this.measuredSum / n, MAX_MEAN_PX)
+    if (this.measuredRows <= 0) return fallback
+    return Math.min(this.measuredSum / this.measuredRows, MAX_MEAN_PX)
+  }
+
+  /**
+   * Count a live `height` into the mean (`by` 1) or out of it (-1).
+   *
+   * A row that draws nothing (0 px) says nothing about the rows that are not
+   * measured yet. Counted, one such row measured first would price every other
+   * row at 0, and the window math would mount the whole list to fill a viewport.
+   */
+  private tally(height: number, by: 1 | -1): void {
+    if (!(height > 0)) return
+    this.measuredSum += by * height
+    this.measuredRows += by
   }
 
   /**
@@ -255,10 +268,10 @@ export class HeightCache {
       // A retired entry's height is ALREADY out of measuredSum, so subtracting
       // it again would double-count. Measuring the row also revives it: a row
       // being measured is mounted, so it is back in the list.
-      if (!this.retired.delete(key)) this.measuredSum -= prev
+      if (!this.retired.delete(key)) this.tally(prev, -1)
     }
     this.cache.set(key, height)
-    this.measuredSum += height
+    this.tally(height, 1)
     this.evictToCap()
     this.dirty = true
     this.scheduleFlush()
@@ -310,7 +323,7 @@ export class HeightCache {
     // the entry lands un-retired. A retired source's height is already out
     // of measuredSum and must be added back, or a later set(newKey) would
     // subtract a value that was never counted.
-    if (this.retired.delete(oldKey)) this.measuredSum += v
+    if (this.retired.delete(oldKey)) this.tally(v, 1)
     this.cache.set(newKey, v)
     this.dirty = true
     this.scheduleFlush()
@@ -319,7 +332,7 @@ export class HeightCache {
   retire(key: string): void {
     if (!this.cache.has(key) || this.retired.has(key)) return
     this.retired.add(key)
-    this.measuredSum -= this.cache.get(key) as number
+    this.tally(this.cache.get(key) as number, -1)
     this.dirty = true
     this.scheduleFlush()
   }
@@ -342,7 +355,7 @@ export class HeightCache {
     // silent no-op is the right answer if it ever is: adding an unknown height
     // to the sum would corrupt every later mean.
     if (h === undefined) return
-    this.measuredSum += h
+    this.tally(h, 1)
     this.dirty = true
     this.scheduleFlush()
   }
@@ -382,7 +395,7 @@ export class HeightCache {
       if (oldestEntry === undefined) break
       const [oldestKey, oldestVal] = oldestEntry
       this.cache.delete(oldestKey)
-      this.measuredSum -= oldestVal
+      this.tally(oldestVal, -1)
       evicted++
     }
     if (evicted > 0) {
@@ -427,6 +440,9 @@ export class HeightCache {
       // same-session rollback; a reload has no snapshot to roll back to.
       for (const [k, v] of this.cache) {
         if (this.retired.has(k)) continue
+        // A row that draws nothing is measured again after a reload: load()
+        // cannot tell its 0 from that of a row measured in a hidden pane.
+        if (v === 0) continue
         // The version slot is not a row. A row key spelled like it loses its
         // persistence rather than overwriting the stamp.
         if (k === SCHEMA_VERSION_KEY || k === TOUCHED_AT_KEY) continue
@@ -462,6 +478,7 @@ export class HeightCache {
     this.cache.clear()
     this.retired.clear()
     this.measuredSum = 0
+    this.measuredRows = 0
     this.dirty = false
     // The blob is about to be absent again, so a later write is once more an
     // absent -> present first persist for family-bound purposes.
@@ -536,10 +553,10 @@ export class HeightCache {
     // "__proto__" are visible (Object.entries skips them when they were
     // serialized into the prototype slot by JSON.parse).
     //
-    // ZERO is poison, not a measurement, and it is dropped here (v > 0, not
-    // >= 0). Blobs written before the RO write path gained its h > 0 floor
-    // carry zeros from rows measured while an ancestor was display:none, and a
-    // loaded zero DEFEATS the self-heal that floor relies on: the offset tree
+    // A STORED zero is poison, and it is dropped here (v > 0, not >= 0): flush()
+    // writes none. Blobs from a build whose observer recorded every height it was
+    // given carry zeros from rows measured while an ancestor was display:none, and
+    // a loaded zero DEFEATS the self-heal the write side relies on: the offset tree
     // prices the poisoned region at 0px, the window math finds nothing there to
     // mount, and a row that never mounts is never re-measured. Observed in the
     // field as a session opening to a full-viewport blank — 7 items, 0 mounted
@@ -551,7 +568,7 @@ export class HeightCache {
       const v = (parsed as Record<string, unknown>)[k]
       if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
         this.cache.set(k, v)
-        this.measuredSum += v
+        this.tally(v, 1)
       }
     }
     // Enforce the cap on load too. set() trims one-at-a-time, but a blob from an

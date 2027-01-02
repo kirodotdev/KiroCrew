@@ -5,9 +5,9 @@ included, for as long as it takes to walk every long-lived tracked object. Two
 things make them frequent and long on a busy gateway:
 
 * Most of the long-lived heap is built during warm-up and then never dies, yet
-  each full pass walks it again. The boot freeze (``saved_chats_barrier.py``) happens
-  once the saved chats are back, so what the gateway builds after it (channel
-  conversations, warm caches) is not frozen.
+  each full pass would walk it again. The boot freeze (``saved_chats_barrier.py``)
+  happens once the saved chats are back. What the gateway builds after it (chat rows,
+  session lists, warm caches) is not frozen, and is what a full pass walks.
 * CPython runs a full pass whenever the objects promoted since the last one reach
   a quarter of the long-lived total, so objects that live for seconds or minutes
   keep triggering passes over the whole heap.
@@ -34,7 +34,12 @@ memory for the life of the process, and finalizers on such a cycle never run.
 Freezing once bounds that to whatever was alive at that moment, which is why
 :func:`freeze_after_warm_up` freezes at most once per process.
 
-The freeze is off by default; with the switch off, the threshold is the only change.
+The warm freeze is off by default, because it gains little: the boot freeze already
+holds 97 to 99% of what is alive when warm-up ends. Measured on a gateway with 1,000
+saved chats, 882,000 objects are frozen at boot and the warm freeze adds 13,000; after
+a minute of work a full pass takes 50 ms with it and 52 ms without it. With many
+skills, agents and Bots as well it adds 27,000 to 988,000, and the pass takes 68 and
+75 ms. With the switch off, the threshold is the only change.
 """
 
 from __future__ import annotations

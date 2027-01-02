@@ -34,7 +34,7 @@ import threading
 import time  # noqa: F401 -- patch seam: runtime modules read time through this module
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass, field, fields
 from datetime import datetime, timezone
 from pathlib import Path
@@ -128,13 +128,19 @@ from kiro_crew.vector_memory_runtime import count_cache as _count_cache  # noqa:
 from kiro_crew.vector_memory_runtime import derived_state as _derived_state
 from kiro_crew.vector_memory_runtime import embedding as _embedding
 from kiro_crew.vector_memory_runtime import embedding_repair as _embedding_repair
+from kiro_crew.vector_memory_runtime import episodic_ranking as _episodic_ranking
 from kiro_crew.vector_memory_runtime import episodic_search as _episodic_search
 from kiro_crew.vector_memory_runtime import episodic_write as _episodic_write
+from kiro_crew.vector_memory_runtime import fact_gate as _fact_gate  # noqa: F401
+from kiro_crew.vector_memory_runtime import fact_ranking as _fact_ranking  # noqa: F401
+from kiro_crew.vector_memory_runtime import fact_vectors as _fact_vectors  # noqa: F401
+from kiro_crew.vector_memory_runtime import facts_block as _facts_block
 from kiro_crew.vector_memory_runtime import faiss_index as _faiss_index
 from kiro_crew.vector_memory_runtime import lesson_candidates as _lesson_candidates  # noqa: F401
 from kiro_crew.vector_memory_runtime import lesson_write as _lesson_write
 from kiro_crew.vector_memory_runtime import lessons as _lessons
 from kiro_crew.vector_memory_runtime import migration as _migration
+from kiro_crew.vector_memory_runtime import one_step_reads as _one_step_reads  # noqa: F401
 from kiro_crew.vector_memory_runtime import recall as _recall
 from kiro_crew.vector_memory_runtime import retirement as _retirement
 from kiro_crew.vector_memory_runtime import semantic as _semantic
@@ -157,6 +163,7 @@ from kiro_crew.vector_memory_runtime.episodic_search import (  # noqa: F401
     EPISODIC_BLOCK_TEXT_CHARS,
     _EpisodicScoringSet,
 )
+from kiro_crew.vector_memory_runtime.facts_block import _PREFS_OMISSION_NOTICE  # noqa: F401
 from kiro_crew.vector_memory_runtime.lessons import (  # noqa: F401
     _LESSON_NEGATIVE_SEP,
     _decoded_lesson_value,
@@ -178,7 +185,6 @@ from kiro_crew.vector_memory_runtime.semantic import (  # noqa: F401
     _KEY_PATTERN,
     _MAX_KEY_LEN,
     _MAX_VALUE_BYTES,
-    _PREFS_OMISSION_NOTICE,
     _is_degenerate_value,
     _is_degenerate_value_json,
     _json_value_equal,
@@ -515,8 +521,18 @@ class _ReadCounters:
             return {f.name: getattr(self, f.name) for f in fields(self) if f.name != "_guard"}
 
 
-def _read_pooled(store: "VectorMemoryStore", sql: str, params: Sequence[object], *, one: bool):
-    """Run one SELECT on a pooled read-only connection, outside ``_db_lock``.
+def _all_rows(conn: sqlite3.Connection, sql: str, params: Sequence[object]) -> list:
+    with closing(conn.execute(sql, params)) as cursor:
+        return cursor.fetchall()
+
+
+def _first_row(conn: sqlite3.Connection, sql: str, params: Sequence[object]):
+    with closing(conn.execute(sql, params)) as cursor:
+        return cursor.fetchone()
+
+
+def _read_pooled(store: "VectorMemoryStore", sql: str, params: Sequence[object], read: Callable):
+    """Run one SELECT with *read* on a pooled read-only connection, outside ``_db_lock``.
 
     Returns ``_ON_SHARED_CONNECTION`` when the read must run on the shared
     connection under the lock instead:
@@ -555,11 +571,7 @@ def _read_pooled(store: "VectorMemoryStore", sql: str, params: Sequence[object],
         return _ON_SHARED_CONNECTION
     broken = True
     try:
-        cursor = conn.execute(sql, params)
-        try:
-            result = cursor.fetchone() if one else cursor.fetchall()
-        finally:
-            cursor.close()
+        result = read(conn, sql, params)
         broken = False
         return result
     except sqlite3.OperationalError:
@@ -948,31 +960,33 @@ class VectorMemoryStore:
         params: Sequence[object] = (),
         *,
         scan: _ScanSurface | None = None,
+        read: Callable[[sqlite3.Connection, str, Sequence[object]], list] | None = None,
     ) -> list[sqlite3.Row]:
         """Run a SELECT; return materialized rows (see ``_read_pooled`` for where).
+
+        *read* runs the SELECT and returns its rows some other way than one by one, as the
+        readers of :mod:`one_step_reads` do for a read of hundreds of rows. It runs again
+        when the read starts over on the shared connection.
 
         Pass *scan* at the few call sites that read a whole population, so the
         read-volume counters can attribute it to that surface (see
         :class:`_ReadCounters`). The default leaves the read in the all-tables
         totals only, which is correct for a bounded or keyed fetch.
         """
-        pooled = _read_pooled(self, sql, params, one=False)
-        if pooled is _ON_SHARED_CONNECTION:
+        read = read or _all_rows
+        rows = _read_pooled(self, sql, params, read)
+        if rows is _ON_SHARED_CONNECTION:
             with self._db_lock:
-                rows = self.db.execute(sql, params).fetchall()
-        else:
-            rows = pooled
+                rows = read(self.db, sql, params)
         self._reads.record(len(rows), scan)
         return rows
 
     def _fetch_one_locked(self, sql: str, params: Sequence[object] = ()) -> sqlite3.Row | None:
         """Run a SELECT; return the first row or None (see ``_read_pooled``)."""
-        pooled = _read_pooled(self, sql, params, one=True)
-        if pooled is _ON_SHARED_CONNECTION:
+        row = _read_pooled(self, sql, params, _first_row)
+        if row is _ON_SHARED_CONNECTION:
             with self._db_lock:
-                row = self.db.execute(sql, params).fetchone()
-        else:
-            row = pooled
+                row = _first_row(self.db, sql, params)
         self._reads.record(1 if row is not None else 0)
         return row
 
@@ -1230,7 +1244,7 @@ class VectorMemoryStore:
 
     def get_preferences_context(self, query_text: str = "", cap: int = 0) -> str:
         """Read stable pref.* records without searching facts or embedding a query."""
-        return _semantic.get_preferences_context(self, query_text, cap)
+        return _facts_block.get_preferences_context(self, query_text, cap)
 
     def get_semantic_context(
         self,
@@ -1249,7 +1263,7 @@ class VectorMemoryStore:
         pooled = _recall_pool.offload(self, "semantic", args)
         if pooled is not None:
             return pooled
-        return _semantic.get_semantic_context(
+        return _facts_block.get_semantic_context(
             self, query_text, cap, facts_only=facts_only, relevance_rule=relevance_rule
         )
 
@@ -1400,8 +1414,8 @@ class VectorMemoryStore:
         instructed: bool = False,
         above_cosine: float | None = None,
     ) -> list[dict]:
-        """Score, filter and rank from the resident set; resolve winner bodies."""
-        return _episodic_search.rank_from_scoring_set(
+        """Score, filter and rank from the resident set; read the rows the answer needs."""
+        return _episodic_ranking.rank_from_scoring_set(
             self,
             scoring,
             q,

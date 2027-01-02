@@ -210,3 +210,26 @@ def test_a_listing_started_after_a_write_never_joins_a_walk_from_before_it(monke
     leader.join(10)
     assert late[ids[0]].summary == "after"
     assert early and len(early[0]) == 2
+
+
+def test_a_fresh_listing_shows_another_process_s_write_made_during_a_walk(monkeypatch):
+    """That write moves no change mark here, so a joined walk would not show it."""
+    ids = _board(2)
+    store._LISTING_MEMO.clear()
+    gate = threading.Event()
+    counting = _CountingJson(gate)
+    monkeypatch.setattr(wl, "json", counting)
+    early: list[Any] = []
+    leader = threading.Thread(target=lambda: early.append(wl.list_work_items(CONDUCTOR)))
+    leader.start()
+    wait_until(lambda: counting.loads_calls == 1, describe=lambda: "the walk parsed no file")
+    monkeypatch.setattr(wl, "json", json)
+    path = wl.item_path(CONDUCTOR, ids[0])
+    record = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps({**record, "title": "from elsewhere"}), encoding="utf-8")
+    listed = {item.item_id: item for item in wl.list_work_items(CONDUCTOR, fresh=True)}
+    gate.set()
+    leader.join(10)
+    assert listed[ids[0]].title == "from elsewhere"
+    assert early and len(early[0]) == 2
+    assert store._LISTINGS == {}

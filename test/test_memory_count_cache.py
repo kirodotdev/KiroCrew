@@ -370,6 +370,41 @@ def test_the_lesson_reads_use_the_key_index(store) -> None:
     assert len([d for d in details if "(key>? AND key<?)" in d]) == 2, details
 
 
+def _plan_of_the_read(store, monkeypatch, call) -> list[str]:
+    """The query plan of the one statement *call* runs through the read helper."""
+    reads = []
+    real = store._fetch_all_locked
+
+    def recording(sql, params=(), **kwargs):
+        reads.append((sql, params))
+        return real(sql, params, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_fetch_all_locked", recording)
+        call()
+    ((sql, params),) = reads
+    with store._db_lock:
+        return [row[3] for row in store.db.execute("EXPLAIN QUERY PLAN " + sql, params)]
+
+
+def test_rows_read_by_their_ids_use_the_id_index(store, monkeypatch) -> None:
+    """Without statistics SQLite takes an equality on ``is_deleted`` for ten rows, so for
+    a longer list of ids it would walk every live row instead of looking the ids up."""
+    from kiro_crew.vector_memory_runtime import lesson_candidates
+
+    _seed(store)
+    ids = [f"ghost-{i}" for i in range(64)]
+    episodes = _plan_of_the_read(store, monkeypatch, lambda: store._get_episodic_batch(ids))
+    assert len(episodes) == 1 and "(id=?)" in episodes[0], episodes
+    keys = [f"lesson.ghost-{i}" for i in range(64)]
+    for read in (
+        lambda: lesson_candidates._fresh_rows(store, keys, None),
+        lambda: lesson_candidates._cosine_matches(store, keys, _VEC),
+    ):
+        lessons = _plan_of_the_read(store, monkeypatch, read)
+        assert len(lessons) == 1 and "(key=?)" in lessons[0], lessons
+
+
 #: Keys ``LIKE 'lesson.%'`` matches (ASCII case folds) and look-alikes it does not.
 _LESSON_KEY_FORMS = (
     "lesson.plain",

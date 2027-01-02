@@ -40,7 +40,9 @@ const row = (role: string, meta?: Record<string, unknown>): ChatMessage =>
 
 describe('completed-turn footer', () => {
   it('ChatPage draws its reply footer from the shared rule', () => {
-    expect(SRC).toContain('showFooter={replyShowsFooter(m, messagesRef.current, i, slotRunning)}')
+    expect(SRC).toContain('showFooter={replyShowsFooter(m, messagesRef.current, i, lastTurnOpen)}')
+    // The run state, or rows that stop before the live end: their last turn can go on below them.
+    expect(SRC).toContain('const lastTurnOpen = slotRunning || inHistory')
   })
 
   it('is not retracted by a run that started later', () => {

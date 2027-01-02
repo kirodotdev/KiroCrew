@@ -739,3 +739,47 @@ describe('HeightCache: poisoned zero entries are dropped on load', () => {
     expect(cache.get('c')).toBeUndefined()
   })
 })
+
+describe('HeightCache: a row that draws nothing', () => {
+  it('leaves the mean exact through every way a height enters and leaves it', () => {
+    const c = new HeightCache('nothing-moves')
+    c.set('a', 300)
+    c.set('b', 100)
+    c.set('a', 0)
+    expect(c.averageHeight()).toBe(100)
+    c.set('a', 500)
+    expect(c.averageHeight()).toBe(300)
+    c.set('b', 0)
+    c.retire('b')
+    expect(c.averageHeight()).toBe(500)
+    c.reviveIfRetired('b')
+    expect(c.averageHeight()).toBe(500)
+    c.retire('b')
+    c.rename('b', 'b2')
+    expect(c.peek('b2')).toBe(0)
+    expect(c.averageHeight()).toBe(500)
+    c.clear()
+    c.set('a', 40)
+    expect(c.averageHeight()).toBe(40)
+  })
+
+  it('leaves the mean exact when it is evicted', () => {
+    const c = new HeightCache('nothing-evicted')
+    c.set('blank', 0)
+    // The cap is 2,000 rows: the blank one, the oldest, makes room for the last.
+    for (let i = 0; i < 2000; i++) c.set(`k${i}`, 100)
+    expect(c.peek('blank')).toBeUndefined()
+    expect(c.averageHeight()).toBe(100)
+  })
+
+  it('is measured again after a reload', () => {
+    const c = new HeightCache('nothing-reload')
+    c.set('blank', 0)
+    c.set('a', 300)
+    c.flush()
+    expect(JSON.parse(window.localStorage.getItem('vc_heights_nothing-reload')!)).not.toHaveProperty('blank')
+    const again = new HeightCache('nothing-reload')
+    expect(again.peek('blank')).toBeUndefined()
+    expect(again.averageHeight()).toBe(300)
+  })
+})

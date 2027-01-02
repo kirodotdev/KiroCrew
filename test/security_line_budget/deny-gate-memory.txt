@@ -1,0 +1,6 @@
++239
+The deny gate remembers its allows between calls. `deny_gate_memory.py` is the memory with its
+proof of validity, and `deny_audit_rows.py` is what a judgement notes so that an allow that wrote
+an audit row is judged again. The rest is one line per reader that an allow could silently depend
+on: a read of the machine notes itself (`note_outside_read`), and a handler that answers with less
+after an error the text did not cause says so (`unread`). No pattern, order or verdict changes.

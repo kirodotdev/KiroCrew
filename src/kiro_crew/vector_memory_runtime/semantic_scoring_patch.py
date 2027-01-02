@@ -26,8 +26,10 @@ from __future__ import annotations
 
 import logging
 from bisect import bisect_left
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
+from kiro_crew.vector_memory_runtime import fact_ranking as _fact_ranking
+from kiro_crew.vector_memory_runtime import fact_vectors as _fact_vectors
 from kiro_crew.vector_memory_runtime import semantic as _semantic
 
 if TYPE_CHECKING:
@@ -90,11 +92,11 @@ def _reconciled(
     pending = store._semantic_scoring_pending
     if not pending:
         return resident
-    held = {row["key"]: row for row in resident.rows}
+    held = {row["key"]: i for i, row in enumerate(resident.rows)}
     current: _semantic._SemanticScoringSet | None = resident
     for key in tuple(pending):
         row = _read_row(store, key)
-        if held.get(key) != row:
+        if (resident.row(held[key]) if key in held else None) != row:
             assert current is not None
             current = _patched(store, current, key, version, generation)
             if current is None:
@@ -119,11 +121,13 @@ def _patched(
     new_row = _read_row(store, key)
     rows = resident.rows
     pos = next((i for i, row in enumerate(rows) if row["key"] == key), None)
-    old_row = None if pos is None else rows[pos]
+    old_row = None if pos is None else resident.row(pos)
     if old_row == new_row:
         # Nothing the set holds changed (a lesson, a repeated write): same rows,
         # same derived work, new generation.
-        return _semantic._SemanticScoringSet(rows, generation, version, resident.derived)
+        return _semantic._SemanticScoringSet(
+            rows, generation, version, resident.derived, resident.vectors
+        )
 
     old = resident.derived
     used = old.get("used_bytes")
@@ -136,8 +140,18 @@ def _patched(
     if used > limit:
         return None
 
+    vectors = resident.vectors
+    held_row = new_row
+    if vectors is not None:
+        vectors = vectors.patched(pos, new_row)
+        if vectors is None:
+            return None  # a vector of another width: the next read decides where vectors live
+        if new_row is not None:
+            held_row = {name: value for name, value in new_row.items() if name != "embedding"}
     kept = rows if pos is None else rows[:pos] + rows[pos + 1 :]
-    new_rows = kept + ((new_row,) if new_row is not None else ())
+    new_rows = kept + ((held_row,) if held_row is not None else ())
+    if vectors is None and len(rows) < _fact_vectors.MIN_ROWS <= len(new_rows):
+        new_rows, vectors = _with_matrix(new_rows)
     derived: dict = {"used_bytes": used, "max_bytes": limit}
     # Keyed on the text itself, so an entry for a text no row carries any more
     # is dead weight (bounded by the memo's byte cap) and never a wrong answer.
@@ -145,13 +159,39 @@ def _patched(
         derived["tokens"] = old["tokens"]
         derived["token_bytes"] = old.get("token_bytes", 0)
     for name, value in tuple(old.items()):
-        if isinstance(name, tuple) and name[0] == "vectors":
+        if isinstance(name, tuple) and name[0] == "vectors" and vectors is None:
             derived[name] = _patched_vectors(value, name[1], pos, new_row, len(new_rows) - 1)
         elif name == "term_index":
             index = _patched_term_index(value, pos, new_row)
             if index is not _DROPPED:
                 derived[name] = index
-    return _semantic._SemanticScoringSet(new_rows, generation, version, derived)
+        elif name == "labelled":
+            derived[name] = value - {key}  # _patched_term_index indexes the bare key
+        elif name == "preference_rows":
+            derived[name] = _patched_preference_rows(value, pos, new_row)
+    if old.get("gate") is not None and derived.get("term_index") is not None:
+        gate = old["gate"].patched(pos, derived["term_index"][1], new_row)
+        if gate is not None:
+            derived["gate"] = gate
+    return _semantic._SemanticScoringSet(new_rows, generation, version, derived, vectors)
+
+
+def _with_matrix(
+    rows: tuple[dict[str, object], ...],
+) -> tuple[tuple[dict[str, object], ...], _fact_vectors.FactVectors | None]:
+    """*rows*, which one write has just made many, as a read of the table would hold them."""
+    from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
+
+    reader = _fact_vectors.RowReader(vm.np if vm._HAS_NUMPY else None)
+    return tuple(reader.collect(rows)), reader.vectors
+
+
+def _patched_preference_rows(held: Any, pos: int | None, new_row: dict[str, object] | None) -> Any:
+    """``fact_ranking.preference_rows`` minus the row at *pos* and plus *new_row*."""
+    from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
+
+    kept = held if pos is None else vm.np.delete(held, pos)
+    return kept if new_row is None else vm.np.append(kept, _fact_ranking.is_preference(new_row))
 
 
 def _patched_vectors(
@@ -186,9 +226,9 @@ def _patched_term_index(cached, pos: int | None, new_row: dict[str, object] | No
     """``(index, key texts)`` minus the row at *pos* and plus *new_row*, or ``_DROPPED``.
 
     A built-and-refused index (``None``) stays refused. The new row's key text is
-    its bare key; a row that carries an identity label scores through the per-text
-    memo instead, because the loop only trusts an indexed key text equal to the
-    one it computes now.
+    its bare key; a row that carries an identity label scores from that label's own
+    terms instead, because a reader only trusts an indexed key text equal to the one
+    the row has now.
     """
     if cached is None:
         return None
@@ -196,7 +236,7 @@ def _patched_term_index(cached, pos: int | None, new_row: dict[str, object] | No
     texts: list[str] = []
     added: list[str] = []
     if new_row is not None:
-        key_text = str(new_row["key"]).replace("_", " ").replace(".", " ")
+        key_text = _fact_ranking.label_words(str(new_row["key"]))
         added.append(key_text)
         texts = [key_text, _semantic._scoring_value_text(new_row["value_json"])]
     patched = index.patched(pos, texts)

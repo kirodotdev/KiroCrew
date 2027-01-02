@@ -683,6 +683,8 @@ describe('every api method issues one well-formed /api request', () => {
     installThemeZip: [new Blob(['PK'], { type: 'application/zip' })],
     updateInstance: ['sw-1', {}, { signal: CALLER_SIGNAL }],
     chatSlotDetail: ['sw-1', undefined, undefined, CALLER_SIGNAL],
+    // `chatSlotAround(slot, row, limit, signal)`: the row is named by its id or its instant.
+    chatSlotAround: ['sw-1', { mid: 'sw-2', ts: 'sw-3' }, 200, CALLER_SIGNAL],
     runBackgroundJobs: ['spawn', 'sw-1', CALLER_SIGNAL],
     runBackgroundJobStop: ['spawn', 'sw-1', 'sw-2'],
     sendChat: ['sw-1', 'sw-2', 'sw-3', CALLER_SIGNAL],

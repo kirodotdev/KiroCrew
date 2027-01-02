@@ -11610,6 +11610,7 @@
       "earlierMessagesBar": {
         "load_earlier_messages": "Önceki mesajları yükle",
         "load_failed": "Önceki mesajlar yüklenemedi",
+        "load_newer_failed": "Sonraki mesajlar yüklenemedi",
         "retry": "Yeniden dene"
       },
       "elicitationCard": {

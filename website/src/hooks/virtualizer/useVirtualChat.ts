@@ -130,6 +130,8 @@ export function useVirtualChat<T>(
     items,
     getKey,
     sessionId,
+    positionKey = sessionId,
+    entryRow,
     heightScopeKey,
     canMeasure,
     estimatedHeight = DEFAULT_ESTIMATED,
@@ -303,7 +305,7 @@ export function useVirtualChat<T>(
   // Render phase: latch the entered session's reading position, and flush the
   // outgoing one's on a switch -- before the height owner changes scope.
   const reading = useReadingPositionEntry({
-    sessionId, itemCount, overscan, initialPlacement, followOutput, bottomThreshold,
+    sessionId, positionKey, entryRow, itemCount, overscan, initialPlacement, followOutput, bottomThreshold,
     scrollerRef, elIndexRef, itemsRef, getKeyRef, getStableIdRef, getAltIdRef, altIdAtIndex,
     setWindowRange, setIsAtBottom, follow,
   })
@@ -311,7 +313,7 @@ export function useVirtualChat<T>(
   // geometry this render reads. Its store subscription registers the first
   // passive effects after the option-ref sync above.
   const heights = useHeightOwner({
-    sessionId, heightScopeKey, itemCount, estimatedHeight, itemsRef, getKeyRef, rowHeightModelRef, windowRange, shift,
+    sessionId, heightScopeKey, itemCount, estimatedHeight, itemsRef, getKeyRef, rowHeightModelRef, windowRange, windowRangeRef, shift,
   })
   const { heightIndexRef, heightIndex, getH, offsetIndex, heightCommit, totalHeight, offsetBefore, offsetAfter, paintedHeightsRef } = heights
 
@@ -326,6 +328,7 @@ export function useVirtualChat<T>(
   const firedAnchorRef = useRef<FiredAnchor | null>(null)
   const ops = useWindowOperations({
     overscan, getH, scrollerRef, leadingOffset, itemsRef, heightIndexRef, elIndexRef, paintedHeightsRef, firedAnchorRef, view, follow,
+    dropOwedRestore: reading.dropOwedRestore,
   })
   const pinning = usePinning({
     followOutput, overscan, scrollerRef, itemsRef, runActiveRef, getH, setWindowRange, follow, reading,
@@ -366,7 +369,7 @@ export function useVirtualChat<T>(
   useReadingPositionRestore({
     sessionId, scrollerEl, itemCount, overscan, initialPlacement, followOutput, scrollerRef, elIndexRef,
     itemsRef, getKeyRef, getStableIdRef, heightIndexRef, getH, findAnchorIndex, anchoredRowIdentity,
-    setWindowRange, setIsAtBottom, reading, shift, follow, pinning,
+    setWindowRange, setIsAtBottom, reading, shift, follow, pinning, measurement,
   })
   // After placement: a width-scope change seeds the new owner from mounted rows
   // (measurements only; the debounced sync owns any geometry that follows).
@@ -401,7 +404,7 @@ export function useVirtualChat<T>(
       // two disagreeing for an unmeasured row is a pre-existing divergence, not
       // something this refactor should quietly change.
       const cached = heightIndex.readMeasured(i)
-      const height = cached !== undefined ? Math.max(cached, 1) : estimatedHeight
+      const height = cached ?? estimatedHeight
       out.push({ data: it, index: i, key, mounted: true, height, ...(i < start || i >= end ? { offWindow: true as const } : undefined) })
     }
     if (!isSticky) {

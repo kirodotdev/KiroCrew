@@ -1425,7 +1425,7 @@ def _serialize_subagent_batch(
     return _websocket_for(self)._serialize_subagent_batch(ws, msg_type, data, default_msg)
 
 
-def _send_ws_all(self: DashboardState, msg_type: str, data: object, msg: str) -> None:
+def _send_ws_all(self: DashboardState, msg_type: str, data: object, msg: str | None) -> None:
     _websocket_for(self)._send_ws_all(msg_type, data, msg)
 
 

@@ -41,7 +41,8 @@ from typing import TYPE_CHECKING
 
 from kiro_crew.trust_patterns import ENV_ASSIGNMENT_RE
 
-from .call_views import once_per_call, read_cut_short, substitution_budget
+from .call_views import once_per_call, substitution_budget
+from .deny_audit_rows import note_outside_read, unread
 from .shell_normalizer_escapes import (  # noqa: F401  (also re-exported for importers)
     _ANSI_C_QUOTE_RE,
     _decode_ansi_c_body,
@@ -762,6 +763,14 @@ def _unmasked_tokens(tokens: "list[str]") -> "list[str]":
     return [p if p == t or p.strip(";&|\n") else t for p, t in zip(plain, tokens)]
 
 
+def _mask_reading() -> "tuple[bool, bool]":
+    """What the mask of a script depends on beside it: the masked and the ssh floor's reading."""
+    from .argv_floor_ssh import _MAIN_READING  # it imports this module
+
+    return _MASK_SEPARATORS.get(), _MAIN_READING.get()
+
+
+@once_per_call(state=_mask_reading)
 def _masked_script(script: str) -> str:
     """*script* masked as a whole in the masked reading; as given outside it.
 
@@ -853,11 +862,8 @@ def _masked_script(script: str) -> str:
 
     try:
         return mask(_decode_shell_quoted_literals(script), outer=True)
-    except RecursionError:
-        read_cut_short()
-        return script
-    except Exception:
-        return script
+    except Exception as exc:
+        return unread(exc, script)
 
 
 def _dq_body_spans(text: str) -> "list[tuple[int, int, int, int]]":
@@ -1095,11 +1101,8 @@ def _self_tokens(
         if not resolve:
             return _unmasked_tokens(tokens)
         return _resolve_function_aliases(_resolve_local_assignments(tokens))
-    except RecursionError:
-        read_cut_short()
-        return []
-    except Exception:
-        return []
+    except Exception as exc:
+        return unread(exc, [])
 
 
 _FUNC_DEF_RE = re.compile(r"\A(?:function\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\(\)")
@@ -1366,8 +1369,8 @@ def _nested_shell_payloads(
     # doubling).  The first-stop index is precomputed once per predicate in a single
     # backward pass instead, which makes the whole function O(N) while returning the
     # identical payload list -- the loops' only exits were that first stop token or the
-    # end of the list, so nothing else can change.
-    env_stop = _next_stop_indexes(tokens, _is_env_split_flag)
+    # end of the list, so nothing else can change. Each table is built on first use.
+    env_stop: "list[int]" = []
     # The herestring and the GLUED ``-c`` spelling each get their OWN stop table
     # rather than sharing the flag's: with a shared table, whichever spelling
     # comes first EATS the stop through which a later spelling's payload was
@@ -1420,7 +1423,13 @@ def _nested_shell_payloads(
     # ``--`` runs are precomputed for the same reason: a long run of them after the
     # command flag is walked once per program token otherwise, which is quadratic even
     # though the two scans above are not.
-    past_dashes = _next_stop_indexes(tokens, _is_not_double_dash)
+    dashes: "list[int]" = []
+
+    def _past_dashes(start: int) -> int:
+        if not dashes:
+            dashes.extend(_next_stop_indexes(tokens, _is_not_double_dash))
+        return dashes[start]
+
     # Only a ``-c`` inside the shell word's own leading run of options and redirections
     # gets the extra reading -- a later ``grep -c -e '<text>'``, the arguments after a
     # script file (``bash file -c ...``) or a data consumer's argument (``echo bash
@@ -1485,7 +1494,7 @@ def _nested_shell_payloads(
             if j < limit:
                 # ``bash -c -- '<script>'`` is legal: ``--`` ends option parsing
                 # and the script is the token AFTER it.  Skip any run of them.
-                k = past_dashes[j + 1]
+                k = _past_dashes(j + 1)
                 if k < limit:
                     payloads.append(tokens[k])
                 if j < _run_end(i):
@@ -1512,6 +1521,7 @@ def _nested_shell_payloads(
         elif base in _ENV_SPLIT_PROGRAMS:
             # ``env -S '<script>'`` / ``env --split-string '<script>'`` splits the
             # payload into a command and runs it, so its text is a command line.
+            env_stop = env_stop or _next_stop_indexes(tokens, _is_env_split_flag)
             j = env_stop[i + 1]
             if j < limit:
                 # ``is_denied`` lowercases its input, so compare case-insensitively:
@@ -1531,7 +1541,7 @@ def _nested_shell_payloads(
             # precomputed run-skip the ``-c`` branch above uses, so this stays O(1)
             # rather than becoming the third forward walk this function was made
             # linear to remove.
-            j = past_dashes[i + 1]
+            j = _past_dashes(i + 1)
             if j < limit:
                 payloads.append(tokens[j])
                 # ``eval`` CONCATENATES all of its arguments with a space and
@@ -1599,7 +1609,7 @@ def _nested_shell_payloads(
                         collected.add(candidate)
                         payloads.append(candidate)
             else:
-                k = past_dashes[index + 1]
+                k = _past_dashes(index + 1)
                 bare_next = tokens[k] if k < limit else None
                 if bare_next and bare_next not in collected:
                     collected.add(bare_next)
@@ -1814,8 +1824,8 @@ def _shell_payload_walk_uncached(
                 views += [
                     braced for text in texts if (braced := brace_expanded(text, _self_tokens))
                 ]
-            except Exception:  # incl. RecursionError: these views only add refusals
-                pass
+            except Exception as exc:  # incl. RecursionError: these views only add refusals
+                unread(exc, None)
         for view in views:
             if emit and (signature := (source, tuple(view))) not in appended:
                 appended.add(signature)
@@ -1980,6 +1990,8 @@ def normalize_shell_command(cmd: str) -> list[str]:
 
         # Expand tilde (shlex doesn't do tilde expansion)
         if token.startswith("~"):
+            if token[1:2] not in ("", os.sep, os.altsep):  # ``~name``: that user's home
+                note_outside_read("another user's home")
             token = os.path.expanduser(token)
 
         resolved.append(token)

@@ -57,6 +57,7 @@ from kiro_crew import platform_compat
 from . import shell_commands as _commands
 from . import shell_normalizer as _shell
 from .denied_rules import BUILTIN_DENIED_RULES, _deny_pattern_matches
+from .deny_audit_rows import unread
 from .paths import MAX_SCANNABLE_COMMAND_CHARS
 
 _VERBS = frozenset({"cp", "mv", "sync"})
@@ -417,8 +418,8 @@ def _reads_all_downloads(text: str) -> bool:
         text = stripped[len("running:") :]
     try:
         commands = _commands.read_commands(text, heredocs=True)
-    except Exception:
-        return False
+    except Exception as exc:
+        return unread(exc, False)
     # Structural gate: refuse anything that makes the split or a statement unclear.
     for cmd in commands:
         if cmd.separator not in (";", "&&", "||", "\n", "", "|"):

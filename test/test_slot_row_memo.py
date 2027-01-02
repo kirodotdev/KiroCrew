@@ -17,6 +17,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from kiro_crew import redaction_seams
 from kiro_crew.dashboard import slot_row_memo
 from kiro_crew.dashboard.chat_utils_display import _clear_display_redaction_cache
 from kiro_crew.dashboard.state import DashboardState
@@ -133,9 +134,11 @@ def _assert_same(state: DashboardState) -> None:
     assert memoized == _unmemoized_frames(state)
 
 
+@pytest.mark.parametrize("redaction_off", [False, True], ids=["masked", "as-written"])
 def test_memoized_frames_equal_unmemoized_frames_across_mutations(
-    state: DashboardState,
+    state: DashboardState, monkeypatch: pytest.MonkeyPatch, redaction_off: bool
 ) -> None:
+    monkeypatch.setattr(redaction_seams, "_redaction_off", redaction_off)
     a = state.get_or_create_slot("chat-a")
     a.append("user", "open a PR please", "msg")
     a.append("assistant", "opened https://github.com/acme/public/pull/1", "msg")
@@ -380,7 +383,8 @@ def test_summary_memo_tail_is_bounded(state: DashboardState) -> None:
     state.serialize_slots()
     memo = slot._row_summary_memo
     assert memo is not None
-    assert len(memo[2]) <= 4
+    _size, tail, _answers = memo
+    assert len(tail) <= 4
 
 
 def test_summary_memo_skips_a_streaming_tail(state: DashboardState) -> None:
@@ -395,20 +399,59 @@ def test_summary_memo_skips_a_streaming_tail(state: DashboardState) -> None:
     assert len(slot.messages) - 1 > slot_row_memo.MAX_MEMO_TAIL
 
 
-def test_owner_view_pass_memoizes_nothing(state: DashboardState) -> None:
-    from kiro_crew.security.redaction_switch import owner_view
+def test_a_memo_keeps_the_last_two_stamps_answers() -> None:
+    slot = types.SimpleNamespace(_row_summary_memo=None, _row_redacted_memo=None)
+    rows = [{"role": "user", "content": "old"}, {"role": "assistant", "content": "new"}]
+    calls: list[int] = []
+    seen: list[str] = []
 
-    slot = state.get_or_create_slot("chat-owner")
-    slot.append("assistant", "see https://github.com/acme/public/pull/1", "msg")
-    # Creating and appending already ran unscoped passes.
-    for name in ("_row_summary_memo", "_row_redacted_memo", "_row_links_memo", "_slot_links_memo"):
-        setattr(slot, name, None)
-    with owner_view():
-        state.serialize_slots()
-    assert slot._row_summary_memo is None
-    assert slot._row_redacted_memo is None
-    assert slot._row_links_memo is None
-    assert slot._slot_links_memo is None
+    def redact(text: str) -> str:
+        seen.append(text)
+        return text
+
+    def read(stamp: str) -> None:
+        previous = slot_row_memo.ROW_MEMO.get()
+        slot_row_memo.ROW_MEMO.set(slot_row_memo.RowMemoContext((stamp,), None))
+        try:
+            slot_row_memo.memo_row_summary(slot, rows, _counting_compute(calls))
+            slot_row_memo.memo_redacted(slot, ("t",), redact)
+        finally:
+            slot_row_memo.ROW_MEMO.set(previous)
+
+    for stamp in ("one", "two", "one", "two"):
+        read(stamp)
+    assert (len(calls), len(seen)) == (2, 2)
+    # A third stamp drops the oldest of the two, and only that one.
+    read("three")
+    read("two")
+    assert (len(calls), len(seen)) == (3, 3)
+    read("one")
+    assert (len(calls), len(seen)) == (4, 4)
+
+
+@pytest.mark.parametrize(("stamps", "size"), [(1, 30), (8, 5)], ids=["answers", "stamps"])
+def test_a_second_answer_past_the_text_budget_leaves_the_newest(
+    monkeypatch: pytest.MonkeyPatch, stamps: int, size: int
+) -> None:
+    monkeypatch.setattr(slot_row_memo, "MAX_MEMO_TEXT", 40)
+    slot = types.SimpleNamespace(_row_redacted_memo=None)
+    seen: list[str] = []
+
+    def read(stamp: str, answer: str) -> None:
+        previous = slot_row_memo.ROW_MEMO.get()
+        slot_row_memo.ROW_MEMO.set(slot_row_memo.RowMemoContext((stamp * stamps,), None))
+        try:
+            slot_row_memo.memo_redacted(slot, ("t",), lambda _text: seen.append(stamp) or answer)
+        finally:
+            slot_row_memo.ROW_MEMO.set(previous)
+
+    # Each answer fits alone with its stamp, and the two together do not.
+    read("one", "a" * size)
+    read("two", "b" * size)
+    read("two", "b" * size)
+    assert seen == ["one", "two"]
+    read("one", "a" * size)
+    assert seen == ["one", "two", "one"]
 
 
 def test_warm_pass_recomputes_nothing(

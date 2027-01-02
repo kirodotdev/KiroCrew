@@ -36,6 +36,7 @@ import {
   recordEndedTurn,
   withoutKey,
 } from './runState'
+import { closeWindow } from './historyWindow'
 import { parkActiveTranscript, retainServerTotal, seedContextUsage, setPagingCursor, writeSlotPage } from './slotCache'
 import { hydrateQueuedBubbles } from './queue'
 import { loadSlotActivity, settleToolLogFromRows } from './activity'
@@ -1158,6 +1159,7 @@ export function addSlotSwitchCases(builder: ActionReducerMapBuilder<ChatState>):
         if (hasMore !== undefined) setPagingCursor(state, hasMore, state.slotPaneNextBefore?.[k] ?? 0)
         else state.slotOlderError = false
       } else {
+        closeWindow(state)
         state.messages = []
         setPagingCursor(state, false, 0)
       }

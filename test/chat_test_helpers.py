@@ -15,6 +15,7 @@ import pytest
 from aiohttp import web
 from real_data_home import refuse_real_home
 
+from kiro_crew import platform_compat_dirs
 from kiro_crew.atomic_write import on_event_loop
 from kiro_crew.dashboard.slot_ownership import slot_ownership_middleware
 from kiro_crew.dashboard.state import DashboardState
@@ -567,21 +568,29 @@ class AsyncIterator:
 
 @contextmanager
 def store_unlistable(log: ConversationLog) -> Iterator[list[str]]:
-    """``os.scandir`` of the session store fails, as a transient read or permission
+    """Every read of the session store's names fails, as a transient read or permission
     error does; yields each refused call, so a test shows the listing was tried."""
     store = os.path.normcase(os.fspath(log._dir))
-    real = os.scandir
+    real_scandir, real_read = os.scandir, platform_compat_dirs.read_directory
     refused: list[str] = []
 
-    def _scandir(path: Any = ".", *args: Any, **kwargs: Any) -> Any:
+    def _refuse(path: Any) -> None:
         # An open directory descriptor (``shutil.rmtree`` scans by fd) is not the store.
         if not isinstance(path, int) and os.path.normcase(os.fspath(path)) == store:
             refused.append(store)
             raise PermissionError(13, "Permission denied", os.fspath(path))
-        return real(path, *args, **kwargs)
+
+    def _scandir(path: Any = ".", *args: Any, **kwargs: Any) -> Any:
+        _refuse(path)
+        return real_scandir(path, *args, **kwargs)
+
+    def _read(path: str, *asked: Any) -> Any:
+        _refuse(path)
+        return real_read(path, *asked)
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(os, "scandir", _scandir)
+        patch.setattr(platform_compat_dirs, "read_directory", _read)
         yield refused
 
 

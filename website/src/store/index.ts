@@ -5,6 +5,7 @@ import notificationsReducer from './notificationsSlice'
 import chatReducer, { clearCrewItemsOverlay } from './chatSlice'
 import { observeCrewItemsPreviewOff } from './chat/crewApiItems'
 import instancesReducer from './instancesSlice'
+import { liveStoreOf } from './viewHold'
 
 /**
  * Hooks the render benchmark (scripts/bench-render.mjs) installs before the
@@ -48,4 +49,7 @@ export const useAppSelector: typeof rawUseAppSelector = selectorWrap
   ? (((selector: Parameters<typeof rawUseAppSelector>[0], equalityFn?: Parameters<typeof rawUseAppSelector>[1]) =>
       rawUseAppSelector(selectorWrap(selector), equalityFn)) as typeof rawUseAppSelector)
   : rawUseAppSelector
-export const useAppStore = useStore.withTypes<AppStore>()
+const rawUseAppStore = useStore.withTypes<AppStore>()
+/** The store itself, for reads at an event or after an await. Inside the chat page too, whose
+ *  components read through a store that can stand still (`viewHold.ts`). */
+export const useAppStore = (): AppStore => liveStoreOf(rawUseAppStore())

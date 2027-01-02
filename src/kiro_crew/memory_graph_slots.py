@@ -24,7 +24,7 @@ def _one(db: sqlite3.Connection, sql: str, args: Sequence = ()) -> Any:
 
     Each row a statement hands back is one ``sqlite3_step``, and the sqlite3
     module gives up the interpreter lock around every step. Getting it back can
-    cost the 5 ms switch interval for each busy thread in the process, so the
+    cost one switch interval for each busy thread in the process, so the
     catch-up asks for whole sets as one aggregated value (``json_group_array``)
     and writes whole sets from one JSON argument (``json_each``)."""
     return db.execute(sql, args).fetchone()[0]

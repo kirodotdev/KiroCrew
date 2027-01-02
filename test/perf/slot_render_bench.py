@@ -6,9 +6,10 @@ passing main's ``wire_render.py`` (for example ``git show origin/main:...``):
     PYTHONPATH=src .venv/bin/python test/perf/slot_render_bench.py \\
         --main-wire-render main_wire_render.py --output out.json
 
-Each read is driven the way the slot-detail handler drives it: ``plan_read``
+Each read is driven the way the slot-detail handler drives it. On main ``plan_read``
 decides between the memo and the plain render, and a first read's fill runs
-right after it (synchronously here, in a worker thread in the gateway). The
+right after it (synchronously here, in a worker thread in the gateway). On this branch
+every read goes through the memo. The
 figure is render-thread CPU, which is the time the GIL is held, split into the
 request path and the fill. Three cases, at 100 and 3000 rows:
 
@@ -64,7 +65,7 @@ class Arm:
 
     def read(self, scope, rows):
         """One handler read: ``(output, request_cpu_ms, fill_cpu_ms)``."""
-        use_memo, fill = self.wr.plan_read(scope)
+        use_memo, fill = self.wr.plan_read(scope) if self.scoped else (True, False)
         start = time.thread_time_ns()
         out = self.render(rows, scope) if use_memo else plain(rows)
         request = (time.thread_time_ns() - start) / 1e6
@@ -87,7 +88,7 @@ class Arm:
 def case_in_memo(arm, rows, expected, repeats):
     arm.wr.clear_render_memo()
     arm.read(("s",), rows)  # first read: plain, then the fill
-    assert arm.wr.plan_read(("s",)) == (True, False)
+    assert not arm.scoped or arm.wr.plan_read(("s",)) == (True, False)
     samples = []
     for _ in range(repeats):
         out, request, fill = arm.read(("s",), rows)
@@ -147,7 +148,7 @@ def main():
     spec = importlib.util.spec_from_file_location("wire_render_main", args.main_wire_render)
     main_module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(main_module)
-    arms = {"main": Arm(main_module, scoped=False), "branch": Arm(branch, scoped=True)}
+    arms = {"main": Arm(main_module, scoped=True), "branch": Arm(branch, scoped=False)}
     results = {"unit": "render thread CPU per read, milliseconds", "cases": []}
     for count in args.rows:
         pages = [corpus(count, f"s{i}") for i in range(6)]

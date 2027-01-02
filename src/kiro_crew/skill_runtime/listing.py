@@ -11,9 +11,11 @@ from __future__ import annotations
 
 import functools
 import logging
+import os
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextvars import copy_context
+from contextlib import contextmanager
+from contextvars import ContextVar, copy_context
 from itertools import batched
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Iterator
@@ -45,6 +47,36 @@ def _warn_inclusion_ignored(path: str, fingerprint: str) -> None:
         "add always: true to inject it into every session",
         path,
     )
+
+
+#: Who wants to hear that a listed file could not be read just now. A context variable,
+#: because one loader serves many listings at once; the pool's reads run in a copy of it.
+_UNREAD: ContextVar[Callable[[], None] | None] = ContextVar("skill_listing_unread", default=None)
+
+
+@contextmanager
+def telling_unread(tell: Callable[[], None]) -> Iterator[None]:
+    """Until the block ends, call *tell* for each row this context's reads have to leave out
+    because its file could not be read just now."""
+    token = _UNREAD.set(tell)
+    try:
+        yield
+    finally:
+        _UNREAD.reset(token)
+
+
+def _tell_unread(skill_file: Path, exc: OSError | ValueError) -> None:
+    """Pass *exc* on, unless it lasts: the name is none, or a link whose target is gone.
+
+    A file gone since the walk that listed it counts: an update puts a skill's folder aside
+    for a moment, and it may come back with every stamp it had.
+    """
+    tell = _UNREAD.get()
+    if tell is None or not isinstance(exc, OSError):
+        return
+    gone = isinstance(exc, (FileNotFoundError, NotADirectoryError))
+    if not gone or not os.path.lexists(skill_file):
+        tell()
 
 
 def _warning_fingerprint(skill_file: Path, *, within: str | None) -> str:
@@ -114,6 +146,7 @@ def _readable_frontmatter(
         # A file that vanished or cannot be opened between enumeration and
         # this read: the unconfined reader raises rather than refuses (see
         # ``_read_enumerated_skill_bytes``), and a reader degrades.
+        _tell_unread(skill_file, exc)
         _warn_unreadable_skill(
             str(skill_file),
             _warning_fingerprint(skill_file, within=within),
@@ -328,6 +361,7 @@ def list_skills(
                     # snapshot can name a path no filesystem holds -- one with
                     # an embedded NUL byte -- which ``os.stat`` refuses before
                     # any syscall, and the index is agent-writable.
+                    _tell_unread(skill_file, exc)
                     _warn_unreadable_skill(str(skill_file), "", f"could not stat: {exc}")
                     return None
                 fingerprint = (
@@ -514,13 +548,17 @@ def _usage_fields(loader: SkillsLoader, key: str) -> dict[str, int | float | Non
     untracked. Best-effort: the ledger is telemetry, so a missing or
     unreadable one yields ``None`` rather than failing the whole listing.
     """
-    untracked: dict[str, int | float | None] = {"deliveries": None, "last_used_at": None}
     if loader._usage is None:
-        return untracked
+        return usage_row(0, 0.0)
     try:
         hits, last_seen = loader._usage.score(key)
     except Exception:
-        return untracked
+        return usage_row(0, 0.0)
+    return usage_row(hits, last_seen)
+
+
+def usage_row(hits: float, last_seen: float) -> dict[str, int | float | None]:
+    """The two listing fields of a skill delivered *hits* times, the last at *last_seen*."""
     if not hits:
-        return untracked
+        return {"deliveries": None, "last_used_at": None}
     return {"deliveries": int(hits), "last_used_at": last_seen or None}

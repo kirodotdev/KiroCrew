@@ -1,7 +1,7 @@
 import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { shallowEqual } from 'react-redux'
 import { useAppSelector, useAppDispatch, type RootState } from '../../store'
-import { clearFocusToolCallId, crewItemsRows, isRefusedQuietEnd, mcpAppKey, sseMcpAppRender } from '../../store/chatSlice'
+import { clearFocusToolCallId, crewItemsRows, drawnMessages, historyWindowOf, isRefusedQuietEnd, mcpAppKey, sseMcpAppRender } from '../../store/chatSlice'
 import { fetchRebuiltMcpApp, rebuildableAppSpool } from '../../lib/mcpAppRebuild'
 import { claimAppAutoOpen } from '../../hooks/usePanelTabs'
 import { useSimplifiedToolNames } from '../../hooks/useSimplifiedToolNames'
@@ -159,7 +159,14 @@ type CrewItemsOverlay = RootState['chat']['crewItemsOverlay']
  *  this file makes. The overlay is the active slot's. */
 const slotMessagesOf = (s: RootState, slot: string | undefined, overlay?: CrewItemsOverlay): ChatMessage[] => {
   const bg = slot && slot !== s.chat.activeSlot ? slot : null
-  return bg ? (s.chat.slotMessages[bg] ?? EMPTY_MESSAGES) : crewItemsRows(s.chat.messages, overlay)
+  return bg ? (s.chat.slotMessages[bg] ?? EMPTY_MESSAGES) : crewItemsRows(drawnMessages(s.chat), overlay)
+}
+
+/** Whether the slot's turn runs among the rows the host draws: nothing in a window
+ *  of old rows does. */
+const slotRunningOf = (s: RootState, slot: string | undefined): boolean => {
+  const bg = slot && slot !== s.chat.activeSlot ? slot : null
+  return bg ? ((s.chat.slotRun[bg]?.state ?? 'idle') !== 'idle') : s.chat.slotRunning && !historyWindowOf(s.chat)
 }
 
 /** The slot's tool log, the same choice every selector in this file makes. */
@@ -190,7 +197,7 @@ function readToolEntry(s: RootState, slot: string | undefined, message: ChatMess
   // the active slot → active-slot globals.
   const bg = slot && slot !== s.chat.activeSlot ? slot : null
   const log = bg ? (s.chat.slotActivity[bg]?.toolLog ?? EMPTY_TOOL_LOG) : s.chat.toolLog
-  const slotRunning = bg ? ((s.chat.slotRun[bg]?.state ?? 'idle') !== 'idle') : s.chat.slotRunning
+  const slotRunning = slotRunningOf(s, slot)
   const index = selectToolRowIndex(slotMessagesOf(s, slot, overlay), log)
 
   // Was this tool's permission resolved as rejected? Only the NEWEST
@@ -367,7 +374,6 @@ function readWaitState(s: RootState, slot: string | undefined, waitSlotKey: stri
 function selectToolRowView(s: RootState, slot: string | undefined, message: ChatMessage, toolCallId: string | undefined, label: string, overlay: CrewItemsOverlay) {
   const entry = readToolEntry(s, slot, message, toolCallId, label, overlay)
   const waitSlotKey = slot ?? s.chat.activeSlot
-  const bg = slot && slot !== s.chat.activeSlot ? slot : null
   const msgs = slotMessagesOf(s, slot, overlay)
   const log = slotToolLogOf(s, slot)
   const index = selectToolRowIndex(msgs, log)
@@ -390,7 +396,7 @@ function selectToolRowView(s: RootState, slot: string | undefined, message: Chat
   const approvedByUser = perm ? isApprovedDecision(perm.meta?.resolved) : false
   // A merged row is one row for several calls, so it reads as running until
   // the last of them has returned. Followers draw nothing of their own.
-  const slotRunning = bg ? ((s.chat.slotRun[bg]?.state ?? 'idle') !== 'idle') : s.chat.slotRunning
+  const slotRunning = slotRunningOf(s, slot)
   const unfinished = !isRun || !slotRunning ? [] : runMembers.flatMap(m => {
     const id = m.meta?.tool_call_id as string // no log entry: a reload restored the call, so its row times it
     const e: ToolActivity | undefined = index.logById.get(id) ?? (isRestoredRowRunning(index, m, slotRunning) ? { type: 'tool', text: '', tool_call_id: id, ts: new Date(m.ts ?? '').getTime() || 0 } : undefined)

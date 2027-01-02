@@ -28,9 +28,9 @@
  * them). Auto-approved edits carry no approval record and merge.
  *
  * Pure over (messages, toolLog), so the lead and its followers read one answer
- * from the same store slices. A follower's row renders nothing, and the
- * transcript's row wrappers collapse when empty (`empty:hidden`), so it leaves
- * no spacer. Built once per (messages, toolLog) identity (weakMapMemoize),
+ * from the same store slices. A follower's row renders nothing, and an empty
+ * row wrapper of the transcript takes no room, so it leaves no spacer. Built
+ * once per (messages, toolLog) identity (weakMapMemoize),
  * like selectToolRowIndex. Each row's own facts are kept per row object, so a
  * rebuild after a streamed frame reads only the new row.
  */

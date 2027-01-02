@@ -3803,17 +3803,26 @@ The owners, lowest layer first:
   | `_row_summary_memo` | the transcript summary: `last_ts`, last message, options and their prompt, last conversational role, activity and agent stamps | the row count, `display_redaction_stamp()`, and a copy (each row and its `meta`) of every row the newest-first scan read; a scan that read more than `MAX_MEMO_TAIL` (32) rows, or a memo that would keep more than `MAX_MEMO_TEXT` (65,536) characters of text, stores nothing |
   | `_row_redacted_memo` | the redacted `title` and `crew_mode_agent` | the two raw strings and `display_redaction_stamp()`; past `MAX_MEMO_TEXT` it stores nothing |
   | `_row_links_memo` | the bare audience's source-link chips | the identity of the extracted link list, which extraction rebuilds whenever it reruns |
-  | `_slot_links_memo` | the channel-link rows (`_slot_links`) | `session_map_generation()`, the registered transports and their proactive-send capability, the redaction stamp, the session key and the slot's legacy Slack fields |
+  | `_slot_links_memo` | the channel-link rows (`_slot_links`) | `session_map_generation()`, the registered transports and their proactive-send capability, the redaction stamp, what masks a link target (whether the credential pass stands down in the pass's own context, and the token-parameter prefixes), the session key and the slot's legacy Slack fields |
 
   `prompt_ts` and the interrupted verdict are not memoized: they are computed in
   `SlotProjection.to_dict` only when a turn runs and only when none runs. The owner and dashboard-user chips read the check-status
   and public-repo caches and write audit records, so they are rebuilt every pass.
-  `display_redaction_stamp()` is `None` inside either scope, so no
-  memo is read or written there. A slot mid tool-heavy turn or mid stream exceeds
+  Where the owner's setting stands the credential pass down (redaction off, or an
+  `owner_view` scope), `display_redaction_stamp()` says "as written" instead of
+  naming the rules, so the owner's rows are memoized too and no other reader finds
+  them. The summary, redacted and link memos each keep the answers of the last two
+  stamps (`MEMO_ANSWERS`), so passes for the owner and for a teammate in turn both
+  reuse theirs. The stamp carries the setting's generation
+  (`redaction_seams.generation()`), and `pass_memo` ends the memo for the rest of a
+  pass the setting changes under, so every row built after the change reads the new
+  setting. A slot mid tool-heavy turn or mid stream exceeds
   the tail bound and is recomputed every pass. Each pass logs its hit and miss
   counts per memo at debug level. `test_slot_row_memo.py` pins byte-identical
   frames across a sequence of mutations, the tail and text bounds, and that a
-  warm pass recomputes no summary, link row or redaction.
+  warm pass recomputes no summary, link row or redaction;
+  `test_slot_row_memo_redaction_off.py` pins the same with redaction off, and that
+  turning it on masks every row from that moment.
 - `state_parts/chat_slot.py` — the `_ChatSlot` class itself (see above).
 - `state_parts/dashboard_services.py` — the services `DashboardState` hosts: the lazy
   coordinator accessors, the background-turn budget, approvals and questions,
@@ -3942,8 +3951,11 @@ specified compatibility change.
     `crew_chat_id`: the `chat_` id `GET /v1/crew/chats` lists for the slot, or `null`
     when the list leaves it out (`crew_api_slot_chat_id`, `crew_api_chat_rows.listed`);
     without the parameter the answer is unchanged.
-    The page's attempts run through `transcript_snapshot.read_consistent_transcript`
-    under its `PAGE` rules (see `history.md`, Consistent transcript snapshot);
+    The page is read by `slot_page_read.read_page`, one hop per attempt, through
+    `transcript_snapshot.read_consistent_transcript`
+    under its `PAGE` rules (see `history.md`, Consistent transcript snapshot). The route
+    passes its own composing functions in (`PageParts`): a staged start runs it on
+    `first_stage_chat`'s names, where the handlers are not loaded yet;
   - `resume` — resume from History (the request-free core
     `resume_slot_from_history`, materialisation, hydration);
   - `resume_identity` — holding a resume's live-slot answer to the transcript
@@ -7608,6 +7620,66 @@ The text limits are checked on the text as stored, after redaction, so a `send` 
 redaction makes longer than 600 characters is refused at open (`400 invalid_card`)
 instead of becoming a card no answer can send.
 
+### List answers kept while nothing changed (`dashboard/prepared_view.py`)
+
+`PreparedView` keeps the last answer of each key and sends it again while everything its
+build read still reads the same. `GET /api/skills` and
+`GET /api/agents/catalog` use it.
+
+- **Facts.** A build notes each input in a `ReadFacts` before it uses it: the stamp of a
+  file, the stamp of a folder it lists, each step of a path it resolves, a small reading a
+  worker thread can take again, and in-memory counts of this process, which every writer of a
+  store moves before it answers. Why equal notes prove an equal input is told in
+  `dashboard/read_facts.py`. An answer that rests on something they cannot prove is used
+  once: a file changed less than 2 seconds before the build, an input no note can vouch for,
+  an open, a read or a listing that failed on something that is there
+  (`ReadFacts.unprovable`).
+- **One round per request.** A request joins a round that begins after it arrived
+  (`handlers/crew_board_flight.shared_board`), so its answer shows every write to a noted
+  input that ended before it, whoever made it. It waits for the round on a busy gateway too:
+  a page that reads a list once would never hear of a correction.
+- **Limits.** A byte limit per view and 256 keys; the least recently used answer goes first.
+  The limit counts what the answer, its notes and its key hold, with room for the gzip form.
+  An answer over the limit is built for each request. A failed build is kept nowhere and
+  raises to its callers.
+- **Access.** Checks of the caller run before the lookup, and what an answer shows a caller is
+  part of its key.
+- **Windows.** A file's change time cannot be read there, so a rewrite that restores size and
+  modification time is not seen; no answer is sent again 60 seconds after the oldest reading
+  it rests on.
+
+`dashboard/parsed_files.py` is the same idea for one file, a parsed value kept by the file's
+stamp. `dashboard/view_facts.py` holds the notes the views share, such as the loaded config.
+
+Two more places keep or spare work by the same rule:
+
+- **Rows of the Crew API chat list** (`dashboard/crew_api_chat_row_memo.py`). A row is kept
+  with what it was made from, so a list builds only the rows of chats that changed. A kept
+  row goes to no reader: every request builds its own. The ids a turn can name, which decide
+  `model`, come from the kept rows of `crew_api_models.usable_models`.
+- **Stream frames.** A frame is encoded when the first socket that takes it whole is found,
+  so nothing is encoded for a chat that is on no screen.
+
+The **Crew board** (`GET /api/crew-board?conductor=KEY`, `handlers/work_ledger_board.py`) is
+asked for every 10 seconds by each open page, so its route keeps the last board of each
+conductor, 16 MiB in all. A board nothing has changed costs one executor hop and opens no
+ledger file, and its ETag answers with a 304. The owner gate and the checks of the request run
+before the lookup, a refusal is never kept, and each read writes its audit line, built or
+kept. What finds a change (`handlers/crew_board_facts.py`):
+
+| Changed | Found by |
+|---|---|
+| the ledger (header, dirty marker, an item, an event log), an undelivered call, a worker's binding | the stamp of each file and the names in both folders, noted before the build reads them |
+| a remote worker | the stored reading, taken again: a pull counts for a bounded time only |
+| the conductor's offered answers, a pull request's facts | the two crew log folds, compared as the text the page gets |
+| a slot, a turn, a sub-agent, a job, a loop, the patrol, a person's Stop, and time itself | `board_now`, asked again from memory on every request |
+| the masking rules | `view_facts.mask_rules()` |
+
+A row is drawn from the noted files and the `BoardNow` value alone, so a new field that comes
+from anything else needs its own note there. A file or folder of the ledger that is there and
+cannot be read for a moment reads as absent: the store tells the build
+(`work_ledger.telling_unread`), and such a board is sent once.
+
 ### Tasks & capacity (`handlers/tasks.py`, `pages/system/TasksCapacityCard.tsx`)
 
 The durable task queue's read surface and the one dashboard panel that renders
@@ -10011,12 +10083,14 @@ thread pane shares.
 | `eventBridges.ts` | Window and Electron events: the Web Preview feed, built-in browser reachability, the run-in-terminal bridge (its event-time config is `panelTabs.ts`'s) and the redaction cards' terminal / composer / reload requests; cold file-tab reads |
 | `busyTurnControls.ts` | The busy-turn controls: the steer press (it posts through `turnActions.ts`'s steer mutation), question-card answers, stop and the queued-message cards on a busy slot |
 | `turnRecovery.ts` | Continue and the fixes an error row offers |
-| `transcriptRows.ts` | Turn grouping, the latched running flag, stable row keys and the app-bearing turn's anchor |
+| `transcriptRows.ts` | Turn grouping, the latched running flag, stable row keys (and the keys the rows of a window of old rows hold on to) and the app-bearing turn's anchor |
+| `drawnTranscript.ts` | Which of the chat's two lists the page draws (the live rows, or a window of old ones), how the virtualizer takes each, the row on screen that names the reader's place, and "jump to latest" from a window ([history](history.md), "Rows far from the live end are a second list") |
+| `farJump.ts` | The way to a message no row on screen shows: the rows around it in one request, or the live list while old rows cover it |
 | `transcriptJumps.ts` | Jumps that arrive from outside the transcript: search results, "Show in chat" and `?msg=` |
 | `composerChips.ts`, `sessionRosters.ts`, `sessionAutomation.ts`, `followUpChips.ts`, `welcomeState.ts` | The composer's model / effort / project chips and pin-to-agent write; this machine's agent and model rosters; the session's automation; follow-up chips; the welcome screen's suggestions |
 | `notificationTs.ts` | `uniqueNotificationTs`, a notification id unique within the tab |
 | `composerDock.tsx`, `ChatPaneNotices.tsx`, `MobileTopBar.tsx` | The composer dock's above-band (its measurement is `pages/chat/composerDockMetrics.ts`, shared with `ChatPane`); the pane's notices; the phone bar's share of the single top bar |
-| `pageEnvironment.ts` | What the page reads before anything else (router, store, provider, viewport and keyboard inset, the shell's phone bar slots, the listed sessions, the active slot and its guide facts, the MCP App panel config), and the dashboard-config switches (split view, link previews, social share, Auto (decision model) send, Connections), composer file arrivals, pop-out state and the plan task id |
+| `pageEnvironment.ts` | What the page reads before anything else (router, store, provider, viewport and keyboard inset, the shell's phone bar slots, the listed sessions without the work of those not open (`samePageRows`; a list that shows it reads `useListedRows`), the active slot and its guide facts, the MCP App panel config), and the dashboard-config switches (split view, link previews, social share, Auto (decision model) send, Connections), composer file arrivals, pop-out state and the plan task id |
 | `activeSlotState.ts` | The active session's store-backed state: messages and prompt history, run / stop / load flags, the cards above the composer, turn and tool-call disclosure, the ambient tip, split-view and crew-window state, context usage, the older-history cursor, the history list |
 | `composerHost.ts` | The main composer's host state: its live draft store and slot-switch refs (`ComposerDraftSync` mirrors each committed draft), the intake refs and prefill hint, the Side Chat hand-off (which also carries text `utils/composerRestore::restoreToComposer` held for a chat because the browser would not store it, once that chat is shown here or in a `ChatPane` and nothing else is staged), and the voice host options |
 | `sessionPicks.ts` | The model picker's roster, the agent / model / project staged for the next new session, and the choices made about a session (answer an approval, switch agent or model, pick the project) |
@@ -10026,12 +10100,13 @@ thread pane shares.
 | `followupCardActions.ts` | The follow-up and folder-suggestion cards' actions |
 | `paneLayout.tsx` | The pane's layout state (sidebar pin state / width, side panel dock, rename editor, split view) and the panel widths, phone sessions toggles and memory-mode chip |
 | `messageActions.ts` | The dock clearance, selection Quote / Ask, edit-and-resend (a refused or failed rewind gives the edited text back to that chat's composer through `utils/composerRestore::restoreToComposer`, and restores the rows, clears the pending press and shows the refusal only while that chat is still on screen), the search highlight context, the `toggle-pin-chat-sidebar` listener (the pin state is `paneLayout.tsx`'s), stream heat, the side panel toggle and the side-terminal chord while the panel is closed or search-covered, read aloud and apply plan |
-| `transcriptPaging.ts` | The scroller refs and the virtualizer, and every door that pages older history (sentinel, earlier-messages bar, walk poll, retry). Its gates and tunings (`shouldAutoFillOlder`, `REAL_GESTURE_AUTH_MS`, the poll, settle, active and fill-slack constants) live in `pages/chat/pagination.ts`, shared with the pane transcript's `chat-core/transcript/useEarlierHistoryWalk.ts`; `shouldAutoFillOlder` is re-exported here for its historical importers |
+| `newerHistory.ts` | What lies below a window of old rows: its next page, asked for on the reader's own move as they come near the end of the rows, and the End key, which goes to the live end |
+| `transcriptPaging.ts` | The scroller refs and the virtualizer, and every door that pages older history (sentinel, earlier-messages bar, walk poll, retry), for whichever list is drawn. Its gates and tunings (`shouldAutoFillOlder`, `REAL_GESTURE_AUTH_MS`, the poll, settle, active and fill-slack constants) live in `pages/chat/pagination.ts`, shared with the pane transcript's `chat-core/transcript/useEarlierHistoryWalk.ts`; `shouldAutoFillOlder` is re-exported here for its historical importers |
 | `transcriptPins.ts` | Turn navigation, pins, and the jumps that start inside the transcript: to a pinned, quoted or last-edited message. A session's first pin opens the Pins tab quietly (behind an open search, and without the panel on a phone). A pinned message keeps a **Pinned** mark under the message (`pages/chat/PinnedMark.tsx`), above and outside its hover-revealed action row. `handleShowPins`, threaded to both row kinds through `transcriptRendering.tsx`, makes the mark a **Pinned · View pins** button that opens the Pins tab and the side panel. It is an explicit ask, so it also opens over a search and on a phone. A host that threads no reveal draws the mark as a plain label |
 | `transcriptRendering.tsx` | The renderer registry, `renderMessage`, turn items and the measurement farm's rows |
 | `sessionsDrawer.ts` | The sessions drawer and the side panel's phone overlay, their swipes, the sidebar context actions and the hover flyout |
 | `ChatPageFrame.tsx` | The page frame: the contexts every surface inside it reads and the root element both drawer swipes bind to |
-| `SessionsSidebarChrome.tsx` | The sessions chrome: the phone drawer and scrim, the desktop toggle and recents flyout, the sidebar or drawer, the phone top bar, the tag popover |
+| `SessionsSidebarChrome.tsx` | The sessions chrome: the phone drawer and scrim, the desktop toggle and recents flyout, the sidebar or drawer (on the real store, so a clicked row is marked before the page changes), the phone top bar, the tag popover |
 | `ChatPaneChrome.tsx` | The chat pane's top chrome: the crew window cover, the screen-snip overlay, the pane notices, the phone sessions opener, the session tab strip |
 | `ChatEmptyState.tsx` | The pane with no session open |
 | `ChatTitleOverlay.tsx` | The session title row, the pinned-prompt fold sentinel and the pinned prompt |
@@ -10039,6 +10114,8 @@ thread pane shares.
 | `ComposerDockView.tsx` | The floating composer dock and everything in it (status stack, input area, the composer) and the composer toolbar's pop-ups |
 | `ChatSidePanels.tsx` | The side panel, inline or portaled into the shell's activity column, with the history search's on-demand Search tab |
 | `crewModeSwitch.ts`, `crewModeMidChatConfirm.tsx`, `chatTrackpadSwipe.ts`, `jumpMark.ts`, `UnrestoredTabsNotice.tsx`, `useUnrestoredTabs.ts` | Crew Mode on the composer and the confirm before it turns on mid-chat; the trackpad swipe that opens and closes the side panel; the jump highlight durations; the "N tabs were not restored" notice and its read |
+
+`ChatPage` is the page under `ViewHoldHost` (`pages/chat/ViewHold.tsx`): every component inside reads the store through the page's hold, which keeps the chat on screen while a clicked session is read ([history.md](history.md), "A click on a session changes the page once"). `useAppStore()` is the real store there too.
 
 The views are module-level components with no hooks: ChatPage passes each one the values it renders. The page's own slot switches (fork, the signed chat link, the follow-up session, a split pane's Side Chat) are hooks in `pages/useChatPageSlotSwitches.ts`, beside the page and outside `pages/chat/page/`, whose owners never switch slots.
 

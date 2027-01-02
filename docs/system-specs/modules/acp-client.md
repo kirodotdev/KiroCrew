@@ -8032,6 +8032,31 @@ notifications routed to a registered session that leave its activity stamp
 (`session_activity_at`) where it was: they say nothing about work, so they must
 not keep an idle session off the idle sweep.
 
+**Pieces of text that arrive together are read as one frame.** A model writes a reply
+in pieces of a few characters, each of which costs the turn that reads it the same. They
+come in groups: about eight within 3 ms, then none for about 250 ms. So while a turn loop
+(`_dispatch_events`) reads a KAS session, `acp/text_join.py` lets a piece with nothing behind
+it wait in the session's queue for up to `JOIN_SECS` (8 ms) after its arrival, and adds the
+pieces of the same message that follow to that frame (`SessionFrameQueue.put_nowait` joins,
+`SessionFrameQueue.get` waits). The rule is the same for every turn of a KAS session, whoever
+started it and whether or not anybody watches it:
+
+- **Any other frame ends the wait at once**: a tool call, a permission request, a
+  thought behind a reply, the answer that ends the turn, the `None` of a dead engine. It
+  stands behind the text in the queue, so the text is read first and passes no other frame.
+- **Only pieces that differ in nothing but their text are joined**: plain text of the
+  session's own reply, or of its own thoughts, up to `MAX_JOINED_CHARS` characters in
+  one frame. The `ttft` stamps on a turn's first piece do not part it from its group. A
+  sub-agent's text, other content and the marker that ends an interrupted turn are
+  never joined. `JsonRpcMessage.pieces` keeps the count the turn's totals are made of.
+- **The wait loses nothing.** The idle clocks count the text in the queue as a frame that
+  waits. A wait of the loop that runs out or is cancelled returns it: the loop handles the
+  text, and the cancel is raised where it next waits, once, with its message and its count.
+
+`KIROCREW_TEXT_JOIN=0` in the gateway's environment turns it off.
+`test/test_acp_text_join.py` pins each rule, and `test/test_turn_text_join.py` compares
+whole turns with and without it.
+
 They share the stdio framing (`acp/transport_framing.py`), the error taxonomy
 (`acp/transport_errors.py`), the model catalog (`acp/runtime_models.py`) and
 process-tree inspection (`acp/runtime_process_tree.py`) the same way.

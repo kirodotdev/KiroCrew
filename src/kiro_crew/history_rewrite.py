@@ -2,11 +2,12 @@
 
 ``ConversationLog`` is the identity-bearing owner of transcript paths, locks,
 cache generations, and all mutable state.  This module holds the synced
-whole-file replace (:func:`rewrite_transcript`), two metadata-line rewrite
-helpers (:func:`rewrite_metadata_line`, :func:`rewrite_head_streaming`), and the
-two housekeeping workflows, compaction and size-based rotation
-(:class:`HistoryRewriteCoordinator`).  Only facade bindings with established
-post-construction patch consumers are looked up at call time.
+whole-file replace (:func:`rewrite_transcript`), the metadata-line rewrites
+(:func:`rewrite_metadata_line`, whose work is in ``history_metadata_rewrite``,
+and :func:`rewrite_head_streaming`), and the two housekeeping workflows,
+compaction and size-based rotation (:class:`HistoryRewriteCoordinator`).  Only
+facade bindings with established post-construction patch consumers are looked up
+at call time.
 """
 
 from __future__ import annotations
@@ -14,7 +15,6 @@ from __future__ import annotations
 import codecs
 import contextlib
 import contextvars
-import hashlib
 import io
 import itertools
 import json
@@ -31,10 +31,9 @@ from kiro_crew import (
     history_state_places,
     platform_compat,
 )
-from kiro_crew.atomic_write import (
+from kiro_crew.atomic_write import (  # noqa: F401 - history_metadata_rewrite takes two from here
     TRANSCRIPT_REPLACE_BUDGET_SECONDS,
     atomic_write,
-    discard_replacement,
     fsync_dir,
     publish_replacement,
     stage_replacement,
@@ -47,7 +46,13 @@ from kiro_crew.owner_only_files import (
     mkdirs_owner_only,
     owner_only_opener,
 )
-from kiro_crew.transcript_count import message_row
+from kiro_crew.transcript_count import (
+    carry_count,
+    forget_count,
+    message_row,
+    store_count,
+    stored_count,
+)
 
 if TYPE_CHECKING:
     from kiro_crew.history import ConversationLog
@@ -143,6 +148,7 @@ def repair_undecodable(log: ConversationLog, key: str) -> None:
         return
     prev_mtime = _history_facade()._safe_mtime(path)
     before = _file_identity(path)
+    counted = stored_count(path)
     kept: Path | None = None
     try:
         kept = _keep_original(path, data)
@@ -153,6 +159,7 @@ def repair_undecodable(log: ConversationLog, key: str) -> None:
         raise
     _report_kept(key, "repairing", kept)
     _history_facade()._restore_mtime(path, prev_mtime)
+    carry_count(path, counted)
     log._invalidate_cache(key)
 
 
@@ -263,8 +270,10 @@ def _report_kept(key: str, action: str, kept: Path | None) -> None:
     )
 
 
-#: Chunk size for :func:`rewrite_head_streaming`'s copy of the rows.
-_STREAM_CHUNK = 1 << 20
+#: Chunk size for the copies of the rows. Each read and write hands the interpreter lock to
+#: another thread, and it can take 5 ms to get it back, so few and large ones: the checks of
+#: one chunk of this size hold that lock for 2 to 3 ms.
+_STREAM_CHUNK = 4 << 20
 
 
 class _NotStreamable(Exception):
@@ -310,27 +319,31 @@ class KeepHead:
 KEEP_HEAD = KeepHead()
 
 
-def _copy_rows(path: Path, head_raw: bytes, fd: int | None, digest: Any = None) -> None:
+def _copy_rows(path: Path, head_raw: bytes, fd: int, at: int | None = None) -> int:
     """Write the rows after *head_raw* in *path* to *fd*, one chunk at a time, no state line.
 
-    *fd* ``None`` writes nothing and only runs the checks below.
+    With *at*, a place where a line begins, only the rows from there on. Returns where in
+    *path* what it read ends.
 
     Raises :class:`_NotStreamable` when line 0 differs from *head_raw*, or a row
     holds a ``\\r`` not followed by ``\\n`` or bytes that are not UTF-8. A
-    ``\\r\\n`` row end is copied as it is. *digest*, when given, is fed every
-    byte of *path*, line 0 included.
+    ``\\r\\n`` row end is copied as it is.
     """
     decoder = codecs.getincrementaldecoder("utf-8")()
     # A chunk that ends in "\r" is checked against the next chunk's first byte.
     pending_cr = False
+    end = len(head_raw) if at is None else at
 
     def checked(src: BinaryIO) -> Iterator[bytes]:
-        nonlocal pending_cr
+        nonlocal pending_cr, end
         while chunk := src.read(_STREAM_CHUNK):
+            end += len(chunk)
             if pending_cr and not chunk.startswith(b"\n"):
                 raise _NotStreamable
             pending_cr = chunk.endswith(b"\r")
-            if chunk.count(b"\r") != chunk.count(b"\r\n") + pending_cr:
+            # Asked first: rows are written without one everywhere but on Windows, and
+            # the two counts take four times as long as the rest of the copy.
+            if b"\r" in chunk and chunk.count(b"\r") != chunk.count(b"\r\n") + pending_cr:
                 raise _NotStreamable
             # Rows are written ASCII-escaped, so the decode check is
             # usually skipped; a sequence split across chunks is still fed.
@@ -339,18 +352,13 @@ def _copy_rows(path: Path, head_raw: bytes, fd: int | None, digest: Any = None) 
                     decoder.decode(chunk)
                 except UnicodeDecodeError:
                     raise _NotStreamable from None
-            if digest is not None:
-                digest.update(chunk)
             yield chunk
 
     with open(path, "rb") as src:
         if src.read(len(head_raw)) != head_raw:
             raise _NotStreamable
-        if digest is not None:
-            digest.update(head_raw)
+        src.seek(end)
         for rows in history_state_line.rows_only(checked(src)):
-            if fd is None:
-                continue
             view = memoryview(rows)
             while view:
                 view = view[os.write(fd, view) :]
@@ -360,6 +368,7 @@ def _copy_rows(path: Path, head_raw: bytes, fd: int | None, digest: Any = None) 
         decoder.decode(b"", final=True)
     except UnicodeDecodeError:
         raise _NotStreamable from None
+    return end
 
 
 def rewrite_head_streaming(
@@ -377,10 +386,9 @@ def rewrite_head_streaming(
     The one difference: ``\\r\\n`` row ends (the rows ``append_line`` writes on
     Windows) are kept as they are, where the whole-file read turns them into
     ``\\n``. *replace_head* gets line 0 as text and returns the new line 0 as
-    bytes, or ``None`` to write nothing (then this returns False). It returns
-    :data:`KEEP_HEAD` for a line 0 that would be written back unchanged: the
-    rows still get every check the copy makes, nothing is written, and this
-    returns False, or None when a check fails. Returns None,
+    bytes, or ``None`` to write nothing (then this returns False, and the rows are
+    not read). It returns :data:`KEEP_HEAD`, with the same result, for a line 0 that
+    would be written back unchanged. Returns None,
     having written nothing, for a file the chunked copy cannot handle: one that
     is absent or has no row after line 0, a line 0 that is not UTF-8 or holds
     another ``splitlines`` boundary, and rows with a ``\\r`` not followed by
@@ -397,20 +405,15 @@ def rewrite_head_streaming(
         return None
     head_raw, head = read
     new_head = replace_head(head)
-    if new_head is None:
-        return False
-    if isinstance(new_head, KeepHead):
-        try:
-            _copy_rows(path, head_raw, None)
-        except _NotStreamable:
-            return None
+    if new_head is None or isinstance(new_head, KeepHead):
         return False
 
     def copy_rows(fd: int) -> None:
         _copy_rows(path, head_raw, fd)
-        history_state_places.replaced(path, fd)
         if fsync:
             os.fsync(fd)
+        # Last: until the rename a reader of the old file needs what is noted of it.
+        history_state_places.replaced(path, fd)
 
     try:
         atomic_write(
@@ -425,6 +428,64 @@ def rewrite_head_streaming(
     return True
 
 
+class LineWrite:
+    """A write of the first line of *path*. Made under its lock, right before the replace."""
+
+    def __init__(self, path: Path) -> None:
+        self._path = path
+        self._mtime = _history_facade()._safe_mtime(path)
+        self._file = history_line_writes.file_stat(path)
+        self._count = stored_count(path)
+
+    def done(self, log: ConversationLog, key: str, lines: tuple[bytes, bytes] | None) -> None:
+        """What must follow the replace, under the same lock: no reader and no later writer may
+        take the old file for the new one, or read rows again that did not change.
+
+        *lines* is the first line as it was and as it is, for a file whose rows were copied as
+        they are. None for one that was built from text, whose rows may differ.
+        """
+        path = self._path
+        _history_facade()._restore_mtime(path, self._mtime)
+        if lines is None:
+            forget_count(path)
+        else:
+            # The stored count still holds, the chat's next save can still append, and a
+            # page finds the rows where they moved.
+            carry_count(path, self._count, *lines)
+            after = history_line_writes.file_stat(path)
+            moved = len(lines[1]) - len(lines[0])
+            history_line_writes.line_changed(path, self._file, after, moved)
+            log._read_projection.line_changed(key)
+        # Inside the lock, so no reader publishes the old line under the new generation.
+        log._invalidate_cache(key)
+
+
+def replace_line(
+    log: ConversationLog,
+    key: str,
+    path: Path,
+    replace_head: Callable[[str], bytes | KeepHead | None],
+    *,
+    fsync: bool,
+    replace_budget_s: float | None,
+) -> bool | None:
+    """:func:`rewrite_head_streaming` of *key*'s transcript *path*, and what must follow it."""
+    write: LineWrite | None = None
+    lines = (b"", b"")
+
+    def noted(head: str) -> bytes | KeepHead | None:
+        nonlocal write, lines
+        new_head = replace_head(head)
+        if isinstance(new_head, bytes):
+            write, lines = LineWrite(path), (head.encode("utf-8"), new_head)
+        return new_head
+
+    written = rewrite_head_streaming(path, noted, fsync=fsync, replace_budget_s=replace_budget_s)
+    if written and write is not None:
+        write.done(log, key, lines)
+    return written
+
+
 def drop_torn_state_line(path: Path) -> None:
     """Before an append to *path*: take out a state line that has no newline at its end.
 
@@ -434,12 +495,10 @@ def drop_torn_state_line(path: Path) -> None:
     if not history_state_line.ends_torn(path):
         return
     budget = TRANSCRIPT_REPLACE_BUDGET_SECONDS
+    counted = stored_count(path)
     if not rewrite_head_streaming(path, str.encode, fsync=True, replace_budget_s=budget):
         rewrite_transcript(path, history_state_line.folded(path.read_bytes()))
-
-
-#: Marks a snapshot the unlocked pass could not take, so it never matches.
-_UNREAD = object()
+    carry_count(path, counted)
 
 
 def _file_identity(path: Path) -> tuple[int, int, int] | None:
@@ -602,10 +661,12 @@ def _line_generation(line: str) -> int:
 #: ``build(path, head, rows)`` for :func:`rewrite_metadata_line`: *head* is line 0
 #: of the file as ``Path.read_text().splitlines(keepends=True)`` gives it (``""``
 #: for an empty file, ``None`` when the file is absent; a line 0 that is not UTF-8
-#: arrives as a blank placeholder, see :func:`_as_text`). ``rows()`` counts the
-#: non-blank lines after it, read only when called. The result is the new line 0
-#: as bytes (the rows after it are kept as they are), or ``None`` to write nothing.
-MetadataLineBuild = Callable[[Path, "str | None", Callable[[], int]], "bytes | None"]
+#: arrives as a blank placeholder). ``rows(enough)`` says how many lines after it are not
+#: blank, or any lower number from *enough* up when there are that many: to ask whether
+#: there are enough rows costs a count of them only when no stored one tells. The result
+#: is the new line 0 as bytes (the rows after it are kept as they are), or ``None`` to
+#: write nothing.
+MetadataLineBuild = Callable[[Path, "str | None", Callable[[int], int]], "bytes | None"]
 
 
 def _snapshot(path: Path) -> bytes | None:
@@ -613,125 +674,6 @@ def _snapshot(path: Path) -> bytes | None:
         return path.read_bytes()
     except FileNotFoundError:
         return None
-
-
-def _digest(data: bytes | None) -> bytes | None:
-    return None if data is None else hashlib.blake2b(data, digest_size=32).digest()
-
-
-def _file_digest(path: Path) -> bytes | None:
-    """:func:`_digest` of the file's bytes, read one chunk at a time."""
-    try:
-        src = open(path, "rb")
-    except FileNotFoundError:
-        return None
-    digest = hashlib.blake2b(digest_size=32)
-    with src:
-        while chunk := src.read(_STREAM_CHUNK):
-            digest.update(chunk)
-    return digest.digest()
-
-
-def _whole_file_build(build: MetadataLineBuild, path: Path, text: str | None) -> bytes | None:
-    """*build* on a file held whole in memory: the whole replacement, or ``None``."""
-    if text is None:
-        head = None
-        rest: list[str] = []
-    else:
-        lines = text.splitlines(keepends=True)
-        head = lines[0] if lines else ""
-        rest = lines[1:]
-    new_head = build(path, head, lambda: sum(1 for ln in rest if ln.strip()))
-    if new_head is None:
-        return None
-    return new_head + "".join(rest).encode("utf-8")
-
-
-def _stage_streamed(path: Path, build: MetadataLineBuild) -> tuple[str | None, object] | None:
-    """Stage the replacement without holding the transcript in memory, no lock held.
-
-    Returns ``(staged name, digest of the bytes it was built from)``, or
-    ``(None, _UNREAD)`` when build wrote nothing or the file changed between the
-    row count and the copy; either way the caller judges again under the lock.
-    None for a file only the whole-file path reproduces exactly (see
-    :func:`_streamable_head`, :func:`_copy_rows`).
-    """
-    read = _streamable_head(path)
-    if read is None:
-        return None
-    head_raw, head = read
-    counted: dict[str, Any] = {}
-
-    def rows() -> int:
-        if not counted:
-            digest = hashlib.blake2b(digest_size=32)
-            count = 0
-            with open(path, "rb") as src:
-                if src.readline() != head_raw:
-                    raise _NotStreamable
-                digest.update(head_raw)
-                for raw in src:
-                    digest.update(raw)
-                    if not history_state_line.is_line(raw):
-                        count += sum(1 for ln in raw.decode("utf-8").splitlines() if ln.strip())
-            counted["count"], counted["digest"] = count, digest.digest()
-        return counted["count"]
-
-    try:
-        new_head = build(path, head, rows)
-        if new_head is None:
-            # Nothing is staged, so rewrite_metadata_line runs build again
-            # under the lock.
-            return None, _UNREAD
-        digest = hashlib.blake2b(digest_size=32)
-
-        def copy_rows(fd: int) -> None:
-            _copy_rows(path, head_raw, fd, digest)
-            if _streamable_head(path) != read:
-                raise _NotStreamable  # a state line came since: the copy left it out
-            history_state_places.replaced(path, fd)
-
-        # Owner-only on every root, as rewrite_transcript writes it.
-        staged = stage_replacement(path, new_head, mode=OWNER_ONLY_FILE_MODE, on_staged=copy_rows)
-    except (_NotStreamable, UnicodeDecodeError):
-        return None
-    seen = digest.digest()
-    if counted and counted["digest"] != seen:
-        # The rows were counted on other bytes than the ones copied.
-        discard_replacement(staged)
-        return None, _UNREAD
-    return staged, seen
-
-
-def _whole_file_content(build: MetadataLineBuild, path: Path, data: bytes | None) -> bytes | None:
-    """:func:`_whole_file_build` on *data*, keeping rows that are not UTF-8 byte for byte.
-
-    *data* is folded first: its state goes on line 0 and its state lines go out.
-    """
-    # Lazy: history_projection imports this module.
-    from kiro_crew.history_projection import _head_and_undecodable_rows
-
-    data = history_state_line.folded(data) if data else data
-    split = _head_and_undecodable_rows(data) if data else None
-    if split is None:
-        return _whole_file_build(build, path, _as_text(data))
-    head, rest = split
-    rows = rest.decode("utf-8", errors="replace").splitlines()
-    new_head = build(path, head, lambda: sum(1 for ln in rows if ln.strip()))
-    return None if new_head is None else new_head + rest
-
-
-def _as_text(data: bytes | None) -> str | None:
-    # What Path.read_text() returns (UTF-8 with universal newlines), except a
-    # first line that is not UTF-8 becomes a blank placeholder, so a metadata
-    # write can rebuild that line instead of raising. Later rows decode strictly;
-    # _whole_file_content takes rows that are not UTF-8 before this is reached.
-    if data is None:
-        return None
-    # Lazy: history_projection imports this module.
-    from kiro_crew.history_projection import _split_transcript_bytes
-
-    return "".join(_split_transcript_bytes(data))
 
 
 #: The check :func:`commit_check` installs for the metadata rewrites it wraps.
@@ -767,7 +709,7 @@ def commit_check(validate: Callable[[], None], *, drop: tuple[str, ...] = ()) ->
 def _leaving_out(build: MetadataLineBuild, drop: tuple[str, ...]) -> MetadataLineBuild:
     """*build*, with the *drop* keys taken out of the line it gives."""
 
-    def without(path: Path, head: str | None, rows: Callable[[], int]) -> bytes | None:
+    def without(path: Path, head: str | None, rows: Callable[[int], int]) -> bytes | None:
         line = build(path, head, rows)
         if line is None:
             return None
@@ -788,101 +730,22 @@ def rewrite_metadata_line(
     The sync grows with the transcript and every session writer waits on the
     lock, so ``build`` runs on an unlocked read and the result is staged and
     synced first. Under the lock the file must still hold exactly the bytes
-    ``build`` read (compared by digest); any difference discards the stage and
-    reruns ``build`` under the lock, so nothing that landed in between is lost.
-    The directory is synced after release, best effort: either complete file
-    keeps every row.
-
-    The rows after line 0 are copied in chunks, so a long transcript is not held
-    in memory several times over for a one-line change. A file the chunked copy
-    cannot reproduce exactly, and the rebuild under the lock, take the whole file.
+    ``build`` read, and rows after them at most, which are copied then. Any other
+    difference discards the stage and reruns ``build`` under the lock, so nothing
+    that landed in between is lost. The directory is synced after release, best
+    effort: either complete file keeps every row.
 
     *validate* (default: the one :func:`commit_check` installed, if any) runs first
     under the lock; when it raises, the staged file is discarded and nothing is
     written.
     """
+    from kiro_crew import history_metadata_rewrite
+
     if validate is None:
         validate = _COMMIT_CHECK.get()
     if drop := _COMMIT_DROPS.get():
         build = _leaving_out(build, drop)
-    path = log._path(key)
-    seen: object = _UNREAD
-    staged: str | None = None
-    # Resolved before staging, so no call runs between the staging pass and the
-    # try whose finally discards an unpublished staged file.
-    facade = _history_facade()
-    published = False
-    try:
-        streamed = _stage_streamed(path, build)
-        if streamed is not None:
-            staged, seen = streamed
-        else:
-            data = _snapshot(path)
-            seen = _digest(data)
-            content = _whole_file_content(build, path, data)
-            del data
-            if content is not None:
-                whole = content
-                # Owner-only on every root, as rewrite_transcript writes it.
-                staged = stage_replacement(
-                    path,
-                    whole,
-                    mode=OWNER_ONLY_FILE_MODE,
-                    on_staged=lambda fd: history_state_places.replaced(path, fd, whole),
-                )
-    except Exception:
-        # The unlocked pass is an optimisation. Whatever stopped it (a read racing
-        # a rename, a torn line, a full disk) is judged again under the lock.
-        # stage_replacement is its last step and removes its own temp file when
-        # it raises, so nothing is staged here.
-        seen = _UNREAD
-    try:
-        with log._locked(key):
-            if validate is not None:
-                validate()
-            current_path = log._path(key)
-            if (
-                staged is not None
-                and current_path == path
-                and seen is not _UNREAD
-                and _file_digest(current_path) == seen
-            ):
-                prev_mtime = facade._safe_mtime(path)
-                before = history_line_writes.file_identity(path)
-                published = True  # publish_replacement owns the file from here
-                publish_replacement(staged, path, budget_s=TRANSCRIPT_REPLACE_BUDGET_SECONDS)
-            else:
-                # Free the stale staged copy before writing a new one, so the
-                # fallback never needs room for two whole-transcript copies.
-                if staged is not None:
-                    discard_replacement(staged)
-                    staged = None
-                path = current_path
-                content = _whole_file_content(build, path, _snapshot(path))
-                if content is None:
-                    return
-                prev_mtime = facade._safe_mtime(path)
-                rewrite_transcript(path, content)
-            facade._restore_mtime(path, prev_mtime)
-            if published and streamed is not None:
-                # The rows were copied byte for byte, so the chat's next save can
-                # still append to them. A file built from text may differ in its rows.
-                after = history_line_writes.file_identity(path)
-                history_line_writes.note(path, before, after)
-            # Inside the lock, so no reader publishes the old line under the new
-            # generation.
-            log._invalidate_cache(key)
-    except BaseException:
-        # published hands the staged file over before publish_replacement enters
-        # its own try, so an interrupt in that gap reaches neither its cleanup nor
-        # the finally below. Discarding a name the rename already moved is a no-op.
-        if published and staged is not None:
-            discard_replacement(staged)
-        raise
-    finally:
-        if staged is not None and not published:
-            discard_replacement(staged)
-    fsync_dir(path.parent, best_effort=True)
+    history_metadata_rewrite.rewrite(log, key, build, validate)
 
 
 def _history_facade() -> Any:
@@ -1043,6 +906,8 @@ class HistoryRewriteCoordinator:
             raise
         _report_kept(key, "compacting", kept_copy)
         _history_facade()._restore_mtime(path, prev_mtime)
+        rows = (m for m in messages if isinstance(m, dict) and m.get("_type") != "metadata")
+        store_count(path, sum(1 for _row in rows))
         self._log._invalidate_cache(key)
 
     def _waits_for_expiry(self, path: Path, drop_limit: int) -> bool:
@@ -1351,6 +1216,8 @@ class HistoryRewriteCoordinator:
         else:
             metadata_line = new_header
 
+        # As many rows as lines: every line here is a row, so every line kept is one.
+        all_rows = stored_count(path) == len(message_lines)
         # Synced before the rename, as compaction is: an unsynced replacement can
         # come back empty after a power loss, and the kept rows are in no archive.
         kept_copy: Path | None = None
@@ -1363,6 +1230,10 @@ class HistoryRewriteCoordinator:
             raise
         _report_kept(key, "rotating", kept_copy)
         _history_facade()._restore_mtime(path, prev_mtime)
+        if all_rows:
+            store_count(path, len(kept))
+        else:
+            forget_count(path)
         self._log._invalidate_cache(key)
         # Recorded only after the rewrite above took these rows out of the live
         # file. A rotation cut off before this line leaves its segment out of the

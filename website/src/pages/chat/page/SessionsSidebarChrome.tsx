@@ -1,7 +1,7 @@
 import type { MotionValue } from 'motion-dom'
-import type { Dispatch, SetStateAction, MutableRefObject, ReactNode, RefObject } from 'react'
+import type { ComponentProps, Dispatch, SetStateAction, MutableRefObject, ReactNode, RefObject } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import { startTransition, useEffect, useLayoutEffect, useState } from 'react'
+import { forwardRef, startTransition, useEffect, useLayoutEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { KiroCrewAgent } from '../../../components/AgentSelector'
 import type { MobileNavRailRenderer } from '../../../components/MobileNavRailContext'
@@ -13,9 +13,11 @@ import type { ErrorReport } from '../../../utils/errorReport'
 import type { SourceLinkKind } from '../../../utils/pullRequestLinks'
 import type { SessionRef } from '../../../utils/sessionRefs'
 import type { useSteerDelivery } from './turnActions'
+import { useListedRows } from './pageEnvironment'
 import { DRAWER_UNCOVERED_PX } from './sessionsDrawer'
 import MobileTopBar from './MobileTopBar'
 import ChatSidebar from '../../ChatSidebar'
+import { LiveStore } from '../ViewHold'
 import { SIDEBAR_MAX } from '../sidebarWidth'
 import OverlayDrawer from '../../../components/OverlayDrawer'
 import { AdoptPaneHost, useKeptPaneHost } from '../../../components/AdoptPaneHost'
@@ -34,7 +36,6 @@ const PANE_PREWARM_IDLE_TIMEOUT_MS = 4000
 interface SessionsSidebarChromeProps {
   embedMode?: 'chat' | 'sessions'
   mode?: string
-  activeSlot: string | null
   /** The open session's loaded transcript has been rendered: the phone holds
    *  the drawer's idle-time list build until then. */
   transcriptShown: boolean
@@ -42,12 +43,12 @@ interface SessionsSidebarChromeProps {
   creatingSlot: boolean
   dispatch: AppDispatch
   filteredSlots: ChatSlot[]
-  /** `filteredSlots` without a Crew Mode root's crew members: what the collapsed-sidebar
-   *  flyout lists (the sidebar filters its own prop; the main pane keeps every row). */
+  /** `filteredSlots` without a Crew Mode root's crew members. */
   personSlots: ChatSlot[]
+  /** The chat an embedded chat or a pop-out is bound to: listed whatever its surface. */
+  boundSlot: string | null
   isMobile: boolean
   mobileNavRail: MobileNavRailRenderer | null
-  surfaceUnreadSlots: string[]
   titleInTopbar: boolean
   topbarSlot: HTMLElement | null
   topbarTrailSlot: HTMLElement | null
@@ -129,11 +130,28 @@ interface SessionsSidebarChromeProps {
   showSessionInPane?: (leafId: string, slot: string) => void
 }
 
+type Listed<P> = Omit<P, 'slots' | 'activeSlot' | 'unreadSlots'> & Pick<SessionsSidebarChromeProps, 'boundSlot'>
+
+/** The session list. It reads its rows, what is open and what is unread from the store it
+ *  stands under, so an event of another session draws it and not the page. Beside the pane
+ *  that is the real store (`LiveStore`): it marks a clicked row at once, while the pane still
+ *  shows the chat being left (`ViewHold`). */
+function LiveSidebar({ boundSlot, ...props }: Listed<ComponentProps<typeof ChatSidebar>> & { activeSlot?: null }) {
+  const { activeSlot, slots, unreadSlots } = useListedRows(boundSlot)
+  return <ChatSidebar activeSlot={activeSlot} {...props} slots={slots} unreadSlots={unreadSlots} />
+}
+
+/** The collapsed sidebar's recents flyout: the person's rows, without a Crew Mode root's crew members. */
+const LiveFlyout = forwardRef<HTMLDivElement, Listed<ComponentProps<typeof SessionFlyout>>>(function LiveFlyout({ boundSlot, ...props }, ref) {
+  const { activeSlot, personSlots, unreadSlots } = useListedRows(boundSlot)
+  return <SessionFlyout {...props} ref={ref} slots={personSlots} activeSlot={activeSlot} unreadSlots={unreadSlots} />
+})
+
 /**
  * The sessions chrome around the chat pane: the phone drawer and its scrim, the desktop sidebar toggle and its recents flyout, the sidebar or drawer itself (or the embedded sessions list), the phone top bar, and the tag popover.
  */
 export default function SessionsSidebarChrome({
-  embedMode, mode, activeSlot, titleSlot, transcriptShown, connected, creatingSlot, dispatch, filteredSlots, personSlots, isMobile, mobileNavRail, surfaceUnreadSlots, titleInTopbar, topbarSlot, topbarTrailSlot, topbarSpinner,
+  embedMode, mode, titleSlot, transcriptShown, connected, creatingSlot, dispatch, filteredSlots, personSlots, boundSlot, isMobile, mobileNavRail, titleInTopbar, topbarSlot, topbarTrailSlot, topbarSpinner,
   activityOpen, selectFromSidebar, history, historyHasMore, navigateToEmbeddedSlot, openEmbeddedCrewWindow, splitMode, defaultAgent, installedAgents, sidebarAgents, sidebarChoices, setActionError, showActionError,
   canStageSessionRef, chatPaneEl, stageSessionRef, openSlotInNewTab, ownsSessionTabs, activePoppedOut, focusActivePopout, openActivePopout, splitFeatureEnabled, currentSlot, sessionOpening, effectiveMode, title,
   activeIsSplitAnchor, editingTitle, enterSplit, setEditingTitleSlot, setSidebarDragging, setSidebarWidth, sidebarAutoHidden, sidebarDragging, splitAnchorForActive, effectiveSidebarWidth, toggleAct,
@@ -157,10 +175,9 @@ export default function SessionsSidebarChrome({
   const keyboardInset =
     typeof window === 'undefined' ? 0 : Math.max(0, window.innerHeight - vv.offsetTop - vv.height)
   const sessionsPane = (
-    <ChatSidebar
-      slots={filteredSlots}
-      activeSlot={activeSlot}
-      unreadSlots={surfaceUnreadSlots}
+    <LiveStore>
+    <LiveSidebar
+      boundSlot={boundSlot}
       history={history}
       historyHasMore={historyHasMore}
       defaultAgent={defaultAgent}
@@ -185,6 +202,7 @@ export default function SessionsSidebarChrome({
       canStageSessionRef={canStageSessionRef}
       onShowSessionInPane={showSessionInPane}
     />
+    </LiveStore>
   )
   // Once opened, the session list stays mounted while the sidebar (desktop)
   // or the drawer (phone) is closed. It renders into `paneHost`, which the
@@ -278,12 +296,10 @@ export default function SessionsSidebarChrome({
       )}
       <AnimatePresence>
         {flyoutEligible && flyout.open && (
-          <SessionFlyout
+          <LiveFlyout
             key="session-flyout"
             ref={flyoutSurfaceRef}
-            slots={personSlots}
-            activeSlot={activeSlot}
-            unreadSlots={surfaceUnreadSlots}
+            boundSlot={boundSlot}
             // The flyout is a session list, which gains nothing past
             // SIDEBAR_MAX; the last reported width may be a board view's.
             panelWidth={Math.min(effectiveSidebarWidth, SIDEBAR_MAX)}
@@ -305,10 +321,9 @@ export default function SessionsSidebarChrome({
       </AnimatePresence>
       {embedMode === 'chat' ? null : embedMode === 'sessions' ? (
         <div className="flex-1 min-w-0 h-full overflow-hidden [&_.sidebar-inner]:!w-full [&_.sidebar-inner]:!border-0 [&_.sidebar-inner]:!rounded-none [&_.sidebar-inner]:!shrink [&_.sidebar-inner]:!bg-bg [--folder-row-sticky-bg:var(--bg)] [&_.sidebar-resize-handle]:!hidden">
-          <ChatSidebar
-            slots={filteredSlots}
+          <LiveSidebar
+            boundSlot={boundSlot}
             activeSlot={null}
-            unreadSlots={surfaceUnreadSlots}
             history={history}
             historyHasMore={historyHasMore}
             defaultAgent={defaultAgent}

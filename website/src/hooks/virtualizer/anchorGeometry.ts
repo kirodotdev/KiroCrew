@@ -9,7 +9,8 @@
 // way. None of them writes anything.
 
 // Capture the topmost visible mounted row (smallest index whose bottom edge
-// is still below the viewport top) and its offset from the scroller's top.
+// is still below the viewport top) and its offset from the scroller's top. A
+// row that draws nothing is not one the reader sees, wherever its box is.
 // Pure over its inputs so it can run both from the hook's callbacks (live
 // items) and from the slot-switch flush, which must resolve keys against the
 // OUTGOING session's items snapshot. Returns null when no mounted row
@@ -32,7 +33,7 @@ export function captureTopAnchorFrom(
     const top = rect.top - srTop
     // Skip rows fully above the viewport top — they aren't the anchor the
     // user is looking at (their screen position is off-screen).
-    if (rect.bottom - srTop <= 0) continue
+    if (rect.bottom - srTop <= 0 || rect.height === 0) continue
     if (idx < bestIdx) {
       const key = keyAt(idx)
       if (key === null) continue

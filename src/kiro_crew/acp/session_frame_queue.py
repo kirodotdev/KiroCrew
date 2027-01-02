@@ -1,4 +1,4 @@
-"""A session's frame queue that keeps one copy of a re-sent state frame while parked.
+"""A session's frame queue: one copy of a re-sent state frame while parked, text joined in a turn.
 
 A KAS engine re-sends a session's whole MCP status and its whole ``configOptions``
 whenever something changes, idle sessions included, and an idle session reads its
@@ -26,13 +26,16 @@ frames, and why dropping one changes nothing they keep:
 
 A frame is never moved past another kind of frame: the search for the frame to
 drop stops at the first one that is not a status, a tools snapshot or an options update.
+
+While a turn loop reads the queue, :attr:`SessionFrameQueue.text` joins pieces of text
+that arrive together into one frame and says when that frame is read (``text_join``).
 """
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew.acp import kas_wire
 from kiro_crew.acp.types import (
@@ -42,6 +45,9 @@ from kiro_crew.acp.types import (
     UPDATE_SESSION_INFO,
     JsonRpcMessage,
 )
+
+if TYPE_CHECKING:
+    from kiro_crew.acp.text_join import TextJoin
 
 #: The lists a status entry carries that no reader of a parked queue compares.
 _SERVER_LISTS = frozenset({"tools", "prompts", "resources", "resourceTemplates"})
@@ -124,12 +130,26 @@ class SessionFrameQueue(asyncio.Queue):  # type: ignore[type-arg]
         self.parked = False
         #: Told each frame as it is queued, before anybody reads it, by the session's handle.
         self.on_queued: Callable[[JsonRpcMessage], None] | None = None
+        #: Set while a turn loop reads this queue: it joins the text that waits here.
+        self.text: TextJoin | None = None
 
     def put_nowait(self, item: JsonRpcMessage | None) -> None:
-        super().put_nowait(item)
+        text = self.text
+        joined = text is not None and text.join(item)
+        if not joined:
+            super().put_nowait(item)
         # One read ahead and put back has its number: it opens no second turn.
         if self.on_queued is not None and item is not None and item.live_turn is None:
             self.on_queued(item)
+        if text is not None and not joined:
+            text.queued()
+
+    async def get(self) -> JsonRpcMessage | None:
+        while self.text is not None:
+            await self.text.readable()
+            if not self.empty():
+                return self.get_nowait()
+        return await super().get()
 
     def drop_superseded_by(self, msg: JsonRpcMessage) -> bool:
         """Remove the unread frame *msg* makes redundant; whether one was removed.

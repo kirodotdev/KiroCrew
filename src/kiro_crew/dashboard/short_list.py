@@ -109,7 +109,8 @@ class _Book:
 
     def __init__(self) -> None:
         self.lock = threading.Lock()
-        #: The newest slot list no reader has cut down yet, so its full rows are not held.
+        #: The newest slot list, until a due save or an answer cuts it down to short rows: a
+        #: list that the next one replaces first is never looked at.
         self.seen: deque[list[dict[str, Any]]] = deque(maxlen=1)
         self.rows: dict[str, _Row] = {}
         self.kept: dict[str, _Kept] = {}
@@ -198,7 +199,6 @@ def _save(state: Any, force: bool) -> None:
     book.reading = None
     book.lived = set()
     with book.lock:
-        _cut_down(book)
         path = store.path_in(log._dir)
         saved = book.on_disk(path)
         now = time.monotonic()
@@ -208,6 +208,7 @@ def _save(state: Any, force: bool) -> None:
         gone = not saved.rows.keys() <= {name for name, _slot in _tabs(state)}
         if not (force or gone or now - book.saved_at >= SAVE_EVERY_S):
             return
+        _cut_down(book)
         store.make_room(path)
         kept, directory = _collect(state, log, book, last=force)
         rows = {name: entry.saved for name, entry in kept.items()}
@@ -293,9 +294,12 @@ def _keep(log: ConversationLog, book: _Book, name: str, slot: Any, *, again: boo
     stamp = log.file_identity(key)
     if stamp is None:
         return _Kept(row, generation, SavedRow(None, {}))
-    line, readable = log.get_metadata_status(key)
-    if not readable or not short_list_boot.shows_again(line):
-        return None
+    # A kept row's line was read at its stamp or later and a start shows the chat, and the
+    # file with that identity has that line: only another file's is read.
+    if held is None or held.saved.stamp != stamp:
+        line, readable = log.get_metadata_status(key)
+        if not readable or not short_list_boot.shows_again(line):
+            return None
     return _Kept(row, generation, SavedRow(stamp, row.shown(book.clean)))
 
 

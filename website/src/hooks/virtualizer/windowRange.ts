@@ -296,8 +296,8 @@ export const ENTRY_FILL_MAX_MS = 3000
  *  a recompute wants, and every row in it has its real height. A row that is
  *  mounted but not yet measured still has an estimated price, so the window
  *  it implies is not final yet. `liveHeight` is a mounted row's laid-out
- *  height: an empty row (0 px) is never measured, so it does not hold the
- *  fill open, and a row not in the DOM yet does. */
+ *  height: a row with none (0 px) does not hold the fill open, and a row not
+ *  in the DOM yet does. */
 export function entryFillSettled(
   idx: HeightIndex, start: number, committed: WindowRange, liveHeight: (index: number) => number | undefined,
 ): boolean {
@@ -360,8 +360,10 @@ export function useWindowOperations<T>(ctx: {
   firedAnchorRef: Ref<FiredAnchor | null>
   view: Pick<WindowState, 'setWindowRange' | 'windowRangeRef'>
   follow: Pick<FollowState, 'stickRef'>
+  /** See ReadingPositionEntry. */
+  dropOwedRestore: () => void
 }): WindowOperations {
-  const { overscan, getH, scrollerRef, leadingOffset, itemsRef, heightIndexRef, elIndexRef, paintedHeightsRef, firedAnchorRef } = ctx
+  const { overscan, getH, scrollerRef, leadingOffset, itemsRef, heightIndexRef, elIndexRef, paintedHeightsRef, firedAnchorRef, dropOwedRestore } = ctx
   const { setWindowRange, windowRangeRef } = ctx.view
   const { stickRef } = ctx.follow
 
@@ -587,6 +589,8 @@ export function useWindowOperations<T>(ctx: {
     (index: number, opts?: { unionOnly?: boolean }): boolean => {
       const count = itemsRef.current.length
       if (count === 0) return false
+      // Every jump to a row mounts it first.
+      dropOwedRestore()
       const t = Math.max(0, Math.min(count - 1, Math.floor(index)))
       const jump = computeJumpWindow(t, count, overscan)
       // Decide near/far from the latest committed window (ref, not `prev`) so
@@ -601,7 +605,7 @@ export function useWindowOperations<T>(ctx: {
       })
       return far
     },
-    [overscan, itemsRef, windowRangeRef, setWindowRange],
+    [overscan, itemsRef, windowRangeRef, setWindowRange, dropOwedRestore],
   )
 
   // Scroller-coordinate top of row `index` from the height index alone, so a

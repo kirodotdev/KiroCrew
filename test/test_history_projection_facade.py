@@ -1,8 +1,9 @@
 """``kiro_crew.history_projection`` stays the import path and the patch surface of its family.
 
 The module keeps ``SessionMetadataProjection`` and is a ``kiro_crew._facade_mirror`` facade
-over two owners: ``history_projection_contract`` (the family's module-level vocabulary: the
-line states, the page and revision types, the read tuning and the logger) and
+over three owners: ``history_projection_contract`` (the family's module-level vocabulary: the
+line states, the page and revision types, the read tuning and the logger),
+``history_projection_index`` (``RowIndexReads``: the row index and the reads through it) and
 ``history_projection_reads`` (``TranscriptReadProjection``). ``test_facade_mirror_guards``
 holds every mirrored facade to the shared contract; this file pins what is particular to
 this one: its owners, the exception that keeps the facade as its module, the one logger,
@@ -27,8 +28,9 @@ from kiro_crew import history_projection as facade
 
 _FACADE = "kiro_crew.history_projection"
 _CONTRACT = "kiro_crew.history_projection_contract"
+_INDEX = "kiro_crew.history_projection_index"
 _READS = "kiro_crew.history_projection_reads"
-_OWNERS = (_CONTRACT, _READS)
+_OWNERS = (_CONTRACT, _INDEX, _READS)
 
 
 def _index() -> _facade_mirror.MirrorIndex:
@@ -41,7 +43,7 @@ def _source(dotted: str) -> str:
     return Path(path).read_text(encoding="utf-8")
 
 
-def test_the_facade_mirrors_its_two_owners_lowest_first() -> None:
+def test_the_facade_mirrors_its_owners_lowest_first() -> None:
     assert type(facade) is _facade_mirror.MirroredModule
     assert facade._OWNERS == _OWNERS
     assert _index().owners == _OWNERS
@@ -53,6 +55,7 @@ def test_the_facade_serves_only_names_its_owners_define() -> None:
     checker reads each through the facade path with no second ``TYPE_CHECKING`` group."""
     defined = {owner: _facade_mirror._defined_names(ast.parse(_source(owner))) for owner in _OWNERS}
     exports = dict(_index().exports)
+    assert exports.get("RowIndexReads") == _INDEX
     assert exports.get("TranscriptReadProjection") == _READS
     assert {name: owner for name, owner in exports.items() if name not in defined[owner]} == {}
 
@@ -62,7 +65,7 @@ def test_the_revision_exception_is_named_through_the_facade() -> None:
     cls = facade.TranscriptRevisionChanged
     assert issubclass(cls, RuntimeError)
     assert f"{cls.__module__}.{cls.__qualname__}" == f"{_FACADE}.TranscriptRevisionChanged"
-    for owner in _OWNERS:
+    for owner in (_CONTRACT, _READS):  # the index raises it nowhere
         assert vars(importlib.import_module(owner))["TranscriptRevisionChanged"] is cls
 
 
@@ -86,8 +89,9 @@ def test_the_own_name_logger_detector_answers_both_ways() -> None:
 def test_the_family_logs_on_the_history_logger() -> None:
     logger = logging.getLogger("kiro_crew.history")
     for dotted in (_FACADE, *_OWNERS):
-        assert vars(importlib.import_module(dotted))["_HISTORY_LOGGER"] is logger, dotted
         assert not _logs_under_own_name(_source(dotted)), dotted
+        if dotted != _INDEX:  # which logs nothing
+            assert vars(importlib.import_module(dotted))["_HISTORY_LOGGER"] is logger, dotted
 
 
 def _contract_fn(name: str) -> Callable[[], object]:
@@ -102,32 +106,41 @@ def _metadata_method(name: str) -> Callable[[], object]:
     return lambda: getattr(facade.SessionMetadataProjection, name)
 
 
-#: Each name the test trees patch through this facade -> the functions reading it, and the
-#: module whose namespace those functions read it from.
-_PATCHED: dict[str, tuple[str, tuple[Callable[[], object], ...]]] = {
-    "_TRANSCRIPT_READ_CHUNK": (_CONTRACT, (_contract_fn("_iter_splitlines"),)),
-    "_TRANSCRIPT_PAGE_INDEX_STRIDE": (_READS, (_read_method("_row_index"),)),
-    "_TRANSCRIPT_PAGE_INDEX_MAX_CHECKPOINTS": (_READS, (_read_method("_row_index"),)),
-    "count_messages": (_READS, (_read_method("_count_messages"),)),
-    "strict_raw_records_with_offsets": (
-        _READS,
-        (_read_method("_row_index"), _read_method("_read_message_range")),
-    ),
-    "open": (
-        _READS,
-        (
+def _scan_method(name: str) -> Callable[[], object]:
+    return lambda: getattr(importlib.import_module(_INDEX)._RowScan, name)
+
+
+#: Each name the test trees patch through this facade -> the functions reading it, in the
+#: namespace of each module that has such functions.
+_PATCHED: dict[str, dict[str, tuple[Callable[[], object], ...]]] = {
+    "_TRANSCRIPT_READ_CHUNK": {_CONTRACT: (_contract_fn("_iter_splitlines"),)},
+    "_TRANSCRIPT_PAGE_INDEX_STRIDE": {
+        _INDEX: (_scan_method("__init__"),),
+        _READS: (_read_method("_pages_newest_first"),),
+    },
+    "_TRANSCRIPT_PAGE_INDEX_MAX_CHECKPOINTS": {_INDEX: (_scan_method("take"),)},
+    "count_messages": {_READS: (_read_method("_count_messages"),)},
+    "strict_raw_records_with_offsets": {
+        _INDEX: (_read_method("_scan_rows"), _read_method("_read_message_range")),
+    },
+    "open": {
+        _INDEX: (
+            _read_method("_held"),
+            _read_method("_added_bytes"),
+            _read_method("_checked_rows"),
+            _read_method("_read_message_range"),
+        ),
+        _READS: (
             _read_method("recent_from_source"),
             _read_method("read_file_change_messages"),
-            _read_method("_row_index"),
-            _read_method("_read_message_range"),
             _read_method("_read_messages_locked"),
             _read_method("_read_tail_messages"),
             _read_method("_tail_walk"),
             _read_method("_read_metadata_state"),
         ),
-    ),
-    "replace_with_retry": (_FACADE, (_metadata_method("_update_metadata_locked"),)),
-    "stage_attachments_removal": (_FACADE, (_metadata_method("delete_session"),)),
+    },
+    "replace_with_retry": {_FACADE: (_metadata_method("_update_metadata_locked"),)},
+    "stage_attachments_removal": {_FACADE: (_metadata_method("delete_session"),)},
 }
 
 
@@ -135,10 +148,12 @@ _PATCHED: dict[str, tuple[str, tuple[Callable[[], object], ...]]] = {
 def test_a_patch_through_the_facade_reaches_every_reader(
     name: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    home, readers = _PATCHED[name]
-    namespace = vars(importlib.import_module(home))
-    functions = [reader() for reader in readers]
-    assert all(getattr(fn, "__globals__", None) is namespace for fn in functions), name
+    functions = []
+    for home, readers in _PATCHED[name].items():
+        namespace = vars(importlib.import_module(home))
+        here = [reader() for reader in readers]
+        assert all(getattr(fn, "__globals__", None) is namespace for fn in here), (name, home)
+        functions += here
     sentinel = object()
     monkeypatch.setattr(facade, name, sentinel, raising=False)
     assert getattr(facade, name) is sentinel
@@ -167,6 +182,7 @@ def _owner_imports(tree: ast.Module) -> set[str]:
 def test_the_owner_import_scan_answers_both_ways() -> None:
     source = (
         "from kiro_crew.history_projection_reads import TranscriptReadProjection\n"
+        "import kiro_crew.history_projection_index\n"
         "from kiro_crew import history_projection_contract, platform_compat\n"
         "import kiro_crew.history_projection\n"
     )
@@ -175,12 +191,16 @@ def test_the_owner_import_scan_answers_both_ways() -> None:
 
 def test_only_the_family_imports_an_owner() -> None:
     """Callers keep importing ``kiro_crew.history_projection``; the owners are its own."""
-    family = {"kiro_crew/history_projection.py", "kiro_crew/history_projection_reads.py"}
+    family = {
+        "kiro_crew/history_projection.py",
+        "kiro_crew/history_projection_index.py",
+        "kiro_crew/history_projection_reads.py",
+    }
     root = source_corpus.src_root().parent
     offenders = sorted(
         path.relative_to(root).as_posix()
         for path, _text, tree in source_corpus.parsed_candidates(
-            require_any=("history_projection_contract", "history_projection_reads")
+            require_any=tuple(owner.rpartition(".")[2] for owner in _OWNERS)
         )
         if path.relative_to(root).as_posix() not in family and _owner_imports(tree)
     )

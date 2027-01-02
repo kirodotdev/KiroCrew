@@ -4,10 +4,11 @@ import { clearMessageJump, usePendingMessageJump } from '../../../lib/pendingMes
 import { store, useAppSelector } from '../../../store'
 import type { ChatMessage } from '../../../types'
 import { resolveMsgIndex } from '../../../utils/shareUrl'
+import { drawnSuccessorIdx, type FarJump } from './farJump'
 import type { MarkJump } from './jumpMark'
-import { drawnSuccessorIdx } from './transcriptPins'
 
 interface TranscriptJumpsOptions {
+  /** The rows the transcript draws. */
   messages: ChatMessage[]
   /** Changes when the rows on screen do: a target drawn late is looked for again. */
   messageToDisplayIdx: Map<number, number>
@@ -25,14 +26,17 @@ interface TranscriptJumpsOptions {
   initialSidRef: MutableRefObject<string | null>
   /** The landing highlight of a row this hook was sent to (`landedTs`). */
   markJump: MarkJump
-  /** The pins' jump, which pages back for a message not yet loaded. */
+  /** The pins' jump, which reads the rows around a message not yet loaded. */
   handleJumpToPinnedMessage: (messageTs: string, mid: string | undefined, opts: { origin: 'link' }) => void
+  /** The chat's live rows and the way back to them, while old rows stand in for them. */
+  liveMessages?: ChatMessage[]
+  farJump?: FarJump
 }
 
 /**
  * Scroll intent that targets one message: the approval bar's "Show in chat", a
  * `?msg=` deep link on a cold load (which hands a target outside the loaded
- * window to the pins' paging jump), and a jump Search all chats filed.
+ * rows to the pins' jump), and a jump Search all chats filed.
  */
 export function useTranscriptJumps({
   messages,
@@ -48,6 +52,8 @@ export function useTranscriptJumps({
   initialSidRef,
   markJump,
   handleJumpToPinnedMessage,
+  liveMessages = messages,
+  farJump,
 }: TranscriptJumpsOptions) {
   // "Show in chat" button on the approval bar dispatches openActivityToTool,
   // which sets `focusToolCallId`. Pulling a virtualised pill back into the DOM
@@ -57,12 +63,14 @@ export function useTranscriptJumps({
   const focusToolCallId = useAppSelector(s => s.chat.focusToolCallId)
   useEffect(() => {
     if (!focusToolCallId) return
-    const target = messages.find(m =>
-      m.role === 'tool' && m.meta?.tool_call_id === focusToolCallId
-    )
+    const isItsRow = (m: ChatMessage) => m.role === 'tool' && m.meta?.tool_call_id === focusToolCallId
+    const target = messages.find(isItsRow)
     // `messageToDisplayIdx` runs this again once the rows on screen draw it.
-    if (target) navToMessage(target, { behavior: 'smooth', align: 'center' })
-  }, [focusToolCallId, messages, messageToDisplayIdx, navToMessage])
+    if (target) { navToMessage(target, { behavior: 'smooth', align: 'center' }); return }
+    // A call that waits for an answer is a live row, which old rows can be covering.
+    const live = farJump?.inHistory ? liveMessages.find(isItsRow) : undefined
+    if (live) farJump?.backTo({ ts: live.ts, mid: typeof live.meta?.mid === 'string' ? live.meta.mid : undefined })
+  }, [focusToolCallId, messages, messageToDisplayIdx, navToMessage, liveMessages, farJump])
 
   // Deep-link: scroll to ?msg= timestamp on cold load.
   // When ?mid= is also present (copied from a pinned-message link), resolve by
@@ -96,7 +104,7 @@ export function useTranscriptJumps({
       // A bounded first page need not contain the target; the jump path already
       // gates on the cursor and reports a dead link, so the decision lives there.
       initialMsgRef.current = null
-      // Carries `targetMid`: paging back re-resolves, and ts alone would pick the
+      // Carries `targetMid`: that jump resolves again, and ts alone would pick the
       // wrong message of a same-ts pair that the mid exists to disambiguate.
       handleJumpToPinnedMessage(targetTs, targetMid ?? undefined, { origin: 'link' })
       return
@@ -116,8 +124,8 @@ export function useTranscriptJumps({
 
   // A jump another surface asked for (Search all chats), taken once its chat is
   // the active one and the loaded window belongs to it. It goes through the pins'
-  // jump, which scrolls to a loaded message or pages back to an older one, and
-  // reports a message that is gone as the dead link it is.
+  // jump, which scrolls to a loaded message or reads the rows around an older one,
+  // and reports a message that is gone as the dead link it is.
   const pendingJump = usePendingMessageJump()
   useEffect(() => {
     if (!pendingJump || pendingJump.slotKey !== activeSlot || !cursorIsForActiveSlot) return

@@ -548,7 +548,8 @@ class TestUnflushedTailOrderingAndSnapshot:
         """The window snapshot must be taken before the offload, not inside the thread.
 
         ``_flush_segment`` sets ``slot.messages = head`` before appending the finalized
-        row; a threaded scan can see that hole. The test removes the row on worker entry.
+        row; a threaded scan can see that hole. The test takes the row out while the
+        worker scans and puts it back before the loop runs again, as that one does.
         """
         import kiro_crew.dashboard.chat_handlers as ch
         from kiro_crew.dashboard.chat_persistence import _save_slot_to_history
@@ -589,10 +590,12 @@ class TestUnflushedTailOrderingAndSnapshot:
             # The worker is now running. Reproduce the mid-finalization window: the
             # finalized assistant row is not in slot.messages yet.
             seen["snapshot_kwarg"] = "snapshot" in kwargs
-            slot_arg.messages = [
-                m for m in slot_arg.messages if m.get("content") != "finalized-reply"
-            ]
-            return original(slot_arg, all_msgs_arg, **kwargs)
+            whole = slot_arg.messages
+            slot_arg.messages = [m for m in whole if m.get("content") != "finalized-reply"]
+            try:
+                return original(slot_arg, all_msgs_arg, **kwargs)
+            finally:
+                slot_arg.messages = whole
 
         monkeypatch.setattr(ch, "_append_unflushed_tail_from_offset", worker_entered)
 

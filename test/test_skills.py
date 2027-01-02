@@ -887,6 +887,10 @@ class TestLazyLoadContext:
         import kiro_crew.skills as skills_mod
 
         loader = self._shipped_and_user(tmp_path, n_shipped=4, n_user=3)
+        rows = loader.scoped_skills()
+        assert all(r["fingerprint"] for r in rows)
+        # A process walks the packaged trees once, and that walk asks for the roots too.
+        skills_mod._packaged_skill_names()
         real_roots = skills_mod._trusted_skill_roots
         calls: list[int] = []
 
@@ -895,13 +899,16 @@ class TestLazyLoadContext:
             return real_roots()
 
         monkeypatch.setattr(skills_mod, "_trusted_skill_roots", counting_roots)
-        rows = loader.scoped_skills()
-        assert all(r["fingerprint"] for r in rows)
-        loader._user_first(rows)
-        first = len(calls)
-        assert first > 0
+        # The catalog walk asked for every row it listed.
         loader._user_first(rows)
         loader.get_context(budget=100_000)
+        assert calls == []
+        # Rows no walk listed: each unpackaged, unmarked one is resolved once.
+        other = [{**r, "fingerprint": f"{r['fingerprint']}:elsewhere"} for r in rows]
+        loader._user_first(other)
+        first = len(calls)
+        assert first > 0
+        loader._user_first(other)
         assert len(calls) == first
 
     def test_the_resolved_answer_follows_the_fingerprint_and_the_marker(

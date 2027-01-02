@@ -16,7 +16,7 @@ import pytest
 
 from kiro_crew import memory_startup_prebuild as startup_prebuild
 from kiro_crew.vector_memory import VectorMemoryStore
-from kiro_crew.vector_memory_runtime import term_index
+from kiro_crew.vector_memory_runtime import fact_vectors, term_index
 
 _DIM = 16
 
@@ -79,6 +79,24 @@ def test_reads_after_the_prebuild_match_a_cold_store(tmp_path: Path, store, monk
     assert store._semantic_candidates_v1(query) == cold
     assert store.get_lessons_context(query, background=True) == cold_lessons
     assert store._semantic_scoring.derived["term_index"] is index, "the session rebuilt it"
+
+
+@pytest.mark.parametrize("rule", ["off", "enforce"])
+def test_a_large_store_gets_the_index_its_relevance_rule_reads(
+    store: VectorMemoryStore, monkeypatch, rule: str
+) -> None:
+    monkeypatch.setattr(fact_vectors, "MIN_ROWS", 20)
+    _forbid_embed(store, monkeypatch)
+    cfg = _cfg()
+    cfg.memory.relevance_rule = rule
+    startup_prebuild.prebuild_startup_reads(store, cfg)
+    resident = store._semantic_scoring
+    assert resident.vectors is not None
+    assert ("gate" in resident.derived) == (rule == "enforce")
+    gate = resident.derived.get("gate")
+    store._try_embed = lambda *a, **k: None  # type: ignore[method-assign]
+    store.get_semantic_context("tokyo deploy", relevance_rule=rule)
+    assert store._semantic_scoring.derived.get("gate") is gate, "the session rebuilt it"
 
 
 @pytest.mark.parametrize(

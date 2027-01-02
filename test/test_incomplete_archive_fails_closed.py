@@ -327,8 +327,8 @@ def test_the_mid_rotation_probe_raises_instead_of_answering_false(
         def _path(self, key: str) -> Path:
             return self._dir / f"{history_mod._safe_key(key)}.jsonl"
 
-        def get_metadata(self, key: str) -> dict:
-            return {"tab_id": "tab-1"}
+        def _read_metadata_state(self, key: str) -> tuple[dict, str]:
+            return {"tab_id": "tab-1"}, "readable"
 
         def _rebuild_tab_id_index(self) -> None:  # pragma: no cover - index is preset
             pass

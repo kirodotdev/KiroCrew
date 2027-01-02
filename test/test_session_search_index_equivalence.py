@@ -288,9 +288,8 @@ def test_a_lone_surrogate_does_not_stop_the_backfill(tmp_path):
 def test_an_append_between_the_stat_and_the_snapshot_is_not_vouched_for(tmp_path, monkeypatch):
     """A vouch must not rest on an observation older than the index read it certifies.
 
-    The stats are taken before the snapshot, so without a re-stamp a row could be
-    trusted while its file had already grown, and the session's superseded text would
-    decide whether it matches.
+    A stat taken before the snapshot could trust a row while its file had already
+    grown, and the session's superseded text would decide whether it matches.
     """
     log = ConversationLog(base_dir=tmp_path)
     log.append("grows", "user", "a session about deployment")

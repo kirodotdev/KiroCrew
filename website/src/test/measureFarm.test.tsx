@@ -13,7 +13,7 @@ import { PierreFarmHoldContext, useStagedMount, __resetStagingForTests, __staged
 
 describe('MeasureFarm', () => {
   beforeEach(() => { vi.useFakeTimers() })
-  afterEach(() => { vi.useRealTimers() })
+  afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
 
   const scroller = () => null
 
@@ -90,6 +90,32 @@ describe('MeasureFarm', () => {
     )
     runCycle()
     expect(record).not.toHaveBeenCalled()
+  })
+
+  it('records a row that draws nothing as 0 px, once', () => {
+    // Its box has a width, unlike the boxes of the case above: it was laid out.
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(300)
+    const heights = new Map<number, number>()
+    const renderItem = vi.fn((i: number) => (i === 1 ? null : <span>row {i}</span>))
+    render(
+      <MeasureFarm
+        enabled
+        count={3}
+        originIndex={2}
+        isMeasured={(i) => heights.has(i)}
+        keyAt={(i) => `k${i}`}
+        record={(i, _key, px) => { heights.set(i, px); return true }}
+        renderItem={renderItem}
+        scrollerEl={scroller}
+        measureEl={(el) => (el.hasChildNodes() ? 50 : 0)}
+      />,
+    )
+    runCycle()
+    expect([...heights]).toEqual([[2, 50], [1, 0], [0, 50]])
+    renderItem.mockClear()
+    for (let i = 0; i < 5; i++) runCycle()
+    // A row that stays unmeasured is rendered again with every tick.
+    expect(renderItem).not.toHaveBeenCalled()
   })
 
   it('holds rows appended at the tail for one idle window, and keeps sweeping above them', () => {
@@ -250,7 +276,7 @@ describe('farmRecord identity revalidation (useVirtualChat)', () => {
     // Matching identity: recorded.
     expect(result.current.farmRecord(0, 'm0', 120)).toBe(true)
     expect(result.current.farmIsMeasured(0)).toBe(true)
-    // Zero is never a measurement.
+    // Zero is no measurement in a list that is not laid out.
     expect(result.current.farmRecord(1, 'm1', 0)).toBe(false)
   })
 

@@ -341,14 +341,14 @@ describe('renderFarmItem', () => {
     expect(group.props.activityOpen).toBe(false)
 
     const single = el(result.current.renderFarmItem(3))
-    expect(single.props.className).toBe('px-4 mx-auto w-full py-1 empty:hidden')
+    expect(single.props.className).toBe('px-4 mx-auto w-full py-1 empty:py-0')
     expect(farmPassRef.current).toBe(false)
   })
 
   it('gives a reply that draws nothing no padding, as its row has when it only holds a sub-agent\'s card', () => {
     const quiet = { kind: 'single', msg: msg('assistant', '\u200b', 't9'), idx: 0 } as DisplayItem
     const { result } = render({ renderedDisplayItems: [quiet] })
-    expect(el(result.current.renderFarmItem(0)).props.className).toBe('px-4 mx-auto w-full  empty:hidden')
+    expect(el(result.current.renderFarmItem(0)).props.className).toBe('px-4 mx-auto w-full  empty:py-0')
   })
 })
 

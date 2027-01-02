@@ -132,6 +132,8 @@ if TYPE_CHECKING:
     from kiro_crew.taskq.adapters.runner import Admitted
 
 _MID_STREAM_COMPACT_PCT = 90.0
+# A running step's partial result is shown again after this many more characters.
+_PARTIAL_RESULT_CHARS = 600
 # How long a step's open approval card is kept while the step goes on: a sub-agent's window.
 _CARD_SECS = 2 * 60 * 60.0
 
@@ -986,7 +988,7 @@ async def execute_task(
 
             result_text = ""
             refusal = RefusalHopText()
-            _chunk_count = 0
+            _unshown = 0
             _complete_event: LLMEvent | None = None
             # Wall clock for THIS turn only. The acp provider never assigns
             # TurnUsage.duration_ms, so the record builder falls back to this
@@ -1007,8 +1009,9 @@ async def execute_task(
                     if event.kind == EVENT_TEXT_CHUNK:
                         _attempt_emitted = True
                         result_text += event.text
-                        _chunk_count += 1
-                        if _chunk_count % 50 == 0:
+                        _unshown += len(event.text)
+                        if _unshown >= _PARTIAL_RESULT_CHARS:
+                            _unshown = 0
                             task.result = redact_credentials(
                                 redact_exfiltration_urls(result_prefix + result_text)[0]
                             )[0]
@@ -1176,7 +1179,7 @@ async def execute_task(
                     task.index,
                     runtime_death.shared_deaths(session_key),
                 )
-            # Not ``task.result``: refreshed every 50 chunks, it can still hold
+            # Not ``task.result``: refreshed now and then, it can still hold
             # the previous attempt's reply.
             partial = redact_log_via_context(result_text) if result_text else ""
             task.error = f"Process died (recovery {_death_attempts}/{MAX_RECOVERIES})"

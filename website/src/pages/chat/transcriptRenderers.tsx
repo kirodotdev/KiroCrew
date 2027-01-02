@@ -124,6 +124,10 @@ export interface TranscriptRendererOptions {
   /** The transcript is scrolling / streaming hard; tool rows defer their
    *  heavier work. */
   transcriptHot?: boolean
+  /** These rows are old ones that do not reach the chat's live end, so the last
+   *  error among them is not its newest: none offers a remedy for the turn that
+   *  ran last. */
+  inHistory?: boolean
   /** The Crew API items overlay the host draws these rows with; the tool line
    *  builds its row indexes from the same rows. */
   crewItemsOverlay?: React.ComponentProps<typeof ToolCallLine>['crewItemsOverlay']
@@ -1125,7 +1129,7 @@ export function createTranscriptRenderers(
           offersFeatureRequestForm(m) && isFeatureRequestRefusal(ctx.messages, ctx.index) ? feedbackTracker().formUrl : undefined
         // A run's card stands for its newest row, the one Resume would rerun.
         const lastError = lastErrorIndex(ctx.messages)
-        const newest = attempts ? ctx.messages[lastError] === attempts[attempts.length - 1] : ctx.index === lastError
+        const newest = !o.inHistory && (attempts ? ctx.messages[lastError] === attempts[attempts.length - 1] : ctx.index === lastError)
         // The same session start failed twice in a row (Resume between them
         // re-issued it): a third press would fail the same way, and the server
         // refuses it (`session_start_repeat`). Only the NEWEST row decides --

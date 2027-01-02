@@ -5,7 +5,7 @@ import { useAppSelector, useAppStore, type AppDispatch } from '../../../store'
 import type { ChatMessage, ChatSlot } from '../../../types'
 import { useWindowWidth } from '../../../hooks/useWindowWidth'
 import { useRailWidth } from '../../../hooks/useRailWidth'
-import { openActivityToTab, openActivityPanel, truncateAfterIndex, appendMessage, replaceMessages, toggleActivity } from '../../../store/chatSlice'
+import { openActivityToTab, openActivityPanel, truncateAfterIndex, appendMessage, heldChat, replaceMessages, restoreHeldChat, toggleActivity } from '../../../store/chatSlice'
 import { TOGGLE_SIDE_TERMINAL_EVENT } from '../../../lib/panelToggleShortcuts'
 import { useSafeAreaSideX } from '../../../lib/safeAreaSideX'
 import { usePanelTerminalsPending } from '../../../hooks/usePanelTabs'
@@ -76,7 +76,7 @@ interface MessageActionsOptions {
   connected: boolean
   activeSlot: string | null
   messages: ChatMessage[]
-  /** The page's latest-value ref of `messages`, read by edit-and-resend so it keeps one identity across frames. */
+  /** The latest-value ref of the rows on screen, which edit-and-resend's index counts. It keeps one identity. */
   messagesRef: MutableRefObject<ChatMessage[]>
   slotRunning: boolean
   activityOpen: boolean
@@ -127,12 +127,15 @@ export function useMessageActions({
     // truncated or sent until the pane is back.
     if (!paneOnline) return false
     const snapshot = [...messagesRef.current]
+    // The list below them, when they are a window of old rows.
+    const held = heldChat(store.getState().chat)
     // A decision card's answer is the gateway's words, never the owner's to rewrite.
     if (answersDecisionCard(snapshot[index]?.meta)) return false
     // The edited row's own id, never a guess: a just-sent row has none yet.
     const mid = snapshot[index]?.ts === ts ? snapshot[index].meta?.mid : undefined
     dispatch(truncateAfterIndex(index))
     dispatch(appendMessage({ role: 'user', content: newContent, cls: '', ts: new Date().toISOString() }))
+    const edit = store.getState().chat.messages.at(-1)
     announceSent?.(newContent)
     setRegenerating(true)
     // Use /rewind (fork-and-swap) — discards the orphan kiro-cli session so
@@ -151,7 +154,17 @@ export function useMessageActions({
       // its rows, its notice and its pending press are not this edit's to touch.
       if (!showing) return
       setRegenerating(false)
-      dispatch(replaceMessages(snapshot))
+      // The rows that were cut take the place of the edited one. So what came in since
+      // stays: an older page above them, messages below. Rows without the edited one were
+      // read again, and are as the gateway has them.
+      const now = store.getState().chat.messages
+      const at = now.findIndex(m => m.ts === edit?.ts)
+      const since = now.slice(at + 1)
+      if (at >= 0 || !now.length) {
+        dispatch(held
+          ? restoreHeldChat({ ...held, messages: [...held.messages, ...since] })
+          : replaceMessages(at < 0 ? snapshot : [...now.slice(0, at), ...snapshot.slice(index), ...since]))
+      }
       // Name the server's reason, or the restored edit reads as a lost click.
       showRefusedPress('edit_resend', e)
     }, typeof mid === 'string' ? mid : undefined)

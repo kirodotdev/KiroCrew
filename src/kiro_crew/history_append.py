@@ -22,6 +22,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew import history_line_writes
 from kiro_crew.atomic_write import append_line, atomic_write
 from kiro_crew.chat_attachments import (
     ImageBudget,
@@ -294,13 +295,14 @@ def append(
         # Session transcripts are intentionally local plaintext JSONL (the
         # documented storage format), not a credential/secret store.
         drop_torn_state_line(path)
-        stored = stamp_before_append(path)
-        line = json.dumps(msg)
-        append_line(  # lgtm[py/clear-text-storage-sensitive-data]
-            path, line, opener=owner_only_opener
-        )
+        with history_line_writes.appending(path) as own:
+            stored = stamp_before_append(path, seen=own.before)
+            line = json.dumps(msg)
+            own.wrote = append_line(  # lgtm[py/clear-text-storage-sensitive-data]
+                path, line, opener=owner_only_opener
+            )
         # Same lock hold as the append: keeps the stored message count current.
-        bump_after_append(path, stored, line)
+        bump_after_append(path, stored, line, seen=own.after)
 
         # Invalidate cache since file changed
         self._invalidate_cache(key)

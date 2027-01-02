@@ -388,6 +388,19 @@ def drop(store: VectorMemoryStore) -> None:
         state.index = None
 
 
+def _keyed_lessons_sql(store: VectorMemoryStore, columns: str, marks: str) -> str:
+    """The live lessons under the keys bound to *marks*, looked up in the key index.
+
+    ``+`` keeps ``is_deleted`` and the crew lineage's kind guard off an index. SQLite takes
+    each of them for a handful of rows, and would walk every live row for a longer list.
+    """
+    return (
+        f"SELECT {columns} FROM {store._sem_rel} "
+        f"WHERE +is_deleted = 0{store._sem_guard.replace(' kind ', ' +kind ')} "
+        f"AND key LIKE 'lesson.%' AND key IN ({marks})"
+    )
+
+
 def _cosine_matches(
     store: VectorMemoryStore, keys: Sequence[str], vector: Sequence[float]
 ) -> list[str]:
@@ -398,9 +411,7 @@ def _cosine_matches(
         chunk = keys[start : start + _KEY_CHUNK]
         marks = ",".join("?" * len(chunk))
         for row in store._fetch_all_locked(
-            "SELECT key, embedding FROM semantic_memory "
-            f"WHERE is_deleted = 0 AND key LIKE 'lesson.%' AND key IN ({marks})",
-            tuple(chunk),
+            _keyed_lessons_sql(store, "key, embedding", marks), tuple(chunk)
         ):
             if score({"embedding": row["embedding"]}) > _COSINE_LINE:
                 out.append(row["key"])
@@ -418,16 +429,10 @@ def _fresh_rows(
         rows.extend(
             dict(row)
             for row in store._fetch_all_locked(
-                "SELECT * FROM semantic_memory "
-                f"WHERE is_deleted = 0 AND key LIKE 'lesson.%' AND key IN ({marks})",
-                tuple(chunk),
+                _keyed_lessons_sql(store, _lessons._LESSON_COLUMNS, marks), tuple(chunk)
             )
         )
-    scoped = _lessons.lesson_rows_in_scope(rows, repo_scope)
-    # ORDER BY updated_at DESC, key: ``reverse`` keeps equal stamps in key order.
-    scoped.sort(key=lambda row: row["key"])
-    scoped.sort(key=lambda row: row["updated_at"], reverse=True)
-    return scoped
+    return _lessons.newest_first(_lessons.lesson_rows_in_scope(rows, repo_scope))
 
 
 def candidate_lesson_rows(

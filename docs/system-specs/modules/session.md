@@ -7597,6 +7597,12 @@ half-way can miss the list. The restore itself always ends: each file, the fold 
 has a limit (history.md "No file can hold the restore"). When it stops or fails, the list is
 refused like any other request, and the gateway ends too.
 
+The list goes out as the other large answers do (`conditional_get.conditional_json_response`).
+With 1,000 sessions it is some megabytes, and a thirtieth of that packed. A thread reads it for
+its tag and packs it, so neither holds the loop. A client that sends the tag back gets a 304
+while no field of any row changed. One that asks for no gzip and sends no tag gets what it has
+always got.
+
 - **One builder per saved chat.** Whatever else puts a chat under a saved name waits for
   the restore first (`until_not_owed`) and then finds its slot: a reopen from the
   transcript (`rehydrate_slot_from_history_async`, so a click on a Bot, a message from an

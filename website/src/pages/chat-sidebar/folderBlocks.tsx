@@ -26,6 +26,7 @@ import { PrivateChatRow } from './PrivateChatRow'
 import { MateFolderFace, MateFolderOpenItem, isMateManaged } from './MateFolderFace'
 import { isEmptyBotSubfolder, mateHomeOf } from '../../utils/mateFolders'
 import { ParentFolderDropTarget, SortableSubfolderBlock } from './dnd/targets'
+import { SteadyPart } from './SteadyPart'
 import type { Slot } from './types'
 import { detectFolderConductor } from './folderConductor'
 import { crewSignalsFrom, foldCodeChannelCrews } from './codeChannelCrew'
@@ -473,7 +474,9 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
     // menu entry can never offer different sessions -- and null here means the
     // cluster emits its two controls and nothing else.
     const folderRowConductor = folderConductorOf(folder.id)
-    return (
+    const showsParentTarget = activeDrag?.type === 'session' && !collapsed && childFolders.length > 0
+      && slotFolders[activeDrag.id] !== folder.id && !mateManaged
+    const draw = () => (
       // Right-click (or long-press) anywhere on the row opens the SAME menu the
       // ⋯ button does, positioned at the pointer. The ⋯ button stays: it is the
       // keyboard-reachable path, and the only one on a device with no secondary
@@ -818,15 +821,26 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
           *  it follow pinned parents without inserting layout; all remaining
           *  child-row pixels and the child body keep their own droppable. A
           *  session already filed directly here gets no no-op target. */}
-        {activeDrag?.type === 'session' && !collapsed && childFolders.length > 0
-          && slotFolders[activeDrag.id] !== folder.id && !mateManaged
-          && <ParentFolderDropTarget folder={folder} depth={depth} />}
+        {showsParentTarget && <ParentFolderDropTarget folder={folder} depth={depth} />}
       </div>
         </ContextMenuTrigger>
         <ContextMenuContent data-testid={`folder-context-menu-${folder.id}`} className="min-w-[180px]" onClick={e => e.stopPropagation()} onCloseAutoFocus={onMenuCloseAutoFocus}>
           {renderFolderMenuItems(folder, reparentTargets, 'context')}
         </ContextMenuContent>
       </ContextMenu>
+    )
+    // Everything the row and its two menus draw with. A value missing here leaves the
+    // row at its last state, which `ChatSidebar.rowMemo.test.tsx` checks against a
+    // sidebar mounted fresh. The name editor draws with every pass.
+    return (
+      <SteadyPart draw={draw} reads={[
+        folder, folders, folderSubtrees, depth, emptyRow, dragging, dragHandleProps, count, hasUnread, folderFlash,
+        folderRowConductor?.key, showsParentTarget, editingId === folder.id ? {} : null,
+        foldersHoldingSessions.has(folder.id), pinnedFolderSubtree.has(folder.id), pinnedFolderAncestors.has(folder.id),
+        pinnedDescendantOf.get(folder.id)?.name, filterHiddenFolders.has(folder.id), folderOffersHide(folder, foldersWithActiveSubtree),
+        folderSortMode, slotFilter, slotListLoading, connected, gatewayConnecting,
+        onSelectSlot, onOpenSlotInNewTab, onMenuCloseAutoFocus,
+      ]} />
     )
   }
 

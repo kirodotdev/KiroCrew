@@ -20,6 +20,7 @@ import unicodedata
 from collections.abc import Iterator
 
 from .call_views import once_per_call
+from .deny_audit_rows import unread
 from .shell_normalizer import (
     _NESTED_SHELL_PROGRAMS,
     _PYTHON_INLINE_PROGRAM_FLAGS,
@@ -222,8 +223,8 @@ def _constant_spans(view: str) -> list[tuple[int, int, str]]:
     """
     try:
         tree = ast.parse(view)
-    except (SyntaxError, ValueError, RecursionError, MemoryError):
-        return []
+    except (SyntaxError, ValueError, RecursionError, MemoryError) as exc:
+        return unread(exc, [])
     raw = view.encode("utf-8")
     starts = _line_starts(raw)
     spans: list[tuple[int, int, str]] = []
@@ -309,8 +310,8 @@ def _literal_value(source: str) -> str | None:
         return None
     try:
         value = ast.literal_eval(source)
-    except (ValueError, SyntaxError, MemoryError, RecursionError):
-        return None
+    except (ValueError, SyntaxError, MemoryError, RecursionError) as exc:
+        return unread(exc, None)
     if isinstance(value, bytes):
         value = value.decode("latin-1")
     if not isinstance(value, str) or "\n" in value or "\r" in value:

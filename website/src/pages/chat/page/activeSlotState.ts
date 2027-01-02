@@ -3,7 +3,7 @@ import { useRef, useEffect, useMemo, useState, useCallback } from 'react'
 import { shallowEqual } from 'react-redux'
 import { toolDisclosureKey } from '../transcriptRenderers'
 import { useAppSelector, type RootState } from '../../../store'
-import { selectComposerBusy, selectProjectChipLocked, selectSlotPendingApproval, selectSlotSubagentsActive, pendingQuestionFor, wireTurnIdentity, type FollowupItem } from '../../../store/chatSlice'
+import { drawnPaging, selectComposerBusy, selectProjectChipLocked, selectSlotPendingApproval, selectSlotSubagentsActive, pendingQuestionFor, wireTurnIdentity, type FollowupItem } from '../../../store/chatSlice'
 import type { TurnItem } from '../types'
 import { messageRowKey } from '../ChatPageMessageContent'
 import { devWatchMessages, inspectorOn, devLog } from '../../../dev/scrollInspector'
@@ -293,11 +293,9 @@ export function useActiveSlotState({
   // The chat side panel's scope owner (`chat.side-panel`): a guide's step
   // through its opener completes the moment it reads open.
   useGuideRevealScope('chat.side-panel', activityOpen)
-  const slotHasMore = useAppSelector(s => s.chat.slotHasMore)
-  const slotOldestIndex = useAppSelector(s => s.chat.slotOldestIndex)
-  const cursorIsForActiveSlot = useAppSelector(s => s.chat.slotCursorKey === s.chat.activeSlot)
-  const loadingOlder = useAppSelector(s => s.chat.loadingOlder)
-  const olderFailed = useAppSelector(s => s.chat.slotOlderError)
+  // How far back the rows on screen go: the live list's cursor, or the edge of the
+  // window of old rows drawn in its place.
+  const { slotHasMore, slotOldestIndex, cursorIsForActiveSlot, loadingOlder, slotOlderError: olderFailed } = useAppSelector(s => drawnPaging(s.chat), shallowEqual)
   // switchSlot.pending seeds the active view from the pane cache, which for a
   // background pane is a BOUNDED page; the record is present only while it is.
   const activeViewIsBoundedPage = useAppSelector(s => activeSlot ? s.chat.slotPaneBounded?.[activeSlot] !== undefined : false)

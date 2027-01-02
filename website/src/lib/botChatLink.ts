@@ -30,19 +30,18 @@ export function useBotChatLinkRedirect(search: URLSearchParams, off: boolean, ac
   const key = `${sid}|${msg}|${mid}`
   const [link, setLink] = useState(() => ({ key, sid, msg, mid, fromSlot: activeSlot, live: !!sid }))
   if (link.key !== key) setLink({ key, sid, msg, mid, fromSlot: activeSlot, live: !!sid })
-  const rows = useAppSelector(s => s.dashboard.slots)
+  const to = useAppSelector(s => (link.live && link.sid ? botChatPath(s.dashboard.slots, link.sid) : null))
   useEffect(() => {
     if (!link.live || !link.sid) return
     if (activeSlot !== link.fromSlot && activeSlot !== link.sid) {
       setLink(l => ({ ...l, live: false }))
       return
     }
-    const to = botChatPath(rows, link.sid)
     if (!to) return
     setLink(l => ({ ...l, live: false }))
     // shortcut: the Bots page opens the Bot's current chat, so a link to an
     // older chat of the same Bot opens that Bot without the jump.
     if (link.msg) requestMessageJump({ slotKey: link.sid, ts: link.msg, mid: link.mid ?? undefined })
     navigate(to, { replace: true })
-  }, [link, rows, navigate, activeSlot])
+  }, [link, to, navigate, activeSlot])
 }

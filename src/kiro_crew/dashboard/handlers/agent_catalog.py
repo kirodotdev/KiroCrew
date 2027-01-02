@@ -1,12 +1,25 @@
-"""Read-only execution choices, distinct from the configured member registry."""
+"""Read-only execution choices, distinct from the configured member registry.
+
+``GET /api/agents/catalog`` answers from two kept layers (``dashboard.prepared_view``),
+because the page asks again for every chat it opens. :func:`_build_choices` makes the rows,
+the same for every chat of one project: it reads the agent files, the config, the sidecar
+of private copies and the records of crewmates on the shared store, and masks the texts.
+:func:`_build_catalog` adds what one chat changes, all of it from memory. Both stand while
+nothing they read has changed. Each request still looks for a changed or removed agent file,
+so an agent that was removed outside the gateway is noticed by the next fetch.
+"""
 
 from __future__ import annotations
 
 import asyncio
+import copy
+import json
 import logging
 import os
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from aiohttp import web
 
@@ -19,7 +32,7 @@ from kiro_crew.acp_backends import (
     backend_to_stored,
     routing_for,
 )
-from kiro_crew.agent_discovery import AgentInfo, list_agents
+from kiro_crew.agent_discovery import AgentInfo, list_agents, spec_cache_generation
 from kiro_crew.agent_files import (
     AGENT_FILENAME,
     DASHBOARD_MANAGER_AGENT_FILENAME,
@@ -36,6 +49,7 @@ from kiro_crew.config.loader import (
     refresh_materialized_agents,
     reset_dangling_default_agent,
 )
+from kiro_crew.config.paths import data_home
 from kiro_crew.config.sections import KiroCrewAgentConfig
 from kiro_crew.dashboard.chat_folders_paths import _resolve_project_dir, _share_as_drive
 from kiro_crew.dashboard.conditional_get import conditional_json_response
@@ -45,15 +59,21 @@ from kiro_crew.dashboard.handlers.agents import (
     _name_would_be_masked,
     _roster_mask,
 )
-from kiro_crew.dashboard.handlers.crew_board_flight import BoardAnswer, shared_board
 from kiro_crew.dashboard.handlers.source_providers import (
     is_owner_dashboard_request,
     owner_view_for_request,
 )
 from kiro_crew.dashboard.instance_pane_marker import relayed_by_pane
+from kiro_crew.dashboard.prepared_view import JsonBody, PreparedView
+from kiro_crew.dashboard.read_facts import ReadFacts
 from kiro_crew.dashboard.slot_ownership import deny_app_slot_access, slot_not_found
+from kiro_crew.dashboard.view_facts import note_file, note_redaction, noted_config
 from kiro_crew.executors import discovery_executor
+from kiro_crew.member_records import MEMBER_RECORDS_LEAF
 from kiro_crew.members import (
+    BRIEFING_FILE_NAME,
+    MEMBERS_DIR_NAME,
+    RULES_DIR_NAME,
     is_crewmate_worker_session,
     is_member_session_key,
     session_backend_pick,
@@ -182,7 +202,9 @@ def _is_set(value: object) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
 
-def _own_setup(name: str, member: KiroCrewAgentConfig, config: KiroCrewConfig) -> bool:
+def _own_setup(
+    name: str, member: KiroCrewAgentConfig, config: KiroCrewConfig, facts: ReadFacts
+) -> bool:
     """Whether a crewmate has setup of its own that its catalog row does not carry.
 
     The chat picker withholds a crewmate on the shared store whose template is
@@ -192,7 +214,7 @@ def _own_setup(name: str, member: KiroCrewAgentConfig, config: KiroCrewConfig) -
     rest: a harness, worker model or effort, approval mode
     chosen for this crewmate, and its permanent rules, goals or briefing on disk.
     A record that cannot be read counts as setup, so the crewmate stays offered:
-    an extra row is the only way this can err. Blocking file IO.
+    an extra row is the only way this can err. Blocking file IO, noted in *facts*.
     """
     if (
         _is_set(member.acp_backend)
@@ -203,24 +225,43 @@ def _own_setup(name: str, member: KiroCrewAgentConfig, config: KiroCrewConfig) -
         return True
     try:
         slug = members_mod.member_slug(name, config)
+        home = data_home()
+        for kind in (RULES_DIR_NAME, member_goals.GOALS_DIR_NAME):
+            note_file(facts, home, MEMBER_RECORDS_LEAF, kind, f"{slug}.json")
+        briefing = note_file(facts, home, MEMBERS_DIR_NAME, slug, BRIEFING_FILE_NAME)
         return bool(
             members_mod.read_member_rules(slug, name).strip()
             or member_goals.has_goal(member_goals.read_goals(slug, name))
-            or members_mod.read_member_briefing_bounded(slug)[0]
+            or _has_briefing(slug, briefing, facts)
         )
     except Exception:
+        # It may be unreadable for a reason no file's stamp shows, so it is asked again.
+        facts.unprovable()
         logger.debug("crewmate %r records unreadable; counted as own setup", name, exc_info=True)
         return True
 
 
-def _own_setup_by_name(config: KiroCrewConfig) -> dict[str, bool]:
+def _has_briefing(slug: str, path: str, facts: ReadFacts) -> bool:
+    """Whether the crewmate at *slug* has a briefing; *path*, its file, is noted in *facts*.
+
+    Its reader answers "none" for a file it may not follow and for one it cannot open just
+    now alike, and the file's stamp does not move when that ends. So where a file is there and
+    reads as none, the reader is asked again at each check.
+    """
+    found = bool(members_mod.read_member_briefing_bounded(slug)[0])
+    if not found and facts.was_there(path) and members_mod.member_briefing_supported():
+        facts.value(lambda: bool(members_mod.read_member_briefing_bounded(slug)[0]), found)
+    return found
+
+
+def _own_setup_by_name(config: KiroCrewConfig, facts: ReadFacts) -> dict[str, bool]:
     """:func:`_own_setup` for each crewmate on the shared store, keyed by name.
 
     Only those rows: a crewmate with memory of its own is never withheld, so its
     records are not read. Blocking file IO: run it off the loop.
     """
     return {
-        name: _own_setup(name, member, config)
+        name: _own_setup(name, member, config, facts)
         for name, member in config.agents.items()
         if member.memory_store == DEFAULT_MEMORY_STORE
     }
@@ -362,22 +403,23 @@ async def api_agent_catalog(request: web.Request) -> web.Response:
     # Unmasked values are the machine owner's alone: a Shared Crew teammate clears
     # the owner gate above but reads masked, as every redaction seam treats them.
     redact = not (owner and owner_view_for_request(request))
-    # Single flight (see crew_board_flight): reads that arrive together share one
-    # build that started after each of them arrived; nothing is kept afterwards, so
-    # a read still sees every change made before it. The key holds everything the
-    # answer depends on besides the config and the disk: the chat (its harness pin),
-    # the directory its project agents come from, and who is reading.
+    # Reads that arrive together share one round (``dashboard.prepared_view``), and a kept
+    # answer goes out again only while everything it was built from reads the same, so a read
+    # sees every change made before it. The key holds what the answer depends on besides the
+    # config and the disk: the chat (its harness pin), the directory its project agents come
+    # from, and who is reading. Every check above ran before this lookup.
     # Whoever passes the owner gate gets the binding, a Shared Crew teammate included:
     # GET /api/chat/slots already answers them all three. A relayed pane gets none.
     echoed = session_source if session_key and owner and not relayed_by_pane(request) else None
-    answer = await shared_board(
-        "agents.catalog",
-        repr((id(state), session_key, str(scope or ""), echoed, owner, redact)),
-        lambda: _build_catalog(session_key, scope, owner, redact, echoed),
+    prepared = await _catalog_bodies.get(
+        state,
+        repr((session_key, str(scope or ""), echoed, owner, redact)),
+        partial(_build_catalog, state, session_key, scope, owner, redact, echoed),
     )
+    answer = prepared.answer
     if answer.status != 200:
         return web.Response(body=answer.body, status=answer.status, content_type="application/json")
-    return await conditional_json_response(request, answer.body)
+    return await conditional_json_response(request, answer.body, prepared.forms)
 
 
 def _named_project_scope(named_project: str) -> Path | None:
@@ -404,19 +446,42 @@ def _named_project_scope(named_project: str) -> Path | None:
     return Path(resolved) if resolved else None
 
 
-def _body(response: web.Response) -> bytes:
-    """*response*'s JSON body as bytes, for a shareable (status, bytes) pair."""
-    return bytes(response.body or b"")  # type: ignore[arg-type]
+class _Choices(NamedTuple):
+    """The catalog as every chat of one project reads it."""
+
+    #: The whole answer, with no chat's harness in it yet.
+    payload: dict[str, Any]
+    config: KiroCrewConfig | None
+    status: int = 200
+
+
+#: What each of the two layers keeps at most. An answer takes about 800 bytes an agent, so
+#: this is the last hundred chats of a person with fifty agents.
+_KEPT_BYTES = 4 * 1024 * 1024
+
+_catalog_choices: PreparedView[_Choices] = PreparedView("agents.choices", max_bytes=_KEPT_BYTES)
+_catalog_bodies: PreparedView[JsonBody] = PreparedView("agents.catalog", max_bytes=_KEPT_BYTES)
+
+_UNAVAILABLE = _Choices(
+    {
+        "error": "Agent choices could not be loaded. Retry the catalog.",
+        "code": "agent_catalog_unavailable",
+    },
+    None,
+    status=503,
+)
 
 
 async def _build_catalog(
+    state: Any,
     session_key: str,
     scope: Path | None,
     owner: bool,
     redact: bool,
-    session_source: dict[str, str] | None = None,
-) -> BoardAnswer:
-    """One build of the catalog answer.
+    session_source: dict[str, str] | None,
+    facts: ReadFacts,
+) -> JsonBody:
+    """One build of the catalog answer: the project's choices and what this chat adds.
 
     Takes plain values, never the request: the build is shared and outlives the
     caller that started it. *session_source*, when not ``None``, is the chat's
@@ -424,68 +489,61 @@ async def _build_catalog(
     was read, and is answered as ``session_source`` so a caller can pair each
     template's ``scope`` with the agent and the directory it was listed for.
     """
-    try:
-        # The picker's fetch is the one moment, after boot, that an agent removed
-        # OUTSIDE the gateway (a package uninstall, a hand-deleted file) is
-        # certain to be noticed: it already rescans the directory off the loop
-        # for the template rows, so the snapshot refresh -- whose landed scan
-        # resets a default agent whose template is gone -- rides the same
-        # executor call, and the config is read AFTER it so the response names
-        # the default the user will actually get. The gate skips the scan while
-        # nothing it reads has moved (:func:`refresh_materialized_agents`), so a removal is
-        # still noticed on the first fetch after it.
-        def _refreshed_templates() -> tuple[list[AgentInfo], frozenset[str]]:
-            _refresh_for_catalog(owner=owner)
-            discovered = list_agents(project_dir=scope)
-            # From the WHOLE scan, not the template choices: a crewmate may be
-            # bound to an agent the template list withholds.
-            markdown_only = frozenset(a.name for a in discovered if a.markdown_only)
-            return _choosable_templates(discovered), markdown_only
+    prepared = await _catalog_choices.get(
+        state,
+        repr((str(scope or ""), owner, redact)),
+        partial(_build_choices, scope, owner, redact),
+    )
+    choices = prepared.answer
+    if choices.config is None:
+        return JsonBody(json.dumps(choices.payload).encode("utf-8"), status=choices.status)
+    facts.include(prepared.facts)
+    ask = partial(_session_backend, choices.config, session_key)
+    backend = ask()
+    facts.live(ask, backend)
+    payload = {**choices.payload, "session_backend": backend}
+    if session_source is not None:
+        payload["session_source"] = session_source
+    facts.seal()
+    return JsonBody(json.dumps(payload).encode("utf-8"))
 
-        templates, markdown_only_names = await asyncio.get_running_loop().run_in_executor(
-            discovery_executor(), _refreshed_templates
-        )
-        config = await asyncio.to_thread(KiroCrewConfig.load)
-        own_setup = await asyncio.to_thread(_own_setup_by_name, config)
-    except Exception:
-        logger.warning("Agent execution catalog could not be loaded", exc_info=True)
-        return BoardAnswer(
-            503,
-            _body(
-                web.json_response(
-                    {
-                        "error": "Agent choices could not be loaded. Retry the catalog.",
-                        "code": "agent_catalog_unavailable",
-                    },
-                    status=503,
-                )
-            ),
-        )
 
-    rows = []
-    for name, member in config.agents.items():
-        row = _agent_roster_row(name, "global", member, redact=redact)
-        row["selection_kind"] = "member"
-        # The agent that RUNS, which for a row that recorded a file name is the
-        # agent that file declares.
-        engine_identity = dispatch_kiro_agent(member.kiro_agent) or name
-        row["markdown_only"] = engine_identity in markdown_only_names
-        # A bool computed here, not record content, so it is not masked. Only a
-        # crewmate on the shared store carries it: the picker withholds no other.
-        if name in own_setup:
-            row["own_setup"] = own_setup[name]
-        if not redact:
-            # The companion keys its policy on that same agent.
-            policy = _agent_runtime_policy(name, engine_identity)
+async def _build_choices(
+    scope: Path | None, owner: bool, redact: bool, facts: ReadFacts
+) -> _Choices:
+    """One build of the rows and of every field no chat changes.
+
+    The file reads and the masks run in one hop. What only the event loop writes (the
+    harness registry, Crew Mode, the edition's policies) is read here, on the loop, and
+    noted as the values the answer shows.
+    """
+    read = await asyncio.get_running_loop().run_in_executor(
+        discovery_executor(), _read_choices, scope, owner, redact, facts
+    )
+    if read is None:
+        return _UNAVAILABLE
+    config, rows, engines = read
+    if not redact:
+        # The companion keys its policy on the agent that runs.
+        policies = await _runtime_policies(engines)
+        facts.awaited(partial(_runtime_policies, engines), policies)
+        # The crewmates' rows come first, in the order of the config.
+        for row, policy in zip(rows, policies.values()):
             if policy is not None:
                 row["runtime_policy"] = policy
-        rows.append(row)
-    rows.extend(_template_row(agent) for agent in templates)
     # The default the picker marks is the default for NEW SESSIONS: the template
     # a session created without a crewmate runs (`default_template`), not the
     # roster's default crewmate alias. The picker's "default for new sessions"
     # row reads and writes this one.
-    template = default_template(config)
+    template = _note_live(facts, partial(default_template, config))
+    # Asked by the name it configures: `crew_mode_agent(config)` also records the config it
+    # is given, which a later check of a kept answer must not do with an old one.
+    _note_live(
+        facts,
+        partial(crew_mode.conductor_in_force, crew_mode.configured_crew_mode_agent(config)),
+    )
+    conductor = crew_mode.crew_mode_agent(config)
+    conductors = sorted(crew_mode.conductor_agents(config))
     payload: dict[str, Any] = {
         "agents": rows,
         "default_agent": _roster_mask(template) if redact else template,
@@ -494,24 +552,95 @@ async def _build_catalog(
         # harnesses that refuse such an agent (the badge's condition), and
         # the ones that load it (the badge's remedy). None names a backend
         # here; all come from the registry and harness facts.
-        "session_backend": _session_backend(config, session_key),
-        "markdown_refused_backends": _markdown_refused_backends(),
+        "session_backend": "",
+        "markdown_refused_backends": _note_live(facts, _markdown_refused_backends),
         "markdown_spec_backends": sorted(
             backend_to_stored(b) for b in ACP_BACKENDS_MARKDOWN_AGENT_SPECS
         ),
         # Crew Mode: the conductor a chat switches to when it is turned on
         # (`agent.crew_mode_agent`), and the whole conductor family, which a
         # normal chat's agent picker leaves out so Crew Mode is the way in.
-        "crew_mode_agent": (
-            _roster_mask(crew_mode.crew_mode_agent(config))
-            if redact
-            else crew_mode.crew_mode_agent(config)
-        ),
-        "conductor_agents": [
-            _roster_mask(agent) if redact else agent
-            for agent in sorted(crew_mode.conductor_agents(config))
-        ],
+        "crew_mode_agent": _roster_mask(conductor) if redact else conductor,
+        "conductor_agents": [_roster_mask(a) if redact else a for a in conductors],
     }
-    if session_source is not None:
-        payload["session_source"] = session_source
-    return BoardAnswer(200, _body(web.json_response(payload)))
+    facts.seal()
+    return _Choices(payload, config)
+
+
+def _note_live(facts: ReadFacts, ask: Callable[[], Any]) -> Any:
+    """What *ask* answers from memory now, noted."""
+    seen = ask()
+    facts.live(ask, seen)
+    return seen
+
+
+def _running_agents(config: KiroCrewConfig) -> dict[str, str]:
+    """Each crewmate's agent that RUNS, which for a row that recorded a file name is the
+    agent that file declares."""
+    return {
+        name: dispatch_kiro_agent(member.kiro_agent) or name
+        for name, member in config.agents.items()
+    }
+
+
+async def _runtime_policies(engines: dict[str, str]) -> dict[str, dict[str, Any] | None]:
+    """The edition's policy for each crewmate, a copy the edition cannot change afterwards."""
+    return {
+        name: copy.deepcopy(_agent_runtime_policy(name, engine)) for name, engine in engines.items()
+    }
+
+
+def _refreshed_agents(scope: Path | None, owner: bool) -> list[AgentInfo]:
+    """The agents of the user's folder and of *scope*, with the gateway's own record of them
+    brought up to date first.
+
+    The picker's fetch is the one moment, after boot, that an agent removed OUTSIDE the
+    gateway (a package uninstall, a hand-deleted file) is certain to be noticed. So every
+    fetch runs this, also one whose kept answer then goes out: the scan's landed result
+    resets a default agent whose template is gone, and the config is read after it, so the
+    answer names the default the user will actually get. The refresh skips its scan while
+    nothing it reads has moved (:func:`refresh_materialized_agents`).
+    """
+    _refresh_for_catalog(owner=owner)
+    return list_agents(project_dir=scope)
+
+
+def _read_choices(
+    scope: Path | None, owner: bool, redact: bool, facts: ReadFacts
+) -> tuple[KiroCrewConfig, list[dict[str, object]], dict[str, str]] | None:
+    """The config, the rows and each crewmate's running agent; ``None`` when a read failed.
+
+    Blocking. Notes each input before it reads it; the config is asked about after the
+    agents, because the refresh may write it.
+    """
+    facts.live(spec_cache_generation, spec_cache_generation())
+    facts.live(agent_state.state_writes, agent_state.state_writes())
+    try:
+        sidecar = agent_state._state_path()
+        note_file(facts, sidecar.parent, sidecar.name)
+        discover = partial(_refreshed_agents, scope, owner)
+        discovered = discover()
+        facts.value(discover, discovered)
+        note_redaction(facts)
+        templates = _choosable_templates(discovered)
+        config = noted_config(facts, KiroCrewConfig.load)
+        own_setup = _own_setup_by_name(config, facts)
+    except Exception:
+        logger.warning("Agent execution catalog could not be loaded", exc_info=True)
+        return None
+    # From the WHOLE scan, not the template choices: a crewmate may be bound to an agent the
+    # template list withholds.
+    markdown_only = {agent.name for agent in discovered if agent.markdown_only}
+    engines = _note_live(facts, partial(_running_agents, config))
+    rows: list[dict[str, object]] = []
+    for name, member in config.agents.items():
+        row = _agent_roster_row(name, "global", member, redact=redact)
+        row["selection_kind"] = "member"
+        row["markdown_only"] = engines[name] in markdown_only
+        # A bool computed here, not record content, so it is not masked. Only a
+        # crewmate on the shared store carries it: the picker withholds no other.
+        if name in own_setup:
+            row["own_setup"] = own_setup[name]
+        rows.append(row)
+    rows.extend(_template_row(agent) for agent in templates)
+    return config, rows, engines

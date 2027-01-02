@@ -25,8 +25,9 @@ import threading
 from unittest.mock import patch
 
 import pytest
+from chat_test_helpers import store_unlistable
 
-from kiro_crew import history_listing_memo, history_search
+from kiro_crew import history_listing_memo, history_search, platform_compat_dirs
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.history import (
     _SESSION_KEEP_LINES,
@@ -343,12 +344,13 @@ class TestConversationLog:
         assert by_key["t-filed"].get("folder_id") == "folder-123"
         assert "folder_id" not in by_key["t-unfiled"]
 
-    def test_list_sessions_status_reports_scandir_failure(self, tmp_path):
+    def test_list_sessions_status_reports_a_store_it_cannot_list(self, tmp_path):
         log = ConversationLog(base_dir=tmp_path)
 
-        with patch.object(history_search.os, "scandir", side_effect=OSError("disk gone")):
+        with store_unlistable(log) as refused:
             assert log.list_sessions_status() == ([], False)
             assert log.list_sessions() == []
+        assert refused
 
     def test_list_sessions_status_treats_missing_directory_as_complete(self, tmp_path):
         log = ConversationLog(base_dir=tmp_path / "missing")
@@ -368,7 +370,7 @@ class TestConversationLog:
         log = ConversationLog(base_dir=tmp_path)
         log.append("visible", "user", "positive control")
         assert log.list_sessions_status()[1] is True
-        # The patched scandir below changes no directory mtime, so the
+        # The patched readers below change no directory mtime, so the
         # whole-listing memo would answer; expire it to reach the scan.
         monkeypatch.setattr(history_listing_memo, "TTL_SECS", 0.0)
 
@@ -377,6 +379,10 @@ class TestConversationLog:
         class _Entry:
             name = "broken.jsonl"
             path = broken_path
+
+            @staticmethod
+            def is_symlink():
+                return False
 
             @staticmethod
             def stat():
@@ -398,6 +404,7 @@ class TestConversationLog:
 
         with (
             patch.object(history_search.os, "scandir", return_value=_Scan()),
+            patch.object(platform_compat_dirs, "read_directory", return_value=[_Entry()]),
             patch.object(history_search.os, "stat", _os_stat),
         ):
             sessions, complete = log.list_sessions_status()
@@ -730,7 +737,10 @@ class TestCanonicalKey:
         assert ConversationLog._canonical_key("dashboard_chat-1-100") == "dashboard_chat-1-100"
 
     def test_double_prefix_collapsed(self):
-        assert ConversationLog._canonical_key("dashboard_dashboard_chat-1-100") == "dashboard_chat-1-100"
+        assert (
+            ConversationLog._canonical_key("dashboard_dashboard_chat-1-100")
+            == "dashboard_chat-1-100"
+        )
 
     def test_triple_prefix_collapsed(self):
         assert ConversationLog._canonical_key("dashboard_dashboard_dashboard_x") == "dashboard_x"

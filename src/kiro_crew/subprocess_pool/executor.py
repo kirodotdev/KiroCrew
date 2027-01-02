@@ -16,7 +16,7 @@ THE WAIT HAS TO BE THE CALLER'S OWN.  A child does not help by existing; it help
 because the thread that wants the answer is the thread blocked in the read.  Hand
 the transport to a pool worker and the answer crosses two more thread boundaries --
 worker pickup, then the caller's wake-up from a condition variable -- each waiting
-up to one ``sys.getswitchinterval()`` (measured 5.0 ms) behind whatever else is
+up to one ``sys.getswitchinterval()`` (5.0 ms where this was measured) behind whatever else is
 runnable.  Measured on this host against pure-Python spinners, median ms per
 resolution of a six-component path:
 
@@ -740,7 +740,7 @@ class _CallerThreadFuture(Future[bytes]):
     The point of the indirection is that a pooled ``Future`` is the wrong shape for
     this workload. A pool worker computing the answer means the value crosses a
     thread boundary, and under pure-Python contention every crossing waits up to
-    one ``sys.getswitchinterval()`` (measured 5 ms): worker pickup, then the
+    one ``sys.getswitchinterval()`` (5 ms where this was measured): worker pickup, then the
     caller's wake-up from the condition variable. Measured at 48 contenders with
     the same child, 81 ms this way against 2681 ms pooled -- and the pooled figure
     is past the resolver's 2000 ms budget, i.e. the pooled shape does not fix the

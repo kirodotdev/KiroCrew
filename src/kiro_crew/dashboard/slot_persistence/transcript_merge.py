@@ -1328,15 +1328,18 @@ def append_tail(path: Path, lines: list[str]) -> None:
     from kiro_crew.atomic_write import append_line
     from kiro_crew.transcript_count import stamp_before_append, store_count
 
-    if lines:
-        # A stored count that matched before the append stays exact after it.
-        before = stamp_before_append(path)
-        append_line(path, "".join(lines)[:-1], fsync=True, check_tail=False)
-        if before is not None:
-            store_count(path, before[2] + _message_rows(lines))
-    else:
-        with open(path, "r+b") as handle:  # Windows syncs only a writable handle
-            os.fsync(handle.fileno())
+    before = None
+    with history_line_writes.appending(path) as own:
+        if lines:
+            # A stored count that matched before the append stays exact after it.
+            before = stamp_before_append(path, seen=own.before)
+            own.wrote = append_line(path, "".join(lines)[:-1], fsync=True, check_tail=False)
+        else:
+            with open(path, "r+b") as handle:  # Windows syncs only a writable handle
+                os.fsync(handle.fileno())
+            own.wrote = 0
+    if before is not None:
+        store_count(path, before[2] + _message_rows(lines), seen=own.after)
 
 
 def compose_payload(
@@ -1383,16 +1386,11 @@ def compose_payload(
     # foreign lines so a concurrent cross-process append (landed between
     # this save's pre-lock ``window`` snapshot and the lock) is preserved
     # rather than clobbered by the meta+frozen+window replace.
-    # A window longer than the entry cache cannot hit it: this save walks
-    # the window in order, so the LRU evicts each entry before the next
-    # save reaches it again. Building such a window through the cache
-    # would pay the key-hashing cost for a guaranteed 0% hit rate, so the
-    # largest windows -- where flush cost hurts most -- go uncached. A
-    # window whose payload exceeds the BYTE ceiling self-evicts the same
-    # way at a far smaller message count, so it is gated too, on a cheap
-    # lower-bound estimate rather than on a measurement that would itself
-    # cost what the bypass saves. Gated on the same configured bounds the
-    # cache evicts by, so raising them widens the cached path in step.
+    # The rows that a rewrite retires go through the entry cache only when the
+    # whole window fits it, in rows and in bytes. The bytes are a cheap
+    # lower-bound estimate: a measurement would cost what the bypass saves. Both
+    # are the configured bounds the cache evicts by, so raising them widens the
+    # cached path in step.
     cache_max_entries, cache_max_bytes = cp._entry_cache_bounds()
     build_entry = (
         cp._build_message_entry_uncached
@@ -1404,25 +1402,29 @@ def compose_payload(
     # what pairs an attachment with the session that will delete it.
     attachments = (path.parent, path.stem)
     # The newest rows that fit the cache's bounds go through it, keyed by the
-    # save's digests; older rows are built uncached. A save walks the window in
-    # order, so caching more rows than fit would evict each before the next save
-    # reached it, while caching this suffix leaves it as the newest entries.
+    # save's digests. Older rows are built uncached: there is no room for them,
+    # and they would drive out the rows of other chats.
     if digests is None:
         digests = row_digests(window)
-    start, room = max(0, len(window) - cache_max_entries), cache_max_bytes
+    # It keeps a row's text twice: in the built entry and in the written line. A row
+    # too large to be kept takes no room from the older ones.
+    start, room = max(0, len(window) - cache_max_entries), cache_max_bytes // 2
     for i in range(len(window) - 1, start - 1, -1):
-        room -= cp._approx_window_payload_bytes(window[i : i + 1])
+        size = cp._approx_window_payload_bytes(window[i : i + 1])
+        room -= size if size <= cp._ENTRY_MAX_CACHEABLE_BYTES else 0
         if room < 0:
             start = i + 1
             break
     window_entries: list[dict] = []
     window_lines: list[str] = []
-    for i, (m, digest) in enumerate(zip(window, digests)):
-        if i >= start and digest:
-            e, line = cp._build_message_line(m, attachments=attachments, digest=digest)
-        else:
-            e = cp._build_message_entry_uncached(m, attachments=attachments)
-            line = "" if e is None else json.dumps(e) + "\n"
+    for m in window[:start]:
+        e = cp._build_message_entry_uncached(m, attachments=attachments)
+        if e is not None:
+            window_entries.append(e)
+            window_lines.append(json.dumps(e) + "\n")
+    for e, line in cp._build_message_lines(
+        window[start:], attachments=attachments, digests=digests[start:]
+    ):
         if e is not None:
             window_entries.append(e)
             window_lines.append(line)

@@ -218,7 +218,7 @@ def binding_id(item: WorkItem) -> str | None:
 def read_remote_state(board: str, item_id: str) -> RemoteState | None:
     """The stored record, or ``None`` when there is none or it is unreadable."""
     try:
-        raw = _read_json_record(remote_state_path(board, item_id))
+        raw = _read_json_record(remote_state_path(board, item_id), memo=True)
     except (WorkLedgerError, OSError):
         return None
     return None if raw is None else RemoteState.from_dict(raw)

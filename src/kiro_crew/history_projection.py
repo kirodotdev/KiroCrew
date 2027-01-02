@@ -21,11 +21,12 @@ import secrets
 import stat
 import sys as _sys
 import time as _time
+from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import IO, TYPE_CHECKING, AbstractSet, Any, Literal, overload
+from typing import IO, TYPE_CHECKING, AbstractSet, Any, Literal, cast, overload
 
 import kiro_crew._facade_mirror as _facade_mirror
 from kiro_crew import history_late_results as late
@@ -56,6 +57,7 @@ from kiro_crew.history_cache import (
     _TRANSCRIPT_CACHE_IDLE_TTL,
     FileStamp,
     _FileChangeCacheEntry,
+    _KeptRowIndex,
     _LRUCache,
     _TranscriptIndexBase,
     _TranscriptRowIndexEntry,
@@ -83,7 +85,8 @@ from kiro_crew.history_projection_contract import (
 from kiro_crew.history_rewrite import (
     KEEP_HEAD,
     KeepHead,
-    rewrite_head_streaming,
+    LineWrite,
+    replace_line,
     rewrite_metadata_line,
     rewrite_transcript,
 )
@@ -95,10 +98,10 @@ from kiro_crew.jsonl_util import (
 )
 from kiro_crew.preview_text import speech_preview
 from kiro_crew.transcript_count import (
-    bump_after_append,
+    carry_count,
     count_messages,
     message_row,
-    stamp_before_append,
+    stored_count,
 )
 from kiro_crew.warm_task_brief_contract import is_warm_task_brief_message
 
@@ -624,7 +627,7 @@ class SessionMetadataProjection:
             lambda _path, head, _rows: self._metadata_replacement(key, head, fields),
         )
         if "tab_id" in fields:
-            self._log.invalidate_tab_id_cache()
+            self._log.note_tab_id(key, fields["tab_id"])
         _title_stored(key, fields)
 
     def update_metadata_if(
@@ -702,7 +705,7 @@ class SessionMetadataProjection:
             if after_commit_under_lock is not None:
                 after_commit_under_lock()
         if "tab_id" in fields:
-            self._log.invalidate_tab_id_cache()
+            self._log.note_tab_id(key, fields["tab_id"])
         _title_stored(key, fields)
         return True
 
@@ -735,19 +738,15 @@ class SessionMetadataProjection:
         was, as before.
         """
         path = self._log._path(key)
-        previous_mtime = _history_facade()._safe_mtime(path)
-        # A merge that changes nothing writes nothing: copying a long transcript
-        # to restate its own line 0 costs seconds under the lock every writer of
-        # the session waits on. The rows still get the copy's checks, so a body
-        # the copy would refuse takes the whole-file path below as a rewrite
-        # does. The line on disk already carries *fields*, so the update counts
-        # as written. A durable caller still rewrites, because the line it reads
-        # may not have been synced yet.
+        # A merge that changes nothing writes nothing and reads no row: both take
+        # as long as the chat is, under the lock every writer of the session
+        # waits on. The line on disk already carries *fields*, so the update
+        # counts as written. A durable caller still rewrites, because the line it
+        # reads may not have been synced yet.
         unchanged = False
-        new_head: bytes | None = None
 
         def replace_head(head: str) -> bytes | KeepHead | None:
-            nonlocal unchanged, new_head
+            nonlocal unchanged
             new_head = self._metadata_replacement(key, head, fields)
             if new_head is not None and not durable and new_head == _reserialized(head):
                 unchanged = True
@@ -756,40 +755,31 @@ class SessionMetadataProjection:
 
         # Only line 0 changes, so the rows are copied in chunks rather than read
         # into memory; None means this file needs the whole-file path below.
-        count_before = stamp_before_append(path)
-        file_before = history_line_writes.file_identity(path)
-        streamed = rewrite_head_streaming(
+        streamed = replace_line(
+            self._log,
+            key,
             path,
             replace_head,
             fsync=durable,
             replace_budget_s=TRANSCRIPT_REPLACE_BUDGET_SECONDS,
         )
-        if unchanged and streamed is False:
-            return True
         if streamed is not None:
-            if streamed and new_head is not None:
-                _history_facade()._restore_mtime(path, previous_mtime)
-                # The rows are unchanged, so their stored count still holds and
-                # the chat's next save can still append to them.
-                bump_after_append(path, count_before, "")
-                file_after = history_line_writes.file_identity(path)
-                history_line_writes.note(path, file_before, file_after)
-                self._log._invalidate_cache(key)
-            return streamed
+            return streamed or unchanged
         # An undecodable first line comes back as a blank placeholder, so the
         # corrupt-line rewrite below can replace it (see _split_transcript_bytes).
         data = history_state_line.folded(path.read_bytes()) if path.exists() else None
         split = _head_and_undecodable_rows(data) if data is not None else None
         if split is not None:
             # Rows that are not UTF-8: only line 0 is rebuilt, their bytes stay.
-            new_head = self._metadata_replacement(key, split[0], fields)
-            content = None if new_head is None else new_head + split[1]
+            line = self._metadata_replacement(key, split[0], fields)
+            content = None if line is None else line + split[1]
         else:
             text = "".join(_split_transcript_bytes(data)) if data is not None else None
             content = self._metadata_replacement(key, text, fields)
         del data, split
         if content is None:
             return False
+        before = LineWrite(path)
         if not durable:
             # Unsynced, owner-only on every root (see the docstring). The rename
             # carries the transcript budget so a held Windows reader does not
@@ -803,17 +793,15 @@ class SessionMetadataProjection:
                 replace_budget_s=TRANSCRIPT_REPLACE_BUDGET_SECONDS,
                 on_staged=lambda fd: history_state_places.replaced(path, fd, content),
             )
-            _history_facade()._restore_mtime(path, previous_mtime)
-            self._log._invalidate_cache(key)
-            return True
-        # Synced before the rename: only line 0 changed, but the file renamed into
-        # place carries every row of the conversation. The helper writes every byte
-        # (a short write cannot publish a prefix of the transcript) and renames
-        # through the shared retrying replace that a concurrent Windows reader
-        # needs, keeping the file owner-only on every root (eval workspaces too).
-        rewrite_transcript(path, content)
-        _history_facade()._restore_mtime(path, previous_mtime)
-        self._log._invalidate_cache(key)
+        else:
+            # Synced before the rename: only line 0 changed, but the file renamed
+            # into place carries every row of the conversation. The helper writes
+            # every byte (a short write cannot publish a prefix of the transcript)
+            # and renames through the shared retrying replace that a concurrent
+            # Windows reader needs, keeping the file owner-only on every root
+            # (eval workspaces too).
+            rewrite_transcript(path, content)
+        before.done(self._log, key, None)
         return True
 
     def _metadata_replacement(self, key: str, text: str | None, fields: dict) -> bytes | None:
@@ -925,8 +913,10 @@ class SessionMetadataProjection:
             lines[0] = json.dumps(metadata) + "\n"
             # Synced: the replacement carries every row, not just the cleared flag.
             # Bytes, so no newline translation turns the LF ends into CRLF on Windows.
+            counted = stored_count(path)
             rewrite_transcript(path, "".join(lines).encode("utf-8") + rows)
             _history_facade()._restore_mtime(path, previous_mtime)
+            carry_count(path, counted)  # line 0 was a metadata record and still is
             # Invalidate before releasing the lock so no preserved-mtime fill
             # can publish the pre-clear metadata under the current generation.
             self._log._invalidate_cache(key)
@@ -941,13 +931,17 @@ _BOUND_FOR_IMPORTERS = (
     IO,
     Iterator,
     _FileChangeCacheEntry,
+    _KeptRowIndex,
     _LRUCache,
     _TRANSCRIPT_CACHE_IDLE_TTL,
     _TranscriptIndexBase,
     _TranscriptRowIndexEntry,
     _time,
     asyncio,
+    bisect_left,
+    bisect_right,
     bounded_raw_records,
+    cast,
     count_messages,
     dataclass,
     datetime,
@@ -965,7 +959,11 @@ _BOUND_FOR_IMPORTERS = (
 #: Tracebacks and logged error chains name this exception by the path callers import.
 TranscriptRevisionChanged.__module__ = __name__
 #: Owner modules, lowest layer first: the first holder of a name answers its reads.
-_OWNERS = ("kiro_crew.history_projection_contract", "kiro_crew.history_projection_reads")
+_OWNERS = (
+    "kiro_crew.history_projection_contract",
+    "kiro_crew.history_projection_index",
+    "kiro_crew.history_projection_reads",
+)
 for _owner in _OWNERS:
     _importlib.import_module(_owner)
 #: Name the facade serves but does not bind -> the owner that answers a read of it.
@@ -987,6 +985,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _facade_flock_acquire_timeout,
         _iter_splitlines,
         drop_persisted_tail_prefix,
+    )
+    from kiro_crew.history_projection_index import (  # noqa: F401
+        RowIndexReads,
+        _EndsAt,
+        _row_of,
+        _RowScan,
     )
     from kiro_crew.history_projection_reads import (  # noqa: F401
         _SEGMENT_FILE_CHANGES_MAX_BYTES,

@@ -1,0 +1,5 @@
++105
+The deny gate reads a command once per check: what lets a reader skip work it could only repeat.
+The product-CLI argv read is shared by every subcommand floor, and the test for a glued operator
+tells whether the git/tar floor's second boundary pass can differ. The rest is a few early
+returns. No pattern, order or verdict changes.

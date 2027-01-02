@@ -96,10 +96,17 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.prompts_reading import _local_prompt_entry  # noqa: F401
     from kiro_crew.dashboard.handlers.prompts_reading import _redact_prompt  # noqa: F401
     from kiro_crew.dashboard.handlers.prompts_reading import api_prompts  # noqa: F401
-    from kiro_crew.dashboard.handlers.prompts_skill_catalog import _catalog_handoff  # noqa: F401
-    from kiro_crew.dashboard.handlers.prompts_skill_catalog import _catalog_lock  # noqa: F401
-    from kiro_crew.dashboard.handlers.prompts_skill_catalog import _catalog_waiters  # noqa: F401
+    from kiro_crew.dashboard.handlers.prompts_skill_catalog import _KEPT_BYTES  # noqa: F401
+    from kiro_crew.dashboard.handlers.prompts_skill_catalog import _build_skills_body  # noqa: F401
+    from kiro_crew.dashboard.handlers.prompts_skill_catalog import _catalog_bodies  # noqa: F401
+    from kiro_crew.dashboard.handlers.prompts_skill_catalog import _catalog_rows  # noqa: F401
+    from kiro_crew.dashboard.handlers.prompts_skill_catalog import _CatalogRows  # noqa: F401
+    from kiro_crew.dashboard.handlers.prompts_skill_catalog import _package_skill_rows  # noqa: F401
+    from kiro_crew.dashboard.handlers.prompts_skill_catalog import _settled_project  # noqa: F401
+    from kiro_crew.dashboard.handlers.prompts_skill_catalog import _skills_body  # noqa: F401
+    from kiro_crew.dashboard.handlers.prompts_skill_catalog import _skills_scope  # noqa: F401
     from kiro_crew.dashboard.handlers.prompts_skill_catalog import _trust_snapshot  # noqa: F401
+    from kiro_crew.dashboard.handlers.prompts_skill_catalog import _write_skills_body  # noqa: F401
     from kiro_crew.dashboard.handlers.prompts_skill_catalog import api_skill_file  # noqa: F401
     from kiro_crew.dashboard.handlers.prompts_skill_catalog import api_skill_tree  # noqa: F401
     from kiro_crew.dashboard.handlers.prompts_skill_catalog import api_skills  # noqa: F401
@@ -107,7 +114,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.prompts_skill_catalog import (  # noqa: F401
         _assemble_skills_catalog,
         _assemble_skills_catalog_uncached,
-        _catalog_assembly_locks,
         _grant_reviewed_project,
         _skill_name_too_long,
         api_skills_trust_grant,
@@ -154,10 +160,12 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.agent_discovery import agent_skill_globs  # noqa: F401
     from kiro_crew.agent_discovery import served_provider_label  # noqa: F401
     from kiro_crew.agent_discovery import session_skill_globs  # noqa: F401
+    from kiro_crew.agent_discovery import spec_cache_generation  # noqa: F401
     from kiro_crew.config.loader import KiroCrewConfig  # noqa: F401
     from kiro_crew.config.memory_sections import memory_writes_off_key  # noqa: F401
     from kiro_crew.dashboard.body_numbers import body_int  # noqa: F401
     from kiro_crew.dashboard.chat_folders_paths import _share_as_drive  # noqa: F401
+    from kiro_crew.dashboard.conditional_get import conditional_json_response  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import _capability_manager  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import _get_skills  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import _read_session_key  # noqa: F401
@@ -165,7 +173,9 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.dashboard.handlers._shared import active_project_dir  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import active_project_state  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import collect_skills_blocking  # noqa: F401
+    from kiro_crew.dashboard.handlers._shared import current_skill_rows  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import list_skill_tree  # noqa: F401
+    from kiro_crew.dashboard.handlers._shared import one_listing_view  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import project_adds_no_skills  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import read_bounded_json  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import read_skill_file  # noqa: F401
@@ -176,6 +186,10 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.dashboard.handlers.source_providers import (  # noqa: F401
         is_owner_dashboard_request,
     )
+    from kiro_crew.dashboard.prepared_view import JsonBody  # noqa: F401
+    from kiro_crew.dashboard.prepared_view import Prepared  # noqa: F401
+    from kiro_crew.dashboard.prepared_view import PreparedView  # noqa: F401
+    from kiro_crew.dashboard.read_facts import ReadFacts  # noqa: F401
     from kiro_crew.dashboard.slot_ownership import slot_not_found  # noqa: F401
     from kiro_crew.dashboard.state import DashboardState  # noqa: F401
     from kiro_crew.executors import discovery_executor  # noqa: F401
@@ -186,12 +200,12 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.hooks import safe_read_file_bytes_nolink  # noqa: F401
     from kiro_crew.hooks import validate_file_path  # noqa: F401
     from kiro_crew.hooks import verified_replace_file_nolink  # noqa: F401
-    from kiro_crew.loop_lock import LoopBoundLock  # noqa: F401
     from kiro_crew.platform_compat import is_link_or_junction  # noqa: F401
     from kiro_crew.security import redact_credentials  # noqa: F401
     from kiro_crew.security import redact_exfiltration_urls  # noqa: F401
     from kiro_crew.skill_list_pool import skill_key_pool_off_loop  # noqa: F401
     from kiro_crew.skill_list_pool import skill_list_pool_off_loop  # noqa: F401
+    from kiro_crew.skill_listing_version import deliveries_seen  # noqa: F401
     from kiro_crew.skill_trust import (  # noqa: F401
         ReviewedProjectChanged as _ReviewedProjectChanged,
     )

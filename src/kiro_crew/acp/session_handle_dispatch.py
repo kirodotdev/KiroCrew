@@ -39,6 +39,7 @@ from kiro_crew.acp import (
     kas_wait_notices,
     kas_wire,
     raw_sdk_tasks,
+    text_join,
     tool_output_facts,
     workflow_agent_calls,
 )
@@ -238,6 +239,8 @@ async def _dispatch_events(
     # The readers take the per-chat client; they read the fields this handle names alike.
     _raw_reader: Any = self
     _draws_background = raw_sdk_tasks.begin_draw(_raw_reader)
+    # Pieces of text that arrive together are read as one frame.
+    _text_join = text_join.begin(self)
     try:
         while time.monotonic() < deadline:
             remaining = deadline - time.monotonic()
@@ -427,7 +430,7 @@ async def _dispatch_events(
                     )
                 msg = await workflow_agent_calls.next_frame(
                     self,
-                    lambda wait: asyncio.wait_for(self._queue.get(), timeout=wait),
+                    lambda wait: text_join.read(self._queue, wait),
                     _get_wait,
                     none_is_silence=False,
                     agent_turn_id=req_id if req_id == AGENT_STARTED_REQUEST_ID else None,
@@ -855,7 +858,7 @@ async def _dispatch_events(
                 # sessionId, has its frames dropped, and its silence would be
                 # read off frames this session never saw.
                 self._retire_unseen_subagent_timers(runtime_shared=True)
-            self.last_prompt_stats.event_count += 1
+            self.last_prompt_stats.event_count += msg.pieces
 
             # Turn-complete response
             if msg.is_response_for(req_id):
@@ -1680,6 +1683,7 @@ async def _dispatch_events(
             usage=self.last_prompt_stats.to_turn_usage(),
         )
     finally:
+        text_join.end(self, _text_join)
         for _m in _buffered:
             self._queue.put_nowait(_m)
 

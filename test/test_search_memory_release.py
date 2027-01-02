@@ -75,7 +75,9 @@ def test_a_clean_digest_read_in_each_generation_survives(monkeypatch):
     assert 0 not in clean  # added once, never read again
 
 
-def test_shown_text_still_answers_from_the_memo():
+def test_shown_text_still_answers_from_the_memo(monkeypatch):
     text = "plain words with nothing to redact"
     assert search_shown_text.shown_text(text) == text
     assert search_shown_text._digest(text) in search_shown_text._clean
+    monkeypatch.setattr(search_shown_text, "_lock", None)  # no hold per title on a hit
+    assert search_shown_text.shown_text(text) == text

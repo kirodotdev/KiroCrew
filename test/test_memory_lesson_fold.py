@@ -522,6 +522,58 @@ class TestLeaders:
         else:
             assert not all(by_text), "the sample should fold copies by vector alone"
 
+    @pytest.mark.parametrize("rules", [3, 60, 300])
+    def test_the_number_of_products_depends_on_the_blocks_not_on_the_rules(
+        self, monkeypatch, rules
+    ):
+        """Every rule of a block is decided from the block's one product."""
+        import random
+
+        rng = random.Random(11)
+        dim = 16
+        rows = [
+            (
+                {
+                    "key": f"lesson.{i:04d}",
+                    "value_json": json.dumps({"rule": f"rule {i}"}),
+                    "embedding": struct.pack(f"{dim}f", *(rng.gauss(0, 1) for _ in range(dim))),
+                    "source": "consolidation",
+                },
+                f"rule {i}",
+            )
+            for i in range(rules)
+        ]
+        calls: list[tuple[int, int]] = []
+        real = memory_lesson_fold._pair_products
+
+        def counted(block, leaders):
+            calls.append((len(block), len(leaders)))
+            return real(block, leaders)
+
+        monkeypatch.setattr(memory_lesson_fold, "_pair_products", counted)
+        assert memory_lesson_fold.fold_pairs(rows, rows, space="s", dim=dim) == []
+        blocks = -(-rules // memory_lesson_fold._BLOCK)
+        assert len(calls) == blocks
+        # Nothing folded, so every earlier rule is a leader the block is compared with.
+        assert sum(block for block, _ in calls) == rules
+
+    @pytest.mark.parametrize("dim", [1, 3, 8, 1024])
+    def test_a_pair_product_is_the_dot_same_item_takes(self, dim):
+        """Up to rounding, far less than the margin under the bar: no pair is missed."""
+        np = pytest.importorskip("numpy")
+        rng = np.random.default_rng(5)
+        left, right = rng.standard_normal((7, dim)), rng.standard_normal((5, dim))
+        rounding = 2 * dim * 2.0**-53
+        # Eighths: every order of adding their products gives the same sum.
+        exact = (np.round(left * 8) / 8, np.round(right * 8) / 8, 0.0)
+        for rows, others, bound in (exact, (left, right, rounding)):
+            got = memory_lesson_fold._pair_products(rows, others)
+            assert got.shape == (7, 5)
+            for i in range(7):
+                for j in range(5):
+                    lengths = np.linalg.norm(rows[i]) * np.linalg.norm(others[j])
+                    assert abs(got[i, j] - np.dot(rows[i], others[j])) <= bound * lengths
+
     def test_no_chaining(self, store):
         # Written oldest first: C, B, A. Visited newest first: A leads, B is near A
         # and folds, C is near B but not A, and B is no leader, so C stays.

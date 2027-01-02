@@ -41,7 +41,7 @@ from kiro_crew import platform_compat, security
 from kiro_crew.hooks import HOOK_EVENT_POST_TOOL_USE, ScriptHook
 from kiro_crew.platform.context import current_context
 from kiro_crew.platform.security_authority import PolicyAuthority
-from kiro_crew.security import deny_gate
+from kiro_crew.security import deny_gate, deny_gate_memory
 from kiro_crew.security.denied_rules import PIN_ONLY_DENIED_RULES, EffectiveDenied
 from kiro_crew.shell_audit_log import (
     _POSIX_AUDIT_HOOK_PREFIX,
@@ -186,7 +186,8 @@ def test_the_gate_notes_each_audit_row_it_writes() -> None:
     for command, expected in cases.items():
         with rows_module.noting_rows() as rows:
             security.is_denied(command, denied_regexes=every)
-        assert rows == expected, command
+        # A read of the machine is noted beside them, and keeps nothing either.
+        assert [row for row in rows if not row.startswith("read:")] == expected, command
     # A judgement that writes nothing notes nothing.
     with rows_module.noting_rows() as rows:
         assert deny_gate.would_deny("rm -rf /", denied_regexes=every)
@@ -318,6 +319,7 @@ def _traced(command: str, denied: list[str]) -> tuple["str | None", _Trace]:
     authority = current_context().security
     assert isinstance(authority, PolicyAuthority)
     authority.is_denied(command, denied_regexes=denied)  # first-use imports
+    deny_gate_memory._KEPT.clear()  # else the gate's own memory answers, and nothing is judged
     trace = _Trace(_impure_codes())
     # A finalizer the collector ran mid-judgement would be traced as the judgement's.
     gc.collect()
@@ -349,7 +351,7 @@ def test_judging_a_shipped_form_reads_nothing_the_kept_allow_leaves_out(
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", windows)
     for form, command in _shipped_forms().items():
         verdict, trace = _traced(command, every)
-        assert verdict is None, form
+        assert verdict is None and deny_gate_memory._KEPT, (form, "judged, and so kept again")
         assert not trace.impure_calls, (form, trace.impure_calls)
         assert not trace.c_calls, (form, trace.c_calls)
         assert set(trace.homes) <= {"~"}, (form, trace.homes)

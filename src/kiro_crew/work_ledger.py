@@ -1230,6 +1230,7 @@ from kiro_crew.work_ledger_store import (  # noqa: E402, F401
     _RESOLVED_MEMO_LOCK,
     _RESOLVED_MEMO_MAX,
     _UNDELIVERED_DIR,
+    _UNREAD,
     CHANGE_MARKS_KEPT,
     DIRTY_FILE,
     RESERVED_ROOT_DIRS,
@@ -1268,6 +1269,7 @@ from kiro_crew.work_ledger_store import (  # noqa: E402, F401
     _slot_key_is_shaped,
     _still_holds,
     _stored_item_ids,
+    _tell_unread,
     _walk_items,
     _work_ledger_root,
     _write_record,
@@ -1290,6 +1292,7 @@ from kiro_crew.work_ledger_store import (  # noqa: E402, F401
     read_conductor,
     read_events,
     read_work_item,
+    telling_unread,
     undelivered_dir,
     undelivered_path,
 )

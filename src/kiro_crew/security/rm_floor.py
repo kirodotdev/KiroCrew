@@ -14,6 +14,7 @@ from ..trust_patterns import ENV_ASSIGNMENT_RE
 from . import shell_commands as _commands
 from . import shell_normalizer as _shell
 from .denied_rules import BUILTIN_DENIED_RULES
+from .deny_audit_rows import unread
 from .shell_normalizer_escapes import _ANSI_C_QUOTE_RE
 
 _RM_FLOOR_RULE_IDS = {
@@ -116,8 +117,8 @@ def _can_fire(command: str) -> bool:
     if "$" in command or "`" in command:
         try:
             read_out = _commands.substitutions_read_out(command)
-        except Exception:  # incl. RecursionError: the floor's own read fails closed
-            return True
+        except Exception as exc:  # incl. RecursionError: the floor's own read fails closed
+            return unread(exc, True)
         # a nested script's own spans too (``sh -c 'r"$(true)"m -rf ~'``), read quote-blind
         views = (
             read_out,
@@ -333,8 +334,8 @@ def scratch_rm_view(command: str) -> "str | None":
         return None
     try:
         commands = _commands.read_commands(command, heredocs=True)
-    except Exception:  # noqa: BLE001 - an unreadable command keeps the row's reading
-        return None
+    except Exception as exc:  # noqa: BLE001 - an unreadable command keeps the row's reading
+        return unread(exc, None)
     spans: "list[tuple[int, int]]" = []
     prev_separator = ""
     for cmd in commands:
@@ -660,20 +661,23 @@ def _rm_wipe_targets(command: str) -> "set[str]":
                             into += [
                                 (s, False) for s in _render_segments(view, True, quoted_tilde=True)
                             ]
-                    except Exception:  # incl. RecursionError
+                    except Exception as exc:  # incl. RecursionError
                         if n == 0:  # an error in the profile view leaves the first view's targets
                             raise
-            except Exception:  # incl. RecursionError
+                        unread(exc, None)
+            except Exception as exc:  # incl. RecursionError
                 # A comment or escape reading only adds: text it cannot read (the depth
                 # cap stops at that ``#``) leaves the other readings' targets standing.
                 if text in (command, joined):
                     raise
+                unread(exc, None)
     for i, (segment, rm_reads) in enumerate([*segments, *escaped_segments]):
         try:
             tokens = _shell._shell_tokens(segment)
-        except Exception:  # incl. RecursionError
+        except Exception as exc:  # incl. RecursionError
             if i < len(segments):
                 raise
+            unread(exc, None)
             continue  # an escaped text's segment only adds targets too
         # bash expands a brace group before anything else: ``r{m,} -rf {~,}`` runs ``rm r -rf ~``
         braced = _commands.brace_expanded(segment, _shell._shell_tokens) if "{" in segment else None
@@ -695,10 +699,10 @@ def _argv_wipe_targets(tokens: "list[str]", rm_reads: "bool | None", must_read: 
         name = _shell._program_basename(words[0]) if words else ""
         if platform_compat.IS_WINDOWS:
             kinds |= _windows_wipe_targets(name.lower(), words[1:])
-    except Exception:  # incl. RecursionError
+    except Exception as exc:  # incl. RecursionError
         if must_read:
             raise
-        return kinds
+        return unread(exc, kinds)
     if not (rm_reads or (rm_reads is None and name.lower() in _RM_WORDS - {"rm"})):
         return kinds
     # any case: a case-insensitive file system (macOS, Windows) runs ``RM`` as ``rm``
@@ -1086,8 +1090,8 @@ def _rm_wipe_targets_nested(command: str) -> "set[str]":
         # a ``$(…)`` / backtick span whose output is known is that output (``$HOME$()``)
         try:
             read_out = _commands.substitutions_read_out(source)
-        except Exception:  # incl. RecursionError: this reading only adds targets
-            read_out = source
+        except Exception as exc:  # incl. RecursionError: this reading only adds targets
+            read_out = unread(exc, source)
         kinds |= _rm_wipe_targets(read_out) if read_out != source else set()
         for payload in _heredoc_payloads(source) if "<<" in source else ():
             if len(payload) < len(source) and payload not in seen:

@@ -7,7 +7,7 @@ and the line carries a self-dial signal.  When only the payload walk's reading o
 ``_runs_git_tar_unseen`` says the line could run git, tar or an ssh-family program
 other than a git command that opens no transport.  The verb test (``_git_tar_verbs``)
 and the word cut (``_FRAME_VERB_WORD_RE``) that read and the floor's frame test share
-live here too.
+live here too, and so does the cut of one frame's words into commands (``_split_frame``).
 
 ``kiro_crew.security.argv_floor`` serves every name defined here, and a patch through
 it reaches this module (:mod:`kiro_crew._facade_mirror`).
@@ -16,6 +16,7 @@ it reaches this module (:mod:`kiro_crew._facade_mirror`).
 from __future__ import annotations
 
 import re
+from contextvars import ContextVar
 from typing import TYPE_CHECKING
 
 from . import shell_normalizer as _shell_normalizer
@@ -23,6 +24,7 @@ from .argv_floor_git_grammar import _git_may_dial, _git_verb_at
 from .argv_floor_git_tar_parallel import _unmasked
 from .argv_floor_self import _SELF_FLOOR_QUOTE_JUNK_RE
 from .argv_floor_ssh_gate import _SSH_FAMILY_VERBS, _gate_words, _glob_can_name_ssh_verb
+from .deny_audit_rows import unread
 from .shell_normalizer import _glob_could_expand_to, _shell_join_continuations
 
 if TYPE_CHECKING:
@@ -33,6 +35,31 @@ if TYPE_CHECKING:
 _FRAME_VERB_WORD_RE = re.compile(
     r"(?<![a-z0-9_./*?\[\]+-])[a-z0-9_./*?\[\]+-]*(?:git|tar|[*?\[])[a-z0-9_./*?\[\]+-]*"
 )
+
+
+#: Whether THIS read splits a command operator glued into a word (``glue_split``).
+#: ``_is_git_tar_to_self`` runs the floor twice over one command: once with this
+#: False -- main's exact command boundaries, so no denial main reaches can be lost
+#: -- and once True, which can only ADD refusals.  A read nested in either (a
+#: carried command, a double-quoted substitution body) inherits the pass's value.
+_GLUE_SPLIT: "ContextVar[bool]" = ContextVar("git_tar_floor_glue_split", default=False)
+
+#: Gets True for each word a pass with the exact boundaries reads that the glued split would
+#: cut (:func:`_split_frame`). Without one, the glued pass reads the same commands again.
+_GLUE_MET: "ContextVar[list[bool] | None]" = ContextVar("git_tar_floor_glue_met", default=None)
+
+
+def _split_frame(tokens: "list[str]") -> "list[list[str]]":
+    """One frame's *tokens* as commands, at the boundaries this pass reads (``_GLUE_SPLIT``)."""
+    from .argv_rules import _expand_glued_boundaries, _split_commands
+
+    glue, met = _GLUE_SPLIT.get(), _GLUE_MET.get()
+    if met is not None and not (glue or met):
+        # A glued boundary holds one of these characters, so most words need no split.
+        marked = [token for token in tokens if any(mark in token for mark in ";|&(")]
+        if any(_expand_glued_boundaries(token) != [token] for token in marked):
+            met.append(True)
+    return _split_commands(tokens, glue_split=glue)
 
 
 def _git_tar_verbs(word: str) -> "tuple[bool, bool]":
@@ -77,8 +104,8 @@ def _runs_git_tar_unseen(text: str) -> bool:
     for line in dict.fromkeys((text, _shell_join_continuations(text))):
         try:
             commands = read_commands(line)
-        except Exception:
-            return True
+        except Exception as exc:
+            return unread(exc, True)
         spans: "set[tuple[int, int]]" = set()
         ticks = 0  # backticks the reader cut commands at so far: odd inside a body
         for command in commands:

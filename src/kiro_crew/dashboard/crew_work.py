@@ -70,6 +70,8 @@ _primed: set[str] = set()
 #: The newest fold revision kept per board slot key: an older publish (a prime that
 #: read before a newer warm fold landed) never replaces what a newer one kept.
 _revisions: dict[str, int] = {}
+#: The fold revision each board's kept items last moved at: the field's ``rev``.
+_moved_at: dict[str, int] = {}
 #: Followed board slot key -> its keyed subscriptions' disposers.
 _followed: dict[str, list[Callable[[], None]]] = {}
 #: Followed fold key -> the dashboard slot key its board is shown under. A channel
@@ -173,12 +175,20 @@ def summarize(
             # next report, so there is no crew member to call stalled. An item that
             # reported and then lost its worker keeps the ledger's rule below.
             stale_at = 0
-        elif stale(moment):
-            stale_at = int(moment.timestamp() * 1000)
-        elif stale(moment + _FAR):
+        elif (is_now := stale(moment)) or stale(moment + _FAR):
             since = parse_stamp(quiet_since(item, wake=not stuck))
             window = timedelta(seconds=DEFAULT_STALE_WINDOW_SECS)
-            stale_at = int((since + window).timestamp() * 1000) if since is not None else 0
+            ends = [since + window] if since is not None else []
+            if is_now:
+                # A past time of the item's own, not the clock's: the same board gives the
+                # same field at every call, so the chat list can answer "unchanged". An item
+                # the window does not count for (its worker is gone) went quiet at the last
+                # word about it. Only stamps that are ahead or unreadable leave the clock's.
+                told = parse_stamp(quiet_since(item, wake=False))
+                if told is not None and stale(told):
+                    ends = [told]
+                ends = [at for at in ends if at <= moment] or [moment]
+            stale_at = int(ends[0].timestamp() * 1000) if ends else 0
         else:
             stale_at = 0
         # `looping`: its worker's own loop will wake it (waiting on CI) and the next
@@ -257,6 +267,7 @@ def summary_for_state(slot: str, state: Any) -> dict[str, Any] | None:
     with _lock:
         items = None if slot in _asks_only else _items.get(slot)
         accepted, not_done = _closed.get(slot, (0, 0))
+        moved_at = _moved_at.get(slot, 0)
     if items is None:
         return None
     from kiro_crew import ledger_wake
@@ -273,6 +284,9 @@ def summary_for_state(slot: str, state: Any) -> dict[str, Any] | None:
         looping=lambda key: ledger_wake.worker_looping(nudge, key),
         held=lambda key: ledger_wake.worker_loop_held(nudge, key),
     )
+    # A page reads the worker list again when this field changes, and stamps are whole
+    # seconds: a second report in the same second changes nothing else here.
+    summary["rev"] = moved_at
     # The conductor's own live work-ledger patrol is what picks a stalled item up, so
     # the row keeps a stall out of sight while it holds one. Only that kind: a loop
     # watching a pull request never sweeps the ledger. Able to fire, as a worker's is.
@@ -334,6 +348,7 @@ def remember(board: str, value: Any, revision: int = 0) -> str | None:
         _items[slot] = items
         _closed[slot] = (accepted, not_done)
         _asks[slot] = asks
+        _moved_at[slot] = revision
     return slot
 
 
@@ -452,6 +467,7 @@ def retain(live_roots: Iterable[str]) -> None:
             _asks.pop(slot, None)
             _asks_only.discard(slot)
             _revisions.pop(slot, None)
+            _moved_at.pop(slot, None)
             _primed.discard(slot)
         for board in [b for b, s in _slot_of_board.items() if s in gone]:
             del _slot_of_board[board]
@@ -474,5 +490,6 @@ def forget_for_tests() -> None:
         _asks.clear()
         _asks_only.clear()
         _revisions.clear()
+        _moved_at.clear()
         _primed.clear()
         _slot_of_board.clear()

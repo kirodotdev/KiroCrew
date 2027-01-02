@@ -11099,6 +11099,7 @@
       "earlierMessagesBar": {
         "load_earlier_messages": "以前のメッセージを読み込む",
         "load_failed": "以前のメッセージを読み込めませんでした",
+        "load_newer_failed": "これ以降のメッセージを読み込めませんでした",
         "retry": "再試行"
       },
       "sectionMarkerRow": {

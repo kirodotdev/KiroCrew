@@ -77,10 +77,19 @@ export interface ScrollAnchor {
    *  either one is what makes a restore survive a live turn. Optional: an anchor
    *  persisted before this field existed still resolves by `key` alone. */
   alt?: string
+  /** Set when the row is one of a window of old rows, which goes when its reader
+   *  leaves: the message the chat opens such a window around when they come back.
+   *  Never persisted (`oldRowsPlaces`). */
+  row?: { mid?: string; ts?: string }
   /** The row's top edge offset (px) relative to the scroller viewport top.
    *  Usually <= 0 for a row that starts above the viewport top. */
   top: number
 }
+
+/** The places in old rows, one small entry per chat that was left at one. They live as
+ *  long as the page: after a load a chat opens at its live end, as it does for any place
+ *  that its newest page does not hold. */
+const oldRowsPlaces = new Map<string, ScrollAnchor>()
 
 /** Returns the localStorage object if accessible, else null. */
 function getStorage(): Storage | null {
@@ -133,19 +142,21 @@ function peekStoredAnchor(storage: Storage, sessionId: string): ScrollAnchor | n
     return null
   }
   if (raw === null) return null
-  let parsed: unknown
   try {
-    parsed = JSON.parse(raw)
+    return anchorOf(JSON.parse(raw))
   } catch {
     return null
   }
+}
+
+/** A stored blob as an anchor, or null when it is not one. One that names a message is a
+ *  place in old rows, which no load returns to. */
+function anchorOf(parsed: unknown): ScrollAnchor | null {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
-  const key = (parsed as Record<string, unknown>).key
-  const top = (parsed as Record<string, unknown>).top
-  if (typeof key !== 'string' || key.length === 0) return null
+  const { key, top, alt, row } = parsed as Record<string, unknown>
+  if (typeof key !== 'string' || key.length === 0 || row) return null
   if (typeof top !== 'number' || !Number.isFinite(top)) return null
-  const alt = (parsed as Record<string, unknown>).alt
-  return typeof alt === 'string' && alt.length > 0 ? { key, top, alt } : { key, top }
+  return { key, top, ...(typeof alt === 'string' && alt && { alt }) }
 }
 
 export function anchorWriteChangesState(prev: ScrollAnchor | null, next: ScrollAnchor): boolean {
@@ -156,6 +167,8 @@ export function anchorWriteChangesState(prev: ScrollAnchor | null, next: ScrollA
 }
 
 export function saveScrollAnchor(sessionId: string, anchor: ScrollAnchor): void {
+  if (anchor.row) { clearScrollAnchor(sessionId); oldRowsPlaces.set(sessionId, anchor); return }
+  oldRowsPlaces.delete(sessionId)
   const storage = getStorage()
   if (!storage || !sessionId) return
   if (!anchorWriteChangesState(peekStoredAnchor(storage, sessionId), anchor)) {
@@ -173,6 +186,8 @@ export function saveScrollAnchor(sessionId: string, anchor: ScrollAnchor): void 
 
 /** Load the saved reading position for `sessionId`, or null when absent/invalid. */
 export function loadScrollAnchor(sessionId: string): ScrollAnchor | null {
+  const place = oldRowsPlaces.get(sessionId)
+  if (place) return place
   const storage = getStorage()
   if (!storage || !sessionId) return null
   let raw: string | null
@@ -190,19 +205,14 @@ export function loadScrollAnchor(sessionId: string): ScrollAnchor | null {
     try { storage.removeItem(`${ANCHOR_KEY_PREFIX}${sessionId}`) } catch { /* ignore */ }
     return null
   }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
-  const key = (parsed as Record<string, unknown>).key
-  const top = (parsed as Record<string, unknown>).top
-  if (typeof key !== 'string' || key.length === 0) return null
-  if (typeof top !== 'number' || !Number.isFinite(top)) return null
-  const alt = (parsed as Record<string, unknown>).alt
-  const altOk = typeof alt === 'string' && alt.length > 0 ? alt : undefined
-  devLog('STORE.load', `${shortId(sessionId)} ${keyShape(key)}@${Math.round(top)}${altOk ? '+alt' : ''}`)
-  return altOk ? { key, top, alt: altOk } : { key, top }
+  const anchor = anchorOf(parsed)
+  if (anchor) devLog('STORE.load', `${shortId(sessionId)} ${keyShape(anchor.key)}@${Math.round(anchor.top)}${anchor.alt ? '+alt' : ''}`)
+  return anchor
 }
 
 /** Remove the saved reading position for `sessionId`. Best-effort. */
 export function clearScrollAnchor(sessionId: string): void {
+  oldRowsPlaces.delete(sessionId)
   const storage = getStorage()
   if (!storage || !sessionId) return
   try {

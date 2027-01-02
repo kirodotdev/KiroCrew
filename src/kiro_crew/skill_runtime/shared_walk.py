@@ -18,8 +18,9 @@ from __future__ import annotations
 import threading
 from pathlib import Path
 
-#: A walk's rows and the stat fingerprints taken of them.
-WalkResult = tuple[list[tuple[str, Path, str | None]], dict[str, str]]
+#: A walk's rows, the stat fingerprints taken of them, and the shipped files among them
+#: (``walked_origins.shipped_files``).
+WalkResult = tuple[list[tuple[str, Path, str | None]], dict[str, str], frozenset[str]]
 
 
 class SharedWalk:

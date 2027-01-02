@@ -127,6 +127,7 @@ def run_steps(
         platform_compat,
         reexec_children,
         sandbox_launch_mark,
+        switch_interval,
     )
     from kiro_crew.crew_log import read_budget
     from kiro_crew.dashboard import state
@@ -156,6 +157,7 @@ def run_steps(
                 (crashpad_inherit, "detach_inherited_crash_handler", None),
                 (faulthandler, "enable", None),
                 (read_budget, "mark_gateway_process", None),
+                (switch_interval, "shorten", None),
                 (reexec_children, "adopt_inherited_children", None),
                 (gateway_early_start, "start_early", early),
                 (state, "set_build_info", None),
@@ -219,6 +221,8 @@ def test_both_ways_run_the_same_steps_in_the_same_order(run_steps) -> None:
     assert steps.index("load_numpy_single_threaded") < steps.index("start_early")
     assert steps.index("boot_platform") < steps.index("GatewayLock")
     assert steps.index("lock taken") < steps.index("_start_gateway_log_after_lock")
+    # The loop answers requests beside computing threads from its first one on.
+    assert steps.index("shorten") < steps.index("asyncio.run")
     assert env["KIROCREW_SANDBOX_ACTIVE"] is None and env["KIROCREW_SANDBOX_LEVEL"] is None
     assert env["KIROCREW_PROJECT_DIR"]
 

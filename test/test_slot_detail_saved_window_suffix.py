@@ -1,11 +1,9 @@
-"""A slot-detail page whose transcript is the slot's own last save reads no suffix row.
+"""A slot-detail page reads the suffix of its transcript once for each state of the file.
 
 ``_bounded_slot_page`` merges the disk rows after the frozen prefix with the
-slot's window. While the file is exactly what the slot's last save wrote, the
-merge takes those rows from the window (``slot_saved_suffix.suffix_rows``), so
-the page decodes no suffix row. Any other case has its suffix read. The page
-is compared with the one the read gives for the same window once the slot's
-append basis is dropped.
+slot's window. What it read of them is kept (``slot_kept_rows``), so while the
+file stays as it was the page decodes no suffix row. The page is compared with
+the one that a read of the file gives for the same window.
 """
 
 from __future__ import annotations
@@ -15,7 +13,8 @@ from typing import Any
 import pytest
 from chat_test_helpers import _make_state
 
-from kiro_crew.dashboard import chat_handlers, slot_saved_suffix
+from kiro_crew import history_settled
+from kiro_crew.dashboard import chat_handlers, slot_kept_rows
 from kiro_crew.dashboard.chat_persistence import _save_slot_to_history
 from kiro_crew.dashboard.chat_utils_slots import slot_history_key
 
@@ -27,6 +26,8 @@ def _saved_chat(tmp_path: Any, monkeypatch: pytest.MonkeyPatch, *, id_less: bool
     """A saved chat whose window holds every row: an answered approval and a turn end
     halfway, rows the merge never serves, and an approval waiting last."""
     monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    # Read long after the last write, in 2096, so what is read may be kept.
+    monkeypatch.setattr(history_settled, "now_ns", lambda: 4 * 10**18)
     state = _make_state(tmp_path)
     slot = state.get_or_create_slot("long")
     for i in range(ROWS):
@@ -68,95 +69,25 @@ def _newest_page(state: Any, slot: Any, *, rotated: bool = False) -> Any:
     )
 
 
-def test_a_chat_saved_as_its_window_reads_no_suffix_row(tmp_path, monkeypatch):
-    state, slot = _saved_chat(tmp_path, monkeypatch)
-    assert slot._disk_older_count == 0
-    limits = _reads(state, monkeypatch)
-
-    page = _newest_page(state, slot)
-
-    assert limits == [0, 0], "only the total probe and the revision pin, no row"
-    rows, total, has_more, start, plan = page
-    assert [m["content"] for m in rows][-2:] == [f"row {ROWS - 1}", "allow?"]
-    assert (total, has_more, start) == (ROWS + 1, True, ROWS + 1 - LIMIT)
-    assert plan is not None and plan[0] is not None
-
-    limits.clear()
-    slot._append_basis = None
-    assert _newest_page(state, slot) == page
-    assert limits == [0, ROWS], "the read decodes every suffix row"
-
-
-def test_a_turn_end_after_the_save_reads_no_suffix_row(tmp_path, monkeypatch):
-    """A turn appends its ``done`` row after its last save; no save writes it."""
-    state, slot = _saved_chat(tmp_path, monkeypatch)
-    slot.append("done", "")
-    limits = _reads(state, monkeypatch)
-
-    page = _newest_page(state, slot)
-
-    assert limits == [0, 0], "only the total probe and the revision pin, no row"
-    limits.clear()
-    slot._append_basis = None
-    assert _newest_page(state, slot) == page
-    assert limits == [0, ROWS], "the read decodes every suffix row"
-
-
-def _append_unsaved_row(state: Any, slot: Any) -> None:
-    slot.append("user", "not saved yet")
-
-
-def _append_elsewhere(state: Any, slot: Any) -> None:
-    state.conversation_log.append(slot_history_key(slot), "assistant", "from another writer")
-
-
-def _edit_newest_row(state: Any, slot: Any) -> None:
-    slot.messages[ROWS - 1]["content"] = "edited after the save"
-
-
 @pytest.mark.parametrize(
-    ("change", "id_less", "rotated"),
-    [
-        (_append_elsewhere, False, False),
-        (_append_unsaved_row, False, False),
-        (_edit_newest_row, False, False),
-        (None, True, False),
-        (None, False, True),
-    ],
-    ids=["another-writer", "row-after-save", "row-edited", "rows-without-ids", "rotated"],
+    ("another_writer", "id_less", "rotated"),
+    [(False, False, False), (True, False, False), (False, True, False), (False, False, True)],
+    ids=["saved", "another-writer", "rows-without-ids", "rotated"],
 )
-def test_any_other_file_reads_and_merges_the_suffix(
-    tmp_path, monkeypatch, change, id_less, rotated
-):
+def test_the_suffix_of_a_file_is_read_once(tmp_path, monkeypatch, another_writer, id_less, rotated):
     state, slot = _saved_chat(tmp_path, monkeypatch, id_less=id_less)
-    if change is not None:
-        change(state, slot)
+    newest = "allow?"
+    if another_writer:
+        newest = "from another writer"
+        state.conversation_log.append(slot_history_key(slot), "assistant", newest)
     limits = _reads(state, monkeypatch)
 
     page = _newest_page(state, slot, rotated=rotated)
 
     assert len(limits) == 2 and limits[1] >= ROWS, "the suffix is read"
-    if change is _append_elsewhere:
-        assert "from another writer" in [m["content"] for m in page[0]]
-    slot._append_basis = None
+    assert newest in [m["content"] for m in page[0]]
+    limits.clear()
     assert _newest_page(state, slot, rotated=rotated) == page
-
-
-def test_rows_without_ids_read_the_suffix_without_hashing_the_window(tmp_path, monkeypatch):
-    """A missing id rules the window out on its own, so no window row is digested."""
-    state, slot = _saved_chat(tmp_path, monkeypatch, id_less=True)
-    assert slot._append_basis is not None, "the save left the basis the page checks"
-    digested: list[int] = []
-    real = slot_saved_suffix.row_digests
-
-    def counting(window: list[dict]) -> list[bytes]:
-        digested.append(len(window))
-        return real(window)
-
-    monkeypatch.setattr(slot_saved_suffix, "row_digests", counting)
-    limits = _reads(state, monkeypatch)
-
-    _newest_page(state, slot)
-
-    assert len(limits) == 2 and limits[1] >= ROWS, "the suffix is read"
-    assert digested == [], "no window row is hashed"
+    assert limits == [0], "the same file is read again"
+    slot_kept_rows.clear()
+    assert _newest_page(state, slot, rotated=rotated) == page

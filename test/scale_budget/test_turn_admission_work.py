@@ -204,8 +204,8 @@ async def test_turn_path_admission_is_budgeted(tmp_path, spy) -> None:
 
 
 #: Transcript opens a warm send's binding merge makes when its line holds the binding:
-#: two line-0 reads and one read of every row. The skip saves each of them.
-MERGE_TRANSCRIPT_OPENS = 3
+#: two line-0 reads, as a merge that changes nothing reads no row. The skip saves both.
+MERGE_TRANSCRIPT_OPENS = 2
 #: Transcript opens the skip makes instead: one line-0 read under the transcript lock.
 SKIP_TRANSCRIPT_OPENS = 1
 
@@ -228,7 +228,7 @@ async def test_a_warm_plain_chat_send_merges_no_binding_its_line_holds(monkeypat
     """A send whose stored binding matches writes no metadata; one that differs still does.
 
     ``bind_session_execution``'s merge writes nothing when line 0 already holds the
-    binding, but it reads the whole transcript under the chat's lock to find that out.
+    binding, but it reads that line twice under the chat's lock to find that out.
     The runner state saves into the default sessions folder, the one that merge opens,
     as the gateway's own log does, so the sends and their binding share one transcript.
     The opens the skip saves are the difference between two warm sends of one test,

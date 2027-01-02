@@ -1,8 +1,8 @@
 """The skills catalog, project trust, and browsing a skill's files.
 
-``GET /api/skills`` and the catalog assembly it shares between concurrent callers,
-the project trust routes that decide which project skills load, and a skill's file
-tree and file reads.
+``GET /api/skills`` and the catalog it answers from, kept while nothing it was read from
+has changed; the project trust routes that decide which project skills load; and a skill's
+file tree and file reads.
 
 Served through :mod:`kiro_crew.dashboard.handlers.prompts`, which callers and tests import and patch; this module
 never imports it.
@@ -11,11 +11,12 @@ never imports it.
 from __future__ import annotations
 
 import asyncio
+import copy
 import functools
-import threading
+import json
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from aiohttp import web
 
@@ -24,8 +25,10 @@ from kiro_crew.agent_discovery import (
     agent_skill_globs,
     served_provider_label,
     session_skill_globs,
+    spec_cache_generation,
 )
 from kiro_crew.dashboard.body_numbers import body_int
+from kiro_crew.dashboard.conditional_get import conditional_json_response
 from kiro_crew.dashboard.handlers.prompts_caller_gates import (
     _deny_foreign_app_skill_slot,
     _deny_non_owner_skill_operation,
@@ -34,10 +37,12 @@ from kiro_crew.dashboard.handlers.prompts_caller_gates import (
     logger,
 )
 from kiro_crew.dashboard.handlers.prompts_paths import _is_path_too_long_error
+from kiro_crew.dashboard.prepared_view import JsonBody, Prepared, PreparedView
+from kiro_crew.dashboard.read_facts import ReadFacts
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.executors import discovery_executor
-from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.skill_list_pool import skill_key_pool_off_loop, skill_list_pool_off_loop
+from kiro_crew.skill_listing_version import deliveries_seen
 from kiro_crew.skill_trust import ReviewedProjectChanged as _ReviewedProjectChanged
 from kiro_crew.skill_trust import (
     TrustStoreFull,
@@ -61,7 +66,9 @@ from ._shared import (
     active_project_dir,
     active_project_state,
     collect_skills_blocking,
+    current_skill_rows,
     list_skill_tree,
+    one_listing_view,
     project_adds_no_skills,
     read_bounded_json,
     read_skill_file,
@@ -69,117 +76,88 @@ from ._shared import (
     skill_rows_for_globs,
 )
 
-# Concurrent readers of the catalog share ONE scan. Nothing is stored and nothing
-# expires: the handoff below lives only while a reader is still queued for it.
-# Keyed on (loader, project), so two loaders cannot collide on one entry.
-_catalog_lock = threading.Lock()
-_catalog_waiters: dict[tuple[Any, str], int] = {}
-_catalog_handoff: dict[tuple[Any, str], list[dict[str, Any]]] = {}
 
-# One assembly lock PER KEY, so different projects still scan in parallel. Created
-# and dropped under _catalog_lock alongside the waiter count that bounds its life.
-_catalog_assembly_locks: dict[tuple[Any, str], LoopBoundLock] = {}
+class _CatalogRows(NamedTuple):
+    """One catalog, for :data:`_catalog_rows`."""
+
+    rows: list[dict[str, Any]]
+    #: What *rows* carries (``SkillRows``), so that it is weighed too.
+    carried: Any
+    status: int = 200
 
 
-async def _assemble_skills_catalog(skills: Any, project_dir: Path | None) -> list[dict[str, Any]]:
-    """Return the catalog for *project_dir*, sharing one scan across concurrent readers.
+#: What each of the two views keeps at most: a dozen projects that see 370 skills.
+_KEPT_BYTES = 32 << 20
 
-    Shape: a fast path off the assembly lock, then the lock, then a re-check UNDER
-    it. The re-check is what coalesces -- readers queued behind the leader take the
-    rows it just finished instead of each scanning (0% -> 87.5% at 8-way, measured).
+#: The catalog by skills loader and by project, for the projects that add to it.
+_catalog_rows: PreparedView[_CatalogRows] = PreparedView(
+    "skills.rows",
+    max_bytes=_KEPT_BYTES,
+    pool=skill_key_pool_off_loop,
+)
+#: What ``GET /api/skills`` sends, by skills loader, project and agent.
+_catalog_bodies: PreparedView[JsonBody] = PreparedView(
+    "skills.bodies",
+    max_bytes=_KEPT_BYTES,
+    pool=skill_key_pool_off_loop,
+)
 
-    NOTHING is retained past the burst, so a read that is not concurrent with
-    another always scans current on-disk state. No generation or epoch check is
-    needed, but NOT because scans cannot overlap: cancelling a leader mid-scan
-    leaves its executor thread running (a started thread-pool task is not
-    cancellable) while a replacement leader starts its own, so two scans for one key
-    CAN overlap. What holds instead is that the handoff is published only after an
-    await returns, so a cancelled leader publishes nothing and its rows are
-    discarded; the offer is dropped when its last reader leaves.
 
-    The staleness this admits, stated exactly: any reader that shares a scan may be
-    served rows read before its own arrival -- a mid-assembly joiner, and equally a
-    reader arriving while the finished rows are still draining to their waiters. The
-    bound is one assembly for that key, since a reader never queues behind another
-    key's scan. There is NO read-after-write guarantee under a burst.
+async def _settled_project(project_dir: Path | None) -> Path | None:
+    """*project_dir*, or ``None`` when it adds nothing to the catalog
+    (:func:`project_adds_no_skills`: no ``.kiro/skills``, no agent mapping anchored in it).
 
-    ONE assembly lock PER KEY, so readers of different projects still scan in
-    parallel exactly as the base did: this coalesces same-key readers without making
-    any reader wait on an unrelated catalog. That matters because assembly is not
-    reliably sub-second -- it can run seconds long on large skills x agents
-    catalogs -- so a shared lock would have handed a multi-project burst worse tail
-    latency than the base. A test pins the parallelism. The skill list's own pool
-    is as wide as the discovery pool (``MAX_SKILL_LIST_WORKERS``).
-
-    No work preservation when the leader disconnects: the assembly is awaited
-    inline, so cancelling the leader makes the next waiter start over. That buys the
-    removal of an in-flight task map and its cancellation bookkeeping.
-
-    A project the build would not read (:func:`project_adds_no_skills`: no
-    ``.kiro/skills`` and no agent mapping anchored in it) gets the projectless rows,
-    so it takes the projectless key. Each Bot works in its own folder, so this is
-    what lets a person clicking through their Bots share one scan, not run one each.
-    The key is settled on a pool of its own (``skill_key_executor``), never behind a
-    build, so a reader joins the build of its key already under way instead of
-    waiting for some build to end and then running its own. It is settled before
-    the build waits for a worker, so a project that gains ``.kiro/skills`` in that
-    window is served the projectless rows once; the next read settles it again.
-    Both pools are built off the event loop on first use.
-
-    The rows are returned as-is, not copied, so a caller that mutates an entry in
-    place must copy first.
+    Each Bot works in a folder of its own, so this is what lets them all share one catalog.
+    It is settled on a pool of its own (``skill_key_executor``), never behind a build, so a
+    reader joins a build of its catalog that has not started yet.
     """
-    if project_dir is not None and await asyncio.get_running_loop().run_in_executor(
+    if project_dir is None:
+        return None
+    adds_nothing = await asyncio.get_running_loop().run_in_executor(
         await skill_key_pool_off_loop(), project_adds_no_skills, project_dir
-    ):
-        project_dir = None
-    key = (skills, str(project_dir) if project_dir is not None else "")
-    with _catalog_lock:
-        _catalog_waiters[key] = _catalog_waiters.get(key, 0) + 1
-        assembly_lock = _catalog_assembly_locks.get(key)
-        if assembly_lock is None:
-            assembly_lock = _catalog_assembly_locks[key] = LoopBoundLock()
+    )
+    return None if adds_nothing else project_dir
+
+
+async def _assemble_skills_catalog(skills: Any, project_dir: Path | None) -> Prepared[_CatalogRows]:
+    """The catalog's rows for *project_dir*, as a build that began after this call lists them.
+
+    The last rows are kept with a note of everything they were read from
+    (:mod:`kiro_crew.dashboard.prepared_view`). A read asks those notes again and builds only
+    when one of them changed, so a skill written, edited or deleted before the read is in its
+    answer, whoever wrote it. Two limits of the loader stay as they are: a crew skill changed
+    by hand shows when the loader's own walk finds it, and a partial list of a walk still
+    under way is never kept. Concurrent readers share the check and the build, one at a time
+    per loader and project; different projects build side by side.
+
+    The rows are handed out as they are kept, so a caller that edits an entry copies it
+    first. Their delivery counts are those of the build: :func:`current_skill_rows` brings
+    them up to date. An answer made from them includes their facts.
+    """
+    settled = await _settled_project(project_dir)
+
+    async def build(noted: ReadFacts) -> _CatalogRows:
+        rows = await _assemble_skills_catalog_uncached(skills, settled, noted)
+        return _CatalogRows(rows, getattr(rows, "__dict__", None))
+
+    return await _catalog_rows.get(skills, str(settled or ""), build)
+
+
+async def _package_skill_rows() -> list[dict[str, Any]]:
+    """The edition's skills, or none when its capability manager is absent or fails."""
+    mgr = _capability_manager()
     try:
-        with _catalog_lock:
-            rows = _catalog_handoff.get(key)
-        if rows is not None:
-            return rows
-        async with assembly_lock:
-            # Re-check under the lock: the leader we queued behind may have just
-            # finished this catalog. This is the join.
-            with _catalog_lock:
-                rows = _catalog_handoff.get(key)
-            if rows is not None:
-                return rows
-            result = await _assemble_skills_catalog_uncached(skills, project_dir)
-            with _catalog_lock:
-                # Only offer the rows if someone else is queued; with no waiter
-                # there is nobody to hand them to.
-                if _catalog_waiters.get(key, 0) > 1:
-                    _catalog_handoff[key] = result
-            return result
-    finally:
-        with _catalog_lock:
-            remaining = _catalog_waiters.get(key, 1) - 1
-            if remaining > 0:
-                _catalog_waiters[key] = remaining
-            else:
-                _catalog_waiters.pop(key, None)
-                # Last reader out, so neither the offer nor this key's lock can
-                # outlive the burst that created them.
-                _catalog_handoff.pop(key, None)
-                _catalog_assembly_locks.pop(key, None)
+        return await mgr.list_skills() if mgr.available() else []
+    except Exception:
+        # The capability manager is one of three skill sources; degrade to "no
+        # package skills" rather than 500 the whole /api/skills endpoint.
+        return []
 
 
 async def _assemble_skills_catalog_uncached(
-    skills: Any,
-    project_dir: Path | None,
+    skills: Any, project_dir: Path | None, facts: ReadFacts
 ) -> list[dict[str, Any]]:
-    """Do the actual catalog assembly, with no sharing or reuse of any kind.
-
-    Called by :func:`_assemble_skills_catalog`, which awaits it inline while
-    holding the coalescing lock -- so a caller that disconnects mid-assembly
-    cancels it and the next waiter reassembles.
+    """Build the catalog once, noting in *facts* what it is read from.
 
     Runs the edition capability lookup async (on the loop, non-blocking), then
     offloads ALL blocking filesystem work — kirocrew ``list_skills()`` (os.walk +
@@ -193,33 +171,106 @@ async def _assemble_skills_catalog_uncached(
     orphan-reaper sweeps need to recover from a wedge (see
     :mod:`kiro_crew.executors`). Not the discovery pool either, whose short reads
     (the agent catalog, agent folder checks) would wait behind a few long scans.
-
-    PRESERVES THE BASE'S RECORDED DEFAULT. The base states, as a decision rather
-    than an omission: "No result cache: the endpoint always reflects current
-    on-disk state, so freshly created/installed skills appear immediately
-    (correctness over the latency a cache would add)." That still holds. Coalescing
-    stores no result and has no expiry: concurrent readers share ONE scan, and a
-    read that is not part of a concurrent burst always scans current on-disk state.
-
-    Sharing is what admits staleness rather than this function, and
-    :func:`_assemble_skills_catalog` is authoritative for that contract. The
-    consequence to respect here: do not build a mutation handler that returns this
-    catalog expecting the just-written skill.
     """
-    mgr = _capability_manager()
-    try:
-        package_skills = await mgr.list_skills() if mgr.available() else []
-    except Exception:
-        # The capability manager is one of three skill sources; degrade to "no
-        # package skills" rather than 500 the whole /api/skills endpoint.
-        package_skills = []
+    package_rows = await _package_skill_rows()
+    facts.awaited(_package_skill_rows, copy.deepcopy(package_rows))
+
+    def collect() -> list[dict[str, Any]]:
+        with one_listing_view(facts):
+            return collect_skills_blocking(skills, [dict(row) for row in package_rows], project_dir)
+
     return await asyncio.get_running_loop().run_in_executor(
-        await skill_list_pool_off_loop(),
-        collect_skills_blocking,
-        skills,
-        package_skills,
-        project_dir,
+        await skill_list_pool_off_loop(), collect
     )
+
+
+async def _skills_body(
+    skills: Any, project_dir: Path | None, agent: str | None
+) -> Prepared[JsonBody]:
+    """The bytes ``GET /api/skills`` sends for *project_dir* and *agent*, kept like the rows."""
+    return await _catalog_bodies.get(
+        skills,
+        repr((None if project_dir is None else str(project_dir), agent)),
+        functools.partial(_build_skills_body, skills, project_dir, agent),
+    )
+
+
+def _skills_scope(project_dir: Path | None, agent: str | None) -> tuple[bool, list[str]]:
+    """Whether *project_dir* adds nothing to the catalog, and *agent*'s own skill globs.
+
+    The globs are resolved against the SAME project the catalog is assembled for.
+    ``agent_skill_globs`` reads the winning spec ``list_agents(project_dir=…)`` picks
+    (project scope shadows user), so a custom agent's workspace-relative ``skill://`` glob
+    anchors at the project exactly as ``session_skill_globs`` does on the runtime path.
+    Off-loop: the warm path costs one scandir signature check, the cold path walks and
+    parses ~/.kiro/agents.
+    """
+    return (
+        project_dir is not None and project_adds_no_skills(project_dir),
+        list(agent_skill_globs(agent, project_dir=project_dir)) if agent else [],
+    )
+
+
+async def _build_skills_body(
+    skills: Any, project_dir: Path | None, agent: str | None, facts: ReadFacts
+) -> JsonBody:
+    settled, globs = project_dir, list[str]()
+    if project_dir is not None or agent:
+        facts.live(spec_cache_generation, spec_cache_generation())
+        ask = functools.partial(_skills_scope, project_dir, agent)
+        pool = await skill_key_pool_off_loop()
+        adds_nothing, globs = await asyncio.get_running_loop().run_in_executor(pool, ask)
+        facts.value(ask, (adds_nothing, globs))
+        if adds_nothing:
+            settled = None
+    if not globs and (agent or settled is not project_dir):
+        # Word for word the answer without the agent and the project, so that one is sent
+        # and held once for every Bot.
+        plain = await _catalog_bodies.get(
+            skills,
+            repr((None if settled is None else str(settled), None)),
+            functools.partial(_build_skills_body, skills, settled, None),
+        )
+        facts.include(plain.facts)
+        facts.seal()
+        return plain.answer
+    prepared = await _assemble_skills_catalog(skills, settled)
+    facts.include(prepared.facts)
+    rows = prepared.answer.rows
+    # Off-loop: matching retries a row in its resolved form and by its alias, which touch the
+    # filesystem, and a large catalog takes a while to write out.
+    return await asyncio.get_running_loop().run_in_executor(
+        discovery_executor(),
+        functools.partial(_write_skills_body, skills, rows, project_dir, agent, globs, facts),
+    )
+
+
+def _write_skills_body(
+    skills: Any,
+    rows: list[dict[str, Any]],
+    project_dir: Path | None,
+    agent: str | None,
+    globs: list[str],
+    facts: ReadFacts,
+) -> JsonBody:
+    """*rows* with the present delivery counts, as the response's bytes."""
+    deliveries = deliveries_seen(skills)
+    facts.value(functools.partial(deliveries_seen, skills), deliveries)
+    shown = current_skill_rows(rows, deliveries)
+    answer: Any = shown
+    if globs:
+        # Filter by the agent's OWN resolved globs, not the catalog's
+        # ``loaded_by_agents`` field: that field is annotated from the
+        # user-level specs, so for a project spec that shadows a user one it
+        # would disagree with the winner ``agent_skill_globs`` just resolved.
+        # Matching the rows against these globs keeps ``list_agents`` the
+        # single owner of which spec wins.
+        survey = getattr(rows, "survey", None)
+        with one_listing_view(facts, resolved=getattr(survey, "resolved", None)):
+            scoped = skill_rows_for_globs(shown, globs, project_dir=project_dir)
+        answer = {"skills": scoped, "agent_scoped": True, "agent": agent}
+    facts.seal()
+    return JsonBody(json.dumps(answer).encode("utf-8"))
 
 
 async def api_skills(request: web.Request) -> web.Response:
@@ -253,6 +304,10 @@ async def api_skills(request: web.Request) -> web.Response:
     unfiltered array, so without it the client cannot tell "no skills are
     mapped to this agent" apart from "no skills exist at all". Every
     unscoped path keeps the bare-array shape unchanged.
+
+    The list is sent from a kept answer while nothing it was made from has
+    changed (:func:`_skills_body`), with an ETag, so a repeated request costs a
+    304.
     """
     state: DashboardState = request.app["state"]
     session_key = _read_session_key(request)
@@ -456,37 +511,8 @@ async def api_skills(request: web.Request) -> web.Response:
                 status=409,
             )
         return web.json_response(result)
-    result = await _assemble_skills_catalog(skills, project_dir)
-    agent = request.query.get("agent") or None
-    if agent:
-        # Resolve the agent's skill globs against the SAME project the catalog
-        # was assembled for. ``agent_skill_globs`` reads the winning spec
-        # ``list_agents(project_dir=…)`` picks (project scope shadows user), so
-        # a custom agent's workspace-relative ``skill://`` glob anchors at the
-        # project exactly as ``session_skill_globs`` does on the runtime path.
-        # Off-loop either way: the warm path costs one scandir signature check,
-        # the cold path walks and parses ~/.kiro/agents.
-        globs = await asyncio.get_running_loop().run_in_executor(
-            discovery_executor(),
-            functools.partial(agent_skill_globs, agent, project_dir=project_dir),
-        )
-        if globs:
-            # Filter by the agent's OWN resolved globs, not the catalog's
-            # ``loaded_by_agents`` field: that field is annotated from the
-            # user-level specs, so for a project spec that shadows a user one it
-            # would disagree with the winner ``agent_skill_globs`` just resolved.
-            # Matching the rows against these globs keeps ``list_agents`` the
-            # single owner of which spec wins. Off-loop: ``skill_rows_for_globs``
-            # delegates to ``_agents_loading_skill`` (the annotation's own
-            # matcher), whose resolved-path retry and alias fallback touch the
-            # filesystem per non-matching row, so on a large network-backed
-            # catalog it must not run on the event loop.
-            result = await asyncio.get_running_loop().run_in_executor(
-                discovery_executor(),
-                functools.partial(skill_rows_for_globs, result, globs, project_dir=project_dir),
-            )
-            return web.json_response({"skills": result, "agent_scoped": True, "agent": agent})
-    return web.json_response(result)
+    prepared = await _skills_body(skills, project_dir, request.query.get("agent") or None)
+    return await conditional_json_response(request, prepared.answer.body, prepared.forms)
 
 
 def _grant_reviewed_project(project_dir: Path, expected: object, *, session_key: str) -> str:

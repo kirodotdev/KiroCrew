@@ -1003,6 +1003,21 @@ def deadline_now() -> float:
     return time.clock_gettime(_DEADLINE_CLOCK_ID)
 
 
+def fine_timer_tick(begin: bool) -> bool:
+    """Ask Windows for a timer tick every millisecond, or give it back; whether it did so.
+
+    A wait for some milliseconds ends there only at a tick, 15.6 ms apart as a rule. The fine
+    one costs the host power, so each granted begin is owed one end. POSIX has none to grant.
+    """
+    if not IS_WINDOWS:
+        return False
+    try:
+        winmm = ctypes.WinDLL("winmm")  # type: ignore[attr-defined]
+        return bool((winmm.timeBeginPeriod if begin else winmm.timeEndPeriod)(1) == 0)
+    except (AttributeError, OSError):
+        return False
+
+
 def process_start_boot_secs(starttime_ticks: float) -> float | None:
     """A process's ``starttime`` ticks as seconds on the :func:`boottime_now` clock.
 

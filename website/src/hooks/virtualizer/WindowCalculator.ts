@@ -402,15 +402,7 @@ export class OffsetIndex {
     }
     // Diff the overlapping prefix: pick up refined measurements in place.
     // Untouched rows cost one comparison and zero tree writes.
-    for (let i = 0; i < this.n; i++) {
-      const h = normHeight(getHeight(i))
-      const prev = this.heights[i]
-      if (h !== prev) {
-        this.pointUpdate(i, h - prev)
-        this.heights[i] = h
-        this.total += h - prev
-      }
-    }
+    for (let i = 0; i < this.n; i++) this.setRow(i, getHeight(i))
     // Append any new tail rows in amortized O(1) each.
     for (let i = this.n; i < count; i++) {
       const h = normHeight(getHeight(i))
@@ -420,6 +412,16 @@ export class OffsetIndex {
       this.total += h
     }
     this.n = count
+  }
+
+  /** Price one row again. O(log N), and one comparison for an unchanged height. */
+  setRow(index: number, height: number): void {
+    const h = normHeight(height)
+    const prev = this.heights[index]
+    if (h === prev) return
+    this.pointUpdate(index, h - prev)
+    this.heights[index] = h
+    this.total += h - prev
   }
 
   /** Cumulative height of rows [0, index). Clamped to [0, totalHeight]. O(log N). */

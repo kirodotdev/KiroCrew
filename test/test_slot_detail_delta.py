@@ -266,18 +266,20 @@ class TestRowIdentities:
         _, ids = prepare_message_rows(rows, True, live_child="")
         assert ids == [None, None]
 
-    def test_owner_view_rows_have_no_identity(self, monkeypatch):
-        from kiro_crew.dashboard import wire_render
+    def test_a_row_shown_as_written_has_another_identity_than_the_redacted_one(self):
+        """A cursor taken before redaction was turned on vouches for no row after it."""
+        from kiro_crew.dashboard.wire_render import prepare_message_rows
+        from kiro_crew.security.redaction_switch import owner_view
 
-        monkeypatch.setattr(wire_render, "bypassed_in", lambda _seam: True)
-        _, ids = wire_render.prepare_message_rows(
-            [{"role": "assistant", "content": "x", "cls": "msg msg-a"}], False, live_child=""
-        )
-        assert ids == [None]
+        rows = [{"role": "assistant", "content": "x", "cls": "msg msg-a"}]
+        _, redacted = prepare_message_rows(rows, False, live_child="")
+        with owner_view():
+            _, as_written = prepare_message_rows(rows, False, live_child="")
+        assert None not in (redacted[0], as_written[0])
+        assert as_written != redacted
 
-    @pytest.mark.parametrize("use_memo", [True, False])
     def test_an_edit_mid_render_cannot_pair_a_fragment_with_another_rows_identity(
-        self, monkeypatch, use_memo
+        self, monkeypatch
     ):
         """The event loop edits rows in place while the worker thread renders them."""
         from kiro_crew.dashboard import wire_render
@@ -292,15 +294,12 @@ class TestRowIdentities:
             return out
 
         monkeypatch.setattr(wire_render, "_render_row", _render_then_edit)
-        fragments, ids = wire_render.prepare_message_rows(
-            [live], False, live_child="", use_memo=use_memo
-        )
+        fragments, ids = wire_render.prepare_message_rows([live], False, live_child="")
         monkeypatch.setattr(wire_render, "_render_row", real)
         _, before_ids = wire_render.prepare_message_rows(
             [{"role": "assistant", "content": "before", "cls": "msg msg-a"}],
             False,
             live_child="",
-            use_memo=use_memo,
         )
         assert "before" in fragments[0]
         assert ids == before_ids

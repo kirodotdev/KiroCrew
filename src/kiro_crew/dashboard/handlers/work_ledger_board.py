@@ -33,10 +33,12 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import json
 import logging
 from collections.abc import Callable, Mapping
 from datetime import datetime
-from typing import Any
+from functools import partial
+from typing import Any, NamedTuple
 
 from aiohttp import web
 
@@ -44,7 +46,15 @@ from kiro_crew import session_ledger, work_ledger
 from kiro_crew.crew_log.errors import CrewLogError
 from kiro_crew.dashboard.conditional_get import conditional_json_response
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
-from kiro_crew.dashboard.handlers.crew_board_flight import BoardAnswer, shared_board
+from kiro_crew.dashboard.handlers.crew_board_facts import (
+    BoardNow,
+    board_now,
+    item_now,
+    note_bindings,
+    note_ledger,
+    note_undelivered,
+)
+from kiro_crew.dashboard.handlers.crew_board_flight import BoardAnswer
 from kiro_crew.dashboard.handlers.work_ledger import (
     _MAX_EVENT_TAIL,
     _audit,
@@ -59,13 +69,13 @@ from kiro_crew.dashboard.handlers.work_ledger import (
     _slot_loop_held,
     _slot_looping,
     _slot_open,
-    _slot_pending,
-    _slot_running,
     _slot_turn_running,
     _tail_events,
 )
-from kiro_crew.dashboard.session_activity import session_activity, session_execution_active
+from kiro_crew.dashboard.prepared_view import PreparedView
+from kiro_crew.dashboard.read_facts import ReadFacts
 from kiro_crew.dashboard.state import DashboardState
+from kiro_crew.dashboard.view_facts import note_redaction
 from kiro_crew.platform.context import redact_via_context
 from kiro_crew.work_vocab import ask_is_current, waits_on_person
 
@@ -130,6 +140,10 @@ _TAKE_OVER_UNAVAILABLE_CODE = "no_server_primitive"
 
 #: Source label on the SEL line this surface's stop writes.
 _STOP_SOURCE = "crew_board"
+
+#: The last board of each conductor, sent again while nothing its build read has changed
+#: (``crew_board_facts`` names the inputs).
+_boards: PreparedView[BoardAnswer] = PreparedView("crew-board", max_bytes=16 << 20)
 
 
 def _mask_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -691,23 +705,6 @@ def open_item_count(slot_key: str) -> int | None:
     return sum(1 for item in items if not item.is_terminal)
 
 
-def _alive_of(state: DashboardState, worker_key: str, *, current: bool = True) -> str:
-    """``running`` / ``idle`` / ``closed`` for a worker session key.
-
-    Computed here and the key discarded, because the page may not have the key.
-    An item never bound to a session is ``closed``: nothing is running for it.
-    An item that is not the worker's *current* one is at most ``idle``: the
-    worker's turn is for another item.
-    """
-    if not worker_key:
-        return "closed"
-    if current and _slot_running(state, worker_key):
-        return "running"
-    if _slot_open(state, worker_key) or _find_slot(state, worker_key) is not None:
-        return "idle"
-    return "closed"
-
-
 def with_worker_facts(value: Any, state: Any, conductor: str = "") -> Any:
     """*value* with each LOCAL work item stamped ``worker``, ``stale``, ``awaits_person``
     and, when *conductor* names the board's slot, ``orphaned``.
@@ -720,9 +717,8 @@ def with_worker_facts(value: Any, state: Any, conductor: str = "") -> Any:
     it), yet whether that worker is mid-turn is what tells "working" from "waiting".
     So the two facts are derived here from the key, BEFORE the mask, and only the
     derived words travel: ``worker`` is ``running`` / ``idle`` / ``closed``, ``stale``
-    is :func:`work_ledger.is_stale`. The word is :func:`_alive_of` and the liveness
-    behind ``stale`` is :func:`work_ledger.item_liveness`, both as the Crew page reads
-    them, so the two pages cannot disagree.
+    is :func:`work_ledger.is_stale`. Both come from ``crew_board_facts.item_now``, the
+    Crew page's own read, so the two pages cannot disagree.
 
     ``orphaned`` is :func:`work_ledger.is_orphaned` over whether *conductor*'s slot is
     still open, the Crew page's own read: no main chat is left to read the item's
@@ -750,42 +746,18 @@ def with_worker_facts(value: Any, state: Any, conductor: str = "") -> Any:
         facts: dict[str, Any] = {}
         if conductor_alive is not None:
             facts["orphaned"] = work_ledger.is_orphaned(item, conductor_slot_exists=conductor_alive)
-        running, closed, looping, held = work_ledger.item_liveness(
-            "",
-            item,
-            running=lambda k: _slot_running(state, k),
-            closed=lambda k: _slot_closed(state, k),
-            looping=_slot_looping,
-            held=_slot_loop_held,
-        )
-        worker_key = item.worker_session_key or ""
-        pending = _slot_pending(state, worker_key)
-        facts["stale"] = work_ledger.is_stale(
-            item,
-            worker_running=running or pending,
-            worker_closed=closed,
-            worker_looping=looping,
-            worker_loop_held=held,
-        )
-        # Idle, and its worker's own loop will wake it (waiting on CI): the page reads
-        # it as working, not waiting. A running turn keeps its own live reading.
-        facts["looping"] = looping and not running
-        facts["worker"] = _alive_of(state, worker_key)
+        now = item_now(state, item)
+        facts["stale"] = now.stale
+        facts["looping"] = now.looping
+        facts["worker"] = now.alive
         events = raw.get("events")
         facts["awaits_person"] = not item.is_terminal and awaits_person(
             item,
             [e for e in events if isinstance(e, dict)] if isinstance(events, list) else [],
-            running=_slot_turn_running(state, worker_key),
+            running=now.turn_running,
         )
         out.append({**raw, **facts})
     return out
-
-
-def _remote_alive(running: bool, closed: bool) -> str:
-    """``running`` / ``idle`` / ``closed`` for a remote worker, from its stored record."""
-    if running:
-        return "running"
-    return "closed" if closed else "idle"
 
 
 async def api_work_ledger_board(request: web.Request) -> web.Response:
@@ -826,16 +798,19 @@ async def api_work_ledger_board(request: web.Request) -> web.Response:
             status=400,
         )
     key = session_ledger.ledger_key(requested)
-    # Single flight (see crew_board_flight): concurrent reads share one build that
-    # started after each of them arrived; nothing is kept afterwards. The owner gate and
-    # the request's own validation ran above, so only an admitted caller joins a build.
+    # The last board goes out again while its inputs are unchanged, and concurrent reads
+    # share one build (prepared_view). The owner gate and the request's own validation ran
+    # above, so only an admitted caller gets a kept board or joins a build.
     #
     # A build that raises is answered here with a code, the way the sibling ledger routes
     # answer the same faults. Left to aiohttp it is a bare 500 that says neither what
     # failed nor whether the Board's next poll can clear it.
+    state = request.app["state"]
     try:
-        answer = await shared_board(
-            key, requested, lambda: _build_board(request.app["state"], requested, key, caller)
+        prepared = await _boards.get(
+            state,
+            repr((key, requested)),
+            partial(_build_board, state, requested, key, caller),
         )
     except work_ledger.WorkLedgerError as exc:
         logger.warning("crew board: the store refused the read of %s", key, exc_info=True)
@@ -854,15 +829,16 @@ async def api_work_ledger_board(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "the board could not be read", "code": "read_failed"}, status=500
         )
+    answer = prepared.answer
     if answer.status != 200:
         return web.Response(body=answer.body, status=answer.status, content_type="application/json")
     # Record the ALLOWED read, not only denials: an owner gate that logs a grant
     # nowhere leaves an operator unable to prove which conductor ledgers were read
     # and by whom. Safe GET methods skip the dashboard chain's audit middleware, so
     # the grant is logged here or not at all. Caller is the operator; the conductor
-    # whose ledger was read is a resource, never the caller. Once per read, shared build or not.
+    # whose ledger was read is a resource, never the caller. Once per read, built or kept.
     _audit(caller, "crew_board_read", "ok", resources=f"conductor={key} items={answer.items}")
-    return await conditional_json_response(request, answer.body)
+    return await conditional_json_response(request, answer.body, prepared.forms)
 
 
 def _answer_of(response: web.Response) -> BoardAnswer:
@@ -870,11 +846,15 @@ def _answer_of(response: web.Response) -> BoardAnswer:
     return BoardAnswer(response.status, bytes(response.body or b""))  # type: ignore[arg-type]
 
 
-async def _build_board(state: DashboardState, requested: str, key: str, caller: str) -> BoardAnswer:
+async def _build_board(
+    state: DashboardState, requested: str, key: str, caller: str, facts: ReadFacts
+) -> BoardAnswer:
     """One build of the board answer: ledger snapshot, liveness join, mask, redaction.
 
     Takes the gateway state and plain strings, never the request: the build is shared and
-    outlives the caller that started it.
+    outlives the caller that started it. Each input is noted in *facts* as
+    ``crew_board_facts`` lays down; what is read here without a note there would leave a
+    kept board standing after it changed.
     """
     # A cache commit and its record append are two steps, and a read landing
     # between them serves a mutation the record may yet roll back -- or, once an
@@ -884,20 +864,14 @@ async def _build_board(state: DashboardState, requested: str, key: str, caller: 
     # outside the hold because it reads only what the hold already captured.
     try:
         async with _board_lock(key):
+            await asyncio.to_thread(note_ledger, facts, key)
             record, refusal = await _own_ledger(key, "work_ledger_board", caller)
             if refusal is not None:
                 return _answer_of(refusal)
             dirty = await _refuse_if_dirty(key, caller, "work_ledger_board")
             if dirty is not None:
                 return _answer_of(dirty)
-            items = await asyncio.to_thread(work_ledger.list_work_items, key)
-            # Every item's tail in one executor hop: each hop queues behind the
-            # shared pool, so the hop count must not grow with the board.
-            event_tails = await asyncio.to_thread(
-                lambda: {
-                    item.item_id: _tail_events(key, item.item_id, _MAX_EVENT_TAIL) for item in items
-                }
-            )
+            items, event_tails = await asyncio.to_thread(_items_and_tails, facts, key)
     except work_ledger.WorkLedgerError as exc:
         if exc.code != work_ledger.CODE_INVALID_VALUE:
             raise
@@ -909,64 +883,119 @@ async def _build_board(state: DashboardState, requested: str, key: str, caller: 
         )
     assert record is not None
 
-    conductor_alive = _slot_open(state, key)
-    conductor_slot = _find_slot(state, key)
-    conductor_activity = (
-        session_activity(state, conductor_slot) if conductor_slot is not None else ()
-    )
-    # The worker's transport, not the ledger: a report the harness never delivered.
-    # Read outside the board hold because it is not part of the ledger snapshot.
-    undelivered = await asyncio.to_thread(
-        lambda: {item.item_id: work_ledger.read_undelivered(key, item) for item in items}
-    )
-
-    remote_live = await asyncio.to_thread(work_ledger.remote_liveness_map, key, items)
+    beside = await asyncio.to_thread(_read_beside_ledger, facts, requested, key, items)
     # A closed item keeps its worker's key after the worker is bound to a newer
     # item, so the worker's busy turn says nothing about it unless the worker is
-    # still bound to it (a closed item asked to work again). ``_alive_of`` asks
-    # that only of a running worker, so only a running worker's binding is read;
-    # any other closed item counts as not current, which reads idle anyway.
-    closed_local = [
-        item
-        for item in items
-        if item.is_terminal and item.worker_session_key and not item.worker_instance_id
-    ]
-    running_closed = [
-        item for item in closed_local if _slot_running(state, item.worker_session_key or "")
-    ]
-    bound_now = await asyncio.to_thread(
-        lambda: {item.item_id for item in running_closed if _binds_back(key, item)}
-    )
-    not_current = {item.item_id for item in closed_local} - bound_now
+    # still bound to it (a closed item asked to work again). Only a running worker
+    # raises the question, so only a running worker's binding is read. The live half
+    # is asked again after that read: a worker can stop or close meanwhile.
+    asked: dict[str, bool] = {}
+    while True:
+        now = board_now(state, key, items, beside.remote)
+        busy_closed = [
+            item
+            for item in items
+            if item.is_terminal
+            and not item.worker_instance_id
+            and item.item_id not in asked
+            and now.items[item.item_id].alive == "running"
+        ]
+        if not busy_closed:
+            break
+        asked.update(await asyncio.to_thread(_moved_on, facts, key, busy_closed))
+    facts.live(partial(board_now, state, key, items, beside.remote), now)
+    moved_on = {item_id for item_id, gone in asked.items() if gone}
+    note_redaction(facts)
+    answer = await asyncio.to_thread(_draw_board, record, items, event_tails, beside, now, moved_on)
+    facts.seal(*map(vars, items))
+    return answer
+
+
+def _items_and_tails(
+    facts: ReadFacts, key: str
+) -> tuple[list[work_ledger.WorkItem], dict[str, list[work_ledger.WorkEvent]]]:
+    """Every item and its event tail, in the one executor hop they share: each hop queues
+    behind the shared pool, so the hop count must not grow with the board. FILE I/O."""
+    with work_ledger.telling_unread(facts.unprovable):
+        items = work_ledger.list_work_items(key, fresh=True)
+        tails = {i.item_id: _tail_events(key, i.item_id, _MAX_EVENT_TAIL) for i in items}
+    return items, tails
+
+
+class _BesideLedger(NamedTuple):
+    """What a board shows that its ledger does not hold."""
+
+    #: The worker's transport, not the ledger: a report the harness never delivered.
+    undelivered: dict[str, dict[str, str] | None]
+    #: A remote worker's stored ``(running, closed)``.
+    remote: dict[str, tuple[bool, bool]]
+    #: The conductor's offered answers, which the conductor mode Board's Needs your input
+    #: draws as Reply buttons the way goal-board does.
+    asks: dict[str, list[str]]
+    #: What the warm welcome last read about each item's pull request, with its read time.
+    pr_facts: dict[str, dict[str, Any]]
+
+
+def _read_beside_ledger(
+    facts: ReadFacts, requested: str, key: str, items: list[work_ledger.WorkItem]
+) -> _BesideLedger:
+    """The inputs a board has beside its ledger snapshot, each noted. FILE I/O."""
+    note_undelivered(facts, items)
+    with work_ledger.telling_unread(facts.unprovable):
+        undelivered = {item.item_id: work_ledger.read_undelivered(key, item) for item in items}
+    remote_items = [item for item in items if item.worker_instance_id]
+    remote = work_ledger.remote_liveness_map(key, remote_items)
+    if remote_items:
+        facts.value(partial(work_ledger.remote_liveness_map, key, remote_items), remote)
+    told = _crew_log_facts(requested, items)
+    # As text: the page gets each object's keys in the order the log holds them.
+    facts.value(lambda: json.dumps(_crew_log_facts(requested, items)), json.dumps(told))
+    return _BesideLedger(undelivered, remote, *told)
+
+
+def _crew_log_facts(
+    requested: str, items: list[work_ledger.WorkItem]
+) -> tuple[dict[str, list[str]], dict[str, dict[str, Any]]]:
+    """What the conductor's crew log adds to its board. FILE I/O."""
+    open_ids = {item.item_id for item in items if not item.is_terminal}
+    return _conductor_asks(requested, open_ids), pr_facts(requested, items)
+
+
+def _moved_on(facts: ReadFacts, key: str, items: list[work_ledger.WorkItem]) -> dict[str, bool]:
+    """For each of *items*, whether its worker is bound to another item by now. FILE I/O."""
+    note_bindings(facts, items)
+    with work_ledger.telling_unread(facts.unprovable):
+        return {item.item_id: not _binds_back(key, item) for item in items}
+
+
+def _draw_board(
+    record: work_ledger.ConductorRecord,
+    items: list[work_ledger.WorkItem],
+    event_tails: dict[str, list[work_ledger.WorkEvent]],
+    beside: _BesideLedger,
+    now: BoardNow,
+    moved_on: set[str],
+) -> BoardAnswer:
+    """The answer these inputs make, and nothing else read.
+
+    Off the loop: the redaction stack is a wide regex sweep over every string in
+    up to 32 items and their event tails, which is real CPU and would otherwise
+    block the gateway's loop for the duration.
+    """
+    from kiro_crew.dashboard import conductor_mode_run
+
     rows: list[dict[str, Any]] = []
     for item in items:
+        live = now.items[item.item_id]
+        if live.alive == "running" and item.item_id in moved_on:
+            live = live._replace(alive="idle")  # it works for its newer item, not for this one
         row = item.to_dict()
         row.pop("wake_ref", None)  # the owner's alone (``member_goals.wake_spend``)
-        row["orphaned"] = work_ledger.is_orphaned(item, conductor_slot_exists=conductor_alive)
-        running, closed, looping, held = work_ledger.item_liveness(
-            key,
-            item,
-            running=lambda k: _slot_running(state, k),
-            closed=lambda k: _slot_closed(state, k),
-            looping=_slot_looping,
-            held=_slot_loop_held,
-            remote=remote_live.get(item.item_id) or (False, False),
-        )
-        worker_key = item.worker_session_key or ""
-        pending = False if item.worker_instance_id else _slot_pending(state, worker_key)
-        turn_running = running if item.worker_instance_id else _slot_turn_running(state, worker_key)
-        row["stale"] = work_ledger.is_stale(
-            item,
-            worker_running=running or pending,
-            worker_closed=closed,
-            worker_looping=looping,
-            worker_loop_held=held,
-        )
-        # Idle, and its worker's own loop will wake it (waiting on CI): the Crew panel
-        # reads it as running, not waiting. A running turn keeps its own reading.
-        row["looping"] = looping and not running
+        row["orphaned"] = work_ledger.is_orphaned(item, conductor_slot_exists=now.conductor_open)
+        row["stale"] = live.stale
+        row["looping"] = live.looping
         row["acceptance_concrete"] = work_ledger.is_acceptance_concrete(item.acceptance)
-        row["report_undelivered"] = undelivered.get(item.item_id)
+        row["report_undelivered"] = beside.undelivered.get(item.item_id)
         events = [event.to_dict() for event in event_tails[item.item_id]]
         # The conductor's ask record only while it explains the question waiting now:
         # a newer report is a new question it has not vetted, so the card must not
@@ -975,34 +1004,19 @@ async def _build_board(state: DashboardState, requested: str, key: str, caller: 
             row.pop("ask")
         # Waits on the PERSON: the one test the sidebar's crew_work count uses too.
         row["awaits_person"] = not item.is_terminal and awaits_person(
-            item, events, running=turn_running
+            item, events, running=live.turn_running
         )
         row["events"] = _mask_events(events)
         rows.append(
             _project_item(
                 row,
-                alive=(
-                    _remote_alive(running, closed)
-                    if item.worker_instance_id
-                    else _alive_of(state, worker_key, current=item.item_id not in not_current)
-                ),
+                alive=live.alive,
                 outstanding=_is_outstanding(item, row["events"]),
                 terminal=item.is_terminal,
             )
         )
 
-    # The conductor's offered answers, which the conductor mode Board's Needs your input
-    # draws as Reply buttons the way goal-board does.
-    asks = await asyncio.to_thread(
-        _conductor_asks, requested, {item.item_id for item in items if not item.is_terminal}
-    )
-    # What the warm welcome last read about each item's pull request, with its read time.
-    facts_by_item = await asyncio.to_thread(pr_facts, requested, items)
     # Done or stopped: the item states and whether the conductor's patrol is still on.
-    from kiro_crew import conductor_patrol
-    from kiro_crew.autonudge import get_instance
-    from kiro_crew.dashboard import conductor_mode_run
-
     open_items, accepted, not_done = conductor_mode_run.item_counts(item.state for item in items)
     run = conductor_mode_run.run_facts(
         open_items=open_items,
@@ -1014,18 +1028,15 @@ async def _build_board(state: DashboardState, requested: str, key: str, caller: 
             if record.goal_items_base == work_ledger.LEGACY_GOAL_BASE
             else record.goal_items_used
         ),
-        patrol=conductor_mode_run.patrol_of(
-            get_instance(), (conductor_patrol.nudge_slot_for(state, key) or "", key)
-        ),
+        patrol=now.patrol,
     )
-
     payload = {
         "conductor": record.to_dict(),
-        "conductor_alive": "idle" if conductor_alive else "closed",
-        "conductor_working": session_execution_active(conductor_activity),
+        "conductor_alive": "idle" if now.conductor_open else "closed",
+        "conductor_working": now.conductor_working,
         "items": rows,
-        "asks": asks,
-        "pr_facts": facts_by_item,
+        "asks": beside.asks,
+        "pr_facts": beside.pr_facts,
         "run": run,
         # The ONE capability the page actually reads, because it changes what the
         # page renders: no take-over button is rendered while this is false.
@@ -1038,11 +1049,7 @@ async def _build_board(state: DashboardState, requested: str, key: str, caller: 
         # reader.
         "take_over_available": _TAKE_OVER_AVAILABLE,
     }
-    # Off the loop: the redaction stack is a wide regex sweep over every string in
-    # up to 32 items and their event tails, which is real CPU and would otherwise
-    # block the gateway's loop for the duration.
-    redacted = await asyncio.to_thread(_redact_deep, payload)
-    return BoardAnswer(200, web.json_response(redacted).body, len(rows))  # type: ignore[arg-type]
+    return BoardAnswer(200, json.dumps(_redact_deep(payload)).encode("utf-8"), len(rows))
 
 
 def _refuse(code: str, message: str, status: int) -> web.Response:

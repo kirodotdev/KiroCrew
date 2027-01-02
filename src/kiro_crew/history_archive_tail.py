@@ -21,7 +21,7 @@ import logging
 import mmap
 import os
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from collections.abc import Set as AbstractSet
 from itertools import islice
 from pathlib import Path
@@ -460,11 +460,23 @@ def unclear_archive(log: ConversationLog, key: str) -> bool:
     return True
 
 
+def owns_segments(log: ConversationLog, keys: Iterable[str]) -> bool:
+    """Whether a transcript of *keys* has archive segments, from one look at the folder. BLOCKING.
+
+    ``True`` when the archive cannot be listed: the read that follows reports it.
+    """
+    return _any_archived(log, _file_stems(log, keys))
+
+
 def _stems(log: ConversationLog, key: str, chained: bool) -> list[str]:
     """The case-normalized file stems of *key* (*chained*: of every file of its tab)."""
+    return _file_stems(log, log._read_projection._chain_keys(key) if chained else [key])
+
+
+def _file_stems(log: ConversationLog, keys: Iterable[str]) -> list[str]:
+    """The case-normalized stem of each of *keys*' files."""
     from kiro_crew import history as facade
 
-    keys = log._read_projection._chain_keys(key) if chained else [key]
     # Only a key with a legacy name needs ``_path``, which stats the file.
     return [
         os.path.normcase(facade._safe_key(k) if facade.legacy_key(k) is None else log._path(k).stem)

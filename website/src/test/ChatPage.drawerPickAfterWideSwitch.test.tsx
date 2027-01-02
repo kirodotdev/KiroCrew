@@ -80,9 +80,15 @@ vi.mock('../hooks/useAgents', () => {
 })
 vi.mock('../hooks/useFilteredDropdown', () => ({ useFilteredDropdown: () => ({ filtered: [], query: '', setQuery: vi.fn(), selectedIndex: 0, setSelectedIndex: vi.fn(), onKeyDown: vi.fn() }) }))
 vi.mock('../hooks/useVoiceInput', () => ({ useVoiceInput: () => ({ recording: false, transcribing: false, toggle: vi.fn() }), voiceInputSupported: false }))
-/** Mutable so a test can fold the device mid-session: wide first, phone after. */
-const viewport = vi.hoisted(() => ({ isMobile: false }))
-vi.mock('../hooks/useIsMobile', () => ({ useIsMobile: () => viewport.isMobile }))
+/** A test folds the device mid-session: wide first, phone after. Readers hear it, as
+ *  they hear the real media query. */
+const viewport = vi.hoisted(() => ({ isMobile: false, heard: new Set<() => void>() }))
+vi.mock('../hooks/useIsMobile', async () => {
+  const { useSyncExternalStore } = await import('react')
+  const hear = (read: () => void) => { viewport.heard.add(read); return () => { viewport.heard.delete(read) } }
+  return { useIsMobile: () => useSyncExternalStore(hear, () => viewport.isMobile) }
+})
+const fold = () => act(async () => { viewport.isMobile = true; viewport.heard.forEach(read => read()) })
 vi.mock('../api/client', () => ({
   api: Object.fromEntries(
     ['sessions', 'chatSlotDetail', 'createChatSlot', 'deleteChatSlot', 'resumeChatSlot',
@@ -212,8 +218,7 @@ describe('ChatPage — phone drawer pick after a wide-layout switch', () => {
     await waitFor(() => expect(liveSid()).toBe('slot-b'))
 
     // The device folds: phone layout, same tab, same stack.
-    viewport.isMobile = true
-    await act(async () => { store.dispatch(sseSlots([...SLOTS] as never)) })
+    await fold()
     openDrawer()
     expect(drawerMounted()).toBe(true)
 
@@ -241,8 +246,7 @@ describe('ChatPage — phone drawer pick after a wide-layout switch', () => {
     await act(async () => { await store.dispatch(switchSlot('slot-b')) })
     await waitFor(() => expect(liveSid()).toBe('slot-b'))
 
-    viewport.isMobile = true
-    await act(async () => { store.dispatch(sseSlots([...SLOTS] as never)) })
+    await fold()
     const depth = (window.history.state as { idx: number }).idx
     openDrawer()
     expect((window.history.state as { idx: number }).idx).toBe(depth + 1)

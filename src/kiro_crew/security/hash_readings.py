@@ -11,6 +11,8 @@ from __future__ import annotations
 import functools
 import re
 
+from .deny_audit_rows import note_outside_read
+
 #: What a shell breaks words on.
 _BREAKS = " \t\n;&|()<>`"
 #: Doubtful ``#`` that also get a text of their own, which bounds the readings.
@@ -123,6 +125,23 @@ def extra_readings(command: str) -> tuple[str, ...]:
         return (as_text(spots),)
     singles = (as_text([i]) for i in spots[:_SINGLES])
     return tuple(dict.fromkeys([as_text(spots), *singles]))
+
+
+def hard_keys() -> "tuple[set[str], tuple[str, ...]] | None":
+    """What :func:`~.deny_waiver.waivable_keys` filters a waiver by, or ``None`` when unreadable.
+
+    The ceiling's pins and the authority's own patterns, both held in memory, so
+    this is safe on the event loop. A rule pinned only by a profile is not in it.
+    """
+    from kiro_crew.platform.context import current_context
+
+    note_outside_read("the pins in force")
+    try:
+        from .denied_rules import pinned_builtin_command_ids
+
+        return pinned_builtin_command_ids(), current_context().security.effective_patterns()
+    except Exception:
+        return None
 
 
 def also_refused(judge):  # type: ignore[no-untyped-def]

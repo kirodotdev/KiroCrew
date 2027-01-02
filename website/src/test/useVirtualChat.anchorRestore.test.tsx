@@ -748,6 +748,24 @@ describe('useVirtualChat: an owed restore yields to the reader', () => {
     expect(el.scrollTop).toBe(1000)
   })
 
+  it.each(['mountIndex', 'scrollToIndex'] as const)('a jump to a row (%s) takes the position: no give-up carries the reader to the bottom', (jump) => {
+    seedHeights('sess-stale', 50, 100)
+    saveScrollAnchor('sess-stale', { key: 'gone', top: 0 })
+    const { el, view } = mount('sess-stale', { scrollTop: 0, scrollHeight: 5000, clientHeight: 400 }, tail(0))
+    expect(view.result.current.restoreGate).toBe(true)
+
+    act(() => {
+      view.result.current[jump](12)
+      // mountIndex leaves the scroll to its caller.
+      if (jump === 'mountIndex') el.scrollTop = 1200
+    })
+    expect(el.scrollTop).toBe(1200)
+    expect(view.result.current.restoreGate).toBe(false)
+    // Past the hold, where an owed restore gives up and pins to 4600.
+    act(() => { vi.advanceTimersByTime(1500) })
+    expect(el.scrollTop).toBe(1200)
+  })
+
   it('a hard input that moves nothing does not cost the reader the saved position', () => {
     seedHeights('sess-stale', 50, 100)
     saveScrollAnchor('sess-stale', { key: 'm5', top: 24 })

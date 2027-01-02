@@ -12,7 +12,7 @@ import { i18nT } from '../../i18n/t'
  * its older-messages spinner here (`spinner`) while no pinned card is shown,
  * beside the button and no taller than it, so it never moves the list.
  */
-export default function EarlierMessagesBar({ loading, failed, onLoad, onFocusRelease, handOff = true, spinner }: {
+export default function EarlierMessagesBar({ loading, failed, onLoad, onFocusRelease, handOff = true, spinner, newer = false }: {
   loading: boolean
   failed: boolean
   onLoad: () => void
@@ -24,6 +24,8 @@ export default function EarlierMessagesBar({ loading, failed, onLoad, onFocusRel
    *  contract); a host whose composer draft is unsaved local state that the
    *  hand-off's navigation would discard (the app embed) turns it off. */
   handOff?: boolean
+  /** It stands for the rows below (`NewerMessagesBar`). */
+  newer?: boolean
 }) {
   const btnRef = useRef<HTMLButtonElement | null>(null)
   const releaseRef = useRef(onFocusRelease)
@@ -46,13 +48,13 @@ export default function EarlierMessagesBar({ loading, failed, onLoad, onFocusRel
           composer's draft is persisted per slot, and an in-chat hand-off opens a
           fresh slot without navigating away. */}
       {failed && (
-        <ErrorNotice variant="inline" message={i18nT('pages.chat.earlierMessagesBar.load_failed')} askAgent={handOff} />
+        <ErrorNotice variant="inline" message={newer ? i18nT('pages.chat.earlierMessagesBar.load_newer_failed') : i18nT('pages.chat.earlierMessagesBar.load_failed')} askAgent={handOff} />
       )}
       {spinner}
       <Btn
         ref={btnRef}
         type="button"
-        data-testid="load-earlier-messages"
+        data-testid={newer ? 'load-newer-messages' : 'load-earlier-messages'}
         onClick={() => { if (!loading) onLoad() }}
         // aria-disabled, not disabled: a disabled button drops focus to <body>, and
         // this control exists for the keyboard and AT users that would strand.

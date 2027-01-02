@@ -73,7 +73,6 @@ from typing import Any
 from kiro_crew import member_goals_hours, member_records, platform_compat
 from kiro_crew.atomic_write import atomic_write, fsync_dir, read_bytes_with_retry
 from kiro_crew.bounded_read import bounded_read
-from kiro_crew.config.paths import data_home
 from kiro_crew.member_goals_bounds import (  # noqa: F401 - the bounds, served here too
     GOAL_TEXT_MAX_CHARS,
     KR_READING_MAX_CHARS,
@@ -250,7 +249,7 @@ def _open_goals_dir(*, create: bool) -> int | None:
     ``member-goals`` is refused instead of redirecting the gateway's write.
     """
     member_records.ensure_migrated()
-    home = os.open(str(data_home().resolve()), os.O_RDONLY | _O_DIRECTORY)
+    home = os.open(str(member_records.records_root().parent), os.O_RDONLY | _O_DIRECTORY)
     try:
         records = _open_dir_at(home, member_records.MEMBER_RECORDS_LEAF, create=create)
     finally:

@@ -107,7 +107,7 @@ describe('ChatPage inline chain consults the skip (source contract)', () => {
   it('passes over hidden rows in the footer-host scan', () => {
     // The footer walk is the shared `replyShowsFooter`: a quiet cycle's hidden
     // say-nothing row after a reply must not read as "another reply follows".
-    expect(src).toContain('replyShowsFooter(m, messagesRef.current, i, slotRunning)')
+    expect(src).toContain('replyShowsFooter(m, messagesRef.current, i, lastTurnOpen)')
     const reply = { role: 'assistant', content: 'done', cls: '' } as ChatMessage
     const quiet = { role: 'assistant', content: '\u200b', cls: '' } as ChatMessage
     const user = { role: 'user', content: 'next', cls: '' } as ChatMessage

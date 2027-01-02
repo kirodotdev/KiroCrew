@@ -25,6 +25,7 @@ import re
 from . import shell_normalizer as _shell_normalizer
 from .call_views import once_per_call
 from .denied_rules import _GIT_PUBLISH_UNGATED
+from .deny_audit_rows import unread
 from .shell_normalizer import (
     _AMBIGUOUS_EXPANSION_RE,
     _PROCESS_SUBSTITUTION_OPENERS,
@@ -208,8 +209,8 @@ def _git_push_name_may_run(text_lower: str, *, whole: bool = False) -> bool:
             _shell_normalizer.normalize_shell_command(text_lower)
         ):
             return True
-    except Exception:
-        return True  # inside the PreToolUse gate: never raise, fail closed
+    except Exception as exc:
+        return unread(exc, True)  # inside the PreToolUse gate: never raise, fail closed
     at = text_lower.find("git_push")
     while at != -1:
         if not arguments.issuperset(range(at, at + len("git_push"))):
@@ -256,8 +257,8 @@ def _is_git_push_via_normalizer(text_lower: str) -> bool:
     """
     try:
         tokens = _shell_normalizer.normalize_shell_command(text_lower)
-    except Exception:
-        return False
+    except Exception as exc:
+        return unread(exc, False)
 
     if _has_git_push_word_pair(tokens):
         return True
@@ -276,8 +277,8 @@ def _is_git_push_via_normalizer(text_lower: str) -> bool:
             _windows_words_hold_git_push(_split_git_words(segment))
             for segment in _split_push_command_segments(text_lower)
         )
-    except Exception:
-        return False
+    except Exception as exc:
+        return unread(exc, False)
 
 
 def _split_git_words(segment: str) -> list[str]:
@@ -337,7 +338,9 @@ def _windows_words_hold_git_push(words: list[str]) -> bool:
 
 def _has_git_push_word_pair(tokens: list[str]) -> bool:
     """True when *tokens* hold a git program word whose subcommand is ``push``."""
-    if not tokens:
+    # ``_resolves_to`` below reads a token or a piece of it, so without these letters in
+    # one token no word is the subcommand.
+    if not any("push" in token for token in tokens):
         return False
 
     # Glued operators are not part of the word: ``(git`` is the git program and
@@ -1357,8 +1360,8 @@ def _git_publish_floor_tags(
                         _shell_normalizer.normalize_shell_command(command)
                     )
                 )
-            except Exception:
-                tags.add(_GIT_PUBLISH_UNGATED)
+            except Exception as exc:
+                tags.add(unread(exc, _GIT_PUBLISH_UNGATED))
                 continue
             if not defer_to_payload:
                 tags.add(_GIT_PUBLISH_UNGATED)
