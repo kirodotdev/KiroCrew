@@ -1552,6 +1552,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         signal_orphaned_spawn_group,
     )
     from kiro_crew.session_pid_rss import (  # noqa: F401
+        _LEFTOVER_EXIT_WAIT_SECS,
         _LEFTOVER_NAME_MAX,
         _PAGE_SIZE,
         Leftover,
@@ -1570,6 +1571,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         end_session_leftovers,
         find_session_leftovers,
         get_session_rss_mb,
+        running_leftovers,
         windows_child_trees,
     )
     from kiro_crew.session_pid_tracking import (  # noqa: F401
@@ -1581,6 +1583,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _PROTECTED_PIDS,
         _SESSION_PID_FILE,
         SWEEP_SPAWN_GRACE_SECONDS,
+        RecordedPid,
         _append_pid_entry,
         _collect_active_pids,
         _drop_cut_entry,
@@ -1589,6 +1592,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _pid_age_unknown_logged,
         _pid_field,
         _pid_gone_or_unmanaged,
+        _pid_has_exited,
         _protected_pids,
         _recorded_start_token,
         _replace_child_pids,
