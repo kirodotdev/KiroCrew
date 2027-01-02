@@ -1347,6 +1347,7 @@ def win_open_no_reparse(
     links_only: bool = False,
     append: bool = False,
     share_delete: bool = False,
+    deny_write: bool = False,
 ) -> int:  # pragma: no cover
     """Windows: open the object at *path* ITSELF, never through a reparse point.
 
@@ -1369,6 +1370,10 @@ def win_open_no_reparse(
     it on every handle a writer keeps open. It cannot be combined with
     ``directory``.
 
+    ``deny_write`` opens a file for reading and shares reads only: while the descriptor
+    lives an open for writing fails, one from WSL included, and this open fails while
+    anyone has the file open for writing. It cannot be combined with the other modes.
+
     The native handle is transferred to a CRT descriptor only on success; release
     it with ``os.close``.
     """
@@ -1376,6 +1381,8 @@ def win_open_no_reparse(
         raise ValueError("append cannot be combined with directory")
     if share_delete and directory:
         raise ValueError("share_delete cannot be combined with directory")
+    if deny_write and (directory or append or share_delete):
+        raise ValueError("deny_write cannot be combined with another mode")
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
     kernel.CreateFileW.argtypes = [
         wintypes.LPCWSTR,
@@ -1393,9 +1400,11 @@ def win_open_no_reparse(
         desired_access = _WIN_FILE_LIST_DIRECTORY
     elif append:
         desired_access = _WIN_FILE_APPEND_DATA | _WIN_FILE_READ_ATTRIBUTES | _WIN_SYNCHRONIZE
+    elif deny_write:
+        desired_access = _WIN_GENERIC_READ
     else:
         desired_access = _WIN_GENERIC_READ | _WIN_GENERIC_WRITE
-    if directory:
+    if directory or deny_write:
         share_mode = _WIN_FILE_SHARE_READ
     elif share_delete:
         share_mode = _WIN_FILE_SHARE_READ_WRITE | _WIN_FILE_SHARE_DELETE
@@ -1412,7 +1421,7 @@ def win_open_no_reparse(
     )
     if handle is None or handle == wintypes.HANDLE(-1).value:
         raise ctypes.WinError(ctypes.get_last_error())  # type: ignore[attr-defined]
-    if directory:
+    if directory or deny_write:
         fd_flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
     elif append:
         fd_flags = os.O_WRONLY | os.O_APPEND | getattr(os, "O_BINARY", 0)

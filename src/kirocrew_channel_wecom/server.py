@@ -14,8 +14,11 @@ Environment (all set by the channel host):
   Without it, ``WECOM_WS_URL`` must be a loopback ``ws://`` fake.
 * ``CHANNEL_TYPE``: on real WeCom it must be ``wecom``.
 * The ``CHANNEL_*`` set, as for the Slack server; senders are WeCom user ids, and a
-  conversation is ``u:<user id>``: one-to-one chats only. A group's message is
-  refused before anything is fetched or queued.
+  conversation is ``u:<user id>`` (a one-to-one chat) or a group's chat id.
+  ``CHANNEL_GROUP_LISTS`` is the Bot's group list (its ``allow_conversations``): a
+  group it does not list is refused before anything is fetched or queued, and its
+  id is logged once so an owner can list it. In a listed group a sender is heard
+  by id, or by ``*`` in the Bot's sender list; a one-to-one chat needs the id.
 
 WeCom keeps one live connection per AI bot. When another connection takes the bot
 over, WeCom tells this one ``disconnected_event``: the client stops and does not
@@ -69,6 +72,8 @@ BOT_LEAF = "allowed_bot_ids"
 #: A single chat's conversation id is this before the person's user id, so a direct
 #: message is told from a group by its id alone (``settings._DM_PREFIX``).
 DM_PREFIX = "u:"
+#: WeCom's ``chat_type`` on a push: a one-to-one chat, a group.
+CHAT_SINGLE, CHAT_GROUP = 1, 2
 #: The most distinct unheard senders the log names, so an owner can list one.
 _UNHEARD_LOG_MAX = 200
 #: The state-folder file the Bots page reads: why the connection stopped, and the
@@ -109,8 +114,9 @@ NO_LONGER_HERE = "This file is no longer here. Ask the sender to send it again."
 #: reached: a short drop that heals on its own changes nothing there.
 UNREACHABLE_AFTER_S = 60.0
 INSTRUCTIONS = (
-    "WeCom (企业微信), one-to-one chats only. A conversation is u:<user id>, as the "
-    "message you got names it. send_message posts into a chat that has written to this "
+    "WeCom (企业微信). A conversation is u:<user id> for a one-to-one chat, or a group's "
+    "chat id, as the message you got names it; WeCom hands the bot a group's messages "
+    "only when they @mention it. send_message posts into a chat that has written to this "
     "bot before (WeCom delivers nowhere else); WeCom confirms each one. Text is markdown, "
     "at most {max_bytes} bytes. "
     "A person's attached file shows as a (file) line with its id; download_file saves "
@@ -118,7 +124,7 @@ INSTRUCTIONS = (
     "(file not fetched) line names a file that could not be kept, and why. upload_file "
     "posts one file from your work dir, the outbox or the workspace as its own message; "
     "a file holding a credential is refused. "
-    "There are no groups, edits, reactions, threads or history here."
+    "There are no edits, reactions, threads or history here."
 )
 
 
@@ -201,11 +207,17 @@ def _write_status(
     atomic_write(path, json.dumps(body))
 
 
-def chat_of(conversation: str) -> str:
-    """WeCom's ``chatid`` for a single chat's conversation id; a group's is refused."""
+def chat_of(conversation: str, groups: frozenset[str] = frozenset()) -> tuple[str, int]:
+    """WeCom's ``chatid`` and ``chat_type`` for *conversation*: a one-to-one chat, or
+    a group in *groups* (the Bot's list). Any other is refused."""
+    if conversation in groups:
+        return conversation, CHAT_GROUP
     if not conversation.startswith(DM_PREFIX) or len(conversation) == len(DM_PREFIX):
-        raise ToolError("this WeCom channel takes one-to-one chats (u:<user id>) only")
-    return conversation[len(DM_PREFIX) :]
+        raise ToolError(
+            "this WeCom channel takes one-to-one chats (u:<user id>) and the groups the "
+            "Bot lists only"
+        )
+    return conversation[len(DM_PREFIX) :], CHAT_SINGLE
 
 
 def _text(text: str, max_bytes: int) -> str:
@@ -282,11 +294,13 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         ),
     )
     # Senders by id: "*" never admits a one-to-one chat, live or restored from the
-    # inbox after a restart, so it is not kept for anything here.
-    allow = {
-        str(b): [str(u) for u in users if str(u) != "*"]
-        for b, users in json_env(env, "CHANNEL_ALLOW_SENDERS").items()
-    }
+    # inbox after a restart, so it is kept apart (``everyone``) for listed groups.
+    raw_allow = json_env(env, "CHANNEL_ALLOW_SENDERS")
+    allow = {str(b): [str(u) for u in users if str(u) != "*"] for b, users in raw_allow.items()}
+    #: ``*`` in the list: everyone in a group the Bot lists, as on Slack.
+    everyone = any("*" in [str(u) for u in users] for users in raw_allow.values())
+    #: The groups the Bot lists (``CHANNEL_GROUP_LISTS``); none: one-to-one chats only.
+    groups = frozenset(str(g) for ids in json_env(env, "CHANNEL_GROUP_LISTS").values() for g in ids)
     if len(set(allow) | {str(b) for b in json_env(env, "CHANNEL_ACTION_KEYS").values()}) > 1:
         # One Bot per WeCom AI bot: with two, one Bot's named sender would reach the
         # other through its "*", and both would share one inbox and one file store.
@@ -296,6 +310,15 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         """Whether a bot lists *user* by id: a one-to-one chat needs that, and ``*``
         never admits one."""
         return any(user in users for users in allow.values())
+
+    def hears(allowed: frozenset[str], data: Mapping[str, Any]) -> bool:
+        """A sender listed by id; or, under ``*``, anyone in a listed group, never in a
+        one-to-one chat. Asked of each event the inbox keeps, a restored one too."""
+        conversation = str(data.get("conversation_id") or "")
+        if not conversation.startswith(DM_PREFIX) and conversation not in groups:
+            # A group no longer listed (an event kept from before a restart): no one.
+            return False
+        return data.get("user_id") in allowed or (everyone and conversation in groups)
 
     state_dir = Path(env["CHANNEL_STATE_DIR"]) if env.get("CHANNEL_STATE_DIR") else None
     if state_dir:
@@ -323,6 +346,8 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
     # fetched into it as each message arrives (WeCom's link lives about 5 minutes).
     store = media_store.MemoryStore(file_max)
     unheard: set[str] = set()
+    #: Unlisted groups whose id the log has named.
+    unlisted: set[str] = set()
     queue = PushQueue()
     inbox = Inbox(
         CHANNEL_MEMBER,
@@ -339,6 +364,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         # be read is never taken for an empty inbox, nor written over.
         held=True,
         defer_load=True,
+        hears=hears,
     )
 
     def bind_account(folder: Path) -> None:
@@ -412,20 +438,40 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
                 order[key] = (lock, users - 1)
 
     async def admit(m: WeComInbound) -> None:
-        if m.chattype != CHAT_TYPE_SINGLE:
-            # One-to-one chats only: a group's message (or one of no known type) is
-            # refused here, before anything is fetched, kept or queued.
-            log("dropped_group")
+        group = m.chattype == "group"
+        if m.chattype != CHAT_TYPE_SINGLE and not group:
+            # Neither a one-to-one chat nor a group: refused before anything is kept.
+            log("dropped_chat_type")
             return
-        conversation = DM_PREFIX + m.userid
+        if group and (not m.chatid or m.chatid not in groups):
+            # A group the Bot does not list: nothing in it is fetched, kept or queued.
+            # Its id is logged once, never its text, so an owner can list it.
+            if m.chatid and m.chatid not in unlisted and len(unlisted) < _UNHEARD_LOG_MAX:
+                unlisted.add(m.chatid)
+                log("dropped_unlisted_group", group=m.chatid)
+            return
+        if group and m.compat_source:
+            # WeCom's AI assistant and WeCom channels' posts arrive as group messages
+            # with ``compat_info``: no person typed them, so nothing of them is kept,
+            # even from a listed group under a listed id.
+            log("dropped_compat", source=m.compat_source)
+            return
+        conversation = m.chatid if group else DM_PREFIX + m.userid
         # A callback with no msgid is still a message: its request id names it, as the
         # built-in channel's dispatcher takes it.
         msgid = m.msgid or (f"req-{m.req_id}" if m.req_id else "")
         if not m.userid or not msgid:
             return
+        if group and not (named(m.userid) or everyone):
+            # Heard in a listed group by id or ``*`` only; logged once, never shown on
+            # the Bots page, whose Add would let the sender into one-to-one chats too.
+            if m.userid not in unheard and len(unheard) < _UNHEARD_LOG_MAX:
+                unheard.add(m.userid)
+                log("dropped_sender", user=m.userid)
+            return
         # A one-to-one chat needs the sender listed by id. The client's redelivery
         # window is kept free of traffic nobody reads.
-        if not named(m.userid):
+        if not group and not named(m.userid):
             # Named once each: WeCom sends a coded id unless the bot's creator is the
             # super admin, and the log is where an owner finds the id to list.
             if m.userid not in unheard and len(unheard) < _UNHEARD_LOG_MAX:
@@ -463,7 +509,8 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
                 "message_id": msgid,
                 "text": m.text + missed,
                 "files": rows,
-                # A single chat is addressed to the bot.
+                # A single chat is addressed to the bot; WeCom hands the bot a group's
+                # message only when it @mentions the bot.
                 "mentions_bot": True,
                 "kind": "message",
                 "is_bot": False,
@@ -668,9 +715,10 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
     )
 
     async def push(conversation: str, text: str) -> None:
-        # Every message is a push WeCom confirms: its own req_id, its own answer. The
-        # built-in client sends it as a single chat (chat_type 1).
-        if not await client.send_proactive(chat_of(conversation), text):
+        # Every message is a push WeCom confirms: its own req_id, its own answer, with
+        # the chat_type of its chat (1 one-to-one, 2 group).
+        chatid, chat_type = chat_of(conversation, groups)
+        if not await client.send_proactive(chatid, text, chat_type=chat_type):
             # The client answers False for a refusal and for a lost confirmation alike.
             raise ToolError(
                 "WeCom did not confirm the message: it was refused, the bot is not "
@@ -679,8 +727,9 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
             )
 
     @mcp.tool(
-        description="Post a markdown message into a WeCom one-to-one chat that has written "
-        "to this bot before. An error means WeCom did not confirm it, not that it was lost."
+        description="Post a markdown message into a WeCom chat that has written to this bot "
+        "before: a one-to-one chat (u:<user id>) or a listed group (its chat id). An error "
+        "means WeCom did not confirm it, not that it was lost."
     )
     async def send_message(ctx: Context, conversation: str, text: str) -> dict[str, Any]:
         bot = model_bot(keys, ctx)
@@ -710,8 +759,8 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         if file_gate is None:
             raise ToolError("no file check is configured (CHANNEL_FILE_GATE), so no uploads")
         gate = file_gate
-        # Before any byte leaves: a group or unknown chat is refused here, not after upload.
-        chatid = chat_of(conversation)
+        # Before any byte leaves: an unknown chat is refused here, not after upload.
+        chatid, chat_type = chat_of(conversation, groups)
 
         def read() -> tuple[Path, bytes]:
             # A relative path is the work dir's; an absolute one stays as it is. The
@@ -732,7 +781,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
             raise ToolError(str(exc)) from None
         if not await posting.may_write(bot, conversation):
             raise ToolError(NOT_ALLOWED_NOW)
-        if not await client.send_file_proactive(chatid, media_id):
+        if not await client.send_file_proactive(chatid, media_id, chat_type=chat_type):
             raise ToolError(
                 "WeCom did not confirm the file message; it may still have arrived, so do "
                 "not send it again unless the person says it did not"

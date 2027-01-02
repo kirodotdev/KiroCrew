@@ -205,6 +205,14 @@ GATEWAY_NOTICE_SIGNED_IN_REFUSED = "signed_in_refused"
 # chooser of Settings > Kiro account over the row. Fixed text; no args.
 GATEWAY_NOTICE_KIRO_PROFILE_GONE = "kiro_profile_gone"
 
+# A session start that got no answer from Kiro (``KasStartHung``), beside
+# ``kind = session_start_failed``. ``notice_args["seconds"]``: how long it waited.
+GATEWAY_NOTICE_KIRO_NO_ANSWER = "kiro_no_answer"
+
+# A session start Kiro turned the tools off for, because it could not read the
+# organization's MCP settings (``KasGovernanceOffError``). Fixed text; no args.
+GATEWAY_NOTICE_MCP_SETTINGS_UNREAD = "mcp_settings_unread"
+
 # A Kiro sign-in that could not be renewed now and was not refused. Its English is
 # ``host_auth.KAS_SIGN_IN_NOT_RENEWED``. Fixed text; no args.
 GATEWAY_NOTICE_SIGN_IN_NOT_RENEWED = "sign_in_not_renewed"

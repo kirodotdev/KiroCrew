@@ -8,6 +8,19 @@
 import type { DecisionCard } from '../../api/decisionCards'
 import type { NewCardEnd } from './traySettings'
 
+/** The two lists as one, by when each card was asked. Each keeps its own order. */
+export function byTime(asking: readonly DecisionCard[], commands: readonly DecisionCard[]): readonly DecisionCard[] {
+  if (!commands.length) return asking
+  const at = (c: DecisionCard) => Date.parse(c.created_at ?? '') || 0
+  const out: DecisionCard[] = []
+  let i = 0
+  for (const c of [...commands].sort((a, b) => at(a) - at(b))) {
+    while (i < asking.length && at(asking[i]) <= at(c)) out.push(asking[i++])
+    out.push(c)
+  }
+  return [...out, ...asking.slice(i)]
+}
+
 /** *cards* in the row's order; *held* is the order to keep (card ids), while a card is open. */
 export function orderCards(cards: readonly DecisionCard[], end: NewCardEnd, held: readonly string[] | null): readonly DecisionCard[] {
   const now = end === 'first' ? [...cards].reverse() : cards

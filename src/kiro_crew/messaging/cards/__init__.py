@@ -6,7 +6,8 @@ Block Kit payload with every display string redacted and defused and every cap i
 :mod:`.limits` checked.
 """
 
-from kiro_crew.messaging.cards.limits import SLACK_LIMITS, Limits
+from kiro_crew.messaging.cards.limits import DISCORD_LIMITS, SLACK_LIMITS, Limits
+from kiro_crew.messaging.cards.links import Link, gateway_link
 from kiro_crew.messaging.cards.render import Platform, Rendered, render
 from kiro_crew.messaging.cards.spec import (
     Actions,
@@ -14,6 +15,7 @@ from kiro_crew.messaging.cards.spec import (
     Button,
     Card,
     CardError,
+    Confirm,
     Context,
     Fit,
     Issue,
@@ -27,14 +29,18 @@ __all__ = [
     "Button",
     "Card",
     "CardError",
+    "Confirm",
     "Context",
+    "DISCORD_LIMITS",
     "Fit",
     "Issue",
     "Limits",
+    "Link",
     "Platform",
     "Rendered",
     "SLACK_LIMITS",
     "Section",
     "Text",
+    "gateway_link",
     "render",
 ]

@@ -250,11 +250,18 @@ async def api_hook_detail(request: web.Request) -> web.Response:
     store = _get_hook_store(request.app["state"])
     hook_id = request.match_info["hook_id"]
     if request.method == "DELETE":
+        from kiro_crew.dashboard.handlers import undo_identity_guard as undo_guard
+
         hook = store.get(hook_id)
+        # A card's Undo deletes the hook only as its apply left it, read under the lock.
+        expected = undo_guard.expected_fingerprint(request)
+        still = None if expected is None else (lambda h: undo_guard.hook_fingerprint(h) == expected)
         try:
-            deleted = await _mutate_hook_store(store.delete, hook_id)
+            deleted = await _mutate_hook_store(store.delete, hook_id, still)
         except _StoreUnavailable:
             return _store_unavailable_response()
+        if deleted is None:
+            return undo_guard.changed_since_apply()
         if deleted:
             _sel().log_api_access(
                 caller=request.get("user", "dashboard"),

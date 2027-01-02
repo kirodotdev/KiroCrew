@@ -77,6 +77,8 @@ test("inside the window it arms and restarts once, as a relaunch (userStop=false
   assert.deepStrictEqual(r.store.data[overnight.RECORD_KEY], { night: "2026-12-09", from: "1.0.0", to: "2.0.0", at: NIGHT_MS });
   // main.js stops the gateway with userStop = !quittingForUpdate && !osSessionEnding && !isRelaunching().
   assert.strictEqual(relaunchIntent.isRelaunching(), true, "the quit is a relaunch, so YOLO and chat trust are kept");
+  // The stop says so: the gateway keeps the session yeses across it (decision 2026-12-28).
+  assert.strictEqual(relaunchIntent.restartKind(), "overnight");
 });
 
 test("it does not wait for chats to finish: no idle census is asked (owner ruling)", async () => {

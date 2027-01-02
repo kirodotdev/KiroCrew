@@ -652,6 +652,10 @@ class CallerContext:
     #: (``session_control.helper_bot_thread_key``); ``cron_add`` records it as the
     #: owner. ``from_meta`` never reads it, so a caller cannot claim it.
     bot_thread_key: str = ""
+    #: The agents this caller runs as, set only by ``api_cron_tools``: ``cron_add``
+    #: asks their ``task`` profiles and records them on the job. ``from_meta`` never
+    #: reads it, so a caller cannot claim it.
+    agents: tuple[str, ...] = ()
 
     @classmethod
     def from_meta(cls, meta: Any) -> "CallerContext | None":
@@ -898,6 +902,9 @@ def current_caller() -> "CallerContext | None":
 
 
 _CURRENT_TOOL_CALL_ID: ContextVar[str] = ContextVar("kirocrew_current_tool_call_id", default="")
+_CURRENT_TOOL_CALL_RECEIVED_AT: ContextVar[float | None] = ContextVar(
+    "kirocrew_current_tool_call_received_at", default=None
+)
 
 
 def set_current_tool_call_id(tool_call_id: str) -> None:
@@ -908,6 +915,38 @@ def set_current_tool_call_id(tool_call_id: str) -> None:
 def current_tool_call_id() -> str:
     """Return the current MCP call's harness-generated correlation id, if any."""
     return _CURRENT_TOOL_CALL_ID.get()
+
+
+def set_current_tool_call_received_at(received_at: float | None) -> None:
+    """Install when the dispatcher received the current MCP call."""
+    _CURRENT_TOOL_CALL_RECEIVED_AT.set(received_at)
+
+
+def current_tool_call_received_at() -> float | None:
+    """Return when the dispatcher received the call, or ``None`` outside it."""
+    return _CURRENT_TOOL_CALL_RECEIVED_AT.get()
+
+
+#: The ``_meta`` key Claude Code names a ``tools/call``'s tool-use id under.
+CLAUDE_TOOL_USE_ID_META_KEY = "claudecode/toolUseId"
+
+
+def harness_call_id(meta: object) -> str:
+    """The harness ACP ``toolCallId`` a ``tools/call``'s ``_meta`` names, or ``""``.
+
+    Claude Code names its tool-use id, the id claude-agent-acp gives the call, under
+    :data:`CLAUDE_TOOL_USE_ID_META_KEY`; its ``progressToken``, when it sends one, is a
+    request counter. kiro-cli sends the ``toolCallId`` as the ``progressToken``.
+    """
+    if not isinstance(meta, dict):
+        return ""
+    use_id = meta.get(CLAUDE_TOOL_USE_ID_META_KEY)
+    if isinstance(use_id, str) and use_id:
+        return use_id
+    token = meta.get("progressToken")
+    if isinstance(token, bool) or not isinstance(token, (str, int)):
+        return ""
+    return str(token)
 
 
 #: Longest phase word a long tool's heartbeat carries.

@@ -25,6 +25,7 @@ from restore_window_helpers import end_background_tasks, next_start, restore, sa
 from kiro_crew import history as history_module
 from kiro_crew import (
     history_late_results,
+    history_listing_index,
     history_patience,
     history_state_line,
     history_state_places,
@@ -696,6 +697,8 @@ def test_a_row_is_saved_only_with_its_state_in_every_order(
     data, closed = _SHAPES[shape]
     log = _log(tmp_path)
     index, path = log._listing_index, log._path(KEY)
+    # The index reads the folder's stamp as its clock, so each listing reads the names again.
+    monkeypatch.setattr(history_listing_index, "_wall_ns", lambda: os.stat(index._base).st_mtime_ns)
     log._path("dashboard:chat-9").write_bytes(_bytes(_head(), _row(0)))
     if reader == "reread":
         path.write_bytes(_bytes(_head(), _row(0), _row(1)))
@@ -1110,7 +1113,9 @@ def test_a_folders_list_keeps_a_chat_whose_close_is_not_found_yet(tmp_path) -> N
 
 def test_the_next_list_after_the_search_has_the_closes_in_order(tmp_path) -> None:
     log = _log(tmp_path)
-    for key, closed_at, changed in [(_PLAIN, 300.0, 1000), (_SHUT, 200.0, 2000)]:
+    # In 2020, two seconds apart: FAT stores two-second stamps and no date before 1980.
+    first = 1_600_000_000
+    for key, closed_at, changed in [(_PLAIN, 300.0, first), (_SHUT, 200.0, first + 2)]:
         head = _head(folder_id="f")
         state = _line(head, {**_CLOSED, "closed_at": closed_at})
         log._path(key).write_bytes(_bytes(head, _row(0), state))

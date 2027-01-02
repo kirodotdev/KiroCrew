@@ -17,6 +17,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from kiro_crew.dashboard.handlers.knowledge import add_source, confirm_source
+from kiro_crew.knowledge import folder_watcher
 from kiro_crew.knowledge.folder_watcher import (
     DEFAULT_MAX_FILES,
     FolderWatcher,
@@ -334,6 +335,28 @@ class TestAddFolderResponseCarriesTheEstimate:
         # The estimate describes the files that get ingested, not everything seen.
         assert data["estimated_llm_calls"] == data["estimated_chunks"] + 2
 
+    @pytest.mark.asyncio
+    async def test_a_cap_of_zero_reports_every_file_capped(self, store, tmp_path):
+        # The scan caps every file at max_files 0, so the preview must too.
+        folder = tmp_path / "repo"
+        folder.mkdir()
+        for i in range(3):
+            (folder / f"note{i}.md").write_text("Note " * 50)
+        watcher = MagicMock()
+        watcher._folder_watcher = FolderWatcher(store, MagicMock())
+        async with TestClient(TestServer(self._app(store, watcher))) as client:
+            with patch("kiro_crew.config.loader.KiroCrewConfig.load",
+                       return_value=_cfg(300)):
+                resp = await client.post("/api/knowledge/sources", json={
+                    "name": "repo", "source_type": "local_folder", "uri": str(folder),
+                    "properties": {"max_files": 0}})
+            assert resp.status == 201
+            data = await resp.json()
+        assert data["file_count"] == 3
+        assert data["capped_file_count"] == 3
+        assert data["estimated_chunks"] == 0
+        assert data["estimated_llm_calls"] == 0
+
 
 class TestEstimator:
     def test_empty_walk_costs_nothing(self):
@@ -370,3 +393,18 @@ class TestEstimator:
 
     def test_max_files_reads_a_usable_value(self):
         assert max_files_prop({"max_files": 12}) == 12
+
+    @pytest.mark.parametrize("stored", [0, 1, 12])
+    def test_the_scan_cap_keeps_a_non_negative_int_as_stored(self, stored: int):
+        assert folder_watcher.scan_max_files({"max_files": stored}) == stored
+
+    @pytest.mark.parametrize("bad", [-1, True, False, "5", 0.5, None,
+                                     float("inf"), float("nan"), 1e309])
+    def test_the_scan_cap_reads_any_other_value_as_the_default(self, bad: object):
+        assert folder_watcher.scan_max_files({"max_files": bad}) == DEFAULT_MAX_FILES
+
+    def test_the_scan_cap_defaults_when_the_key_is_absent(self):
+        assert folder_watcher.scan_max_files({}) == DEFAULT_MAX_FILES
+
+    def test_the_scan_cap_reads_a_float_cap_through_max_files_prop(self):
+        assert folder_watcher.scan_max_files({"max_files": 7.9}) == max_files_prop({"max_files": 7.9}) == 7

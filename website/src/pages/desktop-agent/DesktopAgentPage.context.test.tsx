@@ -4,7 +4,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
-import { bridge, calls, endDesktopAgentPageCase, enter, field, fx, iconRuns, mount, openIsland, ready, reply, resetDesktopAgentPageCase, sendDispatched, shortcut, SLOT, state, type, viewIs, windowKeys } from '../../test/desktopAgentPageSetup'
+import { bridge, calls, endDesktopAgentPageCase, enter, field, fx, iconRuns, mount, ready, reply, resetDesktopAgentPageCase, sendDispatched, shortcut, SLOT, state, type, viewIs, windowKeys } from '../../test/desktopAgentPageSetup'
 import { api } from '../../api/client'
 import type { DesktopAgentContext } from '../../api/client/browserAndComputerUse'
 import { i18nT } from '../../i18n/t'
@@ -212,10 +212,10 @@ describe('desktop agent panel: what goes with a request', () => {
     const run = { state: 'running', reason: '', target_app: 'Notes' } as const
     finds(BOTH)
     const view = mount(state('running'))
-    await viewIs('mark')
+    await viewIs('island')
     act(() => { view.store.dispatch(appendSlotMessage({ slot: SLOT, message: reply('Two helpers are on it.') })) })
     act(() => { view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, { ...state('running'), run: { ...run, helpers: true } }) })
-    await openIsland()
+    await viewIs('island')
     act(goes)
     act(comesBack)
     await waitFor(() => expect(chips()).toHaveTextContent('budget.xlsx'))
@@ -239,11 +239,14 @@ describe('desktop agent panel: what goes with a request', () => {
 
   it('opening the run while only sub-agents work reads the app again, though the panel kept the keys', async () => {
     finds(BOTH)
+    fx.attends = false
     const view = mount(state('running'))
     await viewIs('mark')
     act(() => { view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, { ...state('running'), run: { state: 'running', reason: '', target_app: 'Notes', helpers: true } }) })
     expect(calls).not.toContain('summon')
-    await openIsland()
+    await waitFor(() => expect(bridge.reportState).toHaveBeenLastCalledWith(expect.objectContaining({ askFirst: true })))
+    fireEvent.click(screen.getByTestId('desktop-agent-orb'))
+    await viewIs('island')
     await waitFor(() => expect(chips()).toHaveTextContent('budget.xlsx'))
     await painted()
     await sends('summarize this selection')

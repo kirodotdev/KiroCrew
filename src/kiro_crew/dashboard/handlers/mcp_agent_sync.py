@@ -42,7 +42,7 @@ from kiro_crew.dashboard.handlers.mcp_config_files import (
     _global_mcp_json,
     _read_global_mcp_text,
 )
-from kiro_crew.mcp_hot_reload import live_sessions_apply_mcp_live, mark_sessions_for_mcp_change
+from kiro_crew.mcp_hot_reload import mark_sessions_for_mcp_change, sessions_apply_mcp_live
 from kiro_crew.mcp_provenance import COPIED_KEY, WITHHELD_KEY
 from kiro_crew.mcp_utils import mcp_server_alias, without_mcp_refs
 from kiro_crew.platform.governance import may_skip_gate_now
@@ -838,12 +838,10 @@ def _mcp_hot_reload_active(request: web.Request) -> bool:
     """
     try:
         sessions = request.app["state"].sessions
-        providers = list(sessions.active_providers()) + list(sessions.warm_providers())
-        mark_sessions_for_mcp_change(sessions)
-        return live_sessions_apply_mcp_live(providers)
     except Exception:
         logger.warning("MCP hot-reload gate failed; resetting sessions instead", exc_info=True)
         return False
+    return sessions_apply_mcp_live(sessions)
 
 
 def _mark_live_sessions(request: web.Request) -> None:

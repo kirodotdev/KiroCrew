@@ -37,6 +37,8 @@ export type NeedsMeAsk =
       sessionAllow?: string
       /** The catalog row of a cloud command that cannot be undone (`isIrreversible`). */
       softConfirm?: string
+      /** Kiro's safety check flagged the call (`SafetyFlagLine`). */
+      safetyFlagged?: boolean
       /** The row was already settled when it was read (another tab, the session). */
       resolved?: string
     }
@@ -113,7 +115,7 @@ export function collectAsks(
       const resolved = str(meta.resolved)
       const key = approvalKey(requestId, requestMid)
       if (resolved && !opts.settled?.has(key)) continue
-      asks.push({ kind: 'approval', requestId, requestMid, tool: approvalTool(meta), purpose: str(meta.tool_purpose), command: approvalCommand(meta), ...(str(meta.session_allow) ? { sessionAllow: str(meta.session_allow) } : {}), ...(str(meta.soft_confirm) ? { softConfirm: str(meta.soft_confirm) } : {}), ...(resolved ? { resolved } : {}) })
+      asks.push({ kind: 'approval', requestId, requestMid, tool: approvalTool(meta), purpose: str(meta.tool_purpose), command: approvalCommand(meta), ...(str(meta.session_allow) ? { sessionAllow: str(meta.session_allow) } : {}), ...(str(meta.soft_confirm) ? { softConfirm: str(meta.soft_confirm) } : {}), ...(str(meta.safety_flagged) ? { safetyFlagged: true } : {}), ...(resolved ? { resolved } : {}) })
     } else if (m.role === 'elicitation') {
       const em = meta as ElicitationMeta
       if (em.resolved) continue

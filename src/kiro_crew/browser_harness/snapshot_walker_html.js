@@ -9,7 +9,7 @@
 // double quote costs two bytes on that JSON line.
 (() => {
   // The walker's, for the call under way: what a secret field holds.
-  var insideSecretEditable;
+  var insideSecretEditable, closedSlot;
   // A parsed path with the value of each `;name=value` path parameter
   // (`;jsessionid=`) blanked up to the next `/` or `;`, and everything after a
   // percent-encoded `?` or `#` (any depth: `%3F`, `%253F`) dropped, since the
@@ -88,11 +88,12 @@
   var DOCEL = getter(Document, 'documentElement', 1), IMPL = getter(Document, 'implementation', 1);
   var QSA = Element.prototype.querySelectorAll, MATCH = Element.prototype.matches;
 
-  // The first step of `holds`'s climb from *n*: its slot, else its parent. A
+  // The first step of `holds`'s climb from *n*: its slot (one in a closed root is the
+  // walker's to tell), else its parent. A
   // text is in what a secret field holds exactly when this is, so a node whose
   // step is goes, and the text read's rule (`insideSecretEditable`) is the one
   // rule here too. Read through the natives, as the pairing's node types are.
-  function up(n) { var g = SLOT[TYPE.call(n)]; return g && g.call(n) || UP.call(n); }
+  function up(n) { var g = SLOT[TYPE.call(n)]; return g && g.call(n) || closedSlot(n) || UP.call(n); }
 
   // Removed through the element's own attribute map by namespace and local
   // name, whose methods no form control shadows, never `removeAttribute(name)`,
@@ -205,8 +206,9 @@
     out.skippedFrames = QSA.call(root, f).length + (MATCH.call(root, f) ? 1 : 0);
     return out;
   }
-  window[Symbol.for('kc.html')] = function (root, held) {
+  window[Symbol.for('kc.html')] = function (root, held, slot) {
     insideSecretEditable = held;
+    closedSlot = slot;
     return readHtml(root);
   };
   return true;

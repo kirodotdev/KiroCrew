@@ -45,8 +45,9 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from kiro_crew.credential_cut import cut_head
-from kiro_crew.recovery.policy import LayerPolicy, RecoveryPolicy
+from kiro_crew.recovery.policy import LayerPolicy
 
+from .dependency_retry import dependency_backoff
 from .model import (
     FAILED,
     QUEUED,
@@ -136,25 +137,6 @@ AUTH_STATE: str = WAITING_INPUT
 
 # Defaults mirror ``agent.dependency_*`` in ``config/sections_agent.py``.
 DEFAULT_MAX_ATTEMPTS = 20
-
-
-def dependency_backoff(policy: RecoveryPolicy | None = None) -> LayerPolicy:
-    """The retry schedule a scope without a server ``retry_at`` follows.
-
-    The shared recovery schedule (``agent.recovery_backoff_*``: capped
-    exponential backoff with equal jitter) with no layer specialisation -- a
-    dependency probe retries on the ladder's clock, never on a schedule of its
-    own. ``None`` takes the ladder's defaults.
-    """
-    base = policy if policy is not None else RecoveryPolicy()
-    return LayerPolicy(
-        layer="dependency",
-        trigger="dependency scope retry with no server retry_at",
-        max_attempts=1,
-        base_secs=base.base_secs,
-        max_secs=base.max_secs,
-        jitter=base.jitter,
-    )
 
 
 #: Scopes whose retry budget is the WALL-CLOCK deadline alone, never the probe
@@ -685,6 +667,10 @@ class DependencyCoordinator:
     @property
     def backoff_max_secs(self) -> float:
         return float(self._backoff.max_secs)
+
+    def set_backoff(self, backoff: LayerPolicy) -> None:
+        """Retry on *backoff* from the next scheduled wait; a wait already armed keeps its time."""
+        self._backoff = backoff
 
     def schedule(self, scope: str) -> ScopeSchedule | None:
         with self._lock:

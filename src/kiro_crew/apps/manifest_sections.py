@@ -842,6 +842,13 @@ class Permissions:
     browserSites: list[str] = field(default_factory=list)  # noqa: N815
     #: ``browserSites`` present but not a list of strings. Not serialized.
     bad_browser_sites: bool = False
+    #: The app's own agent may only open and read pages on its ``browserSites``: every
+    #: op that is not class ``read`` is refused for its sessions, whoever approved it
+    #: (``apps/browser_sites.py``). A restriction, so any value but ``false`` keeps it
+    #: on; validation refuses a value that is not a boolean, and ``browserRecipes``.
+    browserReadOnly: bool = False  # noqa: N815
+    #: ``browserReadOnly`` present but not a boolean. Not serialized.
+    bad_browser_read_only: bool = False
     #: Kiro BFF operations the gateway may call for the app as the signed-in person,
     #: by exact name (``apps/kiro_operations.py``). A staged grant family: an update
     #: that adds a name waits for the owner. Validated by ``AppManifest.validate``.
@@ -1002,6 +1009,8 @@ class Permissions:
             d["desktopCapabilities"] = self.desktopCapabilities
         if self.browserSites:
             d["browserSites"] = list(self.browserSites)
+        if self.browserReadOnly:
+            d["browserReadOnly"] = True
         if self.kiroOperations:
             d["kiroOperations"] = list(self.kiroOperations)
         if self.connectionCalls:
@@ -1118,6 +1127,11 @@ class Permissions:
             desktopCapabilities=declared_capabilities(data.get("desktopCapabilities")),
             browserSites=list(raw_sites) if sites_ok else [],  # noqa: N815
             bad_browser_sites=not sites_ok,
+            # A restriction: present and anything but ``false`` keeps it on.
+            browserReadOnly=(  # noqa: N815
+                "browserReadOnly" in data and data["browserReadOnly"] is not False
+            ),
+            bad_browser_read_only=not isinstance(data.get("browserReadOnly", False), bool),
             kiroOperations=list(raw_ops) if ops_ok else [],  # noqa: N815
             bad_kiro_operations=not ops_ok,
             connectionCalls=dict(raw_calls) if calls_ok else {},  # noqa: N815

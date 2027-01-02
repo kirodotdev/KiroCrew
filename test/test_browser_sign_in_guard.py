@@ -36,6 +36,7 @@ class Relay:
 
     def __init__(self, *, keep_cookies: bool = True, tab_url: str = PAGE) -> None:
         self.sent: list[tuple[str, dict[str, Any], str | None]] = []
+        self.bare_contexts: dict[str, str] = {}
         self.jar: dict[str, list[dict[str, Any]]] = {}
         self.keep_cookies = keep_cookies
         self.tab_url = tab_url
@@ -509,7 +510,7 @@ async def test_a_takeover_or_a_turned_off_switch_during_the_providers_wait_write
     import asyncio
     import threading
 
-    for change in ("held", "off"):
+    for change in ("held", "off", "bare"):
         release = threading.Event()
         relay = Relay()
         guard = _guard(relay, SlowProvider(release))
@@ -519,6 +520,8 @@ async def test_a_takeover_or_a_turned_off_switch_during_the_providers_wait_write
         await _until(lambda: bool(relay.methods("Storage.getCookies")))
         if change == "held":
             state["held"] = True
+        elif change == "bare":
+            relay.bare_contexts["C1"] = "turn"
         else:
             guard.active, guard.generation = False, guard.generation + 1
         release.set()
@@ -1469,3 +1472,14 @@ async def test_a_turn_off_during_an_adoptions_enable_still_disables_that_tab() -
     s9 = [m for m, _p, sid in relay.sent if sid == "S9" and m.startswith("Fetch.")]
     assert s9 == ["Fetch.enable", "Fetch.disable"]
     assert relay.on_tab_event is None
+
+
+@pytest.mark.asyncio
+async def test_bare_tab_continues_redirect_without_signing() -> None:
+    relay, provider = Relay(), Provider()
+    relay.bare_contexts["C1"] = "turn"
+    guard = _guard(relay, provider)
+    guard.begin(TAB, PAGE)
+    await guard.on_event(TAB, SID, _redirect())
+    assert relay.methods("Fetch.continueRequest") == [{"requestId": "R1"}]
+    assert not provider.asked and not relay.methods("Storage.setCookies")

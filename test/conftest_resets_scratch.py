@@ -72,6 +72,24 @@ def _forget_unsaveable_scratch_trees():
 
 
 @per_test_guard
+def _no_unreadable_host_processes(_floor_monkeypatch):
+    """Let no process of the host hold a test's scratch tree unasked.
+
+    The sweep keeps a tree for a live process of this user that it cannot read
+    (``agent_scratch_hidden.possible_user``). One that starts on the host during a
+    test, or any outside the sandbox a run is in, would keep that test's tree.
+    """
+    if "kiro_crew.agent_scratch" in sys.modules:
+        try:
+            from kiro_crew import agent_scratch_hidden
+        except ImportError:
+            return  # prove.py runs these guards against the tree with the fix reverted
+        _floor_monkeypatch.setattr(agent_scratch_hidden, "possible_user", lambda hidden, tree: None)
+        # The earliest boot time a test read would date the next test's trees.
+        _floor_monkeypatch.setattr(agent_scratch_hidden, "_booted", None)
+
+
+@per_test_guard
 def _fresh_update_ownership(_floor_monkeypatch):
     """Give every test its own update-ownership registry, and fail one that leaks a step.
 
@@ -121,17 +139,23 @@ def _fresh_released_sessions_warning(_floor_monkeypatch):
 
 @per_test_guard
 def _reset_stripped_quarantine_trees():
-    """Start each test with no quarantined tree marked as stripped.
+    """Start each test with no tree marked as stripped or walked, and no refused delete held.
 
-    ``agent_scratch._STRIPPED_TREES`` is keyed by path and holds a folder's inode
-    and times. A test that rebuilds a tree at a path an earlier test marked could
-    have its strip skipped.
+    ``agent_scratch._STRIPPED_TREES`` and ``agent_scratch_sweep_memo._WALKED`` are keyed
+    by path and hold a folder's inode and times, and ``agent_scratch_sweep_memo._REFUSED``
+    holds a refused delete's retry by path. A test that rebuilds a tree at a path an
+    earlier test marked could have its strip, its walk or its delete skipped.
     """
 
     def clear():
-        held = getattr(sys.modules.get("kiro_crew.agent_scratch"), "_STRIPPED_TREES", None)
-        if held is not None:
-            held.clear()
+        memo = sys.modules.get("kiro_crew.agent_scratch_sweep_memo")
+        for held in (
+            getattr(sys.modules.get("kiro_crew.agent_scratch"), "_STRIPPED_TREES", None),
+            getattr(memo, "_WALKED", None),
+            getattr(memo, "_REFUSED", None),
+        ):
+            if held is not None:
+                held.clear()
 
     clear()
     try:

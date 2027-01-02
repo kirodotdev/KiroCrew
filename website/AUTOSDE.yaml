@@ -472,6 +472,11 @@ custom-rules:
       - A sentence that tells the user where to go to turn something on, when
         the button or link could sit there instead.
       - More than one visible sentence of optional detail on one row.
+      - On a Settings page, an info tip that explains what a control is or does.
+        A tip there is for a choice that costs something when it is wrong; the
+        rest goes in the guide (`src/kiro_crew/docs/`). A choice of modes that
+        changes protection shows one short line per option in the open menu, so
+        do not ask for that line on the page.
 
       Block only on the patterns above. Other added copy is at most a Notes
       bullet.
@@ -497,6 +502,38 @@ custom-rules:
         hint={t('...auto_update_hint')} // "Installs a new version overnight."
       />
       ```
+
+  - id: ui-text-follows-the-guide
+    blocking: false
+    file-patterns:
+      - "src/**/*.tsx"
+      - "src/i18n/locales/en.json"
+      - "src/i18n/locales/en.manual.json"
+    rule: |
+      Compare each line of UI text the diff ADDS or CHANGES with
+      "How to write UI text" in website/docs/frontend-conventions.md, and
+      suggest a better wording where the text breaks one of its rules.
+
+      Suggestion only. A finding under this rule is a `Notes:` bullet, never
+      BLOCKING and never `Anchor: defect`, however unclear the text is. It
+      never changes the verdict, and the author may ship the text without
+      answering it.
+
+      Put all suggestions in one bullet. For each, quote the text, name the
+      guide's rule by its number or its bold title, and give the new wording:
+      `"Turn interrupted · Resume": rule 1 (use the shortest, clearest
+      wording). Try "Message failed".`
+
+      When a text seems unclear but no rule in the guide fits, or you cannot
+      tell what a better wording would be, do not invent one. Quote the text,
+      say what is unclear, and write "ask UX".
+
+      Do NOT flag:
+      - Text already on the base branch that the diff only moves or re-keys.
+      - Copy that a recorded decision in docs/decisions/ pins.
+      - Text that goes to an agent instead of a user.
+      - Whether a line should be on the screen at all:
+        `ui-copy-shows-not-describes` decides that.
 
   - id: use-react-query
     blocking: false

@@ -13,10 +13,12 @@ and this module never imports it.
 
 from __future__ import annotations
 
+import copy
 import re
 from typing import Any
 
 from kiro_crew import change_card_catalog as catalog
+from kiro_crew.change_card_restart import DECLINED_IN_KEY, PERSON_ASKS_KEY, shown_in
 from kiro_crew.dashboard.signed_json_store import canonical
 
 CARD_TTL_SECONDS = 24 * 60 * 60
@@ -97,10 +99,14 @@ _PRIVATE_KEYS = frozenset(
         "inflight",
         "reported_status",
         "reported_outcome",
+        "heard_in",
         "dismissed",
         "finished_at",
         "context",
         "applied_by",
+        "raised_on_person_turn",
+        PERSON_ASKS_KEY,
+        DECLINED_IN_KEY,
     }
 )
 
@@ -188,6 +194,65 @@ def valid_card_id(card_id: object) -> bool:
     return isinstance(card_id, str) and bool(_CARD_ID_RE.fullmatch(card_id))
 
 
+def unheard(rec: dict[str, Any], slot_key: str) -> bool:
+    """Whether *rec* is an outcome *slot_key*'s agent has not heard yet.
+
+    A restart card is also each other asking chat's (``shown_in``); each of those
+    chats hears its outcome once, in ``heard_in``. A chat that declined its own lines
+    of it hears that Decline (:func:`status_in`).
+    """
+    if slot_key in (rec.get(DECLINED_IN_KEY) or ()):
+        return (rec.get("heard_in") or {}).get(slot_key) != STATUS_CANCELLED
+    if slot_key not in shown_in(rec) or rec["status"] not in REPORTED_STATUSES:
+        return False
+    if slot_key != rec["slot_key"]:
+        return (rec.get("heard_in") or {}).get(slot_key) != rec["status"]
+    # A memory.send card can move partial -> undone -> partial in one press
+    # with a different end each time: the end is part of what was heard.
+    outcome = (rec.get("result") or {}).get("copy_outcome")
+    return not (
+        rec.get("reported_status") == rec["status"]
+        and rec.get("reported_outcome") == (outcome if isinstance(outcome, dict) else None)
+    )
+
+
+def status_in(rec: dict[str, Any], slot_key: str) -> str:
+    """*rec*'s status as *slot_key* sees it: cancelled for a chat that declined its
+    own lines of a joined restart card, which goes on for the other chats."""
+    if slot_key in (rec.get(DECLINED_IN_KEY) or ()):
+        return STATUS_CANCELLED
+    return str(rec["status"])
+
+
+def outcome_of(rec: dict[str, Any], slot_key: str) -> dict[str, Any]:
+    """*rec*'s outcome as *slot_key*'s agent is told it (``CardStore.take_unreported``)."""
+    result = rec.get("result") or {}
+    return {
+        "id": rec["id"],
+        "kind": rec["kind"],
+        "title": (rec.get(DECLINED_IN_KEY) or {}).get(slot_key) or rec["title"],
+        "status": status_in(rec, slot_key),
+        "summary": result.get("summary", ""),
+        "error": (rec.get("error") or {}).get("message", ""),
+        # How a memory.send card's copy ended short (``mark_copy_short``).
+        **(
+            {"copy_outcome": result["copy_outcome"]}
+            if isinstance(result.get("copy_outcome"), dict)
+            else {}
+        ),
+    }
+
+
+def mark_heard(rec: dict[str, Any], slot_key: str) -> None:
+    """Record that *slot_key*'s agent heard *rec*'s outcome as it is now."""
+    if slot_key != rec["slot_key"]:
+        rec["heard_in"] = {**(rec.get("heard_in") or {}), slot_key: status_in(rec, slot_key)}
+        return
+    outcome = (rec.get("result") or {}).get("copy_outcome")
+    rec["reported_status"] = rec["status"]
+    rec["reported_outcome"] = copy.deepcopy(outcome) if isinstance(outcome, dict) else None
+
+
 def derived_fields(kind: str, preview: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
     """The record fields a preview determines (everything in :data:`_DERIVED_KEYS`)."""
     return {
@@ -209,6 +274,22 @@ def _same(a: Any, b: Any) -> bool:
     return canonical(a) == canonical(b)
 
 
+def _without_pair_names(value: Any) -> Any:
+    """*value* with every env and headers row's entry names (``PAIR_NAMES_KEY``) removed."""
+    from kiro_crew.change_card_mcp_server import PAIR_NAMES_KEY
+
+    if isinstance(value, dict):
+        return {k: _without_pair_names(v) for k, v in value.items() if k != PAIR_NAMES_KEY}
+    if isinstance(value, list):
+        return [_without_pair_names(v) for v in value]
+    return value
+
+
+def _rows_match(rows: Any, stored: Any) -> bool:
+    """Whether *stored* is *rows*, or *rows* as a build before ``PAIR_NAMES_KEY`` stored them."""
+    return _same(rows, stored) or _same(_without_pair_names(rows), stored)
+
+
 def _legacy_preview(
     kind: str,
     rec: dict[str, Any],
@@ -219,7 +300,8 @@ def _legacy_preview(
     """The preview of a finished project-server card on the rows it was shown with.
 
     ``None`` for any other card, one still awaiting its approval (it is shown the
-    current rows), or one whose stored rows are not those legacy rows.
+    current rows), or one whose stored rows are not those legacy rows (as this build
+    or one before ``PAIR_NAMES_KEY`` stored them: :func:`_rows_match`).
     """
     if kind != catalog.KIND_PROJECT_MCP_SERVER or rec.get("status") not in FINISHED_STATUSES:
         return None
@@ -227,7 +309,24 @@ def _legacy_preview(
         preview = catalog.build_preview(kind, params, before, context, legacy=True)
     except Exception:
         return None
-    return preview if _same(preview.get("changes"), rec.get("changes")) else None
+    return preview if _rows_match(preview.get("changes"), rec.get("changes")) else None
+
+
+def _legacy_no_undo(
+    kind: str, params: dict[str, Any], preview: dict[str, Any], rec: dict[str, Any]
+) -> bool:
+    """A card stored when its kind offered no Undo, of a kind now reversed with a check.
+
+    A schedule update, a denied-rule add, a trust grant, a workflow save and a hook
+    were marked ``no_identity_check`` at preview; this build's preview marks none.
+    """
+    from kiro_crew import change_card_undo_plans
+
+    return (
+        rec.get("undo_unavailable_reason") == catalog.UNDO_NO_IDENTITY_CHECK
+        and preview.get("undo_unavailable_reason") is None
+        and change_card_undo_plans.reverses(kind, params)
+    )
 
 
 def rebuild_record(rec: dict[str, Any]) -> dict[str, Any] | None:
@@ -267,17 +366,36 @@ def rebuild_record(rec: dict[str, Any]) -> dict[str, Any] | None:
         # awaiting its approval is shown the current rows, so it is dropped.
         from kiro_crew.change_card_project_mcp import legacy_changes
 
-        if not _same(fields["changes"], rec.get("changes")) and _same(
+        if not _same(fields["changes"], rec.get("changes")) and _rows_match(
             legacy_changes(params, before), rec.get("changes")
         ):
             fields["changes"] = rec["changes"]
+    if kind == catalog.KIND_MCP_INSTALL:
+        # A card stored before it said the server lands switched off is the same
+        # card without that row: it is kept, and shows the current rows.
+        shown = [r for r in fields["changes"] if r.get("field") != "enabled"]
+        if _rows_match(shown, rec.get("changes")):
+            rec = {**rec, "changes": fields["changes"]}
+    if kind == catalog.KIND_TRUST_APP:
+        # A trust card stored before its repository row was the install card's "Code
+        # from" row showed it as "Repository": kept as it was shown.
+        from kiro_crew.change_card_app_plans import legacy_trust_changes
+
+        if _rows_match(legacy_trust_changes(fields["changes"]), rec.get("changes")):
+            fields["changes"] = rec["changes"]
+    # A card stored before its env and headers rows named their entries is the
+    # same card without ``PAIR_NAMES_KEY``: it is kept, and shows the current rows.
+    if _rows_match(fields["changes"], rec.get("changes")):
+        rec = {**rec, "changes": fields["changes"]}
     # ``risk`` is re-derived rather than compared: a build that reclassifies a
     # setting would otherwise drop every authentic card on it, with its history
-    # and Undo, and the record then carries the risk this build derives.
+    # and Undo, and the record then carries the risk this build derives. So is
+    # ``undo_label``, which the kind alone names: a build that names an Undo
+    # anew keeps every card, and each shows this build's name.
     if any(
         not _same(fields[k], rec.get(k))
         for k in _DERIVED_KEYS
-        if k != "risk" and (k != "widen" or "widen" in rec)
+        if k not in ("risk", "undo_label") and (k != "widen" or "widen" in rec)
     ):
         return None
     # A goal card stored before its Heartbeat checkbox has ["long_term"] and a
@@ -315,7 +433,10 @@ def rebuild_record(rec: dict[str, Any]) -> dict[str, Any] | None:
     if status in _PRE_APPLY_STATUSES and not _same(
         preview.get("undo_unavailable_reason"), rec.get("undo_unavailable_reason")
     ):
-        return None
+        if not _legacy_no_undo(kind, params, preview, rec):
+            return None
+        # Not applied yet, so it takes this build's reason and its press arms the Undo.
+        rec = {**rec, "undo_unavailable_reason": preview.get("undo_unavailable_reason")}
     undo = plan.get("undo")
     if undo is not None:
         if status not in (STATUS_APPLIED, STATUS_PARTIAL, STATUS_UNDONE):

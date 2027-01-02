@@ -1,5 +1,6 @@
 ---
 title: Conductor mode Milestones list in time order, with a sort menu and a search
+summary: "The Milestones list on Board > Status keeps open milestones in dispatch order and lists finished ones newest first, with a sort menu and a search. On main since [#50271](https://github.com/kirodotdev/KiroCrew/pull/50271)."
 status: implemented
 author: SimonePomata, with Kiro Crew
 created: 2026-12-12

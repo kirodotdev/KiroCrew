@@ -1,5 +1,6 @@
 # The chat transcript scrolls under the composer glass at every scroll position
 
+Summary: The chat transcript scrolls under the composer glass at every scroll position; the scroller never ends its box above the dock.
 Decided by: Zezhen Xu (maintainer, @CrysisDeu)
 Date: 2026-10-02
 

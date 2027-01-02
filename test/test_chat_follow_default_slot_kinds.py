@@ -116,6 +116,9 @@ SLOT_CREATORS: dict[tuple[str, str], str] = {
         "no kept model: a schedule run's model names an agent or Bot (slot.agent); "
         "slot.model is never written here, and the session is removed when the run ends"
     ),
+    ("dashboard/crew_api_app_chats.py", "_made"): (
+        "excluded: app=claim at birth, the grant's local-grant claim, never empty"
+    ),
     ("dashboard/crew_api_bot_wake.py", "_new_slot"): (
         "excluded: app: a grant's wake session carries the grant's claim; the owner's names "
         "the Bot as slot.agent, writes no slot.model, and is removed when its turn ends"

@@ -159,6 +159,19 @@ describe('the row driver', () => {
     expect(b.card.style.opacity).toBe('')
   })
 
+  it('keeps the question of an answered card gone when its row is laid out again', () => {
+    const { host, parts } = row(['a', 'b'], true)
+    const d = new RowMotion(), a = parts.get('a') as CardParts, face = a.large as HTMLElement
+    d.go(host, { id: 'a', W: 335, H: 300 })
+    vi.advanceTimersByTime(700)
+    expect(parseFloat(face.style.opacity)).toBe(1)
+    a.card.dataset.stage = 'done'
+    face.style.opacity = '0'
+    d.still(host, 'a', 335, 320)
+    vi.advanceTimersByTime(400)
+    expect(parseFloat(face.style.opacity)).toBe(0)
+  })
+
   it('puts the phone cards back when the page crosses to a wide one with a card open', () => {
     const { host, parts } = row(['a', 'b', 'c'], true)
     const d = new RowMotion()

@@ -59,11 +59,12 @@ _LOCK = threading.Lock()
 
 def _reset_setup_paths_for_tests() -> None:
     global _forwarded_attribution, _forwarded_inputs, _identity_config_unreadable, _direct_tailnet
-    global _tailnet_answer
+    global _tailnet_answer, _proof_gap
     with _LOCK:
         _tailnet_answer = None
         _forwarded_attribution = ForwardedAttribution()
         _forwarded_inputs = (False, False)
+        _proof_gap = None
         _identity_config_unreadable = False
         _direct_tailnet = DirectTailnet()
     from kiro_crew.shared_crew import ssm
@@ -95,6 +96,8 @@ class ForwardedAttribution:
 _forwarded_attribution = ForwardedAttribution()
 #: ``(identity_trust, loopback_only)`` as :func:`note_tailnet` last recorded them.
 _forwarded_inputs: tuple[bool, bool] = (False, False)
+#: The proxy-proof answer last recorded (``None`` until the post-start probe answers).
+_proof_gap: str | None = None
 _identity_config_unreadable = False
 
 
@@ -142,6 +145,7 @@ def note_tailnet(
     team mode while it holds.
     """
     global _forwarded_attribution, _forwarded_inputs, _identity_config_unreadable, _tailnet_answer
+    global _proof_gap
     answer = _tailnet_state(bool(enabled), str(host or ""), bool(identity_trust))
     gap = None if proof_gap is None else str(proof_gap)
     forwarded = _forwarded_state(bool(identity_trust), bool(loopback_only), gap)
@@ -149,15 +153,38 @@ def note_tailnet(
         _tailnet_answer = answer
         _forwarded_attribution = forwarded
         _forwarded_inputs = (bool(identity_trust), bool(loopback_only))
+        _proof_gap = gap
+        _identity_config_unreadable = bool(identity_config_unreadable)
+
+
+def renote_tailnet(
+    *, enabled: bool, host: str, identity_trust: bool, identity_config_unreadable: bool
+) -> None:
+    """Record the tailnet path again after its settings changed while the gateway runs.
+
+    Keeps what start recorded of the bind and the proxy proof. *identity_config_unreadable*
+    says this read left the login allowlist unknown, as :func:`note_tailnet` takes it: a
+    list applied in part. Does nothing when :func:`note_tailnet` never ran (the Shared
+    Crew preview is off).
+    """
+    global _forwarded_attribution, _forwarded_inputs, _identity_config_unreadable, _tailnet_answer
+    with _LOCK:
+        if _tailnet_answer is None:
+            return
+        loopback_only = _forwarded_inputs[1]
+        _tailnet_answer = _tailnet_state(bool(enabled), str(host or ""), bool(identity_trust))
+        _forwarded_attribution = _forwarded_state(bool(identity_trust), loopback_only, _proof_gap)
+        _forwarded_inputs = (bool(identity_trust), loopback_only)
         _identity_config_unreadable = bool(identity_config_unreadable)
 
 
 def note_proof_gap(proof_gap: str) -> None:
     """Record the proxy-proof answer the post-start probe found (``""`` when provable)."""
-    global _forwarded_attribution
+    global _forwarded_attribution, _proof_gap
     with _LOCK:
         identity_trust, loopback_only = _forwarded_inputs
-        _forwarded_attribution = _forwarded_state(identity_trust, loopback_only, str(proof_gap))
+        _proof_gap = str(proof_gap)
+        _forwarded_attribution = _forwarded_state(identity_trust, loopback_only, _proof_gap)
 
 
 @dataclass(frozen=True)
@@ -258,6 +285,7 @@ __all__ = [
     "note_proof_gap",
     "note_tailnet",
     "note_tailnet_direct",
+    "renote_tailnet",
     "setup_paths_dict",
     "tailnet_direct",
     "tailnet_identity_config_unreadable",

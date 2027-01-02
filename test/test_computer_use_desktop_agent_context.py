@@ -78,6 +78,7 @@ async def _seated(panel: _Panel, body: Any) -> str:
     slot = panel.state._slots[asked["slot"]]
     before = list(slot._pending_context)
     ask, slot._desktop_ask = slot._desktop_ask, None
+    assert ask.made == panel.agent.asked_at
     assert ask.front is None or "He said" not in repr(ask)
     assert await panel.agent.begin(slot, await panel.agent.judged(ask)) is not None
     assert before == [] or before[-1] != slot._pending_context[-1]

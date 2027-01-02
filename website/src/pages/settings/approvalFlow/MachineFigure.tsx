@@ -17,9 +17,9 @@ import {
 } from './machine'
 import type { Part } from './model'
 
-type Num = Pick<Pose, 'beam' | 'div' | 'cls' | 'needle' | 'key' | 'rod' | 'gate' | 'feel' | 'flag' | 'ram' | 'sel' | 'rej' | 'fin' | 'card'> & { pins: number[] }
-const NUM_KEYS = ['beam', 'div', 'cls', 'needle', 'key', 'rod', 'gate', 'feel', 'flag', 'ram', 'sel', 'rej', 'fin', 'card'] as const
-const TT_KEY = { diverter: 'div', classifier: 'cls', reject: 'rej', final: 'fin' } as const
+type Num = Pick<Pose, 'beam' | 'div' | 'needle' | 'key' | 'rod' | 'gate' | 'feel' | 'flag' | 'ram' | 'sel' | 'rej' | 'fin' | 'card'> & { pins: number[] }
+const NUM_KEYS = ['beam', 'div', 'needle', 'key', 'rod', 'gate', 'feel', 'flag', 'ram', 'sel', 'rej', 'fin', 'card'] as const
+const TT_KEY = { diverter: 'div', reject: 'rej', final: 'fin' } as const
 
 interface Els {
   /** The figure's host element: carries `data-final`, the scope for the dimming rules. */

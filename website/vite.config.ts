@@ -24,7 +24,13 @@ import {
   PLOT_RUNTIME_SRC,
   TAILWIND_RUNTIME_PATH,
   TAILWIND_RUNTIME_SRC,
+  WIDGET_KIT_CSS_SRC,
+  WIDGET_KIT_LINT_CSS_PATH,
+  WIDGET_KIT_LINT_ICONS_PATH,
+  WIDGET_KIT_LINT_RUNTIME_PATH,
+  WIDGET_KIT_RUNTIME_SRC,
 } from './src/lib/vendorPaths'
+import { lucideIconsFile } from './scripts/lib/lucideIconsFile.mjs'
 import { precompressPlugin } from './scripts/precompress.mjs'
 import { compileHintsPlugin } from './scripts/compile-hints.mjs'
 import { stripHtmlCommentsPlugin } from './scripts/strip-html-comments.mjs'
@@ -34,7 +40,7 @@ import { cosmosGraphActivityPlugin } from './scripts/cosmos-graph-activity.mjs'
 import { atomicPublishPlugin } from './scripts/publish-dist.mjs'
 import { firstLoadGroups } from './scripts/lib/firstLoadGroup.mjs'
 import { uiAutoStampPlugin } from './scripts/lib/ui-auto-stamp.mjs'
-import { lucideDeepImportsPlugin } from './scripts/lib/lucideDeepImports.mjs'
+import { lucideDeepImportsPlugin, lucideExportMap } from './scripts/lib/lucideDeepImports.mjs'
 import { enCatalogSplitPlugin } from './scripts/lib/enCatalogSplit.mjs'
 import { CONTEXT_SINGLETON_DEDUPE } from './vite.shared'
 import { REACT_COMPILER_OPTIONS, reactCompilerIdFilter } from './react-compiler.config.mjs'
@@ -175,13 +181,26 @@ function vendorRuntimePlugin(): Plugin {
       })
     },
     // Build: emit into dist/vendor/, served same-origin like the /vendor/*.mjs stubs.
-    generateBundle() {
+    // The widget kit's lint copies are build-only (see WIDGET_KIT_LINT_CSS_PATH):
+    // a file the `widgets` skill's lint reads from the bundle on disk, never a
+    // URL a page loads, so the dev server has no route for them.
+    async generateBundle() {
       for (const runtime of RUNTIMES) {
         this.emitFile({
           type: 'asset',
           fileName: runtime.servePath.replace(/^\//, ''),
           source: readFileSync(runtime.src),
         })
+      }
+      const { icons } = await import('lucide-react')
+      const barrel = readFileSync('./node_modules/lucide-react/dist/esm/lucide-react.js', 'utf8')
+      const lintCopies: ReadonlyArray<{ path: string; source: string | Buffer }> = [
+        { path: WIDGET_KIT_LINT_CSS_PATH, source: readFileSync(WIDGET_KIT_CSS_SRC) },
+        { path: WIDGET_KIT_LINT_RUNTIME_PATH, source: readFileSync(WIDGET_KIT_RUNTIME_SRC) },
+        { path: WIDGET_KIT_LINT_ICONS_PATH, source: lucideIconsFile(icons, lucideExportMap(barrel)) },
+      ]
+      for (const copy of lintCopies) {
+        this.emitFile({ type: 'asset', fileName: copy.path.replace(/^\//, ''), source: copy.source })
       }
     },
   }

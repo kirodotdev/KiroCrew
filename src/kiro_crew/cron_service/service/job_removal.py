@@ -14,17 +14,20 @@ it on each call (``seams``).
 
 Instance fields written: ``_fired_runs``, ``_jobs``, ``_pending_removals``.
 
-Instance fields read: ``_load_failed``.
+Instance fields read: ``_dir``, ``_load_failed``.
 """
 
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 from collections.abc import Iterable
+from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
 from kiro_crew import cron_script
+from kiro_crew.cron_service.auto_vouch import carry_unchecked
 from kiro_crew.cron_service.execution import changed_since_fire
 from kiro_crew.cron_service.model import DENY_ALLOW_EPOCH_PREFIX, DENY_ALLOW_GEN_PREFIX, CronJob
 from kiro_crew.cron_service.store import CronStoreUnreadable
@@ -311,6 +314,11 @@ def _drain_pending_removals_locked(self: CronService) -> list[str]:
         logger.warning("Deferred cron removals held: grant-epoch bump failed", exc_info=True)
         self._pending_removals |= pending
         return []
+    consumed = [
+        job
+        for job in self._jobs
+        if job.id in to_remove and self._fired_runs.get(job.id) is not None
+    ]
     # A Done()/delete_after_run job that self-removes retires its principal
     # just as a CLI remove does, so its children are released in the SAME
     # save (see _remove_job_rows).
@@ -355,6 +363,10 @@ def _drain_pending_removals_locked(self: CronService) -> list[str]:
         # store-unreadable case: surface it rather than reporting a quiet
         # no-op tick after the disk refused the write.
         raise
+    from kiro_crew.cron_service import run_mode
+
+    for job in consumed:
+        run_mode.consumed(job)
     for jid in to_remove:
         self._fired_runs.pop(jid, None)
         logger.info("Removed deferred one-shot cron job %s", jid)
@@ -440,6 +452,36 @@ def _remove_job_rows(self: CronService, removed_ids: set[str]) -> list[tuple[Cro
     return self._release_children_of_removed(removed_ids, maker_jobs=maker_jobs)
 
 
+def _without_rows(store_dir: Path, jobs: list[CronJob], removed_ids: set[str]) -> list[CronJob]:
+    """*jobs* as :meth:`_remove_job_rows` would leave them, for a save that comes before it.
+
+    A job that it would release is a copy here, so *jobs* stay as they are.
+    """
+    kept: list[CronJob] = []
+    for job in jobs:
+        if job.id in removed_ids:
+            continue
+        if _made_by_any(job, removed_ids):
+            released = copy.copy(job)
+            carry_unchecked(store_dir, job, released)  # unchecked if job is (auto_vouch)
+            _stamp_released_app_origin(released, jobs)
+            released.session_key = ""
+            job = released
+        kept.append(job)
+    return kept
+
+
+def _made_by_any(job: CronJob, cron_ids: set[str]) -> bool:
+    """Whether a run of one of the crons *cron_ids* owns *job*."""
+    from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
+
+    return bool(job.session_key) and any(
+        seams.cron_owner_matches(job.session_key, f"cron:{cron_id}")
+        for cron_id in cron_ids
+        if cron_id
+    )
+
+
 def _release_children_of_removed(
     self: CronService, removed_ids: set[str], *, maker_jobs: list[CronJob]
 ) -> list[tuple[CronJob, str, str]]:
@@ -474,16 +516,9 @@ def _release_children_of_removed(
     maker chains can still be resolved. Returns ``(job, previous_owner,
     previous_origin)`` triples so a failed ``_save()`` can restore both fields.
     """
-    from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
-
-    if not removed_ids:
-        return []
-    targets = {f"cron:{job_id}" for job_id in removed_ids if job_id}
     restore: list[tuple[CronJob, str, str]] = []
     for job in self._jobs:
-        if not job.session_key:
-            continue
-        if not any(seams.cron_owner_matches(job.session_key, target) for target in targets):
+        if not _made_by_any(job, removed_ids):
             continue
         restore.append((job, job.session_key, job.released_app_origin))
         _stamp_released_app_origin(job, maker_jobs)
@@ -497,7 +532,9 @@ def _release_children_of_removed(
     return restore
 
 
-def _remove_jobs_locked(self: CronService, job_ids: list[str]) -> tuple[list[CronJob], list[str]]:
+def _remove_jobs_locked(
+    self: CronService, job_ids: list[str], only: Callable[[CronJob], bool] | None = None
+) -> tuple[list[CronJob], list[str]]:
     """Sync core of :meth:`remove_jobs` — lock/reload/mutate/save only.
 
     Deliberately does NO timer work so it is safe to run in an executor
@@ -507,13 +544,14 @@ def _remove_jobs_locked(self: CronService, job_ids: list[str]) -> tuple[list[Cro
     concurrent loop-side mutation blocks until this completes.
 
     Returns ``(removed_rows, missing_ids)`` in input order; each removed row
-    is the job as the reloaded store held it.
+    is the job as the reloaded store held it. A row that *only*, asked under the
+    lock, says no to is kept, and is among the missing.
     """
     removed: list[CronJob] = []
     missing: list[str] = []
     with self._file_lock():
         self._sync_for_write()
-        present = {j.id: j for j in self._jobs}
+        present = {j.id: j for j in self._jobs if only is None or only(j)}
         targets = set()
         for jid in job_ids:
             if jid in present:
@@ -523,21 +561,10 @@ def _remove_jobs_locked(self: CronService, job_ids: list[str]) -> tuple[list[Cro
                 missing.append(jid)
         if targets:
             self._bump_grant_epochs_for(targets)
-            restore = self._remove_job_rows(targets)
-            try:
-                self._save()
-            except BaseException:
-                for child, previous_owner, previous_origin in restore:
-                    child.session_key, child.released_app_origin = previous_owner, previous_origin
-                # The removed rows are still filtered out of self._jobs and only
-                # a reload can put them back, so drop the fingerprint to force
-                # one. Without it the cache is missing rows that are still on
-                # disk while the fingerprint says it agrees with disk: the next
-                # _save() skips the reload and persists the removal this caller
-                # was told had failed, completing the parent's removal while its
-                # children keep the ownership just rolled back.
-                self._reset_fingerprint()
-                raise
+            # Saved first, and only then gone from memory: a reader that cannot wait for
+            # the lock is answered from there, and a failed save leaves it as the disk is.
+            self._save(_without_rows(self._dir, self._jobs, targets))
+            self._remove_job_rows(targets)
             logger.info("Removed %d cron job(s) in batch", len(targets))
     return removed, missing
 

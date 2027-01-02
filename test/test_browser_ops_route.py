@@ -21,6 +21,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 
+from kiro_crew.browser_harness import budgets
 from kiro_crew.browser_harness import live_hub as hub_mod
 from kiro_crew.browser_harness import ops as harness_ops
 from kiro_crew.browser_harness import windows
@@ -236,6 +237,30 @@ async def test_a_refusal_from_the_op_is_returned_flat(monkeypatch: pytest.Monkey
     )
     body = json.loads(resp.body)
     assert body["ok"] is False and body["code"] == "bad_ref"
+
+
+@pytest.mark.asyncio
+async def test_an_op_that_can_leave_something_in_the_page_is_noted_whatever_came_of_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The note keeps the window (``browser_windows.make_room``), so one too many costs a place
+    and one too few costs what was typed."""
+    sup = _Supervisor()
+    _install(monkeypatch, sup)
+    _no_stream(monkeypatch)
+    for op, args, answer, noted in (
+        ("snapshot", {}, True, False),
+        ("tabs", {"action": "list"}, True, False),
+        ("click", {"x": 5, "y": 6}, True, True),
+        ("click", {"x": 5, "y": 6, "clicks": 2.0}, True, True),
+        ("click", {"ref": "nope"}, False, True),
+        ("press_key", {"key": "Escape"}, True, True),
+    ):
+        sup.relay.note_input.reset_mock()
+        resp = await mod.api_browser_op(_request({"op": op, "args": args, "session_key": "k"}))
+        assert json.loads(resp.body)["ok"] is answer, (op, resp.body)
+        said = [call.args for call in sup.relay.note_input.call_args_list]
+        assert said == ([({"T1"}, False)] if noted else []), (op, args)
 
 
 @pytest.mark.asyncio
@@ -478,7 +503,7 @@ async def test_the_handback_poll_waits_briefly_on_the_release_signal() -> None:
     resp = await mod.api_browser_handback(_request({"session_key": "k"}))
     assert json.loads(resp.body) == {
         "released": True,
-        "hold_timeout_s": mod.HOLD_TIMEOUT_S,
+        "hold_timeout_s": budgets.HOLD_TIMEOUT_S,
         "handed_back": None,
     }
     await hub.claim("k")
@@ -1515,7 +1540,6 @@ async def test_a_fast_op_behind_a_held_lock_answers_browser_busy(
 def test_the_shims_budget_outlasts_the_routes_worst_case() -> None:
     """The tool's HTTP timeout is derived from this route's waits (one module), and is
     strictly longer than their sum, so a "did not answer" can never precede a landing."""
-    from kiro_crew.browser_harness import budgets
     from kiro_crew.mcp_tools import browser as shim
 
     lock_wait = mod.browser_windows.LOCK_WAIT_S
@@ -1526,7 +1550,7 @@ def test_the_shims_budget_outlasts_the_routes_worst_case() -> None:
     assert lock_wait >= mod.SLOW_OP_TIMEOUT_S + mod.SIGN_IN_WORST_S
     # The hold is the shim's, in slices, never in one HTTP call: the gateway's
     # hand-back poll waits far less than the shim's step budget.
-    assert mod.HOLD_TIMEOUT_S == 10 * 60
+    assert budgets.HOLD_TIMEOUT_S == 10 * 60
     assert budgets.HANDBACK_WAIT_S < budgets.HANDBACK_CALL_TIMEOUT_S < 60
     assert shim.FAST_COMMAND_TIMEOUT_SECS > worst_fast
     assert shim.SLOW_COMMAND_TIMEOUT_SECS > worst_slow
@@ -1736,3 +1760,28 @@ async def test_the_landing_reads_the_remote_address_of_the_tab_the_daemon_is_on(
     ctx = mod.build_context("k", _Sup(), hub)
     assert await ctx.landing_inward("http://nowhere.example/") is True
     assert asked == [("T-new", "nowhere.example")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [("act", "read_only"), ("read_only", "act"), ("act", "unknown"), ("read_only", "unknown")],
+)
+async def test_mode_changed_inside_window_lock_refuses_op(
+    monkeypatch: pytest.MonkeyPatch,
+    before: str,
+    after: str,
+) -> None:
+    sup = _Supervisor()
+    _install(monkeypatch, sup)
+    monkeypatch.setattr(mod, "slot_app", lambda *_: "shop")
+    monkeypatch.setattr(mod, "app_browser_sites", lambda _: ())
+    monkeypatch.setattr(
+        mod.browser_sites,
+        "app_browser_mode",
+        lambda _: after if windows.window_lock("k").locked() else before,
+    )
+    resp = await mod.api_browser_op(_request({"op": "snapshot", "args": {}, "session_key": "k"}))
+    body = json.loads(resp.body)
+    assert body["code"] == "read_only_app" and "mode changed; try again" in body["error"]
+    assert not sup.calls

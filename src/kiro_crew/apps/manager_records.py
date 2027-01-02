@@ -1364,6 +1364,12 @@ def _approved_grants_after_manifest_change(
         baseline = old_declared
     declared = _declared_grant_entries(new_permissions)
     baseline_sets = {family: set(baseline.get(family, ())) for family in STAGED_GRANT_FAMILIES}
+    from kiro_crew.apps import browser_sites
+
+    sites = baseline_sets[browser_sites.GRANT_FAMILY]
+    sites.update(
+        browser_sites.grant_form(e, True) for e in tuple(sites) if e.startswith("https://")
+    )
     return {
         family: [e for e in declared[family] if e in baseline_sets[family]]
         for family in STAGED_GRANT_FAMILIES

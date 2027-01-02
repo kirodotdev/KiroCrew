@@ -13,6 +13,10 @@ import { crewApiAppOf } from './crewApiNote'
  *  feed's controls card): Tailwind's `rounded-2xl`, in px for `Glass`. */
 export const CARD_RADIUS = 16
 
+/** Whether a note's title and body show whole. A note about a reminder nobody
+ *  could take ends with what to do next, which a clamp or a cut would hide. */
+export const showsWhole = (n: Notification): boolean => typeof n.i18n?.id === 'string' && n.i18n.id.startsWith('wake_')
+
 /** Semantic tint on an action's LABEL only — never a solid fill. */
 export type CardActionTone = 'text' | 'accent' | 'ok' | 'danger' | 'muted'
 const TONE_CLASS: Record<CardActionTone, string> = {
@@ -74,7 +78,8 @@ export interface NotificationCardProps extends Omit<HTMLAttributes<HTMLDivElemen
  * when the note carries `member` — see `CrewmateNoteFace`),
  * title (13 px semibold, one line), body (12 px muted, two-line clamp, markdown
  * stripped and capped at 140 chars -- unless the host passes `body`, which the
- * feed does for an approval so the command beside Approve/Reject is whole),
+ * feed does for an approval so the command beside Approve/Reject is whole; a
+ * `showsWhole` note wraps its whole title and body instead),
  * relative time with the unread dot beneath
  * it, hover-reveal close, quiet capsule actions. Read (acked) and passive notes
  * dim; a critical note is signalled ONLY by its danger unread dot and the
@@ -102,6 +107,7 @@ export default function NotificationCard({
   // The app a Crew API note came from, so the app cannot pose as Kiro Crew or another app.
   const fromApp = crewApiAppOf(n)
   const { title, body: noteBody } = noteText(n)
+  const whole = showsWhole(n)
   const dim = muted ? 'opacity-50' : ((n.acked || settled) && !active) || prio === 'passive' ? 'opacity-55' : ''
   const kindIcon = <span className={`w-[26px] h-[26px] rounded-[8px] flex items-center justify-center shrink-0 text-[13px] ${km.color}`}>{km.icon}</span>
   const body = (
@@ -110,10 +116,10 @@ export default function NotificationCard({
       <div className="flex-1 min-w-0">
         {member && <CrewmateNoteName member={member} title={title} className="block text-[11px] text-muted truncate leading-tight mb-0.5" />}
         {!member && fromApp && <div className="block text-[11px] text-muted truncate leading-tight mb-0.5" title={fromApp}>{i18nT('components.notifications.notificationCard.from_app', { name: fromApp })}</div>}
-        <div className={`text-[13px] font-semibold truncate leading-tight ${muted ? 'text-muted font-normal' : 'text-text-strong'}`}>{title}</div>
+        <div className={`text-[13px] font-semibold ${whole ? '[overflow-wrap:anywhere]' : 'truncate'} leading-tight ${muted ? 'text-muted font-normal' : 'text-text-strong'}`}>{title}</div>
         {bodyOverride !== undefined
           ? bodyOverride
-          : <div className="text-[12px] text-muted mt-0.5 line-clamp-2 leading-snug">{stripMd(noteBody || '').slice(0, 140)}</div>}
+          : <div className={`text-[12px] text-muted mt-0.5 ${whole ? '[overflow-wrap:anywhere]' : 'line-clamp-2'} leading-snug`}>{stripMd(noteBody || '').slice(0, whole ? undefined : 140)}</div>}
       </div>
       <div className="flex flex-col items-end gap-0.5 shrink-0">
         {timeNote ? (

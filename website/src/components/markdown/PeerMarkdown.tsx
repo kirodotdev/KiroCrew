@@ -9,7 +9,7 @@ import { capWhitespaceRuns } from '../../utils/markdownDepthBound'
 import { PeerContentCtx } from './contexts'
 import { ELEMENT_OVERRIDES } from './elements'
 import { MarkdownTable } from './MarkdownTable'
-import { REMARK_BASE_PLUGINS } from './remarkBase'
+import { REMARK_SOURCE_PLUGINS } from './remarkBase'
 import { remarkSoftBreaks } from './treeTransforms'
 import { MD_FLOW_ROOT_CLS, MD_PARAGRAPH_CLS } from './typography'
 
@@ -60,7 +60,8 @@ function remarkPeerSourceText() {
 }
 
 // Before the soft-break pass, which drops a line break beside an image: here an image is already its text.
-const PEER_PLUGINS: PluggableList = [...REMARK_BASE_PLUGINS, remarkPeerSourceText]
+// No callout pass: this renderer has no callout title or icon, so a `> [!NOTE]` quote stays a quote.
+const PEER_PLUGINS: PluggableList = [...REMARK_SOURCE_PLUGINS, remarkPeerSourceText]
 const PEER_PLUGINS_WITH_BREAKS: PluggableList = [...PEER_PLUGINS, remarkSoftBreaks]
 
 const PEER_COMPONENTS: Components = {

@@ -50,6 +50,8 @@ from typing import Any, Iterator
 import _imp
 
 from kiro_crew import boot_prefetch, docstring_drop, packed_modules
+from kiro_crew.helper_codegen import _PATTERN_FLAGS, _PatternCache
+from kiro_crew.helper_codegen import codegen_key as _codegen_key
 
 try:
     from _blake2 import blake2b  # hashlib's own, without the OpenSSL libraries hashlib loads
@@ -73,13 +75,6 @@ _REFRESH_CODEGEN = 400
 
 _PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))
 _PACKAGE_PARENT = os.path.dirname(_PACKAGE_DIR)
-
-
-def _codegen_key(kind: bytes, text: "str | bytes", flags: int = 0) -> bytes:
-    """The image's key for one dataclass text or one pattern."""
-    raw = text.encode("utf-8", "surrogatepass") if isinstance(text, str) else text
-    tag = kind + (b"s" if isinstance(text, str) else b"b") + flags.to_bytes(4, "little")
-    return blake2b(raw, digest_size=16, person=tag[:16]).digest()
 
 
 def source_digest(source: bytes) -> bytes:
@@ -480,34 +475,6 @@ class _Finder:
         self.image.forget_folders()
 
 
-#: The flags an imaged pattern may have. ``DEBUG`` prints and ``TEMPLATE`` warns while
-#: they compile, and ``LOCALE`` reads the process's locale.
-_PATTERN_FLAGS = (re.A | re.I | re.M | re.S | re.U | re.X).value
-
-
-class _PatternCache(dict):  # type: ignore[type-arg]
-    """``re``'s own cache of compiled patterns, answered from the image on a miss.
-
-    ``re`` asks its cache with ``pop`` before it compiles, so the image answers there: a
-    pattern it lacks is compiled with no frame of ours in between, and a warning about it
-    names the module that holds it.
-    """
-
-    def __init__(self, held: dict[Any, Any], codegen: "_Codegen") -> None:
-        super().__init__(held)
-        self._codegen = codegen
-
-    def pop(self, key: Any, *default: Any) -> Any:
-        found = super().pop(key, None)
-        if found is None and type(key) is tuple and len(key) == 3:
-            found = self._codegen.pattern(*key)
-        if found is None:
-            if default:
-                return default[0]
-            raise KeyError(key)
-        return found
-
-
 class _Codegen:
     """Answers ``dataclasses`` and ``re`` from the image, and notes what it lacked."""
 
@@ -519,7 +486,7 @@ class _Codegen:
 
     def install(self) -> None:
         dataclasses.exec = self._exec  # type: ignore[attr-defined]
-        re._cache = _PatternCache(re._cache, self)  # type: ignore[attr-defined]
+        re._cache = _PatternCache(re._cache, self.pattern)  # type: ignore[attr-defined]
 
     def uninstall(self) -> None:
         self.recording = False

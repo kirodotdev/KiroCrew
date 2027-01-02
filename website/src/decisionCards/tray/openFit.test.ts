@@ -38,6 +38,31 @@ describe('the open card\'s geometry, derived from the tray\'s area', () => {
     expect(g.room).toBeLessThanOrEqual(OPEN_MAX_H)
   })
 
+  // A phone's window, its browser's bars taken off, and the tray's place in it; the card holds more than fits.
+  const phoneOf = (viewW: number, viewH: number) => page({ areaLeft: 0, areaRight: viewW, areaInner: viewW - 2 * TRAY_SIDE, trayLeft: TRAY_SIDE, trayWidth: viewW - 2 * TRAY_SIDE, narrow: true, viewW, viewH, trayBottom: viewH - 40, mainTop: 0, titleBottom: 42, faceH: 2000 })
+  it.each([
+    ['a low phone: as before, the page stays in sight', 359, 460, 336],
+    ['a phone with large text: as before', 466, 597, 597 * 0.62],
+    ['the last low window', 390, 640, 640 * 0.62],
+    ['390x844 without its browser\'s bars', 390, 664, 664 * 0.6545],
+    ['between', 430, 740, 740 * 0.76375],
+    ['360x800', 360, 800, 680],
+    ['430x932', 430, 932, 680],
+  ])('its height follows the window\'s: %s', (_name, w, h, want) => {
+    const p = phoneOf(w, h), g = openGeometry(p, null)
+    const under = p.trayBottom - TRAY_PAD.bottom - 42 - OPEN_TOP_ROOM + RIDER.openTop
+    expect(g.H).toBeCloseTo(Math.min(want, under), 6)
+  })
+
+  it('no height of the window makes the card jump', () => {
+    const at = (h: number) => openGeometry(phoneOf(390, h), null).H
+    for (let h = 400; h < 900; h++) {
+      const grew = at(h + 1) - at(h)
+      expect(grew).toBeGreaterThanOrEqual(0)
+      expect(grew).toBeLessThan(2.5)
+    }
+  })
+
   it('stays under a pinned prompt opened out over the page', () => {
     const p = page({ mainTop: 42, viewH: 600, trayBottom: 580, faceH: 2000, titleBottom: 320 })
     expect(p.trayBottom - TRAY_PAD.bottom - openGeometry(p, null).H).toBeGreaterThanOrEqual(320)

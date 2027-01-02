@@ -1127,13 +1127,14 @@ class TestARealUpdate:
         store, gid, _token = live_grant
         manager.app_data_dir("crew-app")
 
-        def held_open(src, dst, *args, **kwargs):
-            # A running backend holds a file in the data directory (Windows).
+        def held_open(dest, **kwargs):
+            # A running backend holds a file in the app directory (Windows).
             raise OSError("the file is in use")
 
         # The facade propagates this patch to every manager owner that binds it.
-        monkeypatch.setattr(manager, "rename_with_retry", held_open)
-        assert not manager.uninstall_app("crew-app", keep_data=True).ok
+        monkeypatch.setattr(manager, "_rmtree_app_dir", held_open)
+        result = manager.uninstall_app("crew-app", keep_data=True)
+        assert not result.ok and "the file is in use" in result.error
         assert manager.get_app("crew-app") is not None
         # The App stays, so its grant stays, with the id its conversations are bound to.
         assert crew_api_grant.installed_grant_id("crew-app") == gid

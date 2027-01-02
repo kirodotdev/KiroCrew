@@ -6,9 +6,11 @@ what boot ran. ``_register_config_appliers`` subscribes the channel restart and
 Slack's hot fields to config changes, and ``_start_channel_transports`` starts
 every non-Slack transport the ``channels`` scope allows.
 
-Orchestrator fields read: ``_SLACK_APPLIER_PREFIXES``, ``_cfg``,
-``_session_environments_ready``, ``_test_mode``.
-Orchestrator fields written: ``_channel_handles``, ``_channel_transports_started``,
+Orchestrator fields read: ``_CHANNEL_SERVERS_SUBSCRIPTION``,
+``_MCP_SUBSCRIPTIONS_SUBSCRIPTION``, ``_SLACK_APPLIER_PREFIXES``, ``_approval_mode``,
+``_cfg``, ``_no_dashboard``, ``_session_environments_ready``, ``_test_mode``.
+Orchestrator fields written: ``_channel_handles``, ``_channel_servers_started``,
+``_channel_transports_started``,
 ``_config_subs``, ``_discord_allowed_channel_ids``, ``_discord_allowed_thread_ids``,
 ``_discord_allowed_user_ids``, ``_discord_auto_thread``, ``_discord_bot_token``,
 ``_discord_client``, ``_discord_enabled``, ``_feishu_allow_group``,
@@ -219,6 +221,12 @@ def _on_session_environment_config_change(self: GatewayOrchestrator, change: Con
         _start_coder_retention(change.new)
 
 
+#: The names two appliers are subscribed under, kept here so registering them loads
+#: neither applier's module: each is imported once a change reaches its callback.
+_CHANNEL_SERVERS_SUBSCRIPTION = "GatewayOrchestrator.channel_servers"
+_MCP_SUBSCRIPTIONS_SUBSCRIPTION = "GatewayOrchestrator.mcp_subscriptions"
+
+
 def _register_config_appliers(self: GatewayOrchestrator) -> None:
     """Subscribe this orchestrator's config appliers on the process watcher.
 
@@ -226,7 +234,14 @@ def _register_config_appliers(self: GatewayOrchestrator) -> None:
     and discarded by a test does not pin itself into the registry. The
     Subscription objects are kept on ``self`` so they live as long as the
     orchestrator does.
+
+    The declared YOLO grant's follower registers here, on the path every gateway
+    mode shares, because the Slack boot arms that grant in every mode and only the
+    dashboard boot runs ``_apply_startup_yolo``. A ``--slack-only`` gateway arms no
+    ``--approval yolo`` grant at boot, so turning the key off there puts none back.
     """
+    from kiro_crew.approval_mode_live import follow_declared_grant
+
     channel_prefixes = tuple(
         d.channel_type for d in registry.bootable(builtin_channel_descriptors())
     )
@@ -265,7 +280,36 @@ def _register_config_appliers(self: GatewayOrchestrator) -> None:
             callback=self._on_default_agent_config_change,
             name="GatewayOrchestrator.default_agent",
         ),
+        # The two MCP subscription switches and the resource wakes' timing
+        # (dashboard/mcp_subscription_switches.py).
+        live.subscribe(
+            "mcp_gateway.resource_subscriptions.enabled",
+            "mcp_gateway.resource_subscriptions.wake_window_secs",
+            "mcp_gateway.resource_subscriptions.wakes_per_day",
+            "mcp_gateway.event_subscriptions.enabled",
+            callback=self._on_mcp_subscription_config_change,
+            name=self._MCP_SUBSCRIPTIONS_SUBSCRIPTION,
+        ),
+        # The channel servers, auto events and inboxes (channel_host/live_apply.py).
+        live.subscribe(
+            "channel_servers.servers",
+            "channel_servers.auto_event_subscriptions",
+            "channel_servers.auto_event_sessions",
+            "channel_servers.inboxes",
+            callback=self._on_channel_servers_config_change,
+            name=self._CHANNEL_SERVERS_SUBSCRIPTION,
+        ),
+        follow_declared_grant(None if self._no_dashboard else self._approval_mode),
     ]
+
+
+async def _on_channel_servers_config_change(
+    self: GatewayOrchestrator, change: ConfigChange
+) -> None:
+    """Apply a saved change to the channel servers, auto events or inboxes in place."""
+    from kiro_crew.channel_host.live_apply import apply_channel_servers
+
+    await apply_channel_servers(self, change, subscription=self._CHANNEL_SERVERS_SUBSCRIPTION)
 
 
 async def _start_channel_transports(
@@ -453,6 +497,9 @@ async def _start_channel_transports(
         from kiro_crew.channel_host.inbox_worker import start_inboxes
 
         start_inboxes(self, self._cfg.channel_servers.inboxes)
+    # From here a saved change to the entries above is applied in place; one saved
+    # before is retried now (``_on_channel_servers_config_change``).
+    self._channel_servers_started = True
     # The schedules a chat sets for itself, and the inbox the Event service sends through
     # (``default_store.inbox``). A setting this build cannot use, null too, is refused
     # there with a log line.
@@ -469,6 +516,11 @@ async def _start_channel_transports(
         from kiro_crew.dashboard.webhook_inbox import start_webhook_inbox
 
         await start_webhook_inbox(self)
+    # Webhook messages through the chat's wake inbox (``channel_servers.webhook_wake_inbox``,
+    # off by default). Its reader side also starts while a message kept before waits.
+    from kiro_crew.dashboard import webhook_wake_inbox_boot
+
+    await webhook_wake_inbox_boot.start(self, self._cfg)
     # Tell the sender of whatever the SHUTDOWN GATE refused on the way down
     # that it was never processed. Ordered AFTER the transports
     # because the notice is sent through the channel that received the

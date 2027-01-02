@@ -15,7 +15,8 @@
  *   shows.
  *
  * Out of view nobody attends: a pointer or a focus counts anew once the panel
- * is back. A summons for the field that comes meanwhile holds at once, so the
+ * is back. The browser then tells of a pointer where it last knew one, though that
+ * one can be far away by now and never leaves, so only another place counts. A summons for the field that comes meanwhile holds at once, so the
  * field is there for the first words typed while the window still opens. The
  * hook only listens. It never moves the focus and never asks the shell for the
  * keys, so the app in front keeps them.
@@ -37,12 +38,17 @@ export const KEYS_WAIT_MS = 2_500
 export const KEYS_BACK_MS = 100
 
 type Timer = ReturnType<typeof setTimeout>
+const place = (e: { clientX: number; clientY: number }) => `${e.clientX},${e.clientY}`
 
 export interface Attention {
   attended: boolean
+  /** The pointer is on the panel. */
+  over: boolean
   /** The person asked for the panel or has the keys in it: more than a hover. */
   held: boolean
   hold: () => void
+  /** Ends the holding: a pointer on the panel still counts. */
+  letGo: () => void
   /** For the element around the surface. */
   handlers: {
     onPointerEnter: (e: PointerEvent<HTMLElement>) => void
@@ -59,7 +65,7 @@ export interface AttentionInputs {
   summons: number
   /** A summons now is for the field, not for the microphone. */
   typing: boolean
-  /** A run is live, a send on its way included. */
+  /** A run is live, a send on its way included, or a request waits for its turn. */
   live: boolean
   /** A pointer over the icon shows its face. Not where that would bring a
    *  button under it: there a press does. */
@@ -82,6 +88,9 @@ export function useAttention({ inView, summons, typing, live, hovers }: Attentio
   const timer = useRef<Timer | null>(null)
   const inside = useRef(false)
   const pressing = useRef(false)
+  /** Where the page last heard of the pointer, and where that was as the panel went out of view. */
+  const at = useRef('')
+  const old = useRef('')
   /** The person's last input was a Tab, so the focus that comes is theirs. */
   const tabbed = useRef(false)
   const wait = useCallback((then: (() => void) | null, ms = 0) => {
@@ -91,6 +100,7 @@ export function useAttention({ inView, summons, typing, live, hovers }: Attentio
   useLayoutEffect(() => {
     if (inView) return
     inside.current = false
+    old.current = at.current
     // Its end can go to what covers the panel.
     pressing.current = false
     wait(null)
@@ -101,6 +111,7 @@ export function useAttention({ inView, summons, typing, live, hovers }: Attentio
   // go. No face comes under a button held down: what was pressed takes its
   // click.
   useEffect(() => {
+    const move = (e: globalThis.PointerEvent) => { at.current = place(e) }
     const own = (e: Event) => {
       const key = e instanceof KeyboardEvent ? e.key : ''
       tabbed.current = key === 'Tab'
@@ -118,11 +129,13 @@ export function useAttention({ inView, summons, typing, live, hovers }: Attentio
       pressing.current = false
       if (inside.current) wait(() => setOver(true))
     }
+    window.addEventListener('pointermove', move, true)
     window.addEventListener('keydown', own, true)
     window.addEventListener('pointerdown', down, true)
     window.addEventListener('pointerup', up, true)
     window.addEventListener('pointercancel', up, true)
     return () => {
+      window.removeEventListener('pointermove', move, true)
       window.removeEventListener('keydown', own, true)
       window.removeEventListener('pointerdown', down, true)
       window.removeEventListener('pointerup', up, true)
@@ -142,10 +155,12 @@ export function useAttention({ inView, summons, typing, live, hovers }: Attentio
   }, [held])
 
   const hold = useCallback(() => setHeld(true), [])
+  const letGo = useCallback(() => setHeld(false), [])
   const handlers = useMemo(() => {
     // A move counts as well as an entry, for a panel that came under a pointer.
     const on = (e: PointerEvent<HTMLElement>) => {
-      if (!inView || !hovers || e.pointerType === 'touch' || inside.current) return
+      if (!inView || e.pointerType === 'touch' || inside.current || place(e) === old.current) return
+      old.current = ''
       inside.current = true
       wait(pressing.current ? null : () => setOver(true), REVEAL_IN_MS)
     }
@@ -162,7 +177,7 @@ export function useAttention({ inView, summons, typing, live, hovers }: Attentio
         if (tabbed.current) setHeld(true)
       },
     }
-  }, [inView, hovers, wait])
+  }, [inView, wait])
 
-  return { attended: over || held, held, hold, handlers }
+  return { attended: (over && hovers) || held, over, held, hold, letGo, handlers }
 }

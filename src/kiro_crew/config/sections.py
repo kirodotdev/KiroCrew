@@ -286,6 +286,7 @@ from kiro_crew.config.sections_browser import (  # noqa: F401
     BrowserRecordingConfig,
     BrowserRunConfig,
     BrowserWindowsConfig,
+    _idle_minutes,
     _spelled_int,
     _validated_choice,
     _validated_isolation,
@@ -327,10 +328,13 @@ from kiro_crew.config.sections_channels import (  # noqa: F401
 from kiro_crew.config.sections_computer_use import (  # noqa: F401
     COMPUTER_USE_LIVE_MAX_FPS_CHOICES,
     COMPUTER_USE_LIVE_MAX_FPS_DEFAULT,
+    DESKTOP_AGENT_START_MODE_DEFAULT,
+    DESKTOP_AGENT_START_MODES,
     ComputerUseConfig,
     ComputerUseDesktopAgentConfig,
     ComputerUseLiveConfig,
     computer_use_live_max_fps_resolution,
+    desktop_agent_start_mode,
 )
 from kiro_crew.config.sections_dashboard import (  # noqa: F401
     _MANAGED_SERVICE_ENV,
@@ -659,9 +663,11 @@ from kiro_crew.config.sections_stt import (  # noqa: F401
     warn_deferred_stt_providers,
 )
 from kiro_crew.config.sections_tailnet import (  # noqa: F401
+    ALLOWLIST_NOT_READ_WHOLE_ATTR,
     TAILNET_OPENING_PATHS,
     TailscaleConfig,
     _tailscale_config_from,
+    allowlist_read_whole,
     effective_pin_scope,
 )
 from kiro_crew.config.sections_telegram import (  # noqa: F401

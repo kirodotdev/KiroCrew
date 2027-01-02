@@ -1,5 +1,5 @@
 import React from 'react'
-import { ChevronRight } from 'lucide-react'
+import { ChevronRight, ExternalLink } from 'lucide-react'
 import InfoTip from './InfoTip'
 import SearchableSelect, { type SearchableSelectOption } from './SearchableSelect'
 import SimpleSelect from './SimpleSelect'
@@ -7,6 +7,7 @@ import MultiSelect, { type MultiSelectOption } from './MultiSelect'
 import { Input, Toggle } from './ui'
 
 import { i18nT } from '../i18n/t'
+import { docSectionHref, tipDocHref } from '../utils/docsLink'
 import { RadioChipGroup, radioChip } from './RadioChipGroup'
 /* ── Settings-specific UI primitives ──
  *
@@ -145,7 +146,7 @@ export type SettingsFieldLayout = 'stacked' | 'inline-fixed' | 'inline-auto'
  *  window, and every group's right edge lines up with the next. */
 export const SETTINGS_CONTENT_MAX_W = 'max-w-[720px]'
 
-export function SettingsField({ label, description, hint, configKey, settingId, controlId, layout = 'stacked', children }: { label: string; description?: string; hint?: string; configKey?: string; settingId?: string; controlId?: string; layout?: SettingsFieldLayout; children: React.ReactNode }) {
+export function SettingsField({ label, description, descriptionId, hint, configKey, settingId, controlId, layout = 'stacked', children }: { label: string; description?: React.ReactNode; /** Id for the description, for a control that points at it. */ descriptionId?: string; hint?: string; configKey?: string; settingId?: string; controlId?: string; layout?: SettingsFieldLayout; children: React.ReactNode }) {
   const caption = (
     <div className="flex items-center gap-1.5">
       {controlId
@@ -176,7 +177,7 @@ export function SettingsField({ label, description, hint, configKey, settingId, 
     <div {...anchors} className="flex flex-col gap-1.5 py-1.5 in-[[data-settings-box]]:flex-row in-[[data-settings-box]]:flex-wrap in-[[data-settings-box]]:items-center in-[[data-settings-box]]:gap-x-6">
       <div className="min-w-0 in-[[data-settings-box]]:grow-[999] in-[[data-settings-box]]:basis-48">
         {caption}
-        {description && <div className="text-[12px] text-muted mt-0.5">{description}</div>}
+        {description && <div id={descriptionId} className="text-[12px] text-muted mt-0.5">{description}</div>}
       </div>
       <div className={layout === 'inline-fixed'
         ? 'min-w-0 max-w-full in-[[data-settings-box]]:shrink-0 in-[[data-settings-box]]:grow in-[[data-settings-box]]:min-w-[min(12rem,100%)]'
@@ -189,12 +190,15 @@ export function SettingsField({ label, description, hint, configKey, settingId, 
 
 interface SettingsSelectProps {
   label: string
-  description?: string
+  description?: React.ReactNode
   hint?: string
   value: string
   options: string[]
   /** Optional display labels for each option (same order as options). Falls back to the option value. */
   optionLabels?: string[]
+  /** One short line under each option in the open menu, for a choice of modes that
+   *  changes protection. The closed row stays a name and the picked label. */
+  optionSublines?: (string | undefined)[]
   onChange: (value: string) => void
   /** Optional action at top of dropdown (e.g. "+ New workspace…") */
   action?: { label: string; onSelect: () => void }
@@ -208,32 +212,49 @@ interface SettingsSelectProps {
   configKey?: string
   /** Explicit UI row identity for deep links, independent of the config schema. */
   settingId?: string
+  /** One small button that acts on the picked value, on the same line after the select. */
+  beside?: React.ReactNode
 }
 
-export function SettingsSelect({ label, description, hint, value, options, optionLabels, onChange, action, disabled, busy, configKey, settingId }: SettingsSelectProps) {
+export function SettingsSelect({ label, description, hint, value, options, optionLabels, optionSublines, onChange, action, disabled, busy, configKey, settingId, beside }: SettingsSelectProps) {
   // Per-instance id pairing the caption's htmlFor with the select trigger, so
   // the visible caption is the control's programmatic label. The aria-label
   // below stays as a fallback: it wins the accessible-name computation and
   // carries the same string, so nothing double-announces.
   const controlId = React.useId()
+  const descriptionId = React.useId()
   // The trigger can still cut a label that is wider than the whole box, so it
   // carries the full text as its hover title.
   const selectedLabel = optionLabels?.[options.indexOf(value)] ?? (value || '—')
+  const select = (
+    <SimpleSelect
+      id={controlId}
+      options={options}
+      optionLabels={optionLabels}
+      optionSublines={optionSublines}
+      wrapSublines={!!optionSublines}
+      // Room for every option with its line: no mode hides below a scroll arrow while the window has the space.
+      contentClassName={optionSublines && 'min-w-[min(20rem,calc(100vw-2rem))] max-h-[min(24rem,var(--radix-select-content-available-height))]'}
+      triggerContent={optionSublines && selectedLabel}
+      value={value}
+      onChange={onChange}
+      action={action}
+      disabled={disabled}
+      busy={busy}
+      aria-label={label}
+      aria-describedby={description ? descriptionId : undefined}
+      title={selectedLabel}
+      triggerFallback={selectedLabel}
+    />
+  )
   return (
-    <SettingsField label={label} description={description} hint={hint} configKey={configKey} settingId={settingId} controlId={controlId} layout="inline-fixed">
-      <SimpleSelect
-        id={controlId}
-        options={options}
-        optionLabels={optionLabels}
-        value={value}
-        onChange={onChange}
-        action={action}
-        disabled={disabled}
-        busy={busy}
-        aria-label={label}
-        title={selectedLabel}
-        triggerFallback={selectedLabel}
-      />
+    <SettingsField label={label} description={description} descriptionId={descriptionId} hint={hint} configKey={configKey} settingId={settingId} controlId={controlId} layout="inline-fixed">
+      {beside ? (
+        <div className="flex items-center gap-2">
+          <div className="min-w-0 grow">{select}</div>
+          <div className="shrink-0">{beside}</div>
+        </div>
+      ) : select}
     </SettingsField>
   )
 }
@@ -432,13 +453,6 @@ interface SettingsSectionProps {
   /** Section heading. Required: every SettingsSection in the app is titled, so
    *  the header always renders (no title-less caller to guard for). */
   title: string
-  /**
-   * Optional node rendered inline after the title — a platform/status tag such
-   * as the Computer Use panel's "macOS only" badge. Kept as a sibling of the
-   * title text (not concatenated into it) so a `getByText(title)` query still
-   * matches the header exactly.
-   */
-  badge?: React.ReactNode
   /** A control at the header's right end that acts on the whole section, such
    *  as a button that opens what the heading names. It overhangs the header's
    *  margins instead of growing it, so the section below stays put when it
@@ -480,7 +494,7 @@ interface SettingsSectionProps {
  * which group should answer it: every collapsible group on the page would see the
  * same flag and open, which trades "the target stays hidden" for "unrelated groups
  * open and stay open". The Voice tab is where that shows, because it nests one
- * collapsible group inside another -- "Start dictation with a key" is the last
+ * collapsible group inside another -- "Dictation key" is the last
  * child of "Fine-tuning" -- so a link to a Fine-tuning row opened both.
  *
  * Carried as a signal rather than read from the router HERE, because
@@ -517,7 +531,7 @@ export function useSettingsDeepLinkTarget(): string | null {
   return React.useSyncExternalStore(subscribeDeepLinkTarget, readDeepLinkTarget, readDeepLinkOnServer)
 }
 
-export function SettingsSection({ title, badge, action, hint, description, collapsible, children }: SettingsSectionProps) {
+export function SettingsSection({ title, action, hint, description, collapsible, children }: SettingsSectionProps) {
   const [open, setOpen] = React.useState(false)
   const bodyId = React.useId()
   const bodyRef = React.useRef<HTMLDivElement>(null)
@@ -613,7 +627,6 @@ export function SettingsSection({ title, badge, action, hint, description, colla
           <h4 className="text-base font-semibold text-text-strong">{title}</h4>
         )}
         {hint && <InfoTip text={hint} placement="top" />}
-        {badge}
         {action && <div className="-my-1 ml-auto flex shrink-0 items-center gap-2">{action}</div>}
       </div>
       {description && <div className={`-mt-1 mb-2 px-4 text-[12px] text-muted ${SETTINGS_CONTENT_MAX_W}`}>{description}</div>}
@@ -643,6 +656,19 @@ export function SettingsGroupHeader({ title, description, size = 'md' }: { title
         : <h5 className="text-sm font-semibold text-text-strong">{title}</h5>}
       {description && <div className="text-[12px] text-muted mt-0.5">{description}</div>}
     </div>
+  )
+}
+
+/** The one link from a Settings page to its guide, at the foot of the page.
+ *  `doc` is the guide's file name, with an anchor when it covers more. */
+export function SettingsLearnMore({ doc, label }: { doc: string; label?: string }) {
+  return (
+    <p className={`mt-4 mb-0 px-4 text-[12px] ${SETTINGS_CONTENT_MAX_W}`}>
+      <a href={tipDocHref(doc) ?? docSectionHref(doc) ?? undefined} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-accent hover:underline">
+        {label ?? i18nT('components.redaction.coach_learn_more')}
+        <ExternalLink size={12} aria-hidden="true" />
+      </a>
+    </p>
   )
 }
 

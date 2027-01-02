@@ -99,6 +99,7 @@ from kiro_crew.config.resolution import (
     _deep_merge,
     _fail_closed_project_skills_config,
     _mark_file_degraded,
+    _overlay_under_current_names,
     log_unread_config,
     whole_file_marks,
 )
@@ -718,7 +719,8 @@ def read_config_document() -> ConfigDocument:
         # Remember the base copy of what the overlay is about to shadow —
         # the last moment both documents exist. See _shadowed_base_sections.
         base_shadow = _shadowed_base_sections(data, local_data)
-        data = _deep_merge(data, _overlay_keeping_previews_off(data, local_data))
+        overlay = _overlay_under_current_names(_overlay_keeping_previews_off(data, local_data))
+        data = _deep_merge(data, overlay)
 
     # A present source that cannot be read or parsed may contain the
     # operator's hard-off switch. Preserve that unknown as disabled
@@ -1288,6 +1290,7 @@ def build_config(
                     )
                 agents[name] = KiroCrewAgentConfig(
                     member_id=crew.get("member_id"),
+                    bot_id=crew.read("bot_id", _safe_str),
                     kiro_agent=crew.read("kiro_agent", _safe_str),
                     workspace=crew.read("workspace", _safe_str),
                     memory_store=crew.get("memory_store"),
@@ -1631,6 +1634,7 @@ def build_config(
         # could not read may contradict, so the field keeps its fail-closed default.
         cfg.agent.sandbox_allow_unsandboxed_exec = False
     cfg._read_degraded_sections = frozenset(_degraded)
+    cfg._read_whole_discards = _resolution.whole_discards(data, _degraded)
     return cfg
 
 

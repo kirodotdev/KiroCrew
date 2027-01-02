@@ -1409,11 +1409,13 @@ def successor_env() -> dict[str, str]:
     """The environment of a script that starts this gateway's successor.
 
     The successor gets what a re-exec hands on (``platform_compat.kept_for_reexec``,
-    e.g. the ``.env`` ownership record), never put in this process's own environment.
+    e.g. the ``.env`` ownership record), never put in this process's own environment,
+    and not the workspace root this gateway only fell back to, as ``kirocrew restart``.
     """
     from kiro_crew import platform_compat
+    from kiro_crew.config.loader import env_without_workspace_fallback
 
-    env = {**os.environ, **platform_compat.kept_for_reexec()}
+    env = {**env_without_workspace_fallback(os.environ), **platform_compat.kept_for_reexec()}
     # The script runs without PSModulePath (windows_powershell_env), and its
     # environment becomes the successor's, so this gateway's own value
     # travels under another name for Restart-Gateway to put back.

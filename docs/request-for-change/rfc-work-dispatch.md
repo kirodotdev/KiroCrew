@@ -1,5 +1,6 @@
 ---
 title: One work_dispatch call creates, opens, binds and seeds a work item
+summary: "Shipped in [#25101](https://github.com/kirodotdev/KiroCrew/pull/25101): one `work_dispatch` call creates, opens, binds and seeds the session. Re-audited 2026-11-14 against `1d08e941b3`."
 status: implemented
 author: kirocrew agent session, directed by zejiangg
 created: 2026-10-26

@@ -1,5 +1,6 @@
 ---
 title: Per-person Connection tokens in a shared Crew
+summary: "Nothing built; it changes no code. Added 2026-11-18, split out of section 7.4 and Phases 5a and 5b of the sign-in redesign RFC ([#38119](https://github.com/kirodotdev/KiroCrew/pull/38119)). Verified at `224959b4ade`: the vault holds one Connection grant per provider (`token_entry_name` in `src/kiro_crew/connections/crew_oauth.py`), and the Connection routes' owner gate also admits Shared Crew teammates (`teammate_passes_owner_gate` in `src/kiro_crew/shared_crew/teammate_access.py`). It proposes one token per person, keyed by `Principal.id`."
 status: draft
 author: buluoray, with kirocrew agent session
 created: 2026-11-18

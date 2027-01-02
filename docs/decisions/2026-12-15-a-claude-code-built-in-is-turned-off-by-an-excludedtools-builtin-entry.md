@@ -1,5 +1,6 @@
 # On the claude backend an agent's excludedTools entry @builtin/<Name> turns off that one Claude Code built-in
 
+Summary: On the claude backend an agent's `excludedTools` entry `@builtin/<Name>` that names a Claude Code built-in as Claude Code spells it (a plain name starting with a capital letter, `@builtin/Workflow`) becomes a bare `permissions.deny` rule `<Name>` in the session's settings, so that one built-in is off and the others stay; Bot sessions and other harnesses are unchanged.
 Decided by: @bolichen97 (maintainer)
 Date: 2026-12-15
 

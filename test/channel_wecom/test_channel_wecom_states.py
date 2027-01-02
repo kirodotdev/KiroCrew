@@ -176,8 +176,8 @@ def _file(
 async def dm(run: Run) -> None:
     await run.fake.callback(text_body("m1", "你好"))
     [(session, trusted, text)] = await run.delivered()
-    # The Bot's own chat; a WeCom sender's turn never follows the chat's grants.
-    assert (session, trusted, text) == (SESSION, False, "你好")
+    # The Bot's own chat; a listed sender's live message follows the chat's grants.
+    assert (session, trusted, text) == (SESSION, True, "你好")
     out = await run.tool("send_message", conversation="u:alice", text="hi")
     assert out == {"conversation": "u:alice"}
     [push] = run.fake.sent("aibot_send_msg")

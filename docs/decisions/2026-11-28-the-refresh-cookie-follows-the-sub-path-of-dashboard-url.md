@@ -1,5 +1,6 @@
 # Behind a sub-path proxy the refresh cookie's path comes from the path of `dashboard.url`, not from a request header
 
+Summary: Behind a sub-path proxy the refresh cookie is scoped to the path of `dashboard.url` plus `/api/auth`, one helper for every writer and clearer; no usable path, or one at or under `/api/auth`, keeps `/api/auth`, the path never widens to `/`, and no request header decides it.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-28
 

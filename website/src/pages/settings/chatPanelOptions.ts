@@ -165,6 +165,16 @@ export function memoryModeLabels(): string[] {
   ]
 }
 
+/** What each mode does with memory, on its row in the open menu. Incognito and
+ *  Temporary use the words of the sidebar's New menu. */
+export function memoryModeNotes(): string[] {
+  return [
+    i18nT('settings.chat.defaultMemoryMode.persistent_note'),
+    i18nT('pages.chatSidebar.incognito_hint'),
+    i18nT('pages.chatSidebar.temporary_hint'),
+  ]
+}
+
 export function asMemoryMode(value: unknown): MemoryMode {
   return MEMORY_MODE_OPTIONS.includes(value as MemoryMode)
     ? value as MemoryMode

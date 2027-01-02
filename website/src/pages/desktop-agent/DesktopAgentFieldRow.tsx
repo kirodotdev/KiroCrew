@@ -1,7 +1,7 @@
 /**
  * The desktop agent panel's request field and what sits beside it, on the
  * typing face, the listening faces, a failed voice's face and at the foot of
- * the opened run.
+ * a run's card.
  *
  * - One field: the typing, listening and failed faces are this one row, and
  *   the field stays the same element through a change between them, so the
@@ -10,11 +10,10 @@
  * - Listening: Stop listening in the slot, then the words heard, as wide as
  *   they are up to the widest face, so typed and heard words are one request
  *   and Enter sends them; past that face's width the newest stay in view.
- *   While it is empty the level bars stand where they
- *   will come.
+ *   While it is empty it is only as wide as its caret needs, so no gap stands there.
  * - The typing face is 272 pt wide; the first time its words pass the field's
  *   width, as the field lays them out with what shares its row (Send comes
- *   with the first word), it takes the widest face, 340 pt, and then scrolls.
+ *   with the first word), it takes the widest face, 352 pt, and then scrolls.
  *   Words typed, pasted, heard or given back by a refused send are measured
  *   alike. Its left edge stays, so the text never slides. An empty field
  *   gives the narrow face back.
@@ -22,13 +21,11 @@
  *   there while there are none. In one
  *   slot, the switch to the other input, or the voice's stop while the
  *   microphone is on or a reply is read (the switch stays on Command+D).
- *   Which of them the row holds is `faceRuling`'s.
- * - The button that hides the panel ends the row, in a group of its own, on
- *   every face but the opened run's. A hairline sets it apart from the voice's
- *   stop, which leaves the panel on screen, and from any two other buttons: a
- *   group of buttons holds two.
+ *   Which of them the row holds is `faceRow`'s.
+ * - The button that hides the panel ends the row, on every face but at the foot
+ *   of a run's card, whose head row has it.
  */
-import { useCallback, useLayoutEffect, useRef, useState, type Ref } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { ArrowUp, Keyboard, Mic, SquarePen } from 'lucide-react'
 import { Btn, IconButton, Input, SendBtn } from '../../components/ui'
 import { useImeGuard } from '../../hooks/useImeGuard'
@@ -36,16 +33,16 @@ import { i18nT } from '../../i18n/t'
 import { OUT_OF_VIEW, type DesktopAgentPanel } from './useDesktopAgentPanel'
 import { HideButton } from './DesktopAgentHide'
 import { VoiceStop } from './DesktopAgentSlot'
-import { LevelBars, SendingWord, VoiceFailedWords, VoiceWords } from './DesktopAgentVoiceRow'
-import { buttonIn, faceRuling, faceState } from './faceRuling'
+import { SendingWord, VoiceFailedWords, VoiceWords } from './DesktopAgentVoiceRow'
+import { buttonIn, faceRow, faceState } from './faceRuling'
 import { actAs } from './desktopAgentActs'
 import { carryAs } from './useFocusCarry'
 
 /** The typing face's two widths, in pt, and its width while the grants
  *  card shows under it. */
 export const FIELD_FACE_NARROW = 272
-export const FIELD_FACE_WIDE = 340
-export const FIELD_FACE_GRANTS = 300
+export const FIELD_FACE_WIDE = 352
+export const FIELD_FACE_GRANTS = 312
 
 /** New: leaves the last chat, so the next request starts a new one. Its word
  *  shows beside the icon. */
@@ -55,7 +52,7 @@ export function NewButton({ onNew }: { onNew: () => void }) {
       type="button"
       onClick={onNew}
       onPointerDown={e => e.stopPropagation()}
-      className="h-6 shrink-0 gap-1 rounded-full border-transparent px-2 text-[12px] text-muted hover:border-transparent hover:text-text"
+      className="h-7 shrink-0 gap-1 rounded-full border-transparent px-2 text-[13px] text-muted hover:border-transparent hover:text-text"
       {...actAs('new')}
       data-testid="desktop-agent-new"
     >
@@ -77,13 +74,13 @@ export interface RequestFieldProps {
 /** The request field: its words are the request, typed or heard. Enter
  *  sends them, but not while other words stand in its place (*hidden*): it
  *  takes what is typed there, and sends nothing the person cannot see, and
- *  the mark tells the shortcut so (`fieldInView`, which also reads a face that
- *  waits out of view for the window's room). While a session listens,
+ *  the mark tells the shortcut so (`fieldInView`). On a face that waits out of view for the
+ *  window's room, Enter waits with it (`panel.enter`). While a session listens,
  *  its placeholder says whether a reply is read aloud. */
 export function RequestField({ panel, className, fieldRef, hidden = false }: RequestFieldProps) {
   const ime = useImeGuard()
   const { listening, speaking } = panel
-  const placeholder = i18nT(listening ? (speaking ? 'desktopAgent.panel.status_speaking' : 'desktopAgent.panel.status_listening') : 'desktopAgent.ask')
+  const placeholder = i18nT(listening ? (speaking ? (panel.handsFree.talk ? 'desktopAgent.talk.talking' : 'desktopAgent.panel.status_speaking') : 'desktopAgent.panel.status_listening') : 'desktopAgent.ask')
   return (
     <Input
       ref={fieldRef ?? panel.fieldRef}
@@ -92,15 +89,16 @@ export function RequestField({ panel, className, fieldRef, hidden = false }: Req
       placeholder={placeholder}
       value={panel.text}
       onChange={e => {
-        panel.setText(e.target.value)
-        panel.voice.noteComposerValue(e.target.value)
+        panel.edited(e.nativeEvent, e.target.value)
+        panel.handsFree.typedIn()
       }}
       onBeforeInput={() => panel.voice.noteUserInput()}
       {...ime.bindEnter<HTMLInputElement>({
-        onEnter: () => { if (panel.fieldInView() && !panel.wordsWait) void panel.submit() },
+        onEnter: panel.enter,
       })}
       {...(hidden ? OUT_OF_VIEW : undefined)}
       tabIndex={hidden ? -1 : undefined}
+      {...actAs('write')}
       data-testid="desktop-agent-field"
       data-desktop-agent-field=""
     />
@@ -109,14 +107,12 @@ export function RequestField({ panel, className, fieldRef, hidden = false }: Req
 
 export interface FieldRowProps {
   panel: DesktopAgentPanel
-  /** At the foot of the opened run, under a hairline; else the typing face. */
+  /** At the foot of a run's card, under a hairline; else the typing face. */
   foot?: boolean
   /** The voice failed with nothing typed: the face says so. */
   failed?: boolean
   /** The field's ref; `panel.fieldRef` when not given. */
   fieldRef?: (el: HTMLInputElement | null) => void
-  /** The ref of the control that stands for the orb on a failed voice's face. */
-  orbRef?: Ref<HTMLButtonElement>
   /** The typing face's least width, in pt, for what shows under it. */
   atLeast?: number
 }
@@ -124,24 +120,23 @@ export interface FieldRowProps {
 /** The row's look on each face. A failed voice's two ways out take a line of
  *  their own under its words in a language whose words need the room. */
 const ROW = {
-  foot: 'h-9 gap-0.5 pr-1 pl-17',
-  typing: 'h-9 gap-0.5 pr-1.5 pl-10',
-  heard: 'h-9 gap-2 pr-1.5 pl-10',
-  speaking: 'h-9 gap-2 pr-1.5 pl-10',
-  failed: 'relative min-h-9 flex-wrap gap-x-2 gap-y-1.5 py-1.5 pr-10.5 pl-10',
+  foot: 'h-10 gap-0.5 pr-1.5 pl-[calc(var(--da-words)-4px)]',
+  typing: 'h-(--da-row) gap-0.5 pr-1.5 pl-(--da-slot)',
+  heard: 'h-(--da-row) gap-2 pr-1.5 pl-(--da-slot)',
+  speaking: 'h-(--da-row) gap-2 pr-1.5 pl-(--da-slot)',
+  failed: 'relative min-h-(--da-row) flex-wrap gap-x-2 gap-y-1.5 py-1.5 pr-10.5 pl-(--da-slot)',
 } as const
 
-export function FieldRow({ panel, foot = false, failed = false, fieldRef, orbRef, atLeast = 0 }: FieldRowProps) {
-  const { listening, mode, handsFree } = panel
+export function FieldRow({ panel, foot = false, failed = false, fieldRef, atLeast = 0 }: FieldRowProps) {
+  const { listening, mode } = panel
   const text = panel.text
-  const { field: row, hide } = faceRuling(faceState(foot ? 'opened' : 'pill', panel, { failed }))
+  const row = faceRow(faceState(foot ? 'opened' : 'pill', panel, failed))
   const line = row?.line ?? 'field'
   const voice = listening && !foot
   const typing = line === 'field'
   const look = foot ? 'foot' : typing ? 'typing' : line === 'failed' ? 'failed' : line === 'speaking' ? 'speaking' : 'heard'
   /** Other words stand in the field's place. */
   const aside = !typing && line !== 'heard'
-  const bars = row?.bars === true
   const voiceStop = buttonIn(row, 'voice-stop')
   /** The button that hides the panel stands behind a hairline. */
   const full = voiceStop || look === 'failed' || buttonIn(row, 'send') || buttonIn(row, 'new')
@@ -176,14 +171,14 @@ export function FieldRow({ panel, foot = false, failed = false, fieldRef, orbRef
   // The voice's stop shows its name in the switch's place, so the field needs
   // the widest face then.
   const width = look === 'typing' ? Math.max(wide || voiceStop ? FIELD_FACE_WIDE : FIELD_FACE_NARROW, atLeast) : undefined
-  // The field's own look: beside the switch, over the bars, as wide as the
-  // words heard, or off the screen. It lies over the bars and takes no width
-  // there, so its unseen placeholder holds no room.
+  // The field's own look: beside the switch, as wide as the words heard, or off
+  // the screen. With no words yet it has the caret's room alone: its unseen
+  // placeholder holds none.
   const fieldLook = typing
-    ? 'h-7 min-w-0 flex-1 px-1 text-[14px]'
+    ? 'h-7 min-w-0 flex-1 px-1 text-[15px]'
     : aside
       ? 'sr-only'
-      : `h-7 max-w-63.5 px-0 text-[13px] text-text-strong placeholder:text-transparent ${bars ? 'absolute inset-0 w-full' : 'min-w-6 field-sizing-content'}`
+      : `h-7 max-w-68.5 px-0 text-[14px] text-text-strong placeholder:text-transparent ${text ? 'min-w-6 field-sizing-content' : 'w-1'}`
   return (
     <div
       className={`flex min-w-full shrink-0 items-center ${ROW[look]}`}
@@ -194,9 +189,8 @@ export function FieldRow({ panel, foot = false, failed = false, fieldRef, orbRef
     >
       {!typing && voiceStop && <VoiceStop panel={panel} />}
       <VoiceWords line={line} />
-      {look === 'failed' && <VoiceFailedWords panel={panel} orbRef={orbRef} />}
-      <span key="field" className={typing || aside ? 'contents' : 'relative inline-flex h-7 min-w-0 items-center'}>
-        {bars && <LevelBars level={handsFree.level} />}
+      {look === 'failed' && <VoiceFailedWords panel={panel} />}
+      <span key="field" className={typing || aside ? 'contents' : 'inline-flex h-7 min-w-0 items-center'}>
         <RequestField key="field" panel={panel} fieldRef={setField} className={`border-transparent bg-transparent ${fieldLook}`} hidden={aside} />
       </span>
       {buttonIn(row, 'send') && (
@@ -219,7 +213,7 @@ export function FieldRow({ panel, foot = false, failed = false, fieldRef, orbRef
       {typing && panel.wordsWait && <SendingWord />}
       {/* The native tooltip, drawn outside the panel's small window, not the
           in-page hint, which the window's edge would cut. */}
-      {typing && (voiceStop ? (
+      {(typing || line === 'heard') && (typing && voiceStop ? (
         <span className="inline-flex h-7 min-w-7 shrink-0 items-center justify-center"><VoiceStop panel={panel} /></span>
       ) : !panel.wordsWait && (
         <IconButton
@@ -235,9 +229,9 @@ export function FieldRow({ panel, foot = false, failed = false, fieldRef, orbRef
           <SwitchIcon size={15} aria-hidden="true" />
         </IconButton>
       ))}
-      {/* At the face's right end, however wide what is under the row makes it. Beside a field the
-          hairline takes its room from the space, so the field keeps its width. */}
-      {hide && <span className={`inline-flex shrink-0 items-center ${look === 'failed' ? 'absolute top-2 right-1.5' : 'ml-auto'} ${full ? `h-5 border-l border-border-strong ${typing && !voiceStop ? 'pl-1.25' : 'pl-2'}` : 'pl-1.5'}`} data-desktop-agent-group="panel"><HideButton panel={panel} /></span>}
+      {/* At the face's right end, however wide what is under the row makes it. Beside two buttons
+          of the request a hairline sets it apart: it acts on the panel. */}
+      {!foot && <span className={`inline-flex shrink-0 items-center ${look === 'failed' ? 'absolute top-2 right-1.5' : 'ml-auto'} ${full ? 'ml-1 h-5 border-l pl-1' : ''} empty:hidden`} data-desktop-agent-group="panel"><HideButton panel={panel} /></span>}
     </div>
   )
 }

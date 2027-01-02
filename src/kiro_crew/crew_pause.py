@@ -798,6 +798,10 @@ def _accept_stop(slot: Any) -> None:
     Not once it is closing: a session reopened under its key has other turns."""
     slot._stop_check = lambda: stop_pressed(slot) and not getattr(slot, "is_closing", False)
     _stops[slot.key] = slot._stop_check
+    # circular import: the dashboard module reads this one.
+    from kiro_crew.dashboard import pause_cut_note
+
+    pause_cut_note.take_back(slot)
 
 
 async def save_stops(*slots: Any) -> None:

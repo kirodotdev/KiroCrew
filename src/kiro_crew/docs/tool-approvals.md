@@ -7,6 +7,34 @@ tool asking without Trust mode, for example a Slack server's search, turn on
 checks each call of that tool against its safety rules. This page also covers
 the settings that look like they should auto-approve a tool but do not.
 
+## Who decides a call
+
+In a Kiro Agent chat, Kiro Agent checks a tool call first, with its permission rules. A deny
+stops the call. An allow runs it at once, and Kiro Crew is not asked. An ask goes to Kiro Crew,
+which runs its own checks and then your chat mode. If they leave the decision to you, you get
+an approval card. Among Kiro Agent's rules the strictest wins, wherever it lives: deny beats
+ask, and ask beats allow.
+
+The picture on **Settings → Security → How approvals work** shows this with example rules, one per
+scope. The ball is one tool call. The height of a pin is its rule (none, evaluate, allow, ask,
+deny), and the beam rests on the strictest. It leaves out preset allows and explicit asks
+under Approve for me, the card for your own deny rules, Kiro's protected paths, shell commands
+in an untrusted workspace, and sub-agents.
+
+## Approve for me and a chat's first message
+
+Under Approve for me, Kiro Agent judges each call, and a safe one runs without a card. In a
+chat's first message, a command that deletes, uploads, sends or stops something shows a card
+all the same, because the agent may have read that step in a file or on a page. To run it
+without a card, write the command itself in your message: "Delete the folder old:
+`rm -rf old`". Words alone ("delete the folder old", "push it", "undo my change") show a
+card, and so does a command you add while the agent works on that message. Getting a page shows
+one only when the shell fills in a part of the address or a header that can hold a secret, such
+as `$TOKEN` or the content of a file, and not for the date or your kind of machine. Kiro Agent alone
+judges what a script does once it runs, what an unknown container image does, and a number that
+means a stop, such as a size of zero. In a later message it reads all that you wrote, so
+its answer counts for these commands too.
+
 ## Always allow one tool
 
 Either of these turns it on, and the next call no longer asks. No restart is
@@ -51,6 +79,9 @@ KAS reads its permission rules from one file in your home folder:
 |---|---|
 | macOS, Linux | `~/.kiro/settings/permissions.yaml` |
 | Windows | `%USERPROFILE%\.kiro\settings\permissions.yaml` |
+
+While **Stop the agent from editing its own permission rules** is on (**Settings →
+Security → Safety switches**), the agent's file-editing tools can't change this file.
 
 Create the file if it does not exist, and add one `allow` rule for `mcp`:
 
@@ -99,8 +130,9 @@ a shell rule is your decision to make.
 - **`allowedTools` in `~/.kiro/agents/kirocrew.json`.** Kiro Crew writes that file
   itself and rewrites it on every gateway start, so a hand edit is lost.
 - **`autoApprove` on a server in `mcp.json`.** Kiro Crew can withhold it, for
-  example under your organization's policy or for a server it shares through its
-  own MCP gateway. A withheld grant is recorded only in Kiro Crew's security
+  example while **Ask me before running tools set to auto-approve in a tool server's
+  settings** is on (**Settings → Security → Safety switches**), under your
+  organization's policy, or for a server it shares through its own MCP gateway. A withheld grant is recorded only in Kiro Crew's security
   event log (`mcp_auto_approve_withheld`); nothing in the chat says so, and the
   tool keeps asking.
 - **Trust mode** stops most prompts in the chat, not one tool's. Use it only

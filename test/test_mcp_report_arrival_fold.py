@@ -625,6 +625,24 @@ def test_the_runtimes_report_says_it_is_folded_on_arrival():
 
 
 @pytest.mark.asyncio
+async def test_a_report_ends_the_clock_of_a_start_before_the_session_answers():
+    """KAS holds that answer until the servers it must wait for connect, for up to a minute
+    each. It names none before it knows the account."""
+    from kiro_crew.acp.kas_hung_start import AccountRead
+
+    rt, reader, _ = _make_runtime()
+    rt._account_read_hung = read = AccountRead()
+    task = await _start_reader(rt)
+    try:
+        _feed(reader, _initialized(_SID, "github"))
+        _feed(reader, _status(github="connecting"))
+        await async_wait_until(lambda: read.session_came)
+    finally:
+        await _stop_reader(task)
+    assert await read.ran_out() is False
+
+
+@pytest.mark.asyncio
 async def test_the_change_hook_fires_from_the_reader_loop():
     rt, reader, _ = _make_runtime()
     handle = _session(rt)

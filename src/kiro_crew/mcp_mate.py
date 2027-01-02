@@ -49,7 +49,8 @@ or a policy withholds the whole set at once, and the set's grants
 crewmate; the guide server (``kirocrew-guide``) stays what it is, the user's
 help with the dashboard. Every tool here acts on the CALLING crewmate -- never
 on another, never on a name passed in -- and refuses off the dashboard (a
-channel, a schedule, a subagent, the CLI) with a one-line reason.
+channel, a schedule, a subagent, the CLI) with a one-line reason. The owner's own
+Slack or Discord message may still raise a card (``guide_channel_origin``).
 
 Stateless: every call is one round trip to the gateway, which owns the record,
 the undo and the cards. Nothing here holds per-caller data between calls.
@@ -97,6 +98,7 @@ _OFF_DASHBOARD_CODES = frozenset(
         "no_live_slot",
         "no_dashboard_turn",
         "channel_caller",
+        "channel_teammate_use_dashboard",
         "subagent_caller",
         "unattended_caller",
         "app_caller",
@@ -210,7 +212,9 @@ def _validate_args(name: str, args: dict[str, Any]) -> dict[str, Any]:
 _TOOL_NAMES = frozenset(MCP_MATE_SCHEMAS)
 #: The decision card tools: their module is imported only for one of these names
 #: (``test_decision_cards_bot_tools.py`` pins them equal to its ``NAMES``).
-_DECISION_CARD_TOOLS = frozenset({"decision_card", "decision_card_withdraw", "decision_card_list"})
+_DECISION_CARD_TOOLS = frozenset(
+    {"decision_card", "decision_card_withdraw", "decision_card_list", "command_picture"}
+)
 
 #: Tool -> the gateway's request name for a card-backed ask.
 _PROPOSALS = {
@@ -418,6 +422,11 @@ def _call_tool_inner(name: str, args: dict[str, Any], *, warnings: tuple[str, ..
                 + ". Say so in one short line, and do not propose it again.",
             }
         )
+    if d.get("error"):
+        from kiro_crew.change_card_asks import refusal_for
+
+        if no_person := refusal_for(d):
+            return no_person
     refused = _error_for(name, d)
     if refused:
         return f"{refused}\nNo card was shown; answer in words."
@@ -430,20 +439,22 @@ def _call_tool_inner(name: str, args: dict[str, Any], *, warnings: tuple[str, ..
                 "Say so in one short line, and do not propose it again.",
             }
         )
+    from kiro_crew.card_channel_words import card_place
+
     if name == "propose_memory_changes":
         return _render(
             {
                 **d,
-                "next": "The card is in this chat above your reply. Say in one short "
-                "line how many changes you put on it for the user to review, and end "
-                "your turn.",
+                "next": f"The card is {card_place(d)} above your reply. Say in one "
+                "short line how many changes you put on it for the user to review, and "
+                "end your turn.",
             }
         )
     return _render(
         {
             **_with_warnings(d, warnings),
-            "next": "The card is in this chat above your reply. Say in one short line "
-            "what you proposed on it, and end your turn.",
+            "next": f"The card is {card_place(d)} above your reply. Say in one short "
+            "line what you proposed on it, and end your turn.",
         }
     )
 

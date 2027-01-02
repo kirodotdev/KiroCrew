@@ -1,5 +1,6 @@
 ---
 title: Named Kiro sign-ins on the Kiro Agent route -- several held at once, one bound to each session
+summary: "Nothing built on main. Answers [#4184](https://github.com/kirodotdev/KiroCrew/issues/4184), from the closed draft in [#24839](https://github.com/kirodotdev/KiroCrew/pull/24839); acceptance and un-parking requested from a maintainer. Verified at `6c2666442c`: `TokenStore` (`src/kiro_crew/auth/store.py`) is one vault at `<data_home>/kas`, and the engine's token callback reads `default_token_store()` (`src/kiro_crew/acp/kas_host_auth.py`) for every process."
 status: draft
 author: kyleseaman, with kirocrew-worker; from Premshay's draft in #24839
 created: 2026-12-08

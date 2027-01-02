@@ -34,7 +34,7 @@ from test_browser_reflex import seam  # noqa: F401 - fixture
 from kiro_crew import decisions as core
 from kiro_crew.browser_harness import judge, ops
 from kiro_crew.computer_use import structured
-from kiro_crew.computer_use.desktop_agent import addressed, decide, moves
+from kiro_crew.computer_use.desktop_agent import decide, moves
 from kiro_crew.decisions import consent, gate
 from kiro_crew.decisions.points import (
     compaction_keep,
@@ -64,7 +64,6 @@ TOOL_ARGS = "decisions_tool_args_desc"
 COMPACTION = "decisions_compaction_desc"
 MEMORY = "decisions_memory_text_desc"
 NUDGE = "decisions_nudge_evidence_desc"
-VOICE = "decisions_desktop_text_desc"
 APP_TEXT = "decisions_desktop_app_text_desc"
 BROWSER = "decisions_browser_desc"
 FAST_MODE = "decisions_browser_desc_fast"
@@ -146,12 +145,6 @@ SOURCES: dict[str, dict[str, tuple[str, str]]] = {
         "last_verdict.*": RECORD,
         "recent_verdicts[].*": RECORD,
         "?needs_owner": LOOP,
-    },
-    "voice.addressed": {
-        "utterance": (VOICE, "Sends what {{productName}} hears"),
-        "assistant_last_line": (VOICE, "its last line"),
-        "assistant_spoke_in_last_8_seconds": OURS,
-        "front_app": (VOICE, "the front app's name"),
     },
     "computer.task": {
         "request": ASKED,
@@ -370,13 +363,7 @@ def test_the_recall_wake_and_voice_requests(sent):
                 **history,
             )
         )
-    sent.record("voice.addressed")
-    asyncio.run(
-        addressed.judge(
-            f"{MARK} play", last_line=f"{MARK} ok", front_app=f"{MARK} Notes", text_limit=200
-        )
-    )
-    _check(sent, "memory.recall", "nudge.wake", "voice.addressed")
+    _check(sent, "memory.recall", "nudge.wake")
 
 
 def test_the_desktop_run_requests(sent):
@@ -566,7 +553,6 @@ def test_every_call_that_sends_a_request_is_captured_here():
         "compaction_keep.py": 1,
         "memory_recall.py": 1,
         "nudge_wake.py": 1,
-        "addressed.py": 1,
         # The browser's and the desktop run's, one ``_ask`` each.
         "decide.py": 2,
     }

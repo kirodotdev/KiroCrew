@@ -1219,7 +1219,11 @@ def test_an_imported_fact_keeps_its_type_and_a_deleted_one_is_named(tmp_path) ->
             assert json.loads(restored["value_json"]) == {"name": "vim", "tabs": 4}
             assert store.delete_semantic("pref.editor", "owner")
             again = BUILTIN.blocking_put(scope, replace(item, title="pref.editor"), "k2")
+            long = BUILTIN.blocking_put(
+                scope, NewItem(kind="fact", text="茶" * 1500, title="pref.tea"), "k3"
+            )
         assert again.outcome == "refused" and again.reason == "deleted_in_crew"
+        assert long.outcome == "refused" and long.reason == "Value too large (4502 bytes, max 4096)"
     finally:
         store.close()
 

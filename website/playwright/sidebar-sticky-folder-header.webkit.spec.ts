@@ -1,4 +1,5 @@
 import { test, expect, type APIRequestContext } from '@playwright/test'
+import { phoneTopBarSettled } from './helpers/phoneTopBar'
 
 /**
  * Pinned folder headers in the PHONE sessions list, on WebKit with iPhone
@@ -83,7 +84,8 @@ test('phone list: subfolder headers stay the topmost element at their own positi
   const depth: Record<string, number> = { [root.id]: 0, [open1.id]: 1, [open2.id]: 1, [next.id]: 0 }
   for (const f of shut) depth[f.id] = 1
 
-  await page.goto('/chat')
+  // The crew switcher can mount beside the toggle after the load and move it.
+  await Promise.all([phoneTopBarSettled(page), page.goto('/chat')])
   const toggle = page.getByTestId('mobile-topbar-sessions-toggle')
   await expect(toggle).toBeVisible({ timeout: 15000 })
   if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.tap()

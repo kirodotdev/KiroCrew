@@ -44,10 +44,13 @@ from kiro_crew.computer_use.atspi_tree import (
     IFACE_VALUE,
     ROLE_DOCUMENT_WEB,
     ROLE_SCROLL_BAR,
+    STATE_ENABLED,
     STATE_EXPANDABLE,
     STATE_EXPANDED,
     STATE_FOCUSED,
     STATE_HORIZONTAL,
+    STATE_READ_ONLY,
+    STATE_SENSITIVE,
     STATE_VERTICAL,
     AtspiAppUnresponsive,
     AtspiClient,
@@ -56,6 +59,7 @@ from kiro_crew.computer_use.atspi_tree import (
     Ref,
     WalkRefs,
 )
+from kiro_crew.computer_use.disabled_target import ERR_TARGET_DISABLED
 from kiro_crew.computer_use.types import (
     READBACK_INCONCLUSIVE,
     READBACK_MATCHED,
@@ -89,8 +93,12 @@ LINUX_ACTIONS: tuple[str, ...] = (
     ACTION_SHOWMENU,
 )
 
-#: AT-SPI action names that mean "activate this control", most specific first.
-PRESS_LADDER: tuple[str, ...] = ("click", "press", "activate", "jump", "toggle", "open", "select")
+#: AT-SPI action names that mean "activate this control", most specific first. The last three
+#: are how a browser names the press of a check box, a radio button and a switch.
+PRESS_LADDER: tuple[str, ...] = (
+    *("click", "press", "activate", "jump", "toggle", "open", "select"),
+    *("check", "uncheck", "cycle"),
+)
 #: AT-SPI action names that open a context menu. A right click is this gesture and
 #: never falls back to a press.
 MENU_LADDER: tuple[str, ...] = (
@@ -115,6 +123,10 @@ _LADDERS: dict[str, tuple[str, ...]] = {
     ACTION_COLLAPSE: COLLAPSE_NAMES,
     ACTION_SHOWMENU: MENU_LADDER,
 }
+
+#: The toolkits that say READ_ONLY beside ENABLED and SENSITIVE of a control that is on, so
+#: that READ_ONLY without the two does not explain why they are missing.
+READ_ONLY_BESIDE: frozenset[str] = frozenset({"gecko", "gtk", "qt"})
 
 # ---------------------------------------------------------------------------
 # Bounds
@@ -358,12 +370,40 @@ def _unconfirmed(app_label: str, verb: str) -> ComputerUseError:
     )
 
 
+def says_disabled(states: frozenset[int], toolkit: tuple[str, str]) -> bool:
+    """Whether an element says that it is disabled (:mod:`disabled_target`).
+
+    AT-SPI has no word for it: such an element says neither ENABLED nor SENSITIVE. An empty
+    set was not read, which is no evidence, and READ_ONLY in place of the two is none either:
+    Chromium says it, and neither of them, of a control that works.
+    """
+    if not states or not states.isdisjoint((STATE_ENABLED, STATE_SENSITIVE)):
+        return False
+    return STATE_READ_ONLY not in states or toolkit[0].strip().lower() in READ_ONLY_BESIDE
+
+
+def refuse_disabled(
+    node: Node, *, toolkit: tuple[str, str], verb: str, index: int, app_label: str
+) -> None:
+    """Refuse when ``node`` says that it is disabled.
+
+    GTK 3 and Firefox answer True to a press that such a control ignores.
+    """
+    if says_disabled(node.states, toolkit):
+        raise ComputerUseError(
+            ERR_TARGET_DISABLED.format(
+                action=f"the {verb}", target=f"element {index}", app=app_label
+            )
+        )
+
+
 def do_ladder(
     client: AtspiClient,
     ref: Ref,
     node: Node,
     ladder: Sequence[str],
     *,
+    toolkit: tuple[str, str],
     verb: str,
     index: int,
     app_label: str,
@@ -371,11 +411,14 @@ def do_ladder(
 ) -> str | None:
     """``DoAction`` the first ``ladder`` name ``node`` advertises; return that name.
 
-    ``None`` when the element advertises none of them, and then nothing is sent.
+    ``None`` when the element advertises none of them, and then nothing is sent. Only a
+    context menu is asked for on a disabled control: Chromium opens it there too.
     """
     for name in ladder:
         if name not in node.action_names:
             continue
+        if name not in MENU_LADDER:
+            refuse_disabled(node, toolkit=toolkit, verb=verb, index=index, app_label=app_label)
         position = node.action_names.index(name)
         try:
             reply = client.call(ref, IFACE_ACTION, "DoAction", "i", (position,), deadline=deadline)

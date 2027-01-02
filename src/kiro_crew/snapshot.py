@@ -1380,7 +1380,7 @@ def _print_replace_settings_notice(
     print(
         "Warning: This archive may not come from this install. Its config can change sandbox, "
         "approval and channel settings, and a running gateway applies it within seconds "
-        "(agent.approval_mode, agent.jail and agent.dangerously_skip_permissions need a restart)."
+        "(agent.jail needs a restart)."
     )
 
 

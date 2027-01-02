@@ -919,6 +919,10 @@ export default function PortabilityTab({ held = false }: { held?: boolean }) {
             aria-label={i18nT('pages.overview.portabilityTab.mode')}
             options={['merge', 'replace']}
             optionLabels={[i18nT('pages.overview.portabilityTab.merge'), i18nT('pages.overview.portabilityTab.replace')]}
+            optionSublines={[i18nT('pages.overview.portabilityTab.merge_line'), i18nT('pages.overview.portabilityTab.replace_line')]}
+            wrapSublines
+            contentClassName="min-w-[min(20rem,calc(100vw-2rem))]"
+            triggerContent={effectiveMode === 'merge' ? i18nT('pages.overview.portabilityTab.merge') : i18nT('pages.overview.portabilityTab.replace')}
             value={effectiveMode}
             disabled={previewMemoryOnly}
             onChange={v => {

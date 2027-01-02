@@ -20,7 +20,7 @@ import unicodedata
 from typing import Callable
 
 from kiro_crew.constants import OPTIONS_RE_LINE, md_link_destination, strip_control_comments
-from kiro_crew.messaging.steer_ack import strip_steering_acks
+from kiro_crew.messaging.steer_ack import close_open_ack, strip_steering_acks
 
 # Fenced code blocks — ```lang ... ``` or a line-anchored ~~~lang ... ~~~ (or
 # unterminated, running to the end of the message). Replaced with a short
@@ -242,6 +242,8 @@ def speech_preview(
     text: str,
     sanitize: Callable[[str], str] | None = None,
     max_chars: int = PREVIEW_MAX_CHARS,
+    *,
+    role: object = None,
 ) -> str:
     """The roster's one-line quote of a spoken message, built the ONE way.
 
@@ -258,6 +260,8 @@ def speech_preview(
     and would otherwise append a correction after every formatted message. Both
     call this and nothing else.
     """
+    if role == "assistant":
+        text = close_open_ack(text, choices_out=True)
     preview = strip_markdown_preview(text)
     if not preview:
         return ""
@@ -291,8 +295,9 @@ def strip_markdown_preview(text: str) -> str:
     # The quick-reply line goes before code is protected: a backtick-wrapped
     # ``[OPTIONS: ...]`` line still renders as buttons, not as text.
     t = _OPTIONS_RE.sub("", t)
-    # kiro-cli's inline steer ack, drawn as a "Steered" chip in chat.
-    t = strip_steering_acks(t)
+    # kiro-cli's inline steer ack, drawn as a "Steered" chip in chat. One left open is
+    # dropped by the caller that knows the agent wrote it: a person can paste one.
+    t = strip_steering_acks(t, left_open=False)
     spans: list[str] = []
     t = _protect_inline_code(t, spans)
     t = _IMAGE_RE.sub(lambda m: m.group(1) or "(image)", t)

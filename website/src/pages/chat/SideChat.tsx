@@ -924,16 +924,10 @@ export default function SideChat({ slot, onFileOpen, onFolderOpen, onArtifactOpe
   useEffect(() => {
     if (!seedTick) return
     const place = (el: HTMLElement) => {
-      el.focus()
+      focusComposerElement(el)
       if (el instanceof HTMLTextAreaElement) {
         const len = el.value.length
         el.setSelectionRange(len, len)
-      } else {
-        // The Lexical composer (Style Markdown While Typing) is a
-        // contenteditable div; it follows the DOM selection.
-        const sel = window.getSelection()
-        sel?.selectAllChildren(el)
-        sel?.collapseToEnd()
       }
       // Scroll to the top so the START of a long quote is visible (focusing
       // + caret-at-end scrolls to the bottom otherwise, hiding the quote).

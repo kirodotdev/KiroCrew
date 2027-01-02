@@ -102,7 +102,7 @@ def _keep_shared_crew_globals(monkeypatch) -> None:
     for module, names in (
         (access, ("_tailnet_answer", "_forwarded_attribution", "_forwarded_inputs")),
         (access, ("_identity_config_unreadable", "_direct_tailnet")),
-        (access_set, ("_STATE", "_STATE_HOME", "_SEED_LIMIT")),
+        (access_set, ("_STATE", "_STATE_HOME", "_SEED_LIMIT", "_LIVE_LIMIT")),
         (tailnet_live_allowlist, ("_SNAPSHOT",)),
         (owner, ("_tailnet_host_name", "_tailnet_display_name")),
     ):

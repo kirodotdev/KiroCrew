@@ -2398,7 +2398,19 @@ chats. `capabilities.memory_writes` at `POST` and `PATCH /api/lessons` and at
 `pinned_memory`'s `remember_and_pin` asks the same agents the same way
 (`cron_lesson_agent_profile._agent_memory_writes_refusal`, 403 `policy_denied`),
 degrading like the tool's own ask; a person's own write (the Memory page's or the CLI's
-`dashboard:ui` key) is not asked.
+`dashboard:ui` key) is not asked. `capabilities.cron` at `cron_add` and a chat's
+`schedule` asks the same agents after the surface profile
+(`mcp_cron_vet._vet_cron_capability_governance`): `api_cron_tools` stamps them on the
+tool call (`cron_creator_agents.creating_agents`: a session no tab or run names, such as a workflow
+step or a thread, names both its live template and its selected Bot). A terminal chat uses
+its execution record's selection even without a gateway. The job stores the agents it asked
+(`creator_agents`); kept pauses can join only with the same creators. Each bound agent's
+permit or denial has its own SEL row. Every fire asks each recorded
+agent's `task` profile again, keyed `cron:<job>`, so turning cron off for an agent also
+stops the jobs it made. A job an earlier build made records no agent, and `kirocrew cron
+add`, the Schedule page and an app's `ctx.cron` create jobs for no agent. A terminal chat
+with no execution record of its own (an agent template, or a Bot on the shared store) is asked
+by its surface alone, for all four of these switches (messaging, browse, memory writes and cron).
 
 `capabilities.script_hooks` (the gate and its `events`, `hooks` and `commands` lists) is asked for the agent the hook belongs to, not the session's. `hook_event_governance.hook_agent` reads it from an agent spec's own hook (`spec_origin` `user` or `project`, id `spec:<agent>:<Event>:<n>`), so a sub-agent's hook names the sub-agent on its parent's key too. A Hooks-page hook, a hook file's hook, and a `hooks.json` entry copying that id shape belong to no agent and are judged by the surface profile alone.
 
@@ -2542,7 +2554,7 @@ disposition:
   error is the safer posture there, and a transport that fails to start leaks
   nothing. `fail_closed=True` is the same disposition the authorization/admission
   chokepoints use (e.g. `capabilities.publish` in `publish_governance.py`,
-  `capabilities.theme_install` in `handlers/themes.py`, `capabilities.theme_persona`
+  `capabilities.theme_install` in `handlers/themes_gates.py`, `capabilities.theme_persona`
   in `chat_turn/prompt_assembly.py`) where a wrong permit lets bytes leave the box or ingests
   untrusted content. The ALLOW audit is disposition-split: a **governed** allow
   (a policy/profile governs `channels`, detected as the Decision's
@@ -3963,7 +3975,7 @@ a sibling `capabilities.theme_install` `SCOPE_CATALOG` capability row
 (`capability_default=True`, same data-only shape — no `CONTRACT_VERSION` or
 evaluator change). Standalone it defaults to allow; a managed-fleet POLICY can
 ban pack installation wholesale. Consulted in `api_themes_install`
-(`handlers/themes.py`, via `governance_permits("capabilities.theme_install",
+(`handlers/themes_gates.py` `_theme_install_admission`, via `governance_permits("capabilities.theme_install",
 "", fail_closed=True)`) **before any fetch/clone**; a denying policy — or a
 governance-evaluation error (admission chokepoint fails closed) — returns `403`
 and ingests nothing.

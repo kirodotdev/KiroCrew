@@ -1,5 +1,6 @@
 # A company sign-in can change its Kiro profile from Settings > Kiro account without signing in again
 
+Summary: A stored company (IAM Identity Center) sign-in that lists two or more Kiro profiles can change its profile from Settings > Kiro account without signing in again, through a "Change Kiro profile" text button under the profile's Region line, host owner only: a Shared Crew teammate with owner rights is refused; no change is offered for a profile an edition pins or on an LTS build, and `kirocrew kas login` stays as it is (supersedes, in part, 2026-11-23-a-company-sign-in-with-several-kiro-profiles-asks-which-one-to-use.md: a picker after sign-in was "not chosen").
 Decided by: Joe Guo (maintainer, @iamwhatever); held to the host owner by Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-05
 Supersedes: 2026-11-23-a-company-sign-in-with-several-kiro-profiles-asks-which-one-to-use.md (in part: "A picker in the Kiro Account modal after sign-in was not chosen", the "not chosen" part only)

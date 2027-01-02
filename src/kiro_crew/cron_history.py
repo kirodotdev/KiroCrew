@@ -27,13 +27,13 @@ import logging
 import os
 import re
 import uuid
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
 from kiro_crew import platform_compat
-from kiro_crew.atomic_write import append_line, replace_with_retry
+from kiro_crew.atomic_write import append_line, read_bytes_with_retry, replace_with_retry
 from kiro_crew.config import live
 from kiro_crew.config.paths import config_dir
 from kiro_crew.json_line import parse_json_object_line
@@ -319,10 +319,21 @@ def _head_before(text: str, limit: int) -> str:
 
 
 def _trim_file(path: Path, max_records: int) -> None:
-    """Keep only the newest *max_records* lines of the JSONL at *path*.
+    """Keep only the newest *max_records* lines of the JSONL at *path*. A no-op at or
+    below the cap."""
+    if max_records <= 0 or not path.exists():
+        return
+    lines = _raw_lines(path)
+    if len(lines) > max_records:
+        _rewrite({path: lines[-max_records:]})
+
+
+def _rewrite(files: dict[Path, list[bytes]]) -> None:
+    """Make the lines given for each path of *files* its JSONL.
 
     Writes a temp file then replaces atomically, so a lock-free reader sees the
-    whole old file or the whole new one. A no-op at or below the cap.
+    whole old file or the whole new one. All temp files come first, so a full disk
+    changes none of *files* and leaves no copy.
 
     :func:`replace_with_retry` rides out the Windows sharing violation
     (``EACCES``) a reader holding the file open causes; otherwise ``_degrade``
@@ -331,16 +342,17 @@ def _trim_file(path: Path, max_records: int) -> None:
     The caller MUST hold the store lock, or an append between the read and the
     replace is lost.
     """
-    if max_records <= 0 or not path.exists():
-        return
-    lines = _raw_lines(path)
-    if len(lines) <= max_records:
-        return
-    tmp = path.with_suffix(".tmp")
-    wfd = os.open(str(tmp), _REWRITE_FLAGS, 0o600)
-    with os.fdopen(wfd, "wb") as f:
-        f.write(_NEWLINE.join(lines[-max_records:]) + _NEWLINE)
-    replace_with_retry(tmp, path)
+    try:
+        for path, lines in files.items():
+            wfd = os.open(str(path.with_suffix(".tmp")), _REWRITE_FLAGS, 0o600)
+            with os.fdopen(wfd, "wb") as f:
+                f.write(_NEWLINE.join(lines) + _NEWLINE if lines else b"")
+    except OSError:
+        for path in files:
+            path.with_suffix(".tmp").unlink(missing_ok=True)
+        raise
+    for path in files:
+        replace_with_retry(path.with_suffix(".tmp"), path)
 
 
 #: The line ending a rewrite uses: what a text-mode write of ``"\n"`` produced,
@@ -361,8 +373,11 @@ def _raw_lines(path: Path) -> list[bytes]:
     Rewrites carry the kept lines byte for byte. ``json.dumps`` escapes every
     character ``str.splitlines`` would split on beyond ``\\n``, so splitting the
     bytes yields the same records.
+
+    On Windows a read that meets the replace of a :func:`_rewrite` is denied for that
+    moment, which is no standing denial, so it is tried again.
     """
-    return path.read_bytes().strip().splitlines()
+    return read_bytes_with_retry(path).strip().splitlines()
 
 
 # The text fields the dashboard redacts with string scanners before serving a run.
@@ -769,6 +784,45 @@ class CronHistoryStore:
         finally:
             self._unlock(fd)
 
+    async def file_again(
+        self, job_id: str, run_id: str, change: Callable[[CronRunRecord, list[bytes], int], int]
+    ) -> bool:
+        """*run_id* went on after it was filed: *change* its row, where a file still has one.
+        It is told the lines of the file and the place of the row, moves that line to where it
+        belongs now and answers the place. ``False`` when it was not written for something
+        that clears on its own, such as a full disk."""
+        try:
+            if self._enabled:
+                await asyncio.to_thread(self._file_again_sync, job_id, run_id, change)
+        except OSError as exc:
+            self._degrade("file_again", exc)
+            return not self._enabled
+        return True
+
+    def _file_again_sync(
+        self, job_id: str, run_id: str, change: Callable[[CronRunRecord, list[bytes], int], int]
+    ) -> None:
+        fd = self._lock()
+        try:
+            files: dict[Path, list[bytes]] = {}
+            for path in (self._job_path(job_id), self._index_path):
+                lines = _raw_lines(path) if path.exists() else []
+                for at, line in enumerate(lines):
+                    row = _served_row(line) if run_id.encode() in line else None
+                    if not row or row.get("run_id") != run_id:
+                        continue
+                    record = CronRunRecord.from_dict(row)
+                    at = change(record, lines, at)
+                    self._fit(record)
+                    record.error = record.error and record.summary  # cut to its cap, too
+                    filed = json.dumps(record.to_dict(include_trace=path != self._index_path))
+                    lines[at] = filed.encode()
+                    files[path] = lines
+                    break
+            _rewrite(files)
+        finally:
+            self._unlock(fd)
+
     async def get_job_history(
         self, job_id: str, offset: int = 0, limit: int = 20
     ) -> tuple[list[dict[str, Any]], int]:
@@ -960,12 +1014,7 @@ class CronHistoryStore:
                     if row is not None and row.get("job_id") != job_id:
                         filtered.append(line)
                 if len(filtered) != len(lines):
-                    tmp = self._index_path.with_suffix(".tmp")
-                    content = _NEWLINE.join(filtered) + _NEWLINE if filtered else b""
-                    wfd = os.open(str(tmp), _REWRITE_FLAGS, 0o600)
-                    with os.fdopen(wfd, "wb") as f:
-                        f.write(content)
-                    replace_with_retry(tmp, self._index_path)
+                    _rewrite({self._index_path: filtered})
             return removed
         finally:
             self._unlock(fd)

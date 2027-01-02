@@ -6,10 +6,13 @@
 import { describe, expect, it } from 'vitest'
 import { buildInboxItems, botOfSlot, inboxItemForNote, mirrorsChatWait, sameWait } from './notificationInboxModel'
 import cases from '../../../../test/fixtures/inbox_same_wait_cases.json'
+import crewCases from '../../../../test/fixtures/inbox_crew_cases.json'
 import ruleCases from '../../../../test/fixtures/inbox_rule_cases.json'
 import { dispatchIsCommandShaped } from '../../app-sdk/protocol/dispatchShape'
 import { offeredReplyOptions } from '../../pages/chat/command-center/model'
 import { waitingNoteCount } from './notificationInboxCount'
+import { dismissIdsFor, serverIdsFor, waitKey } from './inboxBriefModel'
+import { turnOffCrewModeAsLts } from '../../test/crewModeOff'
 import { buildCommandCenter, fleetSources, mateWaitingThreads, crewWaitingApprovals, type AttentionItem } from '../../pages/chat/command-center/model'
 import { crewModeView } from '../../lib/crewMode'
 import type { ChatSlot, Notification } from '../../types'
@@ -86,7 +89,31 @@ describe('buildInboxItems', () => {
       expect(items.map(i => i.id)).toEqual(['session-approval:s1'])
       expect(items[0].kind === 'attention' && items[0].attention.approval).toBeUndefined()
       expect(items[0].kind === 'attention' && items[0].attention).not.toHaveProperty('crewCard')
+      // One of them flagged: the one item of the chat says so, whichever came first.
+      const flagged: AttentionItem = { ...one('a3'), approval: { ...one('a3').approval!, safety_flagged: '1' } }
+      for (const attention of [[one('a1'), flagged], [flagged, one('a1')]]) {
+        expect(build({ slots: [slot('s1')], attention })).toMatchObject([{ attention: { safety_flagged: '1' } }])
+      }
+      expect(items[0].kind === 'attention' && items[0].attention.safety_flagged).toBeUndefined()
     })
+
+  it.each([
+    ["a sub-agent's deny-rule override", { slots: [slot('s1')], approvals: [{ id: 'a1', instance: 'i1', slot: 'dashboard:s1', tool: 'shell', deny_override_rule: 'r1' }] }],
+    ['a waiting call that names no request', { slots: [slot('s1', { pending_approval: true, pending_approval_info: { tool: 'shell', tool_input: 'ls', tool_kind: 'execute' } })], approvals: [] }],
+  ])('says that a safety check flagged %s, which only its chat decides', (_name, { slots, approvals }) => {
+    const itemOf = (mark: { safety_flagged?: string }) => {
+      const { attention } = buildCommandCenter({
+        root: null, subagents: {}, workflows: [], questions: [],
+        slots: slots.map(s => ({ ...s, ...(s.pending_approval_info ? { pending_approval_info: { ...s.pending_approval_info, ...mark } } : {}) })),
+        approvals: approvals.map(a => ({ ...a, ...mark })),
+      })
+      // The row of the bell folds into the item, so the item is what says it.
+      return build({ slots, attention, notes: [localRow('1700000301.0', { slot: 's1', deny_override: true })] })
+    }
+    expect(itemOf({ safety_flagged: '1' })).toMatchObject([{ id: 'session-approval:s1', noteTs: ['1700000301.0'], attention: { safety_flagged: '1' } }])
+    const [plain] = itemOf({})
+    expect(plain.kind === 'attention' && plain.attention.safety_flagged).toBeUndefined()
+  })
 
   it("keeps the conductor a Crew Mode worker's request is answered with", () => {
     const attention: AttentionItem = { id: 'approval:w1:a1:i1', slot: 'w1', kind: 'approval', crewCard: 'lead', approval: { id: 'a1', slot: 'w1', deny_override: true } }
@@ -255,7 +282,7 @@ describe("fleetSources: a Bot's sessions in the bell's inbox", () => {
   it('leaves the All Dashboards scope exactly as it was', () => {
     const slots = [thread, slot('w', { created_by: 'member-scout', mate_root: 'member-scout', pending_approval: true }),
       slot('root', { crew_mode_root: true }), slot('worker', { crew_root: 'root', pending_approval: true })]
-    expect(fleetSources(slots)).toEqual({ slots: crewModeView(slots), crewWaiting: crewWaitingApprovals(slots), mateWaiting: mateWaitingThreads(slots) })
+    expect(fleetSources(slots)).toEqual({ slots: crewModeView(slots), crewWaiting: crewWaitingApprovals(slots), mateWaiting: mateWaitingThreads(slots), flaggedBehind: {} })
     const before = buildCommandCenter({ root: null, subagents: {}, workflows: [], questions: [], approvals: [],
       slots: crewModeView(slots), crewWaiting: crewWaitingApprovals(slots), mateWaiting: mateWaitingThreads(slots) }, 0)
     expect(buildCommandCenter({ root: null, subagents: {}, workflows: [], questions: [], approvals: [], ...fleetSources(slots) }, 0)).toEqual(before)
@@ -282,5 +309,54 @@ describe('the rules the gateway copies (the table its route reads too)', () => {
   it('gives every case of test/fixtures/inbox_rule_cases.json', () => {
     for (const c of ruleCases.command_shaped) expect(dispatchIsCommandShaped(c.label), JSON.stringify(c.label)).toBe(c.expect)
     for (const c of ruleCases.offered) expect(offeredReplyOptions(c.row as ChatSlot), JSON.stringify(c.row)).toEqual(c.expect)
+  })
+})
+
+describe("a conductor's waiting workers (the table the gateway's route reads too)", () => {
+  type Case = {
+    name: string; slots: object[]; items: { id: string; workers?: number; answerable: boolean; open?: string; flagged?: boolean }[]
+    conductor_mode?: boolean; approvals?: object[]; dismissed?: string[]; dismisses?: string[]
+  }
+  const bell = (c: Case) => {
+    const slots = c.slots.map(row => ({ messages: 0, running: false, ...row }) as unknown as ChatSlot)
+    const { attention } = buildCommandCenter({ root: null, subagents: {}, workflows: [], questions: [],
+      approvals: (c.approvals ?? []) as never, dismissed: c.dismissed, ...fleetSources(slots, true) }, 0)
+    return { items: build({ attention, slots, dismissed: c.dismissed }), slotByKey: new Map(slots.map(row => [row.key, row])) }
+  }
+
+  it.each(crewCases.cases as Case[])('$name', c => {
+    if (c.conductor_mode === false) turnOffCrewModeAsLts()
+    const { items, slotByKey } = bell(c)
+    const given = Object.fromEntries(items.map(item => {
+      if (item.kind !== 'attention') throw new Error(item.kind)
+      const a = item.attention
+      return [serverIdsFor(item, slotByKey)[0], { workers: a.crewCount, answerable: !!a.approval && !a.crewCard, open: a.crewCard ?? a.slot, flagged: !!a.safety_flagged }]
+    }))
+    expect(given).toEqual(Object.fromEntries(c.items.map(want => [want.id, {
+      workers: want.workers, answerable: want.answerable, open: want.open ?? given[want.id]?.open, flagged: !!want.flagged,
+    }])))
+    expect(items).toHaveLength(c.items.length)
+    const crew = items.find(item => item.kind === 'attention' && item.attention.crewCount !== undefined)
+    if (c.dismisses) expect(dismissIdsFor(crew!, slotByKey).sort()).toEqual([...c.dismisses].sort())
+  })
+
+  it("uses the oldest counted worker's own fallback stamp, not its conductor's", () => {
+    const c = crewCases.cases[0]
+    const [lead, first, second] = c.slots
+    const { items } = bell({ ...c, slots: [
+      { ...lead, last_activity_ts: '2026-12-16T09:00:00Z' },
+      { ...first, last_activity_ts: '2026-12-16T09:30:00Z', last_turn_ts: '2026-12-16T08:00:00Z' },
+      { ...second, last_turn_ts: '2026-12-16T09:20:00Z', last_ts: '2026-12-16T09:10:00Z' },
+    ] })
+    expect(items).toHaveLength(1)
+    expect(items[0].at).toBe(Date.parse('2026-12-16T09:20:00Z'))
+  })
+
+  it("keys the conductor's card by the requests it counts, so a worker's next one is another wait", () => {
+    const [two, ...rest] = (crewCases.cases as Case[]).filter(c => c.slots.length === 3 && c.items[0]?.workers === 2)
+    expect(rest.length).toBeGreaterThan(0)
+    const key = (c: Case) => { const { items, slotByKey } = bell(c); return waitKey(items[0], slotByKey) }
+    expect(key({ ...two, slots: two.slots.slice(0, 2) })).not.toBe(key(two))
+    expect(key({ ...two, slots: [...two.slots].reverse() })).toBe(key(two))
   })
 })

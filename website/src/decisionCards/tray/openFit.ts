@@ -9,7 +9,7 @@
  * takes the open width, and the visible title is set on the heading as it wraps at that
  * width (`settleTitle`).
  */
-import { FRONT_W, GAP, OPEN_ANSWERS_H, OPEN_MAX_H, OPEN_MAX_VH, OPEN_TOP_ROOM, OPEN_W, PEEK_SCALE, PHONE_GAP_SHARE, PHONE_OPEN_SHARE, RIDER, SMALL_W, TRAY_CAP, TRAY_PAD, TRAY_SIDE } from './constants'
+import { FRONT_W, GAP, OPEN_ANSWERS_H, OPEN_LOW_H, OPEN_LOW_VH, OPEN_MAX_H, OPEN_TALL_H, OPEN_TALL_VH, OPEN_TOP_ROOM, OPEN_W, PEEK_SCALE, PHONE_GAP_SHARE, PHONE_OPEN_SHARE, RIDER, SMALL_W, TRAY_CAP, TRAY_PAD, TRAY_SIDE } from './constants'
 import { overlayBottom } from '../../pages/chat/browserLiveClearance'
 
 /** What the page shows now, as `readPage` reads it. */
@@ -67,7 +67,7 @@ export function trayArea(tray: HTMLElement): HTMLElement | null {
   return tray.closest<HTMLElement>('[data-testid=decision-tray-area]')
 }
 
-/** The page as the geometry needs it, read once. *notice* is the tray's own line about a refused answer. */
+/** The page as the geometry needs it, read once. *notice* is the tray's own box of lines under the top bar. */
 export function readPage(tray: HTMLElement, narrow: boolean, face?: HTMLElement | null, notice?: HTMLElement | null): PageRead {
   const area = trayArea(tray)?.getBoundingClientRect(), T = tray.getBoundingClientRect()
   const main = document.getElementById('main-content')
@@ -89,6 +89,12 @@ export function readPage(tray: HTMLElement, narrow: boolean, face?: HTMLElement 
   }
 }
 
+/** How much of a window *viewH* high an open card may take. */
+export function openShare(viewH: number): number {
+  const tall = Math.min(1, Math.max(0, (viewH - OPEN_LOW_H) / (OPEN_TALL_H - OPEN_LOW_H)))
+  return OPEN_LOW_VH + (OPEN_TALL_VH - OPEN_LOW_VH) * tall
+}
+
 /**
  * Every size of the open card for the page now. *opened* is what the card took when it
  * opened (null when it opens now). A card that opens now gets `PHONE_OPEN_SHARE` of the
@@ -107,9 +113,10 @@ export function openGeometry(page: PageRead, opened: Opened | null): OpenGeometr
   const top = page.mainTop + OPEN_TOP_ROOM + RIDER.openSize
   // A pinned prompt opened out over the page leaves less: the avatar on the card's top edge stands under it.
   const clear = page.trayBottom - TRAY_PAD.bottom - (Math.max(page.mainTop, page.titleBottom ?? 0) + OPEN_TOP_ROOM - RIDER.openTop)
+  const share = page.viewH * openShare(page.viewH)
   // A window so short that this share of it hides the answers: the card takes what they need, up to the window's top.
-  const short = page.viewH * OPEN_MAX_VH < OPEN_ANSWERS_H ? Math.min(OPEN_ANSWERS_H, page.trayBottom - TRAY_PAD.bottom - OPEN_TOP_ROOM + RIDER.openTop) : 0
-  const room = Math.max(160, short, Math.min(OPEN_MAX_H, page.viewH * OPEN_MAX_VH, page.trayBottom - TRAY_PAD.bottom - top, clear))
+  const short = share < OPEN_ANSWERS_H ? Math.min(OPEN_ANSWERS_H, page.trayBottom - TRAY_PAD.bottom - OPEN_TOP_ROOM + RIDER.openTop) : 0
+  const room = Math.max(160, short, Math.min(OPEN_MAX_H, share, page.trayBottom - TRAY_PAD.bottom - top, clear))
   // The line about a refused answer stands over the card, so the card stays under it in a short window too.
   const fits = page.noticeBottom === undefined ? room : Math.max(160, Math.min(room, page.trayBottom - TRAY_PAD.bottom - (page.noticeBottom + OPEN_TOP_ROOM - RIDER.openTop)))
   // The tray's place with no pin, and the offsets that keep it inside the area.

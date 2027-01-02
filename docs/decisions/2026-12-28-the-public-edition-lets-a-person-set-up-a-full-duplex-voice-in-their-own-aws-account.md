@@ -1,5 +1,6 @@
 # The public edition lets a person set up a full-duplex voice in their own AWS account
 
+Summary: The public edition can let a person set up a full-duplex voice for Ask Kiro Crew on their own AWS, and giving an AWS profile is enough (replaces the RFC line of 2026-12-23, "builds the interface and no backend").
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-28
 

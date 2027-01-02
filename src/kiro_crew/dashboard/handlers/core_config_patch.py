@@ -654,18 +654,12 @@ async def api_kirocrew_config_patch(request: web.Request) -> web.Response:
         return _deny("path must be a string", code="invalid_field_type")
     value: Any = body.get("value")
     from kiro_crew.dashboard.handlers.source_providers import is_host_owner_dashboard_request
-    from kiro_crew.shared_crew.teammate_rules import owner_rule_for_config_key
+    from kiro_crew.shared_crew.teammate_access import owner_only_config_key_refusal
 
-    owner_rule = owner_rule_for_config_key(path_key)
-    if owner_rule is not None and not is_host_owner_dashboard_request(request):
+    message = owner_only_config_key_refusal(path_key)
+    if message is not None and not is_host_owner_dashboard_request(request):
         # A Shared Crew teammate passes the owner gate above; these keys stay the
         # machine owner's (``teammate_rules``).
-        if path_key == "instances" or path_key.startswith("instances."):
-            message = "only the Crew owner can manage remote crews"
-        elif owner_rule.action == "config.access":
-            message = "only the Crew owner can change who may reach this Crew"
-        else:
-            message = "only the Crew owner can change this security setting"
         return _deny(
             message,
             f"owner-only key {path_key}",

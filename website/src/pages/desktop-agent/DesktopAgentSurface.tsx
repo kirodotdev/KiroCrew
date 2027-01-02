@@ -1,10 +1,9 @@
 /**
- * The desktop agent panel's one surface. The orb, the input pill, the mark
- * and the island are faces of it: the surface stays the same element while
- * its size moves from one face's to the next. Its corners are 18 pt on every
- * face, so a one-row face is a capsule and the orb a circle. The
- * ghost sits on the surface, not on a face, so it stays in the orb's spot the
- * whole way.
+ * The pill beside the desktop agent's icon. The field, a run, a card and the one
+ * line are faces of it: it stays the same element while its size moves from one
+ * face's to the next, with the same round corners on each. With nothing beside
+ * the icon it has drawn back to 1 pt and is not there (`orb`,
+ * desktopAgentIsland.css).
  *
  * The surface's edge follows what it shows. A change of face, or of a face's
  * size (a step's words that come or go, a reveal, a reply), is one motion
@@ -18,7 +17,7 @@
  * at what it drew, and the move and every fade start again from where they
  * stand, so they still end together. Under reduced motion
  * the surface takes each size at once and the faces swap without a fade; it
- * is still the one surface, with the ghost in the same spot.
+ * is still the one surface.
  *
  * A face is in view only inside room the window has, so the window's edge
  * never cuts it:
@@ -31,8 +30,8 @@
  *   and the copies give way to it in the one motion above.
  * - A click on that copy, pressed and let go on one thing, does what it would
  *   do on the face it shows: on a control, what the live face's control of the
- *   same name does (`actAs`), and nothing when it has none; on the capsule,
- *   opening the island (`coverPress`). A card's answers have no name, so no
+ *   same name does (`actAs`), and nothing when it has none; on the one line,
+ *   opening the run (`onOpen`), and on the field, giving it the keys (`onWrite`). A card's answers have no name, so no
  *   answer goes through a copy. A press already held as the copy
  *   comes ends on what it began on (`pressed`): a face that grows under the
  *   pointer, as a reveal does, takes no press from Stop.
@@ -44,7 +43,7 @@
  * only when the copy over it shows one of the same name, as for the pointer.
  *
  * The surface clips and never scrolls (`overflow: clip`), so no focus and no
- * `scrollIntoView` inside a face can slide the ghost or Stop out of view; a
+ * `scrollIntoView` inside a face can slide Stop out of view; a
  * face's own boxes scroll by themselves.
  */
 import { Component, useCallback, useEffect, useLayoutEffect, useRef, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
@@ -56,7 +55,7 @@ import { FACE_CHANGE } from './desktopAgentMotion'
 import { AWAY_ATTR } from '../../components/pressArm'
 import { ACTS, actOf } from './desktopAgentActs'
 import { useFirstClick } from './DesktopAgentHide'
-
+import type { KeysStillHere } from './useKeysBack'
 
 /** A fade the surface started. One it takes back is cancelled, never stopped:
  *  framer-motion's `stop` writes the value it sampled back to the element on
@@ -78,8 +77,6 @@ function drawnOpacity(el: HTMLElement): number {
 
 interface LeavingFace {
   copy: HTMLElement
-  /** The face the copy shows. */
-  face: IslandView
   /** The opacity the face drew at as it was copied. */
   shown: number
   /** Where each scrolled element of the face was, in document order. */
@@ -91,13 +88,11 @@ interface LeavingFace {
  * regions, nothing to focus or click (each node of it takes no pointer events,
  * whatever its own classes say, so a press goes through it to the face it
  * fades over), its fields holding the words they held. A face that drew
- * nothing has nothing to copy.
+ * nothing, as the pill drawn back, has nothing to copy.
  */
 function leavingFace(face: HTMLElement): LeavingFace | null {
   const box = face.getBoundingClientRect()
-  if (!box.width || !box.height) return null
-  const shows = face.dataset.desktopAgentFace
-  if (shows !== 'orb' && shows !== 'pill' && shows !== 'island' && shows !== 'mark') return null
+  if (!box.width || !box.height || face.dataset.desktopAgentFace === 'orb') return null
   const copy = face.cloneNode(true) as HTMLElement
   const from = [face, ...face.querySelectorAll<HTMLElement>('*')]
   const to = [copy, ...copy.querySelectorAll<HTMLElement>('*')]
@@ -114,7 +109,7 @@ function leavingFace(face: HTMLElement): LeavingFace | null {
   // A copy shows in full whatever the face's fade had reached: a face fading
   // in carries the fade's start, not what it drew.
   copy.style.opacity = ''
-  return { copy, face: shows, shown: drawnOpacity(face), scrolls }
+  return { copy, shown: drawnOpacity(face), scrolls }
 }
 
 interface FaceSwapProps {
@@ -208,41 +203,41 @@ class FaceSwap extends Component<FaceSwapProps> {
  *  before it changed size. */
 interface Cover {
   node: HTMLElement
-  /** The face the copy shows. */
-  face: IslandView
   /** Its fade out, held while the face waits for room, or null while it
    *  stays where it stands. */
   fade: Fade | null
 }
 
-/** The control of *root* at a place: the smallest of those with a name there, as
- *  the opened run's orb is its whole head row under the row's controls, else the
+/** The control of *root* at a place: the smallest of those with a name there, else the
  *  first of those without one. By their boxes: a copy takes no pointer. */
 function controlAt(root: HTMLElement, x: number, y: number): { el: Element; box: DOMRect } | undefined {
   const under = (controls: NodeListOf<Element>) => [...controls]
     .map(el => ({ el, box: el.getBoundingClientRect() }))
-    .filter(({ box }) => within(x, y, box))
+    .filter(({ el, box }) => within(x, y, box) && !concealed(el))
     .sort((a, b) => a.box.width * a.box.height - b.box.width * b.box.height)[0]
   return under(root.querySelectorAll(ACTS)) ?? under(root.querySelectorAll('button, input, a'))
 }
+/** The button that hides the panel before it shows (desktopAgentIsland.css). A copy never has a key's focus. */
+const concealed = (el: Element) => el.hasAttribute('data-desktop-agent-hide') && el.closest('[data-pointed]')?.getAttribute('data-pointed') === 'false'
 const within = (x: number, y: number, r: DOMRect) => x >= r.left && x < r.right && y >= r.top && y < r.bottom
 
 export interface DesktopAgentSurfaceProps {
   face: IslandView
   fit: IslandFit
   still: boolean
-  /** The ghost, which stays on the surface through every face. */
-  ghost: ReactNode
-  /** What a click on the background of a copy of a face does while that copy
-   *  covers the face out of view: what one on the face it shows would. */
-  coverPress?: Partial<Record<IslandView, () => void>>
+  /** Opens the run the one line is of. */
+  onOpen?: () => void
+  /** Gives the field the keys. */
+  onWrite?: () => void
+  /** Whether the click that brings the keys to the panel is a click as any other. */
+  keysStillHere?: KeysStillHere
   /** Told in every commit, before a paint, whether the face is in view: not
    *  while it waits for the window's room. */
   onShow?: (shown: boolean) => void
   children: ReactNode
 }
 
-export default function DesktopAgentSurface({ face, fit, still, ghost, coverPress, onShow, children }: DesktopAgentSurfaceProps) {
+export default function DesktopAgentSurface({ face, fit, still, onOpen, onWrite, keysStillHere, onShow, children }: DesktopAgentSurfaceProps) {
   const surface = useRef<HTMLDivElement | null>(null)
   const layer = useRef<HTMLDivElement | null>(null)
   const swap = useRef<FaceSwap | null>(null)
@@ -285,7 +280,7 @@ export default function DesktopAgentSurface({ face, fit, still, ghost, coverPres
       const node = nodes[index]
       if (node) { node.scrollTop = top; node.scrollLeft = left }
     }
-    covers.current.push({ node: copy.copy, face: copy.face, fade: null })
+    covers.current.push({ node: copy.copy, fade: null })
   }, [])
 
   /** A press is held down: the layer over a face that waits lets it end on the
@@ -314,24 +309,25 @@ export default function DesktopAgentSurface({ face, fit, still, ghost, coverPres
    *  down on, and a release elsewhere or a cancelled one does nothing. A copied
    *  control acts through the live one of its name (`actAs`), wherever the face
    *  under it has it; with none there, as when the words a Send names went, and
-   *  for a control with no name, nothing happens. The copy's background, and an
-   *  orb that opens the run as it does, are the face's (`coverPress`). */
+   *  for a control with no name, nothing happens. The one line opens the run
+   *  (`onOpen`), which the face over it no longer does, and the field takes the keys
+   *  (`onWrite`), which a click alone does not give it. */
   const pressCopy = (e: ReactPointerEvent<HTMLElement>) => {
     coverHeld.current?.abort()
     const copy = covers.current.at(-1)
     if (!copy || e.button !== 0) return
     const on = controlAt(copy.node, e.clientX, e.clientY)
-    const act = on ? actOf(on.el) : 'open'
-    const box = on?.box ?? copy.node.getBoundingClientRect()
+    if (!on) return
+    const act = actOf(on.el)
     const held = new AbortController()
     coverHeld.current = held
     const end = (up: PointerEvent) => {
       if (up.pointerId !== e.pointerId) return
       held.abort()
-      if (up.type !== 'pointerup' || !within(up.clientX, up.clientY, box)) return
-      const opens = act === 'open' || act === 'ask' ? coverPress?.[copy.face] : undefined
-      if (opens) opens()
-      else if (on) [...content.current?.querySelectorAll<HTMLElement>(ACTS) ?? []].find(el => actOf(el) === act)?.click()
+      if (up.type !== 'pointerup' || !within(up.clientX, up.clientY, on.box)) return
+      if (act === 'open') onOpen?.()
+      else if (act === 'write') onWrite?.()
+      else [...content.current?.querySelectorAll<HTMLElement>(ACTS) ?? []].find(el => actOf(el) === act)?.click()
     }
     for (const type of ['pointerup', 'pointercancel'] as const) document.addEventListener(type, end, { capture: true, signal: held.signal })
   }
@@ -340,13 +336,12 @@ export default function DesktopAgentSurface({ face, fit, still, ghost, coverPres
   // while it covers a face that waits, else the face.
   const actAt = useCallback((x: number, y: number) => {
     const copy = content.current?.hasAttribute(AWAY_ATTR) ? covers.current.at(-1) : undefined
-    const at = copy ? null : document.elementFromPoint(x, y)
-    const el = copy ? controlAt(copy.node, x, y)?.el : at?.closest(ACTS)
-    // A one-row face opens its run by its background too.
-    return el ? actOf(el) : (copy ? within(x, y, copy.node.getBoundingClientRect()) && copy.face : at?.closest('[data-face]')?.getAttribute('data-face')) === 'mark' ? 'open' : null
+    const under = document.elementFromPoint(x, y)
+    // No copy covers the icon.
+    const el = copy && !under?.closest('[data-desktop-agent-icon]') ? controlAt(copy.node, x, y)?.el : under?.closest(ACTS)
+    return el ? actOf(el) : null
   }, [])
-  const openRun = coverPress?.mark
-  useFirstClick(actAt, () => openRun?.())
+  useFirstClick(actAt, { open: onOpen, ask: onOpen, write: onWrite }, keysStillHere)
 
   // The keyboard's half of `pressCopy`: a face nobody sees yet is reached by
   // neither Tab, wherever the keys are, nor a key's click (its `detail` is 0; a
@@ -376,7 +371,7 @@ export default function DesktopAgentSurface({ face, fit, still, ghost, coverPres
   }, [unplaced])
 
   /** Holds every copy over the face where it stands, a fade under way
-   *  included, and the surface's way back from an ending's fade. */
+   *  included. */
   const holdCovers = useCallback(() => {
     for (const now of covers.current) now.fade?.pause()
   }, [])
@@ -385,8 +380,7 @@ export default function DesktopAgentSurface({ face, fit, still, ghost, coverPres
    *  easing), each from where it stands now: every copy over the face fades
    *  out, and the face fades in, from nothing when *fromNothing*. They start
    *  again with each change and each move, so the edge and what it shows end
-   *  together. A surface on its way back from an ending's fade holds where
-   *  it stands while they run, and comes up once they ended. */
+   *  together. */
   const inStep = useCallback((fromNothing: boolean) => {
     for (const now of [...covers.current]) {
       const from = drawnOpacity(now.node)
@@ -524,33 +518,30 @@ export default function DesktopAgentSurface({ face, fit, still, ghost, coverPres
   useLayoutEffect(() => { apply() })
 
   return (
-    <div className="rounded-[18px]" data-testid="desktop-agent-fade">
-      <div
-        ref={surface}
-        className="relative overflow-clip rounded-[18px] bg-bg-elevated text-text"
-        data-testid="desktop-agent-surface"
-        data-face={face}
-        data-desktop-agent-surface=""
-      >
-        {/* The face and the copy over it, a group of their own: the copy adds
-            up with the face, not with the surface under both. Its own round clip
-            is for the pointer: past the corners it is on nothing here
-            (`useClearCorners`), which the surface's clip alone does not say. */}
-        <div ref={faces} className="absolute inset-0 isolate [clip-path:inset(0_round_18px)]" data-testid="desktop-agent-faces">
-          <FaceSwap ref={swap} face={face} clamp={clamp} onContent={onContent}>
-            {children}
-          </FaceSwap>
-          <div
-            ref={layer}
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-0"
-            data-testid="desktop-agent-leaving"
-            onPointerDown={pressCopy}
-          />
-        </div>
-        {ghost}
-        <span aria-hidden="true" className="pointer-events-none absolute inset-0 rounded-[inherit] border border-border-strong" data-desktop-agent-edge="" />
+    <div
+      ref={surface}
+      className={`${unplaced ? '' : 'pointer-events-auto'} relative overflow-clip rounded-(--da-round) bg-bg-elevated text-text`}
+      data-testid="desktop-agent-surface"
+      data-face={face}
+      data-desktop-agent-surface=""
+    >
+      {/* The face and the copy over it, a group of their own: the copy adds
+          up with the face, not with the surface under both. Its own round clip
+          is for the pointer: past the corners it is on nothing here
+          (`useClearCorners`), which the surface's clip alone does not say. */}
+      <div ref={faces} className="absolute inset-0 isolate [clip-path:inset(0_round_var(--da-round))]" data-testid="desktop-agent-faces">
+        <FaceSwap ref={swap} face={face} clamp={clamp} onContent={onContent}>
+          {children}
+        </FaceSwap>
+        <div
+          ref={layer}
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0"
+          data-testid="desktop-agent-leaving"
+          onPointerDown={pressCopy}
+        />
       </div>
+      <span aria-hidden="true" className="pointer-events-none absolute inset-0 rounded-[inherit] border border-border-strong" data-desktop-agent-edge="" />
     </div>
   )
 }

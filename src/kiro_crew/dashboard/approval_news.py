@@ -76,12 +76,19 @@ _disk = threading.Lock()
 #: What every text here opens with.
 _HEAD = f"{APPROVAL_ANSWERED_RECOVERY_PREFIX}\n"
 _REJECTED = f"{_HEAD}The person rejected the call that was waiting for approval"
+#: How ``deferred_approvals.answer_text`` opens a refusal that was the host's own.
+_REFUSED = f"{_HEAD}The call that was waiting for approval was refused"
 _STOPPED = f"{_HEAD}The approval card for this call closed because the chat was stopped"
 _CLOSED = f"{_HEAD}The approval card for this call closed when Kiro Crew restarted"
 #: The same news for a turn the call's text is not for.
 _REJECTED_UNNAMED = (
     f"{_HEAD}A call of an earlier turn that was waiting for approval was rejected. It did not run and "
     "its card is closed. Do not make it again unless the person who wanted it asks for it."
+)
+_REFUSED_UNNAMED = (
+    f"{_HEAD}A call of an earlier turn that was waiting for approval was refused by Kiro Crew itself, "
+    "not by a person. It did not run and its card is closed. Do not make it again unless the "
+    "person who wanted it asks for it."
 )
 _STOPPED_UNNAMED = (
     f"{_HEAD}The approval card for a call of an earlier turn closed because the chat was stopped. "
@@ -221,6 +228,8 @@ def for_turn(lines: list[str], *, chats_own: bool) -> list[str]:
 def _unnamed(line: str) -> str:
     if line.startswith(_REJECTED):
         return _REJECTED_UNNAMED
+    if line.startswith(_REFUSED):
+        return _REFUSED_UNNAMED
     if line.startswith(_STOPPED):
         return _STOPPED_UNNAMED
     return _CLOSED_UNNAMED if line.startswith(_CLOSED) else line
@@ -237,12 +246,39 @@ def ask_for_report(state: Any, slot: Any, text: str) -> str:
     return text + _REPORT_AGAIN if is_worker(state, slot) else text
 
 
-def tell_rejected(state: Any, slot: Any, entry: Any, text: str) -> None:
+def _in_panel(slot: Any, card: Any) -> bool:
+    """Whether the desktop agent's panel shows the request of the row *card* of *slot*: no other
+    one, and no other run of the routine, began since. The page reads the rows so, too
+    (``desktopAgentFeed``)."""
+    from kiro_crew.dashboard.desktop_agent_sessions import is_desktop_chat
+
+    for row in reversed(slot.messages if is_desktop_chat(slot) else []):
+        meta = row.get("meta") or {}
+        if row is card or meta.get("routine") or (row["role"] == "user" and not meta.get("steer")):
+            return row is card
+    return False
+
+
+async def tell_rejected(state: Any, slot: Any, entry: Any, text: str) -> None:
     """Tell *slot*'s agent of a plain rejection of the card *entry*, which no turn was told."""
+    from kiro_crew.dashboard import desktop_replies
+    from kiro_crew.dashboard.state import append_and_surface
+
     if is_worker(state, slot):
         start_turn(state, slot, text, entry.asked_by, saves_nothing=entry.saves_nothing)
-    else:
-        slot._pending_subagent_failures.append(_note(entry, rejected_note(entry.named)))
+        return
+    failed = text.startswith(_REFUSED)
+    told = text if failed else rejected_note(entry.named)
+    slot._pending_subagent_failures.append(_note(entry, told))
+    if not _in_panel(slot, entry.row):
+        return
+    # It shows the agent's last words, which say that the card waits.
+    line = await desktop_replies.not_allowed(slot, failed=failed)
+    # Still, once the settings are read. One line does for all of its cards.
+    shown = _in_panel(slot, entry.row) and slot.messages[-1]["content"] != line
+    if shown and not slot.is_closing:
+        meta = {"localCommand": True, "ending": "not-done"}
+        append_and_surface(state, slot, "assistant", line, "msg msg-a", meta=meta)
 
 
 def tell_stopped(state: Any, slot: Any, entry: Any) -> None:
@@ -538,11 +574,11 @@ def _untold(state: Any) -> list[dict[str, Any]]:
         queues += [("", session, lines) for session, lines in held.items()]
     for slot_key, session, lines in queues:
         items += [
-            # A build before the Stop's note knows no form of it to show a linked channel.
+            # A build before these two notes knows no form of them to show a linked channel.
             {
                 "slot": slot_key,
                 "session": session,
-                "text": _STOPPED_UNNAMED if line.startswith(_STOPPED) else line,
+                "text": _unnamed(line) if line.startswith((_STOPPED, _REFUSED)) else line,
             }
             for line in lines
             if line.startswith((APPROVAL_ANSWERED_RECOVERY_PREFIX, crash_jobs.NOTE_PREFIX))

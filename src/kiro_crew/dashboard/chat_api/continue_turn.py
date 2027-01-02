@@ -158,6 +158,15 @@ async def api_chat_slot_continue(request: web.Request) -> web.Response:
             released = await asyncio.to_thread(crew_pause.release, slot.key)
             queue = list(slot._queue or [])
             owed = any("stopped" in taken.get("fields", []) for taken in released.values())
+            if any(
+                "stopped" in (fields := taken.get("fields", [])) and "ended" not in fields
+                for taken in released.values()
+            ):
+                from kiro_crew.dashboard import pause_cut_note
+
+                # A queued message may run in place of this Continue, as on Resume all.
+                # Not for a turn the person stopped (``ended``).
+                pause_cut_note.mark(slot)
             restored = bool(queue) and all(e.get(RESTORED_QUEUE_KEY) for e in queue)
             if owed and not slot.running:
                 # As on Resume all: the stopped turn goes on before what queued by itself.
@@ -587,6 +596,7 @@ async def continue_slot_turn(
             }
             from kiro_crew import crew_pause as _crew_pause
             from kiro_crew.dashboard import stop_report_hold
+            from kiro_crew.dashboard.slot_queue_repository import stamp_typed_for_check
 
             # A Continue ends a Stop's hold: the reports it kept follow this turn.
             stop_report_hold.release(state, slot)
@@ -617,6 +627,8 @@ async def continue_slot_turn(
                     ),
                     directive_channel_origin=directive_channel_origin,
                 )
+                # It goes on with the last turn (``turn_own_words.with_asked_words``).
+                stamp_typed_for_check(slot, _queue_id, slot._typed_for_check)
                 if (_outside or _card_meta) and _reached:
                     # A turn that takes no mode still runs their words: whatever it
                     # starts rests on them too (``turn_sender.RESTS_ON_KEY``).
@@ -662,7 +674,9 @@ def session_start_failure_streak(messages: list[dict]) -> int:
     ``inject`` whose kind begins new work (``_TURN_OPENING_INJECT_KINDS``,
     the mirror of ``INJECT_KIND_OPENS_TURN`` in ``RecoveryCard.tsx``) -- since
     a failure before such a row belongs to a different turn and must not cost
-    this turn its first Resume. A ``recovery`` inject resumes the SAME turn and
+    this turn its first Resume. A typed ``/agent`` switch line (``meta.announced``) stops it
+    too, though the picker's switch notice is walked past: the next start runs
+    on the agent the person just typed, not the one whose starts failed. A ``recovery`` inject resumes the SAME turn and
     is walked past, which is what makes two Resume-separated failures
     consecutive.
 
@@ -690,6 +704,10 @@ def session_start_failure_streak(messages: list[dict]) -> int:
         if role == "inject" and (
             isinstance(meta, dict) and meta.get("injectKind") in _TURN_OPENING_INJECT_KINDS
         ):
+            break
+        # A typed ``/agent`` switch line puts the next start on another agent,
+        # so a failure before it is not that agent's: the count starts over.
+        if role == "assistant" and isinstance(meta, dict) and meta.get("announced") is True:
             break
         if is_gateway_subagent_card(m):
             continue
@@ -720,12 +738,25 @@ def unsent_resend(
     error_row, text, meta = record
     # Rows that open, answer or end a turn. Any other row (a preparation chip, a
     # skill load, a wire-only marker, a sub-agent card) is passed over on the way back.
+    # So is a typed ``/agent`` switch line: it answers no turn, and the message
+    # before it still never reached an agent.
     anchor_roles = ("user", "inject", "nudge", "subagent", "assistant", "tool", "error")
+
+    def _typed_switch(m: dict) -> bool:
+        meta = m.get("meta")
+        return (
+            isinstance(meta, dict)
+            and meta.get("announced") is True
+            and is_system_notice(m.get("role"), meta)
+        )
+
     anchor = next(
         (
             m
             for m in reversed(messages)
-            if m.get("role") in anchor_roles and not is_gateway_subagent_card(m)
+            if m.get("role") in anchor_roles
+            and not is_gateway_subagent_card(m)
+            and not _typed_switch(m)
         ),
         None,
     )

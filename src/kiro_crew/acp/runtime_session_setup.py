@@ -478,15 +478,25 @@ def _ensure_unbound_session_workspace(path: str | Path | None) -> None:
     never created here; it is logged so the failure that follows is
     attributable. Every error is swallowed: this is a guard in
     front of the existing start path, never a new way for it to fail.
+
+    A session starting here first takes back a reclaim an earlier run's
+    shutdown deferred (``session_work_dir.take_back_deferred_reclaim``), so the
+    hourly retry never removes the directory under this one.
     """
     if not path:
         return
     candidate = Path(path)
     try:
+        from kiro_crew.session_work_dir import (
+            _is_disposable_dir_name,
+            mark_run_dir,
+            take_back_deferred_reclaim,
+        )
+
+        take_back_deferred_reclaim(candidate)
         if candidate.is_dir():
             return
         from kiro_crew.config.loader_locations import workspace_root
-        from kiro_crew.session_work_dir import _is_disposable_dir_name, mark_run_dir
 
         root = Path(os.path.realpath(workspace_root(create=False)))
         parent = Path(os.path.realpath(candidate.parent))

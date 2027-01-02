@@ -204,7 +204,7 @@ export function isGatewayRouteMediaUrl(value: unknown): boolean {
 export function GatewayMediaRefused() {
   return (
     <span
-      className="inline-flex max-w-full items-center gap-2 rounded-md border border-border bg-bg-hover px-2 py-1 text-[12px] text-muted"
+      className="mc-md-chrome inline-flex max-w-full items-center gap-2 rounded-md border border-border bg-bg-hover px-2 py-1 text-[12px] text-muted"
       data-testid="remote-media-gateway-refused"
     >
       <ImageOff size={14} aria-hidden="true" className="shrink-0" />
@@ -315,7 +315,7 @@ export function DeferredMedia({ tag, node, children, onError }: { tag: 'video' |
         type="button"
         onClick={(e) => { e.preventDefault(); e.stopPropagation(); setApproved(true) }}
         title={remotes.join('\n')}
-        className={REMOTE_MEDIA_CHIP_CLASS}
+        className={`mc-md-chrome ${REMOTE_MEDIA_CHIP_CLASS}`}
       >
         {tag === 'video'
           ? <Film size={14} aria-hidden="true" className="shrink-0" />
@@ -350,7 +350,7 @@ export function DeferredMedia({ tag, node, children, onError }: { tag: 'video' |
           a local file was never fetched from a host, so naming one would be a
           claim about a request that did not happen. */}
       {remotes.length > 0 && (
-        <RemoteHostFact remotes={remotes} loaded className="mt-1 block text-[11px] leading-relaxed text-muted" />
+        <RemoteHostFact remotes={remotes} loaded className="mc-md-chrome mt-1 block text-[11px] leading-relaxed text-muted" />
       )}
     </MediaApprovedCtx.Provider>
   )

@@ -1,5 +1,6 @@
 ---
 title: Agent Config Mirror — one declared contract for projecting the agent spec onto every backend
+summary: "The declared contract is on main: `providers/mirrors/base.py` defines `AgentConfigMirror` and `Disposition`, `registry.py` defines typed projection kinds, and parity tests guard the declarations. Claude Code, Codex, Copilot, DeepSeek, Goose, MiMo Code, OpenCode, and Strands have mirrors in that package; KAS remains an external projection in `acp/kas_agents.py`, and kiro-cli remains native. The relocation plan is therefore incomplete. Verified at `80bd0a81f`."
 status: partial
 revision: v1
 author: zejiangg, with Kiro

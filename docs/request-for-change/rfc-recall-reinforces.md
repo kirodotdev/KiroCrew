@@ -1,5 +1,6 @@
 ---
 title: A memory an agent found helpful or wrong, after using it, moves in recall
+summary: "Phase 1 (the `memory_rate` tool, the `memory_verdicts` table, the recall hint, the records API fields; no ranking change) is #54852. Before it: Verified at `9f02d2b313`: no tool lets an agent say a memory helped, and `memory_usage` (#45441) counts retrieval on V2 and ranks nothing (`memory_usage.py`). Revision 2 proposes `memory_rate(id, verdict, replaced_by?)`: after using a memory the agent marks it helped, or wrong or out of date; only those verdicts move ranking, by at most 2% of each scoring site's range, on V1 and V2, and retrieval counts for nothing; with no verdict every score stays as today, except that a V1 edit restarts the experience's fade. Revision 1 (counted recalls slow a V1 fade) was approved 2026-11-26 and is replaced by it. Tracks [#42180](https://github.com/kirodotdev/KiroCrew/issues/42180)"
 status: accepted
 author: buluoray
 created: 2026-11-26

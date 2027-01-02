@@ -6,6 +6,7 @@ its module on the gateway boot path.
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable
 from importlib import import_module
 from typing import TYPE_CHECKING
@@ -311,6 +312,10 @@ def _register_mcp_routes(app: web.Application) -> None:
     app.router.add_post(
         "/api/desktop-agent-screen/clear", _deferred(_screen, "api_desktop_agent_screen_clear")
     )
+    app.router.add_post(
+        "/api/desktop-agent-screen/clear-items",
+        _deferred(_screen, "api_desktop_agent_screen_clear_items"),
+    )
     # Asked by the tool servers before a call that names no session starts work
     # (``remote_turn.unidentified_refusal``): one boolean. Strict internal.
     app.router.add_get(
@@ -561,6 +566,12 @@ def _register_mcp_routes(app: web.Application) -> None:
         app.router.add_route(_method, _path, _deferred("member_goals", _name))
     # The Bot's Usage card, under the goals GET's own gate.
     app.router.add_get("/api/members/{slug}/usage", _deferred("member_usage", "api_member_usage"))
+    # select_crew's routing decision: the tool runs in the sandbox, which cannot
+    # reach a member's crew log, so the gateway writes it (``member_routing``).
+    app.router.add_post(
+        "/api/member-routing/decision",
+        _deferred("member_routing", "api_member_routing_decision"),
+    )
     # Spelled with ``add_put``: the ``crewmate.goal``, ``crewmate.key_results``
     # and ``crewmate.check_ins`` cards apply and undo through these routes, and
     # the card hook's route list is pinned against them.
@@ -623,6 +634,15 @@ def _register_mcp_routes(app: web.Application) -> None:
     from kiro_crew.dashboard import full_chat_waits
 
     app.on_startup.append(full_chat_waits.startup_warm)
+
+    async def _stop_channel_card_redraws(app: web.Application) -> None:
+        # A change card's redraws in Slack or Discord end with the gateway. Only a
+        # gateway that showed a card in a channel loaded the module that keeps them.
+        posts = sys.modules.get("kiro_crew.dashboard.change_card_channel_posts")
+        if posts is not None:
+            await posts.stop(app)
+
+    app.on_shutdown.append(_stop_channel_card_redraws)
     # ``request_server`` (kirocrew-core): any template session asks for an MCP
     # server; MCP-only under the same strict "/api/cards/agent" prefix.
     for _method, _path, _name in (
@@ -1016,6 +1036,13 @@ def _register_mcp_routes(app: web.Application) -> None:
     )
     app.router.add_post(
         "/api/agent-decision/list", _deferred("decision_cards", "api_agent_decision_list")
+    )
+    app.router.add_post(
+        "/api/agent-decision/command-picture",
+        _deferred("command_pictures", "api_agent_command_picture"),
+    )
+    app.router.add_get(
+        "/api/command-cards/{slot}/face", _deferred("command_pictures", "api_command_card_face")
     )
 
     # Artifacts — persistent, versioned LLM-generated UI

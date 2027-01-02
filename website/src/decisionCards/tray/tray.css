@@ -70,3 +70,8 @@
 /* Each card of a phone's row has a layer of its own from the start, so one that only changes place is not painted again.
    Never given as a motion starts: WebKit can leave a card out of the frames in which it makes its layer. */
 [data-phone-row] [data-testid='decision-card'] { will-change: transform; }
+
+/* The page's ground under a phone's open card, for where the page is laid out above the keyboard: dimmed as the page is (`DIM`),
+   and as far as that is in each frame (`PageDim`). */
+body[data-page-dim] { background-image: linear-gradient(color-mix(in srgb, color-mix(in srgb, var(--bg) 62%, var(--decision-scrim-tint)) var(--page-dim), transparent) 0 0); }
+[data-mode='dark'] body[data-page-dim] { background-image: linear-gradient(color-mix(in srgb, color-mix(in srgb, var(--color-black) 50%, transparent) var(--page-dim), transparent) 0 0); }

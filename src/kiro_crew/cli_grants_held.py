@@ -386,6 +386,11 @@ _REMOTE_MEANS: Final = {
     "      starts; one that only the dashboard may allow, it can deny",
     "bots:manage": "read any Bot by name; make Bots, and change or delete only those",
     "owner:read": "read your Bots, their goals, and this Crew's id and version",
+    "bots:restart": "see whether a Bot it made is stuck, and restart it. A restart stops the turn\n"
+    "      that runs there, also one that you started, rejects the approvals it waits for,\n"
+    "      withdraws its questions, and stops the sub-agents and background jobs of that\n"
+    "      chat. A command that the engine no longer controls and a workflow of the engine\n"
+    "      can go on, and a file that was being written can be left half written",
 }
 
 
@@ -502,13 +507,24 @@ def _create_remote(args: argparse.Namespace, port: int) -> int:
         "scopes": scopes,
         "expires_in_days": args.days,
     }
+
+    def terms() -> tuple[str, list[str], str, dict[str, Any]]:
+        needing = [scope for scope in scopes if scope in cli_grants.REMOTE_NEEDS_MANAGE]
+        if needing and "bots:manage" not in scopes:
+            raise _Refused(
+                f"{' and '.join(needing)} can be given only together with bots:manage; "
+                "add --scope bots:manage. Nothing was made",
+                "needs-manage",
+            )
+        return args.name, _remote_terms(args.name, args.days, scopes), _GRANTS, body
+
     return _issue_remote(
         args,
         port,
         verb="create-remote",
         words=("make", "made"),
         target=("name", args.name),
-        terms=lambda: (args.name, _remote_terms(args.name, args.days, scopes), _GRANTS, body),
+        terms=terms,
         lost="Check with: kirocrew grants list, and revoke it",
     )
 

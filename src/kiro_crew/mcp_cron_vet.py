@@ -97,8 +97,26 @@ def _audit_governance_deny(session_key: str, tool_name: str, scope: str, decisio
         logger.debug("governance deny audit emit failed", exc_info=True)
 
 
+def _cron_creator_agents(session_key: str) -> tuple[str, ...]:
+    """The gateway's stamped identities, or the attended terminal's recorded Bot."""
+    from kiro_crew.mcp_caller import current_caller
+    from kiro_crew.validation_parts.input_bounds import infer_use_case
+
+    caller = current_caller()
+    if caller is not None:
+        return caller.agents
+    if infer_use_case(session_key) == "cli":
+        from kiro_crew.dashboard.cron_creator_agents import recorded_agents
+
+        return recorded_agents(session_key)
+    return ()
+
+
 def _vet_cron_capability_governance(
-    session_key: str | None = None, tool_name: str = "cron_add"
+    session_key: str | None = None,
+    tool_name: str = "cron_add",
+    agents: tuple[str, ...] | None = None,
+    surface: bool = True,
 ) -> str | None:
     """Apply the ``capabilities.cron`` gate before authoring ANY cron job.
 
@@ -116,8 +134,18 @@ def _vet_cron_capability_governance(
     fire-time gate (:func:`vet_job_at_fire_time`) runs outside any MCP server
     environment and passes ``cron:<job.id>`` so the SEL deny trail names the
     job that was blocked instead of the generic vetting key.
+
+    *agents* are the agents the caller runs as: by default the ones the gateway
+    stamped on this tool call, at a fire the ones recorded on the job. Each that a
+    ``task`` profile binds is asked under that profile too, which can refuse here
+    but never permit what the surface refused. *surface* false asks only those
+    profiles, for a fire whose surface answer is judged later.
     """
+    from kiro_crew.mcp_caller import current_caller
     from kiro_crew.platform.context import PlatformCompositionError
+
+    if agents is None:
+        agents = getattr(current_caller(), "agents", ())
 
     # Resolve the session key BEFORE the try so it is bound in the except branch.
     # Fall back to a ``cron:``-prefixed key so an empty session key still
@@ -126,20 +154,39 @@ def _vet_cron_capability_governance(
     # profile) — matching _vet_command_governance's "cron:_vet".
     sk = session_key or _resolve_session_key() or "cron:_vet"
     try:
-        from kiro_crew.platform.governance_profiles import governance_permits
+        from kiro_crew.platform.governance_profiles import (
+            governance_permits,
+            resolve_task_bound_profile,
+            vet_and_audit,
+        )
 
+        bound = (agent for agent in agents if resolve_task_bound_profile(agent) is not None)
         # item="" → the CapabilityGate's ``enabled`` flag is what is queried.
         # log_warning=False: this runs inside the kirocrew-cron stdio MCP server,
         # whose stray stderr would corrupt the JSON-RPC stream — the degrade
         # WARNING is suppressed (the file-backed SEL is still written).  The inner
         # call carries the flag too because governance_permits catches the common
         # resolution error itself and never re-raises to the outer except below.
-        decision = governance_permits("capabilities.cron", "", session_key=sk, log_warning=False)
-        if not getattr(decision, "permitted", True):
-            _audit_governance_deny(sk, tool_name, "capabilities.cron", decision)
-            return "Error: cron scheduling blocked by governance policy: " + redact(
-                getattr(decision, "reason", "cron capability disabled")
-            )
+        for agent in ("", *bound) if surface else bound:
+            if agent:
+                decision = vet_and_audit(
+                    "capabilities.cron",
+                    "",
+                    session_key=sk,
+                    agent=agent,
+                    tool_name=tool_name,
+                    log_warning=False,
+                )
+            else:
+                decision = governance_permits(
+                    "capabilities.cron", "", session_key=sk, log_warning=False
+                )
+            if not getattr(decision, "permitted", True):
+                if not agent:
+                    _audit_governance_deny(sk, tool_name, "capabilities.cron", decision)
+                return "Error: cron scheduling blocked by governance policy: " + redact(
+                    getattr(decision, "reason", "cron capability disabled")
+                )
     except PlatformCompositionError:
         raise
     except Exception:
@@ -784,7 +831,11 @@ def vet_job_at_fire_time(job: CronJob) -> str | None:
     reason = _vet_app_owner_enabled(job)
     if reason:
         return reason
-    reason = _vet_cron_capability_governance(session_key=f"cron:{job.id}")
+    reason = _vet_cron_capability_governance(
+        session_key=f"cron:{job.id}",
+        tool_name="cron_fire_time_vet",
+        agents=tuple(getattr(job, "creator_agents", ())),
+    )
     if reason:
         # The capability deny already emitted its own governance_decision via
         # _audit_governance_deny; this uniform event marks WHICH fire-time

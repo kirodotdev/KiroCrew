@@ -1,7 +1,7 @@
 /**
  * The notification center: list, delete, clear, ack/unack/ack-all, the
  * per-channel notification settings, the gateway's Do Not Disturb, and the
- * answers and learned rules of "Learn when to ping from my answers".
+ * answers and learned rules of "Let me choose how bots notify me".
  */
 
 import type { NoteAnswer, NotificationBotRule } from '../../types'
@@ -45,6 +45,8 @@ export function createNotificationsEndpoints({ post, put, del, j, jfetch: fetch 
     clearNotifications: (listed?: readonly string[]) => (listed ? postOutlivingPage('/api/notifications/clear', { listed }) : post('/api/notifications/clear')).then(j),
     ackNotification: (ts: string) => post('/api/notifications/ack', { ts }).then(j),
     unackNotification: (ts: string) => post('/api/notifications/unack', { ts }).then(j),
+    // Stops reminders of one kind: the gateway reads the kind from the note it stored.
+    muteNotificationKind: (ts: string) => post('/api/notifications/mute', { ts }).then(j) as Promise<{ ok?: boolean }>,
     ackAllNotifications: (listed?: readonly string[]) => (listed ? post('/api/notifications/ack-all', { listed }) : post('/api/notifications/ack-all')).then(j),
     notificationChannels: () => fetch('/api/notifications/channels').then(j),
     // Smart notification: the waiting items as the gateway builds them, read by

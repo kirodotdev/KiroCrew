@@ -1,5 +1,6 @@
 ---
 title: Live browser in chat -- Browser Harness behind a gateway CDP relay, watched and taken over from the transcript
+summary: "Shipped in [#26950](https://github.com/kirodotdev/KiroCrew/pull/26950) on maintainer bolichen97's recorded owner decision on that pull request: the `src/kiro_crew/browser_harness/` package (CDP relay, live card, takeover, quick asks, replay), with `browser/command_bus.py` and `browser_cli/` removed. It supersedes [rfc-playwright-cli-migration.md](rfc-playwright-cli-migration.md). Re-audited 2026-11-20 against `0c5d8bd5f3`."
 status: implemented
 author: bolichen97
 created: 2026-10-31

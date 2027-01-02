@@ -412,6 +412,7 @@ from kiro_crew.dashboard.handlers.messaging import (  # noqa: E402, F401
     api_notification_dnd_put,
     api_notification_feedback,
     api_notification_inbox_dismiss,
+    api_notification_mute,
     api_notification_unack,
     api_notifications,
     api_notifications_ack_all,
@@ -658,6 +659,7 @@ from kiro_crew.dashboard.handlers.themes import (  # noqa: E402, F401
     api_themes_create,
     api_themes_install,
     api_themes_install_zip,
+    api_themes_refresh,
 )
 
 # ── Browser UI preference backup (extracted to handlers/ui_prefs.py) ──
@@ -1099,9 +1101,8 @@ from kiro_crew.dashboard.handlers.computer_use import (  # noqa: E402, F401
 )
 
 # The owner's desktop agent panel on macOS: its state, summon, ask, the run controls,
-# the panel's own input marks and the voice session's addressee check.
+# and the panel's own input marks.
 from kiro_crew.dashboard.handlers.computer_use_desktop_agent import (  # noqa: E402, F401
-    api_desktop_agent_addressed,
     api_desktop_agent_ask,
     api_desktop_agent_panel_input,
     api_desktop_agent_pause,

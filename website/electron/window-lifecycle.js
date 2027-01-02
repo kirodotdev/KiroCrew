@@ -191,6 +191,8 @@ function createWindowLifecycle(options) {
     // Another shell owner's tray menu items, read on every tray rebuild
     // (close-hide-notice.js places them).
     trayExtraItems = () => [],
+    // Called once the person turned the menu bar icon off.
+    onTrayRemoved = () => {},
     // Whether a webContents's mic request may raise macOS's one-shot prompt
     // (runtime/window/session-security.js).
     mayAskForMic = () => true,
@@ -924,6 +926,7 @@ function createWindowLifecycle(options) {
     } else if (!show && tray) {
       tray.destroy();
       tray = null;
+      onTrayRemoved();
     }
   }
 

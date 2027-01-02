@@ -68,17 +68,9 @@ export interface DecisionsConsentData {
    */
   nudge_evidence?: boolean
   /**
-   * Whether the owner consented to sending WHAT IS SAID NEAR THE DESKTOP AGENT -- an
-   * utterance its hands-free session heard, the agent's last line and the name of the
-   * app in front -- which `voice.addressed` judges. Absent reads as not consented: the
-   * talk may be between people, so none of the yeses above stands for it.
-   */
-  desktop_text?: boolean
-  /**
    * Whether the owner consented to sending THE TEXT OF THE APP WINDOW a fast desktop run
    * works in, with the request -- which `computer.task` needs. It also turns those runs
-   * on, and they act without asking at each step. Absent reads as not consented, and
-   * `desktop_text` above does not stand for it.
+   * on, and they act without asking at each step. Absent reads as not consented.
    */
   desktop_app_text?: boolean
   /**

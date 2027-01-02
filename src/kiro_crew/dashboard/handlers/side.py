@@ -44,6 +44,7 @@ from kiro_crew.dashboard.handlers.prompts_authoring import _utf8_or_none
 from kiro_crew.dashboard.handlers.side_queue_body import read_side_queue_body
 from kiro_crew.dashboard.request_priority import owner_start_priority
 from kiro_crew.dashboard.side_context import build_side_message
+from kiro_crew.dashboard.side_model_pick import chat_model_pick
 from kiro_crew.dashboard.side_readonly_spec import ReadOnlySpecError, publish_readonly_spec
 from kiro_crew.dashboard.side_state import (
     MAX_SIDE_QUEUE,
@@ -735,6 +736,10 @@ async def _run_side_turn(
             # Claude Code's auto-memory off); in the binding so a tightening rebinds.
             side_session_kwargs["include_memory"] = False
             binding = (*binding, "memory_withheld")
+        # Read every turn, and in the binding: a change in the main chat rebinds.
+        model_pick = await chat_model_pick(state, slot, cfg)
+        side_session_kwargs.update(model_pick.start_kwargs())
+        binding = (*binding, *model_pick.binding())
 
         # The derivation suspended this task; a close (or close+reopen) may have
         # landed meanwhile. A stale task must not touch any session: its own
@@ -748,19 +753,14 @@ async def _run_side_turn(
             )
             return
 
-        # ``get_or_create`` reuses a live session for this key whatever agent or
-        # cwd the call asks for, and kiro-cli read the spec at spawn. A session
-        # retained from an earlier turn on THIS sidecar may therefore be running
-        # under another agent (the slot's agent changed), in another project (its
-        # files, its governance profile), or under a derived spec whose content
-        # the base has since changed. None of those may serve this turn: when the
-        # binding recorded on the sidecar is not exactly this one — or a live
-        # session exists that no sidecar binding vouches for — the session is
-        # destroyed and the acquisition below cold-starts under the derived spec.
-        # The key is this sidecar's alone, so no other turn shares the session.
+        # ``get_or_create`` reuses this sidecar's live session whatever the call asks
+        # for. One from an earlier turn may run under another agent, project (its files,
+        # its governance profile), derived spec content, model or effort. Unless the
+        # recorded binding is exactly this one, a live session is destroyed and the
+        # acquisition below cold-starts under the derived spec.
         if state.sessions.get_provider(side_key) is not None and side_at_start.binding != binding:
             logger.info(
-                "Side turn: rebinding side session for slot=%s (agent/cwd/spec changed); "
+                "Side turn: rebinding side session for slot=%s (agent/cwd/spec/model changed); "
                 "cold-starting under %s",
                 slot.key,
                 side_agent,
@@ -777,6 +777,7 @@ async def _run_side_turn(
                 )
                 return
 
+        side_at_start.binding = None  # a stop before the start is done leaves none to reuse
         provider, is_new, resumed = await state.sessions.get_or_create(
             side_key,
             agent=side_agent,
@@ -793,8 +794,9 @@ async def _run_side_turn(
             **side_session_kwargs,
         )
         acquired_key = side_key
-        # ``get_or_create`` suspended this task as well. A close landing during
-        # it destroyed this key — before or after the creation completed — so
+        await model_pick.settle(provider, side_key)
+        # Both calls above suspended this task as well. A close landing during
+        # them destroyed this key — before or after the creation completed — so
         # the session just acquired belongs to no sidecar and nothing else will
         # ever destroy it. The finally releases the lease; the session goes now.
         if slot._side is not side_at_start:

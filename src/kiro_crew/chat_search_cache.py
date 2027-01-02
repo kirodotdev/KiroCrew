@@ -131,7 +131,9 @@ OPEN_MAX = 8
 #: hits stored under 6 with the cut path are rebuilt.
 #: 8: an answered decision card's row also holds the picked answer's name, so rows
 #: stored under 7 without it are rebuilt.
-FORMAT_VERSION = 8
+#: 9: an agent's steering note is no part of its row, so rows stored under 8 with it
+#: are rebuilt.
+FORMAT_VERSION = 9
 #: The steer states a row can still leave for ``superseded`` (``chat_delivery``).
 _OPEN_STEER_STATES = frozenset({"written", "requeued"})
 #: Watched rows at most this far apart are read in one page.

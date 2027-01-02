@@ -45,13 +45,11 @@ export function SmartNotificationSetting() {
         configKey="dashboard.smart_notification"
         label={i18nT('pages.settings.notificationsPanel.smart_notification')}
         description={i18nT('pages.settings.notificationsPanel.smart_notification_hides')}
-        hint={i18nT('pages.settings.notificationsPanel.smart_notification_hint')}
         {...smart}
       />
       {smart.checked && <SettingsToggle
         configKey="dashboard.smart_notification_remote_crews"
         label={i18nT('pages.settings.notificationsPanel.smart_notification_remote')}
-        hint={i18nT('pages.settings.notificationsPanel.smart_notification_remote_hint')}
         {...remote}
       />}
       <ErrorNotice message={error} variant="inline" askAgent />

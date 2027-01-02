@@ -55,6 +55,7 @@ from kiro_crew.member_essential_notes import (  # noqa: F401 - re-exported
     ESSENTIAL_OVER_CAP_SKIP_SOURCE,
     ESSENTIAL_OVERSIZED_SKIP_SOURCE,
     ESSENTIAL_UNREADABLE_SKIP_SOURCE,
+    ESSENTIAL_WSL_PROJECT_SKIP_SOURCE,
     _missing_declared_note,
     _omitted_guide,
     _outside_declared_note,
@@ -63,6 +64,7 @@ from kiro_crew.member_essential_notes import (  # noqa: F401 - re-exported
     _skipped_over_cap_note,
     _skipped_oversized_note,
     _skipped_unreadable_note,
+    _unread_wsl_project_note,
 )
 from kiro_crew.member_essential_roots import (  # noqa: F401 - re-exported
     _MANAGED_EXACT_NAMES,
@@ -75,9 +77,11 @@ from kiro_crew.member_essential_roots import (  # noqa: F401 - re-exported
     _managed_root_table,
     _managed_roots,
     _managed_roots_scope,
+    _readable_project,
     _refuse_managed_candidate,
     _refuse_managed_source,
     _RootTable,
+    _scoped_roots,
     _share_as_drive,
 )
 from kiro_crew.platform_compat import first_linked_ancestor, is_link_or_junction
@@ -118,6 +122,15 @@ ResourceDeclaration = str | dict[str, object]
 def _file_uri_path(uri: str) -> Path:
     """The path a ``file://`` declaration names, ``~`` expanded."""
     return Path(file_uri_path_text(uri)).expanduser()
+
+
+def _without_relative_files(resources: list[Any]) -> list[Any]:
+    """*resources* without the ``file://`` entries relative to a project nothing reads."""
+    return [
+        r
+        for r in resources
+        if not (isinstance(r, str) and r.startswith("file://")) or _file_uri_path(r).is_absolute()
+    ]
 
 
 def _declared_document_count(resources: list[ResourceDeclaration]) -> int:
@@ -724,7 +737,7 @@ def member_inherits_default_resources(project: str | None) -> bool:
     and handed to :func:`documents_for_member` and the folder-steering dedup, so a document under a
     ``.kiro/steering`` root is delivered by exactly one of them whichever way the workspace decides.
     """
-    root = _admitted_project_root(project)
+    root = _admitted_project_root(_readable_project(project))
     work_dir = None if root is None else _share_as_drive(str(root))
     return acp_driver.inherits_default_resources(work_dir)
 
@@ -813,7 +826,16 @@ def documents_for_member(
     *project_soul* ``False`` leaves out the project's ``SOUL.md``: the member has a
     Soul of its own (:func:`kiro_crew.members.read_member_soul`), which the member
     section carries instead, so two Bots in one folder do not share a Soul.
+
+    A project, or else a *template_dir*, on a WSL distro with no drive letter
+    (:func:`_readable_project`) is read as none, and a note names it. Only an unreadable
+    bound project suppresses relative file resources; without a project they resolve under home.
     """
+    searched = project or template_dir
+    unread_project = searched if searched and _readable_project(searched) is None else None
+    unread_bound_project = bool(project) and unread_project is not None
+    if unread_project is not None:
+        project = template_dir = None
     documents: list[tuple[str, str]] = []
     seen: set[Path] = set()
     skipped: list[Path] = []
@@ -903,6 +925,7 @@ def documents_for_member(
             ()
             if native_only
             else (
+                _unread_wsl_project_note(unread_project) if unread_project is not None else None,
                 _skipped_linked_note(linked),
                 _outside_declared_note(outside, template),
                 _skipped_unreadable_note(unreadable, template),
@@ -1054,7 +1077,8 @@ def documents_for_member(
     )
     if template_spec is None:
         if template != "kirocrew":
-            raise MemberEssentialContextError(f"Essential template {template!r}: not found")
+            why = f". {_unread_wsl_project_note(unread_project)[1]}" if unread_project else ""
+            raise MemberEssentialContextError(f"Essential template {template!r}: not found{why}")
         return _finish()
     spec_path, spec = template_spec
     if spec is None:
@@ -1136,6 +1160,8 @@ def documents_for_member(
         )
     if include_project and not drive_uri_resources:
         resources = [r for r in resources if not (isinstance(r, str) and is_windows_drive_uri(r))]
+    if include_project and unread_bound_project:
+        resources = _without_relative_files(resources)
     if include_project and isinstance(resources, list):
         if _declared_document_count(resources) > _MAX_DOCUMENTS:
             raise MemberEssentialContextError(f"Essential template {spec_path}: too many resources")
@@ -1382,8 +1408,11 @@ def projected_resource_documents(definition: dict, cwd: str) -> dict[str, str]:
     behavior and are never treated as full text. A link a steering glob reaches
     is left out unread, as in the snapshot, which names it. So is
     a steering document the no-follow descriptor read refuses (a hard link, a
-    non-link reparse point).
+    non-link reparse point). With *cwd* on a WSL distro with no drive letter
+    (:func:`_readable_project`) a relative declaration is left out unread too.
     """
+    if _readable_project(cwd) is None and isinstance(definition.get("resources"), list):
+        definition = {**definition, "resources": _without_relative_files(definition["resources"])}
     documents: dict[str, str] = {}
     absolute: set[Path] = set()
     # Steering past the document cap is left out, as in the snapshot, which names

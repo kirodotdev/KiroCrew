@@ -141,6 +141,25 @@ def _network_file(conn: Any) -> str:
     return path if _network_verdict(Path(path)) is True else ""
 
 
+#: Page cache for a connection to a database on a network filesystem, in KiB. A ceiling:
+#: SQLite allocates a page only when it reads one.
+NETWORK_PAGE_CACHE_KIB = 256 * 1024
+
+
+def widen_page_cache_on_network(conn: Any) -> None:
+    """Let *conn* keep its pages in memory when its database is on a network mount.
+
+    For a long-lived connection to a rollback-journal file. There every statement
+    takes a file lock, and an NFS client empties its cache of the file when a lock
+    is taken, so a page SQLite's own cache dropped is fetched from the server
+    again, one round trip per page. The default cache is about 2 MB. SQLite checks
+    the file's change counter before it trusts a cached page, so a larger cache
+    never serves what another connection has since replaced.
+    """
+    if _network_file(conn):
+        conn.execute(f"PRAGMA cache_size=-{NETWORK_PAGE_CACHE_KIB}")
+
+
 def _network_verdict(path: Path) -> bool | None:
     """The task store's ``detect_network_filesystem`` answer for *path*."""
     # Deferred, not circular: this leaf helper is imported by every WAL store and by

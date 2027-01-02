@@ -45,6 +45,23 @@ def _no_full_chat_lapse_timers():
 
 
 @per_test_guard
+def _no_live_voice_memory():
+    """No conversation of an earlier test: ``desktop_agent_voice`` keeps what was said and who
+    talks, by gateway, for some minutes after a socket closed."""
+
+    def clear():
+        module = sys.modules.get("kiro_crew.dashboard.handlers.desktop_agent_voice")
+        for name in ("_memories", "_conversing"):
+            getattr(module, name, {}).clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _forget_open_mcp_questions():
     """Clear ``full_chat_waits._OPEN_QUESTIONS`` before and after each test.
 
@@ -125,15 +142,17 @@ def _forget_chat_list_event_books():
 
 @per_test_guard
 def _forget_pr_watch_turns():
-    """Start and end each test with no watch turn, kept turn fact or its file, stalled or
-    held slot or bound source (``dashboard.mcp_watch_turns``), and no awake-time anchor or
-    hold start (``events.pr_watch``). Read from ``sys.modules``, so the floor does not import them.
+    """Start and end each test with no watch turn, kept turn fact, landed mark or their file,
+    ended turn waiting for its facts, stalled or held slot or bound source
+    (``dashboard.mcp_watch_turns``), and no awake-time anchor or hold start
+    (``events.pr_watch``). Read from ``sys.modules``, so the floor does not import them.
     """
 
     def clear():
         for name, attribute in (
             ("kiro_crew.dashboard.mcp_watch_turns", "_RUNNING"),
             ("kiro_crew.dashboard.mcp_watch_turns", "_KEPT"),
+            ("kiro_crew.dashboard.mcp_watch_turns", "_ENDED"),
             ("kiro_crew.dashboard.mcp_watch_turns", "_STALLED"),
             ("kiro_crew.dashboard.mcp_watch_turns", "_SOURCE"),
             ("kiro_crew.dashboard.mcp_watch_turns", "_HELD"),
@@ -144,10 +163,13 @@ def _forget_pr_watch_turns():
             ("kiro_crew.dashboard.mcp_watch_turns", "_ENDS"),
             ("kiro_crew.dashboard.mcp_watch_turns", "_ENDS_READ"),
             ("kiro_crew.dashboard.mcp_watch_turns", "_ENDS_WRITER"),
+            ("kiro_crew.dashboard.mcp_watch_turns", "_FACTS"),
+            ("kiro_crew.dashboard.mcp_watch_turns", "_EVENTS_ON"),
             ("kiro_crew.events.pr_watch", "_ANCHORS"),
             ("kiro_crew.events.pr_watch_gated", "_ANCHORS"),
             ("kiro_crew.events.pr_watch_gated", "_REREADS"),
             ("kiro_crew.events.pr_watch_gated", "_HOLD_STARTS"),
+            ("kiro_crew.events.pr_watch_gated", "_COMPOSING"),
         ):
             module = _if_loaded(name)
             if module is not None:

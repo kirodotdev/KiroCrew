@@ -150,6 +150,38 @@ def _is_start_failure(exc: BaseException) -> bool:
     )
 
 
+#: The row codes of a fault before dispatch: the turn never reached a session, so it is no
+#: failed cycle (``_note_cycle_failure``) and no failed wake turn.
+PRE_DISPATCH_CODES = ("memory_unavailable", "materialization_changed")
+
+
+def cycle_failure_kind(exc: BaseException, err_meta: object = None) -> str:
+    """What a turn that raised *exc* is to a monitoring loop's failure streaks, asked by the
+    loop (:func:`_note_cycle_failure`) and by a pull request watch's wake turn
+    (``mcp_watch_turns``) alike, so the two cannot count differently. *err_meta* is the
+    error row's meta the terminal arm resolved.
+
+    * ``start_failure``: it never got a model session; its own streak
+      (``notify_cycle_start_failed``).
+    * ``structural_terminal``: the backend refused the payload's shape; the loop stops at
+      once, with this as its stop reason.
+    * ``""``: a fault before dispatch (:data:`PRE_DISPATCH_CODES`); it counts neither way.
+    * ``usage_limit``: a spent plan allowance; the whole streak is charged.
+    * ``failed``: it reached a session and then died; one failed cycle.
+    """
+    from kiro_crew.autonudge_service.model import STRUCTURAL_TERMINAL_REASON
+
+    if _is_start_failure(exc):
+        return "start_failure"
+    if getattr(exc, "structural_terminal", False):
+        return STRUCTURAL_TERMINAL_REASON
+    if isinstance(err_meta, dict) and err_meta.get("code") in PRE_DISPATCH_CODES:
+        return ""
+    if getattr(exc, "usage_limit", False) is True:
+        return "usage_limit"
+    return "failed"
+
+
 def _note_cycle_start_failure(slot_key: str, exc: BaseException, *, self_wake: bool) -> None:
     """Report a cycle that never obtained a model session to its nudge loop.
 
@@ -260,15 +292,9 @@ async def _note_cycle_failure(
     """
     if not self_wake:
         return
-    if _is_start_failure(exc):
-        return
-    if getattr(exc, "structural_terminal", False):
-        return
-    if isinstance(err_meta, dict) and err_meta.get("code") in (
-        "memory_unavailable",
-        "materialization_changed",
-    ):
-        return
+    kind = cycle_failure_kind(exc, err_meta)
+    if kind not in ("failed", "usage_limit"):
+        return  # A start failure, a structural rejection or a fault before dispatch.
     if not loop_id:
         # No fired loop identity (not a real self-wake fire): nothing to scope
         # the charge to, so there is nothing to record.
@@ -284,7 +310,7 @@ async def _note_cycle_failure(
                 slot_key,
                 loop_id=loop_id,
                 expected_generation=expected_generation,
-                spent_limit=getattr(exc, "usage_limit", False) is True,
+                spent_limit=kind == "usage_limit",
             )
     except Exception:
         logger.debug("autonudge.notify_cycle_failed failed", exc_info=True)
@@ -293,7 +319,7 @@ async def _note_cycle_failure(
 def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
     """Row-level kind for a terminal ACP error, or None for a plain error row.
 
-    Fourteen structural tags, read here without looking at the prose. Five are set
+    Fifteen structural tags, read here without looking at the prose. Five are set
     by ``_raise_acp_error`` from the raw frame: a model-entitlement rejection
     (``rejected_model`` / ``advertised``), a sign-in failure (``auth_required``),
     a spent plan allowance (``usage_limit``), a context overflow
@@ -328,7 +354,10 @@ def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
     KAS readiness deadline; its row carries a notice token so the card reads
     plainly. The thirteenth, ``signed_in_refused``, is set where Kiro refused a prompt
     under a valid sign-in (``acp.kas_refused_sign_in``); its row carries a notice token
-    and offers no sign-in. The fourteenth, ``model_unavailable``,
+    and offers no sign-in. The fourteenth, ``mcp_settings_unread``, is set where Kiro
+    turned a chat's tools off because it could not read the organization's MCP settings
+    (``KasGovernanceOffError``); its row carries a notice token. The fifteenth,
+    ``model_unavailable``,
     ranks last: it is a capacity or rollout refusal of a served model, so every
     more specific verdict wins over it.
 
@@ -426,6 +455,13 @@ def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
     ):
         return {"kind": CONTEXT_OVERFLOW_KIND}
     if getattr(exc, "session_start_failed", False) is True:
+        waited = getattr(exc, "no_answer_secs", 0)
+        if type(waited) is int and waited > 0:
+            # The token words the card in the reader's language, and as its button says.
+            from kiro_crew.dashboard import gateway_notice as gn
+
+            no_answer = gn.gateway_notice_meta(gn.GATEWAY_NOTICE_KIRO_NO_ANSWER, seconds=waited)
+            return {"kind": SESSION_START_FAILED_KIND, **no_answer}
         return {"kind": SESSION_START_FAILED_KIND}
     if getattr(exc, "agent_unavailable", False) is True:
         return {"kind": APP_AGENT_REFUSED_KIND}
@@ -457,6 +493,11 @@ def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
         from kiro_crew.dashboard import gateway_notice as gn
 
         return gn.gateway_notice_meta(gn.GATEWAY_NOTICE_ORGANIZATION_BLOCKED)
+    if getattr(exc, "mcp_settings_unread", False) is True:
+        # Below the two reasons a read can fail for that have a fix of their own.
+        from kiro_crew.dashboard import gateway_notice as gn
+
+        return gn.gateway_notice_meta(gn.GATEWAY_NOTICE_MCP_SETTINGS_UNREAD)
     if getattr(exc, "mcp_readiness_timeout", False) is True:
         from kiro_crew.dashboard import gateway_notice as gn
 
@@ -737,14 +778,19 @@ def _hand_back_charge(slot: _ChatSlot, queue_id: str) -> None:
         setattr(slot, charged, max(0, getattr(slot, charged) - 1))
 
 
-def _drop_queued_replay(state: DashboardState, slot: _ChatSlot, queue_id: str) -> None:
+def _drop_queued_replay(
+    state: DashboardState, slot: _ChatSlot, queue_id: str, *, rebound: bool = False
+) -> None:
     """Remove a revoked recovery replay's queue entry and its placeholder row, and hand
-    back the attempt it was charged."""
+    back the attempt it was charged. *rebound*: the chat moved to another session, so
+    nobody chose the drop and the turn that queued it may ring (``_notify_turn_tail``)."""
     from kiro_crew.dashboard import decision_cards_busy
+    from kiro_crew.dashboard.slot_queue_repository import ADMISSION_DROPPED_KEY
 
     entry = next((q for q in slot._queue if q.get("id") == queue_id), None)
     if slot.queue_remove_by_id(queue_id) is not None and entry is not None:
         decision_cards_busy.reopen_discarded(state, [entry.get("meta")])
+        entry[ADMISSION_DROPPED_KEY] = rebound
     _hand_back_charge(slot, queue_id)
     if _remove_queued_by_id(slot.messages, queue_id):
         state.broadcast_ws("queue_pop", {"slot": slot.key, "content": "", "queue_id": queue_id})
@@ -799,7 +845,7 @@ async def _drop_revoked_replays(state: DashboardState, slot: _ChatSlot) -> bool:
             revocation = replays.revalidate(family, _replay_live(state, slot), entry_id)
             if not revocation.revoked:
                 continue
-            _drop_queued_replay(state, slot, entry_id)
+            _drop_queued_replay(state, slot, entry_id, rebound=revocation.only_rebound)
             replays.disarm(family, entry_id)
             _rearm_allowances(
                 slot, policy.drain_refunds, discard_one_shot=policy.refunds_discard_one_shot
@@ -993,7 +1039,7 @@ async def _purge_superseded_continuations(state: DashboardState, slot: _ChatSlot
                 # later unrelated turn must not inherit the spent allowance.
                 slot._posttoken_retry_used = False
             for q in superseded:
-                _drop_queued_replay(state, slot, q["id"])
+                _drop_queued_replay(state, slot, q["id"], rebound=revocation.only_rebound)
             # The one-shot budget was spent at enqueue but never dispatched — the
             # episode was aborted; reset it so the user's own next turn keeps its
             # first legitimate recovery. Re-arm the record at the live counters and

@@ -12,6 +12,7 @@ the in-memory ``enabled`` it is folded into -- are fields of it.
 from __future__ import annotations
 
 import logging
+import re
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -268,6 +269,10 @@ class CronJob:
     # of a fired one-shot writes ``user_paused`` but never this, which is how the
     # health readers tell the two apart (:func:`parked_by_its_run`).
     user_pause_requested: bool = False
+    # When a person last turned the job from off to on (``time.time``; 0 when never, or
+    # on a record an older build wrote). Written in the same save as ``enabled``; a
+    # chat schedule owes no minute it was off for (``scheduling.missed_minutes``).
+    enabled_at: float = 0.0
     auto_paused: bool = (
         False  # True when paused by execution after repeated failures; cleared on re-enable/success
     )
@@ -484,8 +489,13 @@ class CronJob:
     # the Bot's live Profile, so the job never runs above either. "" = no grant.
     owner_member_id: str = ""
     owner_approval_mode: str = ""
+    # The agents that made this job. A ``task`` profile of one that turns
+    # ``capabilities.cron`` off refuses every fire. Empty: no agent made it, or an
+    # earlier build did.
+    creator_agents: list[str] = field(default_factory=list)
     # The person asked for it in the desktop agent's panel, so it works in their apps as a run of
-    # that agent (``dashboard.desktop_routine``). A change of its words or time clears it and pauses the job.
+    # that agent (``dashboard.desktop_routine``). A change of its words or time that the owner did not
+    # make on the Schedule page clears it and pauses the job.
     works_in_apps: bool = False
     # Such a change did that (:meth:`end_routine`), and nobody resumed the job since: it is paused
     # for it. Kept apart from ``last_error``, which says how its last run went.
@@ -660,8 +670,8 @@ class CronJob:
         self.routine_ended = True
         self.consecutive_failures = 0  # those were the routine's
 
-    def set_run_result(self, value: str) -> None:
-        """Record a result produced by the CURRENT run.
+    def set_run_result(self, value: str, at: float | None = None) -> None:
+        """Record a result produced by the CURRENT run, now or *at* the time it was over.
 
         Sole write path for executor callbacks: pairs the ``last_result``
         assignment with the runtime-only ``result_produced`` marker so the
@@ -675,7 +685,7 @@ class CronJob:
         # Stamped and RENDERED here rather than at injection time so all of a
         # run's injection sites emit one identical header -- see
         # ``last_result_stamp`` for why re-rendering duplicates rows.
-        self.last_result_ts = time.time()
+        self.last_result_ts = time.time() if at is None else at
         self.last_result_stamp = self._render_run_stamp(self.last_result_ts)
 
     def _render_run_stamp(self, when_ts: float) -> str:
@@ -748,7 +758,9 @@ class CronJob:
         one-shot its own run parked is not a user pause
         (:func:`parked_by_its_run`), so its failure still counts. Auto-pause wins
         over a recorded error: re-triggering a paused job does not un-pause it. A job
-        that waits for its usage limit to reset needs none (:func:`held_for_usage_limit`).
+        that waits for its usage limit to reset needs none (:func:`held_for_usage_limit`),
+        nor does one whose last run the user cancelled: a one-shot then reads as parked,
+        like one that ended well.
         """
         parked = parked_by_its_run(
             self.schedule.kind, self.user_paused, self.user_pause_requested, self.last_run_ts
@@ -760,7 +772,11 @@ class CronJob:
         if self.last_status == "error" and not held_for_usage_limit(
             self.last_status, self.last_error_kind
         ):
-            return "error"
+            # Stopped by the user, all of it: no failure, as on the Schedule page
+            # (``isCancelledByUser``). A stop that failed says more than this. The stored
+            # status stays "error": the run did not finish.
+            cancelled = re.fullmatch(r"Cancelled by user after \d+s", self.last_error or "")
+            return None if cancelled else "error"
         return None
 
     def auto_pause_limit(self) -> int | None:

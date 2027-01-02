@@ -50,6 +50,9 @@ from kiro_crew.cron_service.zone_default_migration import release_legacy_zone
 from kiro_crew.validation import CHANNEL_MAX_LEN, MAX_CRON_MESSAGE, MAX_SHORT_STRING
 
 _MIN_INTERVAL_SECS = 60
+#: What a loop job's target begins with (``scheduling.loops``): its interval may be edited
+#: down to the quiet time it is armed with (``scheduling.idle.SOONEST_SECS``).
+LOOP_TARGET_PREFIX = "wakes-loop:"
 #: The longest ``every`` interval, 30 days: the MCP ``cron_add`` and ``cron_update``
 #: schemas' ``max_val`` for ``every`` (``validation_parts/cron_schemas.py``).
 _MAX_INTERVAL_SECS = 86400 * 30
@@ -703,7 +706,21 @@ def build_job(
 #: What an update may change of a routine: what it is called, where it is listed, a note, and
 #: the owner's own switch, whether it asks (:data:`_ROUTINE_MODES`).
 _ROUTINE_KEEPS = ("name", "folder_id", "last_error", "approval_mode")
-#: Each run is a new chat, which is on Normal or, for the run, on the routine's Trust.
+#: What the owner's own edit on the Schedule page may change besides, and leave it their routine:
+#: what it does and when. The rest would change who acts, where it runs or what asks.
+_ROUTINE_OWNERS = (
+    "message",
+    "schedule",
+    "delete_after_run",
+    "timezone",
+    "skip_dates",
+    "timeout_secs",
+    "strict_schedule",
+    "wait_for_host_sign_in",
+    "auto_pause_after_failures",
+    "alert_after_failures",
+)
+#: Its chat is on Normal or, for the run, on the routine's Trust.
 _ROUTINE_MODES = (job_modes.NORMAL, job_modes.TRUST)
 _ROUTINE_MODE_REFUSED = "A routine that works in apps can be on Normal or on Trust."
 
@@ -713,13 +730,45 @@ def _asked_for(job: CronJob) -> dict[str, Any]:
     return {key: value for key, value in job_record(job).items() if key not in _ROUTINE_KEEPS}
 
 
+def _still_theirs(job: CronJob, asked_for: dict[str, Any], *, by_owner: bool) -> bool:
+    """Whether the routine *job*, which was *asked_for*, is what the person asked for after an
+    update: nothing of it changed, or the owner's own hand changed what is theirs to change."""
+    now = _asked_for(job)
+    changed = {key for key in now.keys() | asked_for.keys() if now.get(key) != asked_for.get(key)}
+    return not changed or (by_owner and changed.issubset(_ROUTINE_OWNERS))
+
+
+def edited_since(run: CronJob, listed: CronJob) -> bool:
+    """Whether the routine that *run* fired is another one by now, as *listed*: somebody changed
+    what the owner can change of it, or it is none any more."""
+    owners = {*_ROUTINE_OWNERS, *_ROUTINE_KEEPS} - {"last_error"}  # which the run writes too
+    return not listed.works_in_apps or any(getattr(run, n) != getattr(listed, n) for n in owners)
+
+
+def take_owner_edits(job: CronJob, listed: CronJob | None) -> bool:
+    """A routine's run *job* that has not begun does what the owner's edits since, in *listed*,
+    say: the words, the mode and what the run is held to. Its time is its own. Whether there were any.
+    """
+    if listed is None or not listed.works_in_apps:
+        return False
+    held_to = "timeout_secs", "wait_for_host_sign_in", "alert_after_failures"
+    edits = {name: getattr(listed, name) for name in ("name", "message", "approval_mode", *held_to)}
+    changed = any(getattr(job, name) != value for name, value in edits.items())
+    for name, value in edits.items():
+        setattr(job, name, value)
+    return changed
+
+
 def apply_job_update(
     job: CronJob,
     kwargs: dict[str, Any],
     chat_folder_out: dict[str, str] | None,
     resolved_project_path: str | None = None,
+    *,
+    by_owner: bool = False,
 ) -> None:
-    """Validate the update ``kwargs`` against ``job``, then apply it.
+    """Validate the update ``kwargs`` against ``job``, then apply it. A loop job's interval
+    minimum is the quiet time it is armed with; every other job's is 60 s.
 
     Every check runs before the first assignment, so a rejected update raises
     ``ValueError`` with ``job`` untouched. ``chat_folder_out`` is the caller's
@@ -727,7 +776,8 @@ def apply_job_update(
     prior ``chat_folder_id`` only when this update actually changes it.
     ``resolved_project_path`` is ``resolve_project_path(kwargs["project_path"])``
     as the caller ran it before taking the store lock, so the filesystem probe
-    stays outside that lock; ``None`` resolves it here.
+    stays outside that lock; ``None`` resolves it here. *by_owner*: the owner made the
+    change with their own hand, on the Schedule page.
     """
     # An app's job is named by its app (``app.json``), and the chats it opens record
     # that name (``identity.app_cron_creator``), so a rename would cut it off from them.
@@ -804,8 +854,13 @@ def apply_job_update(
             # timer-arming path) -- same writer mirror as
             # _build_job, one predicate.
             raise ValueError(f"Invalid interval: {kwargs['every_secs']}")
-        if val < _MIN_INTERVAL_SECS:
-            raise ValueError(f"Interval must be >= {_MIN_INTERVAL_SECS}s, got {val}")
+        floor = _MIN_INTERVAL_SECS
+        if str(job.target_session_key or "").startswith(LOOP_TARGET_PREFIX):
+            from kiro_crew.scheduling.idle import SOONEST_SECS
+
+            floor = SOONEST_SECS
+        if val < floor:
+            raise ValueError(f"Interval must be >= {floor}s, got {val}")
     # The once-a-day floor, judged on the schedule and switch this update
     # leaves; only a request that names either one is checked.
     _schedule = job.schedule
@@ -1111,7 +1166,7 @@ def apply_job_update(
     elif "every_secs" in kwargs and kwargs["every_secs"]:
         job.schedule = CronSchedule(kind="every", every_secs=int(kwargs["every_secs"]))
         job.delete_after_run = False
-    if job.works_in_apps and _asked_for(job) != asked_for:
+    if job.works_in_apps and not _still_theirs(job, asked_for, by_owner=by_owner):
         from kiro_crew.cron_service.auto_vouch import without_edited_note
 
         job.end_routine()

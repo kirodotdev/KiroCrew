@@ -5,12 +5,14 @@ dispatch release, and the orphan-notice release.
 Each function takes the manager as ``self`` and is bound as the ``SubagentManager``
 attribute of the same name in :mod:`kiro_crew.subagent_parts.manager`.
 
-Manager fields read: ``_admission``, ``_orphan_notice_gate``, ``_queue``, ``_run_events``.
+Manager fields read: ``_admission``, ``_orphan_notice_gate``, ``_queue``, ``_run_events``,
+``_taskq``, ``_taskq_dependency_coordinator``.
 
 Manager fields written: ``_adaptive_cap``, ``_cap_raise_listener``, ``_default_timeout``,
-``_default_turn_limit``, ``_last_sizing_fields``, ``_max_concurrent``,
-``_queue_dispatch_held``, ``_result_ttl_secs``, ``_spawn_stagger_secs``,
-``_stall_idle_secs``, ``_subagent_queue_max_wait_secs``, ``_user_max_concurrent``.
+``_default_turn_limit``, ``_global_approval_mode``, ``_last_sizing_fields``,
+``_max_concurrent``, ``_queue_dispatch_held``, ``_result_ttl_secs``,
+``_session_start_configured``, ``_spawn_stagger_secs``, ``_stall_idle_secs``,
+``_subagent_queue_max_wait_secs``, ``_taskq_admit_wait_secs``, ``_user_max_concurrent``.
 """
 
 from __future__ import annotations
@@ -107,6 +109,7 @@ def apply_limits(
     """
     agent = cfg.agent
     old_cap = self._max_concurrent
+    old_startup_cap = self._startup_cap()
     if max_concurrent is None:
         try:
             max_concurrent = resolve_max_subagents(cfg)
@@ -141,11 +144,33 @@ def apply_limits(
         self._subagent_queue_max_wait_secs = max(0, int(agent.subagent_queue_max_wait_secs))
     except (TypeError, ValueError):
         pass
-    # ``agent.approval_mode`` is deliberately NOT adopted here: it is
-    # boot-only (schema ``restart=True``) because every channel dispatcher
-    # resolves it once at start, and one consumer taking it live while the
-    # others keep the boot value would make the UI's "restart required"
-    # honest for some tool calls and false for others.
+    # The in-startup bound tracks the session-start gate, which follows this
+    # setting on its next lookup (``acp.runtime_start.session_start_gate``).
+    self._session_start_configured = getattr(
+        agent, "session_start_concurrency", self._session_start_configured
+    )
+    # The task queue: the defer interval the pump and the runner admission read
+    # at each wait, the open store's window from its next refill, and the
+    # coordinator's retry schedule from its next scheduled wait.
+    try:
+        self._taskq_admit_wait_secs = float(agent.admit_wait_secs)
+    except (AttributeError, TypeError, ValueError):
+        pass
+    store = self._taskq
+    if store is not None:
+        try:
+            store.set_window(int(agent.task_dispatch_window))
+        except (AttributeError, TypeError, ValueError):
+            pass
+    coordinator = getattr(self, "_taskq_dependency_coordinator", None)
+    if coordinator is not None:
+        from kiro_crew.recovery.policy import RecoveryPolicy
+        from kiro_crew.taskq.dependency import dependency_backoff
+
+        coordinator.set_backoff(dependency_backoff(RecoveryPolicy.from_config(cfg)))
+    # The parentless spawn's fallback policy, read at each spawn; every channel
+    # dispatcher reads the same setting at its next turn.
+    self._global_approval_mode = getattr(agent, "approval_mode", self._global_approval_mode)
     self.update_completion_keep(agent.completion_keep, int(agent.completion_keep_chars))
     logger.info(
         "SubagentManager reconfigured: max_concurrent=%d (was %d), turn_limit=%d, "
@@ -161,6 +186,10 @@ def apply_limits(
     )
     if self._max_concurrent > old_cap:
         self._notify_cap_raised()
+    elif self._startup_cap() > old_startup_cap and self._queue:
+        # A wider gate lets more starts in at once; the pump re-checks every
+        # gate itself and honours the stagger interval.
+        self._drain_queue()
 
 
 def release_queue_dispatch(self: SubagentManager) -> None:

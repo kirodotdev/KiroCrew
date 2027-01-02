@@ -36,6 +36,8 @@ logger = logging.getLogger(__name__)
 # The account types ``kiro-cli whoami --format json`` reports.
 ACCOUNT_TYPE_BUILDER_ID = "BuilderId"
 ACCOUNT_TYPE_IDENTITY_CENTER = "IamIdentityCenter"
+#: A Work account (the organization's own identity provider). No target names one.
+ACCOUNT_TYPE_EXTERNAL_IDP = "ExternalIdP"
 #: kiro-cli's whoami reports this when a ``KIRO_API_KEY`` is in the environment.
 #: It is neither identity family and must never satisfy a login target.
 ACCOUNT_TYPE_API_KEY = "ApiKey"
@@ -303,9 +305,13 @@ def target_from_whoami(identity: Mapping[str, Any], *, region: str = "") -> Kiro
     target. An Identity Center identity with NO readable start URL (missing, or
     one that fails validation) is ``None``: the machine is signed in to some
     organization, but which one is unknown, and a caller must not resolve that
-    to Builder ID -- it asks for an explicit target instead.
+    to Builder ID -- it asks for an explicit target instead. A Work account is
+    ``None`` for the same reason: no target can name it.
     """
-    if str(identity.get("account_type") or "") != ACCOUNT_TYPE_IDENTITY_CENTER:
+    account_type = str(identity.get("account_type") or "")
+    if account_type == ACCOUNT_TYPE_EXTERNAL_IDP:
+        return None
+    if account_type != ACCOUNT_TYPE_IDENTITY_CENTER:
         return KiroLoginTarget()
     url = str(identity.get("start_url") or "")
     if not url:
@@ -331,7 +337,8 @@ def local_vault_identity() -> dict[str, str] | None:
     Same three answers as the kiro-cli reading: the parsed identity when the vault
     holds a usable sign-in, ``{}`` when it is proven to hold none (nothing to
     inherit), and ``None`` when the vault could not be read, or holds an entry that
-    could not be read -- an identity of unknown kind, never Builder ID. The document is the one
+    could not be read -- an identity of unknown kind, never Builder ID. A lapsed Work
+    account is still named: read as nothing, it would become Builder ID. The document is the one
     ``kirocrew kas whoami --format json`` prints
     (:func:`kiro_crew.auth.whoami.whoami_document`) and it is read through
     :func:`parse_whoami_output`, so the local and the remote reading share one
@@ -354,7 +361,7 @@ def local_vault_identity() -> dict[str, str] | None:
     except Exception:  # noqa: BLE001 - discovery is best-effort
         logger.debug("local vault could not be read", exc_info=True)
         return None
-    if not token.is_usable():
+    if not token.is_usable() and token.identity != "external_idp":
         return {}
     return parse_whoami_output(json.dumps(whoami_document(token)))
 

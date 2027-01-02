@@ -85,6 +85,25 @@ it.each([
   expect(read.mock.calls).toHaveLength(before)
 })
 
+it('asks again after a pause while the check fails, and stops once it is done', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    moved.mockImplementationOnce(() => Promise.reject(new TypeError('Failed to fetch')))
+    takeEarly()
+    const store = await open()
+    const before = read.mock.calls.length
+    await act(async () => { store.dispatch(sseConnected()) })
+    expect(moved).toHaveBeenCalledTimes(1)
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000) })
+    expect(moved).toHaveBeenCalledTimes(2)
+    expect(read.mock.calls.slice(before).map(call => call[0])).toEqual(['chat-1'])
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
+    expect(moved).toHaveBeenCalledTimes(2)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 it('does not ask again when the page came from the page\'s own request', async () => {
   const store = await open()
   await act(async () => { store.dispatch(sseConnected()) })

@@ -35,7 +35,6 @@ GRANTS = [
     "compaction",
     "memory_text_with_site_notes",
     "nudge_evidence_with_comments",
-    "desktop_text",
     "desktop_app_text",
 ]
 RE_KEYED = GRANTS[2:4]
@@ -51,7 +50,6 @@ READERS = {
     "compaction": consent.consented_compaction,
     "memory_text_with_site_notes": consent.consented_memory_text,
     "nudge_evidence_with_comments": consent.consented_nudge_evidence,
-    "desktop_text": consent.consented_desktop_text,
     "desktop_app_text": consent.consented_desktop_app_text,
 }
 SCOPE_OF = {

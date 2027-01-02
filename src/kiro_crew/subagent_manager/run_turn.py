@@ -524,7 +524,7 @@ async def _run_inner_impl(
         is_finished_child_call as _child_call_finished,
     )
     from kiro_crew.agent_sdk.spec_hooks import PostToolIdentity, post_tool_identity, session_agent
-    from kiro_crew.hook_output import bounded_hook_output, keep_post_tool_input, spec_hook_output
+    from kiro_crew.hook_output import keep_post_tool_input, spec_hook_output
     from kiro_crew.hooks import pre_tool_match_names
     from kiro_crew.subagent_manager.card_tool_results import CardCalls
 
@@ -1688,6 +1688,7 @@ async def _run_inner_impl(
                 self._manager._note_tool_result(info, event)
             # PostToolUse hooks, as on the chat turn loop: once per call, on its terminal
             # result (a progress frame carrying partial output is not the finished call).
+            _hook_output = _card.hook_output(event)
             _terminal = await _card.finish(self._manager, info, event)
             if _terminal and not event.sub_session_id:
                 _own_calls.finished(event.tool_call_id, info._late_approvals)
@@ -1697,7 +1698,7 @@ async def _run_inner_impl(
                     _named = _pending_tool_ids.pop(event.tool_call_id, None)
                     # The child's own ACP session id, for its spec hooks only.
                     _sid = getattr(client, "session_id", "") if _spec.hooks else ""
-                    _post_output = _redact(event.tool_output or "")
+                    _post_output = _redact(_hook_output)
                     # The spec's hooks get the longer copy of a result the ACP hold cut.
                     _spec_output = (
                         _redact(event.hook_tool_output) if event.hook_tool_output else _post_output
@@ -1706,7 +1707,7 @@ async def _run_inner_impl(
                         HOOK_EVENT_POST_TOOL_USE,
                         tool_name=_tool_name,
                         tool_input=_pending_tool_inputs.pop(event.tool_call_id, None),
-                        tool_response=bounded_hook_output(_post_output),
+                        tool_response=_card.post_tool_response(event, _post_output),
                         extra_hooks_tool_response=spec_hook_output(
                             _spec_output, event.hook_tool_output_cut
                         ),

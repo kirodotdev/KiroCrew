@@ -1,11 +1,11 @@
 """What an open refuses because the card would be hard to read, though every field is valid.
 
 A card is answered in a few seconds, so it shows evidence and few words. Five faults send
-it back: no evidence, a page too long to read at a glance, a page too tall to see at one
-look, a row of paragraphs that each open with a bold label, and more checks than fit. Every
-fault is told at once, each with the part to use instead, so the Bot fixes the card in one
-go. A drawing's height is known only from its picture, so the open asks :func:`too_tall`
-after that is taken.
+it back: no evidence, a page too long to read at a glance, a page or a whole card too tall
+to see at one look, a row of paragraphs that each open with a bold label, and more checks
+than fit. Every fault is told at once, each with the part to use instead, so the Bot fixes
+the card in one go. The heights of a drawing and of its whole card are known only from its
+picture, so the open asks :func:`too_tall` after that is taken.
 
 Read only as a card opens (``decision_cards.validate_open``): a stored card is never
 checked again, so one opened under other rules still shows and still takes its answer.
@@ -35,18 +35,21 @@ RUN_WORD = 6
 #: as the time of the check (``NUMBER_MAX`` and ``saysWhen`` in ``CardPageText.tsx``).
 NUMBER_UNITS_MAX = 24
 CHECKED_UNITS_MAX = 40
-#: The tallest a page may stand, in CSS pixels, on a phone and on a computer.
+#: The tallest a page may stand, in CSS pixels, in the narrowest card and in the widest.
 EVIDENCE_MAX = 300
 #: How far past it a measured drawing still opens. The person's browser has other fonts than
 #: the one that measures: over 85 drawn pages, laid out in Chromium, Firefox and WebKit with
 #: different fonts, half came out the same, nine in ten within 2px and all but one within 8px.
 DRAWN_SLACK = 8
+#: The tallest a whole drawn card may stand, its question and answers with it: the most the
+#: dashboard gives an open card (``OPEN_MAX_H`` in ``tray/constants.ts``).
+CARD_MAX = 680
 #: The same for a page of words. Its height is worked out from the sizes the dashboard draws
 #: them in, which comes within 32px of the page as drawn.
 PLAIN_SLACK = 40
-#: Those sizes: the width of a line on a phone, a line of 13px text and of code, and the width
-#: of a letter, of a full-width character and of one unit of code.
-_INSIDE, _LINE, _CODE_LINE = 303, 19.5, 18.0
+#: Those sizes: the width of a line in the narrowest card, a line of 13px text and of code, and
+#: the width of a letter, of a full-width character and of one unit of code.
+_INSIDE, _LINE, _CODE_LINE = 278, 19.5, 18.0
 _LETTER, _WIDE, _CODE_UNIT = 6.0, 13.0, 7.2
 
 #: Characters read one at a time: Chinese, Japanese and Korean.
@@ -158,7 +161,7 @@ def _lines(drawn: float, width: float) -> int:
 
 
 def _plain_height(blocks: list[list[Any]]) -> int:
-    """About how tall a plain page of *blocks* stands on a phone."""
+    """About how tall a plain page of *blocks* stands in the narrowest card."""
     out = 0.0
     for tag, text, _bold, after in blocks:
         if tag == "pre":
@@ -179,19 +182,34 @@ def _plain_height(blocks: list[list[Any]]) -> int:
 
 
 def too_tall(drawing: Mapping[str, int]) -> str:
-    """What is wrong with a drawing that stands *drawing* (``phone`` and ``computer``) px tall,
-    with its cure, or nothing while it is low enough. No measure is no fault."""
+    """What is wrong with a card of the measures *drawing* (``decision_card_picture.take``),
+    with its cure, or nothing while its drawing and the whole card are low enough. No measure
+    is no fault."""
     phone, computer = drawing.get("phone", 0), drawing.get("computer", 0)
     tallest = max(phone, computer)
-    if tallest <= EVIDENCE_MAX + DRAWN_SLACK:
-        return ""
-    return (
-        f"the drawing in body_html is too tall: {phone}px on a phone and {computer}px on a "
-        f"computer, and the limit is {EVIDENCE_MAX}px on both. Take out at least "
-        f"{tallest - EVIDENCE_MAX}px: first what would not change the answer (a legend, words "
-        "said twice, background, rows that are alike), then empty space. An <svg> as wide as "
-        "the card grows with it: with a viewBox 350 wide, make it at most 250 high"
-    )
+    out = []
+    if tallest > EVIDENCE_MAX + DRAWN_SLACK:
+        out.append(
+            f"the drawing in body_html is too tall: {phone}px high in the narrowest card and "
+            f"{computer}px in the widest, and the limit is {EVIDENCE_MAX}px in both. Take out at "
+            f"least {tallest - EVIDENCE_MAX}px: first what would not change the answer (a legend, "
+            "words said twice, background, rows that are alike), then empty space. An <svg> as "
+            "wide as the card grows with it: make its viewBox at most 0.7 times as high as it is "
+            "wide"
+        )
+    cards = {w: drawing.get(f"{w}_card", 0) for w in ("phone", "computer")}
+    width = max(cards, key=lambda w: cards[w])
+    if cards[width] > CARD_MAX + DRAWN_SLACK:
+        words, drawn = drawing.get(f"{width}_words", 0), drawing.get(width, 0)
+        out.append(
+            f"the whole card is too tall: {cards['phone']}px high in the narrowest card and "
+            f"{cards['computer']}px in the widest, and the limit is {CARD_MAX}px in both. Take "
+            f"out at least {cards[width] - CARD_MAX}px. Of its {cards[width]}px the title and "
+            f"subtitle take {words}px, the drawing {drawn}px and the answers with the rest "
+            f"{cards[width] - words - drawn}px. Cut words first: a line of the subtitle or of an "
+            "effect is about 20px. Then make the drawing lower"
+        )
+    return ". Also, ".join(out)
 
 
 def _on_every_answer(card: dict[str, Any]) -> tuple[bool, list[str]]:
@@ -268,7 +286,7 @@ def faults(card: dict[str, Any]) -> list[str]:
     tall = 0 if card.get("drawn") else _plain_height(blocks)
     if tall > EVIDENCE_MAX + PLAIN_SLACK:
         out.append(
-            f"body_html is too tall: about {tall}px on a phone, and the limit is "
+            f"body_html is too tall: about {tall}px high on a narrow phone, and the limit is "
             f"{EVIDENCE_MAX}px. That height is an estimate from its lines (a line of a pre is "
             "18px, a line of text 20px; a line too wide for the card counts as two or more). "
             f"Take out at least {tall - EVIDENCE_MAX}px: keep only the lines that decide it, cut "

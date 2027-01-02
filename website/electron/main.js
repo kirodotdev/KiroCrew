@@ -74,7 +74,7 @@ const { armCrashCollector, collectCrashReports } = require("./crash-collector");
 const { initGpuPolicy } = require("./disable-gpu");
 const { applyAuthServerAllowlist } = require("./auth-allowlist");
 const { initGpuCrashFallback } = require("./gpu-crash-fallback");
-const { isRelaunching, comesBack, watchRelaunch, relaunchAsChild } = require("./relaunch-intent");
+const { isRelaunching, restartKind, comesBack, watchRelaunch, relaunchAsChild } = require("./relaunch-intent");
 const { opensBehind, takeOpenedBehind } = require("./opened-behind");
 const { createQuitHold } = require("./quit-hold");
 const { cancelPendingTrayHide } = require("./hide-to-tray");
@@ -559,6 +559,15 @@ if (!app.requestSingleInstanceLock()) {
     log: glog,
   });
 
+  // Keep the profile's network files (the cookie store among them) in
+  // `<userData>/Network` on Linux and macOS, as Chromium already does on Windows.
+  // Chromium reads its feature list before app ready. At launch it moves an
+  // existing profile's files there, so the sign-in is kept, and removes what is
+  // left at the old place.
+  app.commandLine.appendSwitch("enable-features", [
+    app.commandLine.getSwitchValue("enable-features"), "TriggerNetworkDataMigration",
+  ].filter(Boolean).join(","));
+
   // Same timing constraint as the GPU policy above: a persisted software-rendering
   // decision has to reach Chromium before it initializes. Also arms the
   // `child-process-gone` listener that makes that decision, so a GPU process
@@ -795,6 +804,8 @@ windows = createWindowLifecycle({
   downloadExpectations,
   desktopSharing,
   trayExtraItems: () => desktopAgent?.trayItems() || [],
+  // A run whose panel is hidden may have had its only Stop there.
+  onTrayRemoved: () => { void desktopAgent?.refresh(); },
   // The panel starts listening on a global shortcut, not a click on its page,
   // so it never raises the mic prompt; its setup step asks instead.
   mayAskForMic: (wc) => desktopAgent?.isPanelContents(wc) !== true,
@@ -1482,7 +1493,7 @@ app.on("before-quit", () => {
   if (sessionEndStop.claimQuitStop()) {
     quitHold.until(gateway.stopOnQuit({
       userStop: !quittingForUpdate && !osSessionEnding && !isRelaunching(),
-      restart: isRelaunching(),
+      restart: restartKind(),
     }));
   }
 });

@@ -29,6 +29,7 @@ from kiro_crew.dashboard.mcp_banner_dedupe import (
 )
 from kiro_crew.dashboard.mcp_oauth_expiry_watch import watch_open_oauth_banners
 from kiro_crew.dashboard.mcp_oauth_provenance import record_emitted
+from kiro_crew.dashboard.ready_worker import unlisted as unlisted_ready_workers
 from kiro_crew.dashboard.session_notice_marks import _session_notice_is_new
 from kiro_crew.dashboard.state import SlotOrigin
 from kiro_crew.dashboard.urls import is_loopback
@@ -656,6 +657,8 @@ def notice_mcp_restart_to_load(state: "DashboardState", names: list[str]) -> int
     other session keeps the server set it started with, so each such session's
     report lists *names* in ``restart_to_load`` and its chat gets one notice row
     naming them. Nothing is restarted. A server already listed is not told again.
+    A chat started ahead of its use is in no list, so nobody reads a row there: it gets
+    none and is closed instead of used (``SessionManager.prestart_stamp``).
 
     Returns how many sessions were marked. Best-effort: a write already landed,
     so a slot that cannot be read is skipped rather than failing the request.
@@ -671,6 +674,7 @@ def notice_mcp_restart_to_load(state: "DashboardState", names: list[str]) -> int
         return 0
     seen: set[int] = set()
     marked = 0
+    unlisted = unlisted_ready_workers(state)
     for slot in list(slots.values()):
         try:
             provider = state.sessions.get_provider(effective_session_key(slot))
@@ -693,6 +697,8 @@ def notice_mcp_restart_to_load(state: "DashboardState", names: list[str]) -> int
             if not fresh:
                 continue
             marked += 1
+            if slot.key in unlisted:
+                continue
             append_and_surface(
                 state,
                 slot,

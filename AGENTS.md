@@ -69,10 +69,10 @@ in the **same commit** when you change what it documents.
 | the pipeline conductor agent or its skill | [pipeline-conductor](docs/system-specs/modules/pipeline-conductor.md) |
 | task runner | [task](docs/system-specs/modules/task.md) + [taskrunner](docs/system-specs/modules/taskrunner.md) |
 | `workflows/` (the dynamic-workflow engine) | [workflows](docs/system-specs/modules/workflows.md) |
-| `kas_workflows/`, `acp/workflow_sink.py`, `dashboard/handlers/kas_workflows.py` (Kiro Agent's own workflow engine) | [kas-workflows](docs/system-specs/modules/kas-workflows.md) |
+| `kas_workflows/`, `acp/workflow_sink.py`, `dashboard/handlers/kas_workflows.py`, `website/src/components/workflows/kas/` (Kiro Agent's own workflow engine) | [kas-workflows](docs/system-specs/modules/kas-workflows.md) |
 | themes | [themes](docs/system-specs/modules/themes.md) + [theming-contract](website/docs/theming-contract.md) |
 | anything under `website/` | [`website/AGENTS.md`](website/AGENTS.md) |
-| user-facing strings, dates, numbers, sort order | [UI copy: show, don't describe](website/docs/frontend-conventions.md#ui-copy-show-dont-describe) (no descriptive prose on a screen) + [i18n-catalog](website/docs/i18n-catalog.md) (authoring) + [i18n-gates](docs/ci/i18n-gates.md) (CI) |
+| user-facing strings, dates, numbers, sort order | [UI copy: show, don't describe](website/docs/frontend-conventions.md#ui-copy-show-dont-describe) (no descriptive prose on a screen, and [how to write UI text](website/docs/frontend-conventions.md#how-to-write-ui-text)) + [i18n-catalog](website/docs/i18n-catalog.md) (authoring) + [i18n-gates](docs/ci/i18n-gates.md) (CI) |
 | tests: flakes, hangs, speed, memory, fixtures, sharding, side effects, host state (`~/.kiro`, `Path.home()`, the systemd user manager), conftest isolation, `monkeypatch.undo()`, env-var leaks, host-dependent tests (Windows, Python 3.13, per-user tools, version-manager shims), spawning a real child or reaping one, `.worktrees/` in a repo-wide scan, what `TMPDIR` must not be, what a worker costs, collection-time probes that build a singleton, a `MagicMock` the code converts with `int()`, sizing a ReDoS / complexity guard, clocks and time, sleeps, ordering and timestamp ties, ports, timezone and locale, randomness, repeat and shuffle proof, a flaky CI red | [testing-conventions](docs/system-specs/common/testing-conventions.md) + the [writing-tests](src/kiro_crew/builtin_skills/kirocrew-dev/writing-tests/SKILL.md) skill; frontend and Electron tests: [website/docs/testing.md](website/docs/testing.md) |
 | browser E2E | [e2e-gate](docs/ci/e2e-gate.md) |
 | proving a worktree change against an isolated running gateway | [worktree-verification-recipes](docs/guides/worktree-verification-recipes.md) |
@@ -241,11 +241,15 @@ Detail and rationale: [security](docs/system-specs/modules/security.md),
   ([2026-12-20](docs/decisions/2026-12-20-a-slack-message-a-channel-server-read-from-slack-in-its-current-run-is-proven-live.md)).
   A wake-up that such a turn sets for its chat runs as such a turn
   ([2026-12-28](docs/decisions/2026-12-28-a-wake-up-a-listed-slack-senders-turn-sets-follows-the-chats-trust.md)).
+  The same holds on a Bot connected to WeCom through a channel server, for a one-to-one
+  message its server received from WeCom in its current run, from a sender whose id is
+  written in the list; `*` admits nobody there
+  ([2026-12-30](docs/decisions/2026-12-30-a-listed-senders-live-wecom-message-to-a-channel-server-bot-follows-the-chats-approval-settings.md)).
   An override card, confirm-only ask or Approve-for-me answered on that turn, a new
   "Always allow" saved by anything but the owner's own click in the dashboard, and a
   grant for what those entries keep untrusted (under `*`: a bot or an app's post, a
   one-to-one direct message, a Bot that lists no conversation; a message not proven
-  live, an MCP event wake, every Slack turn under the `--approval yolo` launch
+  live, an MCP event wake, every Slack or WeCom turn under the `--approval yolo` launch
   grant), is still a defect.
   One reply asks nobody in every mode: a text reply into the conversation a
   message from someone the Bot listens to came from

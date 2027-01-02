@@ -1254,15 +1254,13 @@ def frontend_tree_scan_tier(paths: list[str], related: list[str]) -> tuple[list[
 
 
 def fit(
-    surface: str, paths: list[str], related: list[str], tier: list[str], minutes: float
+    surface: str, paths: list[str], related: list[str], tier: list[str], minutes: float, workers: int
 ) -> Choice:
     """The part of *related* and *tier* that fits *minutes* of CPU, most likely to fail first."""
     targets = [*related, *tier]
     links = {} if minutes == float("inf") else links_to(surface, paths, targets)
     edited = set(_diff_tests(surface, paths))
-    return choose(
-        surface, targets, links, minutes, workers=gate_workers(), edited=edited, guards=tier
-    )
+    return choose(surface, targets, links, minutes, workers=workers, edited=edited, guards=tier)
 
 
 def gate_workers() -> int:
@@ -1311,7 +1309,7 @@ def plan(
         tier_for = tree_scan_tier if surface == "backend" else frontend_tree_scan_tier
         tier, note = tier_for(paths, related)
         verdict = f"{verdict}; {note}"
-    choice = fit(surface, paths, related, tier, minutes)
+    choice = fit(surface, paths, related, tier, minutes, workers=gate_workers())
     if choice.run or choice.left:
         verdict = f"{verdict}; {choice.note()}"
     edited_note = edited_left_note(choice)

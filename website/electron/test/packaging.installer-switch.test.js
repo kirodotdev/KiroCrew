@@ -76,7 +76,7 @@ describe("replacing an installed version", () => {
     // begins by deleting every version that lies unpacked in the install.
     assert.match(
       replace,
-      /\n\$\{Else\}\n\$\{If\} \$installMode != "all"\nCall KiroTakeTurn\n\$\{EndIf\}\n\$\{If\} \$KiroVisibleUpdate == 1\nCall KiroFindPrepared\n\$\{EndIf\}\n\$\{If\} \$KiroNew == ""\nCall KiroUnpack\n\$\{EndIf\}\n/,
+      /\n\$\{Else\}\n\$\{If\} \$installMode != "all"\nCall KiroTakeTurn\n\$\{EndIf\}\n\$\{If\} \$KiroVisibleUpdate == 1\nCall KiroFindPrepared\n\$\{EndIf\}\n\$\{If\} \$KiroNew == ""\nCall KiroUnpack\n/,
     );
     // The folder found in .onInit can hold another build by now, or half of one. The note
     // says so, and is read when no preparation can write into the folder any more. After a
@@ -367,8 +367,8 @@ describe("replacing an installed version", () => {
     assert.deepEqual(needed, ["$0\\${APP_EXECUTABLE_FILENAME}", "$0\\resources\\app.asar", "$0\\${KIRO_PYTHON}", "$0\\${KIRO_LAUNCHER}", "$0\\$2"]);
     assert.match(count, /StrCpy \$KiroFiles 0\n\$\{If\} [^\n]*\n\$\{AndIf\} [^\n]*\n\$\{AndIf\} [^\n]*\n\$\{AndIf\} [^\n]*\nPush "\$0"\nCall KiroCount\n/);
     assert.match(code, /^!define KIRO_LAUNCHER "resources\\backend-dist\\kirocrew-backend\\bin\\kirocrew\.cmd"$/m);
-    // Asked of what was just unpacked, for the note, and before an update goes without a window.
-    for (const name of ["KiroUnpack", "KiroNote", "KiroFindPrepared"]) assert.match(block(name), /\nCall KiroCountVersion\n/, name);
+    // Asked of what was just unpacked, of what is on the disk, and before an update goes without a window.
+    for (const name of ["KiroUnpack", "KiroToDisk", "KiroFindPrepared"]) assert.match(block(name), /\nCall KiroCountVersion\n/, name);
     assert.deepEqual(elsewhere(/^Call KiroCount$/, ["KiroCountVersion", "KiroCount"]), [], "and no version is counted past it");
   });
 
@@ -395,11 +395,37 @@ describe("replacing an installed version", () => {
       /\$\{If\} \$KiroFlush = 1\nStrCpy \$R2 "\$R0\\\$R2"\nSystem::Call 'kernel32::CreateFileW\(w R2, i 0x40000000, i 7, p 0, i 3, i 0, p 0\)p\.R2'\nSystem::Call 'ntdll::NtFlushBuffersFileEx\(p R2, i 2, p 0, i 0, \*l R1\)'\nSystem::Call 'kernel32::CloseHandle\(p R2\)'\n/,
     );
     assert.match(
-      block("KiroNote"),
-      /StrCpy \$KiroFlush 1\nPush "\$KiroNew"\nCall KiroCountVersion\nStrCpy \$KiroFlush 0\n[^\n]*CreateFileW[^\n]*\nSystem::Call 'kernel32::FlushFileBuffers\(p r0\)'\n[^\n]*\nWriteRegStr /,
+      block("KiroToDisk"),
+      /StrCpy \$KiroFlush 1\nPush "\$KiroNew"\nCall KiroCountVersion\nStrCpy \$KiroFlush 0\n[^\n]*CreateFileW[^\n]*\nSystem::Call 'kernel32::FlushFileBuffers\(p r0\)'\n/,
     );
-    // Nobody waits for a preparation. A person waits for an update that unpacks first.
-    assert.deepEqual(elsewhere(/^StrCpy \$KiroFlush 1$/, ["KiroNote"]), []);
+    assert.match(block("KiroNote"), /^Function KiroNote\nCall KiroToDisk\nWriteRegStr /);
+    assert.deepEqual(elsewhere(/^StrCpy \$KiroFlush 1$/, ["KiroToDisk"]), []);
+  });
+
+  it("lets the progress bar run while it writes to the disk, and only in a run with a window", () => {
+    // The unpacker has moved the bar before. A bar that stands for 6 s looks like a hang.
+    const write = block("KiroToDisk");
+    const shown = write.split("${IfNot} ${Silent}\n").slice(1).map((part) => part.slice(0, part.indexOf("${EndIf}")));
+    assert.equal(shown.length, 2);
+    assert.match(shown[0], /^FindWindow \$1 "#32770" "" \$HWNDPARENT\nGetDlgItem \$1 \$1 1004\nSystem::Call 'user32::GetWindowLongW\(p r1, i \$\{KIRO_GWL_STYLE\}\)i\.r2'\nIntOp \$0 \$2 \| \$\{KIRO_PBS_MARQUEE\}\nSystem::Call 'user32::SetWindowLongW\(p r1, i \$\{KIRO_GWL_STYLE\}, i r0\)'\nSendMessage \$1 \$\{KIRO_PBM_SETMARQUEE\} 1 0\n$/);
+    // Afterwards it has the style it had.
+    assert.match(shown[1], /^SendMessage \$1 \$\{KIRO_PBM_SETMARQUEE\} 0 0\nSystem::Call 'user32::SetWindowLongW\(p r1, i \$\{KIRO_GWL_STYLE\}, i r2\)'\n$/);
+    const steps = ["{KIRO_PBM_SETMARQUEE} 1 0", "Call KiroCountVersion", "FlushFileBuffers", "{KIRO_PBM_SETMARQUEE} 0 0"];
+    assert.deepEqual(order(write, steps), steps);
+    // Without a window $HWNDPARENT is 0, and these would find a window of another program.
+    assert.doesNotMatch(shown.reduce((rest, part) => rest.replace(part, ""), write), /FindWindow|GetDlgItem|SendMessage|user32::/);
+  });
+
+  it("has every file on the disk before it switches to what this run unpacked", () => {
+    // The first update from a release that prepares nothing, a first install and a run by
+    // hand: without this a power cut in the next half minute left an app that did not start.
+    assert.match(replace, /\nCall KiroUnpack\n\$\{If\} \$KiroNew != ""\nCall KiroToDisk\n\$\{EndIf\}\n\$\{EndIf\}\n/);
+    // What runs is looked at after it: an app that a person opens meanwhile is not ended.
+    const steps = ["Call KiroUnpack", "Call KiroToDisk", "Call KiroPrograms", "Call KiroSwitch"];
+    assert.deepEqual(order(replace, steps), steps);
+    // A person who quits into a prepared version waits for none of it.
+    const prepared = replace.slice(replace.indexOf("\nKiroReplace:\n"), replace.indexOf("Call KiroCloseApp"));
+    assert.doesNotMatch(prepared.slice(0, prepared.indexOf("\n${Else}\n")), /KiroToDisk|KiroUnpack/);
   });
 
   it("marks an install for all users, and no other, before the switch puts it in place", () => {

@@ -2,7 +2,7 @@ import { useMutation, type QueryClient } from '@tanstack/react-query'
 
 import { api } from '../../../api/client'
 import type { KiroCrewAgent } from '../../../components/AgentSelector'
-import { filterInteractiveModels, legacyCodexEffort, modelWithoutEffort } from '../../../hooks/useInteractiveModels'
+import { effortToCarry, filterInteractiveModels, legacyCodexEffort, modelIdToPin, modelWithoutEffort } from '../../../hooks/useInteractiveModels'
 import { useDefaultEffort } from '../../../hooks/useDefaultEffort'
 import { useProjectGit } from '../../../hooks/useProjectGit'
 import { useSettingsDefaultModel } from '../../../hooks/useSettingsDefaultModel'
@@ -190,12 +190,12 @@ export function useComposerChips({
   )
   // True when the pin row would be a no-op: the agent already stores the
   // selected base model. 'auto' is the inherit spelling, never a stored pin.
-  // Read the slot's pin through displayPin, not the fallback shownModel: a
+  // Read the slot's pin (modelPin), not the fallback shownModel: a
   // withheld model must never become the value saved to the agent template.
-  const _modelPinActive = displayPin
+  const _modelPinActive = modelIdToPin(modelPin, codexPairModels, availableModels)
   const _modelPinPinned =
     !!_modelPinCfg?.model &&
-    (codexPairModels ? modelWithoutEffort(_modelPinCfg.model) : _modelPinCfg.model) === _modelPinActive &&
+    (_modelPinCfg.model === _modelPinActive || (!!effortToCarry(_modelPinCfg.model, '', null, false, codexPairModels) && modelWithoutEffort(_modelPinCfg.model) === _modelPinActive)) &&
     _modelPinActive !== 'auto'
   // The configured default effort for new sessions. A slot that has never
   // touched the effort control carries '' (no override) but still RUNS at this

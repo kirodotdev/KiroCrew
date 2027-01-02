@@ -1,5 +1,6 @@
 # On Discord, approvals, the auto-approve grants and inbound dashboard ties are the owner's only
 
+Summary: On Discord only the owner (`discord.owner_id` while allow-listed, else the only allowed id) answers tool approvals, gets the YOLO, trusted-session and `spawn_run` grants and drives a dashboard chat from Discord; another allow-listed sender's Approve is a Deny, their thread mid-turn message is queued, and a tie to an allowed thread or another user's DM is outbound only.
 Decided by: Joe Guo (maintainer, @iamwhatever)
 Date: 2026-12-11
 

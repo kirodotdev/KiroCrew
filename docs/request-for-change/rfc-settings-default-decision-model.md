@@ -1,5 +1,6 @@
 ---
 title: Let the Default Model on Settings, Chat, Model be Auto (decision model)
+summary: "Nothing built on main; it changes no code. Verified at `c2f1b329a3`: the Default Model select on Settings, Chat, Model lists only advertised models and Auto, a new chat starts with `slot.model = \"\"`, which `_jev_route_armed` does not route, and the Auto (decision model) entry exists only in the chat picker (`jevRouteOffered`, `switch_slot_model`). Proposes offering that entry in the Default Model select, stored as `agent.model: \"auto\"` plus an owner-only `agent.model_jev_route`, with new owner chats starting on `auto` and `jev_route` only where the gate permits and no agent pins a model. Part of [#31302](https://github.com/kirodotdev/KiroCrew/issues/31302); a prototype exists on a fork branch."
 status: draft
 author: kirocrew agent session, directed by jeeshofone
 created: 2026-11-16

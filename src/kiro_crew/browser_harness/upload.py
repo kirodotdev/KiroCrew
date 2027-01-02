@@ -15,7 +15,10 @@ files; a leading ``~/`` is the user's home. ``via`` says how the page takes them
   for a drop zone with no input.
 
 Neither of the last two delivers into a frame from another page: a chooser that
-opens in one, or a drop point over one, is ``frame_refused``.
+opens in one, or a drop point over one, is ``frame_refused``. ``input`` does, by the
+field's own frame ref (:func:`_give_frame`), and the files are then for that frame's
+site: the card names it, and a site grant or an Allow counts for it, not for the page
+around it (:func:`frame_of`).
 
 A folder goes to a drop zone, where the page gets its files under their paths inside
 it, or to a folder field (``webkitdirectory``, the walker's ``directory``), where each
@@ -57,6 +60,7 @@ the content. ``ops._upload`` reaches this module by a call-time import.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import fnmatch
 import glob
 import json
@@ -68,7 +72,7 @@ import shutil
 import stat
 import time
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -77,17 +81,21 @@ from kiro_crew import browser_host_trust
 from kiro_crew.browser_harness import frame_check
 from kiro_crew.browser_harness import ops as _ops
 from kiro_crew.browser_harness import pointer_ops, upload_copy
-from kiro_crew.browser_harness.frames import split_frame_ref
+from kiro_crew.browser_harness.daemon_line import expression_fits
+from kiro_crew.browser_harness.frames import FrameOps, split_frame_ref
 from kiro_crew.mcp_sent_file import NOT_OPENED_HINT, not_copied_hint
 from kiro_crew.platform_compat import lstat_is_name_surrogate
 
 logger = logging.getLogger(__name__)
 
-#: Largest total one ``upload`` sends. A test fixture or a document is far below it.
+#: Largest total one ``upload`` sends. The browser reads the files itself, so the bound is
+#: the copy that is made on the way (``upload_copy``): the chat's side has
+#: ``mcp_sent_file._COPY_TIMEOUT_SECS`` (20 s) to read and seal it, which 200 MiB meets on a
+#: disk that gives 10 MiB/s, and for a moment it stands on the disk three times.
 #: shortcut: one fixed cap; make it a setting if real apps need larger files.
-UPLOAD_MAX_BYTES = 25 * 1024 * 1024
-#: Most entries in ``path``.
-UPLOAD_MAX_FILES = 10
+UPLOAD_MAX_BYTES = 200 * 1024 * 1024
+#: Most entries in ``path``: as many as the files one call sends at most.
+UPLOAD_MAX_FILES = 100
 #: Most files one call sends once folders and globs are expanded
 #: (``helper_worker._MAX_FILES`` is the same, kept equal by a test).
 UPLOAD_MAX_TREE_FILES = 100
@@ -97,9 +105,14 @@ UPLOAD_MAX_WALK = 10_000
 #: the stack of every recursive step the staged copy later meets (``shutil.rmtree``).
 UPLOAD_MAX_DEPTH = 64
 #: Staged copies kept for the page to read when its form submits: the newest
-#: :data:`UPLOAD_KEEP`, none older than :data:`UPLOAD_KEEP_S`.
+#: :data:`UPLOAD_KEEP`, none older than :data:`UPLOAD_KEEP_S`. Those older than
+#: :data:`UPLOAD_FRESH_S` are together at most :data:`UPLOAD_KEEP_BYTES`, what 20 uploads of
+#: 25 MiB took before one could be larger. A younger one has its form open or is still on its
+#: way to the page: it is neither dropped nor counted for its size.
 UPLOAD_KEEP = 20
+UPLOAD_KEEP_BYTES = 500 * 1024 * 1024
 UPLOAD_KEEP_S = 24 * 3600
+UPLOAD_FRESH_S = 600
 #: The three ways a page takes files.
 VIAS = ("input", "chooser", "drop")
 
@@ -549,8 +562,27 @@ def _owner_only_dir(directory: Path) -> None:
         pass
 
 
-def _prune(upload_dir: Path, now: float) -> None:
-    """Drop staged copies past :data:`UPLOAD_KEEP_S`, then all but the newest few."""
+def prune_by_size(upload_dir: Path) -> None:
+    """After a copy reached its page: the copies kept are bounded by size too."""
+    _prune(upload_dir, time.time(), staging=False)
+
+
+def prune_behind(upload_dir: Path) -> None:
+    """Now, and again once the newest copy is too old to be kept for its open form alone.
+    After an upload, and as the gateway starts, since the timer ends with the one before."""
+    loop = asyncio.get_running_loop()
+
+    def prune() -> None:
+        loop.run_in_executor(None, prune_by_size, upload_dir)
+
+    prune()
+    loop.call_later(UPLOAD_FRESH_S + 1, prune)
+
+
+def _prune(upload_dir: Path, now: float, *, staging: bool = True) -> None:
+    """Drop staged copies past :data:`UPLOAD_KEEP_S`, then all but the newest few, by count
+    and by size. *staging*: before a copy is made, which needs one place and keeps every
+    earlier copy whatever its size, as the copy may fail."""
     try:
         entries = sorted(
             (p for p in upload_dir.iterdir() if p.is_dir() and not p.is_symlink()),
@@ -559,10 +591,17 @@ def _prune(upload_dir: Path, now: float) -> None:
         )
     except OSError:
         return
+    total = 0
     for index, entry in enumerate(entries):
         try:
-            # shortcut: a form left unsubmitted past the 20th later upload loses its copy.
-            if index >= UPLOAD_KEEP - 1 or now - entry.stat().st_mtime > UPLOAD_KEEP_S:
+            age = now - entry.stat().st_mtime
+            if not staging and age > UPLOAD_FRESH_S:
+                found = (f.lstat() for f in entry.rglob("*"))
+                total += sum(f.st_size for f in found if stat.S_ISREG(f.st_mode))
+            full = index >= UPLOAD_KEEP - staging or total > UPLOAD_KEEP_BYTES
+            # shortcut: a form left unsubmitted past the later uploads that fill either
+            # bound loses its copy.
+            if full or age > UPLOAD_KEEP_S:
                 shutil.rmtree(entry, ignore_errors=True)
         except OSError:
             continue
@@ -702,7 +741,7 @@ def _files(ctx: _ops.OpContext, entries: list[Any], *, strict: bool) -> tuple[li
     hides: that one goes on the person's card, and the gateway reads it once allowed.
     """
     try:
-        return _from_chat(ctx, strict)
+        groups, skipped = _from_chat(ctx, strict)
     except _PathRefused as refused:
         hidden = [_hidden(entry) for entry in entries]
         if refused.code == NEEDS_CARD or not any(hidden):
@@ -712,7 +751,13 @@ def _files(ctx: _ops.OpContext, entries: list[Any], *, strict: bool) -> tuple[li
         groups, skipped = expand(entries, strict=strict, read_allowed=ctx.read_allowed)
         if not all(_strict_hidden(source) for group in groups for source, _rel in group.files):
             raise
-        return groups, skipped
+    # The browser is handed every copy's path in one request (:func:`stage` makes them).
+    copies = (f"{ctx.upload_dir}/{'0' * 16}/{i}/{group.name}" for i, group in enumerate(groups))
+    if not expression_fits('", "'.join(copies)):
+        raise _PathRefused(
+            "too_many_files", "the names of these files are too long for one call; send fewer"
+        )
+    return groups, skipped
 
 
 def stage(
@@ -733,6 +778,8 @@ def stage(
     from kiro_crew import hooks
 
     _owner_only_dir(upload_dir)
+    # By size only once a copy reached its page (:func:`prune_by_size`): a failed one keeps
+    # every earlier copy.
     _prune(upload_dir, time.time() if now is None else now)
     folder = upload_dir / secrets.token_hex(8)
     _owner_only_dir(folder)
@@ -873,7 +920,8 @@ _DELIVERY_REFUSALS: dict[str, tuple[str, str]] = {
     "not_multiple": ("not_multiple", "the file picker takes one file"),
     "frame_refused": (
         "frame_refused",
-        "that point is inside a frame from another page; files go only to this page",
+        "that point is inside a frame from another page, where a file picker or a drop does "
+        "not go; for a [file] field in that frame give its own ref, with no `via`",
     ),
     "not_folder_input": (
         "not_folder_input",
@@ -885,6 +933,53 @@ _DELIVERY_REFUSALS: dict[str, tuple[str, str]] = {
         "on the page's drop zone (via: drop)",
     ),
 }
+
+
+#: A frame with no http(s) site (``about:srcdoc``, ``data:``): no card can name who gets the files.
+_NO_SITE = (
+    "frame_refused",
+    "that frame has no site of its own, so nothing says who would get the files",
+)
+
+
+async def frame_of(ctx: _ops.OpContext, args: dict[str, Any]) -> str | dict[str, Any] | None:
+    """The address of the cross-origin frame the ``ref`` of *args* is in, which is where the
+    files go; ``None`` for a field of the page itself; or the refusal of that frame."""
+    framed = split_frame_ref(args.get("ref"))
+    if framed is None:
+        return None
+    if args.get("via", "input") != "input":
+        return _ops.refusal(
+            "bad_ref",
+            "a file picker or a drop zone in a frame from another site is not supported; give "
+            "the ref of the frame's own [file] field, with no `via`",
+        )
+    frames = ctx.frames()
+    url = str(await frames.url_for_ref(framed[0])) if frames is not None else ""
+    if not url:
+        return _ops.refusal(
+            "ref_stale", f"ref {args['ref']} is not on the current page; re-snapshot"
+        )
+    return await _refuse_frame(ctx, url) or url
+
+
+async def _refuse_frame(ctx: _ops.OpContext, url: str) -> dict[str, Any] | None:
+    """The refusal of files for a frame that is at *url* now, or ``None``.
+
+    The browser's record of where a document came from is the tab's, and a frame that went
+    on by itself is not in it. So a site this computer cannot look up is refused here."""
+    host = browser_host_trust.page_host(url)
+    if not host:
+        return _ops.refusal(*_NO_SITE)
+    if ctx.approved_host and host != ctx.approved_host:
+        return browser_host_trust.scope_changed(ctx.approved_host)
+    if await _ops.url_passes(ctx, url, found=True):
+        return None
+    return _ops.refusal(
+        "frame_refused",
+        f"that frame is on {host}, which this browser may not open or this computer cannot "
+        "look up, so it gets no file",
+    )
 
 
 async def _landing(
@@ -955,6 +1050,51 @@ def _fits(via: str, found: dict[str, Any], groups: list[_Group]) -> dict[str, An
     return None
 
 
+async def _give_frame(
+    frames: FrameOps,
+    framed: tuple[int, str],
+    files: list[str],
+    refuse: Callable[[str], Awaitable[dict[str, Any] | None]],
+) -> dict[str, Any]:
+    """Give the visible file field *framed* (a frame's tag and its own ref) the staged *files*.
+
+    The field is held before *refuse* judges the frame's address, so a frame that goes
+    to another page takes the field with it and that page gets no file. A frame or a
+    field that is gone is ``{"ok": False}``. Nothing is awaited once the field has the
+    files: a takeover that cut such a wait short would drop the copy the form still needs.
+    """
+    from kiro_crew.browser_harness.relay import CdpError
+
+    tag, local_ref = framed
+    frame_id = frames.frame_of(tag)
+    where = await frames.where(frame_id) if frame_id else None
+    if where is None:
+        return {"ok": False}
+    session, world = where
+    script = f"{frames.walker}.fileInput({json.dumps(local_ref)}, true)"
+    obj = None
+    try:
+        out = await frames._send(
+            "Runtime.evaluate", {"expression": script, "contextId": world}, session
+        )
+        found = out.get("result") or {}
+        obj = found.get("objectId")
+        url = await frames.url(frame_id)
+        if found.get("subtype") != "node" or not obj or not url:
+            return {"ok": False}
+        if (refused := await refuse(url)) is not None:
+            return refused
+        await frames._send("DOM.setFileInputFiles", {"files": files, "objectId": obj}, session)
+        obj = None  # freed with its document
+    except CdpError:  # the frame's document, and the field with it, is gone
+        return {"ok": False}
+    finally:
+        if obj:
+            with contextlib.suppress(Exception):  # gone with its document: nothing to free
+                await frames._send("Runtime.releaseObject", {"objectId": obj}, session)
+    return {"ok": True}
+
+
 async def _deliver(
     ctx: _ops.OpContext, via: str, ref: str, found: dict[str, Any], staged: Staged
 ) -> Any:
@@ -974,6 +1114,11 @@ async def _deliver(
         return await ctx.helper("chooser_files", x=found["x"], y=found["y"], files=files)
     if via == "drop":
         return await ctx.helper("drop_files", x=found["x"], y=found["y"], files=files)
+    if (framed := split_frame_ref(ref)) is not None:
+        frames = ctx.frames()
+        if frames is None:
+            return {"ok": False}
+        return await _give_frame(frames, framed, files, lambda url: _refuse_frame(ctx, url))
     return await ctx.helper(
         "set_files",
         expression=f"{_ops.WALKER_SOURCE}.fileInput({json.dumps(ref)}, true)",
@@ -996,8 +1141,9 @@ async def run(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
                 "also takes `x`,`y` pixels instead)",
             )
         ref = str(raw_ref)
-        if split_frame_ref(ref) is not None:
-            return _ops.refusal("bad_ref", "upload into a cross-origin frame is not supported")
+    frame = await frame_of(ctx, args)
+    if isinstance(frame, dict):
+        return frame
     entries = _entries(args)
     if entries is None:
         return _ops.refusal("bad_path", _ENTRIES_TEXT)
@@ -1010,6 +1156,11 @@ async def run(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
     if via == "input" and len(entries) > 1 and not found.get("multiple"):
         # Before any file is read: the field's own answer decides it.
         return _ops.refusal("not_multiple", "the file input takes one file")
+    if frame is not None and found.get("directory"):
+        # The browser lists a folder only for the tab in front, read back by the helper.
+        return _ops.refusal(
+            "folder_field_unsupported", "a folder field in a frame from another site is not filled"
+        )
     shown = [p if isinstance(p, str) else "" for p in entries]
     upload_dir = ctx.upload_dir
     try:
@@ -1042,7 +1193,7 @@ async def run(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
     names = ", ".join(path.name for path in staged.deliver)
     refused = None
     try:
-        if ctx.approved_host:
+        if ctx.approved_host and frame is None:  # a frame's is judged as the files go
             # Staging takes a while; a chooser or a drop acts on whatever page is there.
             refused = await browser_host_trust.recheck(
                 ctx.approved_host, "upload", args, ctx.helper
@@ -1051,7 +1202,7 @@ async def run(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
         if refused is None:
             await _ops._step(ctx, f"Upload {names} to {where}"[:120])
             result = await _deliver(ctx, via, ref, found, staged)
-            if isinstance(result, dict) and result.get("code") == "site_not_allowed":
+            if isinstance(result, dict) and "error" in result:
                 refused = result
     except BaseException:
         # Off the loop and not awaited: a folder tree can be large, and a cancelled
@@ -1072,6 +1223,8 @@ async def run(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
         _audit_all(staged, code)
         return _ops.refusal(code, error)
     _audit_all(staged, "ok")
+    # Not awaited: the page has its files, and a slow disk must not make that a timeout.
+    prune_behind(upload_dir)
     out: dict[str, Any] = (
         {"ok": True, "ref": ref} if ref else {"ok": True, "at": [found["x"], found["y"]]}
     )

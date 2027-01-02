@@ -1,5 +1,6 @@
 # Copy that names the data folder says ~/.kiro/crew is only its default
 
+Summary: A dashboard string or Settings help that names a folder or file in the data folder keeps its place and its meaning and says the path is the default ("config.json (in ~/.kiro/crew by default)"), never split into a visible line plus a hint; it pins the ten catalog keys and five field helps it lists.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-17
 

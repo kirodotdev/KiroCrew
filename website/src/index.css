@@ -82,6 +82,8 @@
 /* The decision tray row's end fades (`rowMask`): numbers, so they ease. */
 @property --tray-fade-l{syntax:"<number>";inherits:false;initial-value:0}
 @property --tray-fade-r{syntax:"<number>";inherits:false;initial-value:0}
+/* How far the page's ground is dimmed (`PageDim`). Not inherited: it changes in each frame, and the whole page is under it. */
+@property --page-dim{syntax:"<percentage>";inherits:false;initial-value:0%}
 
 /* ── Base ── */
 @layer base {
@@ -215,6 +217,7 @@ button:hover .app-icon{--ico-a:var(--accent);--ico-b:var(--text)}
 @import "./styles/liquid-glass.css";
 @import "./styles/content-fit.css";
 @import "./styles/layout-morph.css";
+@import "./styles/markdown-hooks.css";
 
 /* The live browser card in the person's control sets the pinned-prompt band aside
    (pages/chat/browserLiveClearance.ts); it keeps its box, so nothing reflows. */

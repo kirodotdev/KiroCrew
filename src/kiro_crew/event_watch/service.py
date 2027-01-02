@@ -21,6 +21,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import webhooks
+from kiro_crew.dashboard import inbox_settle
 from kiro_crew.event_watch import engine
 from kiro_crew.event_watch.executor import MAX_POLLS
 from kiro_crew.event_watch.sources import PollResult, WatchError, WatchItem, watch_source
@@ -125,6 +126,7 @@ class WatchService:
         """The owner changed the watches; *watch_id* is polled now."""
         if watch_id:
             self._due[watch_id] = 0.0
+            inbox_settle.settle_paused_watch(self.state, watch_id)
         self._changed.set()
         self.start()
 
@@ -245,12 +247,17 @@ class WatchService:
         if sorted(after.seen) != sorted(loaded.seen) or replace(after, seen=loaded.seen) != loaded:
             after = replace(after, checked_at=time.time())
             if not await asyncio.to_thread(self.store.save_state, row, after):
-                self.forget(watch_id)
+                self._drop(watch_id)
                 return float(interval)
         self.checked[watch_id] = time.time()
         return engine.retry_delay(interval, 0)
 
     def forget(self, watch_id: str) -> None:
+        """The owner deleted the watch: drop what this process knows of it, its note too."""
+        self._drop(watch_id)
+        inbox_settle.settle_paused_watch(self.state, watch_id)
+
+    def _drop(self, watch_id: str) -> None:
         """Drop what this process knows of a watch that was deleted or starts over."""
         self.checked.pop(watch_id, None)
         self._queued = {key: owner for key, owner in self._queued.items() if owner != watch_id}
@@ -419,7 +426,7 @@ class WatchService:
             saved, failures=failures, error_code=code, error=why, checked_at=time.time()
         )
         if not await asyncio.to_thread(self.store.save_state, row, after):
-            self.forget(row["id"])
+            self._drop(row["id"])
             return float(row["interval_seconds"])
         self.checked[row["id"]] = time.time()
         if engine.should_pause(code, failures) and await asyncio.to_thread(
@@ -442,6 +449,8 @@ class WatchService:
                     title=f"Watch paused: {row['label']}",
                     body=f"{why}\n\nResume it in Settings > Webhooks.",
                     key=f"event-watch:{row['id']}",
+                    record={inbox_settle.PAUSED_WATCH_FIELD: {"id": row["id"]}},
+                    waits_on_person=True,  # it stays off until they turn it on again
                 )
             )
         except Exception:
@@ -456,7 +465,7 @@ class WatchService:
         watch_id = row["id"]
         if row.get("paused_reason") == PAUSED_BY_OWNER:
             await asyncio.to_thread(self.store.forget, watch_id)
-            self.forget(watch_id)
+            self._drop(watch_id)
             return
         await self._change(row, failures=0, error_code="", error="")
 

@@ -21,7 +21,7 @@ import { activeLocale } from '../../i18n/format'
 import { ApiError } from '../apiError'
 import { isEmbedCursor, mergeEmbedRead } from '../../app-sdk/embedIncrementalRead'
 import { nextPromptAboveRead, notePromptAbove } from '../promptAbove'
-import { asFirstScreenRead, asFrontRead, keepReadLine } from '../readGate'
+import { asFirstScreenRead, asFrontRead, inBackgroundRead, keepReadLine } from '../readGate'
 import { readAfterRenewal } from '../readAfterRenewal'
 import { earlyNeedsRenewal, takeEarlyChat } from '../earlyChat'
 import { noteFirstChatSettled } from '../../lib/firstScreen'
@@ -278,6 +278,7 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
   }
   const newestSlotDetail = async (slot: string, limit: number, signal?: AbortSignal, identity?: string): Promise<ChatSlotDetailResponse> => {
     const seq = nextPromptAboveRead()
+    const opening = !inBackgroundRead()
     const page = await readNewestPage(slot, limit, async (query, etag) => {
       // `page_bytes=1`: a cursor page is cut by the server's byte budget like a
       // plain one. Safe here because this store pages older with
@@ -290,10 +291,11 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
         q.set('prompt_above', '1')
       }
       if (identity) q.set('identity', identity)
-      const ask = () => asFirstScreenRead(() => fetch(chatSlotDetailPath(slot) + '?' + q, {
+      const request = () => fetch(chatSlotDetailPath(slot) + '?' + q, {
         signal, ...(etag ? { headers: { 'If-None-Match': etag } } : {}),
-      }))
-      const early = takeEarlyChat(slot, q.toString())
+      })
+      const ask = opening ? () => asFirstScreenRead(request) : request
+      const early = opening ? takeEarlyChat(slot, q.toString()) : null
       const again = keepReadLine(ask)
       const read = async (asked: Promise<Response>): ReturnType<SlotDetailRead> => {
         const r = await asked
@@ -305,13 +307,22 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
       if (!early) return read(ask())
       // One that failed is asked again here, in this read's own line. One refused because
       // the sign-in had run out is asked again once that is renewed: nothing else opens
-      // this chat again soon.
-      let first: Promise<Response> | null = early.then(answer => (answer.ok || earlyNeedsRenewal(answer) ? answer : again()), again)
-      return readAfterRenewal(() => {
-        const asked = first ?? again()
-        first = null
-        return read(asked)
-      })
+      // this chat again soon. One this read gave up on (*signal*) is stopped, body
+      // included, and asked nothing more.
+      const stopEarly = () => early.stop?.()
+      if (signal?.aborted) stopEarly()
+      else signal?.addEventListener('abort', stopEarly)
+      const retry = (e?: unknown) => (signal?.aborted ? Promise.reject(signal.reason ?? e) : again())
+      let first: Promise<Response> | null = early.answer.then(answer => (answer.ok || earlyNeedsRenewal(answer) ? answer : retry()), retry)
+      try {
+        return await readAfterRenewal(() => {
+          const asked = first ?? again()
+          first = null
+          return read(asked)
+        })
+      } finally {
+        signal?.removeEventListener('abort', stopEarly)
+      }
     })
     notePromptAbove(slot, page, seq)
     return page
@@ -504,11 +515,12 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
       if (isLookPreviewFrame()) return { key: slot, ...lookPreviewSlotDetail() }
       // Only the newest bounded page is incremental: an older page (`before`) or
       // the whole-history read has no cursor to echo.
+      const opening = !inBackgroundRead()
       const page = before !== undefined || !limit
         ? plainSlotDetail(slot, limit, before, signal, identity)
         : newestSlotDetail(slot, limit, signal, identity)
       // The first screen of a load does not wait for a chat that cannot be read.
-      page.catch(() => { if (!signal?.aborted) noteFirstChatSettled() })
+      page.catch(() => { if (opening && !signal?.aborted) noteFirstChatSettled() })
       return page
     },
     /** Whether the newest page of *slot* says anything else by now than the one this page
@@ -702,10 +714,11 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
   }
 
   const send = {
-    sendChat: (message: string, slot?: string, colorTheme?: string, signal?: AbortSignal, meta?: Record<string, unknown>, steer?: boolean | 'auto', responsive?: boolean, race?: SendRaceFields, origin?: 'dashboard_card', launchOrigin?: LaunchOrigin) => {
+    sendChat: (message: string, slot?: string, colorTheme?: string, signal?: AbortSignal, meta?: Record<string, unknown>, steer?: boolean | 'auto', responsive?: boolean, race?: SendRaceFields, origin?: 'dashboard_card', launchOrigin?: LaunchOrigin, typed?: string) => {
       // `origin: 'dashboard_card'` is sent only by a Dashboard-tab button's one-click reply
       // (`pages/members/sendCardReply`); the gateway re-checks it and refuses what a card may not do.
       // `launch_origin` (see `LaunchOrigin`) can only make the text context, never the person's.
+      // `typed` is the person's own text of it, sent when it may name a local address (`sendTurn`).
       // theme_consent_sha is the WIRE TOKEN (two-tier consent). The client just
       // TRANSMITS the raw stored grant (see themeConsentSha) — the server verifies
       // content-binding, injecting the persona only when this token equals sha256
@@ -749,7 +762,7 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
       // gateway never steers it), and the per-send Idempotency-Key a retry
       // reuses so the host answers it once.
       const raceHeaders: Record<string, string> = race?.idempotencyKey ? { 'Idempotency-Key': race.idempotencyKey } : {}
-      return fetch('/api/chat?ws=1', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Guide-Tab': TAB_ID, 'X-UI-Lang': activeLocale(), ..._sk, ...raceHeaders }, body: JSON.stringify({ message, slot, ...(colorTheme ? { color_theme: colorTheme } : {}), ...(themeConsent ? { theme_consent_sha: themeConsent } : {}), ...(meta ? { meta } : {}), ...(steer && !race?.sendNow ? { steer: steer === 'auto' ? 'auto' : true } : {}), ...(responsive ? { responsive: true } : {}), ...(race?.baseRevision !== undefined ? { base_revision: race.baseRevision } : {}), ...(race?.sendNow ? { send_now: true } : {}), ...(race?.answers ? { answers: race.answers } : {}), ...(origin ? { origin } : {}), ...(launchOrigin ? { launch_origin: launchOrigin } : {}) }), signal }).then(sendResponseAuthRecovery)
+      return fetch('/api/chat?ws=1', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Guide-Tab': TAB_ID, 'X-UI-Lang': activeLocale(), ..._sk, ...raceHeaders }, body: JSON.stringify({ message, slot, ...(colorTheme ? { color_theme: colorTheme } : {}), ...(themeConsent ? { theme_consent_sha: themeConsent } : {}), ...(meta ? { meta } : {}), ...(steer && !race?.sendNow ? { steer: steer === 'auto' ? 'auto' : true } : {}), ...(responsive ? { responsive: true } : {}), ...(race?.baseRevision !== undefined ? { base_revision: race.baseRevision } : {}), ...(race?.sendNow ? { send_now: true } : {}), ...(race?.answers ? { answers: race.answers } : {}), ...(origin ? { origin } : {}), ...(launchOrigin ? { launch_origin: launchOrigin } : {}), ...(typed ? { typed } : {}) }), signal }).then(sendResponseAuthRecovery)
     },
   }
 

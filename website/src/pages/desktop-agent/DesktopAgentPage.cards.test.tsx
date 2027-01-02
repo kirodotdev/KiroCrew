@@ -3,15 +3,15 @@
  * out of the orb with the run's Stop in the slot and no steps, field or orb
  * control; one card shows at a time, the approval first; its request is said
  * once while the run's status line stays; after it the panel goes back to the
- * run's face, or to the opened run if the person had it open. The question
+ * run's card. The question
  * card is the compact one, and the grants card under the typing face widens
- * its row to 300 pt. The cards' own rulings, the arm included, are
+ * its row to 312 pt. The cards' own rulings, the arm included, are
  * `DesktopAgentApproval.test.tsx`'s and `PendingQuestionCard.compact.test.tsx`'s;
  * the arm takes every press at once here (`desktopAgentPageSetup.tsx`).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
-import { bridge, endDesktopAgentPageCase, fx, mount, openIsland, panel, panelHidden, panelShown, ready, resetDesktopAgentPageCase, SLOT, state, viewIs } from '../../test/desktopAgentPageSetup'
+import { bridge, endDesktopAgentPageCase, fx, mount, panel, panelHidden, panelShown, ready, resetDesktopAgentPageCase, SLOT, state, viewIs } from '../../test/desktopAgentPageSetup'
 import { api } from '../../api/client'
 import { appendSlotMessage, resolveNativeApprovalRows, setQuestionCard, setQuestionDraft } from '../../store/chatSlice'
 import { i18nT } from '../../i18n/t'
@@ -36,7 +36,7 @@ afterEach(() => {
 })
 
 describe('desktop agent panel: a card\'s face', () => {
-  it('an approval is its own face: the Stop in the slot, the request, Deny and Allow, and nothing of the opened run', async () => {
+  it('an approval is its own face: the Stop in the slot, the request, Deny and Allow, and nothing of the run', async () => {
     fx.approval = { pendingApproval: { role: 'permission', content: '' }, approvalLabel: 'Click in Notes' }
     mount(state('running'))
     const card = await screen.findByTestId('desktop-agent-approval')
@@ -45,7 +45,7 @@ describe('desktop agent panel: a card\'s face', () => {
     expect(within(card).getByTestId('desktop-agent-stop')).toHaveAccessibleName(i18nT('desktopAgent.panel.stop'))
     // Stop shows its word, and its box grows with it.
     expect(within(card).getByTestId('desktop-agent-stop-word')).toHaveTextContent(/^Stop$/)
-    expect(within(card).getByTestId('desktop-agent-stop').parentElement).not.toHaveClass('size-6')
+    expect(within(card).getByTestId('desktop-agent-stop').parentElement).not.toHaveClass('size-7')
     expect(within(card).getByTestId('desktop-agent-approval-request')).toHaveTextContent('Click in Notes')
     expect(within(face()).getAllByRole('button').map(b => b.getAttribute('data-testid'))).toEqual(['desktop-agent-stop', 'desktop-agent-deny', 'desktop-agent-allow'])
     expect(screen.queryByTestId('desktop-agent-run-row')).toBeNull()
@@ -199,7 +199,7 @@ describe('desktop agent panel: a card\'s face', () => {
 
   it('one card at a time, the approval first: the question comes once the approval is answered', async () => {
     const view = mount(state('running'))
-    await viewIs('mark')
+    await viewIs('island')
     act(() => {
       view.store.dispatch(appendSlotMessage({ slot: SLOT, message: CARD }))
       view.store.dispatch(setQuestionCard({ slot: SLOT, ask_id: 'ask-1', questions: QUESTIONS }))
@@ -214,14 +214,31 @@ describe('desktop agent panel: a card\'s face', () => {
     expect(screen.getByTestId('desktop-agent-card-said')).toHaveTextContent(/^Which note\?$/)
   })
 
+  it.each([['error', 1], ['granted', 0]] as const)('a notice of the kind %s is cleared %i times as the next card takes the place of its own', async (approvalNoticeKind, times) => {
+    fx.approval = { approvalNotice: 'the notice', approvalNoticeKind }
+    const view = mount(state('running'))
+    await viewIs('island')
+    act(() => { view.store.dispatch(appendSlotMessage({ slot: SLOT, message: CARD })) })
+    await screen.findByTestId('desktop-agent-approval')
+    fx.setApprovalNotice.mockClear()
+    // The card that got no answer waits on, beside whatever else the chat gets.
+    act(() => { view.store.dispatch(setQuestionCard({ slot: SLOT, ask_id: 'ask-1', questions: QUESTIONS })) })
+    expect(fx.setApprovalNotice).not.toHaveBeenCalled()
+    act(() => {
+      view.store.dispatch(resolveNativeApprovalRows({ id: 'ap-1', slot: SLOT, decision: 'approved' }))
+      view.store.dispatch(appendSlotMessage({ slot: SLOT, message: { ...CARD, meta: { approval_id: 'ap-2', tool_call_id: 'call-2' } } }))
+    })
+    expect(fx.setApprovalNotice.mock.calls).toEqual(Array(times).fill([null]))
+  })
+
   it('the question card is the compact one, with the run\'s Stop and its word in its head row', async () => {
     const view = mount(state('running'))
-    await viewIs('mark')
+    await viewIs('island')
     act(() => { view.store.dispatch(setQuestionCard({ slot: SLOT, ask_id: 'ask-1', questions: QUESTIONS })) })
     const question = await screen.findByTestId('compact-question-card')
     expect(within(question).getByTestId('desktop-agent-stop')).toBeInTheDocument()
     expect(within(question).getByTestId('desktop-agent-stop-word')).toHaveTextContent(/^Stop$/)
-    expect(within(question).getByTestId('desktop-agent-stop').parentElement).not.toHaveClass('size-6')
+    expect(within(question).getByTestId('desktop-agent-stop').parentElement).not.toHaveClass('size-7')
     expect(within(question).getByPlaceholderText(i18nT('components.questionCard.custom_answer'))).toBeInTheDocument()
     expect(screen.queryByPlaceholderText(i18nT('components.questionCard.or_type_a_custom_answer'))).toBeNull()
     expect(face().contains(document.activeElement)).toBe(false)
@@ -231,7 +248,7 @@ describe('desktop agent panel: a card\'s face', () => {
     const long = '買い物メモに牛乳を足す前に、どのリストを今のまま残すか教えてください。'.repeat(20).slice(0, 500)
     expect(long).toHaveLength(500)
     const view = mount(state('running'))
-    await viewIs('mark')
+    await viewIs('island')
     act(() => { view.store.dispatch(setQuestionCard({ slot: SLOT, ask_id: 'ask-1', questions: [{ header: '確認', question: long, options: [{ label: '残す' }, { label: '変える' }] }] })) })
     const card = await screen.findByTestId('compact-question-card')
     const head = within(card).getByTestId('compact-question-head')
@@ -241,7 +258,7 @@ describe('desktop agent panel: a card\'s face', () => {
     expect(head).not.toContainElement(question)
     expect(head).not.toContainElement(within(card).getByTestId('compact-question-header'))
     // A fixed row: Stop and two words that never wrap.
-    expect(head).toHaveClass('h-9', 'shrink-0')
+    expect(head).toHaveClass('h-(--da-row)', 'shrink-0')
     expect(within(head).getByTestId('desktop-agent-card-state')).toHaveTextContent(i18nT('desktopAgent.panel.card_has_question'))
     expect(within(head).getByTestId('desktop-agent-card-state')).toHaveClass('truncate')
     expect(within(card).getByTestId('compact-question-text')).toHaveClass('max-h-24', 'overflow-y-auto')
@@ -259,7 +276,7 @@ describe('desktop agent panel: a card\'s face', () => {
     const long = 'Before I change anything in the Groceries note, which of these lists should I keep as they are? '.repeat(4).slice(0, 333)
     const choices = Array.from({ length: 6 }, (_, i) => ({ label: `Choice ${i + 1}: keep the list as it is and add the new items at the end of it, under a heading with today's date` }))
     const view = mount(state('running'))
-    await viewIs('mark')
+    await viewIs('island')
     act(() => { view.store.dispatch(setQuestionCard({ slot: SLOT, ask_id: 'ask-1', questions: [{ header: 'Groceries', question: long, options: choices }] })) })
     const card = await screen.findByTestId('compact-question-card')
     const head = within(card).getByTestId('compact-question-head')
@@ -310,10 +327,9 @@ describe('desktop agent panel: a card\'s face', () => {
     expect(head.getByTestId('desktop-agent-card-state')).toHaveTextContent(i18nT('desktopAgent.panel.status_stopping'))
   })
 
-  it('after the card the panel goes back to the opened run when the person had it open', async () => {
+  it('after the card the panel goes back to the run', async () => {
     const view = mount(state('running'))
-    await viewIs('mark')
-    await openIsland()
+    await viewIs('island')
     expect(screen.getByTestId('desktop-agent-run-row')).toBeInTheDocument()
     act(() => { view.store.dispatch(appendSlotMessage({ slot: SLOT, message: CARD })) })
     await screen.findByTestId('desktop-agent-approval')
@@ -328,14 +344,14 @@ describe('desktop agent panel: a card\'s face', () => {
 })
 
 describe('desktop agent panel: the grants card under the typing face', () => {
-  it('widens the summoned row to 300 pt and shows the compact card', async () => {
+  it('widens the summoned row to 312 pt and shows the compact card', async () => {
     window.computerUseGrantAPI = { ask: vi.fn(async () => 'asked'), state: vi.fn(async () => ({ accessibility: 'missing', screen_recording: 'granted' })) } as never
     mount(state('idle'))
     await ready()
     const card = await screen.findByTestId('permissions-card')
     expect(card).toHaveAttribute('data-compact', 'true')
     await waitFor(() => expect(screen.getByTestId('desktop-agent-field-row')).toHaveAttribute('data-width', String(FIELD_FACE_GRANTS)))
-    expect(FIELD_FACE_GRANTS).toBe(300)
+    expect(FIELD_FACE_GRANTS).toBe(312)
   })
 
   it('keeps the narrow row while both grants are on', async () => {

@@ -39,6 +39,8 @@ export interface PermissionsCardProps {
   compact?: boolean
   /** Each row's last answer and the relaunch, held by a host that takes the card off the screen. */
   kept?: { answers: KeptGrantAnswers; relaunch: ReturnType<typeof useAppRelaunch> }
+  /** A voice speaks: what the card says is no alert over it. */
+  quiet?: boolean
   className?: string
 }
 
@@ -126,7 +128,7 @@ function GrantAction({ arm, act, held, primary, testId, children }: { arm: Press
   return arm ? <ArmFade arm={arm}>{button}</ArmFade> : button
 }
 
-function GrantRow({ grant, view, handoff, onAsked, arm, kept }: { grant: AskableGrant; view: GrantRowView; handoff: boolean; onAsked: () => void; arm: PressArm | null; kept: PermissionsCardProps['kept'] }) {
+function GrantRow({ grant, view, handoff, onAsked, arm, kept, quiet }: { grant: AskableGrant; view: GrantRowView; handoff: boolean; quiet: boolean; onAsked: () => void; arm: PressArm | null; kept: PermissionsCardProps['kept'] }) {
   const compact = arm !== null
   const { asking, answer, ask } = useGrantRequest(grant, onAsked, kept?.answers)
   // A grant that waits for a restart: macOS applies it only to an app started
@@ -139,13 +141,13 @@ function GrantRow({ grant, view, handoff, onAsked, arm, kept }: { grant: Askable
   // An ask the app refused or could not make leaves the pane: its line says to use it.
   const paneOnly = answer !== null && answer !== 'no_click' && grantAnswerFailed(answer)
   // The compact card's lines start at its words column, under the row's words.
-  const line = compact ? 'pr-2 pb-1 pl-11 text-[12px]' : 'pb-1 text-[12px]'
+  const line = compact ? 'pr-2 pb-1 pl-3.5 text-[12px]' : 'pb-1 text-[12px]'
   return (
     <>
       {/* Compact, a row whose name and action do not fit on one line puts the
           action on the next line at the right end, so the name never runs
           under its tip or the action. */}
-      <div className={compact ? 'flex min-h-7.5 flex-wrap items-center justify-end gap-x-2 gap-y-1 py-0.5 pr-2 pl-11' : 'flex items-center justify-between gap-2 py-1.5'} data-testid={`permissions-row-${grant}`} data-view={view}>
+      <div className={compact ? 'flex min-h-7.5 flex-wrap items-center justify-end gap-x-2 gap-y-1 py-0.5 pr-2 pl-3.5' : 'flex items-center justify-between gap-2 py-1.5'} data-testid={`permissions-row-${grant}`} data-view={view}>
         {/* The macOS name, with what it lets the app do behind the tip, not in the row. */}
         <span className={`flex items-center gap-1 text-[13px] text-text ${compact ? 'grow' : 'min-w-0'}`}>
           <span className="min-w-0">{i18nT(GRANT_ROW_LABEL[grant])}</span>
@@ -183,6 +185,7 @@ function GrantRow({ grant, view, handoff, onAsked, arm, kept }: { grant: Askable
             variant="inline"
             askAgent={handoff}
             askAgentTone="neutral"
+            announce={!quiet}
             message={relaunch.isError ? i18nT('desktopAgent.permissions.restart_failed') : null}
             testId={`permissions-restart-error-${grant}`}
             className={line}
@@ -190,7 +193,7 @@ function GrantRow({ grant, view, handoff, onAsked, arm, kept }: { grant: Askable
         </>
       )}
       {view === 'allow' && answer && (
-        <GrantAnswerLine answer={answer} handoff={handoff} button={allowLabel} testId={`permissions-answer-${grant}`} className={line} />
+        <GrantAnswerLine answer={answer} handoff={handoff} quiet={quiet} button={allowLabel} testId={`permissions-answer-${grant}`} className={line} />
       )}
     </>
   )
@@ -208,7 +211,7 @@ function GrantRow({ grant, view, handoff, onAsked, arm, kept }: { grant: Askable
  * window renders nothing here. A read that fails, where the bridge is there,
  * shows the card's error line and Retry in place of the rows, in the panel too.
  */
-export default function PermissionsCard({ onlyWhenNeeded = false, screenRecordingRestart = false, onAsked, handoff = false, compact = false, kept, className = '' }: PermissionsCardProps) {
+export default function PermissionsCard({ onlyWhenNeeded = false, screenRecordingRestart = false, onAsked, handoff = false, compact = false, kept, quiet = false, className = '' }: PermissionsCardProps) {
   const { bridged, grants } = useGrantState()
   const queryClient = useQueryClient()
   // The panel's card leaves them to its page, whose orb shows no card.
@@ -216,7 +219,7 @@ export default function PermissionsCard({ onlyWhenNeeded = false, screenRecordin
   const arm = usePressArm()
   if (!bridged) return null
   const title = compact
-    ? <div className="flex h-5.5 items-center pl-11 text-[12px] text-muted">{i18nT('desktopAgent.permissions.title')}</div>
+    ? <div className="flex h-5.5 items-center pl-3.5 text-[12px] text-muted">{i18nT('desktopAgent.permissions.title')}</div>
     : <div className="pt-1.5 text-[13px] font-medium text-text">{i18nT('desktopAgent.permissions.title')}</div>
   // The newest read failed: rows from an earlier read may no longer hold, so
   // none shows. A focus or a summon reads again, as Retry does.
@@ -224,8 +227,8 @@ export default function PermissionsCard({ onlyWhenNeeded = false, screenRecordin
     return (
       <div ref={compact ? arm.ref : undefined} className={className} data-testid="permissions-card" data-state="error" data-compact={compact ? 'true' : undefined}>
         {title}
-        <div className={`flex flex-wrap items-center gap-2 py-1.5 ${compact ? 'pr-2 pl-11' : ''}`}>
-          <ErrorNotice variant="inline" askAgent={handoff} askAgentTone="neutral" message={i18nT('desktopAgent.permissions.read_failed')} testId="permissions-read-error" className="min-w-0" />
+        <div className={`flex flex-wrap items-center gap-2 py-1.5 ${compact ? 'pr-2 pl-3.5' : ''}`}>
+          <ErrorNotice variant="inline" askAgent={handoff} askAgentTone="neutral" announce={!quiet} message={i18nT('desktopAgent.permissions.read_failed')} testId="permissions-read-error" className="min-w-0" />
           <Btn onClick={() => { void grants.refetch() }} disabled={grants.isFetching} busy={grants.isFetching} className={compact ? CARD_BUTTON_SM : undefined} data-testid="permissions-retry">
             {i18nT('pages.settings.computerUsePanel.retry')}
           </Btn>
@@ -254,6 +257,7 @@ export default function PermissionsCard({ onlyWhenNeeded = false, screenRecordin
           onAsked={asked}
           arm={compact ? arm : null}
           kept={kept}
+          quiet={quiet}
         />
       ))}
     </div>

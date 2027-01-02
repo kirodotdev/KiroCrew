@@ -146,7 +146,8 @@ Patterns support `*` globs. A shell pattern is matched against the command that 
 ## Test Verification
 
 A step that completes is not thereby verified. To verify each step, set the
-command in `~/.kiro/crew/config.json` and restart the gateway:
+command in `~/.kiro/crew/config.json`. The next run uses it, with no restart,
+and a run already going keeps the command it started with:
 
 ```json
 {

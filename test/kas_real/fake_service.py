@@ -23,7 +23,7 @@ import socketserver
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import eventstream
 
@@ -51,6 +51,8 @@ DEFAULT_TURN: list[tuple[str, dict[str, Any]]] = [
 
 PROMPT_OPERATION = "GenerateAssistantResponse"
 STREAM_CONTENT_TYPE = "application/octet-stream"
+#: Answers a prompt call from its request body; ``None`` leaves it to the script.
+Responder = Callable[[Any], "list[tuple[str, dict[str, Any]]] | None"]
 
 #: Plain JSON answers, by operation. Only what one plain turn needs; everything
 #: else is a 404 the record names.
@@ -83,9 +85,21 @@ KNOWN_404 = frozenset(
 class FakeService:
     """One loopback server and what it saw. ``start()`` returns the base url."""
 
-    def __init__(self, record_dir: Path, turns: list[list[tuple[str, dict[str, Any]]]]):
+    def __init__(
+        self,
+        record_dir: Path,
+        turns: list[list[tuple[str, dict[str, Any]]]],
+        responder: Responder | None = None,
+        watch: bytes = b"",
+        answers: dict[str, dict[str, Any]] | None = None,
+    ):
         self.record_file = Path(record_dir) / "calls.jsonl"
         self._turns = list(turns)
+        self._responder = responder
+        #: Bytes no request may carry; each record keeps only whether its request did.
+        self._watch = watch
+        #: A scenario's own JSON answers, over :data:`JSON_ANSWERS`.
+        self._answers = {**JSON_ANSWERS, **(answers or {})}
         self._lock = threading.Lock()
         self.calls: list[dict[str, Any]] = []
         self._server: ThreadingHTTPServer | None = None
@@ -96,17 +110,22 @@ class FakeService:
             with self.record_file.open("a", encoding="utf-8") as out:
                 out.write(json.dumps(entry) + "\n")
 
-    def _next_turn(self) -> list[tuple[str, dict[str, Any]]]:
+    def _next_turn(self, body: Any) -> list[tuple[str, dict[str, Any]]]:
+        if self._responder is not None:
+            events = self._responder(body)
+            if events is not None:
+                return events
         with self._lock:
             return self._turns.pop(0) if self._turns else DEFAULT_TURN
 
-    def answer(self, operation: str) -> tuple[int, str, bytes]:
-        """``(status, content type, body)`` for *operation*."""
+    def answer(self, operation: str, body: Any = None) -> tuple[int, str, bytes]:
+        """``(status, content type, body)`` for *operation*, given the request *body*."""
         if operation == PROMPT_OPERATION:
             # The engine decodes this answer as frames whatever its content type
             # says (it reads the type only on its MCP stream), so a neutral one.
-            return 200, STREAM_CONTENT_TYPE, eventstream.stream(self._next_turn())
-        known = JSON_ANSWERS.get(operation)
+            events = self._next_turn(body)
+            return 200, STREAM_CONTENT_TYPE, eventstream.stream(events)
+        known = self._answers.get(operation)
         if known is None:
             body = {"__type": "UnknownOperationException", "message": operation}
             return 404, "application/x-amz-json-1.0", json.dumps(body).encode("utf-8")
@@ -144,8 +163,11 @@ class FakeService:
                     "placeholder_bearer": bearer == f"Bearer {PLACEHOLDER_TOKEN}",
                     "body": body,
                 }
+                if service._watch:
+                    whole = self.requestline.encode("utf-8") + bytes(self.headers) + raw
+                    entry["carries_watch"] = service._watch in whole
                 if self.command == "POST" and operation:
-                    status, content_type, reply = service.answer(operation)
+                    status, content_type, reply = service.answer(operation, body)
                 else:
                     status, content_type, reply = 404, "text/plain", b"not here"
                 entry["status"] = status

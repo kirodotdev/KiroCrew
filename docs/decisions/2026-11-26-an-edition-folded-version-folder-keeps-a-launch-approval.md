@@ -1,5 +1,6 @@
 # A shared MCP server keeps its approval when only an edition-folded version folder moves
 
+Summary: A shared MCP server keeps its launch approval when the only change is a path segment the edition's own launch normalizer folds as a version folder, without the owner's "Always trust changes" choice; core ships no normalizer, and any other change still asks again (supersedes, in part, the 2026-11-20 entry).
 Decided by: Ray Xu (maintainer, @buluoray)
 Date: 2026-11-26
 Supersedes: 2026-11-20-the-gateways-own-path-is-not-a-launch-change.md (in part)

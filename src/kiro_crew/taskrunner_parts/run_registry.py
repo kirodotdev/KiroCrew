@@ -349,6 +349,7 @@ def _serialize_runs(self: TaskRunner) -> str:
                     "repo_root": run.repo_root,
                     "git_enabled": run.git_enabled,
                     **({"keep_worktree": True} if run.keep_worktree else {}),
+                    **({"progress_kept": True} if run.progress_kept else {}),
                     "commit_hashes": run.commit_hashes,
                     # Produced once by `_extract_lesson` during the run and
                     # NOT recomputable: the lesson text is separately
@@ -565,6 +566,7 @@ def _run_from_row(item: dict) -> Project:
         # that is not identified.
         git_enabled=bool(item.get("git_enabled", bool(_worktree_path))),
         keep_worktree=item.get("keep_worktree") is True,
+        progress_kept=item.get("progress_kept") is True,
         commit_hashes=list(item.get("commit_hashes", [])),
         lessons_learned=list(item.get("lessons_learned", [])),
         original_input=item.get("original_input", ""),

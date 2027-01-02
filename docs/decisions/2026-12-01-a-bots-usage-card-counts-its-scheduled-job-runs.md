@@ -1,5 +1,6 @@
 # A Bot's Usage card counts its scheduled job runs
 
+Summary: A Bot's Usage card also counts the runs of its current scheduled jobs and the replies typed in their chats, over the same periods and with the same "Not reported" rule; it reads "At least" when the schedules cannot be read, and a removed job's runs and the workers a scheduled run starts are not counted.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-01
 

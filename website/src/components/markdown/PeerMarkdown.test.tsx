@@ -67,4 +67,10 @@ describe('PeerMarkdown', () => {
     expect(root.querySelector(LOADS)).toBeNull()
     expect(drawnTags(root).filter(t => !DRAWN.has(t))).toEqual([])
   })
+
+  it('keeps a GFM alert quote a quote with its marker line, since it has no callout title or icon', () => {
+    const root = renderPeer('> [!WARNING]\n> Body')
+    expect(root.querySelector('.mc-callout, .mc-callout-title, .mc-callout-icon')).toBeNull()
+    expect(root.querySelector('blockquote')).toHaveTextContent('[!WARNING]')
+  })
 })
