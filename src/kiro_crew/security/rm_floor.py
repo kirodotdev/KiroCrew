@@ -694,7 +694,7 @@ def _argv_wipe_targets(tokens: "list[str]", rm_reads: "bool | None", must_read: 
             words = launched
         name = _shell._program_basename(words[0]) if words else ""
         if platform_compat.IS_WINDOWS:
-            kinds |= _windows_wipe_targets(name.lower(), words[1:])
+            kinds |= _windows_wipe_targets(_ps_unqualified(name.lower()), words[1:])
     except Exception:  # incl. RecursionError
         if must_read:
             raise
@@ -735,6 +735,19 @@ def _argv_wipe_targets(tokens: "list[str]", rm_reads: "bool | None", must_read: 
             if (kind := _target_kind(arg)) and (sure_force or not _is_drive_root(arg))
         }
     return kinds
+
+
+#: Windows only. The module that holds Remove-Item: PowerShell runs
+#: ``Microsoft.PowerShell.Management\Remove-Item`` as the bare cmdlet.
+_PS_REMOVE_MODULE = "microsoft.powershell.management"
+
+
+def _ps_unqualified(name: str) -> str:
+    """*name* (lower-cased) with Remove-Item's module qualifier taken off. The POSIX
+    tokenizer drops the unquoted ``\\`` between module and cmdlet and keeps a quoted one,
+    so both ``<module>remove-item`` and ``<module>\\remove-item`` read ``remove-item``."""
+    rest = name.removeprefix(_PS_REMOVE_MODULE)
+    return "remove-item" if rest != name and rest.lstrip("\\") == "remove-item" else name
 
 
 def _ps_target_kind(word: str) -> "str | None":

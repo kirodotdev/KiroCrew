@@ -280,6 +280,42 @@ def test_a_windows_escape_keeps_an_ordinary_delete_allowed(
     assert _first_line(command) is None
 
 
+@pytest.mark.parametrize(
+    ("command", "floor_id"),
+    [
+        ("Microsoft.PowerShell.Management\\Remove-Item -Recurse -Force ~", _HOME),
+        ("microsoft.powershell.management\\remove-item -Recurse -Force C:\\", _ROOT),
+        ("'Microsoft.PowerShell.Management\\Remove-Item' -Recurse -Force ~", _HOME),
+        ("Microsoft.PowerShell.Management\\Remove-Item -Recurse -Force $HOME", _HOME),
+    ],
+)
+def test_a_module_qualified_remove_item_is_read_as_the_cmdlet(
+    monkeypatch: pytest.MonkeyPatch, command: str, floor_id: str
+) -> None:
+    from kiro_crew import platform_compat
+
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    line = _first_line(command)
+    assert line is not None and line.endswith(floor_id)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "Microsoft.PowerShell.Management\\Remove-Item -Recurse -Force ~\\build",
+        "Microsoft.PowerShell.Management\\Get-Item ~",
+        "Other.Module\\Remove-Item -Recurse -Force ~",
+    ],
+)
+def test_a_module_qualified_name_keeps_main_verdict_otherwise(
+    monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    from kiro_crew import platform_compat
+
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    assert _first_line(command) is None
+
+
 @pytest.mark.parametrize("wipe", ["Remove-Item -Recurse -Force ~;", "rd /s /q %USERPROFILE% &"])
 def test_an_unreadable_escaped_payload_leaves_a_windows_home_wipe_refused(
     wipe: str, monkeypatch: pytest.MonkeyPatch
