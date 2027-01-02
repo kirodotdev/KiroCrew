@@ -31,7 +31,9 @@ import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from kiro_crew.acp import kas_engine_start_fabric
 from kiro_crew.acp.kas_engine_connections_fabric import CONNECTIONS
+from kiro_crew.acp.kas_engine_start_fabric import COMPILED, heard, make_again
 from kiro_crew.acp.kas_key_preload import preload_dir, with_preload, write_preload
 from kiro_crew.platform.context import redact_log_via_context
 
@@ -154,9 +156,10 @@ EDITS = (
             'return["serverConnectionReset"]}get retryErrorType(){return"TRANSIENT"}}',
         ),
     ),
-    # V8 collects the garbage of a burst of turns once the engine is quiet, but not after every
-    # burst, and then the engine keeps it. `activeWork` is the engine's own answer to whether it
-    # may be stopped.
+    # V8's own collector of a quiet program often goes through the whole heap after a single
+    # message, and yet not after every burst of turns. So it is off (`_NO_REDUCER`), and this
+    # collects once in a pause. `activeWork` is the engine's own answer to whether it may be
+    # stopped.
     EngineEdit(
         "garbage-returned-when-quiet",
         find="async runTeardownOnClose(){await this.connection.closed;",
@@ -308,6 +311,8 @@ function within(ms, held, timer, isOpen, run) {
 
 __CONNECTIONS__
 
+__COMPILED__
+
 function say(level, facts) {
   process.stderr.write(`[${level}] kirocrew.engine.edits ${JSON.stringify(facts)}\\n`);
 }
@@ -337,12 +342,13 @@ function edited(source) {
     from = end;
   }
   parts.push(text.subarray(from));
-  say(notFound.length ? 'WARN' : 'INFO', { inForce, notFound });
-  return Buffer.concat(parts);
+  return { source: Buffer.concat(parts), facts: { inForce, notFound } };
 }
 
+if (process.env[STEP] === 'make') warmUp();
+
 try {
-  const engine = pathToFileURL(realpathSync(process.argv[1])).href;
+  const file = realpathSync(process.argv[1]), engine = pathToFileURL(file).href;
   // Node's compile cache holds one entry for a URL, and where the gateway fills it, an entry
   // that is there stays. So the URL names this file's text: no other text ever had it.
   const changed = `${engine}?kirocrew=__HASH__`;
@@ -352,11 +358,19 @@ try {
       return found.url === engine ? { ...found, url: changed } : found;
     },
     load(url, context, next) {
-      const loaded = next(url, context);
-      if (url !== changed) return loaded;
+      if (url !== changed) return next(url, context);
       hooks.deregister();
+      const { facts: found, starter } = fromCode(url, file);
+      if (starter) {
+        tell(found);
+        return starter;
+      }
+      const loaded = next(url, context);
       try {
-        return { ...loaded, source: edited(loaded.source) };
+        const { source, facts } = edited(loaded.source);
+        tell({ ...facts, ...found });
+        const stores = process.env[STEP] === 'store' && storedAtExit(url, file, source, facts);
+        return stores || { ...loaded, source };
       } catch (error) {
         say('WARN', { asShipped: String(error) });
         return loaded;
@@ -371,26 +385,33 @@ try {
 
 def _preload(edits: tuple[EngineEdit, ...]) -> str:
     """The preload that makes *edits*, with a hash of itself for the changed engine's URL."""
-    text = _PRELOAD.replace("__CONNECTIONS__", CONNECTIONS.strip()).replace(
-        "__EDITS__", json.dumps([asdict(edit) for edit in edits], indent=1)
-    )
+    text = _PRELOAD.replace("__CONNECTIONS__", CONNECTIONS.strip())
+    text = text.replace("__COMPILED__", COMPILED.strip())
+    text = text.replace("__EDITS__", json.dumps([asdict(edit) for edit in edits], indent=1))
     return text.replace("__HASH__", hashlib.sha256(text.encode("utf-8")).hexdigest()[:8])
 
 
 PRELOAD = _preload(EDITS)
 
+#: Turns off V8's own collector of a quiet program, whose work is done by the row
+#: ``garbage-returned-when-quiet``. V8 reads it only when it starts, so the preload cannot set it.
+_NO_REDUCER = "--no-memory-reducer"
+
 
 def apply(argv: list[str]) -> list[str]:
-    """*argv* with the preload, or *argv* as it is when the preload cannot be written.
+    """*argv* with the preload and :data:`_NO_REDUCER`, or *argv* as it is when the preload
+    cannot be written.
 
     Blocking (file IO).
     """
     path = preload_dir() / PRELOAD_NAME
     try:
-        return with_preload(argv, write_preload(path, PRELOAD))
+        argv = with_preload([argv[0], _NO_REDUCER, *argv[1:]], write_preload(path, PRELOAD))
     except OSError as exc:
         logger.warning("KAS engine runs as shipped: cannot write %s: %s", path, exc)
         return argv
+    make_again(argv)
+    return argv
 
 
 def log_line(line: str) -> bool:
@@ -399,6 +420,7 @@ def log_line(line: str) -> bool:
     level, _, said = line.partition(" ")
     if not said.startswith("kirocrew.engine.edits "):
         return False
+    heard(said)
     severity = logging.WARNING if level == "[WARN]" else logging.INFO
     logger.log(severity, "%s", redact_log_via_context(said))
     return True
@@ -409,9 +431,9 @@ def _counts(text: bytes, edit: EngineEdit) -> dict[str, int]:
     return {part: text.count(part.encode("utf-8")) for part in (edit.find, *edit.needs)}
 
 
-def doctor_line(server: Path) -> str:
-    """Which rows fit the engine file *server*, as ``kirocrew doctor`` prints it, and the flag
-    that loads them, which its ``spawn:`` row leaves out."""
+def doctor_line(server: Path, node: Path) -> str:
+    """Which rows fit the engine file *server*, as ``kirocrew doctor`` prints it, the flags that
+    its ``spawn:`` row leaves out, and whether *node* starts it from compiled code."""
     try:
         text = server.read_bytes()
     except OSError as exc:
@@ -419,8 +441,10 @@ def doctor_line(server: Path) -> str:
     missing = [edit.name for edit in EDITS if set(_counts(text, edit).values()) != {1}]
     fits = f"{len(EDITS) - len(missing)} of {len(EDITS)} Runtime Fabric changes fit this engine"
     fits = f"⚠️  {fits}; it runs as shipped for: {', '.join(missing)}" if missing else f"✅ {fits}"
-    flag = f"--require {preload_dir() / PRELOAD_NAME} (added after the node binary)"
-    return f"{fits}\n               {flag}"
+    flags = f"--require {preload_dir() / PRELOAD_NAME} {_NO_REDUCER} (added after the node binary)"
+    sha = PRELOAD.partition("?kirocrew=")[2][:8]
+    code = kas_engine_start_fabric.doctor_line(server, str(node), sha)
+    return "\n               ".join([fits, flags, code])
 
 
 def main(args: list[str]) -> int:

@@ -267,7 +267,7 @@ def engine_edits_line(installed: InstalledKasBundle) -> str:
         return ""
     from kiro_crew.acp.kas_engine_edits_fabric import doctor_line  # noqa: PLC0415 -- on only
 
-    return doctor_line(installed.acp_server)
+    return doctor_line(installed.acp_server, installed.node_bin)
 
 
 def _kas_role_choices() -> list[object] | None:

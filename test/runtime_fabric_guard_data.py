@@ -1114,6 +1114,8 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.messaging.identity", "_publish_session_token"),
         ("kiro_crew.messaging.identity", "publish_pid_tenants"),
         ("kiro_crew.project_hooks_consent", "_decide"),
+        ("kiro_crew.acp.node_compile_cache", "_validated_cache_entry"),
+        ("kiro_crew.acp.node_compile_cache", "prewarm_engine_bundle_cache"),
     }
 )
 

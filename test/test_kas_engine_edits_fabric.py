@@ -415,7 +415,7 @@ def test_a_text_that_is_not_there_exactly_once_leaves_its_row_as_shipped(run, tm
     works = ("copies", "summed", "built", "sent", "kept", "collected", "late", "checks")
     for name, work in zip(_NAMES, works, strict=True):
         assert (changed.out[work] == shipped.out[work]) is (name in left_out)
-    line = kas_engine_edits_fabric.doctor_line(engine).splitlines()[0]
+    line = kas_engine_edits_fabric.doctor_line(engine, Path("no node")).splitlines()[0]
     assert line.startswith("⚠️") and line.endswith(", ".join(left_out))
 
 
@@ -712,7 +712,7 @@ async def test_with_the_switch_off_the_engine_starts_as_main_starts_it(
 ):
     monkeypatch.delitem(sys.modules, _MODULE)
     argv, prewarmed = await _plan(monkeypatch, tmp_path)
-    assert argv == prewarmed and "--require" not in argv
+    assert argv == prewarmed and not {"--require", "--no-memory-reducer"} & set(argv)
     assert _MODULE not in sys.modules
 
 
@@ -720,11 +720,12 @@ async def test_with_the_switch_off_the_engine_starts_as_main_starts_it(
 async def test_with_the_switch_on_the_engine_and_its_prewarm_start_with_the_preload(
     monkeypatch, tmp_path, runtime_fabric_on
 ):
+    """And without V8's own collector of a quiet program, whose work the preload does."""
     preload = _write(kas_key_preload.preload_dir() / PRELOAD_NAME, "// of an earlier release\n")
     argv, prewarmed = await _plan(monkeypatch, tmp_path)
-    assert argv[:3] == [str(tmp_path / "node"), "--require", str(preload)]
+    assert argv[:4] == [str(tmp_path / "node"), "--require", str(preload), "--no-memory-reducer"]
     assert argv == prewarmed
-    assert argv.index(str(tmp_path / "acp-server.js")) > 2
+    assert argv.index(str(tmp_path / "acp-server.js")) > 3
     assert preload.read_text(encoding="utf-8") == PRELOAD
 
 
@@ -755,13 +756,13 @@ def _doctor_rows(capsys) -> list[str]:
 
 
 def test_the_doctor_names_the_changes_that_fit(monkeypatch, tmp_path, capsys, runtime_fabric_on):
-    """And the flag that loads them, because its `spawn:` row is the argv without it."""
+    """And the flags of the start, because its `spawn:` row is the argv without them."""
     server = _write(tmp_path / "acp-server.js", _engine_source())
     _installed(monkeypatch, server)
     preload = kas_key_preload.preload_dir() / PRELOAD_NAME
     assert _doctor_rows(capsys) == [
         f"  edits:       ✅ {len(EDITS)} of {len(EDITS)} Runtime Fabric changes fit this engine",
-        f"               --require {preload} (added after the node binary)",
+        f"               --require {preload} --no-memory-reducer (added after the node binary)",
     ]
     server.unlink()
     assert "⚠️  cannot read the engine" in _doctor_rows(capsys)[0]

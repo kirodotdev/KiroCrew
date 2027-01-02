@@ -81,7 +81,8 @@ def _join_node_compile_prewarm(join_secs: float) -> "BaseException | None":
     test's prewarm. The tag prune's thread carries the same name and is joined too;
     its "one prune at a time" flag and the "linked cache logged once" flag go back
     to False, so a prune or a log line one test reached does not silence the next
-    test's. The module is looked up, never imported, so a run that does not
+    test's. What an engine said of its compiled code (``kas_engine_start_fabric``) is
+    forgotten too. The module is looked up, never imported, so a run that does not
     spawn the engine pays nothing. Each thread gets *join_secs* (the conftest passes
     its own ``_EXECUTOR_JOIN_SECS``, which tests patch there); one still alive after
     that is RETURNED as the failure to raise after the yield.
@@ -98,6 +99,10 @@ def _join_node_compile_prewarm(join_secs: float) -> "BaseException | None":
         mod._prewarm_started.clear()
         mod._prune_running = False
         mod._linked_cache_logged = False
+    fabric = sys.modules.get("kiro_crew.acp.kas_engine_start_fabric")
+    if fabric is not None:
+        fabric._missed_at = 0.0
+        fabric._made_again.clear()
     still_alive = [t.name for t in workers if t.is_alive()]
     if not still_alive:
         return None
