@@ -16,8 +16,12 @@ superseded-by: []
 # RFC: Catch a pasted API key in the chat composer
 
 **Status:** draft. Nothing is built. Every symbol below was read at main
-`c37c697eb1`. Acceptance is requested from a maintainer, in particular on the
-questions in section 10. Where this document and the code differ, the code wins.
+`c37c697eb1`, except the parts added on 2027-01-02 to answer a maintainer's
+review, which were read at main `19cb1d73af`: the output redaction,
+`secret.save` and `call_api_with_secret` rows in 2.1, section 2.3, the order in
+5.1, section 5.7, and alternatives 7 and 8. Acceptance is requested from a
+maintainer, in particular on the questions in section 10. Where this document
+and the code differ, the code wins.
 
 ## 1. Summary
 
@@ -39,11 +43,13 @@ gateway or any browser store until the person picks one of the two choices.
 | Lexical paste | `PASTE_COMMAND` handler, `website/src/components/LexicalComposerInput.tsx` | The same steps for the rich composer. No credential check. |
 | Draft storage | `website/src/utils/chatDrafts.ts` (text) and `website/src/utils/chatPasteDrafts.ts` (paste blocks) | Keep the draft in `localStorage` so it survives a crash. |
 | Send | `src/kiro_crew/dashboard/chat_api/chat_send.py` | A person's message is stripped and kept as typed. `redact_credentials` runs only when the sender is an agent (`_agent_origin`). |
-| Output redaction | `redact_credentials`, `src/kiro_crew/security/redaction.py` | Masks credentials in agent replies, logs and channels. It does not touch the person's own row. |
+| Output redaction | `redact_credentials`, `src/kiro_crew/security/redaction.py`; the owner's switch, `src/kiro_crew/security/redaction_switch.py` | Off by default since 2026-11-15 (`DEFAULT_REDACTION_ENABLED = False`; [decision](../decisions/2026-11-15-credential-redaction-off-by-default.md), shipped in [#37408](https://github.com/kirodotdev/KiroCrew/pull/37408), merged 2026-11-16). With the switch off, a credential stays as written in what the owner alone sees: the owner's dashboard chat and Files view, the saved transcript, the model input, and the owner's 1:1 DM with the bot. What a non-owner can see, safety decisions and the security event log stay redacted. On or off, it does not touch the person's own row. |
 | Credential shapes | `VENDOR_TOKEN_PATTERNS` and `AWS_KEY_ID` in `src/kiro_crew/credential_patterns.py`; the GitHub, Slack and PEM regexes in the fixed alternation of `src/kiro_crew/security/redaction_patterns.py` | The Python side of what counts as a credential. |
 | Vault write | `api_secrets_set`, `src/kiro_crew/dashboard/handlers/secrets.py` | Owner-only (`_owner_only`). Stores a plain secret or a typed item and returns `{ok, name, type, revision}`. Overwrites an entry of the same name. Refuses `#` in a name (400 `invalid_name`) and names owned by managed integrations (409, `_managed_name_owned`) or, for a non-local caller, by channels (409 `managed_by_channels`). |
 | Free-name write | `SecretVault.add_item_under_free_name`, `src/kiro_crew/secrets/vault.py` | Stores a new item under `base`, else `base (2)`, `base (3)`, chosen inside the store lock; never overwrites. Returns the name used, not a revision. Its one caller is `save_login` in `browser_harness/vault_fill.py`, which `dashboard/handlers/browser_ask.py` reaches; not reachable from `POST /api/secrets`. |
 | Vault delete | `api_secrets_delete`, same file | `DELETE /api/secrets/{name}?if_revision=` deletes only the entry that write stored, else 409 `changed`. |
+| Agent asks for a secret | `KIND_SECRET_SAVE` (`secret.save`), `src/kiro_crew/change_card_catalog_kinds.py`; its plan in `src/kiro_crew/change_card_catalog_plans.py`; raised by the agent's `propose_change` tool (`src/kiro_crew/mcp_guide_tool_list.py`) | The agent gives only a name; the kind has no `value` field. The card (`website/src/cards/ChangeCard.tsx`) shows one password field (`UserInputs`, `website/src/cards/kindBodies.tsx`), and Apply is the browser's own `POST /api/secrets` with that name, so the agent never sees the value. It overwrites an entry of that name and then offers no Undo (`overwrites_existing`); for a new name, Undo is `DELETE /api/secrets/{name}?if_revision=`. In a messaging channel the card has no Apply and links to a one-field dashboard page (`SECRET_PAGE_PATH`, `website/src/pages/CardSecretPage.tsx`). The card exists only when an agent proposes it. A paste into the composer does not raise it. |
+| Use a key without showing it | `call_api_with_secret`, `src/kiro_crew/mcp_secrets.py`; host side `src/kiro_crew/secrets_mediation/dispatch.py` and `policy.py` | Sends one HTTPS write with a vault secret added on the host. The agent passes the secret's name and never gets the value. Its limits are listed in 2.3. |
 | Relay | `LOCAL_CREDENTIAL` in `src/kiro_crew/dashboard/kiro_relay/limits.py` | Refuses every `/api/secrets` route over the relay with `relay_local_credential`. |
 | References | `SECRET_URI_PREFIX`, `src/kiro_crew/mcp_gateway/secret_uri.py` | `secret://NAME[#FIELD]` is resolved by `resolve_secret_uris` in the MCP gateway (`mcp_gateway/gatewayd.py`), the channel host (`channel_host/boot.py`) and some harnesses. `agent_materialization/mcp_sources.py` withholds an unrouted server that carries one. Nothing resolves a reference inside chat text. |
 | Browser patterns | `SENSITIVE_PATTERNS`, `website/src/pages/chat/share/shareSupport.ts` | AWS key id, GitHub and Slack tokens, `Bearer`, PEM, local paths and internal URLs, used to warn before sharing a chat as an image. Its GitHub and Slack shapes differ from the Python ones. |
@@ -60,11 +66,67 @@ the fact does not stop the paste. Today a pasted key is:
 3. sent to the model provider as part of the turn input;
 4. visible to anyone the chat is shared with, and kept in backups.
 
+Since 2026-11-15 there is no later mask to lean on either. Credential redaction
+is off by default (2.1), so a pasted key that the agent repeats in a reply, or
+that is replayed into the next prompt, stays as written in the owner's chat, the
+transcript and the model input. The composer is the only place to catch the key
+before it is stored.
+
 The person usually pastes the key because the agent needs it to configure
 something, most often an MCP server. The right home for that key already exists
 (the vault, plus a `secret://` reference the gateway resolves), but getting there
 means leaving the chat for Settings -> Secrets, picking a name, and coming back to
 type the reference. Kiro Crew has every part except the detector and the prompt.
+
+The agent can also ask first: a `secret.save` card takes the value in its own
+field (2.1). That covers the case where the agent knows it needs a key and the
+person answers in the card. It does not cover a key pasted into the composer,
+which is the case here. Section 5.7 says what the two cards share.
+
+### 2.3 Where a stored key can be used today
+
+The card only helps when the saved key can be used afterwards. This table is what
+the code does today with a key stored under `NAME`. It answers open question 6,
+and Phase 2 and later rest on it (section 6).
+
+| Case | With `secret://NAME` | Where |
+|---|---|---|
+| MCP server (stdio) routed through the MCP gateway | Works. The reference goes in the server's `env`. The gateway reads the value from the vault, in memory, when it starts the server, once the launch is approved. | `resolve_secret_uris`, called in `src/kiro_crew/mcp_gateway/daemon/spawn.py` |
+| MCP server (stdio) not routed | The server is not started, and a warning names the env key. The fix is to turn on routing in MCP Management, approve the launch and restart. | `_unrouted_secret_reference`, `src/kiro_crew/agent_materialization/mcp_sources.py`; `unresolved_reference_remedy` |
+| MCP server under registry mode (`agent.mcp_registry_mode`) | Not resolved for the person's own servers, routed or not. | `unresolved_reference_remedy` |
+| Remote (HTTP) MCP server header | Not resolved. The header reaches the server as the literal text, and Kiro Crew reports the header's name. On the kiro-cli backend `${env:NAME}` works instead. | `header_secret_refs`, `REMOTE_HEADER_ALTERNATIVE`, `src/kiro_crew/mcp_gateway/secret_uri.py` |
+| Channel (Slack and others) | Works in the `env` of a hand-written `channel_servers.servers` entry: the channel host resolves it when it starts the server. The Bots page does not take a reference. Its form takes the token itself and stores it under a name of its own. | `resolve_env`, `src/kiro_crew/channel_host/boot.py`; `src/kiro_crew/dashboard/handlers/bot_channels.py` |
+| Shell command | Does not work. Nothing replaces a reference in a command line or in the command's environment, and the vault folder is hidden from the agent's sandbox. The command gets the text `secret://NAME`. | No resolver on this path; `src/kiro_crew/sandbox_tiers.py` |
+| Direct API call | Not with the reference. `call_api_with_secret` takes the name `NAME` and sends the request with the key added on the host, within the limits below. | `src/kiro_crew/mcp_secrets.py` |
+| Chat text | Not resolved. The agent reads the reference as text. | No resolver on this path |
+
+Limits of `call_api_with_secret`:
+
+- The agent has the tool only when its spec grants `@kirocrew-secrets`
+  (`opt_in` in `_MANAGED_MCP_SERVERS`, `src/kiro_crew/agent.py`), and it works
+  only in a Bot's session (`member_request_scope`,
+  `src/kiro_crew/dashboard/handlers/mediated_secrets.py`).
+- The owner must first run `kirocrew secrets authorize NAME ORIGIN` in a
+  terminal. It binds the secret to one exact `https` origin and one place in the
+  request: `Authorization: Bearer`, or one named header with `--header`. The
+  policy file is signed, so an agent cannot write it. The Secrets page shows the
+  command; no page or card runs it.
+- Every call needs its own approval. The server has no `autoApprove`, and the
+  approval makes a single-use grant.
+- Write methods only: `POST`, `PUT`, `PATCH`, `DELETE`. There is no `GET`.
+- The response is never returned: no body, headers, status or length. The result
+  is the same whether the request worked or not, so the agent cannot read data
+  with it or confirm that a write landed.
+- The body is JSON only, at most 256,000 bytes. The timeout is 20 s by default
+  and 60 s at most. At most 3 redirects are followed, each to the same origin.
+- It takes the secret's name, not a `secret://` reference.
+
+So a key saved by the card is usable today in a routed stdio MCP server and in a
+hand-written channel entry, and for blind API writes after the owner authorizes
+it in a terminal. It is not usable in a shell command, a remote server's header,
+a registry-mode install, or an API read. In those cases the person picks Paste
+as text, as today, and the card has cost one click. The card's hint (5.4) says
+which case works before the person saves.
 
 ## 3. Goals
 
@@ -97,6 +159,24 @@ after the keyboard-repaste drop, `isKeyboardRepaste`), before the fence, chip an
 paste event, never per keystroke, never on draft restore. One pass of a fixed
 regex list. A paste over 1 MiB is not checked; that limit is stated in the
 non-goals so it is not a silent gap.
+
+[#56787](https://github.com/kirodotdev/KiroCrew/pull/56787) (open on
+2027-01-02) adds link handling to the same two handlers: after the fence
+decision, `keepPastedLinksInDraft` rewrites the cleaned text with the link URLs
+from the clipboard's `text/html` copy. The order is the key check first, then
+link handling. The reason: the check has to see the paste before any step
+rewrites or inserts it, and link handling has to work on the text the person
+chose (with references, or as pasted). It follows that:
+
+- The handler keeps the `text/html` copy with the held paste, because clipboard
+  data cannot be read once the paste event has returned.
+- Link handling can write a URL that is only in the HTML copy, which the key
+  check has not seen. Each URL it would write goes through the same detector,
+  and a link whose URL matches is left as plain text.
+
+A link whose text held a saved value no longer matches the HTML copy and stays
+plain text, by #56787's own rule for a link text it cannot find. Whichever of
+the two changes lands second puts the calls in this order.
 
 The raw-paste chord (Cmd/Ctrl+Shift+V) does not skip the check. It means "no
 formatting", not "no safety prompt", and the card has its own "Paste as text".
@@ -199,7 +279,8 @@ MCP gateway, where `resolve_secret_uris` resolves it at launch, or in a channel
 entry. A hint under the card says so, reusing the wording of
 `unresolved_reference_remedy`: the server must be routed and its launch approved,
 under MCP registry mode no reference is resolved for the person's own servers, and
-a tool that needs the literal key in a shell command will not get it.
+a tool that needs the literal key in a shell command will not get it. Section
+2.3 lists each case and is the source for the hint's text.
 
 ### 5.5 False positives and undo
 
@@ -217,6 +298,43 @@ The app embed (`ChatEmbed.tsx`, behind `detectSecrets`), the queued-message edit
 box in `QueueStack.tsx`, and other textareas let a paste through unchecked until
 phase 4.
 
+### 5.7 The `secret.save` card
+
+An agent can already ask for a secret by name with a `secret.save` card (2.1).
+The paste card is still needed because the two start from different ends:
+
+- `secret.save` exists only when an agent proposes it. Nothing raises it when a
+  person pastes a key that nobody asked for, or pastes it into the composer
+  after the agent asked for it in plain words.
+- `secret.save` gives the person a safe field. It does not stop the same key
+  from going into the composer next to it, and the composer is where the key is
+  stored, sent to the model and shared.
+
+Both end in the same vault write, so they share everything except the part that
+holds the value:
+
+| Part | Shared |
+|---|---|
+| Vault write | Yes: `POST /api/secrets`. The paste card adds `free_name`; `secret.save` keeps the exact name the agent asked for. |
+| Undo | Yes: `DELETE /api/secrets/{name}?if_revision=`, which `build_undo` (`src/kiro_crew/change_card_catalog.py`) already plans for `secret.save`. |
+| Look and wording | Yes: the paste card uses the change card's frame and the `secret.save` icon and label (`website/src/cards/cardRegistry.ts`), so a person sees one kind of card for "store this secret". |
+| Value row | No: `secret.save` has a password field to type into. The paste card already holds the value and shows its kind and last 4 characters, one row per value. |
+| Gateway record | No, for the reasons below. |
+
+They are one card in the browser and not one card on the gateway. A
+`secret.save` card is a record the gateway makes and stores. It is shown in
+every tab that has the chat open and in the owner's channel thread
+(`card_raised`, `src/kiro_crew/dashboard/change_card_channel.py`), and it takes
+one name. Raising that record for a paste would:
+
+1. send a request and leave a record for every false positive, where section 3
+   says a false positive changes nothing else;
+2. show a card with an empty field in the other tabs and in the channel, which
+   do not hold the paste;
+3. need one card per value in the paste;
+4. have no place for Skip and Paste as text, or for holding the composer
+   read-only at the paste range.
+
 ## 6. Migration plan
 
 | Phase | Scope | Exit criteria |
@@ -228,6 +346,12 @@ phase 4.
 
 Each phase is one PR under about 300 lines.
 
+Phases 2 to 4 rest on section 2.3, which answers open question 6. Phase 2 changes
+`POST /api/secrets`, and that change is worth making only for the cases where
+2.3 says the stored key can be used. The table is part of what a maintainer
+accepts with this RFC, so Phase 2 starts with the question settled. If a
+resolver changes before Phase 2, the PR for Phase 2 updates the table first.
+
 ## 7. Backward compatibility
 
 A paste with no match behaves exactly as today. `POST /api/secrets` without the
@@ -238,6 +362,8 @@ change. Existing transcripts are not touched.
 
 - The detector is client-side and advisory. It narrows the common case; it does
   not claim that no credential can reach a transcript.
+- Credential redaction is off by default (2.1), so nothing later masks a key
+  the detector misses in the owner's view or the model input.
 - The value goes to the gateway only on Save (to the vault, owner-only) or on
   Paste as text (as today).
 - The held value is never written to `localStorage`, logs, telemetry or any
@@ -262,6 +388,13 @@ change. Existing transcripts are not touched.
    entry that Undo could not bring back.
 6. **A setting to turn it off.** Not added: Paste as text is one click, and the
    per-tab memory stops repeats. Revisit if review asks.
+7. **Rely on the `secret.save` card alone.** Rejected as the only path: it
+   exists only when an agent proposes it, and it does not stop a key pasted into
+   the composer (5.7). It stays the right path when the agent asks first.
+8. **Raise a `secret.save` card from the paste, so there is one gateway card.**
+   Rejected: a gateway record for every false positive, an empty card on other
+   tabs and in the channel, one card per value, and no place for Skip or Paste
+   as text (5.7). The two cards share the write, the undo and the look instead.
 
 ## 10. Open questions
 
@@ -274,7 +407,9 @@ change. Existing transcripts are not touched.
    like `user:password`?
 5. Should a reference inserted this way show as a chip in the sent message, so
    readers see it is a vault reference and not a broken key?
-6. How often does a pasted key end up somewhere that resolves `secret://`? Chat
-   text, registry-mode servers and shell tools do not. Before phase 3, ask maintainers
-   and early users where they paste keys, since the card only pays off where the
-   reference works. Nothing is logged or sent for this.
+6. Answered in section 2.3, before Phase 2: where `secret://NAME` works today
+   and where it does not. What stays unknown is how often people paste a key for
+   a case where it does not work. Nothing is logged or sent to find out.
+7. When a `secret.save` card is pending in the chat and the person pastes a key
+   into the composer instead of the card, should the paste card offer to fill
+   that card (its name, its Apply) instead of saving a second entry?
