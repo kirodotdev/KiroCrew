@@ -352,8 +352,9 @@ def test_a_group_refuses_a_cite_that_does_not_return_an_entry():
     ), "a refused group wrote bytes"
 
 
-def _fsync_failing_once(burned: list, real=os.fsync):
+def _fsync_failing_once(burned: list):
     """An fsync that fails the first time and works after."""
+    real = os.fsync
 
     def _fsync(fd):
         if not burned:

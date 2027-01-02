@@ -13,10 +13,12 @@ are stdlib, pytest and the floor parts loaded before this one, and nothing here 
 from __future__ import annotations
 
 import contextlib
+import errno
 import functools
 import importlib
 import os
 import pathlib
+import stat
 import sys
 
 import pytest
@@ -732,3 +734,42 @@ def _reset_member_eventlog_service() -> None:
     service = sys.modules.get("kiro_crew.eventlog.service")
     if service is not None:
         service.set_service(None)
+
+
+#: Bound at import: a test may patch ``os.fstat`` to fail the code under test.
+_REAL_FSTAT = os.fstat
+
+
+def checked_noop_fsync(fd) -> None:
+    """``os.fsync`` without the disk: refuse what the real call refuses, flush nothing."""
+    if not isinstance(fd, int):
+        fileno = getattr(fd, "fileno", None)
+        if fileno is None:
+            raise TypeError("argument must be an int, or have a fileno() method.")
+        fd = fileno()
+        if not isinstance(fd, int):
+            raise TypeError("fileno() returned a non-integer")
+    if fd < 0:
+        raise ValueError(f"file descriptor cannot be a negative integer ({fd})")
+    mode = _REAL_FSTAT(fd).st_mode  # EBADF on a closed descriptor
+    if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode) or stat.S_ISBLK(mode)):
+        raise OSError(errno.EINVAL, os.strerror(errno.EINVAL))
+
+
+@floor_guard
+def _disk_sync_is_checked_not_done(request, _floor_monkeypatch):
+    """Keep a stalled runner disk from failing a test that waits with a deadline.
+
+    ``os.fsync`` checks its descriptor and returns. SQLite commits and child
+    processes still sync. A test about the real call takes
+    ``@pytest.mark.real_disk_sync(reason=...)``. Windows keeps the real call,
+    which refuses a read-only handle that ``fstat`` cannot tell apart.
+    """
+    marker = request.node.get_closest_marker("real_disk_sync")
+    if marker is not None:
+        reason = marker.kwargs.get("reason")
+        if marker.args or not isinstance(reason, str) or not reason.strip():
+            pytest.fail("real_disk_sync takes reason=<why the disk is needed>", pytrace=False)
+        return
+    if sys.platform != "win32":
+        _floor_monkeypatch.setattr(os, "fsync", checked_noop_fsync)

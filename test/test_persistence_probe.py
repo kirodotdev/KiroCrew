@@ -21,13 +21,16 @@ from kiro_crew.platform_compat import probe_file_persistence
 
 
 class TestProbeFilePersistence:
+    @pytest.mark.real_disk_sync(reason="the probe's flush step must reach the disk")
     def test_healthy_directory_passes(self, tmp_path: Path) -> None:
         assert probe_file_persistence(tmp_path) is None
 
+    @pytest.mark.real_disk_sync(reason="the probe's flush step must reach the disk")
     def test_healthy_directory_leaves_no_probe_file(self, tmp_path: Path) -> None:
         probe_file_persistence(tmp_path)
         assert list(tmp_path.iterdir()) == []
 
+    @pytest.mark.real_disk_sync(reason="the probe's flush step must reach the disk")
     def test_creates_missing_directory(self, tmp_path: Path) -> None:
         target = tmp_path / "not" / "yet" / "there"
         assert probe_file_persistence(target) is None
