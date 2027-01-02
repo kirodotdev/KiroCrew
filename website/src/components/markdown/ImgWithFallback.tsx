@@ -6,7 +6,7 @@ import { getImageDims, rememberImageDims } from '../../utils/imageDims'
 import { ImageCommentCtx } from '../../utils/imageComments'
 import { ImageCommentLayer } from '../ImageCommentLayer'
 import { mediaKindOf } from '../../utils/mediaExts'
-import { WINDOWS_ABS_PATH_RE, decodeLocalPath } from '../../utils/urlTransform'
+import { WINDOWS_ABS_PATH_RE, decodeLocalPath, decodeUnwrappedPath } from '../../utils/urlTransform'
 import { i18nT } from '../../i18n/t'
 import ErrorNotice from '../ErrorNotice'
 import { BasePathCtx, CompactImagesCtx, ImageVersionCtx, MdBlockStartCtx, MdSourceCtx, QuotedContentCtx } from './contexts'
@@ -147,7 +147,7 @@ function BrokenImage({ path, alt, probeUrl, media }: { path: string; alt?: strin
   // transcript itself can offer, copying the on-disk path.
   return (
     <>
-    <span className="inline-flex max-w-full flex-wrap items-center gap-x-2 gap-y-1 align-baseline">
+    <span className="mc-md-chrome inline-flex max-w-full flex-wrap items-center gap-x-2 gap-y-1 align-baseline">
       <span
         className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-border bg-bg-elevated px-2 py-1 text-sm text-muted cursor-pointer hover:text-text"
         role="button"
@@ -331,7 +331,7 @@ export function LocalMedia({ kind, src, label, title, compact, onError, autoPlay
     el?.play()?.catch(() => {})
   }, [autoPlay])
   return (
-    <span className="block my-2">
+    <span className="mc-md-chrome block my-2">
       {kind === 'video'
         ? (
           // eslint-disable-next-line jsx-a11y/media-has-caption -- local files carry no track sidecar; captions are out of scope
@@ -355,7 +355,7 @@ export function LocalMedia({ kind, src, label, title, compact, onError, autoPlay
             }}
             className={`${learned ? reservedImageClass(compact) + ' ' : ''}${heldBox ? 'object-contain bg-black ' : 'bg-bg-elevated '}${compact
               ? 'ms-auto block max-w-[min(240px,100%)] max-h-[180px] rounded-md border border-border'
-              : 'block max-w-[min(100%,760px)] max-h-[60vh] rounded-md border border-border'}`}
+              : 'block max-w-[min(100%,760px)] max-h-[calc(60*var(--rest-vh,1vh))] rounded-md border border-border'}`}
             style={learned ? reservedImageStyle(learned) : unsizedStyle}
           />
         )
@@ -470,16 +470,20 @@ export function ImgWithFallback({
     // micromark percent-encodes destinations in BOTH forms, so wrap-ness is
     // recovered from the source text at this node's position: only a
     // `<…>`-wrapped destination is producer-emitted (mdImageDest) and safe to
-    // decode back to the on-disk path. An unwrapped one is legacy content —
-    // a file literally named `photo%20copy.png` must stay verbatim, exactly
-    // as it resolved before destinations were ever encoded. decodeLocalPath
+    // decode whole. An unwrapped one is what an agent types: only the
+    // sequences micromark added are decoded, so `演示.mp4` is found and a file
+    // literally named `photo%20copy.png` stays verbatim. decodeLocalPath
     // keeps the raw form on malformed sequences and on decoded control
     // characters (a `%00` NUL would crash the backend's realpath).
     const start = node?.position?.start?.offset
     const end = node?.position?.end?.offset
-    const wrapped = source != null && start != null && end != null
-      && /\]\(\s*</.test(source.slice(start, end))
-    const localPath = wrapped ? decodeLocalPath(src) : src
+    const written = source != null && start != null && end != null ? source.slice(start, end) : null
+    const wrapped = written != null && /\]\(\s*</.test(written)
+    // An inline image's text ends with `)`. `![alt][ref]` ends with `]` and holds
+    // no destination: its definition is elsewhere in the source.
+    const localPath = wrapped ? decodeLocalPath(src)
+      : source != null && written != null ? decodeUnwrappedPath(src, written.endsWith(')') ? written : source)
+        : src
     // See ImageVersionCtx: without this every impression of a rewritten file
     // shares one cache entry and a new message renders the previous bytes. The
     // backend reads only `path`, so the extra parameter is inert server-side.
@@ -565,7 +569,7 @@ export function ImgWithFallback({
         type="button"
         onClick={(e) => { e.preventDefault(); e.stopPropagation(); setRemoteApproved(true) }}
         title={src}
-        className={REMOTE_MEDIA_CHIP_CLASS}
+        className={`mc-md-chrome ${REMOTE_MEDIA_CHIP_CLASS}`}
       >
         <ImageIcon size={14} aria-hidden="true" className="shrink-0" />
         <span className="font-medium text-text transition-colors group-hover/remote-media:text-accent">
@@ -653,7 +657,7 @@ export function ImgWithFallback({
       {!loaded && !isSvg && (
         <span
           aria-hidden="true"
-          className={`pointer-events-none absolute top-0 ${compact ? 'end-0' : 'start-0'} flex items-center justify-center overflow-hidden rounded-md border border-border bg-bg-accent ${learned ? reservedImageClass(compact) + ' ' : ''}${compact ? 'max-w-[240px] max-h-[180px]' : 'max-w-[min(100%,760px)] max-h-[60vh]'}`}
+          className={`mc-md-chrome pointer-events-none absolute top-0 ${compact ? 'end-0' : 'start-0'} flex items-center justify-center overflow-hidden rounded-md border border-border bg-bg-accent ${learned ? reservedImageClass(compact) + ' ' : ''}${compact ? 'max-w-[240px] max-h-[180px]' : 'max-w-[min(100%,760px)] max-h-[calc(60*var(--rest-vh,1vh))]'}`}
           style={learned ? reservedImageStyle(learned) : pendingImageBoxStyle(compact)}
         >
           <span className="absolute inset-0 animate-pulse bg-bg-hover" />
@@ -694,7 +698,7 @@ export function ImgWithFallback({
         // percentage guard was redundant.
         className={`${learned && !isSvg ? reservedImageClass(compact) + ' ' : ''}${compact
           ? 'ms-auto max-w-[240px] max-h-[180px] object-contain rounded-md border border-border cursor-pointer hover:opacity-90 transition-opacity'
-          : 'max-w-[min(100%,760px)] max-h-[60vh] object-contain rounded-md border border-border cursor-pointer hover:opacity-90 transition-opacity'}`}
+          : 'max-w-[min(100%,760px)] max-h-[calc(60*var(--rest-vh,1vh))] object-contain rounded-md border border-border cursor-pointer hover:opacity-90 transition-opacity'}`}
         style={imgStyle}
         onClick={(e) => onImageClick(e, src)}
         data-lightbox-image=""
@@ -737,7 +741,7 @@ export function ImgWithFallback({
           reader coming back to the conversation, or reading it with a screen
           reader, has no way to tell that this chart was fetched from the
           network. The same one-key sentence the chip used, in a muted caption. */}
-      {isRemoteMediaUrl(url) && <RemoteHostFact remotes={[url]} loaded className="mt-1 block text-[11px] leading-relaxed text-muted" />}
+      {isRemoteMediaUrl(url) && <RemoteHostFact remotes={[url]} loaded className="mc-md-chrome mt-1 block text-[11px] leading-relaxed text-muted" />}
     </span>
   )
 }

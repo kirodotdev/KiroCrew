@@ -494,7 +494,11 @@ class TestDashboardOrigins:
         from kiro_crew.shared_crew import access
 
         direct = "http://100.64.0.7:5476"
-        monkeypatch.setattr(access, "_direct_tailnet", access.DirectTailnet(urls=(f"{direct}/",)))
+        monkeypatch.setattr(
+            access,
+            "_direct_tailnet",
+            access.DirectTailnet(urls=(f"{direct}/",), origins=frozenset({direct})),
+        )
         install_policy(
             {"dashboard_origins": _allow("https://crew.example.com", "https://other.example.com")}
         )
@@ -525,6 +529,29 @@ class TestDashboardOrigins:
             ("https://crew-1.tunnel.example", "denied"),
             ("https://crew.example.com", "denied"),
         ]
+
+    def test_a_live_refresh_keeps_a_bound_direct_origin_whose_link_is_not_shown(
+        self, lts, install_policy, monkeypatch
+    ) -> None:
+        """While the HTTPS sites run the plain MagicDNS link is not shown; its listener
+        still serves, so its origin is kept as the bound listener's."""
+        from kiro_crew.dashboard.origin import withdraw_refused_origins
+        from kiro_crew.shared_crew import access
+
+        plain = f"http://{_NAME}:5476"
+        https = f"https://{_NAME}:8443"
+        monkeypatch.setattr(
+            access,
+            "_direct_tailnet",
+            access.DirectTailnet(urls=(f"{https}/",), origins=frozenset({plain, https})),
+        )
+        install_policy({"dashboard_origins": _allow("https://other.example.com")})
+        app = {"allowed_origins": _origins(monkeypatch, tailnet_host=_NAME), "port": 5476}
+        app["tailnet_host"] = _NAME
+        app["allowed_origins"] |= {plain, https}
+        loop = SimpleNamespace(call_soon_threadsafe=lambda fn, *args: fn(*args))
+        withdraw_refused_origins(app, loop)
+        assert {plain, https} <= app["allowed_origins"]
 
     @pytest.mark.asyncio
     async def test_a_live_refresh_withdraws_the_ssm_origins_and_routes_but_keeps_the_gate(

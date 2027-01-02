@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import { ChevronDown, FileUp, PanelLeft, Plus, Search } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -11,11 +11,15 @@ import CrewmateRowBody from './CrewmateRowBody'
 import CrewmateStarButton from './CrewmateStarButton'
 import { Popover, PopoverContent, PopoverTrigger } from '../../components/ui/popover'
 import { useScrollEdgesY } from '../../hooks/useScrollEdges'
+import { useHoverIntent } from '../../hooks/useHoverIntent'
+import { useGuide } from '../../guide/GuideContext'
 import { fmtList } from '../../i18n/format'
 import { cn } from '../../lib/utils'
 import { rosterPopulation, rosterShows, type MemberSignals } from './rosterFilter'
 import { uiLocation } from '../../uiLocations/uiLocation'
 import CrewmateImportDialog from './CrewmateImportDialog'
+import { SwitcherChannelRows } from './botMessaging/BotMessagingRosterChannels'
+import { closeOpenChannel, useOpenChannel } from './botMessaging/useBotMessaging'
 
 /** Bottom fade for the list while rows sit below the fold, the vertical cue
  *  `MORE_BELOW_MASK` paints on the model and skill lists. Taller than that one:
@@ -63,12 +67,13 @@ const rowOnlySignals = (m: MemberRosterRow): MemberSignals => ({
  * headers, the filters and the sort live — on desktop,
  * with the thread's back control hidden, nothing else reaches them. The star
  * is on both: each row here draws the column's own `CrewmateStarButton`
- * through the same `toggleStar` (issue #30935). While the
- * column is showing the same action reads "Hide the roster".
- * Under it, a small "Always keep it open" turns on Settings > Display > Sidebar >
- * "Keep the roster open on the Bots page" and pins the column at once: it sits
- * where a person who wants the column on every visit reaches for it, and the
- * page passes it only while that setting is off.
+ * through the same `toggleStar` (issue #30935).
+ *
+ * How the list opens (issue #56353): hovering the chip, or focusing it from the
+ * keyboard, shows the list without moving focus (`useHoverIntent`); ArrowDown
+ * opens it with focus in the search. A click (or Enter) on the chip opens the
+ * roster column itself through `onShowRoster`, which the page keeps per
+ * browser. Without `onShowRoster`, a click opens the list.
  *
  * Under the chip the page draws `CrewmateUnreadColumn` (below): one small pill
  * per crewmate with an UNREAD message who is not the open one (issue #19045).
@@ -105,7 +110,6 @@ export default function CrewmateSwitcher({
   onCreate,
   canImport = true,
   onShowRoster,
-  onKeepRosterOpen,
   onToggleStar,
   starPending,
   signals = rowOnlySignals,
@@ -125,16 +129,11 @@ export default function CrewmateSwitcher({
   onCreate?: () => void
   /** Whether Import from file is offered under New bot (it is the owner's alone). */
   canImport?: boolean
-  /** Pins the roster column back beside the thread. The page hides this chip
-   *  while the column is open (it is the list the chip folds), so the action
-   *  only ever shows; the column's own close lifts the pin. Omitted, the
-   *  footer action is not drawn. */
+  /** Pins the roster column back beside the thread: the chip's click and the
+   *  list's footer action. The page hides this chip while the column is open
+   *  (it is the list the chip folds); the column's own close lifts the pin.
+   *  Omitted, a click opens the list and the footer action is not drawn. */
   onShowRoster?: () => void
-  /** Turns on "Keep the roster open on the Bots page" and pins the roster
-   *  column now, from a small link under "Show the full roster". The page
-   *  omits it while that setting is on; without `onShowRoster` it is not drawn
-   *  either. */
-  onKeepRosterOpen?: () => void
   /** Stars or unstars a row: the roster's own `toggleStar`, so a star pressed
    *  here is the column's star. Omitted, the rows draw no star. */
   onToggleStar?: (m: MemberRosterRow) => void
@@ -158,14 +157,43 @@ export default function CrewmateSwitcher({
   className?: string
 }) {
   const { t } = useTranslation()
-  const [open, setOpen] = useState(false)
+  // bot messaging (dev flag): while a channel is open, no Bot row is the open one.
+  const channelOpen = useOpenChannel()
+  // Two ways the list is up. `held`: asked for outright (the unread column's
+  // "+N", a click with no `onShowRoster`, or focus moving into the list), so it
+  // stays until dismissed. Otherwise hover or keyboard focus on the chip shows
+  // it through `hover`, and leaving closes it. The hover hook stands down while
+  // the list is held, so only Radix dismisses a held list.
+  const [held, setHeld] = useState(false)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const surfaceRef = useRef<HTMLDivElement>(null)
+  // A guide step that reveals this list (New bot, Import from file) asks for a
+  // press on the chip; while it is on screen the press opens the list, so the
+  // guide sees the menu it waits for instead of the roster column. Hover stands
+  // down meanwhile: a hover-opened list would finish the step before the press.
+  const guideView = useGuide()?.view
+  const guideComplete = guideView?.ownedHere ? guideView.step?.complete : undefined
+  const guideRevealsList = guideComplete?.kind === 'reach' && guideComplete.scope === 'menu:members.switcher'
+  const hover = useHoverIntent({ enabled: !held && !guideRevealsList, triggerRef, surfaceRef })
+  const open = held || hover.open
+  // Focus goes into the list only when it was asked for: a hover must not take
+  // focus from wherever the user is typing.
+  const focusInto = held || hover.openedBy === 'keyboard'
+  const focusInsideRef = useRef(false)
+  const searchRef = useRef<HTMLInputElement>(null)
   const [importing, setImporting] = useState(false)
   const [query, setQuery] = useState('')
+  const setOpen = (next: boolean) => {
+    if (next) { setHeld(true); return }
+    setHeld(false)
+    hover.close()
+    setQuery('')
+  }
   // An outside request opens the list; the first render's 0 is not a request.
   const seenRequest = useRef(openRequest)
   if (openRequest !== seenRequest.current) {
     seenRequest.current = openRequest
-    if (!open) setOpen(true)
+    if (!held) setHeld(true)
   }
   // Set by the footer's roster action: the page moves focus into the column it
   // opens, so the popover must not hand focus back to this (now hidden) chip.
@@ -251,8 +279,40 @@ export default function CrewmateSwitcher({
           aria-haspopup="dialog"
           aria-expanded={open}
           data-testid="crewmate-switcher"
-          {...uiLocation('members.switcher')}
+          {...uiLocation('members.switcher', triggerRef)}
           data-needs-you={othersNeedYou || undefined}
+          {...hover.triggerProps}
+          // Tabbing onto the chip shows the list as hover does, without moving
+          // focus. A Tab's keyup lands on the element it focused; a click or a
+          // programmatic focus (Radix handing focus back on close) has none.
+          onKeyUp={(e: KeyboardEvent<HTMLButtonElement>) => { if (landedByTab(e)) hover.openNow() }}
+          // A click opens the roster column; preventDefault stops the Radix
+          // trigger toggling the list as well.
+          onClick={(e: MouseEvent<HTMLButtonElement>) => {
+            // With no roster to open (a phone), or while a guide waits for the
+            // list, the press opens the list. A list hover or Tab shows is held
+            // and focused rather than toggled shut; a held one toggles closed.
+            if (!onShowRoster || guideRevealsList) {
+              if (held) return
+              e.preventDefault()
+              setHeld(true)
+              searchRef.current?.focus()
+              return
+            }
+            e.preventDefault()
+            // Only a list that is up hands focus back on close; flag only then.
+            if (open) toRosterRef.current = true
+            setOpen(false)
+            onShowRoster()
+          }}
+          // ArrowDown opens the list with focus in its search, also when hover
+          // or Tab already shows it (its input is mounted, so autoFocus is spent).
+          onKeyDown={(e: KeyboardEvent<HTMLButtonElement>) => {
+            if (e.key !== 'ArrowDown') return
+            e.preventDefault()
+            setHeld(true)
+            searchRef.current?.focus()
+          }}
         >
           {/* `relative` so the needs-you dot can sit over the stack's corner
               without taking a column of its own: the chip's width is the same
@@ -299,19 +359,34 @@ export default function CrewmateSwitcher({
         variant="list"
         className="w-80"
         aria-label={t('pages.membersPage.title')}
-        onCloseAutoFocus={(e) => { if (toRosterRef.current) { toRosterRef.current = false; e.preventDefault() } }}
+        ref={surfaceRef}
+        {...hover.surfaceProps}
+        onFocus={() => {
+          focusInsideRef.current = true
+          // Focus in the list means the user is working in it: hold it open.
+          if (!held) setHeld(true)
+        }}
+        onOpenAutoFocus={(e) => { focusInsideRef.current = false; if (!focusInto) e.preventDefault() }}
+        // Focus returns to the chip only if it was in the list; a hover list
+        // closing must not pull focus from elsewhere.
+        onCloseAutoFocus={(e) => {
+          if (toRosterRef.current || !focusInsideRef.current) e.preventDefault()
+          toRosterRef.current = false
+          focusInsideRef.current = false
+        }}
         data-testid="crewmate-switcher-list"
       >
         <label className="flex items-center gap-2 h-9 px-3 mx-0.5 mt-0.5 mb-1.5 rounded-xl bg-bg border border-border text-muted focus-within:border-accent">
           <Search size={14} aria-hidden="true" className="shrink-0" />
           <input
+            ref={searchRef}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={t('pages.membersPage.search_members')}
             aria-label={t('pages.membersPage.search_members')}
             className="flex-1 min-w-0 bg-transparent outline-hidden text-[13px] text-text placeholder:text-muted"
             data-testid="crewmate-switcher-search"
-            autoFocus
+            autoFocus={focusInto}
           />
         </label>
         <div
@@ -321,13 +396,15 @@ export default function CrewmateSwitcher({
           aria-label={t('pages.membersPage.title')}
           data-testid="crewmate-switcher-listbox"
         >
+          {/* bot messaging (dev builds only): channels above the Bots. */}
+          <SwitcherChannelRows onPicked={() => { setOpen(false); setQuery('') }} />
           {shown.length === 0 ? (
             <div className="px-3 py-5 text-center text-[13px] text-muted" data-testid="crewmate-switcher-empty">
               {t('pages.membersPage.no_crewmate_match')}
             </div>
           ) : (
             shown.map((m) => {
-              const on = m.name === activeName
+              const on = !channelOpen && m.name === activeName
               const s = signals(m)
               return (
                 // The star is the row button's SIBLING (a button cannot hold a
@@ -340,6 +417,7 @@ export default function CrewmateSwitcher({
                   onClick={() => {
                     setOpen(false)
                     setQuery('')
+                    closeOpenChannel()
                     if (!on) onPick(m.name)
                   }}
                   className={cn(
@@ -436,20 +514,6 @@ export default function CrewmateSwitcher({
                   <PanelLeft size={15} />
                 </span>
                 {t('pages.membersPage.roster_show')}
-              </button>
-            )}
-            {onShowRoster && onKeepRosterOpen && (
-              <button
-                type="button"
-                onClick={() => {
-                  toRosterRef.current = true
-                  setOpen(false)
-                  onKeepRosterOpen()
-                }}
-                className="block w-full pl-[52px] pr-2.5 pb-1.5 -mt-1 rounded-xl text-left text-[12px] font-medium text-accent hover:underline cursor-pointer"
-                data-testid="crewmate-switcher-keep-roster-open"
-              >
-                {t('pages.membersPage.roster_keep_open')}
               </button>
             )}
           </div>
@@ -577,4 +641,11 @@ export function CrewmateUnreadColumn({
       </AnimatePresence>
     </div>
   )
+}
+
+/** Whether this keyup is the Tab that just moved focus onto the element. It
+ *  reads the key only: the Tab already moved focus, and nothing here moves it
+ *  again or consumes the key. */
+function landedByTab(e: KeyboardEvent<HTMLElement>): boolean {
+  return e.key === 'Tab'
 }

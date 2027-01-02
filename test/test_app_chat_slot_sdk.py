@@ -42,6 +42,7 @@ class _Slot:
         self.task: asyncio.Task[Any] | None = None
         self.messages: list[dict[str, Any]] = []
         self.rows: list[tuple[str, str, dict[str, Any] | None]] = []
+        self.pushed: list[str] = []
         self.queued: list[tuple[str, dict[str, Any], bool]] = []
         self._queue: list[Any] = []
         self._pending_steers: list[Any] = []
@@ -53,8 +54,19 @@ class _Slot:
     def running(self) -> bool:
         return self.task is not None and not self.task.done()
 
-    def append(self, role: str, content: str, *, meta: dict[str, Any] | None = None) -> None:
+    def append(
+        self,
+        role: str,
+        content: str,
+        cls: str = "",
+        *,
+        meta: dict[str, Any] | None = None,
+        broadcast_user: bool = False,
+    ) -> dict[str, Any]:
         self.rows.append((role, content, meta))
+        if broadcast_user:
+            self.pushed.append(content)
+        return {"role": role, "content": content, "meta": meta or {}}
 
     def queue_append(self, message: str, *, meta: dict[str, Any], directive_user_origin: bool):
         self.queued.append((message, meta, directive_user_origin))
@@ -76,13 +88,28 @@ class _Log:
         self.rows = rows
         self.owners = owners or {}
         self.read: list[str] = []
+        self.on_lock: Any = lambda: None
+        self.held = False
 
-    def read_messages(self, key: str) -> list[dict[str, Any]]:
+    @contextlib.contextmanager
+    def _locked(self, key: str) -> Any:
+        self.on_lock()
+        self.held = True
+        try:
+            yield
+        finally:
+            self.held = False
+
+    def _read_messages_with_rotated_head(self, key: str) -> list[dict[str, Any]]:
+        assert self.held, "read outside the transcript lock"
         self.read.append(key)
         return self.rows
 
     def get_metadata(self, key: str) -> dict[str, Any]:
         return {"app": self.owners[key]} if key in self.owners else {}
+
+    def delete_in_flight(self, key: str) -> bool:
+        return False
 
 
 class _State:
@@ -94,6 +121,10 @@ class _State:
         self.pushes = 0
         self.titles: list[tuple[str, str]] = []
         self.created: list[tuple[str, str]] = []
+        self.frames: list[tuple[str, dict[str, Any]]] = []
+
+    def broadcast_ws(self, kind: str, payload: dict[str, Any]) -> None:
+        self.frames.append((kind, payload))
 
     def get_slot(self, key: str) -> _Slot | None:
         return self._slots.get(key)
@@ -511,6 +542,34 @@ def test_send_starts_a_bounded_turn_with_the_callers_provenance(runner):
     assert runner.spawned == [(state, slot)] and state.pushes == 1
 
 
+def test_the_apps_own_row_reaches_an_open_chat_with_the_display_redaction(runner):
+    """No composer drew the app's row: one live frame, redacted; the stored row is as sent."""
+    slot = _Slot()
+    state = _State(slot)
+    secret = github_classic(seed=7)
+
+    async def _go():
+        await _sdk().send(state, slot, f"build it with {secret}")
+
+    _run(_go())
+    (frame,) = [p for kind, p in state.frames if kind == "chat_message"]
+    assert (slot.rows[0][1], "build it" in frame["content"], secret in frame["content"]) == (
+        f"build it with {secret}",
+        True,
+        False,
+    )
+
+
+def test_a_row_a_person_typed_in_the_app_is_pushed_as_typed(runner):
+    slot = _Slot()
+
+    async def _go():
+        await _sdk().send(_State(slot), slot, "build it", user_origin=True, typed=True)
+
+    _run(_go())
+    assert slot.pushed == ["build it"]
+
+
 def test_a_sent_turn_runs_under_the_unattended_turn_cap(runner):
     """The operator's background-turn cap admits it, as it does an app's /api/chat turn."""
     slot = _Slot()
@@ -556,8 +615,8 @@ def test_a_usable_send_id_rides_the_user_row_as_sent(runner):
 
 @pytest.mark.parametrize(
     "send_id",
-    ["bad/id", "", "x" * 129, 7, github_classic(seed=161)],
-    ids=["shape", "empty", "too-long", "not-text", "credential"],
+    ["bad/id", "", "x" * 129, 7, github_classic(seed=161), "msg_" + "0" * 32],
+    ids=["shape", "empty", "too-long", "not-text", "credential", "crew-api"],
 )
 def test_an_unusable_send_id_is_dropped_by_the_dashboards_own_check(runner, send_id):
     """Persisted and pushed unredacted, so it is kept as sent or not at all."""
@@ -585,12 +644,15 @@ def test_a_queued_message_drops_an_unusable_send_id_too(monkeypatch):
         busy = asyncio.get_running_loop().create_future()
         slot.task = busy  # type: ignore[assignment]
         assert _sdk().send(state, slot, "later", meta={"sendId": secret}) is None
+        crew_api = {"sendId": "msg_" + "0" * 32, "sendIds": ["msg_" + "1" * 32]}
+        assert _sdk().send(state, slot, "later", meta=crew_api) is None
         busy.cancel()
 
     _run(_go())
-    ((message, meta, _origin),) = slot.queued
-    assert message == "later" and "sendId" not in meta
-    assert all(secret not in str(value) for value in meta.values())
+    assert [message for message, _meta, _origin in slot.queued] == ["later", "later"]
+    for _message, meta, _origin in slot.queued:
+        assert "sendId" not in meta and not meta.get("sendIds")
+        assert all(secret not in str(value) for value in meta.values())
 
 
 def test_a_restored_note_hold_is_delivered_above_the_user_row(runner, monkeypatch):
@@ -598,9 +660,9 @@ def test_a_restored_note_hold_is_delivered_above_the_user_row(runner, monkeypatc
     slot = _Slot()
     real_append = slot.append
 
-    def _append(role, content, *, meta=None):
+    def _append(role, content, cls="", *, meta=None, broadcast_user=False):
         order.append(f"append:{role}")
-        real_append(role, content, meta=meta)
+        return real_append(role, content, cls, meta=meta, broadcast_user=broadcast_user)
 
     slot.append = _append  # type: ignore[method-assign]
     monkeypatch.setattr(
@@ -1128,6 +1190,16 @@ def test_transcript_reads_the_live_slot_then_the_saved_log():
     )
     assert _run(_sdk().transcript(state, KEY)) == [{"role": "assistant", "content": "saved"}]
     assert state.conversation_log.read == [_history_key(KEY)]
+
+
+def test_a_saved_transcript_whose_owner_changes_before_the_lock_is_not_read():
+    """The owner is asked again under the hold the rows are read in."""
+    state = _State()
+    log = _Log([{"role": "user", "content": "private"}], {_history_key(KEY): APP})
+    log.on_lock = lambda: log.owners.update({_history_key(KEY): "other"})
+    state.conversation_log = log
+    assert _run(_sdk().transcript(state, KEY)) == []
+    assert log.read == []
 
 
 @pytest.mark.parametrize("owner", ["slot-probe-tools", None])

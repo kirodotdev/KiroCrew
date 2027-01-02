@@ -11,10 +11,12 @@ from __future__ import annotations
 import asyncio
 
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_state
 
 from kiro_crew import model_registry
-from kiro_crew.dashboard import create_rate_limit
+from kiro_crew.dashboard import chat_utils, create_rate_limit
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard.chat_utils import slot_history_key
 
@@ -92,3 +94,44 @@ def test_a_kiro_cli_alias_is_pinned_as_the_harness_id(tmp_path, monkeypatch):
 
     assert created["model"] == wire
     assert state.get_slot(created["target"]).model == wire
+
+
+@pytest.mark.asyncio
+async def test_a_hub_create_on_this_crew_is_judged_as_session_create_judges(tmp_path, monkeypatch):
+    """``POST /api/chat/slots`` asked to judge its model (a hub's ``session_create(crew=)``).
+
+    Refused with nothing created, a deprecated id renamed and an alias stored as the
+    harness's own id; a create that does not ask, or names its chat, keeps its model
+    as written.
+    """
+    from kiro_crew.dashboard.chat import api_chat_slot_create
+
+    _cache(monkeypatch, {"acp": _KIRO_IDS})
+    state = _make_state(tmp_path)
+    app = web.Application()
+    app["state"] = state
+    app.router.add_post("/api/chat/slots", api_chat_slot_create)
+    before = set(state._slots)
+    async with TestClient(TestServer(app)) as client:
+        judged = {"refuse_unserved_model": True}
+        refused = await client.post("/api/chat/slots", json={"model": "no-such-model", **judged})
+        assert (refused.status, (await refused.json())["code"]) == (400, "model_rejected")
+        assert set(state._slots) == before
+        resp = await client.post("/api/chat/slots", json={"model": "sonnet", **judged})
+        alias = await resp.json()
+        # A deprecated id is renamed first, as the local create renames it: an id the
+        # registry does not fold, which the harness's list would refuse as written.
+        monkeypatch.setitem(chat_utils._DEPRECATED_MODEL_MAP, "deepseek-retired", "deepseek-3.2")
+        resp = await client.post("/api/chat/slots", json={"model": "deepseek-retired", **judged})
+        renamed = await resp.json()
+        resp = await client.post("/api/chat/slots", json={"model": "no-such-model"})
+        kept = await resp.json()
+        resp = await client.post(
+            "/api/chat/slots", json={"name": "chat-named", "model": "no-such-model", **judged}
+        )
+        named = await resp.json()
+
+    assert alias["model"] == model_registry.acp_id_correction("sonnet")
+    assert renamed["model"] == "deepseek-3.2"
+    assert kept["model"] == "no-such-model"
+    assert named["model"] == "no-such-model"

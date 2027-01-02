@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import functools
 import hashlib
 import json
 import logging
@@ -29,8 +30,9 @@ import shutil
 import stat
 import subprocess as subprocess_mod
 import tempfile
+import threading
 import uuid
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
@@ -81,8 +83,10 @@ __all__ = [
     "PI_INSTALL_COMMAND",
     "PI_MIN_VERSION",
     "PI_NPM_PKG",
+    "PI_WINDOWS_MIN_VERSION",
     "PiLaunch",
     "pi_gate_extension_path",
+    "pi_min_version",
 ]
 
 
@@ -146,6 +150,7 @@ _PI_READBACK_TIMEOUT_S = 30.0
 # load and the session would hold none of Crew's tools, while the card says it
 # holds them.
 PI_MIN_VERSION = (0, 99, 2)
+PI_WINDOWS_MIN_VERSION = (1, 1, 0)
 
 # Every npm name pi has shipped under. The old one stopped at 0.73.1, so an
 # install made under it is always below the floor; it is named so that install
@@ -165,6 +170,10 @@ _ENV_PI_GATE_SESSION = "KIROCREW_PI_GATE_SESSION"
 # environment rather than written into the shared launcher, which cmd decodes in
 # the OEM page: an environment value reaches cmd whole.
 _ENV_PI_LAUNCH_DIR = "KIROCREW_PI_LAUNCH_DIR"
+
+# Windows: the Node the ``.cmd`` launcher runs pi's script under. From the environment
+# for the same reason: a user's Node folder may hold a character the OEM page lacks.
+_ENV_PI_NODE = "KIROCREW_PI_NODE"
 
 # Names the per-session MCP handoff file in the child's environment. The PATH
 # travels in the environment, never the servers: an element's ``env`` can carry a
@@ -193,6 +202,9 @@ _ENV_PI_MCP_GRANT_ONLY = "KIROCREW_PI_MCP_GRANT_ONLY"
 # The handoff file's marker, beside the session nonce it is bound to.
 _PI_MCP_HANDOFF_MARKER = "kiro-crew-mcp"
 
+_HELD_MCP_HANDOFFS: dict[str, None] = {}
+_HELD_MCP_HANDOFFS_LOCK = threading.Lock()
+
 # pi's own rule for a server name; a name outside it makes ``registerMcpServer``
 # throw, so such an element is left out here and logged instead.
 _PI_MCP_SERVER_NAME_RE = re.compile(r"[A-Za-z0-9_-]+")
@@ -209,7 +221,7 @@ _PI_MCP_SERVER_NAME_RE = re.compile(r"[A-Za-z0-9_-]+")
 # digest over the raw bytes would read every Windows install as tampered and refuse
 # every pi session there. ``.gitattributes`` pins the checkout LF as well; the
 # normalization here is what keeps the property from resting on a repo-config line.
-PI_GATE_EXTENSION_SHA256 = "f9b1190e959b6dd2d78385dbcb771099b3ff8bef72bfb22fd37c57f720b34fb7"
+PI_GATE_EXTENSION_SHA256 = "9414349f26db3b14d22605c54ecdc85e71a462e1f27055a794ad0ca38ed63d63"
 
 _pi_acp_argv_cache: tuple[list[str] | None, str] | object = launch_mod._UNRESOLVED
 
@@ -253,10 +265,10 @@ def _resolve_pi_bin() -> tuple[str | None, str]:
     override = os.environ.get(_ENV_PI_ACP_PI_COMMAND)
     if override:
         if platform_compat.is_executable_file(override):
-            return launch_mod._normalize_exe_casing(override) or override, search_path
+            return launch_mod._absolute_exe(override), search_path
         on_path = shutil.which(override, path=search_path)
         if on_path:
-            return launch_mod._normalize_exe_casing(on_path) or on_path, search_path
+            return launch_mod._absolute_exe(on_path), search_path
 
     mise_resolved = _mise_which(PI_BIN)
     if mise_resolved:
@@ -264,7 +276,7 @@ def _resolve_pi_bin() -> tuple[str | None, str]:
 
     on_path = shutil.which(PI_BIN, path=search_path)
     if on_path:
-        return launch_mod._normalize_exe_casing(on_path) or on_path, search_path
+        return launch_mod._absolute_exe(on_path), search_path
 
     return None, search_path
 
@@ -343,7 +355,8 @@ def _pi_node_choice(session: ProcessSession, pi_bin: str, wrap: ProbeWrap) -> Pi
     run it off the loop.
     """
     env = {**os.environ, **session._agent_env_for_spawn(), **session._extra_env}
-    floor = _pi_node_floor(pi_bin)
+    # Windows reads no floor: there the choice only names the Node by full path.
+    floor = (0, 0, 0) if platform_compat.IS_WINDOWS else _pi_node_floor(pi_bin)
     if floor is None:
         return PiNodeChoice()
     return choose_pi_node(
@@ -352,6 +365,7 @@ def _pi_node_choice(session: ProcessSession, pi_bin: str, wrap: ProbeWrap) -> Pi
         env_mod.augmented_path(env.get("PATH", "")),
         cwd=session._spawn_work_dir,
         wrap=wrap,
+        pathext=env.get("PATHEXT", ""),
     )
 
 
@@ -394,24 +408,31 @@ def _pi_manifest(pi_bin: str) -> dict | None:
     return None
 
 
-def _pi_version_issue(pi_bin: str) -> str:
+def pi_min_version() -> tuple[int, int, int]:
+    return PI_WINDOWS_MIN_VERSION if platform_compat.IS_WINDOWS else PI_MIN_VERSION
+
+
+def _pi_version_issue(pi_bin: str, *, adapter: bool = True) -> str:
     """Why *pi_bin* is too old for the adapter, or ``""`` when it is not known to be.
 
+    Without the *adapter* on the host, the update installs it too (``PI_INSTALL_COMMAND``).
     Blocking (see :func:`_pi_installed_version`); callers run it off the loop.
     """
+    minimum = pi_min_version()
     installed = _pi_installed_version(pi_bin)
-    if installed is None or installed[0] >= PI_MIN_VERSION:
+    if installed is None or installed[0] >= minimum:
         return ""
     version, package = installed
     found = ".".join(str(part) for part in version)
-    floor = ".".join(str(part) for part in PI_MIN_VERSION)
+    floor = ".".join(str(part) for part in minimum)
     # The two names both install a ``pi`` bin, so npm refuses the new one while
     # the old one is still there ("File exists"). Removing it comes first.
     remove = f"'npm rm -g {package}', then " if package != PI_NPM_PKG else ""
+    install = f"npm i -g {PI_NPM_PKG}" if adapter else PI_INSTALL_COMMAND
     return (
         f"{PI_BIN} {found} at {pi_bin} is too old for the {PI_ACP_BIN} adapter, which "
         f"needs {PI_BIN} {floor} or newer: on older releases a chat fails or never answers. "
-        f"Update it: run {remove}'npm i -g {PI_NPM_PKG}', then start a new chat."
+        f"Update it: run {remove}'{install}', then start a new chat."
     )
 
 
@@ -612,15 +633,20 @@ def _pi_gate_launcher_body(pi_bin: str, extension_path: str, program: tuple[str,
     so the harness process is the one the adapter meant to start plus Crew's gate.
     A shell script on POSIX; a ``.cmd`` on Windows, where the adapter itself uses a
     shell for exactly that extension. *program*, when given, is what runs in place
-    of *pi_bin* -- ``(node, pi's script)`` when pi's shebang would find a Node below
-    pi's floor (:func:`~kiro_crew.acp.harness.pi_node.choose_pi_node`, POSIX only).
-    The ``.cmd`` first changes into the folder ``KIROCREW_PI_LAUNCH_DIR`` names, when
-    the environment sets one (:func:`_pi_launch_dir`).
+    of *pi_bin* -- ``(node, pi's script)``, when pi's shebang would find a Node below
+    pi's floor or *pi_bin* is npm's Windows shim
+    (:func:`~kiro_crew.acp.harness.pi_node.choose_pi_node`). The ``.cmd`` takes that
+    Node from ``KIROCREW_PI_NODE``, and first changes into the folder
+    ``KIROCREW_PI_LAUNCH_DIR`` names, when the environment sets one
+    (:func:`_pi_launch_dir`).
     """
     if platform_compat.IS_WINDOWS:
-        pi_lit, ext_lit = _pi_cmd_literal(pi_bin), _pi_cmd_literal(extension_path)
+        run = f'"{_pi_cmd_literal(program[-1] if program else pi_bin)}"'
+        if program:
+            run = f'"%{_ENV_PI_NODE}%" {run}'
+        ext_lit = _pi_cmd_literal(extension_path)
         cd = f'if defined {_ENV_PI_LAUNCH_DIR} cd /d "%{_ENV_PI_LAUNCH_DIR}%"\r\n'
-        return f'@echo off\r\n{cd}"{pi_lit}" %* {_PI_EXTENSION_FLAG} "{ext_lit}"\r\n'
+        return f'@echo off\r\n{cd}{run} %* {_PI_EXTENSION_FLAG} "{ext_lit}"\r\n'
     run = " ".join(shlex.quote(part) for part in (program or (pi_bin,)))
     return f'#!/bin/sh\nexec {run} "$@" {_PI_EXTENSION_FLAG} {shlex.quote(extension_path)}\n'
 
@@ -777,6 +803,43 @@ def _pi_hidden_tool_exposure(tools: list[str]) -> dict[str, str] | None:
     return out
 
 
+def pi_unhideable_servers(switched_off: Collection[tuple[str, str]]) -> frozenset[str]:
+    """The servers of *switched_off* with an entry pi has no spelling to hide.
+
+    The handoff leaves each one out whole (:func:`pi_mcp_handoff_payload`), so the array
+    it is written from does not mount it either.
+    """
+    return frozenset(
+        server for server, tool in switched_off if _pi_hidden_tool_exposure([tool]) is None
+    )
+
+
+def pi_spec_servers(agent: str) -> list[dict[str, Any]]:
+    """The servers *agent*'s spec puts in any pi session, for a check with no session.
+
+    What ``AcpClient._broker_only_spec_mounts`` keeps of the same translation: a server
+    pi cannot narrow is left out whole, and so is one that acts for a single session,
+    which only a member mount can carry. Of those, only one the handoff takes
+    (:func:`_pi_refusal`) is mounted, judged with Crew's relay in front as at a start.
+    """
+    from kiro_crew.acp.mcp_relay_launch import relay_elements
+    from kiro_crew.acp.session_mcp import session_mcp_projection
+    from kiro_crew.providers.mirrors.identity import identity_bound_crew_servers
+
+    projection = session_mcp_projection(agent)
+    left_out = pi_unhideable_servers(projection.disabled_tools) | identity_bound_crew_servers()
+    sent = relay_elements(projection.servers, backend=ACP_BACKEND_PI)
+    return [e for e in sent if e.get("name") not in left_out and _pi_refusal(e) is None]
+
+
+def _pi_refusal(element: dict[str, Any]) -> str | None:
+    """Why pi mounts no server for *element* (a ``WITHHELD_*`` code), or ``None``."""
+    name = element.get("name")
+    if not isinstance(name, str) or not _PI_MCP_SERVER_NAME_RE.fullmatch(name):
+        return WITHHELD_NAME_REFUSED
+    return WITHHELD_TRANSPORT_REFUSED if _pi_mcp_server_config(element) is None else None
+
+
 def new_pi_mcp_handoff_key() -> bytes:
     """A fresh AES-256-GCM key for one spawn's handoff file."""
     return os.urandom(32)
@@ -822,19 +885,16 @@ def pi_mcp_handoff_payload(
         if not isinstance(element, dict):
             continue
         name = element.get("name")
-        if not isinstance(name, str) or not _PI_MCP_SERVER_NAME_RE.fullmatch(name):
-            logger.warning("pi: MCP server %r has a name pi refuses; it is not mounted", name)
-            if isinstance(name, str):
-                held.setdefault(name, WITHHELD_NAME_REFUSED)
-            continue
+        refusal = _pi_refusal(element)
         config = _pi_mcp_server_config(element)
-        if config is None:
+        if refusal is not None or config is None or not isinstance(name, str):
             logger.warning(
-                "pi: MCP server %r has a transport or an env/header value pi would "
-                "reinterpret; it is not mounted",
+                "pi: MCP server %r has a name pi refuses, or a transport or an env/header "
+                "value pi would reinterpret; it is not mounted",
                 name,
             )
-            held.setdefault(name, WITHHELD_TRANSPORT_REFUSED)
+            if isinstance(name, str) and refusal is not None:
+                held.setdefault(name, refusal)
             continue
         if name in hidden:
             exposure = _pi_hidden_tool_exposure(hidden[name])
@@ -887,6 +947,7 @@ def publish_pi_mcp_handoff(nonce: str, payload: bytes) -> str:
     starts a pi process on either and the extension removes the file after reading
     it where it can. Blocking; callers run it off the loop.
     """
+    _retry_held_pi_mcp_handoffs()
     return _publish_gate_artifact(
         _pi_gate_artifact_dir(),
         _pi_mcp_handoff_name(nonce),
@@ -896,10 +957,47 @@ def publish_pi_mcp_handoff(nonce: str, payload: bytes) -> str:
 
 
 def discard_pi_mcp_handoff(path: str) -> None:
-    """Remove the handoff file; absent already is the same outcome. Blocking."""
-    if path:
+    """Remove the handoff file; absent already is the same outcome. Blocking.
+
+    A Windows sharing violation is retried for about three seconds, then raised.
+    """
+    if not path:
+        return
+    try:
         with suppress(FileNotFoundError):
+            platform_compat.remove_with_retry(path, retry_hint="", file_only=True, log_path=False)
+    except OSError as exc:
+        error = OSError(exc.errno, "could not remove the pi MCP handoff file")
+    else:
+        return
+    raise error
+
+
+def reset_pi_mcp_handoff(path: str) -> None:
+    _retry_held_pi_mcp_handoffs()
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        logger.warning("could not remove the pi MCP handoff file (errno %s)", exc.errno)
+        with _HELD_MCP_HANDOFFS_LOCK:
+            _HELD_MCP_HANDOFFS[path] = None
+
+
+def _retry_held_pi_mcp_handoffs() -> None:
+    with _HELD_MCP_HANDOFFS_LOCK:
+        held = tuple(_HELD_MCP_HANDOFFS)
+    for path in held:
+        try:
             os.remove(path)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            logger.warning("could not remove the pi MCP handoff file (errno %s)", exc.errno)
+            continue
+        with _HELD_MCP_HANDOFFS_LOCK:
+            _HELD_MCP_HANDOFFS.pop(path, None)
 
 
 def _pi_readback_remedy() -> str:
@@ -965,6 +1063,7 @@ def _verify_pi_gate(
     *,
     worker: bool = False,
     launch_dir: str = "",
+    node: str = "",
 ) -> tuple[str, str]:
     """Ask the harness's own command registry whether Crew's gate extension loaded.
 
@@ -1013,10 +1112,13 @@ def _verify_pi_gate(
     env.pop(_ENV_PI_MCP_GRANT_ONLY, None)
     if worker:
         env[_ENV_PI_MCP_GRANT_ONLY] = "1"
-    # And starts pi in the folder its session will (*launch_dir*).
+    # And starts pi in the folder its session will (*launch_dir*), under its Node (*node*).
     env.pop(_ENV_PI_LAUNCH_DIR, None)
     if launch_dir:
         env[_ENV_PI_LAUNCH_DIR] = launch_dir
+    env.pop(_ENV_PI_NODE, None)
+    if node:
+        env[_ENV_PI_NODE] = node
     try:
         # In its own process group, so a timeout ends everything the probe started.
         completed = platform_compat.run_killing_tree_on_timeout(
@@ -1084,6 +1186,8 @@ class PiLaunch(ProcessAdapter):
         self._worker = False
         # The folder the Windows launcher starts pi in (:func:`_pi_launch_dir`).
         self._launch_dir = ""
+        # The Node it runs pi's script under, when that is npm's shim's.
+        self._node = ""
 
     async def resolve_spawn(self, ctx: SpawnContext) -> SpawnPlan:
         """Refuse or mask, resolve both components, check pi's version, seal and verify the gate."""
@@ -1107,12 +1211,13 @@ class PiLaunch(ProcessAdapter):
         # Two components, resolved separately because either can be absent on its
         # own and the not-found message must name the one that is.
         cached_pi_acp: tuple[list[str] | None, str] | object = _pi_acp_argv_cache
-        if cached_pi_acp is launch_mod._UNRESOLVED:
+        gone = await asyncio.to_thread(launch_mod.resolution_gone, cached_pi_acp)
+        if gone or cached_pi_acp is launch_mod._UNRESOLVED:
             # Both halves are fenced on the SAME generation: a clear is per harness
             # and pi keeps two caches under one id, so one bump has to cover both.
             epoch = launch_mod._resolution_epoch(self.backend)
-            cached_pi_acp = await asyncio.to_thread(_resolve_pi_acp_bin)
-            if launch_mod._resolution_epoch(self.backend) == epoch:
+            cached_pi_acp = found_acp = await asyncio.to_thread(_resolve_pi_acp_bin)
+            if launch_mod._resolution_epoch(self.backend) == epoch and (found_acp[0] or not gone):
                 _pi_acp_argv_cache = cached_pi_acp
         pi_acp_argv, pi_acp_search_path = (
             cached_pi_acp if isinstance(cached_pi_acp, tuple) else (None, "")
@@ -1126,10 +1231,12 @@ class PiLaunch(ProcessAdapter):
                 f"CLI alone does not serve ACP."
             )
         cached_pi: tuple[str | None, str] | object = _pi_bin_cache
-        if cached_pi is launch_mod._UNRESOLVED:
+        gone = await asyncio.to_thread(launch_mod.resolution_gone, cached_pi)
+        if gone or cached_pi is launch_mod._UNRESOLVED:
             epoch_pi_bin = launch_mod._resolution_epoch(self.backend)
-            cached_pi = await asyncio.to_thread(_resolve_pi_bin)
-            if launch_mod._resolution_epoch(self.backend) == epoch_pi_bin:
+            cached_pi = found_pi = await asyncio.to_thread(_resolve_pi_bin)
+            current = launch_mod._resolution_epoch(self.backend) == epoch_pi_bin
+            if current and (found_pi[0] or not gone):
                 _pi_bin_cache = cached_pi
         pi_bin, pi_search_path = cached_pi if isinstance(cached_pi, tuple) else (None, "")
         if not isinstance(pi_bin, str) or not pi_bin:
@@ -1154,7 +1261,8 @@ class PiLaunch(ProcessAdapter):
         # here rather than left to the read-back: a pi under too old a Node dies at
         # module load, and the read-back can name only an exit code. When a Node
         # that meets the floor is beside pi or later on the PATH, the launcher runs
-        # pi under it instead. After the preflight, because each ``node --version``
+        # pi under it instead. On Windows it names the Node npm's shim would look up
+        # in the project folder first. After the preflight, because each ``node --version``
         # is a child in the agent's directory, confined by the same mask.
         node_choice = await asyncio.to_thread(
             _pi_node_choice, session, pi_bin, _pi_probe_wrap(ctx.sandbox_mode, hidden, expose)
@@ -1162,11 +1270,7 @@ class PiLaunch(ProcessAdapter):
         if node_choice.issue:
             raise AcpError(node_choice.issue)
         if node_choice.argv:
-            logger.info(
-                "pi: the Node.js its shebang finds is below pi's engine floor; "
-                "launching pi under %s",
-                node_choice.argv[0],
-            )
+            logger.info("pi: launching pi under %s, chosen by Kiro Crew", node_choice.argv[0])
         # The gate, and the READ-BACK that is what this harness's Routing member
         # promises. pi runs no gate of its own, so Crew's extension is loaded into
         # it through a launcher the adapter is told to run in place of ``pi``.
@@ -1215,11 +1319,14 @@ class PiLaunch(ProcessAdapter):
             _ensure_pi_gate_launcher, pi_bin, extension_path, node_choice.argv
         )
         self._launch_dir = await asyncio.to_thread(_pi_launch_dir, session._spawn_work_dir)
+        self._node = node_choice.argv[0] if platform_compat.IS_WINDOWS and node_choice.argv else ""
         # Wrapped in the SAME sandbox with the SAME credential mask as the session
         # spawn, for the same reason the opencode read-back is: this child is the
         # agent itself, loading extensions out of the operator's own directories,
         # moments before the masked spawn.
-        readback_argv, readback_cleanup = await wrap_argv_async(
+        readback_argv, readback_cleanup = await launch_mod.wrap_harness_child(
+            wrap_argv_async,
+            self.backend,
             [self._launcher, *_PI_RPC_ARGS],
             mode=ctx.sandbox_mode,
             strip_python_env=True,
@@ -1236,6 +1343,7 @@ class PiLaunch(ProcessAdapter):
                 extension_path,
                 worker=self._worker,
                 launch_dir=self._launch_dir,
+                node=self._node,
             )
         finally:
             if readback_cleanup:
@@ -1258,6 +1366,7 @@ class PiLaunch(ProcessAdapter):
             stderr_label=spawn_label,
             extra_hidden_dirs=hidden,
             extra_expose_files=expose,
+            wrap_child=functools.partial(launch_mod.wrap_harness_session, self.backend),
         )
 
     def session_mcp_servers(self, session: ProcessSession) -> list[dict[str, Any]]:
@@ -1290,6 +1399,9 @@ class PiLaunch(ProcessAdapter):
             env.pop(_ENV_PI_LAUNCH_DIR, None)
             if self._launch_dir:
                 env[_ENV_PI_LAUNCH_DIR] = self._launch_dir
+            env.pop(_ENV_PI_NODE, None)
+            if self._node:
+                env[_ENV_PI_NODE] = self._node
             if self._mcp_handoff:
                 env[_ENV_PI_MCP_HANDOFF] = self._mcp_handoff
                 env[_ENV_PI_MCP_KEY] = self._mcp_key.hex()

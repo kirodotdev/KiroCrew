@@ -57,11 +57,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
+
+from kiro_crew.session_line_delete import delete_own_metadata_line
 
 if TYPE_CHECKING:
     from types import TracebackType
@@ -171,6 +172,31 @@ async def resolve_resume(
     return recorded, "", ""
 
 
+async def other_harness_reason(state: Any, key: str, recorded: TurnTranscript) -> str:
+    """Why the new chat *key* could not load *recorded*'s session, or ``""``.
+
+    The chat's first claim drops a session of another harness and starts empty
+    (``detect_provider_switch``), so its two labels are compared before the record is taken.
+    """
+    from kiro_crew.agent_sdk.backends import backend_to_stored
+    from kiro_crew.agent_sdk.drivers.acp import provider_label_for_backend
+    from kiro_crew.agent_sdk.kas_tool_names import is_kas_provider_label
+    from kiro_crew.apps.agent_launch import app_agent_turn_backend
+    from kiro_crew.crewmate_harness import harness_label
+
+    session_key = session_key_for(key)
+    backend = await app_agent_turn_backend(state.sessions, session_key, new_chat=True) or ""
+    if recorded.provider == provider_label_for_backend(backend):
+        return ""
+    if not is_kas_provider_label(recorded.provider):
+        return "the recorded turn ran on a harness that new chats do not run on"
+    kas, chosen = harness_label("kas"), harness_label(backend_to_stored(backend))
+    return (
+        f"the recorded turn ran on {kas} and new chats run on {chosen}: "
+        f"to open it, pick {kas} in Settings > Agent Harness first"
+    )
+
+
 async def resume_refusal(
     request: web.Request, state: Any, body: dict[str, Any], app: str, launch: ChatLaunch, key: str
 ) -> str:
@@ -196,6 +222,8 @@ async def resume_refusal(
         return reason
     if recorded.agent != body.get("agent"):
         return "the chat's agent is not the recorded turn's"
+    if reason := await other_harness_reason(state, key, recorded):
+        return reason
     request[_REQUEST_KEY] = _Resume(app=app, recorded=recorded, record_id=body[RESUME_FIELD])
     return ""
 
@@ -288,22 +316,33 @@ async def record_launched_slot(request: web.Request, state: Any, slot: Any, embe
     """
     from kiro_crew.dashboard.chat_utils import drained_to_thread, slot_history_key
     from kiro_crew.history_schema import EMBED_APP_META_KEY
+    from kiro_crew.members import note_session_backend_pick
     from kiro_crew.shared_crew.host_hooks import ensure_slot_recorded
 
     pending = request.get(_REQUEST_KEY)
     if isinstance(pending, _Resume):
+        from kiro_crew.agent_sdk.backends import backend_to_stored
+        from kiro_crew.agent_sdk.kas_tool_names import backend_of_provider_label
+
         # From here a retraction withdraws the line, whether or not the write lands.
         pending.slot = slot
+        # The chat's own harness, on its line too: a later change of the owner's selected
+        # one would have its first claim drop the recorded session.
+        slot.backend = backend_to_stored(backend_of_provider_label(pending.recorded.provider) or "")
+        note_session_backend_pick(slot.key, slot.backend)
     if not await ensure_slot_recorded(state, slot, extra={EMBED_APP_META_KEY: embed_app}):
         return False
-    if not isinstance(pending, _Resume):
-        return True
     try:
         meta, readable = await drained_to_thread(
             state.conversation_log.get_metadata_status, slot_history_key(slot)
         )
     except Exception:  # noqa: BLE001 - an unreadable line proves nothing
         meta, readable = {}, False
+    if not isinstance(pending, _Resume):
+        # The key keeps its saved chat's harness, never that of a deleted one.
+        if readable:
+            note_session_backend_pick(slot.key, str(meta.get("backend") or ""))
+        return True
     if readable and _is_this_creates_line(meta, slot, pending.app):
         return True
     taken = "the key took a saved conversation during the create"
@@ -446,7 +485,9 @@ def _rollback_on_exit(state: Any, pending: _Resume) -> Any:
 async def _roll_back(state: Any, pending: _Resume, slot: Any) -> None:
     """Withdraw a retracted newborn's seed and then its record line, so the key is free again."""
     from kiro_crew.dashboard.chat_utils_slots import _history_key_for
+    from kiro_crew.members import note_session_backend_pick
 
+    note_session_backend_pick(slot.key, getattr(state._slots.get(slot.key), "backend", ""))
     log = getattr(state, "conversation_log", None)
     if log is None:
         return
@@ -467,7 +508,7 @@ async def _roll_back(state: Any, pending: _Resume, slot: Any) -> None:
                 return
         try:
             await asyncio.to_thread(
-                _delete_own_line,
+                delete_own_metadata_line,
                 log,
                 history_key,
                 lambda meta: _is_this_creates_line(meta, slot, pending.app),
@@ -479,35 +520,12 @@ async def _roll_back(state: Any, pending: _Resume, slot: Any) -> None:
         await _put_back(pending)
 
 
-#: How many times the rollback deletes a record line the platform refused to remove.
-_DELETE_ATTEMPTS = 3
-#: Seconds between those attempts (a Windows sharing violation ends with the other handle).
-_DELETE_RETRY_SECS = 0.25
-
-
-def _delete_own_line(log: Any, history_key: str, guard: Any) -> bool:
-    """Delete the create's lone record line, again while a refused delete left it so. Blocking.
-
-    ``delete_if_metadata_only`` answers False both for a file it must keep and for an
-    unlink the platform refused; only the second leaves the file still the one line
-    *guard* accepts, so only that is tried again, at most :data:`_DELETE_ATTEMPTS` times.
-    """
-    for attempt in range(_DELETE_ATTEMPTS):
-        if log.delete_if_metadata_only(history_key, guard):
-            return True
-        meta, readable = log.get_metadata_status(history_key)
-        still_ours = log.has_log(history_key) and readable and guard(meta)
-        if not still_ours or log.has_messages(history_key) or attempt + 1 == _DELETE_ATTEMPTS:
-            return False
-        time.sleep(_DELETE_RETRY_SECS)
-    return False
-
-
 __all__ = [
     "RESUME_FIELD",
     "RESUME_IN_PROGRESS",
     "conversation_taken_reason",
     "fresh_key_reason",
+    "other_harness_reason",
     "record_launched_slot",
     "resolve_resume",
     "resume_live_refusal",

@@ -29,7 +29,6 @@ from kiro_crew.computer_use import windows_program_identity as identity
 from kiro_crew.computer_use.app_identity import (
     ANCHOR_IMAGE_PATH,
     EMPTY_LIST_REMEDY,
-    REASON_DOWNLOADED_DRIVER,
     REASON_DRIVER_CANNOT_CHECK,
     REASON_UNCHECKED,
 )
@@ -255,9 +254,8 @@ class TestEveryRefusalNamesARemedy:
     @pytest.mark.parametrize(
         "reason",
         [getattr(identity, name) for name in _IDENTITY_REASONS]
-        + [REASON_UNCHECKED, REASON_DRIVER_CANNOT_CHECK, REASON_DOWNLOADED_DRIVER],
-        ids=_IDENTITY_REASONS
-        + ["REASON_UNCHECKED", "REASON_DRIVER_CANNOT_CHECK", "REASON_DOWNLOADED_DRIVER"],
+        + [REASON_UNCHECKED, REASON_DRIVER_CANNOT_CHECK],
+        ids=_IDENTITY_REASONS + ["REASON_UNCHECKED", "REASON_DRIVER_CANNOT_CHECK"],
     )
     def test_every_allowed_apps_refusal_names_the_empty_list_remedy(self, reason: str) -> None:
         assert reason.endswith(EMPTY_LIST_REMEDY)

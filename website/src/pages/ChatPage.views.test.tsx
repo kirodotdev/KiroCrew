@@ -15,10 +15,10 @@ const seen = vi.hoisted(() => ({
   crewWindow: null as null | { onClose?: () => void; target: unknown },
   crewGuard: null as null | { onClose?: () => void },
   flyout: null as null | { onExpand: () => void; onDismiss: () => void; slots: { key: string }[] },
-  headerMenu: null as null | { onReveal?: () => void; onRename?: () => void },
+  headerMenu: null as null | { activeSlot?: string | null; onReveal?: () => void; onRename?: () => void },
   pinnedPrompt: null as null | { onToggleExpanded: () => void; onJump: () => void },
   toolGroups: [] as Array<{ onApprove: (a: string) => Promise<void>; pendingPermCount: number; count: number }>,
-  welcome: null as null | { agentWelcome?: string },
+  welcome: null as null | { agentWelcome?: string; onSend?: (text: string) => unknown; moreOpenIn?: readonly string[]; setMoreOpenIn?: (next: () => readonly string[]) => void },
   thinkingTurnId: undefined as string | null | undefined,
   thinkingOnChange: null as null | ((next: unknown) => void),
   footerThinkingRow: undefined as undefined | null | ((statusRow: ReactNode) => ReactNode),
@@ -56,12 +56,12 @@ vi.mock('../components/SlotTagPopover', () => ({ default: () => null }))
 vi.mock('./chat/page/MobileTopBar', () => ({ default: () => null }))
 vi.mock('../guide/GuideRevealScope', () => ({ GuideRevealScope: ({ children }: { children: ReactNode }) => <>{children}</> }))
 vi.mock('./chat/ChatHeaderMenu', () => ({
-  ChatHeaderMenu: (p: { onReveal?: () => void; onRename?: () => void }) => { seen.headerMenu = p; return null },
+  ChatHeaderMenu: (p: { activeSlot?: string | null; onReveal?: () => void; onRename?: () => void }) => { seen.headerMenu = p; return null },
 }))
 vi.mock('./chat/SessionTitleControl', () => ({ default: () => null }))
 vi.mock('../components/InboundLinkChip', () => ({ default: () => null }))
 vi.mock('../components/ChatHeaderChips', () => ({ default: () => null }))
-vi.mock('../components/crew/CrewWorkerBreadcrumb', () => ({ CrewWorkerBreadcrumb: () => null }))
+vi.mock('../components/crew/CrewWorkerBreadcrumb', () => ({ CrewWorkerBreadcrumb: ({ menu }: { menu?: ReactNode }) => <>{menu}</> }))
 vi.mock('./chat', async (orig) => ({
   ...(await orig<typeof import('./chat')>()),
   PinnedPrompt: (p: { onToggleExpanded: () => void; onJump: () => void }) => { seen.pinnedPrompt = p; return null },
@@ -79,7 +79,7 @@ vi.mock('./chat/CollapsibleToolGroup', () => ({
 vi.mock('./chat/TurnBlock', () => ({ default: () => null }))
 vi.mock('./chat/TurnNavigationMinimap', () => ({ default: () => null }))
 vi.mock('./chat/EarlierMessagesBar', () => ({ default: () => null }))
-vi.mock('../components/WelcomeView', () => ({ default: (p: { agentWelcome?: string }) => { seen.welcome = p; return null } }))
+vi.mock('../components/WelcomeView', () => ({ default: (p: { agentWelcome?: string; onSend?: (text: string) => unknown }) => { seen.welcome = p; return null } }))
 vi.mock('../components/SessionPulseSurveyCard', () => ({ default: () => null }))
 // The row reads the chat's rows from the store, which this file renders no
 // Provider for. The stand-in shows the props the view hands it.
@@ -95,6 +95,7 @@ import SessionsSidebarChrome from './chat/page/SessionsSidebarChrome'
 import ChatTitleOverlay from './chat/page/ChatTitleOverlay'
 import { registeredCopies } from '../uiLocations/targetRegistry'
 import ChatTranscriptView from './chat/page/ChatTranscriptView'
+import { cardMaySend } from './chat/page/composerSend'
 import { requestSlotReveal } from '../store/chatSlice'
 import { transcriptShownFor } from '../hooks/useAckCronNotesInView'
 
@@ -231,6 +232,17 @@ describe('ChatTitleOverlay', () => {
     expect(slot.className).toContain('mr-auto')
     expect(slot.parentElement!.className).toContain('grow')
     expect(slot.closest('.ml-auto')).toBeNull()
+  })
+
+  it("offers no pop out in an app's desktop window", () => {
+    const POP_OUT = 'Pop out session to its own window'
+    const main = render(<ChatTitleOverlay {...base({})} />)
+    expect(screen.getByRole('button', { name: POP_OUT })).toBeInTheDocument()
+    main.unmount()
+    onTestFinished(() => window.history.replaceState(null, '', '/'))
+    window.history.replaceState(null, '', '/popout/desktop/pets/panel')
+    render(<ChatTitleOverlay {...base({})} />)
+    expect(screen.queryByRole('button', { name: POP_OUT })).toBeNull()
   })
 
   it('names the split chord the keyboard has in the enter-split hover text', () => {
@@ -376,6 +388,20 @@ describe('ChatTitleOverlay', () => {
     expect(screen.queryByTestId('crew-worker-open-panel')).toBeNull()
   })
 
+  it('opens the session menu (Reload session) from a Crew worker header, which no sidebar row lists, beside the worker name', () => {
+    const worker = { key: 'slot-a', crew_root: 'root-1' } as never
+    const { unmount } = render(<ChatTitleOverlay {...base({ currentSlot: worker })} />)
+    expect(screen.getByTestId('crew-worker-menu')).toBeInTheDocument()
+    expect(seen.headerMenu!.activeSlot).toBe('slot-a')
+    // The worker's row has no sidebar copy to reveal, and the breadcrumb has no title to rename.
+    expect(seen.headerMenu!.onReveal).toBeUndefined()
+    expect(seen.headerMenu!.onRename).toBeUndefined()
+    unmount()
+    // A phone carries the same menu in its top bar, so the header does not draw a second.
+    render(<ChatTitleOverlay {...base({ currentSlot: worker, titleInTopbar: true })} />)
+    expect(screen.queryByTestId('crew-worker-menu')).toBeNull()
+  })
+
   it('toggles and jumps to the pinned prompt', () => {
     const setPinExpanded = vi.fn()
     const scrollToPinnedPrompt = vi.fn()
@@ -400,7 +426,7 @@ describe('ChatTranscriptView', () => {
   const msg = (role: string, ts: string, meta?: Record<string, unknown>) => ({ role, content: role, ts, cls: '', ...(meta ? { meta } : {}) }) as never
   const row = (data: unknown, index: number) => ({ mounted: true, data, index, key: `k${index}` })
   const base = (items: unknown[], over: Partial<TranscriptProps> = {}): TranscriptProps => props<TranscriptProps>({
-    isWelcomeState: false, visibleDisplayItems: items.map(row) as never, renderedDisplayItems: items as never,
+    isWelcomeState: false, visibleDisplayItems: items.map(row) as never, renderedDisplayItems: items as never, turnLive: () => undefined,
     virt: { measureRef: () => undefined, restoreGate: false } as never, chatConfig: {} as never, pinned: null, chatNav: { sections: [] } as never,
     renderMessage: (_i: number, m: { ts: string }) => <span>{m.ts}</span>, stableMsgKey: (m: { ts: string }) => m.ts,
     decideRow: vi.fn(async () => undefined), toggleAct: vi.fn(), activityOpen: false, slotRunning: false,
@@ -478,6 +504,28 @@ describe('ChatTranscriptView', () => {
     const slot = { key: 'slot-a', messages: 0, running: false, welcome_message: 'Drop a URL and I will draft slides.' } as never
     renderView(<ChatTranscriptView {...base([], { isWelcomeState: true, crewModeOn: false, currentSlot: slot })} />)
     expect(seen.welcome?.agentWelcome).toBe('Drop a URL and I will draft slides.')
+  })
+
+  it("sends a start-screen card as its own text, isolated from the message box and marked as software's; offline it hands no send", () => {
+    const sendCard = vi.fn()
+    const { rerender } = renderView(<ChatTranscriptView {...base([], { isWelcomeState: true, crewModeOn: false, sendCard })} />)
+    seen.welcome!.onSend!('zzq card')
+    expect(sendCard.mock.calls).toEqual([['zzq card', undefined, undefined, true, false, undefined, undefined, [], 'software', true]])
+    // "Show more ideas" pressed in a chat is still open after the transcript took the start screen's place.
+    act(() => { seen.welcome!.setMoreOpenIn!(() => ['slot-a']) })
+    rerender(<ChatTranscriptView {...base([], { isWelcomeState: false })} />)
+    rerender(<ChatTranscriptView {...base([], { isWelcomeState: true, crewModeOn: false })} />)
+    expect(seen.welcome!.moreOpenIn).toEqual(['slot-a'])
+    expect(seen.welcome!.onSend).toBeUndefined()
+  })
+
+  it('lets a card send only when the message box may: connected, and in a chat, and none of its locks on', () => {
+    const idle = { memorySwitching: false, crewModeSwitching: null, crewRootClosed: false, typingLock: null, composerOptimizing: false, sendHeld: false, noChat: false }
+    expect(cardMaySend(true, idle)).toBe(true)
+    expect(cardMaySend(false, idle)).toBe(false)
+    for (const on of [{ memorySwitching: true }, { crewModeSwitching: 'on' }, { crewRootClosed: true }, { typingLock: { holder: 'zzq' } }, { composerOptimizing: true }, { sendHeld: true }, { noChat: true }]) {
+      expect(cardMaySend(true, { ...idle, ...on })).toBe(false)
+    }
   })
 
   it('decides a group approval through the newest unresolved permission row, and a group with none names no row', async () => {

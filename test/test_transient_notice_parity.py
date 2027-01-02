@@ -33,13 +33,7 @@ from pathlib import Path
 import pytest
 
 from kiro_crew.acp import kas_route
-from kiro_crew.acp.kas_route import (
-    REASON_CONFIGURED,
-    REASON_KIRO_CLI_LAUNCHER,
-    REASON_KIRO_CLI_SIGNED_OUT,
-    REASON_NO_KIRO_CLI,
-    KasRoute,
-)
+from kiro_crew.acp.kas_route import OWN_ENGINE, KasRoute
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 from kiro_crew.messaging import empty_turn_copy
 
@@ -355,6 +349,7 @@ def test_every_unresolved_site_has_its_wording_pinned() -> None:
 
 def _run_time_wording() -> dict[str, list[str]]:
     """The wording of each token whose site picks its text at run time."""
+    from kiro_crew.dashboard import gateway_notice as gn
     from kiro_crew.dashboard.chat_runner import (
         SESSION_NOT_FOUND_GIVE_UP_TEXT,
         SESSION_NOT_FOUND_RETRY_TEXT,
@@ -392,6 +387,10 @@ def _run_time_wording() -> dict[str, list[str]]:
             "wakes for 2026-11-01 (UTC) and is paused until the next UTC day. Updates "
             "meanwhile are folded into one wake after the pause."
         ],
+        # The row names the card's question at run time.
+        "decision_card_save_failed": [
+            gn.GATEWAY_DECISION_CARD_SAVE_FAILED_TEXT.format(title="Raise the limit?")
+        ],
     }
 
 
@@ -424,6 +423,8 @@ def test_every_cancelled_replay_wording_has_its_own_token() -> None:
     seen: dict[str, set[str]] = {}
     for family in ReplayFamily:
         for revocation in revocations:
+            if not cancel_notice(family, revocation):
+                continue
             token = cancel_notice_token(family, revocation)
             text = cancel_notice(family, revocation)
             assert _legacy_token(text) == token, (family, revocation, text)
@@ -441,6 +442,45 @@ def test_localized_copy_avoids_internal_vocabulary() -> None:
     for key, text in copy.items():
         lowered = text.lower()
         assert "hiccup" not in lowered and "backend" not in lowered, (key, text)
+
+
+def test_a_refused_message_names_resume_only_where_the_button_is() -> None:
+    from kiro_crew.credential_errors import KIRO_REFUSED_TEXT
+    from kiro_crew.llm_helpers import SIGN_IN_RENEWED_RETRY_NOTICE
+
+    for path in _EN_CATALOG.parent.glob("*.json"):
+        if path.name == "en.manual.json":
+            continue
+        chat = json.loads(path.read_text(encoding="utf-8"))["pages"]["chat"]
+        # The button is named by the word it shows, and only on a card that has it.
+        button = chat["errorCard"]["resume"].strip("[]· ")
+        assert button in chat["errorCard"]["retry_signed_in_refused"], path.name
+        assert button not in chat["gatewayNotice"]["signed_in_refused"], path.name
+    chat = json.loads(_EN_CATALOG.read_text(encoding="utf-8"))["pages"]["chat"]
+    copy = chat["gatewayNotice"]
+    with_button = chat["errorCard"]["retry_signed_in_refused"]
+    assert with_button.replace("press Resume", "send it again") == copy["signed_in_refused"]
+    assert KIRO_REFUSED_TEXT == copy["signed_in_refused"]
+    assert SIGN_IN_RENEWED_RETRY_NOTICE == f"⟳ {copy['sign_in_renewed_retrying']}"
+
+
+@pytest.mark.parametrize("token", ["kiro_no_answer", "mcp_settings_unread"])
+def test_a_failed_start_names_resume_only_where_the_button_is(token: str) -> None:
+    from kiro_crew.acp.kas_hung_start import KasStartHung
+
+    for path in _EN_CATALOG.parent.glob("*.json"):
+        if path.name == "en.manual.json":
+            continue
+        chat = json.loads(path.read_text(encoding="utf-8"))["pages"]["chat"]
+        button = chat["errorCard"]["resume"].strip("[]· ")
+        assert button in chat["errorCard"][f"retry_{token}"], path.name
+        assert button not in chat["gatewayNotice"][token], path.name
+    chat = json.loads(_EN_CATALOG.read_text(encoding="utf-8"))["pages"]["chat"]
+    plain = chat["gatewayNotice"][token]
+    with_button = chat["errorCard"][f"retry_{token}"]
+    assert with_button.replace("press Resume", "send again") == plain
+    if token == "kiro_no_answer":
+        assert str(KasStartHung(after=40)) == plain.replace("{{seconds}}", "40")
 
 
 def _code_objects(module: types.ModuleType) -> list[types.CodeType]:
@@ -500,10 +540,7 @@ def test_gateway_notice_meta_shape() -> None:
     ("route", "named"),
     [
         (None, None),
-        (KasRoute(bundle=False), "relay"),
-        (KasRoute(bundle=True, reason=REASON_NO_KIRO_CLI), "bundle"),
-        (KasRoute(bundle=True, reason=REASON_KIRO_CLI_SIGNED_OUT), "bundle"),
-        (KasRoute(bundle=True, reason=REASON_CONFIGURED), "bundle"),
+        (OWN_ENGINE, "bundle"),
     ],
 )
 def test_kas_signed_out_row_carries_the_token_and_its_route(
@@ -518,37 +555,14 @@ def test_kas_signed_out_row_carries_the_token_and_its_route(
     meta = _terminal_error_meta(AcpAuthRequired(text, backend=ACP_BACKEND_KAS))
     # The route rides along so the translated row text names it where the row is
     # shown as text (a crew window, the CLI); the sign-in prompts name no route
-    # (the recorded decision on signed-out sign-in prompts).
+    # (the recorded decision on signed-out sign-in prompts). A KAS spawn runs
+    # only Kiro Crew's own engine, so the row offers Kiro Crew's sign-in alone.
     expected: dict[str, object] = {"kind": "auth_required", "notice": "kas_signed_out"}
-    if named == "relay":
-        # Either sign-in starts the relay: the row offers kiro-cli's commands too.
-        expected = {"kind": "kiro_cli_sign_in", "crew_sign_in": True, "notice": "kas_signed_out"}
     if named:
         expected["notice_args"] = {"route": named}
     assert meta == expected
 
 
-def test_other_signed_out_wording_keeps_its_english(monkeypatch: pytest.MonkeyPatch) -> None:
-    from kiro_crew.acp.transport_errors import AcpAuthRequired
-    from kiro_crew.agent_sdk.host_auth import signed_out_message
-    from kiro_crew.dashboard.chat_turn.recovery import _terminal_error_meta
-
-    # The launcher relay names `kiro-cli login`, which the translated copy does not.
-    launcher = KasRoute(bundle=False, reason=REASON_KIRO_CLI_LAUNCHER)
-    monkeypatch.setattr(kas_route, "_LAST_SPAWN_ROUTE", launcher)
-    text = signed_out_message(ACP_BACKEND_KAS)
-    assert "kiro-cli login" in text
-    meta = _terminal_error_meta(AcpAuthRequired(text, backend=ACP_BACKEND_KAS))
-    # Only kiro-cli's own sign-in starts a launcher no vault answers: no Sign in.
-    assert meta == {"kind": "kiro_cli_sign_in"}
-    # A sentence written under another route than the live one is not re-labelled.
-    monkeypatch.setattr(kas_route, "_LAST_SPAWN_ROUTE", KasRoute(bundle=False))
-    bundle_text = f"{KasRoute(bundle=True, reason=REASON_CONFIGURED).describe()}. Not signed"
-    meta = _terminal_error_meta(AcpAuthRequired(bundle_text, backend=ACP_BACKEND_KAS))
-    assert meta == {"kind": "kiro_cli_sign_in", "crew_sign_in": True}
-
-
-_RELAY_NOTICE = {"notice": "kas_signed_out", "notice_args": {"route": "relay"}}
 _BUNDLE_NOTICE = {"notice": "kas_signed_out", "notice_args": {"route": "bundle"}}
 
 
@@ -556,34 +570,10 @@ _BUNDLE_NOTICE = {"notice": "kas_signed_out", "notice_args": {"route": "bundle"}
     ("written", "expected"),
     [
         (None, {"kind": "auth_required", "notice": "kas_signed_out"}),
-        (
-            KasRoute(bundle=False),
-            {"kind": "kiro_cli_sign_in", "crew_sign_in": True, **_RELAY_NOTICE},
-        ),
-        (
-            KasRoute(bundle=True, reason=REASON_NO_KIRO_CLI),
-            {"kind": "auth_required", **_BUNDLE_NOTICE},
-        ),
-        (
-            KasRoute(bundle=True, reason=REASON_CONFIGURED),
-            {"kind": "auth_required", **_BUNDLE_NOTICE},
-        ),
-        (KasRoute(bundle=False, reason=REASON_KIRO_CLI_LAUNCHER), {"kind": "kiro_cli_sign_in"}),
-        (
-            KasRoute(bundle=False, reason=REASON_KIRO_CLI_LAUNCHER, crew_auth=True),
-            {"kind": "kiro_cli_sign_in", "crew_sign_in": True},
-        ),
+        (OWN_ENGINE, {"kind": "auth_required", **_BUNDLE_NOTICE}),
     ],
 )
-@pytest.mark.parametrize(
-    "moved_to",
-    [
-        None,
-        KasRoute(bundle=False),
-        KasRoute(bundle=True, reason=REASON_KIRO_CLI_SIGNED_OUT),
-        KasRoute(bundle=False, reason=REASON_KIRO_CLI_LAUNCHER),
-    ],
-)
+@pytest.mark.parametrize("moved_to", [None, OWN_ENGINE])
 def test_the_row_follows_the_route_its_sentence_was_written_for(
     monkeypatch: pytest.MonkeyPatch,
     written: KasRoute | None,
@@ -607,8 +597,7 @@ def test_the_row_follows_the_route_its_sentence_was_written_for(
     ("route", "named"),
     [
         (None, None),
-        (KasRoute(bundle=False), "relay"),
-        (KasRoute(bundle=True, reason=REASON_CONFIGURED), "bundle"),
+        (OWN_ENGINE, "bundle"),
     ],
 )
 @pytest.mark.parametrize("request_id", ["", "4f2a-77"])
@@ -620,7 +609,7 @@ def test_kas_signed_out_error_frame_row_carries_the_token(
     from kiro_crew.dashboard.chat_turn.recovery import _terminal_error_meta
 
     monkeypatch.setattr(kas_route, "_LAST_SPAWN_ROUTE", route)
-    # kiro-cli's own refusal on a signed-out relay. The formatter's sign-in arm
+    # The engine's own refusal when signed out. The formatter's sign-in arm
     # writes the signed-out sentence, then its model-switch note, then the
     # request id when the frame carries one.
     data = "Not logged in. Run `kiro-cli login` first."
@@ -635,8 +624,6 @@ def test_kas_signed_out_error_frame_row_carries_the_token(
     assert "Switching models will not help" in text
     assert (f"(request_id: {request_id})" in text) is bool(request_id)
     expected: dict[str, object] = {"kind": "auth_required", "notice": "kas_signed_out"}
-    if named == "relay":
-        expected = {"kind": "kiro_cli_sign_in", "crew_sign_in": True, "notice": "kas_signed_out"}
     if named:
         expected["notice_args"] = {"route": named}
     assert _terminal_error_meta(caught.value) == expected

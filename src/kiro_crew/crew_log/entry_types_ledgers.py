@@ -390,8 +390,9 @@ TYPES: tuple[EntryType, ...] = (
                 item_type=JSON_OBJECT,
                 note=(
                     "The item's whole list of reported files and links, newest first, "
-                    "set by report: seq, ref and at, checked for shape by the fold. A "
-                    "report without it keeps the item's list."
+                    "set by report: seq, ref and at, checked for shape by the fold. A row "
+                    "a remote worker reported also carries its crew (worker_instance_id). "
+                    "A report without it keeps the item's list."
                 ),
             ),
             Field("summary", JSON_STRING, note="The worker's summary, set by report."),
@@ -412,6 +413,13 @@ TYPES: tuple[EntryType, ...] = (
             Field("event_ts", JSON_STRING, note="The store's stamp on that event."),
             Field("created_at", JSON_STRING, note="The item's committed creation stamp."),
             Field("last_report_at", JSON_STRING, note="The item's committed last-report stamp."),
+            Field(
+                "last_report_status",
+                JSON_STRING,
+                enum=WORK_WORKER_STATUSES,
+                enum_closed=True,
+                note="On a baseline entry: the status of the item's last report, which a bind keeps.",
+            ),
             Field(
                 "received_at",
                 JSON_STRING,
@@ -446,6 +454,14 @@ TYPES: tuple[EntryType, ...] = (
                     "What the item needs from the person, set by ask: {what, why, options: "
                     "[{label, outcome}], pick, pick_why, written_at}, written_at the "
                     "store's stamp. decide and close clear it without logging the field."
+                ),
+            ),
+            Field(
+                "wake_ref",
+                JSON_STRING,
+                note=(
+                    "The ref of the owner's wake the item is for, set by create and "
+                    "repeated by close. The gateway stamps it; absent when it is for none."
                 ),
             ),
             Field(
@@ -533,6 +549,15 @@ TYPES: tuple[EntryType, ...] = (
                 ),
             ),
             Field(
+                "peer_deliverable_seq",
+                JSON_INT,
+                note=(
+                    "On an ingested peer report that read new rows of the peer's deliverables "
+                    "(taken, or dropped as too large): the highest peer row seq among them. The work fold keeps the highest "
+                    "per binding, and the hub takes only the rows numbered above it."
+                ),
+            ),
+            Field(
                 "relay",
                 JSON_STRING,
                 note=(
@@ -588,6 +613,11 @@ TYPES: tuple[EntryType, ...] = (
             ),
             Field("credits", JSON_FLOAT, note="What the closer billed. Absent is not zero."),
             Field("duration_ms", JSON_INT, note="How long the closer's work ran."),
+            Field(
+                "wake_ref",
+                JSON_STRING,
+                note="The ref of the owner's wake the worker's item is for, when it is for one.",
+            ),
         ),
         note=(
             "Written when a turn, subagent or background closer lands in a session bound "

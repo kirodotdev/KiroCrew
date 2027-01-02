@@ -20,6 +20,7 @@ import { pendingRefresh } from '../api/refreshOnce'
 import { retryDelayPolicy, retryPolicy } from '../api/queryClient'
 import { reportSeamCollision } from '../apps/seamCollision'
 import { safeGetItem, safeRemoveItem, safeSetItem } from '../utils/safeStorage'
+import { parseErrorCode, parseErrorField } from '../utils/errorReport'
 import {
   normalizeThemeSchedule,
   readStoredThemeSchedule,
@@ -30,6 +31,7 @@ import { useThemeSchedule } from './useThemeSchedule'
 import { useThemeModeOverride } from './themeModeOverride'
 import { HIGH_CONTRAST_THEME, contrastActive } from '../utils/contrastPreference'
 import { useContrastPreference } from './useContrastPreference'
+import { themeEntryFromRow, type ThemeListRow } from './themeCatalogRow'
 import {
   adoptServerLiquidGlass,
   readLiquidGlass,
@@ -72,6 +74,8 @@ export interface ThemeEntry {
   custom?: boolean
   /** True for themes installed from a folder/GitHub (read-only), vs editor-created customs. */
   installed?: boolean
+  /** True for a pack that ships with Kiro Crew: it can be picked, not edited or deleted. */
+  official?: boolean
   /**
    * True when `label` came from the catalog (`THEME_LABEL_KEY`). Every other name
    * is a verbatim proper noun, so a picker marks it `translate="no"` and
@@ -79,6 +83,12 @@ export interface ThemeEntry {
    * treats it as copy.
    */
   translated?: boolean
+  /** An installed pack whose install recorded a GitHub repo or folder it can be fetched from again. */
+  refreshable?: boolean
+  /** That repo URL or folder path, shown on the Refresh button. */
+  sourceLabel?: string
+  /** False for an installed pack that predates source records (no Refresh until it is reinstalled). */
+  sourceRecorded?: boolean
 }
 
 export interface ThemeFontFace {
@@ -205,6 +215,9 @@ export interface CustomThemeData {
   light: Record<string, string>
   /** Capability tier: 0 color · 1 branded · 2 experience. Absent ⇒ 0. */
   level?: number
+  /** `'palette'` when an installed pack's theme.json opts its Settings icon
+   *  tiles into its palette (`buildCustomThemeCss`). Absent: the fixed hues. */
+  settingsTiles?: 'palette'
   /** L1/L2 asset descriptor from the backend (installed themes only). */
   assets?: ThemeAssets
 }
@@ -662,6 +675,9 @@ export interface ThemeContextValue {
    * switching back to a loaded pack is false again.
    */
   installedThemeLoadFailed: boolean
+  /** Why the gateway refused that pack, or null when it gave no reason. Text about
+   *  the pack's own files, in English, as an install refusal gives it. */
+  installedThemeLoadReason: string | null
   /** The installed-theme catalog's current non-auth load failure, or null.
    *  Set while the boot fetch is still retrying as well as once it has settled,
    *  so the failure is reportable rather than an invisible retry loop; an auth
@@ -696,6 +712,10 @@ export interface ThemeContextValue {
   themeBootReady: boolean
   /** The boot read answered. `themeBootReady` also turns true when it failed. */
   themeBootRead: boolean
+  /** The boot read says that the `first_run_cards` preview is on: first run ends without its screens. */
+  firstRunCards: boolean
+  /** Ask for the boot read again, after it failed. */
+  retryThemeBoot: () => void
   markOnboarded: () => void
   markImportOnboarded: () => void
   addCustomTheme: (data: Omit<CustomThemeData, 'slug'> & { slug?: string }) => Promise<CustomThemeData>
@@ -780,6 +800,8 @@ const CATALOG_QUERY_KEY = ['custom-themes-catalog'] as const
 interface CatalogSnapshot {
   themes: ThemeEntry[]
   dataMap: Map<string, CustomThemeData>
+  /** Per slug, the `reason` a refused detail answered with. */
+  refusals: Map<string, string>
 }
 
 /** True when installing `next` over `held` changes nothing: the same slugs, each with
@@ -878,7 +900,7 @@ async function fetchCatalog(hooks: CatalogFetchHooks, replayed = false): Promise
         })
         .catch(() => null)
     : Promise.resolve(null)
-  let res: { themes?: Array<{ slug: string; name: string; emoji: string; source?: string }> }
+  let res: { themes?: ThemeListRow[] }
   try {
     res = await api.themes()
   } catch (e) {
@@ -894,12 +916,7 @@ async function fetchCatalog(hooks: CatalogFetchHooks, replayed = false): Promise
   }
   if (hooks.superseded()) throw supersededError()
   const entries = res.themes || []
-  const themes: ThemeEntry[] = entries.map((t) => ({
-    value: `custom-${t.slug}`,
-    label: `${t.emoji} ${t.name}`,
-    custom: true,
-    installed: t.source === 'installed',
-  }))
+  const themes: ThemeEntry[] = entries.map(themeEntryFromRow)
   const catalogSlugs = new Set<string>(entries.map((t) => t.slug))
   const early = await earlyDetail
   if (hooks.superseded()) throw supersededError()
@@ -932,8 +949,14 @@ async function fetchCatalog(hooks: CatalogFetchHooks, replayed = false): Promise
   // picker readies them (`prewarmThemeSheets`); the apply effect adds or turns
   // on a pack's sheets when it is selected.
   const activeSlug = hooks.activeSlug()
-  for (const r of results) {
-    if (r.status !== 'rejected') {
+  const refusals = new Map<string, string>()
+  for (const [i, r] of results.entries()) {
+    if (r.status === 'rejected') {
+      // Only the pack's own refusal: another failure's `reason` is not about its files.
+      const body = r.reason instanceof ApiError ? r.reason.body : ''
+      const reason = parseErrorCode(body) === 'invalid_installed_theme' && parseErrorField(body, 'reason')
+      if (reason) refusals.set(pending[i].slug, reason)
+    } else {
       // A throw while building one pack's CSS leaves only that pack unstyled
       // (and out of the map, so it is reported), never the whole catalog.
       try {
@@ -959,7 +982,7 @@ async function fetchCatalog(hooks: CatalogFetchHooks, replayed = false): Promise
     if (startSlug === hooks.activeSlug()) clearCachedThemeData()
     removeCustomThemeCSS(startSlug)
   }
-  return { themes, dataMap }
+  return { themes, dataMap, refusals }
 }
 
 const EMPTY_THEMES: ThemeEntry[] = []
@@ -1241,7 +1264,7 @@ function useThemeState(): ThemeContextValue {
 
   // Fetch workspace theme config from server on boot.
   // Server is the source of truth; localStorage is a render cache.
-  const { data: bootData, isFetched: themeBootFetched } = useQuery({
+  const { data: bootData, isFetched: themeBootFetched, refetch: retryThemeBoot } = useQuery({
     queryKey: ['theme-boot'],
     queryFn: () => api.themeBoot(),
     staleTime: Infinity,  // only need it once on mount
@@ -1371,6 +1394,9 @@ function useThemeState(): ThemeContextValue {
     && activeSlugForFailure !== null
     && customThemes.some((t) => t.value === colorTheme)
     && !customThemeDataMap.has(activeSlugForFailure)
+  const installedThemeLoadReason = installedThemeLoadFailed
+    ? catalogQuery.data?.refusals.get(activeSlugForFailure) ?? null
+    : null
 
   // A relay Crew in front paints its own mode over this one, unsaved (themeModeOverride.ts).
   const modeOverride = useThemeModeOverride()
@@ -1700,6 +1726,7 @@ function useThemeState(): ThemeContextValue {
             ? old.themes
             : [...old.themes, { value, label: `${theme.emoji} ${theme.name}`, custom: true, installed: false }],
           dataMap: new Map(old.dataMap).set(theme.slug, theme),
+          refusals: old.refusals,
         }
       })
       writeDataMap(new Map(dataMapRef.current).set(theme.slug, theme), false)
@@ -1780,6 +1807,7 @@ function useThemeState(): ThemeContextValue {
     themeSwitching,
     overridesDropReport,
     installedThemeLoadFailed,
+    installedThemeLoadReason,
     customThemesLoadError,
     customThemesLoaded,
     customThemesUpdatedAt,
@@ -1796,6 +1824,8 @@ function useThemeState(): ThemeContextValue {
     importOnboarded,
     themeBootReady,
     themeBootRead: !!bootData,
+    firstRunCards: bootData?.first_run_cards === true,
+    retryThemeBoot,
     markOnboarded,
     markImportOnboarded,
     addCustomTheme,

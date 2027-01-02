@@ -10,8 +10,10 @@ The envelope carries the resolved prompt: in place of Claude Code's coding
 preset for a session with no tools, appended to it otherwise (claude-agent-acp
 reads a string as the whole system prompt and an object as preset options). The
 text is recorded as the session's native ``template://<agent>#prompt`` document,
-the record the context builder already reads to leave out a block the harness
-holds, so a chat on the same agent does not get it twice.
+which the context builder reads: the first message of a new conversation leaves out
+the block the envelope holds, so the prompt is sent once. A resumed conversation can
+still run on the system prompt it started with, so its turn carries the block unless
+its history shows it (:func:`kiro_crew.session_head.history_holds`).
 """
 
 from __future__ import annotations
@@ -33,9 +35,9 @@ def claude_spec_prompt(agent: object, spec: object, session_key: str, project: s
 
     ``""`` for no agent or the shipped default (the context builder sends Crew's
     persona there), a prompt-less spec, the managed contract pointer, and a Bot's
-    session (its essentials carry the prompt the record names), and a prompt whose
-    placeholders only the context block fills (:func:`_renders_as_written`). The
-    prompt is resolved through the context block's project-first and session-pin
+    session (its essentials carry the prompt the record names), and a prompt left to
+    the context block (:func:`_envelope_text`). A prompt with Crew's placeholders
+    travels filled. The prompt is resolved through the context block's project-first and session-pin
     precedence, including its ``file://`` containment. A ``None`` *spec* (a withheld
     MCP array) is resolved by name through that same path.
     """
@@ -54,7 +56,7 @@ def claude_spec_prompt(agent: object, spec: object, session_key: str, project: s
     raw, text = _resolved_spec_prompt(agent, spec, session_key, project)
     if not raw or not text:
         return ""
-    return text if _renders_as_written(agent, text, session_key) else ""
+    return _envelope_text(agent, text, session_key)
 
 
 def _resolved_spec_prompt(
@@ -126,29 +128,31 @@ def _resolved_spec_prompt(
     return raw, text.strip() if isinstance(text, str) else ""
 
 
-def _renders_as_written(agent: str, text: str, session_key: str) -> bool:
-    """Whether the context block would render *text* unchanged, so it may travel raw.
+def _envelope_text(agent: str, text: str, session_key: str) -> str:
+    """*text* as the envelope carries it, or ``""`` to leave it to the context block.
 
     A prompt carrying Crew's placeholders (``{bot_name}``, the sub-agent cap and the
-    rest) is filled only by the block's render, so it is left to the block: sent raw
-    it would reach the model unfilled. Text the render only appends to (a
-    conductor's sections) still counts as written, as on KAS. A render that fails
-    leaves the prompt to the block too.
+    rest) travels as the block's own render on live readings, the text KAS's wire
+    prompt carries, so a caller with no block (an app's own agent runner) gets it
+    filled. Text the render only appends to (a conductor's sections) travels as
+    written, as on KAS. A render that fails or comes out empty, and a pinned-memory
+    prompt (its render records the intro as told), are left to the block.
     """
     from kiro_crew.acp.types import PROVIDER_LABEL_CLAUDE
     from kiro_crew.context_assembly import agent_spec, sections
 
     if sections.PINNED_MEMORY_TOKEN in text:
-        return False
+        return ""
     try:
         rendered = agent_spec.render_live_contract(agent, text, session_key, PROVIDER_LABEL_CLAUDE)
     except Exception:  # noqa: BLE001 - the block renders it on its own path
         logger.warning("agent %s prompt not rendered for %s", agent, session_key, exc_info=True)
-        return False
-    if not rendered.startswith(text):
-        return False
-    rest = rendered[len(text) :]
-    return not rest or rest.startswith("\n")
+        return ""
+    if rendered.startswith(text):
+        rest = rendered[len(text) :]
+        if not rest or rest.startswith("\n"):
+            return text
+    return rendered.strip()
 
 
 def system_prompt_meta(prompt: str, *, zero_tools: bool) -> str | dict[str, Any]:

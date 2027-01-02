@@ -66,6 +66,7 @@ function readPanel(file: string): string {
  * an unlisted file fails, so the choice is always conscious.
  */
 const UNMAPPED_PANELS: Record<string, string> = {
+  'SecurityPanelApprovalModes.tsx': "the top of the Security tab's How approvals work: the full text of each approval mode, read-only, no setting",
   'SecurityPanelApprovalFlow.tsx': "the Security tab's How approvals work explainer: eight fixed example cases stepped through a drawing; it reads none of the user's rules and holds no setting",
   'MemoryPanel.tsx': 'Settings > Memory, the memory page for Global memory and each bot: records, profile docs and backups, no config setting',
   'remoteCrewTunnelError.tsx': "a Remote Crew row's connect-failure text (one sentence, the raw error folded under it); zero controls, no setting",
@@ -77,6 +78,7 @@ const UNMAPPED_PANELS: Record<string, string> = {
   'ChannelDisabledPanel.tsx': 'informational placeholder (locked/loading/error states), zero controls',
   'ChannelFolderBackfill.tsx': 'one action button shared by the channel panels; files existing conversations into the folder the OWNING panel configures, and holds no setting of its own',
   'CustomSoundsSection.tsx': 'the Notifications tab\'s add-a-sound form (name + tones) and the list of saved sounds; it creates entries rather than holding settings, and the sounds it saves are chosen through the per-category pickers NotificationsPanel already indexes',
+  'CustomThemeRow.tsx': "one row of the Display tab's Appearance > Custom & Installed Themes list: a theme's name and its Edit, Refresh and Delete actions; it acts on one theme and holds no setting",
   'FeatureTipsList.tsx': "the Chat tab's Discovery list of every curated tip, each with its own action button that navigates to the tip's setting; it reads the tip pool and holds no setting",
   'FollowDefaultModelAction.tsx': 'one action button under the Chat tab\'s Default Model that counts, then clears, the model older chats keep; it holds no setting of its own',
   'ChannelsPanel.tsx': 'list-detail shell routing to per-channel panels; carries no controls of its own',
@@ -113,10 +115,12 @@ const UNMAPPED_PANELS: Record<string, string> = {
   'SlackUnsavedMark.tsx': 'the two status marks the Slack panel draws at a control ("Not saved yet" at an edited field, "Saved." at a flipped switch); text only, no setting',
   'SlackManifestUpdate.tsx': "the Slack Code section's update-your-Slack-app panel (install status, copy manifest, App Manifest link, Check again); it reports and acts on the installed app and holds no setting",
   'SlackOwnerClaim.tsx': "the Slack Identity & access card's Claim in Slack block (open window, candidates, This is me, Clear owner); it acts on the owner the Owner Slack member ID setting beside it already indexes, and holds no setting of its own",
-  'SttRetentionNote.tsx': "read-only \"Is my audio kept?\" line under SttSettings' provider picker; an info tip and a docs link, zero controls",
+  'SttRetentionNote.tsx': "read-only line under SttSettings' provider picker on where the audio goes; a docs link, zero controls",
   'ThemeDroppedRulesNotice.tsx': 'informational notice, zero controls',
+  'WatchesSection.tsx': "the Webhooks tab's list of watches, each a record with its own switch, Test and Delete; no control writes a config path",
+  'NewWatchDialog.tsx': 'the New watch form the Webhooks tab opens; it creates one watch record and holds no setting',
+  'WatchTestOutcome.tsx': 'what a test check of one watch found; read-only text, zero controls',
   'TranslucentPanelsPreview.tsx': 'aria-hidden illustration under the Translucent panels switch (registry id display.translucent-panels, on DisplayPanel); it holds no control of its own',
-  'WebhooksPanel.tsx': 'status summary card; the real controls live on the /webhooks page',
 }
 
 describe('settings coverage gate — PANEL_TAB_MAP completeness', () => {
@@ -228,6 +232,10 @@ type BareCounts = Partial<Record<(typeof BARE_CONTROL_TAGS)[number], number>>
  * settingsManual.ts entry; "transient" means it is not a persistent setting.
  */
 const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string }> = {
+  'DefaultApprovalModeSetting.tsx': {
+    counts: { Toggle: 1 },
+    reason: '"Apply to open chats" is an action, not a stored setting: it applies the default to open chats once and is off again after a reload, so search lands on the Default Approval Mode row it sits in (dashboard.default_approval_mode)',
+  },
   'BrowserCredentialDomains.tsx': {
     counts: { Input: 1 },
     reason: "the chip editor's entry field for a new sign-in domain -- part of the browser.credentials.domains composite the extractor indexes whole (the list carries the configKey)",
@@ -251,6 +259,10 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
   'PromptInstructionsEditor.tsx': {
     counts: { textarea: 1 },
     reason: "PromptInstructionsEditor's text box — part of a composite the extractor indexes whole from each use (chat.optimize-prompt-instructions, chat.title-instructions)",
+  },
+  'ChatPanelSessionFavoritesEditor.tsx': {
+    counts: { Input: 1, SearchableSelect: 2, SimpleSelect: 2 },
+    reason: "SessionFavoritesEditor's draft form (label, agent, model, effort, memory mode) — part of a composite the extractor indexes whole (chat.favorite-sessions); nothing is written until the form's Save",
   },
   'DecisionsCard.tsx': {
     counts: { input: 1 },
@@ -280,6 +292,12 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
     counts: { Input: 4 },
     reason: 'add-a-custom-sound forms (tone card: name + per-tone number fields; audio-file card: name + file picker) — they create entries, not persistent settings',
   },
+  'NotificationsBatteryLevel.tsx': {
+    counts: { Select: 1 },
+    reason:
+      'the Host battery level Select renders on the runtime-fetched system.battery ' +
+      'channel row and writes power.low_battery_pct (manual: notifications.sources)',
+  },
   'NotificationsBridgeRoute.tsx': {
     counts: { Select: 1, input: 1 },
     reason:
@@ -298,8 +316,8 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
       '(notifications.play-sounds-only-during-set-hours), which reveals them',
   },
   'PortabilityTab.tsx': {
-    counts: { input: 6, SimpleSelect: 1 },
-    reason: 'backup-restore form: the export\'s include-chat-history, include-agent-templates and memory-only boxes, the export zip file picker, the import\'s memory-only box, the import preview\'s per-template install box (one control rendered once per bundled template) and the merge/replace mode for that one import — per-export and per-import arguments, not persistent settings',
+    counts: { input: 7, SimpleSelect: 1 },
+    reason: 'backup-restore form: the export\'s include-chat-history, include-agent-templates and memory-only boxes, the export zip file picker, the import\'s memory-only box, the import\'s replace-only box that also replaces the settings files, the import preview\'s per-template install box (one control rendered once per bundled template) and the merge/replace mode for that one import — per-export and per-import arguments, not persistent settings',
   },
   'MemoryTab.tsx': {
     counts: { Toggle: 1, SimpleSelect: 1, Input: 1, Textarea: 1, input: 2 },
@@ -446,6 +464,22 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
       'field are inputs to one-shot actions, not persistent settings: nothing here ' +
       'writes a config path, so there is no row for settings search to find',
   },
+  'WebhooksPanel.tsx': {
+    counts: { Toggle: 1 },
+    reason:
+      'the per-connection on/off switch rendered once per saved connection, a field of that ' +
+      'connection\'s record, not a global setting',
+  },
+  'WatchesSection.tsx': {
+    counts: { Toggle: 1 },
+    reason:
+      'the per-watch on/off switch rendered once per saved watch, a field of that ' +
+      'watch\'s record, not a global setting',
+  },
+  'NewWatchDialog.tsx': {
+    counts: { Checkbox: 1, Input: 2, SearchableSelect: 5, SegmentedControl: 1, Textarea: 2 },
+    reason: 'the New watch form: it creates one watch record, so its fields are not persistent settings',
+  },
   'WhatsAppPanel.tsx': {
     counts: { SimpleSelect: 1 },
     reason: 'add-a-group action picker (value always empty) — an action menu, not a setting',
@@ -547,12 +581,13 @@ const EXPECTED_DYNAMIC_SKIPS: Record<string, { count: number; reason: string }> 
       'mounting wrapper); the static-label primitives in the same file fan out per channel',
   },
   'DecisionsPointPanel.tsx': {
-    count: 2,
+    count: 3,
     reason:
-      "the per-point scope switch and model.route's tier pickers take their label " +
-      'from a Record keyed by the SERVER id (the scope name, the tier), which is what ' +
-      'lets a gateway ship another point or scope with no edit here — the same ' +
-      'arrangement AgentBackendTab uses for capability labels. Both are one level ' +
+      "the per-point scope switch, the sub-agent task switch on model.route's panel and " +
+      "model.route's tier pickers take their label from the card's Record keyed by the " +
+      'SERVER id (the scope name, the tier), which is what lets a gateway ship another ' +
+      'point or scope with no edit here — the same arrangement AgentBackendTab uses for ' +
+      'capability labels. All are one level ' +
       'inside the card the developer.decisions entry deep-links to, and a manual ' +
       'entry would advertise a row the capabilities.decisions ceiling can withdraw',
   },

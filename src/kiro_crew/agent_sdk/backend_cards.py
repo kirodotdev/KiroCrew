@@ -235,6 +235,11 @@ NOTE_CREW_COMMAND_CHANNEL = "crew_command_channel"
 #: The auth declaration, rather than a membership set, decides a line.
 _FROM_AUTH_DECLARATION = "auth_declaration"
 
+#: This process's own answer for member session control, rather than a set alone,
+#: informs a line: ``backends.member_dispatch_backends()``, which is its set plus the
+#: backend that mounts it only while an agent socket is served. Asked on every call.
+_FROM_MEMBER_DISPATCH_HERE = "member_dispatch_backends"
+
 
 @dataclass(frozen=True)
 class _LineSpec:
@@ -271,7 +276,12 @@ USER_FACING_LINES: Tuple[_LineSpec, ...] = (
     # none of Crew's agent spec, so a line keyed on it would hand codex this claim
     # by the wrong route.
     _LineSpec(LINE_CREW_TOOLS, ("ACP_BACKENDS_SESSION_MCP_ARRAY", "ACP_BACKENDS_KIRO_FAMILY")),
-    _LineSpec(LINE_MEMBER_THREAD_TOOLS, ("ACP_BACKENDS_MEMBER_DISPATCH",)),
+    # The set, and what mounts beside it in this process: a backend that holds session
+    # control only while the gateway serves an agent socket reads available then, and
+    # not where none is served, where a Bot's chat on it mounts nothing.
+    _LineSpec(
+        LINE_MEMBER_THREAD_TOOLS, ("ACP_BACKENDS_MEMBER_DISPATCH", _FROM_MEMBER_DISPATCH_HERE)
+    ),
     _LineSpec(LINE_SIDE_CHAT_TOOLS, ("ACP_BACKENDS_SIDE_READONLY",)),
     # Three verbs carry a user's mid-turn message: kiro-cli's ``_session/steer``,
     # codex-acp's ``_session/steering``, and opencode's second ``session/prompt``
@@ -333,9 +343,9 @@ DETAIL_LINES: Tuple[_LineSpec, ...] = (
     # member-thread line on the card; this one says how the spec arrives.
     _LineSpec(LINE_MEMBER_SAVED_AGENT, ("ACP_BACKENDS_MEMBER_CAPABILITIES",)),
     # ``spawn_continue`` is a verb the AGENT calls, not a control the user
-    # presses, and a non-member's subagents get dedicated sessions, which the
-    # set's own comment calls working behaviour rather than a degraded one.
-    _LineSpec(LINE_SUBAGENT_CONTINUATION, ("ACP_BACKENDS_SESSION_SHARING",)),
+    # presses. Its own set, not ``ACP_BACKENDS_SESSION_SHARING``: whether several
+    # subagents share one process says nothing about whether a finished one goes on.
+    _LineSpec(LINE_SUBAGENT_CONTINUATION, ("ACP_BACKENDS_SUBAGENT_CONTINUATION",)),
     # An agent-file FORMAT: every harness loads the JSON spec Crew writes.
     _LineSpec(LINE_MARKDOWN_AGENTS, ("ACP_BACKENDS_MARKDOWN_AGENT_SPECS",)),
 )
@@ -456,6 +466,10 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "same as ACP_BACKENDS_MEMBER_DISPATCH's, and the member-thread-tools line "
         "already answers for that one, so a card line here would repeat a claim the "
         "reader has read one line earlier and tell them nothing a harness differs on. "
+        "The one harness that line names beyond the set (strands, where the gateway "
+        "serves an agent socket) "
+        "mounts session control without a panel, until the goal server this set also "
+        "mounts has a credential under the credential mask. "
         "The set exists so the DECISION is opted into per capability (harness-parity "
         "H6) rather than inherited from session control; if the two memberships ever "
         "diverge, that divergence is what earns a line"
@@ -710,6 +724,13 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "reports whether /compact works, which is what a reader choosing a harness "
         "acts on"
     ),
+    "ACP_BACKENDS_UNHELPFUL_COMPACT_KEEPS_SESSION": (
+        "what an automatic /compact that fails or frees too little is answered with: "
+        "the cooldown and a retry, or a restart or reset of the session. /compact works "
+        "either way, which is the manual_compact line; a wrong membership ends a "
+        "conversation that could have been kept, or keeps one whose context nothing "
+        "else bounds"
+    ),
     "ACP_BACKENDS_UNMARKED_COMPACTION_PAIR": (
         "which frame shape the compaction parser reads; the compaction itself is "
         "the manual_compact line"
@@ -721,8 +742,8 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "silent compaction dropped would be withheld"
     ),
     "ACP_BACKENDS_COMPACTION_REPORTED": (
-        "whether the engine is sent the reply-format rules and the unchanged [RUNTIME] "
-        "and [PROJECT] lines once per conversation and again after a compaction, or "
+        "whether the engine is sent the reply-format rules and the other unchanged lines "
+        "([RUNTIME] and [PROJECT], say) once per conversation and again after a compaction, or "
         "with every message. The model has them either way; outside the set each "
         "message carries one more copy, and a wrong membership is a defect -- rules "
         "a silent compaction dropped would not return"
@@ -822,6 +843,12 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "whether an edited message's rewind forks the native session or replays "
         "the transcript as text. The edit runs either way"
     ),
+    "ACP_BACKENDS_CREW_NAMES_SESSION": (
+        "whether Crew names each session it creates, so the harness spends no model "
+        "request on a title of its own. Crew never reads a harness's session title, so "
+        "a non-member loses nothing a card could show; only the harness's own session "
+        "list and tools show the name"
+    ),
     "ACP_BACKENDS_RELOAD_DISPOSED_SESSION": (
         "whether Crew reads one harness's own error for a session it disposed in a "
         "live process, and reloads that session in a fresh one before the next "
@@ -858,6 +885,10 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "already show what each harness reports, so a reader choosing a harness loses "
         "nothing; a wrong membership either charges a throttled turn or retries a span "
         "without end, which is a defect"
+    ),
+    "ACP_BACKENDS_BILL_CREDITS": (
+        "whether an API caller may cap a turn in credits. The person choosing a "
+        "harness sets no such cap, and the caller is told by a refusal before anything runs"
     ),
     "ACP_BACKENDS_PERMISSION_KIND_FROM_TOOL_CALL": (
         "whether a kindless permission frame takes its tool_call's kind so the "
@@ -947,6 +978,31 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "harness gains or loses: the server is unusable either way, and the report "
         "already names it on every backend that sends the array"
     ),
+    "ACP_BACKENDS_MCP_SSE_RELAY": (
+        "whether a server that speaks only the older `sse` transport starts through "
+        "Crew's relay. A repair on the start path, not a capability a reader choosing a "
+        "harness gains or loses: the server's tools work on every backend that sends "
+        "the array"
+    ),
+    "ACP_BACKENDS_MCP_SSE_BY_TYPE": (
+        "whether Crew has to type such a server's element for the harness to connect to "
+        "it. The other half of the repair above, for a harness that has the transport"
+    ),
+    "ACP_BACKENDS_MCP_FAILURE_ENDS_START": (
+        "whether every server starts through Crew's relay, because the harness would "
+        "refuse the whole session over one that does not come up. A repair on the start "
+        "path: with it a broken server costs its own tools on every backend"
+    ),
+    "ACP_BACKENDS_MCP_FAILURE_ENDS_TURN": (
+        "whether a server that failed its last status check starts through Crew's relay, "
+        "because the harness would end every turn over one that does not load. The same "
+        "repair as the set above, for a harness that fails its turns, not its start"
+    ),
+    "ACP_BACKENDS_MCP_SILENCE_HOLDS_START": (
+        "whether a server that failed its last status check starts through Crew's relay, "
+        "because the harness would wait for a silent one before the chat starts. The "
+        "same repair as the set above, for a harness that only waits"
+    ),
     "ACP_BACKENDS_HONOR_ZERO_TOOL_BAN": (
         "whether an agent spec's `\"tools\": []` holds against this backend's "
         "NATIVE tools too, or only narrows the MCP allowlist. Read by the "
@@ -999,6 +1055,13 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "ACP_BACKENDS_SESSION_SHARING). A wrong membership is invisible when it "
         "withholds and a lost resume record when it grants, which is a defect rather "
         "than an absent feature a card could mark"
+    ),
+    "ACP_BACKENDS_SESSION_SHARING": (
+        "whether several subagent sessions are served by one harness process. A "
+        "non-member's subagents each get a dedicated session, which works the same "
+        "for the reader, and a finished run goes on through its restore either way "
+        "(ACP_BACKENDS_SUBAGENT_CONTINUATION is the card line for that). A wrong "
+        "membership is a spawn on the wrong arm, which is a defect"
     ),
     "ACP_BACKENDS_SHARED_RUNTIME_ONLY_FOR_CHATS": (
         "which chat-sharing members move onto the shared runtime only for a chat that "
@@ -1056,14 +1119,31 @@ class UnmeasuredLine:
 #: string so a literal id is illegible, and a renamed constant raises here instead of
 #: quietly reading as a harness nobody has.
 #:
-#: The table is empty: every core line of every known harness has an answer. An
-#: entry is added only when a deciding set's own comment names the harness and says
-#: the gap is missing evidence, never missing capability.
+#: Every core line of every known harness has an answer; the entries are detail
+#: cells. An entry is added only when a deciding set's own comment names the harness
+#: and says the gap is missing evidence, never missing capability.
 #:
-#: USER-FACING lines only, which is not an omission: the security and operator notes
-#: are stated only when they HOLD, so an unmeasured one is already absent rather than
-#: crossed out, and a third level would have nothing to correct.
-DECLARED_UNMEASURED: Mapping[Tuple[str, str], UnmeasuredLine] = {}
+#: Capability and detail lines only, which is not an omission: the security and
+#: operator notes are stated only when they HOLD, so an unmeasured one is already
+#: absent rather than crossed out, and a third level would have nothing to correct.
+DECLARED_UNMEASURED: Mapping[Tuple[str, str], UnmeasuredLine] = {
+    ("ACP_BACKEND_DEEPSEEK", LINE_SUBAGENT_CONTINUATION): UnmeasuredLine(
+        reason=REASON_NO_DRIVEN_CAPTURE,
+        declared_by="ACP_BACKENDS_SUBAGENT_CONTINUATION",
+        citation=(
+            "Crew sends deepseek a session/resume, which it advertises, but no driven "
+            "capture shows a finished session restored"
+        ),
+    ),
+    ("ACP_BACKEND_GOOSE", LINE_SUBAGENT_CONTINUATION): UnmeasuredLine(
+        reason=REASON_NO_DRIVEN_CAPTURE,
+        declared_by="ACP_BACKENDS_SUBAGENT_CONTINUATION",
+        citation=(
+            "Crew sends goose a session/load, which it advertises, but its capture "
+            "restores a mode with no prompt sent, so no conversation is shown surviving"
+        ),
+    ),
+}
 
 #: Card lines the runtime also gates on a field the adapter advertises, with that
 #: field. For these lines a membership set is not the whole answer: the runtime
@@ -1208,6 +1288,10 @@ def _holds(backend: str, spec: _LineSpec) -> bool:
             if declaration_for(backend) is UNKNOWN_AGENT_AUTH:
                 continue
             if signs_in_separately(backend):
+                return True
+            continue
+        if name == _FROM_MEMBER_DISPATCH_HERE:
+            if backend in backends.member_dispatch_backends():
                 return True
             continue
         if backend in _membership(name):

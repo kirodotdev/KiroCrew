@@ -37,33 +37,40 @@ import ThinkingBlock from './ThinkingBlock'
 import ToolCallLine from './ToolCallLine'
 import NudgeCard, { nudgeMatchesLoop } from './NudgeCard'
 import ConversationCard, { CARD_ROLE, changeCardShownAgainBelow } from '../../cards/ConversationCard'
-import RecoveryCard, { opensTurn, resolveInjectCard } from './RecoveryCard'
+import RecoveryCard, { opensTurn, resolveNoteCard } from './RecoveryCard'
 import { SystemNoticeRow } from './CompactionCard'
 import { isSystemNoticeRow } from '../../lib/systemNotice'
 import SkillLoadCard, { isSkillLoadRow } from './SkillLoadCard'
-import { ErrorCard, SESSION_START_REPEAT_REFUSAL_AT, capabilityRefusal, isAppAgentRefused, isAuthRequired, isKiroCliSignIn, kiroCliRowOffersCrewSignIn, isContextOverflow, isImageRepair, isKiroCliMissing, isModelUnentitled, isSessionStartFailed, isTurnTimeout, isUsageLimit, sessionStartFailureStreak, type CapabilityFix, type FreshSessionState, type RepairImagesState } from './ErrorCard'
+import { ErrorCard } from './lazyErrorCard'
+import { SESSION_START_REPEAT_REFUSAL_AT, capabilityRefusal, isAppAgentRefused, isAuthRequired, isKiroCliSignIn, kiroCliRowOffersCrewSignIn, isContextOverflow, isImageRepair, isKiroCliMissing, isModelUnentitled, isSessionStartFailed, isTurnTimeout, isUsageLimit, sessionStartFailureStreak, type CapabilityFix, type FreshSessionState, type RepairImagesState } from './errorCardKinds'
 import { isFeatureRequestRow } from '../../prompts/featureRequest'
 import { feedbackTracker } from '../../feedbackTracker'
 import NoticeCard from './NoticeCard'
-import { installRemovedCanRestart, isKasSignedOut, resolveGatewayNotice } from './gatewayNotice'
+import { installRemovedCanRestart, isKasSignedOut, isKiroProfileGone, resolveGatewayNotice, toolLimitsOpensHarnessSetting } from './gatewayNotice'
+import KiroProfileGoneChooser from './KiroProfileGoneChooser'
 import { selectErrorRuns } from './errorRuns'
 import CrewDispatchNoticeCard from './CrewDispatchNoticeCard'
 import CrewPausedNoticeCard from './CrewPausedNoticeCard'
 import McpSignInNeededNotice, { isMcpSignInNeededNotice } from './McpSignInNeededNotice'
 import TrustResetNoticeCard, { type LostMode } from './TrustResetNoticeCard'
 import WorkflowRunCard, { extractWorkflowRunId, isWorkflowRunTool } from './WorkflowRunCard'
+import {
+  KasInlineRunCard, extractKasWorkflowId, isKasRunWorkflowTool, KasTurnMarkerRow, parseKasTurnMarker, KasEventMarkerRow, parseKasEventMarker,
+  KasWorkflowToolLine, kasWorkflowToolKind,
+} from '../../components/workflows/kas/kasChatParts'
 import SubagentRunCard, { extractSpawnRunLaunch, isSpawnRunTool } from './SubagentRunCard'
 import WorkflowCompletionCard from './WorkflowCompletionCard'
 import { isWorkflowCompletionMessage } from '../../lib/workflowCompletion'
 import SubagentCompletionCard from './SubagentCompletionCard'
-import { isSubagentCompletionMessage, type ParsedSubagentCompletion } from '../../lib/subagentCompletion'
+import { isGatewaySubagentCard, isSubagentCompletionMessage, isUntaggedSubagentCard, type ParsedSubagentCompletion } from '../../lib/subagentCompletion'
 import { CrewReplyStatus } from '../../components/crew/CrewReplyStatus'
-import { REASONING_ROLES, hasReasoningContent, opensRunTurn } from './groupDisplayItems'
+import { REASONING_ROLES, hasReasoningContent, opensRunTurn, resourceWakeLayoutId } from './groupDisplayItems'
 import { FileCard } from '../../components/FileCard'
 import { joinProjectRelative } from '../../components/markdown/pathReferences'
 import { parseFileRecord } from '../../lib/fileRecord'
 import { isModelUnavailable } from '../../lib/modelUnavailable'
 import UserMessage from './UserMessage'
+import { QueuedSendLabel } from './shared-crew/QueuedSendLabel'
 import { continuesAuthorRun } from '../../api/sharedCrewUi'
 import SessionMessageCard from './SessionMessageCard'
 import { isSessionSendTool, parseSessionSend } from './sessionRelay'
@@ -73,7 +80,9 @@ import { crewmateBubbleClass, crewmateCornerClass, crewmateRunPosition } from '.
 import { withTimeBreak } from '../../components/chat/CrewmateTimeDivider'
 import { CardCornersContext } from '../../cards/cardCorners'
 import { CardAuthorContext } from '../../cards/cardAuthor'
-import { formatTs, quoteMessageFor, renderAssistantBubble, replyInThreadFor, threadFooterFor, type MessageRenderer, type MessageRenderContext } from '../../app-sdk/messageRenderers'
+import { formatTs, quoteMessageFor, renderAssistantBubble, replyInThreadFor, threadFooterFor, threadMidOf, type MessageRenderer, type MessageRenderContext } from '../../app-sdk/messageRenderers'
+import { isMarkedReply } from './replyUnreadMark'
+import type { UnreadFrom } from '../../store/dashboard/unread'
 import { renderUserContent } from './ChatPageMessageContent'
 import { fmtMessageTimeFull } from './messageTime'
 import type { ChatMessage } from '../../types'
@@ -113,6 +122,9 @@ export interface TranscriptRendererOptions {
   /** The transcript is scrolling / streaming hard; tool rows defer their
    *  heavier work. */
   transcriptHot?: boolean
+  /** The Crew API items overlay the host draws these rows with; the tool line
+   *  builds its row indexes from the same rows. */
+  crewItemsOverlay?: React.ComponentProps<typeof ToolCallLine>['crewItemsOverlay']
   /** What to draw for a `file` row whose content is not a file record (see
    *  lib/fileRecord.ts: not JSON, or no non-empty `filename`, or malformed
    *  metadata). Default: nothing (a pane); the single-chat surface falls
@@ -182,6 +194,11 @@ export interface TranscriptRendererOptions {
    *  the very mechanics the surface hides. Off (default) the SDK's `user`
    *  entry is used unchanged. */
   hideSteerBadge?: boolean
+  /** The user row (by `ts`) that carries the Shared Crew queued line and its
+   *  Start now, chosen by `queuedLabelRow` over these same rows. Drawn by the
+   *  user entry below, so only where that entry is used (a crewmate's chat, a
+   *  steer-only surface). Omitted: no row carries it. */
+  queuedSend?: { ts: string; admissionQueued: boolean; workId?: string }
   /** Set where the surface offers Kiro Crew's own sign-in on an `auth_required`
    *  row: the row then draws the Sign in strip, which opens the sign-in dialog
    *  in place. Omitted (embed, popout, a crew window's peer rows): plain text. */
@@ -196,6 +213,11 @@ export interface TranscriptRendererOptions {
    *  the named crew member where that code's fix lives. Omitted on a surface
    *  with no crew editor. */
   onOpenCapabilities?: (member: string, fix: CapabilityFix) => void
+  /** Fix affordances for a `project_identity_changed` row: switch this chat
+   *  to the project the row names, or open the project picker when it names
+   *  none. Omitted on a surface that does not own the chat's project picker. */
+  onSwitchProject?: (project: string) => void
+  onOpenProjectPicker?: () => void
   /** Fix affordance for a `turn_timeout` row: deep-link to the Turn Time Limit
    *  setting. Omitted on a surface with no settings route. */
   onOpenTurnLimit?: () => void
@@ -242,6 +264,42 @@ export interface TranscriptRendererOptions {
    *  host draws, as the Sessions chat hands its own. Absent: both off. */
   copyOnSelect?: boolean
   linkPreviews?: boolean
+  /** A Bot's chat: Copy link and Pin on its messages and Mark unread on its
+   *  replies, as the Sessions chat offers them (`transcriptRendering`). Read
+   *  only with `crewmate`. Absent: none of the three. */
+  rowActions?: CrewmateRowActions
+}
+
+/** What a Bot's chat hands its rows for Copy link, Pin and Mark unread. */
+export interface CrewmateRowActions {
+  /** The thread's slot, which Copy link names. */
+  slot: string
+  isPinned: (mid: string) => boolean
+  onTogglePin: (mid: string, ts: string, role: 'user' | 'assistant', content: string) => void
+  /** Open the Pins tab, from a pinned message's mark. */
+  onShowPins?: () => void
+  markedReply?: UnreadFrom
+  onToggleUnread: (ts: string, mid?: string) => void
+}
+
+/** The Copy link and Pin props of one row in a Bot's chat. A row with no
+ *  stored `ts` or `mid` cannot be found again, so it offers neither Pin nor
+ *  Mark unread; a streaming reply offers neither. */
+function crewmateRowProps(m: ChatMessage, ra: CrewmateRowActions | undefined, role: 'user' | 'assistant') {
+  const ts = m.ts
+  if (!ra || !ts) return {}
+  const mid = threadMidOf(m)
+  const finished = m.role !== 'streaming'
+  return {
+    slotKey: ra.slot,
+    pinned: mid ? ra.isPinned(mid) : false,
+    onTogglePin: mid && finished ? () => ra.onTogglePin(mid, ts, role, m.content) : undefined,
+    onShowPins: ra.onShowPins,
+    ...(role === 'assistant' ? {
+      markedUnread: isMarkedReply(ra.markedReply, ts, mid),
+      onToggleUnread: finished ? () => ra.onToggleUnread(ts, mid) : undefined,
+    } : {}),
+  }
 }
 
 /** True when the error row at `index` is the seeded feature-request turn's own
@@ -404,6 +462,28 @@ function installRemovedIsNewest(messages: readonly ChatMessage[]): boolean {
   return isInstallRemoved(messages[idx])
 }
 
+/** True when *m* is a start refused because the agent harness cannot apply
+ *  the bot's tool limits (`capability_tool_limits_unsupported`), by its notice
+ *  token or, on a row from before the token, by its wire prefix. Until the
+ *  harness changes every start is refused the same way, so the remedy is the
+ *  row's own step, never Resume. */
+function isToolLimitsRefusal(m: ChatMessage): boolean {
+  const notice = (m.meta as { notice?: unknown } | undefined)?.notice
+  if (notice !== undefined) return notice === 'capability_tool_limits_unsupported'
+  return typeof m.content === 'string' && m.content.startsWith('capability_tool_limits_unsupported:')
+}
+
+/** True when the newest error row is a tool-limits refusal and nothing after
+ *  it opens a new turn: the composer's Resume would repeat it. */
+function toolLimitsRefusalIsNewest(messages: readonly ChatMessage[]): boolean {
+  const idx = lastErrorIndex(messages)
+  if (idx < 0) return false
+  for (let j = idx + 1; j < messages.length; j++) {
+    if (followsUpError(messages, idx, j)) return false
+  }
+  return isToolLimitsRefusal(messages[idx])
+}
+
 /** True when the newest error row is one of the ones above: its card has
  *  withheld Resume (a retry replays the rejection) and names a remedy of its
  *  own, so the composer must not urge the press beneath it either. The one
@@ -415,7 +495,7 @@ export function newestErrorOwnsRecovery(messages: readonly ChatMessage[]): boole
   return featureRequestRefusalIsNewest(messages) || sessionStartRepeatIsNewest(messages)
     || contextOverflowIsNewest(messages) || imageRepairIsNewest(messages) || appAgentRefusalIsNewest(messages)
     || capabilityRefusalIsNewest(messages) || hostSandboxIsNewest(messages)
-    || installRemovedIsNewest(messages)
+    || installRemovedIsNewest(messages) || toolLimitsRefusalIsNewest(messages)
 }
 
 /** True when the newest error row is a sign-in error (`auth_required`, or
@@ -478,17 +558,24 @@ function isFileChangesRow(row: ChatMessage): boolean {
 function followsUpError(messages: readonly ChatMessage[], idx: number, j: number): boolean {
   const row = messages[j]
   if (isFileChangesRow(row)) {
-    return messages.slice(idx + 1, j).some((m) => TURN_ROW_ROLES.has(m.role) && !isSystemNoticeRow(m))
+    return messages.slice(idx + 1, j).some((m) => TURN_ROW_ROLES.has(m.role) && !isSystemNoticeRow(m) && !isGatewaySubagentCard(m))
   }
+  if (isGatewaySubagentCard(row)) return false
   return row.role === 'assistant' || opensTurn(row)
 }
 
 export function createTranscriptRenderers(
   o: TranscriptRendererOptions,
 ): readonly MessageRenderer[] {
-  const toolLine = (m: ChatMessage, ctx: MessageRenderContext) => {
+  // The chat a completion card's file peek reads for: the one its click opens
+  // the file for. A host that opens this gateway's files from these rows (the
+  // chat page, a pane) passes that chat as `slot`; the crew window opens none,
+  // and its `slot` names no local chat. Peek only: `slotKey` would also key the
+  // card's folds, widgets and Blocked link Allow.
+  const peekSlot = o.onFileOpen ? o.slot : undefined
+  const toolLineContent = (m: ChatMessage, ctx: MessageRenderContext) => {
     const dKey = toolDisclosureKey(m, ctx.key)
-    return ctx.row(
+    return (
       <ToolCallLine
         message={m}
         slot={o.slot}
@@ -499,10 +586,11 @@ export function createTranscriptRenderers(
         appInPanel={o.appInPanel}
         onOpenApp={o.onOpenApp}
         transcriptHot={o.transcriptHot}
-      />,
-      true,
+        crewItemsOverlay={o.crewItemsOverlay}
+      />
     )
   }
+  const toolLine = (m: ChatMessage, ctx: MessageRenderContext) => ctx.row(toolLineContent(m, ctx), true)
   // Narrowed once here so the crewmate entry below can close over a definite
   // identity instead of re-asserting `o.crewmate` inside its render.
   const crewmate = o.crewmate
@@ -516,17 +604,25 @@ export function createTranscriptRenderers(
       // identical failures: the run's one card stands for it (`errorRuns.ts`).
       id: 'recovery_inject',
       roles: ['*'],
-      match: m => m.role === 'inject' && resolveInjectCard(m) !== null,
+      match: m => resolveNoteCard(m) !== null,
       render: (m, ctx) => {
-        const parsed = resolveInjectCard(m)
+        const parsed = resolveNoteCard(m)
         if (!parsed || selectErrorRuns(ctx.messages).folded.has(m)) return null
-        return ctx.row(<RecoveryCard parsed={parsed} disclosureKey={ctx.key} />)
+        // A steered resource wake's steer row turns into this card, as one element.
+        return ctx.row(<RecoveryCard parsed={parsed} disclosureKey={ctx.key} layoutId={resourceWakeLayoutId(m, ctx.messages, ctx.index)} />)
       },
     },
     {
       id: 'warm_task_brief_claim',
       roles: ['notice'],
       match: m => m.meta?.kind === 'warm_task_brief_claim',
+      render: () => null,
+    },
+    {
+      // Where a reset_conversation landed: the gateway's replay boundary, not a message.
+      id: 'conversation_reset',
+      roles: ['notice'],
+      match: m => m.meta?.kind === 'conversation_reset',
       render: () => null,
     },
     {
@@ -555,12 +651,11 @@ export function createTranscriptRenderers(
     },
     {
       // The main chat's one "You paused the crew" row (conductor mode Pause all).
+      // A card row when it counts dropped work: a Bot's own chat draws no notice row.
       id: 'crew_paused_notice',
-      roles: ['notice'],
+      roles: ['notice', CARD_ROLE],
       match: m => m.meta?.kind === 'crew_paused_notice',
-      render: (m, ctx) => ctx.row(
-        <CrewPausedNoticeCard key={ctx.key} stopped={Number(m.meta?.stopped) || 0} bot={m.meta?.bot === true} />,
-      ),
+      render: (m, ctx) => ctx.row(<CrewPausedNoticeCard key={ctx.key} meta={m.meta} />),
     },
     {
       // The row a restart leaves on a chat it took Trust or Reads from, with
@@ -603,6 +698,7 @@ export function createTranscriptRenderers(
           sessions={o.sessions}
           activeSession={o.activeSession}
           messageTs={m.ts}
+          peekSlot={peekSlot}
           disclosureKey={ctx.key}
           onOpenPanel={o.onOpenSubagentPanel}
         />,
@@ -614,6 +710,46 @@ export function createTranscriptRenderers(
     //    must be resolved before it. Both reuse the shared predicate the
     //    grouping logic uses, so a launch card and TurnBlock can never
     //    disagree about whether a row is a launch. ──
+    {
+      // The gateway's KAS workflow turn markers (reconnect / observe):
+      // machinery rows, drawn as one quiet notice instead of a user bubble.
+      // It is a `user` row, so a crewmate's chat draws its time line as the
+      // `user` entry below does.
+      id: 'kas_turn_marker',
+      roles: ['user'],
+      match: m => parseKasTurnMarker(m) !== null,
+      render: (m, ctx) => {
+        const marker = parseKasTurnMarker(m)
+        return marker ? (crewmate ? withTimeBreak : keepNode)(m, ctx, ctx.row(<KasTurnMarkerRow key={ctx.key} marker={marker} />, true)) : null
+      },
+    },
+    {
+      // The gateway's KAS run-end / step-note rows (role 'notice', carrying
+      // meta.kas_event): drawn as one localized notice line (gap 10). Only a
+      // notice: a person's own row is never drawn as the gateway's words.
+      id: 'kas_event_marker',
+      roles: ['notice'],
+      match: m => parseKasEventMarker(m) !== null,
+      render: (m, ctx) => {
+        const marker = parseKasEventMarker(m)
+        return marker ? ctx.row(<KasEventMarkerRow key={ctx.key} marker={marker} />, true) : null
+      },
+    },
+    {
+      // KAS's own run_workflow (agent.kas_workflows): the run's live card,
+      // with its steps, controls and approvals, where the launch happened.
+      id: 'kas_run_workflow_tool',
+      roles: ['tool'],
+      match: m => isKasRunWorkflowTool(m),
+      render: (m, ctx) => {
+        const workflowId = extractKasWorkflowId(m)
+        if (!workflowId) return toolLine(m, ctx)
+        return ctx.row(
+          <KasInlineRunCard key={ctx.key} workflowId={workflowId} fallback={toolLineContent(m, ctx)} />,
+          true,
+        )
+      },
+    },
     {
       id: 'workflow_run_tool',
       roles: ['tool'],
@@ -634,6 +770,32 @@ export function createTranscriptRenderers(
         const launch = extractSpawnRunLaunch(m)
         if (!launch) return toolLine(m, ctx)
         return ctx.row(<SubagentRunCard key={ctx.key} launch={launch} slot={o.slot ?? ''} />, true)
+      },
+    },
+    {
+      // KAS's other workflow tools (validate / inspect / update / save / send):
+      // a compact line with a verdict badge and an Open-run link, instead of the
+      // generic tool pill (gap 26). run_workflow is handled above and wins.
+      id: 'kas_workflow_tool_line',
+      roles: ['tool'],
+      match: m => isToolCallRow(m.content) && kasWorkflowToolKind(m) !== null,
+      render: (m, ctx) => {
+        const kind = kasWorkflowToolKind(m)
+        if (!kind) return toolLine(m, ctx)
+        // The same key as the generic line's: either draws this one tool row.
+        const dKey = toolDisclosureKey(m, ctx.key)
+        return ctx.row(
+          <KasWorkflowToolLine
+            key={ctx.key}
+            message={m}
+            kind={kind}
+            fallback={toolLineContent(m, ctx)}
+            disclosure={o.toolDisclosure?.[dKey]}
+            disclosureKey={dKey}
+            onDisclosureChange={o.onToolDisclosureChange}
+          />,
+          true,
+        )
       },
     },
     {
@@ -726,7 +888,7 @@ export function createTranscriptRenderers(
       render: (m, ctx) => {
         const file = parseFileRecord(m.content)
         if (!file) return o.renderUnparsedFile ? o.renderUnparsedFile(m, ctx) : null
-        return ctx.row(<FileCard file={file} />)
+        return ctx.row(<FileCard file={file} onFileOpen={o.onFileOpen} />)
       },
     },
     {
@@ -803,6 +965,7 @@ export function createTranscriptRenderers(
           sessions={o.sessions}
           activeSession={o.activeSession}
           messageTs={m.ts}
+          peekSlot={peekSlot}
           disclosureKey={ctx.key}
         />,
         true,
@@ -862,6 +1025,7 @@ export function createTranscriptRenderers(
               // the action row sits to the right of the bubble.
               hideTimestamp: true,
               actionsBeside: true,
+              ...crewmateRowProps(m, o.rowActions, 'assistant'),
             })
             if (bubble === null) return null
             return withTimeBreak(m, ctx, ctx.row(
@@ -882,11 +1046,17 @@ export function createTranscriptRenderers(
         const runs = selectErrorRuns(ctx.messages)
         if (runs.folded.has(m)) return null
         const attempts = runs.attemptsByLead.get(m)
+        // A tool-limits row from before `meta.member` names no bot. In a bot's
+        // own chat it is that bot's row, so its copy and button follow that
+        // bot's settings, as a row that names the bot does.
+        const toolLimitsRow = isToolLimitsRefusal(m) && crewmate && !(m.meta as { member?: unknown } | undefined)?.member
+          ? { ...m, meta: { ...m.meta, member: crewmate.name } }
+          : m
         // A gateway status row draws localized copy keyed on its notice token.
         // A transient-5xx retry the gateway is already running is routine
         // status, not a failure: a soft NoticeCard. Every other family keeps the
         // red ErrorCard, with the localized text.
-        const transient = resolveGatewayNotice(m, ctx.messages, ctx.index)
+        const transient = resolveGatewayNotice(toolLimitsRow, ctx.messages, ctx.index)
         if (transient?.card === 'notice') {
           return ctx.row(<NoticeCard content={transient.text} tone={transient.tone} />)
         }
@@ -918,6 +1088,20 @@ export function createTranscriptRenderers(
         const shadowPath = shadowRel && typeof shadowMeta?.project === 'string' ? joinProjectRelative(shadowRel, shadowMeta.project) : null
         const openShadowFile = shadowPath && shadowPath !== shadowRel && o.onFileOpen
           ? () => o.onFileOpen!(shadowPath)
+          : undefined
+        // A bot whose limits its harness cannot apply: the fix is picking an agent
+        // harness that can, in that bot's settings, or, for any other chat, in
+        // Settings → Agent Harness, where its next new chat starts.
+        const toolLimitsMeta = toolLimitsRow.meta as { notice?: unknown; member?: unknown } | undefined
+        // Until the harness changes, Resume would be refused the same way; the
+        // row's own step (pick a harness, or start a new chat) is the remedy.
+        const toolLimitsRefusal = isToolLimitsRefusal(m)
+        const toolLimitsMember = toolLimitsRefusal ? String(toolLimitsMeta?.member ?? '') : ''
+        const toolLimitsFix: CapabilityFix | undefined = toolLimitsMember
+          ? 'profile'
+          : toolLimitsRefusal && toolLimitsOpensHarnessSetting(toolLimitsRow) ? 'harness' : undefined
+        const openToolLimits = toolLimitsFix && o.onOpenCapabilities
+          ? () => o.onOpenCapabilities!(toolLimitsMember, toolLimitsFix)
           : undefined
         // The form is offered on the seeded turn's own refusal and nowhere else:
         // a #4198 refused-send row in the same slot carries no kind (the send
@@ -961,13 +1145,17 @@ export function createTranscriptRenderers(
         // again, or the same spent allowance, or the same start that already
         // failed twice, or the same model the backend refused).
         const onContinue =
-          !pickModelFix && (!withholdContinue || (!!o.kiroSignedIn && latestSignedOut)) && !overflow && !featureRequestFormUrl && !sessionStartRepeat && !refusal && !installRemoved && !isAppAgentRefused(m) && o.onContinue && o.continuable && o.interrupted && newest
+          !pickModelFix && (!withholdContinue || (!!o.kiroSignedIn && latestSignedOut)) && !overflow && !featureRequestFormUrl && !sessionStartRepeat && !refusal && !toolLimitsRefusal && !installRemoved && !isAppAgentRefused(m) && o.onContinue && o.continuable && o.interrupted && newest
             ? o.onContinue
             : undefined
         // Signed in since this row: Resume, with the kept sign-in button,
         // reruns its turn in this chat, with copy that says so.
         const signInWorks = authRequired && onContinue !== undefined
-        return ctx.row(
+        // The project switch fixes the chat's current state, so only the newest
+        // unresolved project-changed row offers it; an older one is settled.
+        const projectSwitch =
+          refusal?.code === 'project_identity_changed' && newest && capabilityRefusalIsNewest(ctx.messages)
+        const card = (
           <ErrorCard
             content={transient ? transient.text : m.content}
             resumeContent={
@@ -975,7 +1163,7 @@ export function createTranscriptRenderers(
                 ? i18nT('pages.chat.errorCard.retry_kas_signed_in')
                 : transient?.card === 'error' ? transient.resumeText : undefined
             }
-            meta={m.meta}
+            meta={toolLimitsRow.meta}
             onContinue={onContinue}
             sessionStartRepeat={sessionStartRepeat}
             onRestartGateway={sessionStartRepeat || installRemovedRestart ? o.onRestartGateway : undefined}
@@ -997,11 +1185,15 @@ export function createTranscriptRenderers(
             // The newest row only, where the gateway's wait lives (it ends once the
             // chat no longer ends on that row). The card offers a new wait only
             // where Resume itself could run, so never on a relay archive
-            // (`continuable` is false there), and keeps Cancel while one is held.
-            limitContinueSlot={isUsageLimit(m) && newest ? o.slot : undefined}
+            // (`continuable` is false there), and keeps Cancel while one is held. An answer
+            // only worded like a sub-agent card ends the wait, so nothing is offered past it.
+            limitContinueSlot={isUsageLimit(m) && newest && !ctx.messages.slice(lastError + 1).some(isUntaggedSubagentCard) ? o.slot : undefined}
             kiroCliMissing={featureRequestFormUrl ? isKiroCliMissing(m) : undefined}
             onOpenCapabilities={openCapabilities}
             onOpenFile={openShadowFile}
+            onSwitchProject={projectSwitch ? o.onSwitchProject : undefined}
+            onOpenProjectPicker={projectSwitch ? o.onOpenProjectPicker : undefined}
+            onOpenToolLimits={openToolLimits}
             onOpenTurnLimit={isTurnTimeout(m) ? o.onOpenTurnLimit : undefined}
             turnLimitSlot={isTurnTimeout(m) ? o.slot : undefined}
             onFreshSession={
@@ -1015,8 +1207,16 @@ export function createTranscriptRenderers(
             repairImages={o.repairImages}
             attempts={attempts}
             disclosureKey={ctx.key}
-          />,
+          />
         )
+        // Only where the surface acts on this gateway's own sign-in, as the sign-in button is.
+        if (!newest || !o.onOpenSignIn || !isKiroProfileGone(m)) return ctx.row(card)
+        // A later turn is past this refusal: its profile may be the one just chosen.
+        if (ctx.messages.some((_, j) => j > lastError && followsUpError(ctx.messages, lastError, j))) return ctx.row(card)
+        // Keyed by the newest attempt: the next refusal folds into this card and opens a new chooser.
+        const refused = attempts?.at(-1) ?? m
+        const id = typeof refused.meta?.mid === 'string' ? refused.meta.mid : refused.ts
+        return ctx.row(<>{card}<KiroProfileGoneChooser key={id} id={id} ts={refused.ts} /></>)
       },
     },
     // Replaces the SDK's `user` entry (same id) ONLY when the host asks for it:
@@ -1072,7 +1272,19 @@ export function createTranscriptRenderers(
                 onQuoteMessage={quoteMessageFor(m, ctx, 'user')}
                 onJumpToQuote={ctx.onJumpToQuote}
                 onJumpToQuotedText={ctx.onJumpToQuotedText}
+                {...(crewmate ? crewmateRowProps(m, o.rowActions, 'user') : {})}
               />
+              {o.slot && o.queuedSend && m.ts && m.ts === o.queuedSend.ts && (
+                <QueuedSendLabel
+                  slotKey={o.slot}
+                  meta={m.meta}
+                  admissionQueued={o.queuedSend.admissionQueued}
+                  admissionWorkId={o.queuedSend.workId}
+                  // No hand-off: only a Bot's pane sets `queuedSend`, and leaving it drops a staged quote.
+                  handOff={false}
+                  ownsCapabilityRead
+                />
+              )}
               {threadFooterFor(m, ctx, 'end')}
             </>,
             true,

@@ -355,7 +355,7 @@ async def test_a_session_bound_to_an_app_spec_names_the_app(agents_dir, monkeypa
     import kiro_crew.apps.agent_launch as agent_launch
 
     bound = _spec(_deny(match=["*"]))
-    monkeypatch.setattr(agent_launch, "read_bound_app_spec", lambda key, agent: bound)
+    monkeypatch.setattr(agent_launch, "read_bound_app_spec", lambda key, agent, **_kw: bound)
     registered = _owned_by_app(monkeypatch, agents_dir)
 
     line = _refused_line(await _notice(session_key="app-session"))

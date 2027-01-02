@@ -441,8 +441,8 @@ class TestTheGateWritesOneRowPerCheck:
         _install_policy(monkeypatch, {"enabled": True})
         assert capability.is_decisions_denied(provider="jev") is False
         assert [r["item"] or r["scope"] for r in sel_rows()] == _CONSENT_ITEMS
-        assert capability.targets_denied(point="tool.risk", model=None, endpoint=None) is False
-        assert sel_rows()[-1]["item"] == "points:tool.risk"
+        assert capability.targets_denied(point="memory.recall", model=None, endpoint=None) is False
+        assert sel_rows()[-1]["item"] == "points:memory.recall"
 
     def test_a_policy_swap_inside_a_check_writes_every_row_by_itself(
         self, monkeypatch, keystone, oracle, sel_rows
@@ -853,6 +853,63 @@ def bind_profiles(tmp_path, monkeypatch):
     gp.reset_store()
 
 
+def _refuse_points(*points: str) -> dict:
+    return {"scopes": {"points": {"mode": "deny", "deny": list(points)}}}
+
+
+class TestAPointThePolicyRefuses:
+    """The consent answer says of a refused point what ``decide`` does with its requests."""
+
+    @staticmethod
+    async def _read() -> dict:
+        from kiro_crew.dashboard.handlers.decisions import api_decisions_consent_get
+
+        return json.loads((await api_decisions_consent_get(_request())).text)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("enabled", [False, True])
+    async def test_the_browser_row_says_that_it_is_refused(
+        self, audit, monkeypatch, keystone, sel_rows, enabled
+    ):
+        keystone(enabled)
+        _install_policy(monkeypatch, None)
+        assert (await self._read())["browser_sends"]["outlines"] is True
+        audited = len(sel_rows())
+        _install_policy(monkeypatch, _refuse_points("browser.step"))
+        body = await self._read()
+        # What the switches allow stays said: another surface can still send it.
+        assert body["browser_sends"]["outlines"] is True
+        assert [r["id"] for r in body["points"] if r["status"] == "refused"] == ["browser.step"]
+        # A display read: it is no request, so it leaves no row for the points it asked about.
+        assert len(sel_rows()) == 2 * audited
+        assert gate_mod._targets_denied(_config(), None, "browser.step", "jev-latest", "endpoint")
+
+    @pytest.mark.asyncio
+    async def test_the_row_answers_for_the_dashboard_alone(
+        self, audit, monkeypatch, keystone, bind_profiles
+    ):
+        """The line names dashboard chats, since another surface can have its own rules."""
+        keystone(True)
+        _install_policy(monkeypatch, None)
+        bind_profiles({"slack": _refuse_points("skills.select")})
+        rows = {r["id"]: r["status"] for r in (await self._read())["points"]}
+        assert rows["skills.select"] == "active"
+        bind_profiles({"dashboard": _refuse_points("skills.select"), "slack": {}})
+        rows = {r["id"]: r["status"] for r in (await self._read())["points"]}
+        assert rows["skills.select"] == "refused"
+
+    @pytest.mark.asyncio
+    async def test_a_refused_host_refuses_every_point_but_the_small_model_s(
+        self, audit, monkeypatch, keystone
+    ):
+        keystone(True)
+        host = {"scopes": {"endpoints": {"mode": "deny", "deny": ["api.typesafe.ai"]}}}
+        _install_policy(monkeypatch, host)
+        rows = {r["id"]: r["status"] for r in (await self._read())["points"]}
+        assert rows.pop("nudge.wake") != "refused"
+        assert set(rows.values()) == {"refused"}
+
+
 class TestStillSending:
     """``still_sending`` names the surfaces a model the dashboard refuses still sends from."""
 
@@ -876,7 +933,13 @@ class TestStillSending:
             (None, {"dashboard": _deny("jev")}, False, None),
             (None, {"slack": _deny("jev")}, True, None),
         ],
-        ids=["unbound-only", "surface-permits", "policy-refuses", "no-consent", "no-refusal"],
+        ids=[
+            "unbound-only",
+            "surface-permits",
+            "policy-refuses",
+            "no-consent",
+            "no-refusal",
+        ],
     )
     async def test_the_reading(
         self, audit, monkeypatch, keystone, bind_profiles, policy, profiles, consented, expected

@@ -81,7 +81,7 @@ describe('SourcesList upload limit copy', () => {
     const ok = new File(['x'], 'ok.md')
     Object.defineProperty(ok, 'size', { value: 1024 * 1024 })
     fireEvent.change(screen.getByLabelText('Upload files'), { target: { files: [ok] } })
-    expect(onIngest).toHaveBeenCalledWith([ok])
+    expect(onIngest).toHaveBeenCalledWith([ok], undefined)
     expect(screen.queryByTestId('sources-upload-refusal')).not.toBeInTheDocument()
   })
 
@@ -96,7 +96,7 @@ describe('SourcesList upload limit copy', () => {
     const big1 = sized('big1.md', 2 * 1024 * 1024)
     const big2 = sized('big2.md', 3 * 1024 * 1024)
     fireEvent.change(screen.getByLabelText('Upload files'), { target: { files: [big1, small, big2] } })
-    expect(onIngest).toHaveBeenCalledWith([small])
+    expect(onIngest).toHaveBeenCalledWith([small], undefined)
     const hint = await screen.findByTestId('sources-upload-refusal')
     expect(hint).toHaveTextContent('big1.md')
     expect(hint).toHaveTextContent('big2.md')
@@ -113,7 +113,7 @@ describe('SourcesList upload limit copy', () => {
     const under = new File(['x'], 'under.md')
     Object.defineProperty(under, 'size', { value: 550000 })
     fireEvent.change(screen.getByLabelText('Upload files'), { target: { files: [under] } })
-    expect(onIngest).toHaveBeenCalledWith([under])
+    expect(onIngest).toHaveBeenCalledWith([under], undefined)
   })
 
   it('reports a failed settings read through the error notice and shows no figure rather than a default', async () => {
@@ -137,7 +137,7 @@ describe('SourcesList server refusal', () => {
     await screen.findByText(/Max 1 MB per file\./)
     const deck = new File(['x'], 'deck.pptx')
     fireEvent.change(screen.getByLabelText('Upload files'), { target: { files: [deck] } })
-    expect(onIngest).toHaveBeenCalledWith([deck])
+    expect(onIngest).toHaveBeenCalledWith([deck], undefined)
     // The drop closes the panel, as it does for every file it sends...
     expect(screen.queryByLabelText('Upload files')).not.toBeInTheDocument()
     // ...and the server's refusal brings it back, with the reason on that file's row.

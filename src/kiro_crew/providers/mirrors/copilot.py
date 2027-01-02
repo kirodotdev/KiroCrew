@@ -11,12 +11,11 @@ started and asked ``initialize``, ``tools/list`` and ``tools/call`` by the harne
 itself. Both channels carry the same composition. So the array's MECHANICS are the sibling single-binary harnesses' -- the
 shared translation, the ``tools`` allowlist, the control-plane re-derivation and the
 one-owner rule for the pooled stubs -- through
-:func:`~kiro_crew.providers.mirrors.opencode.place_single_binary_array` as goose and
+:func:`~kiro_crew.providers.mirrors.opencode.relayed_projection` as goose and
 deepseek do.
 
-Per-tool restrictions are honoured by withholding the narrowed server whole, the
-conservative choice goose and deepseek make: no per-call deny path is verified for
-this harness.
+A switched-off tool is kept out of reach by Crew's relay, as on goose and deepseek: no
+per-call deny path is verified for this harness.
 """
 
 from __future__ import annotations
@@ -35,7 +34,7 @@ from kiro_crew.providers.mirrors.base import (
     Ruling,
     SessionProjection,
 )
-from kiro_crew.providers.mirrors.opencode import place_single_binary_array
+from kiro_crew.providers.mirrors.opencode import relayed_projection
 
 __all__ = ["CopilotMirror", "copilot_projection"]
 
@@ -53,9 +52,9 @@ def copilot_projection(
     """The whole copilot array -- spec translation AND pooled stubs.
 
     The sibling harnesses' projection verbatim, for the reason goose gives: one owner
-    for both halves of the array, a server narrowed per tool withheld whole, and Crew's
-    own control plane withheld on the same terms. Named here so the day copilot gains
-    a per-call deny channel this is the one function that changes.
+    for both halves of the array, and a switched-off tool kept out of reach by Crew's
+    relay, on Crew's own control plane too. Named here so the day copilot gains a
+    per-tool rule of its own this is the one function that changes.
 
     Nothing is caught here, as in goose: an unreadable spec already reads as no spec
     inside the projection, so the one thing that raises is the freshness gate's
@@ -66,24 +65,13 @@ def copilot_projection(
         stub_server_names=stub_server_names,
         work_dir=work_dir,  # type: ignore[arg-type]
     )
-    narrowed = frozenset(server for server, _tool in projection.disabled_tools)
-    out = place_single_binary_array(
+    return relayed_projection(
         projection,
         label="copilot",
-        unhonoured=narrowed,
         stub_elements=stub_elements,
         session_key=session_key,
         channel_id=channel_id,
         session_token=session_token,
-    )
-    return SessionProjection(
-        params={"mcpServers": out},
-        disabled_servers=projection.disabled_servers,
-        restricted_servers=narrowed,
-        unhonoured_servers=narrowed,
-        zero_tools=projection.zero_tools,
-        derived_spec_snapshot=projection.derived_spec_snapshot,
-        agent_spec=projection.agent_spec,
     )
 
 
@@ -110,11 +98,11 @@ class CopilotMirror(AgentConfigMirror):
             ),
             Concern.DENIED_TOOLS: Ruling(
                 _D.TRANSLATED,
-                "by withholding the server it narrows, Crew's own control plane "
-                "included, declared as per_tool_deny=whole-server. Conservative: no "
-                "per-call deny path is verified for this harness, and withholding the "
-                "whole server is the direction that cannot leave a switched-off tool "
-                "reachable",
+                "by Crew's relay in front of the server, Crew's own control plane "
+                "included, declared as per_tool_deny=relay. The server stays mounted; the "
+                "switched-off tool is left out of every tools/list answer, and a call that "
+                "names it is answered by the relay and never reaches the server. No "
+                "per-call deny path is verified for this harness, so nothing rests on one",
             ),
             Concern.MODEL: Ruling(
                 _D.DELIVERED,

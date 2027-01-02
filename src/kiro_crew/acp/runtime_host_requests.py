@@ -9,11 +9,14 @@ binds it by name, so it reads and writes the runtime's own state on the instance
 of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_answer_tasks``, ``_audit_tasks``, ``_kas_host_auth_logged``,
-``_kas_host_auth_failure_logged``, ``_kas_served_token_digest``,
-``_mcp_consent_hooks``, ``_mcp_reattempts``, ``_mcp_sign_in``, ``_mcp_sign_in_ended_hooks``.
+``_kas_host_auth_failure_logged``, ``_kas_served_token_digest``, ``_kas_sign_in_not_renewed``,
+``_kas_organization_blocked``,
+``_mcp_consent_hooks``, ``_mcp_reattempts``, ``_mcp_sign_in``, ``_mcp_sign_in_apart``,
+``_mcp_sign_in_ended_hooks``, ``_mcp_sign_in_offers``.
 
 Instance fields read: ``_agent``, ``_answer_cap_wait_secs``, ``_dead``, ``_fold_mcp_frame``,
-``_max_answer_tasks``, ``_pid``, ``_session_queues``, ``_subagent_owner``.
+``_max_answer_tasks``, ``_mcp_secret_server``, ``_pid``, ``_session_queues``,
+``_subagent_owner``.
 """
 
 from __future__ import annotations
@@ -26,8 +29,14 @@ from kiro_crew.acp import kas_mcp_lazy_sign_in as _lazy_sign_in
 from kiro_crew.acp import kas_secret_storage
 from kiro_crew.acp._dispatch import redact_text
 from kiro_crew.acp._dispatch import reject_option_id as _reject_option_id
+from kiro_crew.acp._dispatch import rejects_once as _rejects_once
 from kiro_crew.acp.client import _is_safe_oauth_url, _loggable_request_id
-from kiro_crew.acp.kas_host_auth import HostAuthCallbackError, token_digest
+from kiro_crew.acp.kas_host_auth import (
+    HostAuthCallbackError,
+    HostSignInNotRenewed,
+    token_digest,
+)
+from kiro_crew.acp.kas_refused_sign_in import note_renewed, renewed_lately
 from kiro_crew.acp.kas_transport import (
     KAS_AUTH_CALLBACK_ERROR_CODE,
     METHOD_KAS_AUTH_GET_ACCESS_TOKEN,
@@ -36,10 +45,13 @@ from kiro_crew.acp.mcp_session_report import NAME_CAP, sanitize_sink_text
 from kiro_crew.acp.runtime_wire import AcpRuntimeStdinStalled
 from kiro_crew.acp.session_handle import AcpRuntimeDead
 from kiro_crew.acp.types import (
+    ACP_BACKEND_KAS,
     METHOD_KAS_MCP_RESET_SERVER,
     METHOD_MCP_OAUTH_REQUEST,
     JsonRpcMessage,
+    rejection_reason_meta,
 )
+from kiro_crew.deny_notice import DENY_CAUSE_UNROUTABLE, host_reject_reason
 from kiro_crew.metrics.events import CHILD_PERMISSION_DENIED, emit_counter
 
 if TYPE_CHECKING:
@@ -209,8 +221,17 @@ async def _answer_unroutable_permission(
     """
     params = msg.params if isinstance(msg.params, dict) else {}
     option_id = _reject_option_id(params)
+    result: dict[str, Any]
     if option_id is not None:
         result = {"outcome": {"outcome": "selected", "optionId": option_id}}
+        if self.acp_backend == ACP_BACKEND_KAS and _rejects_once(params, option_id):
+            why = {
+                "roster_overflow_auto_reject": "more helper sessions are open than it can track",
+                "workflow_sink_error": "its workflow handling failed on this request",
+            }.get(reason, "no open session reads requests from the session that asked")
+            result["_meta"] = rejection_reason_meta(
+                host_reject_reason(why, cause=DENY_CAUSE_UNROUTABLE)
+            )
     else:
         result = {"outcome": {"outcome": "cancelled"}}
     tool_call = params.get("toolCall")
@@ -366,7 +387,9 @@ async def _answer_get_access_token(self: AcpRuntime, request_id: int | str) -> N
     await self._answer_host_request(request_id, METHOD_KAS_AUTH_GET_ACCESS_TOKEN)
 
 
-async def _answer_host_request(self: AcpRuntime, request_id: int | str, method: str) -> None:
+async def _answer_host_request(
+    self: AcpRuntime, request_id: int | str, method: str, params: Any = None
+) -> None:
     """Answer a connection-level request this host's harness claims.
 
     Runs OFF the reader loop. The response is built by the HARNESS that named
@@ -384,14 +407,28 @@ async def _answer_host_request(self: AcpRuntime, request_id: int | str, method: 
     drawing its credential from Crew" signal, logged once per runtime and
     only AFTER a response was actually written, so a callback that failed
     never counts as served.
+
+    A credential request whose *params* carry ``forceRefresh: true`` (the
+    engine's word that the service refused the token it holds) names the
+    token this runtime last served, so the answer renews it instead of
+    serving it again. A token that a refusal already led to is not renewed
+    again for a while (``kas_refused_sign_in``): the stored one is served.
     """
+    force = isinstance(params, dict) and params.get("forceRefresh") is True
+    refused = self._kas_served_token_digest if force else None
+    rejected = None if renewed_lately(refused) else refused
     try:
-        result = await self._harness.answer_request(method)
+        result = await self._harness.answer_request(method, rejected_digest=rejected)
     except HostAuthCallbackError as exc:
         # str(exc) is token-free by construction (see kas_host_auth). WARNING
         # once per reason: the engine re-asks about twice a second while signed
         # out, and every repeat of the same reason goes to DEBUG.
         reason = str(exc)
+        # Before the answer goes out: the engine's own error for the turn follows it.
+        self._kas_sign_in_not_renewed = isinstance(exc, HostSignInNotRenewed)
+        self._kas_organization_blocked = (
+            isinstance(exc, HostSignInNotRenewed) and exc.organization_blocked
+        )
         if self._kas_host_auth_failure_logged != reason:
             self._kas_host_auth_failure_logged = reason
             logger.warning(
@@ -405,6 +442,10 @@ async def _answer_host_request(self: AcpRuntime, request_id: int | str, method: 
         except AcpRuntimeDead:
             pass
         return
+    served = result.get("accessToken") if method == METHOD_KAS_AUTH_GET_ACCESS_TOKEN else None
+    digest = token_digest(served) if isinstance(served, str) and served else None
+    if refused is not None and digest is not None and digest != refused:
+        note_renewed(digest)
     try:
         await self.send_response(request_id, result)
     except AcpRuntimeDead:
@@ -412,9 +453,9 @@ async def _answer_host_request(self: AcpRuntime, request_id: int | str, method: 
         return
     # A served callback ends the failure run, so the next failure warns again.
     self._kas_host_auth_failure_logged = None
-    served = result.get("accessToken") if method == METHOD_KAS_AUTH_GET_ACCESS_TOKEN else None
-    if isinstance(served, str) and served:
-        self._kas_served_token_digest = token_digest(served)
+    self._kas_sign_in_not_renewed = self._kas_organization_blocked = False
+    if digest is not None:
+        self._kas_served_token_digest = digest
     if not self._kas_host_auth_logged:
         self._kas_host_auth_logged = True
         logger.info(
@@ -483,9 +524,23 @@ async def _run_mcp_sign_in(self: AcpRuntime, session_id: str, server_name: str) 
     (``set_mcp_sign_in_ended_hook``): the engine has closed that attempt's
     callback listener, so the link it showed is dead. Any other answer reports
     nothing, and a process that died is left to the dashboard's dead-child gate.
+
+    A hold the session's offer kept the server's saved sign-in apart under
+    (``_mcp_sign_in_apart``) ends with the attempt: at once when it ended
+    unconnected, else at the attempt's ceiling, :data:`_MCP_SIGN_IN_TIMEOUT`
+    past its start, since the engine answers at most 60 s in while the consent
+    may still complete, and also at that ceiling when this task is cancelled
+    mid-wait. A process that died takes the hold with it.
     """
+    # Taken before any await: this task runs only once the offer that set it
+    # returns, and the slot keeps any other begin, and so any other offer's
+    # hold, out until this attempt frees it.
+    apart, self._mcp_sign_in_apart = self._mcp_sign_in_apart, None
+    secrets = self._mcp_secret_server if apart is not None else None
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + _MCP_SIGN_IN_TIMEOUT
     entry = (session_id, server_name)
-    ended_unconnected = False
+    ended_unconnected = died = False
     try:
         answer = await self._send_and_await(
             METHOD_KAS_MCP_RESET_SERVER,
@@ -493,8 +548,15 @@ async def _run_mcp_sign_in(self: AcpRuntime, session_id: str, server_name: str) 
             timeout=_MCP_SIGN_IN_TIMEOUT,
         )
         ended_unconnected = isinstance(answer, dict) and answer.get("success") is False
+    except asyncio.CancelledError:
+        # Cancelled mid-wait, the engine may still finish the consent: the hold
+        # lasts to the ceiling, as after an answer.
+        if secrets is not None and apart is not None:
+            loop.call_at(deadline, secrets.release_apart, apart)
+        raise
     except Exception as exc:  # noqa: BLE001 -- the next offer retries
-        ended_unconnected = not isinstance(exc, AcpRuntimeDead)
+        died = isinstance(exc, AcpRuntimeDead)
+        ended_unconnected = not died
         logger.info(
             "MCP sign-in for %s ended without an answer: %s",
             sanitize_sink_text(server_name, NAME_CAP),
@@ -503,6 +565,11 @@ async def _run_mcp_sign_in(self: AcpRuntime, session_id: str, server_name: str) 
     finally:
         if self._mcp_sign_in == entry:
             self._mcp_sign_in = None
+    if secrets is not None and apart is not None and not died:
+        if ended_unconnected:
+            secrets.release_apart(apart)
+        else:
+            loop.call_at(deadline, secrets.release_apart, apart)
     hook = self._mcp_sign_in_ended_hooks.get(session_id) if ended_unconnected else None
     if hook is not None:
         try:
@@ -551,7 +618,8 @@ def begin_mcp_reattempt(self: AcpRuntime, session_id: str, server_name: str) -> 
     server), or while a re-attempt of the same server is still unanswered.
     Re-attempts of different servers may run together: none of them opens
     a consent URL, and one that arrives with no sign-in in flight is
-    refused.
+    refused. The end of the last one makes each sign-in offer that
+    ``begin_mcp_sign_in`` refused for them again (``_mcp_sign_in_offers``).
     """
     if not self.reattempts_mcp_servers:
         return False
@@ -568,7 +636,10 @@ def begin_mcp_reattempt(self: AcpRuntime, session_id: str, server_name: str) -> 
 
 
 async def _run_mcp_reattempt(self: AcpRuntime, session_id: str, server_name: str) -> None:
-    """Hold the re-attempt until the engine's reset answer arrives."""
+    """Hold the re-attempt until the engine's reset answer arrives.
+
+    The last one to end then makes the sign-in offers that waited for it.
+    """
     entry = (session_id, server_name)
     try:
         await self._send_and_await(
@@ -584,6 +655,13 @@ async def _run_mcp_reattempt(self: AcpRuntime, session_id: str, server_name: str
         )
     finally:
         self._mcp_reattempts.discard(entry)
+        if not self._mcp_reattempts:
+            offers, self._mcp_sign_in_offers = self._mcp_sign_in_offers, {}
+            for offer in offers.values():
+                try:
+                    offer()
+                except Exception:  # noqa: BLE001 -- one session's offer never costs another's
+                    logger.warning("MCP sign-in offer failed", exc_info=True)
 
 
 async def _banner_gate_refuses(server_name: str, url: str) -> bool:
@@ -650,6 +728,8 @@ async def _answer_open_external_url(self: AcpRuntime, request_id: int | str, par
             logger.info("MCP consent URL not opened: %s", refusal)
             await self.send_error(request_id, _MCP_URL_NOT_OPENED, refusal)
         else:
+            if self._mcp_secret_server is not None and isinstance(url, str):
+                self._mcp_secret_server.link_shown(url)
             await self.send_response(request_id, {"success": True})
     except AcpRuntimeDead:
         return

@@ -1,5 +1,6 @@
 # The Logitech mouse haptics switch ships visible, and its Logi Options+ plugin stays in `packages/`
 
+Summary: The Logitech mouse haptics switch ships visible on Settings > Notifications > Sound, off by default and not behind Feature previews; its Logi Options+ plugin stays under `packages/kirocrew-logi-plugin/`, and the plugin's CI workflow lands in its own pull request.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-28
 

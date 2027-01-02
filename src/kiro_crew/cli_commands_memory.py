@@ -17,6 +17,7 @@ import argparse
 import contextlib
 import json
 import logging
+import os
 import sys
 import time as _time
 from datetime import datetime
@@ -46,6 +47,16 @@ from kiro_crew.memory_stores import (
 from kiro_crew.security import scan_memory
 from kiro_crew.terminal_safe import _TERMINAL_CTRL_RE, safe_terminal_line
 from kiro_crew.vector_memory import VectorMemoryStore, _lesson_display_text, declared_store
+
+_TEXT_LINE_MAX = 120
+
+
+def _marked_cut(text: str) -> str:
+    """``text`` whole at ``_TEXT_LINE_MAX`` characters or fewer, else its first
+    ``_TEXT_LINE_MAX`` characters and ``…``, so a cut line never reads as whole."""
+    if len(text) <= _TEXT_LINE_MAX:
+        return text
+    return text[:_TEXT_LINE_MAX] + "…"
 
 
 def _finding_store_suffix(finding: dict) -> str:
@@ -264,10 +275,14 @@ def _memory_search_embedding(store: VectorMemoryStore, query: str) -> list[float
     if not query:
         return None
     # Imported here so the cli_commands facade keeps serving only its owners' names.
-    from kiro_crew.embeddings import ollama_backend_selected
+    from kiro_crew.embeddings import embedding_model_is_custom, ollama_backend_selected
 
     if not model_file_present() and not ollama_backend_selected():
-        print(_SEARCH_KEYWORD_ONLY_NO_MODEL, file=sys.stderr)
+        # A custom model is never downloaded, so its missing file is a fault to fix.
+        # `kirocrew run` has its own copy of these words (cli_server.py), left for another change.
+        missing = embedding_model_is_custom()
+        why = _SEARCH_KEYWORD_ONLY_NOT_READY if missing else _SEARCH_KEYWORD_ONLY_NO_MODEL
+        print(why, file=sys.stderr)
         return None
     if store_embedding_space_is_stale(store):
         print(_SEARCH_KEYWORD_ONLY_STALE_SPACE, file=sys.stderr)
@@ -300,7 +315,7 @@ def _memory_backup_cmd(action: str, args: argparse.Namespace) -> None:
 
         keep = getattr(args, "keep", None)
         if keep is None:
-            keep = KiroCrewConfig.load().memory.backup_keep
+            keep = memory_backup.configured_keep()
         only = getattr(args, "store", None)
         path = None
         if only is not None:
@@ -314,7 +329,7 @@ def _memory_backup_cmd(action: str, args: argparse.Namespace) -> None:
         # ``force``: the interval guard is for the heartbeat sweep. An operator typing
         # this verb wants a copy of the store as it is NOW, as the dashboard's
         # "back up now" and the pre-update snapshot do.
-        result = memory_backup.back_up_all_stores(int(keep), force=True, only=path)
+        result = memory_backup.back_up_all_stores(keep, force=True, only=path)
         # With the guard bypassed, ``skipped`` means the store was never opened or its
         # file is empty, so a pass that copied nothing says so.
         print(
@@ -539,7 +554,7 @@ def _memory_carve(args: argparse.Namespace, *, hold: contextlib.ExitStack | None
         for row in rows:
             # The key for a semantic row, the id for an episode, which has none.
             handle = row["key"] or row["id"]
-            text = _TERMINAL_CTRL_RE.sub("", str(row["text"]))[:120]
+            text = _marked_cut(_TERMINAL_CTRL_RE.sub("", str(row["text"])))
             print(f"  [{row['kind']}] {_TERMINAL_CTRL_RE.sub('', str(handle))}: {text}")
             axes = " ".join(
                 f"{facet}={_TERMINAL_CTRL_RE.sub('', str(row[facet]))}"
@@ -1382,7 +1397,7 @@ def _memory_verb(args: argparse.Namespace) -> None:
                         )
                         print(
                             f"  [{r.get('importance', 0):.1f}] "
-                            f"{safe_terminal_line(r['text'][:120])}"
+                            f"{safe_terminal_line(_marked_cut(r['text']))}"
                         )
                         if tags:
                             print(f"        tags: {', '.join(tags)}")
@@ -1434,7 +1449,7 @@ def _memory_verb(args: argparse.Namespace) -> None:
                             f"  [{f['type']}] {safe_terminal_line(f['key'])}"
                             f"{_finding_store_suffix(f)}: {f['warning']}"
                         )
-                        print(f"    {safe_terminal_line(f['value'][:120])}\n")
+                        print(f"    {safe_terminal_line(_marked_cut(f['value']))}\n")
                 else:
                     print("✅ No suspicious content in memory.")
 
@@ -1505,8 +1520,26 @@ def _memory_verb(args: argparse.Namespace) -> None:
                     try:
                         # A missing parent folder is created, as `perf` and
                         # `manifest` do for their own output path.
-                        Path(out_file).parent.mkdir(parents=True, exist_ok=True)
-                        Path(out_file).write_text(output, encoding="utf-8")
+                        # One `Path` for both calls: it drops a trailing slash, a
+                        # `/.` tail and doubled slashes from the name before the
+                        # open, so `backup.json/` writes backup.json.
+                        target = Path(out_file)
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        # Imported here: a module-level import would be served
+                        # through the `cli_commands` facade as a new public name.
+                        from kiro_crew.owner_only_files import OWNER_ONLY_FILE_MODE
+
+                        # The payload is the raw memory store, so a new file is
+                        # created 0600 from its first byte. Otherwise this is
+                        # `write_text`'s own open, in place: an existing file keeps
+                        # its mode and inode, and a link at the name is followed.
+                        with open(
+                            target,
+                            "w",
+                            encoding="utf-8",
+                            opener=lambda name, flags: os.open(name, flags, OWNER_ONLY_FILE_MODE),
+                        ) as handle:
+                            handle.write(output)
                     except OSError as exc:
                         # A directory at the path, a file where a folder should be
                         # or a read-only target: one line, not a traceback.
@@ -1541,7 +1574,7 @@ def _memory_verb(args: argparse.Namespace) -> None:
                     for row in rows:
                         winner = row["superseded_by"] or "a fact change (key not recorded)"
                         print(f"  {row['id']}  superseded by {winner}")
-                        print(f"    {safe_terminal_line(row['text'][:120])}")
+                        print(f"    {safe_terminal_line(_marked_cut(row['text']))}")
 
             elif action == "forget":
                 _memory_forget(store, args)

@@ -165,7 +165,7 @@ _BASE_REACHED_IMPORTS = frozenset(
 #: twelve hex digits of the SHA-256 of ``_signature_text`` -- every parameter, ``self``/``cls``
 #: included, with its kind, default and annotation, and the return annotation.
 _BASE_SERVICE_MEMBERS: dict[str, tuple[str, str]] = {
-    "__init__": ("method", "4864a5958612"),
+    "__init__": ("method", "19e5f5ceebe4"),
     "_acquire_mutation_lock": ("method+async", "34bd8c98b4d6"),
     "_add_locked": ("method+async", "71d798975d9e"),
     "_add_monitor_locked": ("method+async", "b4507b9f02c8"),
@@ -236,13 +236,14 @@ _BASE_SERVICE_MEMBERS: dict[str, tuple[str, str]] = {
     "_stop_monitor_admitted": ("method+async", "525ae6204444"),
     "_sync_terminal_completion_timer": ("method", "fa9fb3019298"),
     "_terminal_still_holds": ("method+async", "938b69872e36"),
+    "_tick_bounds": ("method+async", "3a33d55b099b"),
     "_extend_for_open_ledger": ("method+async", "1d8c864f30a4"),
     "_holds_for_person_wait": ("method+async", "3a33d55b099b"),
     "_pull_remote_reports": ("method+async", "fa9fb3019298"),
     "_timer": ("method+async", "e290ef84f151"),
     "_unpublish": ("method", "35d06f40fb45"),
     "_update_locked": ("method+async", "426a50e84b7e"),
-    "_update_monitor_admitted": ("method+async", "36817a5b72b8"),
+    "_update_monitor_admitted": ("method+async", "169bcd0b173d"),
     "_update_unserialized": ("method+async", "426a50e84b7e"),
     "_waits_for_terminal_completion": ("method", "3a33d55b099b"),
     "_withdraw_judge_suppression": ("method", "fa9fb3019298"),
@@ -276,8 +277,9 @@ _BASE_SERVICE_MEMBERS: dict[str, tuple[str, str]] = {
     # which is how several worker reports arriving together share one conductor turn.
     "fire_now": ("method+async", "db9a43f4541c"),
     "get_by_id": ("method", "c7cdaf3c2920"),
-    "get_by_slot": ("method", "1a9a46af4d72"),
-    "list_all": ("method", "6672df12a725"),
+    # ``events`` adds the watches on MCP events, which hold no place (``event_bridge``).
+    "get_by_slot": ("method", "f177e9e366c8"),
+    "list_all": ("method", "2bb27628344a"),
     "load_for_maintenance": ("class+async", "63a85476ed4b"),
     "maintenance_service": ("class+acm", "f67271c49616"),
     "mark_monitor_action_in_flight": ("method+async", "c576214c1411"),
@@ -285,7 +287,7 @@ _BASE_SERVICE_MEMBERS: dict[str, tuple[str, str]] = {
     "mark_terminal_notification_delivered": ("method+async", "32d2569e33bd"),
     "monitor_dispatch_is_authorized": ("method+async", "909258b72a58"),
     "notify_approval_stalled": ("method", "2a34976b11b0"),
-    "notify_cycle_failed": ("method+async", "64f8660b7bbb"),
+    "notify_cycle_failed": ("method+async", "9cc2bf74b5b6"),
     "notify_cycle_landed": ("method", "2a34976b11b0"),
     "notify_cycle_start_failed": ("method", "2a34976b11b0"),
     "notify_turn_complete": ("method", "295ffab180e4"),
@@ -314,7 +316,7 @@ _BASE_SERVICE_MEMBERS: dict[str, tuple[str, str]] = {
     "stop_monitor_if_budget_exhausted": ("method+async", "7ab50d99dd32"),
     "subscribe": ("method", "7a1b8e1c52f1"),
     "update": ("method+async", "db9765212236"),
-    "update_monitor": ("method+async", "9901ed7bb7ff"),
+    "update_monitor": ("method+async", "3e9dad0d7f93"),
 }
 
 #: The same, for the maintenance view.
@@ -836,9 +838,9 @@ class TestModuleSeamsReachTheCodeThatReadsThem:
         calls: list[tuple[str, str]] = []
         real_replace, real_fsync = autonudge.replace_with_retry, autonudge.fsync_dir
 
-        def _replace(src, dst):
+        def _replace(src, dst, **kwargs):
             calls.append(("replace", Path(dst).name))
-            real_replace(src, dst)
+            real_replace(src, dst, **kwargs)
 
         def _fsync(directory):
             calls.append(("fsync_dir", Path(directory).name))
@@ -1169,7 +1171,7 @@ _BINDINGS = {
     "_reconcile_once": "timers",
     "_commit_judge_pr_seen": "gate",
     "_publish_pr_observation": "gate",
-    "_monitor_tick_is_quiet": "gate",
+    "_monitor_tick_is_quiet": "gated_observe",
     "_settle_delivered_terminal": "gate",
     "_terminal_still_holds": "gate",
     "_judge_quiet_streak_floor": "judge_tick",
@@ -1182,13 +1184,14 @@ _BINDINGS = {
     "_persist_judge_state": "judge_tick",
     "_timer": "firing",
     "_run_timer_callback": "firing",
-    "_extend_for_open_ledger": "firing",
-    "_holds_for_person_wait": "firing",
-    "_pull_remote_reports": "firing",
     "_run_fire_cycle": "firing",
     "_settle_fire_cycle": "firing",
     "_finish_fire_cycle": "firing",
     "fire_now": "firing",
+    "_extend_for_open_ledger": "tick_bounds",
+    "_holds_for_person_wait": "tick_bounds",
+    "_pull_remote_reports": "tick_bounds",
+    "_tick_bounds": "tick_bounds",
     "add": "mutations",
     "_mint_loop_id": "mutations",
     "_add_locked": "mutations",
@@ -1248,6 +1251,8 @@ _BOUND_AS = {"_serialize_loop": "LoopStore.serialize_loop"}
 _OWNER_ORDER = (
     "boot_pacer",
     "model",
+    "schedule_bridge",
+    "event_bridge",
     "memory_hold",
     "subject",
     "store",
@@ -1255,9 +1260,12 @@ _OWNER_ORDER = (
     "timers",
     "patrol_floor",
     "gate",
+    "gated_observe",
     "subject_reads",
     "judge_tick",
+    "tick_bounds",
     "firing",
+    "runner_steps",
     "mutations",
     "monitor_records",
     "store_loader",

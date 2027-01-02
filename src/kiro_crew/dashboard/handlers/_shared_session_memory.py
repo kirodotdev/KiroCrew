@@ -235,14 +235,32 @@ async def closed_dashboard_session_blocks_reads(state: DashboardState, request: 
     read, so an unreadable or ambiguous header withholds. A key with no
     transcript keeps its answer.
     """
+    exists, mode = await _closed_dashboard_session_mode(state, request)
+    return exists and mode not in {"persistent", "incognito"}
+
+
+async def closed_dashboard_session_keeps_nothing(state: DashboardState, request: "Any") -> bool:
+    """Whether a ``dashboard:`` key whose slot is gone names a session that learns nothing.
+
+    The write-side twin of :func:`closed_dashboard_session_blocks_reads`: only a
+    ``persistent`` transcript may keep what the session adds, so an unreadable or
+    ambiguous header withholds too. A key with no transcript keeps its answer.
+    """
+    exists, mode = await _closed_dashboard_session_mode(state, request)
+    return exists and mode != "persistent"
+
+
+async def _closed_dashboard_session_mode(
+    state: DashboardState, request: "Any"
+) -> tuple[bool, str | None]:
+    """``(transcript_exists, memory_mode)`` for a ``dashboard:`` key whose slot is gone."""
     sk = _read_session_key(request)
     if not sk.startswith("dashboard:") or sk == "dashboard:ui":
-        return False
+        return False, None
     slot_name = sk.split(":", 1)[1]
     if slot_name in state._slots:
-        return False
-    exists, mode = await asyncio.to_thread(_probe_persisted_session, slot_name)
-    return exists and mode not in {"persistent", "incognito"}
+        return False, None
+    return await asyncio.to_thread(_probe_persisted_session, slot_name)
 
 
 # Byte ceiling for the session-metadata head read, shared with the whole-install

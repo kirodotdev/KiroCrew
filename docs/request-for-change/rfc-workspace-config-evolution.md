@@ -1,5 +1,6 @@
 ---
 title: Config System, Named Memory Stores & Plugin Architecture
+summary: "Phases 1–2 shipped. Phase 3's vector isolation was **reversed** on purpose; Phase 4 unstarted"
 status: partial
 author: KiroCrew contributors
 created: 2026-03-25

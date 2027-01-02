@@ -293,6 +293,38 @@ def test_create_posts_slots_with_memory_mode_then_renames(env):
     )
 
 
+def test_a_bound_create_cuts_a_title_past_the_crews_body_cap_and_sends_no_rename(env, monkeypatch):
+    """The crew reads a create body capped at 64 KiB; a bound create carries the title cut."""
+    from kiro_crew.dashboard.handlers import remote_ingest
+
+    seen: dict = {}
+
+    async def _bound(state, mgr, board, instance_id, item_id, create):
+        seen.update(create)
+        return "chat-77", {"key": "chat-77"}, SimpleNamespace(item_id=item_id, title="t")
+
+    monkeypatch.setattr(remote_ingest, "create_bound", _bound)
+    long_title = "t" * (64 * 1024 + 1)
+    status, body = _call(env, "create", crew="lab", work_item="it_0000abcd", title=long_title)
+    assert status == 200, body
+    assert seen["title"] == "t" * 200
+    assert not [c for c in env.peer.calls if c["path"].endswith("/title")]
+    assert not [c for c in env.peer.calls if c["method"] == "PATCH"]
+
+
+def test_the_crew_judges_a_named_model_and_the_reply_names_its_pin(env):
+    """The crew judges the model on its own harness: its refusal is the hub's refusal."""
+    reason = "'nope' is not a model the Kiro harness serves; model not changed."
+    env.peer.reply("POST", "api/chat/slots", 400, {"error": reason, "code": "model_rejected"})
+    status, body = _call(env, "create", crew="lab", model="nope", title="worker")
+    assert (status, body["code"]) == (400, "model_rejected") and reason in body["error"]
+    (sent,) = env.peer.calls
+    assert sent["body"]["refuse_unserved_model"] is True
+    env.peer.reply("POST", "api/chat/slots", 200, {"key": "chat-77", "model": "claude-sonnet-4.6"})
+    status, body = _call(env, "create", crew="lab", model="sonnet")
+    assert (status, body["model"]) == (200, "claude-sonnet-4.6")
+
+
 def test_create_without_agent_sends_no_agent(env):
     _create(env)
     (only,) = env.peer.calls
@@ -918,6 +950,52 @@ def test_a_version_skew_warns_once_per_crew_and_version(env, caplog):
     warned = [r for r in caplog.records if "crew_peer_incompatible" in r.getMessage()]
     assert len(warned) == 1
     assert "0.0.1" in warned[0].getMessage()
+
+
+def _count_version_reads(env, monkeypatch) -> list[str]:
+    reads: list[str] = []
+    real = env.peer.peer_capability
+
+    async def counted(instance_id, path):
+        reads.append(path)
+        return await real(instance_id, path)
+
+    monkeypatch.setattr(env.peer, "peer_capability", counted)
+    return reads
+
+
+def test_a_create_reuses_the_version_the_last_minute_read(env, monkeypatch):
+    reads = _count_version_reads(env, monkeypatch)
+    _create(env)
+    _create(env)
+    assert reads == ["/api/version"]
+    crew._PEER_VERSION_READ_AT[INSTANCE] -= crew.VERSION_REUSE_SECS
+    _create(env)
+    assert reads == ["/api/version", "/api/version"]
+
+
+@pytest.mark.parametrize(
+    "verb, fields, reads",
+    [
+        ("read", {}, 1),
+        ("stop", {}, 1),
+        ("close", {}, 1),
+        ("create", {}, 1),
+        ("send", {"message": "go"}, 2),
+        ("create", {"requires": {"tags": ["gpu"]}}, 2),
+        ("create", {"work_item": "it_0000abcd"}, 2),
+    ],
+)
+def test_a_reused_version_still_refuses_a_disconnected_crew(env, monkeypatch, verb, fields, reads):
+    """Read, stop, close and a plain create reuse a fresh version; the rest read it first."""
+    count = _count_version_reads(env, monkeypatch)
+    target = _create(env)
+    env.peer.not_connected = True
+    if verb != "create":
+        fields = {"target": target, **fields}
+    status, body = _call(env, verb, crew="lab", **fields)
+    assert (status, body["code"]) == (503, "proxy_peer_not_connected")
+    assert len(count) == reads
 
 
 def test_a_route_the_crew_lacks_names_both_versions(env):

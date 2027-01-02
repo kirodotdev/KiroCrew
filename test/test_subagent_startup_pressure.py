@@ -1830,7 +1830,11 @@ class TestDedicatedPathGateExitReset:
         ``session/load`` resume takes no gate permit and gets none."""
         from kiro_crew.providers.acp import AcpProvider
 
-        marker = lambda _ms: None  # noqa: E731
+        acquired: list[tuple[int, str]] = []
+
+        def marker(waited_ms: int, queue: str) -> None:
+            acquired.append((waited_ms, queue))
+
         queued = lambda: None  # noqa: E731
         with patch("kiro_crew.providers.acp.AcpClient"):
             provider = AcpProvider(acp_backend="", on_gate_acquired=marker, on_gate_queued=queued)
@@ -1862,7 +1866,9 @@ class TestDedicatedPathGateExitReset:
         ):
             await provider._start_kiro_runtime()
         runtime.create_session.assert_awaited_once()
-        assert runtime.create_session.await_args.kwargs["on_gate_acquired"] is marker
+        # The start passes a callback of its own (``kas_hung_start``), and that calls ours.
+        runtime.create_session.await_args.kwargs["on_gate_acquired"](7, "session_new")
+        assert acquired == [(7, "session_new")]
         assert runtime.create_session.await_args.kwargs["on_gate_queued"] is queued
         runtime.load_session.assert_not_awaited()
 

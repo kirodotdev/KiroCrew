@@ -333,3 +333,30 @@ describe('ChatSidebar – an Older Sessions search hit that a tab here has open 
     await waitFor(() => expect(resumeChatSlotMock).toHaveBeenCalledWith('dashboard_chat-gone', 'Placeholder older session'))
   })
 })
+
+describe('ChatSidebar – the closed session a click is opening', () => {
+  beforeEach(() => {
+    sessionsSearchMock.mockReset()
+    resumeChatSlotMock.mockReset()
+    localStorage.clear()
+  })
+
+  it('is the marked row until the answer, and the chat being left is again when the open fails', async () => {
+    let refuse!: (e: unknown) => void
+    resumeChatSlotMock.mockReturnValue(new Promise((_resolve, reject) => { refuse = reject }))
+    renderSidebar()
+    fireEvent.click(screen.getByRole('button', { name: /^older sessions$/i }))
+    const picked = await paneRow('Placeholder older session')
+    const marked = () => [...document.querySelectorAll<HTMLElement>('[aria-current="true"]')].map(el => el.title || el.dataset.slotKey || el.closest<HTMLElement>('[data-slot-key]')?.dataset.slotKey)
+    const leftOnly = marked()
+    expect(leftOnly).toHaveLength(1)
+    expect(picked).not.toHaveClass('list-selected')
+
+    pressMouse(picked)
+    await waitFor(() => expect(marked()).toEqual(['Placeholder older session']))
+    expect(historyRow('Placeholder older session')).toHaveClass('list-selected')
+
+    await act(async () => { refuse(new Error('gone')) })
+    await waitFor(() => expect(marked()).toEqual(leftOnly))
+  })
+})

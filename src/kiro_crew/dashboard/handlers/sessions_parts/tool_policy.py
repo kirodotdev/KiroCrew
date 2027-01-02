@@ -572,6 +572,27 @@ def _policy_of_spec(
     )
 
 
+async def _with_command_picture(
+    policy: dict[str, Any] | None, state: DashboardState, session_key: str
+) -> dict[str, Any] | None:
+    """*policy*, with ``command_picture: true`` where a Bot's own chat calls it unasked.
+
+    Read only for a Bot's own chat with the Decision cards preview on: no other session
+    may use the tool (``kiro_crew.command_picture_grant``).
+    """
+    from kiro_crew.command_picture_grant import bot_chat_lists_it, with_command_picture
+    from kiro_crew.members import is_member_session_key
+
+    listed = False
+    if is_member_session_key(session_key):
+        from kiro_crew.agent_sdk import capabilities_of
+
+        provider = state.sessions.get_provider(session_key) if state.sessions else None
+        running = capabilities_of(provider).backend if provider is not None else None
+        listed = await asyncio.to_thread(bot_chat_lists_it, session_key, running)
+    return with_command_picture(policy, listed)
+
+
 async def api_session_tool_policy(request: web.Request) -> web.Response:
     """GET /api/session-tool-policy — return managedToolPolicy for the
     calling session's agent.
@@ -670,13 +691,28 @@ async def api_session_tool_policy(request: web.Request) -> web.Response:
     # that spawned them has registered the session. For that request alone the
     # agent is the one that start recorded; a plain policy read keeps the 404
     # below, so nothing a call is judged by moves.
+    #
+    # A desktop agent chat is answered in full there, a plain policy read included:
+    # its policy ADDS tools, its slot names no agent, and its client reads the tool
+    # list once, so a list built in that window without them would leave the chat
+    # without its session tools for its whole life. The agent is the one the session
+    # registers as, so the policy is the one it is answered afterwards. While the Ask Kiro
+    # Crew feature preview is off it is answered as any other chat.
+    from kiro_crew.dashboard.desktop_agent_sessions import desktop_chat_of, with_desktop_tools
+
+    desktop = desktop_chat_of(state, session_key)
+    if desktop is not None:
+        from kiro_crew.dashboard.handlers.computer_use_desktop_agent import _preview_admits
+
+        # One that runs as a crew member is refused by each of those tools.
+        desktop = desktop if not _member_store and await _preview_admits() else None
     listing_for = (
         request.query.get(LISTING_PARAM, "") if request.get("internal_auth") is True else ""
     )
     unregistered = False
-    if not agent_name and listing_for and state.sessions:
+    if not agent_name and state.sessions and (listing_for or desktop is not None):
         agent_name = state.sessions.starting_agent(session_key)
-        unregistered = bool(agent_name)
+        unregistered = bool(agent_name) and desktop is None
 
     def not_resolved() -> web.Response:
         _sel().log_api_access(
@@ -761,6 +797,16 @@ async def api_session_tool_policy(request: web.Request) -> web.Response:
             },
             status=409,
         )
+    # A ``json_schema`` turn of ``POST /v1/responses`` lists the tool its result is
+    # handed in, whatever its agent's policy says (``crew_api_structured_output``).
+    if session_key.startswith("dashboard:"):
+        from kiro_crew.dashboard.crew_api_structured_output import with_result_tool
+
+        policy = with_result_tool(policy, state.get_slot(session_key[len("dashboard:") :]))
+    # The desktop agent's chat lists its session tools (``desktop_agent_sessions``), and no
+    # other session does, whatever its agent's file says.
+    policy = with_desktop_tools(policy, desktop)
+    policy = await _with_command_picture(policy, state, session_key)
     # The caller's own listing, built off the loop like the read above. Asked for
     # by a server, so only an internally authenticated request is answered one.
     listing_body = ""

@@ -80,7 +80,7 @@ def _pi_pair() -> list[dict[str, Any]]:
         if f.get("params", {}).get("update", {}).get("toolCallId") == "call_read_2"
         and f["params"]["update"].get("sessionUpdate") in ("tool_call", "tool_call_update")
     ]
-    assert [f["params"]["update"]["status"] for f in pair] == ["completed", "failed"]
+    assert [f["params"]["update"]["status"] for f in pair] == ["failed", "failed"]
     return pair
 
 

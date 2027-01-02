@@ -201,9 +201,9 @@ def forward(tmp_path, monkeypatch):
 def _connect(forward: _Forward, monkeypatch):
     monkeypatch.setattr(connect, "mint_token", forward.mint)
     monkeypatch.setattr(connect, "_browser_open_supported", lambda: True)
-    # A user's own lookup value keeps the faked opener in process on Windows too.
-    monkeypatch.setenv("NoDefaultCurrentDirectoryInExePath", "1")
-    monkeypatch.setattr(connect.webbrowser, "open", lambda u, **_k: forward.browse(u))
+    monkeypatch.setattr(
+        connect, "browser_open_with_user_lookup", lambda _o, u, **_k: forward.browse(u)
+    )
     return lambda port: connect.connect("i-0abc", "dev", "us-east-1", local_port=port)
 
 

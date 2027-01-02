@@ -18,6 +18,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from kiro_crew.credential_cut import cut_head
+
 #: The wait option's name on the operation head. A plan move (a key press, scroll, drag
 #: or bound typing) is named by its ``key``, upper-cased with ``_`` for spaces (``_option``).
 WAIT = "WAIT"
@@ -53,6 +55,16 @@ class Move:
     #: *label* without the element's current value or a dropdown option's words, for
     #: the site notes (``browser_harness.judge``); empty means *label* holds neither.
     note: str = ""
+    #: The walker's hash of the element's words before any cut: *label* is cut, and two
+    #: long names can read the same in it.
+    words: str = ""
+    #: *label* with the page's own first characters where it is cut: for the live card
+    #: and the agent's result, never for a request. Empty when the two are the same.
+    shown: str = ""
+
+    @property
+    def said(self) -> str:
+        return self.shown or self.label
 
 
 @dataclass
@@ -85,8 +97,7 @@ class Space:
         return cands.get(picks.get(operation or "") or "")
 
 
-def describe(row: dict[str, Any]) -> str:
-    """One element as the model reads it: role, name, current value and state."""
+def _words(row: dict[str, Any]) -> str:
     text = f'{row.get("role") or "generic"} "{row.get("name") or ""}"'
     if row.get("value"):
         text += f' value "{row["value"]}"'
@@ -97,7 +108,13 @@ def describe(row: dict[str, Any]) -> str:
     ]
     if flags:
         text += " [" + ", ".join(flags) + "]"
-    return text[:240]
+    return text
+
+
+def describe(row: dict[str, Any]) -> str:
+    """One element as the model reads it: role, name, current value and state."""
+    # A Move label or a Choice option holds this text, which is not redacted.
+    return cut_head(_words(row), 240)
 
 
 #: Roles whose accessible name can come from what the field holds.
@@ -180,12 +197,12 @@ def build(
             for option, move in _targets(op, row):
                 held = known.get(move.key)
                 if held is not None:
-                    if held.label != move.label:
+                    if (held.label, held.words) != (move.label, move.words):
                         # The same element now reads differently ("Next" became
                         # "Place order"): its risk is judged again, as it reads now.
                         held.risky = move.risky
                     held.guard, held.args, held.label = move.guard, move.args, move.label
-                    held.note = move.note
+                    held.note, held.words, held.shown = move.note, move.words, move.shown
                     move = held
                 if offer(move):
                     pairs.append((option, move))
@@ -212,10 +229,12 @@ def _option(move: Move) -> str:
 
 def _targets(op: str, row: dict[str, Any]) -> list[tuple[str, Move]]:
     ref, guard, label = str(row["ref"]), str(row.get("g") or ""), describe(row)
-    plain = note_words(row)
+    own = row.get("shown") or row
+    said = _words(own)[:240]
+    plain, words_hash = note_words(row), str(row.get("w") or "")
     if op == "select":
         out = []
-        for opt in row.get("options") or []:
+        for opt, own_opt in zip(row.get("options") or [], own.get("options") or []):
             index = opt.get("i")
             if not isinstance(index, int):
                 continue
@@ -231,6 +250,8 @@ def _targets(op: str, row: dict[str, Any]) -> list[tuple[str, Move]]:
                         {"ref": ref, "index": index},
                         guard,
                         note=f"Select an option in {plain}",
+                        words=words_hash,
+                        shown=f'Select {said} -> "{own_opt.get("label", "")}"',
                     ),
                 )
             )
@@ -239,5 +260,6 @@ def _targets(op: str, row: dict[str, Any]) -> list[tuple[str, Move]]:
     # Hover and typing (a replaced field value) can be undone: code judges them safe.
     risky = 0.0 if op in ("hover", "type") else None
     move = Move(f"{op} {ref}", op, f"{words} {label}", {"ref": ref}, guard, risky)
-    move.note = f"{words} {plain}"
+    move.note, move.words = f"{words} {plain}", words_hash
+    move.shown = f"{words} {said}"
     return [(ref, move)]

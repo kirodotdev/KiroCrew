@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import stat
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -104,6 +105,9 @@ _STORE_COUNTS_SQL = (
 #: explicit ``Z``, so the value is unambiguous on the wire and the frontend owns
 #: the locale-aware formatting.
 _ISO_UTC_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+
+#: Our own words: the error's text can quote a stored value or name a path.
+_UNREADABLE_REASON = "It could not be read. The gateway log says why."
 
 
 def _taken_at(backup: Path) -> str | None:
@@ -178,6 +182,9 @@ def _probe_store_blocking(name: str) -> dict[str, Any]:
     # or invalid named identity must never probe the global file under its label.
     path = owned_store_path(name)
     if path is None:
+        row["unavailable_reason"] = (
+            "The folder of this memory could not be confirmed as its own. Check that it is not a link."
+        )
         return row
     try:
         # Stamped names only, as retention and restore read them: a file such as
@@ -198,7 +205,17 @@ def _probe_store_blocking(name: str) -> dict[str, Any]:
     except MemoryStartupUnavailable as exc:
         row["unavailable_reason"] = _redact_memory_field(str(exc))
         return row
-    if not path.is_file():
+    try:
+        # Not ``is_file()``: on Python 3.14 it answers False for a file that cannot be read.
+        # Only a regular file is opened: opening a FIFO would wait for a writer.
+        if not stat.S_ISREG(path.stat().st_mode):
+            raise OSError("not a regular file")
+    except FileNotFoundError:
+        return row
+    except OSError:
+        # Answered here, so the row keeps the backup summary read above.
+        logger.warning("could not read the file of memory store %r", name, exc_info=True)
+        row["unavailable_reason"] = _UNREADABLE_REASON
         return row
     with closing(sqlite3.connect(read_only_uri(path), uri=True)) as db:
         lineage = memory_schema.detect_lineage(db)
@@ -259,6 +276,7 @@ def _list_stores_blocking() -> list[dict[str, Any]]:
                 "could not probe memory store %r; listing it unreadable", name, exc_info=True
             )
             rows.append(_unprobed_store_row(name))
+            rows[-1]["unavailable_reason"] = _UNREADABLE_REASON
         owner = getattr(record, "owner_member", "")
         rows[-1]["owner_member"] = owner
         # Reuse the roster's validated avatar descriptor and exact member name.

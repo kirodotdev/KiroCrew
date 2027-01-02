@@ -18,7 +18,6 @@ import json
 import threading
 from pathlib import Path
 from types import SimpleNamespace
-from unittest import mock
 
 import pytest
 from job_sdk_helpers import (  # noqa: F401 -- the fixture is requested by name
@@ -28,15 +27,9 @@ from job_sdk_helpers import (  # noqa: F401 -- the fixture is requested by name
 )
 
 from conftest import requires_symlinks
-from kiro_crew.apps import job_routes, job_sdk
-from kiro_crew.apps.builtins.aws_control import hooks
-from kiro_crew.apps.builtins.aws_control.backend import backup as backup_mod
-from kiro_crew.apps.builtins.aws_control.backend import routes as routes_mod
+from kiro_crew.apps import job_sdk
 from kiro_crew.apps.job_sdk import DONE, RUNNING, JobRun, JobSDK, forget_sdk
 from kiro_crew.apps.manager import app_data_dir
-
-ACCOUNT = "111122223333"
-
 
 #: Stamps for planted records: one before any real run, one after.
 PAST = "2000-01-01T00:00:00Z"
@@ -385,57 +378,21 @@ class TestTheScanSkipsWhatItCannotTrust:
         assert {r.run_id for r in sdk.store._iter_runs_nolink()} == {kept}  # noqa: SLF001
 
 
-class TestTheBackupJobsOptIn:
-    """aws_control is the cap's consumer; its readers still see what they read."""
+class TestAProtectedDataDir:
+    """An app whose data dir the security lists protect opts in like any other."""
 
-    def test_the_cap_applies_in_the_backup_apps_own_data_dir(
+    def test_the_cap_applies_in_a_data_dir_the_security_lists_protect(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         # The security lists protect this app's data dir from agent reads, so a
         # scan through the agent-facing read would see no record there at all.
         monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
-        sdk = JobSDK(backup_mod.APP_NAME, app_data_dir(backup_mod.APP_NAME))
+        sdk = JobSDK("aws-control", app_data_dir("aws-control"))
         try:
             sdk.register("k", lambda h: None, retention=1)
             first = _finish(sdk, "k")
             second = _finish(sdk, "k")
             _settle(sdk, 1)
             assert _ids_on_disk(sdk) == {second} != {first}
-        finally:
-            forget_sdk(sdk.app_name)
-
-    def test_both_backup_kinds_register_with_the_cap(self) -> None:
-        sdk = mock.Mock()
-        sdk.reconcile.return_value = 0
-        asyncio.run(hooks._register_job_runners(SimpleNamespace(job=sdk)))
-        kinds = {c.args[0]: c.kwargs for c in sdk.register.call_args_list}
-        assert set(kinds) == set(backup_mod.JOB_KINDS)
-        assert all(kw == {"retention": hooks._JOB_RECORDS_KEPT} for kw in kinds.values())
-
-    def test_the_cap_is_at_least_every_readers_window(self) -> None:
-        # The Backup row reads the newest 20 of a kind; ``_jobs/recent`` at most
-        # ``_RECENT_MAX``. A smaller cap would remove runs a page can show.
-        assert hooks._JOB_RECORDS_KEPT >= max(20, job_routes._RECENT_MAX)
-
-    def test_the_backup_row_still_reports_the_newest_failure_after_the_cap(
-        self, tmp_path: Path
-    ) -> None:
-        sdk = JobSDK(backup_mod.APP_NAME, tmp_path)
-
-        def runner(h) -> None:  # noqa: ANN001 - the SDK's handle
-            raise RuntimeError("drive refused the upload")
-
-        kind = backup_mod.KIND_SNAPSHOT
-        try:
-            sdk.register(kind, runner, retention=2)
-            for n, run_id in enumerate(("1" * 32, "2" * 32)):
-                _plant(sdk, run_id, kind, stamp=f"2000-01-0{n + 1}T00:00:00Z", dedupe_key=ACCOUNT)
-            _wait_terminal(sdk, sdk.start(kind, dedupe_key=ACCOUNT))
-            _settle(sdk, 2)
-            assert "2" * 32 in _ids_on_disk(sdk)
-            with mock.patch.object(routes_mod, "get_job_sdk", return_value=sdk):
-                got = routes_mod._account_jobs(ACCOUNT)[backup_mod.KIND_SNAPSHOT]
-            assert got["active"] is None
-            assert "drive refused the upload" in got["lastFailed"]["error"]
         finally:
             forget_sdk(sdk.app_name)

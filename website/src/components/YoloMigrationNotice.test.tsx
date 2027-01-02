@@ -17,7 +17,7 @@ import type { StatusData } from '../types'
 import { createTestStore, renderWithProviders } from '../test/helpers'
 import YoloMigrationNotice from './YoloMigrationNotice'
 
-const MESSAGE = 'Your old YOLO is now Trust on all chats, with no 6-hour timer. Trust still asks for held rules, cloud deletes, sub-agent cards and deny rules you turned on. The new YOLO, in Settings > Security, approves everything.'
+const MESSAGE = 'Your old YOLO is now Trust on all chats, with no 6-hour timer. Trust asks once a session about cloud deletes and most deny rules. The new YOLO, in Settings > Security, asks about only a few deny rules.'
 
 const status = (notice: boolean) => ({ uptime: '1h', sessions: 0, messages: 0, cron_jobs: 0, subagents: 0, lessons: 0, yolo_migration_notice: notice }) as StatusData
 
@@ -54,7 +54,7 @@ describe('YoloMigrationNotice', () => {
     store.dispatch(sseStatus({ ...status(true), yolo_migration_kept_normal: true } as StatusData))
     renderWithProviders(<YoloMigrationNotice />, { store, route: '/chat' })
     const notice = await screen.findByTestId('yolo-migration-notice')
-    expect(notice).toHaveTextContent("Your organization's policy does not allow Trust, so your chats stay on Normal")
+    expect(notice).toHaveTextContent("Your organization's policy does not allow Trust, and your chats stay on Normal")
     expect(notice).not.toHaveTextContent(MESSAGE)
   })
 

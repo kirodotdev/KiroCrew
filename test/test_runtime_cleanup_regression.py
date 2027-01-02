@@ -69,7 +69,7 @@ class SimulatedKernel:
 def lifecycle(monkeypatch, tmp_path):
     kernel = SimulatedKernel()
     # A closed interface: an unexpected process operation fails rather than
-    # reaching the host. Only native file locking remains real on each OS.
+    # reaching the host. Only native file opens and locking remain real on each OS.
     backend = SimpleNamespace(
         # Not Linux: the simulated kernel has no sessions, so the teardown's
         # session-leftover read stays off the host's /proc.
@@ -102,6 +102,7 @@ def lifecycle(monkeypatch, tmp_path):
         pgroup_exists=lambda pgid: pgid in kernel.groups.values(),
         file_lock=platform_compat.file_lock,
         open_lock_file=platform_compat.open_lock_file,
+        open_create_no_reparse=platform_compat.open_create_no_reparse,
     )
     for module in (runtime, client, session_pid):
         monkeypatch.setattr(module, "platform_compat", backend)

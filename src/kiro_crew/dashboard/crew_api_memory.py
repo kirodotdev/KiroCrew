@@ -25,6 +25,8 @@ audit row. A recall changes nothing the app can see, so ``Idempotency-Key`` is n
 from __future__ import annotations
 
 import asyncio
+import functools
+import itertools
 import json
 import logging
 import math
@@ -38,12 +40,13 @@ from kiro_crew.dashboard import local_authorization
 from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
 from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
 from kiro_crew.dashboard.crew_api_owner import owner_route
-from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY
+from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY, LAST_CHECK_KEY
 from kiro_crew.dashboard.handlers._shared import (
     _redact_memory_field,
     strip_control_characters,
     vector_memory_for_store,
 )
+from kiro_crew.decisions.scan_text import UnreadDepthError, escape_layers
 from kiro_crew.executors import run_in_embed_pool, run_with_recall_deadline
 from kiro_crew.sel import sel
 
@@ -67,6 +70,8 @@ BODY_MAX: Final = 25 * 1024
 #: The recall's character budget, the one the dashboard's recall route passes.
 RECALL_CAP: Final = 3000
 _FIELDS: Final = frozenset({"query", "limit"})
+#: What stands in a row for a body that is not certified.
+_WITHHELD: Final = "[REDACTED: withheld memory]"
 
 
 class _Invalid(Exception):
@@ -112,20 +117,19 @@ def _score(row: dict[str, Any]) -> float:
 
 def _certified_memory_text(text: str) -> str:
     """Return *text* unchanged only when it and every decoded layer are certified."""
-    decoded = text
-    for layer in range(64):
-        # Certify exactly what leaves: stripping an original control character can
-        # create an escape that was absent from the chain checked here.
-        # Later layers may drop decoded `\b` or `\f` in benign paths and regexes.
-        expected = text if layer == 0 else strip_control_characters(decoded)
-        if _redact_memory_field(decoded) != expected:
-            break
-        following = memory_v2.decode_json_escapes(decoded)
-        if following == decoded:
-            return text
-        decoded = following
     # Bound work on untrusted escape nesting; keep the row but not an unchecked body.
-    return "[REDACTED: withheld memory]"
+    layers = itertools.chain((text,), escape_layers(text, memory_v2.decode_json_escapes, 64))
+    try:
+        for layer, decoded in enumerate(layers):
+            # Certify exactly what leaves: stripping an original control character can
+            # create an escape that was absent from the chain checked here.
+            # Later layers may drop decoded `\b` or `\f` in benign paths and regexes.
+            expected = text if layer == 0 else strip_control_characters(decoded)
+            if _redact_memory_field(decoded) != expected:
+                return _WITHHELD
+    except UnreadDepthError:
+        return _WITHHELD
+    return text
 
 
 def rows(result: dict[str, Any], limit: int) -> list[dict[str, Any]]:
@@ -196,6 +200,18 @@ async def _recall(request: web.Request, query: str) -> dict[str, Any]:
         return await run_in_embed_pool(tier.recall, query, cap=RECALL_CAP)
 
 
+async def _switch_refusal(request: web.Request, grant_id: str) -> web.Response | None:
+    """The refusal of grant *grant_id* while its switch is off, else ``None``."""
+    if await _switch_on(grant_id):
+        return None
+    return await _refused(
+        request,
+        403,
+        "insufficient_scope",
+        f"this grant's {terms.SWITCH} switch is off; the owner turns it on at consent",
+    )
+
+
 async def _recall_route(request: web.Request) -> web.Response:
     credential = request.get(CREDENTIAL_KEY)
     if credential is None:
@@ -203,12 +219,12 @@ async def _recall_route(request: web.Request) -> web.Response:
         denied = await _host_owner_refusal(request, OPERATION)
         if denied is not None:
             return denied
-    elif not await _switch_on(str(credential.grant_id)):
-        return await _refused(
-            request,
-            403,
-            "insufficient_scope",
-            f"this grant's {terms.SWITCH} switch is off; the owner turns it on at consent",
+    elif (refused := await _switch_refusal(request, str(credential.grant_id))) is not None:
+        return refused
+    else:
+        # It may be turned off while the body comes or the store is searched.
+        request[LAST_CHECK_KEY] = functools.partial(
+            _switch_refusal, request, str(credential.grant_id)
         )
     grant = str(credential.grant_id) if credential is not None else "-"
     length = request.content_length
@@ -229,6 +245,12 @@ async def _recall_route(request: web.Request) -> web.Response:
         # The exception's type only: its text or traceback could repeat the query.
         logger.warning("Crew API memory recall failed: %s", type(exc).__name__)
         return await _refused(request, 503, "instance_unavailable", "Global memory is unavailable")
+    if credential is not None:
+        # Before the row that says the results were given.
+        refused = await _switch_refusal(request, str(credential.grant_id))
+        if refused is not None:
+            request.pop(LAST_CHECK_KEY)  # this answer is that check's own
+            return refused
     await _audit(request, f"grant={grant} results={len(found)}")
     return web.json_response({"results": found})
 

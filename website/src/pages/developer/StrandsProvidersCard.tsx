@@ -1,3 +1,5 @@
+import { OwnerOnlyNotice } from '../../components/OwnerOnly'
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 import { useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { MoreHorizontal, Pencil, Plug, Trash2 } from 'lucide-react'
@@ -814,6 +816,7 @@ export function StrandsProvidersCard({ serial }: { serial: Serial }) {
   // The removed entry's id, the vault names it read and which one held its key, for the delete offer.
   const [orphan, setOrphan] = useState<{ id: string; names: string[]; keyName: string | null } | null>(null)
   const title = i18nT('pages.developer.strandsProviders.title')
+  const held = useOwnerOnlyAction('config.security')
   const editingEntry = entries.find(e => e.id === editing) ?? null
 
   return (
@@ -822,6 +825,7 @@ export function StrandsProvidersCard({ serial }: { serial: Serial }) {
         <Plug className="lucide-inline" aria-hidden="true" />
         {title}
       </h3>
+      {held && <OwnerOnlyNotice />}
       {/* No hand-off: an open editor may hold an unsaved draft. */}
       {(configQ.isError || secretsQ.isError) && (
         <ErrorNotice message={i18nT('pages.developer.strandsProviders.read_failed')} variant="inline" />
@@ -851,16 +855,16 @@ export function StrandsProvidersCard({ serial }: { serial: Serial }) {
             key={entry.id}
             entry={entry}
             serial={serial}
-            locked={editing !== null}
+            locked={held || editing !== null}
             onEdit={() => setEditing(entry.id)}
             onRemoved={names => {
               const holder = (mapped: string) => [mapped, mapped.split('#')[0]].find(name => vaultNames.includes(name))
-              const held = [...new Set(names
+              const inVault = [...new Set(names
                 .map(holder)
                 .filter((name): name is string => name !== undefined))]
               const keyRef = referencedVaultName(entry.key)
               const keyName = keyRef === null ? null : (holder(keyRef) ?? null)
-              setOrphan(held.length > 0 ? { id: entry.id, names: held, keyName } : null)
+              setOrphan(inVault.length > 0 ? { id: entry.id, names: inVault, keyName } : null)
             }}
           />
         ))}
@@ -875,7 +879,7 @@ export function StrandsProvidersCard({ serial }: { serial: Serial }) {
           onDone={() => setEditing(null)}
         />
       ) : (
-        <Btn disabled={!configQ.isSuccess || editing !== null} onClick={() => setEditing('')}>
+        <Btn disabled={held || !configQ.isSuccess || editing !== null} onClick={() => setEditing('')}>
           {i18nT('pages.developer.strandsProviders.add')}
         </Btn>
       )}

@@ -40,10 +40,10 @@ returns. Every address found is handed to ``dbus_client.connect`` as an argument
 nothing here writes ``os.environ``, and no address or other environment content is
 logged, kept or put in an error.
 
-Every read is bounded. The /proc scan reads at most ``linux_session.MAX_PROC_SCAN``
-entries, stops at the caller's deadline, and reads one process's environment up to
-:data:`MAX_ENVIRON_BYTES`. That read waits on the process's memory lock, which a busy
-process can hold, so it runs on a thread of its own: a caller waits for it at most
+Every read is bounded. The /proc scan ranks at most ``linux_session.MAX_PROC_SCAN``
+processes of this uid, stops at half of the caller's time, and reads one process's
+environment up to :data:`MAX_ENVIRON_BYTES`. That read waits on the process's memory
+lock, which a busy process can hold, so it runs on a thread of its own: a caller waits for it at most
 :data:`ENVIRON_READ_SECS`, and while :data:`MAX_ENVIRON_READS` reads still run no
 other environment is read. A process is read only while its /proc entry belongs to
 this uid, checked again once its environment is read, so a pid another user's
@@ -255,9 +255,10 @@ def _ranked_pids(
 ) -> list[int]:
     """This user's pids in the order the scan asks them: launcher, leaders, the rest.
 
-    Each rank is oldest first. A process whose ``stat`` cannot be read is left out,
-    and a scan that reaches its entry cap or *deadline* keeps what it ranked so far
-    and marks *walk* cut: every address it yields must still connect and answer.
+    Each rank is oldest first. A process whose ``stat`` cannot be read is left out.
+    Only this user's entries count against the cap. A scan that passes it or reaches
+    *deadline* keeps what it ranked so far and marks *walk* cut: every address it
+    yields must still connect and answer.
     """
     # Imported here: linux_session imports this module for its bus probe.
     from kiro_crew.computer_use.linux_session import MAX_PROC_SCAN
@@ -272,14 +273,17 @@ def _ranked_pids(
         for entry in entries:
             if not (entry.name.isascii() and entry.name.isdecimal()):
                 continue
-            scanned += 1
-            if scanned > MAX_PROC_SCAN or clock() >= deadline:
+            stopped = clock() >= deadline
+            if not stopped:
+                if _owner(entry.path) != uid:
+                    continue
+                scanned += 1
+                stopped = scanned > MAX_PROC_SCAN
+            if stopped:
                 logger.debug("the /proc scan for a bus address stopped at its bound")
                 if walk is not None:
                     walk.cut = True
                 break
-            if _owner(entry.path) != uid:
-                continue
             pid = int(entry.name)
             stat = platform_compat.read_proc_stat(pid, proc_root=Path(proc_root))
             if stat is None:
@@ -428,12 +432,16 @@ def _proc_candidates(
 
     A process's ``AT_SPI_BUS_ADDRESS`` comes before its ``DBUS_SESSION_BUS_ADDRESS``.
     With no *uid* (no POSIX ids here) nothing is read: no process is provably this
-    user's. Each environment is read only when the candidates before it failed. A
-    bound that stops the search early marks *walk* cut.
+    user's. Each environment is read only when the candidates before it failed. The
+    walk that ranks them gets half of the time left, so those it ranked are still
+    tried. A bound that stops the search early marks *walk* cut.
     """
+    from kiro_crew.computer_use.linux_session import candidate_deadline
+
     if uid is None:
         return
-    pids = _ranked_pids(proc_root=proc_root, uid=uid, deadline=deadline, clock=clock, walk=walk)
+    until = candidate_deadline(deadline, clock)
+    pids = _ranked_pids(proc_root=proc_root, uid=uid, deadline=until, clock=clock, walk=walk)
     for pid in pids:
         if clock() >= deadline:
             if walk is not None:

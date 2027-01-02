@@ -410,16 +410,9 @@
     {
       "kind": "cron",
       "surface": "cron",
-      "command_or_flow": "17 3 * * * :: ops-mission-control ledger-hygiene",
+      "command_or_flow": "every:300 :: git fetch --quiet origin",
       "platform": "any",
-      "reason": "A shipped daily cron, recorded so a fix that tightens schedule or command handling has a named operation to be checked against by hand. Never fired from here: a schedule has effects no deadline bounds."
-    },
-    {
-      "kind": "cron",
-      "surface": "cron",
-      "command_or_flow": "every:300 :: ops-mission-control rotation-check",
-      "platform": "any",
-      "reason": "The interval spelling of the same contract, kept as its own row because a validator can accept a 5-field expression and lose 'every:SECONDS'."
+      "reason": "The interval spelling of a schedule, kept as its own row because a validator can accept a 5-field expression and lose 'every:SECONDS'. Never fired from here: a schedule has effects no deadline bounds."
     },
     {
       "kind": "cron",

@@ -11,6 +11,8 @@ The app manager module was split into sibling owners (``manager_<role>.py``) beh
 * every name the facade serves from outside the family is named in a ``TYPE_CHECKING``
   group, so ``from kiro_crew.apps.manager import <name>`` stays visible to type checkers;
 * nothing outside the family imports an owner: callers install, update, uninstall, enable, disable and list apps through the facade.
+  The one exception is a start-up reader in :data:`CALL_TIME_READERS`, which imports one
+  owner inside the function that calls it.
 * ``InstalledTreeRefused`` keeps the facade's ``__module__``: it is an exception, and its
   dotted name is what a traceback or a log line shows.
 
@@ -180,6 +182,15 @@ def _owner_importers(sources: Iterable[tuple[Path, str]], root: Path) -> set[str
     )
 
 
+#: Modules outside the family that import an owner, each inside the function that uses the
+#: name. ``config.validation.prime_extension_config_keys`` runs in every process before its
+#: first config load, each MCP helper included, and needs only the records owner's scan;
+#: through the facade it would load every lifecycle owner in each helper. A patch made
+#: through the facade still reaches it: the mirror writes every holder, and the import at
+#: the call reads what is there.
+CALL_TIME_READERS = frozenset({"config/validation.py"})
+
+
 def test_only_the_family_imports_an_owner() -> None:
     family = {f"apps/{name.rpartition('.')[2]}.py" for name in (_FACADE, *_index().owners)}
     sources = source_corpus.iter_candidate_sources(require_all=("manager_",))
@@ -187,7 +198,21 @@ def test_only_the_family_imports_an_owner() -> None:
         ((path, text) for path, text in sources if path.is_relative_to(_SRC)), _SRC
     )
     assert "apps/manager_lookup.py" in importers  # owners import the owners below them
-    assert importers - family == set()
+    assert importers - family == CALL_TIME_READERS
+
+
+@pytest.mark.parametrize("reader", sorted(CALL_TIME_READERS))
+def test_an_outside_reader_imports_an_owner_only_where_it_uses_it(reader: str) -> None:
+    """At module level the import would keep the object of that moment, and a later patch
+    would miss it."""
+    tree = ast.parse((_SRC / reader).read_text(encoding="utf-8"))
+    imports = [
+        node
+        for node in _facade_mirror._module_level_statements(tree)
+        if isinstance(node, (ast.Import, ast.ImportFrom))
+    ]
+    assert imports
+    assert _owner_importers([(_SRC / reader, ast.unparse(ast.Module(imports, [])))], _SRC) == set()
 
 
 def test_the_owner_import_scan_finds_an_outside_importer(tmp_path: Path) -> None:

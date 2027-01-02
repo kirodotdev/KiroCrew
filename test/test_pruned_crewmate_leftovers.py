@@ -10,6 +10,7 @@ private template copy go with the row. A crewmate that stays keeps all of its ow
 from __future__ import annotations
 
 import asyncio
+import json
 import threading
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -20,6 +21,7 @@ from kiro_crew import crewmate_worktree
 from kiro_crew.agent_discovery import AgentInfo
 from kiro_crew.config import config_dir
 from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig
+from kiro_crew.config.paths import kiro_agents_dir
 from kiro_crew.crewmate_prune_migration import PruneReport
 from kiro_crew.cron import CronService
 from kiro_crew.dashboard import goal_reminder
@@ -167,6 +169,42 @@ async def test_startup_prune_removes_the_removed_crewmates_leftovers(
     assert _job_names() == _expected_jobs(STAYS)
     assert worktree_calls == [GONE]
     assert state.sessions.destroyed == [member_thread_session_alias(GONE)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("installed", [True, False])
+async def test_startup_prune_pauses_a_schedule_only_when_its_agent_is_gone(
+    monkeypatch: pytest.MonkeyPatch, installed: bool
+) -> None:
+    """The removed row was a second name for the installed agent, which the schedule runs.
+    Another agent's unreadable spec does not count as this one being installed."""
+    from kiro_crew.dashboard import server
+
+    svc = _seed([GONE], keep_rows=[])
+    svc.add_job("runs the agent", "do it", every_secs=3600).agent_id = GONE
+    svc._save()
+    kiro_agents_dir().mkdir(parents=True, exist_ok=True)
+    (kiro_agents_dir() / "broken.json").write_text("{not json", encoding="utf-8")
+    if installed:
+        (kiro_agents_dir() / f"{GONE}.json").write_text(
+            json.dumps({"name": GONE, "tools": []}), encoding="utf-8"
+        )
+    monkeypatch.setattr(
+        server, "prune_synced_crewmates", lambda *_a, **_k: PruneReport(removed=[GONE])
+    )
+    state = SimpleNamespace(
+        conversation_log=None,
+        crewmate_prune_abandon=threading.Event(),
+        crewmate_prune_settled=asyncio.Event(),
+        _background_tasks=set(),
+        crons=svc,
+    )
+
+    server._kick_crewmate_prune(state)
+    await asyncio.wait_for(state.crewmate_prune_settled.wait(), timeout=30)
+
+    after = CronService(base_dir=config_dir()).list_jobs(include_disabled=True)
+    assert next(j for j in after if j.name == "runs the agent").enabled is installed
 
 
 @pytest.mark.asyncio

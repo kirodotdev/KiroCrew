@@ -1,0 +1,224 @@
+[
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "session_info_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "tool_call",
+        "raw_tool_params": {
+          "command": "python3 -c \"import time; print('JOB_A_START', flush=True); time.sleep(15); print('JOB_A_DONE')\"",
+          "description": "Run a short background Python timer job",
+          "start_in_background": true
+        },
+        "title": "Run a short background Python timer job",
+        "tool_call_id": "run_command_tooluse_job1",
+        "tool_input": "{\n  \"command\": \"python3 -c \\\"import time; print('JOB_A_START', flush=True); time.sleep(15); print('JOB_A_DONE')\\\"\",\n  \"description\": \"Run a short background Python timer job\",\n  \"start_in_background\": true\n}",
+        "tool_kind": "execute",
+        "wire_title": "Run a short background Python timer job"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call"
+  },
+  {
+    "action": "permission",
+    "events": [
+      {
+        "harness_tool_id": "run_command",
+        "is_shell": true,
+        "kind": "permission_request",
+        "mcp_identity_trusted": true,
+        "options": [
+          {
+            "id": "accept",
+            "label": "Allow"
+          },
+          {
+            "id": "always-accept",
+            "label": "Always allow"
+          },
+          {
+            "id": "reject",
+            "label": "Deny"
+          },
+          {
+            "id": "always-reject",
+            "label": "Always deny"
+          }
+        ],
+        "raw_params_trusted": true,
+        "raw_tool_params": {
+          "command": "python3 -c \"import time; print('JOB_A_START', flush=True); time.sleep(15); print('JOB_A_DONE')\"",
+          "description": "Run a short background Python timer job",
+          "start_in_background": true
+        },
+        "request_id": 1,
+        "shell_classified": true,
+        "title": "python3 -c \"import time; print('JOB_A_START', flush=True); time.sleep(15); print('JOB_A_DONE')\"",
+        "tool_call_id": "run_command_tooluse_job1",
+        "tool_input": "{\n  \"command\": \"python3 -c \\\"import time; print('JOB_A_START', flush=True); time.sleep(15); print('JOB_A_DONE')\\\"\",\n  \"description\": \"Run a short background Python timer job\",\n  \"start_in_background\": true\n}",
+        "tool_name": "run_command"
+      }
+    ],
+    "frame": "session/request_permission",
+    "recorded_options": {
+      "always": "always-accept",
+      "once": "accept",
+      "reject": "reject"
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "command": "python3 -c \"import time; print('JOB_A_START', flush=True); time.sleep(15); print('JOB_A_DONE')\"",
+          "description": "Run a short background Python timer job",
+          "start_in_background": true
+        },
+        "title": "Run a short background Python timer job",
+        "tool_call_id": "run_command_tooluse_job1",
+        "tool_input": "{\n  \"command\": \"python3 -c \\\"import time; print('JOB_A_START', flush=True); time.sleep(15); print('JOB_A_DONE')\\\"\",\n  \"description\": \"Run a short background Python timer job\",\n  \"start_in_background\": true\n}"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "command": "python3 -c \"import time; print('JOB_A_START', flush=True); time.sleep(15); print('JOB_A_DONE')\"",
+          "description": "Run a short background Python timer job",
+          "start_in_background": true
+        },
+        "title": "Run a short background Python timer job",
+        "tool_call_id": "run_command_tooluse_job1",
+        "tool_input": "{\n  \"command\": \"python3 -c \\\"import time; print('JOB_A_START', flush=True); time.sleep(15); print('JOB_A_DONE')\\\"\",\n  \"description\": \"Run a short background Python timer job\",\n  \"start_in_background\": true\n}"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "skip",
+    "frame": "_kiro/job/update",
+    "params": {
+      "description": "Run a short background Python timer job",
+      "id": "tooluse_job1",
+      "kind": "shell",
+      "sessionId": "kas-job-session-1",
+      "startedAt": "2026-12-20T07:54:07.757Z",
+      "status": "running"
+    }
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "text": "started"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": "started",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "session_info_update"
+  },
+  {
+    "frame": "response",
+    "id": 3,
+    "stop_reason": "end_turn"
+  },
+  {
+    "frame": "response",
+    "id": 4
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_result",
+        "tool_call_id": "run_command_tooluse_job1",
+        "tool_final": true,
+        "tool_output": "Output:\nJOB_A_START\nJOB_A_DONE\n\n\nExit Code: 0",
+        "tool_output_bytes": 45,
+        "tool_output_digest": "9db3d9fd3d20bfa1076d8989eb0f0f29c2adf65009b5ae66b33a706bc23daa27",
+        "tool_status": "completed"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "skip",
+    "frame": "_kiro/job/update",
+    "params": {
+      "description": "Run a short background Python timer job",
+      "endedAt": "2026-12-20T07:54:22.794Z",
+      "id": "tooluse_job1",
+      "kind": "shell",
+      "sessionId": "kas-job-session-1",
+      "startedAt": "2026-12-20T07:54:07.757Z",
+      "status": "completed"
+    }
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "user_message_chunk"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "session_info_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "text": "finished"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": "finished",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "session_info_update"
+  }
+]

@@ -4,7 +4,6 @@ import { motion, useReducedMotion } from 'framer-motion'
 import { ShieldOff } from 'lucide-react'
 import { useInRouterContext, useNavigate } from 'react-router-dom'
 
-import type { ChatMessage } from '../../types'
 import { fetchDashboardConfig } from '../../api/dashboardConfigQuery'
 import { i18nT } from '../../i18n/t'
 import { browsePolicyOff } from '../../lib/browsePolicy'
@@ -16,10 +15,10 @@ import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import type { BrowserLiveCanvasHandle } from './BrowserLiveCardCanvas'
 import { clearTopOverlay, holdPinnedPromptAside } from './browserLiveClearance'
 import { BrowserLiveAllowView, BrowserLiveDoneRow, BrowserLiveLiveView, BrowserLiveStagedRow, hostOf } from './BrowserLiveCardViews'
+import { QuickAskLapsedRow } from './quickAsk/QuickAskLapsedRow'
 import { VaultUnsavedNotice } from './quickAsk/QuickAskVault'
-import { mcpIdentityFromTitle } from '../../utils/toolCallTitle'
-import { isToolCallRow, stripToolCallLead } from '../../lib/toolRowContract'
 import { lazyRetry } from '../../components/lazyRetry'
+import { LiveCardRow, liveCardClass, liveCardTransition } from './liveCardShell'
 
 // The sheet mounts only once a person expands or replays a card where no side
 // panel takes the stage, so its code (the big stage, its timeline and replay)
@@ -63,46 +62,6 @@ const GROW_SETTLE_MS = 400
  * through `sanitizeLlmOutput` in the views; the URL shows as its host. Nothing
  * typed during takeover passes through this component at all.
  */
-
-/** The `browser` tool row: the trusted name when the gateway stamped one, else the pill text.
- *
- * The tool is a managed-MCP tool, so a real row reads `Tool: @kirocrew-core/browser`
- * (the `@server/tool` form every MCP call arrives in) and a stamped name may carry
- * the server too. Both spellings are the one tool; a bare `browser` is kept for the
- * built-in shape and the fixtures. Any other MCP spelling a backend uses (an ACP
- * backend writes `mcp__server__tool`) is read by the shared `mcpIdentityFromTitle`.
- * opencode has no `_meta` identity and fuses the title as `kirocrew-core_browser`,
- * so Crew's own server is accepted fused as well (issue #36264). claude-agent-acp
- * titles an MCP call `<server>: <tool>` and the row carries no stamped name, so
- * `kirocrew-core: browser` is accepted too. The server half is spelled out, not a
- * wildcard: another server's `open_browser` must never anchor this card. */
-const BROWSER_ROW_RE = /^(?:@(?:[\w.-]+\/)?)?browser(?:\s|$)/
-const FUSED_BROWSER_ROW_RE = /^kirocrew-core(?:_+|:\s+)browser(?:\s|$)/
-const NAMESPACED_BROWSER_RE = /(?:^|\/|::|___)browser$/
-function namesBrowser(name: string): boolean {
-  const mcp = mcpIdentityFromTitle(name)
-  return mcp ? mcp.tool === 'browser' : NAMESPACED_BROWSER_RE.test(name)
-}
-export function isBrowserToolMessage(msg: ChatMessage): boolean {
-  if (msg.role !== 'tool') return false
-  const trusted = msg.meta?.tool_name
-  if (typeof trusted === 'string' && trusted) return namesBrowser(trusted)
-  if (!isToolCallRow(msg.content)) return false
-  const label = stripToolCallLead(msg.content)
-  if (BROWSER_ROW_RE.test(label) || FUSED_BROWSER_ROW_RE.test(label)) return true
-  const pill = label.match(/^(\S+)(?:\s|$)/)
-  return !!pill && mcpIdentityFromTitle(pill[1])?.tool === 'browser'
-}
-
-/** What a turn's card anchors on: the first browser row's call id, else its timestamp. */
-export function browserLiveAnchor(msg: ChatMessage): { key: string; ts: number | null } {
-  const id = msg.meta?.tool_call_id
-  const key = typeof id === 'string' && id ? `call:${id}` : `ts:${msg.ts ?? ''}`
-  const n = msg.ts ? Number(msg.ts) : NaN
-  // Server timestamps are seconds (a float string); an ISO string parses too.
-  const ts = Number.isFinite(n) ? n * 1000 : msg.ts ? Date.parse(msg.ts) : NaN
-  return { key, ts: Number.isFinite(ts) ? ts : null }
-}
 
 export interface BrowserLiveCardProps {
   sessionKey: string
@@ -210,7 +169,7 @@ function BrowserLiveCard({ sessionKey, anchorKey, anchorTs, running, goTo, polic
   if (!turn) return null
   if (policyOff) {
     return (
-      <div className="px-4 mx-auto w-full py-1" style={{ maxWidth: 'var(--mc-content-width, 900px)' }}>
+      <LiveCardRow>
         <div
           data-testid="browser-live-policy-off"
           className="flex items-center gap-1.5 rounded-xl border border-border bg-card px-3 py-2 text-[13px] text-muted"
@@ -218,7 +177,7 @@ function BrowserLiveCard({ sessionKey, anchorKey, anchorTs, running, goTo, polic
           <ShieldOff size={14} className="shrink-0" aria-hidden />
           {i18nT('pages.settings.browserPanel.policy_off')}
         </div>
-      </div>
+      </LiveCardRow>
     )
   }
   const view = viewFor(turn)
@@ -226,10 +185,10 @@ function BrowserLiveCard({ sessionKey, anchorKey, anchorTs, running, goTo, polic
   // The card that opened the sheet keeps it, whichever turn the picker shows.
   const hostsSheet = stage?.surface === 'sheet' && (stage.anchor ?? current?.turnId ?? null) === turn.turnId
   const grown = inControl && !staged
-  const transition = reduce ? { duration: 0 } : { type: 'spring' as const, stiffness: 420, damping: 38 }
+  const transition = liveCardTransition(reduce)
 
   return (
-    <div className="px-4 mx-auto w-full py-1" style={{ maxWidth: 'var(--mc-content-width, 900px)' }}>
+    <LiveCardRow>
       <motion.div
         ref={rootRef}
         layout
@@ -238,11 +197,7 @@ function BrowserLiveCard({ sessionKey, anchorKey, anchorTs, running, goTo, polic
         data-testid="browser-live-card"
         data-state={turn.state}
         data-grown={grown ? 'true' : undefined}
-        className={`relative overflow-hidden rounded-xl border bg-card text-text ${
-          inControl
-            ? 'border-accent ring-2 ring-accent/40 shadow-[0_0_28px_var(--accent-glow)]'
-            : 'border-border shadow-sm'
-        }`}
+        className={liveCardClass(inControl)}
         style={grown ? { marginInline: 'calc(-1 * clamp(0px, (100vw - var(--mc-content-width, 900px) - 160px) / 2, 56px))' } : undefined}
       >
         {staged && stage && (
@@ -273,15 +228,16 @@ function BrowserLiveCard({ sessionKey, anchorKey, anchorTs, running, goTo, polic
             canvasRef={canvasRef}
             onReplay={replay}
             onOpenInBrowser={openInBrowser}
-            canOpenLive={turn.state === 'done' && turn.tab === 'open' && isCurrent}
+            canOpenLive={turn.state === 'done' && turn.tab === 'open' && isCurrent && !turn.readOnly}
             onOpenLive={openLive}
           />
         )}
+        {!staged && isCurrent && turn.askLapsed && <QuickAskLapsedRow key={turn.askLapsed.id} lapsed={turn.askLapsed} sessionKey={sessionKey} />}
         {!staged && isCurrent && <VaultUnsavedNotice sessionKey={sessionKey} />}
       </motion.div>
       {/* The sheet surface of the stage, for this card's turn. */}
       {hostsSheet && <BrowserLiveSheet sessionKey={sessionKey} />}
-    </div>
+    </LiveCardRow>
   )
 }
 
@@ -320,4 +276,5 @@ function BrowserLiveCardRoot(props: RootProps) {
 }
 
 export { hostOf }
+export { browserLiveAnchor, isBrowserToolMessage } from './browserLiveRow'
 export default memo(BrowserLiveCardRoot)

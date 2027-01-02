@@ -31,6 +31,8 @@ import pathlib
 
 import pytest
 
+from kiro_crew.testing.links import make_dir_link
+
 from .test_producer import called_name, load_build, make_crew, sign_plan, source_defining
 
 _posix_only = pytest.mark.skipif(
@@ -249,7 +251,7 @@ def test_the_shape_predicate_reports_a_symlink(tmp_path: pathlib.Path) -> None:
     target = tmp_path / "target"
     target.mkdir()
     link = tmp_path / "link"
-    link.symlink_to(target, target_is_directory=True)
+    make_dir_link(link, target)
     assert mod._is_shape_this_build_never_writes(link)
     assert not mod._is_shape_this_build_never_writes(target)
 

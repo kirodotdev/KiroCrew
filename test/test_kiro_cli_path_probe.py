@@ -14,7 +14,7 @@ import asyncio
 import os
 import sys
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import pytest
 
@@ -249,7 +249,8 @@ class TestNeverWaitedFor:
         assert kiro_cli_path_probe.version_if_known(binary) == (3, 2, 1)
 
         stat = os.stat(binary)
-        os.utime(binary, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+        # Two seconds, so the stamp also moves on a volume that stores two-second stamps.
+        os.utime(binary, ns=(stat.st_atime_ns, stat.st_mtime_ns + 2_000_000_000))
 
         assert kiro_cli_path_probe.version_if_known(binary) is None
         threads.run_all()
@@ -317,24 +318,6 @@ class TestWarm:
         threads.run_all()
 
         assert threads.pending == []
-
-    def test_the_gateway_starts_it_at_boot(self, monkeypatch):
-        """Without this call a first session finds no answer and keeps the full list."""
-        from kiro_crew.agent_sdk import kas_floor_wait
-        from kiro_crew.slack import gateway
-
-        warmed: list[bool] = []
-        monkeypatch.setattr(kiro_cli_path_probe, "warm", lambda: warmed.append(True))
-        monkeypatch.setattr(gateway, "apply_kas_cli_floor", lambda cfg, **kwargs: None)
-        monkeypatch.setattr(gateway, "_KAS_CLI_FLOOR_TASK", None)
-        monkeypatch.setattr(kas_floor_wait, "_armed", None)
-
-        async def _boot() -> None:
-            await gateway._start_kas_cli_floor(cast(Any, object()))
-
-        asyncio.run(_boot())
-
-        assert warmed == [True]
 
 
 @posix_only

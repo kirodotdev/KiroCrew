@@ -66,16 +66,31 @@ def identity(cfg: PodConfig, name: str) -> dict[str, str]:
     """Where pod *name* lives: names only, no probe.
 
     ``unit`` is the service manager's name for the pod (the systemd unit on Linux, the
-    launchd label on macOS, the scheduled task on Windows) and ``home`` its isolated
-    home, so a caller reads the pod's resources and disk use without spelling either.
+    launchd label on macOS, the scheduled task on Windows, the run record's path for a
+    detached pod) and ``home`` its isolated home, so a caller reads the pod's resources
+    and disk use without spelling either.
     """
     if rt.IS_MACOS:
         unit = rt.launchd.pod_label(cfg, name)
     elif rt.IS_WINDOWS:
         unit = rt.win_backend.task_name(cfg, name)
+    elif rt.detached.selected():
+        unit = str(rt.detached.record_path(cfg, name))
     else:
         unit = rt.pod_unit(cfg, name)
     return {"unit": unit, "home": str(rt.pod_home(cfg, name))}
+
+
+def sign_in(cfg: PodConfig, name: str) -> dict[str, str | None]:
+    """``sign_in`` and ``sign_in_problem``: the mode pod *name*'s last boot recorded and
+    the reason a ``host_login`` boot left it signed out, each ``None`` when none.
+
+    Read from the boot's record in the pod's home, never from a credential. Never raises.
+    """
+    from kiro_crew.pod.sign_in import _read_record
+
+    mode, problem = _read_record(rt.pod_home(cfg, name))
+    return {"sign_in": mode, "sign_in_problem": problem}
 
 
 def url(name: str, port: int) -> dict[str, Any]:
@@ -222,6 +237,28 @@ def backend_present() -> bool:
     except rt.PodBackendAbsent:
         return False
     return True
+
+
+def backend_limits() -> dict[str, Any]:
+    """``backend`` and ``not_enforced`` on ``pod status --json`` and each ``pod ls --json`` row,
+    for a detached pod only.
+
+    The other backends' documents are unchanged: ``{}``.
+    """
+    if not rt.detached.selected():
+        return {}
+    return {"backend": "detached", "not_enforced": list(rt.detached.NOT_ENFORCED)}
+
+
+def process(cfg: PodConfig, name: str) -> dict[str, Any]:
+    """``process`` on ``pod status --json``, for a detached pod only (``detached.process_state``).
+
+    ``died`` tells a pod whose process went away without a ``down`` from one that never
+    started or was stopped (``none``). The other backends' documents are unchanged: ``{}``.
+    """
+    if not rt.detached.selected():
+        return {}
+    return {"process": rt.detached.process_state(cfg, name)}
 
 
 def running(cfg: PodConfig, name: str) -> bool:
@@ -409,9 +446,10 @@ def usage(cfg: PodConfig, names: list[str]) -> dict[str, dict[str, Any]]:
     changes on every start, so two ``cpu_usage_nsec`` readings of one pod measure one
     process only while it is the same. A pod with no readout is left out, and its row
     reads ``null``: launchd and Task Scheduler offer none this cheap, and a query that
-    raises, times out or exits nonzero gives none for any pod.
+    raises, times out or exits nonzero gives none for any pod. A detached pod has no
+    unit, so it has no readout either.
     """
-    if not names or not rt.IS_LINUX:
+    if not names or not rt.IS_LINUX or not rt.uses_systemd():
         return {}
     units = {rt.pod_unit(cfg, n): n for n in names}
     argv = ["show", *units]

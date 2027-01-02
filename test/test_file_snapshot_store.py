@@ -187,6 +187,28 @@ def test_the_least_recently_used_side_is_evicted_to_fit_the_budget(
     assert sum(p.stat().st_size for p in store.iterdir()) <= 3 * _MB
 
 
+def test_an_older_side_that_cannot_be_removed_never_costs_the_side_just_stored(
+    store: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows refuses to delete a blob a reader holds open."""
+    monkeypatch.setattr(blob_store, "budget_bytes", lambda: 3 * _MB)
+    held = blob_store.put_text(_text(2 * _MB, "held"))
+    assert held
+    os.utime(store / held, (1000, 1000))
+    real_unlink = os.unlink
+
+    def refuse_held(path: object, *args: object, **kwargs: object) -> None:
+        if Path(str(path)).name == held:
+            raise PermissionError(13, "held open by a reader", str(path))
+        real_unlink(path, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(blob_store.os, "unlink", refuse_held)
+    newer = blob_store.put_text(_text(2 * _MB, "newer"))
+    assert newer is not None
+    assert blob_store.open_blob(newer) is not None
+    assert sorted(p.name for p in store.iterdir()) == sorted([held, newer])
+
+
 def test_reading_a_side_makes_it_the_last_to_go(store: Path) -> None:
     a, b = blob_store.put_text(_text(_MB, "a")), blob_store.put_text(_text(_MB, "b"))
     assert a and b
@@ -251,6 +273,40 @@ def test_a_copy_built_while_the_budget_drops_to_zero_is_not_kept(
         return text
 
     assert blob_store.put_captured_text(_text(_MB, "building"), lowering) is None
+
+    assert [p for p in store.iterdir()] == []
+
+
+def test_a_copy_that_reads_a_zero_budget_clears_the_older_copies_too(
+    store: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A capture queued before the owner set ``0`` leaves nothing on disk when it runs."""
+    older = blob_store.put_text(_text(_MB, "older"))
+    assert older is not None and (store / older).exists()
+
+    def lowering(text: str) -> str:
+        monkeypatch.setattr(blob_store, "budget_bytes", lambda: 0)
+        return text
+
+    # The budget it was queued under still allows it; the one it is published under is 0.
+    assert blob_store.put_captured_text(_text(10, "queued"), lowering, budget=64 * _MB) is None
+
+    assert [p for p in store.iterdir()] == []
+
+
+@pytest.mark.parametrize("stored", [False, True])  # a new copy, or one already on disk
+def test_a_queued_capture_that_meets_a_zero_budget_clears_the_store(
+    store: Path, monkeypatch: pytest.MonkeyPatch, stored: bool
+) -> None:
+    """The worker passes the live budget; at ``0`` neither return path may skip the purge."""
+    older = blob_store.put_text(_text(_MB, "older"))
+    text = _text(10, "queued")
+    if stored:
+        assert blob_store.put_captured_text(text, str) is not None
+    assert older is not None and len(list(store.iterdir())) == 1 + stored
+    monkeypatch.setattr(blob_store, "budget_bytes", lambda: 0)
+
+    assert blob_store.put_captured_text(text, str, budget=0) is None
 
     assert [p for p in store.iterdir()] == []
 

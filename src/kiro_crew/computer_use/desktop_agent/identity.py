@@ -115,6 +115,14 @@ def is_desktop_session(session_key: str) -> bool:
     return bool(root)
 
 
+def is_desktop_chat_key(session_key: str) -> bool:
+    """Whether *session_key* names a slot of origin ``desktop_agent`` itself, not a
+    sub-agent of one. Never raises; ``False`` when no lookup is installed (another
+    process, or a gateway off macOS) or the slot's origin cannot be read."""
+    lookups = _lookups
+    return lookups is not None and lookups.slot_origin(session_key) == DESKTOP_AGENT_ORIGIN
+
+
 def desktop_root(session_key: str) -> "str | None":
     """The desktop chat *session_key* is, or is a sub-agent of. Never raises.
 

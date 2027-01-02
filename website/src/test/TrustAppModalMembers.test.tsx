@@ -56,6 +56,20 @@ describe('TrustAppModal members disclosure', () => {
   })
 })
 
+describe('TrustAppModal Crew API note', () => {
+  const tools = ['turns.unattended:fs_read']
+  it.each([
+    ['only tools for its own Bots and chats', tools, 'crew_api_note_own'],
+    ['only other scopes', ['bots:chat'], 'crew_api_note'],
+    ['both, with none to tick', ['artifacts:read', ...tools], 'crew_api_note_own'],
+    ['both, with Bots to tick', ['bots:read', ...tools], 'crew_api_note'],
+  ])('names the Bots to tick only when a scope reaches them: %s', (_case, crewApi, note) => {
+    const dialog = renderModal({ ...BASE, ...trustGrants({ members: true, crewApi }) })
+    const box = dialog.getByTestId('trust-crew-api')
+    expect(within(box).getByText(new RegExp(`\\.${note}$`))).toBeTruthy()
+  })
+})
+
 describe('a held-back permissions.members on the app page', () => {
   it('is offered for approval while an update holds it back', () => {
     const app = { name: 'crew-app', membersGrant: { approved: false, staged: true } } as unknown as AppInfo

@@ -495,7 +495,7 @@ export const CodeBlock = memo(function CodeBlock(
     // line.
     // In chat the line follows the message font size, and so does this reserve
     // (styles/message-font-size.css).
-    <div ref={setRoot} style={offscreenStyle} dir="ltr" data-source-lines={sourceStartLine != null && sourceEndLine != null ? `${sourceStartLine - 1}-${sourceEndLine}` : undefined} data-sourcepos={sourcepos} className="code-block group/code rounded-xl border border-border bg-bg-elevated overflow-clip pb-7 has-[>.pierre-surface:focus-visible]:outline-2 has-[>.pierre-surface:focus-visible]:outline-solid has-[>.pierre-surface:focus-visible]:outline-accent has-[>.pierre-surface:focus-visible]:outline-offset-[-2px]">
+    <div ref={setRoot} style={offscreenStyle} dir="ltr" data-source-lines={sourceStartLine != null && sourceEndLine != null ? `${sourceStartLine - 1}-${sourceEndLine}` : undefined} data-sourcepos={sourcepos} className="code-block mc-md-chrome group/code rounded-xl border border-border bg-bg-elevated overflow-clip pb-7 has-[>.pierre-surface:focus-visible]:outline-2 has-[>.pierre-surface:focus-visible]:outline-solid has-[>.pierre-surface:focus-visible]:outline-accent has-[>.pierre-surface:focus-visible]:outline-offset-[-2px]">
       {/* Sticky on a block taller than its view (useTallerThanView), so the
           header stays in view while any part of a long block is on screen. A
           shorter block's header scrolls with it and never covers its code.
@@ -506,7 +506,7 @@ export const CodeBlock = memo(function CodeBlock(
           stacking context, and under the transcript's top overlay. */}
       <div ref={headerRef} className={`${stickHeader ? 'sticky' : 'relative'} z-[1] bg-bg-elevated flex items-center justify-between px-3 py-1`} style={stickHeader ? STICKY_HEADER_STYLE : undefined}>
         <div className="flex items-center gap-1.5 min-w-0">
-          <span className="text-muted text-[13px] font-mono">{lang || i18nT('components.codeBlock.code_label')}</span>
+          <span data-code-lang={lang} className="text-muted text-[13px] font-mono">{lang || i18nT('components.codeBlock.code_label')}</span>
           <button
             type="button"
             data-testid="code-block-wrap-toggle"

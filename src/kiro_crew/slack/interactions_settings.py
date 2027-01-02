@@ -33,6 +33,7 @@ from kiro_crew.slack.allowlist import (
 )
 from kiro_crew.slack.handler import is_owner, set_allowed_users, set_tracking_channels
 from kiro_crew.slack.interactions_context import _orch, _probe_tracked_channel_scope
+from kiro_crew.slack.reconnect import client_after_reconnect
 
 if TYPE_CHECKING:
     from kiro_crew.slack.gateway import GatewayOrchestrator
@@ -101,7 +102,7 @@ async def _save_then_apply(
 
 async def _refresh_channels_modal(view_id: str, notice: str = "") -> None:
     """Rebuild and push the channels modal with current state, *notice* on top."""
-    if not _orch or not _orch.slack:
+    if not _orch or not await client_after_reconnect(_orch):
         return
     from kiro_crew.slack.blocks import channels_modal
     from kiro_crew.slack.handler import slack_cfg
@@ -124,7 +125,8 @@ async def _refresh_channels_modal(view_id: str, notice: str = "") -> None:
             0, {"type": "context", "elements": [{"type": "mrkdwn", "text": notice}]}
         )
     try:
-        await _orch.slack.views_update(view_id=view_id, view=modal)
+        slack = await client_after_reconnect(_orch)
+        await slack.views_update(view_id=view_id, view=modal)
     except Exception:
         logger.exception("Failed to refresh channels modal")
 
@@ -293,10 +295,11 @@ async def _handle_allowlist(
             # keeps the allowlist owner-only and prunes non-owner entries at startup,
             # so a non-owner still cannot message the bot. Tell them that plainly
             # rather than claiming "you can now message me", which would be false.
-            if _orch.slack:
+            if slack := await client_after_reconnect(_orch):
                 try:
-                    dm = await _orch.slack.open_dm(new_user_id)
-                    await _orch.slack.post_message(
+                    dm = await slack.open_dm(new_user_id)
+                    slack = await client_after_reconnect(_orch)
+                    await slack.post_message(
                         dm,
                         "✅ Your allowlist request was approved by the owner. "
                         "Note: this bot is currently owner-only, so you still "
@@ -321,19 +324,19 @@ async def _handle_allowlist(
                 resources=new_user_id,
             )
             label = f"🚫 `{who}` removed from allowlist"
-            if _orch.slack and new_user_id:
+            if slack := await client_after_reconnect(_orch):
                 try:
-                    dm = await _orch.slack.open_dm(new_user_id)
-                    await _orch.slack.post_message(
-                        dm, "🚫 Your access request was denied by the owner."
-                    )
+                    dm = await slack.open_dm(new_user_id)
+                    slack = await client_after_reconnect(_orch)
+                    await slack.post_message(dm, "🚫 Your access request was denied by the owner.")
                 except Exception:
                     logger.debug("Failed to DM denied user %s", new_user_id, exc_info=True)
 
     # Replace the buttons message with the outcome
-    if label and _orch and _orch.slack and channel and msg_ts:
+    slack = await client_after_reconnect(_orch)
+    if label and slack and channel and msg_ts:
         try:
-            await _orch.slack.update_message(channel, msg_ts, text=label)
+            await slack.update_message(channel, msg_ts, text=label)
         except Exception:
             pass
 

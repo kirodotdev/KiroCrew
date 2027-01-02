@@ -3,14 +3,25 @@
 from __future__ import annotations
 
 import contextlib
+import os
 import sys
 import types
 from pathlib import Path
 
 import pytest
 
+from kiro_crew import platform_compat
 from kiro_crew.browser_harness import discover
 from kiro_crew.browser_harness.discover import BrowserChoice, HostFacts, choose_browser
+from kiro_crew.testing.links import make_dir_link
+
+
+@pytest.fixture(autouse=True)
+def _display_sockets_exist(_floor_monkeypatch) -> None:
+    """The fake display names here stand for live displays; their sockets are tested apart."""
+    for name in ("_x11_display_is_live", "_wayland_display_is_live"):
+        _floor_monkeypatch.setattr(platform_compat, name, lambda *_: True)
+
 
 _CHROME = Path("/apps/chrome")
 _EDGE = Path("/apps/msedge.exe")
@@ -102,6 +113,141 @@ def test_probe_host_reads_the_windows_install_roots(tmp_path: Path) -> None:
     assert facts.chrome_profile == tmp_path / "local/Google/Chrome/User Data"
 
 
+@pytest.mark.parametrize(
+    ("binary", "env", "dirs", "expected"),
+    [
+        ("google-chrome", {}, ["home/.config/google-chrome"], "home/.config/google-chrome"),
+        (
+            "google-chrome",
+            {"XDG_CONFIG_HOME": "xdg"},
+            ["home/.config/google-chrome", "xdg/google-chrome"],
+            "xdg/google-chrome",
+        ),
+        (
+            "google-chrome-stable",
+            {"CHROME_CONFIG_HOME": "cch", "XDG_CONFIG_HOME": "xdg"},
+            ["xdg/google-chrome", "cch/google-chrome"],
+            "cch/google-chrome",
+        ),
+        (
+            "google-chrome",
+            {"XDG_CONFIG_HOME": "xdg"},
+            ["home/.config/google-chrome"],
+            "home/.config/google-chrome",
+        ),
+        (
+            "chromium",
+            {},
+            ["home/.config/google-chrome", "home/.config/chromium"],
+            "home/.config/chromium",
+        ),
+        (
+            "chromium-browser",
+            {"XDG_CONFIG_HOME": "xdg"},
+            ["xdg/google-chrome", "xdg/chromium"],
+            "xdg/chromium",
+        ),
+        ("chromium", {}, ["home/.config/google-chrome"], None),
+        ("google-chrome", {}, ["home/.config/chromium"], None),
+        (
+            "google-chrome",
+            {},
+            ["home/.config/google-chrome", "home/.config/chromium"],
+            "home/.config/google-chrome",
+        ),
+    ],
+    ids=[
+        "default",
+        "xdg",
+        "chrome-config-home-first",
+        "variable-only-in-the-gateway",
+        "chromium-beside-leftover-chrome",
+        "chromium-under-xdg",
+        "chromium-never-takes-chromes",
+        "chrome-never-takes-chromiums",
+        "chrome-beside-chromium",
+    ],
+)
+def test_linux_reads_the_profile_the_found_browser_uses(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    binary: str,
+    env: dict[str, str],
+    dirs: list[str],
+    expected: str | None,
+) -> None:
+    exe = tmp_path / "bin" / binary
+    monkeypatch.setattr(discover, "_SYSTEM_ROOT", tmp_path / "root")
+    monkeypatch.setattr(discover.shutil, "which", lambda n: str(exe) if n == binary else None)
+    for rel in dirs:
+        (tmp_path / rel).mkdir(parents=True)
+    facts = discover.probe_host(
+        "linux",
+        home=tmp_path / "home",
+        env={"DISPLAY": ":0", **{name: str(tmp_path / rel) for name, rel in env.items()}},
+    )
+    assert facts.chrome == exe
+    assert facts.chrome_profile == (tmp_path / expected if expected else None)
+    choice = _choose(None, "linux", facts)
+    assert (choice.user_data_dir, choice.more_data_dirs) == (
+        facts.chrome_profile,
+        facts.chrome_more_profiles,
+    )
+    # No directory of the other product, whichever ones exist.
+    product = "chromium" if binary.startswith("chromium") else "google-chrome"
+    assert {p.name for p in choice.more_data_dirs} <= {product}
+
+
+@pytest.mark.parametrize(
+    ("name", "target", "product"),
+    [
+        ("google-chrome", "chromium", "chromium"),
+        ("chromium", "google-chrome", "google-chrome"),
+        ("chromium", "chrome", "chromium"),
+        ("google-chrome", "chrome", "google-chrome"),
+        ("google-chrome", "chromium/chrome", "chromium"),
+        ("google-chrome", "ungoogled-chromium", "chromium"),
+        ("chromium", "google/chrome/chrome", "google-chrome"),
+    ],
+)
+def test_a_link_reads_the_profile_of_the_browser_it_points_at(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, target: str, product: str
+) -> None:
+    """Only the names count, so directories stand for the programs: every host can link them."""
+    (tmp_path / "opt" / target).mkdir(parents=True)
+    link = tmp_path / name
+    make_dir_link(link, tmp_path / "opt" / target)
+    monkeypatch.setattr(discover, "_SYSTEM_ROOT", tmp_path / "root")
+    monkeypatch.setattr(discover.shutil, "which", lambda _name: str(link))
+    for rel in ("google-chrome", "chromium"):
+        (tmp_path / "home/.config" / rel).mkdir(parents=True)
+    facts = discover.probe_host("linux", home=tmp_path / "home", env={})
+    assert facts.chrome_profile == tmp_path / "home/.config" / product
+    assert facts.chrome_more_profiles == ()
+
+
+def test_a_link_through_chromium_to_a_plain_name_is_chromium(tmp_path: Path) -> None:
+    program = tmp_path / "chrome-linux" / "chrome"
+    program.mkdir(parents=True)
+    make_dir_link(tmp_path / "chromium", program)
+    make_dir_link(tmp_path / "google-chrome", tmp_path / "chromium")
+    assert discover._is_chromium(tmp_path / "google-chrome") is True
+
+
+@pytest.mark.parametrize("value", ["", "relative/config"])
+def test_linux_ignores_a_config_variable_that_is_not_an_absolute_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(discover, "_SYSTEM_ROOT", tmp_path / "root")
+    (tmp_path / "relative/config/google-chrome").mkdir(parents=True)
+    profile = tmp_path / "home/.config/google-chrome"
+    profile.mkdir(parents=True)
+    monkeypatch.setattr(discover.shutil, "which", lambda _name: None)
+    env = {"CHROME_CONFIG_HOME": value, "XDG_CONFIG_HOME": value}
+    assert discover.probe_host("linux", home=tmp_path / "home", env=env).chrome_profile == profile
+
+
 def test_the_choice_values_match_the_settings_contract() -> None:
     assert discover.CHOICES == ("auto", "user_chrome", "kiro_chromium", "headless")
 
@@ -144,10 +290,12 @@ _EDGE_POLICY = r"SOFTWARE\Policies\Microsoft\Edge"
 
 
 def _fake_winreg(policies: dict[tuple[str, str], object]) -> types.ModuleType:
-    """A ``winreg`` holding only *policies*: (hive, key) to ``RemoteDebuggingAllowed``."""
+    """A ``winreg`` holding only *policies*: (hive, key) to the one value read there, or
+    to that value and its type."""
     mod = types.ModuleType("winreg")
     mod.HKEY_LOCAL_MACHINE = "HKLM"  # type: ignore[attr-defined]
     mod.HKEY_CURRENT_USER = "HKCU"  # type: ignore[attr-defined]
+    mod.REG_EXPAND_SZ = 2  # type: ignore[attr-defined]
 
     def open_key(hive: str, key: str) -> contextlib.nullcontext[tuple[str, str]]:
         if (hive, key) not in policies:
@@ -158,11 +306,118 @@ def _fake_winreg(policies: dict[tuple[str, str], object]) -> types.ModuleType:
         value = policies[handle]
         if isinstance(value, OSError):
             raise value
-        return value, 4
+        return value if isinstance(value, tuple) else (value, 4)
 
     mod.OpenKey = open_key  # type: ignore[attr-defined]
     mod.QueryValueEx = query  # type: ignore[attr-defined]
     return mod
+
+
+_APP_PATHS = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths"
+_WIN_BROWSERS = {"chrome": "Google/Chrome", "edge": "Microsoft/Edge"}
+_WIN_PROGRAMS = {"chrome": "chrome.exe", "edge": "msedge.exe"}
+
+
+def _program(path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"MZ")
+    return path
+
+
+@pytest.mark.parametrize("browser", ["chrome", "edge"])
+def test_windows_looks_in_the_roots_then_the_registry_then_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, browser: str
+) -> None:
+    """Each place is taken away in turn, and the next one is found."""
+    program = _WIN_PROGRAMS[browser]
+    root = _program(tmp_path / "pf" / _WIN_BROWSERS[browser] / "Application" / program)
+    machine = _program(tmp_path / "for all" / program)
+    person = _program(tmp_path / "for one" / program)
+    on_path = _program(tmp_path / "on path" / program)
+    key = rf"{_APP_PATHS}\{program}"
+    registry: dict[tuple[str, str], object] = {
+        ("HKLM", key): f'"{machine}"',  # some installers quote it
+        ("HKCU", key): str(person),
+    }
+    monkeypatch.setitem(sys.modules, "winreg", _fake_winreg(registry))
+    env = {
+        "PROGRAMFILES": str(tmp_path / "pf"),
+        "PATH": os.pathsep.join((str(tmp_path / "nothing here"), f'"{on_path.parent}"')),
+    }
+
+    def found() -> tuple[Path | None, str]:
+        facts = discover.probe_host("win32", home=tmp_path, env=env)
+        other = facts.edge if browser == "chrome" else facts.chrome
+        assert other is None
+        picked = choose_browser(None, "win32", facts=facts, kiro_chromium=_KIRO)
+        return getattr(facts, browser), picked.kind
+
+    kind = "user_chrome" if browser == "chrome" else "edge"
+    for place in (root, machine, person, on_path):
+        assert found() == (place, kind)
+        place.unlink()
+    assert found() == (None, "kiro_chromium")
+
+
+@pytest.mark.parametrize(("kind", "found"), [(1, "%HERE%"), (2, "opened")])
+def test_windows_opens_a_variable_only_in_a_registry_value_of_that_type(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: int, found: str
+) -> None:
+    for folder in ("%HERE%", "opened"):
+        _program(tmp_path / folder / "chrome.exe")
+    value = str(tmp_path / "%HERE%" / "chrome.exe")
+    reg = _fake_winreg({("HKCU", rf"{_APP_PATHS}\chrome.exe"): (value, kind)})
+    reg.ExpandEnvironmentStrings = (  # type: ignore[attr-defined]
+        lambda text: text.replace("%HERE%", "opened")
+    )
+    monkeypatch.setitem(sys.modules, "winreg", reg)
+    facts = discover.probe_host("win32", home=tmp_path, env={})
+    assert facts.chrome == tmp_path / found / "chrome.exe"
+
+
+def test_a_quoted_folder_on_the_windows_path_may_hold_the_separator(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(sys.modules, "winreg", _fake_winreg({}))
+    chrome = _program(tmp_path / f"a{os.pathsep}b" / "chrome.exe")
+    edge = _program(tmp_path / "c" / "msedge.exe")
+    path = f'"{chrome.parent}"{os.pathsep}{edge.parent}'
+    facts = discover.probe_host("win32", home=tmp_path, env={"PATH": path})
+    assert (facts.chrome, facts.edge) == (chrome, edge)
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["", "chrome.exe", r"bin\chrome.exe", r"\bin\chrome.exe", 7, None, b"chrome.exe"]
+    + [PermissionError("denied")],
+)
+def test_windows_passes_over_a_registry_value_that_names_no_full_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: object
+) -> None:
+    """A bare name would be looked up in the folder the gateway was started in."""
+    _program(tmp_path / "chrome.exe")
+    monkeypatch.chdir(tmp_path)
+    registry = {("HKLM", rf"{_APP_PATHS}\chrome.exe"): value}
+    monkeypatch.setitem(sys.modules, "winreg", _fake_winreg(registry))
+    asked: list[Path] = []
+    monkeypatch.setattr(discover, "_first_file", asked.extend)
+    for path in ("", ".", os.pathsep, r"\bin" if os.name == "nt" else "bin"):
+        discover.probe_host("win32", home=tmp_path, env={"PATH": path, "PROGRAMFILES": "pf"})
+    assert asked == []
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_the_registry_is_read_on_windows_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, platform: str
+) -> None:
+    exe = _program(tmp_path / "chrome.exe")
+    registry: dict[tuple[str, str], object] = {("HKLM", rf"{_APP_PATHS}\chrome.exe"): str(exe)}
+    monkeypatch.setitem(sys.modules, "winreg", _fake_winreg(registry))
+    monkeypatch.setattr(discover, "_SYSTEM_ROOT", tmp_path / "root")
+    monkeypatch.setattr(discover.shutil, "which", lambda _name: None)
+    env = {"PATH": str(tmp_path)}
+    facts = discover.probe_host(platform, home=tmp_path, env=env)
+    assert (facts.chrome, facts.edge) == (None, None)
 
 
 @pytest.mark.parametrize(
@@ -194,3 +449,19 @@ def test_edges_own_policy_off_skips_edge_on_windows(
     assert facts.policy_off is False
     picked = choose_browser(None, "win32", facts=facts, kiro_chromium=_KIRO)
     assert (picked.kind, picked.headless) == (kind, False)
+
+
+@pytest.mark.parametrize("kind", ["user_chrome", "edge"])
+def test_a_program_on_path_counts_only_where_the_browser_was_found_there(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    tail = discover._CHROME_WIN_TAIL if kind == "user_chrome" else discover._EDGE_WIN_TAIL
+    folders = [tmp_path / "a", tmp_path / "b"]
+    monkeypatch.setattr(discover, "_app_paths", lambda program: [])
+    for root in discover._WIN_INSTALL_ROOTS:
+        monkeypatch.setenv(root, str(tmp_path / root))
+    monkeypatch.setenv("PATH", os.pathsep.join(map(str, folders)))
+    on_path = [_program(folder / tail.name) for folder in folders]
+    assert list(discover.windows_programs(kind)) == on_path[:1]
+    installed = [_program(tmp_path / root / tail) for root in discover._WIN_INSTALL_ROOTS]
+    assert list(discover.windows_programs(kind)) == installed

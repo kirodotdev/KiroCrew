@@ -612,7 +612,13 @@ def _assert_retired_cpu_cost_and_layout_switch_dropped(cfgp) -> dict:
     assert "subagent_cpu_cost_cores" not in written["agent"]
     assert "subagent_max_turns" not in written["agent"]
     assert written["agent"]["subagent_stall_idle_secs"] == 300
-    assert written["dashboard"]["feature_previews"] == {"explore": True}
+    # A full save also writes the default-on previews; a settings patch does not.
+    from kiro_crew.config.sections import FEATURE_PREVIEW_DEFAULT_ON
+
+    previews = dict(written["dashboard"]["feature_previews"])
+    for name in FEATURE_PREVIEW_DEFAULT_ON:
+        previews.pop(name, None)
+    assert previews == {"explore": True}
     return written
 
 
@@ -627,11 +633,56 @@ def test_the_retired_cpu_cost_and_layout_switch_load_and_drop_on_save(cfg_home, 
     assert "agent" not in cfg._extra_keys
     assert not hasattr(cfg.agent, "subagent_cpu_cost_cores")
     assert not hasattr(cfg.agent, "subagent_max_turns")
-    assert cfg.dashboard.feature_previews == {"explore": True}
+    from kiro_crew.config.sections import FEATURE_PREVIEW_DEFAULT_ON
+
+    assert cfg.dashboard.feature_previews == {
+        "explore": True,
+        **dict.fromkeys(FEATURE_PREVIEW_DEFAULT_ON, True),
+    }
     assert not [r for r in caplog.records if "subagent_cpu_cost_cores" in r.getMessage()]
 
     cfg.save()
     _assert_retired_cpu_cost_and_layout_switch_dropped(cfg_home)
+
+
+@pytest.mark.parametrize("stored", [True, False])
+def test_the_graduated_background_jobs_switch_loads_and_is_ignored(cfg_home, caplog, stored):
+    """KAS background jobs left Feature previews. A config that still stores the
+    ``kas_background_jobs`` switch, on or off, loads with no warning and no degraded
+    section, reads nothing from it, and the next save drops it."""
+    _write(
+        cfg_home,
+        {"dashboard": {"feature_previews": {"kas_background_jobs": stored, "explore": True}}},
+    )
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.config"):
+        cfg = KiroCrewConfig.load()
+    assert cfg.degraded_sections == frozenset()
+    assert "kas_background_jobs" not in cfg.dashboard.feature_previews
+    assert not [r for r in caplog.records if "kas_background_jobs" in r.getMessage()]
+    cfg.save()
+    written = json.loads(cfg_home.read_text(encoding="utf-8"))
+    assert "kas_background_jobs" not in written["dashboard"]["feature_previews"]
+
+
+@pytest.mark.parametrize("stored", [True, False])
+def test_the_old_background_compaction_preview_is_ignored(cfg_home, caplog, stored):
+    """Background compaction left Feature previews for ``session.background_compaction``,
+    which is on by default. A stored ``background_compaction`` preview switch, on or off,
+    loads with no warning, is not carried over, and the next save drops it."""
+    _write(
+        cfg_home,
+        {"dashboard": {"feature_previews": {"background_compaction": stored, "explore": True}}},
+    )
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.config"):
+        cfg = KiroCrewConfig.load()
+    assert cfg.degraded_sections == frozenset()
+    assert cfg.session.background_compaction is True
+    assert "background_compaction" not in cfg.dashboard.feature_previews
+    assert not [r for r in caplog.records if "background_compaction" in r.getMessage()]
+    cfg.save()
+    written = json.loads(cfg_home.read_text(encoding="utf-8"))
+    assert "background_compaction" not in written["dashboard"]["feature_previews"]
+    assert written["session"]["background_compaction"] is True
 
 
 @pytest.mark.asyncio

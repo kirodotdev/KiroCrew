@@ -67,6 +67,7 @@ from kiro_crew.decisions.gate import (
     DECISION_POINT_NAMES,
     ERROR_INVALID_RESULT,
     ERROR_PROVIDER,
+    ERROR_PROVIDER_PREFIX,
     ERROR_REFUSED_PREFIX,
     ERROR_TIMEOUT,
 )
@@ -155,7 +156,7 @@ def outcome_for_error(error: object) -> str:
         return OTHER
     if error == ERROR_TIMEOUT:
         return OUTCOME_TIMEOUT
-    if error == ERROR_PROVIDER:
+    if error == ERROR_PROVIDER or error.startswith(ERROR_PROVIDER_PREFIX):
         return OUTCOME_PROVIDER
     if error == ERROR_INVALID_RESULT:
         return OUTCOME_INVALID

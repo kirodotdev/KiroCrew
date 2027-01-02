@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -54,7 +54,7 @@ def _load(name: str) -> dict[str, Any]:
     """The parsed workflow; callers only read it, so the tests share one parse."""
     if _parsed is not None and name in _parsed:
         return _parsed[name]
-    workflow = yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))
+    workflow = load_yaml_file(WORKFLOWS / name)
     if _parsed is not None:
         _parsed[name] = workflow
     return workflow

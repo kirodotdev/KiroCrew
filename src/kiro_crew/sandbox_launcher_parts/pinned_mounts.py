@@ -19,8 +19,10 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from kiro_crew.sandbox_launcher_program import (
+        _EINVAL,
         _ELOOP,
         _MNT_DETACH,
+        _MOUNTINFO,
         _MS_BIND,
         _MS_NODEV,
         _MS_NOEXEC,
@@ -30,7 +32,9 @@ if TYPE_CHECKING:
         _S_IFLNK,
         _S_IFMT,
         _S_IFREG,
+        _denied_by_nondumpable,
         _mount_id_of,
+        _StageRemoved,
         _stand_in_mkdtemp,
     )
 
@@ -88,15 +92,43 @@ def _mount_or_die(launch, source, target, flags, what):
 
     ``sandbox_level`` is the explicit opt-out for a host that cannot mount; a silent
     unhidden credential is not.
+
+    One failure is not refused here: an ``EINVAL`` while the private stand-in stage is no
+    longer mounted in this namespace (:func:`_stand_in_stage_removed`) raises
+    :class:`_StageRemoved`, which ``main`` answers by building the sandbox again in a
+    fresh child, and by this same refusal if the stage is removed again.
     """
     if launch.libc.mount(source, target, None, flags, None) != 0:
         _err = ctypes.get_errno()
+        if _err == _EINVAL and _stand_in_stage_removed(launch):
+            raise _StageRemoved(what)
         sys.exit(
             "sandbox: BLOCKED -- %s failed: errno %d (%s). The sandbox could not "
             "establish this control, so the agent would run with the path "
             "visible. Lower agent.sandbox to run without this control "
             "deliberately." % (what, _err, os.strerror(_err))
         )
+
+
+def _stand_in_stage_removed(launch):
+    """Whether the private stand-in stage has been taken out of this mount namespace.
+
+    The stage's mount is the one the held stage descriptor sits on. When the host removes
+    the stage's directory, that mount leaves this namespace's table while the descriptor
+    keeps it alive, so its ID is missing from ``mountinfo``. ``False`` without a stage, or
+    when either the ID or the table cannot be read.
+    """
+    if launch.stand_in_stage is None:
+        return False
+    mount_id = _mount_id_of(launch.stand_in_stage[0])
+    if mount_id is None:
+        return False
+    try:
+        with open(_MOUNTINFO, "rb") as _table:
+            listed = [line.split(b" ", 1)[0] for line in _table.read().splitlines()]
+    except OSError:
+        return False
+    return mount_id not in listed
 
 
 def _mount_or_warn(launch, source, target, flags, what):
@@ -549,6 +581,15 @@ def _pin_mount_path(launch, target, kind, require_present=False):
     """
 
     def _refuse(why):
+        if isinstance(why, PermissionError) and _denied_by_nondumpable(launch):
+            sys.exit(
+                "sandbox: BLOCKED -- Kiro Crew was most likely started inside another "
+                "tool's sandbox, for example an agent's terminal. Stop Kiro Crew and start "
+                "it again from a plain terminal, outside that tool. Details: cannot pin %s "
+                "to mask it: %s, and once this launcher is non-dumpable a lookup of / is "
+                "denied too. A seccomp supervisor outside Kiro Crew does that; check "
+                "Seccomp in /proc/<gateway pid>/status." % (os.fsdecode(target), why)
+            )
         sys.exit(
             "sandbox: BLOCKED -- cannot pin %s to mask it: %s. Masking it by name "
             "instead could cover a different object, and skipping it would run the "
@@ -607,7 +648,7 @@ def _pin_mount_path(launch, target, kind, require_present=False):
         _refuse_if_established("the directory holding it is absent")
         return None, None
     except OSError as exc:
-        _refuse("%s" % exc)
+        _refuse(exc)
 
     # The FIRST look, which does not follow: this reports what occupies the name itself,
     # so a link is told apart from a directory without being refused.
@@ -633,13 +674,13 @@ def _pin_mount_path(launch, target, kind, require_present=False):
                 "a link holds the name and this host has no O_PATH to pin a link "
                 "without following it; the namespace launcher requires Linux"
             )
-        _refuse("%s" % exc)
+        _refuse(exc)
     try:
         name_st = os.fstat(name_fd)
     except OSError as exc:
         os.close(name_fd)
         os.close(parent_fd)
-        _refuse("%s" % exc)
+        _refuse(exc)
     occupant = (name_st.st_dev, name_st.st_ino, _mode_is_link(name_st.st_mode))
     launch.pinned_occupants[_path_text(target)] = occupant
 
@@ -658,7 +699,7 @@ def _pin_mount_path(launch, target, kind, require_present=False):
         except OSError as exc:
             os.close(name_fd)
             os.close(parent_fd)
-            _refuse("%s" % exc)
+            _refuse(exc)
         os.close(name_fd)
         try:
             if _link_to.startswith(b"/"):
@@ -692,7 +733,7 @@ def _pin_mount_path(launch, target, kind, require_present=False):
             return None, None
         except OSError as exc:
             os.close(parent_fd)
-            _refuse("%s" % exc)
+            _refuse(exc)
     else:
         # The name holds the object itself, so the first look already pinned it and
         # there is no second resolution to race.
@@ -702,7 +743,7 @@ def _pin_mount_path(launch, target, kind, require_present=False):
         matched = kind(os.fstat(fd).st_mode)
     except OSError as exc:
         os.close(fd)
-        _refuse("%s" % exc)
+        _refuse(exc)
     # The occupant comparison is computed ABOVE the kind check and applied on both sides
     # of it, deliberately. A carried expectation is a statement about the OBJECT at this
     # name. A substitution that also changes the kind -- a key directory replaced by a
@@ -756,7 +797,7 @@ def _pin_mount_path(launch, target, kind, require_present=False):
             _ref_st = os.fstat(fd)
         except OSError as exc:
             os.close(fd)
-            _refuse("%s" % exc)
+            _refuse(exc)
         _replaced = (_ref_st.st_dev, _ref_st.st_ino) != tuple(expect_occupant[4])
     # A changed occupant that IS a stand-in this launcher already bound over THE OBJECT
     # THIS NAME'S EXPECTATION NAMES is the same object reached by a second spelling,

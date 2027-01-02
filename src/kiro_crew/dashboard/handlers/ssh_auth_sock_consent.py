@@ -21,9 +21,12 @@ Routes and their shapes (the SPA's contract):
 
 * ``GET    /api/ssh-agent/consent`` -> ``{granted, granted_at, socket_present,
   forwarded_without_consent, forwarded_harnesses, harness_labels,
-  configured_harnesses}``
+  configured_harnesses, coder_agent_env: {present, granted}}``
 * ``POST   /api/ssh-agent/consent`` -> ``{granted: true, granted_at}``
 * ``DELETE /api/ssh-agent/consent`` -> ``{granted: false}``
+* ``POST`` / ``DELETE`` with ``?grant=coder_agent_env`` -> ``{granted}``: the separate
+  grant that keeps a Coder workspace's ``CODER_AGENT_*`` variables in what agents run.
+  Any other ``grant`` value is a 400, so a misspelling never changes the ssh-agent one.
 """
 
 from __future__ import annotations
@@ -45,6 +48,7 @@ logger = logging.getLogger(__name__)
 _CODE_OWNER_REQUIRED = "dashboard_owner_required"
 _CODE_GRANT_WRITE_FAILED = "ssh_agent_grant_write_failed"
 _CODE_WITHDRAW_FAILED = "ssh_agent_withdraw_failed"
+_CODE_UNKNOWN_GRANT = "ssh_agent_unknown_grant"
 
 
 def _caller(request: web.Request) -> str:
@@ -93,7 +97,46 @@ def _consent_view() -> dict[str, object]:
         "forwarded_harnesses": harnesses,
         "harness_labels": ssh_auth_sock_consent.harness_labels(),
         "configured_harnesses": ssh_auth_sock_consent.configured_harnesses(),
+        "coder_agent_env": {
+            "present": ssh_auth_sock_consent.coder_agent_env_present(),
+            "granted": ssh_auth_sock_consent.coder_agent_env_granted(),
+        },
     }
+
+
+async def _change_named_grant(request: web.Request, allowed: bool) -> web.Response | None:
+    """Apply the grant ``?grant=`` names, or ``None`` when the request names none.
+
+    Called after the owner gate.
+    """
+    name = request.query.get("grant")
+    if name is None:
+        return None
+    if name != ssh_auth_sock_consent.CODER_AGENT_ENV_FIELD:
+        return web.json_response(
+            {"error": "unknown grant", "code": _CODE_UNKNOWN_GRANT}, status=400
+        )
+    try:
+        await asyncio.to_thread(
+            ssh_auth_sock_consent.set_coder_agent_env, allowed, caller=_caller(request)
+        )
+    except OSError as exc:
+        logger.warning("Coder variables consent write failed: %s", exc)
+        await asyncio.to_thread(
+            ssh_auth_sock_consent.audit_decision,
+            caller=_caller(request),
+            outcome="refused",
+            detail=f"{name}: storage error ({exc.__class__.__name__})",
+        )
+        return web.json_response(
+            {
+                "error": "Could not save the change. The setting may have changed; "
+                "check the setting and try again.",
+                "code": _CODE_GRANT_WRITE_FAILED if allowed else _CODE_WITHDRAW_FAILED,
+            },
+            status=500,
+        )
+    return web.json_response({"granted": allowed})
 
 
 async def api_ssh_agent_consent_get(request: web.Request) -> web.Response:
@@ -113,6 +156,9 @@ async def api_ssh_agent_consent_post(request: web.Request) -> web.Response:
     denied = await _deny_non_owner(request, f"{ssh_auth_sock_consent.AUDIT_EVENT}.grant")
     if denied:
         return denied
+    named = await _change_named_grant(request, True)
+    if named is not None:
+        return named
     granted_at = _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds")
     try:
         grant = await asyncio.to_thread(
@@ -146,6 +192,9 @@ async def api_ssh_agent_consent_delete(request: web.Request) -> web.Response:
     denied = await _deny_non_owner(request, f"{ssh_auth_sock_consent.AUDIT_EVENT}.revoke")
     if denied:
         return denied
+    named = await _change_named_grant(request, False)
+    if named is not None:
+        return named
     try:
         await asyncio.to_thread(ssh_auth_sock_consent.revoke, caller=_caller(request))
     except OSError as exc:

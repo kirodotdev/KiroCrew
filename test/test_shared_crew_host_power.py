@@ -285,7 +285,7 @@ def test_an_unadmitted_collaborator_turn_keeps_the_host_awake(
         access_set, "principal_ids_for", lambda login, _uids: frozenset({f"id:{login}"})
     )
     monkeypatch.setattr(admission_gate, "installed_service", lambda: None)
-    monkeypatch.setitem(turn_gate._UNADMITTED_RUNNING, "chat-1", ("id:bob@example.com", None))
+    monkeypatch.setitem(turn_gate._UNADMITTED_RUNNING, "chat-1", [("id:bob@example.com", None)])
     assert hp.collaborator_work_active() is True
 
 
@@ -302,10 +302,12 @@ def test_a_network_admitted_collaborator_turn_keeps_the_host_awake(
         access_set, "principal_ids_for", lambda login, _uids: frozenset({f"id:{login}"})
     )
     monkeypatch.setattr(admission_gate, "installed_service", lambda: None)
-    monkeypatch.setitem(turn_gate._UNADMITTED_RUNNING, "chat-1", ("id:eve@example.com", None))
+    monkeypatch.setitem(turn_gate._UNADMITTED_RUNNING, "chat-1", [("id:eve@example.com", None)])
     try:
         assert hp.collaborator_work_active() is True
-        monkeypatch.setitem(turn_gate._UNADMITTED_RUNNING, "chat-1", ("id:owner@example.com", None))
+        monkeypatch.setitem(
+            turn_gate._UNADMITTED_RUNNING, "chat-1", [("id:owner@example.com", None)]
+        )
         assert hp.collaborator_work_active() is False
     finally:
         tailnet_live_allowlist.reset_for_tests()

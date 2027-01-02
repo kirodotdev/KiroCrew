@@ -124,6 +124,7 @@ _WORK_BASELINE_FIELDS: Final[tuple[str, ...]] = (
     "round",
     "fails",
     "status",
+    "last_report_status",
     "reason",
     "wake_at",
     "pending_wake_at",
@@ -185,6 +186,10 @@ def _work_start() -> dict[str, Any]:
         # Ids of forgotten items, oldest first, as a dict for O(1) membership; capped
         # at ``WORK_TOMBSTONE_LIMIT``. An entry naming one is dropped, never parked.
         "tombstones": {},
+        # The ref of the owner's wake each held item is for, by item id. Never a field of
+        # the item: any dashboard caller is served the board, the ref is the owner's alone,
+        # and an older build renders every item field it does not know.
+        "wake_refs": {},
         "forgotten": {
             "created": 0,
             "items": 0,
@@ -215,6 +220,7 @@ def _work_new_item(item_id: str, stamp_ms: int) -> dict[str, Any]:
         "artifacts": {},
         "pr": None,
         "last_report_at": None,
+        "last_report_status": None,
         "created_at": _work_iso(stamp_ms),
         "closed_at": None,
         "decided_at": None,
@@ -249,8 +255,8 @@ def _work_copy(state: dict[str, Any]) -> dict[str, Any]:
     """The copy :func:`_work_step` needs: every container it can edit.
 
     The step edits the top level, the index containers (``items``, ``order``,
-    ``closed``, ``parked`` and each parked list, ``forgotten``, ``tombstones``), any
-    one item, and that item's ``events`` list. A value an item holds whole
+    ``closed``, ``parked`` and each parked list, ``forgotten``, ``tombstones``,
+    ``wake_refs``), any one item, and that item's ``events`` list. A value an item holds whole
     (``acceptance``, ``artifacts``, ``retired_bindings``) and each event or parked row
     is replaced or dropped, never edited, so those stay shared.
 
@@ -268,6 +274,7 @@ def _work_copy(state: dict[str, Any]) -> dict[str, Any]:
     grown["parked"] = {item_id: list(held) for item_id, held in state["parked"].items()}
     grown["forgotten"] = dict(state["forgotten"])
     grown["tombstones"] = dict(state["tombstones"])
+    grown["wake_refs"] = dict(state["wake_refs"])
     return grown
 
 
@@ -372,6 +379,7 @@ def _work_step(state: dict[str, Any], entry: Entry) -> None:
         item["created_at"] = _work_stamp(data.get("created_at"), entry.time)
         state["items"][item_id] = item
         state["order"].append(item_id)
+        _work_note_wake(state, item_id, data)
         _work_apply_header(state, data)
         _work_apply(item, data, entry.time)
         # Entries seen before the create belong to a unit folded earlier than the
@@ -411,6 +419,8 @@ def _work_step(state: dict[str, Any], entry: Entry) -> None:
         for name in ("last_report_at", "closed_at", "decided_at", "pending_since"):
             if isinstance(data.get(name), str) and data[name]:
                 item[name] = _work_stamp(data[name], entry.time)
+        if not item.get("last_report_status") and item.get("last_report_at"):
+            item["last_report_status"] = item.get("status")
         # The baseline carries the board's lineage and goal too, whoever wrote it.
         _work_apply_header(state, data)
         # Rendered, so a reader knows this item's history before the baseline is
@@ -418,6 +428,7 @@ def _work_step(state: dict[str, Any], entry: Entry) -> None:
         item["baseline"] = True
         state["items"][item_id] = item
         state["order"].append(item_id)
+        _work_note_wake(state, item_id, data)
         for parked_entry in sorted(state["parked"].pop(item_id, ()), key=lambda p: p[0]):
             _work_apply(item, parked_entry[1], parked_entry[0])
         state["forgotten"]["created"] += 1
@@ -443,6 +454,12 @@ def _work_step(state: dict[str, Any], entry: Entry) -> None:
         item["_unrecorded"] = True
     _work_apply(item, data, entry.time)
     _work_settle(state, item)
+
+
+def _work_note_wake(state: dict[str, Any], item_id: str, data: Mapping[str, Any]) -> None:
+    """Keep the ref of the wake a new item is for, when the entry names one."""
+    if ref := _work_text("wake_ref", data.get("wake_ref")):
+        state["wake_refs"][item_id] = ref
 
 
 def _work_settle(state: dict[str, Any], item: dict[str, Any]) -> None:
@@ -475,6 +492,7 @@ def _work_forget(state: dict[str, Any], item_id: str) -> None:
     item = state["items"].pop(item_id, None)
     if item is None:
         return
+    state["wake_refs"].pop(item_id, None)
     if item_id in state["order"]:
         state["order"].remove(item_id)
     forgotten = state["forgotten"]
@@ -549,6 +567,17 @@ def _work_apply_header(state: dict[str, Any], data: Mapping[str, Any]) -> None:
             state["created_at"] = stamp
 
 
+def _work_report_predates_bind(
+    data: Mapping[str, Any], stamp_ms: int, item: Mapping[str, Any]
+) -> bool:
+    bound_ms = item.get("_bound_ms")
+    if data.get("board_copy") is True or bound_ms is None:
+        return False
+    if stamp_ms != bound_ms:
+        return stamp_ms < bound_ms
+    return _as_str(data.get("by")) != item.get("_bound_by")
+
+
 def _work_apply(item: dict[str, Any], data: Mapping[str, Any], stamp_ms: int) -> None:
     """One entry's delta onto *item*: its fields, then its event line.
 
@@ -562,7 +591,11 @@ def _work_apply(item: dict[str, Any], data: Mapping[str, Any], stamp_ms: int) ->
     worker's mirror of it (``mirror``) is never applied: the board's copy already was.
     Any other worker-log report predates board copies (or was written when the board
     had no unit): it is applied as before until the item holds a board copy, and adds
-    only its event line after that, so it cannot undo a newer report.
+    only its event line after that, so it cannot undo a newer report. One stamped
+    before the item's latest bind, or in its millisecond by a worker other than the
+    one it bound, is an earlier worker's: it sets no status, reason or wake_at,
+    which that bind cleared, and once the bound worker has reported it adds only its
+    event line.
     """
     action = _as_str(data.get("action"))
     actor = _as_str(data.get("actor"))
@@ -580,13 +613,20 @@ def _work_apply(item: dict[str, Any], data: Mapping[str, Any], stamp_ms: int) ->
         elif item.get("_board_reported"):
             _work_apply_event(item, data, stamp_ms, action)
             return
+        earlier = _work_report_predates_bind(data, stamp_ms, item)
+        if earlier and item.get("_bound_reported"):
+            _work_apply_event(item, data, stamp_ms, action)
+            return
+        if not earlier and "_bound_ms" in item:
+            item["_bound_reported"] = True
         for name in _WORK_WORKER_FIELDS:
-            if name in data:
+            if name in data and not (earlier and name == "status"):
                 item[name] = _work_field(name, data[name])
         # Every report REPLACES the reason, the wake_at and the discussion, so an
         # absent one is a cleared one rather than "unchanged". wake_at and discussion
         # are held only while set, as the store's record holds them.
-        item["reason"] = _work_reason(data.get("reason"))
+        if not earlier:
+            item["reason"] = _work_reason(data.get("reason"))
         if data.get("board_copy") is True:
             # Only the board's copy, which folds in the board's own order. A worker-log
             # report the operator's rebuild joins may fold after a newer verdict, so it
@@ -594,7 +634,7 @@ def _work_apply(item: dict[str, Any], data: Mapping[str, Any], stamp_ms: int) ->
             # rebuilt ``fail`` after a retry; carry the store's clear on the entry if
             # such boards need it.
             item["verdict"] = verdict_after_report(item.get("status"), item.get("verdict"))
-        for held in ("wake_at", "discussion"):
+        for held in ("discussion",) if earlier else ("wake_at", "discussion"):
             value = _work_field(held, data.get(held))
             if value:
                 item[held] = value
@@ -607,6 +647,9 @@ def _work_apply(item: dict[str, Any], data: Mapping[str, Any], stamp_ms: int) ->
             if rows:
                 item["deliverables"] = rows
         item["last_report_at"] = _work_stamp(data.get("last_report_at"), stamp_ms)
+        reported = _work_field("status", data.get("status"))
+        if reported:
+            item["last_report_status"] = reported
         # The hub's clock at filing, carried only by a report ingested from a peer;
         # every report replaces it, and it is held only while set.
         received = data.get("received_at")
@@ -661,6 +704,11 @@ def _work_apply(item: dict[str, Any], data: Mapping[str, Any], stamp_ms: int) ->
             # The bound worker has not reported, so any wake_at held here was left by
             # an earlier worker, as the store's bind drops it.
             item.pop("wake_at", None)
+            item["status"] = None
+            item["reason"] = None
+            item["_bound_ms"] = stamp_ms
+            item["_bound_by"] = item.get("worker_session_key")
+            item.pop("_bound_reported", None)
         if action in ("bind", "retire"):
             # Where remote ingest stands belongs to one binding.
             for name in _WORK_PEER_KEYS:
@@ -672,14 +720,20 @@ def _work_apply(item: dict[str, Any], data: Mapping[str, Any], stamp_ms: int) ->
 #: stands, folded from the reports it filed. ``_peer_ids`` holds the peer event ids
 #: filed, oldest first (the newest is the pull cursor), a progress replacing the
 #: progress before it as on the peer (``_peer_tail_progress``); ``_peer_skipped``
-#: sums the places those filings said could not be filed.
-_WORK_PEER_KEYS: Final[tuple[str, ...]] = ("_peer_ids", "_peer_skipped", "_peer_tail_progress")
+#: sums the places those filings said could not be filed; ``_peer_deliverable_seq``
+#: is the highest peer deliverable row ``seq`` they took.
+_WORK_PEER_KEYS: Final[tuple[str, ...]] = (
+    "_peer_ids",
+    "_peer_skipped",
+    "_peer_tail_progress",
+    "_peer_deliverable_seq",
+)
 
 
 def _work_peer_report(item: dict[str, Any], data: Mapping[str, Any]) -> bool:
     """Fold an ingested report's peer fields; ``False`` when its peer event id is
     already filed on this binding, so the repeat is skipped whole. A report with
-    neither field (every local report) changes nothing here."""
+    none of them (every local report) changes nothing here."""
     peer_id = data.get("peer_event_id")
     if isinstance(peer_id, str) and 0 < len(peer_id) <= TEXT_LIMIT:
         ids: list[str] = item.get("_peer_ids") or []
@@ -704,6 +758,9 @@ def _work_peer_report(item: dict[str, Any], data: Mapping[str, Any]) -> bool:
     skipped = data.get("peer_skipped")
     if isinstance(skipped, int) and not isinstance(skipped, bool) and skipped > 0:
         item["_peer_skipped"] = item.get("_peer_skipped", 0) + min(skipped, WORK_EVENT_LIMIT)
+    taken = data.get("peer_deliverable_seq")
+    if isinstance(taken, int) and not isinstance(taken, bool) and taken > 0:
+        item["_peer_deliverable_seq"] = max(item.get("_peer_deliverable_seq", 0), taken)
     return True
 
 
@@ -765,7 +822,13 @@ def _work_field(name: str, value: Any) -> Any:
         return _work_reason(value)
     if name in ("wake_at", "pending_wake_at"):
         return _work_text(name, value) or None
-    if name in ("verdict", "worker_session_key", "worker_instance_id", "status"):
+    if name in (
+        "verdict",
+        "worker_session_key",
+        "worker_instance_id",
+        "status",
+        "last_report_status",
+    ):
         return _work_text(name, value) if value is not None else None
     return _work_text(name, value)
 
@@ -831,7 +894,16 @@ def _work_render(state: dict[str, Any]) -> WorkBoardView:
         rendered = {
             key: value
             for key, value in item.items()
-            if key not in ("events", "_unrecorded", "_board_reported", *_WORK_PEER_KEYS)
+            if key
+            not in (
+                "events",
+                "_unrecorded",
+                "_board_reported",
+                "_bound_ms",
+                "_bound_by",
+                "_bound_reported",
+                *_WORK_PEER_KEYS,
+            )
         }
         rendered["schema"] = 1
         if (

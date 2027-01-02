@@ -152,7 +152,9 @@ for (const r of unknown) {
 }
 
 // ---- the detail, collapsed ------------------------------------------------
-for (const s of SCRIPTS) {
+// The failing groups last: a CI log and the pre-push gate both show the end of this output.
+const passedFirst = [...SCRIPTS].sort((a, b) => !!runs.get(a.key).status - !!runs.get(b.key).status)
+for (const s of passedFirst) {
   const run = runs.get(s.key)
   const tag = rows.filter(r => r.script === s.key).map(r => r.id).join(', ')
   group(`[i18n] ${s.argv[0]} (${tag}) — ${run.status === 0 ? 'ok' : `exit ${run.status}`}`, run.text)

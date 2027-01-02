@@ -45,8 +45,8 @@ session is :meth:`Owner.session_env` (nothing is discovered), a tool call starts
 desktop (:func:`dispatch_refusal`), a launch on it goes through :meth:`Owner.spawn_app`
 and its status never says "no desktop" (:func:`status_answer`). While the key is off on a
 gateway with no desktop session the native driver can use, a tool call under that driver
-gets the offer to start one (:func:`offer_refusal`, :class:`Offer`); the open-source
-driver is offered nothing.
+gets the offer to start one (:func:`offer_refusal`, :class:`Offer`); any other backend
+is offered nothing.
 """
 
 from __future__ import annotations
@@ -122,7 +122,7 @@ PROBE_SECS = 2.0
 SPAWN_APP_SECS = 10.0
 #: How long the owner thread is given to end when the gateway stops.
 JOIN_SECS = 30.0
-#: How long one read of the offer (:meth:`Owner.offer`) is reused.
+#: How long one look for a desktop session (:func:`_last_look`) is reused.
 OFFER_CACHE_SECS = 30.0
 SEL_OPERATION = "computer_use.private_desktop"
 REGISTRY_NAME = "org.a11y.atspi.Registry"
@@ -191,6 +191,8 @@ class Snapshot:
     display: "int | None" = None
     apps: int = 0
     generation: int = 0
+    #: It did not start for want of a program, which the person has to install.
+    missing: bool = False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -548,22 +550,28 @@ def _environ() -> Mapping[str, str]:
     return os.environ
 
 
+def _forwarded_display(env: Mapping[str, str]) -> bool:
+    """Whether *env* names a display forwarded over the network (``localhost:10.0``)."""
+    from kiro_crew.computer_use import x11_wire
+
+    try:
+        x11_wire.parse_display(env.get("DISPLAY", ""))
+    except x11_wire.X11DisplayError as exc:
+        return exc.kind == x11_wire.DISPLAY_TCP
+    return False
+
+
 def _no_desktop_found() -> bool:
     """Whether the native driver finds no desktop session, in the environment or by discovery.
 
     A display forwarded over the network (``localhost:10.0``) names no desktop that driver
     can use on this computer, so discovery then runs as if the environment named none.
     """
-    from kiro_crew.computer_use import desktop_session, linux_session, x11_discovery, x11_wire
+    from kiro_crew.computer_use import desktop_session, linux_session, x11_discovery
 
     base: Mapping[str, str] = os.environ
-    raw = base.get("DISPLAY", "")
-    if raw:
-        try:
-            x11_wire.parse_display(raw)
-        except x11_wire.X11DisplayError as exc:
-            if exc.kind == x11_wire.DISPLAY_TCP:
-                base = spawn.without_session(base)
+    if _forwarded_display(base):
+        base = spawn.without_session(base)
     clock = time.monotonic
     deadline = clock() + linux_session.CLASSIFY_DEADLINE_SECS
     found = x11_discovery.session_env(base, deadline=deadline, clock=clock)
@@ -627,7 +635,8 @@ class Owner:
         self._stuck_sessions: set[int] = set()
         self._generation = 0
         self._last_tick = 0.0
-        self._offer: "tuple[float, Offer] | None" = None
+        #: The last offer and the look (:func:`_last_look`) it was built on.
+        self._offer: "tuple[tuple[float, bool], Offer] | None" = None
         #: A call ran on the current start; its stop is then told to the next call once.
         self._used = False
         self._unheard_stop = False
@@ -787,28 +796,30 @@ class Owner:
             return self._snapshot.generation
 
     def offer(self, *, fresh: bool = False) -> Offer:
-        """Whether the private desktop is offered here; one read serves 30 s. Never raises.
+        """Whether the private desktop is offered here. Never raises.
+
+        One read serves as long as the look for a desktop it was built on (:func:`_last_look`).
+        Beside a desktop session nothing is offered, so the host is read only without one.
 
         *fresh* reads the host again whatever the last read was, as the owner's Settings
         do. Blocking: it may look for a desktop session. The read is the native driver's,
         the only one the private desktop is offered under.
         """
-        now = self._ports.clock()
+        look = _last_look(self._ports.no_desktop, self._ports.clock, fresh=fresh)
+        if not look[1]:
+            return Offer(False, host.Availability(False))
         with self._lock:
             cached = self._offer
-        if not fresh and cached is not None and now - cached[0] < OFFER_CACHE_SECS:
+        if cached is not None and cached[0] is look:
             return cached[1]
         try:
-            no_desktop = self._ports.no_desktop()
-            if no_desktop:
-                # Where it would be offered, the host check needs the registered leaf.
-                self._ready()
-            found = Offer(no_desktop, self._available())
+            self._ready()  # The host check needs the registered leaf.
+            found = Offer(True, self._available())
         except Exception:  # noqa: BLE001 -- an offer that cannot be read is not open
             logger.debug("private desktop offer could not be read", exc_info=True)
             found = Offer(False, host.Availability(False))
         with self._lock:
-            self._offer = (now, found)
+            self._offer = (look, found)
         return found
 
     def availability(self) -> host.Availability:
@@ -1060,8 +1071,8 @@ class Owner:
                 self._answers += 1
                 self._changed.notify_all()
 
-    def _refuse(self, state: str, reason: str = "") -> None:
-        self._set(Snapshot(state, reason, generation=self._generation))
+    def _refuse(self, state: str, reason: str = "", *, missing: bool = False) -> None:
+        self._set(Snapshot(state, reason, generation=self._generation, missing=missing))
 
     def _start_once(self, trigger: str) -> None:
         if self._running is not None:
@@ -1086,7 +1097,9 @@ class Owner:
         programs = found.programs
         if not found.ok or programs is None:
             return self._refuse(
-                STATE_UNAVAILABLE if found.permanent else STATE_FAILED, found.reason
+                STATE_UNAVAILABLE if found.permanent else STATE_FAILED,
+                found.reason,
+                missing=found.refusal == host.REFUSED_MISSING,
             )
         if trigger != TRIGGER_OWNER:
             self._starts.append(now)
@@ -1390,6 +1403,7 @@ class Owner:
         return stuck
 
     def _stop(self, trigger: str, reason: str, outcome: str = OUTCOME_STOP) -> None:
+        global _presence
         running = self._running
         if running is None:
             return
@@ -1408,6 +1422,7 @@ class Owner:
             running.apps + running.helpers, running.gen, running.unregister_guard
         )
         self._ports.reset_index()
+        _presence = None  # A window read until now may have been one of this desktop.
         detail = f"token={running.gen.token}" + (f" reason={reason}" if reason else "")
         if stuck:
             with self._lock:
@@ -1546,8 +1561,8 @@ def offer_refusal(state: "dict | None", backend: Any) -> "str | None":
 
     Only under the native Linux driver (*backend*), only while the keystone *state*
     (read here when ``None``) leaves the private desktop off, and only while
-    :meth:`Owner.offer` is open. A call under the open-source driver keeps that
-    driver's own answer. Never raises.
+    :meth:`Owner.offer` is open. A call under any other backend keeps that backend's
+    own answer. Never raises.
     """
     if backend_mod.platform_id_for_current_os() != PLATFORM_LINUX:
         return None
@@ -1562,6 +1577,75 @@ def offer_refusal(state: "dict | None", backend: Any) -> "str | None":
     except Exception:  # noqa: BLE001 -- no offer; the backend's own refusal stands
         logger.debug("private desktop offer failed", exc_info=True)
         return None
+
+
+#: The states no tool call ends: the person has to act. Each other one ends by itself or
+#: with the agent's next call.
+_NEEDS_THE_PERSON = frozenset({STATE_LATCHED, STATE_STUCK, STATE_UNAVAILABLE})
+#: The last look for a desktop (:func:`_last_look`), and when it was made.
+_presence: "tuple[float, bool] | None" = None
+
+
+def _last_look(
+    find: Callable[[], bool], clock: Callable[[], float], *, fresh: bool = False
+) -> "tuple[float, bool]":
+    """When a desktop was last looked for, and whether *find* found none. Never raises.
+
+    The one copy of that answer: it serves 30 s, and a window that was read counts as a look
+    that found one (:func:`window_seen`). *fresh* looks again. A look that fails does not say
+    there is none.
+    """
+    global _presence
+    now, seen = clock(), _presence
+    if not fresh and seen is not None and now - seen[0] < OFFER_CACHE_SECS:
+        return seen
+    try:
+        none_found = find()
+    except Exception:  # noqa: BLE001 -- a desktop that cannot be looked for is not denied
+        logger.debug("a desktop session could not be looked for", exc_info=True)
+        none_found = False
+    newer = _presence
+    # Kept unless a window was seen, or a later look began, while this one ran.
+    if newer is None or newer is seen or newer[0] < now:
+        _presence = newer = (now, none_found)
+    return newer
+
+
+def no_desktop_here(backend: Any) -> "bool | None":
+    """Whether the native Linux driver has no desktop until the person acts; else ``None``.
+
+    What the live view says when no call can reach a window. With the private desktop on,
+    that is a state no call ends, or a program it needs is missing. With it off, it is a display forwarded over the network,
+    which the driver keeps to and cannot use, or no desktop session found
+    (:func:`_last_look`). It makes no owner and starts nothing. ``None`` under every other driver,
+    which answers for itself. Never raises.
+    """
+    if backend_mod.platform_id_for_current_os() != PLATFORM_LINUX:
+        return None
+    try:
+        from kiro_crew.computer_use import enable_state
+        from kiro_crew.computer_use.linux_driver import LinuxBackend
+
+        if not isinstance(backend, LinuxBackend):
+            return None
+        if enable_state.virtual_desktop(enable_state.load_state()):
+            owner = peek_shared()
+            if owner is None:
+                return False
+            snapshot = owner.status()
+            return snapshot.missing or snapshot.state in _NEEDS_THE_PERSON
+        if _forwarded_display(os.environ):
+            return True
+        return _last_look(_no_desktop_found, time.monotonic)[1]
+    except Exception:  # noqa: BLE001 -- a desktop that cannot be looked for is not denied
+        logger.debug("desktop presence could not be read", exc_info=True)
+        return False
+
+
+def window_seen() -> None:
+    """The native driver read a window, so there is a desktop, whatever an earlier look found."""
+    global _presence
+    _presence = (time.monotonic(), False)
 
 
 def _program_identity(name: str) -> str:

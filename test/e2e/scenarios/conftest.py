@@ -444,6 +444,11 @@ def _plane_env(root: Path, scratch: Path, fake_backend: Path | None) -> dict[str
     )
     if fake_backend is not None:
         env["KIROCREW_POD_KIRO_BIN"] = str(fake_backend)
+        # Every KAS chat runs Kiro Crew's own engine; this root is the same fake
+        # backend behind the engine's install record (``testing.fake_kas_engine``).
+        from kiro_crew.testing.fake_kas_engine import fake_kas_engine_root
+
+        env["KIROCREW_POD_KAS_ENGINE_DIR"] = str(fake_kas_engine_root(scratch / "kas"))
     return env
 
 
@@ -527,6 +532,30 @@ def wait_for():
     that changes with how pytest was invoked.
     """
     return _wait_for
+
+
+def _opt_windows_pod_into_unsandboxed_exec(home: Path) -> None:
+    """Set ``agent.sandbox_allow_unsandboxed_exec=true`` in a Windows pod's config.
+
+    Windows has no OS sandbox backend, and a seeded pod keeps this key ``false``
+    (``pod.runtime._force_seed_agent_security``; the Windows default of ``true``
+    applies outside pods only, docs/system-specs/modules/config.md). Every chat
+    runs KAS, and KAS has no kiro-cli sandbox to delegate to, so a
+    Windows pod refuses every agent spawn with ``host_sandbox_unavailable`` until
+    its operator sets the key. This suite is that operator: it opts in for its own
+    throwaway pod only, the same step the refusal tells a person to take. The
+    product floor is unchanged.
+
+    The gateway reads ``config.json`` on every load, and off Linux no provenance
+    copy holds a hand edit back, so the write takes effect on the next spawn.
+    """
+    from kiro_crew.atomic_write import atomic_write
+
+    path = home / "config.json"
+    data = json.loads(path.read_text(encoding="utf-8-sig"))
+    agent = data.setdefault("agent", {})
+    agent["sandbox_allow_unsandboxed_exec"] = True
+    atomic_write(path, json.dumps(data, indent=2), fsync=True, preserve_windows_dacl=True)
 
 
 @pytest.fixture(scope="session")
@@ -699,6 +728,9 @@ def pod(tmp_path_factory: pytest.TempPathFactory):
                 f"pod {name} answers health on :{port} but its private API socket never "
                 f"answered within {API_TIMEOUT:.0f}s: {envelope.get('body')!r}\n{client.logs()}"
             )
+
+        if IS_WINDOWS:
+            _opt_windows_pod_into_unsandboxed_exec(client.home)
 
         yield client
     finally:

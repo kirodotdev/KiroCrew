@@ -17,6 +17,7 @@ from collections.abc import Awaitable, Callable
 
 import pytest
 from test_slack_renderer import _RecSlack
+from test_teams_renderer import _block_text
 from test_teams_renderer import _FakeClient as _TeamsClient
 from test_telegram import FakeClient as _TelegramClient
 from test_webex_renderer import FakeClient as _WebexClient
@@ -68,7 +69,7 @@ async def _teams(event: OutputEvent) -> list[str]:
     finally:
         decider.discard_reservations()
     (card,) = client.cards
-    return ["\n".join(block["text"] for block in card["content"]["body"])]
+    return ["\n".join(_block_text(block) for block in card["content"]["body"])]
 
 
 async def _webex(event: OutputEvent) -> list[str]:

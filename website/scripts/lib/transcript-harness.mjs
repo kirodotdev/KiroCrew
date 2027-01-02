@@ -15,6 +15,7 @@
 import { chromium } from 'playwright'
 import { serveDist } from './serve-dist.mjs'
 import { json, makeFixedApi, handleBootRoute } from './boot-api.mjs'
+import { sendSlotList, shortList } from './short-list.mjs'
 
 /** A new chat's row in the shape the gateway lists and creates slots in. */
 function newSlotRow(body, project, counter) {
@@ -74,7 +75,7 @@ export async function openTranscriptHarness({
   // The route is bound either way so the app's socket does not hang; the handle
   // is kept so a harness that drives a live turn can push frames through it.
   let socket = null
-  await page.routeWebSocket(/\/api\/ws/, ws => { socket = ws })
+  await page.routeWebSocket(/\/api\/ws/, ws => { socket = ws; sendSlotList(ws, slots) })
 
   const fixedApi = makeFixedApi(project)
   // Mutable so `load` can switch theme between shots without re-registering the
@@ -95,6 +96,7 @@ export async function openTranscriptHarness({
       return json(route, slot)
     }
     if (path === '/api/chat/slots') return json(route, Array.isArray(slots) ? [...created, ...slots] : slots)
+    if (path === '/api/chat/short-list') return json(route, shortList(slots))
     const createdSlot = created.find(slot => path === `/api/chat/slots/${slot.key}`)
     if (createdSlot) return json(route, { key: createdSlot.key, running: false, has_more: false, total: 0, queue: [], project, messages: [] })
     // The slot's environment: local, so the side panel renders its Files, Git

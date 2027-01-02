@@ -7,10 +7,6 @@
  * `MembersPageProfileCard` renders the card as a docked column or a floating
  * card over the thread.
  *
- * CAPTURED: Settings > Developer > Feature Previews shows a screenshot of the
- * Crewmates page in its "See what it looks like" dialog. A visible change here
- * makes that picture stale — re-shoot with `scripts/capture-feature-previews.mjs`.
- *
  * The `MembersPage` facade calls each hook here at the point its code sits in
  * the page's hook order, which `MembersPage.owners.test.tsx` pins: React runs
  * a component's effects in registration order, so moving one is a behaviour
@@ -52,6 +48,7 @@ import CrewNotesTab from './CrewNotesTab'
 import MateSessionsList from './MateSessionsList'
 import BotSessionListSwitches from './BotSessionListSwitches'
 import BotChannelsSection from './BotChannelsSection'
+import BotChannelsTab from './BotChannelsTab'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import CrewWakeSection from '../../components/CrewWakeSection'
 import { crewWakeQueryKey, wakesCrew } from '../../components/crew/wakesCrew'
@@ -63,7 +60,7 @@ import { type MembersPageCrewEditing } from './useMembersPageCrewEditor'
 import { type MembersPageLayout } from './useMembersPageLayout'
 import { type MembersPageRosterSignals } from './useMembersPageRoster'
 import { type AutomationRecord, type LegacyGoalLoop } from '../../monitoring/automation'
-import { readSessionAutomationSnapshot } from '../../monitoring/sessionAutomationSnapshot'
+import { readSessionAutomationSnapshot, sessionAutomationQueryRetry } from '../../monitoring/sessionAutomationSnapshot'
 import { memoryRoute } from '../settings/memoryRoute'
 
 // Lazy for the same reason as `CrewEditorDialog` in MembersPage.tsx: its fields come from the crew manager page module.
@@ -116,10 +113,11 @@ export function useMembersPageProfile({ layout, activeName, profile, setProfile 
   const flightFromRef = useRef<DOMRect | null>(null)
   // The card opens on Sessions — what the crewmate is doing — unless a caller
   // names another tab (today only the quiet-chat link, which also asks for Sessions).
-  const openProfile = useCallback((tab: ProfileTab = 'sessions') => {
+  const openProfile = useCallback((tab: ProfileTab = 'sessions', setting?: 'acp_backend') => {
     flightFromRef.current = pillFaceRef.current?.getBoundingClientRect() ?? null
     setProfile((current) => ({
       tab,
+      setting,
       placement: isMobile || panelVisible ? 'floating' : 'column',
       openNonce: (current?.openNonce ?? 0) + 1,
     }))
@@ -129,6 +127,11 @@ export function useMembersPageProfile({ layout, activeName, profile, setProfile 
   // unmount Profile; a ref lets those early callbacks reach the late definition
   // (`mayLeaveSchedules`) without hoisting the whole tab up here. Answers true while
   // no draft is at stake, so this is inert on every other tab.
+  // A link's `setting` opens its picker once; dropped after, so coming back to
+  // the Profile tab (which remounts the settings) does not open it again.
+  const clearProfileSetting = useCallback(() => {
+    setProfile((current) => (current?.setting ? { ...current, setting: undefined } : current))
+  }, [setProfile])
   const schedGuardRef = useRef<() => Promise<boolean>>(async () => true)
   // Whether an unmounting exit needs to ask, answerable SYNCHRONOUSLY. Those exits
   // check this first and keep their old synchronous path when nothing is at stake:
@@ -233,7 +236,7 @@ export function useMembersPageProfile({ layout, activeName, profile, setProfile 
 
   return {
     pillFaceRef, cardFaceRef, flightFromRef, openProfile, schedGuardRef, schedAtStakeRef, requestCloseProfile,
-    closeDocked, openMemberRef, togglePanel, revealPanelThen,
+    clearProfileSetting, closeDocked, openMemberRef, togglePanel, revealPanelThen,
   }
 }
 
@@ -403,11 +406,13 @@ export function useMembersPageProfileFlight({
   // stopped state and full owner-gated structured details.
   const activeAutomation = active ? automationOf(active) : null
   const profileSlot = activeSlot || active?.slot_key || ''
+  const automationClient = useQueryClient()
   const profileMonitorQuery = useQuery({
     queryKey: ['session-automation', profileSlot],
     enabled: !!profile && !!profileSlot,
     queryFn: () => readSessionAutomationSnapshot(profileSlot),
     staleTime: 0,
+    ...sessionAutomationQueryRetry(automationClient),
   })
   // Fails closed: a read that failed shows no record, so the head face carries
   // no active mark it cannot prove and the Schedules tab shows no patrol row.
@@ -498,7 +503,7 @@ function CrewPatrolRow({ loop, slotKey, nowTs, onBusyChange }: {
   const boardInterval = usePollRule(`crew-board:${slotKey}`, CREW_BOARD_POLL_MS, true, crewBoardQueryKey(slotKey))
   const boardQuery = useQuery({
     queryKey: crewBoardQueryKey(slotKey),
-    queryFn: () => timedPoll(`crew-board:${slotKey}`, () => api.crewBoard(slotKey)),
+    queryFn: ({ signal }) => timedPoll(`crew-board:${slotKey}`, () => api.crewBoard(slotKey, signal)),
     enabled: !!slotKey,
     // Items close while the tab is open; the count follows at the board's cadence.
     refetchInterval: boardInterval,
@@ -580,11 +585,11 @@ export function MembersPageProfileCard({
 }: MembersPageProfileCardProps) {
   const { t } = useTranslation()
   const { profileRegistryQuery } = crewEditing
-  const { cardFaceRef, schedGuardRef, schedAtStakeRef, requestCloseProfile } = profileCard
+  const { cardFaceRef, schedGuardRef, schedAtStakeRef, requestCloseProfile, clearProfileSetting, openProfile } = profileCard
   const { isRunning, activeView } = rosterView
   const { activeSlot, freshStart, askFreshStart, confirmedSlot, activeCollision } = thread
   const {
-    profileCardW, openCrewView, activeMemberKey, drivingSessions, openSessionInPanel,
+    profileCardW, openCrewView, activeMemberKey, drivingSessions, openSessionInPanel, showStopFailed,
   } = sidePanel
   const {
     schedAgentField, profileGoalsQuery, schedulesCountQuery, schedulesForActive, setSchedDraftDirty,
@@ -715,6 +720,8 @@ export function MembersPageProfileCard({
       <MateSessionsList
         key={activeMemberKey}
         root={activeMemberKey}
+        taskSlot={confirmedSlot || ''}
+        onStopFailed={showStopFailed}
         mateName={crewDisplayName(active)}
         liveSlots={drivingSessions}
         slotsLoaded={slotsLoaded}
@@ -807,10 +814,14 @@ export function MembersPageProfileCard({
       ) : null}
       faceRef={cardFaceRef}
       faceHidden={!!faceFlight}
-      settingsBody={<Suspense fallback={null}><CrewProfileSettings member={activeView} slotKey={confirmedSlot || null} waiting={!confirmedSlot} onStartersDraftChange={onStartersDraftChange} /></Suspense>}
+      settingsBody={<Suspense fallback={null}><CrewProfileSettings member={activeView} slotKey={confirmedSlot || null} waiting={!confirmedSlot} onStartersDraftChange={onStartersDraftChange} openSetting={profile.setting} onSettingOpened={clearProfileSetting} /></Suspense>}
       // The owner's only, as Pause is; a Bot this gateway does not hold has no entry here.
+      // The card shows one of the two: the tab while the Channels tab preview is on.
       channelsBody={pauseOpen && activeSlug && activeMemberName && !activeCollision
-        ? <BotChannelsSection slug={activeSlug} member={activeMemberName} name={crewDisplayName(activeView ?? active)} />
+        ? <BotChannelsSection slug={activeSlug} member={activeMemberName} name={crewDisplayName(activeView ?? active)} onChooseHarness={() => openProfile('profile', 'acp_backend')} />
+        : null}
+      channelsTabBody={pauseOpen && activeSlug && activeMemberName && !activeCollision
+        ? <BotChannelsTab slug={activeSlug} member={activeMemberName} name={crewDisplayName(activeView ?? active)} onChooseHarness={() => openProfile('profile', 'acp_backend')} />
         : null}
       onClose={requestCloseProfile}
       onRequestBack={requestProfileBack}

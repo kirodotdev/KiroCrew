@@ -26,6 +26,7 @@ from kiro_crew.config.sections import (
     worker_session_defaults,
 )
 from kiro_crew.crew_log import emit as crew_log_emit
+from kiro_crew.dashboard import yolo_lineage
 from kiro_crew.dashboard.approval_inheritance import inherit_posture
 from kiro_crew.dashboard.chat_delivery import sanitize_outbound
 from kiro_crew.dashboard.chat_folders import (
@@ -73,7 +74,10 @@ from kiro_crew.dashboard.session_control_parts.session_create_pins import (  # n
     _inherited_pin_foreign_to_child,
     _model_pin_refusal,
 )
-from kiro_crew.dashboard.session_control_parts.session_titles import _clean_new_session_title
+from kiro_crew.dashboard.session_control_parts.session_titles import (
+    _clean_new_session_title,
+    _refuse_key_shaped_title,
+)
 from kiro_crew.dashboard.session_control_parts.target_authorization import (
     _refuse_ineligible_creator,
     _refuse_moved_caller_identity,
@@ -87,6 +91,7 @@ from kiro_crew.dashboard.state import (
     count_restored_workers,
     creator_slot_cap_refusal,
     note_new_worker,
+    worker_cap_refusal,
 )
 from kiro_crew.effort import EFFORT_LEVELS, is_valid_effort
 from kiro_crew.execution_context import (
@@ -101,7 +106,7 @@ from kiro_crew.execution_context import (
     revouch_at_verified_admission,
 )
 from kiro_crew.history import metadata_now_iso
-from kiro_crew.mate_worker_conducts import effective_worker_cap_refusal, holds_conducting_kit
+from kiro_crew.mate_worker_conducts import holds_conducting_kit
 from kiro_crew.memory_stores import named_store_or_empty
 from kiro_crew.security import redact
 from kiro_crew.validation import MAX_ACP_SESSION_ID_LEN
@@ -1188,6 +1193,9 @@ async def create_session(
     # Ahead of the rate guard: a conductor mode crew the person paused starts no new
     # member until Resume all, from its root or from any member of its crew.
     _refuse_if_crew_paused(caller_key, live_caller)
+    # A title that is another live session's key would make that key ambiguous.
+    # Checked after every caller gate, so a refused caller cannot probe keys.
+    _refuse_key_shaped_title(state, clean_title)
     admitted = (
         has_create_budget(SESSION_CREATE, caller_key)
         if dry_run
@@ -1231,9 +1239,9 @@ async def create_session(
     # everyone's 500.
     if (cap_reason := creator_slot_cap_refusal(state, caller_key)) is not None:
         raise SessionControlError(cap_reason, code="creator_slot_cap_reached", status=409)
-    # Then the Bot's own limit (`max_workers`, owner-set; 4 while its workers conduct
-    # and none is set): asked of the child's own record, so a worker is held to it too.
-    worker_reason = effective_worker_cap_refusal(state, child_execution, caller_conducts)
+    # Then the Bot's own limit (`max_workers`, owner-set; 0 sets none): asked of the
+    # child's own record, so a worker is held to it too.
+    worker_reason = worker_cap_refusal(state, child_execution)
     if worker_reason is not None:
         raise SessionControlError(worker_reason, code="bot_worker_cap_reached", status=409)
     # The dry run ends HERE, after the last refusal and before the first write.
@@ -1360,10 +1368,8 @@ async def create_session(
         slot._trust = slot._trust_reads = False
         profile_worker = own_worker and bool(crewmate_name_for(cfg, child_execution))
         if not profile_worker:
-            # A trust granted from a Crew Mode conductor's approval card ("Trust
-            # this crew member", ``_trust_card_scoped``) covers that crew member and
-            # the subagents it spawns, not the sessions it creates: those are born
-            # asking, on that same card (``trust_carries``).
+            # Any trust the creator holds, one granted from a Crew Mode conductor's
+            # approval card included ("Trust this crew member", ``trust_carries``).
             # Marked inherited, so a later mode change on the creator reaches this
             # child too (``approval_inheritance``), not only the posture held now.
             inherit_posture(slot, live_caller)
@@ -1655,6 +1661,9 @@ async def create_session(
 
     await create_guards.say_create_line(guard_line, caller_session_key, state, slot)
     schedule_eager_spawn(state, slot)
+    # The slot this create allocated, for its ask; a ready worker's create keeps it
+    # for ``take`` and links nothing (``ready_worker``).
+    yolo_lineage.opened(slot)
     lineage_recorded = not edge_waits_for_take() and await _record_spawn(caller_key, slot)
     _audit(
         caller_session_key=caller_key,

@@ -182,6 +182,78 @@ def test_an_unknown_field_refusal_names_the_accepted_fields(schema, args, field,
     assert set(accepted) <= set(listed.split(", "))
 
 
+@pytest.mark.parametrize(
+    "args", [{"b": "x"}, {"a": None, "b": "x", "c": None}], ids=["left-out", "null"]
+)
+def test_a_missing_field_refusal_names_the_tool_and_every_missing_field(args) -> None:
+    schema = ToolSchema(
+        tool_name="t",
+        fields=[
+            FieldSpec("a", str, required=True),
+            FieldSpec("b", str),
+            FieldSpec("c", str, required=True),
+        ],
+    )
+    with pytest.raises(ValidationError) as exc:
+        validate_tool_args(args, schema)
+    assert exc.value.field == "a"
+    assert exc.value.message == "required by tool 't'; also missing: c; accepted fields: a, b, c"
+
+
+def test_every_registered_schema_carries_its_tool_name() -> None:
+    registries = {
+        name: getattr(validation, name)
+        for name in dir(validation)
+        if name.startswith("MCP_")
+        and name.endswith("_SCHEMAS")
+        and isinstance(getattr(validation, name), dict)
+    }
+    assert registries
+    assert registries["MCP_CORE_SCHEMAS"] is validation.MCP_CORE_SCHEMAS
+    for registry_name, schemas in registries.items():
+        for tool_name, schema in schemas.items():
+            assert schema.tool_name == tool_name, f"{registry_name}[{tool_name!r}]"
+
+
+@pytest.mark.parametrize("tool_name", ["workflow_cancel", "workflow_result"])
+def test_a_workflow_run_id_refusal_names_the_called_tool(tool_name) -> None:
+    from kiro_crew import mcp_core
+
+    assert mcp_core._call_tool(tool_name, {}) == (
+        f"Error: run_id: required by tool '{tool_name}'; accepted fields: run_id"
+    )
+
+
+def test_a_missing_field_in_a_list_item_names_the_item_schema() -> None:
+    with pytest.raises(ValidationError) as exc:
+        validate_tool_args({"tasks": [{"model": "m"}]}, SPAWN_RUN_SCHEMA)
+    assert exc.value.field == "tasks[0].task"
+    assert exc.value.message.startswith("required by tool 'spawn_run.tasks[]'; accepted fields: ")
+
+
+@pytest.mark.parametrize("field", ["include_memory", "include_lessons", "include_project"])
+def test_a_call_level_field_inside_a_task_names_where_it_goes(field) -> None:
+    with pytest.raises(ValidationError) as exc:
+        validate_tool_args({"tasks": [{"task": "t", field: False}]}, SPAWN_RUN_SCHEMA)
+    assert exc.value.field == f"tasks[0].{field}"
+    assert f"`{field}` is a field of the call" in exc.value.message
+    assert "beside `tasks`" in exc.value.message
+
+
+def test_a_per_task_list_field_is_not_said_to_apply_to_every_task() -> None:
+    # ``agents`` names one agent per task, so the hint must not say it applies to all.
+    with pytest.raises(ValidationError) as exc:
+        validate_tool_args({"tasks": [{"task": "t", "agents": ["a"]}]}, SPAWN_RUN_SCHEMA)
+    assert "`agents` is a field of the call" in exc.value.message
+    assert "every" not in exc.value.message
+
+
+def test_an_item_field_the_call_does_not_take_gets_no_call_level_hint() -> None:
+    with pytest.raises(ValidationError) as exc:
+        validate_tool_args({"tasks": [{"task": "t", "colour": "red"}]}, SPAWN_RUN_SCHEMA)
+    assert "field of the call" not in exc.value.message
+
+
 def test_a_tool_with_no_fields_says_so() -> None:
     with pytest.raises(ValidationError) as exc:
         validate_tool_args({"x": 1}, SPAWN_LIST_SCHEMA)

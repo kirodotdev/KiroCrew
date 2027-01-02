@@ -21,6 +21,7 @@
  *                   change_failed notice wraps its ~200-char detail inside the card
  *   corrupt       — the corrupt-keystone notice
  *   unavailable   — the card after a failed read: notice + Retry
+ *   governance    — the Governance Policy section of a host with no policy
  */
 import { useEffect } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -196,6 +197,9 @@ if (scene !== 'unavailable') qc.setQueryData(['trusted-registries'], {
       }
     : {}),
 })
+// Stubbed, not seeded: the viewer polls this read, and a failed poll would
+// replace a seeded snapshot with the unavailable notice.
+api.governancePolicy = () => Promise.resolve({ version: null, has_policy: false, profile: null, scopes: [] })
 // The three reads the section rail summarises from. Seeded so the rail renders
 // its real counts rather than the blank lines an unread state gets.
 qc.setQueryData(['denied-commands'], {
@@ -222,7 +226,7 @@ createRoot(document.getElementById('root')!).render(
     <QueryClientProvider client={qc}>
       {/* `?sub=` is the query-backed selection SecurityPanel uses when the
           Settings host passes no basePath. */}
-      <MemoryRouter initialEntries={['/settings?tab=security&sub=registries']}>
+      <MemoryRouter initialEntries={[`/settings?tab=security&sub=${scene === 'governance' ? scene : 'registries'}`]}>
         {/* Width mirrors the Settings content column, so the rail and the
             detail pane sit side by side as they do in production. */}
         <div className="bg-bg text-text min-h-screen p-8">

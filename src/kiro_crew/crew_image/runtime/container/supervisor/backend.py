@@ -219,8 +219,10 @@ CHANNEL_CRED_ENV: frozenset[str] = frozenset(
 #: independently of the sandbox.
 #:
 #: Removing them is not a loss for the backend. It reaches the model through the vault
-#: rather than through its environment, and nothing in AWS; the SUPERVISOR is what uses
-#: the task role, and it keeps its own ``os.environ`` untouched. A container that
+#: rather than through its environment, and nothing in AWS; the supervisor, the front and
+#: the sidecar are what use the task role, and they keep it. Each of the three clears its
+#: own dumpable flag at start (``container.common.dumpable``), so once they have started
+#: the worker cannot read it from their ``/proc/<pid>/environ`` either. A container that
 #: genuinely needs an AWS call on the turn path should be given a narrower credential
 #: explicitly rather than inherit the task's.
 #:
@@ -529,11 +531,14 @@ def build_backend_env(settings: Settings, base: Mapping[str, str] | None = None)
     # this environment and auto-approves every tool it calls. Keeping the secret
     # out of that environment means a prompt cannot read SMC_CONTROL_SECRET and
     # call the front's control endpoints as the control plane, independently of
-    # the sandbox.
+    # the sandbox. The supervisor and the front keep it and are non-dumpable
+    # (`container.common.dumpable`), so once each has started its
+    # `/proc/<pid>/environ` does not hand it back.
     #
     # Nothing is lost by removing it: the only readers are common/config.py, which
-    # loads it into Settings, and front/app.py, which validates the
-    # X-SMC-Control-Secret header. The BACKEND never reads it -- the gateway's own
+    # loads it into Settings, front/app.py, which validates the
+    # X-SMC-Control-Secret header, and the supervisor's bundle.py, which keys the
+    # install marker on it. The BACKEND never reads it -- the gateway's own
     # internal secret is a separate value derived from its port.
     env.pop(ENV_CONTROL_SECRET, None)
     # Withhold the model credential in both of its shapes.
@@ -616,13 +621,20 @@ def seed_model_identity(settings: Settings, source: Mapping[str, str] | None = N
     # only a human sign-in to recover, which is strictly worse than refusing with the
     # vault intact.
     if not token.is_usable():
+        why = (
+            "its client registration has expired too, so it cannot renew; sign in again "
+            "for a new one"
+            if token.refresh_token and token.registration_lapsed()
+            else "carries no refresh token"
+        )
         raise common.ConfigError(
             f"the delivered {ENV_KIRO_IDENTITY} cannot produce an access token: it has "
-            "expired and carries no refresh token. Refusing to start, without touching "
+            f"expired and {why}. Refusing to start, without touching "
             "the vault -- a task that starts on this would fail every turn, and writing "
             "it first would overwrite whatever the vault still holds."
         )
-    # `is_usable` accepts an expired token on the strength of a refresh token ALONE, which
+    # `is_usable` accepts an expired token on the strength of a refresh token (and, for
+    # SSO-OIDC, a client registration not yet lapsed), which
     # is the looser question three host-side readers want and not the one that matters
     # here: a refresh also needs the inputs its identity kind requires -- client
     # credentials for builder_id and identity_center, a token endpoint for external_idp --

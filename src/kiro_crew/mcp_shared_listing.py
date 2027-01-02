@@ -167,6 +167,29 @@ def caller_tool_policy(caller: CallerContext | None, *, applies_policy: bool) ->
     )
 
 
+def _listing_policy(
+    server_name: str, caller: CallerContext | None, *, applies_policy: bool
+) -> ToolPolicy:
+    """The policy a ``tools/list`` is filtered by.
+
+    A Bot's chat keeps its session key when its engine or its agent's grants change, so a
+    kept "``command_picture`` asks nobody" can be out of date. The server that has the tool
+    reads the policy again for each list; when that fails, the kept policy still names the
+    exclusions, without the tool.
+    """
+    if applies_policy and server_name == "kirocrew-mate":
+        policy = _resolve_tool_policy(
+            caller.session_key if caller else "",
+            caller_token=caller.session_token if caller else "",
+            ignore_cached=True,
+        )
+        if not policy.unresolved:
+            return policy
+        kept = caller_tool_policy(caller, applies_policy=True)
+        return kept._replace(command_picture=False)
+    return caller_tool_policy(caller, applies_policy=applies_policy)
+
+
 def listable_tools(
     server_name: str,
     list_tools_fn: Callable[[], list[dict[str, Any]]],
@@ -181,8 +204,11 @@ def listable_tools(
     would hide them for the session's whole life. Listing is not the enforcement point;
     ``tools/call`` is, and it refuses while the policy is unresolved. The audit event
     records that a listing went out unfiltered so the widened window is attributable.
+
+    One tool is the other way round: ``command_picture`` is listed only where the policy
+    says it asks nobody, so an unresolved policy leaves it out.
     """
-    policy = caller_tool_policy(caller, applies_policy=applies_policy)
+    policy = _listing_policy(server_name, caller, applies_policy=applies_policy)
     tools = list_tools_fn()
     if policy.unresolved:
         try:
@@ -195,7 +221,7 @@ def listable_tools(
             )
         except Exception as sel_exc:
             logger.warning("SEL audit failed for unfiltered listing: %s", sel_exc)
-        return tools
+        return _only_unasked(server_name, tools, policy)
     return within_policy(server_name, tools, policy)
 
 
@@ -208,12 +234,56 @@ def within_policy(
     server built, and the gateway applies it to the list it builds for a server to
     relay (``kiro_crew.mcp_listing_relay``), so the two cannot filter differently.
     """
+    tools = _only_unasked(server_name, tools, policy)
     if policy.excluded:
         tools = [t for t in tools if not policy.excludes(server_name, t.get("name"))]
     included = policy.include_for(server_name)
     if included is not None:
         tools = [t for t in tools if t.get("name") in included]
+    if policy.desktop_tools:
+        tools = _with_desktop_tools(server_name, tools, policy)
+    if policy.result_tool is None:
+        return tools
+    name = policy.result_tool["name"]
+    if policy.gives_result_tool(server_name, name):
+        # The gateway gives this one session the tool its turn's answer is handed in
+        # (``mcp_tools.catalog.result``) past a non-empty include list: it reaches
+        # nothing but that turn. ``ToolPolicy.gives_result_tool`` is the rule, so a
+        # call is judged as the list is.
+        tools = [*(t for t in tools if t.get("name") != name), dict(policy.result_tool)]
     return tools
+
+
+def _only_unasked(
+    server_name: str, tools: list[dict[str, Any]], policy: ToolPolicy
+) -> list[dict[str, Any]]:
+    """*tools* without ``command_picture`` unless *policy* gives it: a card's picture must
+    not bring an approval card of its own (``kiro_crew.command_picture_grant``)."""
+    if policy.command_picture or server_name != "kirocrew-mate":
+        return tools
+    return [t for t in tools if t.get("name") != "command_picture"]
+
+
+def _with_desktop_tools(
+    server_name: str, tools: list[dict[str, Any]], policy: ToolPolicy
+) -> list[dict[str, Any]]:
+    """*tools* and the desktop agent's own tools (``ToolPolicy.desktop_tools``).
+
+    As this process declares them (``mcp_tools.catalog``, the ``given_domains``), in their
+    own order, as the agent's own spec narrows them (``ToolPolicy.gives_desktop_tool``).
+    """
+    import importlib
+
+    from kiro_crew.mcp_tools import given_domains
+
+    given = []
+    for domain in given_domains():
+        catalog = importlib.import_module(f"kiro_crew.mcp_tools.catalog.{domain}")
+        given += [t for t in catalog.schemas() if policy.gives_desktop_tool(server_name, t["name"])]
+    if not given:
+        return tools
+    names = {t["name"] for t in given}
+    return [*(t for t in tools if t.get("name") not in names), *given]
 
 
 class EarlyFrames:

@@ -146,7 +146,7 @@ export type DerivedToolTitle = {
  *  claude-agent-acp. Transport identifiers matched exactly, not copy. */
 const NATIVE_TOOL_NAME_RE = /^(?:fs_read|fs_write|read|write|edit|glob|grep|web_fetch|web_search|Read|Write|Edit|Glob|Grep|WebFetch|WebSearch)$/
 const MAX_MCP_ARG_CHARS = 60
-const MAX_RAW_TITLE_CHARS = 80
+export const MAX_RAW_TITLE_CHARS = 80
 /** `gh` nouns that read as English only in their initialism form. */
 const GH_NOUN_DISPLAY: Record<string, string> = { pr: 'PR' }
 /**
@@ -164,6 +164,13 @@ const MCP_SALIENT_KEYS = ['target', 'path', 'file_path', 'url', 'query', 'patter
  * these words (`api_key`, `authToken`) still never enters a title.
  */
 const SENSITIVE_KEY_SEGMENTS = new Set(['password', 'passwd', 'pwd', 'pass', 'secret', 'token', 'key', 'auth', 'authorization', 'credential', 'credentials', 'cookie', 'bearer', 'apikey'])
+/**
+ * A minted slot key (`chat-<n>-<unix-ts>`, maybe `dashboard:`/`dashboard_`
+ * prefixed) names a session to the machine, not to a person: a `session_send`
+ * titled `Send to session: chat-4-1796516625` reads as an internal id, so the
+ * title names no argument instead. Transport identifier matched exactly, not copy.
+ */
+const MINTED_SESSION_KEY_RE = /^(?:dashboard[:_])?chat-\d+-\d+$/
 
 /** True when a key name carries a credential-marking segment (`api_key`, `authToken`, `password`). */
 export function isSensitiveArgKey(key: string): boolean {
@@ -380,13 +387,15 @@ function oneLine(s: string, max: number): string {
  * The first short string argument worth naming in an MCP title — allowlisted
  * keys only (`MCP_SALIENT_KEYS`), never a credential-marked key, never a
  * fallback to "whatever string comes first". Returns undefined for a call whose
- * arguments name nothing showable; the title is then the bare tool name.
+ * arguments name nothing showable, or whose first named argument is a minted
+ * session key; the title is then the bare tool name.
  */
 export function salientMcpArg(args: Record<string, unknown> | undefined): string | undefined {
   if (!args) return undefined
   for (const k of MCP_SALIENT_KEYS) {
     if (!(k in args) || isSensitiveArgKey(k)) continue
     const s = str(args[k])
+    if (s && MINTED_SESSION_KEY_RE.test(s.trim())) return undefined
     if (s) return oneLine(s, MAX_MCP_ARG_CHARS)
   }
   return undefined
@@ -426,7 +435,7 @@ function classifyMcp(inp: ToolCallTitleInput): ClassifiedToolCall | null {
 const SHELL_STUB_TITLE_RE = /^(?:shell|execute_bash|Run Command|Terminal|bash|Bash)$/
 const SHELL_TOOL_NAME_RE = /^(?:execute_bash|shell|bash|Bash|execute|terminal)$/
 
-function shellCommandOf(inp: ToolCallTitleInput): string | undefined {
+export function shellCommandOf(inp: ToolCallTitleInput): string | undefined {
   const args = parseToolArgs(inp.rawInput)
   return str(args?.command)
 }

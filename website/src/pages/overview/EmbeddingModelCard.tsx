@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { useState, useEffect, useCallback, useContext, useRef } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Cpu, CheckCircle, Loader2 } from 'lucide-react'
 import { api } from '../../api/client'
@@ -10,6 +10,9 @@ import ErrorNotice from '../../components/ErrorNotice'
 import { i18nT } from '../../i18n/t'
 import { embeddingRepairMessage, isModelPathErrorCode, EMBED_MODEL_PATH_ID, type EmbeddingSetupFields } from './embeddingStatusText'
 import { SettingRef } from '../../components/settingRef/SettingRef'
+import { MemoryStoreOpenContext } from './memoryPage/MemoryCopyTo'
+import { GroupScroll } from './memoryPage/MemoryListParts'
+import { StoreNameSentence, useMemoryStores } from './MemoryStoreCard'
 
 /** Live re-embed progress, mirrored from the backend's ReembedProgress. */
 export interface ReembedState {
@@ -151,6 +154,20 @@ export function embedModelErrorCode(err: unknown): string {
 }
 
 const POLL_MS = 2000
+
+/** One Open button per store that waits; a restart during a rebuild can leave many.
+ *  Opening a store is what rebuilds it, or shows why it cannot be read. */
+function OpenWaitingStores({ names }: { names: string[] }) {
+  const openStore = useContext(MemoryStoreOpenContext)
+  const rows = useMemoryStores().data?.stores.filter(row => names.includes(row.name) && !row.is_default)
+  if (!openStore || !rows?.length) return null
+  // The padding keeps the buttons' focus ring inside the box.
+  return <div className="-mx-1 mt-1"><GroupScroll capped fade="from-card"><div className="flex flex-col items-start gap-2 p-1">
+    {rows.map(row => <Btn key={row.name} className="min-h-9 max-w-full" onClick={() => openStore(row.name)}>
+      <span className="min-w-0 text-left [overflow-wrap:anywhere]"><StoreNameSentence summary={row} render={slot => i18nT('memoryPage.copy_open', { store: slot })} /></span>
+    </Btn>)}
+  </div></GroupScroll></div>
+}
 
 /** `onDirtyChange` is true while the path field holds an edit not yet applied. */
 export default function EmbeddingModelCard({ onDirtyChange }: { onDirtyChange?: (dirty: boolean) => void } = {}) {
@@ -440,6 +457,7 @@ export default function EmbeddingModelCard({ onDirtyChange }: { onDirtyChange?: 
                 }}
               />
             </div>}
+            {(reembed.step === 'deferred' || reembed.step === 'failed') && status?.repair?.deferred_names && <OpenWaitingStores names={status.repair.deferred_names} />}
             {/* `reembed.error` is backend English prose. It arrives on the 200
               * status endpoint, so the error-code contract test does not cover
               * it — rendering it as the message would put untranslated text on

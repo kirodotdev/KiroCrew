@@ -82,6 +82,7 @@ def _live_claude(tmp_path, monkeypatch, steps: list[str]) -> AcpClient:
 async def test_the_old_claude_session_is_closed_before_the_new_one_is_set_up(tmp_path, monkeypatch):
     steps: list[str] = []
     client = _live_claude(tmp_path, monkeypatch, steps)
+    client.prompt_unanswered = True
 
     await client.new_conversation()
 
@@ -98,6 +99,7 @@ async def test_the_old_claude_session_is_closed_before_the_new_one_is_set_up(tmp
         "drain",
     ]
     assert client._session_id == "sess-2"
+    assert not client.prompt_unanswered
     assert client.last_prompt_stats.context_pct == 0.0
     assert client.last_prompt_stats.cost_baseline_sid == "sess-2"
     assert client._between_turn_credits == 0.0

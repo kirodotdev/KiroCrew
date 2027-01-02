@@ -6,6 +6,7 @@ its module on the gateway boot path.
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable
 from importlib import import_module
 from typing import TYPE_CHECKING
@@ -145,9 +146,11 @@ def _register_mcp_routes(app: web.Application) -> None:
     """Register API routes used by MCP tools (spawn, lessons, crons, etc.)."""
     # Both entrypoints register this table, so both start reading the conductor mode
     # pause file off-loop at startup; the hook returns at once.
-    from kiro_crew import crew_pause, mcp_listing_gateway
+    from kiro_crew import crew_pause, mcp_listing_gateway, worker_ended
 
     app.on_startup.append(crew_pause.startup_preload)
+    # The same for the workers a person stopped or closed before the restart.
+    app.on_startup.append(worker_ended.startup_load)
     # The same shape: the listing relay's code stamp is read off-loop at startup, and
     # until it is in, a server that asks builds its own list.
     app.on_startup.append(mcp_listing_gateway.startup_stamp)
@@ -157,6 +160,8 @@ def _register_mcp_routes(app: web.Application) -> None:
     # MCP Apps (SEP-1865): embedded app iframe -> gateway tool callback.
     app.router.add_post("/api/mcp-apps/call", _deferred("mcp_apps", "api_mcp_apps_call"))
     app.router.add_post("/api/mcp-apps/message", _deferred("mcp_apps", "api_mcp_apps_message"))
+    # A claimed app's render payload again, for a reload or an unattended turn.
+    app.router.add_post("/api/mcp-apps/rebuild", _deferred("mcp_apps", "api_mcp_apps_rebuild"))
     app.router.add_get("/api/spawn", handlers.api_spawn_list)
     app.router.add_post("/api/spawn/stop-all", handlers.api_spawn_stop_all)
     # Fairness: the resume-hold, lanes and adaptive routes
@@ -203,6 +208,22 @@ def _register_mcp_routes(app: web.Application) -> None:
         "/api/resource-subscriptions/operator",
         _deferred("resource_subscriptions", "api_resource_subscriptions_operator"),
     )
+    # A session's webhook connections to itself (the ``webhook_connection`` tool).
+    app.router.add_get(
+        "/api/webhook-connections", _deferred("webhook_connections", "api_webhook_connections_list")
+    )
+    app.router.add_post(
+        "/api/webhook-connections",
+        _deferred("webhook_connections", "api_webhook_connection_create"),
+    )
+    app.router.add_post(
+        "/api/webhook-connections/rotate",
+        _deferred("webhook_connections", "api_webhook_connection_rotate"),
+    )
+    app.router.add_post(
+        "/api/webhook-connections/remove",
+        _deferred("webhook_connections", "api_webhook_connection_remove"),
+    )
     app.router.add_get("/api/session-ledger", handlers.api_session_ledger_get)
     app.router.add_post("/api/session-ledger/record", handlers.api_session_ledger_record)
     app.router.add_get("/api/work-ledger", _deferred_work_ledger("api_work_ledger_get"))
@@ -233,6 +254,22 @@ def _register_mcp_routes(app: web.Application) -> None:
     _connection_proxy = _deferred("connection_proxy", "api_connection_proxy")
     app.router.add_post("/api/connection-proxy", _connection_proxy)
     app.router.add_delete("/api/connection-proxy", _connection_proxy)
+    # A remote MCP server shared by every agent runtime of this gateway: a runtime's
+    # stdio bridge is its only caller. Strict internal, Unix-socket only.
+    _remote_mcp_share = _deferred("remote_mcp_share", "api_remote_mcp_share")
+    app.router.add_post("/api/remote-mcp-share", _remote_mcp_share)
+    app.router.add_delete("/api/remote-mcp-share", _remote_mcp_share)
+
+    async def _close_remote_shares(_app: web.Application) -> None:
+        # End each shared session at shutdown, so its server frees the slot. Only when
+        # a share was made: a gateway that never shared imports nothing here.
+        import sys
+
+        share = sys.modules.get("kiro_crew.mcp_gateway.remote_share")
+        if share is not None:
+            await share.close_all()
+
+    app.on_cleanup.append(_close_remote_shares)
     # The ``aws_access`` tool's gateway leg: strict internal, the caller's attested
     # session only. It answers only against an approval the permission gate recorded.
     app.router.add_post("/api/aws-access", _deferred("aws_access", "api_aws_access"))
@@ -240,9 +277,51 @@ def _register_mcp_routes(app: web.Application) -> None:
     # session only. It answers a card request only for a turn the owner's own Slack
     # message opened; the owner's press on the card is what stores anything.
     app.router.add_post("/api/slack/permissions", _deferred("permissions", "api_slack_permissions"))
+    # The schedule tools' gateway leg: strict internal, the caller's attested chat only.
+    app.router.add_post("/api/automation", _deferred("automation", "api_automation"))
     # The ``pinned_memory`` tool's gateway leg: strict internal, the caller's
     # attested session only.
     app.router.add_post("/api/pinned-memory", _deferred("pinned_memory", "api_pinned_memory"))
+    # The ``memory_rate`` tool's gateway leg: strict internal, the caller's own
+    # session, gated as a memory write (handlers/memory_rate.py).
+    app.router.add_post("/api/memory/rate", _deferred("memory_rate", "api_memory_rate"))
+    # The ``submit_result`` tool's gateway leg: the result of the caller's own
+    # ``json_schema`` turn of ``POST /v1/responses``. Strict internal, attested session.
+    app.router.add_post(
+        "/api/crew-api/turn-result",
+        _deferred("crew_api_turn_result", "api_crew_api_turn_result"),
+    )
+    # The desktop agent's session tools' gateway legs: strict internal, a desktop agent
+    # chat's attested session only (handlers/desktop_agent_sessions_routes.py).
+    _sessions = "desktop_agent_sessions_routes"
+    app.router.add_get(
+        "/api/desktop-agent-sessions/overview",
+        _deferred(_sessions, "api_desktop_agent_sessions_overview"),
+    )
+    app.router.add_get(
+        "/api/desktop-agent-sessions/find", _deferred(_sessions, "api_desktop_agent_sessions_find")
+    )
+    app.router.add_post(
+        "/api/desktop-agent-sessions/open", _deferred(_sessions, "api_desktop_agent_open_in_app")
+    )
+    # Its drawing tools' legs, behind the same check of the caller.
+    _screen = "desktop_agent_screen_routes"
+    app.router.add_post(
+        "/api/desktop-agent-screen/draw", _deferred(_screen, "api_desktop_agent_screen_draw")
+    )
+    app.router.add_post(
+        "/api/desktop-agent-screen/clear", _deferred(_screen, "api_desktop_agent_screen_clear")
+    )
+    app.router.add_post(
+        "/api/desktop-agent-screen/clear-items",
+        _deferred(_screen, "api_desktop_agent_screen_clear_items"),
+    )
+    # Asked by the tool servers before a call that names no session starts work
+    # (``remote_turn.unidentified_refusal``): one boolean. Strict internal.
+    app.router.add_get(
+        "/api/crew-api/remote-credential-record",
+        _deferred("crew_api_remote_record", "api_crew_api_remote_credential_record"),
+    )
     # The Crew page's masked read of a conductor's work ledger (RFC Phase 4).
     # Deliberately NOT in ``_STRICT_INTERNAL_API_PATHS``: a browser is its only
     # caller, so it stays on cookie auth — the same split the agent-panel surface
@@ -265,8 +344,8 @@ def _register_mcp_routes(app: web.Application) -> None:
         "/api/crew-board/action",
         _deferred("work_ledger_board", "api_work_ledger_board_action"),
     )
-    # The conductor chat's worker guidance chip (``conductor_worker_guidance``
-    # preview). Cookie-authed and owner-only like the board, for the same reason.
+    # The conductor chat's worker guidance chip (``kiro_crew.worker_guidance``).
+    # Cookie-authed and owner-only like the board, for the same reason.
     app.router.add_get(
         "/api/crew-board/guidance",
         _deferred("worker_guidance_chip", "api_worker_guidance_get"),
@@ -320,6 +399,9 @@ def _register_mcp_routes(app: web.Application) -> None:
     app.router.add_post(
         "/api/agent-panel/dashboard/record", _deferred("agent_panel", "api_dashboard_record")
     )
+    app.router.add_get(
+        "/api/agent-panel/dashboard/read", _deferred("agent_panel", "api_dashboard_read")
+    )
     app.router.add_get("/api/members/{slug}/panel", _deferred("agent_panel", "api_member_panel"))
     # The installed app's record door: an app token reaches it only through its
     # ``permissions.api`` grant, and the handler admits nothing else.
@@ -334,12 +416,33 @@ def _register_mcp_routes(app: web.Application) -> None:
         _deferred("background_tasks", "api_background_task_move"),
     )
     app.router.add_post(
+        "/api/chat/slots/{slot}/background-tasks/cancel-all",
+        _deferred("background_tasks", "api_background_task_cancel_all"),
+    )
+    app.router.add_post(
         "/api/chat/slots/{slot}/background-tasks/{task_id}/cancel",
         _deferred("background_tasks", "api_background_task_cancel"),
     )
     app.router.add_get(
         "/api/chat/slots/{slot}/background-tasks/{task_id}/output",
         _deferred("background_tasks", "api_background_task_output"),
+    )
+    # A cron run's and a sub-agent's background jobs (``handlers/run_background_jobs.py``).
+    app.router.add_get(
+        "/api/crons/{job_id}/background-jobs",
+        _deferred("run_background_jobs", "api_cron_background_jobs"),
+    )
+    app.router.add_post(
+        "/api/crons/{job_id}/background-jobs/{task_id}/stop",
+        _deferred("run_background_jobs", "api_cron_background_job_stop"),
+    )
+    app.router.add_get(
+        "/api/spawn/{agent_id}/background-jobs",
+        _deferred("run_background_jobs", "api_spawn_background_jobs"),
+    )
+    app.router.add_post(
+        "/api/spawn/{agent_id}/background-jobs/{task_id}/stop",
+        _deferred("run_background_jobs", "api_spawn_background_job_stop"),
     )
     # The crewmate's dynamic dashboard. Registered through the deferred binder for the
     # reason the panel's routes are: calling the module's own
@@ -360,6 +463,20 @@ def _register_mcp_routes(app: web.Application) -> None:
     app.router.add_post(
         "/api/members/{slug}/dashboard/preview/apply",
         _deferred("member_dashboard", "api_member_dashboard_preview_apply"),
+    )
+    # The Refresh button: its state (GET) and the person's press (POST), which runs
+    # the page's refresh scripts now with no model turn.
+    app.router.add_get(
+        "/api/members/{slug}/dashboard/refresh",
+        _deferred("member_dashboard_refresh", "api_member_dashboard_refresh_read"),
+    )
+    app.router.add_post(
+        "/api/members/{slug}/dashboard/refresh",
+        _deferred("member_dashboard_refresh", "api_member_dashboard_refresh"),
+    )
+    app.router.add_post(
+        "/api/members/{slug}/dashboard/summaries/on",
+        _deferred("member_dashboard_refresh", "api_member_dashboard_summary_on"),
     )
     app.router.add_post(
         "/api/members/{slug}/dashboard/preview/discard",
@@ -449,6 +566,12 @@ def _register_mcp_routes(app: web.Application) -> None:
         app.router.add_route(_method, _path, _deferred("member_goals", _name))
     # The Bot's Usage card, under the goals GET's own gate.
     app.router.add_get("/api/members/{slug}/usage", _deferred("member_usage", "api_member_usage"))
+    # select_crew's routing decision: the tool runs in the sandbox, which cannot
+    # reach a member's crew log, so the gateway writes it (``member_routing``).
+    app.router.add_post(
+        "/api/member-routing/decision",
+        _deferred("member_routing", "api_member_routing_decision"),
+    )
     # Spelled with ``add_put``: the ``crewmate.goal``, ``crewmate.key_results``
     # and ``crewmate.check_ins`` cards apply and undo through these routes, and
     # the card hook's route list is pinned against them.
@@ -511,6 +634,15 @@ def _register_mcp_routes(app: web.Application) -> None:
     from kiro_crew.dashboard import full_chat_waits
 
     app.on_startup.append(full_chat_waits.startup_warm)
+
+    async def _stop_channel_card_redraws(app: web.Application) -> None:
+        # A change card's redraws in Slack or Discord end with the gateway. Only a
+        # gateway that showed a card in a channel loaded the module that keeps them.
+        posts = sys.modules.get("kiro_crew.dashboard.change_card_channel_posts")
+        if posts is not None:
+            await posts.stop(app)
+
+    app.on_shutdown.append(_stop_channel_card_redraws)
     # ``request_server`` (kirocrew-core): any template session asks for an MCP
     # server; MCP-only under the same strict "/api/cards/agent" prefix.
     for _method, _path, _name in (
@@ -756,6 +888,13 @@ def _register_mcp_routes(app: web.Application) -> None:
     app.router.add_post(
         "/api/app-tools/call", _deferred("app_agent_tools", "api_app_agent_tool_call")
     )
+    # An app tool's request for an owner action (``ctx.owner_actions.ask``): the
+    # ``kirocrew-core`` server posts it with the calling chat's verified key, and the
+    # gateway asks the owner in that chat. Same trust class as the call.
+    app.router.add_post(
+        "/api/owner-actions/agent/request",
+        _deferred("owner_actions", "api_owner_action_request"),
+    )
     # The approved third-party tools that server lists: the approvals are in a store
     # the session sandbox masks. Same trust class as the call.
     app.router.add_get(
@@ -765,7 +904,7 @@ def _register_mcp_routes(app: web.Application) -> None:
     app.router.add_post("/api/browser/handback", handlers.api_browser_handback)
     # The parked ``ask`` op's poll: an outcome word, never what the person typed.
     app.router.add_post("/api/browser/ask/poll", handlers.api_browser_ask_poll)
-    # The live-view (PiP) frame ingress. Registered alongside ``invoke`` (not in
+    # The live-view frame ingress. Registered alongside ``invoke`` (not in
     # the dashboard-only block) because the capture that produces a frame runs on
     # BOTH entrypoints — a ``--slack-only`` gateway drives the desktop too, and its
     # dashboard-less state simply has no owner sockets to deliver to.
@@ -833,6 +972,18 @@ def _register_mcp_routes(app: web.Application) -> None:
     # _STRICT_INTERNAL_API_PATHS -- a browser is its only caller, so it stays on
     # the same cookie auth as GET /api/autonudge.
     app.router.add_get("/api/monitor-contract", api_monitor_contract)
+    # A chat's schedules, for the nudge popover's list: the owner gate of the routes above.
+    from kiro_crew.dashboard.handlers.chat_schedules import (
+        api_chat_schedule_delete,
+        api_chat_schedule_run,
+        api_chat_schedule_update,
+        api_chat_schedules_get,
+    )
+
+    app.router.add_get("/api/chat-schedules/slot/{slot_key}", api_chat_schedules_get)
+    app.router.add_patch("/api/chat-schedules/slot/{slot_key}/{job_id}", api_chat_schedule_update)
+    app.router.add_delete("/api/chat-schedules/slot/{slot_key}/{job_id}", api_chat_schedule_delete)
+    app.router.add_post("/api/chat-schedules/slot/{slot_key}/{job_id}/run", api_chat_schedule_run)
 
     # Agent questions. The MCP ask_question tool opens a BLOCKING card through
     # /api/agent-ask/* (strict internal paths, the caller's attested session
@@ -860,6 +1011,39 @@ def _register_mcp_routes(app: web.Application) -> None:
     app.router.add_post("/api/agent-ask/open", api_agent_ask_open)
     app.router.add_post("/api/agent-ask/{ask_id}/wait", api_agent_ask_wait)
     app.router.add_post("/api/agent-ask/{ask_id}/withdraw", api_agent_ask_withdraw)
+
+    # Decision cards: a Bot opens and withdraws its own through /api/agent-decision/*
+    # (strict internal paths, the caller's attested Bot thread only); the owner's
+    # dashboard reads them, and answers through POST /api/chat.
+    # Deferred: an optional, preview-gated subsystem is not imported at boot.
+    app.router.add_get(
+        "/api/decision-cards", _deferred("decision_cards", "api_decision_cards_list")
+    )
+    app.router.add_get(
+        "/api/decision-cards/{card_id}/frame",
+        _deferred("decision_cards", "api_decision_card_frame"),
+    )
+    app.router.add_get(
+        "/api/decision-cards/{card_id}/picture/{name}",
+        _deferred("decision_cards", "api_decision_card_picture"),
+    )
+    app.router.add_post(
+        "/api/agent-decision/open", _deferred("decision_cards", "api_agent_decision_open")
+    )
+    app.router.add_post(
+        "/api/agent-decision/{card_id}/withdraw",
+        _deferred("decision_cards", "api_agent_decision_withdraw"),
+    )
+    app.router.add_post(
+        "/api/agent-decision/list", _deferred("decision_cards", "api_agent_decision_list")
+    )
+    app.router.add_post(
+        "/api/agent-decision/command-picture",
+        _deferred("command_pictures", "api_agent_command_picture"),
+    )
+    app.router.add_get(
+        "/api/command-cards/{slot}/face", _deferred("command_pictures", "api_command_card_face")
+    )
 
     # Artifacts — persistent, versioned LLM-generated UI
     app.router.add_get("/api/artifacts", api_artifacts_list)

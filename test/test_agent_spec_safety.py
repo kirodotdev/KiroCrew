@@ -155,10 +155,12 @@ def test_ensure_agent_materialized_leaves_an_unreadable_spec_alone(tmp_path, mon
 
 
 @requires_symlinks
-def test_a_damaged_spec_that_is_a_symlink_is_never_copied_out(tmp_path, monkeypatch):
-    """A ``kirocrew.json`` linked to another file is not copied to
-    ``.damaged``: that would put a file the agent may not read where it can."""
+def test_a_damaged_spec_linked_to_a_sensitive_file_is_never_copied_out(tmp_path, monkeypatch):
+    """A ``kirocrew.json`` linked to a file the hardened reader refuses (a sensitive
+    path) is not copied to ``.damaged``: that would put a file the agent may not read
+    where it can. A link to an ordinary file is copied, as a plain spec is."""
     import kiro_crew.agent as agent_mod
+    import kiro_crew.hooks as safe_reads
 
     agents = tmp_path / "agents"
     agents.mkdir()
@@ -166,6 +168,14 @@ def test_a_damaged_spec_that_is_a_symlink_is_never_copied_out(tmp_path, monkeypa
     secret.write_text("not json, a credential", encoding="utf-8")
     monkeypatch.setattr(agent_mod, "kiro_agents_dir_path", lambda: agents)
     (agents / agent_mod.AGENT_FILENAME).symlink_to(secret)
+    real = safe_reads.validate_file_path
+    monkeypatch.setattr(
+        safe_reads,
+        "validate_file_path",
+        lambda raw, **kw: (
+            None if os.path.realpath(raw) == os.path.realpath(secret) else real(raw, **kw)
+        ),
+    )
     monkeypatch.setattr(agent_mod, "rebuild_agent_config", unittest.mock.MagicMock())
 
     agent_mod.ensure_agent_materialized(Path(agent_mod.AGENT_FILENAME).stem)

@@ -82,7 +82,8 @@ def check_link_actions(actions: object) -> tuple[str, str]:
     if not isinstance(params, dict):
         raise GuideLinkError(LINK_REFUSED, "a guide link action needs params")
     if item.get("id") == catalog.ACTION_SETTINGS_SHOW and set(params) == {"setting_id"}:
-        kind, target = KIND_SETTING, params["setting_id"]
+        kind, target = KIND_SETTING, catalog.current_setting_id(params["setting_id"])
+        params = {"setting_id": target}
     elif item.get("id") == catalog.ACTION_UI_SHOW and set(params) == {"location_id"}:
         kind, target = KIND_PLACE, params["location_id"]
     else:
@@ -114,6 +115,8 @@ def fallback_route(kind: object, target: object) -> str | None:
 
 
 def _setting_action(setting_id: str) -> dict[str, Any]:
+    # A link saved before a rename: the rules judge the id the row has now.
+    setting_id = catalog.current_setting_id(setting_id)
     if setting_id not in _registry_ids():
         raise GuideLinkError(LINK_UNKNOWN, "no such setting in this build")
     if setting_id not in catalog.guidable_settings():

@@ -1,5 +1,6 @@
 ---
 title: One shared Slack app — a person's bot DMs reach their own Crew through the Kiro relay
+summary: "Superseded 2026-12-12 by [rfc-slack-relay-team-channels.md](rfc-slack-relay-team-channels.md), which keeps the relay-as-gateway shape, service frames and `slack.transport` and drops the grant design (personal Crews, DMs, the Home tab flow, guest turns). Before that it was `draft`, awaiting re-acceptance of its 2026-11-21 amendment. Nothing was built. Verified at `c66e09b0e5`"
 status: superseded
 author: zejiangg (drafted with an agent session)
 created: 2026-11-18

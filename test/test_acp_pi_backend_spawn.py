@@ -276,6 +276,39 @@ class TestGateEnvelope:
         assert "echo gate-check" in event.tool_input
         assert recorded == {"once": "yes", "always": "yes", "reject": "no"}
 
+    def test_the_envelope_names_powershell_a_command_over_pi_acps_other_card(self):
+        frame = _permission_frame(
+            _envelope(tool="powershell", kind="execute", input={"command": "Get-ChildItem"}),
+            title="powershell",
+        )
+        event, _ = build_permission_event(
+            frame,
+            gate_envelope_nonce=NONCE,
+            shell_cache={"call_v0prcvqi": False},
+            harness_backend=ACP_BACKEND_PI,
+        )
+        assert event.is_shell is True
+        assert event.shell_command == "Get-ChildItem"
+        other, _ = build_permission_event(
+            frame,
+            gate_envelope_nonce=NONCE,
+            shell_cache={"call_v0prcvqi": False},
+            harness_backend=ACP_BACKEND_OPENCODE,
+        )
+        assert other.is_shell is False
+
+    def test_a_pi_shell_tool_stays_a_command_whatever_kind_its_envelope_states(self):
+        frame = _permission_frame(
+            _envelope(tool="bash", kind="other", input={"command": "rm -rf build"}), title="bash"
+        )
+        event, _ = build_permission_event(
+            frame,
+            gate_envelope_nonce=NONCE,
+            shell_cache={"call_v0prcvqi": True},
+            harness_backend=ACP_BACKEND_PI,
+        )
+        assert event.is_shell is True
+
     def test_a_read_is_not_shell(self):
         event, _ = _build(
             _permission_frame(
@@ -451,11 +484,9 @@ class TestTheGateArtifactsStayReachableInsideTheSandbox:
         return list(plan.sensitive_dirs), list(plan.readonly)
 
     def _is_masked(self, path: str, targets: tuple[str, ...] | list[str]) -> bool:
-        normalized = os.path.normpath(path)
-        return any(
-            os.path.commonpath((normalized, os.path.normpath(target))) == os.path.normpath(target)
-            for target in targets
-        )
+        # Compared by their parts: ``commonpath`` raises for two drives on Windows.
+        asked = Path(os.path.normpath(path))
+        return any(asked.is_relative_to(os.path.normpath(target)) for target in targets)
 
     def test_pi_gate_is_excluded_from_the_child_mask_but_remains_on_the_floor(self):
         hidden = self._hidden()
@@ -755,3 +786,15 @@ class TestAReadBackFailureRefusesTheSession:
             rig.run()
         assert "the remedy" in str(excinfo.value)
         assert rig.plan is None
+
+
+def test_a_moved_pi_install_starts_from_its_new_paths(monkeypatch, tmp_path):
+    """Both cached halves name files that are gone, so the launch resolves both again."""
+    rig = _PiLaunchRig(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        pi_mod, "_pi_acp_argv_cache", ([str(tmp_path / "gone" / "index.js")], "/old")
+    )
+    monkeypatch.setattr(pi_mod, "_pi_bin_cache", (str(tmp_path / "gone" / "pi"), "/old"))
+    plan = rig.run()
+    assert plan.argv == rig.PI_ACP_ARGV
+    assert [args for name, _thread, args in rig.events if name == "version"] == [(rig.PI_BIN,)]

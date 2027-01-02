@@ -1,5 +1,6 @@
 ---
 title: Knowledge Library extraction gets its own harness choice, read by the extraction pool only
+summary: "Accepted 2026-11-28 by maintainer bolichen97 in [#39494](https://github.com/kirodotdev/KiroCrew/issues/39494#issuecomment-7237623577). Answers the first ask of [#39494](https://github.com/kirodotdev/KiroCrew/issues/39494). Phase 1 is on main from [#46562](https://github.com/kirodotdev/KiroCrew/pull/46562): `knowledge.extraction_backend` (`knowledge/extraction_backend.py`), read by the extraction pool alone (`backend_key` in `_get_acp_backend`, `knowledge/llm_pool.py`). Phase 2 (D7) is the pool's own tool-less KAS process for a `kas` pick while chats run another harness (`knowledge/llm_pool_runtime.py`, chosen by `extraction_backend.own_runtime_runs`)."
 status: implemented
 author: bolichen97
 created: 2026-11-24
@@ -80,7 +81,7 @@ elsewhere.
   catalogue (`useAvailableModels()` with no backend, in
   `website/src/pages/knowledge/SettingsTab.tsx`), and the PATCH schema checks
   `knowledge.extraction_model` for grammar only for that reason
-  (`_EDITABLE_CONFIG` in `dashboard/handlers/core_config_schema.py`).
+  (`_EDITABLE_CONFIG` in `dashboard/core_config_schema.py`).
 
 ### Problems
 
@@ -206,9 +207,8 @@ pinned by a test in that PR:
   background memory gate, the KAS sign-out mapping, the cancellation shield,
   the spec-refusal cooldown and KAS's MCP subsystem switched off
   (`knowledge/llm_pool_session.py`, knowledge spec §3).
-- It passes the gates every KAS spawn passes: `await_kas_floor_verdict`
-  and, in LTS, `refuse_unstartable_kas`, both called on the background
-  runtime's spawn path in `session_background.py`.
+- It passes the gate every KAS spawn passes in LTS, `refuse_unstartable_kas`,
+  called on the background runtime's spawn path in `session_background.py`.
 - It runs under the operator's `agent.sandbox` tier, the one `AcpWorker`
   applies (`_get_sandbox_mode`), and is retired when that setting is tightened
   past the tier it was spawned at, as the background runtime is

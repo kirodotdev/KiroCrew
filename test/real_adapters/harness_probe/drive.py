@@ -2,7 +2,9 @@
 
 Usage: ``drive.py <backend> <root>``, run by ``test_real_adapter_harness_probe.py``
 in a fresh environment whose ``HOME``, ``KIROCREW_HOME``, ``XDG_*`` and ``TMPDIR``
-all sit under *root*. Nothing outside *root* is written.
+all sit under *root*. It stops before its first write unless ``HOME`` and
+``KIROCREW_HOME`` are inside *root* and no file it seeds resolves to a real home
+(``refuse_a_real_home``).
 
 What it does, in order:
 
@@ -44,12 +46,14 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+sys.path.append(str(HERE.parents[1]))  # test/, for real_data_home
 
 import stub_model  # noqa: E402
+from real_data_home import refuse_outside_root  # noqa: E402
 
 BACKEND = sys.argv[1]
-ROOT = Path(sys.argv[2])
-HOME = Path(os.environ["HOME"])
+ROOT = Path(sys.argv[2]).resolve()
+HOME = Path(os.environ["HOME"]).resolve()
 WORK = ROOT / "work"
 LOGS = ROOT / "logs"
 PROBE = HERE / "probe_mcp.py"
@@ -63,6 +67,33 @@ SESSION_KEY = "dashboard:probe-1"
 #: none of them (pi without a gateway) spends all of it.
 MOUNT_WAIT_S = float(os.environ.get("PROBE_MOUNT_WAIT_S", "20"))
 TOOLLESS = os.environ.get("PROBE_TOOLLESS") == "1"
+#: Every file ``write_spec``, ``seed_decoys`` and ``seed_providers`` write.
+SEEDED = (
+    HOME / ".kiro" / "agents" / "kirocrew.json",
+    HOME / ".kiro" / "settings" / "mcp.json",
+    HOME / ".claude.json",
+    HOME / ".claude" / "settings.json",
+    HOME / ".codex" / "config.toml",
+    HOME / ".codex" / "auth.json",
+    HOME / ".config" / "opencode" / "opencode.json",
+    HOME / ".config" / "goose" / "config.yaml",
+    HOME / ".config" / "goose" / "secrets.yaml",
+    HOME / ".pi" / "agent" / "mcp.json",
+    HOME / ".pi" / "agent" / "models.json",
+    HOME / ".pi" / "agent" / "settings.json",
+    HOME / ".dsh" / "mcp.json",
+    WORK / ".mcp.json",
+    WORK / ".codex" / "config.toml",
+    WORK / "opencode.json",
+    WORK / ".kiro" / "settings" / "mcp.json",
+)
+
+
+def refuse_a_real_home() -> None:
+    """Stop before the first write when a run would reach a real home; every probe script
+    that seeds through this module calls it first."""
+    own = ("out.json", "claude", "claude-wrapper.py", "claude-mode", "claude-argv.jsonl")
+    refuse_outside_root(ROOT, *SEEDED, LOGS, *(ROOT / name for name in own))
 
 
 def _server(name: str, env: dict) -> dict:
@@ -305,7 +336,11 @@ async def drive_client(turn_s: float = 120.0) -> dict:
     client = AcpClient(work_dir=WORK, acp_backend=BACKEND, session_key=SESSION_KEY)
     rec: dict = {}
     try:
-        await asyncio.wait_for(client.ensure_ready(), timeout=240)
+        # No timer of the driver's own, in any of the probe drivers: ``ensure_ready``
+        # bounds each request and retries a silent start once on a fresh process, and
+        # a second timer can end the run before that retry. ``_run``'s ``run_s`` is
+        # the lost-run ceiling.
+        await client.ensure_ready()
         await wait_for_mounts()
         if os.environ.get("PROBE_NO_TURN") != "1":
             try:
@@ -457,7 +492,7 @@ async def drive_claude_resume(turn_s: float = 120.0) -> dict:
     CLAUDE_MODE.write_text("record", encoding="utf-8")
     first = AcpClient(work_dir=WORK, acp_backend=BACKEND, session_key=SESSION_KEY)
     try:
-        await asyncio.wait_for(first.ensure_ready(), timeout=240)
+        await first.ensure_ready()
         await asyncio.wait_for(first.send_message("Say hi.", timeout=turn_s), timeout=150)
         sid = first._session_id
     finally:
@@ -468,7 +503,7 @@ async def drive_claude_resume(turn_s: float = 120.0) -> dict:
     second = AcpClient(work_dir=WORK, acp_backend=BACKEND, session_key=SESSION_KEY)
     second.set_resume_session_id(sid)
     try:
-        await asyncio.wait_for(second.ensure_ready(), timeout=240)
+        await second.ensure_ready()
         rec.update(resumed=second._resumed, resumed_session=second._session_id)
         await asyncio.wait_for(second.send_message("Say hi.", timeout=turn_s), timeout=150)
     finally:
@@ -485,6 +520,7 @@ def claude_starts() -> list[list[str]]:
 
 
 def main() -> None:
+    refuse_a_real_home()
     WORK.mkdir(parents=True, exist_ok=True)
     LOGS.mkdir(parents=True, exist_ok=True)
     write_spec()

@@ -201,6 +201,49 @@ def test_a_non_utf8_byte_and_the_text_of_its_escape_are_shown_apart(repo: Path) 
     assert "-caf\\xe9\n" in patch and "+caf\\\\xe9" in patch
 
 
+def test_a_non_utf8_byte_and_the_text_of_its_escape_in_two_hunks_are_shown_apart(
+    repo: Path,
+) -> None:
+    # Two hunks far apart are two pieces: one holds the byte, the other only the
+    # text of its escape. The diff draws both with one policy, pages and lines alike.
+    body = [f"line {n}\n".encode() for n in range(1, 101)]
+    f = _commit(repo, "latin.txt", b"".join(body))
+    body[0] = b"caf\xe9\n"
+    body[89] = b"caf\\xe9\n"  # the four characters of the escape
+    f.write_bytes(b"".join(body))
+
+    s = engine.compute(_req(f))
+    hunks = _all_hunks(s["diff_id"])
+    assert len(hunks) == 2
+    added = [line[1:] for h in hunks for line in h["patch"].split("\n") if line.startswith("+")]
+    assert added[0] != added[1]
+    lines = engine.lines_page(s["diff_id"], "new", 90, 1)
+    assert lines is not None and lines["lines"] == [added[1]]
+
+
+def test_the_one_drawing_policy_is_a_new_page_format_and_old_entries_keep_theirs(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    f = _commit(repo, "latin.txt", b"caf\xe9\n")
+    f.write_bytes(b"caf\\xe9\n")  # the four characters of the escape, valid UTF-8
+    s = engine.compute(_req(f))
+    entry = cache.entry(s["diff_id"])
+    assert entry is not None
+    assert json.loads((entry / "meta.json").read_text())["escapes"] is True
+    # The entry's id is not the one the earlier page format gave the same pair, so an
+    # evicted entry of that format is never rebuilt under its old id.
+    with monkeypatch.context() as earlier:
+        earlier.setattr(engine, "ENGINE_VERSION", "3")
+        assert engine.compute(_req(f))["diff_id"] != s["diff_id"]
+    # One policy: the new side's line alone is valid UTF-8, yet it is drawn escaped.
+    assert engine.lines_page(s["diff_id"], "new", 1, 1)["lines"] == ["caf\\\\xe9"]
+    # An entry whose meta names no policy (the earlier format) draws each piece by itself.
+    meta = json.loads((entry / "meta.json").read_text())
+    del meta["escapes"]
+    (entry / "meta.json").write_text(json.dumps(meta))
+    assert engine.lines_page(s["diff_id"], "new", 1, 1)["lines"] == ["caf\\xe9"]
+
+
 def test_a_backslash_before_a_non_utf8_byte_and_the_text_of_its_escape_are_shown_apart(
     repo: Path,
 ) -> None:
@@ -259,6 +302,68 @@ def test_a_line_past_the_cut_is_served_cut_with_its_full_length(
     assert s["stats"]["additions"] == 3
 
 
+def test_an_edit_past_the_cut_of_a_long_line_is_read_by_its_continuation(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # One line of 250 bytes edited at byte 200, past a cut of 64: the hunk and the
+    # expanded context show identical starts, and the parts from each segment's
+    # ``next_offset`` on reach the edit on both sides.
+    monkeypatch.setattr(index, "LINE_CUT_BYTES", 64, raising=False)
+    monkeypatch.setattr(index, "SEGMENT_MAX_BYTES", 64, raising=False)
+    old_line = b"a" * 200 + b"OLD" + b"\xc3\xa9" * 20 + b"b" * 7
+    new_line = b"a" * 200 + b"NEW" + b"\xc3\xa9" * 20 + b"b" * 7
+    f = _commit(repo, "long.txt", b"x\n" + old_line + b"\ny\n")
+    f.write_bytes(b"x\n" + new_line + b"\ny\n")
+    s = engine.compute(_req(f))
+    cut = [h for h in _all_hunks(s["diff_id"]) if h.get("line_cut")]
+    assert [(h["old_lines"], h["new_lines"]) for h in cut] == [(1, 0), (0, 1)]
+
+    def rest(side: str, line: int, offset: int) -> bytes:
+        parts = []
+        while offset is not None:
+            page = engine.lines_page(s["diff_id"], side, line, 1, offset)
+            assert page is not None and len(page["lines"]) == 1, page
+            parts.append(page["lines"][0])
+            assert page["next_offset"] is None or page["next_offset"] > offset
+            offset = page["next_offset"]
+        return "".join(parts).encode()
+
+    removed, added = cut
+    assert removed["line_next_offset"] == added["line_next_offset"] == 64
+    first = removed["patch"].split("\n", 1)[1][1:].encode()
+    assert first + rest("old", removed["old_start"], 64) == old_line
+    assert rest("new", added["new_start"], added["line_next_offset"]) == new_line[64:]
+    # The lines page names the same offset for the cut context line it returns.
+    page = engine.lines_page(s["diff_id"], "new", 2, 1)
+    assert page is not None and page["cut_lines"][0]["next_offset"] == 64
+    # An offset past the line's end, or a line the side does not hold, is an empty part.
+    for line, offset in ((2, len(new_line) + 1), (9, 0)):
+        gone = engine.lines_page(s["diff_id"], "new", line, 1, offset)
+        assert gone is not None and gone["lines"] == [] and gone["next_offset"] is None
+
+
+def test_a_line_part_offset_inside_a_later_line_is_an_empty_part(tmp_path: Path) -> None:
+    # Offset 7 of line 1 of ``first\nsecond\n`` lands on line 2's "e", whose byte
+    # before ("s") is no newline: the part must not label line 2's bytes as line 1's.
+    text, lines_bin = tmp_path / "side.txt", tmp_path / "side.lines.bin"
+    text.write_bytes(b"first\nsecond\n")
+    assert index.index_lines(text, lines_bin) == 2
+    for offset in (6, 7, 12, 100):
+        assert index.read_line_part(text, lines_bin, 1, offset) is None, offset
+    end = index.read_line_part(text, lines_bin, 1, 5)
+    assert end == index.LinePart(text="", next_offset=None)
+    assert index.read_line_part(text, lines_bin, 2, 1) == index.LinePart("econd", None)
+
+
+def test_a_line_part_after_the_last_line_is_no_part_at_any_offset(tmp_path: Path) -> None:
+    text, lines_bin = tmp_path / "side.txt", tmp_path / "side.lines.bin"
+    text.write_bytes(b"first\n")
+    assert index.index_lines(text, lines_bin) == 1
+    for offset in (0, 1, 6):
+        assert index.read_line_part(text, lines_bin, 2, offset) is None, offset
+    assert index.read_line_part(text, lines_bin, 1, 0) == index.LinePart("first", None)
+
+
 def test_a_hunks_page_stops_at_its_byte_budget(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(index, "SEGMENT_MAX_LINES", 2, raising=False)
     monkeypatch.setattr(engine, "PAGE_MAX_BYTES", 40, raising=False)
@@ -286,13 +391,13 @@ def test_a_long_context_line_reads_back_cut(repo: Path, monkeypatch: pytest.Monk
     assert page["lines"] == ["A", "z" * 64, "b"]
     # The cut is named with the line's full length, so the viewer does not show
     # the start of the line as the whole of it.
-    assert page["cut_lines"] == [{"line": 2, "bytes": 500}]
+    assert page["cut_lines"] == [{"line": 2, "bytes": 500, "next_offset": 64}]
     whole = engine.lines_page(s["diff_id"], "new", 3, 1)
     assert whole is not None and whole["lines"] == ["b"] and "cut_lines" not in whole
     last = _commit(repo, "d.txt", b"a\n")
     last.write_bytes(b"A\n" + b"y" * 300)  # a cut line with no newline at the end
     tail = engine.lines_page(engine.compute(_req(last))["diff_id"], "new", 2, 1)
-    assert tail is not None and tail["cut_lines"] == [{"line": 2, "bytes": 300}]
+    assert tail is not None and tail["cut_lines"] == [{"line": 2, "bytes": 300, "next_offset": 64}]
     # A line of exactly the cut length is whole, with or without a newline after it.
     exact = _commit(repo, "e.txt", b"a\n")
     exact.write_bytes(b"A\n" + b"x" * 64 + b"\n" + b"y" * 64)

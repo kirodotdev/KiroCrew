@@ -1030,9 +1030,9 @@ class TestGovernanceDegradedIsObservable:
         import kiro_crew.sel as sel_mod
 
         monkeypatch.setattr(
-            sel_mod.sel(),
+            type(sel_mod.sel()),
             "log_governance_degraded",
-            lambda **kw: emitted.append(kw),
+            lambda _log, **kw: emitted.append(kw),
         )
 
         import logging
@@ -1055,7 +1055,7 @@ class TestGovernanceDegradedIsObservable:
         import kiro_crew.sel as sel_mod
 
         monkeypatch.setattr(
-            sel_mod.sel(), "log_governance_degraded", lambda **kw: emitted.append(kw)
+            type(sel_mod.sel()), "log_governance_degraded", lambda _log, **kw: emitted.append(kw)
         )
         import logging
 
@@ -1072,10 +1072,13 @@ class TestGovernanceDegradedIsObservable:
         # The SEL-emit failure must escalate to WARNING regardless.
         import kiro_crew.sel as sel_mod
 
-        def _boom(**kw):
+        def _boom(_log, **kw):
             raise OSError("disk full")
 
-        monkeypatch.setattr(sel_mod.sel(), "log_governance_degraded", _boom)
+        # Patched on the class: a patch on the singleton instance is undone by setting
+        # the bound method back on the instance, which then hides every later class
+        # patch of this method for the rest of the worker.
+        monkeypatch.setattr(type(sel_mod.sel()), "log_governance_degraded", _boom)
         import logging
 
         with caplog.at_level(logging.WARNING):
@@ -1129,7 +1132,7 @@ class TestGovernanceDegradedIsObservable:
         import kiro_crew.sel as sel_mod
 
         monkeypatch.setattr(
-            sel_mod.sel(), "log_governance_degraded", lambda **kw: emitted.append(kw)
+            type(sel_mod.sel()), "log_governance_degraded", lambda _log, **kw: emitted.append(kw)
         )
         import logging
 
@@ -1159,7 +1162,7 @@ class TestGovernanceDegradedIsObservable:
         import kiro_crew.sel as sel_mod
 
         monkeypatch.setattr(
-            sel_mod.sel(), "log_governance_degraded", lambda **kw: emitted.append(kw)
+            type(sel_mod.sel()), "log_governance_degraded", lambda _log, **kw: emitted.append(kw)
         )
         import logging
 

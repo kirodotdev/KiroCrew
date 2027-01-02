@@ -34,7 +34,7 @@ Files:
 | `store_wal.py` | The check that the `-wal` and `-shm` a store holds are still the files on disk (`reopen_where_wal_was_deleted`, § Journal mode and network filesystems): the files each store opened, and the checkpoint and reopen of every store on a file whose files were deleted. |
 | `migrate.py` | Schema versioning (`SCHEMA_VERSION`, `apply_schema`) and the idempotent legacy import. |
 | `reconcile.py` | `reconcile_on_boot`: settle every row a dead incarnation still owned. |
-| `__init__.py` | `open_default_store(home)`: open, import, reconcile, in that order. |
+| `__init__.py` | `open_default_store(home)`: open, import, reconcile, wait rebuild, in that order, then `start_writer`, which starts the `taskq-writer` thread off the loop (a refused start raises `TaskStoreUnavailable`). |
 
 `TaskStore` is one class whose members live in the `store_*` owners above, one
 responsibility each. A member's body is a module-level function there whose first
@@ -177,10 +177,13 @@ and the legacy importer drops a persisted `auto_approve` for the same reason
 
 `taskq.store_work` adds two tables to the same file: `accepted_work` (one admission
 record per accepted unit of work, unique on its idempotency `scope`, written through
-the writer thread with compare-and-set on `revision`) and `principal_storage` (the
-per-principal byte ledger). Both are created by `apply_schema` with `IF NOT EXISTS`;
-the schema version is unchanged because an older build that does not know the tables
-leaves them in place. `shared_crew.work_store` is their only writer.
+the writer thread with compare-and-set on `revision`) and `principal_storage` (a
+per-principal byte ledger admission no longer reads or writes). A work row's
+`request_bytes` column is what it counts against its person's storage limit;
+`release_work_bytes` zeroes it for a deleted session. `apply_schema` creates both tables
+with `IF NOT EXISTS` and adds the column to a table made before it; the schema version
+is unchanged because an older build that does not know the tables or the column leaves
+them in place. `shared_crew` (`work_store`, `accounting`) is the only writer.
 
 ## State machine
 
@@ -283,7 +286,7 @@ that walks that path, so no caller can hold the guarantee while another does not
 recovery ladder's DEFAULT schedule from `recovery/policy.py`, bound at import:
 deterministic because `next_run_at` orders rows (the dispatcher jitters on
 wake), and pure, so it is the one wait that does NOT follow the
-`agent.recovery_backoff_*` snapshot the process ladder takes at boot
+`agent.recovery_backoff_*` schedule the process ladder follows
 ([session.md](session.md) § Recovery ladder)), at most `model.RECOVERY_MAX_ATTEMPTS`
 (3) times per row, after which the next lost owner ends the row `failed`
 (§ Reconcile-first boot); `unknown`
@@ -1189,7 +1192,11 @@ backslash in it and writes every other byte as it is), `statfs`
 (`f_fstypename`, `MNT_LOCAL`; macOS) or — Windows having no mount table — the
 volume ROOT's drive type (`platform_compat.path_volume_is_remote`, which reports
 a UNC path and a mapped network drive alike as remote and asks about the root
-alone, so a disconnected drive costs no SMB round trip). A network mount gets
+alone, so a disconnected drive costs no SMB round trip). On Linux only a type in
+`_LINUX_LOCAL_FS_TYPES` is local (`overlay`, a container's own root, included), a type
+in `NETWORK_FS_TYPES` is a network one, and every other type, an unlisted
+`fuse.<subtype>` included, is unknown. Unknown takes
+`DELETE` and a warning here too. A network mount gets
 `journal_mode=DELETE` and a warning in `TaskStore.warnings`. `sqlite_wal.enable_wal`
 asks the same detector for the other WAL stores, which move a file out of WAL on a
 positive network answer only (memory-skills-hooks, "No WAL on a network
@@ -1230,8 +1237,18 @@ so the gateway's store, which reads the key at each open, reopens in it too. Wit
 `wal` or `delete`, `kirocrew doctor`'s diagnostic open keeps the mode the file is in
 and warns when it is not the key's (an empty file takes the key's); a file in the
 key's mode gets no note, so a forced `delete` does not fail doctor. A value saved
-after the gateway booted waits for its restart, a failed open in between included,
-except at doctor once the key is back at `auto`: doctor then detects, as on main.
+after the gateway booted waits for its restart, a failed open in between included.
+With the key back at `auto`, doctor detects, but its open never moves a file that has a
+mode into WAL, so it cannot flip the file under a gateway that holds it in DELETE (one
+that booted with `delete`, or one on another OS that reads the volume as a network one).
+It can still fail to open a file a gateway holds in WAL when it detects a network
+volume or cannot tell, since leaving WAL is refused while another connection holds the file.
+No journal mode makes one `tasks.db` safe for a Windows and a WSL process at once:
+SQLite's locks do not cross between them, and both sides in `delete` lost rows and
+damaged indexes. The gateway lock keeps the second gateway out
+(`gateway_system_guard.py`, [cli](cli.md)). Doctor holds the same guard while it reads the
+store, and reports an issue instead of opening it when the other system has the home.
+
 The store never refuses to open over the filesystem. `store.doctor_lines()` renders depth,
 oldest wait and the warnings for `kirocrew doctor` (`doctor_checks/workload.py` prints
 them under the task-store section).
@@ -1255,7 +1272,8 @@ exclusive lock, and a process that closed any descriptor of the file has lost it
 (`sqlite_wal.keep_wal_on_close`). Another opener's close can therefore delete both under
 the gateway, whose later commits then land in a file no new connection reads, and a crash
 loses them. `open` records the path SQLite opened and the device and inode of the `-wal`
-and `-shm` beside it (none in DELETE mode); `close` drops the record. Every reaper sweep
+and `-shm` beside it (none in DELETE mode); `close` drops the record and, in every process
+(`kirocrew doctor` included), leaves both files on disk. Every reaper sweep
 (60 s) runs `store_wal.reopen_where_wal_was_deleted` off the loop
 (`taskq_reopen_if_wal_deleted`, which logs a failed check and never raises). For a file whose
 `-wal` or `-shm` on disk is missing or another inode, it logs an ERROR, checkpoints
@@ -1668,7 +1686,7 @@ that (RFC §14.4, SPEC-ADDENDUM §4):
 The ONE shape every adapter translates a service error into:
 
 ```text
-DependencySignal {kind, dependency_scope, source, retry_at: float?, retryable: bool, detail}
+DependencySignal {kind, dependency_scope, source, retry_at: float?, retryable: bool, detail, as_of: float?}
 ```
 
 | `kind` | Meaning | Retryable | Example shapes |
@@ -1676,7 +1694,7 @@ DependencySignal {kind, dependency_scope, source, retry_at: float?, retryable: b
 | `dependency_unavailable` | down or unreachable | yes | HTTP 5xx, `ECONNREFUSED`, `could not resolve host`, model capacity rollout, IAM propagation delay |
 | `rate_limited` | up, asked us to slow down | yes; `retry_at` honoured exactly | GitHub 403/429 with `X-RateLimit-Reset` / `Retry-After`, GraphQL `RATE_LIMITED`, Bedrock `ThrottlingException`, any HTTP 429 |
 | `concurrency_exceeded` | too many in flight from us | yes | Bedrock `ServiceQuotaExceededException` |
-| `quota_exhausted` | an allowance is spent until it resets | only with a known `retry_at` | `monthly usage limit`, `MonthlyLimitError`; with the `usage_limit_pause` preview on, an `AcpError` tagged `usage_limit` whose reset is known is retryable on the one scope `provider:usage_limit` with `retry_at` at that reset, and the scope's wall-clock deadline counts from the reset (`error-handling.md`, "Usage limit mid-turn") |
+| `quota_exhausted` | an allowance is spent until it resets | only with a known `retry_at` | `monthly usage limit`, `MonthlyLimitError`; an `AcpError` tagged `usage_limit` whose reset is known (its own clause, or for a Kiro 402 the newest usage reading's spent windows) is retryable on the one scope `provider:usage_limit` with `retry_at` at that reset, and the scope's wall-clock deadline counts from the reset (`error-handling.md`, "Usage limit mid-turn") |
 | `auth_failed` | credentials rejected or expired | **never** | 401, 403 (non-rate-limit), `bad credentials`, `AccessDeniedException`, session expired |
 | `permanent_param_error` | the request itself is wrong | **never** | 404, 422, `could not resolve to a repository`, `Improperly formed request` |
 
@@ -1727,7 +1745,7 @@ One `ScopeSchedule` per `dependency_scope`; the rules:
 | never infinite | `attempts > agent.dependency_max_attempts` or `now − since > agent.dependency_wait_deadline_secs` fails every waiter in the scope with the reason (`dependency_failed` event, `failed` row) and drops the schedule |
 | terminal signals | `permanent_param_error` and a reset-less `quota_exhausted` → `failed` at once; `auth_failed` → `waiting_input` (`WaitRecord.input("auth:<scope>")` — signing in is real user input) when the row is running, else `failed`. Never scheduled, never retried |
 | fault isolation | `tick()` handles each due scope independently; a throttled scope never delays another scope's wake, and a scope's failure fails only its own waiters |
-| `recovered(scope)` | an external recovery signal makes the scope due now; the wake is still staged (probe, then batches) |
+| `recovered(scope)` | an external recovery signal makes the scope due now; the wake is still staged (a new probe, also when an earlier wave is out, then batches). The wait deadline restarts here, so a wait older than the budget wakes instead of failing. A signal whose `retry_at` was looked up before the recovery, not stated by the error (`as_of`), is due now too, so a late report cannot bring the old instant back. Production caller: `usage_limit_pause`, when a usage limit ends before its reset |
 
 Where a waiter is parked: a LIVE run (`running`) enters `waiting_dependency`
 with `WaitRecord.dependency(scope, since, retry_at, deadline_at = since +
@@ -1850,7 +1868,7 @@ Persistent executions retain write-before-ack and lease-fenced settlement.
 | Piece | What it is |
 |---|---|
 | `lane_for(session_key, source)` | `lanes.lane_key_for(session_key)` (the ONE lane-key policy) plus the runner's launch `source`: a `cron` / `hook` root is `system` whatever its key says. Stored on the row as `params.lane` and honoured by `_lane_in_tx`. |
-| `owner_of(task_id)` | `(owner, run_id)` for a runner row id (`taskrunner:<run>[:task<N>]` → the TaskRunner run; `workflow:<run>:agent<N>` → the workflow run); the `/api/tasks/{id}/cancel` adapter routes on it: a parked row ends through `cancel_wait`, a row whose runtime is live (`starting`, `running`) cancels its run (`TaskRunner.cancel` / `WorkflowService.cancel`) -- a step is one unit of its run. |
+| `owner_of(task_id)` | `(owner, run_id)` for a runner row id (`taskrunner:<run>[:task<N>][~<N>]` → the TaskRunner run; `workflow:<run>:agent<N>` → the workflow run); the `/api/tasks/{id}/cancel` adapter routes on it: a parked row ends through `cancel_wait`, a row whose runtime is live (`starting`, `running`) cancels its run (`TaskRunner.cancel` / `WorkflowService.cancel`) -- a step is one unit of its run. |
 | `RunnerLane(cap, mode=, pinned=)` | FIFO execution gate bounded by the LIVE effective cap. `cap` is a callable read on every decision (the factory passes `SubagentManager.max_concurrent`, already the controller's clamp under the user ceiling), so the lane always SEES the current cap — but reading it is not a wake. `pump()` is the raise EDGE, called from `SubagentManager._notify_cap_raised` through the `set_cap_raise_listener` handle the gateway installs, at BOTH the manager's raise sites (`set_effective_cap`, `apply_limits`). It has to be pushed: a waiter parked while the cap was `0` holds no slot, so no `release()` of its own will ever come, and `RunnerAdmission.tick` does not pump. `pump` grants exactly the FIFO prefix the new cap allows and nothing at all while the effective cap is still `0`, so a pause keeps pausing. `set_effective_cap(n \| None)` is the lane-local override (it pumps too); `mode=fixed` pins the bound at `pinned` (or the ceiling) whatever the controller says. Waiters hold a future, nothing else; no asyncio primitive exists at import or construction. `acquire(task_id, ancestors=)` books the slot to `task_id` (`holders`) and REFUSES rather than parks when the row's own ancestry holds every slot (§ A descendant is never parked behind its own ancestor) |
 | `RunnerAdmission(store, lane=, pressure=, admit_wait_secs=, clock=, sleep=, ladder=, coordinator=)` | `accept(kind, task_id, ...)` writes the row before returning it (a `TaskStoreUnavailable` is `RunnerAdmissionRefused`: nothing accepted); an existing claimable / waiting row is returned, not duplicated (that is how a resume re-attaches) with `params.accepted_by` re-stamped to THIS incarnation (`TaskStore.restamp_accepted_by`) so the queued-orphan sweep cannot cancel a row the returning `admit` is about to park on, a terminal one gets a `~N` suffix. `admit(task_id)` runs the subagent order minus the policy refusals: pressure (`resource_status.cached_admission_check` shape) → `store.defer` + wait, a lane slot, `store.claim` → `starting`; a step that PARKED for its slot re-checks pressure at the grant and, refused, gives the slot back BEFORE the deferral's wait (a slot held through that sleep would block the lane for nothing) and defers again, because the lane does not pause on memory (the execution cap reads work evidence only, [adaptive-concurrency.md](adaptive-concurrency.md)) and the check it passed before parking is stale by then; a row cancelled meanwhile raises `RunnerTaskCancelled`. The `starting` write is a FENCE, not a mark: no handle exists until it commits, and a refusal releases the slot, requeues the row and refuses the admission (§ The claim/start boundary). A CALLER cancel delivered while `admit` waits (the pressure sleep, the lane slot, a deferred row's re-check, the `starting` write) is `admit`'s OWN to clean up: the lane slot goes back and the row is ENDED `cancelled` before the `CancelledError` is re-raised, because nothing ran under it and these kinds have no dispatcher — a row left claimable there would hold a queue place for as long as the store lives. Only two rows are its to end: one this call claimed itself (the generation it took fences the write) and one still `queued` and unleased (cancelled `only_from=queued` under the generation that read returned, so an admission that claimed it in between keeps it). `retry_wait` / `recovering` are excluded — the first can carry the operator's persisted answer, the second an attempt count, and `accept` re-attaches both on resume. A cancel that lands while the claim itself is RUNNING on the writer thread cannot stop it, and the cancel arm's read alone cannot tell that claim from another admission's, so the claim goes through `_db_owned`: the job is shielded, and once it lands its own result (the row and the generation it took) is handed to `_end_row_on_cancel`, queued on the writer from the job's done-callback so the cancel arm still awaits nothing. `accept_async` and `claim_only_async` close the same window for the row they write, and a job the writer had not started when the cancel landed writes nothing. `yield_dependency` owns its cancel the same way (the awaiting coroutine is the wait's only wake path in this incarnation); `waiting_input` deliberately does not. `claim_only` claims a container row without a slot, under the same fence. With no store the lane is the whole admission (legacy behaviour, never a refused run) |
 | `Admitted` | the claimed row's handle: `running` / `progress` / `renew` / `settle` (`done` / `fail` / `cancel`, once; releases the slot; a committed `done` of a lane-metered row calls `RunnerLane.note_done()`, which counts `settled_ok` — the completions the adaptive controller reads, exposed in `stats()` — so a fail, cancel or recovery never counts), `recovering(reason, delay_secs)` (`running → recovering`, `next_run_at`, slot released) + `reclaim()` (a fresh claim = new generation; late writes are `stale_result`) |
@@ -1937,13 +1955,13 @@ which is the only test in the suite a head-only `pump` reds.
 
 **The fence engages only where the store recorded the parentage, and that is not
 yet the live nesting boundary.** `workflow_run` on a saved TASK-PLAN definition
-does await nested admitted work on this lane — `start_definition` →
+puts nested admitted work on this lane — `start_definition` →
 `task_runner.start_workflow_definition` → `execute_plan` → `_taskq_admit_step` →
-`admit` — but the nested step descends from its own slotless `claim_only`
+`admit` — and the nested step descends from its own slotless `claim_only`
 container row, not from the workflow agent row that is holding the slot, so the
-ancestor set does not contain the holder and the wait parks instead of being
-refused. What bounds it today is unrelated: `mcp_core._post`'s 30 s timeout, so
-the symptom is a stalled tool call rather than a permanent hang. Closing it means
+ancestor set does not contain the holder. The call does not wait for those steps:
+`execute_plan` schedules the plan in a background task and returns its `task_id`,
+and `workflow_run` answers that it runs in the background. Closing the gap means
 recording the launching row as the nested run's `parent_id` across the tool/HTTP
 boundary; whoever adds that plumbing gets the fence for free, and whoever adds a
 BLOCKING runner tool without it re-opens the unbounded shape.
@@ -2175,10 +2193,10 @@ flag reverts:
 | Key | Default | Live? | Meaning |
 |---|---|---|---|
 | `agent.task_queue_enabled` | `true` | restart* | `false` keeps the in-memory queue for one release; `tasks.db` stays in place, unread |
-| `agent.task_dispatch_window` | `64` (1..4096) | restart | bound on in-memory queued entries |
+| `agent.task_dispatch_window` | `64` (1..4096) | yes | bound on in-memory queued entries; `SubagentManager.apply_limits` sets the open store's window (`TaskStore.set_window`) for its next refill, and a smaller one drops no row |
 | `agent.task_store_journal_mode` | `auto` (`auto` \| `wal` \| `delete`) | restart | SQLite journal for `tasks.db`: `auto` = WAL only on a volume DETECTED local, DELETE on a detected network filesystem AND on an undecidable one (WAL's shared memory is what SMB/NFS lacks, so unknown takes the slower correct mode); the other two force one and skip detection. Unknown values read as `auto` |
-| `agent.admit_wait_secs` | `30` (1..3600) | restart | admitted → queued after this; also the deferral re-check interval |
-| `agent.start_collect_timeout_secs` | `300` (10..3600) | restart | reserved for the session-start gate's start collector |
+| `agent.admit_wait_secs` | `30` (1..3600) | yes | admitted → queued after this; also the deferral re-check interval. The subagent pump and the runner admission (`RunnerAdmission.admit_wait_secs`, from the manager's copy) read it at each wait |
+| `agent.start_collect_timeout_secs` | `300` (10..3600) | yes | the session-start gate's start collector; each runtime reads it at its first session start (`runtime_start._resolve_start_collect_timeout`), so a saved change reaches the next runtime started |
 | `agent.dependency_max_attempts` | `20` (1..1000) | restart | coordinated probes a scope gets before its waiters fail |
 | `agent.dependency_wait_deadline_secs` | `3600` (0..86400) | restart | wall-clock ceiling on one dependency wait; 0 = attempts cap only |
 | `agent.dependency_wake_per_tick` | `0` (0..4096) | restart | waiters released per wake tick after the probe; 0 = current effective admission capacity |
@@ -2191,7 +2209,9 @@ its scheduled retry, so disabling the queue can take effect there without anothe
 restart. An attached store is not detached live, and enabling a storeless manager
 has no retry driver; those changes require restart. Dependency coordinator values
 are snapshotted when its one process-wide instance is first built (normally during
-startup), so later edits require restart. Fairness settings (`lane_weights`,
+startup), so later edits require restart; its retry schedule
+(`agent.recovery_backoff_*`) is the exception and follows a saved change
+(`DependencyCoordinator.set_backoff` from `SubagentManager.apply_limits`). Fairness settings (`lane_weights`,
 `child_reserve`) are re-read through the manager's two-second cache.
 
 ## Invariants (pinned by tests)

@@ -1,10 +1,11 @@
 """The Docker image's baked KAS engine: build step, hand-off, docs, smoke.
 
-``BUNDLE_KAS=1`` makes ``docker/Dockerfile`` stage the engine this release pins
+``BUNDLE_KAS=1``, the default, makes ``docker/Dockerfile`` stage the engine this release pins
 with the backend's own installer, the way ``packaging/build-desktop.sh`` stages
 the desktop app's copy, and an image ``ENV`` names the staged root as
 ``KIROCREW_BUNDLED_KAS_DIR`` so every process in the container (the gateway and
-``docker exec`` commands alike) finds it. These tests read the recipe, the docs
+``docker exec`` commands alike) finds it. The image installs no kiro-cli, so that
+engine is what every chat runs. These tests read the recipe, the docs
 and the smoke workflow as text (no Docker daemon, no network), so they are
 offline and deterministic. The image build itself runs in
 ``.github/workflows/docker-smoke.yml``.
@@ -17,7 +18,6 @@ import re
 import sys
 from pathlib import Path
 
-from kiro_crew.config.sections import AgentConfig
 from kiro_crew.constants import BUNDLED_KAS_DIR_ENV
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -50,17 +50,50 @@ def _kas_run() -> tuple[int, str, list[str]]:
     return index, run, instructions
 
 
-def test_bundle_kas_arg_defaults_off_while_the_route_does() -> None:
-    """The image bakes the engine by default only once the route is on by default."""
+def test_bundle_kas_arg_defaults_on() -> None:
+    """The image carries no kiro-cli, so the baked engine is what every chat runs."""
     text = DOCKERFILE.read_text(encoding="utf-8")
     declared = re.findall(r"^ARG BUNDLE_KAS=(\S*)$", text, flags=re.MULTILINE)
-    assert declared, "docker/Dockerfile must declare ARG BUNDLE_KAS with a default"
-    expected = "1" if AgentConfig().kas_bundle else "0"
-    assert declared == [expected], (
-        f"BUNDLE_KAS defaults to {declared}, but agent.kas_bundle defaults to "
-        f"{AgentConfig().kas_bundle}: the image bakes the engine by default exactly "
-        "when the route it serves is on by default"
+    assert declared == ["1"], (
+        f"BUNDLE_KAS defaults to {declared}: the image ships Kiro Crew's own engine "
+        "by default, so the first chat downloads nothing"
     )
+
+
+#: Every spelling a kiro-cli install, pin or probe takes in an image recipe: the
+#: binaries, the release hosts, the pin files and the OCI label.
+_KIRO_CLI_TOKENS = (
+    "kiro-cli",
+    "kirocli",
+    "KIRO_CLI_VERSION",
+    "desktop-release.q.us-east-1.amazonaws.com",
+    "prod.download.cli.kiro.dev",
+    "packaging/kiro-cli",
+)
+
+
+def test_the_image_installs_no_kiro_cli() -> None:
+    """No instruction of the recipe installs, pins, labels or runs kiro-cli."""
+    for inst in _instructions():
+        for token in _KIRO_CLI_TOKENS:
+            assert token not in inst, f"docker/Dockerfile still names {token!r}: {inst[:120]}"
+
+
+def test_the_build_context_admits_no_kiro_cli_pin() -> None:
+    lines = [ln.strip() for ln in (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()]
+    assert not [ln for ln in lines if "kiro-cli" in ln and not ln.startswith("#")]
+
+
+def test_the_publish_lane_resolves_no_kiro_cli_label() -> None:
+    import yaml
+
+    publish = ROOT / ".github" / "workflows" / "publish-docker.yml"
+    doc = yaml.safe_load(publish.read_text(encoding="utf-8"))
+    steps = [s for job in doc["jobs"].values() for s in job.get("steps", [])]
+    assert not [s for s in steps if s.get("id") == "kirocli"]
+    for step in steps:
+        args = str((step.get("with") or {}).get("build-args", ""))
+        assert "KIRO_CLI_VERSION" not in args
 
 
 def test_the_root_is_an_image_env_so_docker_exec_sees_it() -> None:
@@ -139,8 +172,10 @@ def test_docker_guide_documents_the_bake() -> None:
         assert token in text, f"docs/guides/docker.md does not mention {token}"
 
 
-def test_docker_smoke_builds_the_baked_image() -> None:
+def test_docker_smoke_checks_the_default_image_bakes_the_engine() -> None:
     text = SMOKE_WORKFLOW.read_text(encoding="utf-8")
-    assert "--build-arg BUNDLE_KAS=1" in text
-    assert "docker exec smoke-kas kirocrew kas status" in text
+    assert "docker exec smoke kirocrew kas status" in text
     assert "(built into the app)" in text
+    assert "docker exec smoke sh -c '! command -v kiro-cli" in text
+    assert "--build-arg BUNDLE_KAS=0" in text
+    assert "kiro-cli --version" not in text

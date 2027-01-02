@@ -40,11 +40,16 @@ from kiro_crew.constants import (  # noqa: F401
     MAX_SHORT_STRING,
     SUBAGENT_COMPLETION_META_KEY,
 )
+from kiro_crew.credential_cut import cut_head  # noqa: F401
 from kiro_crew.cron import CronStoreBusy, CronStoreUnreadable  # noqa: F401
 from kiro_crew.dashboard.app_token_refusal import (  # noqa: F401 -- read by messaging_api.run_control
     app_token_refusal,
 )
 from kiro_crew.dashboard.body_numbers import body_int  # noqa: F401
+from kiro_crew.dashboard.channel_config_read import (  # noqa: F401
+    load_channel_config,
+    run_channel_read,
+)
 from kiro_crew.dashboard.channel_folders import (  # noqa: F401
     CHANNEL_CONFIG_SECTIONS,
     channel_restart_required,
@@ -71,8 +76,11 @@ from kiro_crew.dashboard.chat_utils import (  # noqa: F401
 from kiro_crew.dashboard.crew_api_app_turn import message_target_refusal  # noqa: F401
 from kiro_crew.dashboard.cron_note_ack import (  # noqa: F401
     clear_cron_item_recorded,
+    cron_item_pending,
     cron_note_transition,
+    mark_cron_item_recorded,
     recorded_cron_item,
+    take_back_cron_item,
 )
 from kiro_crew.dashboard.grep_lines import (  # noqa: F401 -- read by messaging_api.run_views
     grep_line_indexes,
@@ -174,17 +182,30 @@ from kiro_crew.dashboard.messaging_api.imessage_settings import (  # noqa: F401
     api_imessage_config_get,
 )
 from kiro_crew.dashboard.messaging_api.notifications import (  # noqa: F401
+    LISTED_MAX,
+    _audit_bot_rule,
     _audit_withheld,
+    _bot_rule_refusal,
     _feed_write_refusal,
+    _is_question,
+    _listed_notes,
+    _named_bot_rules,
+    _not_listed,
     _persist_failed,
     _refuse_owner_only_note,
+    _rules_unreadable,
     _withheld_from,
     api_notification_ack,
+    api_notification_bot_rules_delete,
+    api_notification_bot_rules_get,
     api_notification_channel_settings,
     api_notification_channels,
     api_notification_delete,
     api_notification_dnd_get,
     api_notification_dnd_put,
+    api_notification_feedback,
+    api_notification_inbox_dismiss,
+    api_notification_mute,
     api_notification_unack,
     api_notifications,
     api_notifications_ack_all,
@@ -195,6 +216,7 @@ from kiro_crew.dashboard.messaging_api.proactive_send import (  # noqa: F401
     _SOURCE_NAME_MAX,
     _audit_send_message,
     _deliver_send_message_fallback,
+    _drop_foreign_caller_session,
     _post_send_message_to_slack,
     _proactive_source_line,
     _published_blocks_refusal,
@@ -276,6 +298,8 @@ from kiro_crew.dashboard.messaging_api.slack_settings import (  # noqa: F401
     save_code_channel_dispatch,
 )
 from kiro_crew.dashboard.messaging_api.slack_workspace import (  # noqa: F401
+    _PROFILE_LOOKUP_WINDOW_SECS,
+    _PROFILE_LOOKUPS_PER_WINDOW,
     _missing_scope_message,
     api_slack_history,
     api_slack_manifest,
@@ -332,7 +356,7 @@ from kiro_crew.dashboard.messaging_api.wecom_settings import (  # noqa: F401
     api_wecom_config_get,
     api_wecom_config_save,
 )
-from kiro_crew.dashboard.notification_coordinator import unread_count  # noqa: F401
+from kiro_crew.dashboard.notification_coordinator import unread_count, unsaved  # noqa: F401
 from kiro_crew.dashboard.origin import is_direct_local_request, is_proxied_request  # noqa: F401
 from kiro_crew.dashboard.slot_ownership import (  # noqa: F401 -- read by messaging_api.run_control, .spawn
     _record_isolation_denial,
@@ -557,8 +581,8 @@ def _run_belongs_to_caller(caller: str, run_id: str, parent: object) -> bool:
 def parent_work_supported(state: Any, parent_session: str) -> bool:
     """Only dashboard-owned turns have the verified busy-turn completion queue.
 
-    The spawn receipt tells the parent whether it may do a short, bounded step
-    of its own non-overlapping work before ending its turn, or must yield at
+    The spawn receipt tells the parent whether it may go on with its own
+    non-overlapping work that is ready before ending its turn, or must yield at
     once. Channel-only, nested and background callers retain their yield
     boundary. A channel linked to a dashboard slot uses the same queue as
     dashboard chat.
@@ -877,14 +901,34 @@ async def api_send_message(request: web.Request) -> web.Response:
                     # text and title already redacted above
                     # Text wrapper kept for LLM context and queue detection;
                     # cronLabel in cls JSON provides structured data for frontend.
-                    wrapped = f'{CRON_NOTIFY_PREFIX}"{label}"]\n{text}\n{CRON_NOTIFY_END}'
+                    # A closer copy in the job-authored name or text would end
+                    # the frame early, and a line break in the name would split
+                    # the label line the drain reads.
+                    from kiro_crew.context_assembly.markers import (
+                        cron_notify_label,
+                        neutralize_cron_notify_closer,
+                    )
+
+                    label = cron_notify_label(label)
+                    framed = neutralize_cron_notify_closer(text)
+                    wrapped = f'{CRON_NOTIFY_PREFIX}"{label}"]\n{framed}\n{CRON_NOTIFY_END}'
                     # The session decides idle (a cron row and a turn) vs running (a
                     # queued card, dropping the oldest entry when the live queue is full).
                     from kiro_crew.dashboard import session_deliver
 
                     delivery = await session_deliver.deliver(
-                        state, slot, wrapped, session_deliver.cron(label), evict_oldest=True
+                        state,
+                        slot,
+                        wrapped,
+                        session_deliver.cron(label, steer=body.get("steer") is True),
+                        evict_oldest=True,
                     )
+                    outcome.steered = delivery == session_deliver.DELIVERED_STEERED
+                    # Dropped, not delivered: no fallback either (the route answers 409).
+                    outcome.steer_dropped = delivery == session_deliver.DROPPED_AUDIENCE_CHANGED
+                    if outcome.steered or outcome.steer_dropped:
+                        # The read refused a steer not attested as this cron.
+                        outcome.steer_caller = caller_session
                     state.push_slots_update()
                     # A full queue with nothing that may give way, or a session
                     # that closed meanwhile, wrote nothing, so the message takes
@@ -892,9 +936,10 @@ async def api_send_message(request: web.Request) -> web.Response:
                     sent_session = delivery not in (
                         session_deliver.QUEUE_FULL,
                         session_deliver.NOT_DELIVERED,
+                        session_deliver.DROPPED_AUDIENCE_CHANGED,
                     )
         # Fall back to normal delivery if no session target or session is gone
-        if not sent_session:
+        if not sent_session and not outcome.steer_dropped:
             await _deliver_send_message_fallback(
                 state,
                 body,
@@ -1028,6 +1073,7 @@ async def api_teams_activity(request: web.Request) -> web.Response:
     # its client also probes for the optional PyJWT. Neither belongs on the
     # gateway boot path, which imports this module.
     from kiro_crew import webhooks  # noqa: F811
+    from kiro_crew.dashboard.crew_api_auth import bearer_credential
     from kiro_crew.teams.client import (  # noqa: F811
         TEAMS_ACTIVITY_REQUEST_KEY,
         TEAMS_MAX_ACTIVITY_BYTES,
@@ -1043,6 +1089,9 @@ async def api_teams_activity(request: web.Request) -> web.Response:
     # unknown JWT ``kid`` sends the validator to the Bot Framework JWKS endpoint,
     # so a flood buys a remote fetch plus an audit write per request. Slowed
     # rather than answered at line rate; the real boundary remains the JWT.
+    # A POST with no bearer hands
+    # the validator no token, so it reaches no ``kid`` lookup; its 401 is left
+    # uncounted below.
     #
     # 429 rather than the 200 the in-flight shed uses: a rate limit is exactly
     # what the Connector's retry-with-backoff is for.
@@ -1112,8 +1161,13 @@ async def api_teams_activity(request: web.Request) -> web.Response:
     # hooks webhook does after a valid token authenticates. Bookkeeping is skipped
     # for a proxied request for the same reason the check above is: the counter
     # would be shared across every caller.
+    #
+    # A 401 for a request with no bearer is left uncounted: the count is per
+    # address and shared with the hooks webhook routes, so counting it lets ten
+    # requests that present no credential block a valid token from that address
+    # on this route and on those.
     if throttled_source:
-        if response.status == 401:
+        if response.status == 401 and bearer_credential(request):
             webhooks.record_auth_failure(throttled_source)
         elif response.status < 400:
             webhooks.record_auth_success(throttled_source)

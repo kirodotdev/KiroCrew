@@ -208,31 +208,84 @@ def _dashboard_state(request: Any) -> Any | None:
     return state if callable(getattr(state, "request_approval", None)) else None
 
 
-def _slot_of(request: Any) -> str:
-    """The dashboard tab of the calling session, or ``""``. Where the card shows, nothing more."""
-    from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key
-
+def _session_of(request: Any) -> str:
+    """The calling session's key (``X-Session-Key``), or ``""``."""
     headers = getattr(request, "headers", None)
     try:
         key = headers.get("X-Session-Key", "") if headers is not None else ""
-    except Exception:  # noqa: BLE001 - an unreadable header names no tab
+    except Exception:  # noqa: BLE001 - an unreadable header names no session
         return ""
-    key = key.strip() if isinstance(key, str) else ""
-    return dashboard_slot_key(key) if key else ""
+    return key.strip() if isinstance(key, str) else ""
 
 
-async def _ask(app: str, state: Any, slot: str, text: str, purpose: str) -> bool:
+async def _attested_session_of(request: Any) -> str:
+    """The calling session's key when the transport vouches for it, else ``""``.
+
+    Only such a key may tell a Slack thread about the card
+    (``channel_host.card_notice``): a bare header is the caller's own word.
+    """
+    key = _session_of(request)
+    get = getattr(request, "get", None)
+    if not key or not callable(get) or get("internal_auth") is not True:
+        return ""
+    from kiro_crew.member_memory_auth import session_key_is_attested
+
+    try:
+        # Attestation reads key files, so it runs off the event loop.
+        attested = await asyncio.to_thread(session_key_is_attested, request, key)
+    except Exception:  # noqa: BLE001 - an unreadable attestation vouches for nothing
+        return ""
+    return key if attested is True else ""
+
+
+def _slot_of(request: Any) -> str:
+    """The dashboard tab of the calling session, or ``""``. Where the card shows, nothing more.
+
+    The tab running a turn on the key comes first (``_displaying_slot``), so two
+    result tabs on one closed chat show the card in the one the owner is using.
+    Otherwise the published tab name comes first (``dashboard_tab_name``), so a
+    Task Runner result chat and a workflow result tab are found; the key's fold
+    answers when no published name names one.
+    """
+    from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key
+    from kiro_crew.session_surface import dashboard_tab_name
+
+    key = _session_of(request)
+    if not key:
+        return ""
+    state = _dashboard_state(request)
+    if state is not None:
+        try:
+            from kiro_crew.dashboard.state import _displaying_slot
+
+            slot = _displaying_slot(state, key)
+        except Exception:  # noqa: BLE001 -- an unreadable state keeps the published name
+            slot = None
+        name = getattr(slot, "key", "") if slot is not None else ""
+        if isinstance(name, str) and name:
+            return name
+    return dashboard_tab_name(key) or dashboard_slot_key(key)
+
+
+async def _ask(
+    app: str, state: Any, slot: str, text: str, purpose: str, session_key: str = ""
+) -> bool:
     """:func:`_ask_once`, with a failure read as no grant (it runs on after the call returns)."""
     try:
-        return await _ask_once(app, state, slot, text, purpose)
+        return await _ask_once(app, state, slot, text, purpose, session_key)
     except Exception:  # noqa: BLE001 - nothing is written on a failure
         logger.warning("app %s: the host-exec grant card failed", app, exc_info=True)
         _audit(app, "failed", error=CARD_FAILED)
         return False
 
 
-async def _ask_once(app: str, state: Any, slot: str, text: str, purpose: str) -> bool:
-    """Raise the card, wait for it, and write the grant on the owner's yes."""
+async def _ask_once(
+    app: str, state: Any, slot: str, text: str, purpose: str, session_key: str = ""
+) -> bool:
+    """Raise the card, wait for it, and write the grant on the owner's yes.
+
+    *session_key* is the asking session: its own Slack-started turn tells its thread.
+    """
     from kiro_crew.apps import host_exec_grants
 
     # An earlier card may have written the grant while this call awaited its checks.
@@ -241,6 +294,17 @@ async def _ask_once(app: str, state: Any, slot: str, text: str, purpose: str) ->
     approval_id = f"{APPROVAL_ID_PREFIX}{app}-{uuid.uuid4().hex}"
     resources = f"approval={approval_id}"
     _audit(app, "asked", resources=f"{resources} slot={slot}" if slot else resources)
+    if session_key:
+        # By the app's name alone: the question and detail are the app's words.
+        from kiro_crew.channel_host import card_notice
+
+        card_notice.note_card(
+            slot,
+            approval_id,
+            card_notice.APPROVAL,
+            f"{app} host access",
+            session_key=session_key,
+        )
     approved = await state.request_approval(
         approval_id,
         app,
@@ -305,13 +369,18 @@ async def request_grant(
     if state is None:
         _audit(app, "denied", error=NO_DASHBOARD)
         return ""
+    # Awaited before the checks below, which run with no await up to the card's
+    # registration: two calls may not both find no card and raise two.
+    attested = await _attested_session_of(request)
     # Read again after the awaits above: the owner may have said no meanwhile.
     if app in _declined:
         _audit(app, "denied", error=ALREADY_DECLINED)
         return ""
     task = _pending.get(app)
     if task is None or task.done():
-        task = asyncio.ensure_future(_ask(app, state, _slot_of(request), question, detail))
+        task = asyncio.ensure_future(
+            _ask(app, state, _slot_of(request), question, detail, attested)
+        )
         _pending[app] = task
     try:
         granted = await asyncio.wait_for(asyncio.shield(task), wait)

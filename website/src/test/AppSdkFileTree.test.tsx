@@ -449,7 +449,7 @@ describe('the App SDK FileTree', () => {
     // The tree stays usable; the notice sits above it.
     // It says what the failure costs: the rows lose their changed-file marks.
     expect(await screen.findByTestId('app-file-tree-status-error', {}, { timeout: 15000 }))
-      .toHaveTextContent("Couldn't check which files changed, so changed files aren't marked.")
+      .toHaveTextContent('Could not check which files changed. Press Retry to mark them.')
     expect(screen.getByTestId('file-tree')).toBeInTheDocument()
     // A Retry beside it re-reads the status, and the notice goes once it answers.
     const reads = () => fetchMock.mock.calls.map(pathOf).filter(p => p === FILE_TREE_PATHS.gitStatus).length

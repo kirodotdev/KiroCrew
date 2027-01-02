@@ -1,7 +1,8 @@
 """The writes a conductor and its workers make to the work ledger.
 
-A worker's binding to the one open item it holds; the conductor's entry points
-(``ensure_conductor``, ``apply_conductor_action`` with its goal, create and item actions);
+A worker's binding to the one open item it holds, and whether it holds one; the
+conductor's entry points (``ensure_conductor``, ``apply_conductor_action`` with its goal,
+create and item actions);
 the worker's (``apply_worker_report``); the brief a worker reads; and the acceptance batch
 and update. Each runs its field checks first and holds the locks in the order the facade's
 docstring states. :mod:`kiro_crew.work_ledger` binds every name defined here, so each one
@@ -15,7 +16,7 @@ from typing import Any
 
 from kiro_crew import resource_status, work_preview
 from kiro_crew.atomic_write import atomic_write
-from kiro_crew.session_ledger import _store_name
+from kiro_crew.session_ledger import _store_name, ledger_key
 from kiro_crew.work_ledger_records import (
     BLOCKED_REASONS,
     CODE_ALREADY_BOUND,
@@ -114,6 +115,12 @@ def read_binding(worker_slot_key: str, *, strict: bool = False) -> tuple[str, st
     a malformed item id: a worker cannot repair its own binding. With ``strict``, a
     present but unreadable file raises instead, so the bind guard fails closed.
     """
+    bound = read_bound_wake(worker_slot_key, strict=strict)
+    return bound[:2] if bound is not None else None
+
+
+def read_bound_wake(worker_slot_key: str, *, strict: bool = False) -> tuple[str, str, str] | None:
+    """:func:`read_binding` and the item's wake ref (or ``""``), of one read of the file."""
     raw = _read_json_record(binding_path(worker_slot_key), strict=strict)
     if not isinstance(raw, dict):
         return None
@@ -121,7 +128,13 @@ def read_binding(worker_slot_key: str, *, strict: bool = False) -> tuple[str, st
     item_id = _as_str(raw.get("item_id"))
     if not conductor or not _ITEM_ID_RE.fullmatch(item_id):
         return None
-    return conductor, item_id
+    return conductor, item_id, _as_str(raw.get("wake_ref"))
+
+
+def read_binding_wake(worker_slot_key: str, *, strict: bool = False) -> str:
+    """The wake ref of the item *worker_slot_key* is bound to, or ``""``."""
+    raw = _read_json_record(binding_path(worker_slot_key), strict=strict)
+    return _as_str(raw.get("wake_ref")) if isinstance(raw, dict) else ""
 
 
 def _refuse_if_worker_holds_open_item(worker_slot_key: str) -> None:
@@ -162,6 +175,30 @@ def _refuse_if_worker_holds_open_item(worker_slot_key: str) -> None:
     )
 
 
+def worker_holds_open_item(slot_key: str) -> bool:
+    """Whether *slot_key* is a worker bound to an OPEN item that names it back. BLOCKING.
+
+    For the slot-retention paths (the open-tab restore budget and the idle
+    sweep), which must not leave a worker without its tab: the wake gate reads a
+    worker with no slot as closed. The key is the slot's own name, resolved by
+    the server, never by a caller. Both spellings are asked, because a binding
+    is filed under the ledger's folded key. Any read that fails answers True: an
+    unknown binding must not cost a worker its tab.
+    """
+    try:
+        for candidate in dict.fromkeys((slot_key, ledger_key(slot_key))):
+            binding = read_binding(candidate, strict=True)
+            if binding is None:
+                continue
+            item = read_work_item(*binding, strict=True)
+            if item is not None and not item.is_terminal and item.worker_session_key == candidate:
+                return True
+    except Exception:  # noqa: BLE001 - unreadable binding means keep the tab
+        logger.debug("work-ledger binding read failed for %s", slot_key, exc_info=True)
+        return True
+    return False
+
+
 def _read_binding_text(worker_slot_key: str) -> str | None:
     """The binding file's bytes-as-text, or ``None`` if absent. For rollback: text
     rather than a parsed record, so what is restored is what was there."""
@@ -177,7 +214,9 @@ def _restore_binding_text(worker_slot_key: str, snapshot: str | None) -> None:
     _restore_text(binding_path(worker_slot_key), snapshot)
 
 
-def _write_binding(worker_slot_key: str, conductor_slot_key: str, item_id: str) -> None:
+def _write_binding(
+    worker_slot_key: str, conductor_slot_key: str, item_id: str, wake_ref: str | None = None
+) -> None:
     _write_record(
         binding_path(worker_slot_key),
         {
@@ -186,6 +225,7 @@ def _write_binding(worker_slot_key: str, conductor_slot_key: str, item_id: str) 
             "item_id": item_id,
             "worker_slot_key": worker_slot_key,
             "created_at": _now_iso(),
+            **({"wake_ref": wake_ref} if wake_ref else {}),
         },
     )
 
@@ -265,6 +305,7 @@ def apply_conductor_action(
     new_goal: Any = None,
     pending_wake_at: Any = None,
     guidance: dict[str, str] | None = None,
+    wake_ref: str = "",
 ) -> dict[str, Any]:
     """Write the fields the CONDUCTOR owns, and append the one event that explains it.
 
@@ -276,7 +317,8 @@ def apply_conductor_action(
 
     ``create``  ``title``, ``acceptance``, optional ``round_number`` — mints an id;
                 ``guidance`` is the server's own ``{name, path, hash}`` record of a
-                ``work_dispatch``'s worker guidance, never a model's value.
+                ``work_dispatch``'s worker guidance, never a model's value, and
+                ``wake_ref`` the gateway's own ref of the wake the item is for.
     ``bind``    ``item_id``, ``worker_session_key`` — writes the binding file.
     ``decide``  ``item_id``, ``decision``, optional ``round_number``.
     ``verdict`` ``item_id``, ``verdict``, optional ``fails`` and, on ``pending``,
@@ -315,7 +357,7 @@ def apply_conductor_action(
             "event": None,
         }
     if action == "create":
-        return _create_item(slot_key, record, title, acceptance, round_number, guidance)
+        return _create_item(slot_key, record, title, acceptance, round_number, guidance, wake_ref)
     return _write_item_action(
         slot_key,
         record,
@@ -439,8 +481,12 @@ def _create_item(
     acceptance: Any,
     round_number: Any,
     guidance: dict[str, str] | None = None,
+    wake_ref: str = "",
 ) -> dict[str, Any]:
     """Mint one item under the conductor lock.
+
+    Without a *wake_ref* the item takes the one of the item its board's own session is
+    bound to: what a worker hands on is for the wake the worker works for.
 
     The caps are checked by :func:`_admit_create_locked`. Nothing bounds a
     board's lifetime creates, since the ``work`` fold forgets old closed items.
@@ -482,6 +528,7 @@ def _create_item(
             round=checked_round,
             created_at=_now_iso(),
             guidance=coerce_guidance(guidance),
+            wake_ref=wake_ref or read_binding_wake(slot_key) or None,
         )
         # The last refusal, before the first write: ``_commit_item_locked`` measures
         # the item again, but by then the header below is on disk.
@@ -725,12 +772,14 @@ def _write_item_action(
                 # Binding FIRST: an item naming a worker with no binding would
                 # refuse every retry with ``already_bound``, while a stale binding
                 # is replaced by the next bind. A failed item write restores it.
-                _write_binding(checked_worker, slot_key, checked_id)
+                _write_binding(checked_worker, slot_key, checked_id, item.wake_ref)
                 try:
                     item.worker_session_key = checked_worker
                     # The new worker has not reported; a wake_at here was left by a
                     # released worker (apply_local_release keeps it).
                     item.wake_at = None
+                    item.status = None
+                    item.reason = None
                     event = _commit_item_locked(slot_key, item, "bind", _store_name(checked_worker))
                 except BaseException:
                     _restore_binding_text(checked_worker, prior_binding)
@@ -838,6 +887,7 @@ def apply_worker_report(
     wake_at: Any = None,
     discussion: Any = None,
     deliverables: Any = None,
+    worker_session_key: str | None = None,
 ) -> dict[str, Any]:
     """Write the fields the WORKER owns: ``status``, ``reason``, ``wake_at``,
     ``summary``, ``artifacts``, ``pr``, ``discussion``, ``deliverables`` and
@@ -857,7 +907,8 @@ def apply_worker_report(
 
     *slot_key* and *item_id* are the conductor's key and the bound item, resolved
     by the caller from the worker's own binding (:func:`read_binding`), never taken
-    from the worker.
+    from the worker. With *worker_session_key* (the caller's key), an item that names
+    another worker, a peer crew's session or nobody is refused, nothing written.
 
     ``status: progress`` twice in a row collapses in the event log — see
     :func:`_coalesce_progress` — but the item's own fields always hold the newest
@@ -891,6 +942,14 @@ def apply_worker_report(
             raise WorkLedgerError(
                 f"unknown item {checked_id!r}", code=CODE_UNKNOWN_ITEM, field="item_id"
             )
+        if worker_session_key is not None and (
+            item.worker_instance_id or item.worker_session_key != worker_session_key
+        ):
+            raise WorkLedgerError(
+                f"item {checked_id!r} is not bound to that worker",
+                code=CODE_INVALID_VALUE,
+                field="worker_session_key",
+            )
         if item.is_terminal:
             raise WorkLedgerError(f"item {checked_id!r} is {item.state}", code=CODE_ITEM_CLOSED)
         item.status = checked_status
@@ -903,6 +962,7 @@ def apply_worker_report(
         if checked_pr is not None:
             item.pr = checked_pr
         item.last_report_at = _now_iso()
+        item.last_report_status = checked_status
         item.deliverables = merge_deliverables(
             item.deliverables, checked_deliverables, item.last_report_at
         )
@@ -945,6 +1005,7 @@ def apply_guard_report(slot_key: str, item_id: str, *, summary: Any) -> dict[str
         item.wake_at = None
         item.summary = checked_summary
         item.last_report_at = _now_iso()
+        item.last_report_status = "question"
         item.received_at = None
         event = _commit_item_locked(slot_key, item, "report", checked_summary, status="question")
         return {"item": item, "event": event}
@@ -978,15 +1039,26 @@ def apply_person_steer(
         return {"item": item, "event": event}
 
 
-def read_work_brief(slot_key: str, item_id: str) -> dict[str, Any] | None:
+def read_work_brief(
+    slot_key: str, item_id: str, *, worker_session_key: str | None = None
+) -> dict[str, Any] | None:
     """What ONE worker may see about its own item, and nothing more.
 
     Not the conductor's goal, its other items or a sibling's state. The
-    ``work_brief`` tool is this function behind the binding resolver.
+    ``work_brief`` tool is this function behind the binding resolver. An item that
+    does not name *worker_session_key* is refused as :func:`apply_worker_report` does.
     """
     item = read_work_item(slot_key, item_id)
     if item is None:
         return None
+    if worker_session_key is not None and (
+        item.worker_instance_id or item.worker_session_key != worker_session_key
+    ):
+        raise WorkLedgerError(
+            f"item {item_id!r} is not bound to that worker",
+            code=CODE_INVALID_VALUE,
+            field="worker_session_key",
+        )
     return {
         "item_id": item.item_id,
         "title": item.title,

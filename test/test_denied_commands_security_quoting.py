@@ -708,14 +708,16 @@ class TestDenyMatchingIsQuoteNormalized:
             def log(self, event: object) -> None:
                 captured.append(event)
 
-        original = security.SecurityEventLog
-        security.SecurityEventLog = _Recorder  # type: ignore[assignment]
+        from kiro_crew.security import deny_gate
+
+        original = deny_gate.sel
+        deny_gate.sel = lambda: _Recorder()  # type: ignore[assignment]
         try:
             secret = "AKIA" + "Q" * 16
             padded = "x" * 190 + secret + " rm -rf /"
             security._emit_deny_event("probe", "rm -rf /.*", padded, raw_segment=padded)
         finally:
-            security.SecurityEventLog = original  # type: ignore[assignment]
+            deny_gate.sel = original  # type: ignore[assignment]
 
         assert captured, "no event recorded"
         meta = captured[-1].metadata  # type: ignore[attr-defined]
@@ -1624,6 +1626,7 @@ class TestWindowsRespellings:
         "Remove-Item -Recurse:<##>$true -Force ~",
         "Remove-Item -Recurse -Force -LiteralPath:<# x #>C:\\",
         "Remove-Item -Recurse -Force -Path C:\\x,<##>~",
+        "Remove-Item -Recurse -Force -Path:<##>{<##>~ }",  # as -Path:{~ }, read as -Path:{ ~ }
         # the reading that leaves those comments in place still counts
         "Write-Output -InputObject:<##>\\\nRemove-Item -Recurse -Force <#\n#> ~",
     )
@@ -1642,7 +1645,6 @@ class TestWindowsRespellings:
         "Remove-Item -Recurse -Force -WhatIf:<# a #><# b #>$true ~",
         "rm -rf ./x,<##>~",  # one word, as without the comment
         "Remove-Item -Recurse -Force ./b,# x,<##>~\n./c",  # a line comment holds it
-        "Remove-Item -Recurse -Force -Path:<##>{<##>~ }",  # read as -Path:{~ }
         "Remove-Item -Recurse -Force -Path:<##># ; Remove-Item -Recurse -Force ~",
     )
 
@@ -1779,3 +1781,22 @@ class TestWindowsRespellings:
             'sh.bat -c "(git push origin my-feature)"',
         ):
             assert is_denied(cmd) is not None, cmd
+
+
+class TestAPushInAnEscapedPayloadKeepsItsVerdict:
+    """A quote spelled as an escape in a payload bash does not decode hides no push.
+
+    Bash reads ``\\x27`` in a single-quoted payload as plain letters, so the line after it
+    is a command of its own.
+    """
+
+    @pytest.mark.parametrize("quote", ["\\x27", "\\x22", "\\u0027", "\\047"])
+    @pytest.mark.parametrize("line", ["bash -c {}", "sh -c {}", "eval {}", "echo {} | bash"])
+    def test_a_protected_branch_push_is_refused(self, line, quote):
+        payload = f"'gh pr create --body {quote}\ngit push origin main\n{quote}'"
+        cmd = line.format(payload)
+        assert is_denied(cmd) is not None, repr(cmd)
+
+    def test_a_feature_branch_push_printed_with_a_tab_is_allowed(self):
+        cmd = "printf 'git push origin\\tfeat/example\\n' | bash"
+        assert is_denied(cmd) is None, repr(cmd)

@@ -44,6 +44,7 @@ import os
 import time
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.constants import strip_control_comments
 from kiro_crew.messaging.approval import approval_input_text
 from kiro_crew.messaging.display_safety import redact_for_display
 from kiro_crew.messaging.outbound_files import (
@@ -75,7 +76,12 @@ from kiro_crew.teams.attachments import (
     undeliverable_rejection,
     unsupported_inline_rejection,
 )
-from kiro_crew.teams.cards import approval_card, options_card, resolved_card
+from kiro_crew.teams.cards import (
+    approval_card,
+    options_card,
+    resolved_card,
+    shown_text,
+)
 from kiro_crew.teams.client import TeamsSendError
 
 if TYPE_CHECKING:
@@ -166,6 +172,10 @@ def _display_safe(text: str) -> str:
     """
     safe, _ = redact_for_display(text or "", _default_redactor)
     return safe
+
+
+def _card_display_safe(text: str) -> str:
+    return _display_safe(shown_text(text))
 
 
 def _extract_options(text: str) -> tuple[str, list[str]]:
@@ -366,12 +376,9 @@ class TeamsRenderer(Renderer):
         # kept as the next fallback since it can carry a per-option label.
         title = tool_title or title or self._tool_title or "this tool"
         purpose = purpose or tool_purpose
-        # A tool title and purpose are LLM-authored and land in a card TextBlock
-        # that Teams markdown-renders, so they go through the same display-form
-        # scan as the answer and the progress bubble. The driver's byte-level pass
-        # sees `AKIA**…**` as broken; the rendered card would show it whole.
-        title = await asyncio.to_thread(_display_safe, title)
-        purpose = await asyncio.to_thread(_display_safe, purpose) if purpose else ""
+        # Scan the full visible text. Only approval_card may truncate the result.
+        title = await asyncio.to_thread(_card_display_safe, title)
+        purpose = await asyncio.to_thread(_card_display_safe, purpose) if purpose else ""
         # The request's own arguments, so the approver sees WHAT runs, not only the
         # tool's name. Off-loop: the screen can read a whole large write.
         shown = await asyncio.to_thread(approval_input_text, tool_input)
@@ -599,7 +606,7 @@ class TeamsRenderer(Renderer):
         self._option_labels = []
         if not activity_id:
             return
-        safe = await asyncio.to_thread(_display_safe, label)
+        safe = await asyncio.to_thread(_card_display_safe, label)
         try:
             await self._client.update_card(
                 self._conversation_id,
@@ -844,7 +851,9 @@ class TeamsRenderer(Renderer):
         """
         # Sent once, from ``on_done``: an unclosed [OPTIONS: tail is the
         # assistant's own text, so the buffered default keeps it.
-        body, choices = split_options_trailer("".join(self._buf).strip())
+        # Control-tag lines are protocol on either side of the trailer.
+        body, choices = split_options_trailer(strip_control_comments("".join(self._buf).strip()))
+        body = strip_control_comments(body)
         if not body and not choices:
             return "", [], []
         body = self._adapt_tables(body)

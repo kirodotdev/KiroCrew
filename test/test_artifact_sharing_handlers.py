@@ -260,7 +260,25 @@ class TestUnpublish:
 
         assert resp.status == 200
         assert _json_body(resp)["slug"] == art.slug
-        unpub.assert_awaited_once_with(art.slug)
+        unpub.assert_awaited_once_with(
+            art.slug, expect_publication_id=None, expect_published_at=None
+        )
+
+    @pytest.mark.asyncio
+    async def test_unpublish_passes_the_confirmed_publication_and_refuses_a_mismatch(
+        self, isolated_store, patch_restricted, monkeypatch
+    ):
+        """The confirmed publication's identity reaches the sync layer, and its
+        mismatch refusal is a 409."""
+        unpub = AsyncMock(side_effect=publish_sync.PublishConflictError("published again"))
+        monkeypatch.setattr(publish_sync, "unpublish", unpub)
+        req = _request(match={"slug": "d"})
+        req.query = {"publication_id": "uuid-1", "published_at": "2026-12-01T00:00:00+00:00"}
+        resp = await api_artifact_unpublish(req)
+        assert resp.status == 409
+        unpub.assert_awaited_once_with(
+            "d", expect_publication_id="uuid-1", expect_published_at="2026-12-01T00:00:00+00:00"
+        )
 
     @pytest.mark.asyncio
     async def test_unpublish_an_artifact_whose_content_leads_outside_the_store(

@@ -10,6 +10,7 @@ import pytest
 from kiro_crew import suggestions
 from kiro_crew.acp.client import AcpError
 from kiro_crew.background_failure_log import log_background_failure
+from kiro_crew.llm_helpers import BackgroundAdmissionRefused
 
 _LOGGER = "kiro_crew.test_background_failure_log"
 _SIGN_IN = "Sign in to Kiro to send a prompt."
@@ -37,6 +38,17 @@ def test_an_acp_error_is_one_warning_line_without_a_traceback(caplog) -> None:
     assert warning.exc_info is None
     debug = [r for r in caplog.records if r.levelno == logging.DEBUG]
     assert [r.exc_info[1] for r in debug if r.exc_info] == [exc]
+
+
+def test_a_low_memory_refusal_is_one_warning_line_without_a_traceback(caplog) -> None:
+    caplog.set_level(logging.WARNING, logger=_LOGGER)
+    exc = _raised(BackgroundAdmissionRefused("not started: host memory is critical"))
+
+    log_background_failure(logging.getLogger(_LOGGER), "Tips generation failed", exc)
+
+    [warning] = _warnings(caplog)
+    assert warning.getMessage() == "Tips generation failed: not started: host memory is critical"
+    assert warning.exc_info is None
 
 
 def test_a_long_acp_error_message_is_capped(caplog) -> None:

@@ -5,11 +5,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { api } from '../../api/client'
+import { DESKTOP_AGENT_CONFIG_QUERY_KEY } from '../../api/desktopAgentStateQuery'
 import type { DesktopAgentState } from '../../api/client/browserAndComputerUse'
 import { renderWithProviders } from '../../test/helpers'
 import { grants } from '../../test/computerUseSetupFixtures'
-import { DESKTOP_AGENT_CONFIG_QUERY_KEY, DESKTOP_AGENT_STATE_READ_RETRIES } from '../../hooks/useDesktopAgent'
+import { DESKTOP_AGENT_STATE_READ_RETRIES } from '../../hooks/useDesktopAgent'
+import { DESKTOP_AGENT_SCREENSHOTS_HIGHLIGHT_ANCHOR } from '../../hooks/settingHighlightIds'
 import { i18nT } from '../../i18n/t'
+import { PREVIEW_ASK_KIRO_CREW } from '../../utils/previewFlags'
 import DesktopAgentCard, { type DesktopAgentCardProps } from './DesktopAgentCard'
 
 const HANDOFF = i18nT('components.askAgent.ask_the_agent')
@@ -19,6 +22,7 @@ const STATE: DesktopAgentState = {
   reason: '',
   screenshots: false,
   speak_replies: false,
+  preview: true,
   slot: '',
   session_key: '',
   run: { state: 'idle', reason: '', target_app: '' },
@@ -40,6 +44,7 @@ function installBridge({ offered = true, mic = 'not-determined' as DesktopAgentM
     claimMic: vi.fn(),
   }
   window.desktopAgentAPI = bridge as unknown as DesktopAgentAPI
+  localStorage.setItem(PREVIEW_ASK_KIRO_CREW, '1')
   return bridge
 }
 
@@ -60,7 +65,6 @@ function renderCard(props: Partial<DesktopAgentCardProps> = {}, state: DesktopAg
     configReadAt: 0,
     saving: false,
     onSave: vi.fn(),
-    computerUseLocked: false,
     onOpenSystemSettings: vi.fn(),
     ...props,
   }
@@ -76,6 +80,7 @@ beforeEach(() => {
 afterEach(() => {
   delete window.desktopAgentAPI
   delete window.computerUseGrantAPI
+  localStorage.removeItem(PREVIEW_ASK_KIRO_CREW)
   vi.restoreAllMocks()
 })
 
@@ -106,79 +111,32 @@ describe('DesktopAgentCard: where it shows', () => {
     const permissions = await screen.findByTestId('permissions-card')
     expect(within(screen.getByTestId('desktop-agent-card')).getByTestId('permissions-card')).toBe(permissions)
   })
+
+  it('keeps the Permissions card in its full layout: the compact one is the panel\'s', async () => {
+    installBridge()
+    installGrantBridge({ accessibility: 'missing', screen_recording: 'granted' })
+    renderCard()
+    const permissions = await screen.findByTestId('permissions-card')
+    expect(permissions).not.toHaveAttribute('data-compact')
+    expect(within(permissions).getByTestId('permissions-row-accessibility')).not.toHaveClass('min-h-7.5')
+    expect(within(permissions).getByTestId('permissions-allow-accessibility')).not.toHaveClass('rounded-full')
+  })
 })
 
 describe('DesktopAgentCard: each step', () => {
-  it('the Computer Use step says what it hands over, and its button says Turn on', async () => {
-    installBridge()
-    renderCard({ computerUseOn: false })
-    const step = await screen.findByTestId('desktop-agent-step-computer-use')
-    expect(step).toHaveTextContent('Let Kiro Crew click and type in your apps')
-    expect(within(step).getByTestId('desktop-agent-turn-on-computer-use')).toHaveTextContent(/^Turn on$/)
-  })
-
-  it('the Computer Use step: Turn on makes the switch\'s own save, Computer Use on', async () => {
-    installBridge()
-    const { props } = renderCard({ computerUseOn: false })
-    const turnOn = await screen.findByTestId('desktop-agent-turn-on-computer-use')
-    expect(turnOn).toHaveTextContent(/^Turn on$/)
-    fireEvent.click(turnOn)
-    expect(props.onSave).toHaveBeenCalledTimes(1)
-    expect(props.onSave).toHaveBeenCalledWith({ enabled: true })
-  })
-
-  it('Turn on waits while a save is out, and stays off while a policy holds Computer Use off', async () => {
-    installBridge()
-    const { rerender, props } = renderCard({ computerUseOn: false, saving: true })
-    expect(await screen.findByTestId('desktop-agent-turn-on-computer-use')).toBeDisabled()
-    rerender(<DesktopAgentCard {...props} saving={false} computerUseLocked />)
-    expect(screen.getByTestId('desktop-agent-turn-on-computer-use')).toBeDisabled()
-    rerender(<DesktopAgentCard {...props} saving={false} computerUseLocked={false} />)
-    expect(screen.getByTestId('desktop-agent-turn-on-computer-use')).not.toBeDisabled()
-  })
-
-  it('the Computer Use step reads as done once it is on', async () => {
-    installBridge()
-    renderCard({ computerUseOn: true })
-    expect(await screen.findByTestId('desktop-agent-step-computer-use')).toHaveAttribute('data-done', 'true')
-    expect(screen.queryByTestId('desktop-agent-turn-on-computer-use')).toBeNull()
-  })
-
-  it('the Computer Use step names what the person keeps, on one line under it, off and on', async () => {
+  it('says it needs Computer Use while that is off, and never turns it on or off itself', async () => {
     installBridge()
     const { rerender, props } = renderCard({ computerUseOn: false })
-    const hint = await screen.findByTestId('desktop-agent-step-computer-use-hint')
-    expect(hint).toHaveTextContent(/^Stop it anytime, or click or type in the app it uses to pause it$/)
-    expect(within(screen.getByTestId('desktop-agent-step-computer-use')).getAllByTestId(/-hint$/)).toHaveLength(1)
+    const needs = await screen.findByTestId('desktop-agent-needs-computer-use')
+    expect(needs).toHaveTextContent(/^Needs Computer Use$/)
+    expect(within(needs).queryByRole('button')).toBeNull()
+    // The rest of the setup can come first, so its own steps stay usable.
+    expect(await screen.findByTestId('desktop-agent-shortcut-turn-on')).not.toBeDisabled()
+    expect(screen.queryByRole('button', { name: /^Turn (on|off)$/ })).toBeNull()
     rerender(<DesktopAgentCard {...props} computerUseOn />)
-    expect(screen.getByTestId('desktop-agent-step-computer-use-hint')).toHaveTextContent(/^Stop it anytime/)
-  })
-
-  it('once on, the Computer Use step shows Turn off, which makes the switch\'s own save, Computer Use off', async () => {
-    installBridge()
-    const { rerender, props } = renderCard({ computerUseOn: true })
-    const step = await screen.findByTestId('desktop-agent-step-computer-use')
-    const turnOff = within(step).getByTestId('desktop-agent-turn-off-computer-use')
-    expect(turnOff).toHaveTextContent(/^Turn off$/)
-    fireEvent.click(turnOff)
-    expect(props.onSave).toHaveBeenCalledTimes(1)
-    expect(props.onSave).toHaveBeenCalledWith({ enabled: false })
-    // It waits while a save is out, and stays put while a policy holds Computer Use.
-    rerender(<DesktopAgentCard {...props} saving />)
-    expect(screen.getByTestId('desktop-agent-turn-off-computer-use')).toBeDisabled()
-    rerender(<DesktopAgentCard {...props} saving={false} computerUseLocked />)
-    expect(screen.getByTestId('desktop-agent-turn-off-computer-use')).toBeDisabled()
-    // Off again: Turn on is back, and Turn off is gone.
-    rerender(<DesktopAgentCard {...props} computerUseOn={false} computerUseLocked={false} />)
-    expect(screen.queryByTestId('desktop-agent-turn-off-computer-use')).toBeNull()
-    expect(screen.getByTestId('desktop-agent-turn-on-computer-use')).toBeInTheDocument()
-  })
-
-  it('the two Turn on buttons one row apart say what each turns on', async () => {
-    installBridge()
-    renderCard({ computerUseOn: false })
-    expect(await screen.findByTestId('desktop-agent-turn-on-computer-use')).toHaveTextContent(/^Turn on$/)
-    expect(await screen.findByTestId('desktop-agent-shortcut-turn-on')).toHaveTextContent(/^Turn on shortcut$/)
+    expect(screen.queryByTestId('desktop-agent-needs-computer-use')).toBeNull()
+    expect(screen.queryByRole('button', { name: /^Turn (on|off)$/ })).toBeNull()
+    expect(props.onSave).not.toHaveBeenCalled()
   })
 
   it('Shortcut: Turn on saves the suggested chord, a refusal shows short text', async () => {
@@ -273,13 +231,17 @@ describe('DesktopAgentCard: each step', () => {
     expect(screen.queryByTestId('permissions-card')).toBeNull()
   })
 
-  it('Screenshots from Ask Kiro Crew requests is off by default and writes the keystone leaf, its own switch beside the Screen Recording row', async () => {
+  it('Screenshots and live view in Ask Kiro Crew is off by default and writes the keystone leaf, its own switch beside the Screen Recording row', async () => {
     installBridge()
     installGrantBridge()
     const { props } = renderCard()
-    const toggle = await screen.findByRole('switch', { name: 'Screenshots from Ask Kiro Crew requests' })
+    const toggle = await screen.findByRole('switch', { name: 'Screenshots and live view in Ask Kiro Crew' })
     await waitFor(() => expect(toggle).not.toBeDisabled())
     expect(toggle).toHaveAttribute('aria-checked', 'false')
+    // The row the chat's live card links to, and that row alone.
+    const row = document.querySelectorAll<HTMLElement>(`[data-setting-key="${DESKTOP_AGENT_SCREENSHOTS_HIGHLIGHT_ANCHOR}"]`)
+    expect(row).toHaveLength(1)
+    expect(within(row[0]).getAllByRole('switch')).toEqual([toggle])
     // The Screen Recording row shows whatever the switch says.
     expect(await screen.findByTestId('permissions-row-screen_recording')).toBeInTheDocument()
     fireEvent.click(toggle)
@@ -309,6 +271,17 @@ describe('DesktopAgentCard: each step', () => {
   })
 })
 
+describe('DesktopAgentCard: the approval mode of new chats', () => {
+  it('stands on the card', async () => {
+    installBridge()
+    vi.spyOn(api, 'kirocrewConfig').mockResolvedValue({ computer_use: { desktop_agent: { start_mode: 'normal' } } })
+    renderCard()
+    // Two reads in turn: the bridge's config mounts the card, then the row reads its own.
+    await waitFor(() => expect(api.kirocrewConfig).toHaveBeenCalled(), { timeout: 10_000 })
+    expect(screen.getByRole('combobox', { name: 'Approval mode for new chats' })).toBeInTheDocument()
+  })
+})
+
 describe('DesktopAgentCard: a State read that fails', () => {
   it('says so where its switches are, with no hand-off, and Retry reads it again', async () => {
     installBridge()
@@ -321,7 +294,7 @@ describe('DesktopAgentCard: a State read that fails', () => {
     read.mockResolvedValue({ ...STATE, screenshots: true, speak_replies: true })
     fireEvent.click(screen.getByTestId('desktop-agent-state-retry'))
     await waitFor(() => expect(screen.getByRole('switch', { name: 'Speak replies' })).toHaveAttribute('aria-checked', 'true'))
-    expect(screen.getByRole('switch', { name: 'Screenshots from Ask Kiro Crew requests' })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByRole('switch', { name: 'Screenshots and live view in Ask Kiro Crew' })).toHaveAttribute('aria-checked', 'true')
     expect(screen.queryByTestId('desktop-agent-state-error')).toBeNull()
     expect(screen.queryByTestId('desktop-agent-state-retry')).toBeNull()
   })

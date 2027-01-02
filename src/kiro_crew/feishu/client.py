@@ -32,11 +32,11 @@ import mimetypes
 import re
 import shutil
 import threading
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, NoReturn
 
 from kiro_crew import extras
+from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
 from kiro_crew.messaging.attachments import Attachment
 from kiro_crew.messaging.renderer import _default_redactor, chunk_text
 from kiro_crew.messaging.split import bounded_for_delivery, split_markdown_safe
@@ -426,12 +426,14 @@ class LarkClient:
         # Dedicated executor for the blocking REST replies. The default
         # (``None``) executor is process-global and shared with every other
         # ``run_in_executor`` caller in the gateway, so a burst of Feishu
-        # replies would steal its threads.
-        self._executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="feishu-rest")
+        # replies would steal its threads. Enqueue-only, as the loop submits here.
+        self._executor = EnqueueOnlyThreadPoolExecutor(
+            max_workers=4, thread_name_prefix="feishu-rest"
+        )
         # Downloads and file_send uploads get their own two workers, so large
         # files cannot hold up replies, and at most two SDK responses (each read
         # whole into memory) exist at once.
-        self._download_executor = ThreadPoolExecutor(
+        self._download_executor = EnqueueOnlyThreadPoolExecutor(
             max_workers=2, thread_name_prefix="feishu-download"
         )
         # Forward ref to the WS client so ``close()`` can stop it.
@@ -1053,6 +1055,7 @@ class LarkClient:
         if not ready:
             self._closed = True
             self._executor.shutdown(wait=False)
+            self._download_executor.shutdown(wait=False)
             try:
                 ws_loop.call_soon_threadsafe(ws_loop.stop)
             except RuntimeError:
@@ -1060,6 +1063,7 @@ class LarkClient:
             raise RuntimeError("Feishu WebSocket client initialization timed out")
         if startup_errors:
             self._executor.shutdown(wait=False)
+            self._download_executor.shutdown(wait=False)
             startup_error = startup_errors[0]
             raise RuntimeError("Feishu WebSocket client initialization failed") from startup_error
 

@@ -274,3 +274,17 @@ async def test_a_request_limit_that_is_not_1_to_600_is_400_and_changes_nothing(
     status, body = await _patch(client, tokens["grant_id"], {"rate_limit_per_minute": given})
     assert (status, body["error"]["code"]) == (400, "invalid_request")
     assert client.store.verify(tokens["access_token"]).rate_limit_per_minute is None
+
+
+@pytest.mark.asyncio
+async def test_the_owner_drops_a_work_folder_and_cannot_add_one(client, clock):
+    _, tokens = await _approved_tokens(client, clock)
+    grant_id = tokens["grant_id"]
+    status, body = await _patch(client, grant_id, {"workspace_roots": ["/not/held"]})
+    assert (status, body["error"]["code"]) == (403, "insufficient_scope")
+    status, body = await _patch(client, grant_id, {"workspace_roots": "x"})
+    assert (status, body["error"]["code"]) == (400, "invalid_request")
+    status, body = await _patch(client, grant_id, {"workspace_roots": []})
+    assert status == 200
+    _valid("Grant", body)
+    assert body["workspace_roots"] == []

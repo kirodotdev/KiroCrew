@@ -68,15 +68,15 @@ class TestVersionFeatures:
     def test_an_unknown_version_has_none(self, version):
         assert features.version_features(version) == frozenset()
 
-    def test_the_bundle_version_wins_over_the_relay_reading(self):
+    def test_only_the_bundle_version_is_read(self):
         harness = SimpleNamespace(bundle_engine_version="0.66.149", relay_engine_version="0.66.100")
         assert features.harness_version_features(harness) == BOTH
         relay = SimpleNamespace(bundle_engine_version="", relay_engine_version="0.66.120")
-        assert features.harness_version_features(relay) == EMA
+        assert features.harness_version_features(relay) == frozenset()
         assert features.harness_version_features(SimpleNamespace()) == frozenset()
 
     def test_a_session_handle_is_read_like_discards_mcp_oauth(self):
-        handle = SimpleNamespace(kas_bundle_engine_version="", kas_relay_engine_version="0.66.150")
+        handle = SimpleNamespace(kas_bundle_engine_version="0.66.150")
         assert oauth_version_features(handle) == BOTH
         provider = SimpleNamespace(client=SimpleNamespace(kas_bundle_engine_version="0.66.110"))
         assert oauth_version_features(provider) == EMA

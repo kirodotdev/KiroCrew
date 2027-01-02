@@ -39,6 +39,17 @@ except ImportError:  # pragma: no cover - a wheel exists for some platforms only
     pysqlite3 = None  # type: ignore[assignment]
 
 
+def _fts5_words(query: str) -> list[str]:
+    """Split ``query`` into words SQLite can take in a MATCH expression.
+
+    A NUL ends the expression inside its quoted word, and a lone surrogate (a
+    JSON escape, a query cut mid-emoji) cannot be bound: either fails the whole
+    query. The NUL is taken out, which joins the word around it, and the
+    surrogate becomes ``?``, which FTS5 reads as a gap between words.
+    """
+    return query.replace("\0", "").encode("utf-8", "replace").decode("utf-8").split()
+
+
 def fts5_quote_tokens(query: str) -> list[str]:
     """Quote each whitespace-separated token of ``query`` for FTS5 MATCH.
 
@@ -53,7 +64,7 @@ def fts5_quote_tokens(query: str) -> list[str]:
     (the user typed every word deliberately); knowledge retrieval drops stopwords
     and ORs them (natural-language recall).
     """
-    return ['"' + token.replace('"', '""') + '"' for token in query.split()]
+    return ['"' + token.replace('"', '""') + '"' for token in _fts5_words(query)]
 
 
 def fts5_segment_for_index(text: str) -> str:
@@ -121,9 +132,7 @@ def fts5_cjk_match_groups(query: str) -> list[str]:
     behaviour on non-CJK input.
     """
     groups: list[str] = []
-    for token in query.split():
-        if not token:
-            continue
+    for token in _fts5_words(query):
         parts: list[str] = []
         for chunk, cjk in script_runs(token):
             if not cjk:

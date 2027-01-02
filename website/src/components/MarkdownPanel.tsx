@@ -1,4 +1,4 @@
-import { composerDraftStoreFor } from '../utils/composerDraftStore'
+import { composerDraftStoreFor, hasComposerDraft, type ComposerDraftSnapshot } from '../utils/composerDraftStore'
 import { clearAnnotationHighlight, paintAnnotationHighlight } from '../utils/annotationHighlight'
 import { memo, useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo, useImperativeHandle, forwardRef } from 'react'
 import { OverlayPortal, useLocalCrewHidden } from './overlayRoot'
@@ -9,25 +9,27 @@ import ErrorNotice from './ErrorNotice'
 import { errMessage } from '../utils/thunkError'
 import { useConfirm } from './ConfirmDialog'
 import Clickable from './Clickable'
-import { formatCommentsMessage, instructionDraftKeyFor, type InlineComment } from './CommentOverlay'
+import { formatCommentsMessage, instructionDraftKeyFor, REVEAL_COMMENT_ROW_EVENT, type InlineComment } from './CommentOverlay'
+import { FOLDER_BODY_COLLAPSE_MS } from './FolderBody'
 import { useImageBoxDraft, useImageBoxHost } from './useImageBoxComments'
-import { ImageCommentCtx, popoverBesideBox, type PlainRect } from '../utils/imageComments'
+import { ImageCommentCtx, imageBoxDraftStoreKey, popoverBesideBox, type PlainRect } from '../utils/imageComments'
 import SelectionToolbar, { type SelectionAction, type SelectionComposer } from './SelectionToolbar'
 import MarkdownOutlineRail from './MarkdownToc'
 import { usePersistedBool } from '../hooks/usePersistedBool'
 import { useDiffSplit } from '../hooks/useDiffSplit'
 import { countLines } from './FileChangeChips'
-import { findBestOccurrence, findLooseSpan, indexPage, rangesForSpan, unselectableSpans, type PageIndex, type TextSpan } from '../hooks/useMarkdownCommentHighlights'
+import { indexPage, rangesForSpan, unselectableSpans, type PageIndex, type TextSpan } from '../hooks/useMarkdownCommentHighlights'
 import { detectFileType, BinaryFileCard, BYTE_BACKED_FILE_TYPES } from './FileRenderers'
-import { ContentRenderer, MD_EXTS, extOf, langFor, wrapCode } from './ContentRenderer'
+import { ContentRenderer, MD_EXTS, extOf, langFor, rendersMarkdownPreview, wrapCode } from './ContentRenderer'
+import { STRIP_SELECTOR, frontmatterAnchor, frontmatterLayout, frontmatterLocator } from './markdownPanelFrontmatterAnchor'
 import { downloadFileName } from '../utils/fileReadUrl'
-import { dropDeliveredComments, loadCommentDrafts, persistFileComments } from '../utils/commentDrafts'
+import { commentsSaveFailed, dropDeliveredComments, forgetCommentsSaveFailure, loadCommentDrafts, persistFileComments } from '../utils/commentDrafts'
 import { copyToClipboard } from '../utils/clipboard'
 import { anchorFromRange } from '../utils/selectionAnchor'
 import { isEditableTarget } from '../utils/editableTarget'
 import { codePassagePosition, codeQuoteRange, shadowSelectionRange, watchText } from '../utils/pierreShadow'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
-import { FileHeaderBreadcrumb, OverflowMenu, FileArtifactActionButton, KnowledgeToggleIconButton, barIconBtn } from './MarkdownPanelHeader'
+import { FileHeaderBreadcrumb, OverflowMenu, FileArtifactActionButton, KnowledgeToggleIconButton, barIconBtn, lineNumsApply } from './MarkdownPanelHeader'
 import { printPreview } from './markdownPanelPrint'
 import { useFileKnowledgeState, useFileArtifactState, type ReportError } from './useMarkdownPanelFileState'
 import { useCommentHint } from './useCommentHint'
@@ -58,6 +60,13 @@ interface SelectionInfo {
   inCode?: boolean
   /** Where in the preview's code blocks (see `InlineComment.codePosition`). */
   codePosition?: number
+  /** See `InlineComment.inFrontmatter`. */
+  inFrontmatter?: boolean
+  /** See `InlineComment.bodyStart`. */
+  bodyStart?: number
+  /** See `InlineComment.frontmatterKey`. */
+  frontmatterKey?: string
+  frontmatterIndex?: number
 }
 
 interface Props {
@@ -96,7 +105,9 @@ interface Props {
    *  travels the same way, for the same read. */
   onDiskContent?: (c: string, binary?: boolean, partial?: PartialCause | false) => void
   onSave: (filePath: string, content: string) => Promise<void>
-  onClose: () => void
+  /** `commentAsked` is true when the close guard already asked about, and the
+   *  user confirmed discarding, a comment, so a host need not ask again. */
+  onClose: (commentAsked: boolean) => void | boolean | Promise<void | boolean>
   liveWatch?: boolean
   /** Hands the comment batch to chat. Returning (or resolving) `false`, or
    *  throwing, means the send was refused and the batch stays pending; any
@@ -161,6 +172,13 @@ interface Props {
    *  this is what lets the document come back where the user left it (see
    *  `useScrollMemory`). Omitted by hosts without that lifecycle. */
   scrollMemoryKey?: string
+  /** The entry of the pending-comment store (`utils/commentDrafts`) this
+   *  panel's comment list is kept under. Defaults to `filePath`, the entry
+   *  every side-panel tab on the file shares; a host whose list must stay its
+   *  own (the file pop-out window, per chat) names a separate one. The list and
+   *  the typed selection-composer and image-box drafts are kept under it; the
+   *  file and its anchors are not. */
+  commentDraftKey?: string
   /** Open a folder as a folder tab in the host's side panel. When passed, the
    *  header path's right-click menu offers "Show folder in side panel", an
    *  in-app action that works whichever machine the browser is on. */
@@ -173,6 +191,9 @@ interface Props {
   /** Whether the buffer is now the only copy of a file deleted on disk, for a host
    *  whose own close (a window's) does not pass through this panel's guard. */
   onLastCopyChange?: (lastCopy: boolean) => void
+  /** Shown just above the pending-comment list, in the full-screen view too: a
+   *  host's word on how the last send of these comments went. */
+  commentStatus?: React.ReactNode
 }
 
 import { type PierreEditorHandle, type RevealTarget } from '../pierre'
@@ -201,6 +222,18 @@ const RICH_FILE_TYPES = ['image', 'svg', 'csv', 'json', 'jsonl', 'html', 'pdf', 
  *  toggle swaps the viewer for the text editor, as markdown's does. */
 const TEXT_EDITABLE_RICH_TYPES = new Set(['csv', 'json', 'jsonl', 'html', 'excalidraw'])
 
+/** The draft store a panel's selection-composer drafts are kept in, by its
+ *  comment-list key (`commentDraftKey ?? filePath`). */
+const commentComposerDraftKey = (commentsKey: string): string => `mc-comment-composer-draft:${commentsKey}`
+
+/** Whether this tab holds comment text typed under `commentsKey` (the panel's
+ *  `commentDraftKey ?? filePath`) and not yet added to its list (the selection
+ *  composer's or an image box's): what closing the tab would lose, since both
+ *  live in this tab's sessionStorage. Read-only. */
+export function hasUnaddedCommentDraft(commentsKey: string): boolean {
+  return hasComposerDraft(commentComposerDraftKey(commentsKey)) || hasComposerDraft(imageBoxDraftStoreKey(commentsKey))
+}
+
 /** Below this panel width the browser rail overlays the content instead of
  *  splitting it: a 240-300px rail inside a ~320px panel leaves the editor a few
  *  dozen pixels, which is not a usable file view. */
@@ -222,9 +255,17 @@ export interface MarkdownPanelHandle {
    *  disk first, the way the close does, so a file deleted under a live stream
    *  is found before the buffer -- then its only copy -- is replaced. */
   requestNavigate: (nav: (stillClean: () => boolean) => void) => void
+  /** Whether this panel holds comments nothing else has: a comment draft (the
+   *  open box's, or one stored for this file by a teardown), or added comments
+   *  a full localStorage refused to store. For a host that
+   *  closes the tab without `requestClose` (a batch close asks once for many). */
+  hasUnsavedComments: () => boolean
+  /** Drop what `hasUnsavedComments` reports, after the host's own confirmation:
+   *  every saved draft and the refused-save record. */
+  discardComments: () => void
 }
 
-export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPanel({ filePath, content, binary, partial, placeholder, onContentChange, onDiskContent, onSave, onClose, liveWatch, onSubmitComments, connected = true, connecting = false, onRefresh, reserveWidth, initialDiffMode, readOnly = false, onDiffModeChange, embedded, active = true, savedBaseline, revealLine, onRevealConsumed, browserRail, railOpen, onRailToggle, scrollMemoryKey, onFolderOpen, onFileOpen, onPopout, onLastCopyChange }: Props, ref) {
+export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPanel({ filePath, content, binary, partial, placeholder, onContentChange, onDiskContent, onSave, onClose, liveWatch, onSubmitComments, connected = true, connecting = false, onRefresh, reserveWidth, initialDiffMode, readOnly = false, onDiffModeChange, embedded, active = true, savedBaseline, revealLine, onRevealConsumed, browserRail, railOpen, onRailToggle, scrollMemoryKey, commentDraftKey, onFolderOpen, onFileOpen, onPopout, onLastCopyChange, commentStatus }: Props, ref) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   const ime = useImeGuard()
   const qc = useQueryClient()
@@ -314,24 +355,26 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
   // per chat and document: the tab's slot-scoped key, then this gateway-local
   // path. Without a chat to scope it to, it is not kept at all.
   const instructionDraftKey = readOnly ? undefined : instructionDraftKeyFor(scrollMemoryKey, filePath)
+  // The store entry the comment list is kept under (`commentDraftKey`).
+  const commentsKey = commentDraftKey ?? filePath
   const draftsRef = useRef<ReturnType<typeof loadCommentDrafts>>(null!)
   if (draftsRef.current === null) draftsRef.current = loadCommentDrafts()
-  const [comments, setComments] = useState<InlineComment[]>(() => readOnly ? [] : (draftsRef.current[filePath] ?? []))
-  // Sync state to the new filePath during render (not in a useEffect) so
-  // `comments` and `filePath` never disagree within a single render — otherwise
-  // a callback firing in the transition window would persist against the wrong
-  // file. setState-during-render is a supported React pattern (triggers a
-  // re-render before commit).
-  const prevFilePathRef = useRef(filePath)
-  if (prevFilePathRef.current !== filePath) {
-    prevFilePathRef.current = filePath
-    setComments(readOnly ? [] : (draftsRef.current[filePath] ?? []))
+  const [comments, setComments] = useState<InlineComment[]>(() => readOnly ? [] : (draftsRef.current[commentsKey] ?? []))
+  // Sync state to the new entry during render (not in a useEffect) so
+  // `comments` and `commentsKey` never disagree within a single render —
+  // otherwise a callback firing in the transition window would persist against
+  // the wrong file. setState-during-render is a supported React pattern
+  // (triggers a re-render before commit).
+  const prevCommentsKeyRef = useRef(commentsKey)
+  if (prevCommentsKeyRef.current !== commentsKey) {
+    prevCommentsKeyRef.current = commentsKey
+    setComments(readOnly ? [] : (draftsRef.current[commentsKey] ?? []))
   }
   // The anchor of the selection the composer is currently open over, resolved
   // while the DOM selection was still live (focus in the input collapses it).
   // A ref, not state: it is read only by the submit handler, and nothing renders
   // from it.
-  const pendingAnchorRef = useRef<{ anchor: string; line?: number; column?: number; startOffset?: number; renderedQuote?: string; inCode?: boolean; codePosition?: number } | null>(null)
+  const pendingAnchorRef = useRef<{ anchor: string; line?: number; column?: number; startOffset?: number; renderedQuote?: string; inCode?: boolean; codePosition?: number; inFrontmatter?: boolean; bodyStart?: number; frontmatterKey?: string; frontmatterIndex?: number } | null>(null)
   // Whether the annotation box is open — read by the panel's document-level
   // Escape handler so it yields the key to the box instead of closing the panel.
   const composerOpenRef = useRef(false)
@@ -393,6 +436,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
   const ext = extOf(filePath)
   const fileType = detectFileType(filePath)
   const isMarkdown = MD_EXTS.has(ext)
+  const markdownPreview = isMarkdown && rendersMarkdownPreview(filePath, !!placeholder)
   const isRichType = RICH_FILE_TYPES.includes(fileType)
   const canEditRich = TEXT_EDITABLE_RICH_TYPES.has(fileType) && !readOnly
   // The editor is on screen: a code or markdown buffer in source mode, or a
@@ -444,6 +488,8 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
 
   const lang = langFor(ext)
   const displayContent = isMarkdown ? content : wrapCode(content, ext)
+  // The leading frontmatter block's size, for placing comments around the strip.
+  const layout = useMemo(() => frontmatterLayout(markdownPreview ? displayContent : ''), [markdownPreview, displayContent])
 
   const {
     diskReadAbortRef, readFromDisk, setMissingOnDisk, partialCopy, partialCopyRef, bufferIsLastCopy,
@@ -453,7 +499,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
   useEffect(() => { onLastCopyChange?.(lastCopy) }, [lastCopy, onLastCopyChange])
 
 
-  const { diffData, diffChecking, diffQueryError, originalContent, comparedContent, gitPatch, diffUnavailable, diffViewShown, zeroDiff, zeroDiffText, diffErrorText, diffNoBaselineText, liveDiffTooLargeText, liveDiffRefused, reportLiveDiffDegraded, pagedDiffPath, gatewayPairPath } =
+  const { diffData, diffChecking, diffQueryError, originalContent, comparedContent, gitPatch, diffUnavailable, diffViewShown, zeroDiff, zeroDiffText, diffErrorText, diffNoBaselineText, liveDiffTooLargeText, liveDiffRefused, reportLiveDiffDegraded, pagedDiffPath, pagedDiffView, gatewayPairPath } =
     useMarkdownPanelDiff({ filePath, isRichType, canTextDiff, partial, editing, dirty, diffMode, content, initialDiffMode, onDiffModeChange, setDiffMode, diskTickRef, diffStartTickRef, patchOwedTick, qc })
   // The buffer is on screen as the editor or a preview: the binary card, the
   // zero-diff and diff-unavailable notices and the diff view each replace it.
@@ -528,6 +574,14 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
     } finally { setRefreshing(false) }
   }, [filePath, onRefresh, refreshing, dirty, readFromDisk, applyDiskRead, reportActionError, setMissingOnDisk])
 
+  /** Which close is current. Each guardedClose takes the next number, and a
+   *  confirmed Cancel, a path change or an unmount moves it on: a close still
+   *  waiting on the disk that sees another number was replaced (by a newer
+   *  close, a discard, another file or no panel at all) and stops, leaving the
+   *  decision to whatever replaced it. */
+  const closeGenRef = useRef(0)
+  useEffect(() => () => { closeGenRef.current++ }, [filePath])
+
   // Discard pending edits (matches the artifact detail page's Cancel button).
   // Re-reads the file from disk into the buffer, clearing dirty. Confirms first
   // because edits are gone for good. Only markdown-ish files have a preview to
@@ -543,6 +597,10 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
       title: i18nT('components.markdownPanel.discard_unsaved_changes'),
       confirmLabel: i18nT('components.markdownPanel.discard_changes_button'),
     }))) return
+    // The discard is the newer decision. A close still waiting on the disk
+    // stops here: asking again, it would overtake this re-read, keep the edits
+    // just let go and ask about them once more.
+    closeGenRef.current++
     setRefreshing(true)
     try {
       if (onRefresh) { await onRefresh(filePath) }
@@ -597,8 +655,18 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
         if (root.contains(range.startContainer) && root.contains(range.endContainer)) {
           const anchor = raw.trim()
           const rect = range.getBoundingClientRect()
+          // A strip value can show text its source spells differently (an
+          // escaped `\n` shown as a line break), which `resolveSourcePos` cannot
+          // align; its own element's line then beats the first copy of the text
+          // anywhere in the file, which can be another field's.
+          const stripLine = () => {
+            const el = range.startContainer.parentElement?.closest('[data-sourcepos]')
+            if (!el || !el.closest(STRIP_SELECTOR)) return undefined
+            const m = /^(\d+):(\d+)-/.exec(el.getAttribute('data-sourcepos') ?? '')
+            return m ? { line: +m[1], column: +m[2] } : undefined
+          }
           const coords = isMarkdown
-            ? (resolveSourcePos(range, root, displayContent) ?? findCoords(displayContent, raw) ?? findCoords(displayContent, anchor))
+            ? (resolveSourcePos(range, root, displayContent) ?? stripLine() ?? findCoords(displayContent, raw) ?? findCoords(displayContent, anchor))
             : (findCoords(content, raw) ?? findCoords(content, anchor))
           // The offset and the text to find come from `anchorFromRange`, which
           // reads `Range.toString()`: the space the highlighter searches.
@@ -612,7 +680,10 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
             startOffset = ra?.startOffset
             if (ra && ra.quote !== anchor) renderedQuote = ra.quote
           } catch { /* leave both undefined */ }
-          return { anchor, rect, range: range.cloneRange(), line: coords?.line, column: coords?.column, startOffset, renderedQuote }
+          // Which part of the preview the reader selected in, and in the strip
+          // which field, kept with the comment so its restore finds it there.
+          const fm = markdownPreview ? frontmatterAnchor(root, range, startOffset, renderedQuote ?? anchor, layout) : {}
+          return { anchor, rect, range: range.cloneRange(), line: coords?.line, column: coords?.column, startOffset, renderedQuote, ...fm }
         }
       }
     }
@@ -622,12 +693,13 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
       return { anchor: fallbackText, rect: new DOMRect(0, 0, 0, 0), range: undefined, line: coords?.line, column: coords?.column }
     }
     return undefined
-  }, [content, displayContent, isMarkdown])
+  }, [content, displayContent, isMarkdown, markdownPreview, layout])
 
   // Where an in-progress comment lives between teardowns the toolbar cannot
   // guard (a chat-slot switch replaces the side panel wholesale). Per file,
-  // per passage; see `composerDraftStoreFor`.
-  const composerDraftStore = useMemo(() => composerDraftStoreFor(`mc-comment-composer-draft:${filePath}`), [filePath])
+  // per passage; see `composerDraftStoreFor`. Keyed like the comment list, so a
+  // pop-out (whose sessionStorage starts as its opener's copy) keeps its own.
+  const composerDraftStore = useMemo(() => composerDraftStoreFor(commentComposerDraftKey(commentsKey)), [commentsKey])
 
   // An unsaved comment draft makes this tab NOT clean for the navigate/close
   // guards below: a rail click must open the next file beside it rather than
@@ -640,19 +712,42 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
   const composerDraftPassageRef = useRef<{ anchor: string; start: number } | null>(null)
   // The image box being commented on (see `useImageBoxComments`), declared
   // here because the draft guards discard it.
-  const imageBox = useImageBoxDraft(filePath, readOnly)
-  const { hasText: hasImageDraftText, discard: discardImageDraft } = imageBox
+  const imageBox = useImageBoxDraft(filePath, readOnly, commentsKey)
+  const { hasText: hasImageDraftText, hasKeptText: hasKeptImageDraftText, discard: discardImageDraft } = imageBox
   const hasCommentDraft = useCallback(() => composerDraftRef.current || hasImageDraftText(), [hasImageDraftText])
   const handleComposerDraftChange = useCallback((hasDraft: boolean, passage: { anchor: string; start: number } | null) => {
     composerDraftRef.current = hasDraft
     composerDraftPassageRef.current = hasDraft ? passage : null
   }, [])
-  const clearActiveDraftSlot = useCallback(() => {
+  const clearActiveDraftSlot = useCallback((clearTextDraft = true) => {
     const p = composerDraftPassageRef.current
-    if (p) composerDraftStore.clear(p.anchor, p.start)
+    if (clearTextDraft && p) composerDraftStore.clear(p.anchor, p.start)
+    composerDraftRef.current = false
     composerDraftPassageRef.current = null
     if (hasImageDraftText()) discardImageDraft()
   }, [composerDraftStore, hasImageDraftText, discardImageDraft])
+  // What closing the tab leaves behind: the open box's draft, and any text
+  // draft a teardown (a chat switch) stored for this file with no box open,
+  // which comes back the next time its passage is selected; a draft a post in
+  // flight holds is that flight's to settle. (A stored image
+  // box comes back on mount and guards a close through
+  // `hasKeptImageDraftText`, placed or not.) A
+  // read-only panel shares the store with the file's own tab and leaves it to
+  // that tab.
+  const snapshotCloseDrafts = useCallback(
+    (): ComposerDraftSnapshot => readOnly ? {} : composerDraftStore.snapshotUnheld(),
+    [readOnly, composerDraftStore],
+  )
+  const batchCloseDraftSnapshotRef = useRef<ComposerDraftSnapshot>({})
+  const discardCloseDrafts = useCallback((snapshot: ComposerDraftSnapshot) => {
+    if (!readOnly) composerDraftStore.clearAll(snapshot)
+    // The snapshot clears text conditionally. This still resets the open-box
+    // bookkeeping. An image box the close asked about goes too, placed or not,
+    // so a confirmed discard does not come back on reopen. One it did not ask
+    // about (drawn here, its image edited away) stays stored, as on main.
+    clearActiveDraftSlot(false)
+    if (hasKeptImageDraftText()) discardImageDraft()
+  }, [clearActiveDraftSlot, hasKeptImageDraftText, discardImageDraft, readOnly, composerDraftStore])
   /** Run `proceed` unless an unsaved comment draft would be lost, in which case
    *  ask first — in the draft's own words, since "unsaved changes" would read as
    *  file edits at risk. */
@@ -690,7 +785,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
     if (info) {
       if (info.range) applyHighlightMarks(info.range)
       else clearHighlightMarks()
-      pendingAnchorRef.current = { anchor: info.anchor, line: info.line, column: info.column, startOffset: info.startOffset, renderedQuote: info.renderedQuote, inCode: info.inCode, codePosition: info.codePosition }
+      pendingAnchorRef.current = { anchor: info.anchor, line: info.line, column: info.column, startOffset: info.startOffset, renderedQuote: info.renderedQuote, inCode: info.inCode, codePosition: info.codePosition, inFrontmatter: info.inFrontmatter, bodyStart: info.bodyStart, frontmatterKey: info.frontmatterKey, frontmatterIndex: info.frontmatterIndex }
     } else {
       // No DOM selection to map — anchor on the text the toolbar captured.
       clearHighlightMarks()
@@ -724,7 +819,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
 
   const handleComposerSubmit = useCallback((comment: string, text: string) => {
     const info = pendingAnchorRef.current ?? { anchor: text }
-    const newComment: InlineComment = { id: Math.random().toString(36).substring(2), anchor: info.anchor, text: comment, line: info.line, column: info.column, startOffset: info.startOffset, ...(info.renderedQuote ? { renderedQuote: info.renderedQuote } : {}), inCode: info.inCode, codePosition: info.codePosition }
+    const newComment: InlineComment = { id: Math.random().toString(36).substring(2), anchor: info.anchor, text: comment, line: info.line, column: info.column, startOffset: info.startOffset, ...(info.renderedQuote ? { renderedQuote: info.renderedQuote } : {}), inCode: info.inCode, codePosition: info.codePosition, ...(info.inFrontmatter != null ? { inFrontmatter: info.inFrontmatter } : {}), ...(info.bodyStart != null ? { bodyStart: info.bodyStart } : {}), ...(info.frontmatterKey != null ? { frontmatterKey: info.frontmatterKey, frontmatterIndex: info.frontmatterIndex } : {}) }
     setComments(prev => [...prev, newComment])
     composerOpenRef.current = false
     composerDraftRef.current = false
@@ -772,6 +867,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
    * button is disabled offline too — this is the behavioral backstop.
    */
   const submitInFlightRef = useRef(false)
+  const [submittingComments, setSubmittingComments] = useState(false)
   // Rows with an inline edit open: their typed text lives only in the row
   // until it is saved, so delivery must not remove them.
   const editingIdsRef = useRef(new Set<string>())
@@ -780,8 +876,9 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
     else editingIdsRef.current.delete(id)
   }, [])
   const submitAllComments = useCallback((extraPrompt?: string) => {
-    if (!connected || !onSubmitComments || comments.length === 0 || submitInFlightRef.current) return
+    if (!connected || !onSubmitComments || comments.length === 0 || submitInFlightRef.current) return false
     const sentFile = filePath
+    const sentKey = commentsKey
     const sent = new Map(comments.map(c => [c.id, c]))
     const unchanged = (c: InlineComment) => {
       const s = sent.get(c.id)
@@ -794,33 +891,42 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
       verdict = false
     }
     submitInFlightRef.current = true
-    Promise.resolve(verdict)
+    setSubmittingComments(true)
+    return Promise.resolve(verdict)
       .then(delivered => {
-        if (delivered === false) return
+        if (delivered === false) return false
         // Saved here rather than left to the persistence effect: the panel
         // may have unmounted or moved to another file while the send was
         // pending, and then no effect saves the sent file.
-        dropDeliveredComments(draftsRef.current, sentFile, unchanged)
-        if (prevFilePathRef.current === sentFile) setComments(prev => prev.filter(c => !unchanged(c)))
+        dropDeliveredComments(draftsRef.current, sentKey, unchanged)
+        if (prevCommentsKeyRef.current === sentKey) setComments(prev => prev.filter(c => !unchanged(c)))
+        return true
       })
-      .catch(() => { /* undelivered — keep the batch pending */ })
-      .finally(() => { submitInFlightRef.current = false })
-  }, [connected, onSubmitComments, comments, filePath, content])
+      .catch(() => false) // undelivered: the batch stays pending
+      .finally(() => { submitInFlightRef.current = false; setSubmittingComments(false) })
+  }, [connected, onSubmitComments, comments, filePath, commentsKey, content])
 
   useEffect(() => {
     if (editing) { pendingAnchorRef.current = null; clearHighlightMarks(); window.getSelection()?.removeAllRanges() }
   }, [editing, clearHighlightMarks])
 
+  const savedKeysRef = useRef(new Set<string>())
   // Centralize persistence: fires on any comments mutation (add / remove /
-  // submit-clear) and after the filePath sync-reset above. Keeping it in one
+  // submit-clear) and after the entry sync-reset above. Keeping it in one
   // place avoids duplicate writes from StrictMode double-invoked updaters and
   // eliminates persistComments from callback dep arrays.
   useEffect(() => {
     // A read-only panel (wtdiff) owns no drafts, so it never writes to the
     // per-path store (#9695) — otherwise it would clobber the file tab's.
     if (readOnly) return
-    persistFileComments(draftsRef.current, filePath, comments)
-  }, [comments, filePath, readOnly])
+    savedKeysRef.current.add(commentsKey)
+    persistFileComments(draftsRef.current, commentsKey, comments)
+  }, [comments, commentsKey, readOnly])
+
+  // Comments a refused write left in this panel's memory go with it when it
+  // unmounts (chat switch, panel collapse), so nothing is left for a reload to
+  // warn about.
+  useEffect(() => () => { for (const key of savedKeysRef.current) forgetCommentsSaveFailure(key) }, [])
 
   // ── Inline comment anchor highlights (CSS Custom Highlight API) ─────────
   // The markdown preview is react-markdown-reconciled, so we must NOT inject
@@ -875,12 +981,16 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
       prev.row.style.background = ''
       prev.row.style.transition = ''
     }
-    row.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    // A folded list opens first; the scroll waits for the fold to open.
+    const folded = !!row.closest('[inert]')
+    row.dispatchEvent(new Event(REVEAL_COMMENT_ROW_EVENT, { bubbles: true }))
+    const scroll = () => row.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    const t0 = folded ? window.setTimeout(scroll, FOLDER_BODY_COLLAPSE_MS) : (scroll(), undefined)
     row.style.transition = 'background 0.3s ease'
     row.style.background = 'var(--accent-subtle, rgba(99, 102, 241, 0.25))'
     const t1 = window.setTimeout(() => { row.style.background = '' }, 2800)
     const t2 = window.setTimeout(() => { row.style.transition = ''; commentFlashRef.current = null }, 3100)
-    commentFlashRef.current = { row, timers: [t1, t2] }
+    commentFlashRef.current = { row, timers: t0 === undefined ? [t1, t2] : [t0, t1, t2] }
   }, [])
 
   // ── Image box comments (see `useImageBoxComments`) ──────────────────────
@@ -974,6 +1084,8 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
       const skipped = () => (unselectable ??= unselectableSpans(textRoot, textNodes))
       let pageIndex: PageIndex | undefined
       const page = () => (pageIndex ??= indexPage(fullText, skipped()))
+      // Where each comment's quote is now, kept to the part it was made in.
+      const locate = frontmatterLocator({ root: textRoot, text: fullText, nodes: textNodes, skipped, page }, layout)
       for (const comment of comments) {
         // An image comment's anchor is the image's alt text, which is not text
         // in the document; its box is drawn by the image's overlay.
@@ -984,15 +1096,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
           if (r) { ranges.push(r); hits.push({ range: r, comment }) }
           continue
         }
-        const quote = comment.renderedQuote || comment.anchor
-        const bestIdx = findBestOccurrence(fullText, quote, comment.startOffset)
-        // A comment with no `renderedQuote` (saved before it existed, or made on
-        // the toolbar's fallback path) quotes the browser's selection string,
-        // which an exact search misses once it crosses cells, rows or
-        // paragraphs (see `findLooseSpan`).
-        const span = bestIdx >= 0
-          ? { start: bestIdx, end: bestIdx + quote.length }
-          : comment.renderedQuote ? null : findLooseSpan(page(), comment.anchor, comment.startOffset)
+        const span = locate(comment)
         if (!span) continue
         // A span that runs out of a table into the next paragraph covers the
         // table's Copy buttons, which the reader couldn't select: paint around them.
@@ -1069,7 +1173,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
       scrollRoot.removeEventListener('click', onClick)
       removeCommentTooltip()
     }
-  }, [comments, displayContent, editing, fullscreen, removeCommentTooltip, showCommentTooltip, flashCommentRow])
+  }, [comments, displayContent, layout, editing, fullscreen, removeCommentTooltip, showCommentTooltip, flashCommentRow])
 
   /** Bumped by every local edit (handleChange). A save clears `dirty` only if
    *  no edit landed while its write was in flight: the file holds `content` as
@@ -1112,6 +1216,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
   }, [])
 
   const guardedClose = useCallback(async (beforePrompt?: () => void) => {
+    const closeGen = ++closeGenRef.current
     // A buffer whose file is gone from disk is the only copy there is, edited
     // or not, so the file being gone decides the prompt: "Discard unsaved
     // changes?" would imply a saved version survives the close, and none does.
@@ -1128,22 +1233,31 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
     // the redaction tag would close unasked.
     let gone = lastCopy
     let unverified = false
-    if (!gone && liveWatch) {
+    // Only a buffer that can be the last copy has anything the disk's answer
+    // could protect. An empty buffer, the seeded "file not found" sentence and
+    // a binary tab's empty text buffer close without a read, so no other read
+    // of the tab can overtake their close.
+    if (!gone && liveWatch && bufferIsLastCopy()) {
+      const editGen = editGenRef.current
       // Quiet: whatever this read cannot answer, the dialog below says, so a
       // notice as well would tell it twice and outlive a Cancel.
-      const verdict = await adoptDisk({ quietFailure: true })
-      // The user may have typed while the read was out (which also aborts it):
-      // `dirty` captured above is stale, so nothing below trusts it, and an
-      // overtaken read closes nothing -- the next Escape asks again. A read
-      // that FAILED could not say whether the file is there: that is a
-      // question for the user, not a silent refusal (a gateway that is down
-      // would otherwise make the tab impossible to close).
-      if (verdict === 'superseded') return
-      // ...and only when there is a copy the answer could protect: an empty
-      // buffer, the seeded "file not found" sentence or a binary tab's empty
-      // text buffer would be told it "may hold the only remaining version" of
-      // nothing.
-      unverified = verdict === 'failed' && bufferIsLastCopy()
+      let verdict = await adoptDisk({ quietFailure: true })
+      // A newer read of this tab overtakes this one -- the watch re-reads on
+      // every frame that lands while a read is out -- and leaves the buffer and
+      // this close as they were, so the close asks the disk once more instead
+      // of doing nothing.
+      if (verdict === 'superseded' && editGenRef.current === editGen && closeGenRef.current === closeGen) verdict = await adoptDisk({ quietFailure: true })
+      // A replaced close stops. So does one the user typed past (the first
+      // keystroke on a clean buffer aborts the read): the render's `dirty` may
+      // be stale, so nothing below reads it, and the next Escape asks about
+      // the edits.
+      if (closeGenRef.current !== closeGen || (verdict === 'superseded' && editGenRef.current !== editGen)) return
+      // A read that FAILED, or was overtaken twice, could not say whether the
+      // file is there: that is a question for the user, not a silent refusal
+      // (a gateway that is down would otherwise make the tab impossible to
+      // close). Asked only while the buffer is still a copy, which the host can
+      // change while the close waits.
+      unverified = (verdict === 'failed' || verdict === 'superseded') && bufferIsLastCopy()
       gone = verdict === 'missing' && bufferIsLastCopy()
     }
     const ask: typeof confirm = (opts) => { beforePrompt?.(); return confirm(opts) }
@@ -1174,23 +1288,32 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
         confirmLabel: i18nT('components.markdownPanel.close_unverified_button'),
       }))) return
     } else if (dirtyNow) {
-      // An open comment draft is unsaved work too: closing discards it. The
-      // prompt names what is at risk — file edits take precedence when both are.
+      // File edits take precedence when both kinds of work are at risk. The
+      // comment gets its own prompt below because this one does not name it.
       if (!(await ask({
         title: i18nT('components.markdownPanel.discard_unsaved_changes'),
         confirmLabel: i18nT('components.markdownPanel.discard_changes_button'),
       }))) return
-    } else if (hasCommentDraft()) {
+    }
+    const closeDraftSnapshot = snapshotCloseDrafts()
+    const commentDraftAtStake = hasCommentDraft() || hasKeptImageDraftText() || Object.keys(closeDraftSnapshot).length > 0
+    // Added comments are safe to close over only once stored: a full
+    // localStorage leaves them in this panel alone.
+    const commentAsked = commentDraftAtStake || (!readOnly && commentsSaveFailed(commentsKey))
+    if (commentAsked) {
       if (!(await ask({
         title: i18nT('components.markdownPanel.discard_unsaved_comment'),
         confirmLabel: i18nT('components.markdownPanel.discard_comment_button'),
         // A host close can land while the panel is full screen.
         layer: 'top',
       }))) return
-      clearActiveDraftSlot()
     }
-    onClose()
-  }, [lastCopy, liveWatch, filePath, adoptDisk, bufferIsLastCopy, downloadLastCopy, onClose, confirm, clearActiveDraftSlot, partialCopyRef, hasCommentDraft])
+    // A host such as the file pop-out can still decline its own final close.
+    // Do not clear drafts until that callback confirms the document is gone.
+    if ((await onClose(commentAsked)) === false) return
+    discardCloseDrafts(closeDraftSnapshot)
+    if (!readOnly) forgetCommentsSaveFailure(commentsKey)
+  }, [lastCopy, liveWatch, filePath, adoptDisk, bufferIsLastCopy, downloadLastCopy, onClose, confirm, discardCloseDrafts, partialCopyRef, snapshotCloseDrafts, hasCommentDraft, hasKeptImageDraftText, readOnly, commentsKey])
   // Mirrors `lastCopy` for the navigate predicate below, which the host asks
   // after its own await.
   const lastCopyRef = useRef(lastCopy)
@@ -1220,13 +1343,16 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
     // re-asks it after its file read: the user can start typing during the read,
     // so an answer computed here would already be stale.
     let unsure = false
-    if (liveWatch && !dirtyRef.current && !hasCommentDraft() && !lastCopyRef.current) {
+    // Added comments a full localStorage did not store live only in this
+    // panel, so a re-target would drop them like an open draft.
+    const commentsUnsaved = () => !readOnly && commentsSaveFailed(commentsKey)
+    if (liveWatch && !dirtyRef.current && !hasCommentDraft() && !commentsUnsaved() && !lastCopyRef.current) {
       const verdict = await adoptDisk({ quietFailure: true })
       unsure = verdict !== 'ok' && verdict !== 'missing'
       if (verdict === 'missing' && bufferIsLastCopy()) unsure = true
     }
-    nav(() => !unsure && !dirtyRef.current && !hasCommentDraft() && !lastCopyRef.current)
-  }, [liveWatch, adoptDisk, bufferIsLastCopy, hasCommentDraft])
+    nav(() => !unsure && !dirtyRef.current && !hasCommentDraft() && !commentsUnsaved() && !lastCopyRef.current)
+  }, [liveWatch, adoptDisk, bufferIsLastCopy, hasCommentDraft, readOnly, commentsKey])
 
   // Expose the guarded close so an external control (e.g. the Files-tab inline
   // preview's "Back to files" bar) routes through the same dirty confirmation
@@ -1236,7 +1362,20 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
   // received the promise could `act()` on it un-awaited and wedge React's act
   // scope in tests — the close outcome is observable via onClose only. The
   // same for `requestNavigate`: its outcome is the `nav` call.
-  useImperativeHandle(ref, () => ({ requestClose: (opts) => { void guardedClose(opts?.beforePrompt) }, requestNavigate: (nav) => { void guardedNavigate(nav) } }), [guardedClose, guardedNavigate])
+  useImperativeHandle(ref, () => ({
+    requestClose: (opts) => { void guardedClose(opts?.beforePrompt) },
+    requestNavigate: (nav) => { void guardedNavigate(nav) },
+    hasUnsavedComments: () => {
+      const snapshot = snapshotCloseDrafts()
+      batchCloseDraftSnapshotRef.current = snapshot
+      return hasCommentDraft() || hasKeptImageDraftText() || Object.keys(snapshot).length > 0 || (!readOnly && commentsSaveFailed(commentsKey))
+    },
+    discardComments: () => {
+      discardCloseDrafts(batchCloseDraftSnapshotRef.current)
+      batchCloseDraftSnapshotRef.current = {}
+      if (!readOnly) forgetCommentsSaveFailure(commentsKey)
+    },
+  }), [guardedClose, guardedNavigate, snapshotCloseDrafts, hasCommentDraft, hasKeptImageDraftText, discardCloseDrafts, readOnly, commentsKey])
 
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
@@ -1443,7 +1582,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
               onPopout={onPopout} popoutDisabled={dirty}
               onSnapshot={artifactState.existing && !undecodedBytes ? handleSnapshot : undefined} snapshotting={artifactState.snapshotting}
               wordWrap={wordWrap} onToggleWordWrap={() => setWordWrap(!wordWrap)}
-              lineNums={lineNums} onToggleLineNums={() => setLineNums(!lineNums)}
+              {...(lineNumsApply({ diffShown: diffViewShown && !showBinaryCard && !zeroDiff && !diffUnavailable, previewShown, showsEditor, isRichType, isMarkdown, truncated: partial === 'truncated', fileType }) ? { lineNums, onToggleLineNums: () => setLineNums(!lineNums) } : {})}
               collapseUnchanged={collapseUnchanged} onToggleCollapseUnchanged={() => setCollapseUnchanged(!collapseUnchanged)}
               diffSplit={diffSplit} onToggleDiffSplit={diffMode ? () => setDiffSplit(!diffSplit) : undefined}
               diffView={diffMode} onToggleDiffView={canToggleRichDiff ? toggleDiffMode : undefined}
@@ -1498,11 +1637,11 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
             {!showBinaryCard && diffNoBaselineText && !editing && <ZeroDiffNotice message={diffNoBaselineText} onExitDiff={readOnly ? undefined : toggleDiffMode} />}
             {/* A background refetch keeps the cached diff on screen; only a first fetch blanks it. */}
             {viewBuilt && !showBinaryCard && !zeroDiff && !diffUnavailable && !(diffChecking && diffData == null) && (
-              <DiffViewBlock flush sideBySide={diffSplit} diffMode={diffViewShown} fileName={fileName} originalContent={originalContent} content={comparedContent} gitPatch={gitPatch} lineNums={lineNums} wordWrap={wordWrap} collapseUnchanged={collapseUnchanged} autoLineByLine={active} pagedPath={pagedDiffPath} gatewayPath={gatewayPairPath} />
+              <DiffViewBlock flush sideBySide={diffSplit} diffMode={diffViewShown} fileName={fileName} originalContent={originalContent} content={comparedContent} gitPatch={gitPatch} lineNums={lineNums} wordWrap={wordWrap} collapseUnchanged={collapseUnchanged} autoLineByLine={active} pagedPath={pagedDiffPath} pagedView={pagedDiffView} gatewayPath={gatewayPairPath} />
             )}
-            {viewBuilt && previewShown && <ImageCommentCtx.Provider value={imageCommentHost}><ContentRenderer flush isRichType={isRichType} richSource={canEditRich && editing} truncated={partial === 'truncated'} fileType={fileType} filePath={filePath} content={content} editing={editing} lang={lang} lineNums={lineNums} wordWrap={wordWrap} onChange={handleChange} onSave={handleSave}
+            {viewBuilt && previewShown && <ImageCommentCtx.Provider value={imageCommentHost}><ContentRenderer flush themeScope isRichType={isRichType} richSource={canEditRich && editing} truncated={partial === 'truncated'} placeholder={placeholder} fileType={fileType} filePath={filePath} content={content} editing={editing} lang={lang} lineNums={lineNums} wordWrap={wordWrap} onChange={handleChange} onSave={handleSave}
               diffBase={diffMode && editing && !liveDiffTooLargeText ? (originalContent || null) : undefined} diffSplit={diffSplit} diffExpandUnchanged={!collapseUnchanged} onLiveDiffDegraded={reportLiveDiffDegraded}
-              previewRef={previewRef} displayContent={displayContent} isMarkdown={isMarkdown} onFileOpen={onFileOpen} onFolderOpen={onFolderOpen} markdownClassName="msg-content text-sm leading-relaxed" editorRef={setRevealEditor} /></ImageCommentCtx.Provider>}
+              previewRef={previewRef} displayContent={displayContent} isMarkdown={isMarkdown} frontmatterStrip={markdownPreview} onFileOpen={onFileOpen} onFolderOpen={onFolderOpen} markdownClassName="msg-content text-sm leading-relaxed" editorRef={setRevealEditor} /></ImageCommentCtx.Provider>}
           </div>
           {viewBuilt && isMarkdown && !editing && <MarkdownOutlineRail containerRef={sidePanelScrollRef} />}
         </div>}
@@ -1526,7 +1665,8 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
           composer is viewport-fixed where the drag ended, so no ancestor transform
           may re-base it, and a Crew switch hides it with the pane. */}
       {!fullscreen && imageCommentPopover && <OverlayPortal>{imageCommentPopover}</OverlayPortal>}
-      {!fullscreen && <CommentOverlayBlock onSubmitComments={onSubmitComments} comments={comments} editComment={editComment} removeComment={removeComment} submitAllComments={submitAllComments} connected={connected} connecting={connecting} onEditingChange={trackRowEditing} draftKey={instructionDraftKey} />}
+      {!fullscreen && commentStatus}
+      {!fullscreen && <CommentOverlayBlock onSubmitComments={onSubmitComments} comments={comments} editComment={editComment} removeComment={removeComment} submitAllComments={submitAllComments} submitting={submittingComments} connected={connected} connecting={connecting} onEditingChange={trackRowEditing} draftKey={instructionDraftKey} shortcut={active} />}
     </DetailPanel>
     {fullscreen && <OverlayPortal>{
       // The onKeyDown here implements a focus trap for the modal dialog; a
@@ -1598,17 +1738,18 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
             {/* No hand-off: the editor holds an unsaved draft of this file, which leaving for the chat would discard. */}
             {!showBinaryCard && liveDiffTooLargeText && (liveDiffRefused ? <div className="px-3 pt-2"><ErrorNotice message={liveDiffTooLargeText} askAgent={false} testId="markdown-panel-live-diff-refused-fullscreen" /></div> : <p className="px-3 pt-2 text-[12px] text-muted" role="note" data-testid="markdown-panel-live-diff-too-large-fullscreen">{liveDiffTooLargeText}</p>)}
             {!showBinaryCard && diffNoBaselineText && !editing && <ZeroDiffNotice message={diffNoBaselineText} onExitDiff={readOnly ? undefined : toggleDiffMode} />}
-            {!showBinaryCard && !zeroDiff && !diffUnavailable && !(diffChecking && diffData == null) && <DiffViewBlock sideBySide={diffSplit} diffMode={diffViewShown} fileName={fileName} originalContent={originalContent} content={comparedContent} gitPatch={gitPatch} lineNums={lineNums} wordWrap={wordWrap} collapseUnchanged={collapseUnchanged} autoLineByLine={active} pagedPath={pagedDiffPath} gatewayPath={gatewayPairPath} />}
-            {previewShown && <ImageCommentCtx.Provider value={imageCommentHost}><ContentRenderer isRichType={isRichType} richSource={canEditRich && editing} truncated={partial === 'truncated'} fileType={fileType} filePath={filePath} content={content} editing={editing} lang={lang} lineNums={lineNums} wordWrap={wordWrap} onChange={handleChange} onSave={handleSave}
+            {!showBinaryCard && !zeroDiff && !diffUnavailable && !(diffChecking && diffData == null) && <DiffViewBlock sideBySide={diffSplit} diffMode={diffViewShown} fileName={fileName} originalContent={originalContent} content={comparedContent} gitPatch={gitPatch} lineNums={lineNums} wordWrap={wordWrap} collapseUnchanged={collapseUnchanged} autoLineByLine={active} pagedPath={pagedDiffPath} pagedView={pagedDiffView} gatewayPath={gatewayPairPath} />}
+            {previewShown && <ImageCommentCtx.Provider value={imageCommentHost}><ContentRenderer themeScope isRichType={isRichType} richSource={canEditRich && editing} truncated={partial === 'truncated'} placeholder={placeholder} fileType={fileType} filePath={filePath} content={content} editing={editing} lang={lang} lineNums={lineNums} wordWrap={wordWrap} onChange={handleChange} onSave={handleSave}
               diffBase={diffMode && editing && !liveDiffTooLargeText ? (originalContent || null) : undefined} diffSplit={diffSplit} diffExpandUnchanged={!collapseUnchanged} onLiveDiffDegraded={reportLiveDiffDegraded}
-              previewRef={fullscreenPreviewRef} displayContent={displayContent} isMarkdown={isMarkdown} onFileOpen={fullscreenFileOpen} onFolderOpen={fullscreenFolderOpen} previewStyle={mdPreviewStyle} editorRef={setRevealEditor} /></ImageCommentCtx.Provider>}
+              previewRef={fullscreenPreviewRef} displayContent={displayContent} isMarkdown={isMarkdown} frontmatterStrip={markdownPreview} onFileOpen={fullscreenFileOpen} onFolderOpen={fullscreenFolderOpen} previewStyle={mdPreviewStyle} editorRef={setRevealEditor} /></ImageCommentCtx.Provider>}
           </div>
           {isMarkdown && !editing && <MarkdownOutlineRail containerRef={fullscreenBodyRef} />}
         </div>
         {!editing && <SelectionToolbar key={filePath} containerRef={fullscreenBodyRef} actions={selectionActions} composer={selectionComposer} suspended={!active} codeSelection={!diffViewShown} />}
         {/* Inside the dialog, so its focus trap and stacking context cover it. */}
         {imageCommentPopover}
-        <CommentOverlayBlock onSubmitComments={onSubmitComments} comments={comments} editComment={editComment} removeComment={removeComment} submitAllComments={submitAllComments} connected={connected} connecting={connecting} onEditingChange={trackRowEditing} draftKey={instructionDraftKey} />
+        {commentStatus}
+        <CommentOverlayBlock onSubmitComments={onSubmitComments} comments={comments} editComment={editComment} removeComment={removeComment} submitAllComments={submitAllComments} submitting={submittingComments} connected={connected} connecting={connecting} onEditingChange={trackRowEditing} draftKey={instructionDraftKey} shortcut={active} />
         {/* Footer */}
         <Clickable className="shrink-0 flex items-center px-3 h-6 text-[11px] text-muted font-mono truncate cursor-pointer hover:text-text transition-colors" title={i18nT('components.markdownPanel.click_to_copy_path')} onClick={() => copyToClipboard(filePath)}>{filePath}</Clickable>
       </div>

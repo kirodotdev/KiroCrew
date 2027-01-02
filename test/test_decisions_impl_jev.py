@@ -185,9 +185,18 @@ class TestRequestShape:
         """``provider.api_key`` is agent-writable: a literal there could be any
         secret the agent read, so it is not a credential and nothing is sent."""
         rec = _Recorder(body=_ok_body({"is_urgent": _yes()}))
-        with pytest.raises(JevProtocolError, match="no api key"):
+        with pytest.raises(JevProtocolError, match="no api key") as raised:
             asyncio.run(_run(rec, [URGENT], api_key="sk-live-abc"))
         assert rec.requests == []
+        # Not "No key" on the Decisions card: a saved key would not be read either.
+        assert not hasattr(raised.value, "failure")
+
+    def test_a_reference_to_another_entry_is_not_a_missing_key(self):
+        rec = _Recorder(body=_ok_body({"is_urgent": _yes()}))
+        with pytest.raises(JevProtocolError, match="no api key") as raised:
+            asyncio.run(_run(rec, [URGENT], api_key="secret://ANOTHER_KEY"))
+        assert rec.requests == []
+        assert not hasattr(raised.value, "failure")
 
     @pytest.mark.parametrize(
         "model",
@@ -321,6 +330,44 @@ class TestSuccessfulParse:
         assert answer.value == "technical"
         assert answer.p == pytest.approx(0.85), "p is the mass behind the chosen option"
         assert answer.confidence == pytest.approx(0.82)
+        assert answer.probabilities == (0.08, 0.85, 0.07)
+
+    def test_a_partial_distribution_keeps_no_vector(self):
+        rec = _Recorder(
+            body=_ok_body(
+                {
+                    "department": {
+                        "type": "choice",
+                        "choice": "technical",
+                        "probabilities": {"technical": 0.85, "sales": 0.07},
+                    }
+                }
+            )
+        )
+        answer = asyncio.run(_run(rec, [CHOICE]))["department"]
+        assert answer.p == pytest.approx(0.85)
+        assert answer.probabilities is None
+
+    def test_a_distribution_naming_another_option_keeps_no_vector(self):
+        rec = _Recorder(
+            body=_ok_body(
+                {
+                    "department": {
+                        "type": "choice",
+                        "choice": "technical",
+                        "probabilities": {
+                            "technical": 0.85,
+                            "sales": 0.07,
+                            "billing": 0.05,
+                            "legal": 0.03,
+                        },
+                    }
+                }
+            )
+        )
+        answer = asyncio.run(_run(rec, [CHOICE]))["department"]
+        assert answer.p == pytest.approx(0.85)
+        assert answer.probabilities is None
 
     def test_confidence_is_optional_and_absent_means_none(self):
         """``confidence`` is provider metadata; missing must not read as 0.0."""
@@ -641,8 +688,9 @@ class TestFailures:
     def test_no_api_key_raises_before_any_request(self):
         """An empty bearer would come back 401 and be indistinguishable from a bad key."""
         rec = _Recorder(body=_ok_body({"is_urgent": _yes(0.1)}))
-        with pytest.raises(JevProtocolError, match="no api key"):
+        with pytest.raises(JevProtocolError, match="no api key") as raised:
             asyncio.run(_run(rec, [URGENT], api_key=""))
+        assert raised.value.failure == "no_key"
         assert rec.requests == [], "nothing may reach the network without a key"
 
     def test_no_questions_raises(self):
@@ -782,7 +830,8 @@ class TestResolveApiKey:
             constructed == []
         ), "only TYPESAFE_API_KEY may be read; nothing else touches the vault"
 
-    def test_a_vault_error_resolves_to_empty_rather_than_raising(self, monkeypatch, tmp_path):
+    def test_a_vault_that_cannot_be_read_is_not_a_missing_key(self, monkeypatch, tmp_path):
+        """The key may be there, so the Decisions card must not ask for one."""
         monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
         import kiro_crew.secrets.vault as vault_mod
 
@@ -791,7 +840,10 @@ class TestResolveApiKey:
                 raise OSError("vault key unreadable")
 
         monkeypatch.setattr(vault_mod, "SecretVault", _Vault)
-        assert resolve_api_key("secret://ANY") == ""
+        with pytest.raises(JevProtocolError, match="vault could not be read") as raised:
+            resolve_api_key("secret://TYPESAFE_API_KEY")
+        assert not hasattr(raised.value, "failure")
+        assert "unreadable" not in str(raised.value)
 
 
 # Defaults
@@ -894,6 +946,7 @@ class TestNoulAndScoreParse:
         assert answer.value == pytest.approx(0.2)
         assert answer.p == pytest.approx(0.8), "p is the more likely side's probability"
         assert answer.confidence is None
+        assert answer.probabilities is None
 
     def test_score_value_is_the_weighted_level_and_p_the_likeliest_level(self):
         rec = _Recorder(body=_ok_body({"frustration": _score_body()}))
@@ -901,6 +954,15 @@ class TestNoulAndScoreParse:
         assert answer.value == pytest.approx(1.05)
         assert answer.p == pytest.approx(0.95)
         assert answer.confidence == pytest.approx(0.92)
+        assert answer.probabilities == (0.0, 0.95, 0.05)
+
+    def test_a_score_naming_some_levels_keeps_no_vector(self):
+        rec = _Recorder(
+            body=_ok_body({"frustration": _score_body(probabilities={"1": 0.9, "2": 0.1})})
+        )
+        answer = asyncio.run(_run(rec, [FRUSTRATION]))["frustration"]
+        assert answer.p == pytest.approx(0.9)
+        assert answer.probabilities is None
 
     @pytest.mark.parametrize(
         "raw",

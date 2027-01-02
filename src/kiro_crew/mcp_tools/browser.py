@@ -22,9 +22,10 @@ directions on purpose:
   no other browser to fall back to, and there must not be one, or the control
   would not control anything. The gateway asks the same row again, fail-closed,
   and answers ``policy_denied``; that code ends a parked hand-back or ask wait too.
-* **The navigate gate**: only a public http(s) URL, or a local ``host:port``
+* **The navigate gate**: only a public http(s) URL, a local ``host:port``
   (a loopback spelling or a dev name such as ``myapp.test``) the OPERATOR listed in
-  ``dashboard.browser_local_origins``, is ever opened.
+  ``dashboard.browser_local_origins``, or a loopback or private IPv4 ``host:port`` the
+  owner named in that chat (the gateway decides that one) is ever opened.
   Everything else (loopback, private, link-local, the cloud metadata address, a
   parser-differential spelling) is refused, because those are where the user's
   own control planes live, this dashboard included. The same gate covers the
@@ -42,31 +43,37 @@ import base64
 import json
 import logging
 import os
-import socket
+import secrets
 import urllib.error
 import urllib.request
 from collections.abc import Callable
 from typing import Any
 
-from kiro_crew import mcp_core
+from kiro_crew import mcp_core, mcp_sent_file
 from kiro_crew.browser_harness import budgets
 from kiro_crew.browser_harness import quick_ask as qa
-from kiro_crew.browser_harness import url_gate
+from kiro_crew.browser_harness import upload_copy, url_gate
 from kiro_crew.browser_harness.governance import DENIED_CODE, DENIED_TEXT
-from kiro_crew.browser_harness.op_classes import HARNESS_HELPER_OPS
+from kiro_crew.browser_harness.op_classes import CARD_OPS, HARNESS_HELPER_OPS
+from kiro_crew.browser_harness.op_classes import args_are_scalar as _args_are_scalar
 from kiro_crew.browser_harness.op_classes import reads_only as _reads_only
 from kiro_crew.browser_harness.ops import SLOW_OPS, fit_outline
 from kiro_crew.chat_attachments import _encode_destination
 from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.install_liveness import is_pooled_backend
+from kiro_crew.loopback_http import nothing_sent
 from kiro_crew.mcp_caller import heartbeat_fields
 from kiro_crew.mcp_shared import DeferredTool
-from kiro_crew.mcp_tools.catalog.browser import (  # noqa: F401
-    BROWSER_OPS,
-    _ask_roles,
-    schemas,
-)
+from kiro_crew.mcp_tools.catalog.browser import BROWSER_OPS, _ask_roles, schemas  # noqa: F401
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
-from kiro_crew.validation import ASK_WAIT_SLICE_SECS, TextWithImage, format_ask_answers
+from kiro_crew.validation import (
+    ASK_WAIT_SLICE_SECS,
+    FieldSpec,
+    TextWithImage,
+    ToolSchema,
+    coerce_mcp_tool_args,
+    format_ask_answers,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -81,6 +88,12 @@ KEEPALIVE_PATH = "/api/session-keepalive"
 #: both reset on it, and the dispatch loop's MCP progress heartbeat beats at the same
 #: rate.
 HOLD_KEEPALIVE_SECS = 30.0
+
+# The flag names ``browser_harness.recording._FLAG_ARGS`` keeps; the op reads each by truthiness.
+_FLAG_SCHEMA = ToolSchema(
+    "browser", [FieldSpec(name, bool) for name in ("submit", "doubleClick", "load")]
+)
+
 # Derived from the gateway's own waits (``browser_harness.budgets``), with a
 # margin, so this shim never gives up on an op the gateway is still running: a
 # "did not answer" here while the click lands there is a click the model retries.
@@ -104,7 +117,7 @@ _NOT_INSTALLED_TEXT = (
 
 _URL_GATE_TEXT = (
     "Error: the browser tool only opens public http(s) URLs, plus local origins "
-    "the user listed under Settings -> Browser -> Local preview origins "
+    "the user listed under Settings -> Browser -> More -> Local addresses "
     "(dashboard.browser_local_origins, exact host:port such as localhost:5173, a "
     "dev name such as myapp.test:80, or a private-network IPv4 address such as "
     "10.0.0.1:80 for a router or NAS). "
@@ -117,16 +130,16 @@ _URL_GATE_TEXT = (
 
 _GATEWAY_PORT_GATE_TEXT = (
     "Error: port {port} is this dashboard's own address. The browser tool never "
-    "opens it, even when it is listed under Settings -> Browser -> Local preview "
-    "origins, so adding it there will not help. If the user wants to see this "
+    "opens it, even when it is listed under Settings -> Browser -> More -> Local "
+    "addresses, so adding it there will not help. If the user wants to see this "
     "page, ask them to open it in their own browser."
 )
 
 _PORT_UNKNOWN_GATE_TEXT = (
     "Error: the browser tool cannot open any local origin right now: it could not "
     "read the dashboard's own port, so it cannot rule out that this address is the "
-    "dashboard. Listing it under Settings -> Browser -> Local preview origins will "
-    "not help until the port can be read. Ask the user to open it in their own "
+    "dashboard. Listing it under Settings -> Browser -> More -> Local addresses "
+    "will not help until the port can be read. Ask the user to open it in their own "
     "browser, or try again later."
 )
 
@@ -177,6 +190,11 @@ def _url_refusal_text(url: Any) -> str:
     return _URL_GATE_TEXT
 
 
+def _gateway_may_open(url: Any) -> bool:
+    """Whether the gateway has the last word on *url*: the person may have named it."""
+    return isinstance(url, str) and url_gate.may_be_named(url, _gateway_port())
+
+
 def _url_allowed(url: Any) -> bool:
     """The navigate gate: public, or an operator-listed loopback origin."""
     if not isinstance(url, str):
@@ -184,6 +202,23 @@ def _url_allowed(url: Any) -> bool:
     return _navigate_target_is_public(url) or _navigate_target_is_allowed_local(
         url, _allowed_local_origins()
     )
+
+
+#: The call's own keys. Anything else at the top level is an op's argument in the wrong
+#: place: the tool, the approval card and the site grants read an op only from ``args``.
+_CALL_KEYS = ("op", "args", "handback_options")
+
+
+def _beside_op_note(op: str, args: dict[str, Any]) -> str:
+    """Names the arguments a call put beside ``op``, where nothing reads them, or ''.
+
+    Their values are left out: one can be text meant for a page.
+    """
+    keys = [str(key)[:40] for key in args if key not in _CALL_KEYS][:8]
+    if not keys:
+        return ""
+    shown = json.dumps({"op": op, "args": dict.fromkeys(keys, "...")})
+    return f"Not read: {', '.join(keys)}. An op's arguments go inside args: {shown}"
 
 
 def _gated_url(op: str, op_args: dict[str, Any]) -> Any:
@@ -200,33 +235,6 @@ def _gated_url(op: str, op_args: dict[str, Any]) -> Any:
     return None
 
 
-#: The one object-valued argument ``cdp`` and ``http_get`` each take, shape-checked
-#: by the gateway (``browser_harness.raw_ops``).
-_OBJECT_ARGS = {"cdp": "params", "http_get": "headers"}
-
-
-def _args_are_scalar(op: str, op_args: dict[str, Any]) -> bool:
-    """Reject non-scalar op arguments (e.g. an object-valued ``type.text``).
-
-    Every browser op takes string/number/bool values (a url, a ref, text, a
-    key) or a list of those; the nested objects are ``type``'s ``steps`` and the
-    one :data:`_OBJECT_ARGS` names for the op. Any other object would reach the page and render as ``[object Object]``,
-    so refuse it here rather than inserting garbage into the page.
-    """
-    for name, value in op_args.items():
-        if name == "steps" or name == _OBJECT_ARGS.get(op):
-            # Shape-checked by the gateway (``type_steps``, ``raw_ops``).
-            continue
-        if value is None or isinstance(value, (str, int, float, bool)):
-            continue
-        if isinstance(value, list) and all(
-            item is None or isinstance(item, (str, int, float, bool)) for item in value
-        ):
-            continue
-        return False
-    return True
-
-
 def _post_command(
     session_key: str,
     op: str,
@@ -238,7 +246,7 @@ def _post_command(
     """POST one op to the gateway, surfacing the HTTP status.
 
     Returns ``(status, body)`` -- ``status`` is ``None`` for a transport failure
-    (no gateway listening, a timeout). ``session_key`` goes in the BODY, where
+    (no gateway listening, a timeout; :func:`_send_json` tells the two apart). ``session_key`` goes in the BODY, where
     the gateway keys the live card and the input lock by it. ``session_header``
     is the ``dashboard:``-namespaced key for the ``X-Session-Key`` header, sent
     together with the per-session token (``_session_token_header``) only when
@@ -293,6 +301,12 @@ def _headers(session_header: str) -> dict[str, str]:
 
 
 def _send_json(req: urllib.request.Request, timeout_s: float) -> tuple[int | None, dict]:
+    """``(status, body)``; ``(None, {})`` when nothing reached a gateway.
+
+    Any other failure (a read timeout, a reset mid-reply) answers ``(None,
+    {"transport_error": True})``: the gateway may have taken the op and still be
+    running it, as ``mcp_core._post`` reports the same failure.
+    """
     try:
         # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- URL is the loopback gateway (_api_base()) + a fixed internal path; never agent-controlled  # noqa: E501
         with mcp_core._api_urlopen(req, timeout=timeout_s) as resp:
@@ -302,10 +316,47 @@ def _send_json(req: urllib.request.Request, timeout_s: float) -> tuple[int | Non
             return int(exc.code), json.loads(exc.read())
         except Exception:
             return int(exc.code), {}
-    except (urllib.error.URLError, TimeoutError, socket.timeout):
-        return None, {}
-    except Exception:
-        return None, {}
+    except Exception as exc:
+        return None, ({} if nothing_sent(exc) else {"transport_error": True})
+
+
+def _lost_reply(status: int | None, payload: Any) -> bool:
+    """The gateway may have taken the op, but its answer never arrived."""
+    return status is None and isinstance(payload, dict) and payload.get("transport_error") is True
+
+
+def _lost_reply_text(op: str, card_answered: bool = False) -> str:
+    """The tool's answer when the gateway may have taken the op but no answer came.
+
+    Neither "is Kiro Crew running?" nor a failure: the op may have run, and an
+    ``ask`` or a card op may have put a card in the chat that nothing waits on.
+    *card_answered* is a card op re-posted after its Allow, whose card is closed.
+    """
+    head = (
+        f"Error: no answer to the browser {op} arrived in time, so the outcome is unknown: "
+        f"this is not a refusal. The gateway may have received the {op}, and it may have "
+        "run, or may still run."
+    )
+    if op == "ask":
+        return (
+            f"{head} Its question may be on the user's card now, and nothing waits for the "
+            "answer. Take a snapshot first: it shows whether they filled the page. If the "
+            "snapshot is refused (ask_pending), the question is still open: tell the user in "
+            "chat what you need and end your turn. Do not ask it again: a new ask is refused "
+            "(busy) for the rest of this turn, even after the user has answered."
+        )
+    if op in CARD_OPS and not card_answered:
+        return (
+            f"{head} It may have run with no card, where the chat trusts browser steps. Check "
+            "whether it took effect before you repeat it, and repeat it only if it did not. "
+            "Its Allow card may also be in this chat, or may still appear. Repeat it with "
+            "exactly the same arguments: while that card is open, unanswered and still shows "
+            "the same details, the repeat waits on it instead of opening another. If the "
+            "repeat opens a new card instead (other arguments, or an upload whose files "
+            "changed), tell the user to answer the new card: Allow on the older one then runs "
+            "nothing."
+        )
+    return f"{head} Look before you repeat it: a snapshot shows what the page did."
 
 
 def _redacted(text: str) -> str:
@@ -435,12 +486,13 @@ def _read_text(result: dict[str, Any]) -> str:
     content = str(result.get("content", ""))
     offset = result.get("offset", 0)
     offset = offset if isinstance(offset, int) else 0
-    head = f"Browser read of {url}"
+    head = f"Browser read {'(html) ' if result.get('format') == 'html' else ''}of {url}"
     head += f"\ncharacters {offset}-{offset + len(content)} of {result.get('total', len(content))}"
     if isinstance(result.get("digest"), str):
         head += f"; digest {result['digest']}"
     if result.get("next_offset") is not None:
-        head += f"; more: call read again with offset {result['next_offset']}"
+        head += "; more: call read again with the same format and ref, and offset "
+        head += str(result["next_offset"])
     if result.get("truncated"):
         head += "; the page is longer than the gateway reads, the content stops there"
     # The gateway's own fixed text (ops.py), never page content.
@@ -496,18 +548,27 @@ def _policy_denied(payload: Any) -> bool:
     return isinstance(payload, dict) and payload.get("code") == DENIED_CODE
 
 
+#: What the agent is told when its chat goes on by itself later (``browser_continue``).
+_CONTINUES_TEXT = "You start again by yourself once they hand it back; nobody has to tell you."
+
+
+def _held_too_long_text(continues: bool) -> str:
+    minutes = int(budgets.HOLD_TIMEOUT_S // 60)
+    ending = _CONTINUES_TEXT if continues else "Continue when they say they are done."
+    return (
+        f"Error: user_in_control -- the user has held the browser for {minutes} minutes "
+        "without handing it back. Do not retry in a loop; tell them you are waiting "
+        f"and end your turn. {ending}"
+    )
+
+
 def _error_text(code: str, detail: str) -> str:
     if code == DENIED_CODE:
         return _POLICY_DENIED_TEXT
     if code == "not_installed":
         return _NOT_INSTALLED_TEXT
     if code == "user_in_control":
-        minutes = int(budgets.HOLD_TIMEOUT_S // 60)
-        return (
-            f"Error: user_in_control -- the user has held the browser for {minutes} minutes "
-            "without handing it back. Do not retry in a loop; tell them you are waiting "
-            "and end your turn. Continue when they say they are done."
-        )
+        return _held_too_long_text(False)
     detail = _redacted(detail or "the browser op failed")[:2000]
     return f"Error ({code}): {detail}" if code else f"Error: {detail}"
 
@@ -553,6 +614,8 @@ def _settle(op: str, status: int | None, payload: Any) -> str | None:
             + note
             + said
         )
+    if _lost_reply(status, payload):
+        return _lost_reply_text(op)
     if status is None:
         return "Error: the gateway did not answer the browser op (is Kiro Crew running?)"
     code = payload.get("code") if isinstance(payload, dict) else None
@@ -637,7 +700,7 @@ class _HandbackWait(DeferredTool):
         if _policy_denied(payload):
             return _POLICY_DENIED_TEXT
         if status == 200 and isinstance(payload, dict) and payload.get("hold_over") is True:
-            return _error_text("user_in_control", "") + _handed_back_text(
+            return _held_too_long_text(payload.get("continues") is True) + _handed_back_text(
                 payload.get("handed_back")
             )
         released = status == 200 and isinstance(payload, dict) and payload.get("released") is True
@@ -686,7 +749,59 @@ class _HandbackWait(DeferredTool):
         return None
 
 
+class _Uploading(DeferredTool):
+    """A parked ``upload``: the wait it is in, and the files' copy, dropped as it ends."""
+
+    def __init__(self, wait: DeferredTool, token: str) -> None:
+        self.wait, self.token = wait, token
+        self.due_at, self.progress_phase = wait.due_at, wait.progress_phase  # type: ignore[method-assign]
+
+    def step(self) -> str | None:
+        text = None
+        try:
+            text = self.wait.step()
+        except BaseException:
+            upload_copy.drop(self.token)
+            raise
+        if text is not None:
+            upload_copy.drop(self.token)
+        return text
+
+    def cancel(self) -> None:
+        upload_copy.drop(self.token)
+        self.wait.cancel()
+
+    def abandon(self) -> str | None:
+        upload_copy.drop(self.token)
+        return self.wait.abandon()
+
+
 def browser(name: str, args: dict[str, Any]) -> "str | DeferredTool":
+    if args.get("op") != "upload":
+        return _browser(args)
+    # The chat's stub made the copy when it does not start this server itself.
+    pooled = is_pooled_backend()
+    token = mcp_sent_file.call_token() if pooled else secrets.token_hex(16)
+    parked = False
+    try:
+        answer = _browser(args, token, pack=not pooled)
+        parked = isinstance(answer, DeferredTool)
+        return _Uploading(answer, token) if isinstance(answer, DeferredTool) else answer
+    finally:
+        if not parked:
+            upload_copy.drop(token)
+
+
+def _pack(token: str, op_args: dict[str, Any]) -> None:
+    from kiro_crew.browser_harness import upload
+
+    try:
+        upload.pack(token, op_args)
+    except Exception as exc:  # noqa: BLE001 - the gateway finds no copy, and says so
+        logger.warning("an upload was not copied (%s)", type(exc).__name__)
+
+
+def _browser(args: dict[str, Any], copy: str = "", *, pack: bool = False) -> "str | DeferredTool":
     # Governance gate (capabilities.browse). A policy that denies web browsing
     # stops it here, outright: there is no other browser to fall back to.
     session_key = mcp_core._resolve_session_key()
@@ -701,11 +816,18 @@ def browser(name: str, args: dict[str, Any]) -> "str | DeferredTool":
         return "Error: args must be a JSON object"
     if not _args_are_scalar(op, op_args):
         return "Error: args values must be strings, numbers, or booleans (or lists of those)"
+    # A runtime that sends boolean arguments as text sends a flag as "false", which an
+    # op reads as true: the exact texts "true" and "false" of these flags become the
+    # boolean, so the op, its recording and its card read the boolean.
+    op_args = coerce_mcp_tool_args(op_args, _FLAG_SCHEMA, scalar_strings=True)
 
     # The navigate gate, applied to every URL an op would open (see _gated_url).
     gated = _gated_url(op, op_args)
-    if gated is not None and not _url_allowed(gated):
-        return _url_refusal_text(gated)
+    beside = _beside_op_note(op, args)
+    if gated is not None and not _url_allowed(gated) and not _gateway_may_open(gated):
+        if beside and "url" not in op_args:  # no page was refused: the call named none
+            return f"Error: {op} got no url. {beside}"
+        return _url_refusal_text(gated) + (f"\n{beside}" if beside else "")
 
     # The caller's session key, resolved LENIENTLY like every other X-Session-Key
     # tool (artifacts, sessions, skills): on a default install the strict
@@ -723,6 +845,13 @@ def browser(name: str, args: dict[str, Any]) -> "str | DeferredTool":
 
     timeout_s = SLOW_COMMAND_TIMEOUT_SECS if op in SLOW_OPS else FAST_COMMAND_TIMEOUT_SECS
     logger.debug("browser/tool: op=%s session=%s -> POST %s", op, body_key, COMMAND_PATH)
+    if op == "upload":
+        if pack:
+            _pack(copy, op_args)
+        elif mcp_sent_file.copy_timed_out():
+            said = f"the files could not be copied for the upload. {mcp_sent_file.TOO_SLOW_HINT}"
+            return _error_text("not_copied", said)
+        op_args = {**op_args, upload_copy.COPY_ARG: copy}
     status, payload = _post_command(body_key, op, op_args, session_header, timeout_s)
     asked = _ask_wait(op, status, payload, body_key, session_header)
     if asked is not None:
@@ -732,7 +861,7 @@ def browser(name: str, args: dict[str, Any]) -> "str | DeferredTool":
         return carded
     text = _settle(op, status, payload)
     if text is not None:
-        return _with_shot_image(op, op_args, payload, text)
+        return _with_shot_image(op, op_args, payload, text + (f"\n{beside}" if beside else ""))
     # The person holds the browser: park, poll for the hand-back, then run the op.
     interrupted = isinstance(payload, dict) and payload.get("code") == "interrupted"
     return _HandbackWait(
@@ -757,10 +886,10 @@ _ASK_OUTCOME_TEXT = {
     "submitted": "the user's sign-in was typed into each screen of the site and submitted; "
     "you never see it. Take a snapshot: a code, a check or an error may follow.",
     "declined": "the user declined. Do not ask for the same thing again this turn.",
-    "passed": "the user finished it on the page themselves (the check, or the sign-in). "
-    "Passed only means they finished; it does not mean the sign-in succeeded. Take a "
-    "snapshot and check the page (e.g. their name in the top bar, not 'Sign in') "
-    "before you say they are signed in.",
+    "passed": "the user took over the page and the ask is over. Passed does not mean the "
+    "sign-in succeeded, or that they entered, submitted or finished anything. Take a "
+    "snapshot and check the page (e.g. their name in the top bar, not 'Sign in') before "
+    "you say they are signed in.",
     "confirmed": "the user confirmed and the button was clicked once. Take a snapshot.",
     "cancelled": "the user dismissed the ask, or the turn moved on. Nothing was entered.",
     "origin_changed": "the page changed under the ask, so the answer may not have landed "
@@ -768,6 +897,10 @@ _ASK_OUTCOME_TEXT = {
     "asking again; never repeat a payment or purchase without checking.",
     "timed_out": "the user did not answer in time. Tell them what you need and end your turn.",
 }
+#: Beside ``timed_out`` in a chat whose card can open the ask again.
+_ASK_AGAIN_TEXT = (
+    " They can open it again on the live card, and you are then started again to ask once more."
+)
 
 
 _TAKE_OVER = "ask the user to take over the browser instead"
@@ -865,8 +998,8 @@ def _ask_wait(
 class _AskWait(DeferredTool):
     """The parked ``ask`` op: polls ``/api/browser/ask/poll`` until the person answers.
 
-    Sliced and kept alive exactly like :class:`_HandbackWait`. Past the longest
-    ask's bound (plus a margin for the gateway's own lazy expiry) it answers
+    Sliced and kept alive exactly like :class:`_HandbackWait`. Past the longest an ask
+    can last (its time, and that time again from a takeover for it) it answers
     ``timed_out`` itself.
     """
 
@@ -875,7 +1008,9 @@ class _AskWait(DeferredTool):
         self.body_key = body_key
         self.session_header = session_header
         now = mcp_core.time.monotonic()
-        self.deadline = now + budgets.ASK_TIMEOUT_S + budgets.SHIM_MARGIN_S
+        # The gateway ends the ask, and starts its time again at a takeover for it; this
+        # later bound is only for a gateway that stopped answering.
+        self.deadline = now + 2 * budgets.ASK_TIMEOUT_S + budgets.SHIM_MARGIN_S
         self.next_poll = now
         self.next_keepalive = now + HOLD_KEEPALIVE_SECS
 
@@ -909,7 +1044,8 @@ class _AskWait(DeferredTool):
         if status != 200 or not isinstance(payload, dict) or payload.get("done") is not True:
             return None
         outcome = str(payload.get("outcome") or "")
-        return _ask_text(outcome if outcome in _ASK_OUTCOME_TEXT else "cancelled")
+        text = _ask_text(outcome if outcome in _ASK_OUTCOME_TEXT else "cancelled")
+        return text + _ASK_AGAIN_TEXT if payload.get("again") is True else text
 
 
 def _card_wait(
@@ -1026,6 +1162,8 @@ class _CardWait(DeferredTool):
             self.timeout_s,
             approval=self.ask_id,
         )
+        if _lost_reply(status, payload):
+            return _lost_reply_text(self.op, card_answered=True)
         typed = _typed_answer(status, payload)
         if typed is not None:
             # The route refused the step: words typed in the card's answer box are not

@@ -9,15 +9,16 @@ class binds it by name, so it reads and writes the session's own state on the in
 and a patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_awaiting_permission``, ``_cancel_unacked``,
-``_codex_compaction_pending``, ``_compaction_failed_at``, ``_drained_child_events``,
+``_codex_bare_failure``, ``_codex_compaction_pending``, ``_compaction_failed_at``, ``_drained_child_events``,
 ``_input_wait_emitted``, ``_last_stop_reason``, ``_mcp_sign_in_completed``,
-``_oauth_emitted_servers``, ``_prompt_or_tool_seen``, ``_stale_eligible``, ``_stale_probe``,
-``_tool_dispatched``, ``active_agent``, ``last_compaction_transient``.
+``_oauth_emitted_servers``, ``_permission_gate_events``, ``_permission_options``,
+``_prompt_or_tool_seen``, ``_stale_eligible``, ``_stale_probe``, ``_tool_dispatched``,
+``active_agent``, ``last_compaction_transient``.
 
 Instance fields read: ``_awaited_responses``, ``_cancel_grace_secs``, ``_cancel_ts``,
 ``_cancelled``, ``chat_shared``, ``_engine_fallback``, ``_ingress_seq``, ``_kas_compact_turn``,
 ``_keepalive_parked``, ``_keepalive_ts``, ``_own_ingress_seq``, ``_parked_total``, ``_queue``,
-``_runtime``, ``_session_id``, ``_skill_reads``, ``_steers_proven``,
+``_runtime``, ``_session_id``, ``_session_key``, ``_skill_reads``, ``_steers_proven``,
 ``_tool_call_diff_path``, ``_tool_call_harness_tool_name``, ``_tool_call_input_redacted``,
 ``_tool_call_inputs``, ``_tool_call_is_shell``, ``_tool_call_mcp_server``,
 ``_tool_call_raw_params``, ``_tool_call_tool_name``, ``_turn_done``, ``_watchdog``,
@@ -33,15 +34,24 @@ from collections.abc import AsyncGenerator
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import platform_compat
-from kiro_crew.acp import kas_wire, raw_sdk_tasks
+from kiro_crew.acp import (
+    kas_folder_round,
+    kas_wait_notices,
+    kas_wire,
+    raw_sdk_tasks,
+    tool_output_facts,
+    workflow_agent_calls,
+)
 from kiro_crew.acp._dispatch import (
     DRAIN_YIELD_AFTER_S,
     classify_notification,
+    codex_bare_turn_failure,
     error_is_refusal_terminal,
     parse_session_update,
     parse_text_chunk,
     redact_text,
 )
+from kiro_crew.acp._dispatch_parts.tool_result_events import _output_parts
 from kiro_crew.acp.client import (
     _COMPACTION_FAILED_TURN_BUDGET,
     _is_tool_interrupted_marker,
@@ -51,7 +61,9 @@ from kiro_crew.acp.client import (
     format_command_result,
 )
 from kiro_crew.acp.client_transport import _ends_agent_started_turn, _starts_agent_turn
+from kiro_crew.acp.disposed_session import answer_late_permission_on_handle
 from kiro_crew.acp.engine_fallback import normalize_kiro_v2
+from kiro_crew.acp.kas_refused_sign_in import raise_prompt_error
 from kiro_crew.acp.liveness import (
     EVIDENCE_ESTABLISHED_FLAT,
     EVIDENCE_PLATFORM_LIMITED,
@@ -69,11 +81,13 @@ from kiro_crew.acp.session_handle_native_children import (
     flush_closed_child_text,
 )
 from kiro_crew.acp.session_handle_runtime_contract import host_checks_sessions
+from kiro_crew.acp.session_handle_steering import read_steers
 from kiro_crew.acp.session_handle_watchdog import INTERACTIVE_POLICY_WAIT
 from kiro_crew.acp.stale_compaction import consume_stale_compaction_status
 from kiro_crew.acp.tool_silence import named_tool_call_id
 from kiro_crew.acp.types import (
     ACP_BACKEND_KIRO,
+    ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR,
     EVENT_AGENT_SWITCHED,
     EVENT_CLEAR_STATUS,
     EVENT_COMPACTION_STATUS,
@@ -104,6 +118,9 @@ from kiro_crew.acp.types import (
     JsonRpcMessage,
     claude_steer_runs,
 )
+from kiro_crew.acp.types_stop import engine_stop_reason
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+from kiro_crew.computer_use.live_source import own_turn
 from kiro_crew.constants import DENY_CAUSE_SURFACE_POLICY
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
@@ -161,6 +178,12 @@ async def _dispatch_events(
     # Observed-turn state. Unread on a prompted turn (observe_idle is None).
     _observe_t0 = last_data_ts
     _observe_started = False
+    # A backend that names no end for a turn it starts has it closed by a frame that
+    # follows. KAS closes a job's wake with a ``turn_end``: a stray response there (a steer's
+    # answer) or a usage_update says nothing about its end.
+    closes_by_frame = (
+        req_id == AGENT_STARTED_REQUEST_ID and not self._runtime.acp_backend == ACP_BACKEND_KAS
+    )
     # Cleared per turn: armed by the compaction branch below on a
     # `failed` status, then read by the post-failure budget check at the
     # loop top (mirrors AcpClient._prompt_loop).
@@ -401,7 +424,17 @@ async def _dispatch_events(
                         0.01,
                         min(_get_wait, _observe_t0 + observe_idle - platform_compat.awake_now()),
                     )
-                msg = await asyncio.wait_for(self._queue.get(), timeout=_get_wait)
+                msg = await workflow_agent_calls.next_frame(
+                    self,
+                    lambda wait: asyncio.wait_for(self._queue.get(), timeout=wait),
+                    _get_wait,
+                    none_is_silence=False,
+                    agent_turn_id=req_id if req_id == AGENT_STARTED_REQUEST_ID else None,
+                )
+                if req_id == AGENT_STARTED_REQUEST_ID or observe_idle is not None:
+                    own_turn(getattr(self, "_session_key", ""), msg)
+                if getattr(self, "_kas_compact_turn", False) and self._hold_job_wake_frame(msg):
+                    continue
             except asyncio.TimeoutError:
                 if (
                     observe_idle is not None
@@ -852,6 +885,7 @@ async def _dispatch_events(
                         yield AcpEvent(
                             kind=EVENT_COMPLETE,
                             stop_reason=reason,
+                            engine_stop_reason=engine_stop_reason("", refused=_refusal is not None),
                             refusal=_refusal,
                             usage=self.last_prompt_stats.to_turn_usage(),
                         )
@@ -864,11 +898,17 @@ async def _dispatch_events(
                     # in-flight prompt. Advertised ids feed the entitlement
                     # discriminator (see _wait_for_response).
                     # Under KAS machine mode a refused credential is the host token's.
-                    from kiro_crew.agent_sdk.kas_machine import raise_turn_error
-
-                    raise_turn_error(
+                    _error: Any = msg.error
+                    if self._runtime.acp_backend in ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR:
+                        # codex-acp's bare answer names no cause: raise it as
+                        # text, and let the turn read the error it wrote first.
+                        _bare = codex_bare_turn_failure(_error)
+                        self._codex_bare_failure = _bare
+                        _error = _bare or _error
+                    # Under Crew's sign-in one is checked before it reads as signed out.
+                    await raise_prompt_error(
                         self._runtime,
-                        msg.error,
+                        _error,
                         self._advertised_model_ids(),
                         backend=self._runtime.acp_backend,
                     )
@@ -876,6 +916,7 @@ async def _dispatch_events(
                 reason = ""
                 if isinstance(result, dict):
                     reason = result.get("stopReason", "") or ""
+                _stated = reason
                 if getattr(self, "_kas_compact_turn", False):
                     # ``_kiro/session/compact`` answers ``{success}`` with no
                     # stopReason; the answer IS the end of this turn.
@@ -902,6 +943,8 @@ async def _dispatch_events(
                         STOP_REASON_STALE_RECOVER,
                     )
                     reason = STOP_REASON_STALE_RECOVER
+                    # The engine only answered the gateway's own probe.
+                    _stated = ""
                     # Single-shot: the flag is consumed here so a later genuine
                     # cancel can never be misattributed to a stale probe.
                     self._stale_probe = False
@@ -945,6 +988,7 @@ async def _dispatch_events(
                 yield AcpEvent(
                     kind=EVENT_COMPLETE,
                     stop_reason=reason,
+                    engine_stop_reason=engine_stop_reason(_stated, refused=_refusal is not None),
                     refusal=_refusal,
                     usage=self.last_prompt_stats.to_turn_usage(),
                 )
@@ -966,7 +1010,7 @@ async def _dispatch_events(
                 if msg.id in self._awaited_responses:
                     self._queue.put_nowait(msg)
                     await asyncio.sleep(0)
-                elif req_id == AGENT_STARTED_REQUEST_ID and _ends_agent_started_turn(msg):
+                elif closes_by_frame and _ends_agent_started_turn(msg):
                     # A turn the agent started reads no response of its own, so a
                     # response nobody waits on is a prompt's late answer: the
                     # backend finished, and that ends this turn as its own
@@ -1026,6 +1070,9 @@ async def _dispatch_events(
             # Dispatch by method
             action = self._classify(msg)
 
+            if action == "permission" and await answer_late_permission_on_handle(self, msg):
+                # Asked after the cancel: answered ``cancelled``, never put to a person.
+                continue
             if action == "permission":
                 _perm_event = self._build_permission_event(msg)
                 if _perm_event is None:
@@ -1065,6 +1112,19 @@ async def _dispatch_events(
                     continue
                 if await self._refuse_unretained_provenance(msg, _perm_event):
                     continue
+                # KAS's folder round of a shell call this turn approved is a listing
+                # of that call's folder, not the command again: the consumer judges
+                # it as one. Only a request under such a call is checked; the check
+                # runs off the loop, so a Stop that landed meanwhile answers it as
+                # any late one.
+                if self._runtime.acp_backend == ACP_BACKEND_KAS and kas_folder_round.follows_a_yes(
+                    self, _perm_event
+                ):
+                    _perm_event = await kas_folder_round.corrected(self, msg.params, _perm_event)
+                    if await answer_late_permission_on_handle(self, msg):
+                        self._permission_gate_events.pop(_perm_event.request_id, None)
+                        self._permission_options.pop(_perm_event.request_id, None)
+                        continue
                 if _perm_event.child_low_fidelity and not self.child_fidelity_aware:
                     # This consumer never opted into the child-fidelity
                     # contract: it would run its ordinary hook/trust
@@ -1143,6 +1203,10 @@ async def _dispatch_events(
                 # A notification nothing here reads; one naming a call is a
                 # frame for it of a kind the silence timer cannot read.
                 self._retire_call_timer(named_tool_call_id(msg.params))
+                # The engine waits to send a limited request again: a notice row.
+                _engine_wait = kas_wait_notices.wait_event(msg)
+                if _engine_wait is not None:
+                    yield _engine_wait
             elif action == "update":
                 # A session that left the permission state its host requires is
                 # closed before any of the frame is yielded. Read only on a host
@@ -1171,8 +1235,10 @@ async def _dispatch_events(
                     # The engine's own end of the turn it started: the
                     # observed turn's terminal, read like a prompt response's.
                     reason = _boundary[1] or STOP_REASON_END_TURN
+                    _stated = _boundary[1]
                     if self._stale_probe and reason == STOP_REASON_CANCELLED:
                         reason = STOP_REASON_STALE_RECOVER
+                        _stated = ""
                         self._stale_probe = False
                     reason, _refusal = self.last_prompt_stats.terminal_refusal(reason)
                     self._last_stop_reason = reason
@@ -1183,11 +1249,28 @@ async def _dispatch_events(
                     yield AcpEvent(
                         kind=EVENT_COMPLETE,
                         stop_reason=reason,
+                        engine_stop_reason=engine_stop_reason(
+                            _stated, refused=_refusal is not None
+                        ),
                         refusal=_refusal,
                         usage=self.last_prompt_stats.to_turn_usage(),
                     )
                     return
-                for ev in self._handle_update(msg):
+                # A large tool result's whole-output redaction runs off the loop
+                # first; awaiting it here keeps this session's frames in order.
+                with tool_output_facts.offered(
+                    await tool_output_facts.precompute_frame(msg, _output_parts)
+                ):
+                    _frame_events = self._handle_update(msg)
+                # A claude steer this frame proves read is reported ahead of the
+                # frame's own events, so its reply comes after the report.
+                for _read_steer in await read_steers(self):
+                    yield AcpEvent(
+                        kind=EVENT_STEER_CONSUMED,
+                        text=_read_steer,
+                        message_id=claude_steer_runs(self).proof_text_id,
+                    )
+                for ev in _frame_events:
                     # Before the yield, so the observation is recorded even for a
                     # consumer that stops pulling: the call already ran, and this
                     # is the only in-band notice that it did.
@@ -1236,7 +1319,7 @@ async def _dispatch_events(
                             tool_interrupted=True,
                         )
                         return
-                if req_id == AGENT_STARTED_REQUEST_ID and _ends_agent_started_turn(msg):
+                if closes_by_frame and _ends_agent_started_turn(msg):
                     # The usage_update that closes a cycle Claude Code ran on its
                     # own: no response comes for a turn nobody prompted.
                     self._tool_dispatched = False
@@ -1343,7 +1426,7 @@ async def _dispatch_events(
                             "Compaction failed on session %s: %s",
                             self._session_id,
                             (
-                                summary
+                                compaction_failure_detail(params, with_raw=True)
                                 if self._runtime.recording_allowed
                                 else "reason not logged outside persistent memory"
                             ),

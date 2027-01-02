@@ -54,6 +54,7 @@ vi.mock('framer-motion', async () => {
     motion,
     AnimatePresence: ({ children }: { children?: React.ReactNode }) => React.createElement(React.Fragment, null, children),
     LayoutGroup: ({ children }: { children?: React.ReactNode }) => React.createElement(React.Fragment, null, children),
+    cubicBezier: () => (u: number) => u,
   }
 })
 
@@ -398,6 +399,34 @@ describe('chat sidebar — board view window-relative drag ceiling', () => {
     expect(localStorage.getItem('mc-sidebar-width')).toBe('4726')
     act(() => { setWin(5120); r.rerenderAtWidth(5120) })
     expect(r.panel.style.width).toBe('4726px')
+  })
+
+  it('caps paint and drag at the inset shell row without replacing a wider preference', ({ onTestFinished }) => {
+    let insetX = 84
+    const readRect = HTMLElement.prototype.getBoundingClientRect
+    const probe = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return this.style.paddingLeft === 'var(--safe-area-shell-left)'
+        ? DOMRect.fromRect({ width: insetX })
+        : readRect.call(this)
+    })
+    onTestFinished(() => probe.mockRestore())
+    setWin(951)
+    setRailWidth(74)
+    localStorage.setItem('mc-sidebar-width', '557')
+    const r = renderSidebar()
+    const separator = r.getByRole('separator', { name: 'Resize sidebar' })
+    expect(r.panel.style.width).toBe('473px')
+    expect(separator).toHaveAttribute('aria-valuemax', '473')
+    fireEvent.pointerDown(r.handle, { clientX: 500, pointerId: 5 })
+    fireEvent.pointerMove(r.handle, { clientX: 800, pointerId: 5 })
+    fireEvent.pointerUp(r.handle, { clientX: 800, pointerId: 5 })
+    expect(localStorage.getItem('mc-sidebar-width')).toBe('557')
+    act(() => {
+      insetX = 0
+      window.dispatchEvent(new Event('orientationchange'))
+    })
+    expect(r.panel.style.width).toBe('557px')
+    expect(localStorage.getItem('mc-sidebar-width')).toBe('557')
   })
 
   it('a drag pushed against the ceiling keeps a wider saved width', () => {

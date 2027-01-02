@@ -52,15 +52,20 @@ export function useChatPanelTypedFields({
     setLocalKeepChars(String(mcQ.data.agent?.completion_keep_chars ?? COMPLETION_KEEP_CHARS_DEFAULT))
   }
 
+  // As the turn time limit below: a blur without an edit saves nothing.
+  const keepCharsEditedRef = useRef(false)
   const keepCharsMut = useMutation({
     mutationFn: (n: number) => api.patchConfig(KEEP_CHARS_PATH, n),
     // The failure banner is scoped to this row's path, so a retry clears it.
     onMutate: () => clearOwnPathError(KEEP_CHARS_PATH),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['kirocrewConfig'] }),
     // A failed save keeps the typed number on screen beside the failure, so it
-    // can be retried rather than retyped, as the folder field below does.
-    onError: () => {
+    // can be retried rather than retyped, as the folder field below does. Still
+    // marked edited, so the next blur retries it.
+    onError: (_err, n) => {
       setPathSaveError(KEEP_CHARS_PATH, i18nT('pages.settings.chatPanel.failed_to_save_completion_keep_characters'))
+      keepCharsEditedRef.current = true
+      setLocalKeepChars(String(n))
     },
   })
 
@@ -277,7 +282,7 @@ export function useChatPanelTypedFields({
     onError: (err: unknown) => setSaveError(saveFailureText(err, i18nT('pages.settings.chatPanel.failed_to_save_completion_keep_mode'))),
   })
   return {
-    localKeepChars, setLocalKeepChars, keepCharsMut, localTurnLimit, setLocalTurnLimit,
+    localKeepChars, setLocalKeepChars, keepCharsEditedRef, keepCharsMut, localTurnLimit, setLocalTurnLimit,
     turnLimitEditedRef, turnLimitMut, localFolderRoot, setLocalFolderRoot, folderRootError,
     setFolderRootError, folderRootSaved, setFolderRootSaved, folderRootErrorId,
     folderRootEditedRef, folderRootIme, folderRootMut, commitFolderRoot, localWaitSecs,

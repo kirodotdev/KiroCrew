@@ -468,6 +468,28 @@ class TestSkipFile:
         assert row["status"] == "skipped"
 
 
+@pytest.mark.parametrize("verb", ["retry", "skip"])
+@pytest.mark.asyncio
+async def test_a_file_being_read_refuses_retry_and_skip(store, verb):
+    # The read owns a 'scanning' row until its terminal write, which would overwrite this one.
+    sid = store.add_source("test", "local_folder", "/tmp/vault")
+    store.db.execute(
+        "INSERT INTO folder_file_state (source_id, file_path, last_seen, status) VALUES (?, ?, ?, ?)",
+        (sid, "/tmp/vault/a.md", "2026-01-01", "scanning"))
+    store.db.commit()
+
+    async with TestClient(TestServer(_make_app(store))) as client:
+        resp = await client.post(f"/api/knowledge/sources/{sid}/files/{verb}",
+                                 json={"file_path": "/tmp/vault/a.md"})
+        assert resp.status == 409
+        assert (await resp.json())["code"] == "file_being_read"
+
+    row = store.db.execute(
+        "SELECT status FROM folder_file_state WHERE source_id = ? AND file_path = ?",
+        (sid, "/tmp/vault/a.md")).fetchone()
+    assert row["status"] == "scanning"
+
+
 class TestRenameSource:
     @pytest.mark.asyncio
     async def test_rename_updates_name(self, store):

@@ -99,6 +99,45 @@ async def test_an_app_token_granted_one_cron_route_is_refused_the_others(monkeyp
         assert resp.status == status, (method, path)
 
 
+#: What an app's page declares to forget its hosts, and nothing else of the launch routes.
+FORGET_ENTRY = "/api/cloud/launch/*/forget"
+
+
+def test_the_forget_entry_admits_forget_alone() -> None:
+    job = "0a1b2c3d4e5f"
+    assert _api_pattern_matches(FORGET_ENTRY, f"/api/cloud/launch/{job}/forget")
+    for path in (
+        "/api/cloud/launch",
+        f"/api/cloud/launch/{job}",
+        f"/api/cloud/launch/{job}/cancel",
+        f"/api/cloud/launch/{job}/signin",
+        "/api/cloud/launch//forget",
+        f"/api/cloud/launch/{job}/x/forget",
+    ):
+        assert not _api_pattern_matches(FORGET_ENTRY, path), path
+
+
+@pytest.mark.asyncio
+async def test_an_app_token_granted_forget_passes_scope_for_forget_alone(monkeypatch) -> None:
+    # Scope only: the forget handler then refuses every app token
+    # (test_app_hosts_failed_launch.py), so only the owner's own page session forgets.
+    import kiro_crew.dashboard.token_auth as _ta
+
+    monkeypatch.setattr(_ta, "_app_api_allowlist", lambda name: (FORGET_ENTRY,))
+    mw = token_auth_middleware()
+    token = generate_token("hosts-page", app="hosts-page")
+    job = "0a1b2c3d4e5f"
+    for method, path, status in (
+        ("POST", f"/api/cloud/launch/{job}/forget", 200),
+        ("POST", "/api/cloud/launch", 403),
+        ("DELETE", f"/api/cloud/launch/{job}", 403),
+        ("POST", f"/api/cloud/launch/{job}/cancel", 403),
+    ):
+        req = _make_request(path=path, query={"token": token}, method=method)
+        resp = await mw(req, _ok_handler)
+        assert resp.status == status, (method, path)
+
+
 @pytest.mark.parametrize(
     ("method", "raw_path"),
     [("DELETE", "/api/crons/j1%2Fenable"), ("PATCH", "/api/crons/j1%2fenable")],
@@ -247,7 +286,7 @@ async def test_app_token_refused_on_a_held_back_entry_is_told_how_to_fix_it(monk
     import kiro_crew.dashboard.token_auth as _ta
     from kiro_crew.dashboard.app_scope_refusal import GrantFacts
 
-    stamp = time.time()
+    stamp = time.monotonic()
     # The scope check pins a not owner-enabled app to an empty allowlist first.
     monkeypatch.setattr("kiro_crew.apps.host_exec_grants.host_exec_granted", lambda _n: True)
     monkeypatch.setattr(_ta, "_app_perms_cache", {"file-explorer": (stamp, ("/api/sessions",))})
@@ -603,11 +642,17 @@ async def test_the_frozen_chat_completions_route_keeps_the_html_refusal() -> Non
 async def test_an_api_route_without_a_credential_keeps_the_flat_refusal() -> None:
     import json
 
+    from kiro_crew.dashboard.crew_api_errors import SESSION_HINT
+
     mw = token_auth_middleware()
     resp = await mw(_make_request(path="/api/members"), _ok_handler)
     assert resp.status == 403
     assert resp.headers["X-Auth-Required"] == "true"
-    assert json.loads(resp.body) == {"error": "Token required", "code": "forbidden"}
+    assert json.loads(resp.body) == {
+        "error": "Token required",
+        "code": "forbidden",
+        "hint": SESSION_HINT,
+    }
     assert "X-Request-Id" not in resp.headers
 
 

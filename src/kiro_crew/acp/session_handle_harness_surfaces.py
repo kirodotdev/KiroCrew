@@ -15,7 +15,7 @@ frames here, one session at a time, through the same readers:
   any of these.
 
 A claude session's own frame also moves the steers its turn accepted on
-(``acp.steering_wire.ClaudeSteerRuns``), so a stopped turn reports the ones it ran.
+(``acp.steering_wire.ClaudeSteerRuns``), so the turn reports each one once it is read.
 
 Each reader checks its own ``ACP_BACKENDS_*`` set and that the frame names this
 session, so a frame of another session, or of a backend outside the sets, passes

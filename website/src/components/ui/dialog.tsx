@@ -68,12 +68,18 @@ interface DialogContentProps
   hideClose?: boolean
   /** Raise one dialog's overlay above a lower modal without changing every caller. */
   overlayClassName?: string
+  /** `sheet`: a phone's bottom sheet, full width on the bottom edge and scrolling inside,
+   *  in place of the centred card. `p-safe` keeps its content clear of the home indicator
+   *  and the side insets while its background reaches the edges, and `pt-0` drops its top
+   *  inset (an installed app's notch), which a sheet on the bottom edge never reaches. The
+   *  caller adds its gutter. */
+  variant?: 'center' | 'sheet'
 }
 
 const DialogContent = React.forwardRef<
   React.ComponentRef<typeof DialogPrimitive.Content>,
   DialogContentProps
->(({ className, children, maxWidth = 640, hideClose = false, overlayClassName, style, onKeyDown, ...props }, ref) => {
+>(({ className, children, maxWidth = 640, hideClose = false, overlayClassName, variant = 'center', style, onKeyDown, ...props }, ref) => {
   const trustRoot = useGuideTrustRootAttrs()
   return (
   <DialogPortal>
@@ -100,8 +106,10 @@ const DialogContent = React.forwardRef<
         onKeyDown?.(e)
         e.stopPropagation()
       }}
-      style={{ maxWidth, maxHeight: '90vh', ...style }}
+      style={variant === 'sheet' ? { maxHeight: '90dvh', ...style } : { maxWidth, maxHeight: '90vh', ...style }}
       className={cn(
+        // The sheet has no centring translate, so its slide-in from below is safe.
+        variant === 'sheet' ? 'fixed inset-x-0 bottom-0 z-[101] flex w-full flex-col overflow-y-auto overscroll-contain rounded-t-2xl border-t border-border-strong bg-bg-elevated p-safe pt-0 text-text shadow-2xl outline-hidden duration-200 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:slide-in-from-bottom-4' : [
         'fixed left-1/2 top-1/2 z-[101] flex w-[calc(100%-max(4rem,var(--safe-area-x)+var(--safe-area-x)))] -translate-x-1/2 -translate-y-1/2',
         'flex-col overflow-hidden rounded-xl border border-border bg-card shadow-2xl outline-hidden',
         // The centering is the `translate` property (from `-translate-x-1/2
@@ -121,6 +129,7 @@ const DialogContent = React.forwardRef<
         'duration-200 data-[state=open]:animate-in data-[state=closed]:animate-out',
         'data-[state=open]:fade-in-0 data-[state=closed]:fade-out-0',
         'data-[state=open]:zoom-in-95 data-[state=closed]:zoom-out-95',
+        ],
         className,
       )}
       {...props}

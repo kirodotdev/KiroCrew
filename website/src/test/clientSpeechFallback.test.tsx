@@ -18,12 +18,14 @@ import { useWebSocket } from '../hooks/useWebSocket'
 import { store as globalStore } from '../store'
 import chatReducer, { setActiveSlot, clearMessages } from '../store/chatSlice'
 import { recentErrors } from '../utils/errorReport'
+import { _resetSpoken, linesSince, noteSpoken, playedSince } from '../lib/spokenLines'
 import { ACTIVE, WS_INSTANCES, MockWebSocket, mirrorVoiceFlagsToSingleton } from './UseWebSocketCoverageTestUtils'
 
 // ── Web Speech fake ───────────────────────────────────────────────────
 
 class FakeUtterance {
   rate = 1
+  onstart: (() => void) | null = null
   onend: (() => void) | null = null
   onerror: ((e: { error: string }) => void) | null = null
   constructor(public text: string) {}
@@ -60,6 +62,20 @@ describe('clientSpeech helper', () => {
     const onPlaying = vi.fn()
     expect(speakOnClient('hello', { onPlaying, onError: vi.fn() })).toBe(false)
     expect(onPlaying).not.toHaveBeenCalled()
+  })
+
+  it('does not wake the engine to say it is there, nor to stop it when nothing plays', () => {
+    // The first read of `speechSynthesis` loads the system's voices on the browser's main thread.
+    const { getCancelCount } = installSpeechSynthesis()
+    const engine = window.speechSynthesis
+    let reads = 0
+    Object.defineProperty(window, 'speechSynthesis', { configurable: true, get: () => { reads += 1; return engine } })
+    expect(clientSpeechAvailable()).toBe(true)
+    stopClientSpeech()
+    expect([reads, getCancelCount()]).toEqual([0, 0])
+    expect(speakOnClient('x', { onPlaying: vi.fn(), onError: vi.fn() })).toBe(true)
+    stopClientSpeech()
+    expect(getCancelCount()).toBe(1)
   })
 
   it('speaks on the client and brackets playback with onPlaying', () => {
@@ -162,12 +178,12 @@ describe('clientSpeech helper', () => {
 
 // ── voiceSynthesize start/fail contract ───────────────────────────────
 
-function makeEndpoints(rejectCode: string | null) {
+function makeEndpoints(rejectCode: string | null, body: object = {}) {
   const post = vi.fn().mockResolvedValue({} as Response)
   const j = vi.fn().mockImplementation(() =>
     rejectCode === null
       ? Promise.resolve({ ok: true })
-      : Promise.reject(new ApiError(502, 'no audio', JSON.stringify({ code: rejectCode }))))
+      : Promise.reject(new ApiError(502, 'no audio', JSON.stringify({ code: rejectCode, ...body }))))
   const transport = { post, put: vi.fn(), j, jfetch: vi.fn() } as unknown as Parameters<typeof createVoiceEndpoints>[0]
   return createVoiceEndpoints(transport).synthesis
 }
@@ -285,6 +301,56 @@ describe('playback owner client fallback (#22710)', () => {
     expect(spoken.map(u => u.text)).not.toContain('cancelled reply')
   })
 
+  it('notes what it speaks as playing once the engine starts saying it, until it ends', () => {
+    _resetSpoken()
+    const { spoken } = installSpeechSynthesis()
+    const ws = mount({ slot: ACTIVE, request_id: 'rq-heard', clientFallback: true, text: 'The reply said on the client.' })
+    act(() => { ws.simulateMessage({ type: 'voice_error', data: { slot: ACTIVE, request_id: 'rq-heard', code: 'voice_unavailable', words: 'As the voice says it.' } }) })
+    for (let i = 1; i <= 9; i++) noteSpoken(`Queued line ${i}.`)
+    expect(playedSince(Infinity)).not.toContain('The reply said on the client.')
+    act(() => { spoken[0].onstart?.() })
+    expect(playedSince(Infinity)).toContain('The reply said on the client.')
+    expect(linesSince(Infinity)).toMatchObject([{ said: 'As the voice says it.' }])
+    act(() => { spoken[0].onend?.() })
+    expect(playedSince(Infinity)).not.toContain('The reply said on the client.')
+  })
+
+  it.each(['ends it', 'begins the next'])('notes its line as the loudspeaker plays it: over when the engine %s, and surely as late as that one is', how => {
+    _resetSpoken()
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.stubGlobal('AudioContext', class { state = 'running'; baseLatency = 0.25; outputLatency = 0.5; close = vi.fn().mockResolvedValue(undefined) })
+      const { spoken } = installSpeechSynthesis()
+      const ws = mount({ slot: ACTIVE, request_id: 'rq-late', clientFallback: true, text: 'The reply said on the client.' })
+      const fails = (request_id: string) => act(() => { ws.simulateMessage({ type: 'voice_error', data: { slot: ACTIVE, request_id, code: 'voice_unavailable' } }) })
+      fails('rq-late')
+      const began = Date.now()
+      act(() => { spoken[0].onstart?.() })
+      vi.setSystemTime(began + 2_000)
+      if (how === 'begins the next') {
+        act(() => { window.dispatchEvent(new CustomEvent('voice-synthesis-start', { detail: { slot: ACTIVE, request_id: 'rq-next', clientFallback: true, text: 'And another one.' } })) })
+        fails('rq-next')
+      }
+      act(() => { if (how === 'ends it') spoken[0].onend?.(); else spoken[1].onstart?.() })
+      expect(linesSince(began + 2_000)[0]).toMatchObject({ forms: ['The reply said on the client.'], from: began + 750, over: began + 2_750 })
+      expect(linesSince(began + 2_001).map(({ said }) => said)).toEqual(how === 'ends it' ? [] : ['And another one.'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps how the gateway reads it also where the HTTP failure comes first', async () => {
+    _resetSpoken()
+    const { spoken } = installSpeechSynthesis()
+    const ws = mount({ slot: ACTIVE, request_id: 'rq-http', clientFallback: true, text: '1. Pull weeds.' })
+    const reading = { speakable: '1. Pull weeds.', words: 'one. Pull weeds.' }
+    await expect(makeEndpoints('voice_unavailable', reading).voiceSynthesize(ACTIVE, '1. Pull weeds.', { clientFallback: true, request_id: 'rq-http' })).rejects.toBeInstanceOf(ApiError)
+    act(() => { ws.simulateMessage({ type: 'voice_error', data: { slot: ACTIVE, request_id: 'rq-http', code: 'voice_unavailable', ...reading } }) })
+    expect(spoken).toHaveLength(1)
+    act(() => { spoken[0].onstart?.() })
+    expect(linesSince(Infinity)).toMatchObject([{ said: 'one. Pull weeds.' }])
+  })
+
   it('speaks the gateway-cleaned text when the error carries speakable', () => {
     const { spoken } = installSpeechSynthesis()
     const ws = mount({ slot: ACTIVE, request_id: 'rq-clean', clientFallback: true, text: 'Here is code:\n```js\nconst x=1\n```' })
@@ -292,6 +358,21 @@ describe('playback owner client fallback (#22710)', () => {
     // The cleaned text is spoken, not the raw fenced markdown.
     expect(spoken.map(u => u.text)).toContain('Here is code: (code block)')
     expect(spoken.map(u => u.text)).not.toContain('```js')
+  })
+
+  it("a new turn of the chat silences its own fallback speech, and not the live voice's", () => {
+    const { getCancelCount } = installSpeechSynthesis()
+    const ws = mount({ slot: ACTIVE, request_id: 'rq-before', clientFallback: true, text: 'a reply' })
+    const turn = (mid: string) => act(() => { ws.simulateMessage({ type: 'chat_message', data: { slot: ACTIVE, role: 'user', content: 'and now?', mid } }) })
+    act(() => { speakOnClient('What the live voice says.', { onPlaying: () => {}, onError: () => {} }) })
+    turn('m1')
+    expect(getCancelCount()).toBe(0)
+    stopClientSpeech()
+    const before = getCancelCount()
+    act(() => { window.dispatchEvent(new CustomEvent('voice-synthesis-start', { detail: { slot: ACTIVE, request_id: 'rq-own', clientFallback: true, text: 'a reply' } })) })
+    act(() => { ws.simulateMessage({ type: 'voice_error', data: { slot: ACTIVE, request_id: 'rq-own', code: 'voice_unavailable' } }) })
+    turn('m2')
+    expect(getCancelCount()).toBe(before + 1)
   })
 
   describe('pause and resume of the client speech', () => {

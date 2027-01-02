@@ -2,88 +2,117 @@
 
 ``test_computer_use_setup_api.py`` pins the handler against a fake module; these cases
 pin that the real module's documents survive the handler's shaping unchanged, and run
-install -> verify -> ready through the routes with a fake download and a fake driver.
+verify -> ready -> reset through the routes over a stub backend.
 """
 
 from __future__ import annotations
 
-import asyncio
-import hashlib
-import io
+import dataclasses
 import json
-import tarfile
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from kiro_crew.computer_use import desktop_session, enable_state, setup
-from kiro_crew.computer_use.driver_runtime import backend as upstream_backend
-from kiro_crew.computer_use.driver_runtime import install as install_mod
-from kiro_crew.computer_use.driver_runtime import pin
-from kiro_crew.computer_use.driver_runtime import session as session_mod
+from kiro_crew.computer_use import backend as backend_mod
+from kiro_crew.computer_use import check_record, desktop_session, enable_state
+from kiro_crew.computer_use import linux_session as ls
+from kiro_crew.computer_use import setup
+from kiro_crew.computer_use.types import (
+    AppRef,
+    DriverResult,
+    ElementRec,
+    PolicyConfig,
+    Snapshot,
+    SnapshotRequest,
+)
 from kiro_crew.dashboard.handlers import computer_use_setup as setup_api
-from kiro_crew.testing.wait import async_wait_until, default_timeout
 
 OWNER = "U0OWNER0000"
-X11 = session_mod.detect_linux({"DISPLAY": ":1", "DBUS_SESSION_BUS_ADDRESS": "x"}, uinput=False)
-BINARY = b"#!/bin/sh\necho cua-driver 0.47.8\n"
-SHA = "ab" * 32
-INSTALLED = install_mod.InstallState(installed=True, version="0.47.8", binary_sha256=SHA)
-MISSING = install_mod.InstallState(installed=False, detail="not installed")
-#: Keys the real module adds for its own callers that the wire contract does not carry.
-_LOCAL_ONLY = ("choice",)
+#: A Linux X11 desktop as the built-in driver reports route ``x``.
+X11 = desktop_session.SessionInfo(
+    kind=desktop_session.KIND_X11,
+    detail="X11 display :1 (Fake X Server)",
+    supported=True,
+    capabilities=desktop_session.capability_flags(
+        tree=True, shot=True, background=True, foreground=True, window=True
+    ),
+    limitations=(ls.LIMIT_FOREGROUND_INPUT,),
+    check_identity=(("route", "x"), ("display", ":1")),
+)
+PASSED = check_record.CheckEntry(
+    identity=X11.check_identity, version="0", passed=True, at=0.0, detail="read 2 controls"
+)
 
 
-def _status(**kw):  # type: ignore[no-untyped-def]
-    args = dict(
+def _status(**kw: Any) -> dict[str, Any]:
+    args: dict[str, Any] = dict(
         platform="linux",
-        choice="upstream",
         keystone_enabled=True,
         locked=False,
-        install_state=INSTALLED,
-        install_progress={},
         session=X11,
-        progress={"verify": {"ok": True, "binary_sha256": SHA}},
+        check=PASSED,
     )
     args.update(kw)
     return setup.build_status(**args)
 
 
 AQUA = desktop_session.SessionInfo(kind=desktop_session.KIND_AQUA, detail="desktop", supported=True)
-WAYLAND_NO_X = session_mod.detect_linux(
-    {"WAYLAND_DISPLAY": "w", "DBUS_SESSION_BUS_ADDRESS": "x"}, uinput=True
+WAYLAND = desktop_session.SessionInfo(
+    kind=desktop_session.KIND_WAYLAND,
+    detail="Wayland session",
+    supported=False,
+    capabilities=dict(desktop_session.NO_CAPS),
+    limitations=(ls.R_WAYLAND,),
+)
+NO_DISPLAY = desktop_session.SessionInfo(
+    kind=desktop_session.KIND_NONE,
+    detail="no X11 display",
+    supported=False,
+    limitations=(ls.R_NO_DISPLAY,),
 )
 
 SCENARIOS = {
     "ready": _status(),
     "disabled": _status(keystone_enabled=False),
-    "not_configured": _status(install_state=MISSING, progress={}),
-    "installing": _status(install_state=MISSING, install_progress={"running": True}),
-    "install_failed": _status(install_state=MISSING, install_progress={"error": "sha256 mismatch"}),
-    "validating": _status(progress={}, verifying=True),
-    "error": _status(progress={"verify": {"ok": False, "binary_sha256": SHA, "detail": "x"}}),
-    "session0": _status(
-        platform="windows", choice="upstream", session=desktop_session.detect_windows(0)
+    "policy_locked": _status(locked=True),
+    "not_configured": _status(check=None),
+    "validating": _status(check=None, verifying=True),
+    "error": _status(check=dataclasses.replace(PASSED, passed=False, detail="x")),
+    "unnamed_desktop": _status(session=dataclasses.replace(X11, check_identity=()), check=None),
+    "session0": _status(platform="windows", session=desktop_session.detect_windows(0), check=None),
+    "windows_ready": _status(
+        platform="windows", session=desktop_session.detect_windows(1), check=None
     ),
-    "no_desktop": _status(session=session_mod.detect_linux({}, uinput=False)),
-    "wayland_no_x": _status(session=WAYLAND_NO_X),
-    "mac_native": _status(platform="macos", choice="auto", session=AQUA),
+    "no_desktop": _status(session=NO_DISPLAY, check=None),
+    "wayland": _status(session=WAYLAND, check=None),
+    "mac_native": _status(platform="macos", session=AQUA, check=None),
+    "mac_native_ready": _status(platform="macos", session=AQUA),
+    "mac_native_waiting": _status(
+        platform="macos",
+        session=AQUA,
+        check=dataclasses.replace(PASSED, passed=False, waiting=True, detail="still waiting"),
+    ),
     "mac_native_no_session": _status(
-        platform="macos", choice="auto", session=desktop_session.detect_macos(console_uid=0)
+        platform="macos", session=desktop_session.detect_macos(console_uid=0), check=None
     ),
-    "mac_upstream_unsupported": _status(platform="macos", choice="upstream", session=AQUA),
+    "unknown_os": _status(
+        platform="unknown",
+        session=desktop_session.SessionInfo(
+            kind=desktop_session.KIND_NONE, detail="unsupported operating system", supported=False
+        ),
+        check=None,
+    ),
 }
 
 
 @pytest.mark.parametrize("name", sorted(SCENARIOS))
 def test_the_handler_keeps_every_real_document_intact(name: str) -> None:
     doc = SCENARIOS[name]
-    expected = {k: v for k, v in doc.items() if k not in _LOCAL_ONLY}
-    expected["progress"] = {"last_step": doc["progress"]["last_step"]}
-    assert setup_api.shape_document(doc) == json.loads(json.dumps(expected))
+    assert setup_api.shape_document(doc) == json.loads(json.dumps(doc))
 
 
 def test_no_desktop_is_never_reported_as_error() -> None:
@@ -91,60 +120,45 @@ def test_no_desktop_is_never_reported_as_error() -> None:
     assert SCENARIOS["session0"]["session"]["kind"] == "session0"
     assert SCENARIOS["no_desktop"]["state"] == "temporarily_unavailable"
     assert SCENARIOS["no_desktop"]["session"]["kind"] == "none"
-    assert SCENARIOS["wayland_no_x"]["state"] == "unsupported"
-    assert SCENARIOS["wayland_no_x"]["session"]["kind"] == "wayland"
+    assert SCENARIOS["wayland"]["state"] == "unsupported"
+    assert SCENARIOS["wayland"]["session"]["kind"] == "wayland"
 
 
 def test_setup_fixable_refusals_name_the_settings_page() -> None:
     """The chat offers the setup button only when a refusal names this page."""
-    from kiro_crew.computer_use.driver_runtime import backend as cua_backend
     from kiro_crew.computer_use.types import REFUSAL_DISABLED
 
-    marker = "Settings -> Computer Use"
-    assert marker in REFUSAL_DISABLED
-    assert marker in cua_backend.ERR_NOT_INSTALLED
+    assert "Settings -> Computer Use" in REFUSAL_DISABLED
 
 
-# ── install -> verify -> ready through the routes ──
+# ── verify -> ready -> reset through the routes ──
+
+GEDIT = AppRef(name="gedit", pid=40, bundle_id="org.gnome.gedit", window_id=7)
 
 
-def _tar() -> bytes:
-    buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
-        info = tarfile.TarInfo("cua-driver")
-        info.size, info.mode = len(BINARY), 0o755
-        tf.addfile(info, io.BytesIO(BINARY))
-    return buf.getvalue()
+class _StubBackend:
+    """The shared backend as the desktop check sees it; any call but the two reads fails."""
 
-
-class _Resp(io.BytesIO):
-    def __enter__(self) -> "_Resp":
-        return self
-
-    def __exit__(self, *exc: object) -> None:
-        self.close()
-
-
-class _FakeDriver:
     def __init__(self) -> None:
         self.calls: list[str] = []
 
-    def call(self, tool: str, args: dict, *, timeout: float, idempotent: bool = False) -> dict:
-        self.calls.append(tool)
-        if tool == "list_windows":
-            return {"structuredContent": {"windows": [{"pid": 5, "window_id": 9}]}}
-        if tool == "get_window_state":
-            assert "screenshot_out_file" not in args, "the verify capture must stay off disk"
-            return {
-                "content": [{"type": "image", "mimeType": "image/png", "data": "cG5n"}],
-                "structuredContent": {"elements": []},
-            }
-        if tool == "health_report":
-            return {"structuredContent": {"overall": "ok"}}
-        raise AssertionError(f"setup must not call {tool}")
+    def list_apps(self) -> DriverResult:
+        self.calls.append("list_apps")
+        return DriverResult(ok=True, apps=(GEDIT,))
 
-    def restart(self) -> None:
-        return None
+    def snapshot(self, app: AppRef, req: SnapshotRequest) -> DriverResult:
+        self.calls.append(f"snapshot:{app.name}")
+        snap = Snapshot(
+            app=app,
+            elements=(ElementRec(index=0, role="frame"), ElementRec(index=1, role="push button")),
+            image_jpeg=b"jpeg",
+            image_width=320,
+            image_height=200,
+        )
+        return DriverResult(ok=True, snapshot=snap)
+
+    def __getattr__(self, name: str) -> Any:
+        pytest.fail(f"the desktop check called {name}")
 
 
 def _app() -> web.Application:
@@ -160,78 +174,38 @@ def _app() -> web.Application:
     return app
 
 
+def _steps(doc: dict[str, Any]) -> dict[str, str]:
+    return {s["id"]: s["status"] for s in doc["steps"]}
+
+
 @pytest.mark.asyncio
-async def test_install_verify_ready_through_the_routes(
+async def test_verify_ready_and_reset_through_the_routes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    data = _tar()
-    asset = pin.PinnedAsset(
-        os="linux",
-        arch="x86_64",
-        name="cua-driver-rs-0.47.8-linux-x86_64-binary.tar.gz",
-        size=len(data),
-        sha256=hashlib.sha256(data).hexdigest(),
-        binary="cua-driver",
-        binary_sha256=hashlib.sha256(BINARY).hexdigest(),
-    )
     home = tmp_path / "home"
-    real_install = install_mod.install
-
-    def install(root, **kw):  # type: ignore[no-untyped-def]
-        return real_install(
-            root,
-            asset=asset,
-            os_id="linux",
-            run=lambda argv, **k: __import__("subprocess").CompletedProcess(
-                argv, 0, "cua-driver 0.47.8\n", ""
-            ),
-        )
-
-    import types
-
-    from kiro_crew import asset_downloader
-
-    def open_url(req, timeout=None):  # type: ignore[no-untyped-def]
-        resp = _Resp(data)
-        resp.status = 200  # type: ignore[attr-defined]
-        resp.headers = {}  # type: ignore[attr-defined]
-        return resp
-
-    monkeypatch.setattr(
-        asset_downloader, "build_opener", lambda *_a, **_k: types.SimpleNamespace(open=open_url)
-    )
-    driver = _FakeDriver()
+    backend = _StubBackend()
     monkeypatch.setattr(setup, "_home", lambda h: home)
     monkeypatch.setattr(setup, "_platform", lambda: "linux")
-    monkeypatch.setattr(setup, "asset_for", lambda os_id: asset)
-    monkeypatch.setattr(install_mod, "_pinned_for_host", lambda a: a or asset)
-    monkeypatch.setattr(install_mod, "install", install)
-    monkeypatch.setattr(install_mod, "PROGRESS", install_mod.InstallProgress())
-    monkeypatch.setattr(upstream_backend, "detect_session", lambda platform: X11)
-    monkeypatch.setattr(setup, "_supervisor", lambda root: driver)
+    monkeypatch.setattr(ls, "setup_session_info", lambda *a, **kw: X11)
+    monkeypatch.setattr(backend_mod, "get_shared_backend", lambda: backend)
+    monkeypatch.setattr(enable_state, "load_policy_config", lambda state=None: PolicyConfig())
     monkeypatch.setattr(setup_api, "_audit", lambda *a, **k: None)
     monkeypatch.setattr(setup_api, "_inflight", None)
-    enable_state.save_state({"enabled": True, "driver": "upstream"})
+    enable_state.save_state({"enabled": True})
 
     async with TestClient(TestServer(_app())) as client:
         first = await (await client.get("/api/computer-use/setup")).json()
         assert first["state"] == "not_configured"
-        assert [s["status"] for s in first["steps"]][0] == "current"
-        await client.post("/api/computer-use/setup", json={"action": "install"})
-
-        async def settled() -> "dict | None":
-            doc = await (await client.get("/api/computer-use/setup")).json()
-            return doc if doc["state"] != "installing" else None
-
-        doc = await async_wait_until(settled, timeout=default_timeout())
-        thread = setup._install_thread
-        assert thread is not None
-        await asyncio.to_thread(thread.join, 5)
-        assert not thread.is_alive(), "the install thread must finish before the test ends"
-        assert doc["state"] == "not_configured" and doc["driver"]["installed"] is True
-        assert {s["id"]: s["status"] for s in doc["steps"]}["verify"] == "current"
+        assert _steps(first) == {"verify": "current", "ready": "pending"}
         done = await (
             await client.post("/api/computer-use/setup", json={"action": "verify"})
         ).json()
-    assert done["state"] == "ready", done
-    assert driver.calls == ["list_windows", "get_window_state", "health_report"]
+        assert done["state"] == "ready", done
+        assert _steps(done) == {"verify": "done", "ready": "done"}
+        assert (check_record.leaf_dir(home) / check_record.RECORD_FILE).is_file()
+        reset = await (
+            await client.post("/api/computer-use/setup", json={"action": "reset"})
+        ).json()
+    assert reset["state"] == "not_configured", reset
+    assert not (check_record.leaf_dir(home) / check_record.RECORD_FILE).exists()
+    assert backend.calls == ["list_apps", "snapshot:gedit"]

@@ -41,6 +41,7 @@ class Wake(NamedTuple):
     data: Mapping[str, Any]
     own: str
     board: str
+    wake_ref: str = ""
 
 
 _cond = threading.Condition()

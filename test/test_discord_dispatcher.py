@@ -7,6 +7,7 @@ attachment caps, steering and queueing while busy, and a shared queue answered p
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import threading
 from types import SimpleNamespace
@@ -34,6 +35,7 @@ import kiro_crew.discord.transport_dispatch as td_mod
 from kiro_crew import session_directive
 from kiro_crew.acp.types import (
     EVENT_COMPLETE,
+    EVENT_PERMISSION_REQUEST,
     EVENT_TEXT_CHUNK,
     EVENT_TOOL_CALL,
     EVENT_TOOL_RESULT,
@@ -63,6 +65,7 @@ from kiro_crew.monitoring.models import (
     MonitorDispatchResult,
     MonitorOutcome,
 )
+from kiro_crew.safety_override import safety_override
 from kiro_crew.session import SessionManager
 from kiro_crew.session_allocation import SessionClosingError
 from kiro_crew.testing.wait import async_wait_until, await_until
@@ -501,6 +504,75 @@ class TestDispatcher:
         assert completions[0].fingerprint == "failure-a"
         assert completions[0].disposition is MonitorActionDisposition.FAILURE
         assert sess.successes and sess.released
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("yolo", [True, False])
+    async def test_yolo_lifts_a_held_bot_limit_on_a_monitor_wake(
+        self, monkeypatch: pytest.MonkeyPatch, yolo: bool
+    ) -> None:
+        """A live YOLO answers a wake's call under a Bot's held limit, as on a typed turn;
+        without it the call goes to the decider. The wake's cloud command is audited in
+        both, and never held on its own account."""
+        from kiro_crew import mate_held_rules
+        from kiro_crew.security import soft_confirm
+
+        command = "aws s3 rb s3://made-up-bucket"
+        audited: list[str] = []
+        answers: list[tuple[str, str]] = []
+        asked: list[list[str]] = []
+
+        async def _audit(event: Any, **kwargs: Any) -> None:
+            audited.append(kwargs["surface"])
+
+        class _AskingProvider(FakeProvider):
+            async def stream(self, message: str) -> Any:
+                yield AcpEvent(
+                    kind=EVENT_PERMISSION_REQUEST,
+                    title="Clean up",
+                    request_id="r1",
+                    tool_kind="execute",
+                    is_shell=True,
+                    tool_input=json.dumps({"command": command}),
+                )
+                yield _Ev(EVENT_COMPLETE, stop_reason="end_turn")
+
+            async def approve_tool(self, request_id: Any, **_kw: Any) -> bool:
+                answers.append(("approve", str(request_id)))
+                return True
+
+            async def reject_tool(self, request_id: Any, **_kw: Any) -> None:
+                answers.append(("reject", str(request_id)))
+
+        class _Decider:
+            last_deny_cause = ""
+
+            def __init__(self, **_kw: Any) -> None: ...
+
+            async def __call__(self, event: Any) -> bool:
+                asked.append(mate_held_rules.current_held())
+                return False
+
+        monkeypatch.setattr(mate_held_rules, "held_for", lambda *a, **k: ["deny shell"])
+        monkeypatch.setattr(soft_confirm, "audit_unattended", _audit)
+        monkeypatch.setattr(td_mod, "DiscordApprovalDecider", _Decider)
+        if yolo:
+            assert safety_override().activate("dashboard").active
+        d, _cli, sess = _dispatcher({"u1"})
+        sess.get_or_create = mock.AsyncMock(  # type: ignore[method-assign]
+            return_value=(_AskingProvider(), False, False)
+        )
+
+        async def _complete(completion: MonitorActionCompletion) -> None: ...
+
+        await d.handle_message(
+            self._msg("[Monitor wake]"),
+            interpret_commands=False,
+            monitor_completion=MonitorCompletionHook("mon-1", "failure-a", _complete),
+        )
+
+        assert answers == [("approve" if yolo else "reject", "r1")]
+        assert asked == ([] if yolo else [["deny shell"]])
+        assert audited == ["channel"]
 
     @pytest.mark.asyncio
     async def test_monitor_wake_refuses_shutdown_before_provider_stream(self) -> None:

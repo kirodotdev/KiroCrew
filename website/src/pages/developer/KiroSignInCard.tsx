@@ -347,7 +347,7 @@ function SignInBody({
     content = (
       <div className={signedOut ? 'mx-auto flex w-full max-w-[320px] flex-col gap-6' : undefined}>
         <div data-testid={signedOut ? 'kiro-sign-in-inline' : undefined}>
-          <KiroSignInFlow renderSignedIn={signedIn => renderSignedIn(signedIn, () => setReauthOpen(true))} />
+            <KiroSignInFlow renderSignedIn={signedIn => renderSignedIn(signedIn, () => setReauthOpen(true))} />
           {signedOut && extraChoice ? <div className="mt-2">{extraChoice}</div> : null}
         </div>
         {signedOut ? <KiroAccountUnlocksList /> : null}
@@ -494,9 +494,11 @@ export function KiroSignInCard() {
               ? 'components.kasLogin.finish_in_browser'
               : notOwner ? 'components.kasLogin.crew_signed_out' : 'components.kasLogin.sign_in_to_kiro')}
           </h2>
-          <p className="mt-1 text-sm text-muted">
-            {i18nT(back ? 'pages.developer.kiroSignInCard.code_step_hint' : 'pages.developer.kiroSignInCard.signed_out_hint')}
-          </p>
+          {back?.workAccount ? null : (
+            <p className="mt-1 text-sm text-muted">
+              {i18nT(back ? 'pages.developer.kiroSignInCard.code_step_hint' : 'pages.developer.kiroSignInCard.signed_out_hint')}
+            </p>
+          )}
         </div>
       ) : null}
       {/* The header already says "Using your Kiro CLI sign-in" when it has no name. */}

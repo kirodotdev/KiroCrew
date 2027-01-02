@@ -1,5 +1,6 @@
 ---
 title: Let an app start the desktop agent for a person's request
+summary: "Accepted 2026-12-18 by maintainer bolichen97 in [the sign-off on #54337](https://github.com/kirodotdev/KiroCrew/pull/54337#issuecomment-7844555491): the new app caller in section 6 is accepted; a ticket is enough for Plan mode and is revisited before Realtime or Auto reach apps; app-started runs use the one desktop chat; it stays its own document. Nothing built; it changes no code. Answers [#54329](https://github.com/kirodotdev/KiroCrew/issues/54329). Verified at `710818dfd8`: every desktop-agent route refuses an app token (`dashboard/handlers/computer_use_desktop_agent.py`), the ask route reads no request text, an app page reaches host routes only through declared `permissions.api` paths or a raw `fetch` (app-kit-platform \"Scoped frontend HTTP transport\" and §18), and `dispatch_structured` is not on main yet."
 status: accepted
 author: epatel2925
 created: 2026-12-16
@@ -74,7 +75,7 @@ its own desktop driver.
 | Fact | Where |
 |---|---|
 | Every desktop agent route answers only the owner's own dashboard session; the Computer Use shim credential, an app token and anyone the owner gate refuses are refused. | `dashboard/handlers/computer_use_desktop_agent.py` module docstring; desktop agent RFC §14 |
-| A run starts only in `POST /api/computer-use/desktop-agent/ask`, which seats the context entry and sets the hold running. It reads no request text: the panel then sends the person's words with `POST /api/chat`. | same docstring and `api_desktop_agent_ask` |
+| A run starts only in `POST /api/computer-use/desktop-agent/ask`, which seats the context entry and sets the hold running. It reads no request text: the panel then sends the person's words with `POST /api/chat`. As built since: the ask only prepares, and the words' own turn seats and starts (`desktop_run.begin`). | same docstring and `api_desktop_agent_ask` |
 | A second ask gets 409 (`ERR_BUSY`) only once the desktop chat's turn is running (`slot.turn_running`). Between the panel's ask and its `POST /api/chat`, a second ask passes, and `Hold.start_run` replaces the running state. | `api_desktop_agent_ask`; `computer_use/desktop_agent/hold.py` `start_run` |
 | Realtime starts only from the person's own send, never from an agent turn, MCP tool, cron or sub-agent. Which mode runs is the owner's desktop agent mode setting. | desktop agent RFC §8.1, §13 and "Security considerations" |
 | Realtime and `dispatch_structured` are not built. | `src/kiro_crew/computer_use/desktop_agent/` holds `hold.py` and `identity.py` only |

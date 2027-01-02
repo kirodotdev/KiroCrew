@@ -63,7 +63,7 @@ describe('Update your Slack app', () => {
     fireEvent.click(within(panel).getByRole('button', { name: /Check again/ }))
     await waitFor(() => expect(getStatus).toHaveBeenLastCalledWith(true))
     await waitFor(() => expect(within(panel).getByTestId('slack-manifest-status')).toHaveAttribute('data-status', 'up_to_date'))
-    expect(panel).toHaveTextContent('Permissions are up to date.')
+    expect(panel).toHaveTextContent('Slack does not report event subscriptions.')
     // Lines the install holds no longer read as additions.
     expect(panel).not.toHaveTextContent('+ code_channels:manage')
     expect(panel).toHaveTextContent('code_channels:manage')
@@ -103,7 +103,7 @@ describe('Update your Slack app', () => {
   it('asks for no one-way step while it cannot tell whether one is needed', async () => {
     seed({ agent_sessions: true }, status({ status: 'unknown', reason: 'scopes_unreadable' }, { features: ['agent_sessions'] }))
     const panel = await screen.findByTestId('slack-manifest-update', {}, CHAINED)
-    expect(panel).toHaveTextContent('cannot tell whether it is current')
+    expect(panel).toHaveTextContent("can't tell whether it is current")
     // Check again first, and a test the user can run before any update.
     expect(within(panel).getByRole('button', { name: /Check again/ })).toBeInTheDocument()
     const next = within(panel).getByTestId('slack-manifest-unknown-next')
@@ -213,7 +213,7 @@ describe('Update your Slack app', () => {
     // The cached reading was for "all off": it says nothing about the scopes
     // Code channels needs, so none reads as held and the steps stay offered.
     await waitFor(() => expect(within(panel).getByTestId('slack-manifest-status')).toHaveAttribute('data-status', 'unknown'))
-    expect(panel).not.toHaveTextContent('Permissions are up to date.')
+    expect(panel).not.toHaveTextContent('Slack does not report event subscriptions.')
     expect(within(panel).getByRole('list')).toBeInTheDocument()
   })
 
@@ -227,7 +227,7 @@ describe('Update your Slack app', () => {
     await screen.findByTestId('slack-code-dispatch', {}, CHAINED)
     const panel = screen.getByTestId('slack-manifest-update')
     await waitFor(() => expect(within(panel).queryByTestId('slack-manifest-status')).toBeNull(), CHAINED)
-    expect(panel).not.toHaveTextContent('Permissions are up to date.')
+    expect(panel).not.toHaveTextContent('Slack does not report event subscriptions.')
     // The old set's leftover is a scope the new set needs: not "no longer needed".
     expect(panel).not.toHaveTextContent('still holds permissions these switches no longer need')
     expect(within(panel).queryByRole('list')).toBeNull()
@@ -277,7 +277,7 @@ describe('Update your Slack app', () => {
     seed({ agent_sessions: true }, status({ status: 'up_to_date' }, { features: ['agent_sessions'] }))
     const panel = await screen.findByTestId('slack-manifest-update', {}, CHAINED)
     await waitFor(() => expect(within(panel).getByTestId('slack-manifest-status')).toHaveAttribute('data-status', 'up_to_date'))
-    expect(panel).toHaveTextContent('if threads show no Stop button, copy the manifest')
+    expect(panel).toHaveTextContent('If threads show no Stop button, copy the manifest')
     expect(within(panel).getByRole('button', { name: 'Copy manifest' })).toBeInTheDocument()
     expect(within(panel).getByRole('link', { name: /Open App Manifest/ })).toBeInTheDocument()
   })
@@ -434,7 +434,7 @@ describe('Update your Slack app', () => {
     await waitFor(() => expect(within(screen.getByTestId('slack-manifest-update')).getByRole('button', { name: /Check again/ })).not.toBeDisabled(), CHAINED)
     const pill = within(screen.getByTestId('slack-manifest-update')).getByTestId('slack-manifest-status')
     expect(pill).not.toHaveAttribute('data-status', 'up_to_date')
-    expect(screen.getByTestId('slack-manifest-update')).not.toHaveTextContent('Permissions are up to date.')
+    expect(screen.getByTestId('slack-manifest-update')).not.toHaveTextContent('Slack does not report event subscriptions.')
   })
 
   it('takes the app manifest link only from a check that did not fail', async () => {

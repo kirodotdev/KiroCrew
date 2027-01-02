@@ -16,8 +16,9 @@ import { configureStore } from '@reduxjs/toolkit'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ThemeProvider } from '../hooks/useTheme'
 import chatReducer from '../store/chatSlice'
-import dashboardReducer from '../store/dashboardSlice'
+import dashboardReducer, { addSlotOptimistic } from '../store/dashboardSlice'
 import notificationsReducer from '../store/notificationsSlice'
+import { ChatPanelAttachContext, type PanelFileIntake } from '../app-sdk/chatPanelAttachContext'
 import { ChatPanelHideContext } from '../app-sdk/chatPanelHideContext'
 import { ChatPanelTranscriptContext } from '../app-sdk/chatPanelTranscriptContext'
 import type { ChatPanelHideKey } from '../app-sdk/chatEmbedHide'
@@ -102,6 +103,10 @@ Object.defineProperty(window, 'matchMedia', {
 })
 
 import ChatPage from '../pages/ChatPage'
+import { api } from '../api/client'
+import { captureMockDefaults } from './mockDefaults'
+
+const restoreApiDefaults = captureMockDefaults(api)
 
 function makeStore() {
   return configureStore({
@@ -127,15 +132,19 @@ function makeStore() {
   })
 }
 
+let mounted: ReturnType<typeof makeStore>
+
 async function renderChat(
   hide?: readonly ChatPanelHideKey[],
   report?: (messages: readonly unknown[] | null) => void,
   embedMode: 'chat' | undefined = 'chat',
+  intake?: { current: PanelFileIntake | null },
 ) {
-  const store = makeStore()
+  const store = mounted = makeStore()
   vi.spyOn(appStore, 'getState').mockImplementation(store.getState)
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  const chat = <MemoryRouter><ChatPage embedded embedMode={embedMode} noUrlSync={embedMode ? true : undefined} /></MemoryRouter>
+  const bare = <MemoryRouter><ChatPage embedded embedMode={embedMode} noUrlSync={embedMode ? true : undefined} /></MemoryRouter>
+  const chat = intake ? <ChatPanelAttachContext.Provider value={intake}>{bare}</ChatPanelAttachContext.Provider> : bare
   const page = report ? <ChatPanelTranscriptContext.Provider value={report}>{chat}</ChatPanelTranscriptContext.Provider> : chat
   await act(async () => {
     render(
@@ -153,6 +162,7 @@ async function renderChat(
 }
 
 beforeEach(() => {
+  restoreApiDefaults()
   sessionStorage.clear()
   localStorage.clear()
 })
@@ -176,6 +186,32 @@ describe('ChatPanel hide on the full chat', { timeout: 20_000 }, () => {
     expect(input.placeholder).not.toContain('Deploy')
   })
 
+  it("uploads a file the panel's attachRef hands in and shows it as a chip, sending nothing", async () => {
+    vi.mocked(api.uploadFiles).mockResolvedValue({ paths: ['/data/uploads/capture.png'] })
+    const intake: { current: PanelFileIntake | null } = { current: null }
+    await renderChat(undefined, undefined, 'chat', intake)
+    await waitFor(() => expect(intake.current).not.toBeNull())
+    const shot = new File(['x'], 'capture.png', { type: 'image/png' })
+    await act(async () => { intake.current!([shot]) })
+    expect(vi.mocked(api.uploadFiles).mock.calls.map(call => call[0])).toEqual([[shot]])
+    await waitFor(() => expect(document.body.innerHTML).toContain('capture.png'))
+    expect(api.sendChat).not.toHaveBeenCalled()
+  })
+
+  it("puts the panel's file into the session the person chose since the panel opened", async () => {
+    const intake: { current: PanelFileIntake | null } = { current: null }
+    await renderChat(undefined, undefined, undefined, intake)
+    await waitFor(() => expect(intake.current).not.toBeNull())
+    vi.mocked(api.uploadFiles).mockResolvedValue({ paths: ['/data/uploads/capture.png'] })
+    const shot = new File(['x'], 'capture.png', { type: 'image/png' })
+    await act(async () => {
+      mounted.dispatch(addSlotOptimistic({ ...slotRow, key: 'slot-b' } as unknown as Parameters<typeof addSlotOptimistic>[0]))
+      mounted.dispatch({ type: 'chat/setActiveSlot', payload: 'slot-b' })
+    })
+    await act(async () => { intake.current!([shot]) })
+    await waitFor(() => expect(document.body.innerHTML).toContain('capture.png'))
+  })
+
   it("tells the panel's onStatus the messages its rows were drawn from", async () => {
     const report = vi.fn()
     await renderChat(undefined, report)
@@ -197,21 +233,16 @@ describe('ChatPanel hide on the full chat', { timeout: 20_000 }, () => {
   })
 
   it('reports no drawn rows once Split View replaces the single-chat transcript', async () => {
-    const { api } = await import('../api/client')
     const config = vi.mocked(api.dashboardConfig)
     config.mockResolvedValue({ quick_send: false, decisions_enabled: false, session_grid: true } as never)
-    try {
-      const report = vi.fn()
-      // A panel without conversationOnly mounts the page with its own chrome, Split View included.
-      await renderChat(undefined, report, undefined)
-      await waitFor(() => expect(report).toHaveBeenLastCalledWith([expect.objectContaining({ content: ASSISTANT.content })]))
-      await waitFor(() => expect(config).toHaveBeenCalled())
-      // Entering Split View, as the title bar's Split control does.
-      await act(async () => { splitControl.set?.(true) })
-      expect(await screen.findByTestId('session-grid')).toBeTruthy()
-      expect(report).toHaveBeenLastCalledWith(null)
-    } finally {
-      config.mockResolvedValue({ quick_send: false, decisions_enabled: false } as never)
-    }
+    const report = vi.fn()
+    // A panel without conversationOnly mounts the page with its own chrome, Split View included.
+    await renderChat(undefined, report, undefined)
+    await waitFor(() => expect(report).toHaveBeenLastCalledWith([expect.objectContaining({ content: ASSISTANT.content })]))
+    await waitFor(() => expect(config).toHaveBeenCalled())
+    // Entering Split View, as the title bar's Split control does.
+    await act(async () => { splitControl.set?.(true) })
+    expect(await screen.findByTestId('session-grid')).toBeTruthy()
+    expect(report).toHaveBeenLastCalledWith(null)
   })
 })

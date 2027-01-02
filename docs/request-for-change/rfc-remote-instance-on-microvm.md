@@ -1,5 +1,6 @@
 ---
 title: Remote Instance on Lambda MicroVM
+summary: "Shipped in [#17540](https://github.com/kirodotdev/KiroCrew/pull/17540): the `src/kiro_crew/cloud/microvm/` lane and the `remote-crew-microvm` skill; section 7 lists the follow-ups it leaves out. Re-audited 2026-11-20 against `0c5d8bd5f3`."
 status: implemented
 kind: framework
 author: Raymond Chen (chenmingwei23)

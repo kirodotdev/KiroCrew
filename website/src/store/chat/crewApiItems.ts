@@ -16,7 +16,7 @@
  * removed or moved, and a row whose drawn fields already equal the item's stays the
  * same object.
  */
-import { current, isDraft } from '@reduxjs/toolkit'
+import { current, isDraft, weakMapMemoize } from '@reduxjs/toolkit'
 import { PREVIEW_CREW_API_DATA, PREVIEW_FLAG_EVENT, readPreviewFlag, type PreviewFlagChange } from '../../utils/previewFlags'
 import type { ChatState } from './state'
 import { isLookPreviewFrame } from '../../utils/lookPreview'
@@ -103,12 +103,14 @@ export function publishCrewItems(state: ChatState, result: CrewItemsResult | und
 }
 
 /** Reuse a patch only while its original row is still present. Live updates and
- * variant changes can replace the row without changing its server timestamp. */
-export function crewItemsRows(rows: ChatMessage[], overlay: CrewItemsOverlay | undefined): ChatMessage[] {
+ * variant changes can replace the row without changing its server timestamp.
+ * One array per (rows, overlay) pair, so the tool rows' indexes built from it
+ * (selectToolRowIndex, selectEditRuns) are built once and hold the drawn rows. */
+export const crewItemsRows = weakMapMemoize((rows: ChatMessage[], overlay: CrewItemsOverlay | undefined): ChatMessage[] => {
   if (!overlay?.length) return rows
   const patches = new Map(overlay)
   return rows.map(row => patches.get(row) ?? row)
-}
+})
 
 const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : null)
 const meta = (row: ChatMessage): Record<string, unknown> =>
@@ -235,6 +237,10 @@ export function drawFromItems(rows: readonly ChatMessage[], items: readonly Crew
     const row = rows[i]
     const ts = str(row.ts)
     if (row.role !== 'assistant' || !ts || rowTs.get(ts) !== 1 || typeof row.content !== 'string') continue
+    // A selected version with no `ts` of its own keeps the row's, so the item that
+    // `ts` names can hold the text of the version selected before it.
+    const { variants, variant_idx: shown } = row
+    if (variants?.length && !str(variants[typeof shown === 'number' ? shown : variants.length - 1]?.ts)) continue
     const text = messages.get(ts)?.content?.[0]?.text
     if (typeof text === 'string') out[i] = patched(row, text, {})
   }

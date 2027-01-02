@@ -1015,6 +1015,144 @@ async def test_a_send_names_its_peer_origin_to_the_session_entry_point(tmp_path,
     assert not target._queue
 
 
+# ── A sender whose own turn takes no chat mode ──
+
+
+async def _held_steer_outlived(state, caller, target) -> None:
+    """The steer is held, then its turn ends and the hand-off queues it."""
+    from kiro_crew.dashboard import deferred_steer
+
+    out = await _send_text(state, caller, steer=True)
+    assert out["pending_steer"] is True
+    # What the sender does next answers for nothing it sent before.
+    caller.task = None
+    await deferred_steer.requeue_all(state, target)
+
+
+async def _held_steer_injected(state, caller, target) -> None:
+    from kiro_crew.dashboard import deferred_steer
+
+    out = await _send_text(state, caller, steer=True)
+    assert out["pending_steer"] is True
+    caller.task = None
+    target._acp_client = _steerable(accepted=True)
+    await deferred_steer.flush_at_boundary(state, target)
+
+
+async def _steered_now(state, caller, target) -> None:
+    target._acp_client = _steerable(accepted=True)
+    assert (await _send_text(state, caller, steer=True))["steered"] is True
+
+
+async def _queued_behind_the_turn(state, caller, target) -> None:
+    assert (await _send_text(state, caller))["started"] is False
+
+
+async def _broadcast_to_it(state, caller, target) -> None:
+    out = await sc.broadcast_to_targets(
+        state,
+        caller_session_key=_key(caller),
+        message="please chmod it",
+        mode="queue",
+        targets=["chat-2"],
+    )
+    assert out["results"][0]["ok"] is True
+
+
+async def _send_text(state, caller, *, steer: bool = False) -> dict:
+    return await sc.send_to_target(
+        state,
+        caller_session_key=_key(caller),
+        target="chat-2",
+        message="please chmod it",
+        steer=steer,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outside", [True, False], ids=["another_persons", "the_owners"])
+@pytest.mark.parametrize(
+    "arm",
+    [
+        _queued_behind_the_turn,
+        _steered_now,
+        _held_steer_injected,
+        _held_steer_outlived,
+        _broadcast_to_it,
+    ],
+    ids=lambda arm: arm.__name__.strip("_"),
+)
+async def test_text_from_a_turn_with_no_mode_takes_none_in_the_target(
+    tmp_path, monkeypatch, arm, outside
+):
+    """Every arm hands the target the answer the sending turn had when it sent."""
+    from types import SimpleNamespace
+
+    from kiro_crew.dashboard.deny_override import (
+        note_turn_opener,
+        opener_is_outside,
+        turn_follows_chat_mode,
+    )
+
+    monkeypatch.setattr("kiro_crew.shared_crew.preview.preview_enabled", lambda: False)
+    state = _make_state(tmp_path)
+    caller = _busy(_slot(state, "chat-1"))
+    note_turn_opener(caller, "user", not outside, outside_text=outside)
+    target = _busy(_peer_target(state, "chat-2", caller))
+    note_turn_opener(target, "user", False)
+
+    await arm(state, caller, target)
+
+    if target._queue:
+        (entry,) = target._queue
+        assert opener_is_outside(SimpleNamespace(_queued_entries=(entry,))) is outside
+    else:
+        assert turn_follows_chat_mode(target) is not outside
+        rows = [m for m in target.messages if "please chmod it" in m.get("content", "")]
+        assert [(m.get("meta") or {}).get("outsideText", False) for m in rows] == [outside]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("via", "said", "outside"),
+    [
+        ("session_send", None, True),
+        ("session_create", None, True),
+        ("workflow_send", None, False),
+        ("workflow_send", True, True),
+    ],
+)
+async def test_an_idle_target_starts_the_turn_with_the_senders_answer(
+    tmp_path, monkeypatch, via, said, outside
+):
+    """A workflow script's send is its run's: the turn its chat is in now does not answer."""
+    from kiro_crew.dashboard.deny_override import note_turn_opener
+    from kiro_crew.testing.wait import finished
+
+    monkeypatch.setattr("kiro_crew.shared_crew.preview.preview_enabled", lambda: False)
+    ran: list[dict] = []
+
+    async def _fake_run_chat(_state, _slot, _prompt, **kwargs):
+        ran.append(kwargs)
+
+    monkeypatch.setattr("kiro_crew.dashboard.chat_runner._run_chat", _fake_run_chat)
+    state = _make_state(tmp_path)
+    caller = _busy(_slot(state, "chat-1"))
+    note_turn_opener(caller, "app", False, outside_text=True)
+    target = _peer_target(state, "chat-2", caller)
+
+    await sc.send_to_target(
+        state,
+        caller_session_key=_key(caller),
+        target="chat-2",
+        message="please chmod it",
+        via=via,
+        outside_text=said,
+    )
+    await finished(target.task, "the target's turn")
+    assert [marks["_outside_text"] for marks in ran] == [outside]
+
+
 # ── The gateway-set structured sender (meta.relay) on the delivered row ──
 #
 # The receiver's transcript draws the incoming session-message card from this

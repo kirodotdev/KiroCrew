@@ -924,6 +924,25 @@ def test_census_tolerates_a_naive_closed_at_beside_an_aware_one():
     assert census.newest_closed_at in stamps.values()
 
 
+@pytest.mark.parametrize("stamp", ["0001-01-01T00:00:00", "9999-12-31T23:59:59"])
+def test_census_tolerates_a_naive_closed_at_at_either_end_of_the_calendar(stamp):
+    """A naive sentinel cannot shift into the local zone (``astimezone`` raises
+    ValueError); the census, which must not raise, reads it as UTC."""
+    item_id = _new_item()
+    wl.apply_conductor_action(CONDUCTOR, "verdict", item_id=item_id, verdict="pass")
+    wl.apply_conductor_action(CONDUCTOR, "close", item_id=item_id, state="accepted")
+    path = wl.item_path(CONDUCTOR, item_id)
+    record = json.loads(path.read_text(encoding="utf-8"))
+    record["closed_at"] = stamp
+    path.write_text(json.dumps(record), encoding="utf-8")
+
+    directory = wl.conductor_dir(CONDUCTOR)
+    census = wl.census_items(directory)
+
+    assert census.closed == 1 and census.newest_closed_at == stamp
+    assert wl._newest_activity(directory, census) is not None
+
+
 def test_a_purge_racing_a_finished_purge_recreates_nothing(monkeypatch):
     """Two sweeps scan the same store; the first deletes it; the second reaches its
     lock. A lock that CREATES would rebuild the directory -- a lock-only,

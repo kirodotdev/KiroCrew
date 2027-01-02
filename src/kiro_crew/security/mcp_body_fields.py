@@ -69,6 +69,7 @@ from kiro_crew.security.redaction_structured.checks import (
     reads_as_words,
 )
 from kiro_crew.security.redaction_structured.table import TABLE
+from kiro_crew.security.redaction_switch import always_scan
 
 logger = logging.getLogger(__name__)
 
@@ -426,9 +427,11 @@ def _has_credential(text: str) -> bool:
     """Whether the credential check finds a credential in *text*.
 
     The check is the rule table, which masks only a value that grants access, so
-    an inline image, a document link, an SRI digest or an ARN is not a hit.
+    an inline image, a document link, an SRI digest or an ARN is not a hit. It runs
+    in full inside a seam opened with redaction off: a refusal, not a display.
     """
-    return redact_credentials(text)[0] != text
+    with always_scan():
+        return redact_credentials(text)[0] != text
 
 
 def _link_decodings(text: str) -> Iterator[str]:
@@ -485,7 +488,9 @@ def _credential_matches(text: str, in_link: bool = False) -> Iterator[tuple[str,
     token beside an ``ASIA`` key ID in a presigned link is not refused. A
     ``credential_pattern`` match a :data:`_CATCH_ALL_TOKEN_ROWS` row read is yielded
     as that row's id."""
-    records = redact_credentials_with_records(text)[2]
+    # Only this call: a generator must not hold the scope across a ``yield``.
+    with always_scan():
+        records = redact_credentials_with_records(text)[2]
     rows: dict[int, str] | None = None
     cursor = 0
     for rec in records:

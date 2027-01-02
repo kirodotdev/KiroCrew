@@ -556,12 +556,14 @@ class TestLoaderCredentialHelpers:
         src = Path(__file__).resolve().parents[1] / "src" / "kiro_crew"
         # The reads that MUST still propagate, each with why:
         #  - process_entry: the gateway's one boot seed, before the watcher arms.
+        #  - gateway_entry: that seed in a staged start, before its listener opens.
         #  - orchestrator_init: the boot path hands it the already-loaded map;
         #    the fallback only runs standalone (no running gateway, no watcher).
         #  - cli_setup / doctor: separate short-lived CLI processes, not the
         #    running gateway, so they race no watcher and seed their own children.
         allow = {
             "slack/gateway_runtime/process_entry.py",
+            "gateway_entry.py",
             "slack/gateway_runtime/orchestrator_init.py",
             "cli_setup.py",
             "doctor_checks/services.py",

@@ -551,20 +551,55 @@ async def test_cancel_all_cancels_reports_that_exceed_the_drain_timeout(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_cancel_all_readmits_an_undelivered_report_to_orphan_recovery(monkeypatch):
-    """Shutdown clears the tombstone of a report it cancelled before delivery.
-
-    The tombstone is written before delivery and makes `list_orphans()` skip the folder,
-    so keeping it would hide an outcome that was never injected from the next start.
-    """
+@pytest.mark.parametrize(
+    ("owner_queued", "off_loop_cause", "should_clear"),
+    [
+        (False, "completed", True),
+        (False, None, True),
+        (False, "queued_stop", False),
+        (True, None, False),
+    ],
+)
+async def test_cancel_all_checks_tombstone_off_loop_before_readmission(
+    monkeypatch, owner_queued, off_loop_cause, should_clear
+):
+    """Queued owners and readable queued-stop causes preserve the marker off-loop."""
     import kiro_crew.subagent as mod
+    from kiro_crew.subagent_manager.admission.types import (
+        QUEUED_STOP_TOMBSTONE_CAUSE,
+    )
 
     monkeypatch.setattr(mod, "_REPORT_DRAIN_TIMEOUT", 0.05)
     mgr = _make_manager()
-    info = _info()
-    cleared: list[str] = []
-    monkeypatch.setattr(mod, "clear_tombstone", lambda aid: (cleared.append(aid), True)[1])
+    info = _info(queued=owner_queued)
+    reads: list[tuple[str, bool]] = []
+    cleared: list[tuple[str, bool]] = []
 
+    def _read(agent_id: str):
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            off_loop = True
+        else:
+            off_loop = False
+        reads.append((agent_id, off_loop))
+        if not off_loop or off_loop_cause is None:
+            return None
+        cause = QUEUED_STOP_TOMBSTONE_CAUSE if off_loop_cause == "queued_stop" else off_loop_cause
+        return {"cause": cause}
+
+    def _clear(agent_id: str) -> bool:
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            off_loop = True
+        else:
+            off_loop = False
+        cleared.append((agent_id, off_loop))
+        return True
+
+    monkeypatch.setattr(mod, "read_tombstone", _read)
+    monkeypatch.setattr(mod, "clear_tombstone", _clear)
     started = asyncio.Event()
 
     async def _wedged_delivery(_info):
@@ -584,9 +619,8 @@ async def test_cancel_all_readmits_an_undelivered_report_to_orphan_recovery(monk
     await mgr.cancel_all()
 
     assert task.cancelled(), "straggler should have been cancelled"
-    assert cleared == [
-        info.id
-    ], "undelivered completion was left tombstoned — unrecoverable on restart"
+    assert reads == [(info.id, True)], "cause was not read once on the worker"
+    assert cleared == ([(info.id, True)] if should_clear else [])
 
 
 @pytest.mark.asyncio

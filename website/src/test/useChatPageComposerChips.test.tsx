@@ -205,6 +205,36 @@ describe('a picked level the serving model does not offer (#42115)', () => {
   })
 })
 
+describe('the level Default runs when the harness chose it (#61350)', () => {
+  function withHarnessDefault(opts: Opts) {
+    return {
+      ...opts,
+      provider: { ...(opts.provider as object), capabilities: { reasoningEffort: true } } as never,
+      selectionCapabilities: {
+        known: true, effort_supported: true, effort_levels: ['default', 'low', 'medium', 'high'],
+        effort_harness_default: 'low',
+      } as never,
+    }
+  }
+
+  it('is the default the composer names and the switch keeps, with none in Settings', async () => {
+    apiMock.kirocrewConfig.mockResolvedValue({ agent: { reasoning_effort: '' } })
+    const { opts, hook } = harness()
+    hook.rerender(withHarnessDefault(opts))
+    await waitFor(() => expect(opts.queryClient.getQueryState(['kirocrewConfig'])?.status).toBe('success'))
+    expect(hook.result.current.defaultEffort).toBe('low')
+    expect(hook.result.current.effectiveEffort).toBe('low')
+  })
+
+  it('gives way to the Default Reasoning Effort set in Settings (#35068)', async () => {
+    apiMock.kirocrewConfig.mockResolvedValue({ agent: { reasoning_effort: 'high' } })
+    const { opts, hook } = harness()
+    hook.rerender(withHarnessDefault(opts))
+    await waitFor(() => expect(hook.result.current.defaultEffort).toBe('high'))
+    expect(hook.result.current.effectiveEffort).toBe('high')
+  })
+})
+
 describe('the inherited model a slot shows', () => {
   it('asks for the owning app, so an app session names its own model setting', async () => {
     const { opts, hook } = harness()
@@ -243,6 +273,24 @@ describe('the inherited model a slot shows', () => {
     const provider = opts.provider as unknown as { resolveModel: ReturnType<typeof vi.fn> }
     hook.rerender({ ...opts, currentSlot: { key: 'slot-c', agent: 'builder' } as ChatSlot })
     await waitFor(() => expect(provider.resolveModel).toHaveBeenCalledWith('builder', undefined, undefined))
+  })
+
+  it('pins an old advertised [ultra] pair as itself and tells it apart from the bare model', () => {
+    const astra = 'us.openai.gpt-6.3-astra'
+    const member = { name: 'builder', kiro_agent: 'kirocrew', workspace: 'default', memory_store: 'default', selection_kind: 'member' as const }
+    const pair = {
+      availableModels: [{ name: `${astra}[high]` }, { name: `${astra}[ultra]` }] as never,
+      codexPairModels: true,
+    }
+    const pinned = harness({ ...pair, currentSlot: { key: 'slot-u', agent: 'builder', model: `${astra}[ultra]` } as ChatSlot })
+    expect(pinned.hook.result.current._modelPinActive).toBe(`${astra}[ultra]`)
+    const bare = harness({
+      ...pair,
+      currentSlot: { key: 'slot-v', agent: 'builder', model: astra } as ChatSlot,
+      installedAgents: [{ ...member, model: `${astra}[ultra]` }] as never,
+    })
+    expect(bare.hook.result.current._modelPinActive).toBe(astra)
+    expect(bare.hook.result.current._modelPinPinned).toBe(false)
   })
 
   it('asks in the namespace the slot was stamped in, as its turn resolves the name', async () => {

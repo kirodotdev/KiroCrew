@@ -2,7 +2,7 @@
 
 An ack for a job the store does not hold saves no summary. Marking the bell note
 read then would show "Acknowledged" on the next load for an acknowledgement that
-never landed, so the note is marked read only when the summary was saved. The
+never landed, so the note is marked read only after the job saved the summary. The
 reply for a missing job is ``{"ok": false, "code": "job_not_found"}``.
 """
 
@@ -33,12 +33,18 @@ async def _owner(request: web.Request, handler):  # type: ignore[no-untyped-def]
 
 
 def _state(crons: CronService, job_id: str) -> SimpleNamespace:
+    note = {"ts": _TS, "kind": "cron", "job_id": job_id, "acked": False}
+
+    def read(ts: str) -> bool:
+        return ts == _TS and not note.update(acked=True)
+
     return SimpleNamespace(
         crons=crons,
         push_refresh=MagicMock(),
-        ack_notification=AsyncMock(),
+        ack_notification=AsyncMock(side_effect=read),
+        _rewrite_notifications_async=AsyncMock(return_value=True),
         has_slot=MagicMock(return_value=False),
-        _notification_log=[{"ts": _TS, "kind": "cron", "job_id": job_id}],
+        _notification_log=[note],
     )
 
 
@@ -58,6 +64,7 @@ async def test_an_ack_for_a_missing_job_leaves_the_note_unread(tmp_path) -> None
     status, body = await _ack(state, "deadbeef", {"summary": "seen", "ts": _TS})
 
     assert (status, body) == (200, {"ok": False, "code": "job_not_found"})
+    assert state._notification_log[0]["acked"] is False
     state.ack_notification.assert_not_awaited()
 
 
@@ -70,4 +77,17 @@ async def test_a_saved_ack_still_marks_the_note_read(tmp_path) -> None:
 
     assert (status, body) == (200, {"ok": True})
     state.ack_notification.assert_awaited_once_with(_TS)
+    assert crons.list_jobs(include_disabled=True)[0].acked_items == ["seen"]
+
+
+async def test_a_note_that_could_not_be_saved_is_an_error_a_retry_settles_once(tmp_path) -> None:
+    crons = CronService(base_dir=tmp_path)
+    job = crons.add_job(name="n", message="m", every_secs=3600)
+    state = _state(crons, job.id)
+    state._rewrite_notifications_async = AsyncMock(side_effect=[False, True])
+
+    status, body = await _ack(state, job.id, {"summary": "seen", "ts": _TS})
+    assert (status, body["code"]) == (500, "persist_failed")
+
+    assert await _ack(state, job.id, {"summary": "seen", "ts": _TS}) == (200, {"ok": True})
     assert crons.list_jobs(include_disabled=True)[0].acked_items == ["seen"]

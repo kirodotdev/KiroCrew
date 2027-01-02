@@ -114,8 +114,8 @@ def pytest_collection_modifyitems(config, items):
     the hosted Linux shards passing the same tests in the same run. See
     :func:`on_self_hosted_runner`.
 
-    Lives HERE rather than in ``test/conftest.py`` because the lists already name node
-    ids under ``src/kiro_crew/apps/builtins/auto_improvement/tests/``, and a hook rooted
+    Lives HERE rather than in ``test/conftest.py`` because the lists can name node
+    ids under ``src/kiro_crew/apps/builtins/<app>/tests/``, and a hook rooted
     at ``test/`` is never registered when only in-package tests are collected -- which is
     exactly what CI's reduced-scope Windows job does when a diff touches no path under
     ``test/``. Those entries are also absent from ``BACKEND_DESELECTS``, so they were

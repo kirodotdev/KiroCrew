@@ -10,7 +10,12 @@ from kiro_crew import model_registry, model_scope
 from kiro_crew.agent_sdk.capabilities import MODEL_NAMESPACE_ACP, capabilities_for
 from kiro_crew.agent_sdk.provider_identity import is_claude_code
 from kiro_crew.config.loader import KiroCrewConfig
-from kiro_crew.config.sections import DEFAULT_MODEL
+from kiro_crew.config.sections import (
+    DEFAULT_MODEL,
+    KiroCrewAgentConfig,
+    coerce_effort,
+    worker_session_defaults,
+)
 from kiro_crew.dashboard.session_control_parts.model_switch import _unserved_model_reason
 from kiro_crew.security import redact, refuses
 from kiro_crew.validation import _MODEL_NAME_RE, MAX_SHORT_STRING
@@ -119,3 +124,32 @@ def _inherited_pin_foreign_to_child(
     if not model_scope.pin_applies(model_name, child_namespace):
         return "the Bot's model pin is not served by the harness the worker runs on"
     return None
+
+
+def worker_start_pair(
+    crewmate: KiroCrewAgentConfig, cfg: KiroCrewConfig, crew: str, backend: str
+) -> tuple[str, str]:
+    """``(model, effort)`` a hand-off to *crew*'s worker on *backend* starts on.
+
+    The pair is ``worker_session_defaults``, judged as ``session_create`` judges an
+    inherited pin: a model :func:`_child_model_pin` or
+    :func:`_inherited_pin_foreign_to_child` refuses is dropped, never fatal, and the
+    Bot's own effort, carried only for its own model, goes with it; an explicit
+    ``worker_reasoning_effort`` stays. An empty half is the default.
+    """
+    from kiro_crew.dashboard.chat_utils import _normalize_model
+
+    model, effort = worker_session_defaults(crewmate)
+    model, reason = _child_model_pin(_normalize_model(model), backend)
+    if reason is None and model:
+        reason = _inherited_pin_foreign_to_child(
+            model,
+            cfg,
+            backend,
+            validated_for_worker=bool(crewmate.worker_model.strip()),
+            crew=crew,
+        )
+    if reason is None:
+        return model, effort
+    explicit_effort = coerce_effort(crewmate.worker_reasoning_effort)
+    return "", effort if effort == explicit_effort else ""

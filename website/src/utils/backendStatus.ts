@@ -25,6 +25,8 @@ export interface RestartExhausted {
 /** The `backend_status` block the dashboard reads from `GET /api/apps`. */
 export interface BackendStatus {
   running?: boolean
+  /** The gateway started a moment ago and its start of this server is not over yet. */
+  starting?: boolean
   port?: number
   healthy?: boolean
   pid?: number
@@ -34,6 +36,24 @@ export interface BackendStatus {
 export interface BackendUnavailableNotice {
   title: string
   message: string
+}
+
+/** How often a page that shows an app's server reads the list again while one starts. */
+const STARTING_REREAD_MS = 3_000
+
+/** `refetchInterval` for the app list on such a page: nothing says when a start ends, so the
+ *  list is read again until none is under way. */
+export function startingRereadMs(apps: { enabled?: boolean; backend_status?: BackendStatus }[] | undefined): number | false {
+  return Array.isArray(apps) && apps.some(app => app.enabled && app.backend_status?.starting) ? STARTING_REREAD_MS : false
+}
+
+/** The notice of an enabled app whose own server does not run, or `null` while it runs or starts. */
+export function serverDownNotice(appLabel: string, status: BackendStatus | null | undefined): BackendUnavailableNotice | null {
+  // A restart that worked runs again before its failed tries are cleared.
+  if (status?.running || status?.starting) return null
+  const repeated = restartExhaustedNotice(appLabel, status)
+  if (repeated || status?.running !== false) return repeated
+  return { title: i18nT('apps.backend.server_down'), message: i18nT('apps.backend.server_down_retry', { app: appLabel }) }
 }
 
 /**

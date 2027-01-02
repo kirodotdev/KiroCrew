@@ -22,8 +22,9 @@ from named_cases_helpers import named_cases
 from session_handle_helpers import bare_session_handle
 
 from kiro_crew.acp.mcp_reattempt import MAX_ATTEMPTS, is_recoverable_auth_failure
+from kiro_crew.acp.mcp_session_report import BUCKET_CAP, NAME_CAP
 from kiro_crew.acp.runtime import AcpRuntime
-from kiro_crew.acp.session_handle import BUCKET_CAP, AcpSessionHandle
+from kiro_crew.acp.session_handle import AcpSessionHandle
 from kiro_crew.acp.types import ACP_BACKEND_KAS, METHOD_KAS_MCP_STATUS, JsonRpcMessage
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
@@ -133,6 +134,9 @@ def _handle(begun: list, accept: bool = True) -> AcpSessionHandle:
     handle._mcp_reattempt_waiting = set()
     handle._mcp_reattempt_counts = {}
     handle._mcp_reattempt_dropped = set()
+    handle._mcp_reattempt_phase = {}
+    handle._mcp_sign_in_kept_apart = set()
+    handle._mcp_pre_registered = frozenset()
     handle._mcp_seen_starting = set()
     handle._mcp_sign_in_probes = {}
     handle._mcp_sign_in_probed = set()
@@ -562,3 +566,41 @@ def test_a_kiro_cli_session_names_a_credential_failure_for_a_new_session():
 
 def test_a_kas_runtime_reattempts():
     assert _runtime().reattempts_mcp_servers is True
+
+
+@pytest.mark.parametrize(
+    ("entry", "kept"),
+    [
+        pytest.param({"clientId": "c1"}, True, id="top-level"),
+        pytest.param({"oauth": {"clientId": "c1"}}, True, id="oauth-block"),
+        pytest.param({"clientId": "", "oauth": {"clientId": "c1"}}, True, id="empty-beside-block"),
+        pytest.param({"clientId": "  ", "oauth": {}}, False, id="blank"),
+        pytest.param({"url": "https://notes.example.edu/mcp"}, False, id="none"),
+    ],
+)
+def test_a_server_whose_entry_names_a_client_id_is_pre_registered(entry, kept):
+    from kiro_crew.acp.mcp_reattempt import mcp_pre_registered
+
+    wire = [{"name": "notes", "type": "http", **entry}]
+    expected = frozenset({"notes"}) if kept else frozenset()
+    assert mcp_pre_registered({"mcpServers": {"notes": entry}}, [], {"notes"}) == expected
+    assert mcp_pre_registered(None, wire, {"notes"}) == expected
+
+
+def test_the_pre_registered_names_keep_the_roster_bounds():
+    """Only a name ``mcp_network_urls`` admitted is kept: no other can be probed or taken."""
+    entry = {"type": "http", "oauth": {"clientId": "c1"}}
+    long_name = "n" * (NAME_CAP + 1)
+    names = [*(f"notes-{index}" for index in range(BUCKET_CAP + 1)), long_name]
+    wire = [
+        {"name": name, "url": f"https://{index}.example.edu/mcp", **entry}
+        for index, name in enumerate(names)
+    ]
+    handle = bare_session_handle()
+    handle.record_mcp_launches(None, wire)
+
+    assert handle._mcp_pre_registered <= handle._mcp_network_servers
+    assert len(handle._mcp_pre_registered) <= BUCKET_CAP
+    assert long_name not in handle._mcp_pre_registered
+    # Every admitted one names a client id, so every one is still kept.
+    assert handle._mcp_pre_registered == handle._mcp_network_servers

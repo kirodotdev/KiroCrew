@@ -16,7 +16,8 @@ import re
 import shutil
 import tempfile
 import threading
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from pathlib import PurePosixPath
 
 from kiro_crew import platform_compat
 from kiro_crew.git_tmp_packs import reap_stale_tmp_packs
@@ -315,6 +316,103 @@ def _read_fetched_commit(proj: str, scratch: str) -> str | None:
     return commit if _OID_RE.match(commit) else None
 
 
+def _partial_clone_filter(proj: str) -> str:
+    """The filter a fetch into *proj* must ask for: its own kind, ``""`` when complete.
+
+    Any remote's filter counts, not only the fetched one's: a clone of a fork that
+    follows ``upstream`` lacks files whichever remote a commit came from. The value is
+    one of two constants, never the text the checkout's config holds.
+    """
+    configured = _git(proj, "config", "--get-regexp", r"^remote\..*\.partialclonefilter$")
+    if not configured:
+        return ""
+    values = [line.rpartition(" ")[2] for line in configured.splitlines()]
+    return "tree:0" if any(value.startswith("tree:") for value in values) else "blob:none"
+
+
+def _missing_objects(proj: str, commit: str, paths: Sequence[str]) -> list[str]:
+    """Object ids *proj* must fetch next so that *paths* of *commit* can be read.
+
+    For each path, the first thing on the way to it that the object store lacks: a
+    folder in a treeless clone (``--filter=tree:<depth>``), which cannot name what is
+    below it, or the file itself. A path *commit* does not have adds nothing.
+    """
+    # Read off the commit: `<commit>^{tree}` does not resolve while the tree is missing.
+    root = _git(proj, "cat-file", "commit", commit).partition("\n")[0].removeprefix("tree ")
+    missing: list[str] = []
+    for path in paths:
+        # Outermost first; `parents` ends with the root folder, which *root* names.
+        folders = [str(folder) for folder in PurePosixPath(path).parents][-2::-1]
+        for name in ("", *folders, path):
+            oid = root
+            if name:
+                oid = _git(proj, "rev-parse", "--verify", "--quiet", f"{commit}:{name}")
+            if not _OID_RE.fullmatch(oid):
+                break
+            if not _git(proj, "cat-file", "-t", oid):
+                missing.append(oid)
+                break
+    return list(dict.fromkeys(missing))
+
+
+async def _run_fetch(
+    git: str,
+    proj: str,
+    url: str,
+    refspecs: Sequence[str],
+    *,
+    env: Mapping[str, str],
+    timeout: float,
+    by_id: bool = False,
+    object_filter: str = "",
+) -> bool:
+    """One ``git fetch`` of *refspecs* from *url*; whether it succeeded, logged when not.
+
+    *env* names the scratch git dir (:func:`_scratch_fetch_env`). *by_id* says the
+    refspecs are object ids: none of the commits already here is then offered, since
+    the server leaves out every file it believes an offered commit came with.
+    *object_filter* leaves out what a partial clone does not hold. The child is killed
+    and reaped on a timeout and on a cancel.
+    """
+    proc = await asyncio.create_subprocess_exec(
+        git,
+        *(("-c", "fetch.negotiationAlgorithm=noop") if by_id else ()),
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        "--no-recurse-submodules",
+        "--no-auto-gc",
+        "--upload-pack=git-upload-pack",
+        *((f"--filter={object_filter}",) if object_filter else ()),
+        "--",
+        url,
+        *refspecs,
+        cwd=proj,
+        env=env,
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.PIPE,
+        start_new_session=platform_compat.IS_POSIX,
+        creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
+    )
+    try:
+        _, err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except asyncio.CancelledError:
+        await platform_compat.kill_and_reap(proc)
+        raise
+    except asyncio.TimeoutError:
+        await platform_compat.kill_and_reap(proc)
+        logger.warning("Update fetch timed out")
+        return False
+    if proc.returncode != 0:
+        logger.warning(
+            "Update fetch failed (rc=%s): %s",
+            proc.returncode,
+            (err or b"").decode(errors="replace").strip(),
+        )
+        return False
+    return True
+
+
 async def fetch_and_pin_upstream(
     proj: str,
     remote: str,
@@ -323,6 +421,7 @@ async def fetch_and_pin_upstream(
     git: str,
     env: Mapping[str, str],
     timeout: float = 30.0,
+    paths: Sequence[str] = (),
 ) -> str | None:
     """Fetch ``<remote>/<branch>`` for *proj* and return the fetched commit id.
 
@@ -360,6 +459,13 @@ async def fetch_and_pin_upstream(
     *proj* (:func:`_scratch_credential_pairs`), so a helper an ``includeIf``
     selects for the checkout signs the fetch in.
 
+    A partial clone (``git clone --filter=blob:none``) holds commits without their
+    files, so the fetch asks for its filter: without it the server sends new files as
+    changes to files it believes the clone has, and git cannot rebuild them. *paths*
+    are files of the fetched commit the caller reads next. The caller's own reads run
+    with git's on-demand download off, so the ones missing are fetched by id from the
+    same URL, in the same scratch dir.
+
     The scratch dir is assembled in Python with no ``git`` subprocess, so the
     only child this spawns is the network fetch itself -- the process a timeout
     or a shutdown cancellation must kill and reap. A killed fetch keeps none of
@@ -379,45 +485,38 @@ async def fetch_and_pin_upstream(
     url, objects_dir, scratch, auth_pairs = prepared
     try:
         fetch_env = _scratch_fetch_env(env, scratch, objects_dir, auth_pairs)
-        proc = await asyncio.create_subprocess_exec(
+        object_filter = await asyncio.to_thread(_partial_clone_filter, proj)
+        if not await _run_fetch(
             git,
-            "fetch",
-            "--quiet",
-            "--no-tags",
-            "--no-recurse-submodules",
-            "--no-auto-gc",
-            "--upload-pack=git-upload-pack",
-            "--",
+            proj,
             url,
-            f"refs/heads/{branch}",
-            cwd=proj,
+            [f"refs/heads/{branch}"],
             env=fetch_env,
-            stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.PIPE,
-            start_new_session=platform_compat.IS_POSIX,
-            creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
-        )
-        try:
-            _, err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-        except asyncio.CancelledError:
-            await platform_compat.kill_and_reap(proc)
-            raise
-        except asyncio.TimeoutError:
-            await platform_compat.kill_and_reap(proc)
-            logger.warning("Update fetch timed out")
-            return None
-        if proc.returncode != 0:
-            logger.warning(
-                "Update fetch failed (rc=%s): %s",
-                proc.returncode,
-                (err or b"").decode(errors="replace").strip(),
-            )
+            timeout=timeout,
+            object_filter=object_filter,
+        ):
             return None
 
         commit = await asyncio.to_thread(_read_fetched_commit, proj, scratch)
         if commit is None:
             logger.warning("Update fetch: FETCH_HEAD is not a commit")
             return None
+        # Best effort: the commit is the answer, and a caller that cannot read one of
+        # these files reports that itself. Two rounds: a treeless clone needs the
+        # folders first, which come with everything below them but the files.
+        for _ in range(2 if object_filter and paths else 0):
+            missing = await asyncio.to_thread(_missing_objects, proj, commit, paths)
+            if not missing or not await _run_fetch(
+                git,
+                proj,
+                url,
+                missing,
+                env=fetch_env,
+                timeout=timeout,
+                by_id=True,
+                object_filter="blob:none",
+            ):
+                break
         return commit
     finally:
         await asyncio.to_thread(_cleanup_after_fetch, proj, scratch)

@@ -190,8 +190,9 @@ def test_dollar_skills_resolve_against_the_explicit_project(tmp_path, monkeypatc
     slot.key = SLOT_NAME
     seen: dict = {}
 
-    def _globs(_key, _agent, *, project_dir=None, provider_type=None):
+    def _globs(_key, _agent, *, project_dir=None, provider_type=None, skills=None):
         seen["globs"] = project_dir
+        seen["skills"] = skills
         return None
 
     skills = MagicMock()
@@ -207,9 +208,9 @@ def test_dollar_skills_resolve_against_the_explicit_project(tmp_path, monkeypatc
 
     turn = str(tmp_path / "turn")
     chat_runner._expand_dollar_skills("use $x", MagicMock(), slot, "dashboard:x", turn)
-    assert seen == {"globs": turn, "resolve": turn}
+    assert seen == {"globs": turn, "skills": skills, "resolve": turn}
     chat_runner._expand_dollar_skills("use $x", MagicMock(), slot, "dashboard:x", "")
-    assert seen == {"globs": None, "resolve": None}
+    assert seen == {"globs": None, "skills": skills, "resolve": None}
 
 
 @pytest.mark.asyncio

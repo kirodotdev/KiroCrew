@@ -25,6 +25,7 @@ export function createSteeringEndpoints({ post, put, del, j, jfetch: fetch, sess
     // from the same page load.
     steeringFiles: (sessionKey?: string) =>
       fetch('/api/steering', { headers: sessionKey ? { 'X-Session-Key': sessionKey } : { ..._sk } }).then(j),
+    /** The body carries `hash`, the edit base `updateSteering` sends back. */
     steeringFile: (key: string, sessionKey?: string) =>
       fetch('/api/steering/' + key.split('/').map(encodeURIComponent).join('/'), {
         headers: sessionKey ? { 'X-Session-Key': sessionKey } : { ..._sk },
@@ -39,15 +40,17 @@ export function createSteeringEndpoints({ post, put, del, j, jfetch: fetch, sess
      *  (mode and pattern) SERVER-side — an empty string on a field removes that
      *  key. The editor never splices YAML into its own
      *  textarea: the body is the user's document, and the server's writer
-     *  preserves it byte for byte. */
+     *  preserves it byte for byte. `baseHash` (the seeding read's `hash`)
+     *  makes the server answer 409 `content_conflict` if the file changed since. */
     updateSteering: (
       key: string,
       content: string,
       sessionKey?: string,
       projectKey?: string,
       declaration?: { inclusion?: string; file_match_pattern?: string },
+      baseHash?: string,
     ) =>
-      put('/api/steering/' + key.split('/').map(encodeURIComponent).join('/'), { content, ...(declaration ?? {}) }, sessionKey, projectHeader(projectKey)).then(j),
+      put('/api/steering/' + key.split('/').map(encodeURIComponent).join('/'), { content, ...(declaration ?? {}), ...(baseHash ? { base_hash: baseHash } : {}) }, sessionKey, projectHeader(projectKey)).then(j),
     deleteSteering: (key: string, sessionKey?: string, projectKey?: string) =>
       del('/api/steering/' + key.split('/').map(encodeURIComponent).join('/'), undefined, sessionKey, projectHeader(projectKey)).then(j),
   }

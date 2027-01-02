@@ -11,6 +11,8 @@ import {
   type InstalledApp,
   type RegistryApp,
 } from '../components/appstore/types'
+import { desktopRequestOf } from '../components/appstore/desktopRequest'
+import { declaredDesktopWindow } from '../desktopWindow/desktopWindowTarget'
 import { pickFeatured } from '../pages/apps/useAppsData'
 
 const app = (over: Partial<RegistryApp>): RegistryApp => ({
@@ -319,17 +321,19 @@ describe('normalizeRegistryApp', () => {
 })
 
 describe('normalizeInstalledApp', () => {
-  it('keeps a well-formed unavailable reason and drops a malformed one', () => {
-    const ok = normalizeInstalledApp({
-      name: 'skipped', unavailable: { reason: 'PermissionError: denied' },
+  it('puts back a desktop block the list moved out for older desktop apps, for the trust question too', () => {
+    const desktop = { windows: Array.from({ length: 5 }, (_, i) => ({ id: `w${i}`, entry: 'w.mjs', kind: 'panel' })) }
+    const out = normalizeInstalledApp({
+      name: 'pets', manifest: { name: 'pets' }, desktopLeftOut: { needsWindowLevel: 2, desktop },
     } as unknown as InstalledApp)
-    expect(ok.unavailable).toEqual({ reason: 'PermissionError: denied' })
-    const bad = normalizeInstalledApp({
-      name: 'skipped', unavailable: { reason: 42 },
-    } as unknown as InstalledApp)
-    expect(bad.unavailable).toBeUndefined()
-    const loaded = normalizeInstalledApp({ name: 'loaded' } as unknown as InstalledApp)
-    expect('unavailable' in loaded).toBe(false)
+    expect((out.manifest as { desktop?: unknown }).desktop).toEqual(desktop)
+    expect(desktopRequestOf(out.manifest)?.panel).toBe(true)
+    // The page of the fifth window finds its declaration (DesktopWindowRoot reads the same row).
+    expect(declaredDesktopWindow(out.manifest, 'w4')).toBeTruthy()
+    for (const odd of [undefined, null, 'x', {}, { desktop: null }]) {
+      const none = normalizeInstalledApp({ name: 'pets', manifest: { name: 'pets' }, desktopLeftOut: odd } as unknown as InstalledApp)
+      expect('desktop' in none.manifest, JSON.stringify(odd)).toBe(false)
+    }
   })
 
   it('supplies a manifest and its lists for a record that has none', () => {

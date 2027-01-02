@@ -1,5 +1,6 @@
 # The Tailscale serve port is a setting, and the trusted tailnet origin carries that port
 
+Summary: `dashboard.tailscale.https_port` (default 443) is the one port Kiro Crew publishes on, reads and withdraws with `tailscale serve`; when it is not 443 the dashboard trusts `https://<name>:<port>` in place of `https://<name>` (still one tailnet origin, under the same switch and policy rule), and no serve handler on another port is detected or adopted.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-26
 

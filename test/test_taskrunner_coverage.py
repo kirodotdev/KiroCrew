@@ -1695,11 +1695,12 @@ class TestCallLlmForLesson:
         runner._sessions.recycle_background.assert_awaited_once()
 
     @pytest.mark.asyncio
-    async def test_session_failure_returns_none_and_still_recycles(self, tmp_path: Path) -> None:
+    async def test_session_failure_returns_none_and_releases_nothing(self, tmp_path: Path) -> None:
         runner = _runner(tmp_path)
         runner._sessions.get_or_create = AsyncMock(side_effect=RuntimeError("no provider"))
         assert await runner._call_llm_for_lesson("p") is None
-        runner._sessions.recycle_background.assert_awaited_once()
+        runner._sessions.release.assert_not_called()
+        runner._sessions.recycle_background.assert_not_awaited()
 
 
 # ── History logging ──

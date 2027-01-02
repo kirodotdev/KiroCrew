@@ -507,6 +507,19 @@ describe('useWebSocket frame router: approval reconcile', () => {
     }
   })
 
+  it.each([
+    { sent: { soft_confirm: 'aws-ec2-terminate', session_allow: 'aws ec2' }, note: { session_allow: 'aws ec2' } },
+    { sent: { deny_override_rule: 'chmod', deny_override_session_only: '1' }, note: { deny_override: true } },
+    { sent: { deny_override_rule: 'disk-wipe', deny_override_once_only: '1' }, note: { deny_override: true } },
+  ])('a row adopted from the snapshot says how long a yes lasts, as the live frame does: $sent', async ({ sent, note }) => {
+    ;(api.approvals as ReturnType<typeof vi.fn>).mockResolvedValueOnce([
+      { id: 'ap-scope', instance: 'inst-scope', slot: ACTIVE, source: 'subagent', tool: 'shell', ts: 14, ...sent },
+    ])
+    mount()
+    await waitFor(() => expect(chat().messages.find(m => m.meta?.approval_id === 'ap-scope')?.meta).toMatchObject(sent))
+    expect(testStore.getState().notifications.items.find(n => n.approval_id === 'ap-scope')).toMatchObject(note)
+  })
+
   it('retires a coordinator row omitted by the reconnect snapshot and clears its provenance', async () => {
     ;(api.approvals as ReturnType<typeof vi.fn>).mockResolvedValueOnce([])
     const { ws } = mount()

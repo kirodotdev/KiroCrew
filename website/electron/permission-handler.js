@@ -127,14 +127,52 @@ function frameOk(permission, details) {
  *     signal when `wc` is null. Ignoring it is what denied the microphone.
  *
  * Both are parsed as URLs and compared on hostname; never substring-matched, so
- * `http://localhost.evil.example/` cannot pass. The shell always loads
- * `http://localhost:<port>` (main.js BACKEND_URL) and remote hosts are SSH
- * forwards onto that same loopback port, so hostname is a stable identity.
+ * `http://localhost.evil.example/` cannot pass. The shell loads its own gateway
+ * on `http://localhost:<port>` (main.js BACKEND_URL) and a remote crew's windows
+ * on `http://127.0.0.1:<port>` (app-window-gateways.js tunnelOrigin), the one
+ * address the crew's forward holds. Those two names are the whole set: `[::1]`
+ * and other loopback spellings name no document the shell opens.
+ *
+ * `127.0.0.1` is trusted only on the exact origin (scheme, host and port)
+ * registered for that webContents by `registerTunnelDocument`. A remote crew's
+ * gateway chooses what its windows load, so a redirect to another loopback port
+ * must not inherit the window's grants; with no webContents to match (a check
+ * Electron sends with a null `wc`) a `127.0.0.1` origin is refused. A
+ * registered window is held to that origin for every source, `localhost`
+ * included: a redirect to `localhost` gets nothing either.
  *
  * @param {{ getURL?: () => string } | null | undefined} wc
  * @param {string} [origin] - securityOrigin string, when Electron supplies one
  * @returns {boolean}
  */
+const TUNNEL_HOSTNAME = "127.0.0.1";
+
+/** webContents that load a remote crew's tunnel -> the exact origin they load. */
+const tunnelDocuments = new WeakMap();
+
+/**
+ * Note that *wc* loads a remote crew's tunnel at *url*'s origin. Call it where
+ * the window is created, next to `registerCaptureSurface`. Only a
+ * `127.0.0.1` URL is kept: `localhost` needs no entry, and anything else is
+ * never trusted.
+ *
+ * @param {object} wc
+ * @param {string} url
+ * @returns {boolean} true when registered
+ */
+function registerTunnelDocument(wc, url) {
+  if (!wc || typeof wc !== "object" || typeof url !== "string") return false;
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  if (parsed.hostname !== TUNNEL_HOSTNAME) return false;
+  tunnelDocuments.set(wc, parsed.origin);
+  return true;
+}
+
 function isAppOrigin(wc, origin) {
   let fromWc;
   try {
@@ -142,10 +180,27 @@ function isAppOrigin(wc, origin) {
   } catch {
     fromWc = undefined; // a destroyed webContents throws on getURL()
   }
+  const tunnel = wc && typeof wc === "object" ? tunnelDocuments.get(wc) : undefined;
+  if (tunnel) {
+    // A registered tunnel window is held to its own origin: every source it
+    // supplies must equal it, so a redirect to `localhost` (or anything else)
+    // does not keep the window's grants. The `localhost` rule below is for
+    // the shell's own, unregistered windows only.
+    const sources = [fromWc, origin].filter((s) => typeof s === "string" && s);
+    if (sources.length === 0) return false;
+    return sources.every((s) => {
+      try {
+        return new URL(s).origin === tunnel;
+      } catch {
+        return false;
+      }
+    });
+  }
   for (const candidate of [fromWc, origin]) {
     if (!candidate || typeof candidate !== "string") continue;
     try {
-      if (new URL(candidate).hostname === "localhost") return true;
+      const url = new URL(candidate);
+      if (url.hostname === "localhost") return true;
     } catch {
       // Unparseable — try the next source rather than denying outright.
     }
@@ -414,6 +469,7 @@ function createPermissionCheckHandler(deps = {}) {
 
 module.exports = {
   isAppOrigin,
+  registerTunnelDocument,
   requestsVideo,
   isNoteworthyDenial,
   createPermissionRequestHandler,

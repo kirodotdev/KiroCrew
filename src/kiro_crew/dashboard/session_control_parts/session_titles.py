@@ -15,6 +15,7 @@ from kiro_crew.dashboard.chat_title import (
     apply_regenerated_title,
     generate_manual_title,
 )
+from kiro_crew.dashboard.chat_utils import slot_history_key
 from kiro_crew.dashboard.create_rate_limit import GENERATE_TITLE, WINDOW_SECS, allow_create
 from kiro_crew.dashboard.handlers._shared import _scrub_text
 from kiro_crew.dashboard.session_control_parts.caller_access import (
@@ -30,6 +31,7 @@ from kiro_crew.dashboard.session_control_parts.target_authorization import (
     authorize_target,
 )
 from kiro_crew.dashboard.slot_color import write_slot_color
+from kiro_crew.history import transcript_stem
 from kiro_crew.sel import sel
 from kiro_crew.terminal_safe import _is_invisible  # one shared list of invisible code points
 from kiro_crew.validation import SESSION_COLOR_CHOICES, SESSION_PALETTE_SIZE
@@ -220,6 +222,39 @@ def _clean_rename_title(title: str) -> str:
     return scrubbed
 
 
+def _refuse_key_shaped_title(
+    state: "DashboardState", title: str, *, own: "_ChatSlot | None" = None
+) -> None:
+    """Refuse a *title* that names another live session by key or transcript name.
+
+    ``_resolve_slot`` matches a target string against every live slot's key,
+    transcript stem and title, and refuses a string that hits two slots as
+    ``ambiguous_target``. A session titled with another session's key
+    (``chat-7``) would make that key ambiguous, so every verb aimed at the
+    real ``chat-7`` would fail until one of them is renamed. *own* is the slot
+    being renamed: a session may take its own key or stem as its title, since
+    both forms then still name that one slot. A title that only contains a key
+    (``follow-up on chat-7``) is not a match. An empty title (no title) passes.
+    """
+    wanted = title.strip().casefold()
+    if not wanted:
+        return
+    for slot in list(state._slots.values()):
+        if slot is own:
+            continue
+        try:
+            stem = transcript_stem(slot_history_key(slot))
+        except Exception:  # noqa: BLE001 - same skip as `_resolve_slot`
+            stem = ""
+        if wanted in ((slot.key or "").casefold(), stem.casefold()):
+            raise SessionControlError(
+                "title is another open session's key or transcript name, which "
+                "would make that session ambiguous to address; choose another title",
+                code="title_names_session",
+                status=409,
+            )
+
+
 async def rename_target(
     state: "DashboardState",
     *,
@@ -227,6 +262,7 @@ async def rename_target(
     target: str,
     title: str,
     caller_fenced: bool | None = None,
+    expect: Any = None,
 ) -> dict[str, Any]:
     """Rename *target*'s sidebar title, the way the sidebar's own rename does.
 
@@ -244,7 +280,9 @@ async def rename_target(
     refreshing the target, exactly as after a manual rename. It changes nothing
     else about the target and does not wait for a running turn.
 
-    ``caller_fenced`` has the meaning :func:`stop_target` documents.
+    ``caller_fenced`` has the meaning :func:`stop_target` documents. *expect*, when
+    given, is the slot the caller means: another chat holding *target* by then is
+    refused (``target_replaced``) and left as it is.
     """
     # Validated before any gate, as `set_model_target` does: a malformed title
     # needs no target lookup, and refusing it first keeps a bad argument from
@@ -266,6 +304,18 @@ async def rename_target(
         precomputed_ownership_fenced=caller_fenced,
         allow_self=True,
     )
+    if expect is not None and slot is not expect:
+        raise SessionControlError(
+            f"{target!r} is now another session; nothing was renamed",
+            status=409,
+            code="target_replaced",
+        )
+    # After the gate, so only a caller that may rename the target learns the
+    # title collides; synchronous, so nothing suspends before the write.
+    with _audit_denials(
+        caller_session_key=caller_session_key, operation="rename", slot_key=slot.key
+    ):
+        _refuse_key_shaped_title(state, clean_title, own=slot)
     # `apply_manual_title` assigns every field before its first await, so the
     # title is on the slot before this coroutine can suspend.
     if not await apply_manual_title(

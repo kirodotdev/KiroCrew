@@ -1,6 +1,8 @@
 import { useState, useMemo, useEffect, memo, useRef, useId, type ReactNode } from 'react'
+import { offlineProps } from '../../utils/offline'
+import { usePaneOnline } from '../../lib/offlineReading'
 import { motion } from 'framer-motion'
-import { Copy, ClipboardType, Check, Code, Eye, ClipboardList, CheckCircle, RefreshCw, ChevronLeft, ChevronRight, Split, GitFork, EyeOff, VenetianMask, Loader2, Link2, Compass, Clock, MessageSquare, Pin, PinOff, Circle, MoreHorizontal, Share2, X, Quote } from 'lucide-react'
+import { Copy, ClipboardType, Check, Code, Eye, ClipboardList, CheckCircle, RefreshCw, ChevronLeft, ChevronRight, Split, GitFork, GitBranch, EyeOff, VenetianMask, Loader2, Link2, Compass, Clock, MessageSquare, Pin, PinOff, Circle, MoreHorizontal, Share2, X, Quote } from 'lucide-react'
 import { useDoneFlash } from '../../hooks/useDoneFlash'
 import QuotedMark, { QUOTED_BTN_CLS } from './QuotedMark'
 import PinnedMark from './PinnedMark'
@@ -32,21 +34,22 @@ import DecisionStrip from './DecisionStrip'
 import { readDecisionRecords, readMemoryRecallInStrip } from './decisionRecord'
 import MemoryRecallStrip from './MemoryRecallStrip'
 import SpeakMenuItem from './SpeakMenuItem'
+import ForkWorktreeChangedLine from './ForkWorktreeChangedLine'
 import ThinkingBlock from './ThinkingBlock'
 import { SpeakerHeadingText } from './shared-crew/MessageByline'
-import { extractInlineThinking } from '../../app-sdk/protocol/inlineThinking'
 import type { FileChipStyle } from './ChatSettings'
 import { loadChatConfig } from './ChatSettings'
 import { useSmoothStream } from '../../hooks/useSmoothStream'
 import { usePagerFocus } from '../../hooks/usePagerFocus'
 import type { PlanStepInput } from '../../api/client'
-import { extractSteeringAcks, parseOptions, stripPartialOptionMarker } from '../../app-sdk/protocol'
-import { grillKey, parseGrill, stripPartialGrillMarker } from '../../app-sdk/protocol/grillMarker'
+import { readReply } from '../../app-sdk/protocol/readReply'
+import { grillKey } from '../../app-sdk/protocol/grillMarker'
 import GrillCard from '../../components/chat/GrillCard'
 import { i18nT } from '../../i18n/t'
 import { ROUTING_PREFIX_RE } from '../../providers/modelRegistry'
 import { fmtCredits, fmtCurrency, fmtElapsed } from '../../i18n/format'
 import { formatCost } from '../../utils/formatCost'
+import { shownRedactions } from '../../utils/shownRedactions'
 import ErrorNotice from '../../components/ErrorNotice'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import { useChatSetting } from '../../hooks/useChatSetting'
@@ -140,7 +143,12 @@ const LazyShareMessageModal = lazyRetry(() => import('./share/ShareMessageModal'
     unavailable fork affordance that sits outside it. */
 const ACTIONS_REVEAL_CLS = `flex items-center gap-y-1 mt-1 opacity-0 transition-opacity duration-300 delay-100 group-hover/msg:opacity-100 group-hover/msg:delay-300 group-focus-within/msg:opacity-100 group-focus-within/msg:delay-300 ${ICON_ACTION_ROW_CLS}`
 
-const AssistantMessage = memo(function AssistantMessage({ content, isStreaming, onFileOpen, onFolderOpen, onArtifactOpen, onSessionOpen, sessions, activeSession, planTaskId, onApplyPlan, slotRunning, onSpeak, timestamp: timestampProp, timestampTitle, showFooter = true, revealActions = false, onRegenerate, variants, variantIdx, onSwitchVariant, isRegenerating, onFork, onForkWithModel, onForkWithMemoryMode, forkSourceMemoryMode, forkIndex, forkMessageId, forkDirectionChoice, forkHasLaterMessages, onLoadEarlier, loadingOlder, earlierRemaining, onQuote, onAsk, quoteHint, messageTs, slotKey, slotTitle, mode, fileChanges, fileChangesOmittedFiles, onOpenDiff, fileChipStyle: fileChipStyleProp, artifactPaths, turnStats: turnStatsProp, decisionsStrip, linkPreviews, pinned, onTogglePin, onShowPins, markedUnread, onToggleUnread, suppressSteerAck, prevUserText, shareEnabled = false, bubbleClassName, onReplyInThread, blockedLinks, redactions, showRedactionCoach = false, onQuoteMessage, body, copyOnSelect = false, redactionSlot, grillRowId, grillMid, grillSent, engineSubagents, onOpenSubagentPanel, speakerName, actionsBeside = false }: { content: string; isStreaming: boolean; onFileOpen?: (path: string, opts?: { line?: number; endLine?: number }) => void; onFolderOpen?: (path: string) => void; onArtifactOpen?: (slug: string) => void; onSessionOpen?: (key: string) => void; sessions?: ReadonlyMap<string, string>; activeSession?: string; planTaskId?: string; onApplyPlan?: (steps: PlanStepInput[]) => Promise<boolean>; slotRunning?: boolean; onSpeak?: (content: string) => void; timestamp?: string; timestampTitle?: string; showFooter?: boolean; revealActions?: boolean; onRegenerate?: () => void; variants?: { content: string; ts?: string; mid?: string; link_blocks?: unknown; redactions?: unknown; engine_subagents?: unknown }[]; variantIdx?: number; onSwitchVariant?: (index: number) => void; isRegenerating?: boolean; onFork?: (index: number, messageId?: string, direction?: 'head') => void | Promise<unknown>; /** Offer "Fork with another model" beside the fork entries in More: a fork with the earlier messages that then opens the new chat's model picker. Absent: the menu is unchanged. */ onForkWithModel?: (index: number, messageId?: string) => void | Promise<void>; /** Offer "Fork as incognito" and "Fork as temporary" after the fork entries in More: a fork with the earlier messages whose new chat has that more private mode. Only modes stricter than `forkSourceMemoryMode` are listed, because the gateway refuses a looser one. Absent: the menu is unchanged. */ onForkWithMemoryMode?: (index: number, messageId: string | undefined, memoryMode: PrivateForkMemoryMode) => void | Promise<unknown>; /** This chat's memory mode, which decides the private fork entries offered. */ forkSourceMemoryMode?: string; forkIndex?: number; forkMessageId?: string; /** Offer "Fork with earlier messages" beside the plain fork entry. It forks with history whatever the Tail-only Fork setting says. While that setting is on the plain entry forks the tail, so the host passes true exactly then; with it off the plain entry already forks with history. Absent: the menu is unchanged. */ forkDirectionChoice?: boolean; /** Whether a user or assistant message follows the one at this fork index. Beside "Fork with earlier messages" the plain entry forks only the later messages, which the server refuses when there are none, so the entry is held with that reason. Read when the menu renders and again on select, so a stable function stays current as messages arrive. */ forkHasLaterMessages?: (forkIndex: number) => boolean; onLoadEarlier?: () => void; loadingOlder?: boolean; earlierRemaining?: number; onQuote?: (text: string, rect: DOMRect) => void; onAsk?: (text: string, rect: DOMRect) => void; /** The selection toolbar's Quote hint, for a host whose composer is not the main chat's (the Side Chat). Absent: the main-chat hint. */ quoteHint?: string; messageTs?: string; slotKey?: string; slotTitle?: string; mode?: string; fileChanges?: FileChangeEntry[]; /** Raw `meta.file_changes_omitted_files`: files the turn's snapshot limits left out of `fileChanges`. Rendered only beside a non-empty `fileChanges`, which is the only way the gateway sends it. */ fileChangesOmittedFiles?: unknown; onOpenDiff?: (path: string, modified: string, original: string) => void; fileChipStyle?: FileChipStyle; artifactPaths?: Set<string>; turnStats?: TurnStats; /** Raw `decisions_strip` record off the message, validated here. Absent renders nothing. */ decisionsStrip?: unknown; linkPreviews?: boolean; pinned?: boolean; onTogglePin?: () => void; /** Open the session's Pins tab from the reply's pinned mark. Absent: the mark is a plain label. */ onShowPins?: () => void; /** This reply is the one its chat's Mark as unread points at: draws the Unread mark and turns the menu entry into Mark as read. */ markedUnread?: boolean; /** Mark this reply as unread, or as read when it is the marked one. Listed after Pin in More and in the right-click menu. Absent: neither menu has the entry, so a host that cannot land on the reply again fails closed. */ onToggleUnread?: () => void; /** Drop the steer chip: this turn's steer was a system policy notice, not the user's. */ suppressSteerAck?: boolean; /** The user question this reply answered (it enables the share card's Q&A pairing). */ prevUserText?: string; /** Governance answer from `/api/dashboard/config` (`social_share_enabled`). The host passes it explicitly; an absent prop hides Share, so a forgotten wire fails closed. */ shareEnabled?: boolean; /** Extra classes on the `.message-bubble` element: a host that draws the reply as its own framed bubble (a crewmate's chat, filled gray) passes its surface and corners here; the stable theming hook itself is untouched. */ bubbleClassName?: string; /** Open (or start) the reply thread on this message. Only a crewmate's chat offers it. */ onReplyInThread?: () => void; /** Raw `meta.link_blocks` off this message: the links the server decided are not rendered live, which the Blocked link chip renders from. Handed straight to `MarkdownRenderer`, which validates the shape. */ blockedLinks?: unknown; /** Raw `meta.redactions`: one record per credential placeholder, validated by `MarkdownRenderer`. */ redactions?: unknown; /** This is the first reply in the session with a removed credential: show the one-time coach after it. */ showRedactionCoach?: boolean; /** Stage this whole reply as the quote of the next send. Offered: the row reads seat + Copy + More, where the seat is Quote unless Reply in thread, Regenerate or Fork holds it (the raw toggle, Copy link and Pin move into More); it also arms the bubble's right-click / long-press menu (Quote first). Absent: row and bubble unchanged. Receives the text this bubble is SHOWING (the locally browsed variant when there is one), so the quote is what the reader sees. */ onQuoteMessage?: (shownContent: string) => void; /** A fixed host-drawn body shown INSTEAD of the rendered markdown (a structured warm brief). The bubble, footer and every row action are unchanged, and Copy / Quote still take `content`; the raw-markdown toggle is withdrawn because there is no markdown on screen to flip. */ body?: ReactNode; /** Copy a mouse selection in the reply as the drag ends (the chat `copyOnSelect` setting); the selection row still opens. */ copyOnSelect?: boolean; /** The local slot whose removed credentials the lock-tag card may offer the owner to reveal, for a host that does not pass `slotKey`. Handed to `MarkdownRenderer`. */ redactionSlot?: string; /** This row's stable identity (`grillRowId`), so a `[GRILL:]` card keeps its edits when a refresh adds the row's `ts`. Absent: `messageTs`. */ grillRowId?: string; /** This row's server `mid`, which keys its `[GRILL:]` card's sends while the row has one version (a version in `variants` is keyed by its own `mid`). Absent: the card sends no key. */ grillMid?: string; /** The keys of this row's cards that a stored user message sent, newline-joined (`grillKeysSentAfter`). */ grillSent?: string; /** Raw `meta.engine_subagents`: the KAS engine sub-agents this reply's turn ran, validated by `engineRecordOf`. Absent or malformed: nothing is drawn. */ engineSubagents?: unknown; /** Opens the Subagents side panel from that record's card. Absent (a host with no side panel): the card has no Panel control. */ onOpenSubagentPanel?: (parsed: ParsedSubagentCompletion) => void; /** Who the offscreen speaker heading names. A host whose replies come from a named peer (a crewmate's chat) passes that name; absent, the heading names the product. */ speakerName?: string; /** Put the action row to the right of the bubble from the `sm` width up (a Bot's chat); narrower, it stays under the bubble. Absent: under the bubble everywhere. */ actionsBeside?: boolean }) {
+const AssistantMessage = memo(function AssistantMessage({ content, isStreaming, onFileOpen, onFolderOpen, onArtifactOpen, onSessionOpen, sessions, activeSession, planTaskId, onApplyPlan, slotRunning, onSpeak, timestamp: timestampProp, timestampTitle, showFooter = true, revealActions = false, onRegenerate, variants, variantIdx, onSwitchVariant, isRegenerating, onFork, onForkWithModel, onForkWithMemoryMode, onForkInWorktree, forkWorktreeName, forkWorktreeParent, forkWorktreeProject, forkSourceMemoryMode, forkIndex, forkMessageId, forkDirectionChoice, forkHasLaterMessages, onLoadEarlier, loadingOlder, earlierRemaining, onQuote, onAsk, quoteHint, messageTs, slotKey, slotTitle, mode, fileChanges, fileChangesOmittedFiles, onOpenDiff, fileChipStyle: fileChipStyleProp, artifactPaths, turnStats: turnStatsProp, decisionsStrip, linkPreviews, pinned, onTogglePin, onShowPins, markedUnread, onToggleUnread, suppressSteerAck, prevUserText, shareEnabled = false, bubbleClassName, onReplyInThread, blockedLinks, redactions, showRedactionCoach = false, onQuoteMessage, body, copyOnSelect = false, redactionSlot, grillRowId, grillMid, grillSent, engineSubagents, onOpenSubagentPanel, speakerName, actionsBeside = false }: { content: string; isStreaming: boolean; onFileOpen?: (path: string, opts?: { line?: number; endLine?: number }) => void; onFolderOpen?: (path: string) => void; onArtifactOpen?: (slug: string) => void; onSessionOpen?: (key: string) => void; sessions?: ReadonlyMap<string, string>; activeSession?: string; planTaskId?: string; onApplyPlan?: (steps: PlanStepInput[]) => Promise<boolean>; slotRunning?: boolean; onSpeak?: (content: string) => void; timestamp?: string; timestampTitle?: string; showFooter?: boolean; revealActions?: boolean; onRegenerate?: () => void; variants?: { content: string; ts?: string; mid?: string; link_blocks?: unknown; redactions?: unknown; engine_subagents?: unknown }[]; variantIdx?: number; onSwitchVariant?: (index: number) => void; isRegenerating?: boolean; onFork?: (index: number, messageId?: string, direction?: 'head') => void | Promise<unknown>; /** Offer "Fork with another model" beside the fork entries in More: a fork with the earlier messages that then opens the new chat's model picker. Absent: the menu is unchanged. */ onForkWithModel?: (index: number, messageId?: string) => void | Promise<void>; /** Offer "Fork as incognito" and "Fork as temporary" after the fork entries in More: a fork with the earlier messages whose new chat has that more private mode. Only modes stricter than `forkSourceMemoryMode` are listed, because the gateway refuses a looser one. Absent: the menu is unchanged. */ onForkWithMemoryMode?: (index: number, messageId: string | undefined, memoryMode: PrivateForkMemoryMode) => void | Promise<unknown>; /** Offer "Fork into a new folder" after the other fork entries in More: a fork with the earlier messages whose new chat opens in its own git worktree of this chat's project, on a new branch from the last commit. The host passes it only for a project that is a repository's root. Absent: the menu is unchanged. */ onForkInWorktree?: (index: number, messageId?: string) => void | Promise<unknown>; /** The project folder's name, which that entry's line names. */ forkWorktreeName?: string; /** The folder that holds the project, where its copy goes; that line names it too. */ forkWorktreeParent?: string; /** The project folder itself. A line under that one counts its changed files, which the copy leaves out. Absent: no count. */ forkWorktreeProject?: string; /** This chat's memory mode, which decides the private fork entries offered. */ forkSourceMemoryMode?: string; forkIndex?: number; forkMessageId?: string; /** Offer "Fork with earlier messages" beside the plain fork entry. It forks with history whatever the Tail-only Fork setting says. While that setting is on the plain entry forks the tail, so the host passes true exactly then; with it off the plain entry already forks with history. Absent: the menu is unchanged. */ forkDirectionChoice?: boolean; /** Whether a user or assistant message follows the one at this fork index. Beside "Fork with earlier messages" the plain entry forks only the later messages, which the server refuses when there are none, so the entry is held with that reason. Read when the menu renders and again on select, so a stable function stays current as messages arrive. */ forkHasLaterMessages?: (forkIndex: number) => boolean; onLoadEarlier?: () => void; loadingOlder?: boolean; earlierRemaining?: number; onQuote?: (text: string, rect: DOMRect) => void; onAsk?: (text: string, rect: DOMRect) => void; /** The selection toolbar's Quote hint, for a host whose composer is not the main chat's (the Side Chat). Absent: the main-chat hint. */ quoteHint?: string; messageTs?: string; slotKey?: string; slotTitle?: string; mode?: string; fileChanges?: FileChangeEntry[]; /** Raw `meta.file_changes_omitted_files`: files the turn's snapshot limits left out of `fileChanges`. Rendered only beside a non-empty `fileChanges`, which is the only way the gateway sends it. */ fileChangesOmittedFiles?: unknown; onOpenDiff?: (path: string, modified: string, original: string) => void; fileChipStyle?: FileChipStyle; artifactPaths?: Set<string>; turnStats?: TurnStats; /** Raw `decisions_strip` record off the message, validated here. Absent renders nothing. */ decisionsStrip?: unknown; linkPreviews?: boolean; pinned?: boolean; onTogglePin?: () => void; /** Open the session's Pins tab from the reply's pinned mark. Absent: the mark is a plain label. */ onShowPins?: () => void; /** This reply is the one its chat's Mark as unread points at: draws the Unread mark and turns the menu entry into Mark as read. */ markedUnread?: boolean; /** Mark this reply as unread, or as read when it is the marked one. Listed after Pin in More and in the right-click menu. Absent: neither menu has the entry, so a host that cannot land on the reply again fails closed. */ onToggleUnread?: () => void; /** Drop the steer chip: this turn's steer was a system policy notice, not the user's. */ suppressSteerAck?: boolean; /** The user question this reply answered (it enables the share card's Q&A pairing). */ prevUserText?: string; /** Governance answer from `/api/dashboard/config` (`social_share_enabled`). The host passes it explicitly; an absent prop hides Share, so a forgotten wire fails closed. */ shareEnabled?: boolean; /** Extra classes on the `.message-bubble` element: a host that draws the reply as its own framed bubble (a crewmate's chat, filled gray) passes its surface and corners here; the stable theming hook itself is untouched. */ bubbleClassName?: string; /** Open (or start) the reply thread on this message. Only a crewmate's chat offers it. */ onReplyInThread?: () => void; /** Raw `meta.link_blocks` off this message: the links the server decided are not rendered live, which the Blocked link chip renders from. Handed straight to `MarkdownRenderer`, which validates the shape. */ blockedLinks?: unknown; /** Raw `meta.redactions`: one record per credential placeholder, validated by `MarkdownRenderer`. */ redactions?: unknown; /** This is the first reply in the session with a removed credential: show the one-time coach after it. */ showRedactionCoach?: boolean; /** Stage this whole reply as the quote of the next send. Offered: the row reads seat + Copy + More, where the seat is Quote unless Reply in thread, Regenerate or Fork holds it (the raw toggle, Copy link and Pin move into More); it also arms the bubble's right-click / long-press menu (Quote first). Absent: row and bubble unchanged. Receives the text this bubble is SHOWING (the locally browsed variant when there is one), so the quote is what the reader sees. */ onQuoteMessage?: (shownContent: string) => void; /** A fixed host-drawn body shown INSTEAD of the rendered markdown (a structured warm brief). The bubble, footer and every row action are unchanged, and Copy / Quote still take `content`; the raw-markdown toggle is withdrawn because there is no markdown on screen to flip. */ body?: ReactNode; /** Copy a mouse selection in the reply as the drag ends (the chat `copyOnSelect` setting); the selection row still opens. */ copyOnSelect?: boolean; /** The local slot whose removed credentials the lock-tag card may offer the owner to reveal, for a host that does not pass `slotKey`. Handed to `MarkdownRenderer`. */ redactionSlot?: string; /** This row's stable identity (`grillRowId`), so a `[GRILL:]` card keeps its edits when a refresh adds the row's `ts`. Absent: `messageTs`. */ grillRowId?: string; /** This row's server `mid`, which keys its `[GRILL:]` card's sends while the row has one version (a version in `variants` is keyed by its own `mid`). Absent: the card sends no key. */ grillMid?: string; /** The keys of this row's cards that a stored user message sent, newline-joined (`grillKeysSentAfter`). */ grillSent?: string; /** Raw `meta.engine_subagents`: the KAS engine sub-agents this reply's turn ran, validated by `engineRecordOf`. Absent or malformed: nothing is drawn. */ engineSubagents?: unknown; /** Opens the Subagents side panel from that record's card. Absent (a host with no side panel): the card has no Panel control. */ onOpenSubagentPanel?: (parsed: ParsedSubagentCompletion) => void; /** Who the offscreen speaker heading names. A host whose replies come from a named peer (a crewmate's chat) passes that name; absent, the heading names the product. */ speakerName?: string; /** Put the action row to the right of the bubble from the `sm` width up (a Bot's chat); narrower, it stays under the bubble. Absent: under the bubble everywhere. */ actionsBeside?: boolean }) {
+  const paneOnline = usePaneOnline()
+  // Fork and Pin in More write to the gateway, as the row's Fork button does:
+  // offline the rows dim, name why, and refuse on select (offlineMenuRow).
+  const forkOffline = paneOnline ? {} : { offline: true, ...offlineProps(false, i18nT('utils.offline.fork_sessions')) }
+  const pinOffline = paneOnline ? {} : offlineProps(false, i18nT('utils.offline.change_pin'))
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   // Settings -> Chat display choices, read here so every surface that draws a
   // reply (the Sessions chat, a Bot's chat, a split-view pane) follows them,
@@ -177,7 +185,7 @@ const AssistantMessage = memo(function AssistantMessage({ content, isStreaming, 
       : state === 'failed' ? i18nT('pages.chat.assistantMessage.copy_failed')
         : idle
   const [shareOpen, setShareOpen] = useState(false)
-  const [busyAction, setBusyAction] = useState<'fork' | 'fork-with-history' | 'fork-with-model' | 'fork-as-incognito' | 'fork-as-temporary' | null>(null)
+  const [busyAction, setBusyAction] = useState<'fork' | 'fork-with-history' | 'fork-with-model' | 'fork-as-incognito' | 'fork-as-temporary' | 'fork-in-worktree' | null>(null)
   // Another fork entry's fork is starting, so this one's second line says why it waits.
   const otherForkBusy = (own: NonNullable<typeof busyAction>) => busyAction !== null && busyAction !== own
   // The disabled reason is VISIBLE text, so it needs an id to be referenced by
@@ -213,6 +221,7 @@ const AssistantMessage = memo(function AssistantMessage({ content, isStreaming, 
     setBusyAction(kind)
     try {
       await (kind === 'fork-as-incognito' || kind === 'fork-as-temporary' ? onForkWithMemoryMode?.(forkIndex, forkMessageId, kind === 'fork-as-incognito' ? 'incognito' : 'temporary')
+        : kind === 'fork-in-worktree' ? onForkInWorktree?.(forkIndex, forkMessageId)
         : kind === 'fork-with-model' ? onForkWithModel?.(forkIndex, forkMessageId) : kind === 'fork-with-history' ? onFork(forkIndex, forkMessageId, 'head') : forkMessageId ? onFork(forkIndex, forkMessageId) : onFork(forkIndex))
     } finally {
       setBusyAction(null)
@@ -286,15 +295,11 @@ const AssistantMessage = memo(function AssistantMessage({ content, isStreaming, 
   // Applied state impossible to reach. setApplied is stable.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => { if (applied) setApplied(false) }, [effectiveContent])
-  // An inline `<thinking>` block (a model with no separate reasoning stream)
-  // leaves the prose for the same collapsed row the streamed kind uses. It runs
-  // first, so nothing downstream (options, Copy, Quote, Speak) reads the
-  // scratchpad as the answer.
-  const { cleaned: thinkingCleaned, thinking: inlineThinking } = useMemo(() => extractInlineThinking(effectiveContent, { hidePartial: isStreaming }), [effectiveContent, isStreaming])
-  // A `[GRILL:]` discussion card leaves the prose before the options do, so
-  // nothing downstream (Copy, Quote, Speak) reads its JSON as the answer.
-  const { text: grillCleaned, grill } = useMemo(() => parseGrill(thinkingCleaned), [thinkingCleaned])
-  const { text: parsedText } = parseOptions(grillCleaned)
+  const { thinking: inlineThinking, grill, text, cleaned: steerCleaned, acks: steerAcks } = useMemo(() => readReply(effectiveContent, isStreaming), [effectiveContent, isStreaming])
+  const drawnRedactions = useMemo(
+    () => shownRedactions(effectiveContent, effectiveRedactions, stored => readReply(stored, isStreaming).cleaned),
+    [effectiveContent, effectiveRedactions, isStreaming],
+  )
   // The chat the card answers (its own pane's, in a split view).
   const grillSlot = slotKey ?? redactionSlot
   const grillRow = grillRowId ?? messageTs
@@ -305,16 +310,6 @@ const AssistantMessage = memo(function AssistantMessage({ content, isStreaming, 
   const grillVersionMid = hasVariants ? variants[activeIdx]?.mid : grillMid
   const grillWireKey = grill ? grillKey(grillVersionMid) : undefined
   const grillAnswered = !!grillWireKey && !!grillSent && grillSent.split('\n').includes(grillWireKey)
-  // While the marker line is still arriving it has no closing `]`, so
-  // OPTION_MARKER_RE can't match it yet and the raw `[OPTIONS: …` would type
-  // itself out as prose before flipping to pills at turn end. Suppress the
-  // growing tail — streaming only, so a finished message still renders an
-  // unterminated marker (prose about the syntax, or a truncated turn) as written.
-  const text = isStreaming ? stripPartialOptionMarker(stripPartialGrillMarker(parsedText)) : parsedText
-  // Pull kiro-cli's [STEERING …] acknowledgments out of the prose; render them as
-  // chips instead of raw markers. Feed the cleaned text (marker removed) to the
-  // stream so the raw tag never renders.
-  const { cleaned: steerCleaned, acks: steerAcks } = useMemo(() => extractSteeringAcks(text), [text])
   const [smooth] = useState(() => loadChatConfig().streamMode !== 'immediate')
   // 1x = ~0.4s constant lag behind the live edge (see useSmoothStream's
   // LAG_SECS). The constant-latency controller bounds the lag for ANY model
@@ -491,7 +486,11 @@ const AssistantMessage = memo(function AssistantMessage({ content, isStreaming, 
   // opening empty.
   const forkItemsInMenu = forkIndex === undefined || !!forkMessageId
   const oldMenuContext = !!onFork && (shareEnabled || forkItemsInMenu)
-  const hasSpeak = !!onSpeak && text.trim().length > 0
+  const worktreeForkInMenu = oldMenuContext && forkItemsInMenu && forkIndex !== undefined && !!onForkInWorktree
+  // A fork entry's second line sizes the menu to its one-line width, past a phone's edge,
+  // unless the menu caps its width so the line wraps.
+  const forkHintsShown = forkWithHistory || worktreeForkInMenu
+  const hasSpeak = !!onSpeak && steerCleaned.trim().length > 0
   // A crewmate's chat offers "Reply in thread" as a ROW button -- the one action
   // a thread starts from, so it stays visible. The row's cap is two peer
   // controls (the max-two-buttons rule): Reply takes one seat and More the
@@ -587,7 +586,7 @@ const AssistantMessage = memo(function AssistantMessage({ content, isStreaming, 
             <MoreHorizontal size={14} />
           </button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" collisionPadding={forkWithHistory ? 8 : undefined} className={forkWithHistory ? 'min-w-[210px] max-w-[min(20rem,calc(100vw_-_1rem))]' : 'min-w-[210px]'} onCloseAutoFocus={overflowLayer.onCloseAutoFocus}>
+        <DropdownMenuContent align="end" collisionPadding={forkHintsShown ? 8 : undefined} className={forkHintsShown ? 'min-w-[210px] max-w-[min(20rem,calc(100vw_-_1rem))]' : 'min-w-[210px]'} onCloseAutoFocus={overflowLayer.onCloseAutoFocus}>
           {/* Only when the row does not show Quote: More lists what the row
               lacks. The right-click menu is a separate surface with no row
               beside it, so it keeps Quote first on every reply. */}
@@ -646,7 +645,7 @@ const AssistantMessage = memo(function AssistantMessage({ content, isStreaming, 
             </DropdownMenuItem>
           )}
           {linkPinInMenu && messageTs && onTogglePin && (
-            <DropdownMenuItem className="[@media(hover:none)]:min-h-10" data-testid="pin-menu-item" aria-pressed={!!pinned} onSelect={onTogglePin}>
+            <DropdownMenuItem className="[@media(hover:none)]:min-h-10" data-testid="pin-menu-item" aria-pressed={!!pinned} {...pinOffline} offline={!paneOnline || undefined} onSelect={(e) => { if (!paneOnline) { e.preventDefault(); return } onTogglePin() }}>
               <span className="flex items-center gap-2">
                 {pinned ? <PinOff className="lucide-inline shrink-0" /> : <Pin className="lucide-inline shrink-0" />}
                 <span>{pinned ? i18nT('pages.chat.assistantMessage.unpin_message') : i18nT('pages.chat.assistantMessage.pin_message')}</span>
@@ -670,7 +669,7 @@ const AssistantMessage = memo(function AssistantMessage({ content, isStreaming, 
               </span>
             </DropdownMenuItem>
           )}
-          {hasSpeak && <SpeakMenuItem onSelect={() => onSpeak?.(extractInlineThinking(content).cleaned)} />}
+          {hasSpeak && <SpeakMenuItem onSelect={() => onSpeak?.(steerCleaned)} />}
           {/* Opened after the menu has closed: once the dialog is loaded it would
               mount while the menu still holds the page's click lock, and put that
               lock back when it closes. */}
@@ -691,8 +690,9 @@ const AssistantMessage = memo(function AssistantMessage({ content, isStreaming, 
               // Same 40px touch floor as Speak, so the items sit at one rhythm on a phone.
               className="flex-col items-start justify-center gap-0.5 [@media(hover:none)]:min-h-10"
               data-testid="fork-from-here"
+              {...forkOffline}
               onSelect={(e) => {
-                if (busyAction !== null || tailForkEmpty || tailForkIsEmpty()) { e.preventDefault(); return }
+                if (!paneOnline || busyAction !== null || tailForkEmpty || tailForkIsEmpty()) { e.preventDefault(); return }
                 if (forkIndex === undefined) {
                   e.preventDefault()
                   setPagingToTarget(true)
@@ -720,8 +720,9 @@ const AssistantMessage = memo(function AssistantMessage({ content, isStreaming, 
               aria-describedby={`${reasonId}-fork-history-hint`}
               className="[@media(hover:none)]:min-h-10"
               data-testid="fork-with-history"
+              {...forkOffline}
               onSelect={(e) => {
-                if (busyAction !== null) { e.preventDefault(); return }
+                if (!paneOnline || busyAction !== null) { e.preventDefault(); return }
                 void runForkAction('fork-with-history')
               }}
             >
@@ -743,8 +744,9 @@ const AssistantMessage = memo(function AssistantMessage({ content, isStreaming, 
               aria-describedby={forkWithHistory ? `${reasonId}-fork-model-hint` : undefined}
               className="[@media(hover:none)]:min-h-10"
               data-testid="fork-with-model"
+              {...forkOffline}
               onSelect={(e) => {
-                if (busyAction !== null) { e.preventDefault(); return }
+                if (!paneOnline || busyAction !== null) { e.preventDefault(); return }
                 void runForkAction('fork-with-model')
               }}
             >
@@ -770,8 +772,9 @@ const AssistantMessage = memo(function AssistantMessage({ content, isStreaming, 
                 aria-describedby={forkWithHistory ? `${reasonId}-${kind}-hint` : undefined}
                 className="[@media(hover:none)]:min-h-10"
                 data-testid={kind}
+                {...forkOffline}
                 onSelect={(e) => {
-                  if (busyAction !== null) { e.preventDefault(); return }
+                  if (!paneOnline || busyAction !== null) { e.preventDefault(); return }
                   void runForkAction(kind)
                 }}
               >
@@ -787,6 +790,39 @@ const AssistantMessage = memo(function AssistantMessage({ content, isStreaming, 
               </DropdownMenuItem>
             )
           })}
+          {worktreeForkInMenu && (
+            <DropdownMenuItem
+              aria-disabled={busyAction !== null || undefined}
+              aria-describedby={`${reasonId}-fork-worktree-hint`}
+              className="[@media(hover:none)]:min-h-10"
+              data-testid="fork-in-worktree"
+              {...forkOffline}
+              onSelect={(e) => {
+                // The menu stays open on this row while the copy is made, which can take a
+                // while in a large repository, as the follow-up card keeps its button busy.
+                e.preventDefault()
+                if (!paneOnline || busyAction !== null) return
+                void runForkAction('fork-in-worktree').then(() => setOverflowOpen(false))
+              }}
+            >
+              <span className="flex w-full min-w-0 flex-col items-start justify-center gap-0.5">
+                <span className={`flex items-center gap-2 ${busyAction !== null ? 'opacity-50' : ''}`}>
+                  {busyAction === 'fork-in-worktree' ? <Loader2 size={13} className="shrink-0 animate-spin" /> : <GitBranch size={13} className="shrink-0" />}
+                  <span>{i18nT(busyAction === 'fork-in-worktree' ? 'pages.chat.assistantMessage.fork_in_progress' : 'pages.chat.assistantMessage.fork_into_new_folder')}</span>
+                </span>
+                {/* Always shown: where the copy goes is a consequence the label cannot carry, and
+                    so are the changed files it leaves out, counted under it when there are any.
+                    It names the project folder and the path that holds it, either of which can be
+                    one long word, so it breaks anywhere. */}
+                <span id={`${reasonId}-fork-worktree-hint`} data-testid="fork-in-worktree-hint" className={`max-w-full text-[11px] leading-4 text-muted pl-[21px] [overflow-wrap:anywhere] ${busyAction !== null ? 'opacity-50' : ''}`}>
+                  {otherForkBusy('fork-in-worktree') ? i18nT('pages.chat.assistantMessage.fork_other_in_progress') : <>
+                    {i18nT('pages.chat.assistantMessage.fork_into_new_folder_hint', { name: forkWorktreeName ?? '', parent: forkWorktreeParent ?? '' })}
+                    {forkWorktreeProject && <ForkWorktreeChangedLine project={forkWorktreeProject} />}
+                  </>}
+                </span>
+              </span>
+            </DropdownMenuItem>
+          )}
           <MessageActionMenuItems actions={appActions} messageRole="assistant" markdown={quotableText} anchor={() => contentRef.current} />
         </DropdownMenuContent>
       </DropdownMenu>
@@ -804,7 +840,7 @@ const AssistantMessage = memo(function AssistantMessage({ content, isStreaming, 
     // A refused write from a menu that has closed leaves no icon to flip, so it
     // also raises the row's ErrorNotice (the same surface Copy uses).
     ...(messageTs && slotKey ? [{ id: 'copy-link', label: i18nT('pages.chat.assistantMessage.copy_link_to_message'), icon: <Link2 size={14} />, onSelect: () => { copySessionLink(slotKey, slotTitle, messageTs, mode).then(ok => { flashCopy(setLinkCopied)(ok); if (!ok) setCopyFailed(true) }, () => { flashCopy(setLinkCopied)(false); setCopyFailed(true) }) } }] : []),
-    ...(messageTs && onTogglePin ? [{ id: 'pin', label: pinned ? i18nT('pages.chat.assistantMessage.unpin_message') : i18nT('pages.chat.assistantMessage.pin_message'), icon: pinned ? <PinOff size={14} /> : <Pin size={14} />, onSelect: () => onTogglePin() }] : []),
+    ...(messageTs && onTogglePin ? [{ id: 'pin', label: pinned ? i18nT('pages.chat.assistantMessage.unpin_message') : i18nT('pages.chat.assistantMessage.pin_message'), icon: pinned ? <PinOff size={14} /> : <Pin size={14} />, onSelect: () => onTogglePin(), offlineVerb: paneOnline ? undefined : i18nT('utils.offline.change_pin') }] : []),
     ...(messageTs && onToggleUnread && !isStreaming ? [{ id: 'unread', label: markedUnread ? i18nT('components.sessionActionsMenu.mark_as_read') : i18nT('pages.chat.unreadMark.mark_unread_from_here'), icon: <Circle size={14} />, onSelect: () => onToggleUnread() }] : []),
     // The same item set as More, so the two look-alike menus on one reply
     // never disagree (UX review): the raw toggle joins here on the same gate.
@@ -823,8 +859,8 @@ const AssistantMessage = memo(function AssistantMessage({ content, isStreaming, 
   // The row Copy's tooltip says where the other format is, wherever the
   // bubble's menu actually draws (never on touch: see MessageContextMenu).
   const richByRightClick = !touch && contextItems.some(item => item.id === 'copy-rich')
-  const forkButton = forkRow ? <button className={ROW_ACTION_CLS} disabled={busyAction !== null} data-testid="fork-from-here" title={forkLabel} aria-label={forkLabel} onClick={() => { void runForkAction() }}>{busyAction === 'fork' ? <Loader2 size={14} className="animate-spin" /> : <Split size={14} />}</button> : null
-  const regenButton = regenRow ? <button className="text-muted hover:text-text p-0.5 rounded transition-colors" title={i18nT('pages.chat.assistantMessage.regenerate')} aria-label={i18nT('pages.chat.assistantMessage.regenerate_response')} onClick={onRegenerate}><RefreshCw size={14} /></button> : null
+  const forkButton = forkRow ? <button className={ROW_ACTION_CLS} disabled={busyAction !== null} data-testid="fork-from-here" title={forkLabel} aria-label={forkLabel} {...(paneOnline ? {} : offlineProps(false, i18nT('utils.offline.fork_sessions')))} onClick={() => { void runForkAction() }}>{busyAction === 'fork' ? <Loader2 size={14} className="animate-spin" /> : <Split size={14} />}</button> : null
+  const regenButton = regenRow ? <button className="text-muted hover:text-text p-0.5 rounded transition-colors" title={i18nT('pages.chat.assistantMessage.regenerate')} aria-label={i18nT('pages.chat.assistantMessage.regenerate_response')} {...(paneOnline ? {} : offlineProps(false, i18nT('utils.offline.regenerate_replies')))} onClick={onRegenerate}><RefreshCw size={14} /></button> : null
 
   // Where the pointer cannot hover, the footer uses compact cells: 28px on
   // pointer devices and 36×32px on touch, with 14px/16px glyphs.
@@ -848,7 +884,7 @@ const AssistantMessage = memo(function AssistantMessage({ content, isStreaming, 
         {!copyInMenu && <button className="text-muted hover:text-text p-0.5 rounded transition-colors" aria-label={copyOutcomeLabel(copied, i18nT('pages.chat.assistantMessage.copy'), i18nT(rowCopiedRich ? 'pages.chat.assistantMessage.copied_as_rich_text' : 'pages.chat.assistantMessage.copied_as_markdown'))} title={copied === 'ok' ? i18nT(rowCopiedRich ? 'pages.chat.assistantMessage.copied_as_rich_text' : 'pages.chat.assistantMessage.copied_as_markdown') : i18nT(richByRightClick ? 'pages.chat.assistantMessage.copy_as_markdown_right_click' : 'pages.chat.assistantMessage.copy_as_markdown')} onClick={() => copyMessage()}>{copyOutcomeIcon(copied, <Copy size={14} />)}</button>}
         {quoteOffered && regenButton && forkButton}
         {!linkPinInMenu && messageTs && slotKey && <button className="text-muted hover:text-text p-0.5 rounded transition-colors" title={i18nT('pages.chat.assistantMessage.copy_link_to_message')} aria-label={copyOutcomeLabel(linkCopied, i18nT('pages.chat.assistantMessage.copy_link_to_message'))} onClick={() => { copySessionLink(slotKey, slotTitle, messageTs, mode).then(ok => { flashCopy(setLinkCopied)(ok); if (!ok) setCopyFailed(true) }, () => { flashCopy(setLinkCopied)(false); setCopyFailed(true) }) }}>{copyOutcomeIcon(linkCopied, <Link2 size={14} />)}</button>}
-        {!linkPinInMenu && messageTs && onTogglePin && <button className="text-muted hover:text-text p-0.5 rounded transition-colors" title={pinned ? i18nT('pages.chat.assistantMessage.unpin_message') : i18nT('pages.chat.assistantMessage.pin_message')} aria-label={pinned ? i18nT('pages.chat.assistantMessage.unpin_message') : i18nT('pages.chat.assistantMessage.pin_message')} aria-pressed={!!pinned} onClick={onTogglePin}>{pinned ? <PinOff size={14} /> : <Pin size={14} />}</button>}
+        {!linkPinInMenu && messageTs && onTogglePin && <button className="text-muted hover:text-text p-0.5 rounded transition-colors" title={pinned ? i18nT('pages.chat.assistantMessage.unpin_message') : i18nT('pages.chat.assistantMessage.pin_message')} aria-label={pinned ? i18nT('pages.chat.assistantMessage.unpin_message') : i18nT('pages.chat.assistantMessage.pin_message')} aria-pressed={!!pinned} {...pinOffline} onClick={onTogglePin}>{pinned ? <PinOff size={14} /> : <Pin size={14} />}</button>}
         {/* A loaded window keeps fork as a row button, as on base: the menu below exists
             only to give the UNAVAILABLE state a visible reason, and relocating the everyday
             controls taxed chats the bound never touched. */}
@@ -862,9 +898,13 @@ const AssistantMessage = memo(function AssistantMessage({ content, isStreaming, 
         {hasVariants && (() => {
           const curIdx = activeIdx
           const switchFn = onSwitchVariant || ((i: number) => setLocalIdx(i))
+          // The latest reply's versions switch on the gateway, so offline its
+          // arrows are held; an older reply's local browsing stays live.
+          const switchHeld = !!onSwitchVariant && !paneOnline
+          const switchOffline = switchHeld ? offlineProps(false, i18nT('utils.offline.switch_versions')) : {}
           return (
             <div className="flex items-center gap-0.5 ml-1 text-[11px] leading-4 text-muted">
-              <button ref={versionPager.prevRef} className="hover:text-text p-0.5 rounded transition-colors disabled:opacity-30 disabled:cursor-default cursor-pointer" title={i18nT('pages.chat.assistantMessage.previous_version')} aria-label={i18nT('pages.chat.assistantMessage.previous_version')} disabled={curIdx <= 0 || !!slotRunning} onClick={() => { switchFn(curIdx - 1); versionPager.pressedPrev() }}><ChevronLeft size={14} /></button>
+              <button ref={versionPager.prevRef} className="hover:text-text p-0.5 rounded transition-colors disabled:opacity-30 disabled:cursor-default cursor-pointer" title={i18nT('pages.chat.assistantMessage.previous_version')} aria-label={i18nT('pages.chat.assistantMessage.previous_version')} disabled={curIdx <= 0 || !!slotRunning} {...switchOffline} onClick={() => { if (switchHeld) return; switchFn(curIdx - 1); versionPager.pressedPrev() }}><ChevronLeft size={14} /></button>
               {/* No `font-mono`, same as the timestamp two elements to the left:
                   "2/3" is a pagination counter, not code, and it sits in the
                   SAME hover row — leaving it on `var(--mono)` would have made
@@ -872,7 +912,7 @@ const AssistantMessage = memo(function AssistantMessage({ content, isStreaming, 
                   it. `tabular-nums` also stops the chevrons shifting when the
                   index crosses into two digits. */}
               <span className="tabular-nums">{curIdx + 1}/{variants!.length}</span>
-              <button ref={versionPager.nextRef} className="hover:text-text p-0.5 rounded transition-colors disabled:opacity-30 disabled:cursor-default cursor-pointer" title={i18nT('pages.chat.assistantMessage.next_version')} aria-label={i18nT('pages.chat.assistantMessage.next_version')} disabled={curIdx >= variants!.length - 1 || !!slotRunning} onClick={() => { switchFn(curIdx + 1); versionPager.pressedNext() }}><ChevronRight size={14} /></button>
+              <button ref={versionPager.nextRef} className="hover:text-text p-0.5 rounded transition-colors disabled:opacity-30 disabled:cursor-default cursor-pointer" title={i18nT('pages.chat.assistantMessage.next_version')} aria-label={i18nT('pages.chat.assistantMessage.next_version')} disabled={curIdx >= variants!.length - 1 || !!slotRunning} {...switchOffline} onClick={() => { if (switchHeld) return; switchFn(curIdx + 1); versionPager.pressedNext() }}><ChevronRight size={14} /></button>
             </div>
           )
         })()}
@@ -886,7 +926,7 @@ const AssistantMessage = memo(function AssistantMessage({ content, isStreaming, 
       : { overflowWrap: 'anywhere', wordBreak: 'break-word', fontSize: 'var(--mc-message-font-size, 14px)' }}>
       {body ?? <MessageErrorBoundary rawContent={smoothedText}>
         {/* softBreaks: a reply written one item per line keeps its lines, as the user's own message does. */}
-        <MarkdownRenderer content={smoothedText} softBreaks streaming={isStreaming || draining} onFileOpen={onFileOpen} onFolderOpen={onFolderOpen} onArtifactOpen={onArtifactOpen} onSessionOpen={onSessionOpen} sessions={sessions} activeSession={activeSession} rawMode={rawMode} messageTs={messageTs} slotKey={slotKey} glow={isStreaming} smooth={smooth} linkPreviews={linkPreviews && !draining} textPreviews textPreviewsPaused={isStreaming || draining} collapseDiffs mdCardToggle runYourselfCards blockedLinks={effectiveBlockedLinks} redactions={effectiveRedactions} redactionCoach={showRedactionCoach} redactionSlot={redactionSlot} />
+        <MarkdownRenderer content={smoothedText} softBreaks claimChatLinks streaming={isStreaming || draining} onFileOpen={onFileOpen} onFolderOpen={onFolderOpen} onArtifactOpen={onArtifactOpen} onSessionOpen={onSessionOpen} sessions={sessions} activeSession={activeSession} rawMode={rawMode} messageTs={messageTs} slotKey={slotKey} glow={isStreaming} smooth={smooth} linkPreviews={linkPreviews && !draining} textPreviews textPreviewsPaused={isStreaming || draining} collapseDiffs mdCardToggle runYourselfCards blockedLinks={effectiveBlockedLinks} redactions={drawnRedactions} redactionCoach={showRedactionCoach} redactionSlot={redactionSlot} />
       </MessageErrorBoundary>}
       {!body && !isStreaming && grill && <GrillCard key={`${grillSlot}:${grillRow}:${activeIdx}`} grill={grill} slotKey={grillSlot} stateKey={grillSlot && grillRow ? `${grillSlot}:${grillRow}:${activeIdx}` : undefined} wireKey={grillWireKey} answered={grillAnswered} />}
       {/* Render the steer ack the moment kiro-cli emits the [STEERING …] marker
@@ -977,7 +1017,7 @@ const AssistantMessage = memo(function AssistantMessage({ content, isStreaming, 
          cascades into Pierre re-initializing every diff row on each parent
          render (the "file chips flash while typing" defect). The prop types
          are directly compatible: extra optional params are ignored. */
-      <FileChangeChips fileChanges={fileChanges} omittedFiles={fileChangesOmittedFiles} onOpenDiff={onOpenDiff} onFileOpen={onFileOpen} style={fileChipStyle} artifactPaths={artifactPaths} disclosureKey={messageTs ? `fcc-${messageTs}` : undefined} />
+      <FileChangeChips fileChanges={fileChanges} omittedFiles={fileChangesOmittedFiles} onOpenDiff={onOpenDiff} onFileOpen={onFileOpen} style={fileChipStyle} artifactPaths={artifactPaths} disclosureKey={messageTs ? `fcc-${messageTs}` : undefined} slotKey={grillSlot} />
     )}
     {/* The files this reply offers with an open-file marker, as one-click chips.
         End of turn like the file chips above, and handed the SAME `onFileOpen`
@@ -1043,7 +1083,7 @@ const AssistantMessage = memo(function AssistantMessage({ content, isStreaming, 
       className="mt-1 [@media(hover:none)]:[&_button]:min-h-10 [@media(hover:none)]:[&_button]:min-w-10"
     />
     {planSteps && onApplyPlan && !applied && !isRegenerating && (
-      <button className="mt-1 px-3 py-2 rounded-md text-[13px] leading-5 font-medium border border-accent text-accent bg-transparent cursor-pointer hover:bg-accent hover:text-accent-fg transition-all" onClick={async () => { const ok = await onApplyPlan(planSteps); if (ok) setApplied(true) }}>
+      <button className="mt-1 px-3 py-2 rounded-md text-[13px] leading-5 font-medium border border-accent text-accent bg-transparent cursor-pointer hover:bg-accent hover:text-accent-fg transition-all" {...(paneOnline ? {} : offlineProps(false, i18nT('utils.offline.send')))} onClick={async () => { if (!paneOnline) return; const ok = await onApplyPlan(planSteps); if (ok) setApplied(true) }}>
         <ClipboardList className="lucide-inline" /> {i18nT('pages.chat.assistantMessage.use_as_plan_count', { count: planSteps.length })}
       </button>
     )}

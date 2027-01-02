@@ -314,8 +314,10 @@ def test_there_is_one_budget_resolver():
 #: Variables a production call may pass that already hold a resolved budget:
 #: the coordinator's remaining slice of its own resolved budget
 #: (``session_compaction.py``), and the idle drain's short bound capped by the
-#: same resolver (``session_idle_compaction.py``).
-_RESOLVED_BUDGET_NAMES = frozenset({"result_wait_used", "drain_budget"})
+#: same resolver (``session_idle_compaction.py``), and the oversized-chat
+#: recovery's verdict wait: that resolved budget, or none on a harness whose
+#: ``/compact`` turn is its own verdict (``chat_turn/acp_recovery.py``).
+_RESOLVED_BUDGET_NAMES = frozenset({"result_wait_used", "drain_budget", "verdict_wait"})
 
 
 def _call_name(func: ast.expr) -> str | None:

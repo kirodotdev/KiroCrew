@@ -394,6 +394,13 @@ describe('the replay timeline', () => {
     expect(screen.getByTestId('browser-replay-play')).toHaveAttribute('aria-label', i18next.t('pages.chat.browserLiveStage.replay_from_start'))
   })
 
+  it('offers an ask that ran out again where the person was answering it', async () => {
+    act(() => { browserLiveStore.applyEvent(ev({ ask_lapsed: { id: 'a1', kind: 'otp' } })); browserLiveStore.applyFrame(frame(1)) })
+    const stage = browserStageStore.open(S, { turnId: null, mode: 'live' })
+    render(wrap(<BrowserLiveStage sessionKey={S} stage={stage} active />))
+    expect(await screen.findByTestId('quick-ask-again', undefined, { timeout: LAZY_STAGE_TIMEOUT_MS })).toBeEnabled()
+  })
+
   it('while the turn is running, scrubbing leaves Live and the Live button comes back', async () => {
     vi.mocked(api.browserLiveRecording).mockResolvedValue({ ...RECORDING, live: true, ended_ts: null })
     act(() => { browserLiveStore.applyEvent(ev()); browserLiveStore.applyFrame(frame(1)) })

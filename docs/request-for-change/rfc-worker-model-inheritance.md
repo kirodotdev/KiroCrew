@@ -1,5 +1,6 @@
 ---
 title: A crewmate's dispatched workers run on its model and effort, with a profile override
+summary: "Shipped in [#19368](https://github.com/kirodotdev/KiroCrew/pull/19368): `worker_session_defaults` in `config/sections_agent_fields.py`, read by `dashboard/session_control_parts/session_create.py`. Re-audited 2026-11-14 against `1d08e941b3`."
 status: implemented
 author: iamwhatever
 created: 2026-10-12

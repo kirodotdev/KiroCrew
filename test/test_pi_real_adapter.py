@@ -64,6 +64,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
+from conftest_floor_tmp import _TMP_ENV_VARS
 from real_adapter_gate import (
     MEASURED_PI_ACP_VERSION,
     MEASURED_PI_VERSION,
@@ -72,6 +73,7 @@ from real_adapter_gate import (
     require_real_adapter,
 )
 
+from kiro_crew import platform_compat
 from kiro_crew.acp import launch as launch_mod
 from kiro_crew.acp import session_mcp
 from kiro_crew.acp._dispatch import build_permission_event
@@ -563,7 +565,7 @@ def _drive(root: Path) -> dict:
         "USERPROFILE": str(home),
         "PI_CODING_AGENT_DIR": str(agent_dir),
         "PI_OFFLINE": "1",
-        "TMPDIR": str(child_tmp),
+        **dict.fromkeys(_TMP_ENV_VARS, str(child_tmp)),
     }
     out: dict = {"root": str(root)}
     adapter: _Adapter | None = None
@@ -720,7 +722,10 @@ def pi_session() -> dict:
     """One driven session of the pinned pair, shared by the measurements below."""
     _require_pi()
     with tempfile.TemporaryDirectory(prefix="kc-pi-real-", ignore_cleanup_errors=True) as w:
-        drive = _drive(Path(w))
+        try:
+            drive = _drive(Path(w))
+        finally:
+            platform_compat.rmtree_force(w)
     drive["_context"] = _context(drive)
     assert (drive.get("new") or {}).get("result", {}).get("sessionId"), (
         "session/new failed\n" + drive["_context"]

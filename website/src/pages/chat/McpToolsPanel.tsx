@@ -1,12 +1,14 @@
-import { useState, type ReactNode } from 'react'
+import { useId, useState, type ReactNode } from 'react'
 import { Zap, ChevronRight, TriangleAlert } from 'lucide-react'
-import ErrorNotice from '../../components/ErrorNotice'
+import { askAgentPrompt as errorPrompt } from '../../components/AskAgentButton'
+import ErrorNotice, { ErrorNoticeMenuItem, type ErrorNoticeMenuItemComponent } from '../../components/ErrorNotice'
 import { fmtList } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { mcpToolStatus, type McpToolStatus } from '../../lib/mcpLoadedTools'
 import {
   mcpSessionExtraNoTools,
   mcpSessionExtraServers,
+  mcpSessionFailureDetail,
   mcpSessionFailureReason,
   mcpSessionGaveNoTools,
   mcpSessionHasReport,
@@ -56,6 +58,8 @@ export const SESSION_DOT_CLASS: Record<McpSessionServerState, string> = {
   awaiting_auth: 'border-2 border-warn',
   // Switched off by its owner or the host: a muted ring, never the failed one.
   disabled: 'border-2 border-muted',
+  // Left out by policy: an info ring, apart from switched off and no report.
+  registry_dropped: 'border-2 border-info',
   no_report: 'border border-dashed border-muted',
 }
 const SESSION_LABEL_KEY: Record<McpSessionServerState, string> = {
@@ -63,6 +67,7 @@ const SESSION_LABEL_KEY: Record<McpSessionServerState, string> = {
   failed: 'pages.chatPage.mcp_session_failed',
   awaiting_auth: 'pages.chatPage.mcp_session_awaiting_auth',
   disabled: 'pages.chat.mcpLoadingBar.state_disabled',
+  registry_dropped: 'pages.chat.mcpLoadingBar.state_registry_dropped',
   no_report: 'pages.chatPage.mcp_session_no_report',
 }
 
@@ -92,6 +97,7 @@ export default function McpToolsPanel({
   loading,
   sessionReport,
   renderSignIn,
+  menuItem,
 }: {
   servers: McpServerLite[]
   toolsByServer: Record<string, McpToolsInfo>
@@ -104,7 +110,10 @@ export default function McpToolsPanel({
    *  keyboard reaches it). Drawn only where the report says a message naming the
    *  server starts it (`sign_in_by_name`). */
   renderSignIn?: (name: string) => ReactNode
+  /** A menu's item: the hand-off becomes a sibling item the keyboard reaches. */
+  menuItem?: ErrorNoticeMenuItemComponent
 }) {
+  const noticeId = useId()
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const toggle = (name: string) =>
     setExpanded(prev => {
@@ -177,7 +186,7 @@ export default function McpToolsPanel({
         // had ruled them out. Each swatch takes the size the rows draw it at.
         <div className="flex items-center gap-2.5 flex-wrap text-[10px] text-muted mb-2">
           {(hasSessionReport
-            ? (['started', 'failed', 'awaiting_auth', 'disabled', 'no_report'] as McpSessionServerState[])
+            ? (['started', 'failed', 'awaiting_auth', 'disabled', 'registry_dropped', 'no_report'] as McpSessionServerState[])
             : (['no_report'] as McpSessionServerState[])
           ).map(st => (
             <span key={st} className="inline-flex items-center gap-1">
@@ -192,7 +201,7 @@ export default function McpToolsPanel({
       {loading ? (
         <div className="text-muted text-[12px] italic">{i18nT('pages.chatPage.loading')}</div>
       ) : (
-        servers.map(s => {
+        servers.map((s, index) => {
           const info = toolsByServer[s.name] || {}
           const tools = info.tools || []
           const isOpen = expanded.has(s.name)
@@ -207,6 +216,14 @@ export default function McpToolsPanel({
           const sessionState = mcpSessionServerState(s.name, sessionReport)
           const sessionReason = mcpSessionFailureReason(s.name, sessionReport)
           const sessionLabel = i18nT(SESSION_LABEL_KEY[sessionState])
+          const failureMessage = sessionReason ? `${sessionLabel}: ${sessionReason}` : sessionLabel
+          // When Kiro Crew named the cause, the row says only "Select Ask the agent";
+          // the prompt carries the case, the command and the real step as the report's detail.
+          const failureDetail = mcpSessionFailureDetail(s.name, sessionReport)
+          const failureReport = { message: failureMessage, detail: failureDetail }
+          // No hand-off: this row's step is "Start a new chat.", one the user takes;
+          // an "Ask the agent" beside it would point at a step the row does not name.
+          const handOff = !failureDetail.startsWith('Case: launch-file-unreadable.')
           const gaveNoTools = hasSessionReport && mcpSessionGaveNoTools(s.name, sessionReport)
           const needsRestart = hasSessionReport && mcpSessionNeedsRestart(s.name, sessionReport)
           const canSignIn = !!renderSignIn && sessionState === 'awaiting_auth' && sessionReport?.sign_in_by_name === true
@@ -282,11 +299,26 @@ export default function McpToolsPanel({
                   not the report carried a reason. Dropdown, no draft → hand-off on. */}
               {hasSessionReport && sessionState === 'failed' && (
                 <div className="ml-3.5 mb-1">
-                  <ErrorNotice
-                    variant="inline"
-                    message={sessionReason ? `${sessionLabel}: ${sessionReason}` : sessionLabel}
-                    askAgent
-                  />
+                  {menuItem ? (
+                    <>
+                      <ErrorNotice id={`${noticeId}-${index}`} variant="inline" message={failureMessage} />
+                      {handOff && (
+                        <ErrorNoticeMenuItem
+                          Item={menuItem}
+                          message={failureMessage}
+                          describedBy={`${noticeId}-${index}`}
+                          report={failureDetail ? failureReport : undefined}
+                        />
+                      )}
+                    </>
+                  ) : (
+                    <ErrorNotice
+                      variant="inline"
+                      message={failureMessage}
+                      askAgent={handOff}
+                      askAgentPrompt={failureDetail ? errorPrompt(failureReport) : undefined}
+                    />
+                  )}
                   {/* A credential-shaped failure is not final: a new session loads
                       the server once the credential works. Say so in body text,
                       not muted text: it is the row's one actionable line. */}

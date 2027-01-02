@@ -88,6 +88,9 @@ CHMOD_CALLS = frozenset({"chmod_safe", "chmod"})
 #: hypothetical spelling.
 FCHMOD_CALLS = frozenset({"fchmod_safe", "fchmod"})
 
+#: Every callee name that can record a lockdown.
+_LOCKDOWN_CALLS = frozenset({RESTRICT_CALL}) | CHMOD_CALLS | FCHMOD_CALLS
+
 #: A mode is a lockdown when it grants nothing to group or other. Expressed as a
 #: property rather than a list so 0o600/0o700/0o400 and their symbolic spellings
 #: (``stat.S_IRWXU``, ``stat.S_IRUSR | stat.S_IWUSR``) are all covered, while
@@ -673,6 +676,9 @@ def _suppressions(source: str) -> dict[int, str]:
 
 def scan_source(source: str) -> list[tuple[int, str, str]]:
     """Return ``(lineno, function, path_expression)`` per violation."""
+    # A violation ends at a lockdown call, so a file that names none is not parsed.
+    if not any(name in source for name in _LOCKDOWN_CALLS):
+        return []
     try:
         tree = ast.parse(source)
     except SyntaxError:

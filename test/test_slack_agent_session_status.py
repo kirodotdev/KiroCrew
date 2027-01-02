@@ -675,6 +675,8 @@ class TestDegrade:
         await client.set_thread_status("C1", "1700.1", "is using bash")
         await client.set_thread_status("C1", "1700.2", "is using bash")
         assert len(notes) == 1 and "Stop" in notes[0][0][1]
+        # Nothing but the person's own change to the Slack app brings the button back.
+        assert notes[0][1]["waits_on_person"] is True
         assert client.agent_sessions.active
 
 

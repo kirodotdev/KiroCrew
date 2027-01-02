@@ -157,6 +157,8 @@ function ChatSidePanels({
     if (panelFillWidth !== undefined && !(activitySlot && sidePanelDock === 'bottom')) dispatch(closeActivityPanel())
     return done
   }, [handlePutPinInComposer, panelFillWidth, activitySlot, sidePanelDock, dispatch])
+  // The panel stays mounted while it slides out: a close pressed then must not toggle it open.
+  const closePanel = useCallback(() => { if (activityOpen) toggleAct() }, [activityOpen, toggleAct])
   const { retireSlide } = trackpad
   const mountInput = { activityOpen, hasLiveAppTab, hasBrowserTab, hasTaskDashboard }
   const historyTab = useChatHistorySearchTab({ search, isMobile, activityOpen, tabsCtl })
@@ -258,8 +260,8 @@ function ChatSidePanels({
             // so only its own field and Cancel are at the top of the screen.
             className={isMobile
               ? historyTab.onScreen
-                ? 'fixed top-safe bottom-safe left-safe right-safe z-[60] flex justify-end bg-bg'
-                : 'fixed top-safe-offset-[42px] bottom-safe left-safe right-safe z-[47] flex justify-end bg-bg'
+                ? 'fixed top-safe bottom-safe inset-x-safe-shell z-[60] flex justify-end bg-bg'
+                : 'fixed top-safe-offset-[42px] bottom-safe inset-x-safe-shell z-[47] flex justify-end bg-bg'
               : 'h-full overflow-hidden flex justify-end shrink-0'}
             // On a phone this is an opaque overlay over the whole content area,
             // so while OPEN the transcript under it is not on screen
@@ -340,7 +342,7 @@ function ChatSidePanels({
             sources={panelSources} selectedSourceUrl={selectedSourceUrl} onSelectSource={selectSourceUrl} onReconcileSource={reconcileSourceUrl} onDismissSource={dismissSource}
             issues={panelIssues} selectedIssueUrl={selectedIssueUrl} onSelectIssue={selectIssueUrl} onReconcileIssue={reconcileIssueUrl}
             onAddSourceToChat={addSourceCommentToChat}
-            onSubmitComments={submitComments} connected={connected} onFileSave={handleFileSave} onClose={toggleAct}
+            onSubmitComments={submitComments} connected={connected} onFileSave={handleFileSave} onClose={closePanel}
             pins={chatPins} pinsLoading={chatPinsLoading} onJumpToPin={handleJumpToPin} onPutPinInComposer={handlePutPinInComposer && putPinInComposer} onUnpin={handleUnpinById}
             slotTitle={activeSlotTitle} chatMode={mode} pinSummary={pinSummary}
             expanded={panelMaximized}

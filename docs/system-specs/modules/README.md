@@ -61,16 +61,18 @@ agent loads only the one it needs.
 | [monitor-architecture.md](monitor-architecture.md) | The paradigm every monitoring loop follows: the seven layers, the plural probe contract, level-triggered decision, versioned state, and how to add a new monitored kind. Umbrella over the two implementation specs below. |
 | [agent-interrupt-controller.md](agent-interrupt-controller.md) | `kiro_crew.irq`: masking, coalescing, epoch resets and an error backstop, so a cheap probe interrupts an expensive agent turn instead of the turn polling. Also the app-facing probe SDK. |
 | [babysit-pr-watch.md](babysit-pr-watch.md) | In-gateway PR watch for babysit loops: `monitor_watch` or a finite `monitor_start` loop; `PrWatchProbe` fetches the pull request each tick and the wake judge decides whether to wake the owning session. No script-cron driver. |
+| [event-watch.md](event-watch.md) | Watches in Settings > Webhooks: the gateway polls GitHub, GitLab, a command, a file or an MCP tool and delivers one message for what is new. Sources, store, failures, invariants. |
 | [task.md](task.md) | Task models and state. |
 | [taskrunner.md](taskrunner.md) | The execution engine that runs a task spec to completion. |
 | [workflows.md](workflows.md) | The dynamic-workflow engine: the frozen `ctx` contract, the event stream, budgets, and the named conformance gates with the test pinning each. |
-| [kas-workflows.md](kas-workflows.md) | Kiro Workflows on Kiro Agent's own engine: the `agent.kas_workflows` gate, the run mirror, the runtime sink, which chats get the surface, the router's launches, observe and reconnect turns, step approvals and questions, which chat a run belongs to, boot recovery from Kiro Agent's run lists and the dashboard's `/api/workflows/kas/*` routes. |
+| [kas-workflows.md](kas-workflows.md) | Kiro Workflows on Kiro Agent's own engine: the `agent.kas_workflows` gate, the run mirror, the runtime sink, which chats get the surface, the router's launches, observe and reconnect turns, step approvals and questions, which chat a run belongs to, boot recovery from Kiro Agent's run lists, the dashboard's `/api/workflows/kas/*` routes and their client in `website/src/components/workflows/kas/`. |
 | [decisions.md](decisions.md) | The Jev decision seam: `decisions.enabled` as the only opt-in, session-key sampling through `decisions.bucket`, the scrub-before-send refusal, `skills.select` as the one integration that consumes an answer (with the word-overlap result as its fallback), and the basic call-metadata log. |
 | [crew-mode.md](crew-mode.md) | Crews: the config record, `select_crew` roster and binding, model and workspace resolution, the Crews UI, and the record of the retired `"crew"` slot mode (the old Crew Mode). |
 | [pipeline-conductor.md](pipeline-conductor.md) | The `kirocrew-pipeline-conductor` agent and its skill: the generated spec's permission narrowing, the three deterministic scripts, the patrol cycle, and what the RFC leaves unbuilt. |
 | [persistent-agent-channels.md](persistent-agent-channels.md) | Long-lived channels for multi-agent collaboration. |
 | [channel-history.md](channel-history.md) | The channel history buffer. |
 | [channel-host.md](channel-host.md) | Chat apps served as channel MCP servers, off by default: the bot's stdio facade and per-key tool list, the events shim that steers new messages into a session, credentials and lifecycle. |
+| [bot-subscription-parity.md](bot-subscription-parity.md) | What must hold before a Bot owns what it listens to: who controls an MCP event subscription, every reader and when it acknowledges, Slack routing and trust per case with the test pinning each, and what is not measured. |
 
 ## Memory and knowledge
 
@@ -121,15 +123,14 @@ agent loads only the one it needs.
 
 | Spec | Subsystem |
 |---|---|
-| [aws-control.md](aws-control.md) | The AWS account portal and S3-backed cloud drive app: accounts, Drive/Library/Backup, consent and confirmation guards, and sharing. |
 | [command-bar.md](command-bar.md) | The dashboard's quick-search launcher and its on/off setting: the request-free root, ranking, scopes, and the fold of the former Command Bar app. |
 | [mochi.md](mochi.md) | The Mochi app. |
-| [auto-improvement.md](auto-improvement.md) | Measurement-first self-improvement loop: ruler calibration, keep-or-revert cycles, draft PRs, and the integration coverage over its endpoint surface. |
 
 ## Operations
 
 | Spec | Subsystem |
 |---|---|
+| [owner-actions.md](owner-actions.md) | Owner actions an app's agent tool asks for from a chat: the envelope and relay, who may answer (approval modes, standing grants), the card and channel carriers, a late yes, the secret kind, app-owned kinds and another app's host. |
 | [cloud.md](cloud.md) | Cloud connect and remote gateway login, the crew bundle builder, and the crew container runtime a remote crew runs as. |
 | [connections.md](connections.md) | Third-party account connections: provider registry and tiers, the mint endpoints, grant custody at the kiro-cli boundary, warm-table prewarming, owner-only disconnect, and the L0/L1 launch gates. |
 | [connector-capability-manifest.md](connector-capability-manifest.md) | The connector campaign's manifest field schema (one row per required operation) and the `W00`–`W16` work-stream DAG that sequences its provider rounds, and who owns each `ConformanceRun` and evidence-receipt conformance responsibility (none is enforced on `main` yet). |

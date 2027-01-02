@@ -39,7 +39,8 @@ import time
 import traceback
 import urllib.error
 import urllib.request
-from typing import Any, Callable
+from itertools import takewhile
+from typing import Any, Callable, Generator
 
 #: Helper name -> (helpers.py function, accepted keyword arguments). A name starting
 #: with ``_local_`` is a function in THIS file, built from Harness's ``cdp`` primitive
@@ -48,7 +49,7 @@ _ALLOWLIST: dict[str, tuple[str, tuple[str, ...]]] = {
     "goto": ("_local_goto", ("url",)),
     "click": ("_local_click", ("x", "y", "button", "clicks")),
     "mouse_move": ("_local_mouse_move", ("x", "y")),
-    "drag": ("_local_drag", ("x", "y", "to_x", "to_y")),
+    "drag": ("_local_drag", ("x", "y", "to_x", "to_y", "path")),
     "type_text": ("type_text", ("text",)),
     "fill_input": ("fill_input", ("selector", "text", "clear_first")),
     "dispatch_key": ("dispatch_key", ("selector", "key", "event")),
@@ -73,12 +74,13 @@ _ALLOWLIST: dict[str, tuple[str, tuple[str, ...]]] = {
     "cdp": ("_local_cdp", ("method", "params")),
     "http_get": ("_local_http_get", ("url", "headers", "timeout", "addresses")),
     "js_isolated": ("_local_js_isolated", ("expression",)),
-    "frame_owner_count": ("_local_frame_owner_count", ()),
+    "frame_owner_count": ("_local_frame_owner_count", ("coverable",)),
     "closed_secret_count": ("_local_closed_secret_count", ()),
     "page_clock": ("_local_page_clock", ("state",)),
     "set_files": ("_local_set_files", ("expression", "files")),
-    "chooser_files": ("_local_chooser_files", ("x", "y", "files")),
+    "chooser_files": ("_local_chooser_files", ("x", "y", "files", "opened")),
     "drop_files": ("_local_drop_files", ("x", "y", "files")),
+    "landing_url": ("_local_landing_url", ("points", "ref", "frame", "scrolls")),
 }
 
 #: The world :func:`_local_js_isolated` evaluates in: the top frame's own isolated
@@ -86,6 +88,9 @@ _ALLOWLIST: dict[str, tuple[str, tuple[str, ...]]] = {
 #: The walker keeps its refs there, and the gateway's stream session reaches the same
 #: world by this name (``frames.TOP_WALKER_WORLD``, kept equal by a test).
 _GUARD_WORLD = "kirocrew_guard_walker"
+#: The world the walker keeps a cross-origin frame's refs in (``frames.WALKER_WORLD``,
+#: kept equal by a test).
+_FRAME_WORLD = "kirocrew_frame_walker"
 
 #: Longest error text sent back; a Python traceback can be pages.
 _ERROR_CAP = 4000
@@ -158,7 +163,15 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _NAT64 = ipaddress.IPv6Network("64:ff9b::/96")
 _THIS_NETWORK = ipaddress.IPv4Network("0.0.0.0/8")
 _METADATA = frozenset(
-    ipaddress.ip_address(a) for a in ("fd00:ec2::254", "100.100.100.200", "fd20:ce::254")
+    ipaddress.ip_address(a)
+    for a in (
+        "fd00:ec2::254",
+        "fd00:ec2::23",
+        "100.100.100.200",
+        "fd20:ce::254",
+        "168.63.129.16",
+        "192.0.0.192",
+    )
 )
 
 
@@ -226,7 +239,9 @@ class _PinnedOpen:
     The gateway resolved the URL's host name and vetted every answer; dialing those
     addresses, not the name, keeps a second lookup from landing somewhere else. With
     none approved, the connection makes its own one lookup and checks it. The
-    TLS name check still uses the host name. A request through a proxy
+    TLS name check still uses the host name. The direct connection, its ``Host``
+    header and its TLS name carry only the URL's host (and port), never its user and
+    password (a caller's own ``Host`` is kept). A request through a proxy
     (``HTTP(S)_PROXY``) is left alone: the proxy, not this process, reaches the host.
     """
 
@@ -234,6 +249,9 @@ class _PinnedOpen:
 
     def do_open(self, http_class: Any, req: Any, **kwargs: Any) -> Any:
         if not (req.has_proxy() or req._tunnel_host):
+            req.host = req.host.rpartition("@")[2]
+            if "Host" not in req.headers:
+                req.add_unredirected_header("Host", req.host)
             http_class = functools.partial(_pinned_conn, http_class, self.addresses)
         return super().do_open(http_class, req, **kwargs)  # type: ignore[misc]
 
@@ -339,16 +357,24 @@ def _local_click(
     return {"x": x, "y": y, "button": button, "clicks": clicks}
 
 
-def _local_drag(helpers: Any, x: float, y: float, to_x: float, to_y: float) -> dict[str, Any]:
-    """Press at one point, move in a few steps, release at another (drag and drop)."""
+def _local_drag(
+    helpers: Any,
+    x: float,
+    y: float,
+    to_x: float,
+    to_y: float,
+    path: list[tuple[float, float]] | None = None,
+) -> dict[str, Any]:
+    """Press at one point, move in a few steps, release at another (drag and drop). The
+    steps are *path* when given: the points the gateway judged, sent as they are."""
     helpers.cdp("Input.dispatchMouseEvent", type="mouseMoved", x=x, y=y)
     helpers.cdp(
         "Input.dispatchMouseEvent", type="mousePressed", x=x, y=y, button="left", clickCount=1
     )
     steps = 8
-    for i in range(1, steps + 1):
-        px = x + (to_x - x) * i / steps
-        py = y + (to_y - y) * i / steps
+    for px, py in path or [
+        (x + (to_x - x) * i / steps, y + (to_y - y) * i / steps) for i in range(1, steps + 1)
+    ]:
         helpers.cdp("Input.dispatchMouseEvent", type="mouseMoved", x=px, y=py, button="left")
     helpers.cdp(
         "Input.dispatchMouseEvent",
@@ -472,21 +498,120 @@ def _local_page_clock(helpers: Any, state: str) -> dict[str, str]:
     return {"state": state}
 
 
+#: These and :func:`closed_slot_calls` are those of ``closed_slots``, kept equal by a test.
+SlotCalls = Generator[tuple[str, dict[str, Any]], Any, bool]
+READS = re.compile(r"(snapshot|read|observe|glance|cells|locate|pick|textPresent)\(")
+REREADS = 4
+SLOTS_SEEN_JS = """(() => {
+  let n = 0; const seen = new Set(), known = window[Symbol.for("kc.closed")] || new Set();
+  const walk = (root) => {
+    if (!root || ![9, 11].includes(root.nodeType) || seen.has(root)) return;
+    seen.add(root); n += root.querySelectorAll("slot").length;
+    const words = document.createNodeIterator(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_COMMENT);
+    for (let it = words.nextNode(); it; it = words.nextNode()) if (/<slot>/i.test(it.data)) n++;
+    for (const el of root.querySelectorAll("*")) {
+      walk(el.shadowRoot);
+      if (/^(iframe|frame|object|embed)$/i.test(el.localName)) try { walk(el.contentDocument); } catch (e) {}
+    }
+  };
+  walk(document);
+  for (const root of known) if (root.isConnected && root.ownerDocument.defaultView) walk(root); else known.delete(root);
+  return n;
+})()"""
+KEEP_ROOTS_JS = """function (...roots) {
+  const key = Symbol.for("kc.closed"), kept = window[key] = window[key] || new Set(), had = kept.size;
+  for (const root of roots) kept.add(root);
+  return kept.size - had;
+}"""
+
+
+def closed_slot_calls(context: int) -> SlotCalls:
+    """The browser calls that leave each closed shadow root with a slot in it in the walker's
+    world *context*, as ``(method, params)``; each is sent its reply, or thrown its error. The
+    whole document, slow on a large page, is read only where the browser's own search, which goes
+    into closed roots, finds a slot that no script reaches. Returns whether a root is new."""
+    found = None
+    try:
+        yield "DOM.enable", {}
+        search = yield "DOM.performSearch", {"query": "<slot>"}
+        found = search["resultCount"]
+        yield "DOM.discardSearchResults", {"searchId": search["searchId"]}
+    except Exception:  # noqa: BLE001 - another reader turned the domain off: read it all
+        pass
+    if found != 0:
+        ask = {"expression": SLOTS_SEEN_JS, "contextId": context, "returnByValue": True}
+        seen = yield "Runtime.evaluate", ask
+        if found is None or (seen.get("result") or {}).get("value") != found:
+            found = yield "DOM.getDocument", {"depth": -1, "pierce": True}
+    if not isinstance(found, dict):
+        return False
+    try:  # only after that read, which ended each node id of the session's other users anyway
+        yield "DOM.disable", {}
+    except Exception:  # noqa: BLE001 - already off
+        pass
+    roots, pending = list[Any](), [found["root"]]
+    while pending:
+        node = pending.pop()
+        inner = node.get("contentDocument")
+        pending += [*(node.get("children") or []), *([inner] if inner else [])]
+        for root in node.get("shadowRoots") or []:
+            pending.append(root)
+            own = list(root.get("children") or [])
+            for kid in own:  # grows: the root's own tree, and the open roots in it
+                opened = [r for r in kid.get("shadowRoots") or [] if r["shadowRootType"] == "open"]
+                own += [n for at in (kid, *opened) for n in at.get("children") or []]
+            slots = [k for k in own if k["nodeName"].upper() == "SLOT"]
+            if slots and root.get("shadowRootType") == "closed":
+                roots.append(root.get("backendNodeId"))
+    held = []
+    for node_id in roots:
+        where = {"backendNodeId": node_id, "executionContextId": context}
+        try:
+            got = yield "DOM.resolveNode", {**where, "objectGroup": "kc-closed"}
+            held.append({"objectId": got["object"]["objectId"]})
+        except Exception:  # noqa: BLE001 - it left the page, or is another site's
+            continue
+    new, keep = 0, {"functionDeclaration": KEEP_ROOTS_JS, "returnByValue": True}
+    for at in range(0, len(held), 500):  # the daemon takes 64 KiB in one request
+        part = {**held[at], **keep, "arguments": held[at : at + 500]}
+        new += (yield "Runtime.callFunctionOn", part)["result"]["value"]
+    yield "Runtime.releaseObjectGroup", {"objectGroup": "kc-closed"}
+    return new > 0
+
+
+def _learn_closed_slots(helpers: Any, context: int) -> bool:
+    """Run :func:`closed_slot_calls` on the tab, before the walker reads it."""
+    calls = closed_slot_calls(context)
+    try:
+        method, params = next(calls)
+        while True:
+            try:
+                reply = helpers.cdp(method, **params)
+            except Exception as exc:  # noqa: BLE001 - the steps say which error ends them
+                method, params = calls.throw(exc)
+            else:
+                method, params = calls.send(reply)
+    except StopIteration as done:
+        return bool(done.value)
+
+
 def _local_js_isolated(helpers: Any, expression: str) -> Any:
     """Evaluate *expression* in an isolated world of the current tab's top frame.
 
-    The walker reads the page, and the guards count asked and password fields, here and
-    not in the page's own world: a page that replaces ``document.querySelectorAll`` or
-    ``getAttribute`` there cannot change what the walker sees in this one. Any step
-    that does not give a value raises, so the gateway's guard fails closed instead of
-    reading an empty answer as zero.
+    The walker and the guards' counts run here: a page that replaces a DOM function in its own
+    world cannot change what they see in this one. Any step that does not give a value raises,
+    so the gateway's guard fails closed instead of reading an empty answer as zero.
     """
-    out = helpers.cdp(
-        "Runtime.evaluate",
-        expression=expression,
-        contextId=_isolated_context(helpers, "js_isolated"),
-        returnByValue=True,
-    )
+    context = _isolated_context(helpers, "js_isolated")
+    _learn_closed_slots(helpers, context)
+    ask = {"expression": expression, "contextId": context, "returnByValue": True}
+    out = helpers.cdp("Runtime.evaluate", **ask)
+    # The method follows the walker itself: its source and the arguments name others.
+    left = REREADS if READS.match(expression.partition("})().")[2]) else 0
+    while left and _learn_closed_slots(helpers, context):
+        out, left = helpers.cdp("Runtime.evaluate", **ask), left - 1
+        if not left:
+            raise RuntimeError("js_isolated: the page keeps changing")
     if out.get("exceptionDetails"):
         raise RuntimeError("js_isolated: the expression threw")
     return (out.get("result") or {}).get("value")
@@ -671,21 +796,350 @@ def _local_drop_files(helpers: Any, x: float, y: float, files: Any) -> dict[str,
 
 def _drop_point_is_top(helpers: Any, top: str, x: int, y: int) -> bool:
     """Whether the node the browser hits at ``(x, y)`` is in frame *top* and not a frame."""
-    hit = helpers.cdp(
-        "DOM.getNodeForLocation",
-        x=x,
-        y=y,
-        includeUserAgentShadowDOM=True,
-        ignorePointerEventsNone=False,
+    frame, node, _x, _y = _hit(helpers, None, top, x, y)
+    return frame == top and _node_name(node) not in _FRAME_NODES
+
+
+#: Where the view starts in its document, scrolled or zoomed by a pinch, and its size: of
+#: a frame its whole box, of the tab what a pinch leaves in view.
+_VIEW_JS = (
+    "[visualViewport.pageLeft, visualViewport.pageTop,"
+    " innerWidth / visualViewport.scale, innerHeight / visualViewport.scale]"
+)
+
+
+def _node_name(node: dict[str, Any]) -> str:
+    return str(node.get("nodeName") or "").upper()
+
+
+def _hit(
+    helpers: Any,
+    sid: str | None,
+    root: str,
+    x: float,
+    y: float,
+    part: tuple[float, float] | None = None,
+) -> tuple[str, dict[str, Any], float, float]:
+    """The frame and the node the browser hits at a point of the view of *root*, session
+    *sid*'s root frame (``None``: the tab's), and that point: ``x``, ``y``, or *part* of the
+    view's size. No frame for a point outside the view, or in a page that is never at rest.
+
+    The hit test counts from the top of the document, so it is asked again when the page
+    scrolled meanwhile: it answered for another place.
+    """
+    for _ in range(_HIT_TRIES):
+        view = _in_world(helpers, sid, root, _GUARD_WORLD, _VIEW_JS)["value"]
+        from_left, from_top, width, height = view
+        if part is not None:
+            x, y = part[0] * width, part[1] * height
+        if not (0 <= x < width and 0 <= y < height):
+            return "", {}, x, y
+        try:
+            hit = helpers.cdp(
+                "DOM.getNodeForLocation",
+                session_id=sid,
+                x=int(x + from_left),
+                y=int(y + from_top),
+                includeUserAgentShadowDOM=True,
+                ignorePointerEventsNone=False,
+            )
+        except Exception as exc:
+            # A frame that just loaded has no box for its page until it is first drawn.
+            if "No node found" not in str(exc):
+                raise
+        else:
+            if _in_world(helpers, sid, root, _GUARD_WORLD, _VIEW_JS)["value"] == view:
+                at = {"backendNodeId": hit.get("backendNodeId")}
+                node = helpers.cdp("DOM.describeNode", session_id=sid, **at)
+                return str(hit.get("frameId") or ""), node.get("node") or {}, x, y
+        time.sleep(_POLL_S)
+    return "", {}, x, y
+
+
+#: The call this worker runs now. It marks each attach (``kcCall``), so that the gateway's relay
+#: detaches the session when this worker is stopped before it does (``CdpRelay.end_call``).
+_CALL: dict[str, Any] = {"id": None}
+
+
+def _world(helpers: Any, sid: str | None, frame: str, name: str) -> int:
+    made = helpers.cdp("Page.createIsolatedWorld", session_id=sid, frameId=frame, worldName=name)
+    return int(made["executionContextId"])
+
+
+def _in_world(
+    helpers: Any, sid: str | None, frame: str, world: str, expression: str, by_value: bool = True
+) -> dict[str, Any]:
+    """*expression* in the isolated *world* of *frame*, a frame of session *sid*'s process."""
+    out = helpers.cdp(
+        "Runtime.evaluate",
+        session_id=sid,
+        expression=expression,
+        contextId=_world(helpers, sid, frame, world),
+        returnByValue=by_value,
+        objectGroup=_LANDING_OBJECTS,
     )
-    node = hit.get("backendNodeId")
-    if hit.get("frameId") != top or not isinstance(node, int):
+    if out.get("exceptionDetails"):
+        raise RuntimeError("the frame could not be read")
+    return out.get("result") or {}
+
+
+#: How often a point is asked for, :data:`_POLL_S` apart, while the page is not at rest.
+_HIT_TRIES = 10
+#: Most frames, one in another and each in a process of its own, followed to a point.
+_LANDING_DEPTH = 16
+#: What has no address of its own but that of the page around it: a document that page
+#: wrote, and the browser's own PDF viewer.
+_NO_ADDRESS = ("about:", "chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/")
+
+
+def _addresses(helpers: Any, sid: str | None, around: str) -> tuple[str, dict[str, str]]:
+    """The root frame of session *sid*, and the address each frame of its process answers
+    for; *around* is that of the document its root frame stands in."""
+    tree = helpers.cdp("Page.getFrameTree", session_id=sid)["frameTree"]
+    out: dict[str, str] = {}
+    pending = [(tree, around)]
+    while pending:
+        node, held_by = pending.pop()
+        url = str(node["frame"].get("url") or "")
+        if held_by and (not url or url.startswith(_NO_ADDRESS)):
+            url = held_by
+        out[node["frame"]["id"]] = url
+        pending += [(kid, url) for kid in node.get("childFrames") or []]
+    return tree["frame"]["id"], out
+
+
+#: What Chrome says of a frame, or its page, that went away while it was looked at.
+_GONE = (
+    "No target with given id",
+    "No frame for given id",
+    "Session with given id",
+    "Cannot find context with specified id",
+    "Could not compute box model",
+    "No node with given id",
+)
+
+
+def _while_there(look: Any, *args: Any) -> Any:
+    """What *look* finds, or ``None`` when what it looks at went away meanwhile. Any other
+    failure is raised: nothing can be told then."""
+    try:
+        return look(*args)
+    except Exception as exc:
+        if not any(said in str(exc) for said in _GONE):
+            raise
+        return None
+
+
+#: The remote objects one :func:`_local_landing_url` call makes, let go of together.
+_LANDING_OBJECTS = "kirocrew_landing"
+
+
+def _local_landing_url(
+    helpers: Any,
+    points: list[tuple[float, float]] | None = None,
+    ref: str = "",
+    frame: str = "",
+    scrolls: bool = False,
+) -> list[str] | None:
+    """The committed address of the innermost document that input lands in, one per point.
+
+    At a point of the view: the document the browser's own hit test ends in, through closed
+    shadow roots and into frames of other processes, each asked in a session of its own.
+    ``""`` when no page can be named there. With *scrolls* the addresses of all documents
+    around it follow: a wheel can move any of them.
+    For a *ref* of the walker (in the child *frame* that gave it): the page the element
+    shows, if any, the one it stands in and all around that, since each moves when the
+    element is brought into view; ``None`` when no page holds it. The browser names each
+    frame, so an ``object`` that shows an image is part of its page. Raises when it cannot
+    be told, and then the gateway sends nothing; what went away meanwhile has no address,
+    or is a ref nobody has.
+    """
+    #: Each process entered, by the frame at its root: its session and its addresses.
+    entered: dict[str, tuple[str, dict[str, str]]] = {}
+    #: The place in the page around that holds each.
+    around_of: dict[str, tuple[str, str]] = {}
+    now: dict[str, dict[str, str]] = {}
+
+    def enter(target: str, around: str, held_at: tuple[str, str]) -> Any:
+        if target not in entered:
+            made = helpers.cdp(
+                "Target.attachToTarget", targetId=target, flatten=True, kcCall=_CALL["id"]
+            )
+            entered[target], around_of[target] = (made["sessionId"], {}), held_at
+            entered[target] = made["sessionId"], _addresses(helpers, made["sessionId"], around)[1]
+        return entered[target]
+
+    def address(process: str, holder: str) -> str:
+        """The address of the frame *holder* of *process*, read once all were found; ``""``
+        when that frame, or the process it was in, is gone since."""
+        if process not in now:
+            sid, around = (
+                (entered[process][0], address(*around_of[process])) if process else (None, "")
+            )
+            # In a page that is gone, a document it wrote has no address either.
+            read = _while_there(_addresses, helpers, sid, around) if around or not process else None
+            now[process] = read[1] if read else {}
+        return now[process].get(holder, "")
+
+    def outwards(place: tuple[str, str]) -> list[tuple[str, str]]:
+        """The frames around the frame *place*, the nearest first."""
+        out, at = [], _around(helpers, place, entered, around_of)
+        while at:
+            out.append(at)
+            at = _around(helpers, at, entered, around_of)
+        return out
+
+    def by_ref() -> list[str] | None:
+        found = _ref_landing(helpers, ref, frame, top, tab, enter)
+        urls = [address(*at) for at in [*found, *outwards(found[-1])]] if found else [""]
+        return urls if all(urls) else None  # with no address, its frame is gone
+
+    def by_point(x: float, y: float) -> list[tuple[str, str]] | None:
+        hit = _landing(helpers, x, y, top, tab, enter)
+        return [hit, *(outwards(hit) if scrolls else [])] if hit else None
+
+    try:
+        top, tab = _addresses(helpers, None, "")
+        if ref:
+            return _while_there(by_ref)  # type: ignore[no-any-return]
+        ways = [_while_there(by_point, float(x), float(y)) or [None] for x, y in points or ()]
+        # A frame can have moved on since the first look: what was found has the address of now.
+        return [address(*place) if place else "" for way in ways for place in way]
+    finally:
+        with contextlib.suppress(Exception):  # the tab went away, and its objects too
+            if ref:
+                helpers.cdp("Runtime.releaseObjectGroup", objectGroup=_LANDING_OBJECTS)
+        for opened, _known in entered.values():
+            with contextlib.suppress(Exception):  # the frame went away, and its session too
+                helpers.cdp("Target.detachFromTarget", sessionId=opened)
+
+
+def _landing(
+    helpers: Any, at_x: float, at_y: float, root: str, known: dict[str, str], enter: Any
+) -> tuple[str, str] | None:
+    """The innermost frame hit at a point of the tab's view, after the process it is in (that
+    process's root frame, ``""`` for the tab's); ``None`` when no page can be named there."""
+    sid: str | None = None
+    process = ""
+    part: tuple[float, float] | None = None
+    for _ in range(_LANDING_DEPTH):
+        holder, node, at_x, at_y = _hit(helpers, sid, root, at_x, at_y, part)
+        if not holder:
+            return None  # outside the view, or not at rest
+        inner = str(node.get("frameId") or "")
+        if _node_name(node) in _FRAME_NODES - _FRAME_OWNERS:
+            return None  # a kind of frame that has no page to ask here
+        # A frame of this process is hit through; its own element is hit at its border.
+        if _node_name(node) not in _FRAME_OWNERS or not inner or inner in known:
+            return process, holder
+        corners = helpers.cdp(
+            "DOM.getBoxModel", session_id=sid, backendNodeId=node["backendNodeId"]
+        )["model"]["content"]
+        if not _is_flat(corners):
+            return None  # drawn in perspective: no telling where in it the point is
+        part = _part_of_box(corners, at_x, at_y)
+        if part is None:
+            return process, holder
+        sid, known = enter(inner, known.get(holder, ""), (process, holder))
+        root = process = inner
+    return None  # more frames, one in another, than are followed
+
+
+def _around(
+    helpers: Any, at: tuple[str, str], entered: dict[str, Any], around_of: dict[str, Any]
+) -> tuple[str, str] | None:
+    """The frame around the frame *at*, each as :func:`_landing` names one; ``None``: the tab's."""
+    process, frame = at
+    if process == frame:
+        return around_of[process]  # type: ignore[no-any-return]
+    sid = entered[process][0] if process else None
+    pending = [helpers.cdp("Page.getFrameTree", session_id=sid)["frameTree"]]
+    while pending:
+        node = pending.pop()
+        for kid in node.get("childFrames") or []:
+            if kid["frame"]["id"] == frame:
+                return process, str(node["frame"]["id"])
+            pending.append(kid)
+    return None
+
+
+def _ref_landing(
+    helpers: Any, ref: str, frame: str, top: str, known: dict[str, str], enter: Any
+) -> list[tuple[str, str]] | None:
+    """The frame that *ref*'s element shows, if any, and the one it stands in, each as
+    :func:`_landing` names one; ``None``: gone."""
+    sid: str | None = None
+    process = ""
+    if frame and frame not in known:
+        # What the page around it wrote has that page's address, which need not be the tab's.
+        # The browser names the parent; no page script has a part in it.
+        parent = helpers.cdp("Target.getTargetInfo", targetId=frame)["targetInfo"]["parentFrameId"]
+        sid, known = enter(frame, known.get(parent, ""), ("", parent))
+        process = frame
+    element = _in_world(
+        helpers,
+        sid,
+        frame or top,
+        _FRAME_WORLD if frame else _GUARD_WORLD,
+        f"[(window.__kcRefs || new Map()).get({json.dumps(ref)})].find((e) => e && e.isConnected)",
+        by_value=False,
+    ).get("objectId")
+    stands = _standing_frame(helpers, sid, element) if element else ""
+    if not stands:
+        return None
+    node = helpers.cdp("DOM.describeNode", session_id=sid, objectId=element)["node"]
+    shown = str(node.get("frameId") or "") if _node_name(node) in _FRAME_OWNERS else ""
+    if not shown:
+        return [(process, stands)]
+    if shown in known:
+        return [(process, shown), (process, stands)]
+    enter(shown, known.get(stands, ""), (process, stands))
+    return [(shown, shown), (process, stands)]
+
+
+def _standing_frame(helpers: Any, sid: str | None, element: str) -> str:
+    """The frame whose document *element* stands in, or ``""`` (gone from every page)."""
+    out = helpers.cdp(
+        "Runtime.callFunctionOn",
+        session_id=sid,
+        objectId=element,
+        objectGroup=_LANDING_OBJECTS,
+        # As its own class reads it: a form's control can hide the form's member.
+        functionDeclaration="function () { return Object.getOwnPropertyDescriptor("
+        "Node.prototype, 'ownerDocument').get.call(this).documentElement; }",
+    )
+    page = (out.get("result") or {}).get("objectId")
+    if not page:
+        return ""
+    node = helpers.cdp("DOM.describeNode", session_id=sid, objectId=page)["node"]
+    return str(node.get("frameId") or "")
+
+
+def _is_flat(corners: list[float]) -> bool:
+    """Whether the four corners are those of a box with an area, scaled or turned at most."""
+    ax, ay, bx, by, cx, cy, dx, dy = corners
+    if abs(bx + dx - ax - cx) > 1 or abs(by + dy - ay - cy) > 1:
         return False
-    described = helpers.cdp("DOM.describeNode", backendNodeId=node).get("node") or {}
-    return str(described.get("nodeName") or "").upper() not in _FRAME_NODES
+    return abs((bx - ax) * (dy - ay) - (by - ay) * (dx - ax)) > 0
 
 
-def _local_chooser_files(helpers: Any, x: float, y: float, files: Any) -> dict[str, Any]:
+def _part_of_box(corners: list[float], x: float, y: float) -> tuple[float, float] | None:
+    """Where in the box the point is, each side as 0 to 1; ``None`` outside, on its border."""
+    ax, ay, bx, by, _cx, _cy, dx, dy = corners
+    ux, uy, vx, vy = bx - ax, by - ay, dx - ax, dy - ay
+    area = ux * vy - uy * vx
+    u = ((x - ax) * vy - (y - ay) * vx) / area
+    v = ((y - ay) * ux - (x - ax) * uy) / area
+    return (u, v) if 0 <= u < 1 and 0 <= v < 1 else None
+
+
+def _local_chooser_files(
+    helpers: Any,
+    x: float = 0,
+    y: float = 0,
+    files: Any = None,
+    opened: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Click at ``(x, y)`` and answer the file chooser it opens with *files*.
 
     File-chooser interception is on only for this call: the chooser never shows
@@ -694,25 +1148,59 @@ def _local_chooser_files(helpers: Any, x: float, y: float, files: Any) -> dict[s
     which then gets the files. ``no_chooser`` when the click opened none within
     :data:`_CHOOSER_WAIT_S`; ``not_multiple`` for several files on a single-file
     chooser; nothing is set then.
+
+    With no *files* nothing is set either: the answer is what opened, with the address of
+    the page its input is in, for the gateway to judge. That answer comes back as *opened*
+    with the files, which go to that input, with no click, while it is in that frame and the
+    page there has that origin and path.
     """
-    _check_files(files, "chooser_files")
+    if opened is not None:
+        _check_files(files, "chooser_files")
+        # The page can have put the input in another of its documents since: the address
+        # of the one it is in now has to be the one that was judged.
+        try:
+            world = _world(helpers, None, opened["frame"], _GUARD_WORLD)
+            held = helpers.cdp(
+                "DOM.resolveNode",
+                backendNodeId=opened["node"],
+                executionContextId=world,
+                objectGroup=_LANDING_OBJECTS,
+            )
+            stands = _standing_frame(helpers, None, held["object"]["objectId"])
+        except Exception:  # noqa: BLE001 - the input or its page is gone
+            stands = ""
+        finally:
+            helpers.cdp("Runtime.releaseObjectGroup", objectGroup=_LANDING_OBJECTS)
+        # A page may change its query while it is open: the grant is by origin and path.
+        now = _addresses(helpers, None, "")[1].get(stands, "")
+        if stands != opened["frame"] or _page_of(now) != _page_of(opened["address"]):
+            return {"ok": False, "code": "frame_refused"}
+        helpers.cdp("DOM.setFileInputFiles", files=files, backendNodeId=opened["node"])
+        return {"ok": True, "mode": opened["mode"]}
+    if files is not None:
+        _check_files(files, "chooser_files")
     helpers.cdp("Page.setInterceptFileChooserDialog", enabled=True)
     try:
         helpers.drain_events()
         helpers.click_at_xy(x, y)
-        opened: dict[str, Any] = {}
+        chooser: dict[str, Any] = {}
         deadline = time.monotonic() + _CHOOSER_WAIT_S
         while True:
-            opened = _chooser_opened(helpers)
-            if opened or time.monotonic() >= deadline:
+            chooser = _chooser_opened(helpers)
+            if chooser or time.monotonic() >= deadline:
                 break
             time.sleep(_POLL_S)
-        node = opened.get("backendNodeId")
+        node = chooser.get("backendNodeId")
         if not isinstance(node, int) or isinstance(node, bool):
             return {"ok": False, "code": "no_chooser"}
-        mode = str(opened.get("mode") or "")
-        if not _own_frame(helpers, str(opened.get("frameId") or "")):
+        mode = str(chooser.get("mode") or "")
+        frame = str(chooser.get("frameId") or "")
+        if not _own_frame(helpers, frame):
             return {"ok": False, "code": "frame_refused"}
+        if files is None:
+            address = _addresses(helpers, None, "")[1].get(frame, "")
+            what = {"node": node, "frame": frame, "address": address, "mode": mode}
+            return {"ok": True, "opened": what}
         if len(files) > 1 and mode != "selectMultiple":
             return {"ok": False, "code": "not_multiple", "mode": mode}
         helpers.cdp("DOM.setFileInputFiles", files=files, backendNodeId=node)
@@ -722,6 +1210,10 @@ def _local_chooser_files(helpers: Any, x: float, y: float, files: Any) -> dict[s
             helpers.cdp("Page.setInterceptFileChooserDialog", enabled=False)
         except Exception:  # noqa: BLE001 - the tab went away: nothing left to intercept
             pass
+
+
+def _page_of(url: str) -> str:
+    return url.partition("#")[0].partition("?")[0]
 
 
 def _isolated_context(helpers: Any, who: str) -> int:
@@ -779,7 +1271,7 @@ def _walk_dom(root: dict[str, Any], who: str) -> Any:
         if kids is not None:
             if not isinstance(kids, list):
                 raise RuntimeError(f"{who}: malformed node")
-            pending.extend((k, closed) for k in kids)
+            pending.extend((k, closed) for k in reversed(kids))
         roots = node.get("shadowRoots")
         if roots is not None:
             if not isinstance(roots, list):
@@ -792,19 +1284,41 @@ def _walk_dom(root: dict[str, Any], who: str) -> Any:
             pending.append((doc, closed))
 
 
-def _local_frame_owner_count(helpers: Any) -> int:
+def _local_frame_owner_count(helpers: Any, coverable: bool = False) -> int:
     """How many ``iframe``/``frame``/``object``/``embed`` elements the tab's DOM holds.
 
     Counted from :func:`_pierced_document`, so an element in a closed shadow root
     is counted, and so is one whose frame runs out of process (the frame tree of
-    this session would miss that one).
+    this session would miss that one). *coverable*: raises when a style set on one of them
+    could lose to the page's (:func:`_component_styles_a_frame`).
     """
     root = _pierced_document(helpers, "frame_owner_count")
+    if coverable and _component_styles_a_frame(root):
+        raise RuntimeError("frame_owner_count: not every frame can be hidden for certain")
     return sum(
         1
         for node, _closed in _walk_dom(root, "frame_owner_count")
         if node["nodeName"].upper() in _FRAME_OWNERS
     )
+
+
+def _component_styles_a_frame(root: dict[str, Any]) -> bool:
+    """Whether a frame's element is handed to a component, or a closed shadow root is above it.
+
+    The style sheet of a component wins over the own ``!important`` style of an element put
+    into it, and what a closed root draws of the elements under it nobody can ask.
+    """
+    pending: list[tuple[dict[str, Any], bool]] = [(root, False)]
+    while pending:
+        node, closed = pending.pop()
+        roots, kids = node.get("shadowRoots") or [], node.get("children") or []
+        kinds = {r.get("shadowRootType") for r in roots} - {"user-agent"}
+        closed = closed or "closed" in kinds
+        if (closed or kinds) and any(k["nodeName"].upper() in _FRAME_OWNERS for k in kids):
+            return True
+        inner = node.get("contentDocument")
+        pending += [(n, closed) for n in (*roots, *kids, *([inner] if inner else []))]
+    return False
 
 
 def _local_closed_secret_count(helpers: Any) -> int:
@@ -819,11 +1333,15 @@ def _local_closed_secret_count(helpers: Any) -> int:
     process: nothing here looked inside it, so it counts as one secret field.
     """
     root = _pierced_document(helpers, "closed_secret_count")
-    return sum(
-        1
-        for node, closed in _walk_dom(root, "closed_secret_count")
-        if closed and (_secret_attrs(node) or _uninspected_frame(node))
-    )
+    nodes = list(_walk_dom(root, "closed_secret_count"))
+    named = _shell_fields(nodes)
+    found = {
+        id(node)
+        for node, closed in nodes
+        if (named.get(id(node)) and not _typed_box(node))
+        or (closed and (_secret_attrs(node) or _uninspected_frame(node)))
+    }
+    return len(found | _boxed_secrets(nodes, named))
 
 
 def _uninspected_frame(node: dict[str, Any]) -> bool:
@@ -831,30 +1349,223 @@ def _uninspected_frame(node: dict[str, Any]) -> bool:
     return node["nodeName"].upper() in _FRAME_OWNERS and node.get("contentDocument") is None
 
 
-def _secret_attrs(node: dict[str, Any]) -> bool:
-    """Whether a DOM node is a field the walker's ``secretish`` names a secret."""
-    if node["nodeName"].upper() not in ("INPUT", "TEXTAREA"):
-        return False
+def _attributes(node: dict[str, Any]) -> dict[str, str]:
     flat = node.get("attributes") or []
     if not isinstance(flat, list):
         raise RuntimeError("closed_secret_count: malformed node")
-    attrs = {str(flat[i]).lower(): str(flat[i + 1]) for i in range(0, len(flat) - 1, 2)}
-    if attrs.get("type", "").lower() == "password" or "data-kc-asked" in attrs:
-        return True
+    return {str(flat[i]).lower(): str(flat[i + 1]) for i in range(0, len(flat) - 1, 2)}
+
+
+def _secret_name(attrs: dict[str, str]) -> bool:
     auto = attrs.get("autocomplete", "").lower()
     if any(word in auto.split() for word in _SECRET_AUTOCOMPLETE):
         return True
-    named = " ".join((attrs.get("name", ""), attrs.get("id", ""), attrs.get("autocomplete", "")))
+    named = "|".join((attrs.get("name", ""), attrs.get("id", ""), attrs.get("autocomplete", "")))
     return bool(_SECRET_NAME_RE.search(named) or _SECRET_NAME_RE.search(_split_camel(named)))
 
 
-#: The elements that can hold a document of their own.
+def _secret_attrs(node: dict[str, Any]) -> bool:
+    """Whether a DOM node is a field the walker's ``secretNamed`` names a secret."""
+    tag = node["nodeName"].upper()
+    if tag not in ("INPUT", "TEXTAREA"):
+        return False
+    attrs = _attributes(node)
+    # Only an input has a type: a page can write the attribute on a textarea too.
+    kind = attrs.get("type", "").lower() if tag == "INPUT" else ""
+    if kind == "password" or "data-kc-asked" in attrs:
+        return True
+    return kind not in _NO_VALUE_TYPES and _secret_name(attrs)
+
+
+def _role(node: dict[str, Any]) -> str:
+    """The role in use: ``role`` can list several, and the first one known here counts."""
+    roles = _attributes(node).get("role", "").lower().split()
+    return next((r for r in roles if r in _KNOWN_ROLES), (roles or [""])[0])
+
+
+def _typed_box(node: dict[str, Any]) -> bool:
+    """``dom_census._typed_box``, kept equal by a test."""
+    attrs = _attributes(node)
+    if node["nodeName"].upper() in ("INPUT", "TEXTAREA", "SELECT"):
+        return False
+    return _edited(attrs) or not _FIELD_ROLES.isdisjoint(attrs.get("role", "").lower().split())
+
+
+def _listed(node: dict[str, Any]) -> bool:
+    """Whether *node* is a list to choose from or a choice in one."""
+    return (_role(node) or node["nodeName"].lower()) in ("listbox", "option")
+
+
+def _chosen(node: dict[str, Any]) -> bool:
+    attrs = _attributes(node)
+    said = {attrs.get(key, "").lower() for key in ("aria-selected", "aria-checked")}
+    native = node["nodeName"].upper() == "OPTION" and "selected" in attrs
+    return native or bool(said - {"", "false", "undefined"})
+
+
+def _edited(attrs: dict[str, str]) -> bool:
+    return attrs.get("contenteditable", "no").lower() in ("", "true", "plaintext-only")
+
+
+def _nameless(node: dict[str, Any]) -> bool:
+    """Whether a person types into *node* and it has no name of its own, or takes one letter."""
+    attrs, tag = _attributes(node), node["nodeName"].upper()
+    native = tag in ("INPUT", "TEXTAREA")
+    kinds = ("hidden", *_NO_VALUE_TYPES) if tag == "INPUT" else ()
+    if attrs.get("type", "").lower() in kinds or not (native or _typed_box(node)):
+        return False
+    # A number as HTML reads one: "01" and " 1" are 1.
+    length = attrs.get("maxlength", "").strip(" \t\n\f\r").removeprefix("+")
+    digits = takewhile("0123456789".__contains__, length)
+    if "".join(digits).lstrip("0") == "1":
+        return True
+    if not native and _role(node) == "listbox":
+        return False
+    empty = _EMPTY_NAMES if native else ("",)
+    named = any(attrs.get(k, "").strip().lower() not in empty for k in ("name", "id"))
+    return not named and attrs.get("autocomplete", "").strip().lower() in ("", "on", "off")
+
+
+def _below(node: dict[str, Any], by_id: dict[Any, dict[str, Any]]) -> list[dict[str, Any]]:
+    """``dom_census._below``, kept equal by a test."""
+    given = [by_id.get(d.get("backendNodeId")) for d in node.get("distributedNodes") or []]
+    roots = node.get("shadowRoots") or []
+    slots = given or any(root.get("shadowRootType") != "user-agent" for root in roots)
+    return [*([] if slots else node.get("children") or []), *roots, *filter(None, given)]
+
+
+def _shell_fields(nodes: list[tuple[dict[str, Any], bool]]) -> dict[int, bool]:
+    """``dom_census._shell_fields``, kept equal by a test."""
+    by_id = {node.get("backendNodeId"): node for node, _ in nodes}
+    closed, out = {id(node) for node, inside in nodes if inside}, dict[int, bool]()
+    above: dict[int, list[dict[str, Any]]] = {}
+    for node, _ in nodes:
+        for kid in _below(node, by_id):
+            above.setdefault(id(kid), []).append(node)
+    for field, _ in nodes:
+        seen: set[int] = set()
+        pending = [field] if _nameless(field) else []
+        while pending:
+            for node in above.get(id(pending.pop()), []):
+                if id(node) in seen:
+                    continue
+                seen.add(id(node))
+                pending.append(node)
+                named = "-" in node["nodeName"] and _secret_name(_attributes(node))
+                if named:
+                    hidden = id(field) in closed or id(node) in closed
+                    out[id(field)] = hidden or out.get(id(field), False)
+    return out
+
+
+def _part(node: dict[str, Any]) -> str:
+    """What *node* is in a box: a filled ``field``, a ``text``, what to look ``into``, a ``select``, or nothing."""
+    tag = node["nodeName"].upper()
+    if tag == "#TEXT":
+        return "text" if _DRAWN_RE.search(str(node.get("nodeValue") or "")) else ""
+    if tag in ("INPUT", "TEXTAREA", *_FRAME_OWNERS):
+        kind = _attributes(node).get("type", "").lower() if tag == "INPUT" else ""
+        return "" if kind in ("hidden", *_NO_VALUE_TYPES) else "field"
+    if tag == "SELECT":
+        return "select"
+    # An option can show its label, and not the text in it.
+    if tag == "OPTION" and _DRAWN_RE.search(_attributes(node).get("label", "")):
+        return "text"
+    return "" if tag in ("SCRIPT", "STYLE", "TEMPLATE") else "into"
+
+
+#: How many nodes the boxes of one page are followed through. A page can name one part from
+#: anywhere, so without an end it could hold the gateway; past it, each box counts as filled.
+LOOKS = 200_000
+
+
+def _boxed_secrets(nodes: list[tuple[dict[str, Any], bool]], named: dict[int, bool]) -> set[int]:
+    """``dom_census._boxed_secrets``, kept equal by a test."""
+    by_id = {node.get("backendNodeId"): node for node, _ in nodes}
+    closed, out = {id(node) for node, inside in nodes if inside}, set[int]()
+    edits, ids, roots_of = set[int](), dict[Any, dict[str, Any]](), dict[int, int]()
+    if not closed:
+        return out
+    native = set[int]()  # what stands in a native `select`
+    for node, _ in nodes:  # what is around a node comes before it
+        if node["nodeName"].upper() == "SELECT" or id(node) in native:
+            native.update(id(n) for n in node.get("children") or [])
+        attrs, inside = _attributes(node), id(node) in edits
+        edits.discard(id(node))
+        if _edited(attrs) or (inside and attrs.get("contenteditable", "").lower() != "false"):
+            held = [node, *(node.get("children") or []), *(node.get("shadowRoots") or [])]
+            edits.update(id(n) for n in held)
+        # An id names the first that has it, in its own document or root alone.
+        top_id = roots_of.setdefault(id(node), id(node))
+        roots_of.update((id(n), top_id) for n in node.get("children") or [])
+        ids.setdefault((top_id, attrs.get("id")), node)
+    roots = [root for node, _ in nodes for root in node.get("shadowRoots") or []]
+    built = [root for root in roots if root.get("shadowRootType") == "user-agent"]
+    inner = {id(node) for root in built for node, _ in _walk_dom(root, "closed_secret_count")}
+    # Each node is read once: many boxes can lead to one that holds very much.
+    part = {id(node): _part(node) for node, _ in nodes}
+    lists = {id(node) for node, _ in nodes if _listed(node)}
+    # Each option of a `select` counts as taken: the browser picks one by itself, a person or a
+    # script another, and the DOM tree tells of neither.
+    picked = {id(node) for node, _ in nodes if _chosen(node)}
+    picked |= {id(n) for n, _ in nodes if id(n) in native and n["nodeName"].upper() == "OPTION"}
+    links = dict[int, list[list[dict[str, Any]]]]()
+    for node, _ in nodes:
+        attrs = _attributes(node)
+        said = [attrs.get(f"aria-{k}", "") for k in ("owns", "activedescendant", "controls")]
+        found = [[(roots_of[id(node)], n) for n in dict.fromkeys(s.split())] for s in said]
+        links[id(node)] = [[ids[key] for key in keys if key in ids] for keys in found]
+    looks = 0
+    for box, _ in nodes:
+        secret = id(box) in named or _secret_name(_attributes(box))
+        if not secret or id(box) in inner or not _typed_box(box):
+            continue
+        blind = id(box) in closed or named.get(id(box), False)
+        typed = id(box) in edits or _role(box) not in ("combobox", "listbox")
+        # How a node is met: 0 in the box, 1 as a part it names, 2 as one only offered, in a
+        # list there or by what it controls. What is chosen or active is a part (`boxTexts`).
+        seen, pending = [set[int]() for _ in range(3)], [(box, 0)]
+        while pending and looks < LOOKS:
+            at, how = pending.pop()
+            if id(at) in seen[how] or at.get("shadowRootType") == "user-agent":
+                continue
+            seen[how].add(id(at))
+            hidden, what = blind or id(at) in closed, "into" if at is box else part[id(at)]
+            if what == "field" and hidden and how < 2:
+                out.add(id(at))
+            elif what == "text" and hidden and typed and how < 2:
+                out.add(id(box))
+            owned, active, controlled = links[id(at)]
+            into = what == "into" or (what == "select" and how)
+            met = [(n, how) for n in _below(at, by_id)] if into else []
+            met += [(n, how or 1) for n in owned] + [(n, 2) for n in controlled if how < 2]
+            looks += len(met) + len(active)
+            pending += [(n, 1) for n in active]
+            for n, by in met:
+                offered = 2 if by and id(n) in lists else by
+                pending.append((n, min(by, 1) if id(n) in picked else offered))
+        if looks >= LOOKS:
+            out.add(id(box))
+    return out
+
+
 _FRAME_OWNERS = frozenset({"IFRAME", "FRAME", "OBJECT", "EMBED"})
 #: ``autocomplete`` tokens that name a secret (the replay mask's rule).
 _SECRET_AUTOCOMPLETE = ("current-password", "new-password", "one-time-code", "cc-csc")
+#: Input types that are only pressed or ticked (the walker's ``NO_VALUE_TYPES``).
+_NO_VALUE_TYPES = ("checkbox", "radio", "submit", "button", "reset", "image")
+_EMPTY_NAMES = ("", "value", "input", "field")
+#: ``dom_census.FIELD_ROLES``, ``DRAWN_RE`` and, above, ``EMPTY_NAMES``, kept equal by a test.
+_FIELD_ROLES = frozenset({"textbox", "searchbox", "spinbutton", "combobox", "listbox"})
+#: The roles the walker knows (its ``explicitRole``), kept equal by a test.
+_KNOWN_ROLES = frozenset(
+    "button link checkbox radio switch tab menuitem menuitemradio option gridcell combobox"
+    " textbox searchbox spinbutton slider heading listbox".split()
+)
+_DRAWN_RE = re.compile(r"[^\s\u200b-\u200d\u2060\ufeff]")
 #: The walker's ``SECRET_NAME_RE`` (snapshot_walker.js), kept equal by a test.
 _SECRET_NAME_RE = re.compile(
-    r"(^|[^a-z])(password|passwd|pwd|otp|totp|mfa|cvv|cvc|secret|token|apikey)([^a-z]|$)",
+    r"(^|[^a-z])(pass[-_ ]?(word|wd|code|phrase)|pwd|otp|totp|mfa|cvv|cvc|secret|token|api[-_ ]?key|one[-_ ]?time[-_ ]?code)([^a-z]|$)",
     re.IGNORECASE,
 )
 
@@ -880,6 +1591,7 @@ _LOCAL: dict[str, Callable[..., Any]] = {
     "_local_set_files": _local_set_files,
     "_local_chooser_files": _local_chooser_files,
     "_local_drop_files": _local_drop_files,
+    "_local_landing_url": _local_landing_url,
     "_local_frame_owner_count": _local_frame_owner_count,
     "_local_closed_secret_count": _local_closed_secret_count,
 }
@@ -900,7 +1612,7 @@ def _resolve(helpers: Any, name: str) -> tuple[Callable[..., Any], tuple[str, ..
 
 
 def _handle(helpers: Any, request: dict[str, Any]) -> dict[str, Any]:
-    rid = request.get("id")
+    rid = _CALL["id"] = request.get("id")
     if request.get("ping"):
         return {"id": rid, "ok": True, "result": {"pong": True}}
     try:

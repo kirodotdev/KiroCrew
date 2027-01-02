@@ -56,7 +56,7 @@ test("the bridge exposes exactly the host calls, under one global", () => {
   assert.deepStrictEqual(Object.keys(bridge).sort(), [
     "app", "beginDrag", "broadcast", "capabilities", "chooseGateway", "close", "closeAll", "endDrag",
     "kind", "level", "listGateways", "onActive", "onDrag", "onMessage", "onPlaced", "onShortcut",
-    "onWindowChange", "open", "openExternal", "openImage", "ready", "revealFile", "send",
+    "onWindowChange", "open", "openExternal", "openImage", "openRoute", "ready", "revealFile", "send",
     "setFocusable", "setHitRegions", "setShortcut", "shortcuts", "showSession", "window",
   ]);
   assert.deepStrictEqual(
@@ -145,6 +145,7 @@ test("each call sends its own channel with coerced arguments", () => {
   bridge.endDrag();
   bridge.showSession(undefined);
   bridge.openExternal({ toString: () => "https://example.com" });
+  bridge.openRoute({ toString: () => "/settings/chat" });
   assert.deepStrictEqual(sent, [
     ["app-window:ready"],
     ["app-window:close"],
@@ -161,6 +162,7 @@ test("each call sends its own channel with coerced arguments", () => {
     ["app-window:end-drag"],
     ["invoke", "app-window:show-session", ""],
     ["app-window:open-external", "https://example.com"],
+    ["app-window:open-route", "/settings/chat"],
   ]);
 });
 

@@ -20,7 +20,10 @@ The text stored is the text the record holds before its cut: the same newline
 folding, and the same capture-time redaction (``redact``, the step
 ``_cap_redacted`` is applied to), which the store's worker thread runs so the
 turn's bounded flush never waits for it. A blob is therefore never less redacted
-than the record.
+than the record. A side read from a file that holds a byte that is not UTF-8 is
+stored from the read's ``exact`` text instead (``_exact_or``), so the stored
+copy keeps that byte where the record shows a replacement character: an edit
+that swaps one such byte for another stores two different sides.
 
 Ids are recorded as a pair or not at all: one stored side alone cannot be
 diffed. A pair is recorded only when the entry's before is known to be the
@@ -73,7 +76,9 @@ def _snapshot_before_blob(
         return snapshot
     try:
         whole = snapshot.get("full_content")
-        if not isinstance(whole, str):
+        if isinstance(whole, str):
+            whole = _exact_or(whole, snapshot.get("full_content_exact"))
+        else:
             whole = _whole_before_text(snapshot, raw_params, diff_old_text)
         if whole is not None and len(whole) > _MAX_SNAPSHOT:
             blob_id = queue_captured_text(whole, redact)
@@ -129,7 +134,19 @@ def _whole_before_text(
     # start as it was, so the two reads must also name one revision.
     if whole.stamp is None or whole.stamp != snapshot.get("read_stamp"):
         return None
-    return whole.content
+    return _exact_or(whole.content, whole.exact)
+
+
+def _exact_or(text: str, exact: object) -> str:
+    """*exact* when it is the lossless read of *text*, else *text*.
+
+    The two must name one read: *exact* with each kept byte replaced as the
+    UTF-8 decode replaces it is *text*.
+    """
+    if not isinstance(exact, str):
+        return text
+    replaced = exact.encode("utf-8", errors="surrogateescape").decode("utf-8", errors="replace")
+    return exact if replaced == text else text
 
 
 def _entry_blobs(fc: dict[str, Any]) -> dict[str, str]:
@@ -194,18 +211,23 @@ def _turn_blob_pair(
         if fc.get("truncated") or fc.get("fragment_before") or not after.truncated:
             return None
         content = fc.get("content")
+        if isinstance(content, str):
+            content = _exact_or(content, fc.get("full_content_exact"))
         before_id = queue_captured_text(content, redact) if isinstance(content, str) else None
         if before_id is None:
             return None
-    after_text: str | None = after.content
-    if after.truncated:
+    after_text: str | None = _exact_or(after.content, after.exact)
+    # A whole after with a replacement character and no exact text from its read
+    # may stand for a byte that is not UTF-8: it is read again for its exact text,
+    # as a cut after is for its whole.
+    if after.truncated or ("\ufffd" in after.content and after.exact is None):
         whole = _safe_read_file_text(fc["path"], whole=True, limit=MAX_CAPTURED_SIDE_BYTES)
         # The record's after is the start of the file read first; a stored whole
         # of a later save would put that save in this turn's change. Same
         # revision or no pair.
         if whole is None or whole.stamp != after.stamp:
             return None
-        after_text = whole.content
+        after_text = _exact_or(whole.content, whole.exact)
     after_id = queue_captured_text(after_text, redact) if after_text is not None else None
     if after_id is None:
         return None

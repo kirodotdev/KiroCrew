@@ -219,6 +219,7 @@ def _scan_materialized_index(agents_dir: Path) -> tuple[frozenset[str], dict[str
     # the edge must resolve lazily. A failure here propagates to
     # refresh_materialized_agents, which logs and leaves the snapshot untouched —
     # fail-closed, rather than falling back to an unguarded read.
+    from kiro_crew.gate_walk import one_walk
     from kiro_crew.hooks import safe_read_file
 
     _SCAN_STATE.complete = True
@@ -240,49 +241,50 @@ def _scan_materialized_index(agents_dir: Path) -> tuple[frozenset[str], dict[str
         _SCAN_STATE.complete = False
         _SCAN_STATE.skipped = None
         return frozenset(), {}
-    for af in candidates:
-        try:
-            # Through the sensitive-path gate, not a bare read: this directory is
-            # user-writable, so a symlink planted there (`evil.json` ->
-            # `~/.aws/credentials`) would otherwise be read verbatim by a boot
-            # refresh. safe_read_file re-checks the RESOLVED target and raises
-            # PermissionError for a refused path — an OSError subclass, so a
-            # refused entry is skipped by the same handler as an unreadable one.
-            # The canonical gate judges each resolved path inline: this scan
-            # runs off the loop and reads every spec, and the bounded gate would
-            # send each one to the resolver pool again.
-            data = parse_agent_spec_text(safe_read_file(str(af), canonical_gate=True), af)
-        except (ValueError, OSError) as exc:
-            # Its agent may be one this scan now leaves out; the scan is partial.
-            _SCAN_STATE.complete = False
-            skipped.append(af.stem)
-            if isinstance(exc, OSError):
-                _SCAN_STATE.read_failed = True
-            continue
-        # Skip stray non-object JSON a user may have dropped in the dir. The
-        # filename stem is only trusted AFTER the file parses as an agent config:
-        # naming an unparseable file dispatchable would hand kiro-cli a name it
-        # cannot load, and it would fall back to its own default silently — the
-        # same invisible mismatch this whole change removes.
-        if not isinstance(data, dict):
-            continue
-        # Trust the config's DECLARED `name`, not the filename. `kiro-cli agent
-        # list` enumerates agents by their declared name — an app agent written to
-        # `mochi--mochi.json` with `"name": "mochi"` is listed as `mochi`, and
-        # `mochi--mochi` is not listed at all. Treating the stem as dispatchable
-        # would hand kiro-cli a name it does not know, which falls back to its own
-        # default silently, an invisible mismatch. The
-        # stem is used ONLY when the config declares no name, where it is the only
-        # identifier available.
-        declared = data.get("name")
-        if isinstance(declared, str) and declared:
-            names.add(declared)
-            if declared != af.stem:
-                if af.stem in stems and stems[af.stem] != declared:
-                    ambiguous.add(af.stem)
-                stems[af.stem] = declared
-        else:
-            names.add(af.stem)
+    with one_walk():
+        for af in candidates:
+            try:
+                # Through the sensitive-path gate, not a bare read: this directory is
+                # user-writable, so a symlink planted there (`evil.json` ->
+                # `~/.aws/credentials`) would otherwise be read verbatim by a boot
+                # refresh. safe_read_file re-checks the RESOLVED target and raises
+                # PermissionError for a refused path — an OSError subclass, so a
+                # refused entry is skipped by the same handler as an unreadable one.
+                # The canonical gate judges each resolved path inline: this scan
+                # runs off the loop and reads every spec, and the bounded gate would
+                # send each one to the resolver pool again.
+                data = parse_agent_spec_text(safe_read_file(str(af), canonical_gate=True), af)
+            except (ValueError, RecursionError, OSError) as exc:
+                # Its agent may be one this scan now leaves out; the scan is partial.
+                _SCAN_STATE.complete = False
+                skipped.append(af.stem)
+                if isinstance(exc, OSError):
+                    _SCAN_STATE.read_failed = True
+                continue
+            # Skip stray non-object JSON a user may have dropped in the dir. The
+            # filename stem is only trusted AFTER the file parses as an agent config:
+            # naming an unparseable file dispatchable would hand kiro-cli a name it
+            # cannot load, and it would fall back to its own default silently, an
+            # invisible mismatch.
+            if not isinstance(data, dict):
+                continue
+            # Trust the config's DECLARED `name`, not the filename. `kiro-cli agent
+            # list` enumerates agents by their declared name — an app agent written to
+            # `mochi--mochi.json` with `"name": "mochi"` is listed as `mochi`, and
+            # `mochi--mochi` is not listed at all. Treating the stem as dispatchable
+            # would hand kiro-cli a name it does not know, which falls back to its own
+            # default silently, an invisible mismatch. The
+            # stem is used ONLY when the config declares no name, where it is the only
+            # identifier available.
+            declared = data.get("name")
+            if isinstance(declared, str) and declared:
+                names.add(declared)
+                if declared != af.stem:
+                    if af.stem in stems and stems[af.stem] != declared:
+                        ambiguous.add(af.stem)
+                    stems[af.stem] = declared
+            else:
+                names.add(af.stem)
     # A stem that is itself some agent's declared name already dispatches that
     # agent; one two configs share is no evidence of which was meant. The map is
     # kept for the process, so it is bounded here, where it is built: an
@@ -301,7 +303,7 @@ def _scan_materialized_index(agents_dir: Path) -> tuple[frozenset[str], dict[str
             dropped += 1
             continue
         kept[stem] = name
-    # Scoped by the directory scanned: ``refresh_materialized_agents`` now scans
+    # Scoped by the directory scanned: ``refresh_materialized_agents`` scans
     # TWO directories (user-level, then the mate scope) per refresh, each with
     # its own independent bound/drop count. Without this scope, the two scans'
     # reports would clobber one shared dedup slot and an unchanged user-level
@@ -874,7 +876,7 @@ def _log_default_agent_reset(alias: str, template: str) -> None:
         logger.debug("SEL default-agent-reset event failed", exc_info=True)
 
 
-def publish_materialized_agents(names: Iterable[str]) -> None:
+def publish_materialized_agents(names: Iterable[str], *, written: bool = True) -> None:
     """Add *names* to the snapshot immediately, with no filesystem access.
 
     A pure set union — safe to call from anywhere, including the event loop.
@@ -889,12 +891,18 @@ def publish_materialized_agents(names: Iterable[str]) -> None:
     scheduled rescan fills in everything else moments later, and in a synchronous
     context the scheduler rescans inline, so the union is immediately superseded
     by a complete snapshot.
+
+    *written* False says the agents' files were already what the caller derived. Names
+    the snapshot holds then add nothing to it, and a scan taken before this call saw the
+    same files, so it stays the current one.
     """
     global _MATERIALIZED_AGENTS, _MATERIALIZED_AGENTS_READY, _MATERIALIZED_AGENTS_GENERATION
     fresh = {n for n in names if isinstance(n, str) and n}
     if not fresh:
         return
     with _MATERIALIZED_AGENTS_LOCK:
+        if not written and _MATERIALIZED_AGENTS_READY and fresh <= _MATERIALIZED_AGENTS:
+            return
         _MATERIALIZED_AGENTS = frozenset(_MATERIALIZED_AGENTS | fresh)
         _remember_seen(fresh)
         _MATERIALIZED_AGENTS_READY = True
@@ -1287,9 +1295,10 @@ def published_autocompact_pct() -> float:
 # :meth:`KiroCrewConfig.load`, for the same reason as the three snapshots above:
 # its read path runs on the event loop. ``kiro_crew.cron._job_tz`` is reached
 # from ``CronService._on_timer``'s due-scan for EVERY cron-expression job that
-# does not carry its own zone -- so a config stat/read/validate here was a
-# per-tick gateway stall (the ``no-blocking-call-on-event-loop`` rule), paid
-# again by ``get_local_tz`` on the prompt-assembly and dashboard-handler paths.
+# does not carry its own zone -- so a config stat/read/validate here would be a
+# per-tick gateway stall (the ``no-blocking-call-on-event-loop`` rule), and
+# ``get_local_tz`` would pay it again on the prompt-assembly and dashboard-handler
+# paths.
 #
 # Ordered by ticket, like the compaction threshold and unlike the alias table:
 # this value decides WHEN a job fires, so an out-of-order publish leaving an
@@ -1304,6 +1313,16 @@ def published_autocompact_pct() -> float:
 _CONFIG_TIMEZONE: str = ""
 
 _CONFIG_TIMEZONE_TICKET: int = 0
+
+#: The timezone setting over time, oldest first: ``(epoch, value)`` for each value
+#: :func:`publish_config_timezone` published that differs from the one before it,
+#: stripped. A value longer than 64 characters, longer than any zone name, cannot
+#: load and a job under it runs in UTC, so it is kept as ``UTC``. In memory only, so
+#: it starts at this process's first publish; a setting changes a handful of times,
+#: so the newest 32 are kept.
+_CONFIG_TIMEZONE_HISTORY: tuple[tuple[float, str], ...] = ()
+_CONFIG_TIMEZONE_HISTORY_MAX = 32
+_CONFIG_TIMEZONE_NAME_MAX = 64
 
 #: Serializes the compare-and-set in :func:`publish_config_timezone`, for the
 #: reasons given on :data:`_CONFIG_AUTOCOMPACT_LOCK`: each publish is a read
@@ -1324,7 +1343,9 @@ def publish_config_timezone(config: "KiroCrewConfig", ticket: int | None = None)
     reader sees either the whole previous value or the whole new one. Called from
     :meth:`KiroCrewConfig.load` so every successful load refreshes it, including
     the degraded-defaults path, which must OVERWRITE a previous snapshot rather
-    than leave a zone the files do not name.
+    than leave a zone the files do not name. A value that differs from the one in
+    effect is added to :data:`_CONFIG_TIMEZONE_HISTORY`, which the cron scheduler
+    reads for the zone a job with none of its own last ran in.
 
     *ticket* orders this publish against concurrent ones and carries the same
     contract as :func:`publish_autocompact_pct`: it must come from
@@ -1334,12 +1355,13 @@ def publish_config_timezone(config: "KiroCrewConfig", ticket: int | None = None)
     a caller publishing a config it just built (tests), wrong for one replaying
     an earlier read.
     """
-    global _CONFIG_TIMEZONE, _CONFIG_TIMEZONE_TICKET
+    global _CONFIG_TIMEZONE, _CONFIG_TIMEZONE_TICKET, _CONFIG_TIMEZONE_HISTORY
     # Drawn OUTSIDE the lock below purely for symmetry with
     # publish_autocompact_pct; next_config_load_ticket takes a DIFFERENT
     # (autocompact) lock, so nesting here would not deadlock as it would there.
     if ticket is None:
         ticket = next_config_load_ticket()
+    full = False
     # Compare and BOTH assignments under one lock: they are a single
     # compare-and-set. See _CONFIG_TIMEZONE_LOCK.
     with _CONFIG_TIMEZONE_LOCK:
@@ -1347,6 +1369,16 @@ def publish_config_timezone(config: "KiroCrewConfig", ticket: int | None = None)
             return
         _CONFIG_TIMEZONE_TICKET = ticket
         _CONFIG_TIMEZONE = config.timezone
+        name = (config.timezone or "").strip()
+        if len(name) > _CONFIG_TIMEZONE_NAME_MAX:
+            name = "UTC"
+        history = _CONFIG_TIMEZONE_HISTORY
+        if not history or history[-1][1] != name:
+            history = (*history, (time.time(), name))
+            full = len(history) > _CONFIG_TIMEZONE_HISTORY_MAX
+            _CONFIG_TIMEZONE_HISTORY = history[-_CONFIG_TIMEZONE_HISTORY_MAX:]
+    if full:
+        logger.info("Timezone setting history is full: dropped its oldest change")
 
 
 def published_config_timezone() -> str:
@@ -1359,6 +1391,11 @@ def published_config_timezone() -> str:
     themselves; that is the I/O this snapshot exists to remove.
     """
     return _CONFIG_TIMEZONE
+
+
+def published_config_timezone_history() -> tuple[tuple[float, str], ...]:
+    """Each timezone setting published and since when, oldest first (``_CONFIG_TIMEZONE_HISTORY``)."""
+    return _CONFIG_TIMEZONE_HISTORY
 
 
 def resolve_effective_agent(agent_name: str | None, project_dir: str | None = None) -> str:

@@ -16,6 +16,7 @@ from test_chat_runtime_sharing import KillableRuntime, a_key, shared_provider, s
 
 import kiro_crew.runtime_ownership as ro
 from kiro_crew.acp_backends import ACP_BACKEND_KAS
+from kiro_crew.agent_sdk import background_tasks, held_job_notices
 from kiro_crew.testing.ids import unallocatable_pids
 
 
@@ -66,7 +67,7 @@ def test_a_failed_cancel_still_evicts_and_releases(table):
     handle.session_id = "sess-1"
     handle.is_turn_active = True
 
-    async def boom():
+    async def boom(*, recovery: bool = False):
         raise RuntimeError("cancel failed")
 
     handle.cancel = boom
@@ -80,7 +81,7 @@ def test_a_failed_eviction_still_returns_the_lease(table):
     provider, handle = shared_provider(rt, "dashboard:chat-1-1", one.lease)
     handle.session_id = "sess-1"
 
-    async def boom():
+    async def boom(*, recovery: bool = False):
         raise RuntimeError("session/close failed")
 
     handle.destroy = boom
@@ -102,6 +103,63 @@ def test_a_cancelled_eviction_returns_the_lease_then_reraises(table):
         asyncio.run(provider.shutdown())
     assert table.leases_on_runtime(rt) == 0
     assert rt.kills == ["provider shutdown (last shared session)"]
+
+
+@pytest.fixture
+def heard():
+    """The sessions heard to end with a job's result unread; ``sess-1`` holds one."""
+    held_job_notices.note_wake("sess-1", "n1", "<job>42</job>", job_id="job-1")
+    sessions: list[str] = []
+    unhear = background_tasks.STORE.add_unread_listener(sessions.append)
+    yield sessions
+    unhear()
+
+
+@pytest.mark.parametrize("cancelled", [False, True], ids=["evicted", "its-eviction-cancelled"])
+def test_a_chat_leaving_a_process_that_lives_on_tells_of_its_unread_result(table, heard, cancelled):
+    """Another chat uses the process, so no exit of it tells."""
+    rt = KasRuntime(pid=9707)
+    one, _two = _two_on(table, rt)
+    provider, handle = shared_provider(rt, "dashboard:chat-1-1", one.lease)
+    handle.session_id = "sess-1"
+
+    async def cut():
+        raise asyncio.CancelledError()
+
+    if cancelled:
+        handle.destroy = cut
+    with pytest.raises(asyncio.CancelledError) if cancelled else contextlib.nullcontext():
+        asyncio.run(provider.shutdown())
+    assert heard == ["sess-1"] and rt.kills == []
+
+
+def test_the_last_chat_leaves_its_unread_result_to_the_exit_of_the_process(table, heard):
+    rt = KasRuntime(pid=9708)
+    only = asyncio.run(table.acquire(a_key(), "dashboard:chat-1-1", spawner(rt), cap=10))
+    provider, handle = shared_provider(rt, "dashboard:chat-1-1", only.lease)
+    handle.session_id = "sess-1"
+    asyncio.run(provider.shutdown())
+    assert heard == [] and rt.kills == ["provider shutdown (last shared session)"]
+
+
+@pytest.mark.parametrize("memory_mode", ["persistent", "incognito"])
+@pytest.mark.parametrize("shared", [False, True], ids=["its-own-process", "the-last-chat-on-one"])
+def test_a_chat_leaving_a_process_a_sub_agent_holds_tells_of_its_unread_result(
+    table, heard, shared, memory_mode
+):
+    """The kill is refused while the sub-agent runs, so no exit of the process tells."""
+    rt = KasRuntime(pid=9709)
+    only = asyncio.run(table.acquire(a_key(), "dashboard:chat-1-1", spawner(rt), cap=10))
+    provider, handle = shared_provider(rt, "dashboard:chat-1-1", only.lease)
+    provider._shared_runtime = shared
+    handle.session_id, handle.memory_mode = "sess-1", memory_mode
+
+    async def refused(**_kw):
+        pass
+
+    rt.kill = refused
+    asyncio.run(provider.shutdown())
+    assert heard == ["sess-1"] and handle.destroyed == 1 and rt.is_alive()
 
 
 def test_no_lease_means_no_release_and_no_kill(table):
@@ -190,3 +248,20 @@ def test_the_retry_handle_confirms_only_once_the_tree_is_gone(monkeypatch):
     rt.process_tree_confirmed_dead = True
     gone.clear()
     assert asyncio.run(handle.evict_session("sess-1")) is True
+
+
+@pytest.mark.parametrize(
+    ("now", "ended"),
+    [("its start", False), (None, False), ("another start", True)],
+    ids=["same-process", "unreadable", "number-reused"],
+)
+def test_a_retry_waits_for_the_recorded_process_not_for_its_number(monkeypatch, now, ended: bool):
+    import kiro_crew.session_pid_tracking as spt
+    from kiro_crew.acp.session_provider_shared import TreeSurvivors
+
+    monkeypatch.setattr(spt.platform_compat, "get_process_start_id", lambda pid: now)
+    monkeypatch.setattr(spt, "_pid_gone_or_unmanaged", lambda pid: False)
+    monkeypatch.setattr(spt.platform_compat, "pid_is_zombie", lambda pid: False)
+    handle = TreeSurvivors((spt.RecordedPid(SURVIVOR_PID, "its start"),))
+    assert handle.pids == (SURVIVOR_PID,)
+    assert asyncio.run(handle.evict_session("sess-1")) is ended

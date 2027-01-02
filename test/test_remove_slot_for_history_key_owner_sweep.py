@@ -11,6 +11,8 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import os
+from pathlib import Path
 from typing import Any, Collection, Iterator
 from unittest.mock import MagicMock
 
@@ -265,6 +267,7 @@ class _FakeTranscriptStore:
     ) -> None:
         meta = {"linked_session_key": linked_session_key} if linked_session_key else {}
         self._meta: dict[str, Any] = {key: meta if malformed is None else malformed}
+        self._dir = Path(os.devnull)  # nothing is kept beside this store
         self.calls: list[str] = []
         self._unreadable = unreadable
         self._raises = raises

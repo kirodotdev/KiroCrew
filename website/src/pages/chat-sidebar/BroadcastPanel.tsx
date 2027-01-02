@@ -6,6 +6,8 @@
  *  session gets a plain send, so the server's hold behind live sub-agents and
  *  queued messages still applies. The row label says which, so the count on
  *  the Send button can be reconciled with what each session will do. */
+import { offlineProps } from '../../utils/offline'
+import { usePaneOnline } from '../../lib/offlineReading'
 import { useMemo, useState } from 'react'
 import { useAppSelector } from '../../store'
 import { withLiveLastTs } from '../../store/slotLastTs'
@@ -106,6 +108,7 @@ export default function BroadcastPanel({ slots: rowSlots, folders, tags, agents,
   tags: readonly ChatTag[]
   onClose: () => void
 }) {
+  const paneOnline = usePaneOnline()
   // The "active within" filter and the row times read message recency, which
   // the sidebar's rows do not carry while a turn streams.
   const lastTsOverlay = useAppSelector(s => s.dashboard.slotLastTs)
@@ -184,7 +187,7 @@ export default function BroadcastPanel({ slots: rowSlots, folders, tags, agents,
   const folderName = (id?: string) => (id ? folders.find(f => f.id === id)?.name : undefined)
 
   const send = async () => {
-    if (!text || chosen.length === 0 || sending) return
+    if (!text || chosen.length === 0 || sending || !paneOnline) return
     setSending(true)
     setError('')
     setSentCount(0)
@@ -425,6 +428,8 @@ export default function BroadcastPanel({ slots: rowSlots, folders, tags, agents,
           data-testid="broadcast-send"
           className="text-[12px] px-3 py-1"
           disabled={!text || chosen.length === 0 || sending}
+          // Held offline; the draft and the choices stay as they are.
+          {...(paneOnline ? {} : offlineProps(false, i18nT('utils.offline.send')))}
           onClick={() => { void send() }}
         >
           {/* After a send, what is left to press are the refused rows, so the

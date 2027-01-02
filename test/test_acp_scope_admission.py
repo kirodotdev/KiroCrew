@@ -59,6 +59,14 @@ _OUT = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/kirocrew.serv
 _IN = "0::/user.slice/user-1000.slice/user@1000.service/agents.slice/{unit}\n"
 
 
+@pytest.fixture(autouse=True)
+def _manager_up(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """An exit at admission reads the user manager; keep that read off the host."""
+    from kiro_crew.acp import user_manager_exit
+
+    _floor_monkeypatch.setattr(user_manager_exit, "manager_state", lambda: "running")
+
+
 def _sleeper(clock: ManualClock) -> Any:
     """The wait's pause: advance the manual clock, then yield to the loop once."""
 

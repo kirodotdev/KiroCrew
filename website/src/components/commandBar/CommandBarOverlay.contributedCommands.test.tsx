@@ -506,6 +506,7 @@ describe('CommandBarOverlay contributed commands', () => {
         type: 'switchSlot',
         key: 'slot-new',
         keepTargetOnMissing: true,
+        leaveSplit: true,
       }),
     )
     // The rejection is survivable: the seed still happens, on the slot just created.
@@ -881,6 +882,7 @@ describe('CommandBarOverlay contributed commands', () => {
         type: 'switchSlot',
         key: 'slot-new',
         keepTargetOnMissing: true,
+        leaveSplit: true,
       }),
     )
     // `autoSend=1` and NOT `newSession=1`: the session already exists.
@@ -927,6 +929,27 @@ describe('CommandBarOverlay contributed commands', () => {
     fireEvent.change(input, { target: { value: LINK } })
     fireEvent.keyDown(input, { key: 'Enter' })
     await waitFor(() => expect(navigate).toHaveBeenCalledWith('/chat'))
+  })
+
+  it.each([
+    ['gives the message box the caret', undefined, false],
+    ['gives it for a command that sends at once too', undefined, true],
+    ['leaves the caret alone when the page refuses to leave', false, false],
+  ])('%s', async (_what, left, autoSend) => {
+    dispatch.mockReturnValue({ unwrap: () => Promise.resolve({ key: 'slot-new' }) })
+    navigate.mockReturnValueOnce(left)
+    storeState.chat.activeSlot = 'slot-new'
+    const box = document.body.appendChild(document.createElement('textarea'))
+    box.setAttribute('data-composer-input', '')
+    onTestFinished(() => box.remove())
+    mountWithApps([appWith([{ ...APPROVE_ALL, autoSend }])])
+    const input = enterCommand(/Approve all PRs/)
+    fireEvent.change(input, { target: { value: LINK } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith(autoSend ? '/chat?autoSend=1' : '/chat'))
+    input.blur()
+    for (let n = 0; n < 3; n++) await new Promise(done => requestAnimationFrame(done))
+    expect(document.activeElement === box).toBe(left !== false)
   })
 
   it('Escape leaves the command before it closes the bar', () => {

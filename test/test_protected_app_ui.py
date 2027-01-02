@@ -8,8 +8,10 @@ which no sandboxed process can write.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+from types import SimpleNamespace
 
 import pytest
 from aiohttp import web
@@ -207,6 +209,31 @@ async def test_an_owner_registration_takes_the_copy_of_a_self_managed_app(app_ho
 
 
 @pytest.mark.asyncio
+async def test_a_registration_that_landed_and_then_failed_serves_its_own_scripts(app_home):
+    ui = apps_dir() / "self-app" / "ui"
+    ui.mkdir(parents=True)
+    (ui / "index.mjs").write_bytes(INSTALLED)
+    refreshed: list[bool] = []
+
+    def _late(_name: str) -> None:
+        raise OSError("failed late")
+
+    async with TestClient(TestServer(_make_routes_app(dashboard_user="owner"))) as client:
+        body = {"name": "self-app", "version": "1.0.0", "displayName": "Self App"}
+        assert (await client.post("/api/apps/register", json=body)).status == 201
+        (ui / "index.mjs").write_bytes(CHANGED)
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(manager, "app_data_dir", _late)
+            mp.setattr(app_routes, "refresh_app_config_keys", lambda: refreshed.append(True))
+            resp = await client.post("/api/apps/register", json={**body, "version": "1.1.0"})
+            assert resp.status == 400
+            assert "failed late" in (await resp.json())["error"]
+        assert refreshed == [True]
+        resp = await client.get("/apps/self-app/ui/index.mjs")
+        assert await resp.read() == CHANGED
+
+
+@pytest.mark.asyncio
 async def test_a_copy_set_aside_by_a_hard_stop_is_put_back(tmp_path, app_home):
     """A stop between the two renames leaves only the set-aside copy; it is served."""
     from kiro_crew.apps import protected_app_ui
@@ -376,6 +403,29 @@ def test_a_script_read_waits_for_a_running_start_up_pass(app_home):
         runner.join(10)
         reader.join(10)
     assert result and result[0] is not None
+
+
+def test_the_locks_of_a_pass_share_one_wait(monkeypatch):
+    """Three locked apps cost a start what one costs."""
+    from kiro_crew.apps import protected_app_ui
+
+    now, asked = [100.0], []
+    monkeypatch.setattr(protected_app_ui, "time", SimpleNamespace(monotonic=lambda: now[0]))
+
+    @contextlib.contextmanager
+    def _held(took, left):  # type: ignore[no-untyped-def]
+        asked.append(left)
+        now[0] += min(took, left)
+        if took > left:
+            raise OSError("held")
+        yield
+
+    waiting = protected_app_ui._LockWait(5.0)
+    for took in (2.0, 60.0, 60.0, 0.0):
+        with contextlib.suppress(OSError), contextlib.ExitStack() as held:
+            waiting.take(held, lambda left, took=took: _held(took, left))
+        now[0] += 30.0  # the copying itself is not waiting
+    assert asked == [5.0, 3.0, 0.0, 0.0]
 
 
 def test_one_unreadable_app_folder_does_not_skip_the_others(app_home):

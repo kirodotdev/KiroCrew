@@ -19,6 +19,10 @@ from kiro_crew.dashboard.handlers.codex_usage import read_codex_rate_limits
 #: 2100-01-01, a reset time that has not passed.
 _FUTURE = 4102444800
 
+#: The moment every log's write time counts from. A volume that stores no date before 1980
+#: (FAT) keeps stamps counted from it apart.
+_EPOCH = 1_700_000_000
+
 
 def _token_count(stamp: str, primary: float, secondary: float, *, resets_at: int = _FUTURE) -> dict:
     return {
@@ -40,13 +44,14 @@ def _token_count(stamp: str, primary: float, secondary: float, *, resets_at: int
 
 
 def _rollout(home: Path, day: str, name: str, lines: list[object], mtime: float) -> Path:
+    """Write one log, last written *mtime* seconds after ``_EPOCH``."""
     path = home / "sessions" / day / f"rollout-{name}.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         "".join((line if isinstance(line, str) else json.dumps(line)) + "\n" for line in lines),
         encoding="utf-8",
     )
-    os.utime(path, (mtime, mtime))
+    os.utime(path, (_EPOCH + mtime, _EPOCH + mtime))
     return path
 
 
@@ -171,7 +176,7 @@ def test_an_older_block_in_a_kept_log_does_not_replace_a_newer_reading(codex_hom
     # A line with no block still moves the persistent log's modification time past the kept one.
     with persistent.open("a", encoding="utf-8") as handle:
         handle.write(json.dumps({"timestamp": "2026-11-06T11:00:00Z", "type": "x"}) + "\n")
-    os.utime(persistent, (3, 3))
+    os.utime(persistent, (_EPOCH + 3, _EPOCH + 3))
 
     kept = read_codex_rate_limits()
 
@@ -298,9 +303,10 @@ def _undated(primary: float, secondary: float) -> dict:
 
 
 def _append(log: Path, line: dict, mtime: float) -> None:
+    """Append *line*; the log is then last written *mtime* seconds after ``_EPOCH``."""
     with log.open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(line) + "\n")
-    os.utime(log, (mtime, mtime))
+    os.utime(log, (_EPOCH + mtime, _EPOCH + mtime))
 
 
 @pytest.mark.parametrize(

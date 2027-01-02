@@ -64,6 +64,15 @@ def fake_home(tmp_path, monkeypatch):
     return home
 
 
+@pytest.fixture
+def short_home(tmp_path_factory, monkeypatch):
+    home = tmp_path_factory.mktemp("h")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("KIROCREW_HOME", raising=False)
+    monkeypatch.setattr(Path, "home", lambda: home)
+    return home
+
+
 def _write_steering(root: Path, rel: str, body: str = "# Title\nrules\n") -> Path:
     path = root / rel
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -1196,7 +1205,7 @@ class TestReadEndpoint:
         real.unlink()
         real.symlink_to(secret)
 
-        content, _display, err = mod._resolve_and_read_blocking("user/a.md", None)
+        content, _display, err, _digest = mod._resolve_and_read_blocking("user/a.md", None)
         assert err is not None
         assert "aws_secret_access_key" not in content
 
@@ -1207,7 +1216,7 @@ class TestReadEndpoint:
         path = fake_home / ".kiro" / "steering" / "a.md"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"\xef\xbb\xbf---\ninclusion: manual\n---\n# Doc\n")
-        content, _display, err = mod._resolve_and_read_blocking("user/a.md", None)
+        content, _display, err, _digest = mod._resolve_and_read_blocking("user/a.md", None)
         assert err is None
         assert content == "---\ninclusion: manual\n---\n# Doc\n"
 
@@ -1224,7 +1233,7 @@ class TestReadEndpoint:
 
         # steering.py imports the helper at module scope, so patch it there.
         monkeypatch.setattr(mod, "safe_read_file_bytes_nolink", _boom)
-        _content, _display, err = mod._resolve_and_read_blocking("user/a.md", None)
+        _content, _display, err, _digest = mod._resolve_and_read_blocking("user/a.md", None)
         assert err is not None and err.startswith("toolarge:")
 
         async with TestClient(TestServer(_make_app(_state()))) as client:
@@ -1927,7 +1936,7 @@ class TestNameLengthBound:
         assert not (fake_home / ".kiro" / "steering" / f"{long_name}.md").exists()
 
     @pytest.mark.asyncio
-    async def test_at_budget_name_is_created(self, fake_home):
+    async def test_at_budget_name_is_created(self, short_home):
         # "<stem>.md" exactly at the budget is accepted and written.
         stem = "b" * (MAX_STEERING_NAME_BYTES - len(".md"))
         async with TestClient(TestServer(_make_app(_state()))) as client:
@@ -1937,4 +1946,4 @@ class TestNameLengthBound:
             assert resp.status == 200
             key = (await resp.json())["key"]
         assert key == f"user/{stem}.md"
-        assert (fake_home / ".kiro" / "steering" / f"{stem}.md").read_text() == "# ok\n"
+        assert (short_home / ".kiro" / "steering" / f"{stem}.md").read_text() == "# ok\n"

@@ -96,7 +96,7 @@ describe('ErrorCard — continue automatically after a usage limit resets', () =
     card({}, slotRow(RESUME))
     fireEvent.click(screen.getByTestId('error-card-limit-continue'))
     expect(await screen.findByTestId('error-card-limit-continue-started')).toHaveTextContent(
-      'The automatic continue had already started, so it was not cancelled.',
+      'The automatic continue had already started. It was not cancelled.',
     )
     expect(screen.queryByTestId('error-card-limit-continue')).toBeNull()
     expect(screen.queryByTestId('error-card-limit-continue-armed')).toBeNull()

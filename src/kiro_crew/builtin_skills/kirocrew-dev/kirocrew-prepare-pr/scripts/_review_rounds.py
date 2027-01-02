@@ -315,6 +315,30 @@ def superseding_record(record, records, lanes_of):
     return None
 
 
+def per_finding_replacements(record, records, lanes_of):
+    """Ids of the later one-finding records that answer each span of ``record``, else None.
+
+    A record that claims several findings stops mattering once the same writer has
+    answered every one of them again, one comment each, for the same lane. Findings
+    can share a span, so every span needs an answer and there must be at least one
+    answer per finding-title bullet. A record with no span claim names no finding a
+    later record could answer, so it gets None.
+    """
+    spans = record.get("spans") or []
+    if not spans:
+        return None
+    answers = {}
+    for other in records:
+        other_spans = other.get("spans") or []
+        if len(other_spans) != 1 or (other.get("bullets") or 0) > 1 or other_spans[0] not in spans:
+            continue
+        if superseding_record({**record, "spans": other_spans}, [other], lanes_of) is not None:
+            answers[other.get("comment_id")] = other_spans[0]
+    if set(answers.values()) != set(spans) or len(answers) < (record.get("bullets") or 0):
+        return None
+    return sorted(answers)
+
+
 def malformed_marker_verdict(record, records, head_sha, lanes_of):
     """``(blocking, text)`` for one malformed record of ``records``."""
     where = "comment {} by {}".format(record.get("comment_id") or "?", record.get("author") or "?")

@@ -156,6 +156,35 @@ READERS: dict[str, Reader] = {
         "the same way as the replayed text, so a credential the person typed is rewritten "
         "before either is read",
     ),
+    "src/kiro_crew/dashboard/turn_own_words.py::own_words": Reader(
+        {"SOURCE_USER": 1, "_message_is_typed": 1, "user_typed_message": 1},
+        0,
+        "picks the words the reply-language line may trust; it returns nothing for a turn "
+        "marked injected before it reads any text, and it grants nothing",
+    ),
+    "src/kiro_crew/dashboard/turn_own_words.py::asked_words": Reader(
+        {"SOURCE_USER": 1, "_message_is_typed": 1, "user_typed_message": 1},
+        0,
+        "picks the words the check of Approve for me reads as the person's request; it "
+        "returns nothing for a turn marked injected before it reads any text",
+    ),
+    "src/kiro_crew/dashboard/turn_own_words.py::with_asked_words": Reader(
+        {"SOURCE_USER": 1},
+        0,
+        "puts the words `asked_words` gave (none for a turn marked injected) on the prompt, "
+        "only when a user segment holds them",
+    ),
+    "src/kiro_crew/dashboard/turn_own_words.py::_typed_for_check": Reader(
+        {"SOURCE_USER": 1},
+        0,
+        "measures the text that is not the person's, to hold back a yes of Approve for me; "
+        "it grants nothing",
+    ),
+    "src/kiro_crew/dashboard/desktop_run.py::_person_asked": Reader(
+        {"_message_is_typed": 1},
+        1,
+        _EVERY_USE_GATED,
+    ),
     "src/kiro_crew/dashboard/chat_turn/slash_commands.py::_turn_slash_gate": Reader(
         {"SOURCE_USER": 1, "_message_is_typed": 2},
         0,
@@ -207,6 +236,12 @@ READERS: dict[str, Reader] = {
     "src/kiro_crew/dashboard/chat_turn/turn_failures.py::_on_auth_required": Reader(
         {"_message_is_typed": 2}, 0, _PUT_BACK
     ),
+    "src/kiro_crew/dashboard/chat_turn/turn_settle.py::_refusal_echo_texts": Reader(
+        {"user_typed_message": 2},
+        0,
+        "compares the person's message with the final reply only to skip an echo in "
+        "a shadow log; it grants nothing",
+    ),
     "src/kiro_crew/dashboard/chat_turn/turn_locals.py::_ChatTurn.__init__": Reader(
         {"_carried_user_segment": 1, "_message_is_typed": 1},
         0,
@@ -227,6 +262,11 @@ READERS: dict[str, Reader] = {
         {"_message_is_typed": 1},
         0,
         "passes False: the prompt is composed, not typed",
+    ),
+    "src/kiro_crew/dashboard/crew_api_responses.py::_start_nudge": Reader(
+        {"_message_is_typed": 1},
+        0,
+        "passes False: the retry prompt is composed, not typed",
     ),
     "src/kiro_crew/dashboard/crew_api_schedule_runs.py::_turn": Reader(
         {"_message_is_typed": 1},
@@ -275,6 +315,17 @@ READERS: dict[str, Reader] = {
         0,
         "a plain message is one user segment; `_segment_user_span` replaces it for a "
         "turn marked injected",
+    ),
+    "src/kiro_crew/prompt_segments.py::text_only_except": Reader(
+        {"SOURCE_USER": 3},
+        0,
+        "narrows a tool-less channel turn's user segments to the lines the channel "
+        "staged; it adds none, so a turn marked injected still has none",
+    ),
+    "src/kiro_crew/slack/turn_requester.py::note_dashboard_opener": Reader(
+        {"_message_is_typed": 1},
+        0,
+        "a turn marked injected has returned by then (`_NOT_TYPED`), or notes another person",
     ),
     "src/kiro_crew/slack/turn_requester.py::note_dashboard_turn": Reader(
         {"_message_is_typed": 1}, 1, _EVERY_USE_GATED

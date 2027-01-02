@@ -14,12 +14,13 @@ parser allows.
 from __future__ import annotations
 
 import json
-import sys
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from crew_log_drain import assert_drained
+from stray_line_helpers import cyclic_gc_quiesced  # noqa: F401 - fixture
+from stray_line_helpers import too_deep_to_decode, too_deep_to_encode
 
 from kiro_crew import crew_log as lg
 from kiro_crew import session_ledger
@@ -33,10 +34,6 @@ from kiro_crew.crew_log import projection_slot_memo as slot_memo
 SLOT = "chat-deep-state"
 UNIT = "acp-deep-state-first"
 UNITS = (UNIT,)
-
-# Well past the parser's own limit on every interpreter this repository runs, and still
-# a small file (two bytes a level) under the savepoint size cap.
-DEPTH = max(20_000, sys.getrecursionlimit() * 20)
 
 
 @pytest.fixture(autouse=True)
@@ -133,22 +130,12 @@ def _load_slot() -> Any:
     )
 
 
-def _nested_list(depth: int) -> list[Any]:
-    top: list[Any] = []
-    cur = top
-    for _ in range(depth):
-        nxt: list[Any] = []
-        cur.append(nxt)
-        cur = nxt
-    return top
-
-
 # load_slot and the warm read
 
 
 def test_a_state_nested_past_the_parser_reads_as_the_cold_fold():
     _a_savepoint_exists()
-    _replace_state("[" * DEPTH + "]" * DEPTH)
+    _replace_state(too_deep_to_decode())
     assert _path().stat().st_size < savepoints.MAX_CHECKPOINT_BYTES
 
     value, parsed = _restart_read()
@@ -169,7 +156,7 @@ def test_load_slot_answers_a_nested_state_as_it_answers_an_absent_file():
     assert _load_slot() is None, "the answer for an absent file"
     _path().write_bytes(saved)
     assert _load_slot() is not None
-    _replace_state("[" * DEPTH + "]" * DEPTH)
+    _replace_state(too_deep_to_decode())
 
     assert _load_slot() is None
 
@@ -194,7 +181,7 @@ def test_the_ledger_read_keeps_its_record_when_the_state_nests_too_deep():
     _a_savepoint_exists()
     healthy = session_ledger.read_state(SLOT, UNIT)
     assert healthy["next"] == "step 6", "the record this read has to keep"
-    _replace_state("[" * DEPTH + "]" * DEPTH)
+    _replace_state(too_deep_to_decode())
     crew_log.forget_slot_folds()
 
     assert session_ledger.read_state(SLOT, UNIT) == healthy
@@ -244,11 +231,12 @@ def _captured_save_call() -> tuple[tuple[Any, ...], dict[str, Any]]:
     return calls[-1]
 
 
+@pytest.mark.usefixtures("cyclic_gc_quiesced")
 def test_save_slot_refuses_a_state_nested_past_the_encoder():
     args, kwargs = _captured_save_call()
     before = _path().read_bytes()
     state = dict(kwargs["state"])
-    state["deep"] = _nested_list(DEPTH)
+    state["deep"] = too_deep_to_encode(ensure_ascii=False)
 
     assert savepoints.save_slot(*args, **{**kwargs, "state": state}) is False
 

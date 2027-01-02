@@ -468,11 +468,7 @@ def test_both_server_entrypoints_defer_card_activation_until_after_listening():
     phases = "".join(path.read_text(encoding="utf-8") for path in owners)
     for entrypoint in (server.start_dashboard, server.start_api_server):
         source = inspect.getsource(entrypoint) + phases
-        listener = (
-            "await _start_site(site, port)"
-            if entrypoint is server.start_api_server
-            else "await site.start()"
-        )
+        listener = "await site.start()"
         assert source.index(listener) < source.index("_kick_config_watch(app, state)")
         assert "card_lifecycle" not in source
 

@@ -1,5 +1,6 @@
 # A run that diff-based test selection narrows is coverage-free, and a push to main keeps its scope
 
+Summary: When `TEST_SELECTION` is `enforce`, a pull request run whose Linux backend shards run only the selected files measures no backend coverage and Coverage Gate asserts none for it, with every floor unchanged for other runs; selection does not apply with the `ci-full-run` or `main-red-fix` label or to a diff adding a module under `src/`; a push to `main` keeps its scope and is not forced to the full Linux backend suite.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-04
 

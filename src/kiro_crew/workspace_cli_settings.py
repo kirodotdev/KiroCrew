@@ -102,6 +102,12 @@ def _exclude_from_git(work_dir: Path) -> None:
     lines. Does nothing unless *work_dir* is a git work-tree top.
     """
     common = _git_common_dir(work_dir)
+    if common is not None:
+        from kiro_crew.session_mounts import gateway_may_write
+
+        # A linked worktree's git dir can sit outside a conversation's folders.
+        if not gateway_may_write(str(work_dir), str(common)):
+            return
     # The work dir is agent-writable, so a planted ``.git`` file can name any
     # directory. Only write where a real git dir already keeps its ``info/``
     # (``git init`` creates it): never create directories on that path, and
@@ -188,7 +194,15 @@ def workspace_cli_settings_lock(
         settings_dir = work_dir / ".kiro" / "settings"
         if _links_into_kiro_home(settings_dir):
             raise OSError(_INTO_KIRO_HOME)
+        from kiro_crew.session_mounts import gateway_may_write
+
+        # A link at ``.kiro`` or ``.kiro/settings`` can lead out of a conversation's
+        # folders; checked before anything is made and again once it exists.
+        if not gateway_may_write(str(work_dir), str(settings_dir)):
+            raise OSError("workspace CLI settings folder is outside the conversation's folders")
         settings_dir.mkdir(parents=True, exist_ok=True)
+        if not gateway_may_write(str(work_dir), str(settings_dir)):
+            raise OSError("workspace CLI settings folder is outside the conversation's folders")
         lock_path = settings_dir / CLI_SETTINGS_LOCK_NAME
         if platform_compat.is_link_or_junction(lock_path):
             raise OSError("workspace CLI settings lock is a symlink or junction")

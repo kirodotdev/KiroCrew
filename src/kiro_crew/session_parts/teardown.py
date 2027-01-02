@@ -153,10 +153,14 @@ async def retire_kiro_identity_sessions(
     *,
     spare_children: bool = False,
     defer_sessions: bool = False,
+    settle_flagged: bool = False,
 ) -> tuple[list[str], bool]:
     """Retire idle processes that loaded a superseded Kiro identity."""
     return await self._lifecycle_boundary().retire_kiro_identity_sessions(
-        fingerprint, spare_children=spare_children, defer_sessions=defer_sessions
+        fingerprint,
+        spare_children=spare_children,
+        defer_sessions=defer_sessions,
+        settle_flagged=settle_flagged,
     )
 
 
@@ -234,6 +238,7 @@ async def discard_conversation(
     teardown_reason: str = "",
     confirm_teardown: bool = False,
     unconfirmed_handle_out: list | None = None,
+    on_discarded: Callable[[], None] | None = None,
 ) -> bool:
     """Drop native conversation state while retaining channel linkage.
 
@@ -255,6 +260,7 @@ async def discard_conversation(
         teardown_reason=teardown_reason,
         confirm_teardown=confirm_teardown,
         unconfirmed_handle_out=unconfirmed_handle_out,
+        on_discarded=on_discarded,
     )
 
 
@@ -338,11 +344,14 @@ async def stop_turn(
     owned_by: Callable[[dict], bool] | None = None,
     on_soft: Callable[[], Awaitable[None]] | None = None,
     on_hard: Callable[[], Awaitable[None]] | None = None,
+    ack_budget: float | None = None,
+    holder: Any = None,
 ) -> StopOutcome:
     """Cooperatively stop a turn, escalating to reset and eager respawn.
 
-    *owned_by* scopes the queue clear to one presser's entries
-    (``SessionLifecycle.stop_turn``).
+    *owned_by* scopes the queue clear to one presser's entries, *ack_budget*
+    replaces the configured cancel wait and *holder* fences the stop to the turn
+    that task holds the session for (``SessionLifecycle.stop_turn``).
     """
     return await self._lifecycle_boundary().stop_turn(
         key,
@@ -351,7 +360,14 @@ async def stop_turn(
         owned_by=owned_by,
         on_soft=on_soft,
         on_hard=on_hard,
+        ack_budget=ack_budget,
+        holder=holder,
     )
+
+
+def start_in_flight(self: SessionManager, key: str) -> bool:
+    """Whether a successor or any other start is under way for *key*."""
+    return self._lifecycle_boundary().start_in_flight(key)
 
 
 def stop_generation(self: SessionManager, key: str) -> int:
@@ -362,6 +378,11 @@ def stop_generation(self: SessionManager, key: str) -> int:
 def note_stop(self: SessionManager, key: str) -> bool:
     """Record a user Stop for *key* without cancelling anything."""
     return self._lifecycle_boundary().note_stop(key)
+
+
+def keep_stops_recordable(self: SessionManager, key: str) -> None:
+    """Count Stops for *key* from now on, with or without a live session."""
+    self._lifecycle_boundary().keep_stops_recordable(key)
 
 
 def open_replay_gap(self: SessionManager, key: str) -> None:

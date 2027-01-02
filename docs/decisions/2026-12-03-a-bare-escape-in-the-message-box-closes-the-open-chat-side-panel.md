@@ -1,5 +1,6 @@
 # A bare Escape in the message box closes the open chat side panel
 
+Summary: With the chat side panel open, a bare Escape in the main chat's message box closes it as the last thing that Escape does: an open picker, menu, dialog, file preview or chat search, a dictation, a prompt optimize, voice read-back, IME composition and the welcome screen's previous-chat suggestions take that Escape first, and the next press closes the panel; a notification card stays open on the press that closes it.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-03
 

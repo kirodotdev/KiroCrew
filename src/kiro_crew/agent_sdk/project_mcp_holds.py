@@ -199,8 +199,10 @@ def project_hold(
             return found
         if backend == ACP_BACKEND_KAS and registered_agents is not None:
             from kiro_crew.acp.kas_permissions import CREW_SETTINGS_MCP_KEY
+            from kiro_crew.acp.kas_settings_mcp import env_shadows
 
-            # The registered batch carries each agent's opt-in and declarations.
+            # The registered batch carries each agent's opt-in and declarations. A
+            # settings-file shadow is the file's server, so the file's hold decides it.
             readers = []
             for entry in registered_agents:
                 stamp = entry.get(CREW_SETTINGS_MCP_KEY)
@@ -208,9 +210,8 @@ def project_hold(
                     stamp.get("optedIn") is True or stamp.get("legacy") is True
                 ):
                     own = entry.get("mcpServers")
-                    readers.append(
-                        set(stamp.get("declared", ())) | set(own if isinstance(own, dict) else ())
-                    )
+                    block = set(own if isinstance(own, dict) else ()) - env_shadows(entry)
+                    readers.append(set(stamp.get("declared", ())) | block)
             return FolderCheck(
                 [s for s in found.pending if any(s.name not in own for own in readers)],
                 found.unreadable if readers else (),

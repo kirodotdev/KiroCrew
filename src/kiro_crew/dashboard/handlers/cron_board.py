@@ -35,6 +35,7 @@ from kiro_crew.dashboard.handlers.source_providers import (  # noqa: F401 -- a h
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+from kiro_crew.usage_limit_cron_hold import usage_limit_wait
 from kiro_crew.validation import MAX_SHORT_STRING
 
 from ._shared import guard_owner_surface_routes, read_bounded_json
@@ -46,6 +47,9 @@ logger = logging.getLogger("kiro_crew.dashboard.handlers.cron")
 #: more, and a few hundred long results sent whole made the body megabytes. The
 #: job dialog reads the whole text from ``GET /api/crons/{id}``.
 _LIST_TEXT_PREVIEW = 1000
+
+#: How long the list waits for a store another program holds before it answers busy.
+_LIST_WAIT_SECS = 5.0
 
 
 def _job_snapshot(job: Any) -> Any:
@@ -140,7 +144,7 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
     # process (CLI / MCP) shows up immediately, without ever blocking the event
     # loop with the store read/hash. The hot per-connection status push and the
     # other mutation handlers keep using the cache-only list_jobs().
-    jobs = await state.crons.list_jobs_async(include_disabled=True)
+    jobs = await state.crons.list_jobs_async(include_disabled=True, wait_secs=_LIST_WAIT_SECS)
     # An unreadable store loads as an empty list; answer the write routes'
     # refusal so the page says so instead of showing no jobs. A missing
     # file is not unreadable and still lists as empty.
@@ -219,9 +223,18 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
     jobs = [_job_snapshot(j) for j in jobs]
 
     def _build() -> str:
+        from kiro_crew.config import KiroCrewConfig
+        from kiro_crew.config import live as live_config
         from kiro_crew.cron_service.auto_vouch import withheld_note
         from kiro_crew.cron_service.mcp_check import McpCheck, missing_mcp_servers
+        from kiro_crew.cron_service.owner_grant import lends_normal_job_trust
+        from kiro_crew.dashboard import crew_api_schedule_runs
 
+        # Read only for a job a Bot made; unreadable lends nothing, as at a fire.
+        config = None
+        if any(j.owner_member_id for j in jobs):
+            with contextlib.suppress(Exception):
+                config = live_config.snapshot() or KiroCrewConfig.load()
         # One read of each MCP source for the whole list.
         mcp_check = McpCheck()
         data = [
@@ -233,6 +246,9 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
                 "schedule": _r(format_schedule(j.schedule, tz_name=job_zone_name(j) or tz_name)),
                 "cron_expr": j.schedule.cron_expr if j.schedule.kind == "cron" else None,
                 "every_secs": j.schedule.every_secs if j.schedule.kind == "every" else None,
+                # A one-shot's run time (epoch seconds): the page says a paused one
+                # missed it, and keeps Run on for it.
+                "at": j.schedule.at_ts if j.schedule.kind == "at" else None,
                 "created_ts": j.created_ts or None,
                 "last_status": j.last_status,
                 # The installed app that owns this job, or None for a person-owned
@@ -242,6 +258,9 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
                 # only one a consumer here wants. Host-written at creation, so an
                 # app cannot claim another app's jobs by supplying it.
                 "app": app_owner_name(j.created_by) or None,
+                # A Crew API schedule: its run reads none of the chat, model, approval,
+                # minimal-context or channel settings, so the job form leaves them out.
+                "crew_api_schedule": crew_api_schedule_runs.is_schedule_job(j),
                 # Whether the USER paused this job, as opposed to execution pausing
                 # it after repeated failures. Both land as `enabled=False`, so
                 # `enabled` alone cannot tell them apart -- and the difference is the
@@ -270,6 +289,10 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
                 "target_id": _r(j.target_id) or None,
                 # "" not null: the stored default, and a value PATCH accepts.
                 "approval_mode": _r(j.approval_mode or ""),
+                # On Normal the job still runs unasked: its Bot's Profile is on Trust.
+                "bot_trust": lends_normal_job_trust(j, config),
+                # A routine that works in apps: it is on Normal or on Trust, never on Reads.
+                "works_in_apps": j.works_in_apps is True,
                 # The chat session that owns this job. Ownership decides chat-side
                 # reachability: cron_list only shows a session its own jobs, so a job
                 # whose key is empty (None here) is invisible to every chat session
@@ -292,6 +315,8 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
                 # persistent session on a job the user set to ephemeral.
                 "persistent_session": j.persistent_session,
                 "new_chat_per_run": j.new_chat_per_run,
+                # A reminder starts no session, so the form offers it no session switch.
+                "notify_only": j.notify_only is True,
                 # Same reason: the edit form's switch would read "resume" and a
                 # save would turn a "fresh" job back.
                 "on_tab_close": j.on_tab_close,
@@ -374,11 +399,17 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
                 # tell whether the job's result is still the one it carries.
                 "last_result_ts": j.last_result_ts or None,
                 "last_error": _result_text(withheld_note(j) or j.last_error or "") or None,
+                # A change of the routine paused it, beside how its last run went.
+                "routine_ended": j.routine_ended is True,
                 "is_running": live[j.id][1],
                 "running_since": live[j.id][2],
                 # Epoch time a claimed run starts executing, while it waits out
                 # its jitter: `is_running` is true and nothing has run yet.
                 "waiting_until": live[j.id][3],
+                # The last run met a spent usage limit (a wait, not a failure),
+                # and the reset it still waits for, if ahead.
+                "usage_limit_held": usage_limit_wait(j, now)[0],
+                "usage_limit_held_until": usage_limit_wait(j, now)[1],
             }
             for j in jobs
         ]
@@ -555,9 +586,9 @@ async def create_or_adopt_cron_folder(state: DashboardState, name: str) -> tuple
 def wire_app_cron_folder_creator(state: DashboardState) -> None:
     """Let the app cron bridge create missing folders through this dashboard.
 
-    Call only after ``state.load_cron_folders()`` (before it the in-memory list is
-    empty, and a create would save over the folders on disk), and only after the
-    socket binds, so the startup registration pass adds no write to the boot path.
+    Call only after ``state.load_cron_folders()``: before it the in-memory list is
+    empty, and a create would save over the folders on disk. The gateway's own start
+    never asks for one (``register_app_crons_with_service(create_folders=False)``).
     """
 
     async def _create(name: str) -> tuple[str, str | None]:

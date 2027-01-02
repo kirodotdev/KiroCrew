@@ -65,7 +65,7 @@ if TYPE_CHECKING:
 #: Shapes that make glued footer text look like an instruction to a later
 #: reader. Used only to tag the audit event; the label is applied regardless.
 _DIRECTIVE_SHAPED_RE = re.compile(
-    r"""(?ix)(?:^|[\s(\[{"'])(?:system|assistant|developer|instruction)\s*["']?\s*:"""
+    r"""(?ix)(?:^|[\s(\[{"'])(?:system|assistant|developer|instruction)\s*(?:["']\s*)?:"""
 )
 
 
@@ -131,11 +131,18 @@ def _log_glued_footer_text(slot: Any, glued: list[str]) -> None:
 REGENERATE_NOTICE_ONLY = "regenerate_notice_only"
 
 
+#: ``meta`` key of a reply the agent had finished when its turn read a notice about work
+#: that runs beside it (``AcpEvent.side_notice``) and went on. The page keeps the turn's
+#: first such reply out of the fold (``TurnBlock.findPinnedRows``).
+ANSWER_BEFORE_NOTICE_META_KEY = "answer_before_notice"
+
+
 def _segment_row_meta(
     slot: _ChatSlot,
     redactions: list[dict] | None = None,
     *,
     text: str | None = None,
+    answered: bool = False,
 ) -> dict | None:
     """The assistant row's ``meta``: the decision strip, credential records and the
     segment's native message id, which this consumes.
@@ -152,7 +159,8 @@ def _segment_row_meta(
     must not take it for the reply it re-runs.
 
     A row of a turn the agent started on its own carries ``meta.origin``
-    (``agent_started.agent_origin_meta``).
+    (``agent_started.agent_origin_meta``), and *answered* marks it
+    (:data:`ANSWER_BEFORE_NOTICE_META_KEY`).
     """
     meta = _decisions_strip_meta(slot)
     message_id = getattr(slot, "segment_message_id", "")
@@ -160,7 +168,7 @@ def _segment_row_meta(
         slot.segment_message_id = ""
     notice_only = text is not None and not is_regenerate_answer(slot, text)
     agent_started = getattr(slot, "_turn_agent_started", False) is True
-    if not (redactions or message_id or notice_only or agent_started):
+    if not (redactions or message_id or notice_only or agent_started or answered):
         return meta
     out = dict(meta) if meta else {}
     if agent_started:
@@ -172,6 +180,8 @@ def _segment_row_meta(
 
             wake = _bg_store.wake_origin(wake_sid)
         out[AGENT_ORIGIN_META_KEY] = agent_origin_meta(wake)
+    if answered:
+        out[ANSWER_BEFORE_NOTICE_META_KEY] = True
     if notice_only:
         out["kind"] = "compaction"
         out["notice"] = REGENERATE_NOTICE_ONLY
@@ -731,10 +741,15 @@ def _append_command_reply(slot: _ChatSlot, text: str) -> None:
     row as a command's reply, so the cancelled-turn restore does not read the
     command as the turn a Stop cut off.
     """
+    _append_local_reply(slot, text, {})
+
+
+def _append_local_reply(slot: _ChatSlot, text: str, marks: dict[str, str]) -> None:
+    """:func:`_append_command_reply` with *marks* in the row's ``meta``."""
     pending: dict[str, str] = {}
     redacted, redactions = _redact_segment_text(slot, text, _reveal_pending=pending)
     _commit_reveals(slot, redactions, pending)
-    meta: dict = {"localCommand": True}
+    meta: dict = {"localCommand": True, **marks}
     if redactions:
         meta["redactions"] = redactions
     row = slot.append("assistant", redacted, "msg msg-a", meta=meta)
@@ -757,6 +772,7 @@ def _flush_segment(
     broadcast: bool = ...,
     quiet_persist: bool = ...,
     interrupted: bool = ...,
+    answered: bool = ...,
     strip_provider_banner: Literal[False] = ...,
 ) -> dict[str, Any]: ...
 
@@ -770,6 +786,7 @@ def _flush_segment(
     broadcast: bool = ...,
     quiet_persist: bool = ...,
     interrupted: bool = ...,
+    answered: bool = ...,
     strip_provider_banner: bool,
 ) -> dict[str, Any] | None: ...
 
@@ -782,6 +799,7 @@ def _flush_segment(
     broadcast: bool = True,
     quiet_persist: bool = False,
     interrupted: bool = False,
+    answered: bool = False,
     strip_provider_banner: bool = False,
 ) -> dict[str, Any] | None:
     """Finalize current text block as a segment, persist it, and return its row.
@@ -857,7 +875,10 @@ def _flush_segment(
             segment_start = i
         else:
             break
-    head = slot.messages[:segment_start]
+    # A row of any other kind (a notice, say) posted while the segment streamed ends
+    # the walk early. It and the rows above it keep their place, but a chunk row up
+    # there is still this segment's: only the open segment has any.
+    head = [m for m in slot.messages[:segment_start] if m.get("role") != "chunk"]
     tail = slot.messages[segment_start:]
     trailing_stop_events = [m for m in tail if _is_stop_event(m)]
     # Keep the tool-group rows of this segment in place; drop its chunk rows
@@ -926,7 +947,7 @@ def _flush_segment(
             # from the redaction above. Passed here rather than written onto the row
             # afterwards so the frame this call broadcasts carries them too -- see
             # _decisions_strip_meta for why that matters.
-            meta=_segment_row_meta(slot, redactions, text=redacted),
+            meta=_segment_row_meta(slot, redactions, text=redacted, answered=answered),
         ),
     )
     # The append-only log's copy of the same body. Written here rather than at the

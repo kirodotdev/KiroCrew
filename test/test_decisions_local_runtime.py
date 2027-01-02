@@ -9,9 +9,12 @@ that a stop always reaches the server.
 
 from __future__ import annotations
 
+import contextlib
+import ctypes
 import hashlib
 import json
 import os
+import signal
 import sys
 import threading
 import time
@@ -25,7 +28,7 @@ from conftest import requires_symlinks
 from kiro_crew import sandbox, sandbox_plan
 from kiro_crew.decisions import local_models
 from kiro_crew.decisions import local_runtime as lr
-from kiro_crew.testing.wait import wait_until
+from kiro_crew.testing.wait import DEFAULT_INTERVAL_SECS, default_timeout, wait_until
 
 _LAYA = local_models.get("laya")
 
@@ -49,6 +52,7 @@ class _Proc:
 
     def __init__(self, *, dies_after: float | None = None):
         self._done = threading.Event()
+        self.reaping = threading.Event()
         self.returncode: int | None = None
         self.stdin = self
         self.terminated = False
@@ -69,6 +73,8 @@ class _Proc:
         return self.returncode
 
     def wait(self, timeout=None):
+        if timeout is None:
+            self.reaping.set()
         if not self._done.wait(timeout):
             import subprocess
 
@@ -464,15 +470,20 @@ class TestSupervision:
         assert len(set(secrets_seen)) == len(secrets_seen) == lr.MAX_FAILURES
 
     def test_a_crash_after_running_restarts_it(self, tmp_path, free_port, linux):
-        procs = iter([_Proc(dies_after=0.2), _Proc()])
+        first = _Proc()
+        procs = iter([first, _Proc()])
         h = _Harness(tmp_path, proc_factory=lambda: next(procs))
+        told: list[str] = []
+        h.runtime.on_serving_change = lambda: told.append(h.runtime.status()["state"])
         h.runtime.activate(_model(), 41021)
-        _wait_for(h.runtime, "running")
-        wait_until(
-            lambda: len(h.spawns) >= 2, timeout=5, describe=lambda: f"spawns={len(h.spawns)}"
-        )
+        wait_until(lambda: told == ["running"], describe=lambda: f"told={told}")
+        first._exit()  # only now: a timer could end it before it was seen running
+        wait_until(lambda: len(h.spawns) >= 2, describe=lambda: f"spawns={len(h.spawns)}")
         assert len(h.spawns) == 2
         _wait_for(h.runtime, "running")
+        # Told when it starts to answer and when it stops, not at the steps between.
+        wait_until(lambda: len(told) >= 3, describe=lambda: f"told={told}")
+        assert told == ["running", "starting", "running"]
         h.runtime.deactivate(wait=True)
 
     def test_a_held_port_is_reported_not_fought_over(self, tmp_path, linux, monkeypatch):
@@ -495,6 +506,380 @@ class TestSupervision:
         assert running["port"] == 41023
         assert len(h.spawns) == 1
         h.runtime.deactivate(wait=True)
+
+    def test_a_server_that_exits_is_not_sent_to_before_the_watcher_looks(
+        self, tmp_path, free_port, linux, monkeypatch
+    ):
+        from kiro_crew.decisions.capability import is_local_preset
+
+        h = _Harness(tmp_path)
+        monkeypatch.setattr(lr, "get_runtime", lambda: h.runtime)
+        h.runtime.activate(_model(), 41026)
+        _wait_for(h.runtime, lr.STATE_RUNNING)
+        endpoint = local_models.endpoint_for(41026)
+        assert is_local_preset(endpoint, "english")
+        held = threading.Event()
+        h.runtime._sleep = lambda seconds, stop: held.set() or stop.wait(default_timeout())
+        assert held.wait(default_timeout())
+        h.procs[0]._exit(1)
+        assert h.runtime.status()["state"] == lr.STATE_STARTING
+        assert not is_local_preset(endpoint, "english")
+        h.runtime.deactivate(wait=True)
+
+
+_OPEN_ATTEST_SERVERS: list[_AttestServer] = []
+
+
+def _close_open_attest_servers() -> None:
+    errors: list[Exception] = []
+    while _OPEN_ATTEST_SERVERS:
+        srv = _OPEN_ATTEST_SERVERS.pop()
+        try:
+            srv.close()
+        except Exception as exc:
+            errors.append(exc)
+    assert not errors, errors
+
+
+@pytest.fixture(autouse=True)
+def close_every_attest_server():
+    yield
+    _close_open_attest_servers()
+
+
+class _AttestServer:
+    """A real loopback attest route whose behaviour a test switches.
+
+    ``ok`` echoes the launch's secret with the slot headers set on the server,
+    ``slow`` echoes it after a delay inside the probe's wait, and ``hang`` reads
+    the request and never answers, as a server that accepts but is wedged does.
+    """
+
+    def __init__(self, harness: _Harness, *, slow_secs: float = 0.0) -> None:
+        from http.server import BaseHTTPRequestHandler
+
+        from loopback_servers import LoopbackThreadingHTTPServer
+
+        self.mode = "ok"
+        self.closed = False
+        self.release = threading.Event()
+        self.probes = 0
+        self.hung = 0
+        self.overran = False
+        self.headers: dict[str, str] = {lr.BUSY_HEADER: "0"}
+        server = self
+
+        class _H(BaseHTTPRequestHandler):
+            def do_GET(self):
+                server.probes += 1
+                if server.mode == "hang":
+                    server.hung += 1
+                    if not server.release.wait(30):
+                        server.overran = True
+                    return
+                if server.mode == "slow":
+                    time.sleep(slow_secs)
+                body = harness.spawn_env[-1][lr.ATTEST_ENV].encode()
+                self.send_response(200)
+                for name, value in dict(server.headers).items():
+                    self.send_header(name, value)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+
+        self.srv = LoopbackThreadingHTTPServer(("127.0.0.1", 0), _H)
+        self.port = self.srv.server_address[1]
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        _OPEN_ATTEST_SERVERS.append(self)
+
+    def close(self) -> None:
+        if self.closed:
+            return
+        self.closed = True
+        if self in _OPEN_ATTEST_SERVERS:
+            _OPEN_ATTEST_SERVERS.remove(self)
+        self.release.set()
+        self.srv.shutdown()
+        self.srv.server_close()
+        assert not self.overran, "a hung probe was never released"
+
+
+@pytest.fixture
+def quick_probes(monkeypatch):
+    monkeypatch.setattr(lr, "PROBE_INTERVAL_SECS", 0)
+    monkeypatch.setattr(lr, "PROBE_RETRY_SECS", 0)
+
+
+def test_the_attest_server_teardown_closes_every_server_when_one_fails():
+    closed = []
+
+    class _Fake:
+        def __init__(self, fails: bool) -> None:
+            self.fails = fails
+
+        def close(self) -> None:
+            if self in closed:
+                pytest.fail("the teardown closed one server twice")
+            closed.append(self)
+            if self.fails:
+                raise AssertionError("a hung probe was never released")
+
+    good, bad = _Fake(False), _Fake(True)
+    _OPEN_ATTEST_SERVERS.extend([good, bad])
+    try:
+        with pytest.raises(AssertionError, match="never released"):
+            _close_open_attest_servers()
+        assert closed == [bad, good]
+        assert _OPEN_ATTEST_SERVERS == []
+    finally:
+        _OPEN_ATTEST_SERVERS.clear()
+
+
+class TestLiveness:
+    """A running server is probed on its real attest route."""
+
+    def _start(self, tmp_path, monkeypatch, **server_kwargs):
+        h = _Harness(tmp_path)
+        srv = _AttestServer(h, **server_kwargs)
+        h.runtime._health = lr._health_ok
+        h.runtime._probe = lr.attest
+        monkeypatch.setattr(lr, "get_runtime", lambda: h.runtime)
+        h.runtime.activate(_model(), srv.port)
+        state = _wait_for(h.runtime, lr.STATE_RUNNING, lr.STATE_ERROR)
+        assert state["state"] == lr.STATE_RUNNING, state
+        return h, srv
+
+    def test_a_failed_start_still_closes_its_attest_server(self, tmp_path, linux, monkeypatch):
+        asked: list[int] = []
+        monkeypatch.setattr(lr, "_port_free", lambda port: asked.append(port) or False)
+        with pytest.raises(AssertionError, match="already in use"):
+            self._start(tmp_path, monkeypatch)
+        assert asked
+        [srv] = _OPEN_ATTEST_SERVERS
+        _close_open_attest_servers()
+        assert srv.srv.socket.fileno() == -1
+
+    def _attested(self, srv) -> bool:
+        from kiro_crew.decisions.capability import is_local_preset
+
+        return is_local_preset(local_models.endpoint_for(srv.port), "english")
+
+    def test_a_server_that_stops_answering_leaves_running_and_comes_back(
+        self, tmp_path, free_port, linux, quick_probes, monkeypatch
+    ):
+        h, srv = self._start(tmp_path, monkeypatch)
+        try:
+            assert self._attested(srv)
+            srv.mode = "hang"
+            s = _wait_for(h.runtime, lr.STATE_STARTING)
+            assert srv.hung >= lr.PROBE_MISSES
+            assert s["error"] == "the model server stopped answering"
+            assert not self._attested(srv), "the gate sends nothing to it"
+            srv.mode = "ok"
+            s = _wait_for(h.runtime, lr.STATE_RUNNING)
+            assert s["error"] == ""
+            assert self._attested(srv)
+            assert len(h.spawns) == 1, "the same server came back; nothing restarted"
+        finally:
+            h.runtime.deactivate(wait=True)
+            srv.close()
+
+    def test_a_slow_server_that_answers_stays_running(
+        self, tmp_path, free_port, linux, quick_probes, monkeypatch
+    ):
+        h, srv = self._start(tmp_path, monkeypatch, slow_secs=0.05)
+        try:
+            srv.mode = "slow"
+            seen = srv.probes
+            wait_until(lambda: srv.probes >= seen + 6, describe=lambda: "no probes")
+            assert h.runtime.status()["state"] == lr.STATE_RUNNING
+        finally:
+            h.runtime.deactivate(wait=True)
+            srv.close()
+
+    def test_a_wedged_decision_is_seen_while_attest_still_answers(
+        self, tmp_path, free_port, linux, quick_probes, monkeypatch
+    ):
+        h, srv = self._start(tmp_path, monkeypatch)
+        try:
+            srv.headers = {lr.BUSY_HEADER: "34000", lr.TYPICAL_HEADER: "3500"}
+            seen = srv.probes
+            wait_until(lambda: srv.probes >= seen + 4, describe=lambda: "no probes")
+            assert h.runtime.status()["state"] == lr.STATE_RUNNING, "under 10 x 3.5 s"
+            srv.headers = {lr.BUSY_HEADER: "36000", lr.TYPICAL_HEADER: "3500"}
+            s = _wait_for(h.runtime, lr.STATE_STARTING)
+            assert s["error"].startswith("a decision has run for 36 s")
+            assert not self._attested(srv), "the gate sends nothing to it"
+            srv.headers = {lr.BUSY_HEADER: "50000", lr.TYPICAL_HEADER: "3500"}
+            wait_until(
+                lambda: h.runtime.status()["error"].startswith("a decision has run for 50 s"),
+                describe=lambda: h.runtime.status(),
+            )
+            srv.headers = {lr.BUSY_HEADER: "0", lr.TYPICAL_HEADER: "3500"}
+            assert _wait_for(h.runtime, lr.STATE_RUNNING)["error"] == ""
+            assert len(h.spawns) == 1
+        finally:
+            h.runtime.deactivate(wait=True)
+            srv.close()
+
+    def test_a_crash_while_silent_restarts_it(
+        self, tmp_path, free_port, linux, quick_probes, monkeypatch
+    ):
+        h, srv = self._start(tmp_path, monkeypatch)
+        try:
+            srv.mode = "hang"
+            _wait_for(h.runtime, lr.STATE_STARTING)
+            h.procs[0]._exit(1)
+            srv.mode = "ok"
+            wait_until(lambda: len(h.spawns) == 2, describe=lambda: "no restart")
+            _wait_for(h.runtime, lr.STATE_RUNNING)
+        finally:
+            h.runtime.deactivate(wait=True)
+            srv.close()
+
+
+def test_a_probe_wait_ends_at_its_deadline_however_long_each_sleep_runs(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    now = [0.0]
+
+    def overrunning_sleep(seconds, stop):
+        now[0] += seconds + 0.3
+        return False
+
+    monkeypatch.setattr(
+        lr, "time", SimpleNamespace(monotonic=lambda: now[0], time=time.time, sleep=time.sleep)
+    )
+    runtime = lr.LocalModelRuntime(tmp_path, sleep=overrunning_sleep)
+    run = lr._Run(model=_model(), port=0)
+    proc = SimpleNamespace(poll=lambda: None)
+    assert runtime._wait_exit(run, proc, 10.0) is False
+    assert 10.0 <= now[0] <= 10.0 + 0.3 + 1e-6
+
+
+class TestWatch:
+    """The probe loop driven by a scripted probe: None is an unanswered probe."""
+
+    def _start(self, tmp_path, monkeypatch, script):
+        monkeypatch.setattr(lr, "PROBE_INTERVAL_SECS", 0)
+        monkeypatch.setattr(lr, "PROBE_RETRY_SECS", 0)
+        h = _Harness(tmp_path)
+        answers = iter(script)
+        h.states = []
+        h.script_done = threading.Event()
+
+        def probe(port, nonce):
+            h.states.append(h.runtime.status()["state"])
+            try:
+                return next(answers)
+            except StopIteration:
+                h.script_done.set()
+                return h.tail
+
+        h.tail = lr.Attested(0.0, 1.0)
+        h.runtime._probe = probe
+        h.runtime.activate(_model(), 41030)
+        _wait_for(h.runtime, lr.STATE_RUNNING)
+        return h
+
+    def test_a_good_probe_resets_the_miss_count(self, tmp_path, free_port, linux, monkeypatch):
+        well = lr.Attested(0.0, 1.0)
+        h = self._start(tmp_path, monkeypatch, [None, None, well, None, None, well])
+        assert h.script_done.wait(default_timeout())
+        assert set(h.states) == {lr.STATE_RUNNING}
+        assert h.runtime.status()["state"] == lr.STATE_RUNNING
+
+    def test_the_third_miss_in_a_row_marks_it_down(self, tmp_path, free_port, linux, monkeypatch):
+        h = self._start(tmp_path, monkeypatch, [None, None, None])
+        assert h.script_done.wait(default_timeout())
+        assert h.states[:4] == [lr.STATE_RUNNING] * 3 + [lr.STATE_STARTING]
+
+    def test_a_stop_while_marked_down_goes_idle_and_ends_the_worker(
+        self, tmp_path, free_port, linux, monkeypatch
+    ):
+        h = self._start(tmp_path, monkeypatch, [])
+        h.tail = None
+        _wait_for(h.runtime, lr.STATE_STARTING)
+        run = h.runtime._run
+        h.runtime.deactivate(wait=True)
+        assert h.runtime.status()["state"] == lr.STATE_IDLE
+        assert not run.thread.is_alive()
+        assert h.procs[0].poll() is not None
+
+    def test_a_stopped_worker_keeps_the_preset_until_its_server_is_reaped(
+        self, tmp_path, free_port, linux, monkeypatch
+    ):
+        h = self._start(tmp_path, monkeypatch, [])
+        run = h.runtime._run
+        run.stop.set()
+        wait_until(h.procs[0].reaping.is_set, describe=lambda: "the worker never reaped")
+        assert run.thread.is_alive(), "the server has not exited yet"
+        assert h.runtime.remove(_model()) is False
+        h.procs[0]._exit(0)
+        run.thread.join(default_timeout())
+        assert not run.thread.is_alive()
+
+
+class TestWedged:
+    @pytest.mark.parametrize(
+        ("busy", "typical", "wedged"),
+        [
+            (None, None, False),
+            (0.0, 3.0, False),
+            (29.9, 0.5, False),
+            (30.0, 0.5, True),
+            (49.0, 5.0, False),
+            (50.0, 5.0, True),
+            (299.0, None, False),
+            (300.0, None, True),
+            (299.0, 120.0, False),
+            (300.0, 120.0, True),
+        ],
+    )
+    def test_a_decision_is_wedged_at_ten_times_its_typical_run_held_to_floor_and_ceiling(
+        self, busy, typical, wedged
+    ):
+        assert bool(lr._wedged(lr.Attested(busy, typical))) is wedged
+
+    def test_attest_reads_the_slot_headers_and_ignores_bad_ones(self, monkeypatch):
+        class _Resp:
+            status = 200
+
+            def __init__(self, headers):
+                self._headers = headers
+
+            def read(self, _n):
+                return b"nonce\n"
+
+            def getheader(self, name):
+                return self._headers.get(name)
+
+        class _Conn:
+            headers: dict = {}
+
+            def __init__(self, *a, **k):
+                pass
+
+            def request(self, *a):
+                pass
+
+            def getresponse(self):
+                return _Resp(_Conn.headers)
+
+            def close(self):
+                pass
+
+        monkeypatch.setattr(lr.http.client, "HTTPConnection", _Conn)
+        _Conn.headers = {lr.BUSY_HEADER: "1500", lr.TYPICAL_HEADER: "250"}
+        assert lr.attest(1, "nonce") == lr.Attested(1.5, 0.25)
+        _Conn.headers = {lr.BUSY_HEADER: "soon", lr.TYPICAL_HEADER: "-4"}
+        assert lr.attest(1, "nonce") == lr.Attested(None, None)
+        _Conn.headers = {lr.BUSY_HEADER: "9" * 400}
+        assert lr.attest(1, "nonce") == lr.Attested(None, None)
+        assert lr.attest(1, "other") is None
 
 
 class TestStop:
@@ -757,18 +1142,33 @@ class TestSandboxedSeams:
         assert seen["mode"] == "strict" and seen["kw"]["strip_python_env"] is True
         assert not profile.exists()
 
-    def test_run_reports_a_timeout(self, monkeypatch, tmp_path):
+    @pytest.mark.parametrize("posix", [True, False])
+    def test_a_timeout_kills_the_handle_when_no_tree_stop_works(self, monkeypatch, tmp_path, posix):
+        """A tree stop that raises (POSIX), or none (Windows), leaves ``kill``.
+
+        The installer here outlives the kill, so its output stays open past the
+        grace: the run still ends.
+        """
         import subprocess
 
         self._fake_sandbox(monkeypatch, tmp_path)
+        tree_stops: list = []
+
+        def _tree_stop(proc):
+            tree_stops.append(proc)
+            raise OSError("no process table")
+
+        monkeypatch.setattr(lr.platform_compat, "IS_POSIX", posix)
+        monkeypatch.setattr(lr.platform_compat, "terminate_popen_tree_pinned", _tree_stop)
+        procs: list = []
+        waits: list = []
 
         class _P:
             returncode = None
             killed = False
 
             def communicate(self, timeout=None):
-                if self.killed:
-                    return "", None
+                waits.append(timeout)
                 raise subprocess.TimeoutExpired("uv", timeout)
 
             def kill(self):
@@ -777,11 +1177,14 @@ class TestSandboxedSeams:
         monkeypatch.setattr(lr, "RUN_POLL_SECS", 0.01)
 
         def _run(argv, **kw):
-            return _P()
+            procs.append(_P())
+            return procs[-1]
 
         monkeypatch.setattr(lr, "popen_limited", _run)
-        code, out = lr._sandboxed_run(["/x/uv", "pip"], 5, tmp_path)
-        assert code == 1 and "timed out after 5s" in out
+        code, out = lr._sandboxed_run(["/x/uv", "pip"], 0, tmp_path)
+        assert code == 1 and "timed out after 0s" in out
+        assert procs[0].killed and tree_stops == (procs if posix else [])
+        assert waits == [lr.RUN_POLL_SECS, lr.STOP_GRACE_SECS]
 
     def test_spawn_adds_the_secret_after_the_scrub_and_returns_the_profile(
         self, monkeypatch, tmp_path
@@ -813,13 +1216,33 @@ class TestSandboxedSeams:
         assert not profile.exists()
 
 
+#: The Linux sandbox launcher's shape: it forks the command and only waits for it.
+_LAUNCHER = ["/bin/sh", "-c", '"$@" & wait $!', "launcher"]
+#: An installer in its working directory: it writes to ``log`` whatever the test
+#: feeds it. Shell builtins only, so no search path decides whether it runs.
+_INSTALLER = [
+    "/bin/sh",
+    "-c",
+    'echo $$ > pid; while read -r x; do echo "$x"; done < feed >> log',
+]
+
+
+def _set_child_subreaper(on: bool) -> None:
+    """Make this process the reaper of its subtree's orphans (Linux), or stop being it."""
+    pr_set_child_subreaper = 36
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(pr_set_child_subreaper, int(on), 0, 0, 0) != 0:
+        raise OSError(ctypes.get_errno(), "prctl(PR_SET_CHILD_SUBREAPER)")
+
+
 class TestInstallStop:
     def test_a_stop_ends_a_running_install(self, tmp_path, monkeypatch):
         """A deactivation mid-install kills the installer instead of waiting it out.
 
         The stop is set from inside the first poll of the running installer, and
-        the installer's own ``communicate`` and ``kill`` are recorded: the next
-        wait on it must follow a kill and be bounded by the stop grace. A further
+        the installer's own ``communicate`` and the first signal to it (SIGTERM on
+        POSIX, ``kill`` on Windows) are recorded: the next collect from it must
+        follow a signal and be bounded by the stop grace. A further
         poll of a live installer after the stop, or an unbounded wait on it, is
         refused on the spot.
         """
@@ -837,21 +1260,27 @@ class TestInstallStop:
         def _popen(*args, **kwargs):
             proc = real_popen(*args, **kwargs)
             real_communicate, real_kill = proc.communicate, proc.kill
+            real_terminate = proc.terminate
 
             def communicate(*c_args, timeout=None, **c_kwargs):
-                killed = ("kill",) in events
+                signalled = ("signal",) in events
                 events.append(("communicate", timeout))
-                if not killed and (timeout is None or stop.is_set()):
+                if not signalled and (timeout is None or stop.is_set()):
                     real_kill()  # the refusal leaves no installer behind
                     raise AssertionError(f"waited on the installer after the stop: {events}")
                 stop.set()
                 return real_communicate(*c_args, timeout=timeout, **c_kwargs)
 
-            def kill():
-                events.append(("kill",))
-                real_kill()
+            def signalling(send):
+                def _send():
+                    if ("signal",) not in events:
+                        events.append(("signal",))
+                    send()
 
-            proc.communicate, proc.kill = communicate, kill
+                return _send
+
+            proc.communicate = communicate
+            proc.kill, proc.terminate = signalling(real_kill), signalling(real_terminate)
             procs.append(proc)
             return proc
 
@@ -860,8 +1289,93 @@ class TestInstallStop:
             [sys.executable, "-c", "import time; time.sleep(60)"], 120, tmp_path, stop=stop
         )
         assert code != 0 and "stopped" in out
-        assert events == [("communicate", lr.RUN_POLL_SECS), ("kill",), ("communicate", 5)], events
+        assert events == [
+            ("communicate", lr.RUN_POLL_SECS),
+            ("signal",),
+            ("communicate", 5),
+        ], events
         assert len(procs) == 1 and procs[0].returncode is not None, "the installer was not reaped"
+
+    @pytest.mark.skipif(sys.platform != "linux", reason="the forking launcher is Linux's")
+    @pytest.mark.parametrize("ending", ["stopped", "timed out"])
+    def test_no_installer_writes_on_behind_its_launcher(self, tmp_path, monkeypatch, ending):
+        """The launcher only waits for the installer, so ending it alone is no stop.
+
+        This process is the subreaper of its orphans and collects the installer as
+        soon as it ends, so no zombie depends on what init the host runs.
+        """
+        import subprocess
+
+        # An eighth of the runner's timeout, so a step that hangs fails by name first.
+        step_secs = default_timeout() / 4
+        log, feed = tmp_path / "log", tmp_path / "feed"
+        os.mkfifo(feed)
+        # The first end reads and writes, so no open of the feed ever waits.
+        feeds = [os.open(feed, os.O_RDWR), os.open(feed, os.O_WRONLY)]
+        procs: list = []
+        reapers: list = []
+        give_up = threading.Event()
+
+        def _collect(pid):
+            while not give_up.wait(DEFAULT_INTERVAL_SECS):
+                try:
+                    if os.waitpid(pid, os.WNOHANG)[0] == pid:
+                        return
+                except ChildProcessError:
+                    continue  # still the launcher's child
+
+        def _group_collected():
+            # The launcher's own group, so nothing but this test's orphans is reaped.
+            try:
+                while os.waitpid(-procs[0].pid, os.WNOHANG)[0]:
+                    pass
+            except ChildProcessError:
+                return True
+            return False
+
+        def _popen(argv, **kwargs):
+            proc = subprocess.Popen(argv, cwd=tmp_path, start_new_session=True, **kwargs)
+            procs.append(proc)
+            os.write(feeds[1], b"one\n")
+            wait_until(lambda: log.read_bytes() == b"one\n", ignoring=(FileNotFoundError,))
+            os.close(feeds.pop(0))  # the installer is now the feed's only reader
+            pid = int((tmp_path / "pid").read_text(encoding="utf-8"))
+            reapers.append(threading.Thread(target=_collect, args=(pid,), daemon=True))
+            reapers[0].start()
+            return proc
+
+        monkeypatch.setattr(
+            lr, "sandboxed_spawn_argv", lambda argv, **kw: ([*_LAUNCHER, *argv], {}, None)
+        )
+        monkeypatch.setattr(lr, "popen_limited", _popen)
+        stop = threading.Event()
+        if ending == "stopped":
+            stop.set()
+        _set_child_subreaper(True)
+        try:
+            limit = step_secs if ending == "stopped" else 0
+            code, out = lr._sandboxed_run(_INSTALLER, limit, tmp_path, stop=stop)
+            assert code == 1 and ending in out
+            # Nothing has the feed open any more, so nothing can write to the log.
+            with pytest.raises(BrokenPipeError):
+                os.write(feeds[0], b"two\n")
+            assert log.read_bytes() == b"one\n"
+        finally:
+            try:
+                for fd in feeds:
+                    os.close(fd)  # ends an installer the stop did not reach
+                give_up.set()
+                for reaper in reapers:
+                    reaper.join(timeout=step_secs)
+                    assert not reaper.is_alive(), "the reaper thread did not stop"
+                for proc in procs:
+                    if proc.returncode is None:  # unreaped, so its group is still its own
+                        with contextlib.suppress(ProcessLookupError, PermissionError):
+                            os.killpg(proc.pid, signal.SIGKILL)
+                    proc.wait(timeout=step_secs)
+                    wait_until(_group_collected)
+            finally:
+                _set_child_subreaper(False)
 
     def test_an_install_without_a_stop_still_returns_its_output(self, tmp_path, monkeypatch):
         import sys

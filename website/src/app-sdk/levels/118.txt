@@ -1,0 +1,2 @@
+#56788
+A turn ctx.members.run starts runs the calls on the app's own turns.unattended list without asking once the owner approved them for its Bots, as a Crew API turn of its grant does: an app's Bots work with nobody watching.

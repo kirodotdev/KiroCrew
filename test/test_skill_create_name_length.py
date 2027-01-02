@@ -1,6 +1,6 @@
-"""Pins the name-LENGTH bound on ``POST /api/skills``.
+"""Pins the name-LENGTH bound and the name FOLD on ``POST /api/skills``.
 
-Without it the whole submitted name reaches ``create_skill``, where an over-long
+Without the bound the whole submitted name reaches ``create_skill``, where an over-long
 component, an over-long joined path and an over-deep nesting each raise something
 no caller maps, so the client gets a 500 instead of the coded 400 the sibling
 ``api_prompts_create`` returns. One arm per raise, plus the names still written.
@@ -106,3 +106,44 @@ class TestSkillCreateNameLength:
         resp = await _create("my-skill")
         assert resp.status == 200
         assert recorder.calls == [("my-skill", "body")]
+
+
+class TestSkillCreateNameFold:
+    """Accents and compatibility letters fold first, so every later check reads the folded name."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("name", "stored"),
+        [
+            ("Caf\u00e9", "cafe"),
+            ("Cafe\u0301", "cafe"),
+            ("\u00dcber uns", "uber-uns"),
+            ("\u0130stanbul", "istanbul"),
+            ("\ufb01le", "file"),
+            ("\uff23afe", "cafe"),
+            ("utils\uff0fcode", "utils/code"),
+            # A letter that does not come apart, and a Korean syllable, are one hyphen each.
+            ("sm\u00f8r", "sm-r"),
+            ("a\uc2a4b", "a-b"),
+        ],
+    )
+    async def test_name_is_stored_folded(self, recorder, name, stored):
+        resp = await _create(name)
+        assert resp.status == 200
+        assert json.loads(resp.body)["name"] == stored
+        assert recorder.calls == [(stored, "body")]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("name", "code"),
+        [
+            ("\u6280\u80fd", "invalid_name"),
+            ("\ufb01" * BUDGET, "name_too_long"),
+            ("\uff4biro-user/x", "reserved_skill_prefix"),
+        ],
+    )
+    async def test_refusals_judge_the_folded_name(self, recorder, name, code):
+        resp = await _create(name)
+        assert resp.status == 400
+        assert json.loads(resp.body)["code"] == code
+        assert recorder.calls == []

@@ -1,5 +1,6 @@
 # The Ultra Mode name wears the purple-to-blue gradient, and turning it on plays a short effect
 
+Summary: With the preview on, the words "Ultra Mode" (Sessions row tag, composer chip while on, welcome title) wear the `--aim` to `--info` text gradient at WCAG AA, and turning Ultra Mode on plays one short, input-transparent, turn-on-only effect (a fade under reduced motion); every other Ultra Mode surface keeps its solid accent (supersedes the solid accent of the 2026-10-29 entry for those words).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-10-30
 Supersedes: 2026-10-29-crew-mode-ships-behind-a-default-off-feature-preview.md (in part: "one solid theme accent instead of the crew gradient", for the Ultra Mode words only)

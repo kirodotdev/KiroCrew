@@ -21,7 +21,9 @@ A normal turn writes nothing. A turn logs one WARNING line, tagged
   :data:`FIRST_OUTPUT_SLOW_SECS`, or never came on a turn that ran that long;
 - the first output came in time but the first visible one (text that is not
   only whitespace, or a tool call; a thought is not shown as a reply) took
-  longer than that, or never came on a turn that ran that long;
+  longer than that, or never came on a turn that ran that long. Not on a turn
+  streamed inside :func:`nobody_waits` (``background_turn``: memory
+  consolidation, its judges, a channel chat's title): no person waits on its reply;
 - the longest silence while the model, not a tool or the user, held the turn
   was longer than :data:`MODEL_GAP_SLOW_SECS`;
 - the execution layer reported a retry wait, a model fallback or an MCP server
@@ -48,12 +50,13 @@ import json
 import logging
 import threading
 import time
-from collections.abc import AsyncGenerator
-from contextlib import aclosing
+from collections.abc import AsyncGenerator, Iterator
+from contextlib import aclosing, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
-from kiro_crew.tracing.turns import _MAX_KEY_LEN, _chain_attr
+from kiro_crew.tracing.turns import _MAX_KEY_LEN, _chain_attr, _current_task
 
 logger = logging.getLogger(__name__)
 
@@ -91,6 +94,28 @@ _clock = time.monotonic
 
 def _now() -> float:
     return _clock()
+
+
+#: The task :func:`nobody_waits` marked, or ``None``.
+_NOBODY_WAITS: ContextVar[object | None] = ContextVar("kirocrew_turn_nobody_waits", default=None)
+
+
+@contextmanager
+def nobody_waits() -> Iterator[None]:
+    """Mark the turns this task streams inside the block as ones no person waits on.
+
+    Such a turn gets no ``slow_first_visible``; every other reason still applies.
+    A task started inside the block copies the mark but is not the marked task,
+    so its turns keep the reason, as a task that inherits a turn root roots its own.
+    """
+    token = _NOBODY_WAITS.set(_current_task())
+    try:
+        yield
+    finally:
+        try:
+            _NOBODY_WAITS.reset(token)
+        except ValueError:  # reset from another context: nothing to restore
+            pass
 
 
 _lock = threading.Lock()
@@ -180,6 +205,10 @@ class TurnTimer:
         self.events = 0
         self.stop_reason = ""
         self.stale_idle_secs: float | None = None
+        # Read once, as the turn's stream opens: the line is built from it even
+        # when the turn ends after the caller's block has closed.
+        marked = _NOBODY_WAITS.get()
+        self._nobody_waits = marked is not None and marked is _current_task()
         self._finished = False
 
     def _note_gap(self, now: float) -> None:
@@ -245,7 +274,7 @@ class TurnTimer:
             visible_at = end if self.first_visible is None else self.first_visible
             if self.first_output - self.start > FIRST_OUTPUT_SLOW_SECS:
                 out.append("slow_first_output")
-            elif visible_at - self.start > FIRST_OUTPUT_SLOW_SECS:
+            elif not self._nobody_waits and visible_at - self.start > FIRST_OUTPUT_SLOW_SECS:
                 # The first output came in time, but it was thought: the person
                 # still waited for the first thing they see.
                 out.append("slow_first_visible")

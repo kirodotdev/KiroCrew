@@ -72,6 +72,29 @@ def _finish(agent, work, session=(), declared=(), opted_in=False):
     return finish_settings_mcp(stamped)
 
 
+class TestEnvShadowsInTheStamp:
+    """The stamp's ``envShadows``: block servers that stay the settings file's."""
+
+    def test_the_stamp_hands_its_read_to_the_caller(self, home, work):
+        _write(home / "mcp.json", {"mcpServers": {"extra": {"command": "e"}}})
+        files: dict = {}
+        stamp_settings_mcp([_agent()], "a", work, files_out=files)
+        assert files == {"extra": {"command": "e"}}
+
+    def test_a_listed_block_server_is_not_a_declaration(self, home, work):
+        _write(home / "mcp.json", {"mcpServers": {"extra": {"command": "e"}}})
+        agent = _agent(mcpServers={"own": {"command": "x"}, "extra": {"command": "launcher"}})
+        (stamped,) = stamp_settings_mcp([agent], "a", work)
+        assert "@extra" not in finish_settings_mcp(stamped).get("excludedTools", [])
+        stamped[CREW_SETTINGS_MCP_KEY][settings_mcp_mod.ENV_SHADOWS_KEY] = ["extra"]
+        assert finish_settings_mcp(stamped)["excludedTools"] == ["@extra"]
+
+    @pytest.mark.parametrize("value", [None, "extra", {"extra": True}, [1, None]])
+    def test_a_malformed_list_names_no_shadow(self, value):
+        stamp = {settings_mcp_mod.ENV_SHADOWS_KEY: value}
+        assert settings_mcp_mod.env_shadows({CREW_SETTINGS_MCP_KEY: stamp}) == set()
+
+
 class TestLegacySpelling:
     def test_use_legacy_mcp_json_travels_as_include_mcp_json(self):
         spec = _spec(useLegacyMcpJson=False)

@@ -149,9 +149,12 @@ def test_agent_owns_sign_in_is_the_one_predicate():
             self.acp_backend, self.kas_bundle = b, k
 
     assert agent_owns_sign_in(_A("kas", True)) is True
-    assert agent_owns_sign_in(_A("kas", False)) is False
-    assert agent_owns_sign_in(_A("kiro", True)) is False
-    assert agent_owns_sign_in(object()) is False
+    # A saved ``kas_bundle`` is ignored: every KAS spawn runs Crew's own engine.
+    assert agent_owns_sign_in(_A("kas", False)) is True
+    # No harness runs kiro-cli, so Crew owns the Kiro sign-in on any default.
+    assert agent_owns_sign_in(_A("kiro", True)) is True
+    assert agent_owns_sign_in(_A("claude", True)) is True
+    assert agent_owns_sign_in(object()) is True
 
 
 def test_a_degraded_config_load_is_refused_for_the_owner_decision(monkeypatch):
@@ -184,9 +187,11 @@ def test_vault_owns_sign_in_is_positive_on_both_halves(monkeypatch):
 
     cases = {
         ("kas", True): True,
-        ("kas", False): False,
-        ("kiro", True): False,
-        ("claude", True): False,
+        # A saved ``kas_bundle`` is ignored: KAS always runs on Crew's sign-in.
+        ("kas", False): True,
+        # No harness runs kiro-cli, so Crew owns the Kiro sign-in on any default.
+        ("kiro", True): True,
+        ("claude", True): True,
     }
     for (backend, bundle), expected in cases.items():
         monkeypatch.setattr(
@@ -250,7 +255,7 @@ async def test_an_oidc_sign_in_records_its_start_url_on_the_stored_token(
             client_secret=client.client_secret,
         )
 
-    async def _fake_profiles(access_token, *, region, session, viewer_cps_url=""):
+    async def _fake_profiles(access_token, *, region, session, viewer_cps_url="", token_type=""):
         profile = control_plane.KiroProfile(
             arn="arn:aws:kiro:eu-west-1:1:profile/p1", profile_name="P1"
         )

@@ -15,6 +15,7 @@ import asyncio
 from aiohttp import web
 
 from kiro_crew.agent_sdk.capabilities import capabilities_of
+from kiro_crew.dashboard import tab_waits
 from kiro_crew.dashboard.chat_utils import _DASHBOARD_SERVED_SLASH_COMMANDS
 from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 from kiro_crew.dashboard.slot_ownership import app_owns_slot_session
@@ -43,6 +44,9 @@ async def menu_backend(request: web.Request, default: str) -> str:
     an app caller may not read as its own session, gets *default*, the configured
     backend. The lookup never starts a session.
     """
+    # Right after a restart the chat may still be on its way back; one that takes too long
+    # gets the base menu.
+    await tab_waits.hold_for_chat(request, request.query.get("slot", ""))
     slot = _requested_slot(request)
     if slot is None:
         return default

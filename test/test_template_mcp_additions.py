@@ -339,10 +339,12 @@ def test_reach_matches_what_the_installers_actually_merge(tmp_path, monkeypatch)
 
 
 def test_support_for_a_conductor_needs_a_backend_that_runs_spec_servers():
+    from kiro_crew.acp_backends import ACP_BACKENDS_KNOWN
+
     for template in tma.INSTALLER_MERGED_TEMPLATES:
-        for backend in ("", "kas", "claude", "codex"):
-            assert tma.addition_support(template, backend) == tma.AdditionSupport(True)
-        refused = tma.addition_support(template, "pi")
+        for backend in ACP_BACKENDS_KNOWN:
+            assert tma.addition_support(template, backend) == tma.AdditionSupport(True), backend
+        refused = tma.addition_support(template, "no-such-harness")
         assert refused == tma.AdditionSupport(False, tma.NO_SPEC_SERVERS_REASON)
 
 

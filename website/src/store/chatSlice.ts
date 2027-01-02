@@ -25,6 +25,7 @@ import { releaseCloseHold, awaitCloseOutcome, expireCloseHold, confirmCloseHold,
 import { isClosedIncarnation, watchCloseOutcome } from './dashboard/closeWatch'
 import { isChatPageSurface } from '../utils/channelOrigin'
 import { isNoteRow } from '../lib/noteContract'
+import { stopCardStoppedTurn } from '../lib/stopEvent'
 import { isUntitledSession } from '../utils/sessionDisplayTitle'
 import type { RootState } from './index'
 import type { ChatMessage, ChatSlot, SideSnapshot, TurnIdentityFields } from '../types'
@@ -37,7 +38,7 @@ import { filterMessages, isUnsafeKey, safeKey } from './chat/wire'
 import { ensureMsgId, finalizeTrailingStreaming, floorForGen, isRedeliveredMessage, mintMsgId, reconcileOptimisticEcho } from './chat/transcript'
 import { OLDER_PAGE_DEADLINE_MS, OLDER_PAGE_LIMIT, OLDER_WALK_PAGE_LIMIT, abortActiveOlderFetch, claimOlderFetchAbort, isSupersededPagingRejection, releaseOlderFetchAbort } from './chat/paging'
 import { reinsertThinkingOrphans } from './chat/thinking'
-import { isPendingCoordinatorApproval } from './chat/coordinatorApprovals'
+import { cardOutlivesTurn } from './chat/coordinatorApprovals'
 import { pruneDeliveredAttempts } from './chat/sendAttempts'
 import { rowSendIds } from '../utils/rowSendIds'
 import {
@@ -62,11 +63,12 @@ import { sideReducers } from './chat/side'
 import { workflowReducers } from './chat/workflows'
 import { mcpAppReducers } from './chat/mcpApps'
 import { addSlotListCases, evictSlotState } from './chat/slotResidue'
-import { addSlotSwitchCases, switchSlot } from './chat/slotSwitch'
+import { addSlotSwitchCases, liftUnconfirmed, switchSlot } from './chat/slotSwitch'
 import { addSlotRefreshCases, withRefreshRevision } from './chat/slotRefresh'
 import { addLifecycleCases, historyNoticeReducers } from './chat/lifecycle'
 import { crewRootOf } from '../lib/crewMode'
 import { registerModuleStateReset } from '../lib/moduleStateReset'
+import { answersDecisionCard } from '../utils/decisionCardAnswer'
 
 /** Frame roles that retire a slot's pending STATELESS question card.
  *
@@ -119,8 +121,8 @@ const QUESTION_RETIRING_ROLES = new Set(['user'])
  *  background `applyNonActiveFrame`) so the paths cannot drift; both call it
  *  AFTER their redelivery guard so a replayed old frame cannot wipe a new
  *  card. */
-const dropStaleStatelessQuestion = (state: ChatState, slot: string, role: string): void => {
-  if (!QUESTION_RETIRING_ROLES.has(role)) return
+const dropStaleStatelessQuestion = (state: ChatState, slot: string, role: string, meta?: Record<string, unknown> | null): void => {
+  if (!QUESTION_RETIRING_ROLES.has(role) || answersDecisionCard(meta)) return
   const card = state.pendingQuestions?.[safeKey(slot)]
   if (card && !card.ask_id) {
     // Never destroy work in progress: a non-empty custom answer lives only in
@@ -187,16 +189,6 @@ export const batchedTextAboveFloor = (
 
 /** One `chat_message` frame as the WebSocket hook hands it to `sseChatMessage`. */
 type ChatFrame = TurnIdentityFields & { slot: string; role: string; content: string; ts?: string; seq?: number; gen?: string; cls?: string; meta?: Record<string, unknown>; kind?: string; batched?: boolean; parts?: BatchedChunkPart[] }
-
-/** A Stop card that settled as stopped ended the parent turn, which leaves
- *  any still-running subagent without its parent. `stop_failed_reset` ends it
- *  too: the cooperative cancel timed out and the slot was hard-reset. A
- *  declined Stop (`stop_declined_compacting`) and the in-flight `stopping`
- *  card leave the parent as it was. */
-function stopCardStoppedTurn(meta: ChatFrame['meta']): boolean {
-  const s = meta?.state
-  return s === 'stopped' || s === 'force_stopped' || s === 'stop_failed_reset'
-}
 
 /** A held row list as PLAIN store rows, for a read that only LOOKS.
  *
@@ -336,7 +328,7 @@ function applyNonActiveFrame(
     try {
       const parsed = JSON.parse(cls)
       if (parsed.request_id) {
-        effectiveMeta = { ...meta, approval_id: parsed.request_id, tool_input: parsed.tool_input ?? '', is_read_only: parsed.is_read_only ?? '', ...(parsed.tool_call_id ? { tool_call_id: parsed.tool_call_id } : {}), ...(parsed.resolved ? { resolved: parsed.resolved } : {}) }
+        effectiveMeta = { ...meta, approval_id: parsed.request_id, tool_input: parsed.tool_input ?? '', is_read_only: parsed.is_read_only ?? '', ...(parsed.outlives_turn ? { outlives_turn: '1' } : {}), ...(parsed.tool_call_id ? { tool_call_id: parsed.tool_call_id } : {}), ...(parsed.resolved ? { resolved: parsed.resolved } : {}) }
       }
     } catch { /* not JSON cls, ignore */ }
   }
@@ -349,7 +341,7 @@ function applyNonActiveFrame(
   // A turn-consuming frame makes a pending stateless question card stale —
   // placed after the redelivery guard so a replayed frame cannot clear a
   // live card (see dropStaleStatelessQuestion).
-  dropStaleStatelessQuestion(state, slot, role)
+  dropStaleStatelessQuestion(state, slot, role, effectiveMeta)
   // An inject row (cron, continue, auto-nudge) starts a turn like a user
   // message does — count it (see `ChatState.runEpoch`). A `/note` is also an
   // inject row but is PASSIVE: it starts no turn, so counting it would make a
@@ -401,9 +393,9 @@ function applyNonActiveFrame(
       bumpRunEpoch(state, slot)
       if (run.state === 'idle') run.lastChunkSeq = undefined
       sa.toolLog = []
-      // A coordinator card is not this turn's: it waits on the registry.
+      // A card that outlives its turn stays: only the server settles it.
       for (const m of msgs) {
-        if (m.role === 'permission' && !m.meta?.resolved && !isPendingCoordinatorApproval(m)) { if (m.meta) m.meta.resolved = 'rejected'; else m.meta = { resolved: 'rejected' } }
+        if (m.role === 'permission' && !m.meta?.resolved && !cardOutlivesTurn(m)) { if (m.meta) m.meta.resolved = 'rejected'; else m.meta = { resolved: 'rejected' } }
       }
     }
     // Reconcile the optimistic user bubble (appendSlotMessage) rather than
@@ -558,7 +550,7 @@ function applyActiveFrame(state: ChatState, p: ChatFrame): void {
     try {
       const parsed = JSON.parse(cls)
       if (parsed.request_id) {
-        effectiveMeta = { ...meta, approval_id: parsed.request_id, tool_input: parsed.tool_input ?? '', is_read_only: parsed.is_read_only ?? '', ...(parsed.tool_call_id ? { tool_call_id: parsed.tool_call_id } : {}), ...(parsed.resolved ? { resolved: parsed.resolved } : {}) }
+        effectiveMeta = { ...meta, approval_id: parsed.request_id, tool_input: parsed.tool_input ?? '', is_read_only: parsed.is_read_only ?? '', ...(parsed.outlives_turn ? { outlives_turn: '1' } : {}), ...(parsed.tool_call_id ? { tool_call_id: parsed.tool_call_id } : {}), ...(parsed.resolved ? { resolved: parsed.resolved } : {}) }
       }
     } catch { /* not JSON cls, ignore */ }
   }
@@ -583,7 +575,7 @@ function applyActiveFrame(state: ChatState, p: ChatFrame): void {
   // A turn-consuming frame makes a pending stateless question card stale —
   // placed after the redelivery guard so a replayed frame cannot clear a
   // live card (see dropStaleStatelessQuestion).
-  dropStaleStatelessQuestion(state, slot, role)
+  dropStaleStatelessQuestion(state, slot, role, effectiveMeta)
   // An inject row starts a turn like a user message does (see runEpoch);
   // a passive `/note` does not (GPT round 10).
   if (role === 'inject' && !isNoteRow({ cls, meta })) {
@@ -644,9 +636,9 @@ function applyActiveFrame(state: ChatState, p: ChatFrame): void {
       if (state.slotState === 'idle') state.lastChunkSeq = undefined
       state.toolLog = []
       // Auto-resolve any stale permissions from previous turn so they don't block the new turn.
-      // A coordinator card is not this turn's: it waits on the registry.
+      // A card that outlives its turn stays: only the server settles it.
       for (const m of state.messages) {
-        if (m.role === 'permission' && !m.meta?.resolved && !isPendingCoordinatorApproval(m)) {
+        if (m.role === 'permission' && !m.meta?.resolved && !cardOutlivesTurn(m)) {
           if (m.meta) m.meta.resolved = 'rejected'
           else m.meta = { resolved: 'rejected' }
         }
@@ -709,7 +701,9 @@ export const deleteSlot = createAsyncThunk<
   // `alreadyGone` marks a close the server answered with 404: this request
   // closed nothing, so `deleteSlot.fulfilled` must not tear down the tab's
   // view state for a slot the close that did pop it may still restore.
-  { fulfilledMeta: { alreadyGone: boolean } }
+  // `tasksStopped`: the running background tasks this close stopped, as the
+  // server counted them.
+  { fulfilledMeta: { alreadyGone: boolean; tasksStopped: number } }
 >(
   'chat/deleteSlot',
   async (arg: DeleteSlotArg, { dispatch, getState, requestId, fulfillWithValue }) => {
@@ -792,11 +786,13 @@ export const deleteSlot = createAsyncThunk<
     // repeat close got there first): that is the end state being asked for,
     // so it completes the close instead of failing it.
     let alreadyGone = false
+    let tasksStopped = 0
     try {
-      await (discard ? api.discardChatSlot(key) : api.deleteChatSlot(key, deletedSlot?.incarnation)).catch((err: unknown) => {
+      const closed = await (discard ? api.discardChatSlot(key) : api.deleteChatSlot(key, deletedSlot?.incarnation)).catch((err: unknown) => {
         if (!isNotFoundError(err)) throw err
         alreadyGone = true
-      })
+      }) as { background_jobs_running?: number } | undefined
+      tasksStopped = closed?.background_jobs_running ?? 0
       if (alreadyGone) {
         // Another `_close_slot` popped the key first. Wait for its outcome:
         // `push_slot_removed` confirms the durable close, while the restore arm
@@ -872,7 +868,7 @@ export const deleteSlot = createAsyncThunk<
     // A closed chat is never shown again, so a failure held for it never would
     // be. A 404 closed nothing here: the close that did may still restore it.
     if (!alreadyGone) forgetSlotUploadFailure(key)
-    return fulfillWithValue(key, { alreadyGone })
+    return fulfillWithValue(key, { alreadyGone, tasksStopped })
   },
 )
 
@@ -1199,7 +1195,8 @@ const chatSlice = createSlice({
             if (typeof mid === 'string' && mid) loadedMids.add(mid)
           }
           const fresh = merged.filter(m => !loadedMids.has(m.meta?.mid))
-          state.messages = [...fresh, ...view]
+          // An unconfirmed send's client-only rows give way to the saved copy this page brings in.
+          state.messages = [...fresh, ...liftUnconfirmed(view, action.payload.messages, undefined, () => false).rows]
           // Paging older is exactly when a parked block's anchor becomes loaded.
           const parked = (state.thinkingOrphans ??= {})
           const key = safeKey(action.payload.slot)
@@ -1243,21 +1240,24 @@ const chatSlice = createSlice({
           if (typeof mid === 'string' && mid) loadedMids.add(mid)
         }
         const fresh = restored.filter(m => !loadedMids.has(m.meta?.mid))
-        const merged = [...fresh, ...cur]
+        // An unconfirmed send's client-only rows give way to the saved copy this page brings in.
+        const { rows: kept, held } = liftUnconfirmed(cur, messages, undefined, () => false)
+        const merged = [...fresh, ...kept]
         // Paging older is exactly when a parked block's anchor becomes loaded,
         // as on the active walk; without this a split pane showed the restored
         // answer bare until the slot was made active.
         const parked = (state.thinkingOrphans ??= {})
         const seated = reinsertThinkingOrphans(merged, parked[k] ?? [], !hasMore)
         parked[k] = seated.remaining
-        // The bounded length counts leading rows of `merged`, so it shifts with
-        // the prepend AND with every block seated inside that region. Seating
-        // only inserts, keeping every row of `merged` in order, so the region
-        // ends right after its last original row.
+        // The bounded length counts leading rows of `cur`, so it shifts with
+        // the prepend, with each `held` row it counted, AND with every block
+        // seated inside that region. Seating only inserts, keeping every row
+        // of `merged` in order, so the region ends right after its last
+        // original row.
         const boundedLen = state.slotPaneBounded?.[k]
         let seatedBoundedLen: number | undefined
         if (boundedLen !== undefined) {
-          const regionEnd = boundedLen + fresh.length
+          const regionEnd = boundedLen - held.filter(m => cur.indexOf(m) < boundedLen).length + fresh.length
           const original = new Set(merged)
           let seen = 0
           seatedBoundedLen = 0
@@ -1287,7 +1287,7 @@ export const {
   setActiveSlot, dropActiveSlot, forkOpenStarted, forkOpenSettled, forkSourceStarted, forkSourceSettled, clearSlotState, setPendingInput, stagePendingSend, stageToMainComposer, setAgentSwitchNotice, clearUnresumableResume, clearUndeletableHistory, setQuestionCard, noteDisplacedQuestion, clearQuestionCard, setQuestionDraft, setQuestionNotice, setQuestionRequestInFlight, markQuestionSettled, resolveQuestionCard, setFollowupCard, clearFollowupCard, dismissFollowupItem, setFolderSuggestion, clearFolderSuggestion, ageFolderSuggestion, appendMessage, appendSlotMessage, updateStreamingMessage, finalizeAssistant,
   removeThinking, confirmOptimisticSend, markSendUnconfirmed, dropUnconfirmedRow, retireRecoveredNotice, recordSendAttempt, resolveOptimisticSteer, removeByApprovalId, retireSwappedRows, resolveApprovalRow, resolveShownApprovalRow, resolveNativeApprovalRows, resolveElicitationRow, clearSlotHydrated, holdHydratedSlotPane, clearPendingPermissions, setSlotRunning, setSlotStopping, settleStopNotRunning, startLocalTurn, startServerTurn, endLocalTurn, syncSlotRunningFromServer, setSlotState, setSlotStatusDetail, setStopPressedAt, clearMessages, clearSlotCache, truncateAfterIndex, replaceMessages, hydrateSlotMessages, sseChatMessage, sseChatMessageUpdate, sseChatMessagePatchByTs, sseThinkingChunk, removeQueuedMessage, appendQueuedMessage, cancelQueuedMessage, editQueuedMessage, reorderQueuedMessages,
   sseContextUsage, setVoicePlaying, setVoicePreparing, setVoicePaused, setVoiceAudio,
-  toggleActivity, openActivityToTab, openActivityPanel, closeActivityPanel, setSidePanelAlwaysOpen, openActivityToTool, clearFocusToolCallId, requestSlotReveal, requestSlotFolderOpen, clearSlotReveal, requestFolderReveal, clearSubagentsForSnapshot, subagentReplayDone, subagentReplayTruncated, sseSubagentPending, setSubagentApprovalTarget, markSubagentApproving, markSubagentApprovalGone, reconcileSubagentApprovalGone, sseSubagentSpawn, sseSubagentTool, sseSubagentToolResult, fillSubagentToolCalls, sseSubagentStalled, sseSubagentRetrying, sseSubagentDone, sseSubagentQueued, reconcileSubagentQueuedFromSlots,
+  toggleActivity, openActivityToTab, openActivityPanel, closeActivityPanel, setSidePanelAlwaysOpen, openActivityToTool, clearFocusToolCallId, requestSlotReveal, requestSlotFolderOpen, clearSlotReveal, requestFolderReveal, clearSubagentsForSnapshot, subagentReplayDone, subagentReplayTruncated, sseSubagentPending, setSubagentApprovalTarget, markSubagentApproving, markSubagentApprovalGone, reconcileSubagentApprovalGone, sseSubagentSpawn, sseSubagentTool, sseSubagentComputerUse, forgetDrivenRuns, sseSubagentToolResult, fillSubagentToolCalls, sseSubagentStalled, sseSubagentRetrying, sseSubagentDone, sseSubagentQueued, reconcileSubagentQueuedFromSlots,
   sseSubagentBatchUpdate, sseSubagentBatchChunks, selectSubagent, clearTerminalSubagents,
   setAutomations, sseAutomation, removeAutomation,
   sseSubagentSnapshot, sseToolActivity, sseToolResult, markToolReturned, sseActivityEvent,
@@ -1470,12 +1470,12 @@ export const resyncWaitingSideConversations = createAsyncThunk<void, string | un
   },
 )
 
-export { clampToolOutput, TOOL_OUTPUT_MAX_CHARS, fetchSlotDetail, normalizeQueueEntries, normalizeSlotDetail, queueEntryAttachments, queueEntryBanner, queueEntryKnowledgeEnvelope, queueEntryPastes, queueEntryQuote, type QueueEntryAttachments } from './chat/wire'
+export { clampToolOutput, TOOL_OUTPUT_MAX_CHARS, fetchSlotDetail, normalizeQueueEntries, normalizeSlotDetail, queueEntryAttachments, queueEntryBanner, queueEntryDecisionCard, queueEntryKnowledgeEnvelope, queueEntryPastes, queueEntryQuote, type QueueEntryAttachments } from './chat/wire'
 export { CREW_ITEMS_GRACE_MS, crewItemsRows, drawFromItems, getCrewItemsPreviewGeneration } from './chat/crewApiItems'
 export { hydrateQueuedBubbles } from './chat/queue'
 export { deduplicateByMid, endsTrailingToolRun, floorForGen, hasUnidentifiedDurableRow, isDurableRow, raiseChunkSeq, snapshotChunkGen, snapshotChunkSeq, transcriptTsMs } from './chat/transcript'
 export {
-  OLDER_PAGE_LIMIT, OLDER_WALK_PAGE_LIMIT, SLOT_DETAIL_MAX_LIMIT, PANE_HYDRATE_LIMIT, REFRESH_LIMIT_CEILING,
+  OLDER_PAGE_DEADLINE_MS, OLDER_PAGE_LIMIT, OLDER_WALK_PAGE_LIMIT, SLOT_DETAIL_MAX_LIMIT, PANE_HYDRATE_LIMIT, REFRESH_LIMIT_CEILING,
   slotSwitchFetchLimit, slotCoverageShortfall, countMatchedFetchLimit, isSupersededPagingRejection,
   abortActiveOlderFetch, type CoverageRow,
 } from './chat/paging'
@@ -1492,7 +1492,7 @@ export { selectAutomationForSlot, selectSidebarAutomationRunningKeys } from './c
 export { beginSideQueueEdit, finishSideQueueEdit, forgetSideSteerSubmittedText, noteSideQueueCancelWaiting, noteSideQueueDroppedByClose, queueEditBroadcastAt, readSideSteerSubmittedText, recordSideSteerSubmittedText, setSideQueueEditDraft, takeSideQueueDroppedByClose, takeSideQueueDroppedByResyncThenClose, takeSideSteerDroppedByClose, takeSideQueueEditForClose } from './chat/side'
 export {
   selectActiveSlotProject, selectComposerBusy, selectSlotTurnRunning, selectContinuable, selectProjectChipLocked, selectSendAccepted, selectSendAttempts, selectSendConfirmed, selectSlotMessages,
-  selectPageLoaded, selectPendingTurn, selectSlotPendingApproval, selectSlotRunEpoch, selectSlotStreamState, selectSlotToolLog, selectTrailingSendUnconfirmed,
+  selectPageLoaded, selectPendingTurn, selectSlotApprovalOf, selectSlotOpenApprovalCount, selectSlotPendingApproval, selectSlotRunEpoch, selectSlotStreamState, selectSlotToolLog, selectTrailingSendUnconfirmed,
   selectResumeInterrupted, selectSlotTurnFromWake, selectTurnInterrupted,
   QUIET_END_SERVER, QUIET_END_TOOL, isRefusedQuietEnd,
 } from './chat/selectors'
@@ -1500,7 +1500,7 @@ export { clearSwitchSlotGone, setSwitchSlotGone, switchSlot, switchSlotNoticeCop
 export { refreshSlot, warmSlotCache } from './chat/slotRefresh'
 export { wireTurnIdentity } from './chat/runState'
 export { WINDOW_WALK_MAX_PAGES } from './chat/windowWalk'
-export { PENDING_OPEN_LEASE_MS, captureForkOrigin, clearHistorySessions, createSlot, deleteHistorySession, fetchHistory, forkMayOpen, forkSlot, listForkedSlot, promoteSlot, resumeFromHistory, resumeStillOpening, type ForkOrigin } from './chat/lifecycle'
+export { PENDING_OPEN_LEASE_MS, captureForkOrigin, clearHistorySessions, createSlot, deleteHistorySession, fetchHistory, forkMayOpen, forkSlot, listForkedSlot, promoteSlot, resumeFromHistory, resumeStillOpening, selectNewChatOpening, selectOpeningSession, type ForkOrigin } from './chat/lifecycle'
 export { openCreatedSlot } from './chat/openCreatedSlot'
 export { isBootChat, primeBootChat } from './chat/bootChat'
 

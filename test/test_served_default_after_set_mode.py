@@ -75,7 +75,7 @@ class _FakeKiro:
             params["model"] = self.activated_model
         return JsonRpcMessage(method=METHOD_AGENT_SWITCHED, params=params)
 
-    async def write(self, data: bytes, request_id: int, method: str) -> None:
+    async def write(self, data: bytes, request_id: int, method: str, **_kwargs: object) -> None:
         frame = json.loads(data)
         self.sent.append((frame["method"], frame.get("params") or {}))
         if frame["method"] == METHOD_SET_MODE:
@@ -279,7 +279,7 @@ class _Wire:
         self._route(self.held)
         self.held = None
 
-    async def send_request(self, method, params, *, on_reserved=None) -> int:
+    async def send_request(self, method, params, *, on_reserved=None, **_kwargs: object) -> int:
         self.next_id += 1
         rid = self.next_id
         if on_reserved is not None:

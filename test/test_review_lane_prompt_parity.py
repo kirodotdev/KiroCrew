@@ -44,12 +44,15 @@ def _between(text: str, start: str, end: str) -> str:
 
 class TestUxLensParity:
     """ux-review.yml owns the shared lens text; the fork lane copies it.
-    Lenses 1-11, the lens-12 coverage rule and the lens-13 continuity rule
-    have no lane-specific wording, so they must match across both lanes."""
+    Lenses 1-11, the lens-12 coverage and readability rules, the readability
+    exit and the lens-13 continuity rule have no lane-specific wording, so
+    they must match across both lanes."""
 
     BLOCKS = (
         ("THE UX GATE", "<the control or state>`."),
         ("13. STATE-TRANSITION CONTINUITY", "- Evidence: static screenshots"),
+        ("- The PR description's visual claims", "13. STATE-TRANSITION CONTINUITY"),
+        ("- Text a screenshot shows that a user cannot read", "FALSIFY BEFORE YOU BLOCK"),
     )
 
     def test_shared_lens_blocks_match(self) -> None:

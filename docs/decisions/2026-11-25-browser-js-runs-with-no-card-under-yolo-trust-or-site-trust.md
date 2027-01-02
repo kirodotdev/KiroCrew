@@ -1,5 +1,6 @@
 # The browser tool's js runs with no card under YOLO, "Trust all tools" or a site's act grant
 
+Summary: The browser `js` op runs with no card on a person's chat that trusts all tools or that YOLO reaches, and in the current tab of a site with an act grant; a read grant and an app's slot keep the card, and `cdp` and `http_get` still ask every call (supersedes the 2026-11-19 entry for `js`).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-25
 Supersedes: 2026-11-19-the-browser-tool-runs-harness-js-cdp-and-http-get.md (for `js` only), 2026-11-20-browser-upload-takes-folders-globs-pickers-and-drops.md (its "`js` keeps its card" clause only)

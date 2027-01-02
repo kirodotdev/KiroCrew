@@ -587,7 +587,7 @@ export function fmtWeekday(isoIndex: number, style: 'long' | 'short' | 'narrow' 
 
 export type RelativeStyle = 'long' | 'short' | 'narrow'
 
-const RELATIVE_THRESHOLDS: Array<{ unit: Intl.RelativeTimeFormatUnit; seconds: number }> = [
+export const RELATIVE_THRESHOLDS: Array<{ unit: Intl.RelativeTimeFormatUnit; seconds: number }> = [
   { unit: 'year', seconds: 365 * 86400 },
   { unit: 'month', seconds: 30 * 86400 },
   { unit: 'day', seconds: 86400 },

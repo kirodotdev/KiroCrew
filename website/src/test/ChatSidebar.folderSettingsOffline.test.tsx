@@ -103,12 +103,14 @@ describe('ChatSidebar – a refused folder item does not take the reason away wi
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
-  it('connected Folder settings still opens the modal, so the gate is not blanket', () => {
+  it('connected Folder settings still opens the modal, so the gate is not blanket', async () => {
     renderSidebar(true)
     openFolderMenu()
     expect(screen.queryByTestId('folder-offline-reason')).toBeNull()
     fireEvent.click(screen.getByTestId(`folder-settings-${FOLDER_ID}`))
-    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    // FolderConfigModal is a lazy import (folderModal.tsx): wait past the
+    // default 1 s for its chunk on a loaded worker.
+    expect(await screen.findByRole('dialog', {}, { timeout: 5000 })).toBeInTheDocument()
   })
 
   it('the gated rows READ as dimmed, not merely aria-disabled', () => {

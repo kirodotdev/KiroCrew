@@ -7,10 +7,12 @@ import { api } from '../api/client'
 import { downloadFileName, partialDownloadName } from '../utils/fileReadUrl'
 import { saveBlob } from '../utils/download'
 import { fetchFileRead, fileReadQueryKey, partialReadCause, type PartialCause } from '../utils/fileReadQuery'
+import { filePeekPathKey } from './markdown/filePeekRead'
 import { documentBodyEpochNow } from '../hooks/usePanelTabs'
 import { copyToClipboard } from '../utils/clipboard'
 import { i18nT } from '../i18n/t'
 import type { ReportError } from './useMarkdownPanelFileState'
+import type { FileDiffView } from '../api/fileDiffTypes'
 
 /**
  * `MarkdownPanel`'s two answers about the file behind the buffer.
@@ -207,9 +209,16 @@ export function useMarkdownPanelDisk({ filePath, content, binary, partial, place
   /** Drop the `['file-read', path]` cache entry rather than rewrite it, so a
    *  reopen inside its 10 s window refetches instead of rehydrating a body a
    *  disk read has just proven stale -- open, then save within the window, is
-   *  exactly that. Every read this panel makes drops it, restamped or not. */
+   *  exactly that. Every read this panel makes drops it, restamped or not.
+   *
+   *  Reset every peek window for the path through the host's shared client,
+   *  the same client that `useFilePeek` names. Peekable links keep mounted,
+   *  disabled observers, so removing their entries would leave those observers
+   *  holding old data; a reset clears it without reading while the peek is
+   *  closed, and an open peek refetches. */
   const evictFileRead = useCallback(() => {
     qc.removeQueries({ queryKey: fileReadQueryKey(filePath), exact: true })
+    void qc.resetQueries({ queryKey: filePeekPathKey(filePath) })
   }, [qc, filePath])
 
   /** Apply a disk read to the tab: buffer, saved baseline and verdict together,
@@ -508,7 +517,12 @@ export function useMarkdownPanelDiff({ filePath, isRichType, canTextDiff, partia
   // A repo whose named driver git must not run has no patch here either; the
   // paged view names that reason and offers the download.
   const gatewayOnly = tooLarge || diffData?.reason === 'unsafe_repo_driver'
-  const pagedDiff = diffMode && (!canTextDiff || gatewayOnly) && !(editing && dirty)
+  // A side that is not UTF-8 (`lossy`) decodes two different bytes to one
+  // replacement character, so the pair can hide the change git saw; the paged
+  // view draws each such byte as its escape. Its bodies still come, so a dirty
+  // editor keeps them as its baseline.
+  const lossyPair = diffData?.lossy === true
+  const pagedDiff = diffMode && (!canTextDiff || gatewayOnly || lossyPair) && !(editing && dirty)
   const gitPatch = partial && !dirty && diffData && !gatewayOnly ? (diffData.diff ?? '') : null
   // The backend reports WHY there is nothing to diff against. `not_git` means
   // the file is outside any git work tree, so there is no baseline at all —
@@ -611,7 +625,7 @@ export function useMarkdownPanelDiff({ filePath, isRichType, canTextDiff, partia
     // working-tree diff tab) shows its text diff.
     // A pair past the panel's budget carries no patch (`reason: 'too_large'`),
     // but its `status` is still git's, so a real edit opens in the paged diff.
-    if (!isRichType && (diffData.diff || diffData.reason === 'too_large') && diffData.status === 'modified') {
+    if (!isRichType && (diffData.diff || diffData.reason === 'too_large' || diffData.lossy) && diffData.status === 'modified') {
       setDiffMode(true)
       onDiffModeChange?.(true)
     }
@@ -623,6 +637,9 @@ export function useMarkdownPanelDiff({ filePath, isRichType, canTextDiff, partia
   const gatewayPairPath = !partial && !dirty && diffData != null && !gatewayOnly ? filePath : null
   // Read by the view as the path to page: null keeps the in-panel pair.
   const pagedDiffPath = pagedDiff ? filePath : null
+  // A lossy pair opens on the source text: a parsing view (a notebook's cells)
+  // decodes both bytes to one replacement character and would show no change.
+  const pagedDiffView: FileDiffView | undefined = pagedDiff && lossyPair ? 'text' : undefined
 
-  return { diffData, diffChecking, diffQueryError, originalContent, comparedContent, gitPatch, diffUnavailable, diffViewShown, zeroDiff, zeroDiffText, diffErrorText, diffNoBaselineText, liveDiffTooLargeText, liveDiffRefused, reportLiveDiffDegraded, pagedDiffPath, gatewayPairPath }
+  return { diffData, diffChecking, diffQueryError, originalContent, comparedContent, gitPatch, diffUnavailable, diffViewShown, zeroDiff, zeroDiffText, diffErrorText, diffNoBaselineText, liveDiffTooLargeText, liveDiffRefused, reportLiveDiffDegraded, pagedDiffPath, pagedDiffView, gatewayPairPath }
 }

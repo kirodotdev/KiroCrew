@@ -2,16 +2,22 @@
 
 from __future__ import annotations
 
+import asyncio
+import dataclasses
 from collections.abc import Awaitable
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from kiro_crew.imessage.client import IMessageInbound
+from kiro_crew.imessage import transport_dispatch
+from kiro_crew.imessage.client import IMessageClient, IMessageInbound
+from kiro_crew.imessage.rpc import RpcError, RpcTransportError
 from kiro_crew.imessage.transport_dispatch import IMessageDispatcher
 from kiro_crew.messaging.commands import COMPACT_ACCOUNT_CHANGED_TEXT
 from kiro_crew.session_allocation import SessionClosingError
+from kiro_crew.testing.wait import await_until
 
 HANDLE = "+15551234567"
 
@@ -486,6 +492,414 @@ class TestBusyHandling:
         sessions.busy.add(key)
         await dispatcher.handle_message(_inbound("hello"))
         assert "`" not in client.sent[0]
+
+
+class _Clock:
+    """The dispatcher's monotonic clock, set by the test instead of read."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+#: The rule under test: each kind of busy notice at most once per session per this long.
+INTERVAL = 30.0
+
+
+class TestBusyNoticeLimit:
+    """A burst of messages during a busy session is not a burst of notices.
+
+    Each message is still steered or refused as before; only the notice is
+    limited. One message in a burst of hundreds got 400 copies of the resend
+    notice in about 3 minutes, and the bridge answered most sends ``Server busy``.
+    """
+
+    @pytest.fixture(autouse=True)
+    def clock(self, _floor_monkeypatch: pytest.MonkeyPatch) -> _Clock:
+        pinned = _Clock()
+        _floor_monkeypatch.setattr(transport_dispatch, "_busy_now", pinned, raising=False)
+        return pinned
+
+    @pytest.mark.asyncio
+    async def test_a_burst_of_refused_messages_sends_one_resend_notice(self) -> None:
+        dispatcher, client, sessions = _dispatcher()
+        sessions.busy.add(dispatcher._session_key(HANDLE))
+        for n in range(50):
+            await dispatcher.handle_message(_inbound(f"message {n}"))
+        assert len(client.sent) == 1
+        assert "please resend" in client.sent[0]
+
+    @pytest.mark.asyncio
+    async def test_a_burst_of_steered_messages_sends_one_folded_notice_and_steers_all(
+        self,
+    ) -> None:
+        dispatcher, client, sessions = _dispatcher()
+        key = dispatcher._session_key(HANDLE)
+        sessions.busy.add(key)
+        provider = FakeProvider()
+        sessions.providers[key] = provider
+        for n in range(50):
+            await dispatcher.handle_message(_inbound(f"message {n}"))
+        assert len(provider.steered) == 50
+        assert len(client.sent) == 1
+        assert "Folded into" in client.sent[0]
+
+    @pytest.mark.asyncio
+    async def test_a_refusal_after_a_folded_notice_still_tells_the_person_to_resend(
+        self,
+    ) -> None:
+        # The kinds are limited separately: a refused message is dropped, so the
+        # person must hear it, whatever notice came before.
+        dispatcher, client, sessions = _dispatcher()
+        key = dispatcher._session_key(HANDLE)
+        sessions.busy.add(key)
+        provider = FakeProvider()
+        sessions.providers[key] = provider
+        await dispatcher.handle_message(_inbound("steered"))
+        assert "Folded into" in client.sent[0]
+
+        provider._active = False  # the turn is over but the session still reads busy
+        for n in range(50):
+            await dispatcher.handle_message(_inbound(f"refused {n}"))
+        assert len(client.sent) == 2
+        assert "please resend" in client.sent[1]
+
+    @pytest.mark.asyncio
+    async def test_after_the_interval_the_next_refused_message_is_noticed_again(
+        self, clock: _Clock
+    ) -> None:
+        # Told to resend "in a minute", a person who resends a minute later while
+        # the session is still busy must hear that again.
+        dispatcher, client, sessions = _dispatcher()
+        sessions.busy.add(dispatcher._session_key(HANDLE))
+        await dispatcher.handle_message(_inbound("one"))
+        clock.now += INTERVAL - 1
+        await dispatcher.handle_message(_inbound("two"))
+        assert len(client.sent) == 1
+        clock.now += 1
+        await dispatcher.handle_message(_inbound("three"))
+        assert len(client.sent) == 2
+
+    @pytest.mark.asyncio
+    async def test_a_new_session_is_not_silenced_by_the_old_one(self) -> None:
+        dispatcher, client, sessions = _dispatcher()
+        old_key = dispatcher._session_key(HANDLE)
+        sessions.busy.add(old_key)
+        await dispatcher.handle_message(_inbound("one"))
+        dispatcher._conv.bump_gen(HANDLE)  # what /new does
+        new_key = dispatcher._session_key(HANDLE)
+        assert new_key != old_key
+        sessions.busy.add(new_key)
+        await dispatcher.handle_message(_inbound("two"))
+        assert len(client.sent) == 2
+
+    @pytest.mark.asyncio
+    async def test_one_persons_notice_does_not_silence_another_person(self) -> None:
+        # A unified ``dm_scope`` gives every handle one session key. The notice
+        # goes to one handle, so the limit is kept for each handle.
+        dispatcher, _, sessions = _dispatcher()
+        dispatcher.cfg.messaging.dm_scope = "unified"
+        other = "+15557654321"
+        key = dispatcher._session_key(HANDLE)
+        assert dispatcher._session_key(other) == key
+        sessions.busy.add(key)
+        told: list[str] = []
+
+        class _Recorder(FakeClient):
+            async def send(self, to: str, text: str) -> str:
+                told.append(to)
+                return "GUID"
+
+        dispatcher.client = _Recorder()  # type: ignore[assignment]
+        await dispatcher.handle_message(_inbound("from the first person"))
+        second = dataclasses.replace(_inbound("from the second person"), handle=other)
+        await dispatcher.handle_message(second)
+        assert told == [HANDLE, other]
+        await dispatcher.handle_message(second)
+        assert told == [HANDLE, other]
+
+    @pytest.mark.asyncio
+    async def test_not_started_notice_rejection_does_not_silence_next_message(self) -> None:
+        dispatcher, client, sessions = _dispatcher()
+        attempts: list[str] = []
+
+        async def _reject_once(_to: str, text: str) -> str:
+            attempts.append(text)
+            if len(attempts) == 1:
+                raise RpcError(
+                    -32001,
+                    "not dispatched",
+                    {"retry_safe": True, "disposition": "not_started"},
+                )
+            return "GUID"
+
+        client.send = _reject_once  # type: ignore[method-assign]
+        sessions.busy.add(dispatcher._session_key(HANDLE))
+        await dispatcher.handle_message(_inbound("first"))
+        await dispatcher.handle_message(_inbound("second"))
+        await dispatcher.handle_message(_inbound("third"))
+        assert len(attempts) == 2
+
+    @pytest.mark.asyncio
+    async def test_pending_duplicate_replaces_not_started_notice(self) -> None:
+        dispatcher, client, sessions = _dispatcher()
+        started = asyncio.Event()
+        release = asyncio.Event()
+        attempts: list[str] = []
+        landed: list[str] = []
+
+        async def _hold_then_reject(_to: str, text: str) -> str:
+            attempts.append(text)
+            if len(attempts) == 1:
+                started.set()
+                await await_until(release, what="the held notice send to resume")
+                raise RpcError(
+                    -32001,
+                    "not dispatched",
+                    {"retry_safe": True, "disposition": "not_started"},
+                )
+            landed.append(text)
+            return "GUID"
+
+        client.send = _hold_then_reject  # type: ignore[method-assign]
+        sessions.busy.add(dispatcher._session_key(HANDLE))
+        first = asyncio.create_task(dispatcher.handle_message(_inbound("first")))
+        try:
+            await await_until(started, what="the first notice send to start")
+            await dispatcher.handle_message(_inbound("second"))
+        finally:
+            release.set()
+            await await_until(first, what="the first busy-message dispatch to finish")
+        assert len(attempts) == 2
+        assert landed == [attempts[1]]
+
+    @pytest.mark.asyncio
+    async def test_pruned_inflight_notice_still_replaces_not_started_send(
+        self, clock: _Clock
+    ) -> None:
+        dispatcher, client, sessions = _dispatcher()
+        started = asyncio.Event()
+        release = asyncio.Event()
+        other = "+15557654321"
+        attempts: list[str] = []
+        landed: list[str] = []
+
+        async def _hold_first_then_send(to: str, _text: str) -> str:
+            attempts.append(to)
+            if attempts == [HANDLE]:
+                started.set()
+                await await_until(release, what="the held notice send to resume")
+                raise RpcError(
+                    -32001,
+                    "not dispatched",
+                    {"retry_safe": True, "disposition": "not_started"},
+                )
+            landed.append(to)
+            return "GUID"
+
+        client.send = _hold_first_then_send  # type: ignore[method-assign]
+        session_key = dispatcher._session_key(HANDLE)
+        sessions.busy.add(session_key)
+        first = asyncio.create_task(dispatcher.handle_message(_inbound("first")))
+        try:
+            await await_until(started, what="the first notice send to start")
+            await dispatcher.handle_message(_inbound("second"))
+            clock.now += INTERVAL
+            other_inbound = dataclasses.replace(_inbound("other"), handle=other)
+            sessions.busy.add(dispatcher._session_key(other))
+            await dispatcher.handle_message(other_inbound)
+            assert (session_key, HANDLE, "resend") not in dispatcher._busy_noticed
+        finally:
+            release.set()
+            await await_until(first, what="the first busy-message dispatch to finish")
+
+        assert attempts == [HANDLE, other, HANDLE]
+        assert landed == [other, HANDLE]
+
+    @pytest.mark.asyncio
+    async def test_rejected_replacement_is_bounded_and_clears_record(self) -> None:
+        dispatcher, client, sessions = _dispatcher()
+        started = asyncio.Event()
+        release = asyncio.Event()
+        attempts: list[str] = []
+
+        async def _reject(_to: str, text: str) -> str:
+            attempts.append(text)
+            if len(attempts) == 1:
+                started.set()
+                await await_until(release, what="the held notice send to resume")
+            raise RpcError(
+                -32001,
+                "not dispatched",
+                {"retry_safe": True, "disposition": "not_started"},
+            )
+
+        client.send = _reject  # type: ignore[method-assign]
+        sessions.busy.add(dispatcher._session_key(HANDLE))
+        first = asyncio.create_task(dispatcher.handle_message(_inbound("first")))
+        try:
+            await await_until(started, what="the first notice send to start")
+            await dispatcher.handle_message(_inbound("second"))
+        finally:
+            release.set()
+            await await_until(first, what="the first busy-message dispatch to finish")
+        assert len(attempts) == 2
+        assert dispatcher._busy_noticed == {}
+        await dispatcher.handle_message(_inbound("third"))
+        assert len(attempts) == 3
+
+    @pytest.mark.asyncio
+    async def test_pending_duplicate_does_not_replace_successful_notice(self) -> None:
+        dispatcher, client, sessions = _dispatcher()
+        started = asyncio.Event()
+        release = asyncio.Event()
+        attempts: list[str] = []
+
+        async def _hold_then_succeed(_to: str, text: str) -> str:
+            attempts.append(text)
+            if len(attempts) == 1:
+                # Only the first send is held, so a second send cannot wait on a
+                # release that comes after it.
+                started.set()
+                await await_until(release, what="the held notice send to resume")
+            return "GUID"
+
+        client.send = _hold_then_succeed  # type: ignore[method-assign]
+        sessions.busy.add(dispatcher._session_key(HANDLE))
+        first = asyncio.create_task(dispatcher.handle_message(_inbound("first")))
+        try:
+            await await_until(started, what="the first notice send to start")
+            await dispatcher.handle_message(_inbound("second"))
+        finally:
+            release.set()
+            await await_until(first, what="the first busy-message dispatch to finish")
+        assert len(attempts) == 1
+
+    @pytest.mark.asyncio
+    async def test_pre_write_transport_failure_retries_the_next_refusal(
+        self, tmp_path: Path
+    ) -> None:
+        dispatcher, client, sessions = _dispatcher()
+        attempts: list[str] = []
+        key = dispatcher._session_key(HANDLE)
+        notice_key = (key, HANDLE, "resend")
+
+        async def _fail_before_write_once(to: str, text: str) -> str:
+            attempts.append(text)
+            if len(attempts) == 1:
+                real_client = IMessageClient(cursor_path=tmp_path / "cursor.json")
+                await real_client._call("send", {"to": to, "text": text})
+                raise AssertionError("missing peer call returned")
+            return "GUID"
+
+        client.send = _fail_before_write_once  # type: ignore[method-assign]
+        sessions.busy.add(key)
+        await dispatcher.handle_message(_inbound("first"))
+        assert notice_key not in dispatcher._busy_noticed
+        await dispatcher.handle_message(_inbound("second"))
+        assert len(attempts) == 2
+        assert notice_key in dispatcher._busy_noticed
+        await dispatcher.handle_message(_inbound("third"))
+        assert len(attempts) == 2
+
+    @pytest.mark.asyncio
+    async def test_pending_duplicate_does_not_replace_unknown_outcome(self) -> None:
+        dispatcher, client, sessions = _dispatcher()
+        started = asyncio.Event()
+        release = asyncio.Event()
+        attempts: list[str] = []
+
+        async def _hold_then_fail(_to: str, text: str) -> str:
+            attempts.append(text)
+            if len(attempts) == 1:
+                started.set()
+                await await_until(release, what="the held notice send to resume")
+            raise RpcTransportError("send timed out after 30s")
+
+        client.send = _hold_then_fail  # type: ignore[method-assign]
+        sessions.busy.add(dispatcher._session_key(HANDLE))
+        first = asyncio.create_task(dispatcher.handle_message(_inbound("first")))
+        try:
+            await await_until(started, what="the first notice send to start")
+            await dispatcher.handle_message(_inbound("second"))
+        finally:
+            release.set()
+            await await_until(first, what="the first busy-message dispatch to finish")
+        assert len(attempts) == 1
+
+    @pytest.mark.asyncio
+    async def test_transport_failure_keeps_busy_notice_limit(self) -> None:
+        dispatcher, client, sessions = _dispatcher()
+        attempts: list[str] = []
+
+        async def _fail(_to: str, text: str) -> str:
+            attempts.append(text)
+            raise RpcTransportError("send timed out after 30s")
+
+        client.send = _fail  # type: ignore[method-assign]
+        sessions.busy.add(dispatcher._session_key(HANDLE))
+        await dispatcher.handle_message(_inbound("first"))
+        await dispatcher.handle_message(_inbound("second"))
+        assert len(attempts) == 1
+
+    @pytest.mark.asyncio
+    async def test_may_have_completed_failure_keeps_busy_notice_limit(self) -> None:
+        dispatcher, client, sessions = _dispatcher()
+        attempts: list[str] = []
+
+        async def _fail(_to: str, text: str) -> str:
+            attempts.append(text)
+            raise RpcError(
+                -32001,
+                "delivery unknown",
+                {"retry_safe": False, "disposition": "may_have_completed"},
+            )
+
+        client.send = _fail  # type: ignore[method-assign]
+        sessions.busy.add(dispatcher._session_key(HANDLE))
+        await dispatcher.handle_message(_inbound("first"))
+        await dispatcher.handle_message(_inbound("second"))
+        assert len(attempts) == 1
+
+    @pytest.mark.asyncio
+    async def test_not_started_rejection_burst_attempts_each_notice(self) -> None:
+        dispatcher, client, sessions = _dispatcher()
+        attempts: list[str] = []
+
+        async def _reject(_to: str, text: str) -> str:
+            attempts.append(text)
+            raise RpcError(
+                -32001,
+                "not dispatched",
+                {"retry_safe": True, "disposition": "not_started"},
+            )
+
+        client.send = _reject  # type: ignore[method-assign]
+        sessions.busy.add(dispatcher._session_key(HANDLE))
+        for n in range(10):
+            await dispatcher.handle_message(_inbound(f"message {n}"))
+        assert len(attempts) == 10
+
+    @pytest.mark.asyncio
+    async def test_entries_older_than_the_interval_are_dropped_on_the_next_write(
+        self, clock: _Clock
+    ) -> None:
+        dispatcher, client, sessions = _dispatcher()
+        for _ in range(3):
+            key = dispatcher._session_key(HANDLE)
+            sessions.busy.add(key)
+            await dispatcher.handle_message(_inbound("hello"))
+            sessions.busy.discard(key)
+            dispatcher._conv.bump_gen(HANDLE)
+        assert len(dispatcher._busy_noticed) == 3
+        clock.now += INTERVAL + 1
+        key = dispatcher._session_key(HANDLE)
+        sessions.busy.add(key)
+        await dispatcher.handle_message(_inbound("hello"))
+        assert len(dispatcher._busy_noticed) == 1
+        assert all(clock.now - t < INTERVAL for t in dispatcher._busy_noticed.values())
 
 
 def _notice(dispatcher: IMessageDispatcher, provider: Any) -> Awaitable[None]:

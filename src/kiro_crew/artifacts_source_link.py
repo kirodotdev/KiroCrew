@@ -26,7 +26,7 @@ from kiro_crew.artifact_store.model import Artifact, ArtifactValidationError
 from kiro_crew.artifact_store.rules import _validate_slug, _validate_source_path
 from kiro_crew.artifacts_disk import MAX_CONTENT_BYTES
 from kiro_crew.config.loader import KiroCrewConfig
-from kiro_crew.security import is_sensitive_path
+from kiro_crew.security import as_written_refusal, is_sensitive_path
 
 if TYPE_CHECKING:
     from kiro_crew.artifacts import ArtifactStore
@@ -99,7 +99,20 @@ def allowed_source_roots(self: ArtifactStore, source_root: str = "") -> list[Pat
 def _try_read_source_path(
     self: ArtifactStore, source_path: str, source_root: str = ""
 ) -> str | None:
+    """The text of :func:`_try_read_source_bytes`; malformed UTF-8 reads as U+FFFD."""
+    raw = _try_read_source_bytes(self, source_path, source_root)
+    # errors='replace' keeps the artifact viewable with malformed UTF-8,
+    # including a multi-byte character the truncation cut in half.
+    return None if raw is None else raw.decode("utf-8", errors="replace")
+
+
+def _try_read_source_bytes(
+    store: ArtifactStore, source_path: str, source_root: str = "", *, whole: bool = False
+) -> bytes | None:
     """Read the source file for a file-backed artifact (live pointer).
+
+    *whole* refuses (None) a file past ``MAX_CONTENT_BYTES`` instead of returning
+    its first ``MAX_CONTENT_BYTES``: a prefix is a view, never proof of a file's bytes.
 
     Returns None on any failure (missing file, permission denied,
     sensitive path, outside allowed roots, oversize). Caller falls back
@@ -133,14 +146,16 @@ def _try_read_source_path(
         p = strip_extended_length_prefix(resolved)
         if not p.is_absolute():
             return None
-        if is_sensitive_path(str(p)):
+        if is_sensitive_path(str(p)) or as_written_refusal(
+            str(p), pre_resolved=True, handed=os.path.abspath(os.path.expanduser(source_path))
+        ):
             return None
         # Root-confinement re-check on every read: a symlink replacement
         # after relocate could escape the allowed roots if we only checked
         # at set time. Re-validate that the RESOLVED path is under the
         # user's home, the KIROCREW_HOME tree, a configured relocate root,
         # or the artifact's own recorded source_root.
-        allowed = self.allowed_source_roots(source_root)
+        allowed = store.allowed_source_roots(source_root)
         # Comparison stays INLINE (not in a helper) — CodeQL's taint
         # tracker needs the is_relative_to sanitizer to guard the SAME
         # `p` the reads below use.
@@ -174,17 +189,15 @@ def _try_read_source_path(
             str(p),
             within_root=str(containing),
             max_bytes=MAX_CONTENT_BYTES,
-            allow_truncate=True,
+            allow_truncate=not whole,
         )
         if raw is None:
             logger.warning("source_path %r refused by the descriptor-pinned read gate", source_path)
             return None
         if len(raw) == MAX_CONTENT_BYTES:
             logger.warning("source file %s hit MAX_CONTENT_BYTES; view is truncated", p)
-        # errors='replace' keeps the artifact viewable with malformed UTF-8,
-        # including a multi-byte character the truncation cut in half.
-        return raw.decode("utf-8", errors="replace")
-    except (OSError, ValueError) as exc:
+        return raw
+    except (OSError, ValueError, hooks.FileTooLargeError) as exc:
         logger.warning("failed to read source_path %r: %s", source_path, exc)
         return None
 
@@ -207,7 +220,12 @@ def _try_write_source_path(
 
 
 def _source_write_outcome(
-    store: ArtifactStore, source_path: str, content: str, source_root: str = "", stamp: str = ""
+    store: ArtifactStore,
+    source_path: str,
+    content: str,
+    source_root: str = "",
+    stamp: str = "",
+    base_hash: str = "",
 ) -> str:
     """The write-back behind :meth:`_try_write_source_path`, with its outcome.
 
@@ -233,7 +251,9 @@ def _source_write_outcome(
         p = strip_extended_length_prefix(resolved)
         if not p.is_absolute():
             return "refused"
-        if is_sensitive_path(str(p)):
+        if is_sensitive_path(str(p)) or as_written_refusal(
+            str(p), pre_resolved=True, handed=os.path.abspath(os.path.expanduser(source_path))
+        ):
             return "refused"
         # Root-confinement re-check (same set as _try_read_source_path, via
         # the single producer): a symlink swap after relocate must not allow
@@ -263,8 +283,11 @@ def _source_write_outcome(
         # / regular-file / real-path / sensitive checks on that descriptor.
         # The engine, not its bool wrapper, so a file another program holds
         # open answers "busy" instead of reading as a refusal.
-        base_hash, max_bytes = None, None
-        if stamp:
+        # *base_hash* is the digest of the bytes the file held when a save went
+        # pending: the write is a compare-and-swap on exactly those, and a file
+        # that holds anything else answers "conflict".
+        max_bytes = MAX_CONTENT_BYTES if base_hash else None
+        if stamp and not base_hash:
             # A pending save's retry is a compare-and-swap on the bytes found at
             # the stamp, so a save the holder makes during the write wins.
             found = hooks.safe_read_file_bytes_nolink(
@@ -276,11 +299,17 @@ def _source_write_outcome(
                 return "refused"
             base_hash, max_bytes = hashlib.sha256(found).hexdigest(), MAX_CONTENT_BYTES
         outcome = hooks._pinned_replace(
-            str(p), content, within_root=str(containing), base_hash=base_hash, max_bytes=max_bytes
+            str(p),
+            content,
+            within_root=str(containing),
+            base_hash=base_hash or None,
+            max_bytes=max_bytes,
         )
         if outcome == "busy":
             logger.info("source_path %r is open in another program; not written yet", source_path)
             return "busy"
+        if outcome == "conflict" and base_hash:
+            return "conflict"
         if outcome != "ok":
             logger.warning(
                 "source_path %r refused by the descriptor-pinned write gate", source_path
@@ -300,10 +329,14 @@ def mirror_to_source(
     """Write *content* back to linked artifact *art*'s file and record the outcome.
 
     The caller holds the store lock and persists *art*. A busy file keeps the
-    link and records its stamp in ``source_mirror_pending``; a file edited
-    while the save was pending is never written over: the artifact demotes.
+    link and records its stamp in ``source_mirror_pending``, with the digest of
+    the bytes it held when they could be read; a file edited while the save was
+    pending is never written over: the artifact demotes.
     """
-    pending = art.source_mirror_pending
+    pending, _, base = art.source_mirror_pending.partition(_BASE_SEP)
+    if pending and base:
+        _retry_on_base(store, art, content, prior, base)
+        return
     # Taken BEFORE the attempt, so a holder's save during it moves the stamp.
     stamp = _file_stamp(art.source_path)
     if pending and stamp != pending:
@@ -320,9 +353,65 @@ def mirror_to_source(
         art.source_mirror_pending = ""
         return
     if outcome == "busy":
-        art.source_mirror_pending = pending or stamp
+        art.source_mirror_pending = pending or _stamp_with_base(store, art, stamp)
         return
     _demote_to_copy(art)
+
+
+def _retry_on_base(
+    store: ArtifactStore, art: Artifact, content: str, prior: str | None, base: str
+) -> None:
+    """Retry a pending save as a compare-and-swap on *base*, the bytes it found held.
+
+    The stamp is not consulted: a same-size edit in one write-time tick (FAT keeps
+    a 2 s tick) leaves it as it was, and a touch moves it with the bytes unchanged.
+    """
+    outcome = _source_write_outcome(
+        store, art.source_path, content, art.source_root, base_hash=base
+    )
+    if outcome == "conflict":
+        # The file may hold this save, or the *prior* one it replaces: a retry
+        # that wrote it, then failed to persist the outcome.
+        found = _try_read_source_bytes(store, art.source_path, art.source_root, whole=True)
+        if found is not None and found == content.encode("utf-8"):
+            outcome = "ok"
+        elif found is not None and prior is not None and found == prior.encode("utf-8"):
+            base = _digest(found)
+            outcome = _source_write_outcome(
+                store, art.source_path, content, art.source_root, base_hash=base
+            )
+    if outcome == "ok":
+        art.source_mirror_pending = ""
+    elif outcome == "busy":
+        pending = art.source_mirror_pending.partition(_BASE_SEP)[0]
+        art.source_mirror_pending = f"{pending}{_BASE_SEP}{base}"
+    else:
+        logger.warning("artifact %s: %s changed while a save waited", art.slug, art.source_path)
+        _demote_to_copy(art)
+
+
+#: Splits a pending record's ``mtime_ns:size`` stamp from the sha256 of the bytes
+#: the file held when the save went pending.
+_BASE_SEP = "#"
+
+
+def _digest(raw: bytes) -> str:
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _stamp_with_base(store: ArtifactStore, art: Artifact, stamp: str) -> str:
+    """*stamp*, with the digest of the file's bytes when they are still at *stamp*.
+
+    Read only after a write answered busy (Windows), never on an ordinary save.
+    shortcut: a hold that also denies reads, or a file past ``MAX_CONTENT_BYTES``,
+    records the stamp alone, and that retry trusts an equal stamp, so a same-size
+    edit inside one FAT tick can still be written over; upgrade when the writer can
+    hash the bytes it was refused.
+    """
+    found = _try_read_source_bytes(store, art.source_path, art.source_root, whole=True)
+    if found is None or _file_stamp(art.source_path) != stamp:
+        return stamp  # moved while read: those bytes are not the ones at *stamp*
+    return f"{stamp}{_BASE_SEP}{_digest(found)}"
 
 
 def _file_stamp(source_path: str) -> str:

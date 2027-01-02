@@ -1,6 +1,6 @@
-/** The live `slots`-frame orphan sweep: a closed session's localStorage keys go
- *  on the next complete list, and nothing a partial, held or pre-snapshot list
- *  omits is touched. */
+/** The live `slots`-frame orphan sweep: what earlier sessions left behind goes on
+ *  the first complete list, a closed session's localStorage keys on the next one,
+ *  and nothing a partial, held or pre-snapshot list omits is touched. */
 import { beforeEach, describe, expect, it } from 'vitest'
 import { createSlotStorageSweep, type SlotStorageSweepInput } from './slotStorageSweep'
 
@@ -35,7 +35,7 @@ describe('createSlotStorageSweep', () => {
     seed('chat-a', 'chat-b', 'chat-active', 'artifacts-gallery')
     localStorage.setItem(`${BUSY}no-slot`, 'queue')
     const sweep = createSlotStorageSweep()
-    sweep(frame(['chat-a', 'chat-b']))
+    sweep(frame(['chat-a', 'chat-b'], { activeSlot: 'chat-active' }))
     expect(has('chat-a')).toBe(true)
 
     sweep(frame(['chat-b'], { activeSlot: 'chat-active' }))
@@ -78,17 +78,37 @@ describe('createSlotStorageSweep', () => {
   })
 
   it('keeps a key the dashboard list still carries after the frame', () => {
-    seed('chat-a', 'chat-new')
     const sweep = createSlotStorageSweep()
     sweep(frame(['chat-a', 'chat-old']))
+    seed('chat-a', 'chat-new')
     sweep(frame(['chat-a'], { keptKeys: ['chat-a', 'chat-new'] }))
     expect(has('chat-new')).toBe(true)
   })
 
-  it('walks storage only when the frame lost a key', () => {
-    seed('stale')
+  it('collects leftovers on the first complete frame, sparing held and channel keys', () => {
+    seed('chat-a', 'stale', 'chat-held', 'slack:1.1', 'discord:7')
+    const sweep = createSlotStorageSweep()
+    sweep(frame(['chat-a'], { hold: { partial: false, heldKeys: ['chat-held'], holdChannels: true } }))
+    expect(has('stale')).toBe(false)
+    for (const kept of ['chat-a', 'chat-held', 'slack:1.1', 'discord:7']) expect(has(kept)).toBe(true)
+  })
+
+  it('waits for the first complete frame of a restart, however many partial ones come before it', () => {
+    seed('chat-a', 'chat-b', 'stale')
+    const sweep = createSlotStorageSweep()
+    const partial = { hold: { partial: true, heldKeys: [], holdChannels: true } }
+    sweep(frame([], { ...partial, snapshotSeenBefore: false }))
+    sweep(frame(['chat-a'], partial))
+    for (const kept of ['chat-a', 'chat-b', 'stale']) expect(has(kept)).toBe(true)
+    sweep(frame(['chat-a', 'chat-b']))
+    expect(has('chat-b')).toBe(true)
+    expect(has('stale')).toBe(false)
+  })
+
+  it('walks storage again only when a later frame lost a key', () => {
     const sweep = createSlotStorageSweep()
     sweep(frame(['chat-a']))
+    seed('stale')
     sweep(frame(['chat-a', 'chat-b']))
     expect(has('stale')).toBe(true)
   })

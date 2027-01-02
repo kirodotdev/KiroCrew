@@ -31,9 +31,10 @@ When the desktop app runs the gateway, `kirocrew restart` declines, because the
 app starts the gateway again when it goes away. Restart it from the app
 instead: **Settings → About → Restart gateway**.
 
-**Settings → Remote Crew** has the same toggle and then tells you a restart
-is still pending. With the flag off, that page shows an opt-in card and the
-instances API answers `403`. If the page says the feature is enabled but not
+**Settings → Remote Crew** has the same toggle (the **Use Remote Crew** switch at
+the top of its Settings section) and then tells you a restart is still pending.
+With the flag off, that page shows an off card, the switch stays in its Settings
+section, off, and the instances API answers `403`. If the page says the feature is enabled but not
 active, the flag was set after the gateway started — restart.
 
 ## SSH or SSM: which transport
@@ -259,6 +260,12 @@ not this one — owns the session:
 Only **live** sessions appear here. The other machine's closed ones are reachable
 through search.
 
+The same switch adds a connected machine's **Channels rooms** to the Channels
+page: one section per crew, under its name, below your own rooms. Open one to
+read it and post in it; it refreshes every few seconds while open. Everything
+else a room offers (closing it, adding or changing members, answering an
+approval, WhatsApp and Weixin setup) stays on that machine's own tab.
+
 ## Searching every machine's history
 
 With at least one machine connected, both search surfaces — the ⌘K palette's
@@ -384,7 +391,8 @@ does. The group appears once your relay list has at least one Crew, or when
 the gateway names the account the list was read for.
 
 With such an account and an empty list, the group still shows, with the empty
-text.
+text, unless Remote Crew is turned off (`instances.enabled` false): then an empty
+list shows no group, and no switcher when nothing else needs one.
 
 **Settings → Remote Crew** shows the same list in a **Shared with me** card, read
 from the same request, so the two can't disagree. Under its note the card shows
@@ -490,7 +498,8 @@ once and then pauses until you show it again.
   offline), renewal stops and the tab shows a notice saying which, in place of
   the Crew's page. The tab sends no token from then on. **Check again** (where
   the notice has it), reloading, or opening that Crew from its row again tries a
-  fresh token and reloads.
+  fresh token and reloads. When the Crew is offline, the tab also tries by
+  itself, about every half a minute, and reconnects once the Crew is back.
 - If your Kiro sign-in has ended, main stops every renewal and closes every relay
   Crew tab when a renewal or opening a Crew from its row gets the signed-out
   answer. Sign out and Switch account in any desktop dashboard window close every
@@ -512,9 +521,9 @@ turned off is noticed at the next renewal.
 ### What stays local
 
 The gateway routes behind this (`GET /api/relay-viewer/crews`,
-`POST /api/relay-viewer/crews/seen`, `POST /api/relay-viewer/token` and
-`POST /api/relay-viewer/browser-open`) answer 404 in an LTS build, and the relay
-refuses them, so nobody can reach them through it. Only the owner's dashboard reads
+`POST /api/relay-viewer/crews/seen`, `POST /api/relay-viewer/redact`,
+`POST /api/relay-viewer/token` and `POST /api/relay-viewer/browser-open`) answer 404 in
+an LTS build, and the relay refuses them, so nobody can reach them through it. Only the owner's dashboard reads
 the list. Only the desktop app's own main process can get a token, from this
 machine. No token, sign-in or credential is logged.
 
@@ -569,6 +578,12 @@ connection, still shows on the Tunnel tile, and so does a failure it can't recov
 you turned on with `remote-control on` shows every reason on the Tunnel tile in
 Settings → About.
 
+While Remote Control is connected, the Remote Control card shows this Crew's relay
+**Endpoint ID** with a copy button. A relay admin maps a Slack channel to that id.
+The row is hidden while Remote Control is stopped or locked, and after any failed
+read of the card's status, since the id it last read may be stale.
+`/api/remote-control` carries it as `endpoint_id` only while connected.
+
 A Shared Crew on the Kiro relay leases with its crew API key. Store the key under
 **Settings → Secrets**, then name it:
 
@@ -583,6 +598,25 @@ a person's sign-in and refuses it; the Tunnel tile and the Remote Control card i
 **Settings → Remote Crew** then name `tunnel.relay_lease_token_type`. A running
 Kiro Crew picks up either setting only after a restart: `kirocrew config set` says
 so, and the card offers the restart.
+
+#### Crew key or personal key
+
+Two Kiro API keys look alike, and only one of them can host a Shared Crew:
+
+| Key | Starts with | Comes from | Use it for |
+|---|---|---|---|
+| Crew API key | `kck_` | The admin who set up the Shared Crew | `tunnel.relay_lease_credential` |
+| Personal API key | `ksk_` | Your own Kiro account | **Use a Kiro API key** on the **Kiro account** tab |
+
+A personal `ksk_` key in `tunnel.relay_lease_credential` is refused by the lease
+service, and the Crew does not connect:
+
+```text
+This operation can only be called by a Crew host.
+```
+
+Put the crew `kck_` key in its place and restart. The personal key signs in a
+person; it never holds a Crew's lease.
 
 The key names no Region, so the Crew leases from us-east-1. A Crew registered
 outside us-east-1 needs one more line, naming its Region (`eu-central-1` or
@@ -613,19 +647,23 @@ the tunnel status names `tunnel.relay_lease_credential`. A host with a workload
 identity never falls back to the sign-in.
 
 The lease key does not run the Crew's chats. For the Crew's model turns to use
-the same key, put it in the data home's `.env` as `KIRO_API_KEY`, turn on
-`agent.kas_api_key_sign_in`, and restart:
+the same key, put it in the data home's `.env` as `KIRO_API_KEY` and restart.
+`agent.kas_api_key_sign_in` is on by default; if it is `false`, turn it on first:
 
 ```bash
 kirocrew config set agent.kas_api_key_sign_in true
 kirocrew restart
 ```
 
-Without the setting, Kiro Crew's own engine ignores the key and a chat asks for a
-Kiro sign-in; only kiro-cli's route reads the key unasked. A stored Kiro Crew
+With the setting `false`, Kiro Crew's own engine ignores the key and a chat asks for a
+Kiro sign-in. A stored Kiro Crew
 sign-in, even an expired one, still wins over the key (`kirocrew kas logout`
-removes it). On this route the agent's own commands can read the key, so anyone
-who can chat on the Crew can read it.
+removes it). On this route the agent's commands do not inherit the key, but they
+run as the same user as the engine and can read its process environment, so anyone
+who can chat on the Crew can still read it.
+
+To write the key into `.env`, follow
+[Troubleshooting](troubleshooting.md#dashboard-asks-for-sign-in-on-a-host-that-signs-in-with-an-api-key).
 
 A Shared Crew pod under the Restricted Pod Security Standard has no inner sandbox;
 set `agent.sandbox_allow_unsandboxed_exec=true` and the container is the only
@@ -721,7 +759,7 @@ over a normal link.
 |---|---|---|
 | `instances.enabled` | `true` | The main switch; `false` turns Remote Crew off. Read at startup, so changing it needs a restart. |
 | `instances.crew_reads_enabled` | `false` | Lets the agent read a connected crew's sessions through the `crew` argument of `search_chat_history`, `list_sessions` and `get_chat_session`. Off by default, because a peer's transcripts enter the agent's context as untrusted text. Read per call, so no restart. |
-| `instances.pane_relay` | `false` | Opens a remote crew's pane from a dashboard reached over an HTTPS tunnel or Tailscale Serve. It cannot work when that address asks for its own sign-in on every request (an SSO-gated tunnel or an authenticating proxy): a relayed pane's requests carry no cookie, so that front refuses them. The dashboard checks for such a front and then says so instead of offering the relay; open the dashboard on `localhost` there, on this machine or through an SSH forward of the dashboard's and the crew's ports. Such a dashboard cannot load the pane from the crew's loopback forward port, so with this on the hub serves the pane through its own origin (`/instance-pane/<capability>/`), forwarding each request over the forward it already holds. The owner's browser mints a short-lived, pane-scoped capability (renewed automatically, with a one-hour hard limit) and the pane loads under it; the relay forwards only the routes a pane needs and never a credential-minting one, and every mint, renewal and refusal is audited. A dashboard opened on this machine (`localhost`) is unchanged either way. Be aware that a relayed pane has the crew owner's dashboard access for as long as its capability lives. Widgets, artifact previews and downloads load under their own one-document link, so they never see the pane's. The remote crew must run the same version as this dashboard. The desktop app and the CLI of one release count as the same version, although an Insider release shows it differently in each (`0.16.0-rc.1` in the app, `0.16.0rc1` in the CLI). After the one-hour limit, or when the crew's connection is rebuilt, the pane shows a Reconnect bar: copy any unsent text first, because reconnecting reloads the pane. A relayed pane runs in a locked-down frame, so dictation and QR scanning do not work there, it has no terminal, a project file cannot be downloaded raw from it, everything it reads has credentials hidden, the MCP server, agent detail and export views are not available there, and it is for using the crew's chats: you can read the dashboard and send, stop, approve and organize chats there, but every other change (files, settings, MCP servers, agents, plugins, hooks, scheduled jobs, apps, installs) is refused, and the hook list is not shown; open the dashboard on this machine for those. Turning the setting off also closes relayed panes that are already open. If the relay refuses a pane (for example the remote runs another version), the pane says why and offers Retry. Off by default: nothing is minted and the relay answers 404. Read per call, so no restart. |
+| `instances.pane_relay` | `false` | Opens a remote crew's pane from a dashboard reached over an HTTPS tunnel or Tailscale Serve. It cannot work when that address asks for its own sign-in on every request (an SSO-gated tunnel or an authenticating proxy): a relayed pane's requests carry no cookie, so that front refuses them. The dashboard checks for such a front and then says so instead of offering the relay; open the dashboard on `localhost` there, on this machine or through an SSH forward of the dashboard's and the crew's ports. Such a dashboard cannot load the pane from the crew's loopback forward port, so with this on the hub serves the pane through its own origin (`/instance-pane/<capability>/`), forwarding each request over the forward it already holds. The owner's browser mints a short-lived, pane-scoped capability (renewed automatically, with a one-hour hard limit) and the pane loads under it; the relay forwards only the routes a pane needs and never a credential-minting one, and every mint, renewal and refusal is audited. A dashboard opened on this machine (`localhost`) is unchanged either way; a pod's dashboard opened from its own link (`kc-pod-<port>.localhost`) needs the setting on in that pod. Be aware that a relayed pane has the crew owner's dashboard access for as long as its capability lives. Widgets, artifact previews and downloads load under their own one-document link, so they never see the pane's. The remote crew must run the same version as this dashboard. The desktop app and the CLI of one release count as the same version, although an Insider release shows it differently in each (`0.16.0-rc.1` in the app, `0.16.0rc1` in the CLI). After the one-hour limit, or when the crew's connection is rebuilt, the pane shows a Reconnect bar: copy any unsent text first, because reconnecting reloads the pane. A relayed pane runs in a locked-down frame, so dictation and QR scanning do not work there, it has no terminal, a project file cannot be downloaded raw from it, everything it reads has credentials hidden, the MCP server, agent detail and export views are not available there, and it is for using the crew's chats: you can read the dashboard and send, stop, approve and organize chats there, but every other change (files, settings, MCP servers, agents, plugins, hooks, scheduled jobs, apps, installs) is refused, and the hook list is not shown; open the dashboard on this machine for those. Turning the setting off also closes relayed panes that are already open. If the relay refuses a pane (for example the remote runs another version), the pane says why and offers Retry. Off by default: nothing is minted and the relay answers 404. Read per call, so no restart. |
 | `instances.warm_set_cap` | `0` | How many remote Crews stay warm at once, SSH and relay together: the ones you opened most recently. `0` means 5. A number you set is honoured exactly. |
 | `instances.default_destination` | `""` | The crew **Send a copy to** lists first, marked as the default. Empty means no default. A folder's own **Default destination crew** (Folder settings) overrides it for sessions in that folder. Nothing is sent until you click. |
 | `instances.tunnel_base_port` | `7778` | The first local loopback port handed out for a tunnel. |

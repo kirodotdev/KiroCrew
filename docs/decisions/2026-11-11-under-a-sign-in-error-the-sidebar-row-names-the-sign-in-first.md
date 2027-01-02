@@ -1,5 +1,6 @@
 # Under a sign-in error the sidebar row names the sign-in first
 
+Summary: When a chat's interrupted turn ended on a sign-in error, its sidebar row reads "Turn interrupted · Sign in, then Resume"; the header's "Resume N sessions" is unchanged.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-11
 

@@ -800,7 +800,7 @@ async def test_a_hostile_client_id_reaches_the_audit_row_cleaned_and_no_identity
     row = audit.log_api_access.call_args.kwargs
     assert "\n" not in row["resources"] and "\r" not in row["resources"]
     assert "\x00" not in row["resources"]
-    assert len(row["resources"]) <= len("/v1/models client_id=") + 64
+    assert len(row["resources"]) == len("/v1/models client_id=") + la.CLIENT_ID_MAX
     published = _published(request)
     for identity in (row["caller"], published["user"], published["app"]):
         assert identity.endswith(tokens["grant_id"])

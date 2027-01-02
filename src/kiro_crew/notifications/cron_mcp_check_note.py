@@ -21,6 +21,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import re
 from typing import Any
 
 from kiro_crew.cron_service.mcp_check import McpCheck, MissingServer, missing_mcp_servers
@@ -45,6 +46,24 @@ _LISTED_SERVERS = 4
 # token that the bell's redaction then fails to match. A line that would put the
 # body over the bell's limit is counted instead, including data hand-edited past
 # the save caps.
+
+# A job's name and a server's name are typed text, and the body is drawn as
+# markdown by the bell and sent as written to every bridged channel. A line that
+# holds a line break or a bracket is listed as one line of plain words, with no
+# escape: a backslash or a code span shows as typed where no markdown is drawn.
+#
+# The bell redacts the whole body after it is built: it reads line starts, tags
+# and runs of lines, a credential can reach from one job's line into the next,
+# and its bracketed tag before a parenthesis is a markdown link. So once a line
+# is rewritten, or a tag would open a link, a job is listed only if the bell
+# reads its line alone as it reads it in the body, typed and as listed, and hides
+# nothing in a rewritten line. A body with neither is left as typed.
+#: A line break or a control character other than TAB, the set a job's name may
+#: not carry when it is saved (``cron_service.fields``). A run reads as one space.
+_BREAKS_RE = re.compile(r"[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029]+")
+#: The characters that open or close a link, an autolink or a tag, each read as a
+#: parenthesis: plain ASCII that no channel draws as markup.
+_BRACKETS = str.maketrans("[]<>", "()()")
 
 #: job id -> (job name, what it lacks)
 Found = dict[str, tuple[str, list[MissingServer]]]
@@ -138,29 +157,80 @@ def _describe(missing: list[MissingServer]) -> str:
     return ", ".join(parts)
 
 
-def _body(found: Found) -> str:
+def _one_line(text: str) -> str:
+    """*text* on one line, with no character that opens or closes a link or a tag."""
+    return _BREAKS_RE.sub(" ", text).translate(_BRACKETS)
+
+
+def _as_stored(text: str) -> str:
+    """*text* after the two redaction passes the bell runs on a note, in its order."""
+    from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+
+    return redact_credentials(redact_exfiltration_urls(text)[0])[0]
+
+
+def _tag_opens_link(stored: str) -> bool:
+    """Whether a redaction tag sits directly before a parenthesis in *stored*."""
+    from kiro_crew.security import CREDENTIAL_REDACTION_TAGS
+
+    return any(f"{tag}(" in stored for tag in CREDENTIAL_REDACTION_TAGS)
+
+
+def _holds(body: str, line: str) -> bool:
+    """Whether *line* stands in *body* whole, from a line start to a line end."""
+    return f"\n{line}\n" in f"\n{body}"
+
+
+def _report(found: Found, lines: list[str]) -> str:
+    """The body that lists *lines* and counts every other job of *found*."""
     closing = (
         "Fix them on the MCP Servers or Connections page before these jobs run again. "
         "Each job's row on the Schedule page shows what it lacks."
     )
-    lines: list[str] = []
+    omitted = len(found) - len(lines)
+    counted = [f"- and {omitted} more"] if omitted else []
+    return "\n".join([*lines, *counted, "", closing])
+
+
+def _plain_report(found: Found, typed: list[str], stored: str) -> str:
+    """The body for *typed* lines, of which the bell stores *stored*, with no markup.
+
+    Each round counts the jobs whose lines the bell reads differently in the body
+    as listed, so there is at most one round per listed job.
+    """
+    # (the line as listed, the line as the bell stores it)
+    kept: list[tuple[str, str]] = []
+    for line in typed:
+        alone, plain = _as_stored(line), _one_line(line)
+        if not _holds(stored, alone):
+            continue
+        if plain != line:
+            if alone == line and _as_stored(plain) == plain:
+                kept.append((plain, plain))
+        elif not _tag_opens_link(alone):
+            kept.append((line, alone))
+    while True:
+        body = _report(found, [listed for listed, _ in kept])
+        stored = _as_stored(body)
+        still = [pair for pair in kept if _holds(stored, pair[1])]
+        if len(still) == len(kept):
+            return body
+        kept = still
+
+
+def _body(found: Found) -> str:
+    typed: list[str] = []
     for name, missing in sorted(found.values(), key=lambda item: item[0]):
-        if len(lines) == _LISTED_JOBS:
+        if len(typed) == _LISTED_JOBS:
             break
         line = f"- **{name}**: {_describe(missing)}"
-        candidate = [*lines, line]
-        omitted = len(found) - len(candidate)
-        if omitted:
-            candidate.append(f"- and {omitted} more")
-        candidate.extend(("", closing))
-        if len("\n".join(candidate)) <= _MAX_BODY_LEN:
-            lines.append(line)
-
-    omitted = len(found) - len(lines)
-    if omitted:
-        lines.append(f"- and {omitted} more")
-    lines.extend(("", closing))
-    return "\n".join(lines)
+        if len(_report(found, [*typed, line])) <= _MAX_BODY_LEN:
+            typed.append(line)
+    body = _report(found, typed)
+    stored = _as_stored(body)
+    if all(_one_line(line) == line for line in typed) and not _tag_opens_link(stored):
+        return body
+    return _plain_report(found, typed, stored)
 
 
 def _payload(found: Found, key: str = KEY) -> NotificationPayload:
@@ -178,6 +248,7 @@ def _payload(found: Found, key: str = KEY) -> NotificationPayload:
         body=_body(found),
         url=SCHEDULE_URL,
         key=key,
+        waits_on_person=True,
     )
     payload.validate()
     return payload

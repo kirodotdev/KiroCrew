@@ -346,6 +346,15 @@ def _retire_stale_include_text(store, r):
     return functools.partial(watcher._retire_stale_include_text, r.sid, ["/notes/doc.adoc"])
 
 
+def _dashboard_skip_file(store, r):
+    from kiro_crew.dashboard.handlers.knowledge_sources import _set_file_state
+    from kiro_crew.knowledge.folder_watcher import FolderWatcher
+
+    watcher = FolderWatcher(store, MagicMock())
+    watcher._update_state(r.sid, "/notes/doc.md", "H1", 1.0, "[]", "now", "failed")
+    return functools.partial(_set_file_state, store, r.sid, "/notes/doc.md", "skipped")
+
+
 def _agent_residue(store, *, gone_group: bool) -> str:
     """An agent document's unowned items and the marker of the ingest that wrote them."""
     from kiro_crew.knowledge.agent_source import ensure_agent_source
@@ -404,6 +413,7 @@ _OTHER_WRITES = {
     "reclaim_orphans:sources": _reclaim_orphan_sources,
     "reclaim_orphans:relations": _reclaim_orphan_relations,
     "retire_stale_include_text": _retire_stale_include_text,
+    "dashboard_skip_file": _dashboard_skip_file,
     "adopt_agent_sole_copy_residue": _adopt_sole_copy_residue,
     "reclaim_agent_source_residue:chunk": _reclaim_agent_residue,
     "ensure_entity_alias_index": _ensure_entity_alias_index,
@@ -652,3 +662,49 @@ def test_the_memory_change_log_install_logs_its_own_error(
     assert fake.seen[fake.seen.index("COMMIT") + 1 :] == ([] if rolled_back else ["ROLLBACK"])
     assert not real.in_transaction
     assert not changelog.is_installed(real, memory._lineage)
+
+
+_AUDIT_INSERT = (
+    "INSERT INTO memory_events (event_type, memory_type, memory_key, "
+    "old_value, new_value, source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
+)
+_GROUPED_WRITES = {
+    "set_semantic_if_absent": lambda s: s.set_semantic_if_absent(
+        "project.app.auth_design", "tokens", 0.9, "copy", after_commit=[]
+    ),
+    "write_episodic": lambda s: s.write_episodic(
+        "The team agreed to cut the release after the freeze.",
+        conversation_id="chat-7",
+        source="copy",
+        preserve_existing=True,
+        defer_embedding=True,
+        after_commit=[],
+    ),
+}
+
+
+@pytest.mark.parametrize("write", _GROUPED_WRITES.values(), ids=list(_GROUPED_WRITES))
+def test_a_grouped_memory_write_raises_the_error_its_audit_event_ended_on(
+    tmp_path, monkeypatch, opened, write
+):
+    """A copy job's group sees the full disk, not "no such savepoint", and ends ``disk_full``."""
+    from kiro_crew import memory_copy_job
+    from kiro_crew.vector_memory import create_member_database, open_member_database
+
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    path = tmp_path / "member-alice" / "memory.db"
+    create_member_database(path, member_id="alice", store_id="member-alice")
+    memory = opened(open_member_database(path, member_id="alice", store_id="member-alice"))
+    real = memory._db
+    memory._db = fake = _Faulty(real, {_AUDIT_INSERT: FULL}, rolled_back=True)
+    try:
+        with memory._db_lock:  # the copy job's group: its own transaction, under the lock
+            real.execute("BEGIN IMMEDIATE")
+            with pytest.raises(sqlite3.OperationalError) as caught:
+                write(memory)
+    finally:
+        memory._db = real
+    assert str(caught.value) == FULL
+    assert memory_copy_job.disk_full(caught.value)
+    assert fake.seen.count(_AUDIT_INSERT) == 1
+    assert not real.in_transaction

@@ -220,7 +220,8 @@ async def test_B_trust_this_worker_trusts_the_worker_not_its_conductor(state):
 
 
 @pytest.mark.asyncio
-async def test_F1_card_trust_does_not_pass_to_the_sessions_the_worker_creates(state):
+async def test_F1_card_trust_passes_to_the_sessions_the_worker_creates(state):
+    from kiro_crew.dashboard.approval_inheritance import inherit_posture
     from kiro_crew.dashboard.approval_posture import trust_carries
 
     worker, _fut, _mid = _crew(state)
@@ -231,8 +232,13 @@ async def test_F1_card_trust_does_not_pass_to_the_sessions_the_worker_creates(st
         )
         assert resp.status == 200, await resp.text()
     assert worker._trust is True and worker._trust_card_scoped is True
-    # A session this worker creates later is born asking.
-    assert trust_carries(worker) is False
+    # A session this worker creates later is born trusted, by its creator and not the owner.
+    assert trust_carries(worker) is True
+    child = state.get_or_create_slot("child", origin=SlotOrigin.USER)
+    assert child._trust is False
+    inherit_posture(child, worker)
+    assert child._trust is True and child._trust_owner_set is False
+    assert child._trust_card_scoped is False
 
 
 @pytest.mark.asyncio
@@ -354,6 +360,117 @@ async def test_F7_a_coordinator_approval_from_the_card_is_pinned_to_its_instance
         )
         assert resp.status == 200, await resp.text()
     assert fut.done() and fut.result() is True
+
+
+_OVERRIDES = ("deny_override_once", "deny_override_session")
+_CARD = "/api/chat/slots/root/crew-workers/w/approve"
+
+
+def _override(state, registry: str):
+    """A deny-rule override card the worker waits on, the worker's own (``native``) or its
+    sub-agent's (``coordinator``): the future, and the target its card names."""
+    marks = {"deny_override_rule": "aws-destructive-ec2-terminate"}
+    if registry == "coordinator":
+        _crew(state)
+        fut = _coordinator(state, "req-1", "a1b2c3")
+        state._pending_approvals["req-1"].update(marks)
+        return fut, {"request_id": "req-1", "request_instance": "a1b2c3"}
+    worker, _plain, _mid = _crew(state)
+    fut = asyncio.get_running_loop().create_future()
+    row = worker.append("permission", "Shell", json.dumps({"request_id": "rid-2", **marks}))
+    worker.register_approval("rid-2", fut, row)
+    return fut, {"request_id": "rid-2", "request_mid": worker.approval_instance("rid-2")}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decision", _OVERRIDES)
+@pytest.mark.parametrize("registry", ["native", "coordinator"])
+async def test_the_card_answers_a_workers_deny_rule_override(state, registry, decision):
+    fut, target = _override(state, registry)
+    async with TestClient(_server(state, _owner)) as client:
+        # A plain approve never overrides a rule, and leaves the request waiting.
+        resp = await client.post(_CARD, json={"action": "approve", **target})
+        assert resp.status == 400
+        assert (await resp.json())["code"] == "deny_override_card_answer"
+        # A stale card's target decides nothing.
+        stale = {"request_mid": "stale", "request_instance": "ffff"}
+        resp = await client.post(
+            _CARD,
+            json={"action": decision, **target, **{k: stale[k] for k in target if k in stale}},
+        )
+        assert resp.status == 404
+        assert not fut.done()
+        resp = await client.post(_CARD, json={"action": decision, **target})
+        assert resp.status == 200, await resp.text()
+    if registry == "native":
+        assert fut.result() == decision
+    else:
+        assert fut.result() is True
+        scope = state._pending_approvals["req-1"]["deny_override_scope"]
+        assert f"deny_override_{scope}" == decision
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("registry", ["native", "coordinator"])
+@pytest.mark.parametrize("caller", ["teammate", "app", "internal", "pane"])
+async def test_only_the_machine_owner_overrides_from_the_card(state, monkeypatch, caller, registry):
+    from kiro_crew.dashboard.instance_pane_marker import PANE_RELAY_MARKER
+
+    # A Shared Crew teammate passes the owner gate and still is not the machine owner.
+    monkeypatch.setattr(
+        "kiro_crew.shared_crew.teammate_access.teammate_passes_owner_gate", lambda _request: True
+    )
+
+    @web.middleware
+    async def _caller(request: web.Request, handler):
+        request["app"] = "some-app" if caller == "app" else ""
+        request["user"] = "relay:bob" if caller == "teammate" else "local-app"
+        if caller == "internal":
+            request["internal_auth"] = True
+        return await handler(request)
+
+    fut, target = _override(state, registry)
+    headers = {PANE_RELAY_MARKER: "1"} if caller == "pane" else {}
+    async with TestClient(_server(state, _caller)) as client:
+        for decision in _OVERRIDES:
+            resp = await client.post(_CARD, json={"action": decision, **target}, headers=headers)
+            assert resp.status in (403, 404), await resp.text()
+        assert not fut.done()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("registry", ["native", "coordinator"])
+async def test_an_override_answers_no_plain_card(state, registry):
+    _worker, fut, mid = _crew(state)
+    target = {"request_id": "rid-1", "request_mid": mid}
+    if registry == "coordinator":
+        fut = _coordinator(state)
+        target = {"request_id": "spawn:abc", "request_instance": "a1b2c3"}
+    async with TestClient(_server(state, _owner)) as client:
+        resp = await client.post(_CARD, json={"action": "deny_override_once", **target})
+        assert resp.status == 400
+        assert (await resp.json())["code"] == "deny_override_not_offered"
+    assert not fut.done()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("registry", ["native", "coordinator"])
+@pytest.mark.parametrize("scope", ["session", ""])
+async def test_only_the_button_that_names_the_session_gives_its_yes(state, registry, scope):
+    from kiro_crew.dashboard.session_approvals import is_session_yes
+
+    _worker, fut, mid = _crew(state)
+    target = {"request_id": "rid-1", "request_mid": mid}
+    if registry == "coordinator":
+        fut = _coordinator(state)
+        target = {"request_id": "spawn:abc", "request_instance": "a1b2c3"}
+    async with TestClient(_server(state, _owner)) as client:
+        resp = await client.post(
+            _CARD, json={"action": "approve", **target, **({"scope": scope} if scope else {})}
+        )
+        assert resp.status == 200, await resp.text()
+    assert fut.result() in (True, "approved")
+    assert is_session_yes(fut) is (scope == "session")
 
 
 @pytest.mark.asyncio

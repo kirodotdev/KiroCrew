@@ -10,12 +10,12 @@ List tool approvals.
 
 | About | This endpoint |
 |---|---|
-| Status | Available now: owner only |
+| Status | Available now: owner and remote owner credential |
 | Tier | Owner |
 | Stability | stable |
-| Callers the API defines | The owner, with the owner's own sign-in. |
+| Callers the API defines | The owner, with the owner's own sign-in. The owner's own program, with a remote owner credential that holds `approvals:answer`. |
 
-Lists tool approvals in one state, oldest first, across every session on this Kiro Crew. It covers both places the gateway keeps an approval, a background request (a cron job's, a subagent's) and a chat turn's own tool prompt. The gateway gives a request its apr_ id the first time one of these routes sees it and keeps the id on disk with its state, its times, why it expired and its session. An id survives a gateway restart. A request that was pending when the gateway process ended, or whose ending was not yet written when the process ended, reads expired with expired_reason gateway_restart afterwards, and is not in the pending list. Requests that open and end between calls get no id; this list is not an audit trail. The security event log is. A record file whose content is not valid is moved aside and the list goes on from an empty record. A record file that cannot be read is left in place and the list answers 503 instance_unavailable. 503 instance_unavailable also when a file whose content is not valid cannot be moved aside, or the record cannot be written before the answer. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.
+Lists tool approvals in one state, oldest first, across every session on this Kiro Crew. It covers both places the gateway keeps an approval, a background request (a cron job's, a subagent's) and a chat turn's own tool prompt. The gateway gives a request its apr_ id the first time one of these routes sees it and keeps the id on disk with its state, its times, why it expired and its session. An id survives a gateway restart. A request that was pending when the gateway process ended, or whose ending was not yet written when the process ended, reads expired with expired_reason gateway_restart afterwards, and is not in the pending list. Requests that open and end between calls get no id; this list is not an audit trail. The security event log is. A record file whose content is not valid is moved aside and the list goes on from an empty record. A record file that cannot be read is left in place and the list answers 503 instance_unavailable. 503 instance_unavailable also when a file whose content is not valid cannot be moved aside, or the record cannot be written before the answer. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only. Accepted amendment, 2026-12-22: a remote owner credential (RFC, "Remote owner credential") is served too, with approvals:answer.
 
 Query parameters:
 
@@ -58,8 +58,9 @@ Errors. The response body is [Error](schemas.md#error); its `error.code` field h
 | Status | Codes | Notes |
 |---|---|---|
 | 400 | `invalid_request`, `unsupported_parameter`, `unsupported_tool_type` | 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers. |
-| 401 | `invalid_token`, `stale_session_reauth` | 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. |
-| 403 | `owner_only` | 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. |
+| 401 | `invalid_token`, `stale_session_reauth` | 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. |
+| 403 | `owner_only` | 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused. |
+| 429 | `rate_limited`, `concurrency_limit`, `quota_exhausted`, `notification_limited` | 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers. |
 | 500 | `internal_error` | 500: internal_error. For embed-credential endpoints: no quota headers. |
 | 503 | `instance_unavailable` | 503: instance_unavailable. For embed-credential endpoints: no quota headers. |
 
@@ -69,12 +70,12 @@ Read one tool approval.
 
 | About | This endpoint |
 |---|---|
-| Status | Available now: owner only |
+| Status | Available now: owner and remote owner credential |
 | Tier | Owner |
 | Stability | stable |
-| Callers the API defines | The owner, with the owner's own sign-in. |
+| Callers the API defines | The owner, with the owner's own sign-in. The owner's own program, with a remote owner credential that holds `approvals:answer`. |
 
-Returns one approval by its apr_ id, in whatever state it is. An id survives a gateway restart. An id from before a restart reads with an empty tool, reason and arguments; one that was pending when the gateway process ended, or whose ending was not yet written then, reads expired with expired_reason gateway_restart. An id the gateway never gave, or one lost with a record file whose content was not valid, is 404. A record file that cannot be read is left in place and the route answers 503 instance_unavailable. 503 instance_unavailable also when a file whose content is not valid cannot be moved aside, or the record cannot be written before the answer. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.
+Returns one approval by its apr_ id, in whatever state it is. An id survives a gateway restart. An id from before a restart reads with an empty tool, reason and arguments; one that was pending when the gateway process ended, or whose ending was not yet written then, reads expired with expired_reason gateway_restart. An id the gateway never gave, or one lost with a record file whose content was not valid, is 404. A record file that cannot be read is left in place and the route answers 503 instance_unavailable. 503 instance_unavailable also when a file whose content is not valid cannot be moved aside, or the record cannot be written before the answer. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only. Accepted amendment, 2026-12-22: a remote owner credential (RFC, "Remote owner credential") is served too, with approvals:answer.
 
 Path parameters:
 
@@ -115,15 +116,17 @@ Response body fields (`application/json`), [OwnerApproval](schemas.md#ownerappro
 | `decided_at` | integer or null | no |  |
 | `expired_reason` | `timeout`, `gateway_restart`, `turn_cancelled`, `null` | no | Only with state expired. timeout: nobody answered, the turn was cancelled, or the request stopped waiting. gateway_restart: after a restart, a row still pending on disk reads expired whether its request was still waiting or had ended without its ending being written. turn_cancelled: POST /v1/responses/{response_id}/cancel cancelled the turn that was waiting on it. |
 | `decided_by` | object or null | no | Who answered through this API, never a token. Null while pending, for an ending made elsewhere (the dashboard, a Stop), and on every record from before a gateway restart (it is not kept on disk). State reflects the saved ending, with a saved pending row reading expired after a restart. |
+| `crew` | [OwnerApprovalCrew](schemas.md#ownerapprovalcrew) | no |  |
 | `background_request` | object or null | no | Only on a pending approval that a background job raised (a cron job, a subagent, a task run): what an owner with no dashboard needs to decide it, as the gateway holds the request while it waits. It says which kind of job asked (source) and which job (requester), the task run a task gate belongs to, and the card marks that change what approving means; id, instance and ts name the request. The tool, its input, its reason and the session are fields of the approval itself. Null on every other approval, and once the request is answered or gone. Not kept on disk. Proposed, not accepted. |
 
 Errors. The response body is [Error](schemas.md#error); its `error.code` field holds the code.
 
 | Status | Codes | Notes |
 |---|---|---|
-| 401 | `invalid_token`, `stale_session_reauth` | 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. |
-| 403 | `owner_only` | 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. |
+| 401 | `invalid_token`, `stale_session_reauth` | 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. |
+| 403 | `owner_only` | 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused. |
 | 404 | `not_found`, `model_not_found` | 404: not_found, model_not_found. For embed-credential endpoints: no quota headers. |
+| 429 | `rate_limited`, `concurrency_limit`, `quota_exhausted`, `notification_limited` | 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers. |
 | 500 | `internal_error` | 500: internal_error. For embed-credential endpoints: no quota headers. |
 | 503 | `instance_unavailable` | 503: instance_unavailable. For embed-credential endpoints: no quota headers. |
 
@@ -133,12 +136,12 @@ Answer a tool approval.
 
 | About | This endpoint |
 |---|---|
-| Status | Available now: owner only |
+| Status | Available now: owner and remote owner credential |
 | Tier | Owner |
 | Stability | stable |
-| Callers the API defines | The owner, with the owner's own sign-in. |
+| Callers the API defines | The owner, with the owner's own sign-in. The owner's own program, with a remote owner credential that holds `approvals:answer`. |
 
-Answers one pending approval with allow or deny. The answer goes to the request the id was given to and never to a later request under the same caller id. The first answer wins: any later one, and an answer to an approval that has expired, gets 409 approval_already_resolved. deny refuses that one call and the turn goes on. A security-rule override card takes deny here; allow is 403 approval_requires_dashboard, because only the dashboard shows the rule being overridden. An id from before a gateway restart is still known, and it is never pending, so an answer to it gets 409 approval_already_resolved; an id lost with a record file whose content was not valid is 404. A record file that cannot be read is left in place and the route answers 503 instance_unavailable. 503 instance_unavailable also when a file whose content is not valid cannot be moved aside. A failed record write after the answer reaches the waiting tool is logged and the response stays 200. The route writes an SEL row for each answer and for its 403 approval_requires_dashboard and 409 approval_already_resolved refusals. An audit failure does not change the response. Not in this amendment: allow_always, and an answer from a Shared Crew teammate. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.
+Answers one pending approval with allow or deny. The answer goes to the request the id was given to and never to a later request under the same caller id. The first answer wins: any later one, and an answer to an approval that has expired, gets 409 approval_already_resolved. deny refuses that one call and the turn goes on. A security-rule override card takes deny here; allow is 403 approval_requires_dashboard, because only the dashboard shows the rule being overridden. An id from before a gateway restart is still known, and it is never pending, so an answer to it gets 409 approval_already_resolved; an id lost with a record file whose content was not valid is 404. A record file that cannot be read is left in place and the route answers 503 instance_unavailable. 503 instance_unavailable also when a file whose content is not valid cannot be moved aside. A failed record write after the answer reaches the waiting tool is logged and the response stays 200. The route writes an SEL row for each answer and for its 403 approval_requires_dashboard and 409 approval_already_resolved refusals. An audit failure does not change the response. Not in this amendment: allow_always, and an answer from a Shared Crew teammate. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only. Accepted amendment, 2026-12-22: a remote owner credential (RFC, "Remote owner credential") is served too, with approvals:answer.
 
 Path parameters:
 
@@ -185,6 +188,7 @@ Response body fields (`application/json`), [OwnerApproval](schemas.md#ownerappro
 | `decided_at` | integer or null | no |  |
 | `expired_reason` | `timeout`, `gateway_restart`, `turn_cancelled`, `null` | no | Only with state expired. timeout: nobody answered, the turn was cancelled, or the request stopped waiting. gateway_restart: after a restart, a row still pending on disk reads expired whether its request was still waiting or had ended without its ending being written. turn_cancelled: POST /v1/responses/{response_id}/cancel cancelled the turn that was waiting on it. |
 | `decided_by` | object or null | no | Who answered through this API, never a token. Null while pending, for an ending made elsewhere (the dashboard, a Stop), and on every record from before a gateway restart (it is not kept on disk). State reflects the saved ending, with a saved pending row reading expired after a restart. |
+| `crew` | [OwnerApprovalCrew](schemas.md#ownerapprovalcrew) | no |  |
 | `background_request` | object or null | no | Only on a pending approval that a background job raised (a cron job, a subagent, a task run): what an owner with no dashboard needs to decide it, as the gateway holds the request while it waits. It says which kind of job asked (source) and which job (requester), the task run a task gate belongs to, and the card marks that change what approving means; id, instance and ts name the request. The tool, its input, its reason and the session are fields of the approval itself. Null on every other approval, and once the request is answered or gone. Not kept on disk. Proposed, not accepted. |
 
 Errors. The response body is [Error](schemas.md#error); its `error.code` field holds the code.
@@ -192,9 +196,10 @@ Errors. The response body is [Error](schemas.md#error); its `error.code` field h
 | Status | Codes | Notes |
 |---|---|---|
 | 400 | `invalid_request`, `unsupported_parameter`, `unsupported_tool_type` | 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers. |
-| 401 | `invalid_token`, `stale_session_reauth` | 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. |
-| 403 | `owner_only`, `approval_requires_dashboard` | 403: owner_only, approval_requires_dashboard. owner_only: a caller that is not the host owner. approval_requires_dashboard: allow on a security-rule override card; deny works here |
+| 401 | `invalid_token`, `stale_session_reauth` | 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. |
+| 403 | `owner_only`, `approval_requires_dashboard` | 403: owner_only, approval_requires_dashboard. owner_only: a caller that is not the host owner. approval_requires_dashboard: allow on a security-rule override card; deny works here. Accepted amendment, 2026-12-22: to a remote owner credential also insufficient_scope and grant_paused |
 | 404 | `not_found`, `model_not_found` | 404: not_found, model_not_found. For embed-credential endpoints: no quota headers. |
 | 409 | `approval_already_resolved` | approval_already_resolved: the approval was already answered, has expired, or its request is gone |
+| 429 | `rate_limited`, `concurrency_limit`, `quota_exhausted`, `notification_limited` | 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers. |
 | 500 | `internal_error` | 500: internal_error. For embed-credential endpoints: no quota headers. |
 | 503 | `instance_unavailable` | 503: instance_unavailable. For embed-credential endpoints: no quota headers. |

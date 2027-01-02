@@ -13,8 +13,8 @@ is captured on any host; the floor, the re-check and the service's reasons run a
 ship.
 
 * ``ComputerUseBackend.live_frame`` answers ``unsupported``, so every backend that does
-  not stream refuses by inheritance: the fake, ``UnsupportedBackend``, the native Linux
-  driver and the upstream driver.
+  not stream refuses by inheritance: the fake, ``UnsupportedBackend`` and the native
+  Linux driver.
 * ``ComputerUseService.live_frame`` holds a frame for the screenshot floor on its own
   walk, the screenshot channel, the desktop session and the target policy on the title
   that walk read; it never writes the index, spools or relays, and never raises.
@@ -51,9 +51,7 @@ from kiro_crew.computer_use import (
     windows_ffi,
 )
 from kiro_crew.computer_use.backend import ComputerUseBackend, UnsupportedBackend
-from kiro_crew.computer_use.driver_runtime.backend import CuaBackend
 from kiro_crew.computer_use.index import SnapshotIndex
-from kiro_crew.computer_use.linux_driver import LinuxBackend
 from kiro_crew.computer_use.macos_driver import MacOSBackend
 from kiro_crew.computer_use.service import ComputerUseService
 from kiro_crew.computer_use.types import (
@@ -88,6 +86,13 @@ _REQ = ls.rung_request(SnapshotRequest(max_nodes=321, max_depth=17), ls.LIVE_RUN
 def live_capture_fixture() -> ModuleType:
     """The module under test, imported here so a tree without it fails one test only."""
     return importlib.import_module("kiro_crew.computer_use.live_capture_macos")
+
+
+@pytest.fixture(autouse=True)
+def _the_title_of_the_window_passes(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """These cases are about the capture; ``test_computer_use_other_space_macos.py`` has the title."""
+    elsewhere = capture_macos.other_space_macos
+    _floor_monkeypatch.setattr(elsewhere, "target_may_be_driven", lambda *_: True)
 
 
 @pytest.fixture(autouse=True)
@@ -178,7 +183,7 @@ def _tick(svc: ComputerUseService) -> ls.LiveFrame:
 class TestOneTick:
     def test_the_walk_comes_before_the_capture_and_the_capture_between_two_reads(self, live, desk):
         result = MacOSBackend().live_frame(_APP, _REQ)
-        assert desk.events == ["lock", "walk", "read", "encode", "read", "walk"]
+        assert desk.events == ["lock", "walk", "read", "encode", "read", "walk", "lock"]
         assert result.ok and result.snapshot is not None
         assert result.snapshot.image_jpeg == _JPEG
         assert (result.snapshot.image_width, result.snapshot.image_height) == (960, 640)
@@ -197,6 +202,17 @@ class TestOneTick:
     def test_a_passing_frame_leaves_the_service_as_a_jpeg(self, live, desk):
         frame = _tick(_service())
         assert (frame.reason, frame.jpeg, frame.width, frame.height) == ("", _JPEG, 960, 640)
+
+    def test_a_backend_that_yields_leaves_the_service_as_a_yielded_tick(
+        self, live, desk, monkeypatch
+    ):
+        monkeypatch.setattr(
+            MacOSBackend,
+            "live_frame",
+            lambda self, app, req: DriverResult(ok=False, app=app, text=ls.TICK_YIELDED),
+        )
+        frame = _tick(_service())
+        assert (frame.yielded, frame.reason, frame.jpeg) == (True, "", b"")
 
     def test_the_backend_asks_for_a_model_capture_before_it_streams(self, live):
         assert MacOSBackend.live_capture_needs_consent is True
@@ -332,7 +348,7 @@ class TestTheWalkBetweenFrames:
         backend.live_frame(_APP, _REQ)
         desk.events.clear()
         result = backend.live_frame(_APP, _REQ)
-        assert desk.events == ["lock", "read", "encode", "read", "walk"]
+        assert desk.events == ["lock", "read", "encode", "read", "walk", "lock"]
         assert result.snapshot is not None and result.snapshot.image_jpeg == _JPEG
 
     def test_a_new_walk_budget_walks_afresh_and_a_new_rung_does_not(self, live, desk):
@@ -465,6 +481,48 @@ class TestTheKeptWalk:
         kept = walks.take(_APP, _REQ)
         assert kept is not None and kept.window_title == "new"
 
+    def test_each_window_keeps_its_own_walk(self):
+        walks = floors.LiveWalks(_Clock())
+        other = dataclasses.replace(_APP, window_id=_WINDOW_ID + 1)
+        walks.keep(_APP, _REQ, _walked())
+        walks.keep(other, _REQ, _walked(app=other))
+        assert walks.take(_APP, _REQ) == _walked()
+        assert walks.take(other, _REQ) == _walked(app=other)
+        assert walks.take(_APP, _REQ) is None
+
+    def test_a_take_for_one_window_leaves_another_windows_walk(self):
+        walks = floors.LiveWalks(_Clock())
+        other = dataclasses.replace(_APP, pid=_OTHER_PID)
+        walks.keep(_APP, _REQ, _walked())
+        assert walks.take(other, _REQ) is None
+        assert walks.take(_APP, _REQ) == _walked()
+
+    def test_walks_are_kept_for_at_most_as_many_windows_as_streams_run(self):
+        walks = floors.LiveWalks(_Clock())
+        apps = [
+            dataclasses.replace(_APP, window_id=_WINDOW_ID + n)
+            for n in range(ls.MAX_LIVE_STREAMS + 1)
+        ]
+        for app in apps:
+            walks.keep(app, _REQ, _walked(app=app))
+        # The oldest window kept is the one dropped.
+        assert walks.take(apps[0], _REQ) is None
+        for app in apps[1:]:
+            assert walks.take(app, _REQ) == _walked(app=app)
+
+    def test_a_window_kept_again_is_the_newest(self):
+        walks = floors.LiveWalks(_Clock())
+        apps = [
+            dataclasses.replace(_APP, window_id=_WINDOW_ID + n)
+            for n in range(ls.MAX_LIVE_STREAMS + 1)
+        ]
+        for app in apps[:-1]:
+            walks.keep(app, _REQ, _walked(app=app))
+        walks.keep(apps[0], _REQ, _walked(app=apps[0]))
+        walks.keep(apps[-1], _REQ, _walked(app=apps[-1]))
+        assert walks.take(apps[0], _REQ) == _walked(app=apps[0])
+        assert walks.take(apps[1], _REQ) is None
+
 
 class TestTheSession:
     def test_a_locked_screen_holds_the_frame_before_any_read_of_the_window(self, live, desk):
@@ -473,6 +531,13 @@ class TestTheSession:
         assert (result.ok, result.text) == (False, ls.REASON_SCREEN_LOCKED)
         assert desk.events == ["lock"]
         assert _tick(_service()).reason == ls.REASON_SCREEN_LOCKED
+
+    def test_a_screen_that_locks_during_the_tick_drops_its_frame(self, live, desk, monkeypatch):
+        answers = iter([False, True])
+        monkeypatch.setattr(session_macos, "screen_locked", lambda: next(answers))
+        result = MacOSBackend().live_frame(_APP, _REQ)
+        assert len(desk.encoded) == 1
+        assert (result.ok, result.text, result.snapshot) == (False, ls.REASON_SCREEN_LOCKED, None)
 
     def test_no_desktop_session_holds_the_frame_before_any_read(self, live, desk, monkeypatch):
         monkeypatch.setattr(
@@ -654,6 +719,7 @@ class TestOneWindowsTick:
             "encode",
             "read",
             "walk",
+            "desktop",
         ]
         assert result.ok and result.snapshot is not None
         assert result.snapshot.image_jpeg == _JPEG
@@ -967,6 +1033,13 @@ class TestTheWindowsSession:
         assert win.events == ["desktop"]
         assert _win_tick().reason == ls.REASON_SCREEN_LOCKED
 
+    def test_a_session_that_locks_during_the_tick_drops_its_frame(self, live_win, win, monkeypatch):
+        answers = iter([True, False])
+        monkeypatch.setattr(windows_desktop, "input_desktop_reachable", lambda: next(answers))
+        result = WindowsBackend().live_frame(_WIN_APP, _REQ)
+        assert len(win.encoded) == 1
+        assert (result.ok, result.text, result.snapshot) == (False, ls.REASON_SCREEN_LOCKED, None)
+
     def test_an_unreadable_input_desktop_refuses_nothing(self, live_win, win):
         win.reachable = None
         assert _win_tick().jpeg == _JPEG
@@ -1073,9 +1146,7 @@ def _streaming_service(
 
 
 class TestTheSeam:
-    @pytest.mark.parametrize(
-        "cls", [UnsupportedBackend, FakeComputerUseBackend, LinuxBackend, CuaBackend]
-    )
+    @pytest.mark.parametrize("cls", [UnsupportedBackend, FakeComputerUseBackend])
     def test_a_backend_that_does_not_stream_inherits_the_refusal(self, cls) -> None:
         assert cls.live_frame is ComputerUseBackend.live_frame
 
@@ -1181,7 +1252,21 @@ class TestTheServiceFloors:
         svc, backend = _streaming_service(DriverResult(ok=True, snapshot=_streamed()))
         with patch("kiro_crew.computer_use.enable_state.locked_by_policy", return_value=True):
             frame = _tick(svc)
-        assert frame.reason == ls.REASON_DISABLED
+        assert frame.reason == ls.REASON_NOT_ALLOWED
+        assert backend.live_calls == 0
+
+    def test_what_keeps_every_frame_back_is_read_without_the_backend(self) -> None:
+        svc, backend = _streaming_service(DriverResult(ok=True, snapshot=_streamed()))
+        assert svc.live_block(session_key="chat-1") == ""
+        with patch(
+            "kiro_crew.computer_use.gate.permitted_observation_channels",
+            return_value=frozenset(),
+        ):
+            assert svc.live_block(session_key="chat-1") == ls.REASON_OBSERVATION_WITHHELD
+        svc, backend = _streaming_service(
+            DriverResult(ok=True, snapshot=_streamed()), refusal="no session"
+        )
+        assert svc.live_block(session_key="chat-1") == ls.REASON_NO_DESKTOP_SESSION
         assert backend.live_calls == 0
 
     def test_no_desktop_session_holds_the_frame_before_any_capture(self) -> None:

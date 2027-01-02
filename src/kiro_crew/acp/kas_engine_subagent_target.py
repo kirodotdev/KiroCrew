@@ -27,6 +27,8 @@ alone. So do a sub-agent target's servers. A server from the OS user's
 ``mcp.json`` is in the default agent's block, so the helper shares it as the
 parent holds it; a project's ``mcp.json`` server reaches neither (the settings
 stamp, ``kas_settings_mcp.stamp_settings_mcp``, marks the helper not opted in).
+Nor does a settings-file server the parent's block carries as Kiro Crew's shadow
+(``kas_settings_mcp_env``): it is that file's server, never one the parent declares.
 """
 
 from __future__ import annotations
@@ -133,13 +135,14 @@ def shared_servers(parent: dict[str, Any], stub_server_names: Iterable[str]) -> 
     a server the parent's spec declares (the settings stamp's ``declared``). A
     server counts only when the parent's ``tools`` mount it and its
     ``excludedTools`` do not withdraw it whole. Never one of Kiro Crew's own
-    (:func:`own_servers`), and never a name the engine reads as a tag or a pattern
-    in a ``tools`` entry. The block entry is a copy of the PROJECTED one, so the
-    helper's declaration is the parent's byte for byte.
+    (:func:`own_servers`), never a settings-file shadow the stamp lists
+    (``kas_settings_mcp.env_shadows``), and never a name the engine reads as a tag or
+    a pattern in a ``tools`` entry. The block entry is a copy of the PROJECTED one,
+    so the helper's declaration is the parent's byte for byte.
     """
     import copy
 
-    from kiro_crew.acp.kas_settings_mcp import CREW_SETTINGS_MCP_KEY
+    from kiro_crew.acp.kas_settings_mcp import CREW_SETTINGS_MCP_KEY, env_shadows
 
     held = parent.get("mcpServers")
     block = held if isinstance(held, dict) else {}
@@ -148,7 +151,7 @@ def shared_servers(parent: dict[str, Any], stub_server_names: Iterable[str]) -> 
     pooled = {n for n in stub_server_names if n in (declared or ())}
     excluded = parent.get("excludedTools")
     withdrawn = set(excluded) if isinstance(excluded, list) else set()
-    own = own_servers()
+    own = own_servers() | env_shadows(parent)
     out: dict[str, Any] = {}
     for name in sorted(n for n in {*block, *pooled} if isinstance(n, str) and n):
         if name in own or name in _ENGINE_TAGS or any(c in name for c in "/*?"):

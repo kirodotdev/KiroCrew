@@ -20,7 +20,15 @@ import pytest
 
 from kiro_crew import task_executor
 from kiro_crew.acp.types import TurnUsage
-from kiro_crew.acp_backends import ACP_BACKEND_DEEPSEEK, ACP_BACKEND_KAS
+from kiro_crew.acp_backends import (
+    ACP_BACKEND_CODEX,
+    ACP_BACKEND_DEEPSEEK,
+    ACP_BACKEND_GOOSE,
+    ACP_BACKEND_KAS,
+    ACP_BACKEND_OPENCODE,
+    ACP_BACKEND_STRANDS,
+)
+from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.providers.base import (
     EVENT_COMPLETE,
     EVENT_PERMISSION_REQUEST,
@@ -105,6 +113,76 @@ async def test_task_runner_still_compacts_a_backend_that_can(monkeypatch, caplog
     assert "Task 1: compaction succeeded" in _executor_logs(caplog)
     client.compact.assert_awaited_once()
     sessions.reset.assert_not_awaited()
+
+
+def _compacting_client(
+    backend: str, pct_after: float, result: dict | None = None
+) -> _OverflowClient:
+    """A backend Crew may send ``/compact``, at *pct_after* percent once it answered."""
+    client = _OverflowClient(None)
+    client.capabilities = capabilities_for(backend)  # type: ignore[attr-defined]
+    client.context_usage_pct = MagicMock(return_value=pct_after)  # type: ignore[attr-defined]
+    if result is not None:
+        client.wait_for_compaction = AsyncMock(return_value=result)
+    return client
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pct_after", [92.1, task_executor._MID_STREAM_COMPACT_PCT])
+async def test_a_strands_compact_that_leaves_the_context_over_is_reset_as_before(
+    monkeypatch, caplog, pct_after
+):
+    """A compaction that reported no size leaves the reading where it was. The
+    step would be torn down again at its next tool call, and the task would fail
+    at the arm's last try, where it went on before Crew could compact Strands."""
+    client = _compacting_client(ACP_BACKEND_STRANDS, pct_after)
+    with caplog.at_level(logging.INFO, logger="kiro_crew.task_executor"):
+        sessions = await _run_overflow(monkeypatch, client)
+    logs = _executor_logs(caplog)
+    assert "Task 1: compaction completed, context still over, resetting session" in logs
+    assert "Task 1: compaction succeeded" not in logs
+    client.compact.assert_awaited_once()
+    sessions.reset.assert_awaited_once_with(_SESSION_KEY)
+
+
+@pytest.mark.asyncio
+async def test_a_strands_compact_that_brings_the_context_under_keeps_the_session(
+    monkeypatch, caplog
+):
+    client = _compacting_client(ACP_BACKEND_STRANDS, 89.9)
+    with caplog.at_level(logging.INFO, logger="kiro_crew.task_executor"):
+        sessions = await _run_overflow(monkeypatch, client)
+    assert "Task 1: compaction succeeded" in _executor_logs(caplog)
+    sessions.reset.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend", [ACP_BACKEND_OPENCODE, ACP_BACKEND_CODEX, ACP_BACKEND_GOOSE])
+async def test_every_other_backend_is_not_asked_for_its_reading(monkeypatch, caplog, backend):
+    """A compaction that completes ends the arm there, whatever the reading is."""
+    client = _compacting_client(backend, 99.0)
+    with caplog.at_level(logging.INFO, logger="kiro_crew.task_executor"):
+        sessions = await _run_overflow(monkeypatch, client)
+    assert "Task 1: compaction succeeded" in _executor_logs(caplog)
+    client.context_usage_pct.assert_not_called()
+    sessions.reset.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("result", "logged"),
+    [({"type": "failed"}, "failed"), ({}, "unknown"), ({"type": None}, "None")],
+)
+@pytest.mark.parametrize("backend", [ACP_BACKEND_STRANDS, ACP_BACKEND_OPENCODE])
+async def test_a_compact_that_did_not_complete_is_reset_and_named_as_it_ended(
+    monkeypatch, caplog, backend, result, logged
+):
+    client = _compacting_client(backend, 10.0, result)
+    with caplog.at_level(logging.INFO, logger="kiro_crew.task_executor"):
+        sessions = await _run_overflow(monkeypatch, client)
+    assert f"Task 1: compaction {logged}, resetting session" in _executor_logs(caplog)
+    client.context_usage_pct.assert_not_called()
+    sessions.reset.assert_awaited_once_with(_SESSION_KEY)
 
 
 class _ReplProvider:

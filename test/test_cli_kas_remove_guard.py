@@ -116,6 +116,8 @@ def _engine(home: Path) -> Path:
     for rel in _ENGINE_FILES:
         (home / rel).parent.mkdir(parents=True, exist_ok=True)
         (home / rel).write_text("x")
+    # The header every Windows program starts with: a node.exe without it reads as broken.
+    (home / "node" / "node.exe").write_bytes(b"MZx")
     (home / "node" / "node.exe").chmod(0o755)
     (home / "install.json").write_text(
         json.dumps({"acp_server": "acp/server.js", "node_bin": "node/node.exe"})

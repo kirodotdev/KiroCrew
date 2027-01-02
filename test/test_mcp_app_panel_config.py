@@ -38,7 +38,7 @@ def test_mcp_app_panel_default_false():
 
 
 def test_mcp_app_panel_save_load(cfg_file):
-    cfg = KiroCrewConfig()
+    cfg = KiroCrewConfig.load()
     cfg.dashboard.mcp_app_panel = True
     cfg.save()
 

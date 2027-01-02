@@ -796,8 +796,10 @@ def test_the_row_names_a_bounded_number_of_keys(tmp_path, monkeypatch):
 
     [(args, _kwargs)] = _surfaced(repo, monkeypatch)
 
-    assert "k19, and" not in args[3] and "k19 and 80 more" in args[3]
-    assert "k20" not in args[3].split("and 80 more")[0]
+    # Only the words after the last "sets": the file's path before it can hold any text.
+    named = args[3].rsplit(" sets ", 1)[1]
+    assert "k19, and" not in named and "k19 and 80 more" in named
+    assert "k20" not in named
 
 
 def test_the_cli_refuses_a_missing_folder(tmp_path, owner_terminal):

@@ -6,10 +6,10 @@ approve-for-me keys) and returns one :class:`EffectiveMode`. Order, first match
 wins: YOLO (the gateway grant that reaches the slot, then the chat's own) >
 Trust > Reads > Approve for me > Normal.
 
-It does not apply the owner, turn, card or Bot-limit gates
-(``deny_override.slot_is_owners``, ``turn_is_owners``,
-``turn_follows_chat_mode``, ``_card_origin``, ``_no_auto_approve``): a caller
-that answers a card on the mode's behalf applies those itself.
+It does not apply the slot, turn, card or Bot-limit gates
+(``deny_override.slot_takes_chat_mode``, ``turn_follows_chat_mode``,
+``_card_origin``, ``_no_auto_approve``): a caller that answers a card on the mode's
+behalf applies those itself.
 
 Approve for me is reported only where it can run (``approve_for_me.owner_allows``:
 a KAS session the owner drives, permitted by policy); anywhere else the chat
@@ -59,23 +59,40 @@ def _from_channel(slot: Any, channel_origin: bool) -> bool:
     )
 
 
-def chat_yolo_reaches(slot: Any, *, channel_origin: bool = False) -> bool:
+def chat_yolo_reaches(
+    slot: Any, *, channel_origin: bool = False, held: bool = False, any_turn: bool = False
+) -> bool:
     """Whether the chat's own YOLO (``chat_yolo``) reaches a turn in *slot*.
 
-    Only a chat a person drives from the dashboard (``slot_is_owners``: never a
-    cron, app, channel-linked or Slack-mirrored slot), never a turn a channel
-    opened or steered, and on a running turn only one that follows the chat's
-    mode (the owner's own, a loop, a nudge, a sub-agent completion; never a cron
-    delivery or a teammate's message).
+    Only a person's chat (``slot_takes_chat_mode``, one mirrored to Slack included:
+    never a cron, app or channel-bound slot), never a turn a channel opened or steered,
+    and on a running turn only one that follows the chat's mode: the owner's own, a
+    conductor's send, a cron delivery, a loop, a nudge, a sub-agent completion, a job's
+    wake; never a card's, an app's or a teammate's (``turn_follows_chat_mode``).
+    *any_turn* asks for work the chat started earlier, a sub-agent's or a workflow's,
+    which its own start judged: whatever turn runs in the chat now says nothing of it. *held*
+    is the stored-policy re-derive's read: it also counts a grant a ceiling install only
+    masks (``chat_yolo.held``), so a re-derive inside the install writes no ``""`` (and
+    no revocation) for it, and, as ``yolo_reaches``, never a job's wake that takes no
+    grant.
     """
     from kiro_crew.dashboard import chat_yolo
     from kiro_crew.dashboard.chat_utils_slots import effective_session_key
-    from kiro_crew.dashboard.deny_override import slot_is_owners, turn_follows_chat_mode
+    from kiro_crew.dashboard.deny_override import slot_takes_chat_mode, turn_follows_chat_mode
 
     try:
-        if not chat_yolo.live(effective_session_key(slot)):
+        read = chat_yolo.held if held else chat_yolo.live
+        if not read(effective_session_key(slot)):
             return False
-        if not slot_is_owners(slot) or _from_channel(slot, channel_origin):
+        from kiro_crew.dashboard.background_tasks import running_wake_takes_no_grant
+
+        if held and running_wake_takes_no_grant(slot):
+            return False
+        if not slot_takes_chat_mode(slot):
+            return False
+        if any_turn:
+            return not channel_origin
+        if _from_channel(slot, channel_origin):
             return False
         return not getattr(slot, "running", False) or turn_follows_chat_mode(slot)
     except Exception:

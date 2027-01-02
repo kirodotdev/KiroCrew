@@ -269,7 +269,8 @@ def test_a_scheduled_fire_after_a_persons_turn_reprojects_once(layout):
     got, resets = _scheduled_claim(person, scheduled)
     assert (got.claimed[0], resets, got.still_stale) == (scheduled, 1, False)
     hooks = _cron_hooks_on(scheduled, "proj")
-    assert (hooks.stale, _project_commands(hooks)) == (False, [])
+    # A stale session would have raised StaleProjectionError instead.
+    assert _project_commands(hooks) == []
     assert "shell" in scheduled.kas_auto_approved_capabilities
     assert _defers(scheduled, pending=False, reprojected=True) == (False, False)
 
@@ -756,9 +757,11 @@ def test_the_notice_carries_the_text_for_the_state_a_click_leads_to(state, saved
     # The card shows this after a successful click, so "Saved" never sits next to
     # the state the owner just changed.
     import kiro_crew.dashboard.chat_runner  # noqa: F401
-    from kiro_crew.dashboard.chat_turn import turn_spec_hooks as tsh
+    from kiro_crew.dashboard.chat_turn import project_hook_texts
 
-    text = tsh._project_hooks_saved_text("proj", state, "/work/repo/.kiro/agents/proj.json")
+    text = project_hook_texts._project_hooks_saved_text(
+        "proj", state, "/work/repo/.kiro/agents/proj.json"
+    )
     assert saved in text and "/work/repo/.kiro/agents/proj.json" in text
 
 

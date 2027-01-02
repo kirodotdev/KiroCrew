@@ -15,7 +15,7 @@ from aiohttp import web
 from kiro_crew.dashboard import agent_folders
 from kiro_crew.dashboard.agent_name_segment import agent_route_name, invalid_agent_name_response
 from kiro_crew.dashboard.chat_utils import drained_to_thread
-from kiro_crew.dashboard.handlers._bounded_read import TIMED_OUT, bounded_read
+from kiro_crew.dashboard.handlers._bounded_read import TIMED_OUT, bounded_read, shown_bot_file
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 from kiro_crew.mate_worker_kit import WorkerKitError
 
@@ -51,12 +51,20 @@ async def api_member_worker_kit(request: web.Request) -> web.Response:
             body = await request.json()
         except ValueError:
             raise WorkerKitError("invalid_json", 400) from None
-        if request.method == "POST":
-            return web.json_response(await drained_to_thread(mate_worker_kit.preview, name, body))
         from kiro_crew.dashboard.handlers.agent_capabilities import (
+            broker_restart_rows,
             routed_entries,
             save_and_refresh_overlays,
         )
+
+        if request.method == "POST":
+
+            def _preview() -> dict:
+                view, added = mate_worker_kit.preview_reporting(name, body)
+                # What pressing Add restarts beyond this Bot, before the press.
+                return {**view, "restarts": broker_restart_rows(routed_entries(added))}
+
+            return web.json_response(await drained_to_thread(_preview))
 
         policy_changed = False
         routed: dict = {}
@@ -82,7 +90,17 @@ async def api_member_worker_kit(request: web.Request) -> web.Response:
             schedule_reload_workers(request.app["state"], name)
         return web.json_response(result)
     except WorkerKitError as exc:
-        # ``detail`` names the field or rule a refusal is about ("" when none).
+        # ``detail`` names the field or rule a refusal is about ("" when none);
+        # a refusal about the file's own field also says where the file is.
+        if (
+            exc.code in {"invalid_spec", "spec_too_large"}
+            and exc.detail
+            and (where := await shown_bot_file(name))
+        ):
+            return web.json_response(
+                {"error": exc.code, "code": exc.code, "detail": exc.detail, "file": where},
+                status=exc.status,
+            )
         return web.json_response(
             {"error": exc.code, "code": exc.code, "detail": exc.detail}, status=exc.status
         )

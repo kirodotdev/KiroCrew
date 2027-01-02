@@ -98,10 +98,10 @@ export function useChatPins(slotKey: string | undefined) {
    */
   const { inFlightCreates, pinGenerations } = coordStoreFor(qc)
 
-  const { data: pins = [], isLoading: loading } = useQuery<ChatPin[]>({
+  const { data: pins = [], isLoading: loading, isError: listFailed } = useQuery<ChatPin[]>({
     queryKey,
-    queryFn: async () => {
-      const res = await pinsApi.list(slotKey!)
+    queryFn: async ({ signal }) => {
+      const res = await pinsApi.list(slotKey!, signal)
       return res.pins
     },
     enabled: !!slotKey,
@@ -310,6 +310,8 @@ export function useChatPins(slotKey: string | undefined) {
   return {
     pins,
     loading,
+    /** The list read failed and nothing is cached: `pins` is empty, not known empty. */
+    listFailed,
     error,
     clearError,
     isPinned,

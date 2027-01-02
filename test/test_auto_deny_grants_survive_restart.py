@@ -188,6 +188,14 @@ def test_the_store_keeps_the_newest_servers_within_its_bound(world, monkeypatch)
     assert store.remembered_tool_names("c") == ["t"]
 
 
+def test_a_server_name_past_the_name_bound_is_remembered_under_its_bounded_name(world) -> None:
+    from kiro_crew import mcp_tool_names_store as store
+
+    long_name = "s" * (store._NAME_MAX_CHARS + 20)
+    store.record_tool_names(long_name, ["t"])
+    assert store.remembered_tool_names(long_name) == ["t"]
+
+
 def test_a_probe_on_an_event_loop_records_off_the_loop(world, monkeypatch) -> None:
     """A remote probe caches on the gateway loop; the store's I/O runs on a worker."""
     import asyncio

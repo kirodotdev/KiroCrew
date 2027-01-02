@@ -20,7 +20,6 @@ if TYPE_CHECKING:
         DistFileResponse,
         _vendor_preflight_handler,
         logger,
-        register_app_window_paths,
         static_asset_executor,
     )
 
@@ -182,18 +181,9 @@ async def _serve_dist_file(dist_dir: Path, subdir: str, tail: str) -> web.Stream
     return DistFileResponse(path)
 
 
-def _register_dist_static_routes(app: web.Application, dist_dir: Path) -> None:
-    """Register static routes for the React ``dist/`` build on ``app``.
-
-    Extracted from ``start_dashboard`` so the route wiring (which subdirectories
-    of the build get served at which prefix) is unit-testable without standing
-    up the full gateway. Every prefix is registered whether or not the build has
-    that subdirectory yet, and resolved per request
-    (:func:`_resolve_dist_file`): a build that lands after the gateway started,
-    or a staging step that re-points ``static/dist``, is served at once. App
-    window entries are the exception: they are enumerated here, at start, so a
-    window first built after start has no route until a restart.
-    """
+def _register_build_folders(app: web.Application, dist_dir: Path) -> None:
+    """Serve each folder of the build at its own prefix. Both applications of a staged
+    start take these routes from here."""
     # Each build subdirectory at its own prefix; without a route each would fall
     # through to the SPA fallback, and the browser would parse index.html as a
     # module, a font or an image. Literal paths, so the shell-exclusion drift
@@ -209,6 +199,21 @@ def _register_dist_static_routes(app: web.Application, dist_dir: Path) -> None:
     # App Store brand assets: builtin app icons and hero images, referenced by
     # absolute url('/app-assets/...') from each builtin's app.json.
     app.router.add_get("/app-assets/{tail:.+}", _dist_file_handler(dist_dir, "app-assets"))
+
+
+def _register_dist_static_routes(app: web.Application, dist_dir: Path) -> None:
+    """Register static routes for the React ``dist/`` build on ``app``.
+
+    Extracted from ``start_dashboard`` so the route wiring (which subdirectories
+    of the build get served at which prefix) is unit-testable without standing
+    up the full gateway. Every prefix is registered whether or not the build has
+    that subdirectory yet, and resolved per request
+    (:func:`_resolve_dist_file`): a build that lands after the gateway started,
+    or a staging step that re-points ``static/dist``, is served at once. App
+    window entries are the exception: they are enumerated here, at start, so a
+    window first built after start has no route until a restart.
+    """
+    _register_build_folders(app, dist_dir)
     # PNA/CORS preflight for /vendor, forward-compat: a private-network
     # preflight OPTIONS would otherwise 405 and fail the widget iframe's runtime
     # load closed if Chrome starts sending one for this initiator class (today
@@ -228,20 +233,11 @@ def _register_dist_static_routes(app: web.Application, dist_dir: Path) -> None:
     #
     # Routes are registered from the files enumerated HERE, at startup; the
     # request path never becomes a filesystem path, so there is no
-    # traversal surface. The same enumeration feeds the SPA-shell fallback
-    # exclusion (token_auth.register_app_window_paths): the fallback answers
-    # UNAUTHENTICATED GETs so the token bootstrap can load, and a window entry
-    # left inside it would be shadowed by an unauthenticated dashboard shell.
-    # Registering both from one loop makes route/exclusion drift impossible.
-    #
-    # A missing entry is not a small failure: the SPA fallback would answer
-    # with the dashboard shell, so the window would open showing a full
-    # dashboard instead of its own UI.
+    # traversal surface. The SPA-shell fallback leaves the whole namespace alone
+    # (token_auth_paths.SPA_FALLBACK_EXCLUDED_PREFIXES), so a page needs a session
+    # and a missing one is a 404, never the dashboard in an app's window.
     windows_root = dist_dir / _APP_WINDOWS_SUBDIR
-    window_paths: list[str] = []
     for route_path, entry in discover_app_window_entries(windows_root):
         rel = f"{entry.parent.name}/{entry.name}"
         app.router.add_get(route_path, _window_entry_handler(dist_dir, rel))
-        window_paths.append(route_path)
-    register_app_window_paths(window_paths)
     logger.info("Serving React build from %s", dist_dir)

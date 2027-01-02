@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING
 
 from kiro_crew.agent_files import member_label
 from kiro_crew.agent_switch_command import switch_channel_agent
-from kiro_crew.llm_helpers import provider_model_pin_refused
+from kiro_crew.llm_helpers import provider_fallback_active, provider_model_pin_refused
 
 if TYPE_CHECKING:
     from kiro_crew.agent_discovery import AgentInfo
@@ -205,6 +205,30 @@ async def _handle_model(
         return
 
     current = self._model_pref.get(route, "")
+    if (
+        current
+        and session_key is None
+        and self.sessions.has_session(target_key)
+        and not self.sessions.is_retiring(target_key)
+    ):
+        # A pick the live switch did not reach (a reply was running, the adapter
+        # refused or raised) is stored for the next conversation while this one
+        # keeps its model, so the header and the mark name the advertised model
+        # the session reports serving. A fallback's model is left to the pick's
+        # own follow (``follow_engine_promotion`` in the turn engine), and a
+        # retiring session's next message starts a fresh one on the pick.
+        from kiro_crew.agent_sdk.drivers.acp_vocab import engine_served_model
+
+        provider = self.sessions.get_provider(target_key)
+        served = str(getattr(provider, "served_model", "") or "")
+        if (
+            served
+            and served != current
+            and any(mid == served for mid, _label in choices)
+            and not provider_fallback_active(provider)
+            and not engine_served_model(provider)
+        ):
+            current = served
     current_label = next(
         (label for mid, label in choices if mid == current),
         current or "Auto",

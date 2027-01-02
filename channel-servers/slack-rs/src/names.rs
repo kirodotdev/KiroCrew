@@ -30,7 +30,9 @@ use crate::util::log;
 
 /// How long a looked-up answer is kept: a renamed person or channel shows within it.
 const NAME_TTL: Duration = Duration::from_secs(3600);
-/// How long a failed lookup (an error, a missing scope) is kept before it is asked again.
+/// How long a failed lookup is kept before it is asked again. A user lookup Slack
+/// refuses for a missing scope is kept `NAME_TTL`: the app has no `users:read`
+/// until its owner adds it, so asking per minute only fills the log.
 const ERROR_TTL: Duration = Duration::from_secs(60);
 /// The longest a message waits for its names. Socket Mode wants its ack within 3 s.
 pub const LOOKUP_WAIT: Duration = Duration::from_millis(1500);
@@ -136,8 +138,10 @@ impl Names {
                 Some(info)
             }
             Err(e) => {
+                let no_scope = e.0 == "missing_scope";
+                let ttl = if no_scope { NAME_TTL } else { ERROR_TTL };
                 log("user_lookup_failed", serde_json::json!({"error": e.0}));
-                put(&self.users, user, None, ERROR_TTL);
+                put(&self.users, user, None, ttl);
                 None
             }
         }

@@ -19,13 +19,13 @@ import ast
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
+from node_vm_child import require_node
 from skill_script_helpers import load_skill_script
 
 from kiro_crew import dashboard_frame
@@ -70,6 +70,12 @@ def _csp_for(offline_scripts: bool = False) -> dict[str, list[str]]:
     branch = r"\1" if offline_scripts else r"\2"
     body, picked = re.subn(r"\(offlineScripts \? ('[^']*') : ('[^']*')\)", branch, body)
     assert picked == 1, "cspFor no longer picks a widget's sources in one ternary; update this test"
+    # The widget kit's chart URLs join script-src only for a kit page that draws a
+    # chart; neither harness page is one, so both mirror the policy without them.
+    body, joined = re.subn(r"chartScripts\.map\(src => ` \$\{src\}`\)\.join\(''\)", "", body)
+    assert (
+        joined == 1
+    ), "cspFor no longer appends the kit's chart scripts this way; update this test"
     policy = "".join(m.group(2) for m in re.finditer(r"([\"'`])(.*?)\1", body))
     return _directives(policy)
 
@@ -228,8 +234,7 @@ setTimeout(() => { console.log(JSON.stringify({ seen, posted })); }, 20);
 
 def test_a_widget_preview_hands_web_links_to_the_page(harness: Any) -> None:
     """The frame's link relay, run in Node over stand-in links and events."""
-    node = shutil.which("node")
-    assert node is not None, "Node is needed on PATH to run the frame's link relay"
+    node = require_node()
     done = subprocess.run(
         [node, "-"],
         check=False,
@@ -337,8 +342,7 @@ def test_a_preview_opens_only_a_click_tied_to_its_frame_and_offers_a_button_othe
     harness: Any,
 ) -> None:
     """The page script's open path, run in Node over stand-ins for the page."""
-    node = shutil.which("node")
-    assert node is not None, "Node is needed on PATH to run the page script"
+    node = require_node()
     config = _config(harness.page("<p>x</p>"))
     program = "\n".join(
         (
@@ -754,8 +758,7 @@ console.log(JSON.stringify(out));
 
 def test_the_frame_answers_fields_and_subscribe_as_the_host_does(harness: Any) -> None:
     """Run the host's own bootstrap over the island and pushes the page carries."""
-    node = shutil.which("node")
-    assert node is not None, "Node is needed on PATH to run the frame's bootstrap"
+    node = require_node()
     pushes = (("next.json", {"n": 5}), ("later.json", {"m": "x"}))
     config = _config(harness.dashboard_page("<p>x</p>", {"n": 2, "m": "a"}, pushes))
     island = config["body"].split('id="kirocrew-dashboard-data">', 1)[1].split("</script>", 1)[0]

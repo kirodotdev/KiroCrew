@@ -37,7 +37,10 @@ archived chat). A sentinel is removed only when every one of these holds:
   Windows the descriptor is closed before the unlink, and an unlink of a name any
   process has open fails there, so a holder is never raced.
 
-Only direct children of the sessions directory are examined.
+Only direct children of the sessions directory, and of the turn-state directory in it
+(``history_turn_state``, written through the same ``atomic_write``), are examined. A
+``<stem>.json`` of that age there goes too when its transcript is gone: an earlier
+release deletes a chat without knowing of the file.
 """
 
 from __future__ import annotations
@@ -52,6 +55,8 @@ from pathlib import Path
 from kiro_crew import platform_compat
 from kiro_crew.config.paths import data_home
 from kiro_crew.history import SESSIONS_DIR_NAME
+from kiro_crew.history_files import path_present
+from kiro_crew.history_turn_state import TURN_STATE_DIR, TURN_STATE_SUFFIX
 
 logger = logging.getLogger(__name__)
 
@@ -97,6 +102,14 @@ def sweep_session_staging_temps(
     """
     directory = sessions_dir if sessions_dir is not None else data_home() / SESSIONS_DIR_NAME
     cutoff = (time.time() if now is None else now) - STAGING_TEMP_MIN_AGE_SECS
+    return _sweep(directory, cutoff)
+
+
+def _sweep(directory: Path, cutoff: float, transcripts: Path | None = None) -> int:
+    """:func:`sweep_session_staging_temps` over the direct children of *directory*.
+
+    With *transcripts*, *directory* holds the turn states of the transcripts there.
+    """
     try:
         pinned = platform_compat.PinnedDirectory(
             platform_compat.pin_directory(directory), str(directory)
@@ -121,9 +134,14 @@ def sweep_session_staging_temps(
                 except OSError:
                     logger.debug("could not prune lock sentinel %s", name, exc_info=True)
                 continue
-            if not is_staging_temp_name(name):
+            state = transcripts is not None and name.endswith(TURN_STATE_SUFFIX)
+            if not state and not is_staging_temp_name(name):
                 continue
             try:
+                if transcripts is not None and state:
+                    stem = name.removesuffix(TURN_STATE_SUFFIX)
+                    if path_present(transcripts / f"{stem}{_TRANSCRIPT_SUFFIX}"):
+                        continue
                 if pinned.is_link(name):
                     continue
                 info = pinned._lstat(name)
@@ -135,6 +153,8 @@ def sweep_session_staging_temps(
                 removed += 1
             except OSError:
                 logger.debug("could not sweep staging file %s", name, exc_info=True)
+        if transcripts is None:  # only below a sessions directory that could be pinned
+            removed += _sweep(directory / TURN_STATE_DIR, cutoff, directory)
     return removed
 
 

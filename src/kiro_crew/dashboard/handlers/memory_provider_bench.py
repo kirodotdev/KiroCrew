@@ -234,7 +234,9 @@ def _llm(request: web.Request, model: str) -> Any:
     sessions = request.app["state"].sessions
 
     async def call(prompt: str) -> str:
-        return await _call_on_own_session(sessions, prompt, model)
+        # Billed as the bench's own helper call. The owner starts a run, but its many
+        # calls are the bench's, not a person's turns.
+        return await _call_on_own_session(sessions, prompt, model, surface="bg:memory_bench")
 
     return call
 
@@ -314,12 +316,13 @@ async def _execute(
     finally:
         provider_run.unreserve(run.id)
     results = await asyncio.to_thread(provider_run.read_results, run.id)
+    results = await asyncio.to_thread(provider_run.reclassify, results, corpus, suite)
     # An own-memory run's variant is its eval set, so runs over two different
     # copies of the owner's memory never compare as equal.
     own = run.options.suite.startswith("own:")
     variant = run.options.suite.removeprefix("own:") if own else corpus.variant
     built = await asyncio.to_thread(
-        report.build, done, results, suite={**suite.to_dict(), "variant": variant}
+        report.build, done, results, suite={**suite.to_dict(corpus.variant), "variant": variant}
     )
     await asyncio.to_thread(provider_run.save_report, run.id, built)
     _notify(app)(done)
@@ -338,13 +341,14 @@ async def api_bench_run(request: web.Request) -> web.Response:
     """GET (status) / DELETE (cancel and clean up) /api/memory/provider/bench/runs/{id}."""
     from kiro_crew.eval.bench import provider_run
 
-    caller = await base._caller(
-        request, "bench.runs.get" if request.method == "GET" else "bench.runs.cancel"
-    )
+    # Only a DELETE cancels. The GET route also answers HEAD, which the CSRF check
+    # treats as a read, so every other method must stay on the read branch.
+    cancel = request.method == "DELETE"
+    caller = await base._caller(request, "bench.runs.cancel" if cancel else "bench.runs.get")
     found = await asyncio.to_thread(_run_or_404, request.match_info["id"], caller)
     if isinstance(found, web.Response):
         return found
-    if request.method == "GET":
+    if not cancel:
         ledger = await asyncio.to_thread(provider_run.read_ledger, found.id)
         return base._respond({**found.to_record(), "scratch_stores": ledger})
     found.cancelled = True
@@ -452,6 +456,9 @@ async def _resume(
         return base._json_error(
             "The acknowledgement no longer matches the plan.", "egress_unacknowledged", 403
         )
+    # The report's n/a reasons follow the rules the rest of the run is scored under.
+    found.plan = current
+    await asyncio.to_thread(provider_run.save, found)
     reader = judge = None
     if found.options.mode in ("answer", "both"):
         reader = _llm(request, found.resolved_models.get("reader", "auto"))

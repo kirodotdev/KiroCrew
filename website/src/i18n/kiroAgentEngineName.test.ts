@@ -1,7 +1,6 @@
 /**
- * The engine download notice, the two engine feature previews and the
- * auto-compaction hint call the engine "Kiro Agent", the name Settings > Agent
- * Harness shows (#22882), in every shipped catalog. None of them says "KAS".
+ * The engine download notice, the "use another agent" card and the two engine
+ * feature previews call the engine "Kiro Agent", the name Settings > Agent Harness shows (#22882), in every shipped catalog. None of them says "KAS".
  */
 import { describe, it, expect } from 'vitest'
 
@@ -14,11 +13,8 @@ const KEYS = [
   'components.kasEngineNotice.downloading',
   'components.kasEngineNotice.downloading_progress',
   'components.kasEngineNotice.failed_title',
+  'components.kiroPrerequisiteGate.other_agents_intro',
   'pages.developer.featurePreviewsTab.kas_subagents',
-  'pages.developer.featurePreviewsTab.kas_subagents_desc',
-  'pages.developer.featurePreviewsTab.kas_background_jobs',
-  'pages.developer.featurePreviewsTab.kas_background_jobs_desc',
-  'pages.settings.chatPanel.context_usage_at_which_auto_compaction_triggers',
 ]
 
 function value(lang: string, key: string): unknown {

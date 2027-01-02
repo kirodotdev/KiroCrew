@@ -262,6 +262,34 @@ def _isolate_sandbox_mount_source_roots(_sandbox_mount_source_root, _floor_monke
         return (set(), False)
 
     monkeypatch.setattr(sandbox_mod, "_bound_source_basenames", _unproven_bound_sources)
+    # Fourth half: the launcher makes each stage directory in the first usable entry of
+    # its fixed ``_STAGE_PARENT_DIRS`` (``/tmp`` first), not in the redirected tempdir.
+    # So an in-process launch would make it in the host's real /tmp, and one whose fake
+    # umount2 refuses the detach would leave it there. The stand-in parent is a sibling
+    # of the sweep's root, so the sweep root stays empty. A test that wants other parents
+    # patches the attribute itself. Not strict: a launcher without the attribute (an older
+    # tree a proof run tests against) has no stage parent to redirect.
+    try:
+        program = importlib.import_module("kiro_crew.sandbox_launcher_program")
+    except Exception:  # pragma: no cover - a partial checkout must not break collection
+        return
+    stage_parent = _sandbox_mount_source_root.parent / "sb-stage-parent"
+    stage_parent.mkdir(mode=0o700, exist_ok=True)
+    monkeypatch.setattr(program, "_STAGE_PARENT_DIRS", (str(stage_parent),), raising=False)
+    # A real launch runs the rendered program in its own process, where the patch above
+    # does not reach, and one refused before it retires its stage would leave it in the
+    # host's /tmp. So every launcher a spawn writes gets the same parent written in. The
+    # renderer itself is left alone: its tests compare its text with the module's.
+    argv_mod = importlib.import_module("kiro_crew.sandbox_argv")
+    build = argv_mod._build_launcher_script
+    fixed = "\n_STAGE_PARENT_DIRS = _TEMP_PLATFORM_DIRS\n"
+    redirected = "\n_STAGE_PARENT_DIRS = (%r,)\n" % str(stage_parent)
+
+    def _build_with_the_floor_stage_parent(*args, **kwargs):
+        text = build(*args, **kwargs)
+        return text.replace(fixed, redirected) if text.count(fixed) == 1 else text
+
+    monkeypatch.setattr(argv_mod, "_build_launcher_script", _build_with_the_floor_stage_parent)
 
 
 @floor_guard
@@ -576,6 +604,11 @@ def _reset_platform_context(_floor_monkeypatch):
     runs after this autouse fixture), or composes the context directly via
     ``set_context`` without booting.
 
+    It also clears the legacy SSO probe name (``profile._LEGACY_SSO_PROBE_ENV``), which
+    deployed launchers still export: a test that lifts the profile pin to resolve the
+    profile would otherwise read the operator's opt-in and resolve enterprise on a host
+    with a marker directory. A test of the probe sets it itself.
+
     Lives HERE, at the rootdir, for the same reason ``_isolate_kirocrew_home`` does:
     the ~108 test modules under ``src/kiro_crew/apps/builtins/*/tests/`` never see
     ``test/conftest.py``.  With the pin only there, an inherited
@@ -585,8 +618,10 @@ def _reset_platform_context(_floor_monkeypatch):
     """
     from kiro_crew.platform.bootstrap import _reset_boot_state
     from kiro_crew.platform.context import reset_context
+    from kiro_crew.platform.profile import _LEGACY_SSO_PROBE_ENV
 
     _floor_monkeypatch.setenv("KIROCREW_PROFILE", "standalone")
+    _floor_monkeypatch.delenv(_LEGACY_SSO_PROBE_ENV, raising=False)
     reset_context()
     _reset_boot_state()
     yield
@@ -606,6 +641,7 @@ def _isolate_pre_exec_stops(_floor_monkeypatch):
     from kiro_crew import pre_exec_stops
 
     _floor_monkeypatch.setattr(pre_exec_stops, "_stops", {})
+    _floor_monkeypatch.setattr(pre_exec_stops, "_force_exit_stops", {})
 
 
 @floor_guard

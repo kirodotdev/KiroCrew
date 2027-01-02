@@ -20,6 +20,8 @@ from __future__ import annotations
 import contextlib
 import subprocess
 
+from spawn_test_helpers import unblocked_signals
+
 from kiro_crew import platform_compat
 
 #: A hermetic installer run (fake curl, fake package managers) finishes in
@@ -141,6 +143,8 @@ def run_bounded(
     env: dict[str, str],
     timeout: float = INSTALLER_TIMEOUT,
     cwd: str | None = None,
+    *,
+    unblock_signals: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     """Run ``argv`` bounded by *timeout*; on timeout kill its whole tree.
 
@@ -156,6 +160,9 @@ def run_bounded(
     ``cwd`` matters when the thing under test resolves a RELATIVE path: an
     installer that bakes one into a generated wrapper can only be caught by
     running it from a known directory.
+
+    ``unblock_signals`` is for a child the test interrupts: it spawns inside
+    ``unblocked_signals()``, so call it from the main thread only.
     """
     is_posix = platform_compat.IS_POSIX
     creationflags = 0
@@ -163,18 +170,20 @@ def run_bounded(
         creationflags = platform_compat.CREATE_NEW_PROCESS_GROUP | platform_compat.CREATE_SUSPENDED
     job = _KillOnCloseJob()
     try:
-        with subprocess.Popen(
-            argv,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            env=env,
-            cwd=cwd,
-            start_new_session=is_posix,
-            creationflags=creationflags,
-        ) as proc:
+        with unblocked_signals() if unblock_signals else contextlib.nullcontext():
+            child = subprocess.Popen(
+                argv,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=env,
+                cwd=cwd,
+                start_new_session=is_posix,
+                creationflags=creationflags,
+            )
+        with child as proc:
             if not is_posix:
                 # Suspended-spawn handshake: assign to the job while the child
                 # provably has no descendants, then let it run. On a host where

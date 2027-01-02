@@ -1098,9 +1098,9 @@ test("the update runtime loads without Electron and without load-time effects", 
   const runtimeDir = nodePath.join(electronDir, "runtime", "update");
   const owners = nodeFs.readdirSync(runtimeDir).filter((name) => name.endsWith(".js")).sort();
   assert.deepStrictEqual(owners, [
-    "armed-apply.js", "feed-lane.js", "freshness-gate.js", "gateway-arm.js", "gateway-probe.js",
-    "install-splash.js", "linux-manifest.js", "managed-exec.js", "managed-lane.js", "overnight.js", "policy-channel.js",
-    "policy-source.js", "startup-apply.js", "state-reporter.js", "update-arm.js",
+    "appimage-disk.js", "armed-apply.js", "feed-lane.js", "freshness-gate.js", "gateway-arm.js", "gateway-probe.js",
+    "install-retry.js", "install-splash.js", "linux-manifest.js", "mac-prepare.js", "managed-exec.js", "managed-lane.js", "overnight.js", "policy-channel.js",
+    "policy-source.js", "staging-hold.js", "startup-apply.js", "state-reporter.js", "update-arm.js", "win-prepare.js",
   ]);
   // Who composes whom: the facade composes the two lanes and the reporter; the
   // feed lane composes its own freshness gate, which the facade never sees; the
@@ -1109,9 +1109,16 @@ test("the update runtime loads without Electron and without load-time effects", 
     "feed-lane.js": { file: updateFiles[0], path: "./runtime/update/feed-lane" },
     "managed-lane.js": { file: updateFiles[0], path: "./runtime/update/managed-lane" },
     "state-reporter.js": { file: updateFiles[0], path: "./runtime/update/state-reporter" },
+    // The facade makes the unpacker of the platform and hands it to the feed lane.
+    "win-prepare.js": { file: updateFiles[0], path: "./runtime/update/win-prepare" },
+    "mac-prepare.js": { file: updateFiles[0], path: "./runtime/update/mac-prepare" },
     "freshness-gate.js": { file: nodePath.join(runtimeDir, "feed-lane.js"), path: "./freshness-gate" },
+    // The feed lane composes the hold on quits while Squirrel stages an update.
+    "staging-hold.js": { file: nodePath.join(runtimeDir, "feed-lane.js"), path: "./staging-hold" },
     // The feed lane composes the Linux signed-manifest check.
     "linux-manifest.js": { file: nodePath.join(runtimeDir, "feed-lane.js"), path: "./linux-manifest" },
+    // The feed lane composes the write of an AppImage update to the disk.
+    "appimage-disk.js": { file: nodePath.join(runtimeDir, "feed-lane.js"), path: "./appimage-disk" },
     // The managed lane composes its executor, its arm record and the apply it
     // shares with the start-time path; the facade composes the start-time apply;
     // the IPC registrar composes the gateway client.
@@ -1126,6 +1133,8 @@ test("the update runtime loads without Electron and without load-time effects", 
     // start-time apply reads the policy file through the policy source.
     "gateway-probe.js": { file: nodePath.join(electronDir, "main.js"), path: "./runtime/update/gateway-probe" },
     "install-splash.js": { file: nodePath.join(electronDir, "main.js"), path: "./runtime/update/install-splash" },
+    // main.js runs the start-time retry; the IPC registrar records each install for it.
+    "install-retry.js": { file: nodePath.join(electronDir, "main.js"), path: "./runtime/update/install-retry" },
     "policy-source.js": { file: nodePath.join(runtimeDir, "startup-apply.js"), path: "./policy-source" },
     "policy-channel.js": {
       file: nodePath.join(electronDir, "ipc-registrar.js"),
@@ -1135,9 +1144,8 @@ test("the update runtime loads without Electron and without load-time effects", 
   for (const owner of owners) {
     updateFiles.push(nodePath.join(runtimeDir, owner));
     const { file, path } = composedBy[owner];
-    assert.match(
-      nodeFs.readFileSync(file, "utf8"),
-      new RegExp(`require\\("${path.replace(/[./]/g, "\\$&")}"\\)`),
+    assert.ok(
+      nodeFs.readFileSync(file, "utf8").includes(`require("${path}")`),
       `${nodePath.basename(file)} must compose ${owner}`,
     );
     assert.doesNotMatch(
@@ -1205,7 +1213,7 @@ test("every lane hands back the handle shape its callers read", () => {
     { keys: stub, disabled: "externally-managed" });
   assert.deepStrictEqual(keys({ isPackaged: false }), { keys: stub, disabled: "dev" });
   assert.deepStrictEqual(keys({ osPlatform: "freebsd" }), { keys: stub, disabled: "platform" });
-  assert.deepStrictEqual(keys({ appVersion: "1.0.0" }).keys, ["check", "download", "install", "relaunch", "getInfo", "isReady", "pendingVersion", "flags"]);
+  assert.deepStrictEqual(keys({ appVersion: "1.0.0" }).keys, ["check", "download", "install", "relaunch", "getInfo", "isReady", "pendingVersion", "offeredVersion", "flags"]);
 
   const restoreTimers = (() => {
     const originalSetTimeout = global.setTimeout;

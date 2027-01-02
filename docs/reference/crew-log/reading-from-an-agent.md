@@ -67,6 +67,7 @@ Every failure is a typed code, never a traceback.
 | `bad_range` | The requested seq range is not readable as one. |
 | `forbidden` | The caller may not read that unit. See below. |
 | `unavailable` | Nothing answered — the gateway is not reachable. |
+| `crew_log_read_failed` | HTTP 503: the log file could not be opened right now (on Windows, another process can hold it open). Try again. |
 | a storage code | The store refused the read itself, with its own code from [errors.md](errors.md): `invalid_id` (HTTP 400), `unknown_entry_type` (HTTP 409), any other (HTTP 422). |
 
 The tools are advertised whether or not the flag is on. An agent must learn the

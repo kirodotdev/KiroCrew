@@ -28,6 +28,7 @@ from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.mcp_gateway import footprint, footprint_probe
 from kiro_crew.mcp_gateway.launch_approval import refused_servers, target_env_stem, target_stem
+from kiro_crew.mcp_gateway.live_manager import adopted_target_stems, boot_apply_pending
 from kiro_crew.mcp_utils import mcp_server_alias
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.mcp")
@@ -47,11 +48,12 @@ def _settings_rows(path: Path) -> dict[str, dict[str, Any]]:
         mcp_entry_is_registry_governed,
         mcp_entry_is_remote,
     )
+    from kiro_crew.mcp_file_save import read_mcp_text
     from kiro_crew.mcp_gateway.launch_approval import env_fingerprint
     from kiro_crew.user_json import loads_user_json
 
     try:
-        loaded = loads_user_json(path.read_text(encoding="utf-8"))
+        loaded = loads_user_json(read_mcp_text(path))
     except (OSError, ValueError):
         return {}
     servers = loaded.get("mcpServers") if isinstance(loaded, dict) else None
@@ -171,16 +173,24 @@ async def api_mcp_gateway_footprint(request: web.Request) -> web.Response:
     state: DashboardState = request.app["state"]
     enabled = bool(KiroCrewConfig.load().mcp_gateway.enabled)
     manager = getattr(state, "_mcp_gateway_manager", None)
-    running = manager is not None and manager.is_running
-    # What the live daemon routes, from the spec it was started with.
+    # Read with the manager: a broker start may land during an await below.
+    down = getattr(state, "_mcp_gateway_down", False) is True or boot_apply_pending()
+    spawned = manager is not None and manager.is_running
+    adopted_stems = None if spawned else await adopted_target_stems(manager)
+    running = spawned or adopted_stems is not None
+    # What a reloaded chat gets from the live daemon: the targets this gateway's
+    # overlay routes. An adopted daemon was started with another spec, so only
+    # those it reports too.
     routed: frozenset[str] = frozenset()
-    if running:
+    if manager is not None and running:
         spec = getattr(manager, "_spec", None)
         routed = frozenset(
             stem
             for key in getattr(spec, "mcp_target_env", None) or ()
             if (stem := target_env_stem(str(key)))
         )
+        if adopted_stems is not None:
+            routed &= adopted_stems
     refused = await asyncio.to_thread(refused_servers)
     specs = await asyncio.to_thread(_specs, enabled, refused, routed)
 
@@ -191,8 +201,10 @@ async def api_mcp_gateway_footprint(request: web.Request) -> web.Response:
         if isinstance(pid, int) and isinstance(key, str):
             sessions.append((key, pid))
     # ``None`` = the pool could not be asked, so its backends are unread and
-    # both figures come back null; ``[]`` = it answered with no backends.
-    backends: list[tuple[str, int]] | None = []
+    # both figures come back null; ``[]`` = it answered with no backends, or no
+    # broker is wanted at all. A manager whose daemon is down is respawning it. A
+    # broker whose start failed, or has not landed yet, may leave a daemon running.
+    backends: list[tuple[str, int]] | None = [] if manager is None and not down else None
     if manager is not None and running:
         try:
             snap = await manager.stats()

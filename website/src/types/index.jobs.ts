@@ -22,6 +22,10 @@ export interface CronJob {
   host_sign_in_held?: boolean
   /** Sent only by such an edition: held, the wait is on and the sign-in still reads expired. */
   host_sign_in_waiting?: boolean
+  /** The last run met a spent usage limit and held the job for its reset: a wait, not a failure. */
+  usage_limit_held?: boolean
+  /** Epoch seconds of that reset while it is still ahead; null once it has passed. */
+  usage_limit_held_until?: number | null
   /** When true, this cron's runs do not appear as a chat session in the active
    * session list (results still go to Slack/notifications + History). Default false. */
   hide_in_chat?: boolean
@@ -76,6 +80,17 @@ export interface CronJob {
    * supplies, so it cannot be used to claim another app's jobs. Absent on an
    * older gateway. */
   app?: string | null
+  /** A Crew API schedule: its run reads none of the chat, model, approval,
+   * minimal-context or channel settings. Absent on an older gateway. */
+  crew_api_schedule?: boolean
+  /** On Normal the job still runs unasked: a Bot made it and that Bot's Profile is on
+   * Trust. Absent on an older gateway. */
+  bot_trust?: boolean
+  /** A routine that works in the person's apps: it is on Normal or on Trust, never on
+   * Reads. Absent on an older gateway. */
+  works_in_apps?: boolean
+  /** A change of the routine paused it. Absent on an older gateway. */
+  routine_ended?: boolean
   /** True when the USER paused the job, and also on a one-shot its own run
    * parked (the store writes the same flags); `parked_after_run` tells them apart. */
   user_paused?: boolean
@@ -111,6 +126,9 @@ export interface CronJob {
   /** True when each run of this stateless agent job opens its own chat tab on
    *  its own session. Absent on an older gateway. */
   new_chat_per_run?: boolean
+  /** A reminder: its message is delivered as written, with no agent session.
+   *  Absent on an older gateway. */
+  notify_only?: boolean
   /** What the job's own tab shows when a run reopens it after the person closed
    *  it: its history (`resume`) or none of it (`fresh`). Absent on an older
    *  gateway. */

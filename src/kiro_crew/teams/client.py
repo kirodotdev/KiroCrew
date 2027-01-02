@@ -37,7 +37,7 @@ import aiohttp
 from aiohttp import web
 
 from kiro_crew import link_unfurl
-from kiro_crew.http_proxy import resolve_proxy
+from kiro_crew.http_proxy import ProxyUnavailable, resolve_proxy
 from kiro_crew.messaging.split import truncate_utf8
 from kiro_crew.sel import sel
 from kiro_crew.teams.attachments import quoted_reply_text
@@ -598,6 +598,8 @@ class TeamsClient:
         self._closed = False
         self.last_error: str = ""
         self.on_state_change: Callable[[bool, str], None] | None = None
+        # How many handler tasks only wait for an earlier message (the dispatcher's count).
+        self.waiting: Callable[[], int] = lambda: 0
         #: Set by the gateway to the transport's route recorder, so an install or a
         #: join can be learned without the client owning the durable store. A plain
         #: attribute for the same reason ``on_message`` is one: the transport is built
@@ -851,8 +853,9 @@ class TeamsClient:
         # * `/stop`. It cancels a running turn, freeing a slot.
         #
         # Neither starts a turn, so neither costs a semaphore or a provider process.
+        # A message waiting behind a file's download holds neither, so it is not counted.
         if not self._is_relief_activity(activity) and (
-            len(self._handler_tasks) >= _MAX_INFLIGHT_TURNS
+            len(self._handler_tasks) - self.waiting() >= _MAX_INFLIGHT_TURNS
         ):
             _audit_denied("denied_inflight_limit")
             logger.warning(
@@ -1303,6 +1306,19 @@ class TeamsClient:
                 return
             except _AttachmentUnauthorized as exc:
                 last = exc
+            except aiohttp.ClientConnectorCertificateError:
+                raise  # as before: its text names the host, the port and the certificate fault
+            except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+                if not isinstance(exc, aiohttp.ClientError) and exc.errno is not None:
+                    raise  # as before: the operating system timed out (the temp file), not the fetch
+                # Keep the pre-authorized URL out of a transport error as well. A connect
+                # error and an unusable proxy name only a host, a port and the cause: log
+                # those here, since the reason below is also shown in the chat.
+                if isinstance(exc, (aiohttp.ClientConnectorError, ProxyUnavailable)):
+                    logger.warning("Teams attachment download could not connect: %s", exc)
+                raise ValueError(
+                    f"Teams attachment download transport error ({type(exc).__name__})"
+                ) from None
         raise ValueError(f"Teams refused the attachment fetch ({last})")
 
     async def _stream_attachment(
@@ -1349,7 +1365,10 @@ class TeamsClient:
                         # Only while it is still the token this request carried.
                         self._token_expiry = 0.0
                     raise _AttachmentUnauthorized(f"HTTP {resp.status}")
-                resp.raise_for_status()
+                if resp.status >= 400:
+                    # Status only: aiohttp's ClientResponseError puts the whole
+                    # pre-authorized URL (its ``tempauth`` included) in its str().
+                    raise ValueError(f"Teams attachment download failed (status {resp.status})")
                 written = 0
                 fh = await asyncio.to_thread(open, dest, "wb")
                 try:

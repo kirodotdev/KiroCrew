@@ -1,4 +1,7 @@
-"""Read a consolidation fact the model gave under the memory table's field name.
+"""Read a consolidation's semantic items in the shapes a model gives them.
+
+``read_delete_flags`` reads each item's ``delete`` as the boolean it names.
+``value_from_value_json`` reads a fact given under the memory table's field name.
 
 The consolidation prompt asks for each semantic item as ``{"key", "value",
 "confidence"}``, but the stored rows it shows for the model to update come as
@@ -19,6 +22,44 @@ from __future__ import annotations
 
 import json
 import logging
+
+from kiro_crew.llm_helpers import read_llm_flag
+
+
+def read_delete_flags(result: dict, logger: logging.Logger) -> dict:
+    """*result* with each semantic item's ``delete`` a boolean, so readers can test its truth.
+
+    A model can send the boolean as text, and the text ``"false"`` is truthy, which
+    would remove the fact the item updates. An item whose ``delete`` names neither
+    boolean is dropped whole: it is not known whether it removes the fact or updates
+    it, so it does neither. A missing or null ``delete`` is an update.
+
+    Runs on the shared result ahead of every stage that reads ``delete``, and again in
+    each writer, where it changes nothing it has already read. Returns *result* itself
+    when no item changed, else a shallow copy. Only the dropped count is logged.
+    """
+    items = result.get("semantic") if isinstance(result, dict) else None
+    if not isinstance(items, list):
+        return result
+    read: list = []
+    changed = False
+    dropped = 0
+    for item in items:
+        delete = item.get("delete") if isinstance(item, dict) else None
+        if delete is not None and not isinstance(delete, bool):
+            changed = True
+            flag = read_llm_flag(delete)
+            if flag is None:
+                dropped += 1
+                continue
+            item = {**item, "delete": flag}
+        read.append(item)
+    if dropped:
+        logger.warning(
+            "Consolidation skipped %d semantic item(s) whose delete is neither true nor false",
+            dropped,
+        )
+    return {**result, "semantic": read} if changed else result
 
 
 def value_from_value_json(result: dict, logger: logging.Logger) -> dict:

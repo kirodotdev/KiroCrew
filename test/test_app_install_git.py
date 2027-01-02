@@ -187,6 +187,7 @@ class TestUrlValidation:
         assert looks_like_git_url("me@host:app")
         assert not is_git_install_source("me@host:app")
         assert is_git_install_source("me@host:other-app")
+        assert is_git_install_source("~no-such-user-here://host/app")
 
 
 class TestRefAndSubdirectory:

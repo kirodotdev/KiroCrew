@@ -44,6 +44,9 @@ from kiro_crew.context_assembly.inclusion import (
 )
 from kiro_crew.workflow_memory import WorkflowScope
 
+# These tests start runs; a new install starts with Task Runner off.
+pytestmark = pytest.mark.usefixtures("task_runner_on")
+
 _MODES = ("full", "shadow", "withhold")
 
 

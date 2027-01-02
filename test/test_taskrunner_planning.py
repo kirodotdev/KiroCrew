@@ -728,7 +728,7 @@ class TestEdgeCases:
 
     @pytest.mark.asyncio
     async def testself_review_fail_then_retry_succeeds(self, tmp_path: Path) -> None:
-        """Self-review fails → step retried → succeeds without second review."""
+        """Self-review fails → step retried → the re-run is reviewed too."""
         sessions = _make_mock_sessions()
         provider = _make_mock_provider("done")
         sessions.get_or_create = AsyncMock(return_value=(provider, True, False))
@@ -740,7 +740,7 @@ class TestEdgeCases:
 
         review_calls = 0
 
-        async def _review_once(r, s, sessions, agent, session_key="", *, ctx=None):
+        async def _review_once(r, s, sessions, agent, session_key="", *, ctx=None, **_kw):
             nonlocal review_calls
             review_calls += 1
             if review_calls == 1:
@@ -752,8 +752,7 @@ class TestEdgeCases:
             success = await runner._execute_single_task(run, step, "key")
 
         assert success is True
-        # Self-review called once (not called again after retry)
-        assert review_calls == 1
+        assert review_calls == 2
 
     def test_group_parallel_tasks_deadlock(self) -> None:
         """Steps with circular deps → fallback to sequential."""

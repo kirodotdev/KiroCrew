@@ -778,6 +778,29 @@ def test_the_dispatch_deadline_wins_over_the_request_bound() -> None:
             conn.get_input_focus()
 
 
+def test_a_scoped_deadline_binds_only_the_requests_inside_it() -> None:
+    clock = StepClock(0.0)
+    with FakeXServer() as server:
+        conn = connect_fake(
+            server, clock=clock, deadline=60.0
+        )  # flake-ok: injected clock, never a wait
+        with conn.until(5.0):
+            conn.sync()
+        # The dispatch still has its own deadline, which a later bound does not move.
+        clock.now = 6.0
+        conn.sync()
+        with conn.until(5.0), pytest.raises(xw.X11Timeout):
+            conn.sync()
+    clock = StepClock(0.0)
+    with FakeXServer() as server:
+        conn = connect_fake(
+            server, clock=clock, deadline=60.0
+        )  # flake-ok: injected clock, never a wait
+        clock.now = 61.0
+        with conn.until(100.0), pytest.raises(xw.X11Timeout):
+            conn.sync()
+
+
 def test_the_request_bound_ends_a_wait_a_far_deadline_would_not() -> None:
     clock = StepClock(0.0)
 

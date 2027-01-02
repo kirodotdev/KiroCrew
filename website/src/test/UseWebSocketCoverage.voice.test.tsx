@@ -17,6 +17,38 @@ import { store as globalStore } from '../store'
 import chatReducer, { setActiveSlot, clearMessages, sseChatMessage, setVoicePreparing } from '../store/chatSlice'
 import { recentErrors } from '../utils/errorReport'
 import { ACTIVE, BACKGROUND, WS_INSTANCES, MockWebSocket, MockAudio, mirrorVoiceFlagsToSingleton } from './UseWebSocketCoverageTestUtils'
+import { _resetSpoken, linesSince, noteAudible, noteReplyComplete, noteSpoken, noteVoiceIdle, onReplyPlayed, playedSince } from '../lib/spokenLines'
+
+/** Whether a reply was handed to speech: then playing to its end is told. */
+function replyNoted(): boolean {
+  const played = vi.fn()
+  const end = onReplyPlayed(played)
+  noteAudible('its line')
+  noteReplyComplete()
+  noteVoiceIdle()
+  end()
+  return played.mock.calls.length === 1
+}
+
+/** A loudspeaker 750 ms behind the page; returns the PCM sources made for it. */
+function stubLateLoudspeaker() {
+  const sources: { onended: (() => void) | null }[] = []
+  vi.stubGlobal('AudioContext', class {
+    state = 'running'
+    currentTime = 0
+    baseLatency = 0.25
+    outputLatency = 0.5
+    destination = {}
+    decodeAudioData = vi.fn().mockResolvedValue({ duration: 0.2 })
+    close = vi.fn().mockResolvedValue(undefined)
+    createBufferSource() {
+      const source = { start: vi.fn(), stop: vi.fn(), connect: vi.fn(), disconnect: vi.fn(), onended: null }
+      sources.push(source)
+      return source
+    }
+  })
+  return sources
+}
 
 vi.mock('../api/client', () => ({
   ApiError: class ApiError extends Error { status = 500 },
@@ -559,6 +591,448 @@ describe('useWebSocket frame router', () => {
     await act(async () => { rafCbs[0](0) })
 
     expect(api.voiceSynthesize).toHaveBeenCalledWith(ACTIVE, 'This sentence is long enough.', expect.objectContaining({ request_id: expect.any(String) }))
+  })
+
+  it('notes that a reply is read aloud', async () => {
+    _resetSpoken()
+    ;(api.voiceConfig as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ autoSpeak: true })
+    const { ws } = mount()
+    await act(async () => { await Promise.resolve() })
+    act(() => {
+      globalStore.dispatch(sseChatMessage({
+        slot: ACTIVE, role: 'chunk', content: 'This sentence is long enough. ', batched: true,
+      }))
+    })
+    await act(async () => {
+      ws.simulateMessage({ type: 'chat_chunk', data: { slot: ACTIVE, content: 'This sentence is long enough. ', seq: 1 } })
+    })
+    await act(async () => { rafCbs[0](0) })
+
+    expect(replyNoted()).toBe(true)
+  })
+
+  it('notes a manual Read aloud it did not request itself', () => {
+    _resetSpoken()
+    mount()
+    act(() => {
+      window.dispatchEvent(new CustomEvent('voice-synthesis-start', {
+        detail: { slot: ACTIVE, request_id: 'manual-read', text: 'The whole reply, read on request.' },
+      }))
+    })
+    expect(replyNoted()).toBe(true)
+  })
+
+  describe('what plays, apart from the lines queued after it', () => {
+    const read = 'The whole reply, read on request.'
+    /** A message read aloud, with nine lines handed to speech after it. */
+    function readWithQueue() {
+      _resetSpoken()
+      const { ws } = mount()
+      act(() => {
+        window.dispatchEvent(new CustomEvent('voice-synthesis-start', {
+          detail: { slot: ACTIVE, request_id: 'manual-read', text: read },
+        }))
+      })
+      for (let i = 1; i <= 9; i++) noteSpoken(`Queued line ${i}.`)
+      // Nothing of it plays yet, and its line has left the queued window.
+      expect(playedSince(Infinity)).not.toContain(read)
+      return ws
+    }
+
+    it('notes the request whose audio element plays until it ends', async () => {
+      vi.stubGlobal('Audio', MockAudio)
+      const ws = readWithQueue()
+      await act(async () => {
+        ws.simulateMessage({ type: 'voice_chunk', data: { request_id: 'manual-read', slot: ACTIVE, audio: btoa('read') } })
+      })
+      expect(playedSince(Infinity)).toContain(read)
+      act(() => { MockAudio.instances[0].onended?.() })
+      expect(playedSince(Infinity)).not.toContain(read)
+    })
+
+    it('notes the request whose PCM chunk plays until a stop', async () => {
+      const sources: unknown[] = []
+      class FakeContext {
+        state = 'running'
+        currentTime = 0
+        destination = {}
+        decodeAudioData = vi.fn().mockResolvedValue({ duration: 0.2 })
+        close = vi.fn().mockResolvedValue(undefined)
+        createBufferSource() {
+          const source = { start: vi.fn(), stop: vi.fn(), connect: vi.fn(), disconnect: vi.fn(), onended: null }
+          sources.push(source)
+          return source
+        }
+      }
+      vi.stubGlobal('AudioContext', FakeContext)
+      const ws = readWithQueue()
+      await act(async () => {
+        ws.simulateMessage({ type: 'voice_chunk', data: { request_id: 'manual-read', slot: ACTIVE, audio: btoa('wav'), audioMime: 'audio/wav' } })
+      })
+      await vi.waitFor(() => expect(sources).toHaveLength(1))
+      expect(playedSince(Infinity)).toContain(read)
+      act(() => { window.dispatchEvent(new Event('voice-stop')) })
+      expect(playedSince(Infinity)).not.toContain(read)
+    })
+
+    it.each([['audio element', undefined], ['PCM', 'audio/wav']])('notes what the %s chunk says it voiced, not the request\'s markup', async (_path, audioMime) => {
+      const sources: unknown[] = []
+      vi.stubGlobal('Audio', MockAudio)
+      vi.stubGlobal('AudioContext', class {
+        state = 'running'
+        currentTime = 0
+        destination = {}
+        decodeAudioData = vi.fn().mockResolvedValue({ duration: 0.2 })
+        close = vi.fn().mockResolvedValue(undefined)
+        createBufferSource() {
+          const source = { start: vi.fn(), stop: vi.fn(), connect: vi.fn(), disconnect: vi.fn(), onended: null }
+          sources.push(source)
+          return source
+        }
+      })
+      const ws = readWithQueue()
+      const voiced = 'The whole reply, code block, read on request.'
+      await act(async () => {
+        ws.simulateMessage({ type: 'voice_chunk', data: { request_id: 'manual-read', slot: ACTIVE, audio: btoa('read'), audioMime, sentence: voiced, words: 'As the voice says it.' } })
+      })
+      if (audioMime) await vi.waitFor(() => expect(sources).toHaveLength(1))
+      expect(playedSince(Infinity)).toContain(voiced)
+      expect(playedSince(Infinity)).not.toContain(read)
+      expect(linesSince(Infinity)).toMatchObject([{ said: 'As the voice says it.' }])
+    })
+
+    // An element can have waited for the loudspeaker when it ends, so its line is over then, and surely only later.
+    it.each([
+      ['audio element', undefined, 'ends', 0], ['audio element', undefined, 'is stopped', 750], ['PCM', 'audio/wav', 'ends', 750], ['PCM', 'audio/wav', 'is stopped', 750],
+    ])('notes the line of the %s chunk (%s) as the loudspeaker plays it, 750 ms late: when it %s, %i ms after', async (_path, audioMime, how, after) => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      try {
+        vi.stubGlobal('Audio', MockAudio)
+        const sources = stubLateLoudspeaker()
+        const ws = readWithQueue()
+        const began = Date.now()
+        await act(async () => {
+          ws.simulateMessage({ type: 'voice_chunk', data: { request_id: 'manual-read', slot: ACTIVE, audio: btoa('read'), audioMime } })
+        })
+        if (audioMime) await vi.waitFor(() => expect(sources).toHaveLength(1))
+        const now = Date.now()
+        act(() => { if (how === 'ends') (audioMime ? sources : MockAudio.instances)[0].onended?.(); else window.dispatchEvent(new Event('voice-stop')) })
+        expect(linesSince(0, began + 749)).toEqual([])
+        expect(linesSince(now + after)).toMatchObject([{ said: read, over: now + 750 }])
+        expect(linesSince(now + after + 1)).toEqual([])
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('ends the line of an audio element when the next element begins', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      try {
+        vi.stubGlobal('Audio', MockAudio)
+        vi.stubGlobal('AudioContext', class { state = 'running'; outputLatency = 0.75; close = vi.fn().mockResolvedValue(undefined) })
+        const ws = readWithQueue()
+        for (const sentence of ['The whole reply.', 'Read on request.']) {
+          await act(async () => {
+            ws.simulateMessage({ type: 'voice_chunk', data: { request_id: 'manual-read', slot: ACTIVE, audio: btoa('read'), sentence } })
+          })
+        }
+        const now = Date.now()
+        act(() => { MockAudio.instances[0].onended?.() })
+        expect(linesSince(now)).toMatchObject([{ said: 'The whole reply.', over: now + 750 }, { said: 'Read on request.', from: now + 750 }])
+        expect(linesSince(now + 1)).toHaveLength(1)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+  })
+
+  describe('a reply that played to its end', () => {
+    // Speak replies is off again after a case that kept it on.
+    afterEach(() => { vi.mocked(api.voiceConfig).mockResolvedValue({ autoSpeak: false }) })
+
+    /** A finished turn read aloud: its tail goes to synthesis, the mount's own
+     *  request settles, and the tail's audio arrives and plays. */
+    async function speakTurn(content: string, audioMime?: string) {
+      _resetSpoken()
+      vi.stubGlobal('Audio', MockAudio)
+      ;(api.voiceConfig as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ autoSpeak: true })
+      const played = vi.fn()
+      const off = onReplyPlayed(played)
+      const { ws } = mount()
+      await act(async () => { await Promise.resolve() })
+      act(() => { globalStore.dispatch(sseChatMessage({ slot: ACTIVE, role: 'assistant', content, ts: '1' })) })
+      await act(async () => { ws.simulateMessage({ type: 'chat_done', data: { slot: ACTIVE } }) })
+      const call = (api.voiceSynthesize as ReturnType<typeof vi.fn>).mock.calls.at(-1)
+      const requestId = (call?.[2] as { request_id: string }).request_id
+      await act(async () => {
+        ws.simulateMessage({ type: 'voice_complete', data: { slot: ACTIVE, request_id: 'test-voice' } })
+        ws.simulateMessage({ type: 'voice_chunk', data: { request_id: requestId, slot: ACTIVE, audio: btoa('tail'), audioMime } })
+        ws.simulateMessage({ type: 'voice_complete', data: { slot: ACTIVE, request_id: requestId } })
+      })
+      await vi.waitFor(() => expect(chat().voicePlaying).toBe(true))
+      return { played, off }
+    }
+
+    it('is told once its last audio ends, with its last line', async () => {
+      const { played, off } = await speakTurn('Which file should I open?')
+      expect(played).not.toHaveBeenCalled()
+      act(() => { MockAudio.instances[0].onended?.() })
+      expect(played).toHaveBeenCalledTimes(1)
+      expect(played.mock.calls[0][0]).toMatchObject({ last: 'Which file should I open?' })
+      off()
+    })
+
+    // An answer can begin as soon as an element ends, which can have waited for the loudspeaker.
+    it.each([['audio element', undefined, 0], ['PCM chunk', 'audio/wav', 750]])('is told that it ended, in a loudspeaker 750 ms late, when the %s (%s) did, and %i ms after', async (_path, audioMime, after) => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      try {
+        const sources = stubLateLoudspeaker()
+        const { played, off } = await speakTurn('Notes or Mail?', audioMime)
+        const now = Date.now()
+        act(() => { (audioMime ? sources : MockAudio.instances)[0].onended?.() })
+        expect(played.mock.calls).toEqual([[{ last: 'Notes or Mail?', at: now + after }]])
+        off()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('is told it ended when its audio stopped, though the turn ends long after', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      try {
+        vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
+        _resetSpoken()
+        vi.stubGlobal('Audio', MockAudio)
+        ;(api.voiceConfig as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ autoSpeak: true })
+        const played = vi.fn()
+        const off = onReplyPlayed(played)
+        const { ws } = mount()
+        await act(async () => { await Promise.resolve() })
+        const question = 'Which file should I open? '
+        act(() => { globalStore.dispatch(sseChatMessage({ slot: ACTIVE, role: 'chunk', content: question, batched: true })) })
+        await act(async () => { ws.simulateMessage({ type: 'chat_chunk', data: { slot: ACTIVE, content: question, seq: 1 } }) })
+        await act(async () => { rafCbs[0](0) })
+        await act(async () => { ws.simulateMessage({ type: 'voice_complete', data: { slot: ACTIVE, request_id: 'test-voice' } }) })
+        await playNewest(ws)
+        const stopped = Date.now()
+        expect(played).not.toHaveBeenCalled()
+        vi.setSystemTime(stopped + 20_000)
+        await act(async () => { ws.simulateMessage({ type: 'chat_done', data: { slot: ACTIVE } }) })
+        expect(played).toHaveBeenCalledTimes(1)
+        expect(played.mock.calls[0][0]).toEqual({ last: 'Which file should I open?', at: stopped })
+        off()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('is not told when a stop cut short a reply on the PCM path, whose stop reports the end of playing', async () => {
+      _resetSpoken()
+      const contexts: { sources: { start: ReturnType<typeof vi.fn> }[] }[] = []
+      class FakeContext {
+        state = 'running'
+        currentTime = 0
+        destination = {}
+        sources: { start: ReturnType<typeof vi.fn> }[] = []
+        decodeAudioData = vi.fn().mockResolvedValue({ duration: 0.2 })
+        suspend = vi.fn().mockResolvedValue(undefined)
+        resume = vi.fn().mockResolvedValue(undefined)
+        close = vi.fn().mockResolvedValue(undefined)
+        createBufferSource() {
+          const source = { start: vi.fn(), stop: vi.fn(), connect: vi.fn(), disconnect: vi.fn(), onended: null }
+          this.sources.push(source)
+          return source
+        }
+        constructor() { contexts.push(this) }
+      }
+      vi.stubGlobal('AudioContext', FakeContext)
+      ;(api.voiceConfig as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ autoSpeak: true })
+      const played = vi.fn()
+      const off = onReplyPlayed(played)
+      const { ws } = mount()
+      await act(async () => { await Promise.resolve() })
+      act(() => { globalStore.dispatch(sseChatMessage({ slot: ACTIVE, role: 'assistant', content: 'Which file should I open?', ts: '1' })) })
+      await act(async () => { ws.simulateMessage({ type: 'chat_done', data: { slot: ACTIVE } }) })
+      const call = (api.voiceSynthesize as ReturnType<typeof vi.fn>).mock.calls.at(-1)
+      const requestId = (call?.[2] as { request_id: string }).request_id
+      await act(async () => {
+        ws.simulateMessage({ type: 'voice_complete', data: { slot: ACTIVE, request_id: 'test-voice' } })
+        ws.simulateMessage({ type: 'voice_chunk', data: { request_id: requestId, slot: ACTIVE, audio: btoa('wav'), audioMime: 'audio/wav' } })
+      })
+      await vi.waitFor(() => expect(contexts[0]?.sources).toHaveLength(1))
+      act(() => { window.dispatchEvent(new Event('voice-stop')) })
+      expect(played).not.toHaveBeenCalled()
+      off()
+    })
+
+    it('is not told when a stop cut it short', async () => {
+      const { played, off } = await speakTurn('Which file should I open?')
+      act(() => { window.dispatchEvent(new Event('voice-stop')) })
+      act(() => { MockAudio.instances[0].onended?.() })
+      expect(played).not.toHaveBeenCalled()
+      off()
+    })
+
+    /** The newest synthesis request's audio arrives, settles and plays to its end. */
+    async function playNewest(ws: MockWebSocket) {
+      const call = (api.voiceSynthesize as ReturnType<typeof vi.fn>).mock.calls.at(-1)
+      const requestId = (call?.[2] as { request_id: string }).request_id
+      await act(async () => {
+        ws.simulateMessage({ type: 'voice_chunk', data: { request_id: requestId, slot: ACTIVE, audio: btoa('next') } })
+        ws.simulateMessage({ type: 'voice_complete', data: { slot: ACTIVE, request_id: requestId } })
+      })
+      act(() => { MockAudio.instances.at(-1)?.onended?.() })
+    }
+
+    it('a new turn after a reply a stop cut short is a reply of its own, told once it plays to its end', async () => {
+      const { played, off } = await speakTurn('Which file should I open?')
+      act(() => { window.dispatchEvent(new Event('voice-stop')) })
+      const ws = WS_INSTANCES[0]
+      act(() => { globalStore.dispatch(sseChatMessage({ slot: ACTIVE, role: 'user', content: 'the second', ts: '2' })) })
+      act(() => { ws.simulateMessage({ type: 'chat_message', data: { slot: ACTIVE, role: 'user', content: 'the second', ts: '2' } }) })
+      act(() => { globalStore.dispatch(sseChatMessage({ slot: ACTIVE, role: 'assistant', content: 'Should I open it now?', ts: '3' })) })
+      await act(async () => { ws.simulateMessage({ type: 'chat_done', data: { slot: ACTIVE } }) })
+      await playNewest(ws)
+      expect(played).toHaveBeenCalledTimes(1)
+      expect(played.mock.calls[0][0]).toMatchObject({ last: 'Should I open it now?' })
+      off()
+    })
+
+    it('a message read aloud after a reply a stop cut short is a whole reply of its own', async () => {
+      const { played, off } = await speakTurn('Which file should I open?')
+      act(() => { window.dispatchEvent(new Event('voice-stop')) })
+      const ws = WS_INSTANCES[0]
+      act(() => {
+        window.dispatchEvent(new CustomEvent('voice-synthesis-start', {
+          detail: { slot: ACTIVE, request_id: 'manual-read', text: 'Which file should I open?' },
+        }))
+      })
+      await act(async () => {
+        ws.simulateMessage({ type: 'voice_chunk', data: { request_id: 'manual-read', slot: ACTIVE, audio: btoa('read') } })
+        ws.simulateMessage({ type: 'voice_complete', data: { slot: ACTIVE, request_id: 'manual-read' } })
+      })
+      act(() => { MockAudio.instances.at(-1)?.onended?.() })
+      expect(played).toHaveBeenCalledTimes(1)
+      off()
+    })
+
+    /** The newest synthesis request's audio arrives and starts to play. */
+    async function playNewestUnended(ws: MockWebSocket) {
+      const call = (api.voiceSynthesize as ReturnType<typeof vi.fn>).mock.calls.at(-1)
+      const requestId = (call?.[2] as { request_id: string }).request_id
+      await act(async () => {
+        ws.simulateMessage({ type: 'voice_chunk', data: { request_id: requestId, slot: ACTIVE, audio: btoa('first') } })
+        ws.simulateMessage({ type: 'voice_complete', data: { slot: ACTIVE, request_id: requestId } })
+      })
+    }
+
+    /** A reply still streaming, its first sentence playing, then a Stop:
+     *  the reply is cut and never complete. */
+    async function stopMidStream() {
+      _resetSpoken()
+      vi.stubGlobal('Audio', MockAudio)
+      // Speak replies stays on through the next turn, whose start reads the config again.
+      vi.mocked(api.voiceConfig).mockResolvedValue({ autoSpeak: true })
+      const played = vi.fn()
+      const off = onReplyPlayed(played)
+      const { ws } = mount()
+      await act(async () => { await Promise.resolve() })
+      const first = 'I found two files in the folder. '
+      act(() => { globalStore.dispatch(sseChatMessage({ slot: ACTIVE, role: 'chunk', content: first, batched: true })) })
+      await act(async () => { ws.simulateMessage({ type: 'chat_chunk', data: { slot: ACTIVE, content: first, seq: 1 } }) })
+      await act(async () => { rafCbs[0](0) })
+      await playNewestUnended(ws)
+      act(() => { window.dispatchEvent(new Event('voice-stop')) })
+      return { ws, played, off }
+    }
+
+    it('a new turn after a reply a stop cut mid-stream is a reply of its own, told once it plays to its end', async () => {
+      const { ws, played, off } = await stopMidStream()
+      // The stopped turn ends while the voice is stopped: its reply never completes.
+      act(() => { globalStore.dispatch(sseChatMessage({ slot: ACTIVE, role: 'assistant', content: 'I found two files in the folder. Which one?', ts: '1' })) })
+      await act(async () => { ws.simulateMessage({ type: 'chat_done', data: { slot: ACTIVE } }) })
+      act(() => { globalStore.dispatch(sseChatMessage({ slot: ACTIVE, role: 'user', content: 'the second', ts: '2' })) })
+      act(() => { ws.simulateMessage({ type: 'chat_message', data: { slot: ACTIVE, role: 'user', content: 'the second', ts: '2' } }) })
+      act(() => { globalStore.dispatch(sseChatMessage({ slot: ACTIVE, role: 'assistant', content: 'Should I open it now?', ts: '3' })) })
+      await act(async () => { ws.simulateMessage({ type: 'chat_done', data: { slot: ACTIVE } }) })
+      await playNewest(ws)
+      expect(played).toHaveBeenCalledTimes(1)
+      expect(played.mock.calls[0][0]).toMatchObject({ last: 'Should I open it now?' })
+      off()
+    })
+
+    it('a message read aloud after a reply a stop cut mid-stream is a whole reply of its own', async () => {
+      const { ws, played, off } = await stopMidStream()
+      act(() => {
+        window.dispatchEvent(new CustomEvent('voice-synthesis-start', {
+          detail: { slot: ACTIVE, request_id: 'manual-read', text: 'Which file should I open?' },
+        }))
+      })
+      await act(async () => {
+        ws.simulateMessage({ type: 'voice_chunk', data: { request_id: 'manual-read', slot: ACTIVE, audio: btoa('read') } })
+        ws.simulateMessage({ type: 'voice_complete', data: { slot: ACTIVE, request_id: 'manual-read' } })
+      })
+      act(() => { MockAudio.instances.at(-1)?.onended?.() })
+      expect(played).toHaveBeenCalledTimes(1)
+      expect(played.mock.calls[0][0]).toMatchObject({ last: 'Which file should I open?' })
+      off()
+    })
+
+    it('a replay of a reply still streaming starts it again: once its tail plays to its end, it is told', async () => {
+      _resetSpoken()
+      vi.stubGlobal('Audio', MockAudio)
+      ;(api.voiceConfig as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ autoSpeak: true })
+      const played = vi.fn()
+      const off = onReplyPlayed(played)
+      const { ws } = mount()
+      await act(async () => { await Promise.resolve() })
+      const first = 'I found two files in the folder. '
+      act(() => { globalStore.dispatch(sseChatMessage({ slot: ACTIVE, role: 'chunk', content: first, batched: true })) })
+      await act(async () => { ws.simulateMessage({ type: 'chat_chunk', data: { slot: ACTIVE, content: first, seq: 1 } }) })
+      await act(async () => { rafCbs[0](0) })
+      await act(async () => { window.dispatchEvent(new Event('voice-restart')) })
+      await playNewest(ws)
+      act(() => { globalStore.dispatch(sseChatMessage({ slot: ACTIVE, role: 'chunk', content: 'Which file should I open?', batched: true })) })
+      await act(async () => {
+        ws.simulateMessage({ type: 'voice_complete', data: { slot: ACTIVE, request_id: 'test-voice' } })
+        ws.simulateMessage({ type: 'chat_done', data: { slot: ACTIVE } })
+      })
+      await playNewest(ws)
+      expect(played).toHaveBeenCalledTimes(1)
+      expect(played.mock.calls[0][0]).toMatchObject({ last: 'Which file should I open?' })
+      off()
+    })
+
+    it('is not told when an early sentence failed to synthesize, though its last question then plays to its end', async () => {
+      _resetSpoken()
+      vi.stubGlobal('Audio', MockAudio)
+      ;(api.voiceConfig as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ autoSpeak: true })
+      const played = vi.fn()
+      const off = onReplyPlayed(played)
+      const { ws } = mount()
+      await act(async () => { await Promise.resolve() })
+      const first = 'I found two files in the folder. '
+      act(() => { globalStore.dispatch(sseChatMessage({ slot: ACTIVE, role: 'chunk', content: first, batched: true })) })
+      await act(async () => { ws.simulateMessage({ type: 'chat_chunk', data: { slot: ACTIVE, content: first, seq: 1 } }) })
+      await act(async () => { rafCbs[0](0) })
+      const early = ((api.voiceSynthesize as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[2] as { request_id: string }).request_id
+      // No client fallback for this code: the first sentence is never heard.
+      await act(async () => { ws.simulateMessage({ type: 'voice_error', data: { slot: ACTIVE, request_id: early, code: 'voice_synthesis_failed' } }) })
+      act(() => { globalStore.dispatch(sseChatMessage({ slot: ACTIVE, role: 'chunk', content: 'Which file should I open?', batched: true })) })
+      await act(async () => { ws.simulateMessage({ type: 'chat_done', data: { slot: ACTIVE } }) })
+      const call = (api.voiceSynthesize as ReturnType<typeof vi.fn>).mock.calls.at(-1)
+      expect(call?.[1]).toBe('Which file should I open?')
+      const tail = (call?.[2] as { request_id: string }).request_id
+      await act(async () => {
+        ws.simulateMessage({ type: 'voice_complete', data: { slot: ACTIVE, request_id: 'test-voice' } })
+        ws.simulateMessage({ type: 'voice_chunk', data: { request_id: tail, slot: ACTIVE, audio: btoa('tail') } })
+        ws.simulateMessage({ type: 'voice_complete', data: { slot: ACTIVE, request_id: tail } })
+      })
+      act(() => { MockAudio.instances[0].onended?.() })
+      expect(chat().voicePlaying).toBe(false)
+      expect(played).not.toHaveBeenCalled()
+      off()
+    })
   })
 
   it('does not re-speak a sentence it already sent, nor a fragment', async () => {

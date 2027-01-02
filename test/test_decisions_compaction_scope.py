@@ -164,7 +164,9 @@ class TestRoute:
 
         consent.save_enabled(False, endpoint="")
         response = asyncio.run(
-            _owner.api_decisions_consent_put(self._request({"compaction": True}))
+            _owner.api_decisions_consent_put(
+                self._request({"compaction": True, "endpoint": DEFAULT_ENDPOINT})
+            )
         )
         assert response.status == 200
         body = self._body(response)
@@ -191,7 +193,9 @@ class TestRoute:
             )
         )
         response = asyncio.run(
-            _owner.api_decisions_consent_put(self._request({"compaction": True}))
+            _owner.api_decisions_consent_put(
+                self._request({"compaction": True, "endpoint": DEFAULT_ENDPOINT})
+            )
         )
         body = self._body(response)
         assert body["enabled"] is True
@@ -210,7 +214,7 @@ class TestRoute:
                 self._request({"enabled": True, "endpoint": DEFAULT_ENDPOINT})
             )
         )
-        monkeypatch.setattr(gate, "configured_endpoint", lambda: "https://elsewhere.example/v1")
+        monkeypatch.setattr(gate, "configured_endpoint", lambda *_a: "https://elsewhere.example/v1")
         asyncio.run(
             _owner.api_decisions_consent_put(
                 self._request({"endpoint": "https://elsewhere.example/v1", "compaction": True})

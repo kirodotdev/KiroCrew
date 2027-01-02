@@ -2,8 +2,8 @@
 //!
 //! Who calls is told apart by the bearer key on each HTTP request (the
 //! `http::request::Parts` rmcp puts in the request extensions): a bot's action
-//! key sees and calls the model tools only, a bot's events key `events_poll`
-//! only, anything else nothing. A call naming an argument the tool does not
+//! key sees and calls the model tools only, a bot's events key the SEP-3415
+//! Events extension (`events.rs`) and `set_posting` only, anything else nothing. A call naming an argument the tool does not
 //! declare is refused before it runs, as the Python Guard did.
 //!
 //! The server holds the line itself, so a bot that calls it with its action key
@@ -20,16 +20,18 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, Implementation, InitializeResult,
-    ListToolsResult, PaginatedRequestParams, ServerCapabilities,
+    CallToolRequestParams, CallToolResponse, CallToolResult, CustomRequest, CustomResult,
+    DiscoverResult, ExtensionCapabilities, Implementation, InitializeResult, ListToolsResult,
+    PaginatedRequestParams, ServerCapabilities,
 };
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler};
 use serde_json::{Map, Value, json};
 
+use crate::events;
 use crate::files::{self, FileError, Gate};
 use crate::gate::{Posture, Scrub};
-use crate::inbox::{Inbox, MAX_TIMEOUT_MS, PAGE, hears_data};
+use crate::inbox::{Inbox, hears_data};
 use crate::markdown;
 use crate::obj;
 use crate::slack::{self, Slack};
@@ -39,10 +41,11 @@ use crate::util::{log, py_str, repr};
 
 const SESSION_STATUSES: [&str; 3] = ["active", "processing", "suspended"];
 const TITLE_MAX: usize = 200;
+/// How long an upload waits for the edit that formats its comment. Short, since a call
+/// that outlives the bot's own timeout reads as a failed upload and is sent again.
+const COMMENT_EDIT: Duration = Duration::from_secs(10);
 /// Why a further write in one call is refused: the grant or the conversation is gone.
 const REVOKED: &str = "Kiro Crew's policy does not let this bot use this channel now";
-/// The events shim's side query while a message is held: Stop presses only.
-const STOP_QUERY: &str = "message.stop";
 pub const INSTRUCTIONS: &str = "Slack. A conversation is a Slack channel or DM id, as the message you got names it. \
 Threads exist: reply_in_thread with a top-level message id opens a thread under it. \
 Reply in the thread a message came from. A thread is about one topic: post news \
@@ -62,8 +65,8 @@ There are no polls, no scheduled messages and no message deletes here.";
 /// Where each bot may speak in reply-only mode (`SLACK_REPLY_ONLY=1`).
 ///
 /// A message opens its conversation, thread and message only for the bots that
-/// hear its sender (`hears`: `"*"` is every person, a bot author only when
-/// listed), so another bot's sender or an integration's post opens nothing.
+/// hear its sender (`hears`: an id on the bot's list, or anyone under `"*"`), so
+/// a sender only another bot hears opens nothing.
 #[derive(Default)]
 struct BotGrants {
     threads: HashSet<(String, String)>,
@@ -192,6 +195,34 @@ fn pair(a: &str, b: &str) -> (String, String) {
     (a.to_string(), b.to_string())
 }
 
+/// The `block_id` of a line for one person, which the Python server writes for Kiro Crew
+/// (`kirocrew_channel_slack/private_line.py`). It stays in a direct message's history.
+const PRIVATE_LINE: &str = "kirocrew_private_line";
+
+/// *said* with no private line in it, as the Python server's `without_lines`: a marked
+/// block goes, and so does an attachment that holds one (a message that quotes the line).
+fn without_lines(mut said: Value) -> Value {
+    match &mut said {
+        Value::Array(items) => {
+            for item in items {
+                *item = without_lines(item.take());
+            }
+        }
+        Value::Object(parts) => {
+            for (name, part) in parts.iter_mut() {
+                match part {
+                    Value::Array(items) if name == "blocks" || name == "attachments" => {
+                        items.retain(|item| !item.to_string().contains(PRIVATE_LINE));
+                    }
+                    _ => *part = without_lines(part.take()),
+                }
+            }
+        }
+        _ => {}
+    }
+    said
+}
+
 impl App {
     fn check(&self, bot: &str, kind: &str, conv: &str, ts: &str) -> Result<(), String> {
         if !self.reply_only || self.grants.allows(bot, kind, conv, ts) {
@@ -315,6 +346,34 @@ impl App {
         Ok(ids)
     }
 
+    /// Edit an upload's comment, posted as text, into its `markdown` block.
+    ///
+    /// `files.completeUploadExternal` takes `blocks` but fails on a `markdown` one
+    /// (slackapi/python-slack-sdk#1756) with `internal_error`, after which the file may
+    /// or may not be up, so the block is never sent there. The upload has already succeeded.
+    async fn format_comment(&self, bot: &str, conv: &str, ts: &str, mut body: Map<String, Value>) {
+        body.insert("channel".into(), json!(conv));
+        body.insert("ts".into(), json!(ts));
+        let may = || -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
+            Box::pin(self.may_write(bot, conv))
+        };
+        let edit = async {
+            if !self.may_write(bot, conv).await {
+                return Err(slack::ApiError(slack::REVOKED_ERROR.into()));
+            }
+            self.slack.call_may("chat.update", body, &may).await
+        };
+        let error = match tokio::time::timeout(COMMENT_EDIT, edit).await {
+            Ok(Ok(_)) => return,
+            Ok(Err(e)) => e.0,
+            Err(_) => "timeout".into(),
+        };
+        log(
+            "file_comment_edit_unconfirmed",
+            json!({"conversation": conv, "error": error}),
+        );
+    }
+
     fn folder_of(&self, bot: &str) -> Result<PathBuf, String> {
         let folder = self
             .work_dirs
@@ -375,7 +434,8 @@ impl App {
                         obj! {"channel" => conv, "limit" => limit},
                     )
                     .await?;
-                Ok(json!({"messages": r.get("messages").cloned().unwrap_or(json!([]))}))
+                let messages = r.get("messages").cloned().unwrap_or(json!([]));
+                Ok(json!({"messages": without_lines(messages)}))
             }
             "read_thread" => {
                 let limit = int(a, "limit").clamp(1, 200);
@@ -385,7 +445,8 @@ impl App {
                         obj! {"channel" => conv, "ts" => arg(a, "thread_id"), "limit" => limit},
                     )
                     .await?;
-                Ok(json!({"messages": r.get("messages").cloned().unwrap_or(json!([]))}))
+                let messages = r.get("messages").cloned().unwrap_or(json!([]));
+                Ok(json!({"messages": without_lines(messages)}))
             }
             "search" => {
                 let limit = int(a, "limit").clamp(1, 100);
@@ -396,7 +457,7 @@ impl App {
                     )
                     .await?;
                 let matches = r.pointer("/messages/matches").cloned().unwrap_or(json!([]));
-                Ok(json!({"messages": matches}))
+                Ok(json!({"messages": without_lines(matches)}))
             }
             "set_session_status" => {
                 let status = arg(a, "status");
@@ -440,6 +501,12 @@ impl App {
                 } else {
                     self.check(bot, "reply", conv, thread)?;
                 }
+                let comment = arg(a, "comment");
+                let body = if comment.is_empty() {
+                    Map::new()
+                } else {
+                    markdown::update_body(comment, "markdown")?
+                };
                 let r = files::upload(
                     &self.slack,
                     gate,
@@ -450,7 +517,7 @@ impl App {
                     arg(a, "path"),
                     thread,
                     arg(a, "title"),
-                    arg(a, "comment"),
+                    arg(&body, "text"),
                 )
                 .await
                 .map_err(|e| match e {
@@ -461,6 +528,13 @@ impl App {
                     "file_upload",
                     json!({"conversation": conv, "size": r["size"]}),
                 );
+                if let Some(ts) = r["message_id"].as_str() {
+                    self.grants.own(bot, conv, ts);
+                    let blocks = body.get("blocks").and_then(Value::as_array);
+                    if blocks.is_some_and(|b| !b.is_empty()) {
+                        self.format_comment(bot, conv, ts, body).await;
+                    }
+                }
                 Ok(r)
             }
             "download_file" => {
@@ -486,40 +560,6 @@ impl App {
                 })?;
                 log("file_download", json!({"file_id": fid, "size": r["size"]}));
                 Ok(r)
-            }
-            "events_poll" => {
-                let ev = arg(a, "name");
-                let raw = arg(a, "cursor");
-                let cursor: i64 = if raw.is_empty() {
-                    0
-                } else {
-                    raw.trim().parse().map_err(|_| {
-                        format!("invalid literal for int() with base 10: {}", repr(raw))
-                    })?
-                };
-                if ev == STOP_QUERY {
-                    // The shim's side query while a message is held: Stop presses
-                    // only, no ack, no wait; the cursor is this query's own page
-                    // position, never an ack.
-                    let stops = self.inbox.stops(bot, cursor);
-                    let last = stops
-                        .last()
-                        .map(|(c, _)| c.to_string())
-                        .unwrap_or_else(|| raw.to_string());
-                    let more = stops.len() == PAGE;
-                    let evs: Vec<_> = stops.into_iter().map(|(_, e)| e).collect();
-                    return Ok(
-                        json!({"events": evs, "cursor": last, "hasMore": more, "nextPollMs": 0}),
-                    );
-                }
-                if ev != "message.received" {
-                    return Err(format!("no event {}", repr(ev)));
-                }
-                let wait = int(a, "timeoutMs").clamp(0, MAX_TIMEOUT_MS) as u64;
-                Ok(self
-                    .inbox
-                    .poll(bot, cursor, Duration::from_millis(wait))
-                    .await)
             }
             "set_posting" => {
                 let mut posting = self.posting.lock().unwrap();
@@ -562,6 +602,32 @@ impl ServerHandler for Handler {
         InitializeResult::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("kirocrew-channel-slack", "0.1.0"))
             .with_instructions(self.0.instructions.clone())
+    }
+
+    /// The Events extension is advertised to a bot's events key only: a harness
+    /// or the auto events probe, which reach this server with the action key, see none.
+    async fn discover(&self, ctx: RequestContext<RoleServer>) -> Result<DiscoverResult, ErrorData> {
+        let mut info = self.get_info();
+        if caller(&self.0, &ctx).map(|w| w.1) == Some(HARNESS) {
+            let mut ext = ExtensionCapabilities::new();
+            ext.insert(events::EXTENSION.into(), Map::new());
+            info.capabilities.extensions = Some(ext);
+        }
+        Ok(DiscoverResult::from_server_info(
+            self.supported_protocol_versions().into_owned(),
+            info,
+        ))
+    }
+
+    async fn on_custom_request(
+        &self,
+        request: CustomRequest,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CustomResult, ErrorData> {
+        let bot = caller(&self.0, &ctx)
+            .filter(|w| w.1 == HARNESS)
+            .map(|w| w.0);
+        events::handle(&self.0.inbox, bot.as_deref(), request, ctx).await
     }
 
     async fn list_tools(
@@ -656,9 +722,7 @@ impl ServerHandler for Handler {
             }
         };
         // Each tool checks its caller kind again, as the Python tools did.
-        if (audience == MODEL) != (tool.audience == MODEL)
-            || (name == "events_poll" && audience != HARNESS)
-        {
+        if (audience == MODEL) != (tool.audience == MODEL) {
             return Ok(text_result(
                 format!(
                     "Error executing tool {name}: this caller is not allowed to use this channel"
@@ -710,6 +774,29 @@ mod tests {
             file_max: 0,
             file_hosts: Vec::new(),
         }
+    }
+
+    /// A line for one person stays in a direct message's history: the bot reads that
+    /// something is there, not the line, and all other text as Slack gave it.
+    #[test]
+    fn a_read_leaves_a_private_line_out() {
+        let line = json!({"type": "section", "block_id": PRIVATE_LINE,
+                          "text": {"type": "mrkdwn", "text": "open this: a-link"}});
+        let other = json!({"type": "section", "block_id": "b1", "text": {"text": "hi"}});
+        let quote = json!({"text": "q", "message_blocks": [{"message": {"blocks": [line]}}]});
+        let read = without_lines(json!([
+            {"user": "UB", "ts": "1.0", "text": "private", "blocks": [line, other]},
+            {"user": "W1", "text": PRIVATE_LINE, "attachments": [quote, {"text": "a"}],
+             "root": {"user": "UB", "text": "private", "blocks": [line]}},
+        ]));
+        assert_eq!(
+            read,
+            json!([
+                {"user": "UB", "ts": "1.0", "text": "private", "blocks": [other]},
+                {"user": "W1", "text": PRIVATE_LINE, "attachments": [{"text": "a"}],
+                 "root": {"user": "UB", "text": "private", "blocks": []}},
+            ])
+        );
     }
 
     /// Kiro Crew turns posting off while part 1 of a split post is in flight: part 2
@@ -833,6 +920,31 @@ mod tests {
         let err = app.post("momo", "C1", &a, None).await.unwrap_err();
         assert_eq!(posts.load(Ordering::SeqCst), 1, "never resent");
         assert_eq!(err, REVOKED);
+    }
+
+    /// A refused comment edit is asked once and is no error, and none is sent once
+    /// Kiro Crew turned posting off.
+    #[tokio::test]
+    async fn a_comment_edit_that_fails_or_is_revoked_leaves_the_upload_alone() {
+        let api = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/api", api.local_addr().unwrap());
+        let edits = Arc::new(AtomicUsize::new(0));
+        let count = edits.clone();
+        let router = axum::Router::new().route(
+            "/api/chat.update",
+            axum::routing::post(move || {
+                count.fetch_add(1, Ordering::SeqCst);
+                async { r#"{"ok":false,"error":"invalid_blocks"}"# }
+            }),
+        );
+        tokio::spawn(async move { axum::serve(api, router).await.unwrap() });
+        let app = app_at(&base);
+        let body = markdown::update_body("**x**", "markdown").unwrap();
+        app.format_comment("momo", "C1", "1.0", body.clone()).await;
+        assert_eq!(edits.load(Ordering::SeqCst), 1);
+        app.posting.lock().unwrap().remove("momo");
+        app.format_comment("momo", "C1", "1.0", body).await;
+        assert_eq!(edits.load(Ordering::SeqCst), 1, "no edit once revoked");
     }
 
     /// The connection to Slack drops while Kiro Crew turns posting off: the post is

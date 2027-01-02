@@ -22,6 +22,7 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
 )
 from kiro_crew.dashboard.chat_utils_turn_text import is_promise_only_terminal
 from kiro_crew.dashboard.state import (
+    AUTO_RESUME_RECOVERY_PREFIX,
     MANUAL_RESUME_RECOVERY_PREFIX,
     REFUSAL_FALLBACK_RECOVERY_PREFIX,
 )
@@ -68,6 +69,8 @@ EMPTY_CAUSE_OTHER = "other"
 #: Which rung of the empty-response ladder claimed the turn.
 EMPTY_RUNG_REPLAY = "replay"
 EMPTY_RUNG_CONTINUE = "continue"
+#: No rung: the L1 gateway-capacity retry continues the turn instead.
+EMPTY_RUNG_CAPACITY_RETRY = "capacity_retry"
 EMPTY_RUNG_GIVE_UP = "give_up"
 
 
@@ -396,6 +399,7 @@ def should_continue_after_compaction(
     stop_generation_unchanged: bool = True,
     queue_empty: bool = True,
     no_pending_steers: bool = True,
+    taken: bool = False,
 ) -> bool:
     """Decide whether to inject ONE post-compaction continuation.
 
@@ -437,7 +441,10 @@ def should_continue_after_compaction(
         stream and persist, so the text path stays untouched and only this gate —
         the one reader that asks "did the turn answer?" — discounts it;
       * the turn ended NORMALLY (``end_turn``), was not cancelled, and carried
-        no tool refusals — those have their own paths;
+        no refusal left unexplained in-band — those have their own paths;
+      * the continuation is this turn's to send (``taken`` is False): not for a turn that
+        only reads the engine's own turn, not after a gateway-capacity refusal, which its
+        own retry continues, nor in a chat that left the turn's conversation;
       * no Stop is in progress, no Stop was pressed at any point in the turn,
         no user follow-up is queued, and no mid-turn steer is pending. Same four
         user-intent gates every sibling recovery path uses, for the same reason:
@@ -455,7 +462,7 @@ def should_continue_after_compaction(
     """
     if not compaction_started or not compaction_settled:
         return False
-    if user_requested_compaction:
+    if user_requested_compaction or taken:
         return False
     if stop_in_progress or not stop_generation_unchanged or not queue_empty:
         return False
@@ -477,15 +484,26 @@ def should_continue_after_compaction(
 # _POSTTOKEN_RECOVER_MSG does ("The work already done above ... is preserved"),
 # and after a gateway restart mid-first-turn that is simply false, which would
 # point the model at progress it cannot find.
-_MANUAL_RESUME_MSG = (
-    f"{MANUAL_RESUME_RECOVERY_PREFIX}\n"
-    "The previous turn was interrupted before it finished (a dropped "
-    "connection, a restart, or a backend error) and the user has asked you to "
-    "carry on. Look at the conversation above, work out what was already "
+_RESUME_BODY = (
+    "Look at the conversation above, work out what was already "
     "completed, and finish the user's most recent request from there. Do NOT "
     "re-run steps or tools that already completed successfully, and do NOT "
     "assume any particular progress was made — if nothing was done yet, simply "
     "start the request now."
+)
+_MANUAL_RESUME_MSG = (
+    f"{MANUAL_RESUME_RECOVERY_PREFIX}\n"
+    "The previous turn was interrupted before it finished (a dropped "
+    "connection, a restart, or a backend error) and the user has asked you to "
+    f"carry on. {_RESUME_BODY}"
+)
+# The same for a resume no person asked for (after a restart, an agent's retry): it
+# must not tell the model that the user is there and asked.
+_AUTO_RESUME_MSG = (
+    f"{AUTO_RESUME_RECOVERY_PREFIX}\n"
+    "The previous turn was interrupted before it finished (a dropped "
+    "connection, a restart, or a backend error) and is now continued "
+    f"automatically. {_RESUME_BODY}"
 )
 # Injected when the user presses Continue on a slot whose last turn ended
 # NORMALLY. Continue is offered on any idle slot with a transcript (a killed

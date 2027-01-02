@@ -6,6 +6,7 @@
  */
 
 import { withDeadline } from '../../lib/withDeadline'
+import { asFrontRead } from '../readGate'
 import type { ClientTransport } from './transport'
 
 /** Deadline for `api.skills`. Measured on one host inside twenty minutes: 0.62s
@@ -82,10 +83,11 @@ export function createSkillsEndpoints({ get, post, put, del, j, jfetch: fetch }:
     // Consume through lib/skillsPayload.ts unwrapSkills() rather than assuming an array.
     // Bounded HERE, not per initiator: react-query dedupes on the key, so the
     // weakest initiator would otherwise decide whether the promise is bounded.
+    // Ahead of the background re-reads at the read gate: the `$` menu and the Skills lists wait on it.
     skills: (sessionKey?: string, agent?: string, signal?: AbortSignal) =>
-      withDeadline(SKILLS_TIMEOUT_MS, signal, s =>
+      asFrontRead(() => withDeadline(SKILLS_TIMEOUT_MS, signal, s =>
         get('/api/skills' + (agent ? '?agent=' + encodeURIComponent(agent) : ''),
-            sessionKey, s).then(j)),
+            sessionKey, s).then(j))),
     /** Project-skills trust: this chat's grant state plus every stored grant. */
     skillTrust: (sessionKey?: string) => get('/api/skills/-/trust', sessionKey).then(j),
     /** Grant trust to THIS chat's project. The server takes the directory from
@@ -101,7 +103,7 @@ export function createSkillsEndpoints({ get, post, put, del, j, jfetch: fetch }:
       del('/api/skills/-/trust' + (path ? '?path=' + encodeURIComponent(path) : ''),
           undefined, sessionKey).then(j),
     /** `hash` is the sha256 of `content`, the edit base `updateSkill` sends. */
-    skill: (name: string): Promise<{ name: string; content: string; hash: string }> =>
+    skill: (name: string): Promise<{ name: string; content: string; hash: string; eol?: 'crlf' | 'lf' }> =>
       fetch('/api/skills/' + name.split('/').map(encodeURIComponent).join('/')).then(j),
     /** List the file tree under a skill's directory.  The ``/-/`` separator
      *  disambiguates from a nested skill whose last segment is ``tree``. */

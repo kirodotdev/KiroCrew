@@ -19,6 +19,7 @@ const SessionEnvironmentChipLoader = lazyRetry(() => import('../SessionEnvironme
   layout: 'inline',
   title: () => i18nT('components.chatInput.environment_load_failed'),
   scope: 'composer-environment',
+  read: true,
 })
 
 /** The environment chip, mounted only while it has something to draw: a
@@ -32,7 +33,7 @@ const SessionEnvironmentChipLoader = lazyRetry(() => import('../SessionEnvironme
 export function SessionEnvironmentChip(props: ComponentProps<typeof SessionEnvironmentChipLoader>) {
   const { data, error, failureReason } = useQuery({
     queryKey: slotEnvironmentQueryKey(props.slot),
-    queryFn: () => api.chatSlotEnvironment(props.slot),
+    queryFn: ({ signal }) => api.chatSlotEnvironment(props.slot, signal),
     staleTime: 30_000,
     ...SLOT_ENVIRONMENT_RETRY,
   })

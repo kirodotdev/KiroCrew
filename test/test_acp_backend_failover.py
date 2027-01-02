@@ -51,6 +51,28 @@ class TestNextFailoverBackend:
         assert _next("codex", ("codex", "claude"), verdict=verdict) == "claude"
 
 
+class TestTheRemovedKiroName:
+    """A stored or requested "kiro" runs on KAS, so it holds KAS's chain position."""
+
+    def test_a_kiro_run_finds_the_successor_a_kiro_chain_names(self):
+        policy = AcpFailoverConfig.from_raw({"enabled": True, "chain": ["kiro", "claude"]})
+        assert policy.chain == ("kas", "claude")
+        for current in ("kas", "kiro"):
+            assert (
+                next_failover_backend(
+                    current=current,
+                    chain=policy.chain,
+                    triggers=policy.triggers,
+                    verdict="auth",
+                )
+                == "claude"
+            )
+
+    def test_a_chain_naming_both_keeps_the_first_position(self):
+        policy = AcpFailoverConfig.from_raw({"enabled": True, "chain": ["kiro", "claude", "kas"]})
+        assert policy.chain == ("kas", "claude")
+
+
 class TestFromRaw:
     def test_none_is_disabled(self):
         assert AcpFailoverConfig.from_raw(None) == AcpFailoverConfig.disabled()
@@ -64,7 +86,7 @@ class TestFromRaw:
             }
         )
         assert cfg == AcpFailoverConfig(
-            enabled=True, chain=("codex", "kiro"), triggers=("backend_restart_required",)
+            enabled=True, chain=("codex", "kas"), triggers=("backend_restart_required",)
         )
 
     def test_omitted_triggers_are_every_active_trigger(self):
@@ -153,7 +175,8 @@ class TestNormalizeAcpFailover:
     def test_kiro_is_selectable_by_its_config_spelling(self, monkeypatch):
         from kiro_crew.config.sections_agent_fields import normalize_acp_failover
 
-        _patch_selectable(monkeypatch, ["", "claude"])
+        # "kiro" names KAS, the harness the removed Kiro CLI choice runs on.
+        _patch_selectable(monkeypatch, ["kas", "claude"])
         block = {"enabled": True, "chain": ["claude", "kiro"]}
         assert normalize_acp_failover(block) == block
 
@@ -180,7 +203,7 @@ class TestValidateAcpFailover:
     def test_a_valid_block_is_stored_as_written(self, monkeypatch):
         from kiro_crew.config.sections_agent_fields import validate_acp_failover
 
-        _patch_selectable(monkeypatch, ["", "claude", "codex"])
+        _patch_selectable(monkeypatch, ["kas", "claude", "codex"])
         block = {"enabled": True, "chain": ["codex", "kiro"]}
         assert validate_acp_failover(block) == block
 

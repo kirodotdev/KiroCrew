@@ -18,7 +18,8 @@ import { isAccountOnly } from '../../api/kiroUsage'
  *   reading is the key's account.
  * - A lapsed Kiro Crew sign-in: shown when there is something to report, a
  *   reading (an object, account-only included), `no-limit` or a failed usage
- *   read (`failed`), each with its own notice.
+ *   read (`failed`), each with its own notice. So is a key whose credits Kiro
+ *   does not give (`api-key-no-credits`).
  */
 export function creditsVisible({ showCredits, signInOffered, crewStored, crewSignedIn, kiroCliHarness, usage }: {
   showCredits: boolean
@@ -32,7 +33,7 @@ export function creditsVisible({ showCredits, signInOffered, crewStored, crewSig
   if (!signInOffered || crewSignedIn || kiroCliHarness || usage === 'config-unreadable') return true
   if (!crewStored) return false
   if (typeof usage === 'object' && usage !== null) return true
-  return usage === 'no-limit' || usage === 'failed'
+  return usage === 'no-limit' || usage === 'failed' || usage === 'api-key-no-credits'
 }
 
 /**

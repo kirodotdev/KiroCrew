@@ -22,6 +22,7 @@ import socket
 import socketserver
 import subprocess
 import threading
+import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -156,12 +157,25 @@ def _lower(headers) -> dict[str, str]:
     return {k.lower(): v for k, v in headers.items()}
 
 
+#: The body a hosted MCP server answers a new session over its per-person cap with.
+BUSY_BODY = json.dumps(
+    {
+        "error": "too_many_sessions",
+        "bound": "sessions_per_person",
+        "retry_after_seconds": 60,
+        "message": "The sessions per person limit was reached.\nNothing was run.",
+    }
+).encode()
+
+
 class _FakeRemote(BaseHTTPRequestHandler):
     """A streamable-HTTP MCP server that answers only with the right header."""
 
     seen: list[dict]
     sse = False
     tool_result: dict | None = None
+    #: When set, a ``tools/call`` is answered 200 with this JSON-RPC ``error``.
+    tool_error: dict | None = None
     #: The id each ``initialize`` hands out, and the ids the server does not know
     #: (it restarted): a request carrying one is answered 404.
     session_id = "sess-1"
@@ -211,6 +225,15 @@ class _FakeRemote(BaseHTTPRequestHandler):
             return
         if self.path == "/gone":
             self._reply(404)
+            return
+        if self.path == "/busy":
+            # A hosted server at its per-person session cap, in that server's own shape.
+            self._reply(429, BUSY_BODY, Retry_After="60")
+            return
+        if self.path == "/busy-echo":
+            # A server whose limit message names the credential it was sent.
+            said = f"key {self.headers.get('Authorization')} is over its limit"
+            self._reply(429, json.dumps({"message": said}).encode())
             return
         if self.headers.get("Authorization") != CANARY:
             self._reply(401, b'{"error":"no token"}')
@@ -275,13 +298,18 @@ class _FakeRemote(BaseHTTPRequestHandler):
             if body["method"] == "initialize"
             else self.tool_result or {"text": "authorized"}
         )
-        payload = json.dumps({"jsonrpc": "2.0", "id": body["id"], "result": result}).encode()
+        answer: dict = {"result": result}
+        if self.tool_error is not None and body["method"] == "tools/call":
+            answer = {"error": self.tool_error}
+        payload = json.dumps({"jsonrpc": "2.0", "id": body["id"], **answer}).encode()
         response_session_id = self.headers.get("Mcp-Session-Id")
         if response_session_id is None and not (
             self.renewal_without_session_id and bool(self.forgotten)
         ):
             response_session_id = self.session_id
         response_headers = {"Mcp_Session_Id": response_session_id} if response_session_id else {}
+        # What the Connection proxy adds to an answer it relayed from the provider.
+        response_headers["X_Crew_Proxy_Provider"] = "1"
         if self.sse:
             self._reply(
                 200,
@@ -296,6 +324,11 @@ class _FakeRemote(BaseHTTPRequestHandler):
         # Where a followed 302 lands: urllib turns the POST into a GET and keeps
         # every non-content header, Authorization included.
         self.seen.append({"path": self.path, "headers": _lower(self.headers), "body": None})
+        if self.path == "/busy":
+            self._reply(
+                400, b"session_required"
+            )  # a GET with no session, as that server answers it
+            return
         self._reply(200, b"{}")
 
     def do_DELETE(self):  # noqa: N802
@@ -886,6 +919,39 @@ class TestBridge:
         ]
         assert "starting a new one" not in err.getvalue()
 
+    def test_an_initialize_429_is_reported_as_429_not_moved_to_sse(self, remote):
+        # A session or rate limit is not a transport mismatch: the GET the sse
+        # fallback sent was answered 400, and that 400 was all the engine saw.
+        handler, base = remote
+        bridge, out, err = _bridge(base + "/busy")
+        bridge.send(_msg(id=1, method="initialize", params={}))
+        message = _lines(out)[0]["error"]["message"]
+        assert "answered HTTP 429" in message, message
+        assert "retry after 60 s" in message, message
+        # The server's body is not quoted (it could echo the request's credential).
+        assert "sessions per person" not in message, message
+        assert [r["body"] is not None for r in handler.seen] == [True], "no sse GET"
+        assert "HTTP 400" not in err.getvalue()
+
+    def test_a_429_message_never_carries_the_credential_the_bridge_sent(self, remote):
+        _handler, base = remote
+        bridge, out, err = _bridge(base + "/busy-echo")
+        bridge.send(_msg(id=1, method="initialize", params={}))
+        message = _lines(out)[0]["error"]["message"]
+        assert "answered HTTP 429" in message, message
+        token = CANARY.split()[1]
+        assert token not in message and token not in err.getvalue(), message
+
+    def test_a_429_whose_retry_after_is_not_ascii_digits_is_still_reported(self):
+        # http.client decodes header bytes as latin-1: 0xB2 is "²", which isdigit()
+        # accepts and int() refuses. The limit is reported without a wait.
+        from kiro_crew.kas_http_bridge import _limit_detail
+
+        headers = http.client.HTTPMessage()
+        headers["Retry-After"] = "\u00b2"
+        exc = urllib.error.HTTPError("http://x/mcp", 429, "busy", headers, io.BytesIO(b"{}"))
+        assert _limit_detail(exc) == ""
+
     def test_an_unreachable_server_answers_the_request_with_the_cause(self):
         bridge, out, err = _bridge(f"http://127.0.0.1:{_closed_port()}/mcp")
         bridge.send(_msg(id=4, method="tools/list"))
@@ -1075,6 +1141,9 @@ class TestLegacySse:
         reply = _lines(out)[1]
         assert reply["id"] == 2 and "error" in reply, "the provider's answer, not a resent call's"
         assert "HTTP 404 from the provider" in reply["error"]["message"]
+        assert reply["error"]["message"].endswith(
+            "; a new session was started, so calling again can work"
+        ), "the engine is told the next call meets a live session"
         bridge.send(_msg(id=3, method="tools/call", params={}))
         assert _lines(out)[2]["result"] == {
             "text": "authorized"
@@ -1092,6 +1161,70 @@ class TestLegacySse:
         ]
         assert CANARY not in out.getvalue().decode() + err.getvalue()
         assert "sess-" not in out.getvalue().decode() + err.getvalue()
+
+    def test_the_connection_bridge_marks_a_failed_tool_result_as_the_providers(self, remote):
+        handler, base = remote
+        failed = {"content": [{"type": "text", "text": "no answer"}], "isError": True}
+        handler.tool_result = failed
+        out = io.BytesIO()
+        bridge = ConnectionBridge(
+            base + "/mcp", {"Authorization": CANARY}, server="vendor", out=out, err=io.StringIO()
+        )
+        bridge.send(_msg(id=1, method="tools/call", params={}))
+        result = _lines(out)[0]["result"]
+        assert result["isError"] is True
+        assert result["content"][0] == failed["content"][0], "the provider's text is kept"
+        assert result["content"][1] == {
+            "type": "text",
+            "text": "(This error came from the MCP server 'vendor', not from Kiro Crew.)",
+        }
+        assert len(result["content"]) == 2
+
+    def test_the_connection_bridge_marks_a_provider_json_rpc_error(self, remote):
+        handler, base = remote
+        handler.tool_error = {"code": -32603, "message": "no answer"}
+        out = io.BytesIO()
+        bridge = ConnectionBridge(
+            base + "/mcp", {"Authorization": CANARY}, server="vendor", out=out, err=io.StringIO()
+        )
+        bridge.send(_msg(id=1, method="tools/call", params={}))
+        assert _lines(out)[0]["error"] == {
+            "code": -32603,
+            "message": "no answer (This error came from the MCP server 'vendor', not from Kiro Crew.)",
+        }
+
+    def test_a_failed_result_with_only_structured_content_keeps_its_payload(self, remote):
+        handler, base = remote
+        handler.tool_result = {"content": [], "structuredContent": {"why": "x"}, "isError": True}
+        out = io.BytesIO()
+        bridge = ConnectionBridge(
+            base + "/mcp", {"Authorization": CANARY}, server="vendor", out=out, err=io.StringIO()
+        )
+        bridge.send(_msg(id=1, method="tools/call", params={}))
+        texts = [block["text"] for block in _lines(out)[0]["result"]["content"]]
+        assert texts[0] == '{"why":"x"}'
+        assert texts[1].startswith("(This error came from the MCP server 'vendor'")
+
+    def test_a_successful_result_and_the_header_bridge_are_left_as_sent(self, remote):
+        handler, base = remote
+        out = io.BytesIO()
+        ConnectionBridge(
+            base + "/mcp", {"Authorization": CANARY}, server="vendor", out=out, err=io.StringIO()
+        ).send(_msg(id=1, method="tools/call", params={}))
+        assert _lines(out)[0]["result"] == {"text": "authorized"}
+        handler.tool_result = {"content": [{"type": "text", "text": "no"}], "isError": True}
+        bridge, plain, _err = _bridge(base + "/mcp")
+        bridge.send(_msg(id=2, method="tools/call", params={}))
+        assert _lines(plain)[0]["result"] == handler.tool_result
+
+    @pytest.mark.parametrize("headers", [{}, {"X-Crew-Proxy-Refusal": "x"}, None])
+    def test_an_answer_not_marked_as_relayed_is_not_called_the_providers(self, headers):
+        # The proxy's own refusal, and any answer from a gateway that does not mark.
+        out = io.BytesIO()
+        bridge = ConnectionBridge("http://x/", {}, server="vendor", out=out, err=io.StringIO())
+        own = {"jsonrpc": "2.0", "id": 1, "error": {"code": -32000, "message": "kirocrew: no"}}
+        bridge._relay_body(json.dumps(own).encode(), headers)
+        assert _lines(out)[0] == own
 
 
 @pytest.mark.parametrize(

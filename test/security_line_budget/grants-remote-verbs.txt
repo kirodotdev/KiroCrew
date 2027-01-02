@@ -1,0 +1,2 @@
++16
+The grants floor and its interpreter-payload rule refuse two more verbs, create-remote and renew-remote, and their rule texts name them (#57053). The interpreter-payload rule's refusal note tells the agent to hand the command to the owner and to look for the words with the file tools.

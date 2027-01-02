@@ -23,7 +23,8 @@ fi
 echo "✅ Systemd user manager running"
 
 # ── Check: kirocrew gateway already running in tmux? ──
-if pgrep -f "kiro_crew gateway\|kirocrew gateway" | grep -v $$ >/dev/null 2>&1; then
+# pgrep reads an extended regex: alternation is a bare `|`, and `\|` is a literal bar.
+if pgrep -f "kiro_crew gateway|kirocrew gateway" >/dev/null 2>&1; then
     echo ""
     echo "⚠️  kirocrew gateway is already running (tmux or manual)."
     echo "   Kill it first: tmux kill-session -t kirocrew"

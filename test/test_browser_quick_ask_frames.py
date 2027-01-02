@@ -393,6 +393,10 @@ class _SameProcessRelay:
             return {"backendNodeId": 99}
         if method == "DOM.getBoxModel":
             return {"model": {"content": [100, 200, 500, 200, 500, 500, 100, 500]}}
+        if method == "DOM.performSearch":  # no slot on the page
+            return {"searchId": "s", "resultCount": 0}
+        if method in ("DOM.enable", "DOM.discardSearchResults", "DOM.disable"):
+            return {}
         raise AssertionError(f"unexpected {method} {params}")
 
 
@@ -609,7 +613,7 @@ class FakeFrames:
             return {"ok": True, "focused": True}
         return None
 
-    async def focused(self) -> dict[str, Any] | None:
+    async def focused(self, _url_allowed: Any) -> dict[str, Any] | None:
         return self._focused
 
     async def count(self, _method: str) -> int:
@@ -620,6 +624,9 @@ class FakeFrames:
 
     async def url_for_ref(self, tag: int) -> str:
         return IDMSA if tag == 1 else ""
+
+    async def held(self, _frame_id: str) -> bool:
+        return False
 
     async def slot_frames(self, n: int) -> list[str]:
         return ["F2"][:n]
@@ -718,7 +725,7 @@ async def test_frame_secrets_count_toward_the_screenshot_guard(tmp_path: Path) -
     assert (await ops.run_op("screenshot", {}, ctx))["ok"] is True
 
 
-async def test_an_object_document_refuses_the_screenshot_with_the_live_view_open(
+async def test_an_object_document_that_cannot_be_left_blank_refuses_with_the_live_view_open(
     tmp_path: Path,
 ) -> None:
     # The live view counts cross-origin frames inside, but nothing walks an
@@ -769,6 +776,8 @@ class _FocusRelay:
             return {"frameTree": {"frame": {"id": "F1"}}}
         if method == "Page.createIsolatedWorld":
             return {"executionContextId": 3}
+        if method == "DOM.performSearch":  # no slot on the page
+            return {"searchId": "s", "resultCount": 0}
         if method == "Runtime.evaluate" and sid == "TOP":
             return {"result": {"objectId": "o1"}}
         if method == "DOM.describeNode":
@@ -783,6 +792,10 @@ class _FocusRelay:
         return {}
 
 
+async def _allowed(_url: str) -> bool:
+    return True
+
+
 async def test_the_focused_frame_is_named_by_the_browser_not_by_a_frame_that_lies() -> None:
     reg = fr.FrameRegistry()
     reg.parent = "TOP"
@@ -795,9 +808,9 @@ async def test_the_focused_frame_is_named_by_the_browser_not_by_a_frame_that_lie
             }
         )
     ops_ = fr.FrameOps(_FocusRelay("F2"), "TOP", reg, "walker")
-    assert (await ops_.focused() or {}).get("asked") is True
+    assert (await ops_.focused(_allowed) or {}).get("asked") is True
     unknown = fr.FrameOps(_FocusRelay("F9"), "TOP", reg, "walker")
-    assert await unknown.focused() is None
+    assert await unknown.focused(_allowed) is None
 
 
 async def test_a_frame_outline_is_clamped_and_its_url_loses_query_and_fragment(

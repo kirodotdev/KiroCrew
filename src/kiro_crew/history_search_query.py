@@ -1466,9 +1466,10 @@ def _source_offset(text: str, folded: str, folded_pos: int) -> int:
 
 
 def tiered_first_hit(
-    texts: Iterable[str], tiers: Sequence[Sequence[str]]
+    texts: Iterable[str], tiers: Sequence[Sequence[str]], places: list[int] | None = None
 ) -> tuple[str, int, str] | None:
     """``(text, position, needle)`` of the best snippet anchor in *texts*, or ``None``.
+    *places*, when given, gets its ordinal in *texts* as the last item.
 
     The anchor is the first text holding a needle of the best tier any text
     holds; within that text the tier's needles are tried in order, as the flat
@@ -1480,7 +1481,7 @@ def tiered_first_hit(
     """
     best: tuple[int, str, int, str] | None = None
     try:
-        for text in texts:
+        for place, text in enumerate(texts):
             folded = fold_text(text)
             for rank in range(best[0] if best is not None else len(tiers)):
                 hit = next(
@@ -1493,6 +1494,8 @@ def tiered_first_hit(
                 )
                 if hit is not None:
                     best = (rank, text, _source_offset(text, folded, hit[0]), hit[1])
+                    if places is not None:
+                        places.append(place)
                     break
             if best is not None and best[0] == 0:
                 break

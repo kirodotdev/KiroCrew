@@ -111,6 +111,10 @@ class TestEffectiveModelSection:
         cli_doctor._doctor_effective_model(self._cfg("auto"), "", issues)
         assert "tracking:    frozen (explicit pick)" in capsys.readouterr().out
 
+        agent_state.set_model_managed("kirocrew", True)
+        cli_doctor._doctor_effective_model(self._cfg("auto"), "", issues)
+        assert "tracking:    no explicit pick in its spec" in capsys.readouterr().out
+
     def test_unrecorded_tracking_is_named(self, capsys) -> None:
         self._install_spec("claude-opus-4.8")
         issues: list[str] = []
@@ -583,10 +587,20 @@ class TestWhatsAppSection:
 
     @pytest.fixture()
     def home(self, tmp_path: Path, monkeypatch) -> Path:
-        """Pin the data home the section reports on, so no real store is read."""
+        """Pin the data home the section reports on, so no real store is read.
+
+        The mount table is pinned too, to one with nothing over the data home: an
+        absent store asks the sandbox stand-in check, which reads this process's
+        table and, on a confined Linux host that cannot read it, answers masked.
+        """
+        from kiro_crew import cron_script
+
         target = tmp_path / "home"
         target.mkdir()
+        mountinfo = tmp_path / "mountinfo"
+        mountinfo.write_text("", encoding="utf-8")
         monkeypatch.setattr(cli_doctor, "data_home", lambda: target)
+        monkeypatch.setattr(cron_script, "_MOUNTINFO_PATH", str(mountinfo))
         return target
 
     @staticmethod

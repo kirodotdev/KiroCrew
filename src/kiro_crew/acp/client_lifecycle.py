@@ -14,26 +14,30 @@ Instance fields written: ``_background_launches``, ``_between_turn_credits``,
 ``_confirmed_capability_session``, ``_consult_future``, ``_copilot_mcp_config_path``,
 ``_crew_bridge_snapshots``, ``_fork_request``, ``_kill_sent``, ``_last_activity``,
 ``_last_stop_reason``, ``_liveness_oracle``, ``_loaded_capability_template``,
-``_mcp_json_names``, ``_mcp_lag_dropped``, ``_mcp_ref_spec``, ``_mcp_report``,
+``_mcp_json_names``, ``_mcp_lag_dropped``, ``_mcp_launch_left_out``, ``_mcp_ref_spec``,
+``_mcp_report``,
 ``_mcp_report_frame_floor``,
 ``_mcp_spec_dropped``, ``_mcp_stub_lost``, ``_mcp_withheld``, ``_member_stub_allowlist``,
-``_mimocode_governed_stop``,
+``_mimocode_governed_stop``, ``_mimocode_repeats``,
 ``_oauth_emitted_servers``, ``_pending_oauth_requests``, ``_pi_mcp_handoff``,
 ``_pi_mcp_refused``, ``_pi_mcp_server_names``, ``_pi_switched_off_tools``,
 ``_pi_worker_stub_names``, ``_pid``,
 ``_process``, ``_process_adapter``, ``_process_instance``, ``_process_tree_confirmed_dead``,
 ``_prompt_or_tool_seen``, ``_resume_session_id``, ``_resumed``, ``_retryable_stderr_line``,
+``_running_leftovers``,
 ``_sandbox_cleanup``,
 ``_scope_unit``, ``_session_agent_spec``, ``_session_harness_deny_rules``, ``_session_id``,
 ``_session_key``,
 ``_session_mcp_cache``, ``_session_mcp_snapshot``, ``_session_mcp_unhonoured``,
 ``_spawn_start_token``, ``_spawn_work_dir``, ``_spec_denied_tools``,
 ``_spec_shell_allowlist``, ``_spec_write_allowlist``, ``_spec_write_cwd``,
-``_spec_zero_tools``, ``_stderr_lines``, ``_stderr_task``, ``_stdin_stalled``,
-``_unreaped_pids``, ``_windows_cleanup_receipt``, ``_windows_tree_cleanup_failed``.
+``_spec_zero_tools``, ``_started_servers``, ``_stderr_lines``, ``_stderr_task``, ``_stdin_stalled``,
+``_unreaped_pids``, ``_windows_cleanup_receipt``, ``_windows_tree_cleanup_failed``,
+``prompt_unanswered``.
 
 Instance fields read: ``_acp_backend``, ``_entitlement_probe_inflight``, ``_mcp_gateway_socket``,
-``_native_skill_projection``, ``_sandbox_hidden_dirs``, ``_sandbox_mode``,
+``_native_skill_projection``, ``_permission_gate_events``, ``_permission_options``,
+``_sandbox_hidden_dirs``, ``_sandbox_mode``,
 ``_sandbox_wrapped_by_crew``, ``_start_time``, ``_stub_session_token``, ``_work_dir``,
 ``last_prompt_stats``, ``memory_mode``.
 """
@@ -57,6 +61,7 @@ from kiro_crew.acp.client_timeouts import (
 )
 from kiro_crew.acp.liveness import LivenessOracle, _consume_future_exception
 from kiro_crew.acp.mcp_session_report import McpSessionReport
+from kiro_crew.acp.mimocode_repeated_result import RepeatedResults
 from kiro_crew.acp.runtime_process_tree import ChildRecord
 from kiro_crew.acp.runtime_tree_kill import kill_ending_session_leftovers
 from kiro_crew.acp.stale_compaction import clear_stale_compaction_state
@@ -74,6 +79,7 @@ from kiro_crew.acp.transport_framing import settle_drain
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.mcp_gateway.claim import RekeyHandoff, forget_agent_binding, schedule_claim
 from kiro_crew.mcp_gateway.runtime_confinement import confinement_mode
+from kiro_crew.mcp_server_policy import bind_session_servers
 from kiro_crew.sandbox import (
     BoundWorkspaceMismatch,
     release_bound_agent_workspace,
@@ -107,9 +113,14 @@ _T = TypeVar("_T")
 # forwarded line costs a synchronous file write plus two redaction passes on the
 # gateway event loop. This reduces log volume; it is not a fix for any stall.
 #
+# The second marker is the same branch's echo of a session title: the adapter
+# reports the `session_title_changed` system message once for each name Crew gives
+# a session (`ACP_BACKENDS_CREW_NAMES_SESSION`), and its payload is that name, so
+# the line tells the operator nothing.
+#
 # Match a stable substring, not the full JSON, and keep the tuple NARROW so a
 # genuine error line is never swallowed.
-_SUPPRESSED_STDERR_MARKERS = ("thinking_tokens",)
+_SUPPRESSED_STDERR_MARKERS = ("thinking_tokens", '"subtype":"session_title_changed"')
 
 
 def _is_process_alive(self: AcpClient) -> bool:
@@ -169,6 +180,8 @@ def rekey(
     if self._session_key and self._session_key != session_key:
         aws_state.forget_host(self)
     self._session_key = session_key
+    if self._started_servers is not None:
+        bind_session_servers(session_key, self._started_servers)
     self._channel_id = channel_id
     self._last_activity = platform_compat.awake_now()
     # The prompt stats' context fields describe whatever this runtime did
@@ -280,7 +293,17 @@ async def _session_work_dir(self: AcpClient) -> str:
     boundary cannot drift; only the error type is this front end's. Fails the
     session rather than falling back to the bind-time spelling; see the runtime's
     method for the residual limit a string cannot close.
+
+    A conversation bound to a working directory is checked again here, right
+    before its cwd goes out, so a folder put at that name during ``initialize``
+    never receives the session (``launch.refuse_moved_workspace``).
     """
+    from kiro_crew import session_mounts
+
+    if session_mounts.confined(self._session_key):
+        from kiro_crew.acp.launch import refuse_moved_workspace
+
+        await asyncio.to_thread(refuse_moved_workspace, self._session_key)
     if self._bound_workspace_fd is None:
         return self._spawn_work_dir
     try:
@@ -398,11 +421,10 @@ async def _snapshot_process_tree(self: AcpClient) -> None:
 
     new_pids = [p for p in descendants if p not in self._child_pids]
     if new_pids:
-        self._child_pids.update(
-            await _loop.run_in_executor(
-                subprocess_executor(), runtime_process_tree._capture_child_records, new_pids
-            )
+        captured = await _loop.run_in_executor(
+            subprocess_executor(), runtime_process_tree._capture_child_records, new_pids
         )
+        self._child_pids.update(runtime_process_tree._identified_children(captured))
 
     if self._child_pids:
         from kiro_crew.session import _track_child_pids
@@ -711,19 +733,18 @@ def _reset_state(self: AcpClient) -> None:
         except Exception:
             logger.debug("skill projection release failed", exc_info=True)
     # The pi MCP handoff file of a spawn that never reached an established
-    # session: one unlink, the same shape as the sandbox file above.
+    # session: one unlink, held for a retry at the next Pi start when it fails.
     handoff_path, _payload = getattr(self, "_pi_mcp_handoff", ("", b""))
     self._pi_mcp_handoff = ("", b"")
     self._pi_mcp_server_names = ()
     self._pi_mcp_refused = ()
     self._pi_switched_off_tools = frozenset()
     if handoff_path:
-        try:
-            os.remove(handoff_path)
-        except OSError:
-            pass
+        from kiro_crew.acp.harness.pi import reset_pi_mcp_handoff
+
+        reset_pi_mcp_handoff(handoff_path)
     # The Copilot CLI launch MCP config of a spawn that never reached initialize
-    # (a spawn error after resolve_spawn wrote it): same shape, one unlink.
+    # (a spawn error after resolve_spawn wrote it): one unlink.
     copilot_config = getattr(self, "_copilot_mcp_config_path", "")
     self._copilot_mcp_config_path = ""
     if copilot_config:
@@ -738,6 +759,7 @@ def _reset_state(self: AcpClient) -> None:
     # lets installing or toggling a server take effect on the next session, so
     # a replacement process must not inherit this one's snapshot.
     self._session_mcp_cache = None
+    self._started_servers = None
     # The Connection bridges that array projected end with this process: their
     # proxy entries and launch snapshots go now. A respawn projects fresh ones.
     bridged = getattr(self, "_crew_bridge_snapshots", None)
@@ -760,6 +782,7 @@ def _reset_state(self: AcpClient) -> None:
     self._mcp_ref_spec = None
     self._mcp_json_names = ()
     self._mcp_spec_dropped = ()
+    self._mcp_launch_left_out = ()
     self._mcp_withheld = ()
     self._mcp_lag_dropped = ()
     self._mcp_stub_lost = ()
@@ -773,6 +796,7 @@ def _reset_state(self: AcpClient) -> None:
     # The adapter carries its launch's read-back, so dropping it drops that too.
     self._process_adapter = None
     self._mimocode_governed_stop = None
+    self._mimocode_repeats = RepeatedResults()
     # Save PID state before clearing it. A root is confirmed exited only
     # when its own Process reports a reaped return code; a missing or
     # unreadable PID is not enough to reclaim its working directory.
@@ -793,6 +817,7 @@ def _reset_state(self: AcpClient) -> None:
     # replacement process, so release it with the oracle it sampled into.
     self._retire_liveness_state()
     self._session_id = None
+    self.prompt_unanswered = False
     # The next session is opened (or reloaded) on a new process, and which
     # pictures its conversation carries is not known here.
     self._forget_sent_images()
@@ -810,6 +835,12 @@ def _reset_state(self: AcpClient) -> None:
     # harness transcript (restore_cost_session keeps the baseline). Zeroing
     # here re-billed the whole lifetime on the first turn after every resume.
     self._buffer.clear()
+    # An approval the dead process asked for has no one left to answer: an
+    # ``approve_tool`` on its id must not write an allow to the next process,
+    # whose own request ids can repeat it. The same two maps the per-turn
+    # clear in ``client_turn`` empties.
+    getattr(self, "_permission_options", {}).clear()
+    getattr(self, "_permission_gate_events", {}).clear()
     # The replacement process cannot send an abandoned compaction's terminal.
     clear_stale_compaction_state(self)
     self._stderr_lines.clear()
@@ -910,6 +941,11 @@ def _reset_state(self: AcpClient) -> None:
                 saved_pid,
             )
     self._child_pids = {}
+    # A job left in the session that the stop could not end is no tracked child: nothing
+    # signals it later, but the tree is not gone while it runs. Not probed again here, on
+    # the loop: the close retry does that in a worker thread.
+    leftovers, self._running_leftovers = getattr(self, "_running_leftovers", ()), ()
+    survivors += [p for p in leftovers if p not in survivors]
     # A reset with no process behind it (already reaped by an earlier reset) keeps
     # the verdict that reset wrote, so a tree confirmed dead is not re-read as
     # unconfirmed and an unconfirmed one is not read as dead.
@@ -1081,6 +1117,10 @@ async def _kill_process_ending_leftovers(self: AcpClient, **kill_kwargs: Any) ->
     ``child_pids``), captured before that await: the session read and the kill then
     target that process alone, through the class's ``_kill_process``, and the idle
     reader is cancelled only while that process is still this client's.
+
+    A job that could not be ended is kept in ``_running_leftovers`` for ``_reset_state``,
+    which writes the verdict on the process after this, unless a replacement has taken
+    the process's place: the verdict is then the replacement's.
     """
     captured = kill_kwargs.get("process")
     kill: Callable[[], Awaitable[None]]
@@ -1100,10 +1140,16 @@ async def _kill_process_ending_leftovers(self: AcpClient, **kill_kwargs: Any) ->
             await type(self)._kill_process(self, **kill_kwargs)
 
         kill = kill_captured
+
+    def note_running_leftovers(pids: tuple[int, ...]) -> None:
+        if process is getattr(self, "_process", None):
+            self._running_leftovers = pids
+
     await kill_ending_session_leftovers(
         process.pid if process is not None and process.returncode is None else None,
         start_id,
         kill,
+        note_running_leftovers,
     )
 
 

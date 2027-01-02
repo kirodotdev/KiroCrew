@@ -23,6 +23,7 @@ from session_usage_helpers import (
 )
 
 import kiro_crew.dashboard.handlers.sessions as sessions_mod
+from kiro_crew.dashboard.handlers.sessions_parts import usage_refresh
 from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import finished
 
@@ -36,7 +37,7 @@ def _park_scrape_for_an_hour(monkeypatch) -> None:
     deadline is read from the same ManualClock the product reads, not the host clock.
     """
     clock = ManualClock()
-    clock.install(monkeypatch, sessions_mod)
+    clock.install(monkeypatch, usage_refresh)
     sessions_mod._usage_scrape_backoff_until = clock.monotonic() + 3600
 
 

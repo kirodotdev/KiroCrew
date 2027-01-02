@@ -55,6 +55,8 @@ def _request(store, query: dict) -> MagicMock:
     req = MagicMock()
     req.query = query
     req.app = {}
+    # The owner's dashboard: no app token, no internal secret (``caller_scope``).
+    req.get = {}.get
     return req
 
 

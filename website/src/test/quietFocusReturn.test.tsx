@@ -16,7 +16,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../components/ui/dropdown-menu'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select'
-import { lastInputIsPointer, quietNextFocus } from '../lib/quietFocusReturn'
+import { __resetQuietFocusReturnForTests, carryFocus, focusIsCarried, lastInputIsKey, lastInputIsPointer, quietNextFocus } from '../lib/quietFocusReturn'
 import { useListboxKeyboard } from '../hooks/useListboxKeyboard'
 
 afterEach(() => {
@@ -74,6 +74,44 @@ describe('quietNextFocus', () => {
     expect(Object.prototype.hasOwnProperty.call(el, 'focus')).toBe(true)
     vi.runAllTimers()
     expect(Object.prototype.hasOwnProperty.call(el, 'focus')).toBe(false)
+  })
+})
+
+describe('carryFocus', () => {
+  it('moves the focus with the ring only after a key: never after a press or before any input', () => {
+    const el = document.createElement('button')
+    document.body.appendChild(el)
+    const spy = vi.spyOn(HTMLElement.prototype, 'focus')
+    __resetQuietFocusReturnForTests()
+    expect(lastInputIsKey()).toBe(false)
+    carryFocus(el)
+    fireEvent.pointerDown(document.body)
+    carryFocus(el)
+    fireEvent.keyDown(document.body, { key: 'Enter' })
+    expect(lastInputIsKey()).toBe(true)
+    carryFocus(el)
+    fireEvent.keyDown(document.body, { key: 'Shift' })
+    expect(lastInputIsKey()).toBe(true)
+    expect(focusCallsOn(spy, el)).toEqual([{ preventScroll: true, focusVisible: false }, { preventScroll: true, focusVisible: false }, { preventScroll: true }])
+    expect(document.activeElement).toBe(el)
+    carryFocus(null)
+    el.remove()
+  })
+
+  it('marks its own focus events as carried, and no other focus', () => {
+    const el = document.createElement('button')
+    const other = document.createElement('button')
+    document.body.append(el, other)
+    const seen: boolean[] = []
+    el.addEventListener('focus', e => { seen.push(focusIsCarried(e.target)) })
+    carryFocus(el)
+    other.focus()
+    el.focus()
+    expect(seen).toEqual([true, false])
+    expect(focusIsCarried(el)).toBe(false)
+    expect(focusIsCarried(null)).toBe(false)
+    el.remove()
+    other.remove()
   })
 })
 

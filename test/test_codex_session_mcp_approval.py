@@ -27,7 +27,7 @@ from kiro_crew.acp.harness.codex import CodexHarness
 # is routed by ``handleCommandExecution`` -> ``session/request_permission`` without
 # reading the capability at all, and only a non-empty form or a URL ask consults it
 # (``shouldUseAcpElicitation``). Measured, not read off the source: the loopback model
-# answers the first request with an ``exec_command`` call asking for escalation, codex
+# answers the turn's first request with an ``exec_command`` call asking for escalation, codex
 # in its ``read-only`` mode (approval policy ``on-request``, reviewer ``user``) must
 # then ask, and the client declares the full capability set a real session does.
 _APPROVAL_DRIVER = r"""
@@ -38,6 +38,7 @@ root, entry, node, initialize_json = sys.argv[1:5]
 initialize = json.loads(initialize_json)
 work = os.path.join(root, "work")
 COMMAND = "echo PROBE-RAN > probe-ran.txt"
+PROMPT = "PROBE: run the command."
 log, lock = [], threading.Lock()
 USAGE = {"input_tokens": 100, "input_tokens_details": None, "output_tokens": 5,
          "output_tokens_details": None, "total_tokens": 105}
@@ -68,8 +69,19 @@ class Model(BaseHTTPRequestHandler):
             self.wfile.write(("event: %s\ndata: %s\n\n" % (ev["type"], json.dumps(ev))).encode())
             self.wfile.flush()
 
+        try:
+            body = json.loads(text)
+        except ValueError:
+            body = {}
+        items = [i for i in body.get("input") or [] if isinstance(i, dict)]
+        asked = any(i.get("role") == "user" and any(
+            isinstance(c, dict) and c.get("text") == PROMPT for c in i.get("content") or []) for i in items)
+        answered = any(i.get("type") == "function_call_output" for i in items)
         emit({"type": "response.created", "response": {"id": "resp_%d" % n}})
-        if n == 0:
+        # The call answers the turn's own first request, whatever order requests
+        # arrive in: codex-acp's background title turn quotes the prompt inside its
+        # own instructions, so no user message of it equals PROMPT.
+        if asked and not answered:
             # codex 2.2.2's shell tool; `require_escalated` is what makes a
             # read-only session ask the person before running it.
             emit({"type": "response.output_item.done", "item": {
@@ -157,7 +169,7 @@ try:
     out["sid"] = sid
     if sid:
         out["set_mode"] = call("session/set_mode", {"sessionId": sid, "modeId": "read-only"})
-        out["prompt"] = call("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "PROBE: run the command."}]}, 120)
+        out["prompt"] = call("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": PROMPT}]}, 120)
 finally:
     for step in (p.terminate, p.kill):
         try:

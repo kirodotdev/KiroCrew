@@ -4,6 +4,7 @@ import type { ModelInfo } from '../../../providers/types'
 import { store, type AppDispatch } from '../../../store'
 import type { ChatSlot } from '../../../types'
 import { useAnchoredTriggerRect } from '../../../hooks/useAnchoredTriggerRect'
+import { useRereadCapabilitiesWhenServed } from '../../../hooks/useRereadCapabilitiesWhenServed'
 import { setAgentSwitchNotice } from '../../../store/chatSlice'
 import { updateSlot } from '../../../store/dashboardSlice'
 import { inFlightSlotSwitchOutcome, stagedSlotSwitchTarget, performSlotSwitch } from '../../../lib/slotSwitch'
@@ -11,7 +12,7 @@ import { performAgentSlotSwitch } from '../../../lib/agentSwitch'
 import { api } from '../../../api/client'
 import { decidePermissionRow } from '../../../lib/decidePermissionRow'
 import { useFilteredDropdown } from '../../../hooks/useFilteredDropdown'
-import { useModelPickerHiddenModelsQuery, useModelPickerConfigured, shouldSeparateModelEffort, filterInteractiveModels, effortToCarry, switchGroupedModel } from '../../../hooks/useInteractiveModels'
+import { useModelPickerHiddenModelsQuery, useModelPickerConfigured, shouldSeparateModelEffort, filterInteractiveModels, effortToCarry, modelIdToSend, switchGroupedModel } from '../../../hooks/useInteractiveModels'
 import { jevRouteOffered, withJevRoute, JEV_ROUTE_MODEL } from '../../../lib/jevRoute'
 import { agentSwitchErrorNotice, agentSwitchFailureNotice, modelSwitchDeferredMessage } from '../../../utils/agentSwitchFeedback'
 import { focusComposer } from '../composerFocus'
@@ -30,10 +31,11 @@ interface ModelPickerModelsOptions {
  * The active slot's ACP selection capabilities. Read before the rosters, because
  * its `models_backend` decides which harness's model list the pickers offer.
  */
-export function useSlotSelectionCapabilitiesQuery(activeSlot: string | null) {
+export function useSlotSelectionCapabilitiesQuery(activeSlot: string | null, servedModel?: string, incarnation?: string) {
+  useRereadCapabilitiesWhenServed(activeSlot, servedModel, incarnation)
   return useQuery({
     queryKey: ['slot-selection-capabilities', activeSlot],
-    queryFn: () => api.chatSlotSelectionCapabilities(activeSlot!),
+    queryFn: ({ signal }) => api.chatSlotSelectionCapabilities(activeSlot!, signal),
     enabled: !!activeSlot && typeof api.chatSlotSelectionCapabilities === 'function',
     // A new ACP session may not exist when its slot first appears. Recheck
     // until the agent reports its config options, then refresh less often.
@@ -180,6 +182,7 @@ interface SessionChoicesOptions {
   queryClient: QueryClient
   activeSlot: string | null
   codexPairModels: boolean
+  advertisedModels: readonly ModelInfo[]
   setModelDropdown: Dispatch<SetStateAction<boolean>>
   modelPickerReturnsFocusRef: MutableRefObject<boolean>
   setPendingAgent: (v: string, kind?: 'member' | 'template') => void
@@ -195,7 +198,7 @@ interface SessionChoicesOptions {
  * Called from ChatPage at the position its statements held, so React registers its effects in the same order.
  */
 export function useSessionChoices({
-  dispatch, queryClient, activeSlot, codexPairModels, setModelDropdown, modelPickerReturnsFocusRef, setPendingAgent, setPendingModel, setPendingProject,
+  dispatch, queryClient, activeSlot, codexPairModels, advertisedModels, setModelDropdown, modelPickerReturnsFocusRef, setPendingAgent, setPendingModel, setPendingProject,
 }: SessionChoicesOptions) {
   const [projectSwitches, setProjectSwitches] = useState<Readonly<Record<string, number>>>({})
   // The collapsed tool groups decide their pending row bound to the request
@@ -272,6 +275,7 @@ export function useSessionChoices({
         inFlightEffort !== null,
         codexPairModels,
       )
+      const sentModel = modelIdToSend(slotState?.model || '', slotState?.reasoning_effort || '', modelName, carriedEffort, inFlightEffort !== null, codexPairModels, advertisedModels)
       await switchGroupedModel(carriedEffort, async level => {
         // Either the effort the user just picked in the embedded slider (still
         // inside its debounce, so not yet on the wire) or, on a Codex slot
@@ -297,19 +301,19 @@ export function useSessionChoices({
         // exactly-one store write on the authoritative value (#4523). The store
         // write is deliberately NOT awaited on the server's slots rebroadcast:
         // that push is coalesced and never arrives with the websocket down.
-        await performSlotSwitch('model', activeSlot, modelName,
+        await performSlotSwitch('model', activeSlot, sentModel,
           async () => {
             // The response's `model` is the stored value (deprecated ids are
             // remapped server-side), so prefer it over the requested name.
             // Effort first on the wire (see switchGroupedModel); a refused
             // effort aborts this pick before anything is sent.
             await afterEffort
-            const r = await api.chatSlotModel(activeSlot, modelName)
+            const r = await api.chatSlotModel(activeSlot, sentModel)
             // A pick taken during a response is committed now and applies
             // from the next message; the store write below shows it at once,
             // so this line is what tells the user the running reply keeps its model.
-            if (r?.deferred) dispatch(setAgentSwitchNotice(modelSwitchDeferredMessage(r.model ?? modelName)))
-            return r?.model ?? modelName
+            if (r?.deferred) dispatch(setAgentSwitchNotice(modelSwitchDeferredMessage(r.model ?? sentModel)))
+            return r?.model ?? sentModel
           },
           // The routing flag is written from the REQUEST, not from the response's
           // `model`: the gateway resolves the sentinel to `auto`, so the stored
@@ -336,7 +340,7 @@ export function useSessionChoices({
     // notice toast above, never by a menu left open. Reasoning-effort edits
     // live on the drill-in page and keep the menu open on their own.
     // setPendingModel is a stable useState setter.
-  }, [activeSlot, codexPairModels, dispatch, queryClient, setPendingModel])
+  }, [activeSlot, advertisedModels, codexPairModels, dispatch, queryClient, setPendingModel])
   // A pick from the picker: a row click or Enter on the sole filtered match.
   // Closes the menu and, when the composer held focus at open time, hands
   // focus back to it (see `modelPickerReturnsFocusRef`). The picker's other

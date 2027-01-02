@@ -19,8 +19,9 @@ no other.
 The manager fields this module uses. Writes: ``_completion_keep``,
 ``_completion_keep_chars``, ``_process_handles``, ``_published_depths``, ``_report_tasks``,
 ``_running_count``, ``_run_task_owners``, ``_tasks``, ``_teardown_gates``. Reads: ``_admission``,
-``_await_report``, ``_claim_finalize``, ``_default_timeout``, ``_default_turn_limit``,
-``_drain_queue``, ``_effective_turn_limit``, ``_fire_event``, ``_on_event``, ``_record_cost``,
+``_agents``, ``_await_report``, ``_claim_finalize``, ``_default_timeout``, ``_default_turn_limit``,
+``_drain_queue``, ``_effective_turn_limit``, ``_fire_event``, ``_gate_exit_reset``,
+``_gate_wait_mark``, ``_on_event``, ``_record_cost``,
 ``_release_slot``, ``_retain_process_handles``, ``_run_inner``,
 ``_schedule_cancel_recovery``, ``_sessions``, ``_sessions_under``, ``_shutting_down``,
 ``_sigkill_sessions``, ``_spawn_terminal_report``, ``_taskq_dependency_coordinator``,
@@ -443,10 +444,11 @@ def _leave_for_next_start_impl(
     stop, its deadline, a limit) is not the shutdown's: it is reported now, with
     the tombstone its arm writes.
 
-    The in-app restart (``_restart_gateway``) closes the sessions and re-execs
-    without calling ``cancel_all``, so ``_shutting_down`` stays False there and
-    the session manager's ``final_drain_started`` is what says its ``close_all``
-    began; an update pause also closes that manager, but it resumes, and is not a
+    The in-app restarts (``_restart_gateway``, the Slack ``/kirocrew restart``)
+    close the sessions before they call ``cancel_all``, so ``_shutting_down`` is
+    still False while ``close_all`` ends a run, and the session manager's
+    ``final_drain_started`` is what says its ``close_all`` began; an update pause
+    also closes that manager, but it resumes, and is not a
     final drain. The tail passes the stop its turn ended on, which is the
     shutdown's only when it is the drain's cancel: acked (``cancelled``), or
     unanswered while the runtime outlived it (``error: cancel unacked``). A reap
@@ -497,6 +499,23 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
             owners.pop(completed, None)
 
         task.add_done_callback(forget_owner)
+    # A sub-agent's Kiro prompts wait behind the chats and crons at the request
+    # limit gate, and a wait there pauses its start clock as a start-queue wait
+    # does; this task is the run, so both marks end with it.
+    from kiro_crew.agent_sdk import request_limit as _request_limit_gate
+
+    _request_limit_gate.set_task_priority(_request_limit_gate.PRIORITY_BACKGROUND)
+    _mark, _reset = self._manager._gate_wait_mark(info), self._manager._gate_exit_reset(info)
+
+    def _request_limit_queued() -> None:
+        info._request_limit_waiting = True
+        _mark("kiro_request_limit")
+
+    def _request_limit_done(waited_ms: float) -> None:
+        info._request_limit_waiting = False
+        _reset(waited_ms, "kiro_request_limit")
+
+    _request_limit_gate.set_task_wait_watch(_request_limit_queued, _request_limit_done)
     session_key = info.conversation_key or f"subagent:{info.id}"
     # Read when this run's KAS session starts: it is held to its parent agent's denies,
     # anchored where a parent that is itself a run has its session bound.
@@ -530,7 +549,7 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
         _trace_root = trace_subagents.bind_child(info)
         # Before the session starts: a KAS session states background jobs on, and the
         # run reads the turns its jobs' ends start before it ends
-        # (``agent_sdk.background_settle``). Off while the preview is.
+        # (``agent_sdk.background_settle``).
         from kiro_crew.agent_sdk import background_settle
 
         background_settle.admit(session_key)
@@ -538,6 +557,9 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
             async with asyncio.timeout(info.timeout_secs or None) as info._exec_timeout:
                 await self._manager._run_inner(info, session_key)
         finally:
+            if info._late_approvals is not None:
+                info._late_approvals.close()
+                info._late_approvals = None
             background_settle.release(session_key)
             info._exec_timeout = None
             trace_turns.release_turn_root(_trace_root)
@@ -763,7 +785,14 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
                 keep_streamed_partial(info, self._manager)
                 detail = _redact(str(exc))[:MAX_ERROR_DETAIL_LEN]
                 if info._session_not_found_retry_used:
-                    info.error = f"{SESSION_NOT_FOUND_GIVE_UP_TEXT} {detail}"
+                    from kiro_crew.llm_helpers import acp_error_needs_fresh_credentials
+
+                    # A credential failure lost no session: its own words are the error.
+                    info.error = (
+                        detail
+                        if acp_error_needs_fresh_credentials(exc)
+                        else f"{SESSION_NOT_FOUND_GIVE_UP_TEXT} {detail}"
+                    )
                 elif info.tool_count:
                     info.error = f"{SESSION_NOT_FOUND_NOT_REPLAYED_TEXT} {detail}"
                 else:
@@ -902,6 +931,23 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
             if not info.reaped:
                 await self._manager._teardown_run_session(info, session_key)
         finally:
+            # The floor the run inherited goes with its session, and so does the one its
+            # start noted for a sub-agent parent (``turn_session._start_session``), unless
+            # another run is on that conversation or was spawned by it. Every later start
+            # inherits again. A chat's own floor is never retired here.
+            try:
+                from kiro_crew.chat_sandbox_floor import forget_floor
+
+                live = list(self._manager._sessions.session_keys())
+                for run in self._manager._agents.values():
+                    if run is not info and not run.done:
+                        live.append(run.conversation_key or f"subagent:{run.id}")
+                        live.append(run.parent_session_key or "")
+                for held in (session_key, info.parent_session_key or ""):
+                    if held.startswith("subagent:"):
+                        forget_floor(held, live_keys=live)
+            except Exception:
+                logger.debug("sandbox floor retire failed for %s", info.id, exc_info=True)
             # Guard 2 of 3 — SLOT accounting on its own one-shot token, so
             # the count is released exactly once whichever terminal path
             # arrives first (and is NOT skipped just because the reaper set

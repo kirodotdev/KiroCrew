@@ -218,15 +218,22 @@ pub fn message_update(ev: &Value, bot_user: &str) -> Option<(String, Value)> {
         if u.is_empty() { s(ev.get("bot_id")) } else { u }
     };
     let key = format!("message:{channel}:{ts}");
+    // Another app's or bot's post, a post an app made under a person's own id
+    // included (it carries the app's id or profile), and Slackbot's own.
+    // `"*"` hears it too; the gateway bounds how many in a row a thread
+    // takes, so two bots on "*" cannot answer each other without end.
+    let is_bot = ["bot_id", "app_id", "bot_profile"]
+        .iter()
+        .any(|k| truthy(ev.get(*k)))
+        || subtype == "bot_message"
+        || user == "USLACKBOT";
     let mut msg = json!({
         "kind": "message",
         "key": key,
         "message_id": ts,
         "conversation": channel,
         "user": user,
-        // Another app's or bot's post. `"*"` lets every person through, never a
-        // bot: two bots on "*" would otherwise answer each other without end.
-        "is_bot": truthy(ev.get("bot_id")) || subtype == "bot_message",
+        "is_bot": is_bot,
         "mentions_bot": !bot_user.is_empty() && text.contains(&format!("<@{bot_user}>")),
         "text": text,
         "thread": if !thread.is_empty() && thread != ts { json!(thread) } else { Value::Null },
@@ -1375,6 +1382,20 @@ mod tests {
         let ev =
             json!({"type": "message", "channel": "C1", "ts": "1.0", "user": "U1", "text": "x"});
         assert_eq!(message_update(&ev, "UB").unwrap().1["is_bot"], false);
+        // An app's post under a person's own id, and Slackbot's own post.
+        for (key, value) in [
+            ("app_id", json!("A1")),
+            ("bot_profile", json!({"name": "Poster"})),
+            ("user", json!("USLACKBOT")),
+        ] {
+            let mut post = ev.clone();
+            post[key] = value;
+            assert_eq!(
+                message_update(&post, "UB").unwrap().1["is_bot"],
+                true,
+                "{key}"
+            );
+        }
     }
 
     #[test]

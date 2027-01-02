@@ -1,5 +1,6 @@
 # The notice that an MCP server waits for a sign-in names each server once per gateway run, not once in every chat
 
+Summary: The chat row that says an MCP server needs a sign-in names each waiting server once per gateway run, in the first chat a person opened that reports it, and not again in another chat or in a chat whose restored rows already show it; no setting and no "don't remind me" control.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-22
 

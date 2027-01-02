@@ -53,14 +53,14 @@ every route it serves carries a per-start capability (:attr:`CdpRelay.url` is
 ``http://127.0.0.1:<port>/<secret>``). The sandbox does not fence loopback, so a
 process the agent runs can find the port by probing; without the secret it gets a
 404 from ``/json/version`` and from the websocket path alike, and the secret is
-given to the daemon alone: on Linux on its stdin (``daemon_launch``), never in an
+given to the daemon alone: on Linux and macOS on its stdin (``daemon_launch``), never in an
 exec environment, which a process of the same user can read. Harness resolves
 ``BU_CDP_URL`` with ``GET <base>/json/version``, so the prefix rides along unchanged.
 
 Two upstreams: a websocket URL (the user's own Chrome, its ``DevToolsActivePort``
-file; Kiro's Chromium on Windows) or a :class:`PipeUpstream` over Chromium's
-``--remote-debugging-pipe`` (fds 3 and 4, ``\\0``-terminated JSON), which opens no
-port at all.
+file; Kiro's Chromium where its Windows pipe launch failed) or a :class:`PipeUpstream`
+over Chromium's ``--remote-debugging-pipe`` (``\\0``-terminated JSON; fds 3 and 4 on
+POSIX, two inherited handles on Windows), which opens no port at all.
 """
 
 from __future__ import annotations
@@ -71,6 +71,7 @@ import hmac
 import itertools
 import json
 import logging
+import os
 import secrets
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Coroutine
 from typing import Any, Protocol
@@ -78,6 +79,8 @@ from urllib.parse import urlsplit
 
 import aiohttp
 from aiohttp import web
+
+from kiro_crew import platform_compat
 
 logger = logging.getLogger(__name__)
 
@@ -90,13 +93,57 @@ SEND_TIMEOUT_SECS = 15.0
 #: Most hosts one tab's document remote addresses are kept for; the oldest go first.
 DOC_REMOTE_HOSTS_MAX = 64
 
-#: The commands :meth:`CdpRelay.emulate` sends: the ``set_appearance`` and ``resize`` ops.
-#: The one expression :meth:`CdpRelay.media_playing` evaluates: reads, writes nothing.
-_MEDIA_PLAYING_JS = (
-    "[...document.querySelectorAll('video,audio')].some("
-    "m => !m.paused && !m.ended && !m.muted && m.volume > 0)"
-)
+#: What :meth:`CdpRelay.media_playing` runs in each document: reads, writes nothing.
+_MEDIA_PLAYING_JS = """function () {
+  const plays = root => [...root.querySelectorAll("*")].some(el =>
+    el.localName === "video" || el.localName === "audio"
+      ? !el.paused && !el.ended && !el.muted && el.volume > 0
+      : !!el.shadowRoot && plays(el.shadowRoot));
+  return plays(this);
+}"""
 
+#: What :meth:`CdpRelay.holds_unsent` runs in each document: reads, writes nothing.
+_UNSENT_JS = """function () {
+  const text = ["text", "search", "url", "tel", "email", "password", "number",
+    "date", "time", "datetime-local", "month", "week"];
+  // The browser's own mark of a control somebody changed and left.
+  const changed = el => el.matches(":user-valid, :user-invalid") ||
+    el.getRootNode().activeElement === el;
+  const holds = root => [...root.querySelectorAll("*")].some(el => {
+    const tag = el.localName, type = tag === "input" ? el.type : "";
+    if (el.shadowRoot && holds(el.shadowRoot)) return true;
+    if (type === "file") return el.files.length > 0;
+    if (type === "checkbox" || type === "radio") return el.checked !== el.defaultChecked;
+    if (type === "range" || type === "color") {
+      // These two always have a value, and no mark. What they came with, as the browser reads it:
+      // the type last, since a limit that comes after it moves the value already there.
+      const came = el.ownerDocument.createElement("input");
+      for (const name of ["min", "max", "step", "value", "type"])
+        if (el.hasAttribute(name)) came.setAttribute(name, el.getAttribute(name));
+      return el.value !== came.value;
+    }
+    if (tag === "textarea" || text.includes(type))
+      // A page that writes the value back as its default (most frameworks do) leaves only the
+      // mark to tell.
+      return el.value !== el.defaultValue || el.validity.badInput ||
+        (changed(el) && el.value.trim() !== "");
+    if (tag === "select") {
+      const given = [...el.options].filter(o => o.defaultSelected);
+      const came = given.length || el.multiple || el.size > 1 ? given
+        : [...el.options].filter(o => !o.matches(":disabled")).slice(0, 1);
+      const now = [...el.selectedOptions];
+      return now.length !== came.length || now.some(o => !came.includes(o));
+    }
+    // An editor has no value it came with: anything in one counts.
+    return el.isContentEditable && !(el.parentElement || {}).isContentEditable &&
+      (el.textContent.trim() !== "" ||
+        !!el.querySelector("img[src], svg, video, audio, canvas, object, embed, iframe, " +
+          "table, hr, li"));
+  });
+  return holds(this);
+}"""
+
+#: The commands :meth:`CdpRelay.emulate` sends: the ``set_appearance`` and ``resize`` ops.
 EMULATE_METHODS = frozenset(
     {
         "Emulation.setEmulatedMedia",
@@ -150,6 +197,10 @@ _OPENER_CAP = 1024
 EventCallback = Callable[[dict[str, Any]], Coroutine[Any, Any, None]]
 
 
+async def _unheard(_event: dict[str, Any]) -> None:
+    """The events of a session that only asks."""
+
+
 class CdpError(RuntimeError):
     """The browser answered a relay-owned request with a CDP ``error``."""
 
@@ -157,6 +208,10 @@ class CdpError(RuntimeError):
         super().__init__(f"{method}: {error.get('message', error)}")
         self.method = method
         self.error = error
+
+
+class UpstreamRefused(RuntimeError):
+    """The program at the other end of the connection is not the browser it was made for."""
 
 
 class RelayClosed(RuntimeError):
@@ -174,7 +229,7 @@ class Upstream(Protocol):
 
 
 class _WsUpstream:
-    """A CDP websocket (the user's Chrome; Kiro's Chromium on Windows)."""
+    """A CDP websocket (the user's Chrome; Kiro's Chromium after a Windows pipe failure)."""
 
     def __init__(self, ws: aiohttp.ClientWebSocketResponse, session: aiohttp.ClientSession):
         self._ws = ws
@@ -194,15 +249,23 @@ class _WsUpstream:
 
 
 class PipeUpstream:
-    """Chromium's ``--remote-debugging-pipe``: fd 3 into the browser, fd 4 out of it.
+    """Chromium's ``--remote-debugging-pipe``: one pipe into the browser, one out of it.
 
     Each message is JSON followed by one ``\\0``. *reader* and *writer* are the
-    gateway's ends of the two pipes; the browser holds the other two.
+    gateway's ends of the two pipes; the browser holds the other two. *read_transport*,
+    when given, is closed with the writer: the Windows proactor loop keeps a read pipe
+    open after its end of file, where the POSIX loops close it themselves.
     """
 
-    def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    def __init__(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        read_transport: asyncio.BaseTransport | None = None,
+    ) -> None:
         self._reader = reader
         self._writer = writer
+        self._read_transport = read_transport
 
     async def send(self, raw: str) -> None:
         self._writer.write(raw.encode("utf-8") + _PIPE_TERMINATOR)
@@ -223,10 +286,28 @@ class PipeUpstream:
 
     async def close(self) -> None:
         self._writer.close()
+        if self._read_transport is not None:
+            self._read_transport.close()
         try:
             await asyncio.wait_for(self._writer.wait_closed(), _CLOSE_TIMEOUT_SECS)
         except Exception:  # noqa: BLE001 - the browser end may already be gone
             pass
+
+
+def fd_at_or_above(fd: int, floor: int) -> int:
+    """Return an fd for the same file at or above *floor*; *fd* itself is closed.
+
+    ``F_DUPFD`` picks the lowest free fd at or above *floor* in one call. A loop of
+    ``os.dup`` cannot: with two free slots below *floor* it bounces between them.
+    POSIX only; the pipe launcher is its one caller.
+    """
+    if fd >= floor:
+        os.set_inheritable(fd, True)
+        return fd
+    higher = platform_compat.dup_fd_at_or_above(fd, floor)
+    os.close(fd)
+    os.set_inheritable(higher, True)
+    return higher
 
 
 async def pipe_upstream_from_fds(read_fd: int, write_fd: int) -> PipeUpstream:
@@ -235,10 +316,6 @@ async def pipe_upstream_from_fds(read_fd: int, write_fd: int) -> PipeUpstream:
     *read_fd* is where the browser's fd 4 writes; *write_fd* feeds the browser's
     fd 3. Both are owned by the returned upstream from here on.
     """
-    import os
-
-    loop = asyncio.get_running_loop()
-    reader = asyncio.StreamReader(limit=PIPE_MESSAGE_LIMIT)
     # Wrapped before the first await, so each fd has exactly one owner from here:
     # its file object, then the transport that adopts that same object. Closing the
     # objects on failure is idempotent and never closes a reused fd number.
@@ -246,25 +323,46 @@ async def pipe_upstream_from_fds(read_fd: int, write_fd: int) -> PipeUpstream:
     try:
         files.append(os.fdopen(read_fd, "rb", buffering=0))
         files.append(os.fdopen(write_fd, "wb", buffering=0))
-        read_transport, _ = await loop.connect_read_pipe(
-            lambda: asyncio.StreamReaderProtocol(reader), files[0]
-        )
-        files.append(read_transport)
-        write_transport, write_protocol = await loop.connect_write_pipe(
-            asyncio.streams.FlowControlMixin, files[1]
-        )
     except BaseException:
-        for owned in reversed(files):
+        for owned in files:
             with contextlib.suppress(Exception):
                 owned.close()
-        if len(files) < 2:
-            # fdopen itself failed: close the raw fds nothing wrapped yet.
-            for fd in (read_fd, write_fd)[len(files) :]:
-                with contextlib.suppress(OSError):
-                    os.close(fd)
+        # fdopen itself failed: close the raw fds nothing wrapped yet.
+        for fd in (read_fd, write_fd)[len(files) :]:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+        raise
+    return await pipe_upstream_from_pipes(files[0], files[1])
+
+
+async def pipe_upstream_from_pipes(
+    read_pipe: Any, write_pipe: Any, *, close_read_end: bool = False
+) -> PipeUpstream:
+    """Wrap the gateway's ends of the two debugging pipes as the event loop adopts them.
+
+    File objects on POSIX; on Windows ``asyncio.windows_utils.PipeHandle`` of two
+    overlapped handles, which the proactor loop reads and writes, with
+    *close_read_end* (see :class:`PipeUpstream`). Both are owned by the returned
+    upstream from here on, and closed when this raises.
+    """
+    loop = asyncio.get_running_loop()
+    reader = asyncio.StreamReader(limit=PIPE_MESSAGE_LIMIT)
+    owned: list[Any] = [read_pipe, write_pipe]
+    try:
+        read_transport, _ = await loop.connect_read_pipe(
+            lambda: asyncio.StreamReaderProtocol(reader), read_pipe
+        )
+        owned.append(read_transport)
+        write_transport, write_protocol = await loop.connect_write_pipe(
+            asyncio.streams.FlowControlMixin, write_pipe
+        )
+    except BaseException:
+        for item in reversed(owned):
+            with contextlib.suppress(Exception):
+                item.close()
         raise
     writer = asyncio.StreamWriter(write_transport, write_protocol, None, loop)
-    return PipeUpstream(reader, writer)
+    return PipeUpstream(reader, writer, read_transport if close_read_end else None)
 
 
 class CdpRelay:
@@ -317,6 +415,9 @@ class CdpRelay:
         #: A close does not cancel one: its request then fails ``RelayClosed`` instead.
         self._naming: set[asyncio.Task[str]] = set()
         self._own_sessions: dict[str, EventCallback] = {}
+        #: The helper call that each attach on its way (by id) and its session are for.
+        self._attached_for: dict[int | str, int] = {}
+        self._ended_calls: set[int] = set()
         #: Child sessions a relay-owned session auto-attached (out-of-process iframes).
         self._children: dict[str, set[str]] = {}
         #: Child sessions dropped with their parent: Chrome's late detach events for
@@ -331,12 +432,28 @@ class CdpRelay:
         #: on the relay's own session.
         self._doc_remote: dict[str, dict[str, tuple[str, int]]] = {}
         self._agent_targets: list[str] = []
+        #: Whether the browser is one of ours with no window on a screen. The supervisor says so.
+        self.headless = False
+        #: Agent tab -> whether a person was it, for one something went into since its page came
+        #: (:meth:`note_input`).
+        self._noted: dict[str, bool] = {}
+        #: Agent tab -> its page's address (its hash: one can be long), and how the next page
+        #: comes: loader id and type (:meth:`_observe_page`).
+        self._address: dict[str, int] = {}
+        self._coming: dict[str, tuple[str, str]] = {}
         #: Ledgered target -> the browser context it opened in ("" is the default).
         self._target_contexts: dict[str, str] = {}
         #: Agent tab -> the caller it was opened for (:meth:`open_tag`).
         self._open_tags: dict[str, str] = {}
         #: Session key -> the browser context its tabs open in (per-chat isolation).
         self._session_contexts: dict[str, str] = {}
+        #: How many per-chat contexts Chrome has been asked for and not yet named.
+        self._contexts_opening = 0
+        #: Per-chat contexts of read-only apps (``apps.browser_sites``): never filled with
+        #: credentials (``HarnessSupervisor``), and every page dialog in them is dismissed
+        #: (:meth:`_dismiss_dialog`). Added before any await once the context is known,
+        #: maps to its card turn until the context is successfully disposed.
+        self.bare_contexts: dict[str, str] = {}
 
         #: Popup target -> the agent target that opened it (see the module doc).
         self._openers: dict[str, str] = {}
@@ -349,14 +466,17 @@ class CdpRelay:
 
     # ── lifecycle ──
 
-    async def start(self, upstream: str | Upstream) -> str:
+    async def start(
+        self, upstream: str | Upstream, check: Callable[[Any], str] | None = None
+    ) -> str:
         """Connect to the browser and serve the relay; return the daemon's HTTP URL.
 
         *upstream* is a CDP websocket URL or an already-open :class:`PipeUpstream`.
         A URL blocks for as long as the browser holds the handshake -- on the
         user's Chrome that is until the person clicks Allow, with no deadline on
         purpose: a deadline would drop the sheet and the retry would raise a
-        second one.
+        second one. *check* is asked who is at the other end of that connection, and
+        no command goes out on one it gives a reason to refuse (:class:`UpstreamRefused`).
 
         The returned URL carries the per-start secret; it goes to the daemon and
         nowhere else.
@@ -364,7 +484,7 @@ class CdpRelay:
         self._up_lock = asyncio.Lock()
         if isinstance(upstream, str):
             self.upstream_url = upstream
-            self._up = await _connect_ws(upstream)
+            self._up = await _connect_ws(upstream, check)
         else:
             self.upstream_url = "pipe"
             self._up = upstream
@@ -578,6 +698,20 @@ class CdpRelay:
         """The caller :meth:`open_agent_tab` opened *target_id* for, or ``""``."""
         return self._open_tags.get(target_id, "")
 
+    def note_input(self, targets: Collection[str], person: bool = False) -> None:
+        """Something went into the window of *targets*, by the agent or by a *person*. Each of
+        its tabs gets the note, a popup of one too: nobody has to know which one it was."""
+        window = set(targets)
+        for target in self._agent_targets:  # an opener comes before its popup
+            if target in window or self._openers.get(target) in window:
+                window.add(target)
+                self._noted[target] = person or self._noted.get(target, False)
+
+    def noted(self, target_id: str, person: bool = False) -> bool:
+        """Whether something went into an agent tab since its page came; by a *person*, if asked."""
+        note = self._noted.get(target_id)
+        return note is True if person else note is not None
+
     def forget_target(self, target_id: str) -> None:
         """Drop *target_id* from the ledger (the stream lane saw it destroyed)."""
         self._open_tags.pop(target_id, None)
@@ -586,6 +720,9 @@ class CdpRelay:
         self._adopted.pop(target_id, None)
         self._adopting.pop(target_id, None)
         self._doc_remote.pop(target_id, None)
+        self._noted.pop(target_id, None)
+        self._address.pop(target_id, None)
+        self._coming.pop(target_id, None)
         self._target_contexts.pop(target_id, None)
 
     # ── per-chat browser contexts ──
@@ -598,6 +735,10 @@ class CdpRelay:
         """Every open per-chat context on this connection."""
         return list(self._session_contexts.values())
 
+    def opening(self) -> bool:
+        """Whether a chat's context or tab is being made: neither is listed yet."""
+        return bool(self._contexts_opening or self._naming)
+
     async def ensure_session_context(self, key: str) -> tuple[str, bool]:
         """The browser context *key*'s tabs open in; and whether it was created just now.
 
@@ -607,22 +748,42 @@ class CdpRelay:
         existing = self._session_contexts.get(key)
         if existing:
             return existing, False
-        created = await self.send("Target.createBrowserContext", {"disposeOnDetach": True})
+        self._contexts_opening += 1
+        try:
+            created = await self.send("Target.createBrowserContext", {"disposeOnDetach": True})
+        finally:
+            self._contexts_opening -= 1
         context = str(created.get("browserContextId") or "")
         if not context:
             raise RuntimeError("the browser created no context for this session")
         self._session_contexts[key] = context
         return context, True
 
-    async def dispose_session_context(self, key: str) -> None:
+    async def dispose_session_context(self, key: str, *, require_success: bool = False) -> None:
         """Dispose *key*'s context, closing every tab still in it. No context is a no-op."""
-        context = self._session_contexts.pop(key, None)
+        context = self._session_contexts.get(key)
         if not context:
             return
         try:
             await self.send("Target.disposeBrowserContext", {"browserContextId": context})
         except Exception:  # noqa: BLE001 - a context already gone with its connection
-            logger.debug("relay: disposing the context of %s failed", key, exc_info=True)
+            if require_success:
+                # A lost reply can follow a successful disposal. Only a complete
+                # list proving absence lets the next bind replace this context.
+                ids = (await self.send("Target.getBrowserContexts")).get("browserContextIds")
+                if (
+                    not isinstance(ids, list)
+                    or not all(isinstance(i, str) for i in ids)
+                    or context in ids
+                ):
+                    raise
+                self.bare_contexts.pop(context, None)
+            else:
+                logger.debug("relay: disposing a chat's context failed", exc_info=True)
+        else:
+            self.bare_contexts.pop(context, None)
+        if self.session_context(key) == context:
+            self._session_contexts.pop(key, None)
 
     async def open_agent_tab(
         self,
@@ -723,6 +884,9 @@ class CdpRelay:
             # (``host_vet.remote_is_inward``). A tab without it is judged by URL alone.
             with contextlib.suppress(CdpError, asyncio.TimeoutError):
                 await self.send("Network.enable", {}, sid)
+            if self.context_of(target_id) in self.bare_contexts:
+                with contextlib.suppress(CdpError, asyncio.TimeoutError):
+                    await self.watch_dialogs(sid)
             if self.on_tab_adopted is not None:
                 await self.on_tab_adopted(target_id, sid)
         except (CdpError, RelayClosed, asyncio.TimeoutError) as exc:
@@ -731,11 +895,28 @@ class CdpRelay:
                 self._adopting.pop(target_id, None)
             logger.debug("relay: focus emulation on %s not enabled: %s", target_id, exc)
 
+    async def watch_dialogs(self, sid: str) -> None:
+        """Have the relay's own session *sid* told of the page's dialogs (``Page.enable``)."""
+        await self.send("Page.enable", {}, sid)
+
+    async def _dismiss_dialog(self, sid: str, params: Any) -> None:
+        """Answer a dialog in a read-only context: leave the page on ``beforeunload``,
+        cancel every other (``alert``, ``confirm``, ``prompt``), so nothing is confirmed."""
+        leave = isinstance(params, dict) and params.get("type") == "beforeunload"
+        with contextlib.suppress(CdpError, RelayClosed, asyncio.TimeoutError):
+            await self.send("Page.handleJavaScriptDialog", {"accept": leave}, sid)
+
     def _tab_events(self, target_id: str) -> EventCallback:
         async def deliver(msg: dict[str, Any]) -> None:
             if msg.get("method") == "Network.responseReceived":
                 self._note_document(target_id, msg.get("params"))
                 return
+            if (
+                msg.get("method") == "Page.javascriptDialogOpening"
+                and self.context_of(target_id) in self.bare_contexts
+                and (own := self._adopted.get(target_id)) is not None
+            ):
+                self._spawn_callback(self._dismiss_dialog(own, msg.get("params")), "cdp-dialog")
             sid, hook = self._adopted.get(target_id), self.on_tab_event
             if sid is not None and hook is not None:
                 await hook(target_id, sid, msg)
@@ -783,29 +964,77 @@ class CdpRelay:
     async def media_playing(self, target_id: str) -> bool:
         """Whether an agent tab plays media a person can hear: a fixed read, no input.
 
-        Run on the relay's own session of the tab (:meth:`emulate`'s), so the tab the
-        chat's worker holds is not moved. Media muted, at volume 0, paused or ended
-        does not count. A tab outside the ledger, or one that does not answer, is not
-        playing.
+        Media muted, at volume 0, paused or ended does not count.
+        """
+        return await self._in_any_document(target_id, _MEDIA_PLAYING_JS)
+
+    async def holds_unsent(self, target_id: str) -> bool:
+        """Whether an agent tab shows something that was put in and not sent: a fixed read.
+
+        Text, a choice, a chosen file. A form that was sent loads another page, or empties the
+        field. What a page does not show (text drawn on a canvas) is not seen.
+        """
+        return await self._in_any_document(target_id, _UNSENT_JS)
+
+    async def _in_any_document(self, target_id: str, function: str) -> bool:
+        """Whether *function* answers yes for any document of an agent tab, those of other
+        sites' frames and closed shadow roots included. ``False`` for a tab outside the ledger.
+
+        On a session of its own, so the tab the chat's worker holds is not moved. Where no
+        document says yes and one gives no answer, it raises.
         """
         if target_id not in self._agent_targets:
             return False
-        adopting = self._adopt_once(target_id)
-        # Not ``shield``: a close cancels the adoption, and that is a closed relay.
-        await asyncio.wait([adopting])
-        if adopting.cancelled():
-            raise RelayClosed("relay closed")
-        adopting.result()
-        sid = self._adopted.get(target_id)
-        if sid is None:
-            return False
-        reply = await self.send(
-            "Runtime.evaluate",
-            {"expression": _MEDIA_PLAYING_JS, "returnByValue": True},
-            sid,
-            quiet=True,
-        )
-        return (reply.get("result") or {}).get("value") is True
+        return await self._documents_say(await self.attach(target_id, _unheard), function)
+
+    async def _documents_say(self, sid: str, function: str) -> bool:
+        """:meth:`_in_any_document` for the process on *sid*, a session this lets go, and for
+        each frame below it that has a process of its own."""
+        from kiro_crew.browser_harness import dom_census  # deferred: keeps list-time imports small
+
+        roots: list[Any] = []
+        frames: list[str] = []
+        tops: set[int] = set()  # a document's own element names its own frame, not one in it
+        silent = False
+        try:
+            # The browser's own tree: no script can enter a closed root or another site's frame.
+            tree = await self.send("DOM.getDocument", {"depth": -1, "pierce": True}, sid)
+            for node, _closed in dom_census.walk(tree.get("root")):
+                if node.get("nodeType") == 9 or node.get("shadowRootType") == "closed":
+                    roots.append(node.get("backendNodeId"))
+                    if node.get("nodeType") == 9:
+                        tops.update(map(id, node.get("children") or ()))
+                elif (
+                    node.get("frameId")
+                    and node.get("contentDocument") is None
+                    and id(node) not in tops
+                ):
+                    frames.append(str(node["frameId"]))
+            for root in roots:
+                at = await self.send("DOM.resolveNode", {"backendNodeId": root}, sid, quiet=True)
+                held = (at.get("object") or {}).get("objectId")
+                if held is None:
+                    silent = True
+                    continue
+                call = {"objectId": held, "functionDeclaration": function, "returnByValue": True}
+                said = await self.send("Runtime.callFunctionOn", call, sid, quiet=True)
+                value = (said.get("result") or {}).get("value")
+                if value is True:
+                    return True
+                silent = silent or value is not False
+        finally:
+            self._spawn_callback(self.detach(sid), "cdp-detach")
+
+        async def inside(frame: str) -> bool:
+            return await self._documents_say(await self.attach(frame, _unheard), function)
+
+        answers = await asyncio.gather(*(inside(f) for f in frames), return_exceptions=True)
+        if True in answers:
+            return True
+        # One that gives no answer says neither yes nor no.
+        if silent or any(isinstance(answer, BaseException) for answer in answers):
+            raise CdpError("Runtime.callFunctionOn", {"message": "a document gave no answer"})
+        return False
 
     async def emulate(self, target_id: str, method: str, params: dict[str, Any]) -> None:
         """Send one :data:`EMULATE_METHODS` command on the relay's own session of an agent tab.
@@ -889,6 +1118,8 @@ class CdpRelay:
             return
         if msg.get("method") == "Target.setDiscoverTargets":
             self._client_discovers = bool((msg.get("params") or {}).get("discover"))
+        params = msg.get("params")
+        call = params.pop("kcCall", None) if isinstance(params, dict) else None
         if "id" in msg:
             if msg.get("method") == "Target.createTarget":
                 # Only the gateway opens an agent tab (:meth:`open_agent_tab`), in the
@@ -899,6 +1130,8 @@ class CdpRelay:
                 return
             gid = next(self._down_ids)
             self._routes[gid] = (ws, msg["id"])
+            if isinstance(call, int):
+                self._attached_for[gid] = call
             msg["id"] = gid
             raw = json.dumps(msg)
         if self._up is None or self._closed:
@@ -1003,6 +1236,8 @@ class CdpRelay:
         if not sid and msg.get("method") == "Fetch.requestPaused" and self.on_browser_paused:
             self._spawn_callback(self.on_browser_paused(msg), "cdp-relay-browser-paused")
             return
+        if msg.get("method") == "Target.detachedFromTarget":
+            self._attached_for.pop(str((msg.get("params") or {}).get("sessionId")), None)
         await self._observe_event(msg)
         if msg.get("method") in _DISCOVERY_EVENTS and not sid and not self._client_discovers:
             return
@@ -1013,7 +1248,20 @@ class CdpRelay:
                 pass
         self.forwarded_down += 1
 
+    def end_call(self, call: int) -> None:
+        """Detach what the helper call *call* attached, now or by a reply still on its way:
+        its worker was stopped before it could."""
+        self._ended_calls.add(call)
+        for sid in [k for k, c in self._attached_for.items() if c == call and isinstance(k, str)]:
+            del self._attached_for[sid]
+            self._spawn_callback(self.detach(sid), "relay-ended-call")
+
     async def _route_reply(self, gid: int, msg: dict[str, Any]) -> None:
+        call, sid = self._attached_for.pop(gid, None), (msg.get("result") or {}).get("sessionId")
+        if call is not None and isinstance(sid, str):
+            self._attached_for[sid] = call
+            if call in self._ended_calls:
+                self.end_call(call)
         await self._deliver_reply(self._routes.pop(gid, None), msg)
 
     async def _deliver_reply(
@@ -1060,6 +1308,33 @@ class CdpRelay:
             return
         if method in ("Target.targetCreated", "Target.targetInfoChanged"):
             await self._observe_popup(params.get("targetInfo") or {})
+        elif str(method).startswith("Page."):
+            self._observe_page(str(method), params)
+
+    def _observe_page(self, method: str, params: dict[str, Any]) -> None:
+        """Drop an agent tab's note (:meth:`note_input`) once the tab shows another page.
+
+        Told by the sessions the workers hold. A tab's main frame has the tab's own id. A page
+        loaded again, by a script at the same address too, keeps the note, and one gone back or
+        forward to gets one: the browser puts back what was typed there. So does a page nobody
+        saw come.
+        """
+        frame = params.get("frame") or {"id": params.get("frameId"), **params}
+        tab = frame.get("id")
+        if tab not in self._agent_targets:
+            return
+        loader, url = str(frame.get("loaderId")), hash(str(frame.get("url")).partition("#")[0])
+        if method == "Page.frameStartedNavigating":
+            self._coming[tab] = loader, str(params.get("navigationType"))
+        elif method == "Page.navigatedWithinDocument":
+            self._address[tab] = url
+        elif method == "Page.frameNavigated":
+            came, kind = self._coming.pop(tab, ("", ""))
+            before, self._address[tab] = self._address.get(tab, url), url
+            if kind.startswith(("history", "restore")):
+                self._noted.setdefault(tab, False)
+            elif came == loader and kind == "differentDocument" and before != url:
+                self._noted.pop(tab, None)
 
     async def _observe_popup(self, info: dict[str, Any]) -> None:
         """Ledger a page an agent tab opened; the person's own popups stay out."""
@@ -1096,7 +1371,9 @@ async def _reply_error(ws: web.WebSocketResponse, request_id: Any, message: str)
         )
 
 
-async def _connect_ws(upstream_ws_url: str) -> _WsUpstream:
+async def _connect_ws(
+    upstream_ws_url: str, check: Callable[[Any], str] | None = None
+) -> _WsUpstream:
     # No total or connect timeout: the Allow sheet has none either.
     timeout = aiohttp.ClientTimeout(total=None, connect=None, sock_connect=None)
     session = aiohttp.ClientSession(timeout=timeout)
@@ -1107,6 +1384,10 @@ async def _connect_ws(upstream_ws_url: str) -> _WsUpstream:
             autoping=False,
             heartbeat=None,
         )
+        # This connection's own holder: the port can have changed hands since it was looked at.
+        why = await asyncio.to_thread(check, ws.get_extra_info("socket")) if check else ""
+        if why:
+            raise UpstreamRefused(f"the browser's debugging port was not attached: {why}")
     except BaseException:
         await session.close()
         raise

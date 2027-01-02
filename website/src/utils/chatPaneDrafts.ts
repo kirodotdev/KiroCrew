@@ -30,11 +30,14 @@
  * Storage: sessionStorage, with a small byte cap. The pane's parking is a
  * within-session hand-off (a rebind, a page change), so it does not need to
  * outlive the tab; keeping it out of localStorage means ChatPage's two 2 MiB
- * stores can never crowd a parked pane draft out of a shared quota. Every
+ * stores can never crowd a parked pane draft out of a shared quota (so a
+ * draft a Split View page lent its pane parks here when the page could not
+ * store it as the pane hands it back, naming the saved text it supersedes). Every
  * entry is ALSO mirrored in memory: reads prefer the mirror (write-through,
  * so within this tab it is the latest write even when storage refused it) and
  * fall back to storage, which is what a reloaded tab has.
  */
+import { readMessageQuote, type MessageQuote } from '../chat-core/composer/messageQuote'
 import { createSlotDraftStore } from './slotDraftStore'
 import { DRAFT_MAX_ENTRIES } from './draftConstants'
 import { sanitizePasteBlocks } from './chatPasteDrafts'
@@ -58,9 +61,55 @@ export interface PaneDraft {
   files: string[]
   /** Blocks behind the `[ Paste #N · M lines ]` tokens in `text`. */
   pastes: PasteBlock[]
-  /** Recovered sends already in `text`, stored in the same entry so they cannot part from it. */
+  /** The whole message quoted into the next send (`useMessageQuote`), as its card and not in `text`. */
+  quote?: MessageQuote
+  /** Recovered sends already in `text`: stored in the same entry so they cannot part from it, and
+   *  in a `PaneDraftHost.keep`, the records to retire once a saved copy holds the text. */
   applied?: string[]
+  /** On a park of a draft a Split View page's stores refused (and on a pane's park of it):
+   *  `textPrint` of the page's saved text this draft is newer than. */
+  over?: string
 }
+
+/** A short fixed-length print of a saved text (32-bit FNV-1a). Only the text: a reloaded page's
+ *  restore prunes its paste blocks and unstages its files, but never rewrites it. */
+export function textPrint(s: string): string {
+  let h = 0x811c9dc5
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 0x01000193)
+  return (h >>> 0).toString(16).padStart(8, '0')
+}
+
+/** The page a Split View pane sits in (ChatPage), which keeps the saved copy
+ *  of a chat's unsent draft while the pane shows it. `lend` hands the pane the
+ *  page's draft of a chat (null: the page keeps it, and the pane runs on its
+ *  own store as anywhere else); `keep` writes the pane's draft back as the
+ *  page's, ending the loan when `done`, and says whether a saved copy holds it
+ *  (`stored`: the page's, or this store's for a `done` keep while the page
+ *  unmounts; then the records of its `applied` sends retire). A `park` keep
+ *  (`done`, or a pane's at pagehide) the page's stores refused parks the draft
+ *  in this store as well, so a reload keeps it, with `over`; `ownsPark` says,
+ *  while the page lives, whether a park a pane took is that one (`older`: the
+ *  pane leaves it for the page's newer copy, which `lend` brings) or grew at its
+ *  end from it while the page still holds what it parked (`newer`: the pane
+ *  shows the park, and the lend adds only its files). When
+ *  the page gained something on its own since the last keep, `shown` is the
+ *  pane's draft with it merged in, for the pane to show; otherwise null, and
+ *  null too while a link's or a widget's text is in the page (that gain is saved, not shown).
+ *  `drop` empties the page's copy while it still trims to `text` (a command
+ *  that ran after the pane handed its draft back), and says whether it did.
+ *  A staged quote is not handed back: the page has no place for it yet, so the pane parks it in this store.
+ *  `restore` adds a payload handed back after the pane handed its draft back
+ *  (a refused send) to the page's copy, and is true once a saved copy holds it
+ *  (then its `applied` sends' records retire); false leaves it to this store. */
+export interface PaneDraftHost {
+  lend: (slot: string) => PaneDraft | null
+  keep: (slot: string, draft: PaneDraft, done?: boolean, park?: boolean) => { shown: PaneDraft | null; stored: boolean }
+  drop: (slot: string, text: string) => boolean
+  ownsPark: (slot: string, parked: PaneDraft) => 'older' | 'newer' | null
+  restore: (slot: string, draft: PaneDraft) => boolean
+}
+
+const holds = (d: PaneDraft) => !!(d.text || d.files.length || d.pastes.length || d.quote)
 
 /** Corruption guard, emptiness predicate and defensive copier for one parked
  *  draft. Anything that is not an object with a string `text` is dropped; a
@@ -73,9 +122,12 @@ function sanitizeDraft(v: unknown): PaneDraft | null {
   if (typeof d.text !== 'string') return null
   const files = Array.isArray(d.files) ? d.files.filter((x): x is string => typeof x === 'string') : []
   const pastes = sanitizePasteBlocks(d.pastes) ?? []
-  if (!d.text && !files.length && !pastes.length) return null
+  // A quote alone is a draft and counts in the byte budget as typed text does: it is as unsent as
+  // text, and at most 1,500 characters. Over the budget the oldest slot goes whole, as for any draft.
+  const quote = readMessageQuote(d)
+  if (!d.text && !files.length && !pastes.length && !quote) return null
   const applied = d.text && Array.isArray(d.applied) ? d.applied.filter((x): x is string => typeof x === 'string' && !!x) : []
-  return { text: d.text, files, pastes, ...(applied.length ? { applied } : {}) }
+  return { text: d.text, files, pastes, ...(quote ? { quote } : {}), ...(applied.length ? { applied } : {}), ...(typeof d.over === 'string' && d.over ? { over: d.over } : {}) }
 }
 
 const store = createSlotDraftStore<PaneDraft>({
@@ -179,7 +231,7 @@ function carryTabState(drafts: Record<string, PaneDraft>): void {
 }
 
 function copy(d: PaneDraft): PaneDraft {
-  return { text: d.text, files: d.files.slice(), pastes: d.pastes.slice(), ...(d.text && d.applied?.length ? { applied: d.applied.slice() } : {}) }
+  return { text: d.text, files: d.files.slice(), pastes: d.pastes.slice(), ...(d.quote ? { quote: d.quote } : {}), ...(d.text && d.applied?.length ? { applied: d.applied.slice() } : {}), ...(d.over ? { over: d.over } : {}) }
 }
 
 /** The parked composer for `slot`, or empty. The mirror first — it is
@@ -197,7 +249,7 @@ export function readPaneDraft(slot: string): PaneDraft {
  *  entry in place would let a later park overwrite what arrived in between. */
 export function takePaneDraft(slot: string): PaneDraft {
   const draft = readPaneDraft(slot)
-  if (draft.text || draft.files.length || draft.pastes.length) writePaneDraft(slot, EMPTY)
+  if (holds(draft)) writePaneDraft(slot, EMPTY)
   return draft
 }
 
@@ -213,7 +265,7 @@ export function writePaneDraft(slot: string, draft: PaneDraft): boolean {
   // written again must move to the newest position, not keep its old one and
   // be the first casualty of the next over-budget park.
   mirror.delete(slot)
-  if (draft.text || draft.files.length || draft.pastes.length) mirror.set(slot, copy(draft))
+  if (holds(draft)) mirror.set(slot, copy(draft))
   const drafts = store.load()
   carryTabState(drafts)
   store.set(drafts, slot, draft)
@@ -256,7 +308,10 @@ export function mergePaneDraft(slot: string, text: string, files: string[], past
     text: text ? mergeCarriedDraft(cur.text, carried) : cur.text,
     files: [...cur.files, ...files.filter((f) => !cur.files.includes(f))],
     pastes: carried.pastes,
+    quote: cur.quote,
     applied,
+    // A late arrival does not change which saved copy the park supersedes.
+    ...(cur.over ? { over: cur.over } : {}),
   })
   const subs = listeners.get(slot)
   if (subs) for (const fn of Array.from(subs)) fn()

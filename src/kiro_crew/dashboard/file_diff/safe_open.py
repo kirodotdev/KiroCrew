@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import io
 import os
 import stat
 from pathlib import Path
@@ -74,17 +75,60 @@ def check_regular(path: str | Path) -> bool:
         return False
 
 
-def open_write(path: str | Path, mode: str = "wb", **kw: Any) -> IO:
-    """*path* created fresh, owner-only, for writing; a link at the name is never followed."""
+class WriteCapExceeded(Exception):
+    """A write to an :func:`open_write` handle with a *limit* would have passed it."""
+
+
+class _CappedRaw(io.RawIOBase):
+    """A file that refuses, before writing, any write that would take it past *limit* bytes."""
+
+    def __init__(self, raw: io.FileIO, limit: int) -> None:
+        self._raw = raw
+        self._left = limit
+
+    def writable(self) -> bool:
+        return True
+
+    def fileno(self) -> int:
+        return self._raw.fileno()
+
+    def write(self, data: Any) -> int:
+        view = memoryview(data).cast("B")
+        size = len(view)
+        if size > self._left:
+            raise WriteCapExceeded()
+        self._left -= size
+        while view:
+            view = view[self._raw.write(view) or 0 :]
+        return size
+
+    def close(self) -> None:
+        try:
+            super().close()
+        finally:
+            self._raw.close()
+
+
+def open_write(path: str | Path, mode: str = "wb", *, limit: int | None = None, **kw: Any) -> IO:
+    """*path* created fresh, owner-only, for writing; a link at the name is never followed.
+
+    With *limit*, a write that would take the file past *limit* bytes (encoded,
+    for a text *mode*) raises :class:`WriteCapExceeded` before any of it is
+    written, so the file never holds more; the caller discards it.
+    """
     with contextlib.suppress(FileNotFoundError):
         os.unlink(path)
     fd = os.open(path, _WRITE_FLAGS, 0o600)
     try:
         _require_regular(fd, path, single_link=True)
-        return open(fd, mode, closefd=True, **kw)  # noqa: SIM115 - the caller owns the handle
+        if limit is None:
+            return open(fd, mode, closefd=True, **kw)  # noqa: SIM115 - the caller owns the handle
+        raw = open(fd, "wb", buffering=0, closefd=True)  # noqa: SIM115 - wrapped below
     except BaseException:
         os.close(fd)
         raise
+    buffered = io.BufferedWriter(_CappedRaw(raw, max(0, limit)))
+    return buffered if "b" in mode else io.TextIOWrapper(buffered, **kw)
 
 
 def write_bytes(path: str | Path, data: bytes) -> None:

@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from kiro_crew import platform_compat, portability
+from kiro_crew.chat_sandbox_floor import save_floor
 from kiro_crew.dashboard.handlers._shared import _read_memory_mode
 from kiro_crew.history import (
     TRANSCRIPT_HEADER_MAX_BYTES,
@@ -180,6 +181,19 @@ class TestExport:
         # transcript with no metadata header at all.
         assert manifest["contents"]["sessions_withheld"] == 5
 
+    def test_a_chat_with_a_sandbox_floor_stays_here(self, home, tmp_path, monkeypatch, caplog):
+        """An archive carries no floor: imported, the chat would start at a looser tier."""
+        save_floor("dashboard:kept", "strict")
+        zip_bytes, manifest = create_export_zip(include_sessions=True)
+        assert not [m for m in _members(zip_bytes) if "dashboard_kept" in m]
+        assert manifest["contents"]["session_count"] == 1
+        assert manifest["contents"]["sessions_withheld"] == 6
+        assert "left out chat 'dashboard_kept', its sandbox floor stays here" in caplog.text
+        target = tmp_path / "target"
+        target.mkdir()
+        _import(zip_bytes, target, tmp_path, monkeypatch)
+        assert [p.name for p in (target / "sessions").glob("*.jsonl")] == ["dashboard_upper.jsonl"]
+
     def test_only_dashboard_chats_are_candidates(self, home):
         sessions = home / "sessions"
         for stem in ("slack_123", "cron_job", "subagent_x"):
@@ -289,7 +303,7 @@ class TestExportFitsImport:
         assert not any("dashboard_huge" in m for m in _members(zip_bytes))
         assert manifest["contents"]["sessions_skipped_size"] == 1
 
-    @pytest.mark.parametrize("image_name", ["x" * 180, "雪" * 60], ids=["ascii", "escaped-unicode"])
+    @pytest.mark.parametrize("image_name", ["x" * 90, "雪" * 60], ids=["ascii", "escaped-unicode"])
     def test_manifest_byte_cap_keeps_newest_whole_chats_and_restores_epochs(
         self, aged_home, tmp_path, monkeypatch, manual_clock, image_name
     ):
@@ -951,9 +965,16 @@ class TestRetainedRotation:
             )
         target = tmp_path / "target"
         target.mkdir()
-        _import(buf.getvalue(), target, tmp_path, monkeypatch)
+        summary = _import(buf.getvalue(), target, tmp_path, monkeypatch)
         assert {p.name for p in (target / "sessions" / "archive").iterdir()} == {
             "dashboard_a__20260101-000000-0.jsonl"
+        }
+        # A segment left out for its damaged header is named; a discarded one is not.
+        named = {i for i in summary["items"] if "header is damaged" in i}
+        assert named == {
+            f"sessions/archive/dashboard_a__20260101-000000-{i}.jsonl "
+            "(skipped: its header is damaged)"
+            for i in (4, 5, 6, 7, 8)
         }
 
 

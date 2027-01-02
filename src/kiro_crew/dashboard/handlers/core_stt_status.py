@@ -118,13 +118,12 @@ async def api_stt_status(request: web.Request) -> web.Response:
         # context defaults ask for `use_gpu` and are granted it on a CPU-only wheel,
         # so the request is not evidence. See `kiro_crew.stt.capabilities`.
         #
-        # Skipped entirely for a non-local provider. Reading it dlopens the native
-        # library, and on macOS that first call runs `ggml_metal_device_init` --
-        # measured at +31.8 MB resident and a Metal residency set held for the process
-        # lifetime, plus a one-off 6.4 s `ggml_metal_library_init` on a cold library
-        # cache. A user who dictates through cloud Transcribe, or who has voice off,
-        # paid all of that for opening Settings once, to learn about an acceleration
-        # that governs a provider they are not using.
+        # Skipped entirely for a non-local provider. Reading it runs the preflight
+        # child, which dlopens the native library, and on macOS that first call runs
+        # `ggml_metal_device_init` plus a one-off 6.4 s `ggml_metal_library_init` on
+        # a cold library cache. A user who dictates through cloud Transcribe, or who
+        # has voice off, would pay that for opening Settings once, to learn about an
+        # acceleration that governs a provider they are not using.
         local = cfg.stt.enabled and cfg.stt.provider == PROVIDER_LOCAL
         backend = stt_engine.WhisperEngine.capabilities() if local else None
         threads = stt_engine.thread_count(cfg.stt.threads) if local else 0

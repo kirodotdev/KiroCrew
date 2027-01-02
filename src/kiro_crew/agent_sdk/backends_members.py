@@ -23,6 +23,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_MIMOCODE,
     ACP_BACKEND_OPENCODE,
     ACP_BACKEND_PI,
+    ACP_BACKEND_STRANDS,
 )
 
 # Backends that can verify an enrolled member's saved spec at spawn.
@@ -37,7 +38,7 @@ from kiro_crew.agent_sdk.backends import (
 # Claude's consumed projection is captured live on claude-agent-acp 0.115.0
 # (``test/fixtures/acp_frames/claude/saved-spec-projection-live.jsonl``): the
 # server the mirror projected out of a saved spec ran in the session. Codex's is
-# captured live on codex-acp 2.13.0, the lane's pin
+# captured live on codex-acp 2.15.0, the lane's pin
 # (``test/fixtures/acp_frames/codex/saved-spec-projection-live.jsonl``): the
 # element codex's mirror projected out of a saved spec, on a session armed
 # read-only, answered the model's call with the server's own result after one
@@ -70,7 +71,7 @@ from kiro_crew.agent_sdk.backends import (
 #     pi's native tools too, and is not run wider than saved.
 #
 # ``test/fixtures/acp_frames/pi/saved-spec-projection-live.jsonl`` is a member session on
-# pi-acp 0.0.35 over pi 1.8.0 whose saved spec the client confirmed after
+# pi-acp 0.0.36 over pi 1.11.0 whose saved spec the client confirmed after
 # ``session/new``; the same drive with the spec edited after its save was refused.
 #
 # strands is NOT a member, although its mirror records the consumed spec and the
@@ -199,12 +200,12 @@ ACP_BACKENDS_MATE_WORKER_NATIVE_TOOL_LIMITS = ACP_BACKENDS_MATE_WORKER_TOOL_LIMI
 # ``test/fixtures/acp_frames/claude/saved-spec-projection-live.jsonl``. The server a
 # spec declares, projected into the ``session/new`` array, ran in the session; the
 # worker's spec reaches claude through that same array.
-# codex is captured live on codex-acp 2.13.0:
+# codex is captured live on codex-acp 2.15.0:
 # ``test/fixtures/acp_frames/codex/worker-kit-live.jsonl``. A worker session's array,
 # built by ``codex_projection`` with the worker's session key, carried the server its
 # crewmate's file adds (the bare base carries none), and the worker called it and
 # answered as the crewmate's prompt, carried in its context block, told it to.
-# pi is captured live on pi-acp 0.0.35 spawning pi 1.8.0:
+# pi is captured live on pi-acp 0.0.36 spawning pi 1.11.0:
 # ``test/fixtures/acp_frames/pi/worker-kit-live.jsonl``. A worker session's
 # per-session MCP handoff, composed by ``AcpClient(acp_backend="pi")`` for the
 # worker's session key, carried the server its crewmate's file adds (the same
@@ -252,12 +253,12 @@ ACP_BACKENDS_MATE_WORKER_PROMPT_IN_CONTEXT = frozenset(
 #     structurally stronger than claude's ``settings.local.json`` ownership check,
 #     which covers a routing this core declares and does not enforce.
 #
-# Captured live on codex-acp 2.13.0, the lane's pin:
+# Captured live on codex-acp 2.15.0, the lane's pin:
 # ``test/fixtures/acp_frames/codex/member-dispatch-live.jsonl``. With the member
 # entry as the session's one ``session/new`` element and ``mode`` set to
 # ``read-only``, the model's ``session_status`` call raised one permission request
-# and then reached the server, which answered it (it refuses, as the probe key
-# names no live session).
+# and then reached the server, which answered it (it refuses, as it cannot reach
+# the gateway to read the probe key's tool policy).
 #
 # Membership is a DECISION on top of those two rather than a consequence of them:
 # mounting session control into a codex DM thread is a capability separate from
@@ -329,7 +330,7 @@ ACP_BACKENDS_MATE_WORKER_PROMPT_IN_CONTEXT = frozenset(
 #
 #   * the per-session mount exists, on a RECORDED ROUND TRIP rather than on an
 #     advertisement -- ``test/fixtures/acp_frames/goose/mcp-stdio-mount-live.jsonl``
-#     (measured on goose 1.62.0) carries one ``session/new`` element shaped as
+#     (measured on goose 1.64.0) carries one ``session/new`` element shaped as
 #     ``acp.session_mcp`` emits, and the named child is asked ``initialize``,
 #     ``notifications/initialized``, ``tools/list`` and ``tools/call`` with the tool's
 #     own result coming back. So the element is MOUNTED and its tools are REACHABLE,
@@ -363,8 +364,8 @@ ACP_BACKENDS_MATE_WORKER_PROMPT_IN_CONTEXT = frozenset(
 # rather than as a drifted one.
 #
 # The per-tool rule binds here: this harness's declared ``registry.PerToolDeny`` is
-# ``WHOLE_SERVER``, so narrowing a dashboard tool withholds the whole mount and the
-# thread runs as plain chat.
+# ``RELAY``, so the mount starts through Crew's relay, which hides a switched-off
+# dashboard tool (``acp.mcp_relay_launch``).
 #
 # pi is a member, on the same two facts held for THIS harness:
 #
@@ -406,21 +407,16 @@ ACP_BACKENDS_MATE_WORKER_PROMPT_IN_CONTEXT = frozenset(
 # deepseek's array is built by its mirror (``providers/mirrors/deepseek.py``),
 # which places the spec's servers and the pooled broker stubs, and the member
 # mounts are appended to it as on every client-composed mirrored backend. No
-# per-tool deny path is verified for dsh, so the mirror withholds a narrowed
-# server whole (``PerToolDeny.WHOLE_SERVER``): a narrowed dashboard tool withholds
-# the whole mount and the thread runs as plain chat. ``disabled`` binds as it does
+# per-tool deny path is verified for dsh, so Crew's relay hides a switched-off
+# dashboard tool on the mount (``PerToolDeny.RELAY``). ``disabled`` binds as it does
 # on every backend. And an element whose command cannot start fails the WHOLE
 # session here (``mcp-stdio-rollback-live.jsonl``), so an entry that does not
 # resolve is never placed (``member_dispatch_session_server`` answers ``None``).
 #
-# strands is NOT a member, although its array is client-composed and its routing is
-# enforced. The dispatch entry is a stdio ``kirocrew mcp-dashboard`` child the CLI
-# starts inside the session's sandbox, and the enforced credential mask
-# (``tool_gate.adapter_hidden_credential_dirs``) hides ``.local_secret`` and ``run/``
-# from that child, so it would reach the gateway with no internal credential and every
-# call would be refused (``internal_secret_missing``). Joining would advertise a tool
-# that cannot work; letting the child read the credential widens the mask, which this
-# set does not decide.
+# strands is NOT in this set, and a Bot's chat on it still mounts session control
+# where the gateway serves an agent socket: ``member_dispatch_backends`` below adds it
+# when it is asked, and carries the argument. A set is one value in every process, and
+# this one stays what it was, so every reader of it answers for strands as before.
 #
 # WHERE the mount happens differs by backend, and opencode's is the client's.
 # ``AcpClient._append_member_dispatch_server`` serves the backends whose array the
@@ -513,7 +509,7 @@ ACP_BACKENDS_MEMBER_DISPATCH = frozenset(
 #
 # The mount is driven, not inferred:
 # ``test/fixtures/acp_frames/pi/member-panel-mount-live.jsonl`` is a member DM session
-# key on pi-acp 0.0.35 over pi 1.8.0, in which the client's own resolver composed the
+# key on pi-acp 0.0.36 over pi 1.11.0, in which the client's own resolver composed the
 # panel element, pi registered ``kirocrew-panel`` from the handoff and listed its
 # tools, the model's ``panel_publish`` call asked ``session/request_permission``
 # through the gate first, and the panel server's own answer reached the turn: the
@@ -523,10 +519,14 @@ ACP_BACKENDS_MEMBER_DISPATCH = frozenset(
 # mirror, so no per-tool deny channel), and ``agent.crew_panel: false`` withholds it
 # outright.
 #
-# strands is NOT a member, for the reason it is outside ``ACP_BACKENDS_MEMBER_DISPATCH``:
-# the panel entry is a stdio ``kirocrew mcp-panel`` child inside the session's
-# sandbox, and the enforced credential mask hides the gateway credential from it, so
-# every publish would be refused (``internal_secret_missing``).
+# strands is NOT a member, although a Bot's chat on it mounts session control where
+# an agent socket is served (``member_dispatch_backends`` below) and the panel entry
+# would authenticate the way that entry does (an agent-socket pickup; ``kirocrew-panel`` is
+# in ``acp.ipc_pickup.PICKUP_SERVERS``). What keeps it out is the other mount this set
+# decides: ``acp.member_goal_mount`` reads this set to append ``kirocrew-mate`` to a
+# Bot's chat on a user's own agent, and that server gets no pickup and redeems none,
+# so under the enforced credential mask it would hold no credential. Joining would
+# list a tool that cannot work. It joins once that server has one under the mask.
 #
 # kiro is excluded and cannot be added by this set alone: a member session's key is
 # what every mount reads, and ``providers/acp_runtime_start.py`` ``_member_session_key`` gates
@@ -551,6 +551,65 @@ ACP_BACKENDS_MEMBER_PANEL = frozenset(
 )
 
 
+# strands mounts session control in a member DM session too, but only where the server
+# it mounts can hold a credential, so it is asked for below and not listed in a set.
+#
+# The two facts ``ACP_BACKENDS_MEMBER_DISPATCH`` asks for hold: the per-session mount is
+# a RECORDED ROUND TRIP (``test/fixtures/acp_frames/strands/mcp-stdio-mount-live.jsonl``;
+# the member mount is one more element ``acp.harness.strands.strands_mcp_config`` writes
+# into the ``--mcp-config`` launch file, env included), and the session is GATED
+# (``VERIFIED_GATE_EXTENSION``, its load marker read back before the first prompt).
+#
+# The credential is the third, and it is not one value everywhere. The entry is a stdio
+# ``kirocrew mcp-dashboard`` child inside the session's sandbox, where the enforced
+# credential mask (``tool_gate.adapter_hidden_credential_dirs``) hides ``.local_secret``
+# and ``run/``. The mask is unchanged, so the child's only credential is the one-time
+# pickup ``acp.ipc_pickup.with_ipc_pickups`` puts on its element, and that function
+# issues one only while this process serves an agent socket
+# (``dashboard.agent_ipc.agent_socket_bound``). Native Windows never binds one, and
+# elsewhere the bind can fail (``agent_ipc.start_agent_site``) and the gateway runs on.
+# With no socket the server would be listed and refused, so strands is then outside and
+# every answer is the set's: nothing composed, nothing recorded, at any moment of a launch.
+#
+# This does not put a Bot on strands (``crewmate_inherited_backend`` below: only a
+# stored ``agent.member_acp_backend`` routes a Bot's chat here), and a Bot's worker
+# never mounts through it: ``mate_worker_conducts.start_mounts_session_control`` reads
+# the set alone, and a worker on strands is refused before spawn.
+def member_dispatch_backends() -> frozenset[str]:
+    """The backends whose member DM sessions mount session control, asked of THIS process now.
+
+    ``ACP_BACKENDS_MEMBER_DISPATCH``, and strands too while this process serves an
+    agent socket off native Windows (the comment above) and is not pid 1, whose
+    pickups the server's client drops. The composer that mounts the
+    server (``AcpClient._append_member_dispatch_server``) and the context builder's
+    answer for a member with no live session (``context._member_backend_can_dispatch``)
+    ask this in place of the set; the card line asks the set, then this. Nothing is
+    kept: a reader before the bind, after a failed bind, in a gateway that is pid 1,
+    or in a process that is not the gateway gets the set's answer.
+    """
+    # Inside the function: this module is a leaf (see its docstring).
+    import os
+    import sys
+
+    from kiro_crew import platform_compat
+
+    # Looked up, not imported: a process that never loaded the module that binds the
+    # socket has bound none (a CLI, an MCP server child), and pays no import for the
+    # answer. Windows is asked too because the Strands launch file there leaves out an
+    # element whose env carries a value (``acp.harness.strands.windows_mcp_split``).
+    agent_ipc = sys.modules.get("kiro_crew.dashboard.agent_ipc")
+    if platform_compat.IS_WINDOWS or agent_ipc is None or not agent_ipc.agent_socket_bound():
+        return ACP_BACKENDS_MEMBER_DISPATCH
+    # The pickup step writes this process's pid beside the pickup
+    # (``acp.ipc_pickup.with_ipc_pickups``), and the server's pickup client keeps a
+    # pickup only when that pid is above 1 (``agent_ipc_client.take_pickup``). A gateway
+    # that is pid 1, a container's first process, serves a socket its sessions'
+    # servers never redeem on, so strands is outside there too.
+    if os.getpid() <= 1:
+        return ACP_BACKENDS_MEMBER_DISPATCH
+    return ACP_BACKENDS_MEMBER_DISPATCH | {ACP_BACKEND_STRANDS}
+
+
 def crewmate_inherited_backend(main_backend: str) -> tuple[str, bool]:
     """The backend a Crew bot inherits from ``agent.acp_backend``, and whether it fell back.
 
@@ -561,7 +620,9 @@ def crewmate_inherited_backend(main_backend: str) -> tuple[str, bool]:
     workers run on the same backend, the worker kit (``ACP_BACKENDS_MATE_WORKER_KIT``,
     which ``mate_worker.worker_kit_backend_refusal`` enforces). A backend outside any
     of them cannot carry one, so the Crew bot runs on KAS instead, with the second
-    value ``True`` so the caller logs and shows why (harness-parity H3). The
+    value ``True`` so the caller logs and shows why (harness-parity H3); where a
+    policy denies KAS, ``config.loader_builders._read_backend_choice`` decides where
+    it lands instead. The
     worker-kit check is what keeps an inherited deepseek from refusing
     every worker the Crew bot opens. Kiro CLI reads as KAS, as a
     stored ``member_acp_backend`` of ``kiro`` does: KAS is the Kiro backend that

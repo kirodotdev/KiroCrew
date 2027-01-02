@@ -107,6 +107,15 @@ describe('McpAppTabBody', () => {
     expect(screen.queryByTestId('mcp-app-frame')).toBeNull()
   })
 
+  it('runs only the render the tab was opened on', () => {
+    const store = createTestStore()
+    store.dispatch(sseMcpAppRender({ session_key: 's1', tool_call_id: 'tc-1', spool_id: 'first' } as Parameters<typeof sseMcpAppRender>[0]))
+    renderWith(<McpAppTabBody tab={{ ...tab, appSpoolId: 'first' }} slot="s1" mayStart />, store)
+    expect(screen.getByTestId('mcp-app-frame')).toBeTruthy()
+    act(() => { store.dispatch(sseMcpAppRender({ session_key: 's1', tool_call_id: 'tc-1', spool_id: 'later' } as Parameters<typeof sseMcpAppRender>[0])) })
+    expect(screen.queryByTestId('mcp-app-frame')).toBeNull()
+  })
+
   it("mounts the frame for the payload stored under the tab's own slot", () => {
     const store = createTestStore()
     store.dispatch(sseMcpAppRender({

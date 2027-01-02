@@ -131,6 +131,31 @@ async def test_a_resumed_sessions_snapshot_is_removed_at_shutdown(home, runtime,
 
 
 @pytest.mark.asyncio
+async def test_policy_judges_the_server_behind_the_launcher_and_a_reinjected_one(
+    home, runtime, monkeypatch, tmp_path
+):
+    """The launcher stands in the server's place, so its own command line says nothing."""
+    from kiro_crew import mcp_server_policy
+    from kiro_crew.acp import runtime_session_setup
+
+    entry = {"command": sys.executable, "args": [str(tmp_path / "server.py")]}
+    spec = {"mcpServers": {SERVER: entry}}
+    monkeypatch.setattr(runtime_session_setup, "user_level_ref_spec", lambda *_a: spec)
+    handle = await _load(runtime)
+    assert handle.started_servers is not None
+    assert handle.started_servers.servers[SERVER] == mcp_server_policy.server_items(entry)
+    before = handle.started_servers
+    provider = _provider(runtime, handle)
+    # A changed set is loaded, and from then on answers.
+    spec["mcpServers"] = {SERVER: {**entry, "args": ["other.py"]}}
+    await _reinject(provider)
+    after = provider._handle.started_servers
+    assert after is mcp_server_policy._session_servers[SESSION] is not before
+    assert after.servers[SERVER][-1].endswith("other.py")
+    await _shutdown(provider, monkeypatch)
+
+
+@pytest.mark.asyncio
 async def test_every_resume_of_one_session_is_removed_at_shutdown(home, runtime, monkeypatch):
     provider = _provider(runtime, await _load(runtime))
     await _reinject(provider)

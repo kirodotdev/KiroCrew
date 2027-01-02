@@ -25,13 +25,18 @@ from kiro_crew.mcp_tools.spawn_parts.schemas import (
 )
 from kiro_crew.platform import redact_via_context as redact
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
-from kiro_crew.subagent_ending import STOPPED_AS_IT_FINISHED, STOPPED_BEFORE_COMPLETING
+from kiro_crew.subagent_ending import (
+    START_REJECTED_NOTE,
+    START_REJECTED_ORIGIN,
+    STOPPED_AS_IT_FINISHED,
+    STOPPED_BEFORE_COMPLETING,
+)
 from kiro_crew.subagent_standalone import (  # noqa: F401 -- visible_agent_names: the facade serves it
     format_subagent_usage,
     visible_agent_names,
 )
 from kiro_crew.subagent_wait_reasons import queued_wait_text
-from kiro_crew.validation import MAX_RESPONSE_LEN, sanitize_string
+from kiro_crew.validation import sanitize_string
 
 if TYPE_CHECKING:
     from kiro_crew.mcp_shared import DeferredTool
@@ -43,8 +48,11 @@ def stopped_run_note(record: Mapping[str, Any]) -> str:
     The completion event's words (:mod:`kiro_crew.subagent_ending`). A stop leaves
     ``error`` unset on purpose, so without it the partial output reads as a result.
     Exactly True ``answer_finished``: the stop landed as the run finished its whole
-    answer, which the parent may use.
+    answer, which the parent may use. Exactly True ``start_rejected``: a person said
+    no to the run's start card, so it never ran.
     """
+    if record.get("start_rejected") is True:
+        return START_REJECTED_NOTE
     if record.get("answer_finished") is True:
         return f"Stopped {STOPPED_AS_IT_FINISHED}"
     return f"Stopped {STOPPED_BEFORE_COMPLETING}"
@@ -114,6 +122,8 @@ def spawn_list(name: str, args: dict[str, Any]) -> str:
                 if a.get("stopped") is True and not a.get("error"):
                     finished = a.get("answer_finished") is True
                     status = "stopped as it finished its answer" if finished else "stopped"
+                    if a.get("start_rejected") is True:
+                        status = f"stopped: {START_REJECTED_ORIGIN}"
                 elif resumed:
                     # A restart cut this run off and its work continues under
                     # another id, as spawn_status says: not a failure to redo.
@@ -141,6 +151,9 @@ def spawn_list(name: str, args: dict[str, Any]) -> str:
             if a.get("failover_from"):
                 scope += f"  failover: {a['failover_from']}→{a.get('backend', '?')}"
             lines.append(f"{a['id']}  [{status}]{err}{progress}{scope}  {_redact(a['task'])[:60]}")
+            if a.get("start_rejected") is True:
+                # A caller with no parent session polls here and gets no completion event.
+                lines.append(f"  {START_REJECTED_NOTE}")
             if guard_note := a.get("guard_note"):
                 lines.append(f"  {guard_note}")
     # Always append available agents (fresh read from disk). Same grammar filter and
@@ -349,12 +362,14 @@ def spawn_status(name: str, args: dict[str, Any]) -> "str | DeferredTool":
         out = f"[ENDED WITH ERROR · {reason}]\n{out}"
     elif d.get("done") is True and d.get("stopped") is True:
         out = f"[STOPPED · {stopped_run_note(d)}]\n{out}"
+    from kiro_crew.mcp_reply_limit import length, reply_limit
+
     if (
         spawn_params
         or (isinstance(meta, dict) and meta)
         or d.get("done") is not True
         or d.get("outcome") != "completed"
-        or len(sanitize_string(out)) > MAX_RESPONSE_LEN
+        or length(sanitize_string(out)) > reply_limit()
     ):
         # Only a completed run whose whole sanitized reply fits the response
         # cap can settle its completion event.

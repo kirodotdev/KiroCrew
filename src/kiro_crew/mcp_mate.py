@@ -49,7 +49,8 @@ or a policy withholds the whole set at once, and the set's grants
 crewmate; the guide server (``kirocrew-guide``) stays what it is, the user's
 help with the dashboard. Every tool here acts on the CALLING crewmate -- never
 on another, never on a name passed in -- and refuses off the dashboard (a
-channel, a schedule, a subagent, the CLI) with a one-line reason.
+channel, a schedule, a subagent, the CLI) with a one-line reason. The owner's own
+Slack or Discord message may still raise a card (``guide_channel_origin``).
 
 Stateless: every call is one round trip to the gateway, which owns the record,
 the undo and the cards. Nothing here holds per-caller data between calls.
@@ -97,6 +98,7 @@ _OFF_DASHBOARD_CODES = frozenset(
         "no_live_slot",
         "no_dashboard_turn",
         "channel_caller",
+        "channel_teammate_use_dashboard",
         "subagent_caller",
         "unattended_caller",
         "app_caller",
@@ -208,6 +210,11 @@ def _validate_args(name: str, args: dict[str, Any]) -> dict[str, Any]:
 
 
 _TOOL_NAMES = frozenset(MCP_MATE_SCHEMAS)
+#: The decision card tools: their module is imported only for one of these names
+#: (``test_decision_cards_bot_tools.py`` pins them equal to its ``NAMES``).
+_DECISION_CARD_TOOLS = frozenset(
+    {"decision_card", "decision_card_withdraw", "decision_card_list", "command_picture"}
+)
 
 #: Tool -> the gateway's request name for a card-backed ask.
 _PROPOSALS = {
@@ -290,6 +297,12 @@ def _call_tool_inner(name: str, args: dict[str, Any], *, warnings: tuple[str, ..
     ):
         return _goal_call(name, args, sk, warnings)
 
+    if name in _DECISION_CARD_TOOLS:
+        # Loaded only for a call: with the preview off the tools are not even listed.
+        from kiro_crew import mcp_mate_decision_cards
+
+        return redact(mcp_mate_decision_cards.call(name, args, sk, _post, _off_dashboard))
+
     if name == "save_notes":
         if not isinstance(args.get("text"), str):
             # The schema lets "" through, which clears the notes; a call that
@@ -316,12 +329,7 @@ def _call_tool_inner(name: str, args: dict[str, Any], *, warnings: tuple[str, ..
         refused = _error_for(name, d)
         if refused:
             return refused
-        # Named by the route for a caller on KAS, whose tool-result cut is smaller;
-        # kept out of the page the model reads.
-        budget = d.pop("read_budget", None)
-        return fit_page_reply(
-            d, args.get("offset", 0), _render, budget if isinstance(budget, int) else None
-        )
+        return fit_page_reply(d, args.get("offset", 0), _render)
 
     if name == "find_capabilities":
         d = _post("/api/member/self/capabilities", {"query": args.get("query", "")}, session_key=sk)
@@ -374,23 +382,79 @@ def _call_tool_inner(name: str, args: dict[str, Any], *, warnings: tuple[str, ..
     if args.get("reason") is not None:
         body["reason"] = args["reason"]
     d = _post("/api/member/self/propose", body, session_key=sk)
+    if d.get("self_applied") is True:
+        # The owner lets this Bot make this change without a card
+        # (``agents.<name>.self_apply``): it is made, with the card's Undo (checked first:
+        # a card that could not be saved carries an ``error`` and the change is still made).
+        return _render(
+            {
+                **_with_warnings(d, warnings),
+                "next": str(d.get("next") or "This change is already made."),
+            }
+        )
+    if d.get("transport_error"):
+        # The gateway can have raised the card (or, for a goal change the owner lets
+        # this Bot apply, made it) before the reply was lost. "No card was shown"
+        # would make the Bot ask again and give the owner a second card.
+        check = (
+            "Read your goals with goal_read and look at this chat before you ask again."
+            if name in ("set_goal", "set_key_results")
+            else "Look at this chat for the card before you ask again; if it is there, "
+            "do not propose it again."
+        )
+        return _write_refused(name, d, "", check) or "Error: the outcome is unknown."
+    if d.get("code") == "card_not_returned":
+        # The card was shown; only handing it back to the owner could not be saved.
+        return redact(
+            f"Error: {d.get('error')} Tell your owner in one short line that the card "
+            "in this chat could not be handed back to them, and do not propose it again."
+        )
+    if d.get("id") and d.get("status") in ("failed", "partial"):
+        # The owner pressed Apply while the gateway was applying it for this Bot, and
+        # that Apply failed. The card was shown, so this is no proposal refusal.
+        failure = d.get("error")
+        why = failure.get("message") if isinstance(failure, dict) else failure
+        return _render(
+            {
+                **_with_warnings(d, warnings),
+                "next": "Your owner pressed Apply on this card and it did not go through"
+                + (f": {why}" if isinstance(why, str) and why else "")
+                + ". Say so in one short line, and do not propose it again.",
+            }
+        )
+    if d.get("error"):
+        from kiro_crew.change_card_asks import refusal_for
+
+        if no_person := refusal_for(d):
+            return no_person
     refused = _error_for(name, d)
     if refused:
         return f"{refused}\nNo card was shown; answer in words."
+    if d.get("status") in ("cancelled", "applied", "undone"):
+        # The owner answered the card while the gateway was applying it for this Bot.
+        return _render(
+            {
+                **_with_warnings(d, warnings),
+                "next": f"Your owner already answered this card: it is {d['status']}. "
+                "Say so in one short line, and do not propose it again.",
+            }
+        )
+    from kiro_crew.card_channel_words import card_place
+
     if name == "propose_memory_changes":
         return _render(
             {
                 **d,
-                "next": "The card is in this chat above your reply. Say in one short "
-                "line how many changes you put on it for the user to review, and end "
-                "your turn.",
+                "next": f"The card is {card_place(d)} above your reply. Say in one "
+                "short line how many changes you put on it for the user to review, and "
+                "end your turn.",
             }
         )
     return _render(
         {
             **_with_warnings(d, warnings),
-            "next": "The card is in this chat above your reply. Say in one short line "
-            "what you proposed on it, and end your turn.",
+            "next": f"The card is {card_place(d)} above your reply. Say in one short "
+            "line what you proposed on it, and end your turn.",
         }
     )
 

@@ -100,7 +100,8 @@ async function openCrashedSheet({ route = '/logs' }: { route?: string } = {}) {
   })
   renderWithProviders(<NavigationLeaveGuardProvider><App /></NavigationLeaveGuardProvider>, { route, store })
   fireEvent.click(await screen.findByLabelText('Notifications'))
-  const headline = await screen.findByText('Notifications failed to load')
+  // The first click loads the sheet's own module.
+  const headline = await screen.findByText('Notifications failed to load', undefined, { timeout: 10_000 })
   // The fallback panel: the material card the headline sits in.
   const panel = headline.closest('[data-nc-material]') as HTMLElement
   expect(panel, 'the throw must land in the sheet\'s own boundary, not the root one').not.toBeNull()

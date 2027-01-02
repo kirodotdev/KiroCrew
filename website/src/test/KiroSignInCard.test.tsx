@@ -94,6 +94,7 @@ beforeEach(() => {
   vi.mocked(isRelayedPane).mockReset().mockReturnValue(false)
   vi.mocked(api.kasApiKeySave).mockReset().mockResolvedValue({ ok: true })
   vi.mocked(api.kasApiKeyRemove).mockReset().mockResolvedValue({ ok: true })
+  vi.mocked(api.kasLoginBeginLoopback).mockReset()
 })
 
 describe('KiroSignInCard', () => {
@@ -583,6 +584,21 @@ describe('KiroSignInCard', () => {
     await waitFor(() => expect(api.kasApiKeySave).toHaveBeenCalledExactlyOnceWith({ key: 'test-key-value-0001', first: true }))
   })
 
+  it('the key form links to the page where a Kiro API key is made', async () => {
+    kasLoginStatus.mockResolvedValue(SIGNED_OUT)
+    const { queryClient } = renderWithProviders(<KiroSignInCard />)
+    act(() => {
+      queryClient.setQueryData(['kirocrewConfig'], ON_KAS)
+      queryClient.setQueryData(['kas-bundle'], { api_key_in_use: false })
+    })
+    fireEvent.click(await screen.findByTestId('kiro-api-key-choice'))
+    const form = await screen.findByTestId('kiro-api-key-form')
+    const link = within(form).getByRole('link', { name: 'Get a Kiro API key' })
+    expect(link).toHaveAttribute('href', 'https://app.kiro.dev/settings/api-keys')
+    expect(link).toHaveAttribute('target', '_blank')
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+  })
+
   it('"Use another way" leaves the form for the sign-in choices', async () => {
     kasLoginStatus.mockResolvedValue(SIGNED_OUT)
     const { queryClient } = renderWithProviders(<KiroSignInCard />)
@@ -676,7 +692,7 @@ describe('KiroSignInCard', () => {
 
   it.each([
     // Signed out: the line says the whole step that makes the key the sign-in.
-    ['signed out', SIGNED_OUT, 'kiro-sign-in-hero', 'KIRO_API_KEY is set, but Kiro Agent is not using it. To sign in with the key, set agent.kas_api_key_sign_in to true and restart Kiro Crew.'],
+    ['signed out', SIGNED_OUT, 'kiro-sign-in-hero', 'KIRO_API_KEY is set, but Kiro Agent is not using it. To sign in with the key, set agent.kas_api_key_sign_in to true.'],
     // Signed in: the stored sign-in wins, and the line says only that.
     ['signed in', SIGNED_IN, 'kiro-sign-in-summary', 'Your Kiro sign-in is used instead of KIRO_API_KEY.'],
   ])('%s with a KIRO_API_KEY that Kiro Agent does not use: one line says so', async (_label, status, shown, line) => {
@@ -693,6 +709,19 @@ describe('KiroSignInCard', () => {
     const hint = await screen.findByTestId('kiro-sign-in-api-key-ignored')
     expect(hint).toHaveTextContent(line)
     expect(screen.queryByText('Running on KIRO_API_KEY')).toBeNull()
+  })
+
+  it("a Work account's code screen does not say the company's page shows the code", async () => {
+    kasLoginStatus.mockResolvedValue(SIGNED_OUT)
+    renderWithProviders(<KiroSignInCard />)
+    await openSignIn()
+    fireEvent.click(await screen.findByRole('button', { name: /^Work account/ }))
+    fireEvent.change(await screen.findByLabelText('Work email or Kiro start URL'), { target: { value: 'you@example.com' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await screen.findByTestId('kas-login-user-code')
+    const hero = screen.getByTestId('kiro-sign-in-hero')
+    expect(within(hero).getByRole('heading', { name: 'Finish in your browser' })).toBeInTheDocument()
+    expect(hero).not.toHaveTextContent('shows this code')
   })
 
   it('signed out: picking a provider shows the device code in the card, and "Use another way" returns to the choices', async () => {
@@ -890,7 +919,7 @@ describe('KiroSignInCard', () => {
       expect(note).toBeNull()
       expect(expiry).toBeNull()
     } else {
-      expect(note).toHaveTextContent("This sign-in can't renew itself")
+      expect(note).toHaveTextContent('This sign-in cannot renew itself')
       expect(expiry).toHaveTextContent('Access token expires')
     }
   })

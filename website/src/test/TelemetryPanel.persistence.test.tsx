@@ -234,6 +234,17 @@ describe('TelemetryPanel — Context rows name the conversation', () => {
     expect(link.getAttribute('href')).toContain('sid=chat-7-1700000700')
   })
 
+  it.each(['context', 'spend'])('shows a closed session as plain text on the %s tab', async tab => {
+    localStorage.setItem('telemetry:tab', tab)
+    localStorage.setItem('telemetry:spend-table-open', '1')
+    // `?sid=` opens an open chat alone. For a closed one the page stays on the chat before it.
+    await mount({ cost: cost({ conversations: [convo({ closed: true })] }) })
+    // Spend names the session twice: under Top sessions and in the full table.
+    const places = tab === 'spend' ? 2 : 1
+    await waitFor(() => expect(screen.getAllByText('Porting the trash containment')).toHaveLength(places))
+    expect(screen.queryByRole('link', { name: 'Porting the trash containment' })).toBeNull()
+  })
+
   it('does not link a row whose category has nowhere to go', async () => {
     localStorage.setItem('telemetry:tab', 'context')
     // A Telegram thread is a real, often titled conversation, but `?sid=` resolves

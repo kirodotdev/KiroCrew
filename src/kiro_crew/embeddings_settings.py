@@ -106,6 +106,33 @@ def work_phase(phase: str) -> Iterator[None]:
             enter_work_phase(resumed)
 
 
+class EmbeddingQueueBusy(RuntimeError):
+    """The shared model's queue was full, so an embed was refused before it queued.
+
+    The one refusal worth trying again soon: the model is there and working, only
+    behind other callers. A missing, failed or switched model is another error.
+    """
+
+
+#: True in the context of an embed that the shared model refused for a full queue
+#: (:class:`EmbeddingQueueBusy`). ``embed()`` still answers None for it, as for every
+#: failure; a caller that may try again reads it in :func:`watch_queue_refusal`.
+embed_queue_refused: ContextVar[bool] = ContextVar("embed_queue_refused", default=False)
+
+
+@contextmanager
+def watch_queue_refusal() -> Iterator[Callable[[], bool]]:
+    """Yield a check: was an embed in this block refused because the queue was full?
+
+    The embed runs on the caller's own thread, so the check reads what that embed set.
+    """
+    token = embed_queue_refused.set(False)
+    try:
+        yield embed_queue_refused.get
+    finally:
+        embed_queue_refused.reset(token)
+
+
 _EMBED_WAIT_SECS = 30.0
 
 
@@ -266,6 +293,13 @@ _LARGE_HOST_EMBED_THREADS = 6
 # One shared model and worker serve every store within this queue budget.
 _MAX_PENDING_EMBEDS = 8
 _INTERACTIVE_QUEUE_RESERVE = 2
+# Interactive jobs (a recall's question) wait in the queue up to this many, first
+# come first served, and their caller's own deadline ends the wait. 32 is the
+# recall waiter pool (recall_pool_v2._WAITERS), so each recall waiting on a busy
+# model keeps its place instead of answering by words. A queued job holds one text
+# and its caller's thread, which already waits for its answer. Other work still
+# stops at _MAX_PENDING_EMBEDS - _INTERACTIVE_QUEUE_RESERVE.
+_MAX_INTERACTIVE_PENDING_EMBEDS = 32
 _MAX_EMBED_BATCH_TEXTS = 8
 # Bulk corpus loops (the post-migration re-embed sweep above all) run for as long
 # as the corpus takes: measured 429 ms/row at 4 threads on ~500-character rows,
@@ -460,6 +494,9 @@ def _embed_threads() -> int:
     ``os.cpu_count``: under a CPU-set restriction (``--cpuset-cpus``, ``taskset``)
     the latter reports the host's cores, so the cap below would compute from 64 on
     a 2-core allowance and answer four threads where two is the whole allowance.
+    The default policy below also caps that count by a cgroup ``cpu.max`` quota
+    (:func:`kiro_crew.session_start_sizing.quota_capped_cpus`), which sets no
+    mask: a 2-CPU ``docker --cpus`` limit on a 64-core host defaults to one thread.
 
     An operator value OTHER than the declared :data:`_DEFAULT_EMBED_THREADS` is
     honoured up to that count. Default policy caps the default one core BELOW it
@@ -478,11 +515,14 @@ def _embed_threads() -> int:
     :data:`_LARGE_HOST_MIN_CORES` or more (there it runs
     :data:`_LARGE_HOST_EMBED_THREADS`) -- any other number can.
     """
+    from kiro_crew.session_start_sizing import quota_capped_cpus
+
     raw = _read_memory_config().get("embedding_threads")
     cores = affinity_cpu_count()
     requested = raw if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0 else 0
     if requested and requested != _DEFAULT_EMBED_THREADS:
         return max(1, min(requested, cores or _DEFAULT_EMBED_THREADS))
+    cores = quota_capped_cpus(cores)
     if cores is None:
         return _DEFAULT_EMBED_THREADS
     if cores >= _LARGE_HOST_MIN_CORES:

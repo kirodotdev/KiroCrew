@@ -11,7 +11,6 @@ module nothing from the composer and runs one invocation at a time.
 from __future__ import annotations
 
 import json
-import shutil
 import subprocess
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -21,6 +20,7 @@ from typing import Any
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from node_vm_child import require_node
 
 from kiro_crew.apps import app_frame as af
 from kiro_crew.apps import composer_action_frame as caf
@@ -321,9 +321,7 @@ console.log(JSON.stringify({ posted, calls, ctxKeys }));
 
 
 def test_the_script_runs_one_invocation_at_a_time_and_hands_over_nothing() -> None:
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("node is not installed")
+    node = require_node()
     boot = af._RUNTIME + af._INVOCATION + caf.COMPOSER_ACTION_SCRIPT
     out = subprocess.run(
         [node, "--input-type=module", "-e", _HARNESS + boot + _DRIVER],

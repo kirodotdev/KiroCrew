@@ -130,7 +130,7 @@ async def test_saving_writes_the_key_and_the_settings_and_recycles_agents(home):
     assert resp.status == 200, resp.text
     assert f"KIRO_API_KEY={_KEY}\n" in _env(home)
     agent = _agent(home)
-    assert agent["kas_bundle"] is True
+    assert "kas_bundle" not in agent  # ignored, so a save does not write it
     assert agent["kas_api_key_sign_in"] is True
     assert agent["kas_api_key_first"] is True
     assert req.app["state"].sessions.calls == 1
@@ -164,7 +164,7 @@ async def test_save_keeps_a_remapped_kiro_cli_pick_on_kas(home, monkeypatch, new
     assert resp.status == 200, resp.text
     write.assert_called_once()
     assert write.call_args.args[0]["acp_backend"] == "kas"
-    assert _agent(home)["kas_bundle"] is True
+    assert _agent(home)["kas_bundle"] is False  # ignored, so left as it was
     assert _agent(home)["acp_backend"] == "kas"
     assert loader_mod.KiroCrewConfig.load().agent.acp_backend == "kas"
 
@@ -302,6 +302,31 @@ async def test_a_failed_env_write_puts_the_settings_back(home, monkeypatch, harn
     assert resp.status == 500
     assert _agent(home) == initial
     assert _env(home) == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("via", ["settings", "terminal"])
+async def test_a_failed_save_leaves_a_setting_changed_meanwhile_alone(home, monkeypatch, via):
+    """The undo puts back only what the save itself wrote."""
+    from kiro_crew.dashboard.handlers import kas_api_key_save, messaging
+
+    (home / "config.json").write_text(json.dumps({"agent": {"acp_backend": "kiro"}}))
+
+    def _changed_then_full(*_args, **_kwargs):
+        doc = json.loads((home / "config.json").read_text(encoding="utf-8"))
+        assert doc["agent"]["kas_api_key_sign_in"] is True
+        doc["agent"]["acp_backend"] = "codex"  # another writer's, between the two files
+        (home / "config.json").write_text(json.dumps(doc), encoding="utf-8")
+        raise OSError("disk full")
+
+    monkeypatch.setattr(messaging, "_write_env_updates", _changed_then_full)
+    if via == "settings":
+        resp = await kas_api_key.api_kas_api_key_save(_Request({"key": _KEY}))
+        assert resp.status == 500
+    else:
+        result = await asyncio.to_thread(kas_api_key_save.save_key, _KEY)
+        assert result.code == "env_write_failed"
+    assert _agent(home) == {"acp_backend": "codex"}
 
 
 @pytest.mark.asyncio
@@ -617,6 +642,37 @@ async def test_sign_in_changes_and_key_deletion_retire_agents(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["save", "remove"])
+@pytest.mark.parametrize("kind,identity", [("login", "old"), ("login", "new"), ("api_key", "old")])
+async def test_failed_key_change_retires_only_if_sign_in_moved(
+    home, monkeypatch, operation, kind, identity
+):
+    before = engine_sign_in.EngineSignIn("login", "old")
+    after = engine_sign_in.EngineSignIn(kind, identity)
+    monkeypatch.setattr(engine_sign_in, "engine_sign_in", Mock(side_effect=[before, after]))
+    failure = web.json_response({"code": "env_write_failed"}, status=500)
+    monkeypatch.setattr(kas_api_key, "_commit", AsyncMock(return_value=failure))
+    audit = AsyncMock()
+    monkeypatch.setattr(kas_login, "_audit", audit)
+    req = _Request({"key": _KEY})
+    state = req.app["state"]
+    fingerprint = AsyncMock(return_value="live")
+    state.kiro_prerequisite_service = SimpleNamespace(current_identity_fingerprint=fingerprint)
+    retire = AsyncMock(wraps=state.sessions.retire_kiro_identity_sessions)
+    state.sessions.retire_kiro_identity_sessions = retire
+
+    assert await getattr(kas_api_key, f"api_kas_api_key_{operation}")(req) is failure
+    audit.assert_awaited_once_with(req, f"kas_api_key_{operation}", "failed")
+    if before == after:
+        fingerprint.assert_not_awaited()
+        retire.assert_not_awaited()
+    else:
+        fingerprint.assert_awaited_once_with(allow_cached=False)
+        options = {"defer_sessions": True} if before.kind != after.kind else {}
+        retire.assert_awaited_once_with(fingerprint="live", spare_children=True, **options)
+
+
+@pytest.mark.asyncio
 async def test_a_kind_change_retires_even_when_identity_is_empty(home, monkeypatch):
     readings = iter(
         [
@@ -637,7 +693,6 @@ async def test_a_kind_change_retires_even_when_identity_is_empty(home, monkeypat
     [
         {"kas_api_key_sign_in": False},
         {"kas_api_key_first": False},
-        {"kas_bundle": False},
         {"acp_backend": "kiro"},
     ],
 )
@@ -725,8 +780,16 @@ async def test_save_does_not_pre_read_env_and_uses_the_shared_writer(home, monke
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("operation", ["save", "remove"])
-@pytest.mark.parametrize("setting", ["kas_bundle", "kas_api_key_sign_in", "kas_api_key_first"])
+@pytest.mark.parametrize(
+    ("operation", "setting"),
+    # A save without `first` leaves that setting alone (the next test).
+    [
+        (op, name)
+        for op in ("save", "remove")
+        for name in ("kas_api_key_sign_in", "kas_api_key_first")
+        if (op, name) != ("save", "kas_api_key_first")
+    ],
+)
 @pytest.mark.parametrize("value", [False, True, None])
 async def test_any_local_pin_refuses_even_when_it_matches(home, operation, setting, value):
     (home / "config.local.json").write_text(
@@ -738,6 +801,28 @@ async def test_any_local_pin_refuses_even_when_it_matches(home, operation, setti
     assert not (home / "config.json").exists()
     assert not (home / ".env").exists()
     assert "KIRO_API_KEY" not in os.environ
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", [False, True])
+@pytest.mark.parametrize("via", ["route", "terminal"])
+async def test_a_pinned_priority_blocks_only_a_save_that_changes_it(home, monkeypatch, via, value):
+    from kiro_crew.dashboard.handlers import kas_api_key_save
+
+    monkeypatch.setattr(kas_api_key, "host_unsupported", lambda: False)
+    local = json.dumps({"agent": {"kas_api_key_first": value}})
+    (home / "config.local.json").write_text(local, encoding="utf-8")
+    if via == "route":
+        resp = await kas_api_key.api_kas_api_key_save(_Request({"key": _KEY}))
+        assert resp.status == 200, resp.text
+        resp = await kas_api_key.api_kas_api_key_save(_Request({"key": _KEY, "first": True}))
+        assert resp.status == 409 and json.loads(resp.text)["code"] == "local_override"
+    else:
+        assert kas_api_key_save.save_key(_KEY).ok
+    assert f"KIRO_API_KEY={_KEY}\n" in _env(home)
+    assert _agent(home)["kas_api_key_sign_in"] is True
+    assert "kas_api_key_first" not in _agent(home)
+    assert (home / "config.local.json").read_text(encoding="utf-8") == local
 
 
 @pytest.mark.parametrize("source", ["", "env_file", "launch", "launch-with-saved"])
@@ -965,3 +1050,80 @@ def test_a_workload_identity_still_wins_over_a_key_put_first(inputs, monkeypatch
     inputs["first"] = True
     monkeypatch.setattr("kiro_crew.workload_identity.active", lambda: True)
     assert bridge.api_key_sign_in_applies({"KIRO_API_KEY": _KEY}) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["save", "remove"])
+async def test_both_routes_hold_the_lock_a_terminal_save_takes(home, monkeypatch, operation):
+    from test_key_save_txn import held_elsewhere
+
+    (home / ".env").write_text(f"KIRO_API_KEY={_KEY}\n", encoding="utf-8")
+    seen = []
+    for name in ("_settings_refusal", "_write_agent_settings"):
+
+        def spy(*args, _real=getattr(kas_api_key, name), _name=name, **kwargs):
+            seen.append((_name, held_elsewhere(home)))
+            return _real(*args, **kwargs)
+
+        monkeypatch.setattr(kas_api_key, name, spy)
+    route = getattr(kas_api_key, f"api_kas_api_key_{operation}")
+    resp = await route(_Request({"key": _KEY + "2"}))
+    assert resp.status == 200, resp.text
+    assert seen == [("_settings_refusal", True), ("_write_agent_settings", True)]
+    assert not held_elsewhere(home)
+
+
+@pytest.mark.asyncio
+async def test_a_sign_in_save_retires_the_engines_once(home, monkeypatch):
+    """The route and the ``kas_engines`` restarter retire the engines once per save."""
+    from kiro_crew import part_restarters
+    from kiro_crew.config import live
+    from kiro_crew.config.live import ConfigChange
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    (home / ".env").write_text(f"KIRO_API_KEY={_KEY}\n", encoding="utf-8")
+    (home / "config.json").write_text(
+        json.dumps({"agent": {"kas_api_key_sign_in": True, "kas_api_key_first": False}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(bridge, "vault_holds_identity", lambda **_kw: True)
+    monkeypatch.setattr(bridge, "vault_identity_fingerprint", lambda: "stored-identity")
+
+    class _Sweeps:
+        calls = 0
+
+        async def retire_kiro_identity_sessions(self, **_kwargs):
+            self.calls += 1
+            return [], True
+
+    req = _Request({"first": True})
+    sweeps = req.app["state"].sessions = _Sweeps()
+    orch = SimpleNamespace(sessions=sweeps, _boot_kiro_service=None)
+    change = ConfigChange(
+        old=KiroCrewConfig(),
+        new=KiroCrewConfig(),
+        changed=frozenset({"agent.kas_api_key_first"}),
+    )
+    dispatched: list[bool] = []
+
+    async def _dispatch() -> None:
+        # What the watcher's ``kas_engines`` subscription runs for the save's write.
+        work = part_restarters._restart_kas_engines(orch, change)
+        dispatched.append(work is not None)
+        if work is not None:
+            await work
+
+    class _Watch:
+        started = True
+
+        async def refresh_now(self):
+            await _dispatch()
+
+    monkeypatch.setattr(live, "watch", lambda: _Watch())
+    resp = await kas_api_key.api_kas_api_key_save(req)
+    assert resp.status == 200, resp.text
+    if not dispatched:
+        # No cycle ran for the write: the watcher's next poll delivers it.
+        await _dispatch()
+    assert sweeps.calls == 1
+    assert dispatched == [False]

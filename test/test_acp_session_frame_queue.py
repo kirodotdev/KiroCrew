@@ -218,6 +218,9 @@ def _sign_in_handle():
     handle._mcp_sign_in_ask = ""
     handle._mcp_sign_in_dropped = 0
     handle._mcp_reattempt_counts = {}
+    handle._mcp_reattempt_phase = {}
+    handle._mcp_sign_in_kept_apart = set()
+    handle._mcp_pre_registered = frozenset()
     handle._mcp_sign_in_probes = {}
     handle._mcp_launches = {}
     handle._mcp_network_urls = {}

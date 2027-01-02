@@ -241,6 +241,22 @@ async def wait_for_reconnect(orch: Any) -> None:
         logger.debug("Slack reconnect failed while a message waited for it", exc_info=True)
 
 
+async def client_after_reconnect(orch: Any, user_id: str = "") -> Any:
+    """The gateway's Slack client once no reconnect runs, or ``None`` when there is none.
+
+    For a send after a wait. A client read before that wait may be retired, and the
+    reconnect that retired it may have been refused the workspace it posts to. A
+    reconnect also forgets which shared users Slack confirmed, so before a check of
+    *user_id*, or a turn for them, pass it: they are asked about again.
+    """
+    await wait_for_reconnect(orch)
+    if user_id:
+        from kiro_crew.slack.shared_access import prime_shared_user
+
+        await prime_shared_user(user_id, orch)
+    return getattr(orch, "slack", None)
+
+
 def pin_boot_workspace(orch: GatewayOrchestrator) -> asyncio.Task[None] | None:
     """Pin the workspace of the Web API client boot published, if it published one.
 
@@ -614,9 +630,14 @@ async def _bring_up(
     # Under the config lock every dashboard config writer takes: the enterprise
     # re-validation inside reads the allowlist, and must not read a save's
     # intermediate file that the save then rolls back. Lock order stays config
-    # lock, then ``enterprise._state_lock``; nothing in here awaits this lock.
+    # lock, then ``enterprise._state_lock``. Nothing in here may await this lock,
+    # so the start-up's stale shared-agent mark retirement, a config write that
+    # takes it, is skipped there and runs once the lock is released.
     async with _get_config_lock():
         await init_socket_mode(orch, orch._slack_seen, declared_yolo=False)
+    from kiro_crew.slack.shared_channel_agent import retire_stale_marks_on_reload
+
+    await retire_stale_marks_on_reload()
     if orch._socket_client is None:
         orch.slack = None
         return _record(orch, False, ENTERPRISE_VALIDATION_FAILED)

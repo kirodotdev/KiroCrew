@@ -236,11 +236,13 @@ describe('flat view inside the board', () => {
 
   it('creating a folder while flat view is on exits flat view so the folder is visible', async () => {
     safeSetItem('mc-sidebar-flat-view', '1')
-    const { container, getByTestId } = renderSidebar()
+    const { container, findByTestId } = renderSidebar()
     // Flat view active: no folder blocks inside the lane.
     expect(within(columnEl(container, 'col-all')).queryByText('Alpha')).toBeNull()
     fireEvent.click(within(columnEl(container, 'col-all')).getByTestId('column-new-folder-col-all'))
-    fireEvent.click(getByTestId('stub-folder-modal-submit'))
+    // FolderConfigModal is a lazy import (folderModal.tsx): wait past the
+    // default 1 s for its chunk on a loaded worker.
+    fireEvent.click(await findByTestId('stub-folder-modal-submit', {}, { timeout: 5000 }))
     // Create succeeded -> flat view exits: folder blocks render again and the
     // persisted preference is cleared.
     await waitFor(() => {

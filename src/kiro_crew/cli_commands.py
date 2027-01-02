@@ -243,6 +243,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _remove_deleted_agent_leftovers,
     )
     from kiro_crew.cli_commands_app import (  # noqa: F401
+        _CHANNEL_APPROVE_ROUTE,
+        _CHANNELS_DESC,
+        _CHANNELS_LASTING_DESC,
         _DASHBOARD_REMEDY_BY_ACTION,
         _MEMBER_THREADS_DESC,
         _SESSION_APPROVAL_CONSENT_REQUIRED,
@@ -251,6 +254,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _app_declares_backend,
         _apply_through_gateway,
         _audit_file_only_toggle,
+        _calls_channel_approve,
         _cleanup_app_crons_from_scheduler,
         _config_get_phase,
         _deregister_or_report,
@@ -258,6 +262,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _handle_app_config,
         _handle_app_import,
         _install_app_through_gateway,
+        _leave_attached_hosts,
         _print_file_only_app_result,
         _print_git_update_hint,
         _print_pointer_cleanup,
@@ -266,6 +271,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _refuse_unsafe_app_name,
         _register_app_crons_to_scheduler,
         _register_unrecorded_builtin,
+        _release_app_dependencies,
         _resolve_install_source,
         _run_app_action_through_gateway,
         _run_app_mcp_server,
@@ -344,6 +350,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _SEARCH_KEYWORD_ONLY_PENDING_ROWS,
         _SEARCH_KEYWORD_ONLY_STALE_SPACE,
         _SEARCH_MODEL_LOAD_TIMEOUT_SECS,
+        _TEXT_LINE_MAX,
         _admitted_store_path,
         _dream_row_texts,
         _finding_store_suffix,
@@ -351,6 +358,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _import_skip_hint,
         _interactive_terminal,
         _markdown_memory_store,
+        _marked_cut,
         _memory_backup_cmd,
         _memory_carve,
         _memory_cmd,
@@ -378,6 +386,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _spawn_precreates_policy_directory,
     )
     from kiro_crew.cli_commands_security import (  # noqa: F401
+        _POLICY_RESTART_NOTE,
         _TIME_SELECTOR_RE,
         _TIME_SELECTOR_UNITS,
         _control_text,
@@ -398,8 +407,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _tailnet,
     )
     from kiro_crew.cli_commands_telemetry import (  # noqa: F401
+        _export_posture,
         _format_recording_status,
         _kiro_telemetry_listed,
+        _print_recording_stays_on,
         _report_env_pin,
         _telemetry,
     )

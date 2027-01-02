@@ -285,6 +285,9 @@ def _read_loadavg(procfs: Path) -> dict[str, Any]:
     return {"load1": None, "load5": None, "load15": None}
 
 
+_KB_PER_MB = 1024.0
+
+
 def _read_meminfo(procfs: Path) -> dict[str, Any]:
     """Available memory and swap use in MB, from ``meminfo``'s kB values.
 
@@ -309,7 +312,7 @@ def _read_meminfo(procfs: Path) -> dict[str, Any]:
         if not fields:
             continue
         try:
-            values[key] = float(fields[0]) / 1024.0  # kB -> MB
+            values[key] = float(fields[0]) / _KB_PER_MB
         except ValueError:
             continue
     swap_total = values.get("SwapTotal")

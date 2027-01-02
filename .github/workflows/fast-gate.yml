@@ -434,7 +434,7 @@ jobs:
         # and no doc whose filename is hardcoded in code has been renamed out from
         # under its consumer.
         # Stdlib-only checks still use the project's pinned Python runtime.
-        run: ./scripts/docs-lint.sh
+        run: python3 scripts/docs_lint.py
 
   static-ratchets:
     # Exact-set / exact-count ratchets that read only source text and ASTs.

@@ -34,6 +34,11 @@ const MIN_SIZE = { width: 550, height: 600 };
 // now-disconnected monitor would be restored off-screen).
 const VISIBLE_MARGIN = 80;
 
+// The most px that any axis of a window's reported frame may differ from the frame
+// it was built with and still count as display-scale drift (trackFrameDrift).
+// The drift seen at 125% is up to 6; an invisible resize border is 8 a side.
+const MAX_FRAME_DRIFT = 16;
+
 const isFiniteNum = (v) => typeof v === "number" && Number.isFinite(v);
 const sameFrame = (a, b) =>
   !!a && !!b && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
@@ -108,6 +113,70 @@ function sanitizeWindowState(saved, opts = {}) {
 }
 
 /**
+ * Undo the difference between the frame a window was built with and the frame
+ * it reports back, so saving one and building from it again does not add up.
+ *
+ * At a fractional Windows display scale (125%) a window built 1234x773 reports
+ * 1238x779 with nobody touching it. Saving that report made the next launch
+ * build from it and grow again.
+ *
+ * Until the person moves or resizes the window (`will-move` / `will-resize`,
+ * which come before the change), the difference is drift when it is at most
+ * MAX_FRAME_DRIFT on every axis. After that the last drift seen is taken off
+ * what the window reports. A larger difference on any axis makes the whole
+ * frame a real change, made without those events (by another program, say).
+ * None of it is measured as drift, but drift seen before it still comes off:
+ * the next window built from the saved frame gains it again.
+ *
+ * Drift belongs to the display scale it was measured at. On a display with
+ * another scale the reported frame is saved as it is, and the next launch
+ * measures the drift there. At scale 1 there is nothing to undo: no drift is
+ * measured, and a small change by another program is saved as it is.
+ *
+ * @param {object} win
+ * @param {{x?:number, y?:number, width:number, height:number}} built  constructor geometry
+ * @param {(frame:object) => number} scaleOf  scale factor of the display showing a frame
+ * @returns {(reported:object) => {x:number,y:number,width:number,height:number}}
+ */
+function trackFrameDrift(win, built, scaleOf) {
+  const drift = { x: 0, y: 0, width: 0, height: 0 };
+  let driftScale = null;
+  let touched = false;
+  const sample = (reported) => {
+    const scale = scaleOf(reported);
+    if (touched || scale === 1) return; // so driftScale is never 1
+    if (scale !== driftScale) Object.assign(drift, { x: 0, y: 0, width: 0, height: 0 });
+    driftScale = scale;
+    // An axis built had no value for (no position) has no difference to judge.
+    const deltas = Object.keys(drift)
+      .filter((key) => isFiniteNum(built[key]))
+      .map((key) => [key, reported[key] - built[key]]);
+    if (deltas.every(([, delta]) => Math.abs(delta) <= MAX_FRAME_DRIFT)) {
+      Object.assign(drift, Object.fromEntries(deltas));
+    }
+  };
+  const touch = () => {
+    sample(win.getNormalBounds());
+    touched = true;
+  };
+  // Now, before another program can move the window; later samples replace it.
+  sample(win.getNormalBounds());
+  win.once("will-move", touch);
+  win.once("will-resize", touch);
+  return (reported) => {
+    sample(reported);
+    if (scaleOf(reported) !== driftScale) return reported;
+    return {
+      x: reported.x - drift.x,
+      y: reported.y - drift.y,
+      // Below the minimum, sanitizeWindowState would drop the size.
+      width: Math.max(reported.width - drift.width, MIN_SIZE.width),
+      height: Math.max(reported.height - drift.height, MIN_SIZE.height),
+    };
+  };
+}
+
+/**
  * Capture the geometry to persist from a live BaseWindow/BrowserWindow.
  *
  * Uses getNormalBounds() so the stored size is the frame to return to, not the
@@ -131,6 +200,7 @@ function sanitizeWindowState(saved, opts = {}) {
  * @param {object} [opts]
  * @param {boolean} [opts.transientFullScreen] - current fullscreen is app-raised
  * @param {*} [opts.saved] - the state stored last (may be null or malformed)
+ * @param {Function|null} [opts.correctFrame] - trackFrameDrift's correction for this window
  * @returns {{x:number,y:number,width:number,height:number,fullScreen:boolean,alwaysOnTop:boolean,maximized:boolean}|null}
  */
 function captureWindowState(win, opts = {}) {
@@ -156,6 +226,8 @@ function captureWindowState(win, opts = {}) {
     saved && isFiniteNum(saved.width) && isFiniteNum(saved.height)
   ) {
     b = { x: saved.x, y: saved.y, width: saved.width, height: saved.height };
+  } else if (opts.correctFrame) {
+    b = opts.correctFrame(b);
   }
   return { x: b.x, y: b.y, width: b.width, height: b.height, fullScreen, alwaysOnTop, maximized };
 }
@@ -166,5 +238,6 @@ module.exports = {
   VISIBLE_MARGIN,
   isVisibleOn,
   sanitizeWindowState,
+  trackFrameDrift,
   captureWindowState,
 };

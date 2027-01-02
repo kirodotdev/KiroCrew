@@ -54,6 +54,10 @@ class TestTurnCredits:
         kiro = {"promptTurnSummaries": ["x", {"unit": "credit"}, {"usage": 4, "unit": "credit"}]}
         assert kas_wire.turn_credits(kiro) == 4.0
 
+    def test_credit_entries_add_as_decimals(self):
+        entries = [{"usage": 0.7, "unit": "credit"}, {"usage": 0.1, "unit": "credit"}]
+        assert kas_wire.turn_credits({"promptTurnSummaries": entries}) == 0.8
+
 
 class TestKindConstants:
     def test_summarization_set_membership(self):

@@ -62,7 +62,8 @@ SHIM_MARGIN_S = 10.0
 #: ``user_in_control``. The hold is the Manus-style flow the owner asked for: the
 #: person takes over to sign in, hands back, and the agent's pending op simply
 #: runs; the agent never has to be told to continue. Ten minutes covers a sign-in
-#: with 2FA; past it the agent is told to stop and wait for the person's word.
+#: with 2FA; past it the agent ends its turn, and the hand-back starts a new one
+#: (``dashboard/browser_continue.py``), so a longer takeover needs no word either.
 #: The hold lives in the SHIM, as a parked ``DeferredTool`` that polls
 #: ``/api/browser/handback`` -- never as one blocking HTTP call: the shim runs one
 #: worker thread, and the ACP tool-stall watchdog kills a tool call silent for
@@ -89,12 +90,12 @@ HANDBACK_CALL_TIMEOUT_S = HANDBACK_WAIT_S + SHIM_MARGIN_S
 #: fires only when the gateway stopped answering.
 HOLD_GRACE_S = HANDBACK_POLL_S + HANDBACK_CALL_TIMEOUT_S
 
-#: A quick ask (the ``ask`` op, ``browser_harness.quick_ask``) waits this long for
-#: the person's answer; a human_check takeover is bounded tighter. The agent's
-#: tool parks on ``/api/browser/ask/poll`` like the hand-back hold, each poll
-#: waiting at most ``ASK_WAIT_S`` on the ask's own settle signal.
+#: A quick ask (the ``ask`` op, ``browser_harness.quick_ask``) of any kind waits this
+#: long for the person's answer, and this long again once they took over for it. The
+#: agent's tool parks on ``/api/browser/ask/poll`` like the hand-back hold, each poll
+#: waiting at most ``ASK_WAIT_S`` on the ask's own settle signal. One that ran out can
+#: be opened again from the card (``dashboard/browser_continue.py``).
 ASK_TIMEOUT_S = 10 * 60.0
-HUMAN_CHECK_TIMEOUT_S = 5 * 60.0
 ASK_WAIT_S = HANDBACK_WAIT_S
 ASK_CALL_TIMEOUT_S = ASK_WAIT_S + SHIM_MARGIN_S
 
@@ -142,7 +143,6 @@ __all__ = [
     "CHANGE_AFTER_S",
     "CHANGE_BEFORE_S",
     "CHANGE_REPORT_S",
-    "HUMAN_CHECK_TIMEOUT_S",
     "DECISION_HEADROOM_S",
     "DECISION_POST_OP_S",
     "DECISION_PRE_OP_S",

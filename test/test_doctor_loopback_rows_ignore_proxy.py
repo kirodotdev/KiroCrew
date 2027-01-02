@@ -58,7 +58,9 @@ def behind_a_proxy(monkeypatch: pytest.MonkeyPatch):
     """A gateway on its own port, and a proxy that answers 502 to anything sent to it."""
     gateway_hits: list[str] = []
     proxy_hits: list[str] = []
-    gateway_body = b'{"uptime": "1h", "ok": true, "version": "1.2.3", "connected": true}'
+    gateway_body = (
+        b'{"uptime": "1h", "ok": true, "version": "1.2.3", "connected": true, "token": "t"}'
+    )
     with (
         _server(gateway_hits, status=200, body=gateway_body) as gateway_port,
         _server(proxy_hits, status=502, body=b"bad gateway") as proxy_port,
@@ -111,13 +113,39 @@ def test_the_auth_check_reads_the_dashboard_not_a_proxy_that_refuses_it(
     assert refusals == []
 
 
-def test_the_discord_row_reads_the_gateway_not_the_proxy(behind_a_proxy) -> None:
+def _owner_read_reaches(monkeypatch: pytest.MonkeyPatch, port: int) -> None:
+    """Let ``cli_server._owner_get`` mint against the stand-in gateway on *port*.
+
+    The listener stands in for this install's recorded gateway: a local secret for
+    its port, no owner-only socket, so the send takes the TCP arm, whose
+    connected-peer verdict is MATCH. The transport itself stays real.
+    """
+    from kiro_crew import cli_server
+
+    monkeypatch.setattr(
+        cli_server,
+        "read_local_secret",
+        lambda asked, dial_host=None: "s3cret" if asked == port else "",
+    )
+    monkeypatch.setattr(cli_server, "_existing_dashboard_socket", lambda _p: "")
+    monkeypatch.setattr(
+        cli_server, "_connected_peer_verdict", lambda _s: cli_server._ConnectedPeerVerdict.MATCH
+    )
+
+
+def test_the_discord_row_reads_the_gateway_not_the_proxy(
+    behind_a_proxy, monkeypatch: pytest.MonkeyPatch
+) -> None:
     port, gateway_hits, proxy_hits = behind_a_proxy
+    _owner_read_reaches(monkeypatch, port)
     state = channels._discord_live_state(port)
 
     assert proxy_hits == []
-    assert state is not None and state.get("connected") is True
-    assert gateway_hits == ["/api/discord/config"]
+    assert state == {"connected": True}
+    assert [hit.split("?")[0] for hit in gateway_hits] == [
+        "/api/token/local",
+        "/api/discord/config",
+    ]
 
 
 def test_with_no_proxy_both_rows_read_the_gateway(
@@ -129,7 +157,9 @@ def test_with_no_proxy_both_rows_read_the_gateway(
     monkeypatch.setattr(urllib.request, "_opener", None)
     monkeypatch.setattr(services, "_doctor_remote_access_hint", lambda _port: None)
     monkeypatch.setattr(services, "_doctor_running_version", lambda _port, _issues: None)
-    with _server(hits, status=200, body=b'{"uptime": "2h", "connected": false}') as port:
+    body = b'{"uptime": "2h", "connected": false, "token": "t"}'
+    with _server(hits, status=200, body=body) as port:
+        _owner_read_reaches(monkeypatch, port)
         binding = DashboardBinding(
             host="127.0.0.1", port=port, creds={}, has_slack=False, local=True
         )
@@ -137,4 +167,4 @@ def test_with_no_proxy_both_rows_read_the_gateway(
         state = channels._discord_live_state(port)
 
     assert "gateway:     ✅ running (uptime 2h)" in capsys.readouterr().out
-    assert state == {"uptime": "2h", "connected": False}
+    assert state == {"connected": False}

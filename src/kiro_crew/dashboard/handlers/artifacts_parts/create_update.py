@@ -13,6 +13,7 @@ from aiohttp import web
 
 from kiro_crew import publish_sync
 from kiro_crew.artifact_store.dashboard_package import DASHBOARD_KIND
+from kiro_crew.artifact_store.images import IMAGE_NEEDS_PICTURE
 from kiro_crew.artifacts import (
     USER_SELECTABLE_KINDS,
     ArtifactAlreadyExistsError,
@@ -112,6 +113,11 @@ async def api_artifacts_create(request: web.Request) -> web.Response:
         body = await _read_json_body(request)
     except ArtifactValidationError as exc:
         return _err(str(exc))
+    # The store's create refuses this too, but the dedup below updates an existing
+    # record without reaching it.
+    if body.get("kind") == "image":
+        _audit(tool="artifact_save", request=request, outcome="denied", error=IMAGE_NEEDS_PICTURE)
+        return _err(IMAGE_NEEDS_PICTURE)
     # ── Auto-dedup by source_path ─────────────────────
     # When the caller passes a source_path that matches an existing artifact,
     # silently bump the existing one to a new version rather than creating a
@@ -153,6 +159,17 @@ async def api_artifacts_create(request: web.Request) -> web.Response:
                 extra={"source_path": link_source_path},
             )
             return _err(perr)
+    if body.get("refuse_redacted") is True:
+        # An imported file is edited from what a read shows. Text a read would show as
+        # placeholders is refused here, before anything is stored: the promoted file's
+        # bytes when there are some, since those are what both writes below store.
+        imported = promoted_content if promoted_content is not None else body.get("content")
+        if isinstance(imported, str) and await asyncio.to_thread(_redact_text, imported) != (
+            imported
+        ):
+            reason = "the file holds credential-like text, so nothing was saved"
+            _audit(tool="artifact_save", request=request, outcome="denied", error=reason)
+            return web.json_response({"error": reason, "code": "content_redacted"}, status=400)
     if source_path:
         store = get_default_store()
         try:

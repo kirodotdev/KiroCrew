@@ -45,7 +45,7 @@ describe('BinaryFileCard', () => {
   it('says the file is not text rather than showing an empty editor', () => {
     renderWithQuery(<BinaryFileCard filePath="/tmp/blob.bin" />)
     expect(screen.getByText("This file can't be previewed")).toBeInTheDocument()
-    expect(screen.getByText(/nothing to show here/i)).toBeInTheDocument()
+    expect(screen.getByText(/isn't text\./i)).toBeInTheDocument()
     // Remote browser (the test default: no direct-local branding): no Open
     // button renders, so the hint must not name one.
     expect(screen.queryByText(/open it in its app/i)).toBeNull()

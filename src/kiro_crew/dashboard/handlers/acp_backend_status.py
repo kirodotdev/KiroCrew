@@ -98,7 +98,9 @@ from typing import Any, Dict, List, Tuple
 
 from aiohttp import web
 
+from kiro_crew import env_windows_path
 from kiro_crew.dashboard.handlers.kiro_prerequisite import _is_dashboard_owner
+from kiro_crew.env import extend_process_path, rescan_node_all_bin_dirs
 from kiro_crew.sel import sel
 
 logger = logging.getLogger(__name__)
@@ -180,15 +182,27 @@ def _row(state: Any, selectable: set) -> Dict[str, Any]:
         card_payload,
         signs_in_separately,
     )
-    from kiro_crew.agent_sdk.backends import ACP_BACKENDS_INDEPENDENT_SETUP
-    from kiro_crew.agent_sdk.host_auth import sign_in_remedy
+    from kiro_crew.agent_sdk.backends import (
+        ACP_BACKENDS_INDEPENDENT_SETUP,
+        FLOOR_DENIED_REFUSAL,
+        policy_denied_placeholder,
+    )
+    from kiro_crew.agent_sdk.host_auth import declaration_for, sign_in_remedy
 
+    policy_denied = policy_denied_placeholder(state.backend)
     return {
         # The config-file spelling, so a row id is exactly what the panel PATCHes
         # into ``agent.acp_backend`` (Kiro CLI is ``"kiro"``, never ``""``).
         "id": backend_to_stored(state.backend),
         "policy_id": state.policy_id,
         "selectable": state.backend in selectable,
+        # Apart from ``selectable``: a policy that denies every harness keeps the
+        # floor listed (so every reader gets an id) while its spawn refuses. Every
+        # setup surface reads this to show the refusal, never success.
+        # ``policy_refusal`` is the spawn's own sentence, rendered verbatim like
+        # ``sign_in_remedy``.
+        "policy_denied": policy_denied,
+        "policy_refusal": FLOOR_DENIED_REFUSAL if policy_denied else "",
         "independent_setup": state.backend in ACP_BACKENDS_INDEPENDENT_SETUP,
         "installed": state.installed,
         # Enforced here, not just by the probes: the contract makes this
@@ -198,12 +212,18 @@ def _row(state: Any, selectable: set) -> Dict[str, Any]:
             list(state.missing_components) if state.installed == MISSING else []
         ),
         "install_command": state.install_command,
+        # A tool that command needs and this host lacks; MISSING-only.
+        "install_tool_missing": state.install_tool_missing if state.installed == MISSING else "",
         # Text for an install no one command performs; MISSING-only, never copyable.
         "install_instructions": state.install_instructions if state.installed == MISSING else "",
         # The release a resolving binary runs when it is not the verified one
         # (``BackendInstallState.found_version``); MISSING-only, like the
         # components it explains, so the panel shows "Wrong version" for it.
         "found_version": state.found_version if state.installed == MISSING else "",
+        # The release an installed binary must be when its own could not be read
+        # (``BackendInstallState.required_version``); INSTALLED-only, so the panel
+        # says that instead of "ready to use".
+        "required_version": state.required_version if state.installed == INSTALLED else "",
         # The harness's own CLI, found while its ACP adapter is the missing component
         # (``BackendInstallState.present_components``); MISSING-only, like the
         # components it sits beside, so the panel asks for the adapter by name.
@@ -220,25 +240,28 @@ def _row(state: Any, selectable: set) -> Dict[str, Any]:
         # Apart from ``selectable``, which HIDES a row: a refused harness is shown
         # with its reason and a dead Use button.
         "sandbox_refusal": _sandbox_refusal(state.backend),
-        # ``sign_in_remedy`` is rendered VERBATIM by the panel and is
-        # deliberately untranslated. A per-harness sign-in string that went
-        # through i18n would be a per-harness edit to thirteen locale files
-        # by construction, and the harness that shipped selectable first is
-        # exactly the one nobody would remember to add -- so an untranslated
-        # remedy that is present beats a translated one that is missing.
+        # ``sign_in_remedy`` is a finished English sentence. The panel renders
+        # it as sent unless the catalog holds that exact English (its
+        # ``serverCopy.ts``). A per-harness sign-in string in i18n is a
+        # per-harness edit to thirteen locale files by construction, and a
+        # harness nobody adds rows for must still show its remedy -- so an
+        # untranslated remedy that is present beats a translated one that is missing.
         #
-        # Two fields, because two are read. The panel renders the remedy and
+        # Only what is read: the panel renders the remedy and the steps, and
         # branches on ``signs_in_separately``; the entitlement source's
         # identifier has no frontend reader and is not sent -- a field can
         # return with its first consumer.
         "auth": {
             "sign_in_remedy": sign_in_remedy(state.backend),
             "signs_in_separately": signs_in_separately(state.backend),
+            # What a person types to sign in: the command, then what to type inside
+            # it. Commands, so there is nothing to translate; empty for none.
+            "sign_in_steps": list(declaration_for(state.backend).sign_in_steps),
         },
         # The card. Every line is keyed by a machine id whose LABEL is the
         # panel's, phrased once per capability -- the opposite trade from
-        # ``sign_in_remedy`` above, and the reason it can be translated at
-        # all: a capability label is reused by every harness, so a new
+        # ``sign_in_remedy`` above, and the reason it is translated for every
+        # harness: a capability label is reused by every harness, so a new
         # harness costs no locale edit while a new LINE costs thirteen.
         **card_payload(state.backend),
     }
@@ -309,12 +332,10 @@ async def api_acp_backend_status(request: web.Request) -> web.Response:
     if denial is not None:
         return denial
     backends = await asyncio.to_thread(_snapshot)
-    runs_on_kas, cli_runs_on_kas, crewmates = await asyncio.to_thread(_sign_in_fields)
+    runs_on_kas, crewmates = await asyncio.to_thread(_sign_in_fields)
     # ``kiro_selection_runs_on_kas``: the stored pick is Kiro CLI and sessions run it
-    # on KAS (``agent_sdk.backends.KIRO_SELECTION_BACKEND``). The panel offers the
-    # one-click save of KAS on it, so the setting says what runs.
-    # ``kiro_cli_runs_on_kas``: a Kiro CLI pick would run on KAS here, whatever is
-    # stored, so while KAS runs the panel offers no switch to Kiro CLI.
+    # on KAS (``agent_sdk.backends.KIRO_SELECTION_BACKEND``). The panel explains it
+    # and offers no save: the saved pick keeps the sandbox kiro-cli's sandbox gave it.
     # ``crewmate_harness``: what a Crew bot with no pin of its own runs on, and which
     # setting decided it (``crewmate_harness.inherited_harness_source``), plus the
     # Bots kept on KAS by their own settings and whether the Bots on KAS cannot
@@ -322,15 +343,14 @@ async def api_acp_backend_status(request: web.Request) -> web.Response:
     body: Dict[str, Any] = {
         "backends": backends,
         "kiro_selection_runs_on_kas": runs_on_kas,
-        "kiro_cli_runs_on_kas": cli_runs_on_kas,
     }
     if crewmates is not None:
         body["crewmate_harness"] = crewmates
     return web.json_response(body)
 
 
-def _sign_in_fields() -> Tuple[bool, bool, Dict[str, Any] | None]:
-    """BLOCKING: the reply's three fields that ask about the sign-in, from one read.
+def _sign_in_fields() -> Tuple[bool, Dict[str, Any] | None]:
+    """BLOCKING: the reply's two fields that ask about the sign-in, from one read.
 
     Each of them can read kiro-cli's sign-in store, and each read writes a
     synchronous SEL audit row; the dashboard polls this reply, so they share one
@@ -339,14 +359,17 @@ def _sign_in_fields() -> Tuple[bool, bool, Dict[str, Any] | None]:
     from kiro_crew.lts_sign_in import one_kiro_cli_store_read
 
     with one_kiro_cli_store_read():
-        return _kiro_selection_runs_on_kas(), _kiro_cli_runs_on_kas(), _crewmate_harness()
+        return _kiro_selection_runs_on_kas(), _crewmate_harness()
 
 
 def _crewmate_harness() -> Dict[str, Any] | None:
     """BLOCKING. ``None`` on any failure: the readout is optional, the panel is not.
 
     Beside the harness and its source: the Bots with no pin that their own settings
-    keep on KAS (``kept_on_kas``), which the line names; and whether a Bot on KAS
+    keep on KAS (``kept_on_kas``), which the line names; the same with the pinned Bots
+    in (``inherits_kas``), which says what no pick would give each; each Bot's own pick
+    (``pins``) and the harnesses a Bot may be pinned to (``harnesses``), which the
+    panel's Bot list shows and offers; and whether a Bot on KAS
     cannot start for want of Kiro Crew's sign-in (``bots_need_sign_in``): the stored
     one lapsed (``kas_bundle.crew_sign_in_lapsed``), or its own route has none
     (``kas_bundle.bundle_route_lacks_sign_in``). False when unknown.
@@ -356,13 +379,23 @@ def _crewmate_harness() -> Dict[str, Any] | None:
         from kiro_crew.config.loader import KiroCrewConfig
         from kiro_crew.crewmate_harness import (
             bots_kept_on_kas,
+            crewmate_harnesses,
+            crewmate_pins,
             inherited_harness_source,
             kas_bot_route_pins,
+            worker_spec_forces_kas,
         )
 
         config = KiroCrewConfig.load()
         readout: Dict[str, Any] = inherited_harness_source(config).as_dict()
         readout["kept_on_kas"] = bots_kept_on_kas(config)
+        readout["inherits_kas"] = [
+            str(crew)
+            for crew in sorted(getattr(config, "agents", {}) or {})
+            if worker_spec_forces_kas(config, str(crew))
+        ]
+        readout["pins"] = crewmate_pins(config)
+        readout["harnesses"] = crewmate_harnesses(config)
         # Each Bot's start is routed by its own pin (``kas_route`` rule 2), so each
         # distinct pin of a Bot on KAS is asked once.
         pins = kas_bot_route_pins(config)
@@ -387,17 +420,6 @@ def _kiro_selection_runs_on_kas() -> bool:
         return False
 
 
-def _kiro_cli_runs_on_kas() -> bool:
-    """BLOCKING. ``False`` on any failure: the Kiro CLI row then offers its switch."""
-    try:
-        from kiro_crew.kiro_on_kas_notice import kiro_cli_runs_on_kas
-
-        return kiro_cli_runs_on_kas()
-    except Exception:
-        logger.debug("could not read whether a Kiro CLI pick would run on KAS", exc_info=True)
-        return False
-
-
 async def api_acp_backend_recheck(request: web.Request) -> web.Response:
     """POST /api/acp-backends/recheck -- re-probe ONE backend, cache cleared first.
 
@@ -411,7 +433,8 @@ async def api_acp_backend_recheck(request: web.Request) -> web.Response:
     written into this process's probe cache on every request, so the check is what
     bounds that dict to the ids the build knows.
 
-    The clear happens HERE, inline on the event loop, and only the probe is offloaded.
+    The clear happens HERE, inline on the event loop; the folder scan before it and
+    the probe after it are offloaded.
     Reversing that is a defect rather than a preference: readers on the spawn path
     have no ``await`` between their check and their read, so they are atomic against
     other loop tasks and NOT against a worker thread. See
@@ -442,7 +465,7 @@ async def api_acp_backend_recheck(request: web.Request) -> web.Response:
         ACP_BACKENDS_KNOWN,
         STORED_BACKEND_KIRO,
     )
-    from kiro_crew.agent_sdk import forget_for_recheck
+    from kiro_crew.agent_sdk import MISSING, forget_for_recheck
 
     if backend == STORED_BACKEND_KIRO:
         backend = ACP_BACKEND_KIRO
@@ -450,6 +473,27 @@ async def api_acp_backend_recheck(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": _UNKNOWN_BACKEND_MESSAGE, "code": _CODE_UNKNOWN_BACKEND},
             status=400,
+        )
+
+    # Before the clear, so a poll that lands after it reads the new list too.
+    await asyncio.to_thread(rescan_node_all_bin_dirs)
+
+    # Windows: a harness installed after this gateway started is on the PATH saved
+    # in the registry, not on the one this process copied at start. Its new folders
+    # are appended (``env_windows_path``) before the clear, so the re-probe and the
+    # next spawn search them. The read is offloaded; the ``os.environ`` write is not.
+    saved_path = await asyncio.to_thread(env_windows_path.persisted_path_additions)
+    if saved_path:
+        try:
+            extend_process_path("", prepared=saved_path)
+        except (OSError, ValueError):
+            # Windows refuses a joined PATH over its length limit and keeps the old one.
+            saved_path = None
+    if saved_path is None:
+        logger.warning(
+            "Check again could not read the PATH Windows saved for this user; it searches "
+            "the PATH the gateway started with. Quit the terminal or desktop app that started "
+            "Kiro Crew, then start Kiro Crew again."
         )
 
     # On the loop, before the offload: the clear must not run in the worker thread.
@@ -480,6 +524,11 @@ async def api_acp_backend_recheck(request: web.Request) -> web.Response:
                 )
                 marker_write_failed = True
 
+    error_code = "setup_marker_write_failed" if marker_write_failed else ""
+    if saved_path is None and row["installed"] == MISSING:
+        # Not a verdict: the folder the install added may be the one not searched.
+        error_code = "saved_path_read_failed"
+
     caller = str(request.get("user") or "")
     audit_caller = str(request.get("app") or caller or "unknown")
 
@@ -487,10 +536,10 @@ async def api_acp_backend_recheck(request: web.Request) -> web.Response:
         sel().log_api_access(
             caller=audit_caller,
             operation=_AUDIT_RECHECK_OPERATION,
-            outcome="error" if marker_write_failed else "success",
+            outcome="error" if error_code else "success",
             source="dashboard",
             resources=backend or "kiro",
-            error=("setup_marker_write_failed" if marker_write_failed else ""),
+            error=error_code,
         )
 
     # AFTER the work, not before it. Auditing first would record a success for a
@@ -505,6 +554,14 @@ async def api_acp_backend_recheck(request: web.Request) -> web.Response:
         # The answer is already computed and is what the operator asked for.
         logger.debug("Could not audit ACP backend re-check", exc_info=True)
 
+    if error_code == "saved_path_read_failed":
+        return web.json_response(
+            {
+                "error": "Could not check for a new install. Quit the terminal or desktop app that started Kiro Crew, then start Kiro Crew again.",
+                "code": "saved_path_read_failed",
+            },
+            status=503,
+        )
     if marker_write_failed:
         # The fresh probe row rides along on the failure: the re-probe itself
         # succeeded and only the marker write did not, so a client that dropped

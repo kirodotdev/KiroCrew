@@ -11,6 +11,10 @@ Scope, deliberately narrow:
 * A request that names no chat, or a chat the gateway does not hold, runs as
   before: the routes also serve callers that are not a chat (library previews,
   artifacts, image thumbnails).
+* A saved chat the startup restore still brings back is one the gateway holds: the
+  request waits for it, and is refused while it is still loading
+  (:func:`kiro_crew.dashboard.tab_waits.hold_for_chat`). Its link to its environment
+  is not known before.
 * With the developer flag off every chat runs here, so nothing is refused and
   the placement store is never read.
 * Only the dashboard owner is checked against placement. Any other caller goes
@@ -72,6 +76,10 @@ async def remote_chat_refusal(request: web.Request) -> web.Response | None:
 
     if not is_owner_dashboard_request(request):
         return None
+    from kiro_crew.dashboard import tab_waits
+
+    if (loading := await tab_waits.hold_for_chat(request, slot_name)) is not None:
+        return loading
     state = request.app.get("state")
     get_slot = getattr(state, "get_slot", None)
     slot = get_slot(slot_name) if callable(get_slot) else None

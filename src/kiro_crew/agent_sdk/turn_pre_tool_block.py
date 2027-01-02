@@ -25,7 +25,7 @@ def _joined(first: list[Any], second: list[Any]) -> list[Any]:
     form an agent file's hook is written in (``_spec_hook_script``), is one of
     *first*'s: the key :func:`~kiro_crew.agent_sdk.spec_hooks.merge_user_hook_files`
     folds the user's files by. Both agents' lists hold the user's files, and two
-    agent files can name the same hook; each of them runs once.
+    agent files can name the same hook; each runs once, holding its copies (``joined``).
     """
     from kiro_crew.agent import _spec_hook_script  # circular import: agent imports hooks
 
@@ -33,8 +33,17 @@ def _joined(first: list[Any], second: list[Any]) -> list[Any]:
         commands = (hook.command, _spec_hook_script(hook.command))
         return {(hook.event, command, hook.matcher) for command in commands}
 
-    seen = {key for hook in first for key in keys(hook)}
-    return [*first, *(hook for hook in second if not keys(hook) & seen)]
+    import dataclasses
+
+    joined: list[Any] = list(first)
+    held = [keys(kept) for kept in first]
+    for hook, mine in ((hook, keys(hook)) for hook in second):
+        matched = [i for i, theirs in enumerate(held) if theirs & mine]
+        for i in matched:
+            joined[i] = dataclasses.replace(joined[i], joined=(*joined[i].joined, hook))
+        if not matched:
+            joined.append(hook)
+    return joined
 
 
 async def turn_pre_tool_block(
@@ -65,16 +74,17 @@ async def turn_pre_tool_block(
     from kiro_crew import hooks as hooks_mod
     from kiro_crew.agent_sdk.capabilities import capabilities_of
     from kiro_crew.agent_sdk.spec_hooks import turn_spec_hooks
+    from kiro_crew.deny_notice import DENY_CAUSE_CHECK_FAILED, HostSaid
 
     if not agent_id and capabilities_of(provider).crew_fires_spec_hooks:
         # turn_spec_hooks would read the session's own agent in its place.
-        return _NO_AGENT_REFUSAL
+        return HostSaid(_NO_AGENT_REFUSAL, DENY_CAUSE_CHECK_FAILED)
     agents = [agent_id] + ([also_agent_id] if also_agent_id not in ("", agent_id) else [])
     specs = [await turn_spec_hooks(provider, agent) for agent in agents]
     if any(spec.unreadable for spec in specs):
         from kiro_crew.tool_permission import SPEC_HOOKS_UNREADABLE
 
-        return SPEC_HOOKS_UNREADABLE
+        return HostSaid(SPEC_HOOKS_UNREADABLE, DENY_CAUSE_CHECK_FAILED)
     spec_hooks = specs[0].hooks
     if len(specs) > 1:
         # Off the loop: the read-back stats a hook's script, maybe on a mapped drive.

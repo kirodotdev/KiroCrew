@@ -163,14 +163,16 @@ def _subagent_coalescer(self: GatewayOrchestrator) -> "SubagentEventCoalescer":
 def _init_subagents(self: GatewayOrchestrator) -> None:
     """Initialize the subagent manager."""
     from kiro_crew.recovery.ladder import configure_default_ladder
+    from kiro_crew.recovery_schedule import follow_recovery_schedule
 
-    # The process recovery ladder is snapshotted from config HERE because
+    # The process recovery ladder takes its schedule from config HERE because
     # this step is unconditional and runs before the task runner, the
     # dashboard and any chat slot — i.e. before any layer can decide a
     # retry, and outside the event-loop failure branch that would otherwise
-    # be the first to want a delay. `agent.recovery_backoff_*` are
-    # restart=True, so one snapshot is the whole contract.
+    # be the first to want a delay. A saved change of either key reaches it
+    # through the applier subscribed next.
     configure_default_ladder(self._cfg)
+    follow_recovery_schedule()
 
     # Per-slot WS events route by EXACT slot-key match in the frontend —
     # `subagent_event_slot` maps a parent session key to the tab that
@@ -470,6 +472,11 @@ def _init_subagents(self: GatewayOrchestrator) -> None:
         _ebid = getattr(info, "batch_id", "")
         if isinstance(_ebid, str) and _ebid:
             base["batch_id"] = _ebid
+        if etype == "subagent_spawn":
+            # Imported here: this function runs with the gateway's module globals.
+            from kiro_crew.dashboard.computer_use_live_runs import run_started
+
+            run_started(self.dashboard_state, info)
         if etype == "subagent_queued":
             extra = {
                 **extra,
@@ -606,6 +613,11 @@ def _init_subagents(self: GatewayOrchestrator) -> None:
             if self._subagent_coalescer().handle(etype, {**base, **extra}):
                 return
             self.dashboard_state.broadcast_ws(etype, {**base, **extra})
+            if etype == "subagent_done":
+                # Imported here: this function runs with the gateway's module globals.
+                from kiro_crew.dashboard.computer_use_live_runs import run_ended
+
+                run_ended(self.dashboard_state, info)
             # subagents_running flips truth value exactly at spawn/done, and
             # subagents_queued changes with every queued-depth frame — push
             # (debounced) so slots-stream consumers stay live, and a client
@@ -637,12 +649,17 @@ def _init_subagents(self: GatewayOrchestrator) -> None:
         ``visible=False`` queues the notice for the parent agent only: no row.
         """
         # Deliver to whichever tab shows the parent conversation, including a
-        # channel-born one; only a parent with no tab wants the owner DM.
-        slot_name = dashboard_slot_key(parent_session)
-        if not self.dashboard_state or not slot_name:
+        # channel-born one and a Task Runner result chat or workflow result tab
+        # (``_displaying_slot``); only a parent with no tab wants the owner DM.
+        if not self.dashboard_state:
             return False
-        slot = self.dashboard_state.get_slot(slot_name)
-        if slot is not None and getattr(slot, "window_pending", False) is True:
+        from kiro_crew.dashboard.state import _displaying_slot
+
+        slot = _displaying_slot(self.dashboard_state, parent_session)
+        if slot is None:
+            return False
+        slot_name = getattr(slot, "key", "") or dashboard_slot_key(parent_session)
+        if getattr(slot, "window_pending", False) is True:
             # A parent tab restored as a sidebar row loads its window before
             # the notice is appended, with the read off the loop. A window
             # that cannot be read is treated as no tab, so the manager falls
@@ -719,14 +736,13 @@ def _init_subagents(self: GatewayOrchestrator) -> None:
     async def _health_notify(info: Any, text: str, *, reason: str = "") -> bool:
         """Wake the parent's dashboard chat with a run's health notice.
 
-        With no run limit the parent model decides what a stalled or long-running
-        child needs. Only a dashboard chat is woken: a cron, a channel thread or a
+        With no run limit the parent model decides what a stalled child needs. Only a dashboard chat is woken: a cron, a channel thread or a
         sub-agent parent is not one, with or without a tab that shows it, and the
         run's completion still reaches it as before. The answer is whether the notice
         started the chat's turn: a chat that is running, paused, closing, stopped by
         its person or holding queued messages does not take it, nor does any chat
         once the fact *reason* names has passed (the run ended, or a stalled run
-        streamed again).
+        streamed again or is inside a tool call: ``notice_fact_holds``).
         """
         state = self.dashboard_state
         parent = getattr(info, "parent_session_key", "") or ""
@@ -764,7 +780,7 @@ def _init_subagents(self: GatewayOrchestrator) -> None:
         # Never left waiting: a notice that waits (a busy or paused parent) can outlive
         # the fact it states. A declined notice is offered again after the gap.
         stale = not notice_fact_holds(info, reason)
-        if stale or slot.running or slot._queue or crew_pause.holds_slot(slot):
+        if stale or slot.running or slot._queue or crew_pause.holds_automatic(slot):
             return False
         # A person's Stop keeps this tab's sub-agent reports for its next turn; a
         # notice about one of those children starts no turn there either.
@@ -834,4 +850,18 @@ def _init_subagents(self: GatewayOrchestrator) -> None:
     # rather than as two bound methods because the halves have to agree about
     # which runs they are talking about.
     self.sessions.set_child_teardown_handler(self.subagent_mgr)
+    # Imported here: this function runs with the gateway's module globals.
+    from kiro_crew.dashboard.computer_use_live_runs import spawn_place
+
+    self.subagent_mgr.spawn_place = lambda parent, root: spawn_place(
+        self.dashboard_state, parent, root
+    )
+
+    def _crash_wake(parents: frozenset[str]) -> None:
+        # After a crash, the boot sweep's idle dashboard parents get one turn each.
+        from kiro_crew.dashboard.crash_wake import schedule_crash_wakes  # not on a clean boot
+
+        schedule_crash_wakes(self.dashboard_state, parents)
+
+    self.subagent_mgr.on_crash_wake = _crash_wake
     self.subagent_mgr.start_reaper()

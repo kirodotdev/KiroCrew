@@ -25,6 +25,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from teammate_caller import TEAMMATE_SUBJECT, enable_teammates, publish_teammate
 
+import kiro_crew.apps.manifest as manifest_mod
 import kiro_crew.sel as sel_module
 from kiro_crew import gateway_service_facts
 from kiro_crew.apps.core_route_grants import app_holds_exact_entry
@@ -51,6 +52,7 @@ APP = "fleet-app"
 POINTER = routes.POINTER_PATH
 LEASE = routes.LEASE_PATH
 CUTOVER = routes.CUTOVER_PATH
+RESTORE = routes.RESTORE_PATH
 #: The pointer state's keys before the service facts joined them.
 POINTER_STATE_KEYS = {
     "ok",
@@ -59,6 +61,9 @@ POINTER_STATE_KEYS = {
     "staged_cancel_available",
     "previous",
     "live_verified",
+    "pinned",
+    "restore_restart_pending",
+    "restorable",
 }
 #: A service answer as ``gateway_service_facts.facts`` shapes it.
 SERVICE = {
@@ -72,6 +77,7 @@ SERVICE = {
 OTHER_GATEWAY_PATHS = (
     LEASE,
     CUTOVER,
+    RESTORE,
     "/api/gateway",
     "/api/gateway/live-target/",
     "/api/gateway/live-target/x",
@@ -97,6 +103,14 @@ def app_home(tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch) -> Path:
     )
     token_auth_app_scope._app_perms_cache.clear()
     return home
+
+
+@pytest.fixture(autouse=True)
+def _no_other_gateway_on_host(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """It asks the host's own service manager, which can run a system-wide kirocrew unit."""
+    _floor_monkeypatch.setattr(
+        service.gateway_identity, "restart_hits_another_gateway", lambda: False
+    )
 
 
 @pytest.fixture
@@ -308,6 +322,69 @@ async def test_a_live_lease_holds_the_real_cutover_off(audit, fresh_leases) -> N
     leases.release_removal_lease(token)
 
 
+# ── the restore: the machine owner's alone, the cutover's own gate ─────────────
+
+
+@pytest.fixture
+def restore(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    from kiro_crew.gateway_cutover import restore_installed
+
+    stub = AsyncMock(return_value={"ok": True, "restored": True})
+    monkeypatch.setattr(restore_installed, "_restore_installed", stub)
+    return stub
+
+
+@pytest.mark.asyncio
+async def test_the_restore_answers_the_machine_owner_and_is_audited(audit, restore) -> None:
+    status, body = await _call("owner", "POST", RESTORE, {"dry_run": True})
+    assert (status, body["ok"]) == (200, True)
+    restore.assert_awaited_once_with(True)
+    await _call("owner", "POST", RESTORE, {})
+    restore.assert_awaited_with(False)
+    restore.return_value = {"ok": False, "code": "no_live_target", "error": "none set"}
+    await _call("owner", "POST", RESTORE, {})
+    rows = _rows(audit, routes.RESTORE_OPERATION)
+    assert [row["outcome"] for row in rows] == ["planned", "success", "denied"]
+    assert "no_live_target" in rows[-1]["error"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("identity", ["teammate", "app", "internal", "other-session"])
+async def test_every_caller_but_the_machine_owner_is_refused_the_restore(
+    identity: str, audit, restore, monkeypatch, tmp_path
+) -> None:
+    enable_teammates(monkeypatch)
+    _installed(tmp_path, [f"={RESTORE}"])
+    status, body = await _call(identity, "POST", RESTORE, {})
+    assert (status, body["code"]) == (403, "owner_only")
+    restore.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_malformed_restore_is_refused_and_audited(audit, restore) -> None:
+    status, answer = await _call("owner", "POST", RESTORE, {"dry_run": "yes"})
+    assert (status, answer["code"]) == (400, "invalid_dry_run")
+    restore.assert_not_awaited()
+    assert [row["outcome"] for row in _rows(audit, routes.RESTORE_OPERATION)] == ["denied"]
+
+
+def test_the_restore_keeps_its_action_and_is_owner_only_for_teammates() -> None:
+    assert route_access.ROUTES[("POST", RESTORE)].action == "gateway.live_target.restore"
+    request = make_mocked_request("POST", RESTORE, app=web.Application())
+    assert is_owner_only_for_teammates(request)
+
+
+def test_the_pin_tool_counts_the_restore_entry_at_level_117(monkeypatch, tmp_path) -> None:
+    from builtin_adoption_helpers import repository_manifest, write_tree
+    from test_builtin_adoption_pins import _pin_tool
+
+    tool = _pin_tool(monkeypatch)
+    base = repository_manifest()
+    manifest = repository_manifest(permissions={**base["permissions"], "api": [f"={RESTORE}"]})
+    uses = tool._seam_level_uses(write_tree(tmp_path / "tree", manifest))
+    assert {level for key, level in uses.items() if "/api/gateway/" in key} == {117}
+
+
 # ── the pointer read and the lease: an app token holding the exact entry ──────
 
 
@@ -331,6 +408,9 @@ async def test_the_pointer_answers_an_app_holding_its_exact_entry(
         "staged_cancel_available": True,
         "previous": "/wt/old",
         "live_verified": True,
+        "pinned": False,
+        "restore_restart_pending": False,
+        "restorable": False,
     }
     assert body["service"] == SERVICE
     cutover.pointer_state.assert_awaited_once_with(fresh=True)
@@ -378,8 +458,11 @@ async def test_the_service_facts_drop_a_start_identity_that_is_no_number(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("entry", ["/api", "/api/*", "/api/gateway", "/api/gateway/*", "*"])
 async def test_a_broad_entry_the_scope_check_admits_is_refused_on_the_pointer(
-    entry: str, audit, service_answer, tmp_path
+    entry: str, audit, service_answer, tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # Install now refuses a one-segment entry (``manifest.api_entry_errors``); an app
+    # installed before that rule still holds one, so install as such an app did.
+    monkeypatch.setattr(manifest_mod, "api_entry_errors", lambda _name, _entries: [])
     _installed(tmp_path, [entry])
     assert app_token_path_allowed(APP, POINTER), "the token check admits it"
     status, body = await _call("app", "GET", POINTER)
@@ -557,7 +640,9 @@ def test_the_pin_tool_counts_a_live_target_entry_at_level_thirty_four(
     base = repository_manifest()
     manifest = repository_manifest(permissions={**base["permissions"], "api": [entry]})
     uses = tool._seam_level_uses(write_tree(tmp_path / "tree", manifest))
-    assert {level for key, level in uses.items() if "/api/gateway/" in key} == {34}
+    # A prefix entry grants the restore too, which level 117 publishes.
+    expected = {34, 117} if entry == "/api/gateway/live-target" else {34}
+    assert {level for key, level in uses.items() if "/api/gateway/" in key} == expected
 
 
 @pytest.mark.parametrize("entry", ["/api", "/api/*", "*", "/api/sessions"])

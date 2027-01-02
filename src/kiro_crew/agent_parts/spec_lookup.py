@@ -13,7 +13,7 @@ from __future__ import annotations
 import os
 import stat
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Callable
 
 if TYPE_CHECKING:
     from kiro_crew.agent import (
@@ -34,7 +34,12 @@ if TYPE_CHECKING:
     )
 
 
-def _read_spec_capped(path: Path) -> dict | None:
+def _read_spec_capped(
+    path: Path,
+    *,
+    unread: list[Path] | None = None,
+    fence: Callable[[Path], bool] | None = None,
+) -> dict | None:
     """Parse an agent spec through the hardened, SIZE-CAPPED read gate.
 
     ``agent_discovery._read_agent_spec`` is what that module documents as the one
@@ -44,9 +49,14 @@ def _read_spec_capped(path: Path) -> dict | None:
     non-UTF-8 bytes, AppleDouble sidecars and JSON that is not an object.
 
     A thin wrapper rather than a direct call at each site, so the reason the
-    capped reader is used lives in one place.
+    capped reader is used lives in one place. *unread* and *fence* are the reader's:
+    the first gets *path* when the disk failed the read, the second is asked about the
+    resolved path and about the path of the file that was opened.
     """
-    return _read_agent_spec(path, operation="agent_spec_lookup", source="unknown")
+    # Passed only when asked for: tests stand in for the reader with the plain call shape.
+    asked = {"unread": unread, "fence": fence}
+    extra: dict[str, Any] = {key: value for key, value in asked.items() if value is not None}
+    return _read_agent_spec(path, operation="agent_spec_lookup", source="unknown", **extra)
 
 
 def _scanned_name(path: Path) -> tuple[str | None] | None:
@@ -194,6 +204,28 @@ def session_agent_spec_path(name: str, *, agents_dir: Path | None = None) -> Pat
     chooses what runs and never what Kiro Crew writes.
     """
     return _resolve_spec_path(name, agents_dir, follow_pin=True)
+
+
+def claimed_agent_names(agents_dir: Path) -> frozenset[str]:
+    """Every name :func:`agent_spec_path` can find a spec for in *agents_dir*.
+
+    Each spec's filename stem and the name it declares, from one read of the folder. For
+    a caller that asks about many names: one that is missing here has no spec, and one
+    that is here still needs the lookup, which decides between two claimants and refuses
+    an unsafe file. The files are screened as the lookup screens them.
+    """
+    names: set[str] = set()
+    for spec_path in iter_agent_spec_files(agents_dir) if agents_dir.is_dir() else ():
+        names.add(spec_path.stem)
+        if not _spec_path_is_safe(spec_path, agents_dir):
+            continue
+        try:
+            scanned = _scanned_name(spec_path)
+        except (OSError, ValueError):
+            continue
+        if scanned is not None and scanned[0]:
+            names.add(scanned[0])
+    return frozenset(names)
 
 
 def _resolve_spec_path(name: str, agents_dir: Path | None, *, follow_pin: bool) -> Path | None:

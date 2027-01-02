@@ -16,6 +16,7 @@ import argparse
 import json
 import os
 import sys
+from typing import Any
 
 from kiro_crew.cloud import aws
 from kiro_crew.cloud import connect as connect_mod
@@ -26,6 +27,7 @@ from kiro_crew.cloud.aws import AWSError, CloudActionDenied
 from kiro_crew.cloud.config import DEFAULT_REGION
 from kiro_crew.cloud.launch_state import LaunchState
 from kiro_crew.cloud.login_target import (
+    ACCOUNT_TYPE_EXTERNAL_IDP,
     KiroLoginTarget,
     LoginTargetError,
     discover_local_identity,
@@ -103,9 +105,9 @@ def _resolve_login_target(args: argparse.Namespace, *, inherit: bool) -> "KiroLo
     and never because discovery FAILED: when ``whoami`` could not run, or exited
     nonzero without an identity, the identity is unknown, and the command refuses
     until the caller names the target (``--identity-provider`` + ``--idp-region``)
-    or opts out of inheritance with ``--no-inherit-identity``. Only a ``whoami``
-    that ran cleanly and reported no Identity Center sign-in falls through to the
-    Builder ID default.
+    or opts out of inheritance with ``--no-inherit-identity``. A Work account is
+    refused the same way. Only a ``whoami`` that ran cleanly and reported a personal
+    sign-in, or none, falls through to the Builder ID default.
     """
     explicit_url = getattr(args, "identity_provider", "") or ""
     explicit_lic = getattr(args, "license", "") or ""
@@ -130,6 +132,12 @@ def _resolve_login_target(args: argparse.Namespace, *, inherit: bool) -> "KiroLo
         if not ident and (lapsed := lapsed_local_vault_sign_in()):
             ui.warn(lapsed)
         inherited_target = target_from_whoami(ident)
+        if ident.get("account_type") == ACCOUNT_TYPE_EXTERNAL_IDP:
+            raise LoginTargetError(
+                "this computer uses a Work account, and a new crew can't sign in with one. "
+                "For Company SSO, pass --identity-provider URL --idp-region REGION. For "
+                "Builder ID, pass --no-inherit-identity"
+            )
         if inherited_target is None:
             raise LoginTargetError(
                 "this computer is signed in to IAM Identity Center but kiro-cli whoami reported "
@@ -463,6 +471,18 @@ def _cloud_start(args: argparse.Namespace) -> int:
     return 0
 
 
+def _kept_after_destroy(st: dict[str, Any], *, no_bucket: bool = False) -> list[str]:
+    """One line for each shared resource the crew used that a destroy does not delete."""
+    kept = []
+    if st.get("boundary_policy"):
+        kept.append(f"IAM policy {st['boundary_policy']} (a permissions limit; never billed)")
+    if st.get("source_bucket") and not no_bucket:
+        kept.append(f"S3 bucket {st['source_bucket']} (S3 storage and request charges may apply)")
+    if kept:
+        kept.insert(0, "Not deleted, because the cloud crews in this AWS account share them:")
+    return kept
+
+
 def _cloud_destroy(args: argparse.Namespace) -> int:
     """Full uninstall / remove-from-AWS: delete the whole stack."""
     profile, region = _resolve(args)
@@ -486,6 +506,8 @@ def _cloud_destroy(args: argparse.Namespace) -> int:
         "and EBS volume."
     )
     ui.detail("Any data on the instance is lost. This cannot be undone.")
+    for line in _kept_after_destroy(st):
+        ui.detail(line)
     if not getattr(args, "yes", False):
         if not ui.confirm(f"Remove KiroCrew instance '{tag}' from AWS?", default=False):
             ui.info("Aborted — nothing was deleted.")
@@ -560,10 +582,15 @@ def _cloud_destroy(args: argparse.Namespace) -> int:
         ui.warn(f"Removed the stack, but could not clear the saved pointer to it: {exc}")
         ui.detail("The pointer is stale, not harmful: `kirocrew cloud list` shows what exists.")
 
-    if src.get("removed"):
-        ui.ok(f"Removed '{tag}' — all AWS resources deleted. You won't be billed for it.")
+    kept = _kept_after_destroy(st, no_bucket=bool(src.get("no_bucket")))
+    if not src.get("removed"):
+        ui.ok(f"Removed the '{tag}' stack. The source object above may remain.")
+    elif kept:
+        ui.ok(f"Removed '{tag}' and everything in its stack. You won't be billed for it.")
     else:
-        ui.ok(f"Removed the '{tag}' stack. Only the source object above may remain.")
+        ui.ok(f"Removed '{tag}' — all AWS resources deleted. You won't be billed for it.")
+    for line in kept:
+        ui.detail(line)
     return 0
 
 
@@ -576,6 +603,17 @@ def _cloud_iam_policy(args: argparse.Namespace) -> int:
     ``--host-policies`` form says there when the addendum had no room for the read
     a launch uses to check that the account holds them.
     """
+    if getattr(args, "lane", "") == LIGHTSAIL_LANE:
+        if getattr(args, "host_policies", False):
+            # The Lightsail lane attaches no host policy: its documents are --part's.
+            ui.fail("--host-policies is the EC2 lane's: drop it, or drop --lane aws_lightsail.")
+            return 2
+        return _lightsail_iam_document(args)
+    if getattr(args, "part", "") in ("node-trust", "node-policy"):
+        # A part names one of the Lightsail lane's documents: printing the EC2 policy in
+        # its place would put the launcher's grants on the node role.
+        ui.fail("--part names a Lightsail document: add --lane aws_lightsail.")
+        return 2
     want_addendum = getattr(args, "host_policies", False)
     if not want_addendum:
         # The main policy does not depend on the edition seam, so it is printed
@@ -608,6 +646,53 @@ def _cloud_iam_policy(args: argparse.Namespace) -> int:
             "second policy from `kirocrew cloud iam-policy --host-policies` beside this one.",
             file=sys.stderr,
         )
+    return 0
+
+
+#: ``--lane`` value that prints the Lightsail lane's documents instead of the EC2 ones.
+LIGHTSAIL_LANE = "aws_lightsail"
+
+
+def _lightsail_iam_document(args: argparse.Namespace) -> int:
+    """Print one of the Lightsail lane's three documents (``cloud/iam_lightsail.py``).
+
+    ``launcher`` is the customer-managed policy for the launch profile's principal;
+    ``node-trust`` and ``node-policy`` make the role a host's agent registers under. Both
+    name this account, so they read the profile.
+    """
+    from kiro_crew.cloud import iam_lightsail
+
+    part = getattr(args, "part", "") or "launcher"
+    if part in ("node-trust", "node-policy"):
+        try:
+            ident = aws.checked_json(
+                ["sts", "get-caller-identity"],
+                *_resolve(args),
+                action="sts:GetCallerIdentity",
+            )
+        except AWSError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        account = str(ident.get("Account", "")) if isinstance(ident, dict) else ""
+        if not account:
+            ui.fail("Could not read this profile's AWS account, which the node role names.")
+            return 1
+        if part == "node-policy":
+            print(json.dumps(iam_lightsail.node_policy_document(account), indent=2))
+        else:
+            print(json.dumps(iam_lightsail.node_trust_document(account), indent=2))
+        return 0
+    print(json.dumps(iam_lightsail.launcher_policy_document(), indent=2))
+    print(
+        f"A Lightsail host's agent also needs the role {iam_lightsail.NODE_ROLE_NAME}: "
+        "create it once, at the root path (no --path), with the trust policy from "
+        "`kirocrew cloud iam-policy --lane aws_lightsail --part node-trust` and the inline "
+        f"policy {iam_lightsail.NODE_POLICY_NAME} from "
+        "`kirocrew cloud iam-policy --lane aws_lightsail --part node-policy`, and attach "
+        "nothing else to it. If this principal also carries the EC2 launcher policy, "
+        "apply its current text too: an older copy refuses this lane's port forwards.",
+        file=sys.stderr,
+    )
     return 0
 
 

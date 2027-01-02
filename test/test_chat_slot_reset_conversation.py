@@ -28,6 +28,7 @@ its own state.
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
@@ -107,6 +108,74 @@ async def _post(app: web.Application, slot: str):
         return resp.status, body
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replay,performed", [(False, True), (True, True), (False, False)])
+async def test_reset_terminal_output(monkeypatch, replay, performed):
+    from kiro_crew.dashboard import mate_welcome
+    from kiro_crew.dashboard import terminal_run_output as output
+    from kiro_crew.dashboard import terminal_run_wake as wake
+    from kiro_crew.testing.wait import await_until
+
+    slot = _slot("chat-1")
+    state = _state(slot)
+    state.get_slot.return_value = slot
+    state.sessions.discard_conversation.return_value = performed
+    state.sessions.stop_generation.return_value = 0
+    monkeypatch.setattr(output, "platform_compat", SimpleNamespace(IS_POSIX=True))
+    release = asyncio.Event()
+
+    async def collect(_sess, *, command, **_kwargs):
+        await release.wait()
+        return output.RunOutput(command, None, True, 0, False)
+
+    starts = []
+    monkeypatch.setattr(mate_welcome, "app_is_stopping", lambda _: False)
+    monkeypatch.setattr(wake, "_SETTLE_SECONDS", 0)
+    monkeypatch.setattr(wake, "_idle", lambda *_: True)
+    monkeypatch.setattr(wake, "_start", lambda _, s: starts.append(s))
+    monkeypatch.setattr(output, "collect", collect)
+    state._terminal_sessions = {
+        key: SimpleNamespace(
+            chat_slot=slot.key,
+            proc=object(),
+            master_fd=7,  # wokeignore:rule=master
+            run=wake.open_run(state, slot),
+        )
+        # One is watched, one was sent before the reset and is reported after it.
+        for key in ("old", "late", "new")
+    }
+    for key in ("old", "late"):
+        state._terminal_sessions[key].run.send()
+    other = {"source": output.TERMINAL_RUN_SOURCE, "content": "ordinary context"}
+    slot._pending_context.append(other)
+    slot._desktop_run = ran = ({"content": "what a fast desktop run did"},)
+    entry, _ = output._queue_context(slot, "already queued")
+    assert entry is not None
+    async with slot._lock:
+        wake.schedule(state, slot, entry, state._terminal_sessions["old"].run)
+        assert output.start(state, slot.key, "old", command="old", source="composer")
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post(
+                f"/api/chat/slots/{slot.key}/reset-conversation", json={"replay": replay}
+            )
+            assert resp.status == (200 if performed else 409)
+        dropped = performed and not replay
+        assert slot._pending_context == ([other] if dropped else [other, entry])
+        assert slot._desktop_run == (() if dropped else ran)
+        assert output.start(state, slot.key, "late", command="late", source="composer")
+        assert output.start(state, slot.key, "new", command="new", source="composer")
+        release.set()
+        await await_until(
+            asyncio.gather(*state._terminal_run_output_tasks),
+            what="terminal watches",
+        )
+        text = [e["content"] for e in slot._pending_context if e is not other and e is not entry]
+        assert len(text) == (1 if dropped else 3) and any("new" in t for t in text)
+        current = state._terminal_run_wakes[id(slot)][1]
+    await await_until(current, what="fresh terminal turn")
+    assert starts == [slot]
+
+
 class TestTheReplayParameter:
     """``replay`` decides whether the next cold start re-injects the old
     conversation as a ``[CONVERSATION HISTORY]`` block. Default True keeps the
@@ -125,8 +194,13 @@ class TestTheReplayParameter:
 
         assert resp.status == 200
         assert body["replay"] is False
+        # A reset with no replay also stages the boundary row later replays stop at.
         state.sessions.discard_conversation.assert_awaited_once_with(
-            "dashboard:chat-1-foo", replay=False, skip_if_busy=True, refuse_if=ANY
+            "dashboard:chat-1-foo",
+            replay=False,
+            skip_if_busy=True,
+            refuse_if=ANY,
+            on_discarded=ANY,
         )
 
     @pytest.mark.asyncio
@@ -157,8 +231,9 @@ class TestTheReplayParameter:
 
         assert resp.status == 200
         assert body["replay"] is read
+        marks = {} if read else {"on_discarded": ANY}
         state.sessions.discard_conversation.assert_awaited_once_with(
-            "dashboard:chat-1-foo", replay=read, skip_if_busy=True, refuse_if=ANY
+            "dashboard:chat-1-foo", replay=read, skip_if_busy=True, refuse_if=ANY, **marks
         )
 
     @pytest.mark.asyncio
@@ -435,3 +510,54 @@ class TestAppScope:
         state.sessions.discard_conversation.assert_awaited_once_with(
             "dashboard:acme-obj-1", replay=True, skip_if_busy=True, refuse_if=ANY
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["write-error", "save-refused", "no-log"])
+async def test_reset_reports_an_unsaved_boundary(monkeypatch, failure):
+    slot = _slot("chat-1")
+    state = _state(slot)
+
+    def discard(key, *, on_discarded, **kwargs):
+        on_discarded()
+        slot._dirty = False
+        return True
+
+    state.conversation_log = None if failure == "no-log" else MagicMock()
+    save = AsyncMock(
+        return_value=False, side_effect=OSError("disk full") if failure == "write-error" else None
+    )
+
+    state.sessions.discard_conversation.side_effect = discard
+    monkeypatch.setattr("kiro_crew.dashboard.chat_persistence.save_slot_off_loop", save)
+    async with TestClient(TestServer(_make_app(state))) as client:
+        resp = await client.post(
+            "/api/chat/slots/chat-1/reset-conversation", json={"replay": False}
+        )
+        body = await resp.json()
+
+    if failure != "no-log":
+        save.assert_awaited_once_with(state, slot, rows_only=True, best_effort=False)
+    assert resp.status == 500 and body["code"] == "reset_boundary_unsaved"
+    assert slot.messages[-1]["meta"]["kind"] == "conversation_reset" and slot._dirty
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replay", [True, False])
+async def test_reset_refuses_a_relay_archive(monkeypatch, replay):
+    slot = _slot("chat-1")
+    slot.executor = "remote"
+    state = _state(slot)
+    prepare = AsyncMock()
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.conversation_reset_mark.ConversationResetMark.prepare", prepare
+    )
+    async with TestClient(TestServer(_make_app(state))) as client:
+        resp = await client.post(
+            "/api/chat/slots/chat-1/reset-conversation", json={"replay": replay}
+        )
+        body = await resp.json()
+
+    assert resp.status == 409 and body["code"] == "relay_archive_read_only"
+    prepare.assert_not_awaited()
+    state.sessions.discard_conversation.assert_not_awaited()

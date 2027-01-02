@@ -21,9 +21,11 @@ puts it on disk and a restart restores it. A fork never copies it.
 
 **When.** :func:`after_title_check` runs once at the end of every chat_done titling
 chain (``chat_title.title_then_refresh``) and reads the title state standing then. A
-title call in flight, no title yet, or a low-signal title whose early refresh has not
-reached its attempt keep the record for a later chain. A title the person or the agent
-set, the placeholder its early refresh kept, or a project moved since birth drop it.
+title call in flight, no title yet, or a low-signal title that no call has judged with
+the reply in view keep the record for a later chain. A plain fallback a SKIP locked with
+the reply in view goes out at once: its early refresh waits for a next message that may
+never come. A title the person or the agent set, the placeholder its early refresh kept,
+or a project moved since birth drop it.
 Anything else is sent, after the record is cleared on disk, so a notice goes out at
 most once. "Regenerate title" drops it (:func:`drop_title_notice`).
 
@@ -305,9 +307,10 @@ async def after_title_check(state: DashboardState, slot: _ChatSlot) -> None:
     try:
         if slot._title_origin != _TITLE_ORIGIN_AUTO:
             await drop_title_notice(state, slot)
-        elif slot._title_low_signal:
-            # The chained early refresh did not reach its attempt (blocked, not due,
-            # or paused under the rate limit): a later chain runs it and checks.
+        elif slot._title_low_signal and not slot._title_refresh_mark:
+            # The chained early refresh did not reach its attempt (blocked, or paused
+            # under the rate limit): a later chain runs it and checks. A mark beside the
+            # flag is the turn whose SKIP locked this title, so it is sent now.
             return
         elif slot.title == NEW_SESSION_TITLE or slot.project != record["project_dir"]:
             await drop_title_notice(state, slot)

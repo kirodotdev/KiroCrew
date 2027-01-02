@@ -133,6 +133,45 @@ pub fn utc_stamp(secs: f64) -> String {
     )
 }
 
+/// The seconds `utc_stamp` wrote as *stamp* (`YYYY-MM-DDTHH:MM:SSZ`), 0 when it is
+/// not that shape.
+pub fn stamp_secs(stamp: &str) -> f64 {
+    let b = stamp.as_bytes();
+    let num = |r: std::ops::Range<usize>| -> Option<i64> {
+        let s = stamp.get(r)?;
+        s.bytes()
+            .all(|c| c.is_ascii_digit())
+            .then(|| s.parse().ok())?
+    };
+    let shape = b.len() == 20
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b[10] == b'T'
+        && b[13] == b':'
+        && b[16] == b':'
+        && b[19] == b'Z';
+    let parts = (
+        num(0..4),
+        num(5..7),
+        num(8..10),
+        num(11..13),
+        num(14..16),
+        num(17..19),
+    );
+    let (true, (Some(y), Some(m), Some(d), Some(hh), Some(mm), Some(ss))) = (shape, parts) else {
+        return 0.0;
+    };
+    // Days since 1970-01-01 from a civil date (H. Hinnant's algorithm, as above).
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    (days * 86_400 + hh * 3600 + mm * 60 + ss) as f64
+}
+
 /// Seconds since the epoch, as a float.
 pub fn now_s() -> f64 {
     std::time::SystemTime::now()
@@ -189,6 +228,11 @@ mod tests {
         assert_eq!(safe_name(".."), "file");
         assert_eq!(utc_stamp(0.0), "1970-01-01T00:00:00Z");
         assert_eq!(utc_stamp(1_797_290_946.5), "2026-12-14T23:29:06Z");
+        for secs in [0.0, 951_782_400.0, 1_797_290_946.0, 4_102_444_799.0] {
+            assert_eq!(stamp_secs(&utc_stamp(secs)), secs, "{secs}");
+        }
+        assert_eq!(stamp_secs("2026-12-14 23:29:06Z"), 0.0);
+        assert_eq!(stamp_secs("2026-1x-14T23:29:06Z"), 0.0);
         assert_eq!(repr("ab"), "'ab'");
         assert_eq!(clip("h\u{e9}llo", 2), "h\u{e9}");
     }

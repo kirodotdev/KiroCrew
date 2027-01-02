@@ -76,6 +76,12 @@ STEP_LIMIT_TURN_NOTICE = (
     f"{EMPTY_TURN_CONTINUE}"
 )
 
+#: Posted after whatever text streamed when a stop or restart of the gateway cut
+#: the turn. Nothing goes on with it by itself, and its steps already ran.
+GATEWAY_EXIT_TURN_NOTICE = (
+    f"⚠️ Kiro Crew stopped or restarted before this answer was done. {EMPTY_TURN_CONTINUE}"
+)
+
 
 def is_after_text_notice(text: str) -> bool:
     """Whether *text* is a sentence the channel driver posts after a turn's text.
@@ -86,6 +92,8 @@ def is_after_text_notice(text: str) -> bool:
     """
     text = text.strip()
     head, tail = EMPTY_TURN_NOTICE_ERROR_AFTER_WORK.split("{reason}")
-    return text in (UNFINISHED_TURN_NOTICE, STEP_LIMIT_TURN_NOTICE) or (
-        text.startswith(head) and text.endswith(tail)
-    )
+    return text in (
+        UNFINISHED_TURN_NOTICE,
+        STEP_LIMIT_TURN_NOTICE,
+        GATEWAY_EXIT_TURN_NOTICE,
+    ) or (text.startswith(head) and text.endswith(tail))

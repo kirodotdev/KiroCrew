@@ -29,6 +29,7 @@ from kiro_crew.dashboard.handlers.cron import (  # the cron family's facade
 )
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.loop_lock import LoopBoundLock
+from kiro_crew.shared_crew.admission_gate import actor_budget
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.cron")
 
@@ -171,13 +172,17 @@ async def _decide(
             return _refused(
                 "the gateway is restarting; connect again once it is back", "restarting", 409
             )
-        if not state.crons.trigger_run(job_id, on_done=_drop):
+        # Admitted under the owner who allowed it, as Run now is.
+        if not state.crons.trigger_run(job_id, on_done=_drop, initiator=actor_budget(request)):
             return _refused("job is already running", "already_running", 409)
         granted.append(cron_deny_allow.allow_once(job, key))
+        cron_deny_allow.settle_refusal(state, job_id, key)
         state.push_refresh("crons")
         return web.json_response({"ok": True, "rules": current})
     rules = [r for r in current if r != key] + ([key] if action == "allow" else [])
     if rules == current and job.deny_rule_allows == current:
+        if action == "allow":
+            cron_deny_allow.settle_refusal(state, job_id, key)
         return web.json_response({"ok": True, "rules": current})
     try:
         pin, staged = await asyncio.to_thread(
@@ -200,5 +205,7 @@ async def _decide(
     except Exception:
         logger.warning("deny-rule %s for %s failed", action, job_id, exc_info=True)
         return _refused("could not save the job's allowed rules", "save_failed", 500)
+    if action == "allow":
+        cron_deny_allow.settle_refusal(state, job_id, key)
     state.push_refresh("crons")
     return web.json_response({"ok": True, "rules": rules})

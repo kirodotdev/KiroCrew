@@ -10,7 +10,6 @@ from kiro_crew import cli_chat, cli_chat_result
 from kiro_crew.acp.client import _TOOL_INTERRUPTED_MARKER, AcpError, AcpTimeoutError
 from kiro_crew.acp.transport_errors import AcpSandboxInitFailed
 from kiro_crew.acp.types import TurnUsage
-from kiro_crew.agent_sdk import backends
 from kiro_crew.config import KiroCrewConfig, loader
 from kiro_crew.config.sections import KiroCrewAgentConfig
 from kiro_crew.providers import base
@@ -33,7 +32,6 @@ def _done(stop_reason="end_turn", **kwargs):
 
 def _provider(monkeypatch, tmp_path, events=(), *, served="", start_error=None, cfg=None):
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
-    monkeypatch.setattr(backends, "ensure_kiro_cli_kas_verdict", lambda: None)
 
     async def feed(message, **_kw):
         for item in events:
@@ -104,6 +102,22 @@ def test_ok_and_error_kind_by_where_the_turn_ended(monkeypatch, tmp_path, capsys
     error = result["error"] or {"kind": None, "message": ""}
     assert error["kind"] == kind and word in error["message"]
     assert case != "prompt-timeout" or "Response timed out." in err
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        [_chunk(_TOOL_INTERRUPTED_MARKER), _done("", tool_interrupted=True)],
+        [AcpError("pipe closed")],
+    ],
+    ids=["interrupted", "failed"],
+)
+def test_a_turn_that_fails_right_after_a_bracket_keeps_it(monkeypatch, tmp_path, capsys, tail):
+    """The bracket could begin a steering note, so it is held until the next event."""
+    _provider(monkeypatch, tmp_path, [_chunk("Use items["), *tail])
+    code, result, _err = _run_json(capsys, "hi", None)
+    assert (code, result["error"]["kind"]) == (1, "backend")
+    assert result["text"].startswith("Use items[")
 
 
 @pytest.mark.parametrize("case", _TURNS, ids=list(_TURNS))

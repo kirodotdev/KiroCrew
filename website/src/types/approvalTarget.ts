@@ -51,6 +51,12 @@ export function approvalTargetKey(t: ApprovalTarget): string {
     : [t.origin, t.slot, t.id, t.mid].join('\u0000')
 }
 
+/** The `closeNativeNotifications` key of a request's OS banner: its target key,
+ *  less a native row's `mid`, which a decided frame need not carry. */
+export function approvalBannerKey(t: CoordinatorApprovalTarget | Pick<NativeApprovalTarget, 'origin' | 'slot' | 'id'>): string {
+  return t.origin === 'coordinator' ? approvalTargetKey(t) : [t.origin, t.slot, t.id].join('\u0000')
+}
+
 /** Whether two targets name the same request. A coordinator instance is minted
  *  per request, so it (with the id) is the identity; the slot is the owner
  *  binding the server checks, not part of it. */

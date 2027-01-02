@@ -37,7 +37,7 @@ def test_family_ladders_preserve_generation_then_capability_fallback():
             "available general fallback",
         ],
     ]
-    assert "Opus-family" in _routing() and "GPT 6.1 review lane" in _routing()
+    assert "Opus-family" in _routing() and "GPT 6.2 review lane" in _routing()
     assert "fork lanes" in _routing()
 
 

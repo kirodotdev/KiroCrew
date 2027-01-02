@@ -10,6 +10,8 @@
 
 const test = require("node:test");
 const assert = require("node:assert");
+const fs = require("node:fs");
+const path = require("node:path");
 
 const { setPetInstanceIn, setShortcutsIn } = require("../machineStore");
 const { createGatewayChoices } = require("../../app-window-gateways");
@@ -150,4 +152,34 @@ test("only Mochi's own entries are written, and a missing host store is skipped"
   const bare = { machineStore: mapStore() };
   setPetInstanceIn(bare.machineStore, "crew-3");
   assert.deepStrictEqual(seedHostMachinePrefs({ ...bare, defaults: MAC_DEFAULTS }), []);
+});
+
+test("a rebind handed over in a running shell reaches the host that read its bindings before", () => {
+  const s = stores();
+  seed(s);
+  const host = createMachinePrefs(s.prefsStore);
+  assert.deepStrictEqual(host.bindingsOf("mochi"), {});
+  setShortcutsIn(s.machineStore, { toggleWindow: "CommandOrControl+Shift+J" }, { byUser: true });
+  setPetInstanceIn(s.machineStore, "crew-2", { byUser: true });
+  assert.deepStrictEqual(seed(s).sort(), ["gatewayChoice", "toggle-window"]);
+  assert.strictEqual(host.bindingsOf("mochi")["toggle-window"], "CommandOrControl+Shift+J");
+  assert.strictEqual(hostGateway(s), "crew-2");
+});
+
+test("a copy whose write fails says so, and the next one brings the rebind over", () => {
+  const s = stores();
+  seed(s);
+  setShortcutsIn(s.machineStore, { toggleWindow: "CommandOrControl+Shift+J" }, { byUser: true });
+  const write = s.prefsStore.set;
+  s.prefsStore.set = () => {
+    throw new Error("ENOSPC");
+  };
+  assert.throws(() => seed(s), /ENOSPC/);
+  assert.deepStrictEqual(hostBindings(s), {});
+  s.prefsStore.set = write;
+  assert.deepStrictEqual(seed(s), ["toggle-window"]);
+  assert.strictEqual(hostBindings(s)["toggle-window"], "CommandOrControl+Shift+J");
+  // The watcher marks the hand-over done from the copy's own answer, so it comes back to it.
+  const shell = fs.readFileSync(path.join(__dirname, "..", "index.js"), "utf8");
+  assert.match(shell, /handedToHost = state === "hosted" && \(handedToHost \|\| handOffToHost\(\)\);/);
 });

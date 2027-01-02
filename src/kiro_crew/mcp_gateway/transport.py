@@ -77,7 +77,6 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, Optional, cast
 
 from kiro_crew import platform_compat
-from kiro_crew.atomic_write import atomic_write
 from kiro_crew.gateway_lock import _NO_DIRECTORY_LOCK_ERRNOS
 from kiro_crew.mcp_gateway import socketsec
 
@@ -264,6 +263,10 @@ def write_pipe_salt(socket_path: str | os.PathLike[str]) -> None:
     so no second daemon writes it concurrently. A fresh salt per bind also
     replaces a file someone else planted in a shared custom home.
     """
+    # Imported here: only the daemon writes one, and every MCP stub imports this
+    # module to connect.
+    from kiro_crew.atomic_write import atomic_write
+
     atomic_write(pipe_salt_path_for(socket_path), secrets.token_hex(16), restrict_to_owner=True)
 
 
@@ -554,6 +557,15 @@ async def serve(
 # --- Client ------------------------------------------------------------------
 
 
+class ServerPrincipalRefused(ConnectionRefusedError):
+    """:func:`connect` reached a listener it could not confirm as our own.
+
+    A ``ConnectionRefusedError``, so every caller's "gateway unreachable" arm
+    still takes it; a caller that reports WHY can tell it from a socket file
+    with no listener behind it.
+    """
+
+
 async def connect(
     socket_path: str | os.PathLike[str], *, limit: int = DEFAULT_READ_LIMIT
 ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
@@ -565,7 +577,20 @@ async def connect(
     """
     if not platform_compat.IS_WINDOWS:
         address = resolve_address(socket_path)
-        return await asyncio.open_unix_connection(path=address, limit=limit)
+        reader, writer = await asyncio.open_unix_connection(path=address, limit=limit)
+        # The default socket sits in a 0700 directory, but a configured
+        # socket_path may not, and another account that binds it first would get
+        # every register and claim frame. Read the listener's uid before the
+        # caller writes, and refuse anything short of a confirmed match: the
+        # frames leave before any reply, so no later check can protect them.
+        verdict = socketsec.check_server_is_self(writer)
+        if verdict is not socketsec.PeerCredResult.MATCH:
+            writer.close()
+            raise ServerPrincipalRefused(
+                f"refusing socket {address}: server principal not confirmed "
+                f"({verdict.value})"
+            )
+        return reader, writer
     # The Windows name reads the salt file: off the loop, like every other file touch here.
     address = await asyncio.to_thread(resolve_address, socket_path)
 
@@ -599,7 +624,7 @@ async def connect(
         # a squatter that never closes would hang the caller's startup here.
         # close() already releases the handle, which is all we need.
         writer.close()
-        raise ConnectionRefusedError(
+        raise ServerPrincipalRefused(
             f"refusing pipe {address}: server principal not confirmed "
             f"({verdict.value})"
         )

@@ -11,13 +11,24 @@ from __future__ import annotations
 import asyncio
 import errno
 import logging
+import re
 import socket
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import aiohttp
 import pytest
 from aiohttp import web
 
+from kiro_crew.dashboard.port_reclaim import (
+    BOOTING_PEER,
+    FOREIGN_HOLDER,
+    HEALTHY_PEER,
+    NO_HOLDER,
+    RECLAIM_FAILED,
+    RECLAIMED,
+    UNAVAILABLE,
+)
 from kiro_crew.dashboard.server import _start_site
 
 
@@ -151,6 +162,88 @@ async def test_start_site_reraises_non_eaddrinuse() -> None:
     assert exc_info.value.errno == errno.EACCES
     site.start.assert_awaited_once()
     site.stop.assert_not_awaited()
+
+
+def _windows_port_refusal() -> PermissionError:
+    """The bind error Windows raises for a port it refuses: errno 13, WinError 10013.
+
+    Built by hand so the test runs on every platform, since ``OSError`` fills
+    ``winerror`` only on Windows.
+    """
+    exc = PermissionError(errno.EACCES, "access forbidden")
+    exc.winerror = 10013
+    return exc
+
+
+def _assert_one_refusal_message(caplog: pytest.LogCaptureFixture, port: int) -> None:
+    """One error names the port, says Windows refused it, and gives netsh for both
+    address families, a port outside the listed ranges and ``--port auto``."""
+    errors = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == _SERVER_LOG and r.levelno == logging.ERROR
+    ]
+    assert len(errors) == 1
+    assert f"Port {port} was refused by Windows (WinError 10013" in errors[0]
+    # Windows keeps IPv4 and IPv6 exclusions apart, and a bind to ::1 meets the IPv6
+    # ones: both lists, or the user may pick a port inside the range that refused it.
+    assert "netsh interface ipv4 show excludedportrange protocol=tcp" in errors[0]
+    assert "netsh interface ipv6 show excludedportrange protocol=tcp" in errors[0]
+    assert "on a port outside every listed range: --port <port>" in errors[0]
+    assert "KIROCREW_PORT=<port>" in errors[0]
+    assert "--port auto" in errors[0]
+    # A whole command would drop the options of the start that failed, such as --headless.
+    assert "the same command again, with its other options" in errors[0]
+    assert "kirocrew gateway" not in errors[0]
+    # Windows excludes contiguous ranges, so the neighbour of a refused port is most
+    # often refused too: the message must not send the user there.
+    for neighbour in (port - 1, port + 1):
+        assert f"--port {neighbour}" not in errors[0]
+        assert f"KIROCREW_PORT={neighbour}" not in errors[0]
+    assert "kirocrew stop" not in errors[0]
+    # A refusal is not a busy port: no "waiting" notice.
+    assert not [r for r in caplog.records if r.name == _SERVER_LOG and r.levelno == logging.WARNING]
+
+
+@pytest.mark.asyncio
+async def test_reserve_port_windows_refusal_gives_up_at_once_with_a_message(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A port Windows refuses ends the start with a message, no reclaim and no retry."""
+    from kiro_crew.dashboard.server import _reserve_dashboard_port
+
+    refusal = _windows_port_refusal()
+    reclaim = AsyncMock(return_value="no_holder")
+    with (
+        patch("kiro_crew.dashboard.server._bind_once", side_effect=refusal) as bind,
+        caplog.at_level(logging.INFO, logger=_SERVER_LOG),
+        pytest.raises(SystemExit) as exc_info,
+    ):
+        await _reserve_dashboard_port("127.0.0.1", 50000, retries=3, delay=0, reclaim=reclaim)
+
+    assert exc_info.value.code == 1
+    assert exc_info.value.__cause__ is refusal
+    # One bind and no probe: a retry would bind again.
+    assert bind.call_count == 1
+    reclaim.assert_not_awaited()
+    _assert_one_refusal_message(caplog, 50000)
+
+
+@pytest.mark.asyncio
+async def test_reserve_port_reraises_a_posix_eacces() -> None:
+    """An EACCES with no WinError (a privileged POSIX port) still re-raises as it is."""
+    from kiro_crew.dashboard.server import _reserve_dashboard_port
+
+    denied = PermissionError(errno.EACCES, "Permission denied")
+    reclaim = AsyncMock(return_value="no_holder")
+    with (
+        patch("kiro_crew.dashboard.server._bind_once", side_effect=denied),
+        pytest.raises(PermissionError) as exc_info,
+    ):
+        await _reserve_dashboard_port("127.0.0.1", 80, retries=3, delay=0, reclaim=reclaim)
+
+    assert exc_info.value is denied
+    reclaim.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -302,6 +395,63 @@ async def test_reserve_port_give_up_message_names_a_foreign_holder(
     # The top port has no +1, so the suggestion steps down instead.
     assert "kirocrew gateway --port 65534" in errors[0]
     assert "kirocrew stop" not in errors[0]
+
+
+_GATEWAY_WAIT_JS = Path(__file__).resolve().parents[1] / "website" / "electron" / "gateway-wait.js"
+
+
+def _desktop_port_conflict_pattern() -> re.Pattern[str]:
+    """The pattern the desktop app's ``isPortInUse`` finds the gateway's give-up with.
+
+    It uses only syntax Python's ``re`` shares with JavaScript.
+    """
+    source = _GATEWAY_WAIT_JS.read_text(encoding="utf-8")
+    found = re.search(r"^const GATEWAY_PORT_GIVE_UP_RE = /(.+)/([a-z]*);$", source, re.MULTILINE)
+    assert found, f"GATEWAY_PORT_GIVE_UP_RE not found in {_GATEWAY_WAIT_JS}"
+    return re.compile(found.group(1), re.IGNORECASE if "i" in found.group(2) else 0)
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        FOREIGN_HOLDER,
+        HEALTHY_PEER,
+        BOOTING_PEER,
+        RECLAIMED,
+        RECLAIM_FAILED,
+        NO_HOLDER,
+        UNAVAILABLE,
+        "",
+    ],
+)
+@pytest.mark.asyncio
+async def test_the_desktop_app_offers_force_stop_for_a_give_up_a_kiro_crew_gateway_may_cause(
+    caplog: pytest.LogCaptureFixture, outcome: str
+) -> None:
+    """The desktop app opens its Force-stop & Retry dialog when the launch log holds
+    this give-up and a Kiro Crew gateway holds or may hold the port. Force-stop never
+    stops a port holder it cannot identify as Kiro Crew, and the gateway may still bind
+    after a wait notice."""
+    from kiro_crew.dashboard.server import _reserve_dashboard_port
+
+    # A positive delay and a two-attempt TIME_WAIT budget: on Windows the ladder
+    # stretches NO_HOLDER by dividing that budget by the delay.
+    with (
+        patch("kiro_crew.dashboard.server._bind_once", side_effect=_eaddrinuse()),
+        patch("kiro_crew.dashboard.server._TIME_WAIT_BUDGET_SECS", 0.002),
+        caplog.at_level(logging.INFO, logger=_SERVER_LOG),
+        pytest.raises(SystemExit),
+    ):
+        await _reserve_dashboard_port(
+            "127.0.0.1", 5476, retries=2, delay=0.001, reclaim=AsyncMock(return_value=outcome)
+        )
+
+    pattern = _desktop_port_conflict_pattern()
+    records = [r for r in caplog.records if r.name == _SERVER_LOG]
+    give_up = records.pop()
+    assert give_up.levelno == logging.ERROR
+    assert bool(pattern.search(give_up.getMessage())) is (outcome != FOREIGN_HOLDER)
+    assert not [r.getMessage() for r in records if pattern.search(r.getMessage())]
 
 
 # REAL aiohttp integration test (revision 2) — no mocks, real bind

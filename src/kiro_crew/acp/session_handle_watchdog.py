@@ -10,7 +10,7 @@ and a patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_awaiting_permission``, ``_consult_future``, ``_crew_agent``,
 ``_keepalive_parked``, ``_keepalive_ts``, ``_oracle``, ``_parked_since``,
-``_parked_total``, ``_watchdog``, ``_working_logged_ts``.
+``_parked_total``, ``_watchdog``, ``_working_logged_ts``, ``_working_seen_ts``.
 
 Instance fields read: ``_cancel_grace_secs``, ``_first_event_due_since``, ``_queue``, ``_runtime``, ``_session_id``,
 ``_tool_output_seen``, ``_turn_done``, ``last_prompt_stats``.
@@ -68,6 +68,10 @@ from kiro_crew.executors import subprocess_executor
 
 if TYPE_CHECKING:
     from kiro_crew.acp.session_handle import AcpSessionHandle
+
+#: How long a WORKING deferral vouches for a silent turn. The oracle is asked again every
+#: few seconds of silence, so an older one says that nothing asks it any more.
+_WORKING_VOUCHES_SECS = 60.0
 
 #: The session handle's logger: this code logged under that name before the split.
 logger = logging.getLogger("kiro_crew.acp.session_handle")
@@ -575,7 +579,7 @@ def _log_working_deferral(
     deferral long enough to matter is visible at the default log level on a
     short turn as well as a default-length one.
     """
-    now = time.monotonic()
+    now = self._working_seen_ts = time.monotonic()
     if now - self._working_logged_ts < _WORKING_LOG_INTERVAL_SECS:
         return
     self._working_logged_ts = now
@@ -654,9 +658,15 @@ def _emit_watchdog_metric(
         logger.debug("watchdog metric emit failed", exc_info=True)
 
 
-def _terminate_stalled_shell_tree(oracle: LivenessOracle, runtime_pid: int) -> int:
-    """Terminate the oracle-matched shell subtree, never the shared runtime."""
-    targets = oracle.stalled_shell_tree(runtime_pid)
+def _terminate_stalled_shell_tree(
+    oracle: LivenessOracle, runtime_pid: int, before: list[tuple[int, str]]
+) -> int:
+    """Terminate the shell subtree as matched now and *before* the cancel, never the runtime."""
+    targets = before
+    try:
+        targets = list(dict.fromkeys((*oracle.stalled_shell_tree(runtime_pid), *before)))
+    except Exception:
+        logger.debug("no shell tree after the cancel", exc_info=True)
     if not targets:
         return 0
     return platform_compat.terminate_pids_pinned(targets, protected_pids=(runtime_pid,))
@@ -698,8 +708,10 @@ async def _end_stalled_tool(
     """Cancel this session, clean its matched shell tree, and end the turn.
 
     The ACP runtime can host co-tenant sessions, so it is never killed.
-    ``session/cancel`` remains session-scoped; after it returns, a shell tool's
-    identity-bound child tree is terminated off-loop with a bounded grace. An
+    ``session/cancel`` remains session-scoped. A shell tool's identity-bound child
+    tree is read before the cancel and again after it: the engine may answer the
+    cancel by ending the shell, and a child outside the shell's process group is
+    then not found. Both lists are terminated off-loop with a bounded grace. An
     MCP stall has no process attribution and therefore sends no signal. The
     turn then waits the cancel grace for the engine's answer to ``req_id``, the
     stalled ``session/prompt``, as a Stop and a stale probe do; a turn the agent
@@ -723,8 +735,18 @@ async def _end_stalled_tool(
         verdict,
         evidence,
     )
+    runtime_pid = getattr(self._runtime, "pid", None)
+    before: list[tuple[int, str]] = []
+    if tool is not None and tool.is_shell and type(runtime_pid) is int and runtime_pid > 1:
+        try:
+            look = asyncio.get_running_loop().run_in_executor(
+                subprocess_executor(), self._oracle.stalled_shell_tree, runtime_pid
+            )
+            before = await asyncio.wait_for(look, timeout=2.0)
+        except Exception:
+            logger.debug("no shell tree before the cancel of %s", self._session_id, exc_info=True)
     try:
-        await asyncio.wait_for(self.cancel(), timeout=5.0)
+        await asyncio.wait_for(self.cancel(recovery=True), timeout=5.0)
     except Exception:
         logger.debug(
             "session/cancel after tool stall failed for %s",
@@ -733,7 +755,6 @@ async def _end_stalled_tool(
         )
 
     terminated = 0
-    runtime_pid = getattr(self._runtime, "pid", None)
     if tool is not None and tool.is_shell and type(runtime_pid) is int and runtime_pid > 1:
         try:
             loop = asyncio.get_running_loop()
@@ -743,6 +764,7 @@ async def _end_stalled_tool(
                     _terminate_stalled_shell_tree,
                     self._oracle,
                     runtime_pid,
+                    before,
                 ),
                 timeout=8.0,
             )

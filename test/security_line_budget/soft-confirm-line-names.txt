@@ -1,0 +1,2 @@
++299
+security/soft_confirm_names.py and security/soft_confirm.py: a cloud command that cannot be undone is held also when the line runs it through its own function, variable, array or eval. New reader of the names one line sets; no catalog row or pattern changes.

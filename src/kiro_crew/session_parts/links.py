@@ -391,6 +391,18 @@ def reserve_generation(self: SessionManager, session_key: str) -> None:
             session.superseded_at = now
 
 
+def supersede(self: SessionManager, session_key: str, *, grace_secs: int) -> None:
+    """Give *session_key*'s live session *grace_secs* of idle time from its last use.
+
+    For a chat its person left for a new one. A turn that uses it afterwards puts it
+    back on the ordinary timeout. A session still starting keeps that timeout.
+    """
+    session = self._sessions.get(canonical_key(session_key))
+    if session is not None:
+        session.superseded_at = time.monotonic()
+        session.superseded_grace_secs = grace_secs
+
+
 def max_generation(self: SessionManager, bucket: str) -> int:
     """Highest persisted DM generation for a session bucket (see SessionMap)."""
     return self._session_map.max_generation(bucket)

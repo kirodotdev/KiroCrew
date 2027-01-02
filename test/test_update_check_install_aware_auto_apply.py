@@ -28,7 +28,7 @@ from kiro_crew.platform.update_capability import AutoUpdateEffect
 from kiro_crew.platform.update_provider import CommandProvider, UpdateCheckResult
 
 _GATEWAY_LOGGER = "kiro_crew.slack.gateway"
-_BUILDING = "Auto-update enabled for managed install — building beside it"
+_BUILDING = "Update overnight is on, building the update beside the install"
 _SHUTTING_DOWN = "Auto-update not started: the gateway is shutting down"
 
 
@@ -720,6 +720,35 @@ class TestAutoUpdateEffect:
         ]
         assert [r.levelno for r in lines] == [logging.INFO]
         assert "the security policy turns off unattended installs" in lines[0].getMessage()
+        assert lines[0].getMessage().startswith("Update overnight is on, but ")
+
+    @pytest.mark.parametrize(
+        "shape",
+        [
+            pytest.param({"managed_by": "kirocrew", "manual": True}, id="managed-venv"),
+            pytest.param({"managed_by": "kirocrew", "platform": "win32"}, id="windows"),
+            pytest.param(
+                {"managed_by": "kirocrew", "provider": "apply", "manual": True}, id="provider"
+            ),
+        ],
+    )
+    def test_no_notify_line_where_the_overnight_update_brings_it_in(
+        self, monkeypatch, caplog, shape
+    ):
+        """Where the night restarts onto the update (an edition's restart path, a
+        headless Windows desktop install), no line says a person applies it."""
+        from kiro_crew import update_overnight
+
+        caplog.set_level(logging.INFO, logger=_GATEWAY_LOGGER)
+        self._shape(monkeypatch, shape)
+        monkeypatch.setattr(update_overnight, "applies", lambda: True)
+        self._run_one_cycle(shape, auto_update=True)
+
+        assert [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == _GATEWAY_LOGGER and "notifying instead" in r.getMessage()
+        ] == []
 
     @pytest.mark.parametrize(
         "shape, told",

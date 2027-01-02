@@ -1,5 +1,6 @@
 # A pinned message the person wrote can be put back in the composer from the Pins tab, and is never sent by it
 
+Summary: In the Pins tab, a pin of a message the person wrote has a **Put in composer** button that brings the message into view and puts its full text in the composer after anything typed, never sending it; pins of replies are unchanged.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-09
 

@@ -181,4 +181,4 @@ def _notice_wheel_update_once(self: GatewayOrchestrator, key: str, title: str, b
         return
     self._wheel_update_noticed.add(key)
     if self.dashboard_state:
-        self.dashboard_state.notify("update", title, body)
+        self.dashboard_state.notify("update", title, body, waits_on_person=True)

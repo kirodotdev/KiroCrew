@@ -29,6 +29,7 @@ share the harness in ``acp_runtime_helpers.py``.
 import asyncio
 import dataclasses
 import json
+import logging
 import time
 from unittest.mock import ANY, AsyncMock, patch
 
@@ -238,6 +239,8 @@ def kas_readiness_wire(monkeypatch, tmp_path):
                 assert name in wire_names
                 element = next(e for e in request["params"]["mcpServers"] if e["name"] == name)
                 assert element["type"] == "stdio"
+                # What the engine passes on of one tool answer (``mcp_reply_limit``).
+                answer_limit = {"name": "KIROCREW_TOOL_REPLY_LIMIT", "value": "29999"}
                 # The resume path owns its array, so its session token rides on
                 # the hoisted element; create_session is handed an explicit array
                 # here, which mints none.
@@ -249,7 +252,7 @@ def kas_readiness_wire(monkeypatch, tmp_path):
                 ]
                 if not tokens:
                     assert element["command"] == projected["mcpServers"][name]["command"]
-                    assert element["env"] == declared_env
+                    assert element["env"] == [*declared_env, answer_limit]
                     continue
                 # A tokened element launches the managed invocation, never the
                 # spec's (KAS spawns it; gatewayd's own-binary check never runs).
@@ -262,7 +265,9 @@ def kas_readiness_wire(monkeypatch, tmp_path):
                     p
                     for p in declared_env
                     if p["name"] in ("KIROCREW_PORT", "KIROCREW_SESSION_KEY")
-                ] + [{"name": k, "value": v} for k, v in _managed_mcp_env().items()]
+                ] + [{"name": k, "value": v} for k, v in _managed_mcp_env().items()] + [
+                    answer_limit
+                ]
         if pre_ready:
             status("connected")
             tags("kirocrew-core", "kirocrew-dashboard")
@@ -625,7 +630,7 @@ async def test_create_session_records_the_withheld_credentials_notice(
     extras = wire.runtime._kas_custom_agents.return_value
     notice = "notice naming gitlab-mcp"
     wire.runtime._kas_custom_agents.return_value = dataclasses.replace(
-        extras, withheld_credentials_notice=notice
+        extras, withheld_credentials_notice=notice, shell_refused_notice="shell line"
     )
     captured: list[AcpSessionHandle] = []
     constructed = AcpSessionHandle.__init__
@@ -645,6 +650,7 @@ async def test_create_session_records_the_withheld_credentials_notice(
             await asyncio.sleep(0)
         assert captured, "the real create path never constructed a handle"
         assert captured[-1].kas_withheld_credentials_notice == notice
+        assert captured[-1].shell_refused_notice == "shell line"
     finally:
         if start is not None:
             if not start.done():
@@ -803,11 +809,11 @@ async def test_kas_readiness_refuses_failure_or_missing_report(
             if state in ("timeout", "unreported", "foreign-only", "missing-catalog")
             else AcpRuntimeError
         )
-        if not resume:
-            deletion = await wire.take(wire.sent)
-            assert deletion["method"] == "_kiro/session/delete"
-            assert deletion["params"] == {"sessionId": "ready-session"}
-            _feed(wire.reader, {"id": deletion["id"], "result": {}})
+        # A loaded session is closed, which keeps its record; a new one is deleted.
+        teardown = await wire.take(wire.sent)
+        assert teardown["method"] == ("session/close" if resume else "_kiro/session/delete")
+        assert teardown["params"] == {"sessionId": "ready-session"}
+        _feed(wire.reader, {"id": teardown["id"], "result": {}})
         with pytest.raises(expected, match="kirocrew-core") as raised:
             await await_until(start, what="the session start")
         if state == "legacy-provenance":
@@ -1282,6 +1288,38 @@ async def test_null_session_notification_broadcasts_to_all():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("recording_allowed", [True, False])
+@pytest.mark.parametrize("status", [{"type": "failed"}, "failed"])
+async def test_a_failed_compaction_naming_no_session_is_logged_once(
+    caplog, status, recording_allowed
+):
+    """No copy has an owner to log it, and the chat row does not show the payload."""
+    rt, reader, _ = _make_runtime()
+    rt.recording_allowed = recording_allowed
+    q = _register(rt, "sA", "sB")
+    task = await _start_reader(rt)
+    try:
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.acp"):
+            _feed(
+                reader,
+                {"method": "_kiro.dev/compaction/status", "params": {"status": status}},
+            )
+            await _next(q["sA"])
+            await _next(q["sB"])
+    finally:
+        await _stop_reader(task)
+    logged = [r.getMessage() for r in caplog.records if "Compaction failed" in r.getMessage()]
+    assert logged == (
+        [
+            "Compaction failed on an unnamed session: no reason reported by the agent "
+            f"(raw: {{'status': {status!r}}})"
+        ]
+        if recording_allowed
+        else []
+    )
+
+
+@pytest.mark.asyncio
 async def test_ownerless_request_answered_once_not_broadcast():
     """A server→client REQUEST with no sessionId gets exactly ONE -32601 reply.
 
@@ -1375,11 +1413,11 @@ async def test_permission_answer_waits_for_shared_answer_capacity_then_answers()
 
 @pytest.mark.asyncio
 async def test_ownerless_response_with_null_result_is_not_answered():
-    """An id-carrying frame with NO method is a response, not a request.
+    """A frame with an id, a result member and NO method is a response, not a request.
 
-    A response whose result is null slips past the result/error routing check;
-    it must not be mistaken for an ownerless request and answered -32601 —
-    that would inject a spurious error reply for an id the backend owns.
+    A response whose result is null must not be mistaken for an ownerless
+    request and answered -32601 — that would inject a spurious error reply for
+    an id the backend owns.
     """
     rt, reader, proc = _make_runtime()
     _register(rt, "sA")

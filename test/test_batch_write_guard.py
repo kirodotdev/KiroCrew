@@ -150,6 +150,14 @@ def _shell(command: str) -> AcpEvent:
         "cd /w && git commit -F msg.txt",
         "aws --profile p --region us-west-2 dynamodb put-item --table-name t",
         "aws s3 cp a.txt s3://bucket/a.txt",
+        # An upload from stdin, and a download to a local file, still write.
+        "echo hi | aws s3 cp - s3://bucket/a.txt",
+        "aws s3 cp s3://bucket/key out.txt",
+        "aws s3 cp s3://bucket/key - > out.txt",
+        "aws s3 cp s3://bucket/key - >> out.txt",
+        "aws s3 cp s3://bucket/key - | gzip > out.gz",
+        "aws s3 cp s3://bucket/key - | tee out.txt",
+        "aws s3 cp s3://bucket/key - | head > out.txt",
         "aws lambda invoke --function-name f out.json",
         "gh api -X POST repos/o/r/issues",
         "gh api --method=PATCH repos/o/r/pulls/1",
@@ -245,6 +253,11 @@ def test_clearly_write_shell_commands_are_write_class(command):
         "gh api graphql --method=POST -fquery='query { viewer { login } }'",
         "aws logs tail /g --follow",
         "aws s3 presign s3://b/k",
+        # A copy to stdout only reads the object.
+        "aws s3 cp s3://bucket/key - | head",
+        "aws --profile p s3 cp s3://bucket/key - --quiet",
+        "aws s3 cp s3://bucket/key - 2>/dev/null | head",
+        "aws s3 cp s3://bucket/key - | jq .name | sort | uniq",
         # Not a write until an operator lists it (see the extra-prefix tests).
         "example-review-tool upload --new-review",
     ],
@@ -866,6 +879,35 @@ def test_guard_settings_through_a_real_config_load(tmp_path, text, expected):
             assert guard.guard_settings()[0] is expected
     finally:
         _invalidate_config_cache()
+
+
+def test_guard_settings_are_read_again_only_after_the_config_changed(monkeypatch):
+    from kiro_crew.config import KiroCrewConfig, load_memo, loader_pipeline
+
+    guard = _guard()
+    config = KiroCrewConfig()
+    config.hooks = {"batch_write_guard_commands": list(_EXTRA)}
+    config.save()
+    load_memo.forget()
+    builds: list[int] = []
+    build = loader_pipeline.build_config
+
+    def counting(*args, **kwargs):
+        builds.append(1)
+        return build(*args, **kwargs)
+
+    monkeypatch.setattr(loader_pipeline, "build_config", counting)
+    try:
+        # The first load after a save can write the file back, so the second read counts.
+        assert [guard.guard_settings() for _ in range(2)] == [(True, _EXTRA)] * 2
+        builds.clear()
+        assert [guard.guard_settings() for _ in range(5)] == [(True, _EXTRA)] * 5
+        assert builds == []
+        config.hooks = {"batch_write_guard": False}
+        config.save()
+        assert guard.guard_settings() == (False, ())
+    finally:
+        load_memo.forget()
 
 
 def test_demo_refusal_text():

@@ -1,5 +1,6 @@
 ---
 title: A crewmate's session tree for apps — a session-rooted crew-log fold, read-only App SDK access, and propose_seed
+summary: "Nothing built. Revision 2 re-verified at `0d885e681`: `session_tree.py` `fold_tree(records, edges)` folds `session/opened` parent edges and applies `session/adopted` / `session/released` moves per slot, `projection.py` states FR-4 (no fold reads across slots) and has no fold rooted at a session, a host auto-decline is `approval/decided` with `by: \"host\"` + `cause` (not `turn/refused`), spawn_run cost lives in `subagent/*` / `background/completed.credits`, open-question count comes from the `crew/report` / `work/recorded` worker `status` of `question`, every members and teams route calls `_deny_app_caller`, `work_ledger_board.py` is owner-only, and `AppContext` (`apps/context.py`) has no crewmate handle. Proposes a session-rooted fold beside `session_tree.py`, read-only App SDK access to a crewmate the app shipped and the owner created, an owner-confirmed `propose_seed`, and a Phase 0 narrowing of `permissions.sessionApproval`; the Crewmates page is unchanged"
 status: draft
 author: iamwhatever
 created: 2026-10-04

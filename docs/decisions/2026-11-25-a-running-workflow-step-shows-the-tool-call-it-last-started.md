@@ -1,5 +1,6 @@
 # A running workflow step shows the tool call it last started
 
+Summary: While a workflow step runs, its run-tree row shows the tool call it most recently started (the run's `agent_progress` event: the first at once, a newer one at most every 30 seconds); a finished row is unchanged and step sessions stay out of the sidebar's session list.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-25
 

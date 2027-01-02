@@ -1,5 +1,6 @@
 ---
 title: Host memory guard — the gateway stops the heaviest non-gateway tree at critical memory, and the conductor keeps the host healthy
+summary: "Accepted when #39188 merged on 2026-11-18. PR A (fast layer: `pressure_reclaim` in `session_memory_guard.py`, `apply_guard_report` in `work_ledger_writes.py`) shipped in [#39270](https://github.com/kirodotdev/KiroCrew/pull/39270) with the follow-up [#39755](https://github.com/kirodotdev/KiroCrew/pull/39755); PR B (per-worker view, posture-change wake, host-health rule) shipped in [#39289](https://github.com/kirodotdev/KiroCrew/pull/39289); the `psi-cgroup` trigger for a memory cgroup out of view shipped in [#40991](https://github.com/kirodotdev/KiroCrew/pull/40991). Re-audited 2026-11-22 against `229e86afa1`."
 status: implemented
 author: zejiangg (drafted with an agent session)
 created: 2026-11-18
@@ -93,8 +94,9 @@ Two layers, each acting at its own speed.
   gateway, a session host process, an MCP server, or anything outside Crew's
   session trees. Each stop writes one log line, one notice in the owning chat,
   and, when that chat is a bound worker, one `report` event on its work item,
-  which wakes the conductor. Linux only in the first PR; macOS and Windows log
-  and notify but do not stop.
+  which wakes the conductor. A tree is stopped on Linux only: macOS logs and
+  notifies, and Windows stops one background job instead; a Mac whose swap cannot
+  grow has its own stop, outside this pass (§4.6).
 - **Slow layer, in the conductor.** The conductor reads `resource_status` at
   the start of every patrol turn. `resource_status` gains a block with each of
   its own workers' memory and the free space of the volumes they use. The
@@ -141,7 +143,7 @@ never.
 | Cleanup watchdog RSS ceiling | `_rss_threshold_check`, `src/kiro_crew/session_cleanup.py`; default `DEFAULT_WATCHDOG_RSS_MAX_MB = 4096` (`config/sections_defaults.py`), key `session.watchdog_rss_max_mb` (`config/sections_session.py`) | recycles an **idle** session over a fixed per-tree ceiling (`reset(..., skip_if_busy=True)`) | No: a session running pytest is busy and is only reported (`report_busy_sessions`, `session_cleanup.py` → `session_cleanup_leftovers.py`) | chat notice (`on_leftover_memory`, `dashboard/state_parts/session_events.py`); conductor no |
 | Mid-turn leftover end | `session.watchdog_end_leftovers_mid_turn` (`config/sections_session.py`), off by default; Linux only (`can_end_leftovers`) | ends processes that left the runtime's tree, when the session is over its ceiling | Only detached leftovers, only when opted in | chat notice |
 | Tool OOM bias | `_bias_child_oom_score`, `src/kiro_crew/security/helpers.py` (called from the preexec `_set_limits`); `--oom-bias` added at `sandbox_rlimit.py`; `_bias_oom_score` in `_spawn_exec_shim.py` and `_process_group_supervisor.py` | `oom_score_adj = 1000` on tool children | Only if the kernel OOM killer fires | No |
-| cgroup scope / agents slice | `acp/launch.py`; `sandbox_cgroup.py` (`_CGROUP_MEMORY_FRACTION`: `memory.max` = 65% RAM per scope; `_CGROUP_DEFAULT_SCOPE_MEMORY_HIGH_PCT`: `memory.high` 90%) | throttles, then the kernel OOM-kills inside one scope | Yes, by the kernel, inside the scope | slice OOM is read back into the notifier; **unavailable on cgroup v1** |
+| cgroup scope / agents slice | `acp/launch.py`; `sandbox_cgroup.py` (`_CGROUP_MEMORY_FRACTION`: `memory.max` = 65% RAM per scope; `_CGROUP_DEFAULT_SCOPE_MEMORY_HIGH_PCT`: `memory.high` 99%) | throttles, then the kernel OOM-kills inside one scope | Yes, by the kernel, inside the scope | slice OOM is read back into the notifier; **unavailable on cgroup v1** |
 
 The gaps: nothing is pressure-driven and acts on a busy session; the notifier
 samples every 30 s, too slow on a thrashing host; nothing tells the owning chat
@@ -287,12 +289,37 @@ Three changes make it act before a swapless host thrashes:
    signals on the loop (`on_fall_signal`):
    - `sample`, when free memory crosses below `agent.resource_pressure_gb`: the
      next sample runs now, not up to 30 s later;
-   - `fall`, when free memory fell at least 0.5 GB/s on average over the last
-     5 s (`FALL_MIN_GB_PER_SEC`, `FALL_WINDOW_SECS`) and, at that rate, reaches
-     `agent.resource_critical_gb` within 30 s (`FALL_HORIZON_SECS`). The next
-     sample hands the guard the trigger `fall` with the rate, whatever the
-     posture reads; `critical` wins over it. At most one `fall` per 5 s.
+   - `fall`, when free memory fell at least 0.5 GB/s over the last 5 s
+     (`FALL_MIN_GB_PER_SEC`, `FALL_WINDOW_SECS`) and, at that rate, reaches
+     `agent.resource_critical_gb` within 12 s (`FALL_HORIZON_SECS`). The rate
+     is the faster of the 5 s average and the last 2 s (`RECENT_SECS`), so a
+     fall that starts after a flat spell is not averaged down; the last 2 s
+     count only when the 5 s window itself falls 0.5 GB/s, so a build that
+     takes back what one compiler batch just gave up is no fall. The next sample
+     hands the guard the trigger `fall` with the rate, whatever the posture
+     reads; `critical` wins over it. At most one `fall` per 5 s
+     (`SIGNAL_COOLDOWN_SECS`): the guard pass is single-flight, so the signals
+     during a pass are dropped. A pass that stopped nothing because its confirms
+     found the fall slowed re-arms the watch (`rearm`), so a fall that resumes
+     signals at its next reading; a shorter cool-down would let every reading
+     force a sample and, at `critical`, a stop.
    The window keeps a short burst (a linker, an unpack) from reading as a rate.
+   12 s is what the guard needs from a signal to a freed host (up to 3 s before
+   the loop runs the pass, 2 s of scans around the 1 s re-measure, the 5 s
+   SIGTERM grace) plus 2 s. The horizon is in seconds while a host's room is in
+   GB, so a wider one made a 123 GB host stop a parallel build that took tens
+   of GB in a few seconds and levelled off with more than 40 GB free (#63422).
+   Replays at 0 and 3 s of added delay: 15 s already stops such a build, 12 s
+   stops none, and a 5 GB/s runaway on 123 GB still ends with 15 GB free with
+   SIGKILL after the full grace (45 GB at 30 s). What it gives up, in that
+   worst case of 3 s delay and a tree that ignores SIGTERM: a 0 to 8 GB/s ramp
+   on that host ends 2 GB free, under critical (18 GB at 30 s); a runaway that
+   pauses 2 s exactly at the guard's re-check runs the host out (the 1 s pause
+   ends 20 GB free; with SIGTERM obeyed the 2 s pause ends 15 GB free); slow
+   runaways are stopped later, so 0.6 GB/s on 123 GB ends 6.8 GB free instead
+   of 17.6, and 1 GB/s on 32 GB ends 4 GB instead of 14 (9 instead of 19 with
+   SIGTERM obeyed). Two fast runaways on 16 and 32 GB hosts (3 and 4 GB/s) run
+   out at either horizon: the 5 s window fills too late.
    The notifier starts the thread on its first sample once the guard is wired,
    and only in the gateway (`fall_watch=True` from `DashboardState`). A
    replay of the §2.3 shape (60 GB free, 5 GB/s from t=20 s, heartbeat every
@@ -312,7 +339,12 @@ critical posture never occurs, and the PSI triggers in point 2 are skipped too
 **Population.** Every live session runtime pid in the session manager's map,
 the same map `_rss_threshold_check` reads, **without** its skip of persistent
 and channel sessions: that skip protects a session from being *recycled*, and
-this pass never recycles a session. For each runtime: its descendants
+this pass never recycles a session. A runtime that only sub-agents hold is read too:
+the process of a chat whose session was recycled while its sub-agent worked, or a
+companion. The map does not name it, so it comes from the list the job relief reads
+(`session_memory_guard_hold.session_engines`), and its trees are told to the chat each
+sub-agent with a live claim on it was started from (`SessionManager.memory_guard_chat`).
+One that nobody claims is not read. For each runtime: its descendants
 (`_iter_descendant_pids`, `acp/runtime_process_tree.py`) plus its detached
 leftovers: those that keep the runtime's session id (`find_session_leftovers`,
 `session_pid_rss.py`) and, on Linux, every process in the runtime's own
@@ -390,13 +422,18 @@ marked command that is the harness's only child is still a root.
 when one is seen to grow.` Many small `rg`, each under the floor, stop
 nothing: on this host about 360 of them would be needed to exhaust memory.
 
-**Ranking.** Within a tier, by tree RSS
-(`_rss_tree_mb_for_pids`, `runtime_process_tree.py`). A tree under
+**Ranking.** Within a tier, by the memory the tree holds. On Linux that is the
+sum of its members' proportional set size (`smaps_rollup`, `_linux_pss_mb`):
+resident pages count a page the members share once in each of them, so a forked
+tree would read several times what stopping it frees. A member whose
+`smaps_rollup` cannot be read counts by its resident pages. macOS sums
+footprints. A tree under
 **512 MB** is never picked in any tier: stopping it frees too little to be
 worth the lost work. On Linux, the trees of a runtime whose scope uses more
-than its own `memory.high` (`memory.current` over it, which Crew sets at 90%
-of the scope's `MemoryMax`) are chosen from first, by the same tier order,
-size and cool-down among themselves; when none of them is at the floor, every
+than its own `memory.high` (`memory.current` over it, which Crew sets at 99%
+of the scope's `MemoryMax`, so only for a scope about to reach its hard limit)
+are chosen from first, by the same tier order, size and cool-down among
+themselves; when none of them is at the floor, every
 runtime's trees are chosen from as before. That scope holds more than Crew set it to, so it is where the
 memory went. `shortcut: one fixed floor; make it a fraction of RAM if
 small hosts show it never fires.`
@@ -407,7 +444,46 @@ every candidate, waits 1 s (`GROWTH_REMEASURE_SECS`), measures the same members
 again (`remeasure`), and stops the one that grew the most, regardless of tier or
 cool-down (`pick_growing`). A tree that grew under 256 MB
 (`GROWTH_TREE_MIN_MB`), or is under the 512 MB floor, is never picked, so a
-fall that no Crew tree causes stops nothing.
+fall that no Crew tree causes stops nothing. Before it picks, the pass confirms
+the fall (`fall_continues`, on the guard executor because it reads procfs): the
+watch reads free memory fresh and measures it from the lowest watch reading since
+the signal that woke the pass and is at least 1 s old, over the real time between
+the two (`MemoryFallWatch.fall_goes_on`). The fall goes on only when that falls at
+least 0.5 GB/s and, at that rate, reaches critical within the 12 s horizon. The
+signal is early and cannot tell compiler batches turning over (60, 60, 72, 64, 56
+GB) from a runaway that starts the same way (90, 90, 103, 95, 87 GB); the next
+seconds can: 56 to 55 GB is 49 s from critical and stops nothing, 87 to 79 GB is
+9 s and stops the tree. Measured from the lowest reading, a second batch that
+takes back what the first gave up (55, 67, 59, 51 GB) is no fall either, and a
+signal while the pass runs never moves that reading. When the confirm finds the
+fall slowed, the pass reads again once a second, up to 3 more times
+(`FALL_CONFIRM_RETRIES`), and stops the tree at the first read that confirms it,
+re-measuring growth since its first scan; only after the last read does it stop
+nothing and re-arm the watch. So a runaway that pauses for up to 3 s costs about a
+second of fall, not a whole new signal and pass; 2 reads missed a 3 s pause in the
+replays. Such a stop comes up to 3 s and one scan later than the 10 s the horizon
+is sized for. The pass gives up at once, stopping nothing, when the guard is off,
+when free memory rose more than 0.5 GB above the reading it measures from (a
+retry could only measure a new fall from a reading it already left behind; less is
+the jitter of a paused runaway, which keeps its retries), or when free memory is
+at or under the critical line, where the `critical` trigger stops the largest tree
+as before; that stop is unchanged. With no watch the answer is always yes; with
+no reading that old or a failed read the first answer is yes, so a stale watch
+never lets a runaway go. Once a
+read found the fall slowed, a retry that cannot measure keeps that answer: only a
+read stops the tree after a slowdown, and a pass with no readable retry stops
+nothing and re-arms the watch.
+
+Known limit. A build whose memory falls fast enough to signal, then rises, then
+runs away within a few seconds: the pass measures from the low before the rise, so
+it gives up and the next signal's pass stops the tree, one pass later than main.
+Replayed over 11,040 such shapes (6,526 where main did not win by stopping the
+first fall), 24 end with no free memory where main keeps some; the worst keeps
+25 GB where main keeps 73 (123 GB host, 8 GB/s for 3 s from 110 GB, 5 GB back,
+2 s flat, then 8 GB/s, SIGKILL). Main wins these only because it stops the first
+fall, which for a real build is a compiler batch turning over.
+That pass records no verdict (`last_found` stays None), so the idle pressure
+recycle does not read it as a pass that found nothing to stop.
 
 **Shared runtimes.** On a runtime several chats share, the tree's root carries
 the ACP session id of the chat whose shell tool started it, as
@@ -464,6 +540,9 @@ kill, because a stop without them is the silent failure the owner ruled out.
    Retry with fewer parallel workers, or wait until memory frees."
    A chat that lives on a channel with no dashboard tab gets the same text in
    its channel conversation, through the governed legs the auto-compact notice uses.
+   A Slack thread the dashboard disconnected, or one whose channel holds a wake reply
+   (off, review or refused by policy), gets nothing (`thread_ready`,
+   `dashboard/background_thread_stop.py`).
 3. **Work-ledger event** when the owning session is a bound worker
    (`read_binding`, `work_ledger_writes.py`): one `report` event on its
    item, written by the gateway through a new `apply_guard_report` beside
@@ -485,7 +564,9 @@ kill, because a stop without them is the silent failure the owner ruled out.
      (`conductor_wake.py`, `_report_stamp` moves).
 
 A stop in a session with no binding (a person's own chat) writes the log line
-and the chat notice only.
+and the chat notice only. So does one on a runtime that only sub-agents hold
+(`Inputs.unheld`): the chat may be bound to another item since it started the
+sub-agent, and a report there would replace that item's status.
 
 **Kernel kills.** When the guard is too late and the kernel's OOM killer ends a
 tool process, the same three things happen (`session_memory_guard_oom.py`).
@@ -535,12 +616,149 @@ runs out, the kernel kills a biased session host or tool → the gateway (score
 | Linux, cgroup v2 with delegation | the kernel OOM-kills inside one agent scope at 65% RAM; several scopes can still sum past RAM | same scope limit; the guard also runs at host level, and the log line names which layer acted |
 | Linux, no cgroup (v1 or no delegation) | nothing acts until the kernel OOM killer, which may never fire before thrash | the guard stops the heaviest test tree at critical / PSI stall; #22683 stays below it |
 | Linux, a container whose memory cgroup is out of view (its limit sits on an ancestor above the cgroup mount) | nothing acts until the kernel OOM-kills inside the container's limit; posture reads the host's free memory, so it stays `ample` | an `ample` host reading reports posture `unknown` while `tight` and `critical` stay visible; the report names the unreadable container limit; the guard stops the heaviest test tree when the visible cgroup's `memory.pressure` stalls 10% of the time between two samples (§4.1 point 2, `psi-cgroup`) |
-| macOS | toasts only; no `/proc`, no `oom_score_adj` | the guard picks a victim the same way (RSS via libproc, `_get_rss_mb` in `runtime_process_tree.py`) and writes the log line and chat notice saying it could not stop the tree on this host; **no stop, no ledger event**. Reason: `terminate_pids_pinned` signals nothing off Linux, and a pid-only kill there has a reuse window |
-| Windows | toasts only | same as macOS: log line and chat notice, no stop |
+| macOS | toasts only; no `/proc`, no `oom_score_adj` | the guard picks a victim the same way (RSS via libproc, `_get_rss_mb` in `runtime_process_tree.py`) and writes the log line and chat notice saying it could not stop the tree on this host; **no tree stop, no ledger event**. Reason: `terminate_pids_pinned` signals nothing off Linux, and a pid-only kill there has a reuse window. While the kernel reports CRITICAL and swap cannot grow, a thread of its own stops the heaviest KAS background jobs (below) |
+| Windows | toasts only | no tool tree is read or stopped; at `critical` one KAS background job is stopped through the engine's own cancel, the one that holds the most memory (below) |
 
-Linux-first is deliberate: it is the host that died. macOS and Windows stops
-need a pinned tree kill there (`kill_process_tree_pinned` exists for Windows,
-`platform_compat_kill.py`, with hard termination only) and are a later PR.
+Linux-first is deliberate: it is the host that died. A stop of a tool tree on macOS and
+Windows needs a pinned tree kill there (`kill_process_tree_pinned` exists for Windows,
+`platform_compat_kill.py`, with hard termination only) and is a later PR.
+
+**A background job goes before the engine.** One engine runs a chat's background jobs,
+so losing the engine loses every one of them (`dashboard/background_job_relief.py`).
+
+- **Linux.** Inside the engine's scope the kernel kills the biggest process. Many small
+  jobs leave the engine as the biggest: 40 jobs of 200 MB on an 8 GB host lost the engine
+  and all 40. Each job's processes therefore get `oom_score_adj` 1000 when the job first
+  runs (`acp.tool_commands.prefer_for_oom`), as `tool` spawns do, and so do the commands
+  that run beside it. The engine and its MCP servers keep theirs. The same 40 jobs then
+  lost 7 and kept the engine.
+- **Windows.** Nothing is killed: allocations fail, in whichever process asks next. At
+  `critical` the pass hands over to `job_relief`, which stops the measured job that holds
+  the most memory among those its stop can reach (a chat slot's, a run's or a native
+  Slack thread's), then waits
+  `RELIEF_GAP_SECS` (10 s) before another. It stops none while the measured jobs, reachable
+  or not, together hold less than `TREE_FLOOR_MB`. The chat gets a notice, and
+  the job records `memory_watchdog`. The dashboard draws that notice in the reader's
+  language from its token (`background_job_memory_stopped`); the English is for channels
+  and transcripts. A job is a direct child of the engine with all below
+  it. Its size is the larger of working set and commit charge
+  (`windows_held_bytes_for_pid`), because Windows pages working sets out exactly when
+  memory is short: 26 jobs that had committed 13.2 GB read as 5.5 GB.
+- **macOS.** No `oom_score_adj`, and while swap can grow no reading stops work
+  ([2026-12-20 decision](../decisions/2026-12-20-with-the-runtime-fabric-on-a-mac-holds-no-work-back-for-a-memory-reading.md)).
+  On a 24 GB and a 128 GB Mac with jobs holding about 1.3 times the RAM and disk to
+  spare, the kernel read CRITICAL, swapped 17 to 57 GB and killed nothing, and the
+  engine and every job lived. With 6 GB of disk free the 24 GB Mac could not grow its
+  swap (`vnode_setsize for swap files failed: 28`, then `low swap: failed to create
+  swapfile`): the kernel found no process its no-paging-space action may end, stopped
+  answering, and its watchdog restarted it seven minutes later.
+  So while the kernel reports CRITICAL and swap cannot grow, Kiro Crew stops the
+  heaviest background jobs itself (`dashboard/background_job_swap_watch.py`,
+  `docs/decisions/2026-12-27-a-mac-that-cannot-grow-its-swap-stops-its-heaviest-background-jobs.md`).
+  Swap cannot grow when the room left in the swap files plus the free space of their
+  volume is under 4 GiB (`platform_compat.macos_swap_headroom_bytes`, from
+  `vm.swapusage` and `statvfs` of the `vm.swapfileprefix` directory): about 9 s at the
+  fastest swap growth measured, about 440 MB/s. No unprivileged kernel signal says swap
+  is low (XNU's low-swap note reaches root only), and the kernel adds 1 GiB swap files,
+  so a margin of one file (1.25 GiB) leaves about 4 s at the 347 MB/s the 24 GB Mac
+  reached. Every reading with less than 4 GiB of room came while the kernel read
+  CRITICAL, so CRITICAL stays a condition: a Mac whose disk is full and whose memory is
+  not short stops nothing.
+  The stop does not wait for the gateway's event loop. With 20 jobs growing to 1.6 GB
+  each the room fell at 347 MB/s and the loop stalled on paging for 16 to 45 s at a time,
+  so a stop the loop runs came too late: the Mac stopped answering in every such run.
+  A daemon thread reads the level and the room once a second. While both conditions
+  hold it SIGKILLs the process groups of the heaviest jobs, heaviest first, until the
+  jobs it stopped add up to the room it wants back: 8 GiB less the room left, plus what
+  the room falls by in 10 s, less what the jobs it stopped in the last 10 s still give
+  back. It waits 2 s between passes, never counts a group it already killed, stops none
+  while the measured jobs hold less than `TREE_FLOOR_MB`, reads the room and the level
+  again after measuring and stops nothing if either has cleared, and asks neither the
+  loop nor KAS. Stopping the watch at shutdown does not wait for the thread; a pass
+  under way signals no more groups. The loop gives it the running jobs no Crew stop is
+  asking for, a job KAS refused to stop among them, at once when the watch starts and
+  again on each change, and, once it runs,
+  records `memory_watchdog` on each job it stopped and posts the
+  `background_job_memory_stopped` notice in that job's chat. A job has one stop: the
+  thread and `crew_stop` (the 2-hour limit, the engine's own limit, an ended grant) each
+  claim the job before they act (`background_job_swap_watch.claim`), and the one that
+  loses leaves the job and its notice to the other. The guard's critical pass stops no
+  job on macOS (`job_relief`), so the thread is the one path. The cost: a pass may stop a
+  few more jobs than the room strictly needed, because it wants twice the margin back.
+  On the 24 GB Mac with about 8.6 GB of disk and swap room, 20 jobs growing to 1.6 GB
+  each lost 6 jobs in each of three runs, with 3.7 to 3.9 GB of room left at the first
+  stop, and the other 14 jobs, the engine and the Mac lived. One job growing to 20 GB
+  beside ten of 300 MB was the one job stopped. With the disk free, 20 jobs of 1.6 GB
+  lost none. A job is a command under the engine: the process group the engine started
+  (`pbi_pgid`) with the groups its processes started, such as the one `timeout` runs
+  its command in. Its size is the sum of its processes' `phys_footprint`. A command is a
+  job's only when its start matches that job's one to one, so a command still running
+  in the foreground is never signalled. A job a person moved to the background with the
+  button or a steer is matched by its command's own start
+  (`background_job_relief.job_start`, `agent_sdk/background_job_moves.py`): KAS names the
+  move as the job's start, and the command started nearest that moment may be one run in
+  the foreground. The start is the moment the call's card first said `in_progress`, which
+  KAS sends as it starts the command, after any approval (on the Mac, 0.04 to 0.26 s
+  before the process began). KAS runs the foreground commands of one step one after
+  another and starts the next as this one moves, so only a command that began before Kiro
+  Crew asked for the move can be the job's. The job is matched only when one command alone
+  began within 5 s of its start and before that ask, and no other job started nearer to
+  that command. When two fit, or the start was not seen, the job matches no command and
+  is not stopped. A job whose call KAS has not named yet matches no command either:
+  `_kiro/job/update` names only the job, and the card that names its call follows at
+  once (on the Mac, in the same second for each `start_in_background` job). A call KAS
+  answers it did not move is forgotten, so KAS's own move of it later is matched.
+  `ps` RSS leaves out swapped and compressed
+  pages: on the 24 GB Mac, 20 jobs that held 32.2 GB read as 2.7 GB.
+- **The macOS free figure.** The kernel's own figure (`kern.memorystatus_level`,
+  free + active + inactive pages) counts a process's pages as available whether or not
+  swap can take them: as the low-disk Mac said "System is unhealthy" it counted 4.2 GB,
+  17 %, available, and Crew's posture, the same sum, read 4.0 GB, `tight`. Crew's other
+  macOS figure, `host_available_mib`, summed free + purgeable + `min(inactive,
+  external)`: on the 128 GB Mac it read 0.15 GB in the same sample where the posture
+  read 23 GB and the kernel 18 % free.
+  Both now read `platform_compat.macos_available_pages`: free, file-backed and purgeable
+  pages, and the anonymous ones as far as the swap room can take them. With disk to
+  spare that is the kernel's figure, so a Mac with free disk reads as it did.
+  Chromium's figure (`process_metrics_apple.mm`: free less speculative, plus
+  `external_page_count`), with purgeable added, was measured beside it and not taken: it
+  leaves out every anonymous page, as `host_available_mib` did. In the free-disk runs
+  above, where every job lived, it read 2 GB or less (the `critical` line) in 21 to 25 % of
+  the 128 GB Mac's samples (lowest 0.13 GB) and 9 to 11 % of the 24 GB Mac's, so the
+  guard would have stopped jobs the kernel was keeping. psutil's `free + inactive` and
+  `kern.memorystatus_level` count anonymous pages whether or not swap can take them,
+  which is what the swap room bounds here. The pressure level is read as
+  `kern.memorystatus_vm_pressure_level`, as Chromium
+  (`system_memory_pressure_evaluator_mac.cc`) and Firefox
+  (`AvailableMemoryWatcherMac.cpp`) do, and never derived from the free figure: XNU
+  sets it from compressed against uncompressed pages (`kern_memorystatus*.c`,
+  `vm_compressor*.c`).
+
+KAS gives no pid for a job, so a job is matched to its processes by start time
+(`job_sizes`). A job KAS moved to the background after 60 s names the moment of the move,
+so its process may have started 60 s earlier. A job a person moved is matched by its
+command's own start on every platform, and a command no job matched one to one counts for
+no job, so the per-engine memory limit never counts a foreground command against a job.
+On Linux too a command is its process group with the groups its processes started
+(`_job_trees`). The engine of a job's session is the runtime pid the guard itself reads
+for the live sessions and for the runtimes no session entry holds, such as a sub-agent's
+companion runtime (`session_memory_guard_hold.session_engines`). A cron run's or a
+sub-agent's session is found by the engine it runs on.
+
+The per-engine memory limit compares a resident total, which counts a page several
+processes share once in each of them. So on Linux a job has two sizes, read together
+(`job_groups`): its resident size, and what it holds (PSS, which splits a shared page among
+its sharers; a process whose PSS cannot be read counts by its resident size). Of the jobs
+whose resident size alone covers what the total is over by, the limit stops the one that
+holds the most; when none covers it, the one with the largest resident size
+(`heaviest_job`). By held memory alone it could stop a job that leaves the total over the
+limit, and then another on the next tick. While sizes hold steady and a stop ends the whole
+job, the rule stops no more jobs than the largest resident size would each time; sizes that
+move between the total's read and the jobs' can break that. Of the jobs that cover the
+overshoot, the one with the highest measured PSS is not always the one whose stop frees the
+most: a page it shares with a process outside the job stays in memory. A forked job that
+holds little is still the one stopped when only its stop brings the total under the limit.
+macOS and Windows have one size for a job, and there the largest is stopped.
 
 ### 4.7 The loop watchdog through a host memory stall
 
@@ -560,8 +778,8 @@ daemon thread makes the budget's exit itself, net of the time it could not run
 - A pause the PSI did not read before it began still ends a gateway on a
   desktop budget on resume.
 - Off for a gateway the desktop app hosts (`KIROCREW_DESKTOP_GATEWAY`): its
-  liveness probe ends a silent gateway about a minute in regardless, so a later
-  alarm there only loses the stack dump.
+  liveness probe waits for about five minutes at most, and for about one where it
+  cannot read the deadline, so a later alarm there can lose the stack dump.
 
 The stall reading is PSI `full avg10` at or over 10, or free memory under the
 notifier's tight line (the guard's posture, tight or critical), so a host that
@@ -687,7 +905,7 @@ flowchart TD
 | `oom_score_adj` 1000 | kernel OOM, no scope | kernel picks the tool, not the gateway | the kernel may kill the gateway |
 | Spawn gate, adaptive concurrency | free memory under the spawn floor | refuse or queue new sub-agents | new work piles onto a full host |
 | Notifier sampling | 30 s while ample, 5 s while tight or critical | posture notes, guard trigger | no posture, no guard |
-| Fall watch (new) | free memory falls 0.5 GB/s over 5 s, critical within 30 s | guard `fall` trigger now | a fast fall crosses ample to exhausted between two samples |
+| Fall watch (new) | free memory falls 0.5 GB/s over 5 s, critical within 12 s | guard `fall` trigger now | a fast fall crosses ample to exhausted between two samples |
 | Guard stop | critical, PSI stall, or `fall` | stop one tree, pinned, leaf first | only the kernel acts, after the host stalls |
 | Kernel OOM killer | memory exhausted | kills the biased tool | host thrashes or dies |
 | Kernel kill reader (new) | a `Killed process` record in `/dev/kmsg` | match the victim to a seen tree member | the chat and conductor never learn why the command died |
@@ -854,8 +1072,9 @@ PR A:
     bound worker exactly one `report` event with `status: question`, no
     reason, and the item's prior `artifacts`, `pr` and `discussion` unchanged;
     an unbound session gets no ledger write; the conductor's report wake fires.
-11. One test per platform arm: Linux stops; macOS and Windows write the log and
-    notice and stop nothing and write no ledger event.
+11. One test per platform arm: Linux stops; macOS writes the log and notice, stops
+    nothing and writes no ledger event; Windows stops one background job, or logs once
+    that nothing was stopped.
 
 PR B:
 
@@ -889,12 +1108,24 @@ The fall watch, kernel kills and the watchdog hold (§2.3):
 15. A sustained fall within the horizon signals `fall`; a burst shorter than
     the window, a slow fall and a fall far from the threshold signal nothing; a
     crossing below tight signals `sample`; `resource_critical_gb = 0` turns it
-    off; one `fall` per cool-down (`test_memory_fall_watch.py`).
+    off; one `fall` per cool-down; on a 123 GB host a build that takes tens of
+    GB and levels off signals nothing, a runaway signals with the guard's 10 s
+    left, a fall after a flat spell reads its own speed, compiler batches
+    turning over and a runaway signal alike and the confirm's fresh read parts
+    them over the real time between reads, measured from the lowest reading
+    since the signal, which a signal during the pass does not move and a
+    cancelled pass does not hold, the confirm goes on when it shows nothing, and
+    `rearm` lets the next reading signal
+    (`test_memory_fall_watch.py`; on one clock with the guard's pass,
+    `test_memory_fall_guard_replay.py`).
 16. A `fall` signal samples inside the 30 s gate and hands the guard `fall` with
     the rate once; `critical` wins; the watch starts only in the gateway; kernel
     kills reach the guard on the loop (`test_resource_pressure_fall.py`).
 17. On `fall` the growing tree is stopped, not the largest; nothing is stopped
-    when no tree grew 256 MB; a root's ACP session id names the one sharer
+    when no tree grew 256 MB, nor when the confirm, run off the loop, and its
+    retries find the fall slowed; a retry that confirms re-scans and stops the
+    tree; only the last read re-arms the watch;
+    a root's ACP session id names the one sharer
     (`test_session_memory_guard_fall.py`).
 18. A kill the kernel log names by pid and `comm` is told and reported once; a
     different `comm` on that pid is not; a count rise alone tells no chat; an
@@ -921,7 +1152,7 @@ The fall watch, kernel kills and the watchdog hold (§2.3):
 - CPU or load average, CI queue depth, network.
 - Creating cgroups on v1 hosts, installing `systemd-oomd` or `earlyoom`
   (doctor already advises).
-- Stopping on macOS and Windows (a later PR, §4.6).
+- Stopping a tool tree on macOS and Windows (a later PR, §4.6).
 - Per-child disk usage by walking trees (§5.3).
 - Any change to the idle RSS recycle, the spawn-floor admission decision, or the `create` 409.
 - A `host_pressure` record or any ledger record of host state.

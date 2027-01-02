@@ -25,16 +25,31 @@ VIA_NOT_FOUND = "not_found"
 VIA_CWD = "cwd"
 
 
-def home_collapsed(path: str) -> str:
-    """*path* with the user's home folder at its front written as ``~``."""
-    home = os.path.expanduser("~").rstrip("/\\")
-    if not home or home == "~":
-        return path
-    rest = path[len(home) :]
-    if os.path.normcase(path[: len(home)]) == os.path.normcase(home) and (
-        not rest or rest[0] in "/\\"
-    ):
-        return "~" + rest
+def home_collapsed(path: str, homes: tuple[str, ...] = (), *, fold_case: bool = True) -> str:
+    """*path* with the user's home folder at its front written as ``~``.
+
+    *homes* are the spellings of the home folder to try, by default the one ``~``
+    expands to; a home reached through a link also has its resolved spelling. A
+    spelling matches only whole leading folders, ended by one of this host's
+    separators, and the longest match wins. A home at the file system root holds
+    every absolute path. The match ignores case where the host does
+    (``os.path.normcase``) unless *fold_case* is false, which keeps apart two
+    Windows folders that differ only in case inside a case-sensitive directory.
+    """
+
+    def fold(text: str) -> str:
+        return os.path.normcase(text) if fold_case else text
+
+    seps = os.sep + (os.altsep or "")
+    for home in sorted(homes or (os.path.expanduser("~"),), key=len, reverse=True):
+        if not home or home == "~":
+            continue
+        if fold(path) == fold(home):
+            return "~"
+        stem = home.rstrip(seps)
+        rest = path[len(stem) :]
+        if fold(path[: len(stem)]) == fold(stem) and (rest[0] in seps if rest else bool(stem)):
+            return "~" + rest
     return path
 
 

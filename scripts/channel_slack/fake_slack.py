@@ -8,6 +8,8 @@ benchmark world: messages live in memory here.
         conversations.replies, search.messages, events.poll (a stand-in for
         Socket Mode: real Slack has no cursor), files.getUploadURLExternal,
         files.completeUploadExternal, files.info
+    GET  /api/users.conversations   the channels in ``FakeSlack.channels`` the bot is
+        in, of the ``types`` asked for, ``limit`` at a time with a ``next_cursor``
     POST /upload/<id>   the upload URL files.getUploadURLExternal hands out (no token)
     GET  /files/<id>    a file's bytes; Bearer token required, like files.slack.com
     POST /human {conversation, user, text, thread?, files?: [{name, mimetype, content}]}
@@ -71,9 +73,18 @@ class FakeSlack:
         self.files: dict[str, dict[str, Any]] = {}
         #: Each files.* call and each file fetch, for assertions (auth header kept as a bool).
         self.file_log: list[dict[str, Any]] = []
+        #: files.info answers without ``shares`` this many times after an upload, as
+        #: real Slack posts the message after files.completeUploadExternal answered.
+        self.share_lag = 1
         self.base = ""
         #: What auth.test reports in x-oauth-scopes, as real Slack does.
         self.scopes = "chat:write,reactions:write,channels:history,assistant:write"
+        #: The workspace's channels: {id, name, is_private, members: [user ids]}.
+        self.channels: list[dict[str, Any]] = []
+        #: method -> the Slack ``error`` it fails with, for a test to set.
+        self.fail: dict[str, str] = {}
+        #: Each Web API method asked, in order.
+        self.calls: list[str] = []
         self._n = 0
 
     def _ts(self) -> str:
@@ -94,7 +105,7 @@ class FakeSlack:
         return self.files[fid]
 
     def public(self, f: dict[str, Any]) -> dict[str, Any]:
-        out = {k: v for k, v in f.items() if k != "data"}
+        out = {k: v for k, v in f.items() if k not in ("data", "shares", "share_lag")}
         out["url_private_download"] = f"{self.base}/files/{f['id']}"
         return out
 
@@ -219,7 +230,30 @@ class FakeSlack:
                     return out[:100]
                 self.cv.wait(left)
 
+    def _joined(self, a: dict[str, Any]) -> dict[str, Any]:
+        # As real Slack: a private channel is a ``private_channel``, the rest public.
+        types = set(str(a.get("types") or "public_channel").split(","))
+        mine = [
+            c
+            for c in self.channels
+            if BOT_USER in c.get("members", [])
+            and ("private_channel" if c.get("is_private") else "public_channel") in types
+        ]
+        start = int(a.get("cursor") or 0)
+        end = start + int(a.get("limit") or 100)
+        page = [{k: v for k, v in c.items() if k != "members"} for c in mine[start:end]]
+        return {
+            "ok": True,
+            "channels": page,
+            "response_metadata": {"next_cursor": str(end) if end < len(mine) else ""},
+        }
+
     def api(self, method: str, a: dict[str, Any]) -> dict[str, Any]:
+        self.calls.append(method)
+        if method in self.fail:
+            return {"ok": False, "error": self.fail[method]}
+        if method == "users.conversations":
+            return self._joined(a)
         if method == "chat.postMessage":
             m = self.post(a["channel"], BOT_USER, a["text"], a.get("thread_ts"))
             m["blocks"] = m["posted_blocks"] = a.get("blocks")
@@ -263,7 +297,9 @@ class FakeSlack:
             hits = [m for m in self.messages if q and q in m["text"].lower()]
             return {"ok": True, "messages": {"matches": hits[: int(a.get("count", 20))]}}
         if method == "chat.postEphemeral":
-            self.ephemeral.append({"channel": a["channel"], "user": a["user"], "text": a["text"]})
+            self.ephemeral.append(
+                {k: a[k] for k in ("channel", "user", "text", "thread_ts") if k in a}
+            )
             return {"ok": True}
         if method == "auth.test":
             return {"ok": True, "user_id": BOT_USER, "team_id": TEAM}
@@ -278,6 +314,9 @@ class FakeSlack:
             )
             return {"ok": True, "file_id": f["id"], "upload_url": f"{self.base}/upload/{f['id']}"}
         if method == "files.completeUploadExternal":
+            # As real Slack: it takes other blocks here, but fails on a markdown one.
+            if '"markdown"' in str(a.get("blocks") or ""):
+                return {"ok": False, "error": "internal_error"}
             done = []
             for item in json.loads(a["files"]):
                 held = self.files.get(item["id"])
@@ -298,9 +337,18 @@ class FakeSlack:
                 }
             )
             with self.cv:
+                ts, conv = self._ts(), str(a.get("channel_id"))
+                row = {"ts": ts}
+                if a.get("thread_ts"):
+                    row["thread_ts"] = a["thread_ts"]
+                kind = "public" if conv.startswith("C") else "private"
+                for d in done:
+                    self.files[d["id"]].update(
+                        shares={kind: {conv: [row]}}, share_lag=self.share_lag
+                    )
                 self.messages.append(
                     {
-                        "ts": self._ts(),
+                        "ts": ts,
                         "channel": a.get("channel_id"),
                         "user": BOT_USER,
                         "text": a.get("initial_comment") or "",
@@ -313,7 +361,12 @@ class FakeSlack:
             held = self.files.get(a.get("file", ""))
             if held is None:
                 return {"ok": False, "error": "file_not_found"}
-            return {"ok": True, "file": self.public(held)}
+            info = self.public(held)
+            if "shares" in held:
+                if held["share_lag"] <= 0:
+                    info["shares"] = held["shares"]
+                held["share_lag"] -= 1
+            return {"ok": True, "file": info}
         if method == "events.poll":
             return {
                 "ok": True,
@@ -368,6 +421,12 @@ def serve(fake: FakeSlack, port: int = 0) -> ThreadingHTTPServer:
                         },
                     }
                 )
+            if self.path.startswith("/api/"):
+                # A read slack_sdk sends as a GET, its arguments in the query.
+                method, _, query = self.path[len("/api/") :].partition("?")
+                if self.headers.get("Authorization") != f"Bearer {fake.token}":
+                    return self._json({"ok": False, "error": "invalid_auth"})
+                return self._json(fake.api(method, dict(urllib.parse.parse_qsl(query))))
             self._json({"ok": False, "error": "not_found"})
 
         def do_POST(self) -> None:  # noqa: N802 - http.server API

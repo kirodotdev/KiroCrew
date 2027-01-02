@@ -444,3 +444,172 @@ class TestFileIndexTruncation:
             assert not idx.truncated
         finally:
             idx.stop()
+
+
+class TestFileIndexWalkDeadline:
+    """The walk thread itself stops at its deadline.
+
+    A slow mount (a ``\\\\wsl.localhost`` share costs about 45 ms per
+    ``realpath``) is simulated by a ``realpath`` that advances a manual clock
+    installed on ``file_index``; no real time passes.
+    """
+
+    _SLOW_REALPATH_SECS = 0.045
+
+    def _slow_realpath(self, monkeypatch, clock, seconds, tree):
+        """Make ``realpath`` of a path under ``tree`` cost ``seconds``; return those paths."""
+        from kiro_crew.dashboard import file_index as fi_mod
+
+        clock.install(monkeypatch, fi_mod)
+        real = os.path.realpath
+        prefix = os.path.join(str(tree), "")
+        resolved: list[str] = []
+
+        def slow(path, *args, **kwargs):
+            if os.fspath(path).startswith(prefix):
+                clock.advance(seconds)
+                resolved.append(os.fspath(path))
+            return real(path, *args, **kwargs)
+
+        monkeypatch.setattr(os.path, "realpath", slow)
+        return resolved
+
+    @staticmethod
+    def _tree(tmp_path, dirs, files_per_dir):
+        for d in range(dirs):
+            sub = tmp_path / f"d{d}"
+            sub.mkdir()
+            for f in range(files_per_dir):
+                (sub / f"f{f}.txt").write_text("x")
+        return dirs * (files_per_dir + 1)
+
+    @pytest.mark.asyncio
+    async def test_slow_walk_stops_at_deadline_with_truncated_index(self, tmp_path, monkeypatch):
+        from kiro_crew.dashboard import file_index as fi_mod
+        from kiro_crew.testing.clock import ManualClock
+
+        total = self._tree(tmp_path, dirs=10, files_per_dir=99)
+        resolved = self._slow_realpath(
+            monkeypatch, ManualClock(), self._SLOW_REALPATH_SECS, tmp_path
+        )
+        idx = FileIndex(str(tmp_path))
+        await idx.build()
+        try:
+            assert idx.truncated
+            assert idx._walk_only
+            assert not idx.usable
+            # About deadline / per-entry cost entries were walked, far short of the tree.
+            budget = int(fi_mod._WALK_DEADLINE_SECS / self._SLOW_REALPATH_SECS)
+            assert 0 < idx.entry_count <= budget + 1 < total
+            # Every kept entry went through the sensitive-path resolution.
+            kept = {e[0] for e in idx._entries}
+            assert kept <= set(resolved)
+        finally:
+            idx.stop()
+
+    def test_empty_directories_stop_at_deadline(self, tmp_path, monkeypatch):
+        from kiro_crew.dashboard import file_index as fi_mod
+        from kiro_crew.testing.clock import ManualClock
+
+        children = 500
+        for d in range(children):
+            (tmp_path / f"e{d}").mkdir()
+        clock = ManualClock()
+        self._slow_realpath(monkeypatch, clock, self._SLOW_REALPATH_SECS, tmp_path)
+        real_scandir = os.scandir
+        prefix = os.path.join(str(tmp_path), "")
+
+        def slow_scandir(path=".", *args, **kwargs):
+            # Scanning an empty child costs as much as resolving it.
+            if isinstance(path, str) and path.startswith(prefix):
+                clock.advance(self._SLOW_REALPATH_SECS)
+            return real_scandir(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, "scandir", slow_scandir)
+        start = clock.monotonic()
+        entries, truncated = FileIndex(str(tmp_path))._walk()
+        # The parent listing fits the deadline; the empty children's scans do not.
+        assert len(entries) == children
+        assert truncated
+        elapsed = clock.monotonic() - start
+        assert elapsed <= fi_mod._WALK_DEADLINE_SECS + self._SLOW_REALPATH_SECS
+
+    def test_walk_ending_just_before_deadline_is_complete(self, tmp_path, monkeypatch):
+        from kiro_crew.dashboard import file_index as fi_mod
+        from kiro_crew.testing.clock import ManualClock
+
+        total = self._tree(tmp_path, dirs=2, files_per_dir=9)
+        # The whole walk costs a hair under the deadline.
+        per_entry = fi_mod._WALK_DEADLINE_SECS / (total + 1)
+        self._slow_realpath(monkeypatch, ManualClock(), per_entry, tmp_path)
+        entries, truncated = FileIndex(str(tmp_path))._walk()
+        assert not truncated
+        assert len(entries) == total
+
+    def test_fast_walk_indexes_the_whole_tree(self, tmp_path, monkeypatch):
+        from kiro_crew.testing.clock import ManualClock
+
+        total = self._tree(tmp_path, dirs=3, files_per_dir=5)
+        resolved = self._slow_realpath(monkeypatch, ManualClock(), 0.0, tmp_path)
+        entries, truncated = FileIndex(str(tmp_path))._walk()
+        assert not truncated
+        assert len(entries) == total
+        assert {e[0] for e in entries} <= set(resolved)
+
+    @pytest.mark.asyncio
+    async def test_deadline_truncated_index_is_not_refreshed(self, tmp_path, monkeypatch):
+        from kiro_crew.dashboard import file_index as fi_mod
+        from kiro_crew.testing.clock import ManualClock
+
+        self._tree(tmp_path, dirs=10, files_per_dir=99)
+        clock = ManualClock()
+        self._slow_realpath(monkeypatch, clock, self._SLOW_REALPATH_SECS, tmp_path)
+        idx = FileIndex(str(tmp_path))
+        await idx.build()
+        try:
+            assert idx.truncated
+            clock.advance(fi_mod._REFRESH_TTL_SECS + 1)
+            idx.maybe_refresh()
+            assert idx._task is None
+        finally:
+            idx.stop()
+
+    @pytest.mark.asyncio
+    async def test_deadline_stopped_root_is_not_rewalked_after_eviction(
+        self, tmp_path, monkeypatch
+    ):
+        from kiro_crew.dashboard import file_index as fi_mod
+        from kiro_crew.testing.clock import ManualClock
+
+        monkeypatch.setattr(fi_mod, "_MAX_CACHED_ROOTS", 1)
+        slow = tmp_path / "slow"
+        other = tmp_path / "other"
+        slow.mkdir()
+        other.mkdir()
+        self._tree(slow, dirs=10, files_per_dir=99)
+        slow_root = os.path.realpath(str(slow))
+        self._slow_realpath(monkeypatch, ManualClock(), self._SLOW_REALPATH_SECS, slow)
+        walks = {"n": 0}
+        real_walk = fi_mod.FileIndex._walk
+
+        def counted(self):
+            if self.root == slow_root:
+                walks["n"] += 1
+            return real_walk(self)
+
+        monkeypatch.setattr(fi_mod.FileIndex, "_walk", counted)
+        reg = FileIndexRegistry()
+        try:
+            assert await reg.ensure(slow_root) is None
+            await reg._indexes[slow_root]._task
+            assert reg._indexes[slow_root].truncated
+            assert walks["n"] == 1
+            assert await reg.ensure(str(other)) is None  # evicts the slow root
+            assert slow_root not in reg._indexes
+            assert await reg.ensure(slow_root) is None
+            revisit = reg._indexes[slow_root]
+            assert revisit._walk_only
+            assert revisit._task is None
+            assert walks["n"] == 1
+        finally:
+            reg.stop_all()

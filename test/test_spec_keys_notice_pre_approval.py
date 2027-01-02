@@ -165,14 +165,11 @@ def test_kirocrew_chat_prints_nothing(lost, capsys) -> None:
     assert capsys.readouterr().err == ""
 
 
-@pytest.mark.parametrize("stale", [False, True], ids=["alone", "beside-the-stale-line"])
 @pytest.mark.parametrize("lost", _SILENT)
-def test_a_cron_run_leads_with_nothing(lost, stale) -> None:
+def test_a_cron_run_leads_with_nothing(lost) -> None:
     turn = SimpleNamespace(spec=TurnSpecHooks([], "/w", False, True, lost))
-    notices = CronTurnHooks(SimpleNamespace(), turn, "a1", fresh=False, stale=stale).notices()
-    assert notices == notices.strip()
-    assert ("none of the agent's hooks ran" in notices) is stale
-    assert "allowedPaths" not in notices
+    notices = CronTurnHooks(SimpleNamespace(), turn, "a1", fresh=False).notices()
+    assert notices == ""
 
 
 class _Provider:

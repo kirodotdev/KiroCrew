@@ -23,10 +23,13 @@ from kiro_crew import artifact_source
 from kiro_crew.artifact_source import (
     COPY,
     LINK,
+    canonical_path,
     classify_source,
     disposable_roots,
+    is_marked_file_in_redirected_folder,
     is_verifiable_root,
     project_root_marker,
+    redirected_folder_roots,
 )
 
 
@@ -62,6 +65,60 @@ def _file(path: Path, body: str = "x") -> str:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(body, encoding="utf-8")
     return str(path)
+
+
+class TestRedirectedKnownFolders:
+    """A Desktop or Downloads moved off the profile is still throwaway."""
+
+    @pytest.mark.parametrize("folder_id", ["_FOLDERID_DESKTOP", "_FOLDERID_DOWNLOADS"])
+    def test_moved_folder_file_with_marker_is_copy(
+        self, narrow_tempdir, fake_home: Path, tmp_path: Path, monkeypatch, folder_id: str
+    ) -> None:
+        moved = tmp_path / "OneDrive" / "Moved"
+        wanted = getattr(artifact_source, folder_id)
+        monkeypatch.setattr(
+            artifact_source,
+            "windows_known_folder",
+            lambda fid, verify=True: str(moved) if fid == wanted else None,
+        )
+        (moved / "Makefile").parent.mkdir(parents=True)
+        (moved / "Makefile").write_text("all:\n", encoding="utf-8")
+        assert classify_source(_file(moved / "x.md")) == (COPY, "")
+        assert canonical_path(str(moved)) in disposable_roots()
+
+    def test_no_answer_from_windows_keeps_the_home_paths(
+        self, narrow_tempdir, fake_home: Path, monkeypatch
+    ) -> None:
+        monkeypatch.setattr(artifact_source, "windows_known_folder", lambda fid, verify=True: None)
+        assert len(disposable_roots()) == 3
+        assert classify_source(_file(fake_home / "Desktop" / "n.md")) == (COPY, "")
+
+    def test_a_folder_on_another_drive_is_never_resolved(self, monkeypatch) -> None:
+        import ntpath
+
+        monkeypatch.setattr(artifact_source.os.path, "splitdrive", ntpath.splitdrive)
+        monkeypatch.setattr(
+            artifact_source,
+            "windows_known_folder",
+            lambda fid, verify=True: "\\\\nas\\share\\Desktop",
+        )
+        monkeypatch.setattr(
+            artifact_source,
+            "canonical_path",
+            lambda p: pytest.fail("an unrelated share must not be resolved"),
+        )
+        assert redirected_folder_roots("C:\\proj\\x.md") == []
+
+    def test_an_unmarked_file_in_a_moved_folder_is_not_authorized(
+        self, narrow_tempdir, fake_home: Path, tmp_path: Path, monkeypatch
+    ) -> None:
+        moved = tmp_path / "moved"
+        monkeypatch.setattr(
+            artifact_source, "windows_known_folder", lambda fid, verify=True: str(moved)
+        )
+        assert not is_marked_file_in_redirected_folder(_file(moved / "x.md"))
+        (moved / "Makefile").write_text("all:\n", encoding="utf-8")
+        assert is_marked_file_in_redirected_folder(str(moved / "x.md"))
 
 
 class TestClassifySourceGuards:
@@ -129,7 +186,10 @@ class TestClassifySourceDisposableFirst:
     def test_desktop_is_copy(self, narrow_tempdir, fake_home: Path) -> None:
         assert classify_source(_file(fake_home / "Desktop" / "notes.md")) == (COPY, "")
 
-    def test_disposable_roots_are_canonical(self, narrow_tempdir, fake_home: Path) -> None:
+    def test_disposable_roots_are_canonical(
+        self, narrow_tempdir, fake_home: Path, monkeypatch
+    ) -> None:
+        monkeypatch.setattr(artifact_source, "windows_known_folder", lambda fid, verify=True: None)
         roots = disposable_roots()
         assert len(roots) == 3
         assert all(os.path.isabs(r) for r in roots)

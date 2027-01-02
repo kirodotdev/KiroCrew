@@ -13,8 +13,10 @@
  *   - `extOf`, `langFor`, `wrapCode`, `MD_EXTS` — shared helpers used by
  *     both consumers to compute `displayContent` / `isMarkdown` etc.
  */
-import { memo, useMemo } from 'react'
+import { Fragment, memo, useMemo } from 'react'
 import MarkdownRenderer, { BasePathCtx } from './MarkdownRenderer'
+import { splitFrontmatter } from './markdown/frontmatter'
+import { FrontmatterCard } from './markdown/FrontmatterCard'
 import { ImageViewer, CsvViewer, JsonViewer, JsonlViewer, HtmlViewer, PdfViewer, OfficeViewer, SheetViewer, SvgViewer, ExcalidrawViewer, MediaPlayer } from './FileRenderers'
 import { PierreCode, type PierreEditorHandle } from '../pierre'
 import { CodeEditor } from './CodeEditor'
@@ -26,6 +28,19 @@ import { highlightLanguageForExtension } from '../utils/highlightLanguages'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 
 export const MD_EXTS = new Set(['.md', '.markdown', '.mdx', '.txt', ''])
+
+/** Whether the preview renders markdown. False only for a `.txt` file, which
+ *  opens in the preview but whose author never wrote markdown: each line of the
+ *  file is a line, a blank line stays blank, and a line that starts with `#` or
+ *  `-` is text, not a heading or a list item. So its preview shows the text as
+ *  written instead of parsing it, each line stamped with its `data-sourcepos`
+ *  so comments and Edit land on the line the reader was on. It has no
+ *  frontmatter strip either, so the strip, its layout and its comment anchors
+ *  all follow this one check. A missing-file placeholder is host-authored
+ *  markdown, including for `.txt`. */
+export function rendersMarkdownPreview(filePath: string | undefined, placeholder = false): boolean {
+  return placeholder || !filePath || extOf(filePath) !== '.txt'
+}
 
 export function extOf(fp: string): string {
   const i = fp.lastIndexOf('.')
@@ -61,13 +76,18 @@ export function langFor(ext: string): string {
  * the Pierre editor work entirely from `content` and don't need a path.
  */
 export const ContentRenderer = memo(function ContentRenderer({
-  isRichType: richTypeProp, richSource = false, truncated = false, fileType, filePath, content, editing,
+  isRichType: richTypeProp, richSource = false, truncated = false, placeholder = false, fileType, filePath, content, editing,
   lang, lineNums, wordWrap, onChange, onSave,
   previewRef, displayContent, isMarkdown,
   markdownClassName, previewStyle, flush, editorRef, diffBase, diffSplit, diffExpandUnchanged, onLiveDiffDegraded,
-  onFileOpen, onFolderOpen,
+  onFileOpen, onFolderOpen, frontmatterStrip = false, themeScope = false,
 }: {
   isRichType: boolean
+  /** Show a markdown file's leading YAML frontmatter as a metadata strip.
+   *  Only the file panel turns it on: its comments know the strip's part and
+   *  key; other surfaces (artifacts, the Drive dialog, session docs) restore
+   *  comments by text alone, so they keep the block as plain markdown. */
+  frontmatterStrip?: boolean
   /** A text-backed rich type (json, csv, ...) shown as its source: the code
    *  editor replaces its viewer. Only meaningful with `editing`. */
   richSource?: boolean
@@ -75,6 +95,9 @@ export const ContentRenderer = memo(function ContentRenderer({
    *  excalidraw file is then shown as its source: half a document does not
    *  parse, and its viewer would call a valid file broken. */
   truncated?: boolean
+  /** `content` is the host's "file not found" sentence, written as markdown,
+   *  not the file: it is drawn as markdown even for a `.txt` path. */
+  placeholder?: boolean
   fileType: string
   /** Required for `image` / `pdf` (URL construction). Optional otherwise. */
   filePath?: string
@@ -111,6 +134,9 @@ export const ContentRenderer = memo(function ContentRenderer({
   /** Live-diff editing only: whether the code editor dropped its live diff
    *  for being over the inline budget (see `PierreEditorImpl`). */
   onLiveDiffDegraded?: (degraded: boolean) => void
+  /** The Markdown file preview (MarkdownPanel) only: the rendered document is
+   *  the `mc-markdown` theme scope. An artifact (ArtifactBody) never sets it. */
+  themeScope?: boolean
 }) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   const codeFile = useMemo(
@@ -126,6 +152,15 @@ export const ContentRenderer = memo(function ContentRenderer({
   )
   const isRichType = richTypeProp && !(truncated && (fileType === 'json' || fileType === 'excalidraw'))
   const viewer = isRichType && !(richSource && editing)
+  // File panel only (`frontmatterStrip`): split a leading YAML frontmatter block
+  // so it renders as a metadata strip instead of a GFM thematic break + setext
+  // heading. Run only for the markdown preview that shows the strip, so a YAML
+  // file or a file being edited is never parsed for it.
+  const showsPreview = frontmatterStrip && !isRichType && !editing && isMarkdown
+  const frontmatter = useMemo(
+    () => (showsPreview ? splitFrontmatter(displayContent) : { entries: [], body: displayContent, hasFrontmatter: false }),
+    [showsPreview, displayContent],
+  )
   const inner = (
     <>
       {isRichType && fileType === 'image' && filePath && <ImageViewer filePath={filePath} />}
@@ -210,10 +245,30 @@ export const ContentRenderer = memo(function ContentRenderer({
         />
       )}
       {!isRichType && !editing && isMarkdown && (
+        // The strip lives INSIDE `previewRef`: comment capture and highlight lookup
+        // measure text offsets under it, so a comment on strip text anchors like any
+        // other. Collapsing hides the rows without unmounting them (FrontmatterCard),
+        // which keeps every stored offset stable.
         <div ref={previewRef as React.RefObject<HTMLDivElement>} data-hl-scope="" className={markdownClassName ?? 'msg-content text-sm leading-relaxed'}>
-          <BasePathCtx.Provider value={filePath || null}>
-            <MarkdownRenderer content={displayContent} sourcePos onFileOpen={onFileOpen} onFolderOpen={onFolderOpen} />
-          </BasePathCtx.Provider>
+          {!rendersMarkdownPreview(filePath, placeholder) ? (
+            // `unicode-bidi: plaintext`: each line picks its own direction, so a
+            // right-to-left line keeps its punctuation at its end.
+            <div data-testid="plain-text-preview" className="whitespace-pre-wrap break-words [unicode-bidi:plaintext]">
+              {displayContent.split('\n').map((line, i) => (
+                <Fragment key={i}>
+                  {i > 0 && '\n'}
+                  <span data-sourcepos={`${i + 1}:1-${i + 1}:${line.length + 1}`}>{line}</span>
+                </Fragment>
+              ))}
+            </div>
+          ) : (
+            <>
+              {frontmatter.hasFrontmatter && <FrontmatterCard entries={frontmatter.entries} />}
+              <BasePathCtx.Provider value={filePath || null}>
+                <MarkdownRenderer content={frontmatter.body} sourcePos onFileOpen={onFileOpen} onFolderOpen={onFolderOpen} themeScope={themeScope} />
+              </BasePathCtx.Provider>
+            </>
+          )}
         </div>
       )}
       {!isRichType && !editing && !isMarkdown && (

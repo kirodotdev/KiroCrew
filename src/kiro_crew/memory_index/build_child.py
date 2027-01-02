@@ -29,17 +29,33 @@ _TERMINATE_GRACE_SECS = 5.0
 _CHILD_THREADS = "2"
 
 
+def _lower_priority(kernel32: Any = None) -> None:
+    """Run below the gateway: nice 10 on POSIX, and on Windows, which has no
+    ``os.nice``, the below-normal priority class, its counterpart that the embeddings
+    child sets at creation (``embeddings_child._child_creationflags``). Never raises: a
+    child left at the caller's priority still builds. *kernel32* is injectable for tests."""
+    if hasattr(os, "nice"):
+        try:
+            os.nice(10)
+        except OSError:
+            pass
+        return
+    from kiro_crew import windows_background_qos as qos
+
+    try:
+        kernel32 = qos._bound_kernel32() if kernel32 is None else kernel32
+        kernel32.SetPriorityClass(kernel32.GetCurrentProcess(), qos._BELOW_NORMAL_PRIORITY_CLASS)
+    except Exception:  # noqa: BLE001 - a lower priority is a courtesy, not a requirement
+        pass
+
+
 def run_child(
     db_path: str, index_root: str, signature: str, dim: int, conn: Any = None
 ) -> None:  # pragma: no cover - exercised through run_build_in_child
     """Spawn target: build a generation and send ``(name, build_seq)``."""
     for variable in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
         os.environ[variable] = _CHILD_THREADS
-    if hasattr(os, "nice"):
-        try:
-            os.nice(10)
-        except OSError:
-            pass
+    _lower_priority()
     from kiro_crew.memory_index.contract import EmbeddingSpace
     from kiro_crew.memory_index.local import build_generation
     from kiro_crew.memory_index.store_index import snapshot_docs

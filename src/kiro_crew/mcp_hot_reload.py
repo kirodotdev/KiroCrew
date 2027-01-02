@@ -238,3 +238,23 @@ def mark_sessions_for_mcp_change(sessions: Any) -> int:
             "MCP config changed: %d live session(s) will apply it at their next turn", marked
         )
     return marked
+
+
+def sessions_apply_mcp_live(sessions: Any) -> bool:
+    """Whether every open and pre-warmed session takes an MCP change with no reset.
+
+    The gate every writer of an agent spec asks before it skips the reset. The
+    sessions that apply the change at their next turn are marked
+    (:func:`mark_sessions_for_mcp_change`) whatever the answer, because the reset
+    leaves one alone whose turn or background job still runs. A True answer means
+    the caller only skips. A False answer, or any error, means the caller resets the
+    sessions, the outcome that was always correct, because a skipped reset is the
+    one a user cannot see.
+    """
+    try:
+        providers = list(sessions.active_providers()) + list(sessions.warm_providers())
+        mark_sessions_for_mcp_change(sessions)
+        return bool(live_sessions_apply_mcp_live(providers))
+    except Exception:
+        logger.warning("MCP hot-reload gate failed; resetting sessions instead", exc_info=True)
+        return False

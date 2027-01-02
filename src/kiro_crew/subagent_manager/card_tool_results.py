@@ -48,6 +48,7 @@ from typing import Any
 
 from kiro_crew.agent_sdk.capabilities import capabilities_of
 from kiro_crew.agent_sdk.drivers.acp_vocab import EVENT_TOOL_RESULT, TERMINAL_TOOL_STATUSES
+from kiro_crew.hook_output import bounded_hook_output, join_dropped_output
 from kiro_crew.security import redact_and_truncate
 from kiro_crew.subagent_manager.card_tool_titles import (
     MAX_CALL_ID_CHARS,
@@ -99,7 +100,12 @@ class CardCalls:
         self._titles, self._results = CardToolTitles(client), CardToolResults(client)
 
     def note_call(self, event: Any) -> None:
-        """A ``tool_call`` or permission request frame: its row's title and its clock."""
+        """A ``tool_call`` or permission request frame: its row's title and its clock.
+
+        A folder round (``AcpEvent.folder_round``) leaves its call's row as it is.
+        """
+        if getattr(event, "folder_round", False) is True:
+            return
         self._titles.note_call(event)
         self._results.note_call(event)
 
@@ -111,6 +117,19 @@ class CardCalls:
     def settled(self, event: Any, approved: bool) -> None:
         """A settled permission request: an approved call's clock starts again."""
         self._results.settled(event, approved)
+
+    def hook_output(self, event: Any) -> str:
+        """The output *event*'s PostToolUse hooks get, read before :meth:`finish` lets the
+        call go: a result dropped as oversize keeps what its call printed before it."""
+        if getattr(event, "tool_output_dropped", False):
+            return self._results.output_of(event)
+        return event.tool_output or ""
+
+    @staticmethod
+    def post_tool_response(event: Any, text: str) -> dict[str, object]:
+        """*text* as *event*'s PostToolUse ``tool_response``: a dropped result's notice whole."""
+        dropped = bool(getattr(event, "tool_output_dropped", False))
+        return bounded_hook_output(text, dropped, (event.tool_output or "") if dropped else "")
 
     async def finish(self, manager: Any, info: Any, event: Any) -> bool:
         """Whether *event* ends its call; an ending result sends, keeps and records its row.
@@ -165,7 +184,7 @@ class CardToolResults:
         if call is None or event.kind != EVENT_TOOL_RESULT:
             return
         if event.tool_output:
-            call.output = event.tool_output
+            call.output = self.output_of(event)
         if not terminal:
             return
         del self._calls[event.tool_call_id]
@@ -177,6 +196,8 @@ class CardToolResults:
         if call.input:
             row["input"] = call.input
         output = _cut(call.output, OUTPUT_CHARS)
+        if getattr(event, "tool_output_dropped", False):  # redacted whole, then cut for it
+            output = join_dropped_output(output, event.tool_output or "", OUTPUT_CHARS)
         if output:
             row["output"] = output
         status = event.tool_status
@@ -194,6 +215,20 @@ class CardToolResults:
             rows = info.tool_calls if info.tool_call_appends == 0 else [kept]
             text = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
             await asyncio.to_thread(_record, info.id, text, info.tool_call_appends == 0)
+
+    def output_of(self, event: Any) -> str:
+        """The output *event* leaves on its call: a result dropped as oversize keeps what
+        the call already printed and adds its notice after it."""
+        call = self._calls.get(event.tool_call_id or "")
+        output = event.tool_output or ""
+        # A native child's call can reuse a call id of the run's own: it lends nothing.
+        if (
+            call is None
+            or not getattr(event, "tool_output_dropped", False)
+            or bool(getattr(event, "sub_session_id", ""))
+        ):
+            return output
+        return join_dropped_output(call.output, output)
 
     @staticmethod
     def _take(call: _Call, event: Any, *, title: bool) -> None:

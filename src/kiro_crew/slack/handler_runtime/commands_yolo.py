@@ -38,6 +38,7 @@ async def _bang_yolo(
     session_key: str,
     user_id: str,
     conversation_log: ConversationLog | None,
+    off_fence: int | None = None,
 ) -> str:
     parts = cmd_text.split()
     from kiro_crew.slack import channel_yolo
@@ -49,6 +50,9 @@ async def _bang_yolo(
         )
         await slack.post_message(channel, reply, reply_ts)
         return ""
+    # Before any wait: an ``on`` sent before an off-switch never outlives it.
+    if off_fence is None:
+        off_fence = safety_override().off_epoch
     yolo_active = is_yolo_mode()
     if len(parts) >= 2 and parts[1].lower() == "off":
         # ``has_grant()``, NOT ``yolo_active``. The two ask different questions
@@ -113,7 +117,9 @@ async def _bang_yolo(
         elif not yolo_active:
             # Off-loop like the sibling renew() below: activate() writes a
             # SEL event, and that filesystem I/O must not run on the loop.
-            _result = await asyncio.to_thread(safety_override().activate, "slack")
+            _result = await asyncio.to_thread(
+                safety_override().activate, "slack", off_fence=off_fence
+            )
             if not _result.active:
                 # Arming can now be REFUSED -- an ``approval_modes`` deny of
                 # ``yolo`` turns the mode off entirely. Reporting "enabled" over
@@ -124,10 +130,11 @@ async def _bang_yolo(
                 # reasons and they send the operator to two different places, so a
                 # single message is wrong for one of them:
                 #
-                # | verdict   | why the arm failed          | where to look     |
-                # |-----------|-----------------------------|-------------------|
-                # | denied    | an admin's policy forbids   | the org's policy  |
-                # | permitted | the fail-closed SEL audit   | the audit system  |
+                # | verdict   | why the arm failed                  | the reply          |
+                # |-----------|-------------------------------------|--------------------|
+                # | denied    | an admin's policy forbids           | the org's policy   |
+                # | permitted | the audit, the kept record's save,  | no cause: it       |
+                # |           | or a newer change while it saved    | cannot tell which  |
                 #
                 # Posting the policy line unconditionally would tell a solo
                 # operator with no policy at all that a phantom organization had
@@ -138,8 +145,10 @@ async def _bang_yolo(
                     _outcome, _error = "approval_mode_denied_by_policy", ("mode_disabled_by_policy")
                     _msg = "🔒 YOLO mode is disabled by your organization's policy."
                 else:
-                    _outcome, _error = "activation_failed", "audit_unavailable"
-                    _msg = "❌ Failed to activate YOLO mode (audit system unavailable)."
+                    from kiro_crew.safety_override import ARM_REFUSED_TEXT
+
+                    _outcome, _error = "activation_failed", "activation_refused"
+                    _msg = ARM_REFUSED_TEXT
                 sel().log_api_access(
                     caller=user_id,
                     operation="slack.yolo_mode",
@@ -186,9 +195,19 @@ async def _bang_yolo(
                 reply_ts,
             )
         else:
-            await slack.post_message(
-                channel, "YOLO mode is not active. Use `!yolo on` to activate.", reply_ts
-            )
+            if (
+                result is not None
+                and so.is_active() is True
+                and (lifetime := describe_grant_lifetime()) != "off"
+            ):
+                reply = f"⚠ YOLO mode was not renewed. It is still on ({lifetime})."
+            else:
+                from kiro_crew.dashboard import chat_yolo
+
+                reply = (
+                    chat_yolo.off_reply() or "YOLO mode is not active. Use `!yolo on` to activate."
+                )
+            await slack.post_message(channel, reply, reply_ts)
     else:
         if yolo_active:
             status = f"ON 🔓 ({describe_grant_lifetime()})"

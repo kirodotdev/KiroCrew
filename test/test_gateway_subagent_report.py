@@ -383,6 +383,24 @@ async def test_a_wave_line_names_the_served_model_after_display_redaction(
 
 
 @pytest.mark.asyncio
+async def test_the_digest_counts_a_rejected_start_apart_on_the_card(done: _Done) -> None:
+    from kiro_crew.subagent_ending import mark_start_rejected
+
+    slot = _busy_tab(done)
+    rejected = make_info("w0", batch_id="w6", batch_total=2, result="")
+    mark_start_rejected(rejected)
+    stopped = make_info("w1", batch_id="w6", batch_total=2, result="")
+    stopped.user_stopped = True
+
+    await done.done(rejected)
+    await done.done(stopped)
+
+    ((_text, _kind, meta),) = slot.queued
+    card = meta[gw_mod.SUBAGENT_COMPLETION_META_KEY]
+    assert (card["ok"], card["stopped"], card["startRejected"]) == (0, 2, 1)
+
+
+@pytest.mark.asyncio
 async def test_a_member_that_ended_partial_is_not_counted_as_succeeded(done: _Done) -> None:
     slot = _busy_tab(done)
     partial = make_info("w0", batch_id="w5", batch_total=2, result=_NO_REPLY_AFTER_WORK)

@@ -9,11 +9,13 @@ every installer, command and restart replaced by a spy that fails the test.
 from __future__ import annotations
 
 import json
+import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from aiohttp import web
 
+import kiro_crew
 from kiro_crew import update_next_start
 from kiro_crew.dashboard.handlers import updates
 from kiro_crew.dashboard.state import DashboardState
@@ -258,6 +260,35 @@ async def test_a_desktop_hosted_gateway_records_the_version_the_desktop_names(
     assert json.loads(resp.body)["version"] == "2.0.0"
     assert update_next_start.read().armed_version == "2.0.0"
     check.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("desktop", "body", "by"),
+    [
+        (False, {"when": "next-start"}, "dashboard"),
+        (True, {"when": "next-start", "version": "9.9.9"}, "desktop"),
+    ],
+    ids=["update-button", "desktop-app"],
+)
+async def test_the_arm_line_names_who_asked_and_the_version_it_leaves(
+    tmp_path, monkeypatch, spies, caplog, desktop, body, by
+) -> None:
+    if desktop:
+        monkeypatch.setenv("KIROCREW_DESKTOP_GATEWAY", "1")
+    else:
+        monkeypatch.delenv("KIROCREW_DESKTOP_GATEWAY", raising=False)
+
+    # The gateway log's default gate: ``kiro_crew`` at WARNING drops a plain INFO line.
+    caplog.set_level(logging.WARNING, logger="kiro_crew")
+    caplog.set_level(logging.INFO)
+    resp, _state = await _post(tmp_path, monkeypatch, body)
+
+    assert resp.status == 202
+    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Update armed")]
+    assert lines == [
+        f"Update armed for the next start: version=9.9.9 from={kiro_crew.__version__} by={by}"
+    ]
 
 
 @pytest.mark.asyncio

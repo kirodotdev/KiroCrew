@@ -102,6 +102,7 @@ from .argv_floor_ssh_words import (  # noqa: F401  (served under these names fro
     _unmask_separators,
 )
 from .argv_floor_ssh_written import _resolves_no_option_word, _written_bodies, _written_nested
+from .call_views import once_per_call
 from .shell_commands import (
     _double_quoted_substitution_bodies,
     _proven_body_spans,
@@ -420,6 +421,13 @@ def _ssh_family_verbs(token: str) -> "tuple[str, ...]":
     )
 
 
+@once_per_call(words=True)
+def _verbs_of_words(tokens: "list[str]") -> "tuple[tuple[tuple[str, ...], bool], ...]":
+    """For each word of a frame, the verbs it can invoke and whether only as a glob."""
+    found = ((_ssh_family_verbs(token), token) for token in tokens)
+    return tuple((v, bool(v) and _ssh_verb_basename(token) not in v) for v, token in found)
+
+
 def _ssh_family_verb(token: str) -> "str | None":
     """The first verb ``_ssh_family_verbs`` gives for *token*, or None."""
     verbs = _ssh_family_verbs(token)
@@ -442,12 +450,10 @@ def _frame_verb_choices(
     That test reads *run_globs*, *executed* plus the glued-split run positions.
     A ``case`` arm's pattern word (*case_patterns*) is never a verb.
     """
-    for i, token in enumerate(tokens):
+    for i, (token, (verbs, globbed)) in enumerate(zip(tokens, _verbs_of_words(tokens))):
         if i in case_patterns:
             yield i, token, None, False
             continue
-        verbs = _ssh_family_verbs(token)
-        globbed = bool(verbs) and _ssh_verb_basename(token) not in verbs
         if globbed and i not in executed and token.endswith((";", "|")):
             verbs = ()
         glob_verb = (
@@ -532,7 +538,12 @@ _FUNCTION_DEF_RE = re.compile(
     # alternatives are disjoint on their first character, so the group is
     # backtracking-safe; a body nesting braces two deep stays unmatched -- same
     # one-level scope as the binder (a function calling a function is the residual).
-    r"(?:function\s+([a-z_][a-z0-9_]*)\s*(?:\(\s*\))?|([a-z_][a-z0-9_]*)\s*\(\s*\))\s*"
+    # The ``name()`` form starts only where a word starts (its leading digits are
+    # skipped too): a start inside a long word would rescan the rest of it.
+    # The keyword form's whitespace before ``()`` sits inside the optional group:
+    # two ``\s*`` side by side would share a whitespace run in every split of it.
+    r"(?:function\s+([a-z_][a-z0-9_]*)(?:\s*\(\s*\))?"
+    r"|(?<![a-z0-9_])[0-9]*([a-z_][a-z0-9_]*)\s*\(\s*\))\s*"
     r"\{((?:[^{}]|\{[^{}]*\})*)\}",
     re.DOTALL,
 )

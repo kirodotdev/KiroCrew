@@ -1,0 +1,13 @@
+{
+  "_doc": "Clear all and Mark all read act on what the request names, never on what the gateway infers. The gateway holds note 1 (waiting), note 2 (held) and note 3, a waiting note delivered after the press and before the gateway handles it; for caller teammate also note 4, a waiting note owner-only to this caller. The gateway acts on listed notes it holds that wait and that the caller may see, and answers with exactly the ones it changed. tab_on is Smart notification in the tab that pressed, gateway_on the setting when the gateway handles the request (another tab may flip it meanwhile). tab_rows are the tab's rows (2 is held there unless tab_waiting names it; the tab also holds its own approval row); acked_before are read on both sides before the press; listed is what the request names (null: no body, the whole-feed request as before). Read by test_notification_inbox_ring.py and notificationsSlice.smartNotification.test.ts.",
+  "cases": [
+    {"name": "on in the tab, still on at the gateway", "tab_on": true, "gateway_on": true, "tab_rows": ["1", "2"], "listed": ["1"], "cleared": ["1"], "left": ["2", "3"], "acked": ["1"], "unread": ["2", "3"]},
+    {"name": "on in the tab, turned off in another tab meanwhile", "tab_on": true, "gateway_on": false, "tab_rows": ["1", "2"], "listed": ["1"], "cleared": ["1"], "left": ["2", "3"], "acked": ["1"], "unread": ["2", "3"]},
+    {"name": "on in the tab, a listed note the gateway no longer holds", "tab_on": true, "gateway_on": true, "tab_rows": ["1", "2", "9"], "listed": ["1", "9"], "cleared": ["1"], "left": ["2", "3"], "acked": ["1"], "unread": ["2", "3"]},
+    {"name": "on in the tab, a listed note the gateway holds as held", "tab_on": true, "gateway_on": true, "tab_rows": ["1", "2"], "tab_waiting": ["2"], "listed": ["1", "2"], "cleared": ["1"], "left": ["2", "3"], "acked": ["1"], "unread": ["2", "3"]},
+    {"name": "on in the tab, a listed note already read", "tab_on": true, "gateway_on": true, "tab_rows": ["1", "2"], "acked_before": ["1"], "listed": ["1"], "cleared": ["1"], "left": ["2", "3"], "acked": [], "unread": ["2", "3"]},
+    {"name": "on in the tab, a listed note the caller may not see", "caller": "teammate", "tab_on": true, "gateway_on": true, "tab_rows": ["1", "2", "4"], "listed": ["1", "4"], "cleared": ["1"], "left": ["2", "3", "4"], "acked": ["1"], "unread": ["2", "3", "4"]},
+    {"name": "off in the tab, turned on in another tab meanwhile", "tab_on": false, "gateway_on": true, "tab_rows": ["1", "2"], "listed": null, "cleared": null, "left": [], "acked": null, "unread": []},
+    {"name": "off in the tab, still off", "tab_on": false, "gateway_on": false, "tab_rows": ["1", "2"], "listed": null, "cleared": null, "left": [], "acked": null, "unread": []}
+  ]
+}

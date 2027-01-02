@@ -24,6 +24,10 @@ import hashlib
 import json
 import logging
 import math
+import os
+import stat
+import threading
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -68,21 +72,36 @@ logger = logging.getLogger("kiro_crew.vector_memory")
 
 def consolidation_source_digest(messages: list[dict]) -> str:
     """Fingerprint an exact transcript prefix without retaining another copy."""
+    # A transcript row can hold a lone surrogate (half of an emoji's pair, kept by the
+    # JSON round trip). Strict UTF-8 refuses it, so it is hashed as it is; text that
+    # encodes under strict UTF-8 gives the same bytes either way.
     encoded = json.dumps(
         messages, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str
-    ).encode("utf-8")
+    ).encode("utf-8", "surrogatepass")
     return hashlib.sha256(encoded).hexdigest()
 
 
 def _member_identity(db: sqlite3.Connection) -> tuple[str, str]:
     """Validate an existing database without repairing it."""
+    identity = _identity_row(db)
+    if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+        raise ValueError("Member memory database integrity check failed")
+    _probe_tables(db)
+    return identity
+
+
+def _identity_row(db: sqlite3.Connection) -> tuple[str, str]:
+    """The ``member_database`` row's member and store ids; a missing or old row raises."""
     row = db.execute(
         "SELECT format_version, member_id, store_id FROM member_database WHERE singleton=1"
     ).fetchone()
     if row is None or row[0] != memory_schema.MEMBER_DATABASE_FORMAT or not row[1] or not row[2]:
         raise ValueError("Unsupported or incomplete member memory database")
-    if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
-        raise ValueError("Member memory database integrity check failed")
+    return str(row[1]), str(row[2])
+
+
+def _probe_tables(db: sqlite3.Connection) -> None:
+    """Read zero rows of every table the store needs, so a missing one raises."""
     for table in (
         "memory_items",
         "memory_record_meta",
@@ -96,11 +115,23 @@ def _member_identity(db: sqlite3.Connection) -> tuple[str, str]:
         "SELECT source_id,source_total,source_count,source_digest,receipt_json,created_at "
         "FROM memory_consolidations LIMIT 0"
     )
-    return str(row[1]), str(row[2])
 
 
-#: ``resolved path -> (file stamp, identity)`` for files that passed every check.
-_IDENTITY_CACHE: dict[Path, tuple[tuple, tuple[str, str]]] = {}
+#: ``resolved path -> (file stamp, identity, stamp of the last full check, its
+#: _now() start)`` for files that passed every check. The two stamps differ once a
+#: WAL-only lookup moved the first; that lookup never moves the time.
+_IDENTITY_CACHE: dict[Path, tuple[tuple, tuple[str, str], tuple, float]] = {}
+#: Damage made while a store is in use shows within this long.
+_FULL_CHECK_MAX_AGE_SECS = 60.0
+#: Stores whose expired full check one lookup is running now.
+_CLAIMS: set[Path] = set()
+#: Guards ``_CLAIMS`` and writes to ``_IDENTITY_CACHE``; never held during a check.
+_CLAIM_LOCK = threading.Lock()
+#: Failed full checks of any store, so a pass or a shortcut that started before one
+#: is not kept. One number, not one per store: a failure is rare, and its only cost
+#: is one more full check for a lookup that was running at that moment.
+_FAILED_CHECKS = 0
+_now = time.monotonic
 #: Member stores per host are few; past this many the cache starts over.
 _IDENTITY_CACHE_MAX = 1024
 #: Each retained identity string is bounded independently of the entry count.
@@ -113,22 +144,80 @@ def _file_stamp(path: Path) -> tuple:
     ctime is included because a write cannot set it back, so a damaged file that
     kept its size and mtime still shows. A missing WAL and an empty one hold no
     frames and stamp the same, because opening a WAL database creates an empty one.
+    The WAL's stamp also holds its header salts (:func:`_wal_salts`).
     """
-    stamps: list[tuple[int, int, int, int, int] | None] = []
-    for candidate in (path, path.with_name(path.name + "-wal")):
+    wal = path.with_name(path.name + "-wal")
+    # Salts before the stat. A reset between the two pairs old salts with the new
+    # size, so that one lookup may take the shortcut, but the next one reads the new
+    # salts and runs the full check, and a full check that saw a reset is not kept.
+    salts = _wal_salts(wal)
+    stamps: list[tuple | None] = []
+    for candidate in (path, wal):
         try:
             st = candidate.stat()
         except FileNotFoundError:
             stamps.append(None)
             continue
-        if candidate is not path and st.st_size == 0:
+        if candidate is wal and st.st_size == 0:
             stamps.append(None)
             continue
-        stamps.append((st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns))
+        stamp = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+        stamps.append(stamp + (salts,) if candidate is wal else stamp)
     return tuple(stamps)
 
 
-def read_member_database_identity(path: Path) -> tuple[str, str]:
+def _wal_salts(wal: Path) -> bytes | None:
+    """The WAL header's salt-1 and salt-2 (bytes 16-23), or ``None`` when unreadable.
+
+    SQLite changes both salts when it starts the WAL over, and a frame counts only
+    when its salts match the header (sqlite.org/fileformat2.html, sections 4.1 and
+    4.4), so the same salts mean the same WAL generation. Only the ``-wal`` file
+    is opened: SQLite keeps no lock on it (its WAL locks are on ``-shm`` and its
+    file locks on ``memory.db``, sqlite.org/walformat.html section 2.3). Never
+    open and close ``memory.db`` itself here: on POSIX, closing any descriptor of
+    a file drops every lock this process's SQLite connections hold on it
+    (sqlite.org/howtocorrupt.html section 2.2). A Windows sharing error is
+    ``None`` too, which runs the full check. A ``-wal`` that is not a regular file
+    is ``None`` as well; it is opened without blocking, so a FIFO there cannot hang.
+    """
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(wal, flags)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        header = os.read(fd, 24)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    return header[16:24] if len(header) == 24 else None
+
+
+def _only_the_wal_grew(old: tuple, new: tuple) -> bool:
+    """Whether *new* differs from *old* only by frames appended to the same WAL.
+
+    ``memory.db`` itself must stamp the same (a checkpoint writes it, a copy or a
+    restore replaces it), and the WAL must be the same file (dev, inode) and not
+    smaller, with the same header salts. No WAL before and one now, or a WAL gone,
+    shrunk, replaced, started over or with unreadable salts, is a different file
+    state. The same size counts: SQLite never shrinks the WAL while a connection
+    stays open, so after a checkpoint the next generation writes from the start of
+    a file already at its high-water size, with new salts once and then the same
+    ones. Bytes rewritten in place at the same size or larger pass here; the full
+    check at least every ``_FULL_CHECK_MAX_AGE_SECS`` finds them.
+    """
+    if new == old or new[0] is None or new[0] != old[0]:
+        return False
+    old_wal, new_wal = old[1], new[1]
+    if old_wal is None or new_wal is None or new_wal[5] is None:
+        return False
+    return new_wal[:2] == old_wal[:2] and new_wal[2] >= old_wal[2] and new_wal[5] == old_wal[5]
+
+
+def read_member_database_identity(path: Path, *, full: bool = False) -> tuple[str, str]:
     """Inspect only an existing file; missing and old-format files are errors.
 
     The full check (``PRAGMA quick_check`` reads every page) is cached per file
@@ -138,30 +227,113 @@ def read_member_database_identity(path: Path) -> tuple[str, str]:
     rewritten or damaged file moves the stamp and is checked again. Only a file
     that passed is kept, so a failure raises again on every call. A missing file
     raises before the cache is read.
+
+    When only the WAL grew since the kept pass (:func:`_only_the_wal_grew`: every
+    commit appends to it), the identity row and the table probes run but not
+    ``quick_check``: ``memory.db`` itself is unchanged and the WAL is the same
+    generation. SQLite checks WAL frame checksums only when it rebuilds the WAL
+    index, so frame bytes rewritten in place by an outside tool are not caught
+    until the next checkpoint or full check. ``full=True`` is for a caller that decides
+    about a copy, a backup, a restore or an adoption: it skips that shortcut and
+    reuses only a pass whose full check saw this very stamp, so any move of either
+    file since the last full check runs it again.
+
+    A kept pass also expires ``_FULL_CHECK_MAX_AGE_SECS`` after its full check
+    started. The first lookup after that claims the store and runs the full check;
+    other lookups take the shortcut until it ends. ``full=True`` never waits on or
+    takes the claim. A failed full check drops the kept pass, so every later lookup
+    runs the full check and raises.
     """
-
-    from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
-
-    sqlite3 = vm.sqlite3
-
     resolved = Path(path).resolve()
     before = _file_stamp(resolved)
-    if before[0] is not None:
-        kept = _IDENTITY_CACHE.get(resolved)
-        if kept is not None and kept[0] == before:
+    with _CLAIM_LOCK:
+        kept = _IDENTITY_CACHE.get(resolved) if before[0] is not None else None
+        failures = _FAILED_CHECKS
+    if full:
+        if kept is not None and kept[2] == before:
             return kept[1]
-    db = sqlite3.connect(read_only_uri(resolved), uri=True)
+        return _checked_identity(resolved, before)
+    if kept is None or not (kept[0] == before or _only_the_wal_grew(kept[0], before)):
+        return _checked_identity(resolved, before)
+    claimed = _now() - kept[3] >= _FULL_CHECK_MAX_AGE_SECS and _claim(resolved, kept)
     try:
-        identity = _member_identity(db)
+        if not claimed:
+            if kept[0] == before:
+                return kept[1]
+            identity = _probed_identity(resolved)
+            with _CLAIM_LOCK:
+                # A full check that failed while this one probed: run the full check.
+                passed = identity == kept[1] and _FAILED_CHECKS == failures
+                if passed and _IDENTITY_CACHE.get(resolved) is kept:
+                    _IDENTITY_CACHE[resolved] = (before, identity, kept[2], kept[3])
+            if passed:
+                return identity
+        return _checked_identity(resolved, before)
+    finally:
+        if claimed:
+            with _CLAIM_LOCK:
+                _CLAIMS.discard(resolved)
+
+
+def _claim(resolved: Path, kept: tuple) -> bool:
+    """Take the expired store's full check, unless another lookup runs it or ran it.
+
+    When the cache entry is not *kept*, a newer check replaced it, or a failed one
+    dropped it (which the caller sees in ``_FAILED_CHECKS``).
+    """
+    with _CLAIM_LOCK:
+        if resolved in _CLAIMS or _IDENTITY_CACHE.get(resolved) is not kept:
+            return False
+        _CLAIMS.add(resolved)
+        return True
+
+
+def _connect_read_only(resolved: Path) -> sqlite3.Connection:
+    from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
+
+    return vm.sqlite3.connect(read_only_uri(resolved), uri=True)
+
+
+def _probed_identity(resolved: Path) -> tuple[str, str]:
+    """The identity row and the table probes, without ``quick_check``."""
+    db = _connect_read_only(resolved)
+    try:
+        identity = _identity_row(db)
+        _probe_tables(db)
     finally:
         db.close()
+    return identity
+
+
+def _checked_identity(resolved: Path, before: tuple) -> tuple[str, str]:
+    """Run the full check and keep a pass; a failure drops the kept pass and raises."""
+    global _FAILED_CHECKS
+    started = _now()
+    with _CLAIM_LOCK:
+        failures = _FAILED_CHECKS
+    try:
+        db = _connect_read_only(resolved)
+        try:
+            identity = _member_identity(db)
+        finally:
+            db.close()
+    except BaseException:
+        with _CLAIM_LOCK:
+            _IDENTITY_CACHE.pop(resolved, None)
+            _FAILED_CHECKS += 1
+        raise
     if any(len(value) > _IDENTITY_CACHE_MAX_CHARS for value in identity):
         return identity
-    # Kept only when nothing wrote the file while it was checked.
-    if before[0] is not None and _file_stamp(resolved) == before:
-        if len(_IDENTITY_CACHE) >= _IDENTITY_CACHE_MAX:
-            _IDENTITY_CACHE.clear()
-        _IDENTITY_CACHE[resolved] = (before, identity)
+    # Kept only when nothing but WAL frames was written while it was checked.
+    after = _file_stamp(resolved)
+    if before[0] is not None and (after == before or _only_the_wal_grew(before, after)):
+        with _CLAIM_LOCK:
+            # A check that failed after this one started saw newer bytes: keep nothing.
+            if _FAILED_CHECKS != failures:
+                return identity
+            if len(_IDENTITY_CACHE) >= _IDENTITY_CACHE_MAX:
+                _IDENTITY_CACHE.clear()
+            _IDENTITY_CACHE[resolved] = (before, identity, before, started)
     return identity
 
 
@@ -318,11 +490,16 @@ def _write_history(self: VectorMemoryStore, day: str, content: str) -> None:
 
 def _append_history(self: VectorMemoryStore, entry: str) -> None:
     from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
+    from kiro_crew.memory import memory_zone
 
     datetime = vm.datetime
 
+    # The callers hold the write transaction, so this reads only the zone already
+    # published: each caller finds it once before taking the lock, where finding it
+    # can read the host's zone files.
+    zone = memory_zone(refresh=False)
     with self._db_lock:
-        now = datetime.now().astimezone()
+        now = datetime.now(zone).astimezone(zone)
         day = now.date().isoformat()
         row = self.db.execute("SELECT content FROM memory_history WHERE day=?", (day,)).fetchone()
         content = row[0] if row else f"# {day}\n"
@@ -333,6 +510,9 @@ def _append_history(self: VectorMemoryStore, entry: str) -> None:
 def append_history(self: VectorMemoryStore, entry: str) -> None:
     if self.algorithm_version != "v2":
         raise ValueError("Database history requires member memory")
+    from kiro_crew.memory import memory_zone
+
+    memory_zone()  # Before the lock: see _append_history.
     with self._db_lock:
         self.db.execute("BEGIN IMMEDIATE")
         try:
@@ -399,10 +579,12 @@ def _read_editable_history_for_day(self: VectorMemoryStore, day: str) -> str:
 
 def read_editable_history(self: VectorMemoryStore) -> str:
     from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
+    from kiro_crew.memory import memory_zone
 
     datetime = vm.datetime
 
-    day = datetime.now().astimezone().date().isoformat()
+    zone = memory_zone()
+    day = datetime.now(zone).astimezone(zone).date().isoformat()
     with self._db_lock:
         return self._read_editable_history_for_day(day)
 
@@ -415,10 +597,12 @@ def replace_today_history(
     validate_current: Callable[[str], None],
 ) -> bool:
     from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
+    from kiro_crew.memory import memory_zone
 
     datetime = vm.datetime
 
-    day = datetime.now().astimezone().date().isoformat()
+    zone = memory_zone()
+    day = datetime.now(zone).astimezone(zone).date().isoformat()
     with self._db_lock:
         self.db.execute("BEGIN IMMEDIATE")
         try:
@@ -570,6 +754,7 @@ def apply_consolidation(
     """
 
     from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
+    from kiro_crew.consolidation_semantic_shape import read_delete_flags
 
     _EPISODIC_TEXT_MAX = vm._EPISODIC_TEXT_MAX
     _EPISODIC_TEXT_MIN = vm._EPISODIC_TEXT_MIN
@@ -582,10 +767,14 @@ def apply_consolidation(
         raise ValueError("Consolidation requires a member database and stable source id")
     if type(source_total) is not int or source_total < len(messages):
         raise ValueError("Consolidation source total cannot precede its message count")
+    result = read_delete_flags(result, vm.logger)
     source_count = len(messages)
     source_digest = consolidation_source_digest(messages)
     source = f"consolidation:{session_key}"
     receipt: dict = {"source_id": source_id, "semantic": 0, "episodic": 0, "lessons": 0}
+    from kiro_crew.memory import memory_zone
+
+    memory_zone()  # Before the lock: see _append_history.
     # Model metadata the schema cannot take: unknown field names dropped from
     # facts that still land, and facts skipped for an invalid known field.
     fields_dropped = metadata_rejected = 0
@@ -673,6 +862,7 @@ def apply_consolidation(
                     messages=messages,
                     session_key=session_key,
                 )
+                reaffirmed: list[str] = []
                 rejection = self._write_semantic(
                     key,
                     json.dumps(value, ensure_ascii=False),
@@ -682,8 +872,9 @@ def apply_consolidation(
                     expected_revision=evidence.revision if evidence else None,
                     correction=evidence,
                     _consolidation=True,
+                    _reaffirmed=reaffirmed,
                 )
-                if not rejection:
+                if not rejection and not reaffirmed:
                     receipt["semantic"] += 1
                     fresh["fact"].append(key)
                     if facets:
@@ -703,8 +894,12 @@ def apply_consolidation(
                     importance = float(item.get("importance", 0.5))
                 except (TypeError, ValueError):
                     continue
+                # A lone surrogate is JSON-legal but not UTF-8 encodable: the
+                # lookup below binds the text, and a raise there would roll back
+                # the whole span, so the item is skipped instead.
                 if (
                     not _EPISODIC_TEXT_MIN <= len(text) <= _EPISODIC_TEXT_MAX
+                    or not utf8_encodable(text)
                     or _contains_injection(text)
                     or not isinstance(tags, list)
                     or any(not isinstance(tag, str) for tag in tags)
@@ -809,13 +1004,18 @@ def apply_consolidation(
                     if dedup.mode != lesson_dedup.MODE_OFF
                     else None
                 )
-                if not self._write_semantic(
-                    key,
-                    json.dumps(value, ensure_ascii=False),
-                    0.9,
-                    source,
-                    metadata={"source_ref": source_id},
-                    _consolidation=True,
+                reaffirmed_lesson: list[str] = []
+                if (
+                    not self._write_semantic(
+                        key,
+                        json.dumps(value, ensure_ascii=False),
+                        0.9,
+                        source,
+                        metadata={"source_ref": source_id},
+                        _consolidation=True,
+                        _reaffirmed=reaffirmed_lesson,
+                    )
+                    and not reaffirmed_lesson
                 ):
                     receipt["lessons"] += 1
                     fresh["directive"].append(key)
@@ -827,7 +1027,9 @@ def apply_consolidation(
                             memory_schema.facet_stamp_params(f"key:{key}", facets),
                         )
             entry = result.get("history_entry")
-            if isinstance(entry, str) and entry.strip():
+            # The history line is stored as text too: one that is not UTF-8
+            # encodable is left out, as a blank one is, and the span applies.
+            if isinstance(entry, str) and entry.strip() and utf8_encodable(entry):
                 self._append_history(entry)
             # Present only when nonzero, so a clean span's receipt keeps its shape.
             if fields_dropped:

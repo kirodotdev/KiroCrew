@@ -150,6 +150,27 @@ def test_a_submodule_scan_the_launcher_did_not_start_raises(monkeypatch, tmp_pat
     assert ran[-1][ran[-1].index("-C") + 1] == sub
 
 
+def test_a_submodule_scan_that_times_out_raises(monkeypatch, tmp_path) -> None:
+    # git started in the submodule and did not answer in time, so the real call's git can
+    # run there too: a missing answer is a refusal, not "no hooks".
+    top = str(tmp_path)
+    sub = os.path.join(top, "sub")
+
+    def answer(argv: list[str]) -> tuple[int, bytes, bytes]:
+        where = argv[argv.index("-C") + 1]
+        if "rev-parse" in argv:
+            return 0, f"{top}\n".encode(), b""
+        if "ls-files" in argv and where == top:
+            return 0, b"160000 " + b"0" * 40 + b" 0\tsub\0", b""
+        if "--get-regexp" in argv and where == sub:
+            raise subprocess.TimeoutExpired(argv, 10)
+        return 1, b"", b""
+
+    _answer(monkeypatch, answer)
+    with pytest.raises(gch.ConfigHookScanError, match="timed out"):
+        _scan(tmp_path)
+
+
 # ── the worktree endpoint's git ─────────────────────────────────────────────
 
 

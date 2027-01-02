@@ -124,33 +124,10 @@ _RUNNING_PREFIX = "Running: "
 
 _READING_PREFIX = "Reading "
 
-# The computer-use MCP server key and the raw ACP title prefix its tools arrive
-# under.  Named here (not in the feature package) because ``classify_tool_title``
-# is the ONE evaluator-adjacent function that must know the prefix, and this
-# module must not import a feature package (boot order: the policy loader runs
+# The computer-use MCP server key.  Named here (not in the feature package) because
+# this module must not import a feature package (boot order: the policy loader runs
 # before any feature import).
 CU_MCP_SERVER = "kirocrew-computer"
-
-_CU_TITLE_PREFIX = f"mcp__{CU_MCP_SERVER}__"
-
-
-def is_computer_use_title(tool_name: str) -> bool:
-    """True when *tool_name* is a computer-use MCP tool title.
-
-    Shared by ``hooks.on_tool_call``'s approval clamp and read-only pair so the
-    prefix test lives in exactly one place.
-    """
-    return tool_name.startswith(_CU_TITLE_PREFIX)
-
-
-def computer_use_action_from_title(tool_name: str) -> str:
-    """The bare action name behind a computer-use MCP title, or ``""``.
-
-    ``mcp__kirocrew-computer__computer_click`` -> ``computer_click``.  Returns
-    ``""`` for any other title so a caller can branch without a second prefix
-    test.
-    """
-    return tool_name[len(_CU_TITLE_PREFIX) :] if is_computer_use_title(tool_name) else ""
 
 
 def classify_tool_title(tool_name: str) -> Tuple[Tuple[str, str], ...]:

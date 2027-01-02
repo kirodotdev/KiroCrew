@@ -128,6 +128,12 @@ export function queueEntryRelay(meta: unknown): { relay?: RelaySender } {
   return relay ? { relay } : {}
 }
 
+/** The gateway's mark on a workflow marker's row (`meta.kas_marker`), so the
+ *  `queue_pop` rebuild draws the same workflow notice a reload does. */
+export function queueEntryKasMarker(meta: unknown): { kas_marker?: true } {
+  return meta && typeof meta === 'object' && (meta as Record<string, unknown>).kas_marker === true ? { kas_marker: true } : {}
+}
+
 /** The send's knowledge envelope mark (`meta.knowledgeEnvelope`, bounded by the
  *  gateway's `knowledge_meta`), so the queue card hides exactly that envelope
  *  (`knowledgeEnvelopeEnd` checks it against the entry's text). */
@@ -149,6 +155,15 @@ export function queueEntryDecisionStrip(meta: unknown): { decisions_strip?: Reco
 export function queueEntrySendId(meta: unknown): { sendId?: string } {
   const id = meta && typeof meta === 'object' ? (meta as Record<string, unknown>).sendId : undefined
   return typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id) ? { sendId: id } : {}
+}
+
+/** The decision card a queue entry answers, so its row is known as the gateway's words
+ *  (`answersDecisionCard`), and that card as it was answered, so the row is drawn as the card
+ *  from the moment it waits (`answeredFaceOf` checks it). */
+export function queueEntryDecisionCard(meta: unknown): { decisionCardId?: string; decisionCardFace?: object } {
+  const { decisionCardId: id, decisionCardFace: face } = (meta && typeof meta === 'object' ? meta : {}) as Record<string, unknown>
+  if (typeof id !== 'string' || !id) return {}
+  return { decisionCardId: id, ...(face && typeof face === 'object' ? { decisionCardFace: face } : {}) }
 }
 
 /** The paste blocks behind a queue entry's text, when THIS browser sent it.
@@ -191,7 +206,7 @@ export function queueEntryAttachments(meta: unknown): QueueEntryAttachments {
 
 /** One queued-message entry as normalized by `fetchSlotDetail` from the backend
  *  slot-detail `queue` field. */
-export type SlotQueueItem = { sendId?: string; content: string; queueId: string; ts: string; kind?: string; appLabel?: string; automationSteer?: true; quote?: MessageQuote; banner?: string; restored?: boolean; held?: boolean; written?: boolean; withdrawable?: boolean; durable?: false; knowledgeEnvelope?: KnowledgeEnvelopeMark; author?: PublicPrincipal; editRev?: number } & QueueEntryAttachments
+export type SlotQueueItem = { sendId?: string; content: string; queueId: string; ts: string; kind?: string; appLabel?: string; webhookLabel?: string; decisionCardId?: string; decisionCardFace?: object; automationSteer?: true; quote?: MessageQuote; banner?: string; restored?: boolean; held?: boolean; written?: boolean; withdrawable?: boolean; durable?: false; knowledgeEnvelope?: KnowledgeEnvelopeMark; author?: PublicPrincipal; editRev?: number } & QueueEntryAttachments
 
 /** Coerce one workflow wire field to the string `WorkflowRunProgress` declares.
  *
@@ -209,7 +224,7 @@ export type SlotQueueItem = { sendId?: string; content: string; queueId: string;
  *  "[object Object]" in the chat, which is worse than the field being absent. */
 export const workflowText = (value: unknown): string => (typeof value === 'string' ? value : '')
 
-export async function fetchSlotDetail(key: string, limit?: number, opts?: { crewApi?: boolean }): Promise<
+export async function fetchSlotDetail(key: string, limit?: number, opts?: { crewApi?: boolean; identity?: string; signal?: AbortSignal }): Promise<
   ReturnType<typeof normalizeSlotDetail> & { readStartedAt: number; crewItems?: CrewItemsResult }
 > {
   // A limit takes the handler's most-recent-N slice. `undefined` is the
@@ -226,7 +241,7 @@ export async function fetchSlotDetail(key: string, limit?: number, opts?: { crew
   const read = opts?.crewApi ? startCrewItemsRead(key) : null
   let d: Awaited<ReturnType<typeof api.chatSlotDetail>>
   try {
-    d = await (limit === undefined ? api.chatSlotDetail(key) : api.chatSlotDetail(key, limit))
+    d = await (limit === undefined ? api.chatSlotDetail(key) : opts?.identity ? api.chatSlotDetail(key, limit, undefined, opts.signal, opts.identity) : opts?.signal ? api.chatSlotDetail(key, limit, undefined, opts.signal) : api.chatSlotDetail(key, limit))
   } catch (err) {
     read?.abort()
     throw err
@@ -250,5 +265,5 @@ export function normalizeSlotDetail(key: string, d: Awaited<ReturnType<Response[
  *  payload without the store, so both surfaces see one entry shape. */
 export function normalizeQueueEntries(raw: unknown): SlotQueueItem[] {
   type QueueItem = string | { content: string; id: string; meta?: unknown; editRev?: unknown }
-  return ((Array.isArray(raw) ? raw : []) as QueueItem[]).map((q: QueueItem) => typeof q === 'string' ? { content: q, queueId: secureRandomId(), ts: new Date().toISOString() } : { content: q.content, queueId: q.id, ts: new Date().toISOString(), ...(typeof (q.meta as Record<string, unknown> | undefined)?.kind === 'string' ? { kind: (q.meta as Record<string, unknown>).kind as string } : {}), ...(typeof (q.meta as Record<string, unknown> | undefined)?.appLabel === 'string' ? { appLabel: (q.meta as Record<string, unknown>).appLabel as string } : {}), ...((q.meta as Record<string, unknown> | undefined)?.automationSteer === true ? { automationSteer: true as const } : {}), ...((q.meta as Record<string, unknown> | undefined)?.restored === true ? { restored: true as const } : {}), ...((q.meta as Record<string, unknown> | undefined)?.held === true ? { held: true as const } : {}), ...((q.meta as Record<string, unknown> | undefined)?.written === true ? { written: true as const } : {}), ...((q.meta as Record<string, unknown> | undefined)?.withdrawable === true ? { withdrawable: true as const } : {}), ...((q.meta as Record<string, unknown> | undefined)?.durable === false ? { durable: false as const } : {}), ...queueEntryAttachments(q.meta), ...queueEntryQuote(q.meta), ...queueEntryBanner(q.meta), ...queueEntrySendId(q.meta), ...queueEntryKnowledgeEnvelope(q.meta), ...queueEntryAuthor(q.meta), ...(Number.isInteger(q.editRev) ? { editRev: q.editRev as number } : {}) })
+  return ((Array.isArray(raw) ? raw : []) as QueueItem[]).map((q: QueueItem) => typeof q === 'string' ? { content: q, queueId: secureRandomId(), ts: new Date().toISOString() } : { content: q.content, queueId: q.id, ts: new Date().toISOString(), ...(typeof (q.meta as Record<string, unknown> | undefined)?.kind === 'string' ? { kind: (q.meta as Record<string, unknown>).kind as string } : {}), ...(typeof (q.meta as Record<string, unknown> | undefined)?.appLabel === 'string' ? { appLabel: (q.meta as Record<string, unknown>).appLabel as string } : {}), ...(typeof (q.meta as Record<string, unknown> | undefined)?.webhookLabel === 'string' ? { webhookLabel: (q.meta as Record<string, unknown>).webhookLabel as string } : {}), ...queueEntryDecisionCard(q.meta), ...((q.meta as Record<string, unknown> | undefined)?.automationSteer === true ? { automationSteer: true as const } : {}), ...((q.meta as Record<string, unknown> | undefined)?.restored === true ? { restored: true as const } : {}), ...((q.meta as Record<string, unknown> | undefined)?.held === true ? { held: true as const } : {}), ...((q.meta as Record<string, unknown> | undefined)?.written === true ? { written: true as const } : {}), ...((q.meta as Record<string, unknown> | undefined)?.withdrawable === true ? { withdrawable: true as const } : {}), ...((q.meta as Record<string, unknown> | undefined)?.durable === false ? { durable: false as const } : {}), ...queueEntryAttachments(q.meta), ...queueEntryQuote(q.meta), ...queueEntryBanner(q.meta), ...queueEntrySendId(q.meta), ...queueEntryKnowledgeEnvelope(q.meta), ...queueEntryAuthor(q.meta), ...(Number.isInteger(q.editRev) ? { editRev: q.editRev as number } : {}) })
 }

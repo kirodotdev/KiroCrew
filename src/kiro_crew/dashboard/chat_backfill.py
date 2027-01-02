@@ -26,6 +26,7 @@ from typing import Any, NamedTuple
 from urllib.parse import quote
 
 from kiro_crew.dashboard.chat_utils import slot_history_key
+from kiro_crew.dashboard.restored_rows import chained_older
 from kiro_crew.dashboard.system_notices import is_system_notice
 from kiro_crew.dashboard.urls import dashboard_link_origin
 from kiro_crew.messaging.alternation_echo import is_stored_echo_row
@@ -217,7 +218,7 @@ def select_backfill_messages(
         # whose units are on-disk lines is the correct one. The durable-only
         # ``_disk_older_durable_count`` measures positions over durable rows,
         # a different unit.
-        disk_older = getattr(slot, "_disk_older_count", 0) or 0
+        disk_older = chained_older(slot)
         if disk_older > 0:
             prefix = _transcript_prefix(state, slot, disk_older)
             # A rotation after the archive check moved the rows that read sliced.

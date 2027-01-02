@@ -18,11 +18,14 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import test_crew_api_app_credential as kit
-import yaml
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
+from crew_api_published_credential import (  # noqa: F401 -- autouse fixture
+    published_credential_holds,
+)
 from jsonschema import Draft202012Validator
 from token_auth_helpers import clear_nonces  # noqa: F401 -- autouse fixture
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.dashboard import crew_api_auth
 from kiro_crew.dashboard import crew_api_idempotency as idempotency
@@ -45,8 +48,8 @@ ENTITLEMENT = "notifications.send"
 #: one is then left out, and the grant keeps the other.
 BOTH = f"{SCOPE} conversations:read"
 _SPEC = Path(__file__).resolve().parents[1] / "docs/request-for-change/assets/crew-api"
-_COMPONENTS = yaml.safe_load((_SPEC / "components.yaml").read_text(encoding="utf-8"))["components"]
-_PATHS = yaml.safe_load((_SPEC / "crew-public.yaml").read_text(encoding="utf-8"))["paths"]
+_COMPONENTS = load_yaml_file(_SPEC / "components.yaml")["components"]
+_PATHS = load_yaml_file(_SPEC / "crew-public.yaml")["paths"]
 
 
 class _Clock:
@@ -482,6 +485,41 @@ async def test_a_retry_with_the_same_idempotency_key_sends_one_note(store, clock
     )
     assert first[0] == again[0] == 201
     assert first[1]["id"] == again[1]["id"]
+    assert len(world.notes) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_keyed_retry_after_its_conversation_is_deleted_replays_the_note(
+    store, clock, world
+) -> None:
+    tokens = _grant(store, clock, [ENTITLEMENT])
+    world.conversations.owned = {"conv_mine": tokens["grant_id"]}
+    body = {"title": "x", "conversation": "conv_mine"}
+    keyed = {"Idempotency-Key": "k-gone"}
+    first = await _send(_as_app(_request(world, body, headers=keyed), store, tokens))
+    world.conversations.owned = {}
+    again = await _send(_as_app(_request(world, body, headers=keyed), store, tokens))
+    assert first[0] == again[0] == 201
+    assert first[1]["id"] == again[1]["id"]
+    assert len(world.notes) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_keyed_send_to_an_unknown_conversation_is_400_and_keeps_no_result(
+    store, clock, world
+) -> None:
+    tokens = _grant(store, clock, [ENTITLEMENT])
+    body = {"title": "x", "conversation": "conv_mine"}
+    keyed = {"Idempotency-Key": "k-unknown"}
+    status, answer, _headers = await _send(
+        _as_app(_request(world, body, headers=keyed), store, tokens)
+    )
+    assert (status, answer["error"]["param"]) == (400, "conversation")
+    world.conversations.owned = {"conv_mine": tokens["grant_id"]}
+    status, _answer, _headers = await _send(
+        _as_app(_request(world, body, headers=keyed), store, tokens)
+    )
+    assert status == 201
     assert len(world.notes) == 1
 
 

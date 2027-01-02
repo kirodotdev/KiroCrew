@@ -82,16 +82,17 @@ def idle_limit(session: object, timeout_secs: int, automated_timeout_secs: int) 
     never lengthens a hold. 0 turns it off.
 
     A session an explicit ``/new`` superseded and no turn has used since
-    (``_Session.superseded_at``) gets no idle grace: its chat moved on.
+    (``_Session.superseded_at``) gets no idle grace: its chat moved on. One left for a
+    new desktop agent chat gets ``superseded_grace_secs`` at most.
     """
+    limit = timeout_secs
+    if getattr(session, "last_turn_automated", False) is True:
+        if isinstance(automated_timeout_secs, int) and 0 < automated_timeout_secs < timeout_secs:
+            limit = automated_timeout_secs
     superseded_at = getattr(session, "superseded_at", None)
     if isinstance(superseded_at, float) and superseded_at >= getattr(session, "last_used", 0.0):
-        return 0
-    if getattr(session, "last_turn_automated", False) is not True:
-        return timeout_secs
-    if isinstance(automated_timeout_secs, int) and 0 < automated_timeout_secs < timeout_secs:
-        return automated_timeout_secs
-    return timeout_secs
+        return min(limit, getattr(session, "superseded_grace_secs", 0))
+    return limit
 
 
 _NAMED_KEPT = 10  # keys the summary names; each kept one also has its own INFO line

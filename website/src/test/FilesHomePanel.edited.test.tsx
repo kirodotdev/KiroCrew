@@ -67,6 +67,9 @@ describe('FilesHomePanel Edited view', () => {
       expect.stringContaining('notes.md'),
       expect.stringContaining('old.txt'),
     ])
+    expect(rows[0].querySelector('.lucide-file-code')).toHaveClass('shrink-0', 'opacity-60')
+    expect(rows[0].querySelector('.lucide-file-code')).toHaveAttribute('width', '14')
+    expect(rows[1].querySelector('.lucide-file-text')).toBeInTheDocument()
     // Inside the project the folder is relative; outside it is absolute.
     expect(rows[0]).toHaveTextContent('src')
     expect(rows[1]).toHaveTextContent('/elsewhere')
@@ -249,6 +252,28 @@ describe('FilesHomePanel Edited view: Show changes', () => {
     await clickShowChanges()
     await waitFor(() => expect(onOpenSnapshotDiff).toHaveBeenCalledOnce(), CHAIN)
     expect(onFileOpen).not.toHaveBeenCalled()
+  })
+
+  it('makes a tab already open on the expired change ask for its summary again', async () => {
+    // The lookup answers with the same change id the tab was opened on, so the
+    // tab's cached summary of the stored sides is marked stale; another chat's is not.
+    H.api.sessionFileDiff.mockReset().mockResolvedValue({ path: FILE, available: false, before: '', after: '', reason: 'snapshot_expired' })
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const key = ['file-diff-summary', FILE, 'snapshot', 's1', '', 'change-1']
+    const other = ['file-diff-summary', FILE, 'snapshot', 's2', '', 'change-1']
+    const live = ['file-diff-summary', FILE, 'head', 's1', '', '']
+    for (const k of [key, other, live]) qc.setQueryData(k, { status: 'modified' })
+    const onOpenSnapshotDiff = vi.fn()
+    render(
+      <QueryClientProvider client={qc}>
+        <SessionFilesList slot="s1" projectDir={DIR} active onFileOpen={vi.fn()} onOpenDiff={vi.fn()} onOpenSnapshotDiff={onOpenSnapshotDiff} />
+      </QueryClientProvider>,
+    )
+    await clickShowChanges()
+    await waitFor(() => expect(onOpenSnapshotDiff).toHaveBeenCalledOnce(), CHAIN)
+    expect(qc.getQueryState(key)?.isInvalidated).toBe(true)
+    expect(qc.getQueryState(other)?.isInvalidated).toBe(false)
+    expect(qc.getQueryState(live)?.isInvalidated).toBe(false)
   })
 
   it("hands a change held as stored sides to the host's snapshot opener with this chat's slot", async () => {

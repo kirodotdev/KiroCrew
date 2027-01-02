@@ -30,6 +30,8 @@ _PAGE = "https://app.example/form"
 def _quiet(_floor_monkeypatch: pytest.MonkeyPatch) -> Any:
     from unittest.mock import MagicMock
 
+    # The synthetic app slot belongs to an installed app with an acting browser.
+    _floor_monkeypatch.setattr(mod.browser_sites, "app_browser_mode", lambda app: "act")
     _floor_monkeypatch.setattr(mod, "_sel", lambda: MagicMock())
     _floor_monkeypatch.setattr(bht, "_pending", {})
     hub_mod.reset_live_hub()
@@ -73,7 +75,9 @@ def _page(url: str) -> None:
 
 def _ran(sup: _Supervisor, op: str) -> bool:
     if op == "js":
-        return any(h == "js" and kw.get("expression") == _JS["expression"] for h, kw in sup.calls)
+        # A script run on a site grant starts with the check of its host.
+        script = _JS["expression"]
+        return any(h == "js" and str(kw.get("expression")).endswith(script) for h, kw in sup.calls)
     return any(h == op for h, _kw in sup.calls)
 
 

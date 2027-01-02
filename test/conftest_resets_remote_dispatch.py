@@ -17,9 +17,10 @@ def _forget_remote_crew_versions():
     """Give every test an empty remote-dispatch version record and warn-once set.
 
     ``remote_dispatch_routes.check_version`` records each crew's version in
-    ``_PEER_VERSIONS`` and warns once per pair in ``_SKEW_WARNED``. Both are
-    process-global, so a test that reads a skewed crew would silence the warning,
-    and name its version, for a later test on the same worker.
+    ``_PEER_VERSIONS``, when it read it in ``_PEER_VERSION_READ_AT``, and warns once
+    per pair in ``_SKEW_WARNED``. All three are process-global, so a test that reads
+    a skewed crew would silence the warning, name its version, or let a later test
+    on the same worker reuse that read.
     """
 
     def _clear() -> None:
@@ -28,6 +29,7 @@ def _forget_remote_crew_versions():
         mod = sys.modules.get("kiro_crew.dashboard.handlers.remote_dispatch_routes")
         if mod is not None:
             mod._PEER_VERSIONS.clear()
+            getattr(mod, "_PEER_VERSION_READ_AT", {}).clear()
             mod._SKEW_WARNED.clear()
 
     _clear()

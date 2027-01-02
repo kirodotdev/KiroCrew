@@ -113,7 +113,8 @@ export interface LanguageContextValue {
   catalogFailed: boolean
 }
 
-const LanguageContext = createContext<LanguageContextValue | null>(null)
+/** Exported for a capture page or a test, which states its language here and leaves the stored choice alone. */
+export const LanguageContext = createContext<LanguageContextValue | null>(null)
 
 export function LanguageProvider({ children }: { children: ReactNode }) {
   const [language, setLanguageState] = useState<string>(readStoredLanguage)

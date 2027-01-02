@@ -23,6 +23,16 @@ mirror rebuilds those elements from the spec with :func:`keep_env_references`, a
 resolved value never reaches that file. Until goose gets a launch path that keeps the
 value off its disk, its references stay unresolved there, as before.
 
+A reference also resolves against the session's OWN extra environment, the one its
+harness child is started with (:func:`session_env`), laid over the gateway's view
+under the same filters, so a value only that session has (a per-session broker URL,
+say) reaches the server as it does under kiro-cli, which expands from its own
+environment. The owner that builds a session's array (``AcpClient``, or a shared
+``AcpRuntime``, whose sharing key holds that environment) opens the scope; the
+pooled rewrite pass never runs inside one. On KAS the same scope relays such a
+reference by NAME for the engine to fill (:func:`session_env_reference_names`), so
+no session value is written anywhere.
+
 No value is logged here; the expander logs a variable's NAME on a miss.
 
 The array's env also carries what the gateway adds for its own code:
@@ -32,11 +42,62 @@ server that runs Kiro Crew's own code, as the managed servers already get them.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
+import functools
 import re
-from typing import Any, Mapping
+from typing import Any, Callable, Iterator, Mapping, TypeVar
 
 #: A reference in either spelling, anywhere in a value (the expander's own pattern).
 _REFERENCE = re.compile(r"\$\{(?:env:)?[^}]+\}")
+
+#: The extra environment of the session whose MCP servers are being built, or
+#: ``None`` outside :func:`session_env`. A context variable, so a build for another
+#: session in another task or thread never sees it.
+_SESSION_ENV: contextvars.ContextVar[Mapping[str, str] | None] = contextvars.ContextVar(
+    "kirocrew_session_mcp_env", default=None
+)
+
+
+@contextlib.contextmanager
+def session_env(extra_env: Mapping[str, str] | None) -> Iterator[None]:
+    """Resolve references in this scope against *extra_env* too: one session's own."""
+    token = _SESSION_ENV.set(dict(extra_env or {}))
+    try:
+        yield
+    finally:
+        _SESSION_ENV.reset(token)
+
+
+_R = TypeVar("_R")
+
+
+def in_session_env(method: Callable[[Any], _R]) -> Callable[[Any], _R]:
+    """Run a session's *method* inside :func:`session_env` of that session's ``_extra_env``."""
+
+    @functools.wraps(method)
+    def scoped(self: Any) -> _R:
+        with session_env(getattr(self, "_extra_env", None)):
+            return method(self)
+
+    return scoped
+
+
+def session_env_reference_names() -> frozenset[str]:
+    """The names in the scope's session env that a reference may resolve to.
+
+    Only a name the session overlay keeps (``rewriter_env.session_env_overlay``):
+    a credential-shaped, scrubbed or denied name is never relayed, even when the
+    gateway holds a value under it, because KAS would expand it from its own
+    environment, the session's.
+    """
+    own = _SESSION_ENV.get()
+    if not own:
+        return frozenset()
+    from kiro_crew.mcp_gateway.rewriter_env import _placeholder_key, session_env_overlay
+
+    kept = session_env_overlay(own)
+    return frozenset(k for k in own if _placeholder_key(k) in kept)
 
 
 def carries_env_reference(entry: Any) -> bool:
@@ -56,7 +117,10 @@ def expand_entry_env(name: str, entry: Any) -> Any:
         return entry
     from kiro_crew.mcp_gateway.rewriter_env import _expand_env_map
 
-    return {**entry, "env": _expand_env_map(dict(entry["env"]), server=name)}
+    return {
+        **entry,
+        "env": _expand_env_map(dict(entry["env"]), server=name, session_env=_SESSION_ENV.get()),
+    }
 
 
 def keep_env_references(

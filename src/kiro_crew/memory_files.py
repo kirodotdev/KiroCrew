@@ -42,10 +42,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator, List, Optional
 
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, on_event_loop
 from kiro_crew.bounded_read import bounded_read
 from kiro_crew.hooks import (
     FileTooLargeError,
+    _darwin_case_alias_matches,
     is_unc_shape,
     safe_read_file_bytes_nolink,
     unc_probe_allowed,
@@ -53,7 +54,12 @@ from kiro_crew.hooks import (
 from kiro_crew.memory_startup import require_memory_ready
 from kiro_crew.pinned_fs import fd_real_path
 from kiro_crew.platform.interfaces import MemoryEntry, MemoryRoots
-from kiro_crew.platform_compat import file_lock, first_linked_ancestor, is_link_or_junction
+from kiro_crew.platform_compat import (
+    file_lock,
+    first_linked_ancestor,
+    is_link_or_junction,
+    strip_extended_length_prefix,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -95,6 +101,17 @@ def memory_files_for(roots: MemoryRoots) -> "Any":
         logger.debug("no platform context; using local memory files", exc_info=True)
         return LocalMemoryFiles(roots)
     return provider.files_for(roots)
+
+
+def without_leading_marks(text: str) -> str:
+    """*text* without the byte-order marks it starts with (a "UTF-8 with BOM" save).
+
+    Takes text already decoded as strict ``utf-8``: a ``utf-8-sig`` text read answers
+    ``""`` for a file cut inside the mark, and the next append would replace that
+    file. Every leading mark goes, because a write puts none back: one left at the
+    start would be taken for the file's own mark by the read after it.
+    """
+    return text.lstrip("\ufeff")
 
 
 class LocalMemoryFiles:
@@ -170,7 +187,7 @@ class LocalMemoryFiles:
                 "memory read target is not a lone regular inode (hardlink/special)",
             )
             raise OSError(f"memory read refused (leaf is not a lone regular file): {path}")
-        return path.read_text(encoding="utf-8")
+        return without_leading_marks(path.read_text(encoding="utf-8"))
 
     def read_text_for_rewrite(self, path: Path) -> str:
         """See ``MemoryFiles.read_text_for_rewrite``.
@@ -198,7 +215,7 @@ class LocalMemoryFiles:
             raise OSError(f"memory write refused (rewrite leaf is not a lone regular file): {path}")
         # Strict decode on this read-modify-write path: the caller rewrites the
         # whole file, so a lossy read would persist U+FFFD over the original bytes.
-        return path.read_text(encoding="utf-8")
+        return without_leading_marks(path.read_text(encoding="utf-8"))
 
     def write(self, path: Path, content: str, *, newline: Optional[str] = None) -> None:
         """See ``MemoryFiles.write`` -- an UNCONDITIONAL publish."""
@@ -410,7 +427,7 @@ class LocalMemoryFiles:
             mode = _stat.S_IMODE(os.lstat(path).st_mode)
         except OSError:
             pass  # new file: let atomic_write apply the umask default
-        atomic_write(path, content, mode=mode, newline=newline)
+        atomic_write(path, content, mode=mode, newline=newline, fsync=not on_event_loop())
 
     def _audit_read_refusal(self, rule: str, path: Path | str, reason: str) -> None:
         """Best-effort SEL denial record for a refused markdown read.
@@ -483,7 +500,7 @@ class LocalMemoryFiles:
         # setups like a symlinked /home, those components are not
         # agent-writable, and stat-ing through a symlink is harmless there --
         # the same Windows-only rationale as the themes wiring
-        # (dashboard/handlers/themes.py::_resolve_local_source). The walk
+        # (dashboard/handlers/themes_install.py::_resolve_local_source). The walk
         # assumes the operator-configured workspace is absolute (every
         # in-tree constructor passes one); a relative workspace would walk
         # only the components the path itself names.
@@ -559,9 +576,21 @@ class LocalMemoryFiles:
                 raise OSError("Manual profile file has multiple hard links")
             if opened is None:
                 raise OSError("Cannot verify the opened manual profile file's location")
-            root = os.path.normcase(os.path.realpath(self._roots.memory_dir))
-            actual = os.path.normcase(opened)
-            expected = os.path.normcase(self._expected_opened_path(path))
+            # ``fd_real_path`` reports a Windows path without ``\\?\`` while
+            # ``realpath`` keeps it on a root spelled with it, so the prefix is
+            # folded off every operand. Lexical: a link below the root still
+            # yields a different path and is refused.
+            root = os.path.normcase(
+                strip_extended_length_prefix(os.path.realpath(self._roots.memory_dir))
+            )
+            actual = os.path.normcase(strip_extended_length_prefix(opened))
+            expected = os.path.normcase(
+                strip_extended_length_prefix(self._expected_opened_path(path))
+            )
+            # macOS reports the on-disk letter case, which can differ from the
+            # data home's spelling; the no-follow walk of *expected* decides.
+            if actual != expected and _darwin_case_alias_matches(descriptor, expected, opened):
+                actual = expected
             if actual != expected or os.path.commonpath([actual, root]) != root:
                 raise OSError("Opened manual profile file is outside its expected bound path")
             with os.fdopen(descriptor, "rb", closefd=False) as handle:
@@ -664,7 +693,7 @@ class LocalMemoryFiles:
             ):
                 continue  # rewritten mid-read: retry for a stable version
             try:
-                content = data.decode("utf-8")
+                content = without_leading_marks(data.decode("utf-8"))
             except UnicodeDecodeError:
                 logger.warning("memory file is not valid UTF-8: %s", path)
                 return refused("file is not valid UTF-8")

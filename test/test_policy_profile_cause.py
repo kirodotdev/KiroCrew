@@ -82,7 +82,7 @@ def test_validate_prints_the_cause_under_the_invalid_profile(profiles_dir, capsy
     )
     assert _run("validate") == 1
     lines = capsys.readouterr().out.splitlines()
-    at = lines.index("   profile deny-cron.json: INVALID→deny-all")
+    at = lines.index("   profile deny-cron.json: INVALID, unbound (no bind recovered on this load)")
     assert lines[at + 1] == f"      cause: {_NO_BIND_TYPE}"
     assert lines[-1] == "   profile ok.json: OK"
 

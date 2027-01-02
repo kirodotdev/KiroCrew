@@ -13,6 +13,8 @@ by that transport's reader. Pins that:
 * a number the card does not offer, ``0``, a word or ``approve`` answers nothing and
   is told to reply with a number; a second reply is stale; a stranger is told nothing;
 * a card one reply cannot answer (several questions, multi-select) gets no prompt;
+* a card's brief never costs it the prompt: it takes only the room the question and its
+  whole options leave in the smallest note (Discord's);
 * on Webex, where the note's thread stays open, a word in a question's thread is the
   ordinary conversation, not an answer.
 """
@@ -153,7 +155,9 @@ def gateway(request, tmp_path, monkeypatch):
     return SimpleNamespace(state=state, transport=transport, rest=rest)
 
 
-async def _open(gw: Any, questions: list[dict] = _ONE) -> asyncio.Future[Any]:
+async def _open(
+    gw: Any, questions: list[dict] = _ONE, brief: dict[str, str] | None = None
+) -> asyncio.Future[Any]:
     """Open the card the way the agent does, and deliver its note to the transport."""
     state = gw.state
     assert await state.open_agent_ask(_ASK, "chat-1", _SK, questions) == 1
@@ -165,6 +169,7 @@ async def _open(gw: Any, questions: list[dict] = _ONE) -> asyncio.Future[Any]:
         session_key=_SK,
         questions=state._agent_asks[_ASK]["questions"],
         session_title="Release notes",
+        brief=brief,
         **_WINDOW,
     )
     assert task is not None
@@ -310,6 +315,35 @@ async def test_options_the_owner_cannot_read_whole_get_no_prompt(gateway, labels
     await _open(gateway, card)
     assert "Reply" not in " ".join(_sent(gateway.transport, gateway.rest))
     assert gateway.state.bridge_actions._messages == {}
+
+
+@pytest.mark.asyncio
+async def test_a_brief_of_quotes_never_costs_a_card_its_reply_prompt(gateway):
+    """Telegram counts the escaped text, where one quote is six characters."""
+    await _open(gateway, brief={"background": "Rename " + '"' * 900})
+    [text] = _sent(gateway.transport, gateway.rest)
+    assert "Reply with the number of your answer" in text
+    assert "Rename" in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [40, 480], ids=["a-short-question", "a-long-question"])
+async def test_a_long_brief_never_costs_a_card_its_reply_prompt(gateway, size):
+    labels = [f"{n} " + "o" * 140 for n in ("first", "second", "third", "fourth")]
+    card = [
+        {
+            **_ONE[0],
+            "question": "q" * (size - 1) + "?",
+            "options": [{"label": label, "description": ""} for label in labels],
+        }
+    ]
+    future = await _open(gateway, card, {"background": "b" * 900, "why_you": "w" * 600})
+    note = " ".join(_sent(gateway.transport, gateway.rest))
+    assert "Reply" in note and all(label in note for label in labels)
+    # A short question leaves room for the brief; a long one keeps the prompt instead.
+    assert ("Why you: " in note) is (size == 40)
+    done, _said = await _answer(gateway, "2")
+    assert done and list(future.result().values()) == [labels[1]]
 
 
 @pytest.mark.asyncio

@@ -400,6 +400,8 @@ async def test_the_git_helper_is_never_allowed_to_prompt(clis):
     env = calls[0]["env"]
     assert env["GIT_TERMINAL_PROMPT"] == "0" and env["GCM_INTERACTIVE"] == "never"
     assert env["GIT_ASKPASS"] == "" and env["SSH_ASKPASS"] == ""
+    # WSL interop hands a Windows helper only the variables WSLENV names.
+    assert "GCM_INTERACTIVE" in env["WSLENV"].split(":")
 
 
 # ── End to end: real git, real guest proxy, real gateway channel ─────────
@@ -1664,7 +1666,14 @@ async def test_login_status_reads_exit_codes_and_never_asks_the_credential_helpe
     assert await git_gateway.login_status("dev.azure.com") == "unchecked"
     assert await git_gateway.login_status("bitbucket.org") == "unchecked"
     assert [c["argv"] for c in calls] == [
-        ("auth", "status", "--hostname", "github.com"),
+        (
+            "api",
+            "rate_limit",
+            "--jq",
+            'if .resources.graphql.limit > 0 then . else error("not signed in") end',
+            "--hostname",
+            "github.com",
+        ),
         ("account", "show", "--output", "none"),
     ]
     assert all(c["stdout"] == asyncio.subprocess.DEVNULL for c in calls)
@@ -1816,6 +1825,36 @@ async def test_strict_tier_reads_anonymously_and_refuses_pushes(monkeypatch, tie
     finally:
         link.stdout.feed_eof()
         await await_until(serve, what="gateway channel closed")
+
+
+def test_a_channels_login_policy_follows_its_live_chat_floor():
+    from unittest.mock import AsyncMock
+
+    from kiro_crew.chat_sandbox_floor import inherit_floor, note_floor
+
+    chat, other, child = "dashboard:floor-git", "dashboard:other-git", "subagent:floor-git"
+    source = AsyncMock(return_value=HEADER)
+    lends = True
+    channels = [
+        GitProxyChannel(
+            object(),
+            key,
+            agent="researcher",
+            logins_lent=lambda: lends,
+            credential_source=source,
+            http_session=object(),
+        )
+        for key in (chat, other, child)
+    ]
+    assert all(channel._logins_lent() for channel in channels)
+    note_floor(chat, "strict")
+    inherit_floor(child, chat)
+    assert not channels[0]._logins_lent()
+    assert channels[1]._logins_lent()
+    assert not channels[2]._logins_lent()
+    lends = False
+    assert not channels[1]._logins_lent()
+    source.assert_not_called()
 
 
 @pytest.mark.asyncio

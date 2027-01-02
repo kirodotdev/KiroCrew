@@ -37,7 +37,12 @@ from typing import Any
 
 from kiro_crew import hooks as hooks_mod
 from kiro_crew import sel as sel_mod
-from kiro_crew.config import KiroCrewConfig
+from kiro_crew.config import KiroCrewConfig, load_memo
+from kiro_crew.deny_notice import (
+    DENY_CAUSE_CHECK_FAILED,
+    DENY_CAUSE_NO_ALLOW_OFFERED,
+    HostSaid,
+)
 from kiro_crew.hooks import hook_gate_kwargs
 
 logger = logging.getLogger(__name__)
@@ -49,10 +54,20 @@ OUTCOME_REJECTED_TRANSPORT_FLOOR = "rejected_transport_floor"
 OUTCOME_PENDING_APPROVAL = "approval_pending"
 
 #: Refusal for an approval of a request id the transport recorded no event for.
-REASON_NO_EVENT = "Blocked: no permission request was recorded for this id"
+REASON_NO_EVENT = HostSaid(
+    "Blocked: no permission request was recorded for this id", DENY_CAUSE_CHECK_FAILED
+)
+
+#: Refusal when the backend's request holds no allow of the kind asked for. The
+#: transports keep it beside the floor's own reasons, for the caller's audit row.
+REASON_NO_ALLOW_OFFERED = HostSaid(
+    "the backend's request offered no way to allow this one call", DENY_CAUSE_NO_ALLOW_OFFERED
+)
 
 #: Refusal when the gate itself cannot be built or consulted.
-REASON_GATE_UNAVAILABLE = "Blocked: the tool security gate could not be consulted"
+REASON_GATE_UNAVAILABLE = HostSaid(
+    "Blocked: the tool security gate could not be consulted", DENY_CAUSE_CHECK_FAILED
+)
 REASON_LOG_UNAVAILABLE = "[reason unavailable]"
 
 
@@ -75,11 +90,12 @@ def _redacted_label(value: Any) -> str:
 
 
 def loggable_reason(reason: str) -> str:
-    """Return a redacted refusal reason suitable for operator logs."""
+    """Return a redacted refusal reason suitable for operator logs, its cause kept."""
     try:
-        return sel_mod._redact_and_clip(reason)
+        text = sel_mod._redact_and_clip(reason)
     except Exception:
-        return REASON_LOG_UNAVAILABLE
+        text = REASON_LOG_UNAVAILABLE
+    return HostSaid(text, reason.cause) if isinstance(reason, HostSaid) else text
 
 
 def refusal_for(
@@ -117,9 +133,10 @@ def refusal_for(
     approval passes any.
     """
     try:
-        manager = hooks_mod.HookManager(
-            hooks_mod.hooks_config_from_config_dict(KiroCrewConfig.load().hooks)
-        )
+        # Every permission request asks, so the config is not rebuilt for it while its
+        # files are unchanged. Read-only: the object is shared across calls.
+        cfg = load_memo.memoized("context.config", KiroCrewConfig.load, lambda c: c)
+        manager = hooks_mod.HookManager(hooks_mod.hooks_config_from_config_dict(cfg.hooks))
         counting = hooks_mod.uncounted_gate() if security_only else contextlib.nullcontext()
         with counting:
             decision = manager.on_tool_call(

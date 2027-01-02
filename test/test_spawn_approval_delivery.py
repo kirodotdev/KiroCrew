@@ -1162,6 +1162,21 @@ class TestTheDeliveryHookCharacterization:
         )
         assert cli.sent[0][0] == f"🔐 Approve sub-agent spawn?\n<pre>{detail}</pre>"
 
+    @pytest.mark.parametrize(
+        ("request_id", "description", "heading"),
+        [
+            ("spawn:abc", "spawn_run(workflow_run(x))", "Approve sub-agent spawn?"),
+            ("workflow:abc", "workflow_run(tidy the notes)", "Approve workflow start?"),
+            ("workflow:abc", "workflow_rerun_subtree(wf_3 from call 2)", "Approve workflow start?"),
+        ],
+    )
+    def test_the_heading_names_what_an_approve_starts(
+        self, request_id: str, description: str, heading: str
+    ) -> None:
+        d, cli, _sess = _dispatcher({7})
+        asyncio.run(d.deliver_spawn_approval(request_id, description, "telegram:kirocrew:direct:7"))
+        assert cli.sent[0][0] == f"🔐 {heading}\n<pre>{description}</pre>"
+
     def test_the_window_is_armed_detached_before_the_send(self) -> None:
         d, _cli, _sess = _dispatcher({7})
         assert d.client is not None

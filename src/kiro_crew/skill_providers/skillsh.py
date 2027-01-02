@@ -19,7 +19,12 @@ from pathlib import PurePath
 from typing import Any
 
 from kiro_crew.skill_providers import _http
-from kiro_crew.skill_providers.base import SkillProviderError, SkillSearchResult
+from kiro_crew.skill_providers.base import (
+    INSTALL_RECORD,
+    SkillProviderError,
+    SkillSearchResult,
+    digest_install_key,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -88,6 +93,34 @@ class SkillsShProvider:
     @property
     def name(self) -> str:
         return "skillsh"
+
+    def install_slug(self, skill_id: str) -> str:
+        """The local key for *skill_id*: a readable label plus a digest of the id.
+
+        The handler's default ``_slugify(id)`` lowercases, folds ``/`` onto ``-``
+        and cuts at 64 characters, so distinct ids (``a/b-c/d`` and ``a-b/c/d``,
+        or two skills of one long ``owner/repo``) share a key and a Reinstall
+        replaces the other skill. The digest covers the whole id, so they cannot.
+        It is taken over the lowercased id, as the old key was: GitHub owner and
+        repository names ignore case, so ids that differ only in case name one skill.
+        """
+        ident = skill_id.strip().lower()
+        return digest_install_key(ident.rsplit("/", 1)[-1], ident) if ident else ""
+
+    def install_record(self, skill_id: str) -> dict[str, str]:
+        """The record the install handler writes into an install of *skill_id*.
+
+        skills.sh bundles carry no provenance, so the handler writes this one after
+        the bundle's own files. The id is normalised as ``install_slug`` keys it.
+        """
+        return {"provider": "skillsh", "id": skill_id.strip().lower()}
+
+    def is_install_of(self, record: dict[str, Any], skill_id: str) -> bool:
+        """Whether a folder's *record* is the one an install of *skill_id* writes.
+
+        Optional protocol surface (see ``base.py``).
+        """
+        return record == self.install_record(skill_id)
 
     @property
     def display_name(self) -> str:
@@ -237,6 +270,15 @@ class SkillsShProvider:
             # One entry per path (this platform's separators), the first: what the preview reads.
             result.setdefault(PurePath(path).as_posix(), contents)
 
+        # An install writes its record under this name, so a bundle with a file or
+        # folder there could not be installed as previewed. Refused by name, for preview
+        # and install alike, as the GitHub provider refuses a dot-prefixed path.
+        if any(path.split("/", 1)[0].lower() == INSTALL_RECORD for path in result):
+            raise SkillProviderError(
+                "refused",
+                f"This skill has a file or folder named {INSTALL_RECORD}, "
+                "the name an install uses.",
+            )
         return list(result.items()) if result else None
 
 

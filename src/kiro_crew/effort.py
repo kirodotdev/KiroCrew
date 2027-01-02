@@ -2,8 +2,8 @@
 
 Both kiro-cli and claude-agent-acp expose a per-session "effort" (a.k.a.
 thinking depth) knob, but only on reasoning-capable models — Claude
-Fable/Opus/Sonnet, Claude Haiku 5.5 and later, Amazon Ergo, and the recent
-GPT-5.x models.  This module is the single source of truth for the valid
+Fable/Opus/Sonnet, Claude Haiku 5.5 and later, and the recent GPT-5.x
+models.  This module is the single source of truth for the valid
 levels and the model-capability check so the CLI, dashboard handlers,
 providers, and config loader all agree.
 
@@ -19,7 +19,7 @@ References:
   currently not available on <model>" for those that don't (deepseek, minimax,
   glm, qwen, auto). Per-model defaults live in ``~/.kiro/settings/cli.json`` →
   ``chat.modelDefaults.<model>.<key>.effort`` where ``<key>`` is
-  ``output_config`` for Claude models and ``reasoning`` for GPT and Ergo models.
+  ``output_config`` for Claude models and ``reasoning`` for GPT models.
 - claude-agent-acp ``buildConfigOptions``: effort options come from each
   model's ``supportedEffortLevels``; recommended default ``xhigh`` then ``high``.
 """
@@ -49,6 +49,14 @@ EFFORT_VALUES: frozenset[str] = frozenset({""} | set(EFFORT_LEVELS))
 def is_valid_effort(level: object) -> bool:
     """True if *level* is one of the concrete effort levels (excludes "")."""
     return isinstance(level, str) and level in EFFORT_LEVELS
+
+
+# The shape of a level an engine may report beyond ``EFFORT_LEVELS``: what the
+# dashboard's persistence layer accepts when it reads a level back from disk, and what
+# ``kirocrew usage --by effort`` keeps from a stored row. Anchored with ``\Z`` (not
+# ``$``) so a value with a trailing newline such as "low\n" is rejected: ``$`` would
+# match before the newline and let it through to the persistence/subprocess boundary.
+EFFORT_LEVEL_SHAPE_RE = re.compile(r"[a-z][a-z0-9_-]{0,20}\Z")
 
 
 # The first Haiku release that accepts an effort level. kiro-cli 2.31.1 answers
@@ -93,10 +101,10 @@ def haiku_supports_effort(model: str) -> bool:
 def model_supports_effort(model: str | None) -> bool:
     """True when *model* accepts a reasoning-effort level.
 
-    Effort is available on Claude Fable/Opus/Sonnet, Claude Haiku 5.5 and later,
-    the GPT-5.x models and Amazon Ergo (verified against kiro-cli over ACP).
-    Haiku before 5.5, Nova, and the other third-party models (deepseek,
-    minimax, glm, qwen) do not support it;
+    Effort is available on Claude Fable/Opus/Sonnet, Claude Haiku 5.5 and later
+    and the GPT-5.x models (verified against kiro-cli over ACP).
+    Haiku before 5.5, Nova, Amazon Ergo, and the other third-party models
+    (deepseek, minimax, glm, qwen) do not support it;
     ``"auto"``/``None`` cannot either (kiro-cli errors "Effort configuration is
     currently not available on auto" until a concrete model is selected).
 
@@ -112,8 +120,18 @@ def model_supports_effort(model: str | None) -> bool:
     "non-Claude means unsupported" denylist — an unverified new family lands as
     unsupported (safe: the slider hides) until confirmed.
     """
+    return bool(model_effort_known(model))
+
+
+def model_effort_known(model: str | None) -> bool | None:
+    """:func:`model_supports_effort`'s answer, or ``None`` when nothing here names *model*.
+
+    ``None`` means no registry row, Haiku version or family name matches, as for an
+    operator's own model id. A harness whose adapter rebuilds its effort option for
+    the model it serves can let that option answer there instead.
+    """
     if not model:
-        return False
+        return None
     m = model.lower()
     # A versioned Haiku is decided by its version alone, a hard rule that must win
     # even over the registry. On the acp path a kiro Haiku id (``claude-haiku-4.5``) has
@@ -132,14 +150,20 @@ def model_supports_effort(model: str | None) -> bool:
             return declared
     except Exception:
         pass  # fall back to the heuristic
-    return "opus" in m or "sonnet" in m or "fable" in m or "gpt" in m or "ergo" in m
+    # Ergo is left out on purpose, and its registry row (which lists every Ergo
+    # spelling, the dotted ``amazon.ergo-1.0`` too) says ``supports_effort: false``:
+    # it reasons at one fixed effort, and Bedrock accepts a level and ignores it. An
+    # engine that takes or advertises a level for Ergo is therefore no reason to add it.
+    # https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0.html
+    if "opus" in m or "sonnet" in m or "fable" in m or "gpt" in m:
+        return True
+    return None
 
 
 # kiro-cli persists per-model effort under a family-specific sub-key in
 # ``chat.modelDefaults.<model>``: Claude models use ``output_config``, GPT
 # models use ``reasoning`` (verified against ~/.kiro/settings/cli.json written
-# by kiro 2.13), and so does Ergo (its Kiro model schema puts effort under
-# ``reasoning``).  Writing the wrong key is silently ignored by kiro, so a
+# by kiro 2.13).  Writing the wrong key is silently ignored by kiro, so a
 # GPT model's effort would survive a live ``/effort`` push but be dropped on the
 # next spawn.  The overlay helpers in ``providers/acp_cli_overlay.py`` resolve the key here.
 _EFFORT_KEY_REASONING = "reasoning"
@@ -149,12 +173,12 @@ _EFFORT_KEY_DEFAULT = "output_config"
 def effort_settings_key(model: str | None) -> str:
     """Return the cli.json sub-key kiro uses for *model*'s effort default.
 
-    ``"reasoning"`` for GPT and Ergo models, ``"output_config"`` for everything
+    ``"reasoning"`` for GPT models, ``"output_config"`` for everything
     else (Claude Opus/Sonnet/Fable).  Used by the kiro workspace overlay so the
     written key matches what kiro-cli reads back at spawn.
     """
     m = (model or "").lower()
-    if "gpt" in m or "ergo" in m:
+    if "gpt" in m:
         return _EFFORT_KEY_REASONING
     return _EFFORT_KEY_DEFAULT
 

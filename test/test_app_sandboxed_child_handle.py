@@ -13,13 +13,12 @@ from __future__ import annotations
 
 import asyncio
 import os
-import sys
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from kiro_crew import _process_group_supervisor, platform_compat, sandbox
+from kiro_crew import _process_group_supervisor, platform_compat, sandbox, supervised_tree
 from kiro_crew.apps import sandboxed_child_host as host
 from kiro_crew.apps.backend_sdk import children, spawn
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
@@ -180,6 +179,90 @@ def test_a_long_line_is_cut_at_the_cap_and_the_next_is_whole(_floor_monkeypatch)
         ("stdout", "01234567", True),
         ("stdout", "short", False),
     ]
+
+
+_CR, _LF = chr(13), chr(10)
+
+
+@pytest.mark.parametrize(
+    ("chunks", "expected"),
+    [
+        pytest.param(["abcdefgh" + _LF], [("abcdefgh", False)], id="lf-at-the-limit"),
+        pytest.param(["abcdefgh" + _CR + _LF], [("abcdefgh", False)], id="crlf-at-the-limit"),
+        pytest.param(["abcdefgh", _CR + _LF], [("abcdefgh", False)], id="crlf-split-before-cr"),
+        pytest.param(["abcdefgh" + _CR, _LF], [("abcdefgh", False)], id="crlf-split-at-the-pair"),
+        pytest.param(["abcdefg" + _CR + _LF], [("abcdefg", False)], id="crlf-under-the-limit"),
+        pytest.param(["abcdefghi" + _CR + _LF], [("abcdefgh", True)], id="crlf-one-over"),
+        pytest.param(["abcdefghijk" + _CR + _LF], [("abcdefgh", True)], id="crlf-far-over"),
+        pytest.param(["abcdefgh" + _CR, _CR + _LF], [("abcdefgh", True)], id="two-crs-at-the-end"),
+        pytest.param(["abcdefg" + _CR + "h" + _LF], [("abcdefg", True)], id="lone-cr-mid-line"),
+        pytest.param(
+            ["abcdefg" + _CR + "h" + _CR + _LF], [("abcdefg", True)], id="cut-then-cr-one-read"
+        ),
+        pytest.param(
+            ["abcdefg" + _CR + "h", _CR + _LF], [("abcdefg", True)], id="cut-then-cr-split-reads"
+        ),
+        pytest.param(
+            ["abcdefg" + _CR + _CR + "X" + _LF],
+            [("abcdefg", True)],
+            id="two-crs-then-text-one-read",
+        ),
+        pytest.param(
+            ["abcdefg" + _CR + _CR, "X" + _LF], [("abcdefg", True)], id="two-crs-then-text-split"
+        ),
+        pytest.param(["abcdefgh" + _CR], [("abcdefgh", True)], id="lone-cr-at-the-end"),
+        pytest.param(["abcdefgh", _CR], [("abcdefgh", True)], id="lone-cr-at-the-end-split"),
+        pytest.param(["abcdefg" + _CR], [("abcdefg", False)], id="cr-at-the-end-under-the-limit"),
+        pytest.param(
+            ["abcdefgh" + _CR + _LF + "abcdefgh" + _CR + _LF],
+            [("abcdefgh", False), ("abcdefgh", False)],
+            id="the-next-line-starts-whole",
+        ),
+    ],
+)
+def test_a_crlf_line_of_exactly_the_cap_is_not_flagged_cut(chunks, expected) -> None:
+    cutter = children._LineCutter("stdout", 8)
+    lines = [line for chunk in chunks for line in cutter.feed(chunk)] + cutter.flush()
+    assert [(line.text, line.truncated) for line in lines] == expected
+
+
+def _reference_lines(text: str, limit: int) -> list[tuple[str, bool]]:
+    """What one whole line at a time gives: only the CR right before a line feed is free."""
+    *whole, tail = text.split(_LF)
+    lines = []
+    for raw in whole:
+        body = raw[:-1] if raw.endswith(_CR) else raw
+        cut = len(body) > limit
+        out = body[:limit]
+        lines.append((out[:-1] if cut and out.endswith(_CR) else out, cut))
+    if tail:
+        out = tail[:limit]
+        lines.append((out[:-1] if out.endswith(_CR) else out, len(tail) > limit))
+    return lines
+
+
+def test_the_lines_do_not_depend_on_where_the_reads_split() -> None:
+    limit = 3
+    alphabet = ("a", _CR, _LF)
+    texts = {""}
+    frontier = {""}
+    for _ in range(7):
+        frontier = {t + c for t in frontier for c in alphabet}
+        texts |= frontier
+    for text in sorted(texts):
+        expected = _reference_lines(text, limit)
+        for first in range(len(text) + 1):
+            for second in range(first, len(text) + 1):
+                cutter = children._LineCutter("stdout", limit)
+                lines = []
+                for chunk in (text[:first], text[first:second], text[second:]):
+                    lines += cutter.feed(chunk)
+                lines += cutter.flush()
+                assert [(line.text, line.truncated) for line in lines] == expected, (
+                    ascii(text),
+                    first,
+                    second,
+                )
 
 
 def test_a_full_queue_holds_the_pipe_until_a_stop_drops_instead(_floor_monkeypatch) -> None:
@@ -477,8 +560,14 @@ def test_the_launch_runs_the_supervisor_with_a_control_pipe_only_the_handle_hold
     assert prepared == [
         (["tool", "--flag"], "strict", False, {"extra_hidden_dirs": ("hidden-dir",)})
     ]
-    assert argv[:4] == (sys.executable, "-I", "-c", children._SUPERVISOR_CODE)
-    assert argv[4:] == (
+    assert argv[:5] == (
+        supervised_tree.supervisor_interpreter(),
+        "-I",
+        "-S",
+        "-c",
+        children._SUPERVISOR_CODE,
+    )
+    assert argv[5:] == (
         "--reap-survivors",
         f"--control-fd={read_end}",
         "--stop-grace=0",
@@ -522,7 +611,7 @@ def test_a_relative_program_reaches_the_supervisor_as_the_path_exec_would_take(
     async def scenario():
         _proc, control, _job, _cleanup = await _launch(cwd=cwd)
         os.close(control)
-        return created[0][7], os.getcwd()
+        return created[0][8], os.getcwd()
 
     program, here = _run(scenario())
     assert os.path.isabs(program)
@@ -543,7 +632,7 @@ def test_a_relative_program_resolves_against_an_absolute_working_directory(
     async def scenario():
         _proc, control, _job, _cleanup = await _launch(cwd=str(tmp_path))
         os.close(control)
-        return created[0][7]
+        return created[0][8]
 
     assert _run(scenario()) == os.path.join(str(tmp_path), "./x")
 

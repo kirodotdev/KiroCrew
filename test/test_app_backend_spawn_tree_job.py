@@ -28,10 +28,12 @@ import pytest
 from app_backend_helpers import app_env_fixture  # noqa: F401
 from app_backend_helpers import _make_app_with_backend
 
+from kiro_crew import member_memory_auth
 from kiro_crew import platform_compat as pc
 from kiro_crew import session_pid
-from kiro_crew.apps.backend_runtime import termination
+from kiro_crew.apps.backend_runtime import ports, termination
 from kiro_crew.apps.manager import install_app
+from kiro_crew.dashboard import token_auth_sessionless
 from kiro_crew.testing.wait import wait_until
 
 
@@ -199,30 +201,28 @@ def test_a_start_drains_the_exited_record_it_replaces_before_spawning(monkeypatc
 def test_a_published_record_already_carries_the_pinned_root_identity(
     app_env, tmp_path, monkeypatch
 ):
-    """A stop that pops the record before its pidfile row lands must drain the pinned tree.
+    """A stop that pops the record the moment it appears must drain the pinned tree.
 
-    The second identity probe failing must not erase the identity either.
-    """
+    The identity is the launch record's, whether or not its row reached the disk."""
     from kiro_crew.apps import backend as bmod
 
     name = "pinned-app"
     install_app(_make_app_with_backend(tmp_path, name))
     seen: list[str | None] = []
 
-    def record(app_name, *_a, **_k):
-        # What a stop popping the record at this moment would hand the tree drain.
-        seen.append(bmod._processes[app_name].pid_start_time)
-        return None
-
     monkeypatch.setattr(pc, "IS_WINDOWS", True)
     monkeypatch.setattr(bmod, "wrap_argv", lambda argv, **_k: (list(argv), None))
     monkeypatch.setattr(bmod, "cgroup_scope_argv", lambda argv: argv)
     monkeypatch.setattr(bmod, "popen_limited", lambda *_a, **_k: _fake_proc())
     monkeypatch.setattr(bmod, "_proc_start_time", lambda _pid: "ST-ROOT")
+    monkeypatch.setattr(bmod, "_read_pidfile_for_update", lambda **_k: None)
     monkeypatch.setattr(bmod, "_own_spawned_tree", lambda *_a: True, raising=False)
     monkeypatch.setattr(bmod, "_survived_spawn", lambda _proc, _port: True)
-    monkeypatch.setattr(bmod, "_record_app_pid", record)
-    monkeypatch.setattr(bmod, "_start_health_supervisor", lambda _ap, _hc: None)
+    monkeypatch.setattr(
+        bmod,
+        "_start_health_supervisor",
+        lambda _ap, _hc: seen.append(bmod._processes[name].pid_start_time),
+    )
     try:
         ap = bmod.start_app_backend(name)
     finally:
@@ -235,9 +235,12 @@ def test_a_published_record_already_carries_the_pinned_root_identity(
     assert ap.pid_start_time == "ST-ROOT"
 
 
+# The root stays until its stdin closes.
 _ROOT = textwrap.dedent("""
     import subprocess, sys
-    subprocess.run([sys.executable, "-I", "-S", "-B", sys.argv[1] + "/intermediate.py", sys.argv[1]])
+    subprocess.run([sys.executable, "-I", "-S", "-B", sys.argv[1] + "/intermediate.py", sys.argv[1]],
+                   stdin=subprocess.DEVNULL)
+    sys.stdin.read()
     """)
 _INTERMEDIATE = textwrap.dedent("""
     import json, os, subprocess, sys
@@ -254,6 +257,9 @@ _SERVER = "import time\ntime.sleep(120)\n"
 
 @pytest.mark.skipif(sys.platform != "win32", reason="native Windows process trees")
 def test_a_server_whose_parent_exited_first_is_ended_by_the_drain(tmp_path, monkeypatch):
+    """Until then its session-less call is the app's, before and after the root exits."""
+    peers: set[int] = set()
+    monkeypatch.setattr(member_memory_auth, "_request_peer_pids", lambda *_a: peers)
     monkeypatch.setattr(pc, "_WINDOWS_TREE_ADMISSIONS", set())
     monkeypatch.setattr(pc, "_PENDING_WINDOWS_TREE_CLEANUPS", {})
     monkeypatch.setattr(session_pid, "config_dir", lambda: tmp_path)
@@ -264,13 +270,18 @@ def test_a_server_whose_parent_exited_first_is_ended_by_the_drain(tmp_path, monk
     ):
         (tmp_path / name).write_text(body, encoding="utf-8")
     python = getattr(sys, "_base_executable", sys.executable)
-    proc = subprocess.Popen(
-        [python, "-I", "-S", "-B", str(tmp_path / "root.py"), str(tmp_path)],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        cwd=tmp_path,
-        creationflags=pc.CREATE_NEW_PROCESS_GROUP | pc._SUBPROCESS_NO_WINDOW | pc.CREATE_SUSPENDED,
+    proc = ports._attributed_spawn(
+        "app",
+        lambda: subprocess.Popen(
+            [python, "-I", "-S", "-B", str(tmp_path / "root.py"), str(tmp_path)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            cwd=tmp_path,
+            creationflags=pc.CREATE_NEW_PROCESS_GROUP
+            | pc._SUBPROCESS_NO_WINDOW
+            | pc.CREATE_SUSPENDED,
+        ),
     )
     server: tuple[int, str] | None = None
     try:
@@ -284,16 +295,26 @@ def test_a_server_whose_parent_exited_first_is_ended_by_the_drain(tmp_path, monk
         token = pc.process_start_time(row["pid"])
         assert token is not None
         server = (row["pid"], token)
-        proc.wait(timeout=60)
         # The intermediate is gone, so the parent-PID walk from the root cannot
         # reach the server: only the Job can.
         wait_until(lambda: pc.process_start_time(row["parent"]) is None)
+        peers.add(server[0])
+        assert not ports._pid_is_self_or_descendant_of(server[0], proc.pid)
+        assert token_auth_sessionless._caller_placement(None) == "app"
+        assert ports.spawned_child_app(os.getpid()) is None
+
+        proc.stdin.close()
+        proc.wait(timeout=60)
+        assert token_auth_sessionless._caller_placement(None) == "app"
 
         assert termination._drain_exited_root_tree("app", proc, start, None) is True
 
         wait_until(lambda: pc.process_start_time(server[0]) != server[1])
         assert not pc._WINDOWS_TREE_ADMISSIONS
+        assert ports.spawned_child_app(os.getpid()) is None
+        assert proc not in ports._spawned_job_roots
     finally:
+        proc.stdin.close()
         if server is not None and pc.process_start_time(server[0]) == server[1]:
             pc.kill_pid_pinned(server[0], server[1], pc.SIGKILL)
         if proc.poll() is None:

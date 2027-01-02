@@ -53,6 +53,9 @@ _SPAWN_INPUT_KEYED = {
     # The telemetry opt-out, judged once by the placement and sent in the founding
     # KAS initialize, which otherwise judges it at spawn.
     "kas_telemetry": "kas_telemetry",
+    # Read once by the placement and used by the founding spawn, which otherwise reads
+    # it from config at launch.
+    "codex_external_sandbox": "codex_external_sandbox",
     # Whether the session is a Bot's: a Bot session carries its member id (and its
     # store, beside it), a plain chat none, so the two never share and two Bots never do.
     "member_context": "member_id",
@@ -184,6 +187,12 @@ _HANDSHAKE_NOT_KEYED = {
         "starts, so a changed value applies to the next process. Its workspace "
         "file follows work_dir, which is keyed, and Crew's gate still answers "
         "every code call a joiner's session makes."
+    ),
+    "kiro_cli_knowledge_enabled": (
+        "A feature setting, not a privacy opt-out: read when the KAS process "
+        "starts, so a changed value applies to the next process. Its workspace "
+        "file follows work_dir, which is keyed. Only an add of an existing path "
+        "and an update ask Crew's gate; search and the other calls do not."
     ),
 }
 _HANDSHAKE_MODULE = "src/kiro_crew/acp/runtime_spawn_launch.py"

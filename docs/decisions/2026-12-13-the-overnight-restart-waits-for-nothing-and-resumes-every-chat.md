@@ -1,5 +1,6 @@
 # The overnight restart waits for nothing and resumes every chat
 
+Summary: At its time, with an update waiting, the overnight update restarts the gateway and the desktop app hosting it at once: no grace, no wait for work it cannot resume, a version that failed before is tried again; only the switch and the operator's kill switch stop it, at most once a night, and the chats it cut resume in order, with the ones an update cut by deleting the running version.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-13
 Supersedes: 2026-12-08-updates-install-overnight-and-never-pop-up.md (in part)

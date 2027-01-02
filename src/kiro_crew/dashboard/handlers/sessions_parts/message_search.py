@@ -32,7 +32,7 @@ from kiro_crew.history import (
     transcript_stem,
 )
 from kiro_crew.history_search import search_candidate_cap, search_coverage
-from kiro_crew.search_shown_text import shown_text
+from kiro_crew.search_shown_text import installed_text, rules_added, shown_text
 from kiro_crew.security import redact
 from kiro_crew.validation import sanitize_string
 
@@ -154,6 +154,9 @@ def message_hits(
     pass as the paging corpus (``read_messages_chained_full``). Hits are in
     transcript order; only the first *max_hits* carry an excerpt, all are counted.
     """
+    # Imported here for the reason ``_excerpt`` gives.
+    from kiro_crew.messaging.steer_ack import strip_steering_acks
+
     hits: list[dict] = []
     count = 0
     if not query.needles:
@@ -164,6 +167,8 @@ def message_hits(
         content = msg.get("content")
         if not isinstance(content, str) or not content:
             continue
+        if msg["role"] == "assistant":
+            content = strip_steering_acks(content)  # the chat draws it as a chip, not as text
         if since is not None:
             at = _iso_epoch(msg.get("ts"))
             if at is not None and at < since:
@@ -178,6 +183,7 @@ def message_hits(
             continue
         count += 1
         if len(hits) < max_hits:
+            text = installed_text(content) if rules_added() else text
             anchor = history_search.tiered_first_hit([text], query.tiers)
             pos, needle = (anchor[1], anchor[2]) if anchor else (0, "")
             # What matched is looked for in the message with the gate's own needles: what a
@@ -287,7 +293,7 @@ def _redacted(rows: Iterable[dict]) -> None:
     """Redact each row's title; hit excerpts are cut from redacted text already."""
     for row in rows:
         if row.get("title"):
-            row["title"] = redact(row["title"])
+            row["title"] = installed_text(row["title"]) if rules_added() else redact(row["title"])
 
 
 async def api_sessions_search_messages(request: web.Request) -> web.Response:

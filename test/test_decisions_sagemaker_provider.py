@@ -399,7 +399,8 @@ def _ceiling(monkeypatch, *allowed_hosts):
     asked: list[str] = []
 
     def targets(*_a, point=None, model=None, endpoint=None, audit=True):
-        asked.append(endpoint)
+        if audit or point is None:  # Not the card's own read of each point's row.
+            asked.append(endpoint)
         hosts = url_policy_hosts(endpoint)
         return not all(any(fnmatchcase(h, g) for g in allowed_hosts) for h in hosts)
 

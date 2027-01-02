@@ -1,0 +1,2 @@
++2
+MCP event subscriptions: the Event service directory `events` (its rows and the event holders' Registers) joins _CREW_SECRET_LEAVES, as mcp-resource-subscriptions is, so agent file tools neither read a Register nor plant a row.

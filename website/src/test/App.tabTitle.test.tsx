@@ -9,7 +9,7 @@
  */
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
-import { describe, it, expect, vi, onTestFinished } from 'vitest'
+import { describe, it, expect, vi, beforeAll, onTestFinished } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { Provider } from 'react-redux'
@@ -25,6 +25,7 @@ import { ThemeProvider } from '../hooks/useTheme'
 import { BrandingProvider } from '../hooks/useBranding'
 import type { ChatSlot } from '../types'
 import { namedCeiling } from './namedCeiling'
+import { loadShellParts } from './shellLazyParts'
 import { i18next } from '../i18n/all'
 import { labelCurrentRouteEntry } from '../lib/routeHistoryLabels'
 
@@ -40,6 +41,7 @@ vi.mock('../lib/routeHistoryLabels', async (importOriginal) => {
   return { ...actual, labelCurrentRouteEntry: vi.fn(actual.labelCurrentRouteEntry) }
 })
 vi.mock('../pages/ChatPage', () => ({ default: () => <div data-testid="chat-page">ChatPage</div> }))
+vi.mock('../components/StartupModules', () => ({ default: () => null }))
 vi.mock('../pages/SchedulePage', () => ({ default: () => <div data-testid="schedule-page">SchedulePage</div> }))
 vi.mock('../hooks/useWebSocket', () => ({ useWebSocket: () => ({ subscribeLogs: () => {}, subscribeSubagents: () => {}, forceReconnect: () => {} }) }))
 vi.mock('../hooks/useAgents', () => ({ useAgents: vi.fn(() => ({ agents: [{ name: 'kirocrew' }], defaultAgent: 'kirocrew' })) }))
@@ -81,9 +83,11 @@ Object.defineProperty(window, 'matchMedia', {
   })),
 })
 
+beforeAll(async () => { await loadShellParts() }, 30_000)
+
 let queryClient: QueryClient
 
-function renderAt(route: string) {
+async function renderAt(route: string) {
   const store = configureStore({
     reducer: {
       dashboard: dashboardReducer,
@@ -107,6 +111,7 @@ function renderAt(route: string) {
       </QueryClientProvider>
     </Provider>,
   )
+  await act(async () => { await loadShellParts() })
   return store
 }
 
@@ -128,7 +133,7 @@ const slot = (key: string, title: string) => ({ key, title, agent: 'kirocrew' })
 
 describe('main window tab title', () => {
   it('names the active session, then Chat, then the product', async () => {
-    const store = renderAt('/chat')
+    const store = await renderAt('/chat')
     act(() => {
       store.dispatch(addSlotOptimistic(slot('s1', 'Fix the login page')))
       store.dispatch(setActiveSlot('s1'))
@@ -137,7 +142,7 @@ describe('main window tab title', () => {
   })
 
   it('retitles the tab on a session switch without rendering the whole shell again', async () => {
-    const store = renderAt('/chat')
+    const store = await renderAt('/chat')
     act(() => {
       store.dispatch(addSlotOptimistic(slot('s1', 'Fix the login page')))
       store.dispatch(addSlotOptimistic(slot('s2', 'Other work')))
@@ -164,7 +169,7 @@ describe('main window tab title', () => {
       return 0
     }) as typeof window.setTimeout)
     onTestFinished(() => spy.mockRestore())
-    const store = renderAt('/chat')
+    const store = await renderAt('/chat')
     const inProject = (key: string, title: string, project: string) => ({ key, title, agent: 'kirocrew', project }) as unknown as ChatSlot
     act(() => {
       store.dispatch(addSlotOptimistic(inProject('p1', 'Fix the login page', '/work/a')))
@@ -182,12 +187,12 @@ describe('main window tab title', () => {
   })
 
   it('names Chat alone when no session is selected', async () => {
-    renderAt('/chat')
+    await renderAt('/chat')
     await waitFor(() => expect(document.title).toBe('Chat — Kiro Crew'))
   })
 
   it('names Chat alone while the active session still carries the backend placeholder', async () => {
-    const store = renderAt('/chat')
+    const store = await renderAt('/chat')
     act(() => {
       store.dispatch(addSlotOptimistic(slot('s1', 'New Session…')))
       store.dispatch(setActiveSlot('s1'))
@@ -199,7 +204,7 @@ describe('main window tab title', () => {
     // A store-driven re-render that lands between the switch and the
     // provider's repaint bails out, keeping the new label but dropping the
     // effects that hand it on; following the switch itself closes that.
-    renderAt('/chat')
+    await renderAt('/chat')
     await waitFor(() => expect(document.title).toBe('Chat — Kiro Crew'))
     await shellSettled()
     expect(labelCurrentRouteEntry).toHaveBeenLastCalledWith('Chat')
@@ -215,12 +220,12 @@ describe('main window tab title', () => {
   })
 
   it('names the panel on any other page', async () => {
-    renderAt('/schedule')
+    await renderAt('/schedule')
     await waitFor(() => expect(document.title).toBe('Schedule — Kiro Crew'))
   })
 
   it('keeps the attention count first', async () => {
-    const store = renderAt('/chat')
+    const store = await renderAt('/chat')
     act(() => {
       store.dispatch(addSlotOptimistic(slot('s1', 'Fix the login page')))
       store.dispatch(addSlotOptimistic(slot('s2', 'Other work')))
@@ -234,7 +239,7 @@ describe('main window tab title', () => {
     const original = window.location.pathname + window.location.search
     window.history.replaceState(null, '', '/popout/chat/s1?sid=s1')
     onTestFinished(() => window.history.replaceState(null, '', original))
-    const store = renderAt('/popout/chat/s1?sid=s1')
+    const store = await renderAt('/popout/chat/s1?sid=s1')
     act(() => {
       store.dispatch(addSlotOptimistic(slot('s1', 'Fix the login page')))
       store.dispatch(addSlotOptimistic(slot('s2', 'Other work')))
@@ -249,7 +254,7 @@ describe('main window tab title', () => {
     const noCrews = { instances: [], warm_set_cap: 5 }
     vi.mocked(api.listInstances).mockResolvedValue({ ...noCrews, instances: [{ id: 'lab-1', name: 'Lab box' }] } as never)
     onTestFinished(() => { vi.mocked(api.listInstances).mockResolvedValue(noCrews as never) })
-    const store = renderAt('/schedule')
+    const store = await renderAt('/schedule')
     act(() => { store.dispatch(setActiveId('lab-1')) })
     await waitFor(() => expect(document.title).toBe('Lab box — Kiro Crew'))
     act(() => { store.dispatch(setActiveId(null)) })
@@ -265,7 +270,7 @@ describe('main window tab title', () => {
       vi.mocked(api.listInstances).mockResolvedValue(noCrews as never)
       localStorage.removeItem('mc-instance-label')
     })
-    const store = renderAt('/schedule')
+    const store = await renderAt('/schedule')
     await waitFor(() => expect(document.title).toBe('Schedule — Pod A — Kiro Crew'))
     expect(localStorage.getItem('mc-instance-label')).toBe('Pod A')
     act(() => { store.dispatch(setActiveId('lab-1')) })
@@ -286,7 +291,7 @@ describe('main window tab title', () => {
       vi.mocked(api.branding).mockResolvedValue({ bot_name: 'Kiro Crew', avatar: '/logo.png' })
       localStorage.removeItem('mc-instance-label')
     })
-    renderAt('/schedule')
+    await renderAt('/schedule')
     await waitFor(() => expect(icon.href).toMatch(/^data:image\/svg\+xml,/))
     expect(decodeURIComponent(icon.href)).toContain('>P</text>')
   })

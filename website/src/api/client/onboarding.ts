@@ -4,6 +4,7 @@
  */
 
 import type { ClientTransport } from './transport'
+import { setupRead } from '../setupRead'
 
 export interface KiroPrerequisiteStatus {
   platform: string
@@ -47,13 +48,26 @@ export interface KiroPrerequisiteStatus {
    */
   lts_sign_in_only?: boolean
   /**
-   * LTS build only: the configured harness is KAS on Crew's own engine (the
-   * bundle route), which needs no kiro-cli. The setup screen then names why KAS
-   * cannot start (sandbox, agent specs, engine) and never offers Kiro CLI.
+   * Sent by an LTS build, and by any build where nothing runs kiro-cli: the
+   * configured harness is KAS on Crew's own engine (the bundle route), which
+   * needs no kiro-cli. The setup screen then names why KAS cannot start
+   * (sandbox, agent specs, engine) and never offers Kiro CLI.
    */
   kas_bundle_route?: boolean
   /** LTS build only, always false: no screen offers Kiro CLI or its sign-in. */
   kiro_cli_offered?: boolean
+  /**
+   * Any build: no harness this installation runs spawns kiro-cli, first run
+   * included, so no screen offers Kiro CLI, its update or its probe failure.
+   */
+  kiro_cli_unused?: boolean
+  /**
+   * A deployment policy denies every agent harness here: the listed floor is a
+   * placeholder whose spawn refuses, so no setup screen may show success.
+   */
+  policy_denies_every_harness?: boolean
+  /** The spawn's own refusal sentence, set with `policy_denies_every_harness`; shown verbatim. */
+  policy_refusal?: string
   /**
    * LTS build only: the status could not be read at all (the handler's
    * fallback), so its sandbox and spec facts are unknown.
@@ -107,13 +121,17 @@ export interface KiroPrerequisiteStatus {
   sandbox_detail: string
   /**
    * Machine-readable host mechanism behind a Linux user-namespace denial:
-   * 'apparmor_userns' | 'max_user_namespaces' | 'userns_cap_zero' | 'no_user_ns' |
+   * 'apparmor_userns' | 'container_apparmor_userns' | 'max_user_namespaces' | 'userns_cap_zero' | 'no_user_ns' | 'wsl_no_user_ns' |
    * 'userns_denied' | ''. 'userns_cap_zero' is the cap read as 0 (user namespaces
    * disabled), on either failure kind.
    * Selects which concrete remedy the gate renders — the errno alone leaves the
    * user with nothing to act on.
    */
   sandbox_remedy: string
+  /** `wsl_no_user_ns` only: this WSL distribution's name, to fill in `wsl --set-version`. */
+  wsl_distro_name?: string
+  /** AppImage launch only, by the bundled CLI's path: the `apparmor_userns` fix, else `doctor`. */
+  sandbox_fix_command?: string
   /**
    * Kiro Crew's own agent spec files missing from the kiro-cli agents directory.
    * Non-empty means kiro-cli will answer every session/set_mode with
@@ -218,6 +236,11 @@ export interface KasBundleStatus {
   /** Whether `agent.kas_bundle` is saved at all, so `engine_choice` is the user's. */
   choice_saved?: boolean
   /**
+   * KAS runs only on Kiro Crew's own engine: the gateway ignores `agent.kas_bundle`,
+   * so the card offers no switch to Kiro CLI. Optional: an older gateway sends none.
+   */
+  engine_only?: boolean
+  /**
    * Whether the saved choice is not yet the engine that runs: the last KAS process
    * this gateway started took the other one, and keeps it until the gateway
    * restarts. False before the first one. Optional: an older gateway sends no such key.
@@ -228,6 +251,12 @@ export interface KasBundleStatus {
    * kiro-cli until Kiro Crew is signed in once, then move to the built-in engine.
    */
   sign_in_moves_to_engine?: boolean
+  /**
+   * Owner only: this install used Kiro CLI before the upgrade and the owner has not
+   * closed the one-time notice that Kiro Crew now runs its own engine. Optional: an
+   * older gateway sends none.
+   */
+  kiro_cli_removed_notice?: boolean
   /** The engine version this Kiro Crew release pins. */
   pinned_version: string
   /** The version the harness runs: the pin, unless the gateway's environment overrides it. */
@@ -271,6 +300,12 @@ export interface KasBundleStatus {
    * and from an older gateway that sends no such key.
    */
   chat_needs_sign_in?: boolean
+  /**
+   * A deployment policy denies every agent harness here, so no chat can start;
+   * `policy_refusal` is the spawn's own sentence, shown verbatim.
+   */
+  policy_denies_every_harness?: boolean
+  policy_refusal?: string
   /**
    * Owner only: the built-in engine's next spawn signs in with the `KIRO_API_KEY`
    * set on this host (`agent.kas_api_key_sign_in`), so a chat starts with no sign-in
@@ -437,6 +472,11 @@ export interface KasLoginPollResult {
    *  can use, and the one to preselect. The sign-in waits until a poll names one. */
   profiles?: KasLoginProfile[]
   selected?: string
+  /** How many listed profiles were left out: this sign-in was made with a code they don't allow. */
+  hidden_profiles?: number
+  /** On a failed or expired browser sign-in: the person picked an AWS account on the
+   *  Kiro page, so a code for the button they first pressed would not finish it. */
+  aws_choice?: boolean
 }
 
 /** The stored company sign-in's profiles, offered again: `login_id` takes the pick or the cancel. */
@@ -446,6 +486,8 @@ export interface KasLoginProfileChoice {
   selected: string
   /** The profile in use; '' when it is not one of `profiles`. */
   current: string
+  /** How many listed profiles were left out: this sign-in was made with a code they don't allow. */
+  hidden_profiles?: number
 }
 
 /**
@@ -453,10 +495,14 @@ export interface KasLoginProfileChoice {
  * dashboard opens `auth_url` in the user's browser; the portal redirects back
  * to `http://localhost:<port>` on this machine, and the gateway finishes the
  * exchange itself — the user confirms nothing. Polled with the same login_id.
+ * `reach_check` is what `reach_url` answers this page before `auth_url` is opened
+ * (`utils/browserReach.ts`); an older gateway sends neither.
  */
 export interface KasLoginLoopbackSession extends KasLoginDeviceSession {
   auth_url: string
   port: number
+  reach_url?: string
+  reach_check?: string
 }
 
 export interface AgentImportCategory {
@@ -516,6 +562,8 @@ export interface AgentImportApplyResponse {
   ok: true
   conflict_strategy: AgentImportConflictStrategy
   summary: AgentImportSummary
+  /** Skills that came over, and the ids of the sources that instructions came from. */
+  came_over?: { skills: number; instructions: string[] }
   /** Present when MCP servers were imported; false when the agent spec was not rewritten. */
   agent_spec_rewritten?: boolean
 }
@@ -539,7 +587,7 @@ export function createOnboardingEndpoints({ get, post, put, j, jNullable, jKasLo
       const params = new URLSearchParams()
       if (refresh) params.set('refresh', refresh)
       const s = params.toString()
-      return get(`/api/kiro-prerequisite${s ? `?${s}` : ''}`).then(
+      return setupRead(() => get(`/api/kiro-prerequisite${s ? `?${s}` : ''}`)).then(
         j,
       ) as Promise<KiroPrerequisiteStatus>
     },
@@ -557,7 +605,7 @@ export function createOnboardingEndpoints({ get, post, put, j, jNullable, jKasLo
     // read; every step that changes sign-in state is a POST for the same
     // CSRF/audit reasons as the spec repair above. Error responses carry a
     // machine-readable `code` field alongside the human message.
-    kasLoginStatus: () => get('/api/kas-login').then(jKasLoginRead) as Promise<KasLoginStatus>,
+    kasLoginStatus: () => setupRead(() => get('/api/kas-login')).then(jKasLoginRead) as Promise<KasLoginStatus>,
     // Read-only: which stored sign-in sessions run as, and what each account is called.
     kasLoginSources: () => get('/api/kas-login/sources').then(jKasLoginRead) as Promise<KasLoginSources>,
     // `replaces` names the vault slot (`KasLoginStatus.identity`) a signed-in
@@ -567,7 +615,13 @@ export function createOnboardingEndpoints({ get, post, put, j, jNullable, jKasLo
     // resolves by slot priority, not recency).
     kasLoginBeginDevice: (
       provider: string,
-      extra?: { start_url?: string; region?: string; replaces?: string },
+      extra?: {
+        start_url?: string
+        external_idp_domain?: string
+        external_idp_start_url?: string
+        region?: string
+        replaces?: string
+      },
     ) =>
       post('/api/kas-login/device', { provider, ...(extra ?? {}) }).then(
         j,
@@ -580,19 +634,20 @@ export function createOnboardingEndpoints({ get, post, put, j, jNullable, jKasLo
       ) as Promise<KasLoginPollResult>,
     // Lists the stored company sign-in's Kiro profiles again, with no new approval.
     // `kasLoginPoll(login_id, arn)` stores the pick and `kasLoginCancel` drops it.
-    // A coded 409 says why there is nothing to choose (`no_other_profile`, ...).
+    // A coded 409 says why there is nothing to choose (`no_kiro_profile`, ...).
     kasLoginBeginProfileChoice: () =>
       post('/api/kas-login/profiles').then(j) as Promise<KasLoginProfileChoice>,
     // Loopback begin answers 409 `loopback_unavailable` when this install shape
     // cannot receive the callback (or every allowlisted port is busy); the gate
-    // treats that as "start the device flow instead", not as a failure -- except
-    // for `external_idp` (the organization sign-in), which has no device flow, so
-    // the same 409 is shown as the reason it cannot start. The `external_idp_*`
+    // treats that as "start the device flow instead", not as a failure. For
+    // `external_idp` (the organization sign-in) that flow needs one of the
+    // `external_idp_*` fields, so without it the form asks for it. The `external_idp_*`
     // fields and `region` are that sign-in's optional organization lookup hints.
     kasLoginBeginLoopback: (
       provider: string,
       extra?: {
         replaces?: string
+        start_url?: string
         external_idp_domain?: string
         external_idp_start_url?: string
         region?: string
@@ -620,8 +675,10 @@ export function createOnboardingEndpoints({ get, post, put, j, jNullable, jKasLo
       post('/api/kas-login/api-key', body).then(j) as Promise<{ ok: boolean }>,
     kasApiKeyRemove: () =>
       post('/api/kas-login/api-key/remove').then(j) as Promise<{ ok: boolean }>,
-    kasBundleStatus: () => get('/api/kas-bundle').then(j) as Promise<KasBundleStatus>,
+    kasBundleStatus: () => setupRead(() => get('/api/kas-bundle')).then(j) as Promise<KasBundleStatus>,
     kasBundleInstall: () => post('/api/kas-bundle/install').then(j) as Promise<KasBundleStatus>,
+    kiroCliRemovedNoticeDismiss: () =>
+      post('/api/kas-bundle/kiro-cli-notice/dismiss').then(j) as Promise<{ kiro_cli_removed_notice: boolean }>,
     onboardingImportScan: () =>
       get('/api/onboarding/import/scan').then(j) as Promise<AgentImportScanResponse>,
     onboardingImportApply: (body: AgentImportApplyRequest) =>

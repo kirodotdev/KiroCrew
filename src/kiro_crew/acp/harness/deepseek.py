@@ -37,7 +37,7 @@ from urllib.request import url2pathname
 from kiro_crew import acp_tool_gate, agent_scratch, agent_sdk, platform_compat
 from kiro_crew.acp import launch as launch_mod
 from kiro_crew.acp.harness import pi as pi_mod
-from kiro_crew.acp.harness._common import MembershipHarness
+from kiro_crew.acp.harness._common import MembershipHarness, array_server_names
 from kiro_crew.acp.harness.base import (
     NotificationAliases,
     ProcessAdapter,
@@ -115,7 +115,7 @@ _DSH_GATE_MARKER_MAX_BYTES = 64 * 1024
 # Same seal, same reason, for the DeepSeek Harness gate plugin. Pinned by
 # ``test_acp_deepseek_backend``, so editing the plugin is a deliberate two-file
 # edit.
-DEEPSEEK_GATE_EXTENSION_SHA256 = "e98f8334e4ef7e469b159e6c6da4c3423abdb6208f39bada556d4c9f5d9bc506"
+DEEPSEEK_GATE_EXTENSION_SHA256 = "5fc3400b9cb49b0b64ec1c776559c132eb29b9b59fbf396d97c1d9db013c43e9"
 
 # ── deepseek (ACP_BACKEND_DEEPSEEK) ──
 # DeepSeek Harness is a plugin host, and ACP is one of the profiles it boots. So the
@@ -275,6 +275,19 @@ _DSH_TOOL_EXECUTOR_ROWS = (
     "  disabled: true\n"
 )
 
+#: The first dsh release whose ``@deepseek-ai/dsh-base`` composes the tool
+#: presentation as a root tool REGISTRY: its rows are ``tool-registry-native`` and
+#: ``tool-registry-ptc``, and an executor row there names no entry and is skipped.
+DEEPSEEK_DSH_TOOL_REGISTRY_MIN_VERSION = (0, 3, 0)
+
+_DSH_TOOL_REGISTRY_ROWS = (
+    "- id: tool-registry-native\n"
+    "  name: '@deepseek-ai/dsh-tool-registry-native'\n"
+    "  disabled: false\n"
+    "- id: tool-registry-ptc\n"
+    "  disabled: true\n"
+)
+
 
 def _write_deepseek_gate_patch(sealed_extension: str, dsh_version: str = "") -> str:
     """Write the per-launch patch that composes *sealed_extension*, and return its path.
@@ -300,8 +313,11 @@ def _write_deepseek_gate_patch(sealed_extension: str, dsh_version: str = "") -> 
     :data:`DEEPSEEK_DSH_TOOL_EXECUTOR_MIN_VERSION` (*dsh_version*, read off disk)
     the ``mode`` row is gone and the same pin is two executor rows: the native
     executor mounted, behind the same ``name`` match guard as the rows below, and
-    the PTC executor disabled. An unreadable version keeps the ``mode`` row; the
-    marker's read-back refuses a presentation other than ``native`` either way.
+    the PTC executor disabled. From :data:`DEEPSEEK_DSH_TOOL_REGISTRY_MIN_VERSION` it
+    is the same pair as registry rows: the native root registry mounted, behind the
+    same guard, and the PTC registry disabled. An unreadable version keeps the
+    ``mode`` row; the marker's read-back refuses a presentation other than ``native``
+    either way.
 
     The remaining rows reassert the stock approval service with policy ``ask`` and
     the stock ACP bridge as enabled with its startup dependency. dsh applies this
@@ -319,10 +335,15 @@ def _write_deepseek_gate_patch(sealed_extension: str, dsh_version: str = "") -> 
     from kiro_crew.acp.client_claude_session import _adapter_version_at_least
 
     artifact_dir = pi_mod._pi_gate_artifact_dir()
-    executor_rows = _adapter_version_at_least(dsh_version, DEEPSEEK_DSH_TOOL_EXECUTOR_MIN_VERSION)
+    if _adapter_version_at_least(dsh_version, DEEPSEEK_DSH_TOOL_REGISTRY_MIN_VERSION):
+        presentation_rows = _DSH_TOOL_REGISTRY_ROWS
+    elif _adapter_version_at_least(dsh_version, DEEPSEEK_DSH_TOOL_EXECUTOR_MIN_VERSION):
+        presentation_rows = _DSH_TOOL_EXECUTOR_ROWS
+    else:
+        presentation_rows = _DSH_TOOLS_MODE_ROW
     body = (
         f"- insert:\n    - id: kiro-crew-tool-gate\n      name: {json.dumps(sealed_extension)}\n"
-        + (_DSH_TOOL_EXECUTOR_ROWS if executor_rows else _DSH_TOOLS_MODE_ROW)
+        + presentation_rows
         + "- id: approval\n"
         "  name: '@deepseek-ai/dsh-user-approval'\n"
         "  disabled: false\n"
@@ -1036,13 +1057,15 @@ class _DeepseekSession:
     session, so one session's ask can never vouch for another session's call under
     the same id. Approval is recorded rather than refusal, so every way a request
     ends without a yes (any refusal path, a cancel, no answer yet) counts as no.
+    *placed* is the server names of the session's array, in its order.
     """
 
-    __slots__ = ("approved", "asked", "tripped")
+    __slots__ = ("approved", "asked", "placed", "tripped")
 
     def __init__(self) -> None:
         self.asked: set[str] = set()
         self.approved: set[str] = set()
+        self.placed: tuple[str, ...] = ()
         #: ``(tool_call_id, outcome)`` of the call that tripped, for the audit row.
         self.tripped: tuple[str, str] | None = None
 
@@ -1270,6 +1293,28 @@ class DeepseekHarness(MembershipHarness):
             )
         return _DeepseekSession()
 
+    def session_meta(
+        self,
+        state: Any,
+        mcp_servers: list[dict[str, Any]],
+        *,
+        zero_tools: bool = False,
+        builtin_tools: tuple[str, ...] | None = None,
+        stub_token: str = "",
+    ) -> dict[str, Any] | None:
+        """No envelope; record the servers this request places on the session.
+
+        dsh names a Connection's call by its title alone, which is split against them
+        (``permission_requests.bridged_title_identity``).
+        """
+        if isinstance(state, _DeepseekSession):
+            state.placed = array_server_names(mcp_servers)
+        return None
+
+    def placed_mcp_servers(self, state: Any) -> tuple[str, ...]:
+        """What :meth:`session_meta` recorded for this session."""
+        return state.placed if isinstance(state, _DeepseekSession) else ()
+
     def permission_refusal(
         self, state: Any, event: Any, *, unclassified: bool
     ) -> tuple[str, str] | None:
@@ -1310,7 +1355,9 @@ class DeepseekHarness(MembershipHarness):
         """None: dsh asks Crew for no connection-level callback."""
         return ()
 
-    async def answer_request(self, method: str) -> dict[str, Any]:
+    async def answer_request(
+        self, method: str, *, rejected_digest: str | None = None
+    ) -> dict[str, Any]:
         """Never called: :attr:`host_answered_methods` is empty."""
         raise NotImplementedError(
             f"deepseek harness answers no inbound request, including {method!r}"

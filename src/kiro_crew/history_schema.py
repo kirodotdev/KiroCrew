@@ -16,6 +16,11 @@ _COMPACT_OWNED_META_KEYS: frozenset[str] = frozenset(
     {"_type", "created_at", "last_consolidated", "compacted_at"}
 )
 
+#: Where a read finds the running local turn: its generation, and the rows it is
+#: anchored to (``history_turn_state.overlay``).
+TURN_GENERATION_KEY = "turn_in_flight_generation"
+TURN_ANCHOR_KEY = "turn_in_flight_anchor"
+
 # The keys the dashboard's slot save is authoritative for. It reconstructs the
 # line from the slot's in-memory state, so for THESE absence is meaningful (a
 # cleared title, an un-pinned slot, a reopened tab) — hence they are named here
@@ -79,15 +84,14 @@ SLOT_OWNED_META_KEYS: frozenset[str] = frozenset(
         "instance_id",
         "remote_slot",
         # Local-turn crash marker: the generation of the turn ``_run_chat``
-        # admitted, written before provider dispatch and omitted once the turn
-        # reaches teardown. Owned because absence IS the clear: a
-        # carried-forward value would flag every later restart as interrupted
-        # after one clean completion.
-        "turn_in_flight_generation",
-        # The row that opened that turn (role, content, cls, ts, meta), carried
-        # with the generation so a restart inside the periodic flush window
-        # can put the prompt back before flagging the interruption. Cleared by
-        # omission alongside the generation.
+        # admitted and the rows it is anchored to. A read finds both in
+        # ``history_turn_state``; no save writes them here. Owned so that no save
+        # copies them onto the line either, and so that a marker an earlier
+        # release left on the line is cleared by the first save.
+        TURN_GENERATION_KEY,
+        TURN_ANCHOR_KEY,
+        # An earlier release's copy of the row that opened that turn, still read
+        # by a restore. The row itself is saved when the turn starts.
         "turn_in_flight_prompt",
         "folder_id",
         "app",
@@ -247,11 +251,24 @@ def carry_unowned_metadata(
 
     Returns *rebuilt*, mutated in place.
     """
-    for meta_key, value in existing.items():
+    for meta_key, value in without_running_turn(existing).items():
         if meta_key in owned or meta_key in rebuilt:
             continue
         rebuilt[meta_key] = value
     return rebuilt
+
+
+def without_running_turn(metadata: dict) -> dict:
+    """*metadata*, as a read returned it, without what may not be written to the line.
+
+    That is the running turn the read added from ``history_turn_state``: its anchor
+    says it came from there. That file still holds it, and a copy on the line would
+    outlive the turn. A turn an earlier release left on the line has no anchor and stays.
+    """
+    if TURN_ANCHOR_KEY not in metadata:
+        return metadata
+    beside = (TURN_GENERATION_KEY, TURN_ANCHOR_KEY)
+    return {key: value for key, value in metadata.items() if key not in beside}
 
 
 # The fields that record where a message came from: the session key it arrived
@@ -378,9 +395,13 @@ def transcript_sort_key(ts: str) -> tuple[int, float]:
     parsed = _parse_transcript_ts(ts)
     if parsed is None:
         return (1, 0.0)
-    if parsed.tzinfo is None:
-        parsed = parsed.astimezone()
-    return (0, parsed.timestamp())
+    try:
+        if parsed.tzinfo is None:
+            parsed = parsed.astimezone()
+        return (0, parsed.timestamp())
+    except (ValueError, OverflowError, OSError):
+        # A naive stamp at year 1 or 9999 cannot take a local offset.
+        return (1, 0.0)
 
 
 def _parse_transcript_ts(ts: str) -> datetime | None:

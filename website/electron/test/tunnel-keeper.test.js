@@ -363,3 +363,16 @@ test("stopping the keeper answers every waiting pane at once", async () => {
   assert.deepEqual(await answer, { 7778: "down" });
   assert.equal(timers.length, 0, "the wait's timer is cleared with it");
 });
+
+test("a pane forward the keeper refused is asked for again on the next request", async () => {
+  const { keeper, spawned } = harness({ remoteHosts: OPTED_IN });
+  keeper.start();
+  const { child } = spawned[0];
+  const first = keeper.forwardPanePorts("win-1", [7779]);
+  report(child, "tunnel: pane 7779 refused (ended unexpectedly)");
+  assert.deepEqual(await first, { 7779: "down" });
+  const again = keeper.forwardPanePorts("win-1", [7779]);
+  assert.deepEqual(child.stdin.writes, ["forward 7779\n", "forward 7779\n"]);
+  report(child, "tunnel: pane 7779 connected");
+  assert.deepEqual(await again, { 7779: "up" });
+});

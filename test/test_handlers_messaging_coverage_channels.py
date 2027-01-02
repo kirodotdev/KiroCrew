@@ -88,10 +88,12 @@ class TestNotificationRoutes:
                 }
             ],
             unack_notification=AsyncMock(return_value=True),
+            _rewrite_notifications_async=AsyncMock(return_value=True),
         )
         state.crons.unack_job_async = AsyncMock()
         assert _payload(_run(mod.api_notification_unack, _Req(state, {"ts": "1"})))["ok"] is True
         state.crons.unack_job_async.assert_awaited_once_with("j1", "a1")
+        state._rewrite_notifications_async.assert_awaited_once()
 
     def test_unack_survives_a_busy_cron_store(self) -> None:
         from kiro_crew.cron import CronStoreBusy
@@ -137,13 +139,10 @@ class TestNotificationRoutes:
         )
         assert _payload(_run(mod.api_notification_unack, _Req(state, {"ts": "1"})))["ok"] is True
 
-    def test_ack_all_marks_every_entry_and_rewrites(self) -> None:
-        log: list[dict[str, Any]] = [{"ts": "1", "acked": False}, {"ts": "2"}]
-        state = _state(_notification_log=log, _rewrite_notifications_async=AsyncMock())
+    def test_ack_all_reads_the_whole_feed(self) -> None:
+        state = _state(acknowledge_visible_notifications=AsyncMock(return_value=["1", "2"]))
         assert _payload(_run(mod.api_notifications_ack_all, _Req(state))) == {"ok": True}
-        assert all(n["acked"] for n in log)
-        state._rewrite_notifications_async.assert_awaited_once()
-        assert state.broadcast_ws.call_args.args == ("notification_ack", {"ts": "*"})
+        state.acknowledge_visible_notifications.assert_awaited_once_with(None)
 
 
 class TestNotificationChannels:

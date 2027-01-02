@@ -72,7 +72,8 @@ declare global {
   interface ElectronAPI {
     onStatus: (cb: (msg: unknown) => void) => () => void
     onBootReady: (cb: () => void) => () => void
-    bootComplete: () => void
+    /** Tell the shell that the page has drawn its sessions. Optional: absent on an older shell. */
+    pageDrawn?: () => void
     setThemeAccent: (hex: string) => void
     /** Hand the shell the active theme pack's boot-splash art, or null when it
      *  ships none. Optional: absent on a shell older than the feature. */
@@ -245,12 +246,25 @@ declare global {
 
   /** The desktop agent's shortcut and setup, as the app holds them
    *  (electron-store `desktopAgent.*`). `offered` is false when this app did
-   *  not spawn the gateway the window loads. */
+   *  not spawn the gateway the window loads, or its feature preview is off. */
   interface DesktopAgentConfig {
     enabled: boolean
     hotkey: string
     suggested: string
     offered: boolean
+    /** This app spawned the gateway the window loads, whatever the preview says.
+     *  Absent in an app that predates it, whose `offered` says just that. */
+    owned?: boolean
+    /** Whether this build carries the Ask app. Absent in an app that predates it. */
+    askApp?: boolean
+    /** The accelerator the app holds now, '' for none: `hotkey` is what is stored, which
+     *  another program may hold. Absent in an app that predates it. */
+    registered?: string
+    /** Whether the app's menu bar icon is shown. Absent in an app that predates it. */
+    menuBarIcon?: boolean
+    /** The shortcut or the menu bar can stop a run while the panel is hidden, and the app brings
+     *  such a panel back once neither can. Not said by an app from before that. */
+    stopsOutside?: boolean
   }
 
   /** Why the app refused a shortcut: `reserved` when another owner holds it,
@@ -259,6 +273,10 @@ declare global {
   type DesktopAgentConfigError = '' | 'reserved' | 'unavailable' | 'invalid'
 
   type DesktopAgentMicStatus = 'granted' | 'denied' | 'not-determined' | 'restricted' | 'unknown'
+
+  /** The menu bar item's face, the app's closed list
+   *  (`runtime/desktop-agent/tray-face.js`). */
+  type DesktopAgentTrayFace = 'rest' | 'done' | 'notdone' | 'needs' | 'mic'
 
   /** The desktop agent's bridge (`electron/` desktop agent owner): its
    *  shortcut, the panel window, the microphone and the tray Stop. macOS
@@ -275,13 +293,28 @@ declare global {
     /** The Ask app was clicked: the field takes the keys, never a listen, a send or a
      *  stop. Absent in an app that predates it. */
     onSummon?: (cb: () => void) => () => void
-    /** What the panel is doing, for the tray Stop item and the shortcut.
+    /** The shortcut was pressed while the last report said `askFirst`: open the
+     *  run with its field. Absent in an app that predates it. */
+    onOpenField?: (cb: () => void) => () => void
+    /** What the panel is doing, for the tray Stop item, the shortcut and the
+     *  menu bar item's face (`tray`; without it the app shows `rest`).
      *  Resolves true once the app has applied it, false when it refused it
      *  (the panel's document went away while it waited, or the app's gate
      *  refused the sender): the panel asks for a run only after a live report
-     *  the app took, so the app can stop that run if the panel goes away. */
-    reportState: (state: { live: boolean; listening: boolean }) => Promise<boolean>
-    hidePanel: () => void
+     *  the app took, so the app can stop that run if the panel goes away.
+     *  `askFirst`: only sub-agents of the run work and its field is not on
+     *  screen, so the shortcut opens it (`onOpenField`) and stops at the next press.
+     *  An app that predates it stops at the first. */
+    reportState: (state: { live: boolean; listening: boolean; tray?: DesktopAgentTrayFace; askFirst?: boolean; show?: boolean }) => Promise<boolean>
+    /** *toDashboard*: the person goes on in the main window, so the app they came
+     *  from is not brought forward. An app that predates it takes no notice. */
+    hidePanel: (toDashboard?: boolean) => void
+    /** Nothing in the panel is to be typed in: the keys go back to where the person was,
+     *  and the panel stays in view. Absent in an app that predates it. */
+    giveKeys?: () => void
+    /** Clicks go to what lies under the panel's window (true) while the pointer is
+     *  over one of its clear corners. Absent in an app that predates it. */
+    passClicks?: (on: boolean) => void
     /** Never prompts. */
     getMicStatus: () => Promise<DesktopAgentMicStatus>
     /** Asks macOS for the microphone, from a setup click only. */
@@ -289,15 +322,57 @@ declare global {
     /** The shell sent a stop (the tray's Stop, the shortcut during a run):
      *  the panel ends its listening and sends and sends no stop of its own. */
     onShellStop: (cb: () => void) => () => void
+    /** The panel's window hid, whatever hid it: the panel ends its listening.
+     *  Absent in an app that predates it. */
+    onPanelHidden?: (cb: () => void) => () => void
+    /** The panel is in the person's view again: its window shows and no lock
+     *  covers it. Absent in an app that predates it. */
+    onPanelShown?: (cb: () => void) => () => void
+    /** Whether the panel is in the person's view now: the app also loads its page hidden,
+     *  before the person opens it. Absent in an app that predates it. */
+    isPanelShown?: () => Promise<boolean>
+    /** Where the click that activated the panel's window went down (`down`), then came
+     *  up, in CSS pixels, and when (`Date.now()`): the page gets no event of the press. Absent in
+     *  an app that predates it. */
+    onFirstClick?: (cb: (at: { down: boolean; x: number; y: number; when: number }) => void) => () => void
+    /** The click `onFirstClick` told of is to do what any click does: the page gets its
+     *  press now, and its release as it comes. Resolves whether it does. Absent in an app
+     *  that predates it. */
+    pressAgain?: () => Promise<boolean>
+    /** Where the pointer is on the screens, in CSS pixels from the page's top-left corner, or
+     *  null while the panel does not show. The page hears nothing of a pointer that was there
+     *  as the page came under it. Absent in an app that predates it. */
+    pointerAt?: () => Promise<{ x: number; y: number } | null>
     /** The panel started listening: a dashboard window's dictation stops. */
     onStopOtherVoice: (cb: () => void) => () => void
     /** The panel takes the microphone; the app tells every other window. */
     claimMic: () => void
-    /** The size of what the panel shows; the app clamps it and resizes the
-     *  panel window, top edge and horizontal center fixed. Resolves true once
-     *  the window has taken it, false when it was refused. Absent in an app
-     *  that predates it. */
-    setPanelSize?: (size: { width: number; height: number }) => Promise<boolean>
+    /** How large the person made the panel's icon by its grip, in CSS pixels, as the app keeps
+     *  it now, and the smallest, the largest and the usual size. Null where this is not the
+     *  panel, absent in an app that predates it: the icon has its usual size there. */
+    iconSize?: () => { size: number; least: number; most: number; usual: number } | null
+    /** The person chose another size for the icon. Absent with `iconSize`. */
+    keepIconSize?: (size: number) => void
+    /** The size of what the panel shows, and how large it draws the icon in it (*icon*), which
+     *  the app centers on the display; the app clamps it and resizes the
+     *  panel window: its top-left corner fixed when `pinsPanelOrigin` while the icon keeps
+     *  its size, else its top edge and center. Resolves true once the window has taken it,
+     *  the room it has in CSS pixels when its display holds less, and
+     *  false when it was refused. Absent in an app that predates it. */
+    setPanelSize?: (size: { width: number; height: number; icon?: number }) => Promise<boolean | { width: number; height: number }>
+    /** This app keeps the panel window's top-left corner on a new size, so
+     *  the page pins its orb there and grows right and down. Absent in an
+     *  older app, whose window keeps its top edge and center: the page there
+     *  grows from the center. */
+    pinsPanelOrigin?: boolean
+    /** `true` where the shell shows a hidden panel with `reportState({ show: true })` and says
+     *  whether it is on the screen. Absent in an older app, whose yes says nothing of that. */
+    bringsUpRuns?: boolean
+    /** Bring up a route of the dashboard, a session's own included, in the
+     *  app's window. Resolves true
+     *  once the window shows it, false at or past `expiresAt` (epoch ms) and once the
+     *  gateway says that the open `id` may not show. Absent in an app that predates it. */
+    openInApp?: (request: { id: string; route: string; expiresAt: number }) => Promise<boolean | null>
   }
 
   /** Remote Crew pane ports the desktop app's managed SSH forward carries in
@@ -396,7 +471,6 @@ declare global {
     tag: string
     role: string
     name: string
-    text: string
     selector: string
     /** The element left the document since it was annotated (or the page it
      *  was on navigated away). */
@@ -478,6 +552,11 @@ declare global {
     percent?: number
     bytesPerSecond?: number
     installHandoff?: 'windows-installer' | 'automatic-relaunch'
+    // On the feed lane's `installing`: the stage of the quit-time install, and
+    // whether the app comes back by itself afterwards. Absent from an older shell.
+    // On `downloading`, `preparing`: the bytes are here and are unpacked (Windows, macOS).
+    stage?: 'checking' | 'stopping' | 'preparing' | 'closing'
+    reopens?: boolean
     laneVersion?: string
     runningAheadOfLane?: boolean | null
     replayed?: boolean
@@ -519,6 +598,10 @@ declare global {
     policyGoverned?: boolean
     /** The version an overnight restart did not bring in; "" when none. */
     overnightFailed?: string
+    /** The version that did not install, while the app still runs the version it
+     *  left: on macOS once the start-time retry gave up, on Windows at the next
+     *  start. "" when none. */
+    installRetryFailed?: string
   }
 
   interface UpdateResult {

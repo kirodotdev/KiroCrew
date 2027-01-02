@@ -218,7 +218,8 @@ def _fake_slot(key: str, *, queued: int = 0) -> Any:
         running=False,
         linked_turn_running=False,
         queue_depth=queued,
-        _queue=[{"id": "q"}] * queued,
+        # What the person typed while it was held.
+        _queue=[{"id": "q", "_directive_user_origin": True}] * queued,
         _lock=asyncio.Lock(),
         _turn_admission_reserved=False,
         is_closing=False,
@@ -242,6 +243,7 @@ def _state(rows: list[dict[str, Any]], slots: dict[str, Any] | None = None) -> A
         serialize_slots_yielding=_yielding(serialize_slots),
         get_slot=slots.get,
         push_slots_update=lambda: None,
+        _background_tasks=set(),
     )
 
 
@@ -455,6 +457,34 @@ async def test_resume_after_a_restart_sends_the_queued_message_of_a_stopped_work
     # Nothing is left on hold.
     assert crew_pause.record("root") is None
     assert not any(crew_pause.holds_turn(k) for k in ("root", "w1", "w2", "w3", "w4"))
+
+
+@pytest.mark.asyncio
+async def test_after_a_credential_ended_an_unmarked_restored_card_does_not_replace_the_owners_turn(
+    routes, monkeypatch
+):
+    """Nobody vouches that the owner typed it: the owner's stopped turn goes on, the card waits."""
+    from kiro_crew.dashboard import remote_ended, remote_woken
+    from kiro_crew.dashboard.slot_queue_repository import (
+        RESTORED_QUEUE_KEY,
+        RESTORED_SEND_CHOSEN_KEY,
+    )
+
+    monkeypatch.setattr(remote_woken, "_woken", {})
+    monkeypatch.setattr(remote_ended, "loaded", lambda _state: True)
+    monkeypatch.setattr(remote_ended, "drop_rest", lambda *_a: [])
+    crew_pause.pause("root", ["w1"], ["w1"], owner_only=True)
+    _restart()
+    slots = {r["key"]: _fake_slot(r["key"]) for r in _TREE}
+    slots["w1"] = _fake_slot("w1", queued=1)
+    slots["w1"]._queue = [{"id": "q-restored", "content": "not his", RESTORED_QUEUE_KEY: True}]
+    state = _state(_TREE, slots)
+    state.flush_slot_now = lambda _slot: True
+    resp = await routes.handler.api_crew_resume(_req(state))
+    assert resp.status == 200, resp.text
+    assert json.loads(resp.text)["resumed"]["w1"] == "continued"
+    assert "w1" in routes.calls["continue"] and "w1" not in routes.calls["drain"]
+    assert RESTORED_SEND_CHOSEN_KEY not in slots["w1"]._queue[0]
 
 
 @pytest.mark.parametrize("dropped", [False, True])
@@ -819,11 +849,13 @@ async def test_a_turn_started_during_the_pause_write_is_stopped_too(routes, monk
     real = crew_pause.pause
     calls: list[list[str]] = []
 
-    def _pause_while_w4_wakes(root: str, tree: list[str], stopped: list[str]) -> Any:
+    def _pause_while_w4_wakes(
+        root: str, tree: list[str], stopped: list[str], ended: Any = ()
+    ) -> Any:
         calls.append(list(stopped))
         if len(calls) == 1:
             rows[4]["running"] = True  # w4's patrol wake starts during the write
-        return real(root, tree, stopped)
+        return real(root, tree, stopped, ended)
 
     monkeypatch.setattr(crew_pause, "pause", _pause_while_w4_wakes)
     resp = await routes.handler.api_crew_pause(_req(_state(rows)))
@@ -844,9 +876,11 @@ async def test_a_refused_second_pause_write_still_stops_what_the_first_one_holds
     def _refused(*_a: Any, **_k: Any) -> None:
         raise PermissionError("[WinError 5] Access is denied")
 
-    def _pause_while_w4_wakes(root: str, tree: list[str], stopped: list[str]) -> Any:
+    def _pause_while_w4_wakes(
+        root: str, tree: list[str], stopped: list[str], ended: Any = ()
+    ) -> Any:
         calls.append(list(stopped))
-        out = real(root, tree, stopped)
+        out = real(root, tree, stopped, ended)
         if len(calls) == 1:
             rows[4]["running"] = True  # w4's patrol wake starts during the write
             if cause == "size_cap":  # the file is at the cap, so adding w4 would pass it

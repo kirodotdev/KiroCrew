@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from kiro_crew.dashboard import chat_handlers
+from kiro_crew.decisions import gate
 from kiro_crew.decisions.points import message_steer
 
 
@@ -56,6 +57,16 @@ async def test_a_decision_returns_its_path_and_the_recorded_row(
     record = {"turn_id": "t1"}
     monkeypatch.setattr(message_steer, "record_outcome", lambda key, decided: record)
     assert await chat_handlers.decided_message_handling(_slot(), "hello") == (queues, record)
+
+
+@pytest.mark.asyncio
+async def test_a_sent_request_with_no_answer_queues_without_a_record(monkeypatch, session_key):
+    _decide(monkeypatch, {"choice": message_steer.CHOICE_QUEUE, "error": gate.ERROR_TIMEOUT})
+
+    recorded: list = []
+    monkeypatch.setattr(message_steer, "record_outcome", lambda key, d: recorded.append(d))
+    assert await chat_handlers.decided_message_handling(_slot(), "hello") == (True, None)
+    assert recorded == [], "nothing was decided, so no outcome row is written"
 
 
 @pytest.mark.asyncio

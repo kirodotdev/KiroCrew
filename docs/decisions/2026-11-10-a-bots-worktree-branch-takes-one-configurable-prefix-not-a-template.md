@@ -1,5 +1,6 @@
 # A bot's worktree branch takes one configurable prefix, not a template
 
+Summary: `agent.member_branch_prefix` (default `crew/`) replaces `crew/` in front of `<bot>/<repo>` on the branch a bot's new worktree is cut on; the name is not a placeholder template, and a worktree that exists keeps its branch.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-10
 

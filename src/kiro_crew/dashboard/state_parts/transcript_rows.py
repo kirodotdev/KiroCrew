@@ -12,7 +12,13 @@ import logging
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.dashboard.gateway_notice import (
+    GATEWAY_NOTICE_DECISION_CARD_SAVE_FAILED,
+    GATEWAY_NOTICE_META_KEY,
+    GATEWAY_NOTICE_WORKFLOW_NO_REPLY,
+)
 from kiro_crew.dashboard.system_notices import (
+    is_gateway_subagent_card,
     is_harness_advisory_row,
     is_system_notice,
     newest_first_past_file_changes_row,
@@ -236,7 +242,11 @@ def chat_message_note(slot_key: str, msg: dict, *, workspace: str | None = None)
     # it further without re-checking that meta is still absent.
     direct_meta = msg.get("meta")
     if direct_meta and isinstance(direct_meta, dict):
-        payload["meta"] = {**(payload.get("meta") or {}), **direct_meta}
+        from kiro_crew.dashboard.crew_tool_data import without_tool_data
+        from kiro_crew.dashboard.decision_card_face import without_held_page
+
+        sent = without_held_page(without_tool_data(direct_meta))
+        payload["meta"] = {**(payload.get("meta") or {}), **sent}
     # The blocked-link records of the text this frame sends, under the same
     # allowed-host scope as _prepare_messages, so the live frame and the history
     # agree on which links render as a Blocked link card. A value the row's meta
@@ -338,6 +348,10 @@ _TURN_INJECT_KINDS: frozenset[str] = frozenset(
         "workflow",
         "heartbeat",
         "subagent_health",
+        "terminal_run",
+        "card_result",
+        "approval_answered",
+        "webhook",
     }
 )
 
@@ -381,6 +395,21 @@ def is_model_unavailable_row(m: dict) -> bool:
     return isinstance(meta, dict) and meta.get("kind") == _MODEL_UNAVAILABLE_KIND
 
 
+def is_workflow_no_reply_row(m: dict) -> bool:
+    """True when *m* says Kiro Agent sent no reply to a workflow in this chat.
+
+    The row a workflow's own turn ends on when it read nothing
+    (``GATEWAY_NOTICE_WORKFLOW_NO_REPLY``). That turn sent no prompt, so it is
+    complete and there is nothing to resume.
+    """
+    meta = m.get("meta")
+    return (
+        m.get("role") == "notice"
+        and isinstance(meta, dict)
+        and meta.get(GATEWAY_NOTICE_META_KEY) == GATEWAY_NOTICE_WORKFLOW_NO_REPLY
+    )
+
+
 def is_turn_interrupted(messages: list[dict]) -> bool:
     """True when the transcript shows a turn that ended without a reply.
 
@@ -409,7 +438,13 @@ def is_turn_interrupted(messages: list[dict]) -> bool:
     A third shape settles the turn the same way: the terminal card a spent ladder
     leaves when the backend refused the selected model for capacity or a rollout
     (:func:`is_model_unavailable_row`). Resume would send the same turn to the
-    same refused model, so the card offers the model picker instead.
+    same refused model, so the card offers the model picker instead. So does the
+    row a workflow's turn ends on when Kiro Agent sent no reply to it
+    (:func:`is_workflow_no_reply_row`): that turn asked for nothing.
+
+    A sub-agent card under the assistant role is looked through. After a restart
+    the cards of the runs it cut land below the parent turn's interruption row, and
+    a card read as the reply would leave the chat with no resume and no Resume.
 
     Selects the wording injected for the model (``_MANUAL_RESUME_MSG`` vs
     ``_MANUAL_CONTINUE_MSG``), gates whether the composer offers the Resume
@@ -434,7 +469,8 @@ def is_turn_interrupted(messages: list[dict]) -> bool:
     # A tool row met AFTER the quiet end (later in time): the model broke the
     # contract and kept working, so the quiet-end row is not the turn's last
     # act and must not close it -- a gateway that died in that later work
-    # would otherwise hide behind it.
+    # would otherwise hide behind it. A turn that settled after such work says
+    # so on its newest tool row (``turn_settle._mark_quiet_end_settled``).
     saw_later_tool = False
     # A drained sub-agent completion (role ``subagent``) opens a turn of its own,
     # so a refused-model card older than it settles only its own turn.
@@ -463,6 +499,13 @@ def is_turn_interrupted(messages: list[dict]) -> bool:
             if not saw_later_tool:
                 return False
         elif role == "tool":
+            if (
+                meta.get("quiet_end_settled") is True
+                and not saw_later_tool
+                and not saw_later_opener
+                and not saw_trailing_error
+            ):
+                return False
             saw_later_tool = True
         if is_system_notice(role, meta):
             # Remember a compaction RESULT row on the newest turn. Skipping the
@@ -479,6 +522,10 @@ def is_turn_interrupted(messages: list[dict]) -> bool:
                 and not meta.get("notice")
             ):
                 saw_compaction_result = True
+            continue
+        if is_workflow_no_reply_row(m) and not saw_later_opener:
+            return saw_trailing_error
+        if is_gateway_subagent_card(m):
             continue
         if role == "inject" and m.get("content") and _is_turn_inject(meta):
             return saw_trailing_error if saw_advisory else True
@@ -514,6 +561,13 @@ def is_turn_interrupted(messages: list[dict]) -> bool:
             # user, inject or assistant row returns above first.
             if is_model_unavailable_row(m) and not saw_later_opener:
                 return False
+            # A decision card's news is an error row (a Bot's chat draws no
+            # notice row), but no turn ended in it.
+            if (
+                isinstance(meta, dict)
+                and meta.get(GATEWAY_NOTICE_META_KEY) == GATEWAY_NOTICE_DECISION_CARD_SAVE_FAILED
+            ):
+                continue
             saw_trailing_error = True
     # The walk ran off the start of the window without meeting a conversational
     # row: a long turn can push its own opener and reply into the frozen prefix,
@@ -523,36 +577,63 @@ def is_turn_interrupted(messages: list[dict]) -> bool:
     return saw_trailing_error
 
 
+def holds_spoken_row(messages: list[dict]) -> bool:
+    """True when *messages* hold a user or assistant row with content; a system notice
+    such as a compaction notice is scaffolding."""
+    return any(
+        m.get("role") in ("user", "assistant")
+        and bool(m.get("content"))
+        and not is_system_notice(m.get("role"), m.get("meta"))
+        for m in messages
+    )
+
+
+def unspoken_request_rows(rows: list[dict]) -> list[dict]:
+    """The rows of the turn at the end of *rows*, from the message that opened it, when no
+    person typed that message (a webhook's, a cron delivery's); else none.
+
+    Not for a heartbeat's prompt, which is the owner's own text.
+    """
+    for i in range(len(rows) - 1, -1, -1):
+        row = rows[i]
+        meta = row.get("meta")
+        kind = meta.get("injectKind") if isinstance(meta, dict) else None
+        if row.get("role") == "inject" and kind in TURN_OPENING_INJECT_KINDS:
+            return [] if kind == "heartbeat" else rows[i:]
+        if row.get("role") in ("user", "nudge", "subagent"):
+            return []
+    return []
+
+
 def holds_conversation(messages: list[dict], *, older_rows: bool) -> bool:
     """True when *messages*, a slot's window, hold a real turn to continue FROM.
 
     The conversation's floor qualifies: a user or assistant row with content
-    (a system notice such as a compaction notice is scaffolding), or a heartbeat
-    prompt's ``inject`` row, which delivered to an unused chat is the only
-    request there. Rows are walked with the same skip rules as
-    ``is_turn_interrupted``, so the two cannot disagree about what the floor is.
+    (:func:`holds_spoken_row`), or an ``inject`` row that opened a turn of its own
+    (:data:`TURN_OPENING_INJECT_KINDS`: a webhook's message, a heartbeat's prompt),
+    which delivered to an unused chat is the only request there. A recovery or a
+    replay goes on with the rows above it, so alone it is no request. Rows are walked
+    with the same skip rules as ``is_turn_interrupted``, so the two cannot disagree
+    about what the floor is.
 
     With *older_rows* (rows older than the window are on disk), a ``tool`` row
     qualifies too: a long turn pushes its own opener and reply out of the window
     and leaves its tool rows here. An error row or notices alone are no turn of
     their own and never qualify.
     """
+    if holds_spoken_row(messages):
+        return True
     saw_tool = False
     for m in messages:
-        role = m.get("role")
         meta = m.get("meta")
-        if is_system_notice(role, meta):
-            continue
-        if role in ("user", "assistant") and m.get("content"):
-            return True
         if (
-            role == "inject"
+            m.get("role") == "inject"
             and m.get("content")
             and isinstance(meta, dict)
-            and meta.get("injectKind") == "heartbeat"
+            and meta.get("injectKind") in TURN_OPENING_INJECT_KINDS
         ):
             return True
-        saw_tool = saw_tool or role == "tool"
+        saw_tool = saw_tool or m.get("role") == "tool"
     return older_rows and saw_tool
 
 
@@ -602,6 +683,8 @@ def newest_error_is_sign_in(messages: list[dict]) -> bool:
             meta = {}
         if role == "error":
             return m.get("kind") in _SIGN_IN_KINDS or meta.get("kind") in _SIGN_IN_KINDS
+        if is_gateway_subagent_card(m):
+            continue
         if role in ("assistant", "nudge", "subagent") or (role == "user" and not meta.get("steer")):
             return False
         if role == "inject" and meta.get("injectKind") in TURN_OPENING_INJECT_KINDS:
@@ -727,6 +810,7 @@ def append_and_surface(
     *,
     meta: dict | None = None,
     broadcast_user: bool = False,
+    display_redacted: bool = False,
 ) -> dict[str, Any]:
     """Append a row and surface it live -- through exactly one identity-carrying door.
 
@@ -762,8 +846,35 @@ def append_and_surface(
     not a stream reader is attached. A route kind belongs in ``meta``, which
     both doors carry.
 
+    *display_redacted* is for a ``user`` row no person typed (a program's text,
+    which can repeat earlier model output): the row is stored as given, and the one
+    live frame carries the display redaction a non-user row gets, on its content
+    and on the carried user segment its meta repeats.
+
     Returns the appended row (so callers can read ``row_mid`` off it).
     """
+    if display_redacted and role == "user":
+        from kiro_crew.dashboard.chat_utils import redact_display_content
+        from kiro_crew.dashboard.chat_utils_injected_rows import CARRIED_USER_SEGMENT_META_KEY
+
+        msg = slot.append(role, content, cls, meta=meta)
+        shown = {**msg, "content": redact_display_content(msg.get("content", ""))}
+        shown_meta = shown.get("meta")
+        if isinstance(shown_meta, dict) and isinstance(
+            shown_meta.get(CARRIED_USER_SEGMENT_META_KEY), str
+        ):
+            shown["meta"] = {
+                **shown_meta,
+                CARRIED_USER_SEGMENT_META_KEY: redact_display_content(
+                    shown_meta[CARRIED_USER_SEGMENT_META_KEY]
+                ),
+            }
+        workspace = getattr(slot, "workspace", None)
+        note = chat_message_note(
+            slot.key, shown, workspace=workspace if isinstance(workspace, str) else None
+        )
+        state.broadcast_ws("chat_message", chat_message_frame(note, include_metadata=True))
+        return msg
     if broadcast_user:
         msg = slot.append(role, content, cls, broadcast_user=True, meta=meta)
     else:

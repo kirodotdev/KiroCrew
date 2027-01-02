@@ -279,12 +279,12 @@ def _build_real_runtimes(monkeypatch, tree_mb: float) -> list:
     return built
 
 
-@pytest.fixture(params=["kas", "kiro"])
-def kas_cfg(cfg, request):
-    """Both kiro-family backends that pass the ceiling through to the runtime."""
-    from kiro_crew.acp.types import ACP_BACKEND_KAS, ACP_BACKEND_KIRO
+@pytest.fixture
+def kas_cfg(cfg):
+    """The kiro-family backend that passes the ceiling through to the runtime."""
+    from kiro_crew.acp.types import ACP_BACKEND_KAS
 
-    cfg.agent.acp_backend = {"kas": ACP_BACKEND_KAS, "kiro": ACP_BACKEND_KIRO}[request.param]
+    cfg.agent.acp_backend = ACP_BACKEND_KAS
     return cfg
 
 

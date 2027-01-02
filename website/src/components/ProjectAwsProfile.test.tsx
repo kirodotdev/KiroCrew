@@ -130,6 +130,29 @@ describe('ProjectAwsProfileStatus read failure', () => {
     expect(alert.textContent).toContain('The gateway is busy and did not answer')
   })
 
+  it('keeps a failed read on the pill and in the picker while it re-reads', async () => {
+    read.mockRejectedValue(new ApiError(500, 'failed to read config file'))
+    const { queryClient } = renderWithProviders(
+      <><ProjectAwsProfileStatus project={PROJECT} /><ProjectAwsProfileSection project={PROJECT} /></>,
+      NO_RETRY_DELAY,
+    )
+    await waitFor(() => expect(screen.getAllByRole('alert')).toHaveLength(2))
+    // The next read hangs, as the 30 s re-read of a failed read does while it runs.
+    let release: (() => void) | undefined
+    read.mockImplementation(() => new Promise(resolve => { release = () => resolve(bound('ok')) }))
+    try {
+      act(() => { void queryClient.refetchQueries({ queryKey: ['project-aws-profile', PROJECT] }) })
+      await waitFor(() => expect(release).toBeDefined())
+      await act(async () => {})
+      expect(queryClient.getQueryState(['project-aws-profile', PROJECT])?.status).toBe('pending')
+      const alerts = screen.getAllByRole('alert')
+      expect(alerts).toHaveLength(2)
+      for (const alert of alerts) expect(alert.textContent).toContain("Could not read this project's AWS profile")
+    } finally {
+      release?.()
+    }
+  })
+
   it('keeps showing the last known profile when later re-reads get no answer', async () => {
     read.mockResolvedValueOnce(bound('expired')).mockRejectedValue(new TypeError('Failed to fetch'))
     const { container, queryClient } = renderWithProviders(<ProjectAwsProfileStatus project={PROJECT} />, NO_RETRY_DELAY)

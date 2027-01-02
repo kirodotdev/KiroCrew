@@ -19,6 +19,7 @@ import { createTestStore } from './helpers'
 import { useNativeNotification } from '../hooks/useNativeNotification'
 import { addNotification } from '../store/notificationsSlice'
 import type { Notification as AppNotification } from '../types'
+import { SMART_NOTIFICATION_CACHE_KEY } from '../utils/smartNotification'
 
 class FakeNotification {
   static permission = 'granted'
@@ -143,5 +144,22 @@ describe('useNativeNotification skips silenced / passive-priority notes (#11300)
     // note must not have re-fired one with its own title.
     expect(FakeNotification.instances).toHaveLength(1)
     expect(FakeNotification.instances[0].title).toBe('Tool approval')
+  })
+
+  it('does not announce the notes Smart notification left out once it is turned off', () => {
+    const agent = (ts: string, extra: Partial<AppNotification> = {}) =>
+      ({ kind: 'agent', title: `note ${ts}`, body: '', ts, ...extra } as AppNotification)
+    localStorage.setItem(SMART_NOTIFICATION_CACHE_KEY, '1')
+    try {
+      const store = mount()
+      act(() => { store.dispatch(addNotification(agent('1.0', { inbox: 'held' }))) })
+      act(() => { store.dispatch(addNotification(agent('2.0'))) })
+      expect(FakeNotification.instances).toEqual([])
+      localStorage.removeItem(SMART_NOTIFICATION_CACHE_KEY)
+      act(() => { store.dispatch(addNotification(agent('3.0'))) })
+      expect(FakeNotification.instances.map(n => n.title)).toEqual(['note 3.0'])
+    } finally {
+      localStorage.removeItem(SMART_NOTIFICATION_CACHE_KEY)
+    }
   })
 })

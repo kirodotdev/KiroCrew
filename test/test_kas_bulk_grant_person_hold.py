@@ -133,10 +133,12 @@ async def test_a_bulk_grant_answers_a_waiting_background_plan_handoff(
 
 
 def _as_teammate(monkeypatch) -> None:
-    """The mode request comes from a Shared Crew teammate, not the machine owner."""
+    """The mode request comes from a Shared Crew teammate, not the machine owner, whose
+    access is live (each fence of the pick asks it again)."""
     monkeypatch.setattr(
         "kiro_crew.dashboard.chat_handlers._shared_crew_teammate", lambda request: True
     )
+    monkeypatch.setattr("kiro_crew.shared_crew.turn_sender.still_admitted", lambda _s: True)
 
 
 @pytest.mark.asyncio

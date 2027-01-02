@@ -14,6 +14,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+import source_corpus
 from test_spawn_backend_guards import (  # noqa: F401 - fixtures are found by name
     _HOOKED,
     _OFF,
@@ -43,7 +44,12 @@ from test_spawn_backend_guards import (  # noqa: F401 - fixtures are found by na
 
 from kiro_crew import mate_held_rules
 from kiro_crew import subagent_backend_guards as guards
-from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS, ACP_BACKEND_KIRO, ACP_BACKENDS_KNOWN
+from kiro_crew.agent_sdk.backends import (
+    ACP_BACKEND_KAS,
+    ACP_BACKEND_KIRO,
+    ACP_BACKENDS_KNOWN,
+    resolve_selected_backend,
+)
 from kiro_crew.subagent_backend_guards import GUARD_HOOK, REFUSED_REASON, BackendGuardHold
 from kiro_crew.testing.wait import default_timeout
 
@@ -787,12 +793,14 @@ def _reaches(calls: dict[str, set[str]], start: str, target: str) -> bool:
 
 
 def test_only_the_resolver_reads_an_agents_guards_and_every_start_goes_through_it():
-    from pathlib import Path
-
-    import kiro_crew
-
-    root = Path(kiro_crew.__file__).parent
-    files = sorted(root.rglob("*.py"))
+    root = source_corpus.src_root()
+    # A file naming neither can hold no reader reference and reach no resolver.
+    files = [
+        path
+        for path, _text in source_corpus.iter_candidate_sources(
+            require_any=("lost_guards", "start_guards")
+        )
+    ]
     assert files
     outside: list[tuple[str, str, str]] = []
     reached: set[tuple[str, str]] = set()
@@ -856,7 +864,13 @@ def test_the_named_harness_runs_what_is_lost_and_is_never_the_one_that_loses_it(
 ):
     _installed(monkeypatch, sorted(ACP_BACKENDS_KNOWN))
     cfg = SimpleNamespace(agent=SimpleNamespace(acp_backend=backend))
-    qualifying = {guards._label(b) for b in ACP_BACKENDS_KNOWN if b != backend and _runs(lost, b)}
+    # ``""`` runs KAS, so the two are one harness and neither is the other's way out.
+    same = resolve_selected_backend(backend)
+    qualifying = {
+        guards._label(b)
+        for b in ACP_BACKENDS_KNOWN
+        if resolve_selected_backend(b) != same and _runs(lost, b)
+    }
 
     other = guards.harness_that_runs(lost, backend, cfg)
 

@@ -4,7 +4,7 @@ Every runtime runs in its own transient scope under the agents slice. A scope at
 ``memory.high=max`` is reclaimed only at the SHARED slice ``MemoryHigh``, where
 every runtime is throttled together. ``cgroup_scope_argv`` emits ``MemoryHigh`` at
 ``resource_limits.scope_memory_high_pct`` of the scope's own ``MemoryMax``
-(default 90), so a runtime that grows past it reclaims on its own first.
+(default 99), so a runtime that grows past it reclaims on its own first.
 
 These tests drive the REAL ``cgroup_scope_argv`` and the REAL config parse:
 only the host probes (cgroup delegation, the trusted ``systemd-run`` path, the
@@ -83,11 +83,23 @@ class TestScopeArgv:
     def test_default_is_a_finite_memory_high_below_memory_max(self):
         argv = _wrap({"max_memory_mb": 10000})
         assert _prop(argv, "MemoryMax") == 10000
-        assert _prop(argv, "MemoryHigh") == 9000
+        assert _prop(argv, "MemoryHigh") == 9900
         # Next to MemoryMax, before the ``--`` that starts the wrapped command.
-        assert argv.index("MemoryHigh=9000M") == argv.index("MemoryMax=10000M") + 2
-        assert argv.index("MemoryHigh=9000M") < argv.index("--")
+        assert argv.index("MemoryHigh=9900M") == argv.index("MemoryMax=10000M") + 2
+        assert argv.index("MemoryHigh=9900M") < argv.index("--")
         assert argv[argv.index("--") + 1 :] == ["kiro-cli", "chat"]
+
+    @pytest.mark.parametrize("max_mb", [2048, 20480, 200000])
+    def test_the_default_gap_is_too_small_for_the_kernel_to_put_the_tree_to_sleep(self, max_mb):
+        """Over ``memory.high`` the kernel sleeps ``overage**2`` (mm/memcontrol.c,
+        ``calculate_high_delay``) per allocation batch and skips a sleep under 10 ms.
+        A wider gap let a command hang there for minutes, never reaching ``MemoryMax``."""
+        argv = _wrap({"max_memory_mb": max_mb})
+        high = _prop(argv, "MemoryHigh")
+        assert high is not None and high < max_mb
+        overage = ((max_mb - high) << 20) // high
+        sleep_ms = 1000 * overage * overage / 2 ** (20 + 14)
+        assert sleep_ms < 10
 
     def test_the_percent_reads_from_config(self):
         assert (
@@ -109,14 +121,14 @@ class TestScopeArgv:
     @pytest.mark.parametrize("junk", [-5, 101, 1000, 0.5, True, "90", None, float("nan"), [90]])
     def test_junk_falls_back_to_the_default(self, junk):
         argv = _wrap({"max_memory_mb": 10000, "scope_memory_high_pct": junk})
-        assert _prop(argv, "MemoryHigh") == 9000, junk
+        assert _prop(argv, "MemoryHigh") == 9900, junk
 
     def test_follows_the_host_proportional_memory_max_when_none_is_configured(self):
         """A tiny host: MemoryMax is the host-derived default, and MemoryHigh
         tracks it rather than a fixed number."""
         argv = _wrap(None, default_mem_mb=1300)
         assert _prop(argv, "MemoryMax") == 1300
-        assert _prop(argv, "MemoryHigh") == 1170
+        assert _prop(argv, "MemoryHigh") == 1287
 
     def test_never_below_one_megabyte(self):
         """``MemoryHigh=0M`` would throttle the scope from its first page."""
@@ -127,7 +139,7 @@ class TestScopeArgv:
     @pytest.mark.parametrize("cpu", [True, False])
     def test_independent_of_the_cpu_controller(self, cpu):
         argv = _wrap({"max_memory_mb": 10000}, cpu=cpu)
-        assert _prop(argv, "MemoryHigh") == 9000
+        assert _prop(argv, "MemoryHigh") == 9900
         assert any(a.startswith("CPUWeight=") for a in argv) is cpu
 
     def test_no_delegation_returns_argv_unchanged(self):
@@ -164,7 +176,7 @@ class TestScopeArgv:
         at = named.index("--unit")
         assert named[at + 1] == "kirocrew-rt-deadbeef.scope"
         assert at < named.index("--")
-        assert "MemoryHigh=9000M" in named
+        assert "MemoryHigh=9900M" in named
 
 
 class TestParse:

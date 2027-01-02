@@ -15,6 +15,7 @@ import pytest
 
 from kiro_crew import host_task_sizing as hts
 from kiro_crew.host_task_sizing import HostTaskFacts
+from kiro_crew.shared_crew.containment import principal_slice_name
 
 GiB = 2**30
 
@@ -304,6 +305,16 @@ class TestDoctorRow:
         assert "3 scopes, 200 tasks each on average, largest 220" in out
         assert "TasksMax 8192 (default)" in out
         assert "TOKIO_WORKER_THREADS: 4 (host-sized)" in out
+
+    def test_scopes_in_a_principal_slice_are_counted(self, tmp_path, monkeypatch):
+        """Shared Crew nests a runtime's scope one slice below the install's own."""
+        slice_dir = self._slice(tmp_path, 9000, 411648, [200])
+        inst = slice_dir / "kirocrew-agents-abc.slice"
+        scope = inst / principal_slice_name("alice", instance_slice=inst.name) / "run-p.scope"
+        scope.mkdir(parents=True)
+        (scope / "pids.current").write_text("400\n")
+        out = self._run(monkeypatch, slice_dir, {})
+        assert "2 scopes, 300 tasks each on average, largest 400" in out
 
     def test_live_ceiling_below_this_install_warns(self, tmp_path, monkeypatch):
         slice_dir = self._slice(tmp_path, 9000, 32768, [200])

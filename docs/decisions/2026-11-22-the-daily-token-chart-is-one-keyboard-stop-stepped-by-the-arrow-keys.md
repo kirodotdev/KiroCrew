@@ -1,5 +1,6 @@
 # The daily token chart is one keyboard stop stepped by the arrow keys
 
+Summary: The Usage tab's daily token chart is one keyboard stop, a slider over its days (arrow keys step a day, Home and End jump, Escape hides the tooltip); under keyboard focus it shows a focus ring and only the selected day's tooltip, and the hidden list of every day's figures stays.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-22
 

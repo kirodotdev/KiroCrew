@@ -21,6 +21,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 
+from kiro_crew.browser_harness import budgets
 from kiro_crew.browser_harness import live_hub as hub_mod
 from kiro_crew.browser_harness import ops as harness_ops
 from kiro_crew.browser_harness import windows
@@ -41,7 +42,10 @@ def _fresh_hub() -> Any:
 
 
 def _request(body: dict[str, Any] | None, *, internal: bool = True) -> Any:
-    req = make_mocked_request("POST", "/api/browser/op")
+    # The browser tool sends its key in the header and the body alike (session_key_match).
+    key = body.get("session_key") if isinstance(body, dict) else None
+    headers = {"X-Session-Key": key} if isinstance(key, str) and key else {}
+    req = make_mocked_request("POST", "/api/browser/op", headers=headers)
     if internal:
         req["internal_auth"] = True
     if body is not None:
@@ -160,7 +164,7 @@ async def test_a_repair_it_starts_is_its_own_code_with_the_retry_hint(
     app = web.Application()
     state = object()
     app["state"] = state
-    req = make_mocked_request("POST", "/api/browser/op", app=app)
+    req = make_mocked_request("POST", "/api/browser/op", app=app, headers={"X-Session-Key": "k"})
     req["internal_auth"] = True
     req._read_bytes = json.dumps({"op": "snapshot", "session_key": "k"}).encode()
     body = json.loads((await mod.api_browser_op(req)).body)
@@ -191,7 +195,7 @@ async def test_an_op_while_an_install_job_runs_is_told_to_retry_not_to_install(
 
     app = web.Application()
     app["state"] = _State()
-    req = make_mocked_request("POST", "/api/browser/op", app=app)
+    req = make_mocked_request("POST", "/api/browser/op", app=app, headers={"X-Session-Key": "k"})
     req["internal_auth"] = True
     req._read_bytes = json.dumps({"op": "snapshot", "session_key": "k"}).encode()
     body = json.loads((await mod.api_browser_op(req)).body)
@@ -233,6 +237,30 @@ async def test_a_refusal_from_the_op_is_returned_flat(monkeypatch: pytest.Monkey
     )
     body = json.loads(resp.body)
     assert body["ok"] is False and body["code"] == "bad_ref"
+
+
+@pytest.mark.asyncio
+async def test_an_op_that_can_leave_something_in_the_page_is_noted_whatever_came_of_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The note keeps the window (``browser_windows.make_room``), so one too many costs a place
+    and one too few costs what was typed."""
+    sup = _Supervisor()
+    _install(monkeypatch, sup)
+    _no_stream(monkeypatch)
+    for op, args, answer, noted in (
+        ("snapshot", {}, True, False),
+        ("tabs", {"action": "list"}, True, False),
+        ("click", {"x": 5, "y": 6}, True, True),
+        ("click", {"x": 5, "y": 6, "clicks": 2.0}, True, True),
+        ("click", {"ref": "nope"}, False, True),
+        ("press_key", {"key": "Escape"}, True, True),
+    ):
+        sup.relay.note_input.reset_mock()
+        resp = await mod.api_browser_op(_request({"op": op, "args": args, "session_key": "k"}))
+        assert json.loads(resp.body)["ok"] is answer, (op, resp.body)
+        said = [call.args for call in sup.relay.note_input.call_args_list]
+        assert said == ([({"T1"}, False)] if noted else []), (op, args)
 
 
 @pytest.mark.asyncio
@@ -475,7 +503,7 @@ async def test_the_handback_poll_waits_briefly_on_the_release_signal() -> None:
     resp = await mod.api_browser_handback(_request({"session_key": "k"}))
     assert json.loads(resp.body) == {
         "released": True,
-        "hold_timeout_s": mod.HOLD_TIMEOUT_S,
+        "hold_timeout_s": budgets.HOLD_TIMEOUT_S,
         "handed_back": None,
     }
     await hub.claim("k")
@@ -1194,12 +1222,15 @@ async def test_a_late_popup_from_chat_as_click_is_never_claimed_by_chat_b(
 
 
 class _LongTitledPopupSupervisor(_PopupSupervisor):
-    """A popup whose page picked a URL and title far longer than any real one."""
+    """A popup whose page picked its URL and title, by default far longer than any real one."""
+
+    popup_url = "https://P1/" + "a" * 50_000
+    popup_title = "t" * 50_000
 
     async def call(self, helper: str, **kwargs: Any) -> Any:
         if helper == "current_tab" and self.current == "P1":
             self.calls.append((helper, kwargs))
-            return {"targetId": "P1", "url": "https://P1/" + "a" * 50_000, "title": "t" * 50_000}
+            return {"targetId": "P1", "url": self.popup_url, "title": self.popup_title}
         return await super().call(helper, **kwargs)
 
 
@@ -1216,6 +1247,71 @@ async def test_a_popups_url_and_title_are_capped_before_they_reach_the_answer(
     popup = (await _op("chat-a"))["result"]["popup"]
     assert popup["url"] == ("https://P1/" + "a" * 50_000)[: mod.POPUP_URL_CAP]
     assert popup["title"] == "t" * mod.POPUP_TITLE_CAP
+
+
+_CODED_URL = "https://h.example/cb;jsessionid=J/k%3Fcode%3D1?code=2#x"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("args", "url", "titled"),
+    [
+        ({"format": "html"}, "https://h.example/cb/k%3F", False),
+        ({"format": "html", "ref": "e1"}, "https://h.example/cb/k%3F", False),
+        ({}, _CODED_URL, True),
+    ],
+)
+async def test_a_popup_notice_on_an_html_read_has_a_cut_address_and_no_title(
+    monkeypatch: pytest.MonkeyPatch, args: dict[str, Any], url: str, titled: bool
+) -> None:
+    """The title is page text and the address can carry a code; a text read keeps both."""
+    sup = _LongTitledPopupSupervisor()
+    sup.popup_url, sup.popup_title = _CODED_URL, "Code 123456"
+    _install(monkeypatch, sup)
+    _no_stream(monkeypatch)
+    await _op("chat-a")
+    sup.open_popup("P1", "T1")
+
+    async def _read(op: str, given: dict[str, Any], ctx: Any) -> dict[str, Any]:
+        return {"ok": True, "content": ""}
+
+    monkeypatch.setattr(harness_ops, "run_op", _read)
+    answer = await _op("chat-a", "read", **args)
+    # A ref read while the move is unreported is refused; the notice rides on both.
+    if "ref" in args:
+        assert answer["ok"] is False and answer["code"] == "popup_opened"
+        popup = answer["popup"]
+    else:
+        popup = answer["result"]["popup"]
+    assert popup["target_id"] == "P1" and popup["url"] == url
+    assert popup.get("title") == ("Code 123456" if titled else None)
+
+
+_CUT_IN_USER = ("https://" + "s" * 3000 + "@h.example/cb")[: mod.POPUP_URL_CAP]
+
+
+@pytest.mark.parametrize("take", [True, False], ids=["bot", "app"])
+@pytest.mark.parametrize(
+    "answer", [{"ok": True}, harness_ops.refusal("popup_opened", "x")], ids=["ok", "refused"]
+)
+@pytest.mark.parametrize(
+    ("stored", "html", "shown"),
+    [
+        (_CUT_IN_USER, True, None),
+        (_CODED_URL, True, "https://h.example/cb/k%3F"),
+        (_CUT_IN_USER, False, _CUT_IN_USER),
+    ],
+    ids=["html-at-cap", "html-coded", "text-at-cap"],
+)
+def test_an_html_popup_notice_leaves_out_an_address_cut_at_the_cap(
+    take: bool, answer: dict[str, Any], stored: str, html: bool, shown: str | None
+) -> None:
+    """At the cap the cut may end in the user part, which would parse as the host."""
+    hub = hub_mod.get_live_hub()
+    hub.note_tab_moved("k", {"popup": {"target_id": "P1", "url": stored, "title": "T"}})
+    popup = mod._with_tab_move(hub, "k", answer, take=take, html=html)["popup"]
+    assert popup.get("url") == shown
+    assert popup.get("title") == (None if html else "T")
 
 
 @pytest.mark.asyncio
@@ -1444,7 +1540,6 @@ async def test_a_fast_op_behind_a_held_lock_answers_browser_busy(
 def test_the_shims_budget_outlasts_the_routes_worst_case() -> None:
     """The tool's HTTP timeout is derived from this route's waits (one module), and is
     strictly longer than their sum, so a "did not answer" can never precede a landing."""
-    from kiro_crew.browser_harness import budgets
     from kiro_crew.mcp_tools import browser as shim
 
     lock_wait = mod.browser_windows.LOCK_WAIT_S
@@ -1455,7 +1550,7 @@ def test_the_shims_budget_outlasts_the_routes_worst_case() -> None:
     assert lock_wait >= mod.SLOW_OP_TIMEOUT_S + mod.SIGN_IN_WORST_S
     # The hold is the shim's, in slices, never in one HTTP call: the gateway's
     # hand-back poll waits far less than the shim's step budget.
-    assert mod.HOLD_TIMEOUT_S == 10 * 60
+    assert budgets.HOLD_TIMEOUT_S == 10 * 60
     assert budgets.HANDBACK_WAIT_S < budgets.HANDBACK_CALL_TIMEOUT_S < 60
     assert shim.FAST_COMMAND_TIMEOUT_SECS > worst_fast
     assert shim.SLOW_COMMAND_TIMEOUT_SECS > worst_slow
@@ -1571,7 +1666,9 @@ async def test_the_dashboard_under_a_name_the_gateway_trusts_is_never_requested(
     app["allowed_origins"] = own
 
     async def _op(op: str, args: dict[str, Any]) -> dict[str, Any]:
-        req = make_mocked_request("POST", "/api/browser/op", app=app)
+        req = make_mocked_request(
+            "POST", "/api/browser/op", app=app, headers={"X-Session-Key": "k"}
+        )
         req["internal_auth"] = True
         req._read_bytes = json.dumps({"op": op, "session_key": "k", "args": args}).encode()
         return json.loads((await mod.api_browser_op(req)).body)
@@ -1611,7 +1708,9 @@ async def test_a_host_name_that_resolves_inward_is_never_requested(
     _no_stream(monkeypatch)
 
     async def _op(op: str, args: dict[str, Any]) -> dict[str, Any]:
-        req = make_mocked_request("POST", "/api/browser/op", app=web.Application())
+        req = make_mocked_request(
+            "POST", "/api/browser/op", app=web.Application(), headers={"X-Session-Key": "k"}
+        )
         req["internal_auth"] = True
         req._read_bytes = json.dumps({"op": op, "session_key": "k", "args": args}).encode()
         return json.loads((await mod.api_browser_op(req)).body)
@@ -1661,3 +1760,28 @@ async def test_the_landing_reads_the_remote_address_of_the_tab_the_daemon_is_on(
     ctx = mod.build_context("k", _Sup(), hub)
     assert await ctx.landing_inward("http://nowhere.example/") is True
     assert asked == [("T-new", "nowhere.example")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [("act", "read_only"), ("read_only", "act"), ("act", "unknown"), ("read_only", "unknown")],
+)
+async def test_mode_changed_inside_window_lock_refuses_op(
+    monkeypatch: pytest.MonkeyPatch,
+    before: str,
+    after: str,
+) -> None:
+    sup = _Supervisor()
+    _install(monkeypatch, sup)
+    monkeypatch.setattr(mod, "slot_app", lambda *_: "shop")
+    monkeypatch.setattr(mod, "app_browser_sites", lambda _: ())
+    monkeypatch.setattr(
+        mod.browser_sites,
+        "app_browser_mode",
+        lambda _: after if windows.window_lock("k").locked() else before,
+    )
+    resp = await mod.api_browser_op(_request({"op": "snapshot", "args": {}, "session_key": "k"}))
+    body = json.loads(resp.body)
+    assert body["code"] == "read_only_app" and "mode changed; try again" in body["error"]
+    assert not sup.calls

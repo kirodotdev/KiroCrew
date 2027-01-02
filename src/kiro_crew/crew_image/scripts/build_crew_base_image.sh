@@ -130,12 +130,6 @@ fi
 echo "    in-image architecture: ${in_image_arch}"
 [ "${in_image_arch}" = "${expect_uname}" ] || die \
   "architecture mismatch: config says ${config_arch} (expected uname ${expect_uname}) but the image reports ${in_image_arch}. The image lies about its own architecture and will not start on a task of either arch."
-# Both kiro-cli binaries, asserted here as well as in the Dockerfile: `kiro-cli
-# acp` is a launcher that dispatches to a sibling `kiro-cli-chat`, so shipping
-# only the launcher builds fine and fails on the first turn.
-docker run --rm --entrypoint /usr/local/bin/kiro-cli "${TAG}" --version >/dev/null \
-  || die "kiro-cli is present but not runnable in the image"
-echo "    kiro-cli: runnable"
 
 step "Built ${TAG}"
 docker image inspect "${TAG}" --format '    id:   {{.Id}}

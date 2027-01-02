@@ -83,20 +83,26 @@ async def _spawn(body: dict[str, Any], cfg: KiroCrewConfig) -> tuple[dict[str, A
     return data, mgr.get(data["id"])
 
 
+def _crewmate_parent(role: str = "worker") -> Any:
+    """A parent record on crewmate ``alpha``'s store: its worker, or its conductor chat."""
+    from kiro_crew.execution_context import ExecutionContext, MemoryStoreRef
+    from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT, MATE_WORKER_AGENT
+
+    store = MemoryStoreRef("member-alpha", "alpha")
+    if role == "conductor":
+        return ExecutionContext("alpha", store, "member", MATE_CONDUCTOR_AGENT)
+    return ExecutionContext("alpha", store, "template", MATE_WORKER_AGENT)
+
+
 async def _spawn_under_crewmate(
-    cfg: KiroCrewConfig, *, crewmate_backend: Any
+    cfg: KiroCrewConfig, *, crewmate_backend: Any, agent: str = "", parent: Any = None
 ) -> tuple[dict[str, Any], Any]:
-    """A ``light`` spawn whose parent is crewmate ``alpha``'s own worker.
+    """A ``light`` spawn whose parent is crewmate ``alpha``'s own worker, or *parent*.
 
     *crewmate_backend* is what the crewmate's worker resolves to start on (a
     backend id, or a callable standing in for the resolver).
     """
-    from kiro_crew.execution_context import ExecutionContext, MemoryStoreRef
-    from kiro_crew.mate_worker import MATE_WORKER_AGENT
-
-    parent = ExecutionContext(
-        "alpha", MemoryStoreRef("member-alpha", "alpha"), "template", MATE_WORKER_AGENT
-    )
+    parent = parent or _crewmate_parent()
     resolver = (
         crewmate_backend if callable(crewmate_backend) else (lambda *_a, **_k: crewmate_backend)
     )
@@ -110,7 +116,8 @@ async def _spawn_under_crewmate(
         patch("kiro_crew.mate_worker.crewmate_worker_backend", resolver),
         patch("kiro_crew.crewmate_harness.crew_for_member_id", lambda _c, m: m),
     ):
-        return await _spawn({"task": "x", "light": True, "parent_session": "subagent:p1"}, cfg)
+        body = {"task": "x", "light": True, "parent_session": "subagent:p1"}
+        return await _spawn({**body, **({"agent": agent} if agent else {})}, cfg)
 
 
 def _tool(args: dict[str, Any], reply: dict[str, Any] | None = None) -> tuple[list[dict], str]:
@@ -336,6 +343,20 @@ class TestGatewayDropsWhatCannotApply:
         data, info = await _spawn_under_crewmate(_cfg(), crewmate_backend=_unavailable)
         assert (info.model, info.reasoning_effort) == ("", _LIGHT_EFFORT)
         assert "agent.role_models.subagent_light" in data["warning"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("role", ["worker", "conductor"])
+    async def test_a_worker_naming_its_own_agent_gets_the_light_pins_omitting_it_gets(self, role):
+        """A Bot's conductor chat names the worker its omitted spawn moves onto."""
+        from kiro_crew.mate_worker import MATE_WORKER_AGENT
+
+        parent = _crewmate_parent(role)
+        _, omitted = await _spawn_under_crewmate(_cfg(), crewmate_backend="claude", parent=parent)
+        data, named = await _spawn_under_crewmate(
+            _cfg(), crewmate_backend="claude", agent=MATE_WORKER_AGENT, parent=parent
+        )
+        assert "light ignored" not in data.get("warning", "")
+        assert named.reasoning_effort == omitted.reasoning_effort == _LIGHT_EFFORT
 
     @pytest.mark.asyncio
     async def test_a_pin_that_is_not_a_model_id_is_dropped_and_not_echoed(self):

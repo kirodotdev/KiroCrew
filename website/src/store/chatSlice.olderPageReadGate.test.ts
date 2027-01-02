@@ -9,12 +9,12 @@
  * the browser: "Could not load earlier messages" on a gateway that would have
  * answered it at once.
  *
- * The line is forced full by holding four reads open; time moves only by fake
+ * The line is forced full by holding a read open in every place; time moves only by fake
  * timers. Nothing waits on real time.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../api/client'
-import { READ_GATE_WIDTH, __resetReadGateForTests } from '../api/readGate'
+import { FRONT_READ_GATE_WIDTH, READ_GATE_WIDTH, __resetReadGateForTests, asFrontRead } from '../api/readGate'
 import { resendReadsAfterReconnect } from '../api/readResend'
 import chatReducer, { setActiveSlot, loadOlderMessages, loadOlderSlotMessages, abortActiveOlderFetch } from './chatSlice'
 import { OLDER_PAGE_DEADLINE_MS } from './chat/paging'
@@ -52,10 +52,12 @@ function resumedStore() {
   return store
 }
 
-/** Four slow background reads out, `queued` more waiting behind them. */
+/** Every place held by a slow background read, the one kept for a front read
+ *  included, and `queued` more waiting behind them. */
 function fillGate(queued: number) {
   const lists = Array.from({ length: READ_GATE_WIDTH + queued }, (_, i) => api.crewWorkers(`root-${i}`).catch(() => undefined))
-  expect(calls.length).toBe(READ_GATE_WIDTH)
+  void asFrontRead(() => api.crewWorkers('front').catch(() => undefined))
+  expect(calls.length).toBe(FRONT_READ_GATE_WIDTH)
   return lists
 }
 
@@ -87,7 +89,7 @@ describe('older-history page at the read gate', () => {
     // The page left the line: a freed place goes to nobody waiting.
     calls[0].answer(json({ workers: [] }))
     await vi.advanceTimersByTimeAsync(0)
-    expect(calls.length).toBe(READ_GATE_WIDTH)
+    expect(calls.length).toBe(FRONT_READ_GATE_WIDTH)
   })
 
   it('still fails exactly at the deadline when the socket reconnects every 5 s', async () => {
@@ -102,7 +104,7 @@ describe('older-history page at the read gate', () => {
       at += 5_000
     }
     // The background reads were sent again, and still hold every place.
-    expect(calls.length).toBeGreaterThan(READ_GATE_WIDTH)
+    expect(calls.length).toBeGreaterThan(FRONT_READ_GATE_WIDTH)
     expect(calls.some(c => isOlderPage(c, 'A'))).toBe(false)
     await vi.advanceTimersByTimeAsync(OLDER_PAGE_DEADLINE_MS - at - 1)
     expect(store.getState().chat.slotOlderError).toBe(false)
@@ -125,7 +127,7 @@ describe('older-history page at the read gate', () => {
     // One background read finishes: the page takes its place, not root-4.
     calls[0].answer(json({ workers: [] }))
     await vi.advanceTimersByTimeAsync(0)
-    expect(calls.length).toBe(READ_GATE_WIDTH + 1)
+    expect(calls.length).toBe(FRONT_READ_GATE_WIDTH + 1)
     expect(isOlderPage(calls.at(-1)!, 'A')).toBe(true)
 
     calls.at(-1)!.answer(page(300))
@@ -171,10 +173,10 @@ describe('older-history page at the read gate', () => {
     const lists = fillGate(2)
 
     const p = store.dispatch(loadOlderMessages())
-    for (let i = 0; i < READ_GATE_WIDTH; i++) calls[i].answer(json({ workers: [] }))
+    for (let i = 0; i < FRONT_READ_GATE_WIDTH; i++) calls[i].answer(json({ workers: [] }))
     await vi.advanceTimersByTimeAsync(0)
     // The page went first, then both queued worker lists.
-    const sentAfterFill = calls.slice(READ_GATE_WIDTH)
+    const sentAfterFill = calls.slice(FRONT_READ_GATE_WIDTH)
     expect(isOlderPage(sentAfterFill[0], 'A')).toBe(true)
     expect(sentAfterFill.slice(1).filter(isWorkerList).map(c => c.url)).toEqual([
       '/api/chat/slots/root-4/crew-workers',

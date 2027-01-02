@@ -1,0 +1,2 @@
++12
+names the desktop app's cookie store and its journal directly in `userData` beside the `Network` folder on the file-tool floor, for each channel and platform layout, and adds the one new list to the paths facade manifest

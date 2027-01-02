@@ -1,5 +1,6 @@
 ---
 title: Ship the team lead as a default agent built like kirocrew-research, not as a crewmate template
+summary: "Shipped in [#18128](https://github.com/kirodotdev/KiroCrew/pull/18128): `_install_team_lead_agent` in `agent_materialization/service_agents.py` writes `kirocrew-team-lead.json`, and `TEAM_LEAD_AGENT_FILENAME` is among the owned agent files in `agent_files.py`. Re-audited 2026-11-14 against `1d08e941b3`."
 status: implemented
 author: Raymond Chen, with kirocrew-worker
 created: 2026-10-10

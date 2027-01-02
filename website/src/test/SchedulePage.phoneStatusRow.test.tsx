@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
 import { screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import SchedulePage from '../pages/SchedulePage'
@@ -81,6 +81,21 @@ describe('SchedulePage on a phone, the state pills', () => {
     expect(within(line).getByText('Paused')).toBeInTheDocument()
     expect(within(line).getByText('Waiting for sign-in')).toBeInTheDocument()
     expect(within(line).getByRole('button', { name: 'Never wait for sign-in' })).toBeInTheDocument()
+  })
+
+  it('a paused one-shot that missed its time says so once, beside Paused on the line under the job', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    onTestFinished(() => { vi.useRealTimers() })
+    vi.setSystemTime(1_770_000_060_000)
+    const { api } = await import('../api/client')
+    vi.mocked(api).crons.mockResolvedValue({ jobs: [mkJob({ id: 'a', name: 'Morning digest', enabled: false, user_paused: true, at: 1_770_000_000, last_run_ts: undefined })] })
+
+    renderWithProviders(<SchedulePage />)
+    const note = await screen.findByTestId('cron-one-shot-note')
+    expect(note).toHaveTextContent(/^Missed its time while paused$/)
+    const line = rowOf('Morning digest').nextElementSibling as HTMLElement
+    expect(line).toContainElement(note)
+    expect(within(line).getByText('Paused')).toBeInTheDocument()
   })
 
   it('a healthy job keeps its next run in the cell and gets no line under it', async () => {

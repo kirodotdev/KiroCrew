@@ -10,7 +10,7 @@ import { emitSlotRead, newerTs, newestServerRowTs } from '../../lib/slotReadRela
 import { isStopEvent } from '../../lib/stopEvent'
 import { requestMessageJump } from '../../lib/pendingMessageJump'
 import { devLog, inspectorOn } from '../../dev/scrollInspector'
-import { armConfirmedCloseHold, markSlotRead, confirmOrphanUnread, removeSlotOptimistic } from '../dashboardSlice'
+import { armConfirmedCloseHold, markSlotRead, confirmOrphanUnread, removeSlotOptimistic, selectSlotListRestoring } from '../dashboardSlice'
 import { slotLastTsOf } from '../slotLastTs'
 import { mergePreservedPastes } from '../../utils/pasteTokens'
 import { errMessage, isMissingSlotError, type StatusRejection } from '../../utils/thunkError'
@@ -19,13 +19,14 @@ import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
 import { recentErrors, recordError, redactSecrets, type ErrorReport } from '../../utils/errorReport'
 import { chatSlotDetailPath } from '../../api/chatSlotPaths'
 import { asFrontRead } from '../../api/readGate'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 import type { ChatState } from './state'
-import { fetchSlotDetail, isUnsafeKey, safeKey } from './wire'
+import { fetchSlotDetail, isUnsafeKey, normalizeSlotDetail, safeKey, type SlotQueueItem } from './wire'
 import { publishCrewItems } from './crewApiItems'
-import { deduplicateByMid, endsInRunningCall, finalizePageStreaming, floorForGen, isDurableRow, olderHeadAbovePage, pageAnswersLocalPrompt, pageRegressesSupersededSteer, rowIdentities, preserveSettledMcpOauth, preserveSettledStopState, preserveSettledUpsertRows, queueAfterSupersededDrain, raiseChunkSeq, sameTranscript, serverRowCount, snapshotChunkGen, snapshotChunkSeq, tailNotInPage } from './transcript'
+import { deduplicateByMid, endsInRunningCall, finalizePageStreaming, floorForGen, isDurableRow, olderHeadAbovePage, pageAnswersLocalPrompt, pageRegressesSupersededSteer, rowIdentities, preserveSettledMcpOauth, preserveSettledStopState, preserveSettledUpsertRows, queueAfterSupersededDrain, raiseChunkSeq, sameTranscript, serverRowCount, snapshotChunkGen, snapshotChunkSeq, tailNotInPage, transcriptTsMs, unconfirmedSendOf } from './transcript'
 import { abortActiveOlderFetch, pagingCursorAfterKeptHead, slotCoverageShortfall, slotSwitchFetchLimit } from './paging'
 import { mergePreservedThinking, reinsertThinkingOrphans, type ThinkingAnchor } from './thinking'
-import { keepPendingCoordinatorApprovals } from './coordinatorApprovals'
+import { cardOutlivesTurn, keepPendingCoordinatorApprovals } from './coordinatorApprovals'
 import { endBootChat, isBootChat } from './bootChat'
 import {
   bumpRunEpoch,
@@ -40,6 +41,7 @@ import { hydrateQueuedBubbles } from './queue'
 import { loadSlotActivity, settleToolLogFromRows } from './activity'
 import { walkWindowBackTo } from './windowWalk'
 import { persistedSendIds, pruneDeliveredAttempts } from './sendAttempts'
+import { deliveryWarningsFor } from '../../utils/deliveryWarning'
 
 /** `switchSlot`'s argument. The plain-string spelling is the overwhelmingly
  *  common one; the object form exists for caller classes that must opt out of a
@@ -63,7 +65,7 @@ import { persistedSendIds, pruneDeliveredAttempts } from './sendAttempts'
  *    naming a row the sidebar no longer lists. It is opt-IN because the remaining
  *    caller classes self-handle their 404 — the side-chat re-bind and
  *    worktree-open paths render their own in-page error, creation and
- *    recovery paths (auto-improvement, issue-radar, cold-boot restore, the
+ *    recovery paths (an app's own page, cold-boot restore, the
  *    Slack-token reconnect) silently fall back to a fresh session — so
  *    announcing there would double-report or contradict a successful
  *    recovery.
@@ -92,8 +94,10 @@ import { persistedSendIds, pruneDeliveredAttempts } from './sendAttempts'
  *    itself (an in-app session link). Other failures are still announced.
  *  - `opensTab`: an open from outside the chat page (the Command Bar) that
  *    gets its own session tab when "Open Sessions in Their Own Tab" is on, as
- *    a sidebar click does. Recorded as `ChatState.lastOwnTabOpen`. */
-export type SwitchSlotArg = string | { key: string; keepTargetOnMissing?: boolean; announceOnMissing?: boolean; automatic?: boolean; requestSeq?: number; pick?: boolean; gesture?: boolean; leaveSplit?: boolean; quietOnMissing?: boolean; opensTab?: boolean }
+ *    a sidebar click does. Recorded as `ChatState.lastOwnTabOpen`.
+ *  - `identity`: the conversation meant. A key that holds another one now is
+ *    missing, as a 404. */
+export type SwitchSlotArg = string | { key: string; keepTargetOnMissing?: boolean; announceOnMissing?: boolean; automatic?: boolean; requestSeq?: number; pick?: boolean; gesture?: boolean; leaveSplit?: boolean; quietOnMissing?: boolean; opensTab?: boolean; identity?: string }
 
 /** The slot key of a `switchSlot` argument, in either spelling. Non-object
  *  values pass through untouched: a hand-rolled test dispatch can omit
@@ -219,13 +223,14 @@ function slotNoticeName(state: RootState, key: string): string | undefined {
  *  began (`idsAtDispatch`), that the page does not carry, in view order. A page is
  *  read at one instant, so a segment or tool row the gateway pushed after that read
  *  is in the view and not on the page; replacing the view with the page alone drops
- *  it until the turn's end refresh. User rows are left to `liveSends`, and a row the
- *  view held at dispatch is left out, so a row the server since dropped cannot ride
- *  along. As in `liveSendsSince`, only rows below the last row that was on screen at
- *  dispatch qualify: a live frame lands at the bottom, and older rows another read
- *  wrote into the view meanwhile sit above that row. */
+ *  it until the turn's end refresh. User rows are left to `liveSends` unless `users`
+ *  asks for them, and a row the view held at dispatch is left out, so a row the
+ *  server since dropped cannot ride along. As in `liveSendsSince`, only rows below
+ *  the last row that was on screen at dispatch qualify: a live frame lands at the
+ *  bottom, and older rows another read wrote into the view meanwhile sit above that
+ *  row. */
 export function rowsLandedDuringFetch(
-  view: readonly ChatMessage[], idsAtDispatch: readonly string[] | undefined, page: readonly ChatMessage[],
+  view: readonly ChatMessage[], idsAtDispatch: readonly string[] | undefined, page: readonly ChatMessage[], users = false,
 ): ChatMessage[] {
   if (!idsAtDispatch) return []
   const before = new Set(idsAtDispatch)
@@ -234,11 +239,71 @@ export function rowsLandedDuringFetch(
   while (from > 0 && (view[from - 1].role === 'queued' || !rowIdentities(view[from - 1]).some(id => before.has(id)))) from -= 1
   const pageStops = new Set(page.map(stopEventId).filter(Boolean))
   return tailNotInPage(
-    view.slice(from).filter(m => isDurableRow(m) && m.role !== 'user'
+    view.slice(from).filter(m => isDurableRow(m) && (users || m.role !== 'user')
       && typeof m.meta?.mid === 'string' && m.meta.mid && !before.has(`mid:${m.meta.mid}`)
       && carriesOverPage(m, pageStops)),
     page as ChatMessage[],
   )
+}
+
+/** The page's delivery-warning records for `slot`, which a slot read takes when its page lands: the
+ *  reducer keeps only a row on screen then, so a Remove during the read wins. */
+export const pageWarnedSends = (slot: string): string[] =>
+  deliveryWarningsFor(slot).filter(r => r.surface === 'page').map(r => r.sendId)
+
+const confirmedSendIds = (rows: readonly ChatMessage[], pageQueue: readonly SlotQueueItem[] | undefined): ReadonlySet<unknown> =>
+  new Set([...persistedSendIds(rows), ...(pageQueue ?? []).map(q => q.sendId)].filter(Boolean))
+
+/** `rows` without the client-only rows (`unconfirmedSendOf`) of a send `page` or `pageQueue` confirms, or
+ *  that `keep` takes, so no merge reads them as server rows. `held` lists them for `reinsertUnconfirmed`. */
+export function liftUnconfirmed(
+  rows: readonly ChatMessage[], page: readonly ChatMessage[], pageQueue: readonly SlotQueueItem[] | undefined,
+  keep: (m: ChatMessage) => boolean,
+): { rows: ChatMessage[]; held: ChatMessage[] } {
+  const confirmed = confirmedSendIds(page, pageQueue)
+  const held = rows.filter(m => !!unconfirmedSendOf(m) && (confirmed.has(unconfirmedSendOf(m)) || keep(m)))
+  return { rows: rows.filter(m => !held.includes(m)), held }
+}
+
+/** `view` with each `held` row back in place (`placeAboveUnseen`) unless `view` or `pageQueue` carries its send,
+ *  and a notice only with its bubble. A copy of a carried send that reached `view` another way goes. */
+export function reinsertUnconfirmed(
+  view: ChatMessage[], held: ChatMessage[], before: readonly ChatMessage[], pageQueue: readonly SlotQueueItem[] | undefined,
+): ChatMessage[] {
+  const confirmed = confirmedSendIds(view, pageQueue)
+  const rest = view.filter(m => !held.includes(m) || !confirmed.has(unconfirmedSendOf(m)))
+  const open = held.filter(m => !confirmed.has(unconfirmedSendOf(m)))
+  const bubbles = new Set([...open, ...rest].filter(m => m.role === 'user').map(unconfirmedSendOf))
+  const back = tailNotInPage(open.filter(m => bubbles.has(unconfirmedSendOf(m))), rest)
+  return back.length ? placeAboveUnseen(rest, back, before) : rest
+}
+
+/** `view` with each of `sends` (rows of `before`, in view order) back right below the nearest
+ *  row above it in `before` that `view` holds, so ahead of every row the tab never showed: one
+ *  the gateway wrote since (a card the approval bar reads below the last user row) stays below
+ *  it. With nothing durable above it, first; with only rows that carry no id (legacy; a send's notice is matched by reference) or that
+ *  `view` does not hold, ahead of the first row written after it, else of the queued bubbles. A new array: `view` can be the page. */
+function placeAboveUnseen(view: readonly ChatMessage[], sends: readonly ChatMessage[], before: readonly ChatMessage[]): ChatMessage[] {
+  const next = [...view]
+  for (const send of sends) {
+    let at = -1
+    for (let i = before.indexOf(send) - 1; i >= 0 && at < 0; i--) {
+      // A row an earlier pass seated, or another send's notice (no id), is held by reference.
+      const ids = rowIdentities(before[i])
+      const same = sends.includes(before[i]) || unconfirmedSendOf(before[i]) ? next.indexOf(before[i]) : -1
+      const held = same >= 0 ? same : ids.length ? next.findIndex(m => rowIdentities(m).some(id => ids.includes(id))) : -1
+      if (held >= 0) at = held + 1
+    }
+    if (at < 0 && !before.slice(0, before.indexOf(send)).some(isDurableRow)) at = 0
+    const sentAt = at < 0 ? transcriptTsMs(send.ts) : null
+    if (sentAt !== null) at = next.findIndex(m => (transcriptTsMs(m.ts) ?? -Infinity) > sentAt)
+    if (at < 0) {
+      at = next.length
+      while (at > 0 && next[at - 1].role === 'queued') at -= 1
+    }
+    next.splice(at, 0, send)
+  }
+  return next
 }
 
 /** The backend's upsert key of a stop card (`meta.id`), which its page copy keeps. */
@@ -259,8 +324,15 @@ function carriesOverPage(m: ChatMessage, pageStops: ReadonlySet<string | undefin
   return !!stop && !pageStops.has(stop)
 }
 
+/** The page read of the newest switch, when the gateway may not have brought that chat back yet.
+ *  It is then held and asked again (`api/sessionLoading`), and five of those take every place a
+ *  chat can open in (`api/readGate`). The page of a switch that a later one replaced is thrown
+ *  away (`supersededSwitch`), so the later one ends that read. */
+let openRead: AbortController | null = null
+registerModuleStateReset(() => { openRead = null })
+
 export const switchSlot = createAsyncThunk<
-  Awaited<ReturnType<typeof fetchSlotDetail>> & { idsAtDispatch?: string[] },
+  Awaited<ReturnType<typeof fetchSlotDetail>> & { idsAtDispatch?: string[]; pageWarned?: string[] },
   SwitchSlotArg,
   { rejectValue: StatusRejection }
 >(
@@ -278,6 +350,8 @@ export const switchSlot = createAsyncThunk<
     // Safe unconditionally: this fetch resets the pane's messages and cursor, so
     // any older page still in flight is superseded even when the key is unchanged.
     abortActiveOlderFetch()
+    openRead?.abort()
+    const reading = openRead = rowAtDispatch && selectSlotListRestoring(getState() as RootState) ? new AbortController() : null
     // A reply marked unread in this chat is where the reader meant to come
     // back to: ask the chat page to land on it. Read before `markSlotRead`,
     // which forgets the mark, because opening the chat is the read.
@@ -337,7 +411,8 @@ export const switchSlot = createAsyncThunk<
       const limit = slotSwitchFetchLimit({ cached })
       // Inside `asFrontRead`: the person is waiting on this page, so it takes the
       // next free place among the reads (api/readGate).
-      const first = await asFrontRead(() => fetchSlotDetail(key, limit, { crewApi: true }))
+      const identity = typeof arg === 'object' && arg !== null ? arg.identity : undefined
+      const first = await asFrontRead(() => fetchSlotDetail(key, limit, { crewApi: true, ...(reading ? { signal: reading.signal } : {}), ...(identity ? { identity } : {}) }))
       endBootChat()
       // Coverage, MEASURED from the rows the window returned against the rows this
       // tab already holds. The older count-based check had to assume a hole whenever
@@ -359,7 +434,7 @@ export const switchSlot = createAsyncThunk<
         if (inspectorOn()) {
           devLog('SWITCH', `short=${shortfall} lim=${limit ?? '-'} cached=${cached} total=${first.total ?? '?'}`)
         }
-        const walked = await walkWindowBackTo(key, first, cachedRows)
+        const walked = await walkWindowBackTo(key, first, cachedRows, undefined, undefined, identity)
         // Emit only while this request still owns the slot switch: a rapid
         // A->B switch leaves A's fetch resolving after B took over, and A's
         // transcript never rendered — relaying its read would clear sibling
@@ -367,11 +442,13 @@ export const switchSlot = createAsyncThunk<
         // atomically before this thunk body runs, so a superseded request
         // observes someone else's key here.
         if ((getState() as { chat: ChatState }).chat.activeSlot === key) emitSlotRead(key, newerTs(_newestSlotTs(), newestServerRowTs(walked.messages)))
-        return { ...walked, comparableTotal: first.total, idsAtDispatch }
+        return { ...walked, comparableTotal: first.total, idsAtDispatch, pageWarned: pageWarnedSends(key) }
       }
       if ((getState() as { chat: ChatState }).chat.activeSlot === key) emitSlotRead(key, newerTs(_newestSlotTs(), newestServerRowTs(first.messages)))
-      return { ...first, idsAtDispatch }
+      return { ...first, idsAtDispatch, pageWarned: pageWarnedSends(key) }
     } catch (e) {
+      // Replaced, not failed: an empty page, which `fulfilled` leaves alone like any other of a replaced switch.
+      if (reading?.signal.aborted) return { ...normalizeSlotDetail(key, {}, true), readStartedAt: Date.now() }
       // A thrown error crosses the thunk boundary as `miniSerializeError(e)`,
       // which keeps string fields only -- `ApiError.status` (a number) never
       // reaches the consumer, which left `isMissingSlotError` matching prose
@@ -526,6 +603,9 @@ export function addSlotSwitchCases(builder: ActionReducerMapBuilder<ChatState>):
       // the user has not seen.
       if (typeof action.meta.arg === 'object' && action.meta.arg !== null && action.meta.arg.announceOnMissing === true) state.switchSlotGone = null
       const target = switchSlotKey(action.meta.arg)
+      // Picking the chat on screen takes back a closed one still opening over it
+      // (`selectOpeningSession`): its answer then only lists that session.
+      if (target === state.activeSlot && typeof action.meta.arg === 'object' && (action.meta.arg?.gesture === true || action.meta.arg?.pick === true)) state.lastResumeRequestId = null
       delete state.crewItemsOverlay
       // Must precede the reassignment below: true while the active slot's own
       // switch is in flight, i.e. while `slotHasMore` is still the old chat's.
@@ -704,7 +784,7 @@ export function addSlotSwitchCases(builder: ActionReducerMapBuilder<ChatState>):
       // Mark stale permissions as resolved so ApprovalBar ignores them
       if (!running) {
         for (const m of messages) {
-          if (m.role === 'permission' && !m.meta?.resolved) m.meta = { ...m.meta, resolved: 'stale' }
+          if (m.role === 'permission' && !m.meta?.resolved && !cardOutlivesTurn(m)) m.meta = { ...m.meta, resolved: 'stale' }
         }
       }
       // If WS already delivered newer streaming content, append it to fetched messages
@@ -848,9 +928,12 @@ export function addSlotSwitchCases(builder: ActionReducerMapBuilder<ChatState>):
        * the head are collapsed by the `hydrateQueuedBubbles` call below, which
        * strips every queued row before re-adding the authoritative server set.
        */
-      const priorServerRows = existing.filter(m => m.role !== 'thinking')
-      const { olderHead } = olderHeadAbovePage(priorServerRows, preserved)
+      // A bubble its page strip offers (`pageWarned`) and a send the page confirms stay out of the head.
+      // A settled one goes back in place, outside `liveSends` and `pagePredatesLiveSend`: its run is over.
+      const lifted = liftUnconfirmed(existing, fetchedMessages, queue, m => !!action.payload.pageWarned?.includes(m.meta?.sendId as string))
+      const { olderHead } = olderHeadAbovePage(lifted.rows.filter(m => m.role !== 'thinking'), preserved)
       if (olderHead.length) next = [...olderHead, ...next]
+      next = reinsertUnconfirmed(next, lifted.held, existing, queue)
       // The page's run verdict. An idle page that does not carry a send made
       // while it was in flight (`liveSends`) was read BEFORE that send: it
       // describes the slot as it was before the turn the send opened, so its

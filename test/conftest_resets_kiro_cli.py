@@ -14,30 +14,21 @@ from conftest_guards import per_test_guard
 
 @per_test_guard
 def _fresh_host_unservable_backends(_floor_monkeypatch):
-    """Give every test its own copy of the host's KAS-floor verdicts.
+    """Give every test its own copy of the host's backend verdicts.
 
-    The gateway's KAS floor records what it learned about this host's kiro-cli as
-    process state: ``mark_backend_unservable`` drops KAS, and
-    ``confirm_kiro_cli_offers_kas`` moves a Kiro CLI pick onto KAS. A test that
-    drives the floor would otherwise leave either verdict to every later test in
-    the worker. Rebound per test, so a verdict made in one test is gone in the next.
+    ``mark_backend_unservable`` drops a backend as process state, and the once-per-
+    process note that a stored ``"kiro"`` runs on KAS is process state too. A test
+    would otherwise leave either to every later test in the worker. Rebound per
+    test, so a verdict made in one test is gone in the next.
     """
     from kiro_crew.agent_sdk import backends
 
     _floor_monkeypatch.setattr(backends, "_selectable", set(backends._selectable))
     _floor_monkeypatch.setattr(backends, "_host_unservable", dict(backends._host_unservable))
-    _floor_monkeypatch.setattr(backends, "_kiro_cli_offers_kas", False)
     # ``raising=False``: a tree with the production change reverted (prove.py) has no
     # such flag, and the guard must not turn every test there into a setup error.
-    _floor_monkeypatch.setattr(backends, "_kiro_cli_kas_started", False, raising=False)
-    _floor_monkeypatch.setattr(backends, "_kiro_cli_kas_probed", False)
-    # The gateway floor asks again about an unknown Kiro CLI pick after minutes; a
-    # test that drives the floor opts into those asks with delays of its own.
-    from kiro_crew.agent_sdk import kas_floor_wait
-
-    _floor_monkeypatch.setattr(
-        kas_floor_wait, "KIRO_PICK_VERDICT_RETRY_SECS", ()  # flake-ok: no ask, no wait
-    )
+    _floor_monkeypatch.setattr(backends, "_stored_kiro_logged", False, raising=False)
+    _floor_monkeypatch.setattr(backends, "_floor_denied_by_policy", False, raising=False)
     # Background backend policies are process state an edition registers at boot, and
     # an ignored answer is logged once per change. Imported here, so a test that first
     # imports the module in its body still starts and ends empty; a tree with the
@@ -64,27 +55,22 @@ def _no_kiro_signin_hold(_floor_monkeypatch):
 
 
 @per_test_guard
-def _relay_unless_a_test_opens_the_kas_route(_floor_monkeypatch):
-    """Start every test with KAS's automatic bundle switch closed and no install state.
+def _kas_engine_state_starts_empty(_floor_monkeypatch):
+    """Start every test with no KAS spawn route and no engine install state on record.
 
-    A KAS spawn takes Crew's own engine automatically when kiro-cli's relay cannot
-    run on the host (``acp/kas_route.py``), and the gateway then installs the engine
-    from the network. Whether that happens depends on the runner's own kiro-cli and
-    its sign-in store, so it is pinned closed here: a test that spawns KAS gets the
-    relay or the configured route, as it states them. The tests of the switch open
-    it with their own ``monkeypatch``. The last spawn's route and the installer's
-    state are process slots, rebound per test so one test's spawn is not the next
-    one's.
+    Every KAS spawn runs Kiro Crew's own engine (``acp/kas_route.py``), and the
+    gateway installs it from the network when it is missing. The last spawn's route
+    and the installer's state are process slots, rebound per test so one test's
+    spawn is not the next one's. A test that spawns KAS supplies an engine of its
+    own (``kiro_crew.testing.fake_kas_engine``) or stubs the install. The loader's
+    once-per-process note that a saved ``agent.kas_bundle`` is ignored starts unsaid,
+    so each test that loads such a config sees the note its own load gives.
     """
-    from kiro_crew.acp import kas_build_default, kas_engine_install, kas_route
+    from kiro_crew.acp import kas_engine_install, kas_route
+    from kiro_crew.config import loader_builders
 
-    _floor_monkeypatch.setattr(kas_route, "automatic_switch_allowed", lambda pin="": False)
-    _floor_monkeypatch.setattr(kas_build_default, "_FIRST_SWITCH_FAILED_AT", 0.0)
-    _floor_monkeypatch.setattr(kas_build_default, "_ENGINE_RAN", False)
-    _floor_monkeypatch.setattr(kas_route, "_PREVIEW_BUNDLE_FAILED", "")
-    _floor_monkeypatch.setattr(kas_route, "_PREVIEW_BUNDLE_FAILED_AT", 0.0)
-    _floor_monkeypatch.setattr(kas_route, "_PREVIEW_SKIP_LOGGED", "")
     _floor_monkeypatch.setattr(kas_route, "_LAST_SPAWN_ROUTE", None)
+    _floor_monkeypatch.setattr(loader_builders, "_kas_bundle_ignored_logged", False)
     _floor_monkeypatch.setattr(
         kas_engine_install,
         "_STATE",

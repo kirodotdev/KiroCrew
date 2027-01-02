@@ -14,11 +14,12 @@
  * chrome, labelled as such, so the frame shows which command produced the label.
  *
  *   ?cmd=api_config|api_secrets|pipeline|over_budget|spaced|blob   ?theme=dark|light
+ *   ?open=hour|today|session: the chat's menu, open, with that choice under "How long"   ?lang=de
  */
 import { createRoot } from 'react-dom/client'
 
 import TrustDropdown from '../src/components/TrustDropdown'
-import { initI18n } from '../src/i18n'
+import { initI18n } from '../src/i18n/all'
 import '../src/index.css'
 
 /** Commands shaped like the ones in the customer report. The two `api` calls
@@ -59,7 +60,15 @@ const theme = params.get('theme') === 'light' ? 'light' : 'dark'
 
 document.documentElement.setAttribute('data-theme', theme === 'light' ? 'kiro-light' : 'kiro-dark')
 
-initI18n('en')
+document.documentElement.lang = initI18n(params.get('lang') || 'en').language
+
+const choice = ['hour', 'today', 'session'].indexOf(params.get('open') ?? '')
+const pickChoice = () => document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')[choice]?.click()
+const openMenu = () => {
+  document.querySelector('[data-capture-root] button')?.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
+  setTimeout(pickChoice, 500)
+}
+if (choice >= 0) setTimeout(openMenu, 500)
 
 /** The classes ChatInput gives the control it renders, so the trigger is the size
  *  and weight it is in the chat approval row rather than an unstyled button. */
@@ -80,6 +89,7 @@ createRoot(document.getElementById('root')!).render(
         fullCommand={cmd}
         baseCommand={cmd.split(/\s+/)[0]}
         isShell
+        timedGrants={choice >= 0}
         className={BTN}
         onAction={() => {}}
       />

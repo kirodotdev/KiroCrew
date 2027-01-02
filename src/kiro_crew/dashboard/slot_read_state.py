@@ -17,7 +17,7 @@ from typing import Any, Callable
 
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.dashboard import pinned_session_order as pso
-from kiro_crew.history import latest_transcript_ts, transcript_sort_key
+from kiro_crew.history_schema import latest_transcript_ts, transcript_sort_key
 from kiro_crew.owner_only_files import mkdirs_owner_only
 
 logger = logging.getLogger(__name__)

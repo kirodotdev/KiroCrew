@@ -17,6 +17,8 @@ beside the dataclasses means a caller needs exactly one import.
 
 from __future__ import annotations
 
+import itertools
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Mapping
 
@@ -54,6 +56,13 @@ from kiro_crew.computer_use.types_cursor_motion import (  # noqa: F401 - re-expo
     STRAIGHT_C1_FRACTION,
     STRAIGHT_C2_FRACTION,
     STRAIGHT_MOVE_DISTANCE,
+)
+from kiro_crew.computer_use.types_screenshot import (  # noqa: F401 - re-exported for importers
+    DEFAULT_ATTACH_SCREENSHOT,
+    DEFAULT_SCREENSHOT_JPEG_QUALITY,
+    DEFAULT_SCREENSHOT_MAX_PX,
+    MAX_SCREENSHOT_MAX_PX,
+    MIN_SCREENSHOT_MAX_PX,
 )
 from kiro_crew.computer_use.types_tools import (  # noqa: F401 - re-exported for importers
     ALL_TOOLS,
@@ -204,7 +213,60 @@ ERR_LAUNCH_AMBIGUOUS = (
 ERR_LAUNCH_ALREADY_RUNNING = (
     "'{app}' already has a window on screen ('{title}'), so it was NOT launched again."
 )
+#: ``AppRef.off_screen``: the app is hidden, its window is minimized, or it has none.
+OFF_HIDDEN = "hidden"
+OFF_MINIMIZED = "minimized"
+OFF_NO_WINDOW = "no_window"
+#: Refuses a launch of an app whose window is there and off the screen.
+ERR_LAUNCH_RUNNING_OFF_SCREEN = (
+    "'{app}' already has a window ('{title}'), which is {state}, so it was NOT launched again."
+)
+#: The two for a window on another macOS desktop, which can be read and driven there.
+LAUNCH_RESULT_OTHER_SPACE = (
+    "launched {app}; its window '{title}' opened after {secs:.1f}s on another desktop, not on "
+    "the user's screen"
+)
+ERR_LAUNCH_RUNNING_OTHER_SPACE = (
+    "'{app}' already has a window ('{title}') on another desktop, so it was NOT launched again."
+)
+#: On macOS, for one whose windows on another desktop all have a title that is refused, or
+#: that did not answer when it was asked for them.
+ERR_LAUNCH_RUNNING_UNUSABLE = (
+    "'{app}' is already running, but it has no window that computer use can drive now, so it was "
+    "NOT launched again. Ask the user to open the window you need"
+)
+#: The same once it was launched.
+ERR_LAUNCHED_UNUSABLE = (
+    "'{app}' was launched, and it has no window that computer use can drive now. Do not launch "
+    "it again. Ask the user to open the window you need"
+)
+#: The same refusal for an app whose only window the operator cannot see: minimized, or
+#: on another virtual desktop. The window is not named or read, since nothing may read a
+#: window that is not on screen, so the reply says how it can become one.
+ERR_LAUNCH_RUNNING_PARKED = (
+    "'{app}' is already running, but its window is minimized or on another virtual "
+    "desktop, so it was NOT launched again. Ask the user to bring that window to the "
+    "front, then call {tool}"
+)
 ERR_LAUNCH_FAILED = "could not launch '{app}': {detail}"
+#: macOS: an app on another desktop that did not say in time which windows it has there.
+ERR_APP_SILENT = (
+    "'{app}' is open on another desktop and did not answer in time, so its windows are not "
+    "known. Nothing was done. Try again once it is idle, or ask the user to look at it"
+)
+ERR_APP_REFUSED = (
+    "'{app}' is open on another desktop, and each window it has there has a title that computer "
+    "use may not drive. Nothing was done. Ask the user to open the window you need"
+)
+#: The same for a hidden app, a minimized window and an app that runs without one.
+ERR_APP_REFUSED_OFF_SCREEN = (
+    "'{app}' is running, and it or the title of its window is one that computer use may not "
+    "drive. Nothing was done. Ask the user to do this step"
+)
+NOTE_APPS_SILENT = (
+    "{count} application(s) on another desktop did not answer in time and are left out of this "
+    "list. Call the tool again, or ask the user whether one of them is stuck"
+)
 # A denied launch TARGET deliberately has no string of its own: it reuses
 # ``REFUSAL_DENIED_APP`` via ``policy.check_app``, which is the same function and the
 # same sentence every other verb's refusal comes from. A separate spelling here would
@@ -218,6 +280,11 @@ ERR_LAUNCH_FAILED = "could not launch '{app}': {detail}"
 # a second row deleted). 150ms is what the reference implementation settled on after
 # live tuning, and it is below the threshold where a turn feels slow.
 POST_ACTION_SETTLE_SECS = 0.15
+#: How long an app gets for one click of the real pointer before its point is looked at again for
+#: the next one, on Windows and on Linux. Measured on Windows with a button that a click renames or
+#: replaces, in a Win32 window and in Edge: the hit test had the new name after 3 to 4 ms, at most
+#: 14, in 59 of 60 clicks. In the other one, the first in a new Edge, no new name came within 2 s.
+NEXT_CLICK_SETTLE_SECS = 0.05
 
 # ── Observation channels ──
 # Was the ``computer_use.observations`` scope's item vocabulary; that scope is gone.
@@ -270,14 +337,6 @@ GOVERNED_VALUE_PLACEHOLDER = "<redacted:policy>"
 # this reason). See ``enable_state`` for the full rationale.
 STATE_FILE_NAME = "computer_use.json"
 STATE_KEY_ENABLED = "enabled"
-#: Which desktop driver runs: ``auto`` (the per-platform default), ``native``
-#: (Kiro Crew's own macOS/Windows driver) or ``upstream`` (the pinned open-source
-#: driver). Owner-only, like the enable.
-STATE_KEY_DRIVER = "driver"
-DRIVER_AUTO = "auto"
-DRIVER_NATIVE = "native"
-DRIVER_UPSTREAM = "upstream"
-DRIVER_CHOICES: tuple[str, ...] = (DRIVER_AUTO, DRIVER_NATIVE, DRIVER_UPSTREAM)
 STATE_KEY_ALLOWED_APPS = "allowed_apps"
 STATE_KEY_EXTRA_DENIED_APPS = "extra_denied_apps"
 #: Keep the screen awake while Computer Use acts. Owner-only and default off,
@@ -299,27 +358,10 @@ STATE_KEY_DESKTOP_AGENT_SCREENSHOTS = "desktop_agent_screenshots"
 # handful of apps are ever in play in one turn; the cap bounds sidecar RSS.
 SNAPSHOT_TTL_SECS = 90
 MAX_INDEXED_APPS = 8
+#: Sessions a :class:`TurnFence` remembers, the one whose turn is the oldest dropped first.
+MAX_FENCED_SESSIONS = 4096
 
-# ── Screenshot ──
-# Computer use does NOT inherit browse's 1920/q70: the tree is the primary
-# channel and the image corroboration, so 1280/q55 (fully legible; ~1k vision
-# tokens, ~8.3k as base64 text) is the trade. Read, it stays in the history.
-DEFAULT_ATTACH_SCREENSHOT = True
-DEFAULT_SCREENSHOT_MAX_PX = 1280
-DEFAULT_SCREENSHOT_JPEG_QUALITY = 55
-MIN_SCREENSHOT_MAX_PX = 320
-# Ceiling deliberately equal to the inline-image cap (kiro_crew.imaging
-# MAX_IMAGE_EDGE_PX), NOT to any display resolution. A capture is written to
-# disk and its path is advertised back to the agent (see render.py's
-# SCREENSHOT_NOTE), so the agent can open it with the native read tool -- and
-# the provider rejects the ENTIRE request once a many-image conversation
-# carries any image over that cap. Because history is replayed every turn, one
-# oversized capture wedges every later turn, not just its own. A ceiling above
-# the cap therefore lets a configured value guarantee session death later,
-# while looking fine in a short session that has not yet accumulated enough
-# images to count as many-image -- the worst possible split between cause and
-# symptom. Raising it back is not a knob, it is a trap.
-MAX_SCREENSHOT_MAX_PX = 2000
+# ── Screenshot ── (defaults and bounds: ``types_screenshot``, re-exported above)
 SCREENSHOT_DIR_NAME = "kirocrew-computer-shots"
 SCREENSHOT_FILE_PREFIX = "shot-"
 SCREENSHOT_FILE_SUFFIX = ".jpeg"
@@ -333,8 +375,12 @@ AX_SUBROLE = "AXSubrole"
 AX_TITLE = "AXTitle"
 AX_VALUE = "AXValue"
 AX_DESCRIPTION = "AXDescription"
+#: What a person writes a text in on a Mac. One with no value is empty.
+AX_TEXT_ROLES = ("AXTextField", "AXTextArea", "AXComboBox")
 AX_CHILDREN = "AXChildren"
 AX_WINDOWS = "AXWindows"
+AX_FOCUSED_WINDOW = "AXFocusedWindow"
+AX_MAIN_WINDOW = "AXMainWindow"
 # The window an element sits in. Read by the real-pointer guard to tie a hit-tested
 # element to a CoreGraphics window id.
 AX_WINDOW = "AXWindow"
@@ -345,6 +391,8 @@ AX_WINDOW = "AXWindow"
 # "you are looking through the wrong attribute".
 AX_ROWS = "AXRows"
 AX_VISIBLE_CHILDREN = "AXVisibleChildren"
+#: The rows of a table that are scrolled into view.
+AX_VISIBLE_ROWS = "AXVisibleRows"
 #: Child attributes read for every node, in the order they are merged. Duplicates
 #: across collections are dropped (a row is commonly in BOTH ``AXRows`` and
 #: ``AXVisibleChildren``), so the extra reads add coverage, never duplicate nodes.
@@ -372,16 +420,29 @@ AX_FOCUSED_UI_ELEMENT = "AXFocusedUIElement"
 # The user's current text selection inside the focused element. Read once per
 # walk, and NEVER for a secure element (a selected password is still a password).
 AX_SELECTED_TEXT = "AXSelectedText"
+AX_SELECTED_TEXT_RANGE = "AXSelectedTextRange"
+#: A window's document, as a URL string: the file, a Finder folder, or a page's address.
+AX_DOCUMENT = "AXDocument"
 AX_PRESS_ACTION = "AXPress"
+#: Asked of a window, it brings the window and its app to the front.
+AX_RAISE_ACTION = "AXRaise"
 # The press LADDER, tried in order when an element advertises no usable ``AXPress``.
 # ``-25206`` (action unsupported) is the single most common click failure, and it is
 # recoverable: a disclosure triangle answers ``AXConfirm``, a Finder row and a link
 # answer ``AXOpen``, and a right-click target answers ``AXShowMenu`` and nothing
 # else. Trying the siblings costs one AX round-trip each (~1ms) and converts a
 # refusal — which the model can only answer by guessing coordinates — into a click.
+# A text field is never sent ``AXConfirm`` by a click: there it submits the text.
 AX_CONFIRM_ACTION = "AXConfirm"
 AX_OPEN_ACTION = "AXOpen"
 AX_SHOW_MENU_ACTION = "AXShowMenu"
+#: The macOS scroll-into-view action, named here because only a row's listing reads it.
+AX_SCROLL_TO_VISIBLE_ACTION = "AXScrollToVisible"
+#: Actions a row leaves out, though its record keeps them, so the click ladders and
+#: ``computer_perform_action`` are unchanged. A web page in Chromium or WebKit
+#: advertises both on nearly every node, which repeated the same 31 characters on most
+#: rows of a page; the skill names them once instead.
+UNLISTED_ACTIONS: frozenset[str] = frozenset({AX_SHOW_MENU_ACTION, AX_SCROLL_TO_VISIBLE_ACTION})
 #: Left-button press ladder, most-specific first.
 AX_PRESS_LADDER: tuple[str, ...] = (AX_PRESS_ACTION, AX_CONFIRM_ACTION, AX_OPEN_ACTION)
 #: A right click is a DIFFERENT gesture, not a press: only ``AXShowMenu`` expresses
@@ -509,6 +570,10 @@ OMITTED_LAYERED = "layered_window"
 OMITTED_CAPTURE_FAILED = "capture_failed"
 OMITTED_OBSCURED = "obscured"
 OMITTED_WINDOW_CHANGED = "window_changed"
+#: macOS: the app is hidden or its window is minimized, and no window is shown for a picture.
+OMITTED_OFF_SCREEN = "off_screen"
+#: macOS: the title of the window was a refused one, or not read, right before or after.
+OMITTED_TITLE = "title"
 #: The one code stamped with no capture attempted: the session has no capture route.
 #: Stamped on every snapshot there, an image asked for or not.
 OMITTED_NO_CAPTURE_ROUTE = "no_capture_route"
@@ -519,6 +584,9 @@ OMITTED_NO_CAPTURE_ROUTE = "no_capture_route"
 #: comes from a swapchain surface, an empty window or a minimized one whose probe
 #: failed, so a cause would be a guess. None carries a path or pixel data, so the
 #: model has nothing to open and no reason to retry.
+#: What a note about a missing screenshot says of the tree, taken out where rows of it
+#: were left out to fit the reply.
+TREE_COMPLETE_CLAIM = "; the tree above is complete"
 BLANK_FRAME_NOTE = (
     "Screenshot unavailable: the capture produced a blank frame (this window drew "
     "no distinct pixels); the tree above is complete."
@@ -540,6 +608,25 @@ WINDOW_CHANGED_NOTE = (
     "Screenshot unavailable: the window moved, changed size, closed or could not be read "
     "while it was captured, so the frame was dropped; the tree above is complete."
 )
+OFF_SCREEN_NOTE = (
+    "Screenshot not taken: there is no picture of a window that is not on the screen; the "
+    "tree above is complete."
+)
+TITLE_NOTE = (
+    "Screenshot not taken: the window shows something else now, with a title that computer use "
+    "may not drive, or its title could not be read. Read the window again."
+)
+#: ``Snapshot.page_unseen``: the window is not on the screen, or that could not be read.
+PAGE_OFF_SCREEN = "off_screen"
+PAGE_PLACE_UNKNOWN = "place_unknown"
+PAGE_UNSEEN_NOTES: dict[str, str] = {
+    PAGE_OFF_SCREEN: "Screenshot not taken: the window holds a web page and is not on the user's "
+    "screen, where alone the page is redrawn, so a picture could show an old page. Work from the "
+    "tree above, or ask the user to bring the window on the screen, and read it again.",
+    PAGE_PLACE_UNKNOWN: "Screenshot not taken: the window holds a web page, and macOS did not say "
+    "whether it is on the user's screen. A page off the screen is not redrawn, so a picture could "
+    "show an old page. Work from the tree above, or read the window again.",
+}
 NO_CAPTURE_ROUTE_NOTE = (
     "Screenshot unavailable: Kiro Crew has no verified way to capture this window on "
     "this desktop session; the tree above is complete."
@@ -556,6 +643,8 @@ IMAGE_OMITTED_NOTES: dict[str, str] = {
     OMITTED_CAPTURE_FAILED: CAPTURE_FAILED_NOTE,
     OMITTED_OBSCURED: OBSCURED_WINDOW_NOTE,
     OMITTED_WINDOW_CHANGED: WINDOW_CHANGED_NOTE,
+    OMITTED_OFF_SCREEN: OFF_SCREEN_NOTE,
+    OMITTED_TITLE: TITLE_NOTE,
     OMITTED_NO_CAPTURE_ROUTE: NO_CAPTURE_ROUTE_NOTE,
 }
 #: ``computer_list_apps`` omits a refused app entirely, so a listing that does not
@@ -594,8 +683,7 @@ REFUSAL_DISABLED = (
 REFUSAL_DENIED_APP = "'{app}' is a blocked target for computer use ({reason})."
 
 # ── App identity anchors: the two kinds this module builds; the rest are in ``app_identity`` ──
-#: The platform did not anchor this ref: macOS and Linux refs, and refs a downloaded
-#: driver builds from its own name fields.
+#: The platform did not anchor this ref: macOS and Linux refs.
 ANCHOR_UNSET = ""
 #: A launch target before its process exists, named by the catalog.
 ANCHOR_LAUNCH_TARGET = "launch_target"
@@ -687,6 +775,9 @@ ERR_POINT_NOT_OWNED = (
     "whatever application is there. Use click_method 'app_post' (or 'accessibility' "
     "with an element_index), which deliver to '{app}' directly."
 )
+#: After why a click or a drag stopped, when a part of it had gone out. That part stays.
+ERR_CLICKS_SENT = "{why}. {sent} of {count} clicks had gone out by then."
+ERR_PARTLY_SENT = "{why}. A part of the {gesture} was already sent."
 ERR_UNKNOWN_MOUSE_BUTTON = "unknown mouse_button '{button}'."
 #: An unknown drag ``path``. Refused rather than defaulted to straight, for the same
 #: reason an unknown mouse button is refused: a substituted shape draws a DIFFERENT
@@ -875,11 +966,11 @@ class ComputerUseUnsupported(ComputerUseError):
 
 
 class PartialPointerGesture(ComputerUseUnsupported):
-    """A real-pointer gesture the system accepted only part of.
+    """A pointer gesture of which only a part went out, which the message says.
 
-    ``pointer_moved`` says whether the part that did land moved the operator's real
-    pointer. The driver reports it as ``DriverResult.moved_pointer``, so the refusal
-    still tells the model the pointer stays where that part left it.
+    ``pointer_moved`` says whether that part moved the operator's real pointer. The
+    driver reports it as ``DriverResult.moved_pointer``, so the refusal still tells the
+    model the pointer stays where that part left it.
     """
 
     def __init__(self, message: str, *, pointer_moved: bool) -> None:
@@ -937,6 +1028,34 @@ class AmbiguousLaunchTarget(ComputerUseError):
         self.count = count
 
 
+class TurnFence:
+    """The latest turn each session used or released one thing in: an earlier one is late.
+
+    A turn's number only rises (``live_source.DrivingRegistry``). Not thread-safe: its owner
+    asks under the lock that guards the thing itself.
+    """
+
+    def __init__(self) -> None:
+        self._latest: dict[str, int] = {}
+
+    def late(self, session_key: str, turn: int | None) -> bool:
+        """Whether a later turn than *turn* was here; else *turn* is the latest now.
+
+        A call with no number (``kirocrew computer call``) is never late.
+        """
+        latest = self._latest.get(session_key, 0)
+        if turn is None or turn == latest:
+            return False
+        if turn < latest:
+            return True
+        # Last in the dict, so the first one is the session whose turn is the oldest.
+        self._latest.pop(session_key, None)
+        self._latest[session_key] = turn
+        if len(self._latest) > MAX_FENCED_SESSIONS:
+            del self._latest[next(iter(self._latest))]
+        return False
+
+
 # ── Frozen data containers ──
 
 
@@ -955,6 +1074,12 @@ class AppRef:
     as the kernel reports it. An ``allowed_apps`` entry matches an anchored ref only
     when the driver vouches for that anchor (see ``app_identity``); ``key``,
     ``window_key`` and ``label`` do not read either field.
+
+    ``program_bundle_id`` is the id of a macOS ``.bundle`` that is not an application,
+    for a program with no ``.app`` above it. Only the deny paths of ``policy`` read it.
+    It is no part of ``bundle_id``, ``key`` or ``label``, so name resolution and the
+    allow-list answer as they do for a program with no id. A listing shows such a
+    program by its name, and leaves it out when a deny refuses it by that id.
     """
 
     name: str
@@ -964,6 +1089,17 @@ class AppRef:
     window_title: str = ""
     anchor: str = ANCHOR_UNSET
     image_path: str = ""
+    program_bundle_id: str = ""
+    #: Its window is on another macOS Space: a desktop the person does not have on screen.
+    other_space: bool = False
+    #: Why its window is on no desktop at all: an ``OFF_*`` value, or ``""``. macOS only.
+    off_screen: str = ""
+    #: What names this one window of its app in ``app`` (``TextEdit#4312``), or ``""``.
+    named: str = ""
+    #: How many more windows its app has on another desktop that cannot be named from this one.
+    more_away: int = 0
+    #: Not all of its windows could be looked at, so some may have no name in the list.
+    windows_cut: bool = False
 
     @property
     def key(self) -> str:
@@ -1001,6 +1137,19 @@ class AppRef:
 
 
 @dataclass(frozen=True)
+class LaunchScript:
+    """The script a Linux launch runs, as ``/proc`` reports only its interpreter's name."""
+
+    #: The absolute paths its command line may name it by; empty when none identifies it.
+    words: frozenset[str]
+    #: The names ``/proc/<pid>/exe`` may give the interpreter.
+    interpreters: frozenset[str]
+    #: The entry itself starts the interpreter (``Exec=python3 app.py``), so
+    #: ``LaunchIdentity.key`` is the interpreter's name and identifies no app.
+    interpreter_led: bool = False
+
+
+@dataclass(frozen=True)
 class LaunchIdentity:
     """What a launch target is called, BEFORE any process exists.
 
@@ -1017,11 +1166,13 @@ class LaunchIdentity:
     it matched), so it is carried here rather than rediscovered.
 
     ``key`` is that OS identity, empty when the platform has no second spelling.
-    :meth:`as_app_ref` is how it reaches the policy.
+    :meth:`as_app_ref` is how it reaches the policy. ``script`` only finds the
+    launched app's window; the policy never reads it.
     """
 
     display: str
     key: str = ""
+    script: "LaunchScript | None" = None
 
     def as_app_ref(self) -> "AppRef":
         """The :class:`AppRef` ``policy.check_app`` should be asked about.
@@ -1051,6 +1202,27 @@ class LaunchIdentity:
             window_title=self.display,
             anchor=ANCHOR_LAUNCH_TARGET,
         )
+
+
+def is_word(text: str) -> bool:
+    """Whether *text* can say what a control does. An arrow, a number, an "X" or a "[X]" does not;
+    one letter of Chinese, a wide one, does. Only its letters count, and the vowel signs that
+    Hindi, for one, writes after them."""
+    letters = [one for one in text if one.isalpha() or unicodedata.category(one) == "Mc"]
+    return len(letters) > 1 or any(unicodedata.east_asian_width(one) == "W" for one in letters)
+
+
+def is_sign(role: str, text: str) -> bool:
+    """Whether *text* is no word for what a Mac's button, by its *role*, does. Blanks alone are
+    none: a button that has them is read as anything else is."""
+    return role == "AXButton" and not is_word(text) and not text.isspace()
+
+
+#: The elements that a press turns on or off.
+TOGGLE_ROLES: frozenset[str] = frozenset({"AXCheckBox", "AXRadioButton"})
+TOGGLE_SUBROLES: frozenset[str] = frozenset({"AXSwitch", "AXToggle"})
+#: The subrole of a tab, whose role is a radio button's.
+TAB_SUBROLE = "AXTabButton"
 
 
 @dataclass(frozen=True)
@@ -1089,17 +1261,72 @@ class ElementRec:
     #: True when this record is the app's focused element (``AXFocusedUIElement``).
     #: At most one record per snapshot carries it.
     focused: bool = False
+    #: macOS: whether a switch (:attr:`toggles`) is on. ``None`` for every other element, and
+    #: for a switch that did not say or is in between. Windows: the same for one that shows
+    #: another value; else, and on Linux, the value is ``1`` or ``0``.
+    on: "bool | None" = None
+    #: A switch that is in between, as a box over a list that is ticked in part.
+    mixed: bool = False
+    #: macOS: :attr:`value` is the element's description, which it has instead of a value. No
+    #: tool's text shows this.
+    described: bool = False
+    #: macOS: a button shows only a sign, as "\u27a4" or "1", and :attr:`value` is the text beside it.
+    beside_sign: bool = False
+    #: Linux: the title can be what a person typed, since some fields give their text as their
+    #: name. So it is for a field whose text did not answer, or whose name changed while the
+    #: two were read, and for what says that it can be edited and offers no text to edit.
+    unread: bool = False
     #: Windows: where the breadth-first walk reached this element, wrappers counted.
     #: The element lookup walks to it. -1 for a record no Windows walk made.
     walk_position: int = -1
+    #: Windows: which child it is at every level below the window, in the app's own order.
+    #: A scrolled long list reads other rows at the same ``walk_position``.
+    walk_place: tuple[int, ...] = ()
     #: Windows: the indices of the listed containers above this element, nearest first.
     containers: tuple[int, ...] = ()
+    #: Keys of the title and the value the app gave (``render.known_by``), when those here
+    #: are not they.
+    identity: "tuple[str, str] | None" = None
 
     @property
     def short_role(self) -> str:
         """Compact role for rendering: ``AXButton`` -> ``button``."""
         role = self.role[2:] if self.role.startswith("AX") else self.role
         return role.lower() if role else "?"
+
+    @property
+    def iconic(self) -> bool:
+        """macOS: the title of a button does not say what it does, and its :attr:`value` does: its
+        description, or a word that it shows."""
+        return is_sign(self.role, self.title) and is_word(self.value)
+
+    @property
+    def toggles(self) -> bool:
+        """A press turns it on or off, so what a press does depends on how it is now."""
+        return self.role in TOGGLE_ROLES or self.subrole in TOGGLE_SUBROLES
+
+    @property
+    def on_state(self) -> str:
+        """:attr:`on` and :attr:`mixed` in a word, ``""`` when it did not say. A tab, which
+        macOS has as a radio button, is selected or not."""
+        if self.mixed or self.on is None:
+            return "mixed" if self.mixed else ""
+        if self.subrole == TAB_SUBROLE:
+            return TRAIT_SELECTED if self.on else f"not {TRAIT_SELECTED}"
+        return "on" if self.on else "off"
+
+
+@dataclass(frozen=True)
+class ListRows:
+    """The rows in view of a list that a macOS walk read no others of (``item_list_macos``)."""
+
+    #: The app's bundle id, and what the list is known by.
+    app: str
+    who: str
+    #: Which rows, counted from 0, and how many there were.
+    start: int
+    stop: int
+    total: int
 
 
 @dataclass(frozen=True)
@@ -1145,10 +1372,15 @@ class Snapshot:
     #: when the window list carried no usable bounds, in which case element frames
     #: are ``None`` too rather than silently screen-absolute.
     window_bounds: "tuple[float, float, float, float] | None" = None
-    #: The user's current text selection inside the focused element, already
-    #: sanitized and clipped. Empty when there is no selection, when the focused
+    #: The user's current text selection inside the focused element. Empty when there is no selection, when the focused
     #: element is secure, or when nothing is focused.
     selected_text: str = ""
+    #: The text the selection lies in, when the walk could read it: read with the rest for
+    #: credentials (``render.cleaned``), and not kept.
+    selected_from: str = ""
+    #: Where the selection starts in the focused element and its length, 0 for a caret alone.
+    #: ``None`` where the walk did not read it, as in a password field. Only compared.
+    caret: "tuple[int, int] | None" = None
     #: The tree budget this snapshot was actually WALKED at, stamped by
     #: ``service.snapshot``. The drift-verification re-walk reads it so it re-walks
     #: the same tree the model was shown: verifying a snapshot taken at
@@ -1160,6 +1392,30 @@ class Snapshot:
     #: for dense apps). ``None`` for a snapshot a backend built directly, in which
     #: case the caller's own request is used.
     walk_budget: "SnapshotRequest | None" = None
+    #: macOS: the window shows a web page, which is redrawn only on the desktop the person sees.
+    web_page: bool = False
+    #: Such a window is not known to be there: :data:`PAGE_OFF_SCREEN` or
+    #: :data:`PAGE_PLACE_UNKNOWN`. No picture is taken then: it can show what the page, and so
+    #: this tree, holds no more.
+    page_unseen: str = ""
+    #: ``elements`` are fewer than the walk read: the reply had no room for the rest.
+    narrowed: bool = False
+    #: The whole walk of a ``narrowed`` snapshot: what tells two elements apart is read
+    #: here. Only an index in ``elements`` can be named.
+    walked: tuple[ElementRec, ...] = ()
+    #: The numbers that the items of a menu had which was open in the state before this one, or
+    #: before the reads since. The next Return on one means that item, not what has it now.
+    menu_was: "frozenset[int]" = frozenset()
+    #: macOS: the rows of a list of which this walk read no others, for ``walk_budget``, and
+    #: how many others there were.
+    rows: "ListRows | None" = None
+    rows_unread: int = 0
+    #: Which walk this is. What is left of one, cleaned or cut to a reply, keeps its number; the
+    #: time does not tell two apart where the clock moves in steps.
+    walk: int = field(default_factory=itertools.count(1).__next__, repr=False, compare=False)
+    #: The app's name, its bundle id and the window title as a reply shows them, once no
+    #: credential is left in them, the rows and the selection (``render.cleaned``).
+    heading: "tuple[str, str, str] | None" = None
 
     @property
     def key(self) -> str:
@@ -1228,6 +1484,9 @@ class DriverResult:
     The driver only reports both: ``service`` adds the one sentence for each, so
     ``text`` never says either itself. ``effect`` is the same: what an ok mutation
     read back, or ``None`` when it read nothing back, for ``service`` to word.
+
+    ``unsupported`` is True on a refusal of an action that the element does not take, so
+    nothing was done and another way to the same end can be tried.
     """
 
     ok: bool
@@ -1238,6 +1497,10 @@ class DriverResult:
     took_focus: "bool | None" = False
     moved_pointer: bool = False
     effect: "EffectFact | None" = None
+    unsupported: bool = False
+    #: A launch's result: the app read as in front before it was launched (a running
+    #: app with no window), so its being in front afterwards is not a focus take.
+    was_front: bool = False
 
 
 @dataclass(frozen=True)
@@ -1303,6 +1566,12 @@ class SnapshotRequest:
     want_image: bool = DEFAULT_ATTACH_SCREENSHOT
     image_max_px: int = DEFAULT_SCREENSHOT_MAX_PX
     image_quality: int = DEFAULT_SCREENSHOT_JPEG_QUALITY
+    #: macOS: the most seconds the whole read may take, when that is less than its own limit.
+    #: One that ran out of it is not whole, and its caller drops it.
+    max_secs: "float | None" = None
+    #: macOS: the rows of a list that an earlier walk of the window read alone. ``None`` for a
+    #: walk that decides itself, which every fresh read is.
+    rows: "ListRows | None" = None
 
 
 @dataclass(frozen=True)
@@ -1339,6 +1608,16 @@ class ClickRequest:
     #: indexed control under it (``point_click``), so ``method`` is ``accessibility``
     #: and ``point`` is ``None``. The backend re-checks its window owns it before acting.
     resolved_from: "tuple[float, float] | None" = None
+    #: A control is at the point of this coordinate ``auto`` click, but not as the session's last
+    #: state has it, so it is sent as an event and the result says to read the window again.
+    another_there: bool = False
+    #: That control itself (``point_click.PointHit.itself``), for a yes that is for it alone, and
+    #: its ``PointHit.text``.
+    resolved_to: "int | tuple[int, ...] | None" = None
+    resolved_text: str = ""
+    #: Only this control was judged, or allowed by a person, so no other one is pressed in its
+    #: place.
+    for_it_alone: bool = False
 
     @property
     def moves_pointer(self) -> bool:

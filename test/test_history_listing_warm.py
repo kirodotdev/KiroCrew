@@ -18,7 +18,13 @@ from unittest.mock import patch
 
 import pytest
 
-from kiro_crew import history, history_index_worker, history_listing_index, history_listing_memo
+from kiro_crew import (
+    history,
+    history_index_worker,
+    history_listing_index,
+    history_listing_memo,
+    history_listing_store,
+)
 from kiro_crew.dashboard.handlers.sessions_parts.history_reads import _is_user_listed_row
 from kiro_crew.history import ConversationLog
 from kiro_crew.history_listing_index import _STOP_CHECK_EVERY, SessionListingIndex
@@ -349,3 +355,5 @@ async def test_boot_runs_one_head_read_pass(tmp_path, monkeypatch, caplog) -> No
     listed = env.log.list_sessions_indexed()
     assert (seen.heads, seen.rows) == ([], [])
     assert windows == [[m["key"] for m in listed[:window]]]
+    # The rows are on disk for the next start.
+    assert len(history_listing_store.load(d)) == count

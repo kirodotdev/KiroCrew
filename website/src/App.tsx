@@ -30,11 +30,13 @@ import AppPopoutFrame, { AppPopoutHardExit } from './pages/AppPopoutFrame'
 import { PermissionGuideHardExit } from './pages/desktop-agent/permissionGuideHandoff'
 
 import ErrorBoundary from './components/ErrorBoundary'
+import DecisionTrayMount from './decisionCards/tray/DecisionTrayMount'
+import { PAGE_DIM_SLOT_ID } from './decisionCards/tray/pageDimSlot'
 import { KeptAppPagesProvider } from './components/KeptAppPages'
 import { Lightbox } from './components/MarkdownRenderer'
 const GoLinkPage = lazy(() => import('./guide/GoLinkPage'))
+const ConnectPage = lazy(() => import('./pages/ConnectPage'))
 const SessionsPage = lazy(() => import('./pages/SessionsPage'))
-import LogsPage from './pages/LogsPage'
 // Lazy: /members is a standalone surface not needed at startup, and the main
 // chunk sits at its size budget — the import() boundary keeps the page (and
 // its drawer/roster tree) out of the initial bundle.
@@ -53,12 +55,21 @@ const MessageActionLayer = lazy(() => import('./messageActions/MessageActionLaye
 // app's module loads when the user chooses to open a link in it.
 const LinkOpenLayer = lazy(() => import('./linkOpen/LinkOpenLayer'))
 const ExternalOpenFailedNotice = lazy(() => import('./components/ExternalOpenFailedNotice'))
+// The Kiro account modal loads with its first open (the top bar's credits pill),
+// not with the dashboard. A chunk that fails to load shows its notice, with
+// Try Again, at the top of the page (LazyModalFrame).
+const KiroAccountModal = lazyRetry(() => import('./components/KiroAccountModal'), {
+  layout: 'block',
+  title: () => i18nT('components.kiroAccountModal.load_failed'),
+  scope: 'kiro-account-modal',
+})
 const SelectionActionLayer = lazy(() => import('./selectionActions/SelectionActionLayer'))
 // Lazy for the same reason: the crew work-item board is opened from a conductor
 // session or the Crew page, never at startup.
 const CrewBoardPage = lazy(() => import('./pages/CrewBoardPage'))
 const SessionDashboardsPage = lazy(() => import('./pages/chat/command-center/SessionDashboardsPage'))
 import KiroCrewNavBridge from './components/KiroCrewNavBridge'
+import AfterFirstScreen from './components/AfterFirstScreen'
 import InstancesViewport from './components/InstancesViewport'
 import { LocalOverlayRoot, OffScreenOverlayScope } from './components/overlayRoot'
 import EmbeddedHostBridge from './components/EmbeddedHostBridge'
@@ -69,7 +80,6 @@ import EmbedTabStrip from './components/EmbedTabStrip'
 // bundle — it is a developer route, not a shipped surface.
 const LayoutEditorHarnessPage = lazy(() => import('./pages/LayoutEditorHarnessPage'))
 
-import LazyComputerUseLiveView from './components/LazyComputerUseLiveView'
 import BottomTerminalPanel, { TerminalDetachedBar } from './components/BottomTerminalPanel'
 import { toggleBottomTerminal, useTerminalFullscreen } from './hooks/useBottomTerminal'
 import { RunInTerminalShellNotice, useRunInTerminalShellBridge } from './shell/runInTerminalShellBridge'
@@ -83,6 +93,8 @@ import { preloadTerminalOnIntent } from './components/terminalSessions'
 import { mainStackingClass } from './utils/terminalFullscreen'
 import MigrationCheck from './components/MigrationCheck'
 import CrashReportNotice from './components/CrashReportNotice'
+import DataHomeNotSavingNotice from './components/DataHomeNotSavingNotice'
+import HiddenProfilesNotice from './components/HiddenProfilesNotice'
 import { relayPaneBridge } from './lib/relayCrewPanes'
 // Only in a desktop shell with the relay pane calls, so its code stays out of the first load elsewhere.
 const RelayCrewPaneHost = lazy(() => import('./components/RelayCrewPaneHost'))
@@ -96,14 +108,15 @@ import ShortcutsModal from './components/ShortcutsModal'
 import QuickSearchSurface from './components/QuickSearchSurface'
 import GlobalChatSearchHost from './components/globalChatSearch/GlobalChatSearchHost'
 import ReportProblemModal from './components/ReportProblemModal'
-import KiroAccountModal from './components/KiroAccountModal'
+import { lazyRetry } from './components/lazyRetry'
+import LazyModalFrame from './components/LazyModalFrame'
 import { AccountAvatar, ACCOUNT_AVATAR_TOUCH_PX } from './components/AccountAvatar'
 
 import { i18nT } from './i18n/t'
 import { KIRO_SIGN_IN_PATH } from './pages/developer/kiroSignInLink'
 import { useLanguageGeneration } from './i18n/useLanguageGeneration'
 import { isAppNavId } from './appNotificationBadges'
-import { lazyPage, ConnectionsRedirect, McpRedirect, TasksRedirect, ChatRedirect, OrchestratedRedirect, TerminalRoute, ShareTargetRedirect } from './shell/routes'
+import { lazyPage, ConnectionsRedirect, McpRedirect, TasksRedirect, ChatRedirect, OnboardingRoute, OrchestratedRedirect, TerminalRoute, ShareTargetRedirect } from './shell/routes'
 import { NAV_ITEMS } from './shell/nav/navItems'
 import { RailHeaderGlyph } from './shell/nav/railChrome'
 import { AdaptiveMobileRail } from './shell/nav/adaptiveMobileRail'
@@ -112,7 +125,9 @@ import { useAppShell } from './shell/appShell'
 import { DESKTOP_AGENT_PANEL_PATH, PERMISSION_GUIDE_PATH } from './lib/framedWindow'
 import { ShellHeader } from './shell/topbar/shellHeader'
 import { hiddenChromeProps } from './shell/focus/focusChrome'
+import { SIDEBAR_TRANSITION } from './utils/sidebarMotion'
 import { RelayReconnectingView } from './shell/RelayReconnectingView'
+import { OfflineWatcher } from './components/OfflineReading'
 import { ShellNavRail } from './shell/nav/navRail'
 import { NavItem, NavBadge } from './shell/nav/navRow'
 import { menulessRailStatus } from './shell/nav/appRailStatus'
@@ -124,6 +139,7 @@ import { DockMatesTiles, useDockMates } from './shell/nav/matesDock'
 const KiroSignInNotice = lazy(() => import('./components/KiroSignInNotice'))
 const KasEngineNotice = lazy(() => import('./components/KasEngineNotice'))
 const YoloMigrationNotice = lazy(() => import('./components/YoloMigrationNotice'))
+const KiroCliRemovedNotice = lazy(() => import('./components/KiroCliRemovedNotice'))
 
 // Route-level code splitting for the App Store split (PR1): Discover and
 // Library are independent surfaces, and neither belongs in the app-core
@@ -133,18 +149,19 @@ const LibraryPage = lazy(() => import('./pages/apps/LibraryPage'))
 
 // Every page below is reached only through its own route, so each rides an
 // on-demand chunk instead of the app-core chunk the chat route has to parse on
-// first load. Pages another eager module imports statically stay eager above
-// (LogsPage via the chat ActivityViewer): a lazy boundary there would not move
-// their code.
+// first load.
+const LogsPage = lazyPage(() => import('./pages/LogsPage'))
 const ArtifactDetailPage = lazyPage(() => import('./pages/ArtifactDetailPage'))
 // An artifact popout window's frame; it holds ArtifactDetailPage.
 const ArtifactPopoutFrame = lazyPage(() => import('./pages/ArtifactPopoutFrame'))
 // A file popout window's frame: it holds the side panel's file tab body, which
 // the dashboard's first load does not draw.
 const FilePopoutFrame = lazyPage(() => import('./pages/FilePopoutFrame'))
-const DesktopAgentPage = lazyPage(() => import('./pages/desktop-agent/DesktopAgentPage'))
+const DesktopAgentRoute = lazyPage(() => import('./pages/desktop-agent/DesktopAgentRoute'))
 const PermissionGuidePage = lazyPage(() => import('./pages/desktop-agent/PermissionGuidePage'))
 const NotificationsPage = lazyPage(() => import('./pages/NotificationsPage'))
+// The one-field page a channel's change card links to for a secret's value.
+const CardSecretPage = lazyPage(() => import('./pages/CardSecretPage'))
 const WebhooksPage = lazyPage(() => import('./pages/WebhooksPage'))
 const ProjectsPage = lazyPage(() => import('./pages/ProjectsPage'))
 const ChannelPage = lazyPage(() => import('./pages/ChannelPage'))
@@ -203,6 +220,7 @@ const MainRoutes = memo(function MainRoutes() {
       <Route path="/orchestrated/:slug?" element={<OrchestratedRedirect />} />
       <Route path="/share" element={<ShareTargetRedirect />} />
       <Route path="/notifications" element={<ErrorBoundary><NotificationsPage /></ErrorBoundary>} />
+      <Route path="/cards/:cardId/secret" element={<ErrorBoundary><CardSecretPage /></ErrorBoundary>} />
       {/* Bookmarkable session chooser: neutral list, no auto-select; rows
           open the full /chat/<key> experience inside this same shell. */}
       <Route path="/sessions" element={<ErrorBoundary><Suspense fallback={null}><SessionsPage /></Suspense></ErrorBoundary>} />
@@ -261,12 +279,16 @@ const MainRoutes = memo(function MainRoutes() {
           ranks static paths higher than parameterized ones, so /settings, /agents
           etc. still match first. Unrecognized paths fall through to /chat.
           The trailing splat also matches the BARE app path (empty splat),
-          so this one arm serves /aws-control and /aws-control/usage alike —
+          so this one arm serves /my-app and /my-app/usage alike —
           an app carries sub-segments for its own path navigation, same
           shape as /settings/<tab>. */}
       {/* A guide link opened as an address (`guide/GoLinkPage.tsx`). */}
       <Route path="/go/:kind/:id" element={<Suspense fallback={null}><GoLinkPage /></Suspense>} />
+      {/* A connect link from another product (`kirocrew://connect/<provider>?n=`, `pages/ConnectPage.tsx`). */}
+      <Route path="/connect/:provider" element={<ErrorBoundary><Suspense fallback={null}><ConnectPage /></Suspense></ErrorBoundary>} />
       <Route path="/terminal" element={<TerminalRoute />} />
+      {/* The address form of the `/onboarding` slash command. */}
+      <Route path="/onboarding" element={<OnboardingRoute />} />
       <Route path="/:builtinApp/*" element={<BuiltinAppRoute />} />
       <Route path="*" element={<ChatRedirect />} />
     </Routes>
@@ -310,6 +332,9 @@ export default function App() {
   // pane can take its rect, but hidden and inert under it.
   const relayActive = useAppSelector(s => s.instances.relayActive ?? null)
   const [relayPanesOn] = useState(() => relayPaneBridge() !== null)
+  // Mounted from the modal's first open on, so each later close still animates out.
+  const [kiroAccountMounted, setKiroAccountMounted] = useState(false)
+  if (kiroUsageOpen && !kiroAccountMounted) setKiroAccountMounted(true)
   const decorSlot = useThemeDecorSlot()
 
   /**
@@ -518,6 +543,9 @@ export default function App() {
         the dashboard inside the local pane (below), where it hides with the
         local Crew. */}
     {(isPopout || isEmbed) && <ImportSessionOutcomeNotice />}
+    {/* Every layout a framed pane can render (popout, embed, shell) refuses
+        offline presses, so the watcher sits above all three. */}
+    <OfflineWatcher />
     {/* Same rule for a file-menu action's result: the dashboard shows it in the
         notification sheet's banner region, which these frames do not render. */}
     {(isPopout || isEmbed) && <FileMenuResultToastFrame />}
@@ -556,9 +584,10 @@ export default function App() {
         <Route path="/popout/chat/:slug?" element={<ErrorBoundary><PopoutFrame /></ErrorBoundary>} />
         <Route path="/popout/artifact/:slug" element={<ErrorBoundary><ArtifactPopoutFrame /></ErrorBoundary>} />
         <Route path="/popout/terminal" element={<ErrorBoundary><TerminalPopoutFrame /></ErrorBoundary>} />
-        <Route path="/popout/file" element={<ErrorBoundary><FilePopoutFrame /></ErrorBoundary>} />
+        {/* A file's window keeps its frame at every address: mounting it anew would lose an unsaved edit. */}
+        <Route path={initialPopoutPath.startsWith('/popout/file') ? '*' : '/popout/file'} element={<ErrorBoundary><FilePopoutFrame /></ErrorBoundary>} />
         <Route path={CREW_POPOUT_ROUTE} element={<ErrorBoundary><CrewPopoutFrame /></ErrorBoundary>} />
-        <Route path={DESKTOP_AGENT_PANEL_PATH} element={<ErrorBoundary><DesktopAgentPage /></ErrorBoundary>} />
+        <Route path={DESKTOP_AGENT_PANEL_PATH} element={<ErrorBoundary><DesktopAgentRoute /></ErrorBoundary>} />
         {/* The guide's hard-exit sink sits above its route boundary, so its
             "Ask the agent", from the page or from the boundary's crash card,
             reaches the main window's chat instead of loading the dashboard
@@ -576,6 +605,9 @@ export default function App() {
         <KiroCrewNavBridge />
         <Suspense fallback={null}><SelectionActionLayer /></Suspense>
         <EmbedTabStrip />
+        {/* In the column, so the chat below shrinks rather than pushing its composer off screen. */}
+        <DataHomeNotSavingNotice />
+        <HiddenProfilesNotice />
         <div className="flex-1 min-h-0">
           <Routes>
             <Route path="/embed/chat/:slug?" element={<ErrorBoundary><ChatPage embedded embedMode="chat" /></ErrorBoundary>} />
@@ -613,7 +645,7 @@ export default function App() {
     <div
       ref={shellRef}
       data-testid="dashboard-shell"
-      className={`relative z-[1] h-full grid ${shellEntered ? '' : 'animate-rise'} overflow-hidden bg-bg p-safe ${isMacElectron ? `mac-electron ${macFullscreen ? 'mac-fullscreen' : ''}` : ''} ${isWinElectron ? 'win-electron' : ''} ${isLinuxFramelessElectron ? 'linux-electron' : ''} ${isMobile ? 'grid-cols-[minmax(0,1fr)] grid-rows-[minmax(42px,auto)_minmax(0,1fr)]' : bottomDock ? 'grid-rows-[42px_minmax(0,1fr)_auto]' : 'grid-rows-[42px_minmax(0,1fr)]'}`}
+      className={`relative z-[1] h-full grid ${shellEntered ? '' : 'animate-rise'} overflow-hidden bg-bg p-safe-shell ${isMacElectron ? `mac-electron ${macFullscreen ? 'mac-fullscreen' : ''}` : ''} ${isWinElectron ? 'win-electron' : ''} ${isLinuxFramelessElectron ? 'linux-electron' : ''} ${isMobile ? 'grid-cols-[minmax(0,1fr)] grid-rows-[minmax(42px,auto)_minmax(0,1fr)]' : bottomDock ? 'grid-rows-[42px_minmax(0,1fr)_auto]' : 'grid-rows-[42px_minmax(0,1fr)]'}`}
       // Retire the entrance animation once it has played, so re-showing this
       // pane cannot replay it. Guarded on BOTH the keyframe name and the event
       // target: `animationend` bubbles, and descendants (banners, cards) use
@@ -632,7 +664,7 @@ export default function App() {
           // collapse toggle) — content-driven resizes of the auto track (e.g.
           // the Activity panel opening) don't alter the value, so keeping this
           // unconditional is safe and avoids the gated-pulse snap regression.
-          transition: 'grid-template-columns 150ms cubic-bezier(0.2, 0, 0, 1)',
+          transition: `grid-template-columns ${SIDEBAR_TRANSITION}`,
         }),
         // Focus mode collapses the chrome tracks. Inline so it beats the Tailwind
         // `grid-rows-[42px_...]` class rather than having to fight it there, and
@@ -676,6 +708,10 @@ export default function App() {
         className="fixed inset-0 pointer-events-none"
         style={{ zIndex: -1 }}
       />
+
+      {/* Where a phone's open decision card dims the page. In the shell, which stands behind the keyboard too, and before
+          the tray, which goes over it. Takes no grid cell. */}
+      <div id={PAGE_DIM_SLOT_ID} className="contents" />
 
       {/* Full-height activity bar slot: ChatSidePanels portals its
           Activity panel here on desktop so it spans the window top-to-bottom
@@ -762,6 +798,21 @@ export default function App() {
           <MobileConnectDialog mobileConnect={mobileConnect} />
 
           <FirstRunChapters firstRun={firstRun} onboarded={onboarded} markOnboarded={markOnboarded} markImportOnboarded={markImportOnboarded} />
+          {/* Once per install, for an install that used Kiro CLI before this release.
+              Its own boundary keeps a chunk that failed to load from taking down the
+              dashboard. No visible fallback: this block sits in the shell grid, not in
+              <main>, so a banner would take a row of the rail column; a notice that
+              failed to load shows nothing and comes back on the next visit. */}
+          {!isEmbed && !isPopout && (
+            <ErrorBoundary scope="kiro-cli-removed-notice" fallback={null}>
+              <Suspense fallback={null}>
+                <KiroCliRemovedNotice
+                  firstRunDone={onboarded && firstRun.importOnboarded}
+                  chapterOpen={firstRun.showAgentImport || firstRun.showOnboarding}
+                />
+              </Suspense>
+            </ErrorBoundary>
+          )}
         </>
       )}
 
@@ -784,7 +835,7 @@ export default function App() {
           ? {
             gridArea: 'content',
             paddingLeft: FOCUS_INSET,
-            transition: 'padding-left 150ms cubic-bezier(0.2, 0, 0, 1)',
+            transition: `padding-left ${SIDEBAR_TRANSITION}`,
           }
           : { gridArea: 'content' }}
       >
@@ -805,12 +856,16 @@ export default function App() {
           {/* Inert does not reach what main portals out (the guide pill, a
               link preview, a page's Modal): take those off screen with it. */}
           <OffScreenOverlayScope offScreen={contentCovered || relayActive !== null}>
-          <ConnectionBanner covered={contentCovered} />
+          <ConnectionBanner covered={contentCovered || relayActive !== null} />
           <MigrationCheck />
           {/* Route-independent, unlike MigrationCheck: "you crashed" is true of
               the app, not of the page, and the launch after a crash rarely lands
               on the page the user was on when it happened. */}
           <CrashReportNotice />
+          {/* Route-independent: while the data folder cannot save, no chat's
+              new messages are kept, whatever page is open. */}
+          <DataHomeNotSavingNotice />
+          <AfterFirstScreen>
           {/* Route-independent for the same reason: a lapsed Kiro sign-in
               stops every KAS agent, whatever page is open. It hides itself
               off KAS, while the sign-in works, and on the page with the card.
@@ -834,6 +889,9 @@ export default function App() {
               <KasEngineNotice />
             </Suspense>
           </ErrorBoundary>
+          {/* Route-independent as well: a sign-in lands from any page, and its own
+              screen is gone by then. */}
+          <HiddenProfilesNotice />
           {/* One-time, the owner's: the old YOLO became Trust on all chats. */}
           <ErrorBoundary
             scope="yolo-migration-notice"
@@ -843,6 +901,7 @@ export default function App() {
               <YoloMigrationNotice />
             </Suspense>
           </ErrorBoundary>
+          </AfterFirstScreen>
           {/* The rail renderer reaches the chat page through context rather than
               a prop: the route element is shared with the popout/embed frames. */}
           <MobileNavRailContext.Provider value={mobileNavRail}>
@@ -851,6 +910,7 @@ export default function App() {
               only after the human presses Start; the pages it walks through
               read their draft and request-header seams from this provider. */}
           <GuideProvider>
+          <AfterFirstScreen>
           <Suspense fallback={null}><GuideLayer /></Suspense>
           <Suspense fallback={null}><LinkPreviewLayer /></Suspense>
           <Suspense fallback={null}><StartupModules /></Suspense>
@@ -858,18 +918,23 @@ export default function App() {
           <Suspense fallback={null}><LinkOpenLayer /></Suspense>
           {/* The shell's own nav read owns the shared app list here. */}
           <Suspense fallback={null}><SelectionActionLayer readApps={false} /></Suspense>
+          </AfterFirstScreen>
           {/* Routed app pages render through this layer, so an app that is busy
               (useKeepAlive) keeps running, hidden, on every other page. */}
           <KeptAppPagesProvider>
           <MainRoutes />
           <LazyWrappedHost />
-          <WrappedBanner />
+          <WrappedBanner held={lookPreviewFrame || !onboarded || firstRun.showAgentImport || firstRun.showOnboarding} />
           </KeptAppPagesProvider>
           </GuideProvider>
           </MobileRosterBarContext.Provider>
           </MobileNavRailContext.Provider>
           </OffScreenOverlayScope>
         </main>
+        {/* The owner's waiting decision cards from every Bot (the decision_cards preview). */}
+        <div className="contents" {...hiddenChromeProps(contentCovered || relayActive !== null)}>
+          <DecisionTrayMount />
+        </div>
         </div>
         {/* App-wide docked terminal panel — renders beside <main> (right) or
             below it (bottom). The detached bar (popped-out state) always renders
@@ -884,11 +949,6 @@ export default function App() {
         </div>{/* /flex-row or flex-col wrapper */}
         {terminalEnabled && terminalPoppedOut && <TerminalDetachedBar />}
 
-        {/* Self-managed floating panels: lifecycle-driven (hidden → small → chip),
-            not motion.* children, so they live outside AnimatePresence. The browse
-            mirror docks bottom-right and the computer-use PiP bottom-left, so both
-            can be open at once. */}
-        <LazyComputerUseLiveView />
       </div>
     </div>{/* /Local dashboard grid */}
       {/* Opened from the local Crew, so they hide with it (components/overlayRoot).
@@ -896,7 +956,11 @@ export default function App() {
           inside this pane, so the pane's own display:none hides them; the other
           two portal. The popout and embed frames mount their own copies. */}
       <MetricsCard metrics={metrics} />
-      <KiroAccountModal open={kiroUsageOpen} onClose={() => setKiroUsageOpen(false)} usage={kiroUsageState} />
+      {(kiroUsageOpen || kiroAccountMounted) && (
+        <LazyModalFrame open={kiroUsageOpen} onClose={() => setKiroUsageOpen(false)}>
+          <KiroAccountModal open={kiroUsageOpen} onClose={() => setKiroUsageOpen(false)} usage={kiroUsageState} onHandoff={() => setKiroUsageOpen(false)} />
+        </LazyModalFrame>
+      )}
       <Lightbox />
       <ImportSessionOutcomeNotice navigateToChat />
       <RunInTerminalShellNotice error={runInTerminal.error} onDismiss={runInTerminal.dismiss} />

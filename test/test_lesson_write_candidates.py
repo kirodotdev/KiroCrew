@@ -6,12 +6,14 @@ that could trip a check and ``write_lesson`` runs the same checks on them.
 
 These tests pin: the write reads a handful of rows from a 5,000-lesson store; its verdicts
 equal a full scan's over a mixed store; the index follows deletes, re-submits and another
-connection's writes; no numpy falls back to the scan; and a write embeds no stored lesson.
+connection's writes, and is built again after the store's own connection is swapped; no
+numpy falls back to the scan; and a write embeds no stored lesson.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import random
 import shutil
 import struct
@@ -194,6 +196,59 @@ def test_the_index_follows_a_delete_and_a_resubmit(tmp_path: Path) -> None:
         assert covered.reason == "substring_covered"
     finally:
         store.close()
+
+
+_COVERING = "Always run the linter before a commit on the heron repository"
+_COVERED = "Run the linter before a commit"
+
+
+def _init_again(store: VectorMemoryStore) -> None:
+    store.init()
+
+
+def _close_and_init(store: VectorMemoryStore) -> None:
+    store.close()
+    store.init()
+
+
+def _reopen_after_a_deleted_wal(store: VectorMemoryStore) -> None:
+    for suffix in ("-wal", "-shm"):  # what another opener's close did
+        os.unlink(f"{store._db_path}{suffix}")
+    store.reopen_if_wal_unlinked()
+
+
+@pytest.mark.parametrize(
+    "swap",
+    [
+        _init_again,
+        _close_and_init,
+        pytest.param(
+            _reopen_after_a_deleted_wal,
+            marks=pytest.mark.skipif(
+                os.name == "nt", reason="Windows cannot delete a file a process holds open"
+            ),
+        ),
+    ],
+    ids=["init-again", "close-and-init", "reopen-after-a-deleted-wal"],
+)
+def test_a_write_after_a_connection_swap_sees_a_lesson_another_store_wrote(
+    tmp_path: Path, opened, swap
+) -> None:
+    """A fresh connection's ``data_version`` can equal the one the old index was built at."""
+    path = tmp_path / "m.db"
+    first = opened(_open(path))
+    for warm in ("scan first", "build the index second"):
+        assert first.write_lesson(warm)
+    assert lesson_candidates._state(first).index is not None
+    second = opened(_open(path))
+    assert second.write_lesson(_COVERING)
+    second.close()
+
+    swap(first)
+    result = first.write_lesson(_COVERED)
+
+    assert (result.outcome, result.reason) == (LessonWriteOutcome.DEDUPED, "substring_covered")
+    assert lesson_candidates._state(first).index is not None
 
 
 def test_the_index_sees_another_connections_write(tmp_path: Path) -> None:

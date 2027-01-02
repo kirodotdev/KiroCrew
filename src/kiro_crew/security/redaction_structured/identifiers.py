@@ -32,6 +32,8 @@ _HEX = frozenset(DIGITS + "abcdef")
 _PERMALINK_KINDS = frozenset({"commit", "blob", "tree"})
 _PERMALINK_READ = 512
 _ALNUM_SET = frozenset(ALNUM)
+_LOWER_DIGITS = frozenset(LOWER + DIGITS)
+_DIGITS = frozenset(DIGITS)
 # Query and fragment parameter separators (RFC 3986 and form encoding).
 _PARAM_STOPS = "?#&"
 _HEXDIGITS = frozenset(DIGITS + "abcdefABCDEF")
@@ -51,6 +53,30 @@ def _is_tag(text: str, i: int) -> bool:
     is read.
     """
     return any(text.startswith(tag, i) for tag in PLAN_TAGS)
+
+
+def _is_example(text: str, start: int, end: int) -> bool:
+    """Whether ``text[start:end]``, a URL value or path segment a row reads, is what a
+    document writes where the credential goes, not a credential.
+
+    Fewer than four characters is one (a flag: ``1``). Otherwise it holds no digit, as
+    a generated value does, and is a placeholder (:func:`is_placeholder`:
+    ``YOUR_CLIENT_SECRET``, ``xxxx``, ``true``, ``$TOKEN``), a template that opens with
+    ``{`` or ``${`` (``{webhook.token}``; the end of a URL may cut its ``}``), or letters
+    alone that open with ``your`` (``YOUR_HOOK_ID`` as a channel draws it, with its ``_``
+    read as emphasis). A credential with no digit that is written as one of these reads
+    as one.
+    """
+    value = text[start:end]
+    if len(value) < 4:
+        return True
+    if not _DIGITS.isdisjoint(value):
+        return False
+    return (
+        text.startswith(("{", _TEMPLATE_HEAD), start)
+        or is_placeholder(value)
+        or (ascii_lower(value[:4]) == "your" and value.isascii() and value.isalpha())
+    )
 
 
 def _by_kind(rows: tuple[StructureRow, ...]) -> dict[str, StructureRow]:
@@ -164,8 +190,13 @@ def detect_object_names(
 
 def _decoded_key(raw: str) -> str:
     """``raw`` percent-decoded (and ``+`` read as a space), with ASCII letters lowered."""
+    return ascii_lower(_decoded(raw))
+
+
+def _decoded(raw: str) -> str:
+    """``raw`` percent-decoded (and ``+`` read as a space), its case as written."""
     if "%" not in raw and "+" not in raw:
-        return ascii_lower(raw)
+        return raw
     out = bytearray()
     i = 0
     while i < len(raw):
@@ -180,7 +211,21 @@ def _decoded_key(raw: str) -> str:
         # surrogates, and a key is only compared, never written.
         out += b" " if ch == "+" else ch.encode("utf-8", "surrogatepass")
         i += 1
-    return ascii_lower(out.decode("utf-8", "replace"))
+    return out.decode("utf-8", "replace")
+
+
+def _snake_key(name: str) -> str:
+    """*name* with its words joined by ``_`` and ASCII letters lowered: ``-`` reads as
+    ``_``, and a word starts at an ASCII capital after an ASCII lower-case letter or digit,
+    so ``accessToken``, ``AccessToken`` and ``access-token`` are ``access_token``. Nothing
+    else is dropped or moved: a name that only holds a key (``xaccess_token``, ``pass_wd``,
+    ``_token``) is not that key, and a one-word key (``token``, ``sig``) gains no spelling.
+    """
+    words = "".join(
+        "_" + ch if i and "A" <= ch <= "Z" and name[i - 1] in _LOWER_DIGITS else ch
+        for i, ch in enumerate(name)
+    )
+    return ascii_lower(words).replace("-", "_")
 
 
 def _key_plan(rows: tuple[UrlParamRow, ...]) -> tuple[dict[str, UrlParamRow], int]:
@@ -200,7 +245,8 @@ def _secret_param_hits(
 
     The text is split on ``?``, ``#`` and ``&`` into parameters and each parameter at
     its first ``=``; a separator written ``&amp;`` (as a renderer decodes it in a link
-    destination) is one ``&``. The key is percent-decoded and compared case-insensitively. The
+    destination) is one ``&``. The key is percent-decoded and compared case-insensitively,
+    as written and then as :func:`_snake_key` spells it (``accessToken``, ``access-token``). The
     value ends before a byte of :data:`_VALUE_STOPS`; only a non-empty one is a hit, and
     a template (``${x}``) or a placeholder (:func:`_is_tag`) is none. The key and the
     separators stay.
@@ -212,13 +258,20 @@ def _secret_param_hits(
         eq = text.find("=", pos, stop)
         key = pos + 4 if text[pos - 1] == "&" and text.startswith("amp;", pos) else pos
         if eq != -1 and eq + 1 < stop and 0 < eq - key <= raw_max:
-            row = keys.get(_decoded_key(text[key:eq]))
+            raw = text[key:eq]
+            row = keys.get(_decoded_key(raw))
+            spelled = row is None and (raw != ascii_lower(raw) or "-" in raw or "%" in raw)
+            if spelled:
+                # Not a key as written: its camel-case or dashed spelling may be one. Only
+                # a capital or a dash, plain or percent-encoded, makes that spelling differ.
+                row = keys.get(_snake_key(_decoded(raw)))
             value_end = first_of(text, eq + 1, _VALUE_STOPS, stop)
             if (
                 row is not None
                 and value_end > eq + 1
                 and not _is_tag(text, eq + 1)
                 and not text.startswith(_TEMPLATE_HEAD, eq + 1)
+                and not ((spelled or row.examples) and _is_example(text, eq + 1, value_end))
             ):
                 # Decided by the exact key of a parsed URL: it names a span it shares
                 # with a looser reader (a label glued after ``&``).
@@ -312,7 +365,11 @@ def _path_secret_hits(
             pos = slash + 1
         seg_end = text.find("/", pos, path_end)
         seg_end = path_end if seg_end == -1 else seg_end
-        if seg_end > pos and not _is_tag(text, pos):
+        if (
+            seg_end > pos
+            and not _is_tag(text, pos)
+            and not (row.examples and _is_example(text, pos, seg_end))
+        ):
             hits.append(
                 Hit(pos, seg_end, row.id, row.tier, "url_path_secret", "known_key", anchor=anchor)
             )

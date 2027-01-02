@@ -48,7 +48,12 @@ from kiro_crew.imessage.bridge_path import (
     TRUSTED_BRIDGE_PATHS,
     resolve_bridge_path,
 )
-from kiro_crew.imessage.rpc import JsonRpcPeer, RpcError, RpcTransportError
+from kiro_crew.imessage.rpc import (
+    JsonRpcPeer,
+    RpcError,
+    RpcNotSentError,
+    RpcTransportError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -135,7 +140,7 @@ def _echo_key(handle: str, text: str) -> str:
     return hashlib.sha256(pair.encode("utf-8", "surrogatepass")).hexdigest()
 
 
-def _proves_nothing_was_sent(exc: BaseException) -> bool:
+def proves_nothing_was_sent(exc: BaseException) -> bool:
     """Whether ``exc`` PROVES the send never reached Messages.
 
     Fails closed, because the two mistakes do not cost the same. Dropping the
@@ -148,10 +153,13 @@ def _proves_nothing_was_sent(exc: BaseException) -> bool:
     The bridge's own delivery disposition is the authority when it gives one: it
     documents ``retry_safe`` and ``disposition`` on a delivery failure's ``data``,
     where ``not_started`` is the one value that proves the transport never
-    dispatched. Absent that, only a rejection that happens before dispatch
-    counts. A transport failure, a timeout and a cancellation prove nothing --
-    the request may already have been written to the bridge's stdin.
+    dispatched. A pre-write transport failure is also definitive because no
+    request bytes reached the bridge. Other transport failures, timeouts and
+    cancellations prove nothing because the request may already have been written
+    to the bridge's stdin.
     """
+    if isinstance(exc, RpcNotSentError):
+        return True
     if not isinstance(exc, RpcError):
         return False
     if isinstance(exc.data, dict):
@@ -436,7 +444,7 @@ class IMessageClient:
         try:
             result = await self._call("send", params)
         except BaseException as exc:
-            if _proves_nothing_was_sent(exc):
+            if proves_nothing_was_sent(exc):
                 # Definitively rejected, so nothing can echo -- and leaving the
                 # record would have the undelivered body suppress a genuine
                 # message carrying those words for the rest of the TTL.
@@ -764,7 +772,7 @@ class IMessageClient:
     ) -> dict[str, Any]:
         peer = self._peer
         if peer is None:
-            raise RpcTransportError("bridge is not running")
+            raise RpcNotSentError("bridge is not running")
         return await peer.call(method, params, timeout=timeout)
 
     def _set_state(self, connected: bool, error: str) -> None:

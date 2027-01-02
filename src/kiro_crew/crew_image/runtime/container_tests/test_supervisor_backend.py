@@ -196,6 +196,25 @@ def test_an_unusable_delivery_refuses_without_destroying_a_valid_identity(tmp_pa
     assert TokenStore(s.data_home).load("builder_id") is None, "the dead token was written"
 
 
+def test_a_delivery_whose_client_registration_lapsed_names_that_cause(tmp_path):
+    """Expired, with a refresh token but a lapsed SSO-OIDC client registration: the
+    refusal names the registration, not a missing refresh token it does carry."""
+    import time
+
+    s = make_settings(tmp_path, 9001)
+    lapsed = identity_json(
+        expires_at="2000-01-01T00:00:00+00:00",
+        refresh_token="rtk-test",
+        region="us-east-1",
+        client_id="cid",
+        client_secret="cs",
+        client_secret_expires_at=int(time.time()) - 3600,
+    )
+    with pytest.raises(common.ConfigError, match="client registration has expired") as err:
+        seed_model_identity(s, source={"KIRO_IDENTITY": lapsed})
+    assert "no refresh token" not in str(err.value)
+
+
 def test_a_delivery_the_store_will_not_keep_refuses_before_overwriting_its_own_slot(tmp_path):
     """The SAME slot, which is where the loss happens.
 

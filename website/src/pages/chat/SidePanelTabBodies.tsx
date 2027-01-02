@@ -28,6 +28,7 @@ import { usePanelTerminalsPending } from '../../hooks/usePanelTabs'
 import { usePanelTabDescriptors, useInstalledApps, panelTabDescriptor } from '../../hooks/panelTabRegistry'
 import { isPermissionRefusal } from '../../api/apiError'
 import AppHost from '../../components/AppHost'
+import ErrorBoundary from '../../components/ErrorBoundary'
 import { scrollMemoryKeyFor } from '../../hooks/useScrollMemory'
 import { usePersistedBool } from '../../hooks/usePersistedBool'
 import { useGatewayConnecting } from '../../hooks/useConnected'
@@ -42,6 +43,7 @@ import McpAppFrame from '../../components/McpAppFrame'
 import { dashboardPreviewTargetFromRef } from '../../utils/dashboardPreview'
 import { DocumentPanelTabs } from './DocumentPanelTabs'
 import { openFilePopout } from '../../utils/filePopout'
+import { isHostedDesktopWindow } from '../../desktopWindow/desktopWindowTarget'
 import { i18nT } from '../../i18n/t'
 
 // A chunk that fails to load shows its notice in the tab, with Try Again, never
@@ -64,13 +66,25 @@ const DashboardPreviewPanel = lazyRetry(() => import('./DashboardPreviewPanel'),
  *  query and mounts the app's declared `entry` through the ESM `AppHost` — the
  *  same in-process host `ui.pages` use, so no app code crosses the boundary and
  *  no iframe is involved. Renders nothing while the app is absent (disabled /
- *  uninstalled); `active` is forwarded so a hidden body can pause work. */
+ *  uninstalled); `active` is forwarded so a hidden body can pause work.
+ *
+ *  An edition tab (`registerPanelTabs`) carries its own `component` and has no
+ *  app record: it renders that component in its own ErrorBoundary instead. The
+ *  side panel mounts it from the active chat's own loop, not the cross-slot list. */
 function AppPanelTabBody({ kind, active, slot }: { kind: string; active: boolean; slot: string }) {
   const descriptors = usePanelTabDescriptors()
   // The shared, guarded `['apps']` observer rather than a second inline `useQuery`:
   // see `useInstalledApps` for why a hand-rolled copy breaks an unrelated consumer.
   const { apps } = useInstalledApps()
   const d = panelTabDescriptor(kind, descriptors)
+  if (d?.component) {
+    const Body = d.component
+    return (
+      <ErrorBoundary scope={`edition-panel-tab-${d.tabId}`} retryOnly>
+        <Body active={active} slot={slot} />
+      </ErrorBoundary>
+    )
+  }
   const app = d ? apps.find(a => a.name === d.appName) : undefined
   if (!d || !app) return null
   // The OWNING slot, not the active one: with cross-slot hosting this body may belong
@@ -121,12 +135,23 @@ function AppPanelTabsErrorNotice() {
  *  read as a broken render, so say what happened instead. (A page reload cannot
  *  reach this: `serializeBucket` drops app tabs precisely because the payload
  *  never persists.) */
-function McpAppTabBody({ tab, slot }: { tab: PanelTab; slot: string }) {
+function McpAppTabBody({ tab, slot, mayStart = false }: {
+  tab: PanelTab
+  slot: string
+  /** The host lets this chat's apps start now. Only a tab bound to one render
+   *  (`appSpoolId`, the Bots page's) asks: a frame it already runs goes on. */
+  mayStart?: boolean
+}) {
   const sk = tab.slot || slot
   const payload = useAppSelector(s =>
     tab.appToolCallId && sk ? s.chat.mcpApps?.[mcpAppKey(sk, tab.appToolCallId)] : undefined,
   )
-  if (!payload) {
+  // A later render under the call id waits until the host opens the tab on it.
+  const [running, setRunning] = useState<string>()
+  const runs = !!payload && (!tab.appSpoolId || (tab.appSpoolId === payload.spool_id && (mayStart || running === payload.spool_id)))
+  const next = runs ? payload.spool_id : undefined
+  if (next !== running) setRunning(next)
+  if (!runs) {
     return (
       <div className="flex items-center justify-center h-full px-6">
         <div className="text-[13px] text-muted text-center max-w-[280px]">
@@ -218,7 +243,7 @@ function FileTabBody({ tab, active, slot, projectDir, scrollMemoryKey, onContent
       onFileOpen={onFileOpen ? (p, opts) => onFileOpen(p, opts?.line != null ? { line: opts.line, endLine: opts.endLine } : undefined) : undefined}
       // A working-tree diff tab is a view of the plain file tab's path; the pop-out
       // window shows that file, so only the file tab offers it.
-      onPopout={tab.kind === 'file' ? () => openFilePopout(tab.path || '', tab.slot || slot) : undefined}
+      onPopout={tab.kind === 'file' && !isHostedDesktopWindow() ? () => openFilePopout(tab.path || '', tab.slot || slot) : undefined}
       railOpen={railUsable && railOpen}
       onRailToggle={railUsable ? () => setRailOpen(v => !v) : undefined}
       browserRail={railUsable ? (

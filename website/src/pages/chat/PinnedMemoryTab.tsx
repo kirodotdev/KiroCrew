@@ -111,7 +111,7 @@ export function useChatPinnedMemoryState(slot: string | null | undefined): ChatP
   watchPinRefreshes(queryClient)
   const { data, error, errorUpdatedAt, dataUpdatedAt, isFetching, refetch } = useQuery({
     queryKey: ['chat-pinned-memory', key],
-    queryFn: () => api.chatPinnedMemory(key as string),
+    queryFn: ({ signal }) => api.chatPinnedMemory(key as string, signal),
     enabled: !!key,
     retry: false,
     // Every pin line holds this query, so a failed read must not read again each

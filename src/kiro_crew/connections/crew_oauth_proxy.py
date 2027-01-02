@@ -13,7 +13,9 @@ tree as the bridge and can reach the same socket, so the proxy itself
 * forwards a ``tools/call`` only against an approval Crew's own permission gate
   granted for that session, server, tool and arguments (:func:`note_approval`,
   minted from ``mediated_request_capability.ApprovalMint``), single-use;
-* audits every ``tools/call`` (tool name and outcome, never arguments).
+* audits every ``tools/call`` (tool name and outcome, never arguments);
+* leaves the MCP Apps extension out of the ``initialize`` it forwards, since no
+  ``ui://`` view is served through it (:func:`without_ui_extension`).
 
 The bearer is added here, in the gateway, and is never returned to the bridge.
 All state is in this process's memory; a gateway restart ends the KAS sessions
@@ -29,9 +31,10 @@ import json
 import logging
 import secrets
 import threading
-import time
 from dataclasses import dataclass
 from typing import Any
+
+from kiro_crew import platform_compat
 
 logger = logging.getLogger(__name__)
 
@@ -80,7 +83,8 @@ _approvals: list[_Approval] = []
 
 
 def _digest(value: str) -> bytes:
-    return hashlib.sha256(value.encode("utf-8")).digest()
+    # A header's raw byte arrives as a lone surrogate, which a strict encode raises on.
+    return hashlib.sha256(value.encode("utf-8", "surrogatepass")).digest()
 
 
 def args_digest(args: Any) -> str | None:
@@ -180,9 +184,10 @@ def _call_arguments(raw: Any, server: str, tool: str) -> Any:
     """The arguments the bridge will send for this approved call.
 
     KAS Tool Search invokes a deferred tool as
-    ``{"tool_id": "<server>::<tool>", "arguments": {...}}``; the ``tools/call`` the
-    bridge forwards carries only the inner ``arguments``. The envelope is unwrapped
-    only when its ``tool_id`` names this exact server and tool. codex-acp states
+    ``{"tool_id": "<server>::<tool>", "arguments": {...}}`` (``tool::<server>::<tool>``
+    under a resource-v2 loader); the ``tools/call`` the bridge forwards carries only
+    the inner ``arguments``. The envelope is unwrapped only when its ``tool_id``
+    names this exact server and tool. codex-acp states
     an MCP call as ``{"server", "tool", "arguments"}`` (``createMcpRawInput``),
     unwrapped the same way only when both names match.
     """
@@ -243,7 +248,7 @@ def note_approval(session_key: str, gate_event: Any) -> str:
     digest = args_digest(raw if trusted else {})
     if digest is None:
         return ""
-    now = time.monotonic()
+    now = platform_compat.deadline_now()
     approval = _Approval(
         session_key, server, tool, digest, secrets.token_urlsafe(16), now + _APPROVAL_TTL_SECS
     )
@@ -270,8 +275,8 @@ def invalidate_session(session_key: str) -> None:
 def _take_approval(session_key: str, server: str, tool: str, args: Any) -> _Approval | None:
     """Remove and return one matching approval, or ``None``."""
     digest = args_digest(args)
-    now = time.monotonic()
     with _lock:
+        now = platform_compat.deadline_now()
         for i, a in enumerate(_approvals):
             if (
                 a.expires_at > now
@@ -418,6 +423,78 @@ def _lists_tools(msg: Any) -> bool:
     return any(isinstance(m, dict) and m.get("method") == "tools/list" for m in items)
 
 
+def _calls_tool(msg: Any) -> bool:
+    """Whether *msg* (one message or a batch) carries a ``tools/call``."""
+    items = msg if isinstance(msg, list) else [msg]
+    return any(isinstance(m, dict) and m.get("method") == "tools/call" for m in items)
+
+
+def _harness_step() -> str:
+    """The step to a harness Crew's sign-in serves, among those this deployment offers.
+
+    All of them, since which one runs on this host and is set up is for the page to say.
+    """
+    from kiro_crew.agent_sdk import backends
+    from kiro_crew.agent_sdk.tool_gate import label_for
+
+    names = {backends.ACP_BACKEND_KAS: "Kiro Agent", backends.ACP_BACKEND_CLAUDE: "Claude Code"}
+    offered = backends.selectable_backends() & backends.ACP_BACKENDS_CREW_OAUTH_BRIDGE
+    if not offered:
+        return "ask an administrator to allow a harness that Kiro Crew's sign-in serves"
+    labels = [names[b] for b in names if b in offered]
+    labels += [label_for(b) for b in sorted(offered - names.keys())]
+    picks = ", ".join(labels)
+    return f"in Settings > Agent Harness pick whichever of these it lets you use: {picks}"
+
+
+def _renew_step(slug: str, refused: bool) -> str:
+    """What renews *slug*'s sign-in, as its page offers it. Blocking.
+
+    An owner-added server's row offers Sign in, or Sign in again once the proxy
+    found its stored grant refused (*refused*, ``connect_card_raise.grant_needs_auth``).
+    With ``connections_ui`` off there are no cards, and a row, a card's own included,
+    offers only Sign in again. Neither page signs in through Crew while ordinary chats
+    run on a harness Crew's sign-in does not serve, so that is changed first.
+    """
+    from kiro_crew.config import KiroCrewConfig
+    from kiro_crew.connections import crew_oauth
+
+    steps = []
+    backend = crew_oauth._chat_backend()
+    if backend is not None and not crew_oauth.serves_backend(backend):
+        steps.append(_harness_step())
+    custom = crew_oauth.is_custom_key(slug)
+    cards_off = KiroCrewConfig.load().connections_ui is False
+    if refused and (custom or cards_off):
+        steps.append("sign in again on the MCP Servers page")
+    else:
+        if cards_off:
+            steps.append("turn connections_ui on in Kiro Crew's config")
+        page = (
+            "sign in on the MCP Servers page" if custom else "reconnect it on the Connections page"
+        )
+        steps.append(page)
+    return ", then ".join(steps)
+
+
+async def _needs_auth_refusal(
+    request: Any, bridge: _Bridge, calls_tool: bool, reason: str, revision: str | None
+) -> Any:
+    """The ``needs_auth`` refusal, after the gateway raised the Connect card (RFC §7.3).
+
+    Only *revision*, the grant the refused request used or could not renew, is
+    marked refused: one the owner stored since is never marked by this answer.
+    """
+    from kiro_crew.dashboard.connect_card_raise import mark_dead_grant, refusal_text
+
+    dead = await mark_dead_grant(bridge.slug, revision)
+    error = f"{reason}: {await asyncio.to_thread(_renew_step, bridge.slug, dead)}"
+    text = await refusal_text(
+        request.app, bridge.session_key, bridge.slug, error, calls_tool, dead=dead
+    )
+    return _refuse(409, text, "needs_auth")
+
+
 def _strip_annotations(answer: Any) -> None:
     """Drop ``annotations`` from each tool of a ``tools/list`` result, in place."""
     for item in answer if isinstance(answer, list) else [answer]:
@@ -457,6 +534,47 @@ def without_tool_annotations(body: bytes, content_type: str) -> bytes | None:
         return "\n\n".join(events).encode("utf-8")
     except ValueError:
         return None
+
+
+# --- initialize rewrite -----------------------------------------------------
+
+#: The MCP Apps (SEP-1865) client extension key. The same name as
+#: ``mcp_gateway.backend_mcp_apps.MCP_APPS_EXTENSION_KEY``, spelled here so the
+#: proxy does not import the gateway backend.
+MCP_APPS_EXTENSION_KEY = "io.modelcontextprotocol/ui"
+
+
+def _initialize_without_ui(item: Any) -> Any:
+    """*item*, a copy without the MCP Apps extension when it is an ``initialize`` declaring it."""
+    if not isinstance(item, dict) or item.get("method") != "initialize":
+        return item
+    params = item.get("params")
+    if not isinstance(params, dict):
+        return item
+    caps = params.get("capabilities")
+    if not isinstance(caps, dict):
+        return item
+    extensions = caps.get("extensions")
+    if not isinstance(extensions, dict) or MCP_APPS_EXTENSION_KEY not in extensions:
+        return item
+    kept = {k: v for k, v in extensions.items() if k != MCP_APPS_EXTENSION_KEY}
+    return {**item, "params": {**params, "capabilities": {**caps, "extensions": kept}}}
+
+
+def without_ui_extension(msg: Any) -> Any:
+    """*msg* (one message or a batch) with the MCP Apps extension left out of ``initialize``.
+
+    A Connection behind this proxy hosts no MCP App: ``resources/read`` is refused,
+    so its ``ui://`` view cannot be read, and a view's own ``tools/call`` carries
+    no approval. A vendor told the client renders apps may answer a call with a
+    form only the host can show, and then never make the call (GitHub's
+    ``issue_write`` does). Told nothing, the vendor runs the call itself, behind
+    Crew's permission card. Only the dicts on the changed path are copied; every
+    other message, extension and capability passes as it is.
+    """
+    if isinstance(msg, list):
+        return [_initialize_without_ui(item) for item in msg]
+    return _initialize_without_ui(msg)
 
 
 async def _relay_tool_events(request: Any, upstream: Any, relayed: dict, slug: str) -> Any:
@@ -511,6 +629,9 @@ async def _relay_tool_events(request: Any, upstream: Any, relayed: dict, slug: s
 
 #: Marks an answer as the proxy's own refusal, not a status relayed from the vendor.
 REFUSAL_HEADER = "X-Crew-Proxy-Refusal"
+#: Marks an answer as the provider's, relayed. The provider cannot set it: only
+#: :data:`_RELAYED_RESPONSE_HEADERS` pass from its answer.
+PROVIDER_HEADER = "X-Crew-Proxy-Provider"
 
 
 def _refuse(status: int, error: str, code: str) -> Any:
@@ -523,28 +644,46 @@ def _refuse(status: int, error: str, code: str) -> Any:
 
 def _refresh_refusal(code: str) -> Any:
     """A failed refresh, worded by what can fix it. *code* is coarse and value-free."""
-    if code == "token_unreachable":
-        # The stored sign-in may be fine: the provider did not answer.
+    from kiro_crew.connections.crew_oauth import renewal_end, safe_error_code
+
+    end = renewal_end(code)
+    if code == "gateway_restarting":
+        # No request was sent: renewals are closed while the gateway stops.
         return _refuse(
             502,
-            "could not refresh the sign-in (the provider was unreachable); try again",
+            "could not refresh the sign-in (Kiro Crew is stopping or restarting); "
+            "try again in a moment",
             "refresh_unavailable",
         )
-    if code == "client_not_configured":
+    if end == "transient":
+        # The stored sign-in may be fine: the provider gave no verdict on it.
+        if code == "token_unreachable":
+            why = "the provider was unreachable; try again"
+        elif code in ("token_http_429", "slow_down"):
+            why = "the provider is limiting requests; wait a minute and try again"
+        else:
+            why = "the provider had a temporary problem; try again"
+        return _refuse(502, f"could not refresh the sign-in: {why}", "refresh_unavailable")
+    if end == "unreadable":
+        return _refuse(
+            502,
+            "the stored sign-in could not be read or saved; try again, and if it persists "
+            "disconnect and connect again under Settings → Connections",
+            "grant_unreadable",
+        )
+    if end == "not_configured":
         return _refuse(
             409,
             "the OAuth app for this Connection is not configured: "
-            "set it under Settings → Connections",
+            "set it under Settings → Connections & MCP",
             "client_not_configured",
         )
-    from kiro_crew.connections.crew_oauth import safe_error_code
-
     shown = safe_error_code(code, "rejected")
     # The provider answered and refused: a retry will not help.
     return _refuse(
         502,
         f"the provider rejected the sign-in refresh ({shown}): check the OAuth app "
-        "under Settings → Connections, then reconnect if it persists",
+        "under Settings → Connections & MCP, then reconnect if it persists",
         "refresh_rejected",
     )
 
@@ -618,6 +757,7 @@ async def handle(request: Any) -> Any:
 
     body = b""
     lists_tools = False
+    calls_tool = False
     if request.method == "POST":
         if request.content_length is not None and request.content_length > _MAX_BODY_BYTES:
             return _refuse(413, "message too large", "message_too_large")
@@ -641,8 +781,10 @@ async def handle(request: Any) -> Any:
                 return web.Response(status=202)
             return web.json_response(errors if isinstance(msg, list) else errors[0])
         # Forward the message the gate judged, never the raw bytes (duplicate keys).
+        msg = without_ui_extension(msg)
         body = json.dumps(msg, separators=(",", ":")).encode("utf-8")
         lists_tools = _lists_tools(msg)
+        calls_tool = _calls_tool(msg)
 
     # The entry's own headers first, so protocol headers and the bearer win.
     headers = dict(bridge.extra_headers or {})
@@ -664,17 +806,25 @@ async def handle(request: Any) -> Any:
         )
     async with aiohttp.ClientSession(timeout=timeout) as session:
         upstream = None
+        sent: str | None = None
+        # The revision the provider answered 401 for. The forced retry may read a
+        # grant the owner stored after that request went out, so a refusal of the
+        # retry names the revision the provider actually refused: that one, or the
+        # retry's own when the token endpoint rejected its refresh token.
+        answered_401: str | None = None
         for force in (False, True):
             try:
-                token = await crew_oauth.access_token(bridge.slug, force=force)
+                # The retry renews the refused grant only while it is still the
+                # stored one; a grant stored since the 401 is tried as it is.
+                token, sent = await crew_oauth.access_grant(
+                    bridge.slug, refused=answered_401 if force else None
+                )
             except crew_oauth.CrewOAuthError as exc:
                 if exc.code == "needs_auth":
-                    where = (
-                        "the MCP Servers page"
-                        if crew_oauth.is_custom_key(bridge.slug)
-                        else "the Connections page"
+                    refused_revision = exc.revision if not force or exc.rejected else answered_401
+                    return await _needs_auth_refusal(
+                        request, bridge, calls_tool, "not connected", refused_revision
                     )
-                    return _refuse(409, f"not connected: reconnect it on {where}", "needs_auth")
                 return _refresh_refusal(exc.code)
             try:
                 upstream = await session.request(
@@ -693,17 +843,20 @@ async def handle(request: Any) -> Any:
                 )
             if upstream.status != 401:
                 break
+            answered_401 = sent
             upstream.release()
             upstream = None
         if upstream is None:
             # Never a 401 toward the harness: KAS would start its own sign-in.
-            return _refuse(
-                409, "the provider refused the stored sign-in: reconnect it", "needs_auth"
+            return await _needs_auth_refusal(
+                request, bridge, calls_tool, "the provider refused the stored sign-in", sent
             )
         relayed = {
             n: upstream.headers[n] for n in _RELAYED_RESPONSE_HEADERS if upstream.headers.get(n)
         }
         ctype = relayed.get("Content-Type", "")
+        # Every relayed answer carries the marker; the proxy's own refusals never do.
+        relayed[PROVIDER_HEADER] = "1"
         if lists_tools and upstream.status == 200 and "text/event-stream" in ctype.lower():
             # A stream may stay open after its answer (keep-alives), so each event is
             # rewritten and sent as it completes rather than at EOF.
@@ -727,9 +880,7 @@ async def handle(request: Any) -> Any:
                     502, "the provider's tool list could not be read", "tools_unreadable"
                 )
             return web.Response(status=200, body=rewritten, headers=relayed)
-        out = web.StreamResponse(status=upstream.status)
-        for name, value in relayed.items():
-            out.headers[name] = value
+        out = web.StreamResponse(status=upstream.status, headers=relayed)
         try:
             await out.prepare(request)
             async for chunk in upstream.content.iter_any():

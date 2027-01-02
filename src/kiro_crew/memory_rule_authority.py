@@ -15,6 +15,10 @@ Every lesson row gets an authority level from data it already carries:
   shipped order holds: authored ``always`` rules before untagged rows, each by
   request relevance. The cap, the omission line and the findings block are
   unchanged.
+* ``newest_first`` -- ``enforce``, and then the ``NEWEST_LEAD`` most recently
+  written L1 rules lead the block, newest first. Request relevance counts every
+  word a rule shares with the first message, so under ``enforce`` a rule taught a
+  moment ago can rank behind every older rule and fall outside the cap.
 
 ``shadow`` is not one of these modes, so a stored one reads as the default.
 
@@ -37,6 +41,10 @@ logger = logging.getLogger(__name__)
 
 MODE_OFF: Final = "off"
 MODE_ENFORCE: Final = "enforce"
+MODE_NEWEST_FIRST: Final = "newest_first"
+
+#: How many of the newest user-taught rules ``newest_first`` puts at the head of the block.
+NEWEST_LEAD: Final = 5
 
 #: Bump when what decides a level, or the order inside one, changes, so receipts
 #: taken under the old policy can be told from the new.
@@ -78,3 +86,16 @@ def authority(row: object) -> int:
 def by_authority(entries: Sequence[_Entry]) -> list[_Entry]:
     """*entries* (``(row, text)`` pairs) by level, keeping their order inside a level."""
     return sorted(entries, key=lambda entry: authority(entry[0]))
+
+
+def newest_taught_first(entries: Sequence[_Entry], newest_first: Sequence[_Entry]) -> list[_Entry]:
+    """*entries* with its ``NEWEST_LEAD`` newest user-taught rules moved to the head.
+
+    *newest_first* is the store's recency order of the same rows (or a superset). The
+    moved rules lead in that order and every other entry keeps its place.
+    """
+    held = {id(row) for row, _ in entries}
+    taught = [e for e in newest_first if id(e[0]) in held and authority(e[0]) == LEVEL_USER_TAUGHT]
+    lead = taught[:NEWEST_LEAD]
+    moved = {id(row) for row, _ in lead}
+    return lead + [entry for entry in entries if id(entry[0]) not in moved]

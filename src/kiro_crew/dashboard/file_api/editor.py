@@ -13,17 +13,24 @@ from typing import TYPE_CHECKING
 from aiohttp import web
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from kiro_crew.dashboard.handlers.files import (
         _CRED_RUN_REVERSED_RE,
         _FILE_BUSY_ERROR,
         _FILE_DIFF_PAIR_MAX_BYTES,
         _FILE_READ_CAP,
+        _FILE_READ_LINE_PARAM_RE,
+        _FILE_READ_WINDOW_MAX_CHARS,
+        _FILE_READ_WINDOW_MAX_LINES,
+        _LOSSY,
         _MAX_UPLOAD_BYTES,
         _READ_PATH_EXTRA_MAGIC,
         _STREAM_HOLDBACK_JWT_MAX,
         _STREAM_HOLDBACK_MAX,
         _UNC_PATH_REFUSED_ERROR,
         SNIFF_BYTES,
+        _diff_disposition,
         _drive_spelling,
         _file_view_redactor,
         _file_write_blocking,
@@ -48,6 +55,7 @@ if TYPE_CHECKING:
         is_sensitive_path,
         platform_compat,
         read_bounded_json,
+        relayed_by_pane,
         repo_exec_driver_reason,
         require_owner_dashboard_request,
         sniff_raster_mime,
@@ -75,8 +83,95 @@ def _read_safe_end(text: str, cap: int) -> int:
     return len(text) - _STREAM_HOLDBACK_MAX
 
 
+def _parse_line_window(query: Mapping[str, str]) -> tuple[int, int] | None | str:
+    """The ``start`` / ``end`` window a file-read asks for, or why it cannot have one.
+
+    ``None`` when neither parameter is present: the read is the whole capped
+    body, as before. ``(start, end)`` when the parameters are well-formed: both
+    1-based and inclusive, ``start`` defaulting to 1 and ``end`` to the last
+    line the window cap can hold from ``start``. The string ``"invalid"`` for
+    anything else -- a non-number, a zero, a sign, an ``end`` before ``start``.
+    """
+    raw_start = query.get("start")
+    raw_end = query.get("end")
+    if raw_start is None and raw_end is None:
+        return None
+    for raw in (raw_start, raw_end):
+        if raw is not None and not _FILE_READ_LINE_PARAM_RE.match(raw):
+            return "invalid"
+    start = int(raw_start) if raw_start is not None else 1
+    end = int(raw_end) if raw_end is not None else start + _FILE_READ_WINDOW_MAX_LINES - 1
+    if end < start:
+        return "invalid"
+    return start, end
+
+
+def _line_window(
+    text: str, start: int, end: int, *, last_line_cut: bool = False
+) -> tuple[str, int, int, int, bool]:
+    """Lines ``start``..``end`` of *text* (1-based, inclusive), under the window cap.
+
+    Returns ``(body, first, last, total, cut)``: *body* is an exact substring of
+    *text* -- the lines it holds, with the newline that ended each one in *text*
+    -- *first* and *last* are the lines it actually holds, *total* is how many
+    whole lines *text* has, and *cut* says the body holds fewer whole lines than
+    the request named and the file has. A request starting past the last whole
+    line gets an empty body with *first* and *last* both 0. When *last_line_cut*
+    is true, the unterminated last line is a fragment of the file's next line:
+    it is excluded from *body* and *total*, and a request that includes it is cut.
+
+    Lines are split on ``\\n`` only, so a ``\\r`` stays on its line and a CRLF
+    file comes back as written. The window is clamped to the text, then to
+    ``_FILE_READ_WINDOW_MAX_LINES`` lines, then to ``_FILE_READ_WINDOW_MAX_CHARS``
+    characters: lines are kept whole until one would cross the character bound.
+    A first line longer than the character bound yields an empty body flagged
+    as cut. Clamping to the text is not a cut: the client got every whole line
+    that exists in the range it named.
+    """
+    lines = text.split("\n")
+    total = 0 if text == "" else len(lines) - (1 if text.endswith("\n") else 0)
+    if last_line_cut and not text.endswith("\n"):
+        total = max(0, total - 1)
+    start = max(1, start)
+    includes_cut_line = last_line_cut and start <= total + 1 <= end
+    if start > total:
+        return "", 0, 0, total, includes_cut_line
+    wanted_last = min(end, total)
+    last = min(wanted_last, start + _FILE_READ_WINDOW_MAX_LINES - 1)
+    pieces: list[str] = []
+    used = 0
+    kept = 0
+    for index in range(start - 1, last):
+        # The newline belongs to the line it ends; the last line of a text that
+        # does not end in one has none, which is what keeps the body a substring.
+        piece = lines[index] + ("\n" if index + 1 < len(lines) else "")
+        if used + len(piece) > _FILE_READ_WINDOW_MAX_CHARS:
+            break
+        pieces.append(piece)
+        used += len(piece)
+        kept += 1
+    if kept == 0:
+        return "", 0, 0, total, True
+    last = start + kept - 1
+    return "".join(pieces), start, last, total, includes_cut_line or last < wanted_last
+
+
 async def api_file_read(request: web.Request) -> web.Response:
-    """GET /api/file-read?path=... — read file content for the markdown panel."""
+    """GET /api/file-read?path=... — read file content for the markdown panel.
+
+    With ``start`` and/or ``end`` (1-based, inclusive line numbers) the body is a
+    window of that content instead of all of it: see :func:`_line_window` for the
+    cap and clamping. ``X-Line-Start`` names the first line returned, and
+    ``X-Window-Truncated`` says the window does not hold every whole line the
+    request named and the file has.
+    Everything before the body -- the owner gate, the path validation, the
+    read cap, the credential pass and the audit row -- is the same read; the
+    window is cut from the body that read would have served, after the pass, so
+    it never shows a line the full read would not. The server does the same work
+    as a full read (the capped read and the pass, then the slice); what the window
+    saves is the wire and the client's memory. A malformed window is refused as a
+    malformed path is, for HEAD too; a well-formed one HEAD ignores.
+    """
     owner_denied = await require_owner_dashboard_request(request, "file_read")
     if owner_denied is not None:
         return owner_denied
@@ -87,10 +182,16 @@ async def api_file_read(request: web.Request) -> web.Response:
     )
 
     raw_path = request.query.get("path", "")
+    # The window is parsed first, before anything touches the disk -- the
+    # resolve probe below included, which a malformed window skips -- so a
+    # malformed request costs no read. It is refused as a malformed path is:
+    # the one status, body and denied row, from the one site after the schema
+    # check. HEAD takes the same refusal; a well-formed window it ignores.
+    window = _parse_line_window(request.query)
     # Resolve relative paths against project dir when resolve=1. Off-loop: the
     # resolution is a pair of realpath calls, and the schema check below needs
     # the resolved string, so it cannot be folded into the probe.
-    if request.query.get("resolve") == "1":
+    if request.query.get("resolve") == "1" and not isinstance(window, str):
         try:
             raw_path, _resolve_err = await _run_path_probe(
                 _resolve_project_relative,
@@ -114,7 +215,10 @@ async def api_file_read(request: web.Request) -> web.Response:
 
     try:
         validate_tool_args({"path": raw_path}, FILE_READ_SCHEMA)
+        path_valid = True
     except ValidationError:
+        path_valid = False
+    if not path_valid or isinstance(window, str):
         _sel().log_tool_invocation(
             session_key="dashboard",
             tool_name="file_read",
@@ -232,16 +336,22 @@ async def api_file_read(request: web.Request) -> web.Response:
             # redacted output exposes. A read that stops short of its bound holds
             # the whole file. A full one is first cut back to an end no token
             # crosses (``_read_safe_end``), so the whole-read pass is one batch
-            # call that never sees a severed token.
-            content = redact_fn(as_written)
-            if truncated:
-                whole = outcome.content
+            # call that never sees a severed token. It runs off the loop, as
+            # ``api_file_diff`` masks the ``original`` and ``current`` the panel
+            # compares this body with, so a body past the decoded reading's loop
+            # bound (``security.redaction.reads_as_written_here``) reads alike there.
+            redact, read = redact_fn, outcome.content
+
+            def masked() -> str:
+                shown = redact(as_written)
+                if not truncated:
+                    return shown
+                whole = read
                 if len(whole) >= read_cap + _STREAM_HOLDBACK_JWT_MAX:
                     whole = whole[: _read_safe_end(whole, read_cap)]
-                content = os.path.commonprefix([content, redact_fn(whole)])
-        _sel().log_tool_invocation(
-            session_key="dashboard", tool_name="file_read", outcome="success", resources=path
-        )
+                return os.path.commonprefix([shown, redact(whole)])
+
+            content = await asyncio.to_thread(masked)
         # All three headers say the same thing to the viewer: this body is not
         # the file as written. The panel keeps the last copy of a file deleted
         # outside the dashboard and offers to download it; a capped, redacted
@@ -256,6 +366,43 @@ async def api_file_read(request: web.Request) -> web.Response:
             headers["X-Redacted"] = "true"
         if outcome.lossy:
             headers["X-Lossy-Decode"] = "true"
+        # A read relayed through a pane is never windowed: the hub's structured
+        # redaction needs the whole document. The dashboard's own peek never asks
+        # from a relayed pane (``useFilePeek``); any other caller's windowed request
+        # is served whole without the ``X-Line-*`` headers.
+        if window is not None and relayed_by_pane(request):
+            window = None
+        if window is not None:
+            # The window is cut from the body the full read serves, AFTER the
+            # credential pass, so a slice can never hold a line the pass would
+            # have rewritten, and a multi-line secret cut by the window's edge is
+            # already one tag before the edge is drawn. The three verdict headers
+            # keep describing that body: a redacted or capped body numbers its
+            # lines differently from the file as written, and the client that
+            # mapped a reference onto a line number needs to know that. The
+            # window's own verdict is separate: ``X-Window-Truncated`` says it
+            # does not hold every whole line the request named and the file has.
+            # A capped body's unterminated last line is a fragment, not a whole
+            # line, so the window drops it and flags a range that includes it.
+            content, first, last, total, cut = _line_window(
+                content,
+                *window,
+                last_line_cut=truncated and not content.endswith("\n"),
+            )
+            headers["X-Line-Start"] = str(first)
+            if cut:
+                headers["X-Window-Truncated"] = "true"
+            _sel().log_tool_invocation(
+                session_key="dashboard",
+                tool_name="file_read",
+                outcome="success",
+                resources=path,
+                metadata={"line_start": first, "line_end": last, "line_total": total},
+            )
+        else:
+            _sel().log_tool_invocation(
+                session_key="dashboard", tool_name="file_read", outcome="success", resources=path
+            )
         # Pick a sensible content_type per file extension so browsers and
         # debuggers (DevTools "Response" preview, curl) interpret the body
         # correctly. JSON files in particular benefit from application/json
@@ -314,6 +461,7 @@ async def api_file_raw(request: web.Request) -> web.Response:
                 request.query.get("path", ""),
                 tool_name="file_raw",
                 max_bytes=_MAX_UPLOAD_BYTES,
+                space_variant=True,
             ),
             transfer=True,
             stall_path=request.query.get("path", ""),
@@ -416,10 +564,13 @@ async def api_file_write(request: web.Request) -> web.Response:
         return body_err
     assert body is not None  # read_bounded_json returns (dict, None) on success
 
+    # Optional: the text the editor read or last saved. Without it, the save overwrites.
+    expected = body.get("expected")
+    args = {"path": body.get("path", ""), "content": body.get("content", "")}
+    if expected is not None:
+        args["expected"] = expected
     try:
-        validate_tool_args(
-            {"path": body.get("path", ""), "content": body.get("content", "")}, FILE_WRITE_SCHEMA
-        )
+        validate_tool_args(args, FILE_WRITE_SCHEMA)
     except ValidationError:
         _sel().log_tool_invocation(
             session_key="dashboard",
@@ -452,7 +603,21 @@ async def api_file_write(request: web.Request) -> web.Response:
     try:
         # Off the event loop: see _file_write_blocking's own note on why the
         # whole transaction is offloaded rather than each call individually.
-        outcome = await asyncio.to_thread(_file_write_blocking, path, body.get("content", ""))
+        outcome = await asyncio.to_thread(
+            _file_write_blocking, path, body.get("content", ""), expected
+        )
+        if outcome == "changed":
+            _sel().log_tool_invocation(
+                session_key="dashboard",
+                tool_name="file_write",
+                outcome="failure",
+                resources=path,
+                error="file_changed",
+            )
+            return web.json_response(
+                {"error": "the file changed on disk since it was opened", "code": "file_changed"},
+                status=409,
+            )
         if outcome == "notfound":
             _sel().log_tool_invocation(
                 session_key="dashboard",
@@ -484,6 +649,15 @@ def _too_large(status: str) -> dict:
     or ``error`` when git could not say), so the panel still opens a real edit.
     """
     return {"diff": "", "original": "", "status": status, "reason": "too_large"}
+
+
+def _decoded(data: bytes) -> tuple[str, bool]:
+    """*data* as text with universal newlines, and whether it was not UTF-8."""
+    try:
+        text, lossy = data.decode("utf-8"), False
+    except UnicodeDecodeError:
+        text, lossy = data.decode("utf-8", errors="replace"), True
+    return text.replace("\r\n", "\n").replace("\r", "\n"), lossy
 
 
 async def api_file_diff(request: web.Request) -> web.Response:
@@ -568,6 +742,9 @@ async def api_file_diff(request: web.Request) -> web.Response:
     # Filled in by `_run_redacted`, which runs in a worker thread: building the
     # env can shell out to git (safe-directory read), so it stays off the loop.
     _env: dict[str, str] = {}
+    # The private key a refused open's code travels under to the audit; popped before
+    # sending. Local: this body runs on the ``files`` facade's globals.
+    refused_open_key = "_refused_open"
 
     def _run() -> dict:
         # Each git call's timeout ends git's whole tree: on Windows `git` is often
@@ -764,18 +941,17 @@ async def api_file_diff(request: web.Request) -> web.Response:
                     return _too_large("error")
                 return _too_large({0: "clean", 1: "modified"}.get(quiet.returncode, "error"))
             original = ""
+            head_lossy = False
             if head_oid:
                 head = platform_compat.run_killing_tree_on_timeout(
                     [*_git, "show", "--no-textconv", head_oid],
                     cwd=dirpath,
                     capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
                     timeout=10,
                     env=_env,
                 )
-                original = head.stdout if head.returncode == 0 else ""
+                if head.returncode == 0:
+                    original, head_lossy = _decoded(head.stdout)
             if head_commit:
                 # Literal: as a glob, a name holding `[`, `*` or `?` also matches
                 # other files, and their changes would show as this file's.
@@ -860,7 +1036,13 @@ async def api_file_diff(request: web.Request) -> web.Response:
                 # Still HTTP 200: the request succeeded, only the diff did not.
                 return {"diff": "", "original": original, "status": "error"}
             status = "modified" if diff else "clean"
-            return {"diff": diff, "original": original, "status": status, "_rel": rel}
+            return {
+                "diff": diff,
+                "original": original,
+                "status": status,
+                "_rel": rel,
+                _LOSSY: head_lossy,
+            }
         except (
             subprocess.TimeoutExpired,
             subprocess.CalledProcessError,
@@ -918,6 +1100,7 @@ async def api_file_diff(request: web.Request) -> web.Response:
         if result.get("reason") == "too_large":
             return result
         rel = result.pop("_rel", None)
+        lossy = bool(result.pop(_LOSSY, False))
         original = result.get("original", "")
         raw_diff = result.get("diff", "")
         # Git's patch of the raw file is never served: it is only the verdict
@@ -945,7 +1128,11 @@ async def api_file_diff(request: web.Request) -> web.Response:
                     raw_path, tool_name="file_diff", log_open_failure=False
                 )
                 if isinstance(checked, _OpenDenied):
-                    raise OSError(checked.code)
+                    # Fail closed like any failed read, and keep the code for the
+                    # audit: a sensitive target or a swapped-in link is a denial.
+                    result["status"] = "error"
+                    result[refused_open_key] = checked.code
+                    return result
                 # The size preflight in ``_run`` held the pair under the bytes
                 # bound; a file that grew past it since is too large, never cut.
                 bound = _FILE_DIFF_PAIR_MAX_BYTES
@@ -955,9 +1142,12 @@ async def api_file_diff(request: web.Request) -> web.Response:
                     return _too_large(result.get("status", "error"))
                 # Universal newlines, as git's text-mode stdout gives HEAD, so
                 # a CRLF file does not diff as every line changed.
-                current = redact_fn(
-                    data.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
-                )
+                text, work_lossy = _decoded(data)
+                current = redact_fn(text)
+                # Two bytes that are not UTF-8 decode to one replacement character, so
+                # this pair can hide the change git saw: the panel pages it instead.
+                if lossy or work_lossy:
+                    result["lossy"] = True
                 if not within_pair_budget(result["original"], current):
                     return _too_large(result.get("status", "error"))
                 result["diff"] = _diff_redacted_bodies(
@@ -975,10 +1165,19 @@ async def api_file_diff(request: web.Request) -> web.Response:
     # A ``too_large`` answer starts no paged diff: the panel reads this route on
     # every open of a tracked file, and the paged view asks ``/summary`` itself.
     result = await asyncio.to_thread(_run_redacted)
+    result.pop(_LOSSY, None)
+    disposition = _diff_disposition
+    # The same table the paged summary's audit reads: a repository-named driver or a
+    # refused open is a denial, every other answer an allowed request.
+    refused_open = str(result.pop(refused_open_key, "") or "")
+    reason = "unreadable" if refused_open else str(result.get("reason", "") or "")
+    detail = refused_open
+    error = disposition.audit_error(reason, detail) if reason else ""
     _sel().log_api_access(
         caller=request.get("user", "dashboard"),
         operation="file_diff",
-        outcome="allowed",
+        outcome=disposition.sel_outcome(reason, detail),
         resources=f"path={raw_path}",
+        **({"error": error} if error else {}),
     )
     return web.json_response(result)

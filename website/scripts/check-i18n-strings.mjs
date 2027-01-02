@@ -60,6 +60,7 @@ import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { ALL_CAPS_MARKER } from '../eslint-rules/i18n-strict.js'
+import { isMain } from './lib/isMain.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(__dirname, '..')
@@ -350,7 +351,7 @@ function diffScope() {
   // The WORKING TREE is the right-hand side, not `HEAD`. `base...HEAD` compares commits,
   // so it cannot see uncommitted work — which would exempt exactly the moment a
   // developer runs this gate locally to check what they just wrote.
-  const added = parseAddedLines(git(['diff', '-U0', '--no-color', from, '--', 'website/src']))
+  const added = parseAddedLines(git(['diff', '--no-ext-diff', '-U0', '--no-color', from, '--', 'website/src']))
 
   // Untracked files produce no diff hunk, so add them explicitly. On CI the tree is
   // clean and this is empty; locally it is the difference between the gate seeing a
@@ -651,6 +652,6 @@ async function main() {
   }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {
+if (isMain(import.meta.url)) {
   await main()
 }

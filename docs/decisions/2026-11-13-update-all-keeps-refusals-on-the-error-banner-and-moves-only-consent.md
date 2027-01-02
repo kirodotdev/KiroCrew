@@ -1,5 +1,6 @@
 # Update All on Discover moves only its chat-control consent lines out of the red error banner
 
+Summary: On Apps > Discover, Update All shows its chat-control consent lines in a warning-styled status notice; failures, refused updates (an app that needs permission or needs its repository trusted) and a refused backend stay on the red error banner.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-13
 

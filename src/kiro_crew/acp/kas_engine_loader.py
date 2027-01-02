@@ -24,6 +24,7 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
+from kiro_crew import verdict_log
 from kiro_crew.agent_sdk.tool_search import (
     engine_loader_never_defer_ids,
     job_tool_ids,
@@ -38,6 +39,7 @@ __all__ = [
     "defers_behind_engine_loader",
     "denies_mcp",
     "engine_gives_loader",
+    "forget_pin",
     "kas_exclusions",
     "never_defer_ids",
 ]
@@ -66,16 +68,13 @@ GATE_ROWS: tuple[str, ...] = (
 def engine_gives_loader(harness: object) -> bool:
     """Whether the engine *harness* placed for its last spawn is known to give the loader.
 
-    The bundle's version wins when set, else the relay's
-    (``KasHarness.bundle_engine_version``, ``relay_engine_version``), the same
-    reading ``kas_engine_features.harness_version_features`` makes. An unread
-    version, or another backend's harness, is False.
+    The version is Crew's own engine's (``KasHarness.bundle_engine_version``),
+    the same reading ``kas_engine_features.harness_version_features`` makes. An
+    unread version, or another backend's harness, is False.
     """
     from kiro_crew.mcp_hot_reload import parse_kiro_cli_version  # noqa: PLC0415
 
-    version = getattr(harness, "bundle_engine_version", "") or getattr(
-        harness, "relay_engine_version", ""
-    )
+    version = getattr(harness, "bundle_engine_version", "")
     text = version.split("-node", 1)[0] if isinstance(version, str) and version else ""
     parsed = parse_kiro_cli_version(text) if text else None
     return parsed is not None and parsed >= ENGINE_LOADER_MIN_ENGINE_VERSION
@@ -254,6 +253,9 @@ def defers_behind_engine_loader(
     that raises pins. The caller has already checked that Tool Search is on and that
     the host reads ``_meta.kiro.settings``. Blocking: reads config and app manifests.
     """
+    # Every start of an agent asks again; the same pinning row goes to DEBUG. A start
+    # that names no row forgets it, so the next pin is said at INFO.
+    pinned = False
     try:
         if not isinstance(spec, dict):
             return False
@@ -263,12 +265,31 @@ def defers_behind_engine_loader(
             return False
         for name, clear in rows:
             if clear() is not True:
-                logger.info("kas-engine-loader: row %s pins agent=%s", name, agent)
+                pinned = True
+                verdict_log.say(
+                    logger,
+                    _pin_verdict(agent),
+                    "kas-engine-loader: row %s pins agent=%s",
+                    name,
+                    agent,
+                )
                 return False
         return True
     except Exception:  # noqa: BLE001 - any doubt keeps every granted tool loaded
         logger.warning("kas-engine-loader: gate check failed for %s; pinning", agent, exc_info=True)
         return False
+    finally:
+        if not pinned:
+            forget_pin(agent)
+
+
+def _pin_verdict(agent: str | None) -> tuple[str, str | None]:
+    return ("engine loader pin", agent)
+
+
+def forget_pin(agent: str | None) -> None:
+    """Forget *agent*'s pin line: this start named no gate row (a caller that asks none too)."""
+    verdict_log.end(logger, _pin_verdict(agent))
 
 
 def never_defer_ids(

@@ -3,6 +3,7 @@ const assert = require("node:assert");
 const {
   sanitizeWindowState,
   captureWindowState,
+  trackFrameDrift,
   isVisibleOn,
   DEFAULT_BOUNDS,
 } = require("../window-state");
@@ -292,6 +293,72 @@ test("the main window state is captured with the state saved last", () => {
   const persist = source.match(/function persistMainWindowState\(\) \{([\s\S]*?)\n  \}\n/);
   assert.ok(persist, "persistMainWindowState missing");
   assert.match(persist[1], /saved: store\.get\("windowState"\)/);
+});
+
+// ── trackFrameDrift ──
+
+function driftWin(frame) {
+  return Object.assign(new (require("node:events").EventEmitter)(), { getNormalBounds: () => frame });
+}
+
+test("trackFrameDrift: a difference too large to be drift is not measured as drift", () => {
+  const frame = { x: 0, y: 0, width: 1600, height: 900 };
+  const correct = trackFrameDrift(driftWin(frame), { x: 0, y: 0, width: 1800, height: 900 }, () => 1.25);
+  assert.deepStrictEqual(correct(frame), frame);
+});
+
+test("trackFrameDrift: a large change on one axis keeps a small one on another", () => {
+  const built = { x: 0, y: 0, width: 1000, height: 700 };
+  const resized = { x: 0, y: 0, width: 1400, height: 710 };
+  assert.deepStrictEqual(trackFrameDrift(driftWin(resized), built, () => 1.25)(resized), resized);
+
+  // Drift measured before it still comes off: the next launch adds it again.
+  const correct = trackFrameDrift(driftWin(resized), built, () => 1.25);
+  assert.deepStrictEqual(correct({ x: 0, y: 0, width: 1004, height: 706 }), built);
+  assert.deepStrictEqual(correct(resized), { x: 0, y: 0, width: 1396, height: 704 });
+});
+
+test("trackFrameDrift: at scale 1 a small change by another program is saved as it is", () => {
+  const built = { x: 100, y: 0, width: 1000, height: 700 };
+  const moved = { ...built, x: 110 };
+  assert.deepStrictEqual(trackFrameDrift(driftWin(built), built, () => 1)(moved), moved);
+  // Moved before the first sample.
+  assert.deepStrictEqual(trackFrameDrift(driftWin(moved), built, () => 1)(moved), moved);
+
+  const wider = { ...built, width: 1008 };
+  const win = driftWin(wider);
+  const correct = trackFrameDrift(win, built, () => 1);
+  assert.deepStrictEqual(correct(wider), wider);
+  win.emit("will-resize");
+  const dragged = { ...built, width: 1200, height: 800 };
+  assert.deepStrictEqual(correct(dragged), dragged);
+});
+
+test("trackFrameDrift: drift from one fractional scale is not used at another", () => {
+  const built = { x: 0, y: 0, width: 1000, height: 700 };
+  const there = { x: 2000, y: 0, width: 1600, height: 900 };
+  const win = driftWin({ x: 0, y: 0, width: 1004, height: 706 });
+  const correct = trackFrameDrift(win, built, (frame) => (frame.x < 1920 ? 1.25 : 1.5));
+  assert.deepStrictEqual(correct(there), there);
+});
+
+test("trackFrameDrift: a move made before the first save does not hide the size drift", () => {
+  const win = driftWin({ x: 0, y: 0, width: 1004, height: 706 });
+  const correct = trackFrameDrift(win, { x: 0, y: 0, width: 1000, height: 700 }, () => 1.25);
+  assert.deepStrictEqual(correct({ x: 300, y: 0, width: 1004, height: 706 }), { x: 300, y: 0, width: 1000, height: 700 });
+});
+
+test("trackFrameDrift: a window built with no position keeps its reported one", () => {
+  const frame = { x: 322, y: 110, width: 1284, height: 866 };
+  const correct = trackFrameDrift(driftWin(frame), { width: 1280, height: 860 }, () => 1.25);
+  assert.deepStrictEqual(correct(frame), { x: 322, y: 110, width: 1280, height: 860 });
+});
+
+test("trackFrameDrift: a window shrunk to the minimum stays restorable", () => {
+  const win = driftWin({ x: 0, y: 0, width: 1004, height: 706 });
+  const correct = trackFrameDrift(win, { x: 0, y: 0, width: 1000, height: 700 }, () => 1.25);
+  win.emit("will-resize");
+  assert.deepStrictEqual(correct({ x: 0, y: 0, width: 550, height: 600 }), { x: 0, y: 0, width: 550, height: 600 });
 });
 
 // ── captureWindowState: transient (app-raised) fullscreen ──

@@ -1,5 +1,5 @@
 /**
- * Copyable request examples for the Webhooks page.
+ * Copyable request examples for the Webhooks page and Settings > Webhooks.
  *
  * Split out of `WebhooksPage.tsx` because everything here is RUNNABLE SHELL TEXT,
  * not user-visible copy: the output is meant to be pasted into a terminal and
@@ -109,4 +109,98 @@ export function exampleFor(
   return mode === 'signed'
     ? signedCurlFor(url, sessionKey, message, windowSeconds)
     : curlFor(url, sessionKey, message)
+}
+
+/* ── Settings > Webhooks: ready examples for a connection's token ── */
+
+/** The programs a connection's result step has an example for. */
+export type SenderExample = 'curl' | 'tampermonkey' | 'python'
+
+/** Tab names, in tab order: program names, the same in every language. */
+export const SENDER_EXAMPLES: readonly { key: SenderExample; label: string }[] = [
+  { key: 'curl', label: 'curl' },
+  { key: 'tampermonkey', label: 'Tampermonkey' },
+  { key: 'python', label: 'Python' },
+]
+
+function hostOf(url: string): string {
+  try { return new URL(url).hostname } catch { return '127.0.0.1' }
+}
+
+function curlSender(url: string, token: string): string {
+  return [
+    `curl -X POST ${shellQuote(url)}`,
+    `  -H ${shellQuote(`Authorization: Bearer ${token}`)}`,
+    `  -H ${shellQuote(`Origin: ${originFor(url)}`)}`,
+    "  -H 'Content-Type: text/plain'",
+    "  --data-binary 'Hello from my script'",
+  ].join(' \\\n')
+}
+
+/** What the person chooses in the script's menu to give it the token. */
+export const USERSCRIPT_TOKEN_COMMAND = 'Set Kiro Crew token'
+
+/** The recipe of the bundled docs (`kiro_crew/docs/inbound-webhooks.md`) with this
+ *  gateway's address. It asks for the token instead of holding it, because a script is
+ *  easy to share by accident. `Origin` is the gateway's own: a browser extension's own
+ *  origin is refused before the token is read (see `originFor`). */
+function tampermonkeySender(url: string): string {
+  return `// ==UserScript==
+// @name         Send selection to Kiro Crew
+// @match        https://github.com/*
+// @grant        GM_xmlhttpRequest
+// @grant        GM_registerMenuCommand
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @connect      ${hostOf(url)}
+// ==/UserScript==
+
+(function () {
+  'use strict'
+  const CREW = '${originFor(url)}'
+
+  GM_registerMenuCommand('${USERSCRIPT_TOKEN_COMMAND}', () => {
+    const token = prompt('Paste the connection token')
+    if (token) GM_setValue('token', token.trim())
+  })
+
+  GM_registerMenuCommand('Send selection to Kiro Crew', () => {
+    GM_xmlhttpRequest({
+      method: 'POST',
+      url: \`\${CREW}/api/hooks/send\`,
+      headers: {
+        Authorization: \`Bearer \${GM_getValue('token', '')}\`,
+        'Content-Type': 'application/json',
+        Origin: CREW,
+      },
+      data: JSON.stringify({ message: \`From \${location.href}\\n\\n\${getSelection()}\` }),
+      onload: (r) => alert(r.status === 202 ? 'Sent' : \`Not sent: \${r.status} \${r.responseText}\`),
+      onerror: () => alert('Kiro Crew did not answer'),
+    })
+  })
+})()`
+}
+
+function pythonSender(url: string, token: string): string {
+  return [
+    'import urllib.request',
+    '',
+    'request = urllib.request.Request(',
+    `    ${JSON.stringify(url)},`,
+    '    data="Hello from my script".encode(),',
+    '    headers={',
+    `        "Authorization": ${JSON.stringify(`Bearer ${token}`)},`,
+    `        "Origin": ${JSON.stringify(originFor(url))},`,
+    '        "Content-Type": "text/plain",',
+    '    },',
+    ')',
+    'with urllib.request.urlopen(request) as response:',
+    '    print(response.status)  # 202 when the message was taken',
+  ].join('\n')
+}
+
+/** A complete program that sends one message: with *token* in it, except the userscript. */
+export function senderExample(kind: SenderExample, url: string, token: string): string {
+  if (kind === 'curl') return curlSender(url, token)
+  return kind === 'python' ? pythonSender(url, token) : tampermonkeySender(url)
 }

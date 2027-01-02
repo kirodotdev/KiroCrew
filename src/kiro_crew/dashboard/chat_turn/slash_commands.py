@@ -3,7 +3,8 @@ answers a local slash command before a session is claimed): /workflow, /agent an
 backend a slash command would run on, the refusal of a slash command the dashboard does not
 offer, the answer to a slash command no channel can take, and the answer to a /compact the
 session did not compact for (``_turn_compact_command``), with the mark a /compact carries while
-it runs (``_begin_compact_command``)."""
+it runs (``_begin_compact_command``) and the wait a Stop press gives it
+(``compact_command_stop_wait``)."""
 
 from __future__ import annotations
 
@@ -15,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_KAS,
     ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS,
-    ADVERTISED_PROMPT_TYPE,
+    advertises_prompt,
 )
 from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.agent_sdk.provider_identity import is_claude_code
@@ -25,6 +26,7 @@ from kiro_crew.autonudge import FINISHED_LOOP_REASONS, reason_in
 from kiro_crew.autonudge_authz import normalize_banner
 from kiro_crew.dashboard.chat_utils import (
     _KIRO_ONLY_BLOCKED_SLASH_COMMANDS,
+    _SYNTHETIC_RECOVERY_MSGS,
     _append_compaction_notice,
     is_harness_slash_command,
     parse_workflow_command,
@@ -42,10 +44,14 @@ from kiro_crew.dashboard.state import (
     REFUSAL_RECOVERY_PREFIX,
     SUBAGENT_SYNTHESIS_PREFIX,
 )
+from kiro_crew.dashboard.turn_dispatch import release_turn_limit
 from kiro_crew.messaging.commands import compact_unsupported_backend, compact_unsupported_reply
+from kiro_crew.monitoring.models import MAX_NUDGE_MESSAGE_CHARS
 from kiro_crew.prompt_segments import SOURCE_USER, SegmentedPrompt
 from kiro_crew.quick_prompts import user_quick_prompt
 from kiro_crew.security import redact
+from kiro_crew.shell_parse_hint import ShellParseHint
+from kiro_crew.slack.code_channels.surface import display_text
 from kiro_crew.workflows.library import command_ref
 
 if TYPE_CHECKING:
@@ -67,6 +73,7 @@ if TYPE_CHECKING:
         _run_chat,
         capabilities_of,
         data_home,
+        effective_session_key,
         get_instance,
         logger,
         sel,
@@ -114,7 +121,9 @@ async def _slash_command_backend(state: DashboardState, session_key: str) -> str
     from kiro_crew.crewmate_harness import CrewmateHarnessUnavailable, crewmate_backend_pin
     from kiro_crew.members import session_backend_pick
 
-    cfg = KiroCrewConfig.load()
+    # The load reads and validates config.json: off the loop, for the turn's
+    # gate and for the routes that ask the same question.
+    cfg = await asyncio.to_thread(KiroCrewConfig.load)
     agent_cfg = cfg.agent
     pick = session_backend_pick(session_key)
     try:
@@ -131,6 +140,43 @@ async def _slash_command_backend(state: DashboardState, session_key: str) -> str
         # the unstartable pin inside the turn's error handling, with its reason.
         return ACP_BACKEND_KIRO
     return backend if isinstance(backend, str) else ACP_BACKEND_KIRO
+
+
+async def _manual_compact_unsupported_backend(
+    state: DashboardState, session_key: str
+) -> str | None:
+    """Backend id when a manual ``/compact`` on *session_key* is refused, else ``None``.
+
+    One decision with two readers: the turn's gate, which answers the command,
+    and the context popover, which leaves its Compact control out. Every input
+    is read here, so the two cannot differ. The live session's provider is
+    authoritative when one exists (peeked, never created); otherwise the
+    factory's member-aware backend selection answers, so a dead row cannot
+    answer for its successor.
+    """
+    live_provider = state.sessions.get_provider(session_key)
+    live_provider_alive = (
+        await state.sessions.is_provider_alive(session_key) if live_provider is not None else None
+    )
+    if live_provider is not None and live_provider_alive is True:
+        # The same predicate every channel's /compact gate asks.
+        return compact_unsupported_backend(live_provider)
+    from kiro_crew.config import load_memo
+
+    # Off the loop: a cold memo reads and validates config.json.
+    provider_kind = await asyncio.to_thread(
+        load_memo.memoized, "agent.provider", KiroCrewConfig.load, lambda cfg: cfg.agent.provider
+    )
+    if is_claude_code(provider_kind):
+        # Claude Code compacts natively in-prompt (cc_managed).
+        return None
+    # A dead registry row is not the harness dispatch would reach: get_or_create
+    # evicts it and starts on the backend a slash command resolves. Kiro, that
+    # lookup's answer for a start it cannot resolve, takes ``/compact``.
+    backend = await _slash_command_backend(state, session_key)
+    if backend not in ACP_BACKENDS_COMPACT:
+        return backend
+    return None
 
 
 #: How :func:`_harness_forward` forwards a word: by a command rule, or because the live
@@ -216,12 +262,7 @@ async def _is_advertised_prompt(
     provider = state.sessions.get_provider(session_key)
     if provider is None or await state.sessions.is_provider_alive(session_key) is not True:
         return False
-    name = first_word[1:]
-    return any(
-        row.get("type") == ADVERTISED_PROMPT_TYPE
-        and name in (row.get("name"), row.get("original_name"))
-        for row in provider.advertised_commands()
-    )
+    return advertises_prompt(provider.advertised_commands(), first_word[1:])
 
 
 async def _answer_slash_without_channel(
@@ -430,6 +471,14 @@ async def _handle_agent_command(
     if ok:
         state.broadcast_ws("slot_agent_switch", {"slot": slot.key, "agent": str(slot.agent)})
     state.push_slots_update()
+    if getattr(slot, "_turn_channel_origin", False) is True:
+        # The turn ends before the reply mirror, so the Slack thread the command was
+        # typed in is told directly, as for ``/mcp``. A paused link stays silent.
+        # The line repeats what was typed, and the thread has other readers than the
+        # owner: it is masked as a channel post, also with the owner's redaction off.
+        await _deliver_linked_slack_message(
+            state, slot, getattr(state, "sessions", None), session_key, display_text(text)
+        )
 
 
 async def _handle_goal_command(state: "DashboardState", slot: "_ChatSlot", message: str) -> None:
@@ -444,6 +493,7 @@ async def _handle_goal_command(state: "DashboardState", slot: "_ChatSlot", messa
     _goal_svc = get_instance()
     _parts = message.split(None, 1)
     _rest = _parts[1].strip() if len(_parts) > 1 else ""
+    _outcome, _error = "ok", ""
     if _goal_svc is None:
         body = (
             "Goal loops are unavailable (AutoNudge is disabled). "
@@ -486,25 +536,30 @@ async def _handle_goal_command(state: "DashboardState", slot: "_ChatSlot", messa
             _objective = _m.group(2).strip()
         elif _rest.startswith("--max"):
             _objective = ""
+        _slug = re.sub(r"[^A-Za-z0-9._-]", "_", slot.key)
+        _sentinel = str(data_home() / "goal-stop" / f"{_slug}.stop")
+        _nudge = (
+            f"Goal: {_objective}\n"
+            "Each idle cycle, in order: "
+            f'(1) if the file {_sentinel} exists -> autonudge_stop(reason="sentinel") and stop; '
+            "(2) if the goal is fully met by concrete evidence (a passing test, a built file, "
+            'command output — not a guess) -> autonudge_stop(reason="goal met"), post a one-line '
+            "summary citing the evidence, and stop; "
+            "(3) else do ONE atomic step (<=5 tool calls) and make the deliverable durable "
+            "(write the file / run the check) before claiming progress.\n"
+            "Guardrails: never git push; never read credential files. Hard blocker -> state it once and "
+            f'autonudge_stop(reason="blocked"). Budget {_max_cycles} cycles (service stops at '
+            "the cap). One short progress line per cycle."
+        )
         if not _objective:
             body = "Usage: `/goal <objective>` or `/goal --max N <objective>`."
+        elif (_over := len(_nudge) - MAX_NUDGE_MESSAGE_CHARS) > 0:
+            # Measured as built, since the loop stores and sends the instructions too.
+            _outcome = "denied"
+            _error = f"message too long (max {MAX_NUDGE_MESSAGE_CHARS} chars)"
+            body = f"Goal not set: {_error}. Characters to cut from the goal: {_over}."
         else:
-            _slug = re.sub(r"[^A-Za-z0-9._-]", "_", slot.key)
-            _sentinel = str(data_home() / "goal-stop" / f"{_slug}.stop")
             Path(_sentinel).unlink(missing_ok=True)
-            _nudge = (
-                f"Goal: {_objective}\n"
-                "Each idle cycle, in order: "
-                f'(1) if the file {_sentinel} exists -> autonudge_stop(reason="sentinel") and stop; '
-                "(2) if the goal is fully met by concrete evidence (a passing test, a built file, "
-                'command output — not a guess) -> autonudge_stop(reason="goal met"), post a one-line '
-                "summary citing the evidence, and stop; "
-                "(3) else do ONE atomic step (<=5 tool calls) and make the deliverable durable "
-                "(write the file / run the check) before claiming progress.\n"
-                "Guardrails: never git push; never read credential files. Hard blocker -> state it once and "
-                f'autonudge_stop(reason="blocked"). Budget {_max_cycles} cycles (service stops at '
-                "the cap). One short progress line per cycle."
-            )
             await _goal_svc.add(
                 slot.key,
                 message=_nudge,
@@ -533,11 +588,20 @@ async def _handle_goal_command(state: "DashboardState", slot: "_ChatSlot", messa
         source="dashboard",
         tool_name="/goal",
         tool_kind="slash_command",
-        outcome="ok",
+        outcome=_outcome,
+        error=_error,
         metadata={"slot": slot.key},
     )
     _append_command_reply(slot, body)
     state.push_slots_update()
+    if _outcome == "denied" and slot._turn_channel_origin is True:
+        # The turn ends before the reply mirror, so the thread the goal was typed
+        # in is told directly: its sender does not see the dashboard's row. A paused
+        # link stays silent, as for every answer: a person chose "Replies paused" in
+        # the dashboard, whose row still shows this one, and a refusal must not undo it.
+        await _deliver_linked_slack_message(
+            state, slot, getattr(state, "sessions", None), effective_session_key(slot), body
+        )
 
 
 def _refuse_blocked_slash(turn) -> None:
@@ -590,6 +654,8 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
     # Same call, same result, again and again: told once per call (repeat_loop).
     _repeat_loop = RepeatLoopTracker()
     turn._repeat_loop = _repeat_loop
+    # A shell command KAS could not parse: how to rewrite it, told once (shell_parse_hint).
+    turn._shell_parse_hint = ShellParseHint()
     # Whether this turn already said "will compact after this turn" (once per turn).
     _compact_after_turn_noticed = False
     turn._compact_after_turn_noticed = _compact_after_turn_noticed
@@ -598,8 +664,7 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
     # this stops the second and later members from repeating it; re-armed each
     # time ``slot._batch_rejected`` is set, so a second batch denied later in
     # the same turn gets its own notice.
-    _batch_cascade_steered = False
-    turn._batch_cascade_steered = _batch_cascade_steered
+    turn._batch_cascade_steered = False
     # Track how deep an unbroken hook-continuation run is, so the Stop hook can
     # see it: each consecutive hook continuation is one deeper; any other turn
     # (a real user message, a refusal recovery) breaks the run and resets it.
@@ -607,9 +672,13 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
     # continuation carries _synthetic_payload, but a user who types the marker
     # verbatim is ordinary speech and must not inflate the depth a gate hook
     # sees (would let a spoofed message drive the hook's self-limit).
+    # The runner's own continuation (no reply, a compaction, a leaked budget line)
+    # is the rest of the turn it continues, not a turn between two others: resetting
+    # either count below, it would let a hook or a refusing handle run past its cap.
+    _continues_a_turn = _synthetic_payload and message in _SYNTHETIC_RECOVERY_MSGS
     if _synthetic_payload and message.startswith(HOOK_CONTINUATION_RECOVERY_PREFIX):
         slot._hook_continuation_depth += 1
-    else:
+    elif not _continues_a_turn:
         slot._hook_continuation_depth = 0
     # The same run count for refusal recoveries, on the same provenance gate: it
     # bounds the recoveries owed for the transport's own refusals
@@ -622,7 +691,9 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
     # over the slot's whole life.
     if _synthetic_payload and message.startswith(REFUSAL_RECOVERY_PREFIX):
         slot._refusal_recovery_depth += 1
-    elif not (_synthetic_payload and message.startswith(HOOK_CONTINUATION_RECOVERY_PREFIX)):
+    elif not _continues_a_turn and not (
+        _synthetic_payload and message.startswith(HOOK_CONTINUATION_RECOVERY_PREFIX)
+    ):
         slot._refusal_recovery_depth = 0
     # Runner-authored continuations are orchestration, not user input, and the
     # post-fan-out synthesis prompt is one too: never mirror either to linked
@@ -765,8 +836,9 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
                 # fallback is ``user``, so dropping it here would record a person
                 # who never typed anything.
                 # The nested call is a whole turn with its own exit guard, so the
-                # tail is its to run, however it ends.
+                # tail is its to run, however it ends, and so is the turn's time limit.
                 turn_exit.handed_off = True
+                release_turn_limit(turn_exit.runner)
                 # The caller's trace id (tracing/inbound.py) goes to the nested turn,
                 # the one that produces the reply.
                 from kiro_crew.tracing import inbound as trace_inbound
@@ -784,6 +856,16 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
                     _directive_channel_origin=_directive_channel_origin,
                     _directive_source_channels=getattr(turn, "_directive_source_channels", ()),
                     _card_origin=turn._card_origin,
+                    # Whose turn it is, for its cards and their late answers
+                    # (``approval_opener``): the nested turn is the same request.
+                    _directive_owner_origin=turn._directive_owner_origin,
+                    _directive_teammate_origin=turn._directive_teammate_origin,
+                    _live_sender_key=turn._vouched_sender,
+                    _outside_text=turn._outside_text,
+                    _listed_sender=turn._listed_sender,
+                    _turn_provenance_restored=turn._turn_provenance_restored,
+                    _approval_opener=turn._approval_opener,
+                    _mirror_reply_only=turn._mirror_reply_only,
                     _prompt_on_channel=turn._prompt_on_channel,
                     _slack_voice=turn._slack_voice,
                     _turn_actor=_turn_actor,
@@ -791,6 +873,7 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
                     _current_message=turn._current_replay_message,
                     _message_is_typed=turn._message_is_typed,
                     _queued_entries=turn._queued_entries,
+                    _capped_request=getattr(turn, "_counts_to_cap", False),
                     # A package's prompt body is context; the words
                     # typed after the name stay the person's.
                     _typed_beside_mention=(
@@ -930,47 +1013,7 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
     # never created); otherwise use the factory's member-aware backend
     # selection, so a dead row cannot answer for its successor.
     if first_word == "/compact":
-        _live_provider = state.sessions.get_provider(session_key)
-        _live_provider_alive = (
-            await state.sessions.is_provider_alive(session_key)
-            if _live_provider is not None
-            else None
-        )
-        if _live_provider is not None and _live_provider_alive is True:
-            # The same predicate every channel's /compact gate asks.
-            _compact_unsupported = compact_unsupported_backend(_live_provider)
-        elif _is_cc_provider:
-            # Claude Code compacts natively in-prompt (cc_managed).
-            _compact_unsupported = None
-        else:
-            # A dead registry row is not the harness dispatch would reach:
-            # get_or_create evicts it and uses this same member-aware selector.
-            from kiro_crew.crewmate_harness import (
-                CrewmateHarnessUnavailable,
-                crewmate_backend_pin,
-            )
-            from kiro_crew.members import session_backend_pick
-
-            _cfg = KiroCrewConfig.load()
-            _agent_cfg = _cfg.agent
-            _pick = session_backend_pick(session_key)
-            try:
-                _cfg_backend = select_provider_backend(
-                    session_key,
-                    getattr(_agent_cfg, "member_acp_backend", ""),
-                    getattr(_agent_cfg, "acp_backend", ""),
-                    backend_override=_pick,
-                    crew_backend=crewmate_backend_pin(_cfg, session_key) if _pick is None else None,
-                    required_pick=None,
-                )
-            except CrewmateHarnessUnavailable:
-                # As in _slash_command_backend: the session start reports it.
-                _cfg_backend = None
-            _compact_unsupported = (
-                _cfg_backend
-                if isinstance(_cfg_backend, str) and _cfg_backend not in ACP_BACKENDS_COMPACT
-                else None
-            )
+        _compact_unsupported = await _manual_compact_unsupported_backend(state, session_key)
         # The isinstance guard means only a positively named unsupported
         # backend id is refused — a mocked provider's truthy attribute never
         # reads as one.
@@ -1143,6 +1186,20 @@ def _begin_compact_command(turn: _ChatTurn) -> None:
         turn.state.broadcast_ws(
             "chat_message", {"slot": turn.slot.key, "role": "compacting", "content": ""}
         )
+
+
+def compact_command_stop_wait(state: Any, slot: Any, *, pressed: bool) -> dict[str, Any]:
+    """The ``stop_turn`` keywords for a Stop on *slot*'s turn (soft-stop.md, "The budget").
+
+    On KAS, a typed /compact acknowledges a cancel only when its summary call
+    returns, which can outlast the soft-stop budget, and the hard reset at the end
+    of that budget restarts the session. The Stop button's press (*pressed*) waits
+    for the ack up to the session's compaction wait budget instead; its second
+    press still kills. Any other turn or caller keeps the soft-stop budget.
+    """
+    if pressed and getattr(slot, "_compact_command_turn", False) is True:
+        return {"ack_budget": state.sessions.compact_wait_budget_secs()}
+    return {}
 
 
 async def _turn_compact_command(turn: _ChatTurn) -> None:

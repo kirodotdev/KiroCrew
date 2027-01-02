@@ -115,13 +115,10 @@ def version_features(version: str | None) -> frozenset[str]:
 def harness_version_features(harness: object) -> frozenset[str]:
     """:func:`version_features` for the engine *harness* last spawned.
 
-    The bundle's version wins when set, else the relay's
-    (``KasHarness.bundle_engine_version``, ``relay_engine_version``); another
-    backend's harness carries neither and gets none.
+    The version is Crew's own engine's (``KasHarness.bundle_engine_version``);
+    another backend's harness carries none and gets none.
     """
-    version = getattr(harness, "bundle_engine_version", "") or getattr(
-        harness, "relay_engine_version", ""
-    )
+    version = getattr(harness, "bundle_engine_version", "")
     return version_features(version if isinstance(version, str) else None)
 
 
@@ -167,14 +164,12 @@ SESSION_MCP_TIMEOUT_MIN_ENGINE_VERSION: tuple[int, int, int] = (0, 66, 111)
 def engine_reads_session_mcp_timeout(harness: object) -> bool:
     """Whether the engine *harness* last spawned is KNOWN to read that ``timeout``.
 
-    The engine is the bundle's or the relay's (``KasHarness.bundle_engine_version``,
-    ``relay_engine_version``). An unknown one, or another backend's harness, is False.
+    The engine is Crew's own (``KasHarness.bundle_engine_version``). An unknown
+    one, or another backend's harness, is False.
     """
     from kiro_crew.mcp_hot_reload import parse_kiro_cli_version  # noqa: PLC0415
 
-    version = getattr(harness, "bundle_engine_version", "") or getattr(
-        harness, "relay_engine_version", ""
-    )
+    version = getattr(harness, "bundle_engine_version", "")
     parsed = parse_kiro_cli_version(version) if isinstance(version, str) and version else None
     return parsed is not None and parsed >= SESSION_MCP_TIMEOUT_MIN_ENGINE_VERSION
 

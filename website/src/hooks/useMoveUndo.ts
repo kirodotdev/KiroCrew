@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { MOVE_UNDO_MS, type MovedItem } from '../components/MoveUndoBar'
 import useHeldWindow from './useHeldWindow'
+import { paneOfflineNow } from '../lib/paneOffline'
 
 /** A live offer: one {@link MovedItem} plus the lifecycle the hook enforces. */
 export type MoveUndoOffer = MovedItem & {
@@ -139,6 +140,9 @@ export default function useMoveUndo({ locate, apply, folderExists }: MoveUndoDep
   const undo = useCallback((offerId: number) => {
     const current = offerRef.current
     if (!current || current.id !== offerId) return
+    // Offline the move refuses, so keep the offer: consuming it here would
+    // leave the item moved with no Undo to press once the pane is back.
+    if (paneOfflineNow()) return
     // Unconditional write, matching every other folder move in the product (the
     // row menus, the session header, the drag itself). The offer's own lifecycle
     // is what keeps it honest: it arms only on the server's acknowledgement, the

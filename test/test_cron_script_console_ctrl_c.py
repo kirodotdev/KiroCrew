@@ -51,7 +51,8 @@ def test_a_script_child_is_spawned_in_its_own_process_group(windows_group_flag):
         result = run_script_sandboxed("/f.py:run", "job-g", "", timeout=FALLBACK_TIMEOUT_SECS)
 
     assert result == {"status": "ok"}
-    assert seen.get("creationflags") == windows_group_flag
+    # With CREATE_SUSPENDED, so the child is in its tree Job before it runs (0 on POSIX).
+    assert seen.get("creationflags") == windows_group_flag | platform_compat.CREATE_SUSPENDED
     assert seen.get("start_new_session") is True
 
 

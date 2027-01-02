@@ -52,6 +52,8 @@ vi.mock('../api/client', () => {
       updateInstance: vi.fn(),
       instanceStatus: vi.fn(),
       patchConfig: vi.fn(),
+      viewerOwnerOk: vi.fn(),
+      viewerOwnerOnlyActions: vi.fn(),
       // The Settings card reads the stored warm-set cap; an empty config is automatic.
       kirocrewConfig: vi.fn(async () => ({})),
       cloudLaunches: vi.fn(),
@@ -80,6 +82,7 @@ vi.mock('../utils/clipboard', () => ({
 }))
 
 import { api, ApiError } from '../api/client'
+import { getTransportOutage, noteTransportResponse } from '../api/transportHealth'
 import { copyToClipboard } from '../utils/clipboard'
 import { WARM_SET_CAP_AUTO_CEILING } from '../utils/remoteCrew'
 
@@ -225,6 +228,8 @@ beforeEach(() => {
   // test that only cares about the crew list still polls it — an unmocked
   // resolve returns undefined, which React Query rejects noisily.
   vi.mocked(api.cloudLaunchStatus).mockResolvedValue(DONE_JOB)
+  // The owner's own tab: the off switch is the owner's (`config.access`).
+  vi.mocked(api.viewerOwnerOk).mockResolvedValue(true)
 })
 afterEach(() => {
   vi.clearAllTimers()
@@ -748,8 +753,15 @@ describe('RemoteCrewPanel — AWS prerequisites', () => {
     renderWithProviders(<RemoteCrewPanel />)
     await openSetupTab(u)
 
-    await u.click(await screen.findByRole('button', { name: /Copy policy JSON/ }))
-    expect(await screen.findByText(/policy render failed/, undefined, { timeout: 5_000 })).toBeInTheDocument()
+    const failed = await screen.findByText(/policy render failed/, undefined, { timeout: 5_000 })
+    expect(screen.queryByRole('button', { name: /Copy policy JSON/ })).toBeNull()
+    vi.mocked(api.cloudIamPolicy).mockResolvedValue({ policy: '{}' })
+    // An outage holds every read for a minute; this Retry ends that wait before it reads.
+    await act(() => noteTransportResponse('/api/x', new Response('{"message":"Rate exceeded"}', { status: 429, headers: { 'retry-after': '60' } }), 0))
+    const heldUntil = getTransportOutage()?.retryAt as number
+    await u.click(within(failed.closest('li') as HTMLElement).getByRole('button', { name: 'Retry' }))
+    expect(getTransportOutage()?.retryAt).toBeLessThan(heldUntil)
+    expect(await screen.findByRole('button', { name: /Copy policy JSON/ }, { timeout: 5_000 })).toBeInTheDocument()
     expect(copyToClipboard).not.toHaveBeenCalled()
   })
 
@@ -955,9 +967,10 @@ describe('RemoteCrewPanel — disabled feature gate', () => {
     const u = setup()
     renderWithProviders(<RemoteCrewPanel />)
 
-    const enable = await screen.findByRole('button', { name: /Enable remote crew management/ })
+    const enable = await screen.findByRole('switch', { name: /Use Remote Crew/ })
+    expect(enable).toHaveAttribute('aria-checked', 'false')
     await u.click(enable)
-    await waitFor(() => expect(screen.getByRole('button', { name: /Enabling/ })).toBeDisabled())
+    await waitFor(() => expect(screen.getByRole('switch', { name: /Use Remote Crew/ })).toHaveAttribute('aria-busy', 'true'))
     expect(api.patchConfig).toHaveBeenCalledWith('instances.enabled', true)
 
     release({ ok: true })
@@ -972,7 +985,7 @@ describe('RemoteCrewPanel — disabled feature gate', () => {
     const u = setup()
     renderWithProviders(<RemoteCrewPanel />)
 
-    await u.click(await screen.findByRole('button', { name: /Enable remote crew management/ }))
+    await u.click(await screen.findByRole('switch', { name: /Use Remote Crew/ }))
     expect(await screen.findByText(/config is locked/, undefined, { timeout: 5_000 })).toBeInTheDocument()
   })
 
@@ -982,7 +995,7 @@ describe('RemoteCrewPanel — disabled feature gate', () => {
     vi.mocked(api.listInstances).mockRejectedValue(new ApiError(403, 'account disabled by policy'))
     const first = renderWithProviders(<RemoteCrewPanel />)
     expect(await screen.findByText('account disabled by policy', undefined, { timeout: 5_000 })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /Enable remote crew management/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('switch', { name: /Use Remote Crew/ })).not.toBeInTheDocument()
     first.unmount()
   })
 
@@ -994,7 +1007,7 @@ describe('RemoteCrewPanel — disabled feature gate', () => {
     renderWithProviders(<RemoteCrewPanel />)
 
     expect(await screen.findByText('owner only', undefined, { timeout: 5_000 })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /Enable remote crew management/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('switch', { name: /Use Remote Crew/ })).not.toBeInTheDocument()
     await u.click(screen.getAllByRole('button', { name: 'Refresh' })[0])
     await waitFor(() => expect(vi.mocked(api.listInstances).mock.calls.length).toBeGreaterThan(1))
   })

@@ -94,18 +94,28 @@ the final step to GitHub, which still requires the human approval and every chec
 so arming it grants no authority a reviewer did not give. The loop stays on for the
 same 24-hour budget so a conflict found after arming is rebased the same day.
 
-## Why an agent may override a false positive itself
+## Why an agent may override, and why it quotes the person
 
 Most rounds that never converge are a reviewer re-raising a finding the code
 already answers, or asking for machinery the goal does not need. Waiting on a
-maintainer for each of those costs hours and teaches nothing. The override stays
-writer-only (the handler checks), SHA-scoped, posted after an evidence-backed
-`rebutted` disposition, and reported afterwards so a human can reverse it. The
-carve-out is fixed: a security, data-loss or corruption finding, a crash or a
-removed guard is never overridden by the agent. Those are the findings the lanes
-exist to catch, and the override record is read as proof a person checked the
-finding, so even a security finding the agent judges *not a defect* goes to a
-writer to verify and post.
+person to type each record costs hours and teaches nothing, and every record binds
+one head, so every push needs a new one. So the agent asks, and on the person's yes
+posts the record itself, from the person's account, for any finding it verified is
+not a defect.
+
+The record stays true about who decided. An unlabelled comment from that account
+says the person decided in person, which is false, so every agent record carries a
+label the handlers verify and states the person's yes, in English, with the question it answered.
+No grant entry is needed: the account already holds the authority, and asking each
+time is what keeps the person in the loop. A reader of the PR sees what the person allowed, not only that an
+agent acted. A real defect in code the PR changes is still fixed: no permission
+covers overriding it.
+
+The skill adds what the gates cannot check. The record clears a whole lane on a
+head, so every BLOCK in that lane needs its own evidence first. Nothing orders
+the record against an approval, so the agent reads the approvals before and after
+it posts. And the Sensitive Change gate has one trusted run, whose own failure
+line says whether it wants a record or a rerun.
 
 ## Why local review stops at three passes
 
@@ -369,7 +379,7 @@ merge time.
 ### Why a clean re-check stays local
 
 Exit 30 asks whether the green still holds on today's base. A local rebase plus
-Phase 2's gates and the related tests answers that. Pushing the clean result
+Phase 2's gates, the related tests among them, answers that. Pushing the clean result
 adds nothing a merge needs, and it costs three things:
 
 | What a push does here | Why it buys nothing or costs something |
@@ -457,6 +467,8 @@ The implicit form (`--force-with-lease` with no SHA) silently accepts a
 just-fetched remote-tracking ref, so a maintainer commit pushed between iterations is
 overwritten without the lease firing. The pin must record the remote tip *before*
 any fetch/rebase/squash that could advance the ref.
+The push names the recorded SHA itself, not a shell variable: the push floor
+refuses any `$` expansion in a push, because it cannot verify the target.
 
 The pre-squash ancestor check (`git merge-base --is-ancestor origin/<branch> HEAD`)
 is not re-run after the squash because it can never pass on a rewritten branch — the
@@ -473,7 +485,10 @@ back to the checkout, because the fall-back case is exactly the attack.
 
 The markers then select `profiles/kirocrew.json` beside the running script, which
 is usually the installed skill, not the repository's file. An installed copy from an
-earlier release gates a change with an earlier gate list and still reads all-pass. So
+earlier release names other gates and other reviewers and still reads all-pass. (The
+checks themselves are not in the profile: its gate runs the checkout's own
+`pre_push_gate.py` and `gate_map.json`, which `test/test_gate_map_covers_ci.py` holds to
+the workflows.) So
 `resolve_profile.py` compares the profile that copy resolves to with the one the base
 ref's `src/kiro_crew/builtin_skills/kirocrew-dev/kirocrew-prepare-pr/profiles/kirocrew.json`
 resolves to, field by field, and exits 2 on any difference, naming the fields. Line
@@ -492,12 +507,14 @@ installed copy's are just as far behind, and the checkout's are the branch's.
 
 A gate an LLM has to notice in a paragraph is followed exactly as unreliably as the
 gates this loop kept missing. `test/test_prepare_pr_profiles.py` pins the floor to
-`ci.yml` and `fast-gate.yml`: every script, npm script and tool they run must appear in `gates[]` or
-be named exempt with a reason, and every gate must name a target that exists. CI
+`ci.yml` and `fast-gate.yml`: every script, npm script and tool they run must appear in
+`scripts/gate_map.json` or be named exempt with a reason, and every gate must name a
+target that exists. The profile's `gates[]` runs that map through `pre_push_gate.py`; a
+second list of the same commands in the profile had drifted from it. CI
 gaining a blocking scan therefore fails that test instead of surfacing as a review
 round on a later PR.
 
-Which tests the two test gates run, and why the full suites stay CI's job, is
+Which tests the test gate runs, and why the full suites stay CI's job, is
 explained once, in `references/gate-floor.md` under "A test gate runs the RELATED
 set; the full suite is CI's".
 

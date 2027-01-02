@@ -1,7 +1,7 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
 import { i18nT } from '../i18n/t'
 import type { ReactNode } from 'react'
-import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react'
+import { act, cleanup, render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { RootState } from '../store'
 import { Provider } from 'react-redux'
@@ -73,6 +73,7 @@ Object.defineProperty(window, 'matchMedia', {
 })
 
 import ChatPane from '../components/ChatPane'
+import PreparingReplyBubble from '../components/chat/PreparingReplyBubble'
 import { api } from '../api/client'
 import { $getRoot, KEY_ARROW_UP_COMMAND, type LexicalEditor } from 'lexical'
 import { loadChatConfig, saveChatConfig } from '../pages/chat/ChatSettings'
@@ -111,6 +112,14 @@ function renderWithStore(store: ReturnType<typeof makeStore>, qc: QueryClient, s
     </Provider>,
   ), { store })
 }
+
+// A pane draws one lazily loaded part, and its first mount waits for it. That mount is this one.
+beforeAll(async () => {
+  await import('../components/chat/PreparingReplyBubbleView')
+  render(<PreparingReplyBubble caption="" shown={false} testId="warm-up" />)
+  await act(async () => { await new Promise(r => setTimeout(r, 0)) })
+  cleanup()
+})
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -175,6 +184,15 @@ describe('ChatPane send — folder token serialization', () => {
     // sendId always rides meta (same contract as ChatPage) so the server echo
     // reconciles against the optimistic bubble even when wire text diverges.
     expect(meta).toEqual({ sendId: expect.stringMatching(/^s-/) })
+  })
+
+  it('says of a message typed in the pane that it is typing', async () => {
+    renderPane('pane-typed')
+    const box = (await screen.findAllByRole('textbox'))[0]
+    fireEvent.input(box, { target: { value: 'just words' }, inputType: 'insertText' })
+    fireEvent.keyDown(box, { key: 'Enter', code: 'Enter' })
+    await waitFor(() => expect(api.sendChat).toHaveBeenCalledTimes(1))
+    expect(vi.mocked(api.sendChat).mock.calls[0][4]).toEqual({ sendId: expect.stringMatching(/^s-/), typedOnly: true })
   })
 })
 
@@ -295,7 +313,7 @@ describe('ChatPane pane boundary — data-chat-pane contract', () => {
     expect(pane!.querySelector('textarea[data-composer-input]')).not.toBeNull()
   })
 
-  it('the wrapper marks the grid-focused pane with the "focused" value', () => {
+  it('the wrapper marks the grid-focused pane with the "focused" value', async () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     const store = makeStore('pane-marked')
     const { container } = render(
@@ -309,6 +327,7 @@ describe('ChatPane pane boundary — data-chat-pane contract', () => {
         </QueryClientProvider>
       </Provider>,
     )
+    await screen.findAllByRole('textbox')
     expect(container.querySelector('[data-chat-pane="focused"]')).not.toBeNull()
   })
 
@@ -1023,7 +1042,7 @@ describe('ChatPane ↑ prompt recall', () => {
       // Both held keys step: the joined ↑ takes the walk past the middle prompt.
       await waitFor(() => expect(box).toHaveTextContent(/^older prompt$/))
     } finally {
-      saveChatConfig(config)
+      act(() => saveChatConfig(config))
     }
   })
 

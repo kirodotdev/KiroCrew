@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import logging
 import pathlib
 import re
 
@@ -109,14 +110,14 @@ def test_a_glob_with_many_stars_that_matches_nothing_keeps_the_loader():
 def test_the_engine_version_gate(version, gives):
     class Bundle:
         bundle_engine_version = version
-        relay_engine_version = ""
 
     class Relay:
+        # A relay reading is no engine Crew runs: it never answers the gate.
         bundle_engine_version = ""
         relay_engine_version = version
 
     assert kas_engine_loader.engine_gives_loader(Bundle()) is gives
-    assert kas_engine_loader.engine_gives_loader(Relay()) is gives
+    assert kas_engine_loader.engine_gives_loader(Relay()) is False
     assert kas_engine_loader.engine_gives_loader(object()) is False
 
 
@@ -169,7 +170,7 @@ class _Gate:
 
     @staticmethod
     def harness(engine="0.66.157-node22.23.4"):
-        return type("H", (), {"bundle_engine_version": engine, "relay_engine_version": ""})()
+        return type("H", (), {"bundle_engine_version": engine})()
 
     def defers(self, spec=None, *, key=_CHAT, engine="0.66.157-node22.23.4", agent="my-agent"):
         return kas_engine_loader.defers_behind_engine_loader(
@@ -348,6 +349,33 @@ class TestFounderEntry(_Gate):
         monkeypatch.setattr(_common, "operator_mandatory_mcps", lambda: seen.append(1) or ["x"])
         assert self.defers() is False
         assert seen == [1]
+
+    def test_the_same_pinning_row_is_said_at_info_once_per_agent(self, caplog):
+        """Each ``kirocrew-lite`` start said its pin at INFO: 99 lines in 8 hours on one install.
+
+        Agent names no other test starts keep a runtime another test left running out of
+        the count. A start that defers ends the key, so the next pin is said again.
+        """
+        caplog.set_level(logging.DEBUG, logger=kas_engine_loader.logger.name)
+        for agent, key in [("b122-a", ""), ("b122-a", ""), ("b122-b", ""), ("b122-a", _CHAT)]:
+            self.defers(key=key, agent=agent)
+        self.defers(key="", agent="b122-a")
+        self.defers("not a spec", key="", agent="b122-a")
+        self.defers(key="", agent="b122-a")
+        pins = [
+            (r.levelname, r.getMessage().rsplit("agent=", 1)[1])
+            for r in caplog.records
+            if r.name == kas_engine_loader.logger.name
+            and r.getMessage().startswith("kas-engine-loader: row founder_is_dashboard_chat pins")
+            and r.getMessage().rsplit("agent=", 1)[1] in ("b122-a", "b122-b")
+        ]
+        assert pins == [
+            ("INFO", "b122-a"),
+            ("DEBUG", "b122-a"),
+            ("INFO", "b122-b"),
+            ("INFO", "b122-a"),
+            ("INFO", "b122-a"),
+        ]
 
 
 class TestHandshake(_Gate):

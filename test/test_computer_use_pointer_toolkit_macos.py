@@ -27,6 +27,7 @@ import pytest
 from computer_use_snapshot_macos_helpers import (  # noqa: F401 -- the fixture is requested by name
     _APP,
     fakes_fixture,
+    keys_fixture,
 )
 from test_computer_use_ffi import _Fakes
 
@@ -304,6 +305,7 @@ class TestTheDriver:
         assert result.ok is True
         assert toolkit_asked == []
 
+    @pytest.mark.usefixtures("keys")
     def test_an_ordinary_app_is_sent_the_point(
         self, fakes: _Fakes, toolkit_asked: "list[int]", monkeypatch: pytest.MonkeyPatch
     ) -> None:

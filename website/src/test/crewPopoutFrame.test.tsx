@@ -4,12 +4,13 @@ import { renderWithProviders } from './helpers'
 
 vi.mock('../api/client', () => ({
   ApiError: class extends Error {},
-  api: { listInstances: vi.fn(), connectInstance: vi.fn(), embedInstanceToken: vi.fn() },
+  api: { listInstances: vi.fn(), connectInstance: vi.fn(), embedInstanceToken: vi.fn(), notificationDnd: vi.fn() },
 }))
 
 import { api } from '../api/client'
 import CrewPopoutFrame from '../pages/CrewPopoutFrame'
 import { PANE_FRAME_ALLOW } from '../components/InstancesViewport'
+import { NOTIFICATION_DND_KEY } from '../hooks/useNotificationDnd'
 import { i18nT } from '../i18n/t'
 
 const CREW_PORT = 7101
@@ -33,6 +34,7 @@ async function frameWindow(): Promise<Window> {
 }
 
 beforeEach(() => {
+  vi.mocked(api.notificationDnd).mockResolvedValue({ until: null, manual: true })
   vi.mocked(api.listInstances).mockResolvedValue({
     active: true,
     instances: [{ id: 'cd-1', name: 'Cloud One', status: { instance_id: 'cd-1', state: 'connected', local_port: CREW_PORT } }],
@@ -109,6 +111,21 @@ describe('CrewPopoutFrame', () => {
     expect(post).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'mc-host-model', v: 1, tabs: [], electron: true, crewPopout: 1 }), CREW,
     )
+  })
+
+  it("sends this computer's Do Not Disturb, and again when it changes", async () => {
+    const { queryClient } = renderWithProviders(<CrewPopoutFrame />, { route: route('/popout/chat?sid=s1') })
+    const child = await frameWindow()
+    const post = vi.mocked(child.postMessage)
+    const sent = () => post.mock.calls.map(c => (c[0] as { dnd?: unknown }).dnd).filter(Boolean)
+    await waitFor(() => expect(queryClient.getQueryData(NOTIFICATION_DND_KEY)).toBeTruthy())
+    expect(sent()).toEqual([])
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', { source: child, origin: CREW, data: { type: 'mc-embedded-ready', v: 1 } }))
+    })
+    expect(sent()).toEqual([{ until: null, manual: true }])
+    act(() => { queryClient.setQueryData(NOTIFICATION_DND_KEY, { until: null, manual: false }) })
+    await waitFor(() => expect(sent()).toEqual([{ until: null, manual: true }, { until: null, manual: false }]))
   })
 
   it('closes its window only when its own frame asks', async () => {

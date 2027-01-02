@@ -149,6 +149,24 @@ class TestChatSlotProject:
             assert slot._project_picked is False
 
     @pytest.mark.asyncio
+    async def test_a_folder_whose_lookup_fails_returns_400(self, monkeypatch):
+        slot = _ChatSlot("test")
+        real = os.path.realpath
+
+        def _fails_for_the_pick(path, *args, **kwargs):
+            if path == "proj":
+                raise FileNotFoundError(2, "No such file or directory")
+            return real(path, *args, **kwargs)
+
+        async with TestClient(TestServer(_make_app(_mock_state(slot)))) as client:
+            with monkeypatch.context() as mp:
+                mp.setattr(os.path, "realpath", _fails_for_the_pick)
+                resp = await client.post("/api/chat/slots/test/project", json={"project": "proj"})
+            assert resp.status == 400
+            assert await resp.json() == {"error": "Not a directory", "code": "not_a_directory"}
+        assert slot.project == ""
+
+    @pytest.mark.asyncio
     async def test_nonexistent_dir_returns_400(self):
         slot = _ChatSlot("test")
         state = _mock_state(slot)

@@ -20,7 +20,9 @@ goes red, so the test cannot pass vacuously.
 
 from __future__ import annotations
 
+import asyncio
 import os
+import shlex
 from pathlib import Path
 from typing import Any
 
@@ -124,7 +126,9 @@ async def _capture_fetch_ref(monkeypatch, tmp_path: Path) -> list[list[str]]:
     return sink
 
 
-async def _capture_clone_or_pull_clone(monkeypatch, tmp_path: Path) -> list[list[str]]:
+async def _capture_clone_or_pull_clone(
+    monkeypatch, tmp_path: Path, **clone_kwargs: Any
+) -> list[list[str]]:
     """Drive the fresh-clone branch of ``_git_clone_or_pull`` (no ``.git`` present)."""
     sink: list[list[str]] = []
     _install_capture(monkeypatch, checkout, sink)
@@ -139,7 +143,7 @@ async def _capture_clone_or_pull_clone(monkeypatch, tmp_path: Path) -> list[list
     monkeypatch.setattr(checkout, "_rmtree_force_settled", _rmtree)
     dest = tmp_path / "clone_dest" / "demo-app"
     result = await checkout._git_clone_or_pull(
-        "https://github.com/acme/demo-app.git", "main", dest, []
+        "https://github.com/acme/demo-app.git", "main", dest, [], **clone_kwargs
     )
     assert result is not None and result["ok"] is False
     return sink
@@ -441,3 +445,223 @@ def test_anonymous_git_env_appends_longpaths_on_windows(monkeypatch):
 def test_anonymous_git_env_carries_no_longpaths_off_windows(monkeypatch):
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
     assert _command_config(subprocess_env.anonymous_git_env()) == []
+
+
+# --- the TLS backend of the git that runs an index or gh sign-in transfer ---
+
+#: The production question, taken before the suite's floor replaces it. ``prove.py``
+#: reverts the production hunks, and this module must still be collected then.
+_ask_system_tls_backend: Any = getattr(subprocess_env, "_system_tls_backend", None)
+_APP_URL = "https://github.com/acme/demo-app.git"
+_SCHANNEL = ("http.sslBackend", "schannel")
+_LONGPATHS = ("core.longpaths", "true")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cert_file", ["", "/workspace/project/other-program-ca.pem"])
+@pytest.mark.parametrize(
+    ("windows", "url", "answer", "bundle", "added"),
+    [
+        (True, _APP_URL, "schannel", "", [_SCHANNEL]),
+        (
+            True,
+            _APP_URL,
+            "schannel",
+            "/workspace/project/corp-ca.pem",
+            [_SCHANNEL, ("http.schannelUseSSLCAInfo", "true")],
+        ),
+        (True, _APP_URL, "openssl", "/workspace/project/corp-ca.pem", []),
+        (True, _APP_URL, "", "/workspace/project/corp-ca.pem", []),
+        (True, "ssh://git@github.com/acme/demo-app.git", "schannel", "", []),
+        (False, _APP_URL, "schannel", "", []),
+    ],
+)
+async def test_an_index_transfer_gets_schannel_only_from_a_git_configured_for_it(
+    monkeypatch, windows, url, answer, bundle, added, cert_file
+):
+    async def _answer(git_bin: str) -> str:
+        assert git_bin == "/opt/test/git"
+        return answer
+
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", windows)
+    monkeypatch.setattr(subprocess_env, "_system_tls_backend", _answer)
+    monkeypatch.delenv("GIT_SSL_CAINFO", raising=False)
+    monkeypatch.delenv("GIT_SSL_CAPATH", raising=False)
+    monkeypatch.setenv("SSL_CERT_FILE", cert_file)
+    if bundle:
+        monkeypatch.setenv("GIT_SSL_CAINFO", bundle)
+    env = await checkout._transfer_env(
+        subprocess_env.anonymous_git_env(),
+        url,
+        url,
+        owner_designated=False,
+        forward_applied=[],
+        git_bin="/opt/test/git",
+    )
+    assert _command_config(env) == [*([_LONGPATHS] if windows else []), *added]
+    assert env["GIT_CONFIG_NOSYSTEM"] == "1"
+    assert env["GIT_CONFIG_GLOBAL"] == os.devnull
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bundle", ["", "/workspace/project/corp-ca.pem"])
+async def test_an_index_transfer_with_a_ca_directory_keeps_gits_own_backend(monkeypatch, bundle):
+    asked: list[str] = []
+
+    async def _answer(git_bin: str) -> str:
+        asked.append(git_bin)
+        return "schannel"
+
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setattr(subprocess_env, "_system_tls_backend", _answer)
+    monkeypatch.setenv("GIT_SSL_CAPATH", "/workspace/project/corp-cas")
+    monkeypatch.setenv("GIT_SSL_CAINFO", bundle)
+    env = await checkout._transfer_env(
+        subprocess_env.anonymous_git_env(),
+        _APP_URL,
+        _APP_URL,
+        owner_designated=False,
+        forward_applied=[],
+        git_bin="/opt/test/git",
+    )
+    assert _command_config(env) == [_LONGPATHS]
+    assert asked == []
+
+
+@pytest.mark.asyncio
+async def test_each_index_transfer_names_the_git_it_runs(monkeypatch, tmp_path):
+    named: list[str] = []
+
+    async def _record(git_bin: str, git_url: str) -> list[tuple[str, str]]:
+        named.append(git_bin)
+        return []
+
+    monkeypatch.setattr(checkout, "_index_tls_config", _record, raising=False)
+    # Every site resolves its git through ``_trusted_git``, so no host git is needed.
+    monkeypatch.setattr(checkout.shutil, "which", lambda name: "/opt/test/git")
+    captures = [
+        await _capture_fetch_ref(monkeypatch, tmp_path),
+        await _capture_clone_or_pull_clone(monkeypatch, tmp_path, index_originated=True),
+        await _capture_manifest(monkeypatch),
+        await _capture_blob(monkeypatch, tmp_path),
+    ]
+    assert named == [os.path.abspath("/opt/test/git")] * 4
+    assert named == [argvs[-1][0] for argvs in captures], captures
+
+
+@pytest.mark.asyncio
+async def test_the_gh_sign_in_transfer_names_the_git_it_runs(monkeypatch, tmp_path):
+    from kiro_crew import gh_keyring_handoff
+
+    named: list[str] = []
+
+    async def _record(git_bin: str, git_url: str) -> list[tuple[str, str]]:
+        named.append(git_bin)
+        return []
+
+    monkeypatch.setattr(checkout, "_index_tls_config", _record, raising=False)
+    monkeypatch.setattr(checkout, "_resolve_gh_git", lambda: "/opt/gh/git")
+    monkeypatch.setattr(gh_keyring_handoff, "gh_keyring_token_env", lambda host, env: {})
+    # ``_gh_credential_env`` needs an absolute path; one with no drive is not on Windows.
+    await _capture_fetch_branch_envs(monkeypatch, tmp_path, gh_path=str(tmp_path / "gh.exe"))
+    assert named == ["/opt/gh/git"]
+
+
+@pytest.mark.asyncio
+async def test_the_gh_sign_in_transfer_gets_schannel_before_its_helper(monkeypatch, tmp_path):
+    from kiro_crew import gh_keyring_handoff
+
+    async def _answer(git_bin: str) -> str:
+        return "schannel" if git_bin == "/opt/gh/git" else ""
+
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setattr(subprocess_env, "_system_tls_backend", _answer)
+    monkeypatch.delenv("GIT_SSL_CAINFO", raising=False)
+    monkeypatch.delenv("GIT_SSL_CAPATH", raising=False)
+    monkeypatch.setattr(checkout, "_resolve_gh_git", lambda: "/opt/gh/git")
+    monkeypatch.setattr(gh_keyring_handoff, "gh_keyring_token_env", lambda host, env: {})
+    gh = str(tmp_path / "gh.exe")
+    seen = await _capture_fetch_branch_envs(monkeypatch, tmp_path, gh_path=gh)
+    [env] = [env for _argv, env in seen if env.get("NETWORK")]
+    assert _command_config(env) == [
+        _SCHANNEL,
+        ("credential.helper", ""),
+        ("credential.helper", f"!{shlex.quote(gh)} auth git-credential"),
+    ]
+    assert env["GIT_CONFIG_NOSYSTEM"] == "1"
+    assert env["GIT_CONFIG_GLOBAL"] == os.devnull
+    assert env["GIT_ALLOW_PROTOCOL"] == "https"
+
+
+def _fake_backend_question(monkeypatch, spawn) -> list[dict[str, Any]]:
+    """Route the question's sandbox wrap and spawn to fakes; return the wrap's kwargs."""
+    wraps: list[dict[str, Any]] = []
+
+    async def _wrap(argv: list[str], **kwargs: Any) -> tuple[list[str], None]:
+        wraps.append(kwargs)
+        return ["sandbox", *argv], None
+
+    monkeypatch.setattr(subprocess_env, "wrap_argv_async", _wrap)
+    monkeypatch.setattr(subprocess_env, "cgroup_scope_argv", lambda argv: list(argv))
+    monkeypatch.setattr(subprocess_env, "create_subprocess_limited", spawn)
+    return wraps
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("returncode", "output", "answer"),
+    [(0, b"schannel\r\n", "schannel"), (0, b"openssl\n", "openssl"), (1, b"", "")],
+)
+async def test_the_backend_question_runs_masked_in_the_strict_sandbox(
+    monkeypatch, returncode, output, answer
+):
+    seen: list[tuple[tuple[str, ...], dict[str, str]]] = []
+
+    async def _spawn(*argv: str, **kwargs: Any) -> _FakeProc:
+        seen.append((argv, kwargs["env"]))
+        return _FakeProc(returncode=returncode, output=output)
+
+    wraps = _fake_backend_question(monkeypatch, _spawn)
+    assert await _ask_system_tls_backend("/opt/test/git") == answer
+    [(argv, env)] = seen
+    assert argv == (
+        *("sandbox", "/opt/test/git", "config"),
+        *("--system", "--includes", "--get", "http.sslBackend"),
+    )
+    assert env == subprocess_env.anonymous_git_env()
+    assert [kwargs["mode"] for kwargs in wraps] == ["strict"]
+
+
+@pytest.mark.asyncio
+async def test_a_backend_question_that_cannot_start_has_no_answer(monkeypatch):
+    async def _spawn(*argv: str, **kwargs: Any) -> _FakeProc:
+        raise OSError("refused by the test")
+
+    _fake_backend_question(monkeypatch, _spawn)
+    assert await _ask_system_tls_backend("/opt/test/git") == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [asyncio.TimeoutError, asyncio.CancelledError])
+async def test_an_unfinished_backend_question_is_killed(monkeypatch, error):
+    class _Stuck(_FakeProc):
+        async def communicate(self) -> tuple[bytes, bytes]:
+            raise error
+
+    stuck = _Stuck()
+    killed: list[_FakeProc] = []
+
+    async def _spawn(*argv: str, **kwargs: Any) -> _FakeProc:
+        return stuck
+
+    async def _kill(proc: _FakeProc) -> None:
+        killed.append(proc)
+
+    _fake_backend_question(monkeypatch, _spawn)
+    monkeypatch.setattr(platform_compat, "kill_and_reap", _kill)
+    if error is asyncio.CancelledError:
+        with pytest.raises(asyncio.CancelledError):
+            await _ask_system_tls_backend("/opt/test/git")
+    else:
+        assert await _ask_system_tls_backend("/opt/test/git") == ""
+    assert killed == [stuck]

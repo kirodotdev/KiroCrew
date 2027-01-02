@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from kiro_crew import keepalive_route as _keepalive_route
 from kiro_crew.agent_sdk.kas_default_model import serve_kiro_cli_default_model
+from kiro_crew.agent_sdk.start_tries import StartEnd
 from kiro_crew.agent_spec_format import iter_agent_spec_files
 from kiro_crew.aws_project_profiles import configured_project_profiles, resolve_project_profile
 from kiro_crew.messaging.queue_drain import entry_channel, wake_other_drains
@@ -63,7 +64,7 @@ ProviderFactory = Callable[..., LLMProvider]
 
 #: An eager start's announcement: the event it sets when it returns, its start
 #: priority, whether it is a resume prefetch, its reservation token and its task.
-SpeculativeStart = tuple[asyncio.Event, StartPriority, bool, object, "asyncio.Task[Any] | None"]
+SpeculativeStart = tuple[StartEnd, StartPriority, bool, object, "asyncio.Task[Any] | None"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,6 +178,11 @@ def widen_cold_start_semaphore(sem: PrioritySemaphore, width: int) -> None:
     sem.widen_to(width + FOREGROUND_COLD_START_RESERVE)
 
 
+def resize_cold_start_semaphore(sem: PrioritySemaphore, width: int) -> None:
+    """Make *sem* *width* background permits plus the reserve, wider or narrower."""
+    sem.resize(width + FOREGROUND_COLD_START_RESERVE)
+
+
 @dataclass(slots=True)
 class SessionRegistryState:
     """Mutable state exclusively owned by the allocation boundary."""
@@ -244,6 +250,8 @@ class SessionRegistryState:
     #: ``spawn_in_flight``; a token leaves at registration (published, or a
     #: won race) or with its reservation.
     spawning_reservations: set[object] = field(default_factory=set)
+    #: Per reservation past that door, the provider being started (``fenced_start``).
+    starting_providers: dict[object, Any] = field(default_factory=dict)
     #: Per key, the event a speculative (eager) allocation sets when it returns,
     #: registered or not, its start priority, whether it is a resume prefetch
     #: (``speculative_resume``), its reservation token and the task running it. A
@@ -596,6 +604,18 @@ class SessionAllocationService:
         folded = self._owner._fold_key(key)
         self.state.cwd_retracted_reservations.update(self._allocation_reservations.get(folded, ()))
 
+    def past_spawn_door(self, key: str) -> bool:
+        """Whether a start for *key* is under way, its session not registered yet.
+
+        False for a claim that only waits: for another turn, a replay or an ending. True also
+        while the start queues for the runtime's own spawn permit.
+        """
+        spawning = self.state.spawning_reservations
+        folded = self._owner._fold_key(key)
+        return bool(spawning) and any(
+            token in spawning for token in self._allocation_reservations.get(folded, ())
+        )
+
     def spawn_in_flight(self, key: str) -> str | None:
         """Why a cold start under *key* is a process the ending caller must name, or None.
 
@@ -615,10 +635,7 @@ class SessionAllocationService:
         """
         reasons: list[str] = []
         folded = self._owner._fold_key(key)
-        spawning = self.state.spawning_reservations
-        if spawning and any(
-            token in spawning for token in self._allocation_reservations.get(folded, ())
-        ):
+        if self.past_spawn_door(key):
             reasons.append("refused at registration, its provider hard-killed there")
         refused = self.state.refused_spawns.get(folded, 0)
         if refused:
@@ -762,6 +779,15 @@ class SessionAllocationService:
             return value if isinstance(value, str) else ""
 
         target_cwd = provider_cwd(provider)
+        # Weak: a reclaim deferred past the shutdown keeps this probe for hours,
+        # and must not keep the finished provider and its client with it. A
+        # provider with no weakref slot (a stand-in, a ``__slots__`` class) is held
+        # as main held it.
+        provider_ref: Callable[[], LLMProvider | None]
+        try:
+            provider_ref = weakref.ref(provider)
+        except TypeError:
+            provider_ref = lambda: provider  # noqa: E731
 
         @contextlib.asynccontextmanager
         async def claim():
@@ -770,7 +796,7 @@ class SessionAllocationService:
                 if claimed:
                     for registered_key, session in self._sessions.items():
                         other = session.provider
-                        if other is provider:
+                        if other is provider_ref():
                             continue
                         if registered_key == key:
                             claimed = False
@@ -882,7 +908,16 @@ class SessionAllocationService:
     # ``kiro_crew.session_allocation_parts.joined_start``.
     _wait_for_joined_start = _sa_joined_start._wait_for_joined_start
 
-    async def _apply_codex_task_model(self, handle: Any, agent: str | None, member: str) -> None:
+    async def _apply_task_model(
+        self, handle: Any, runtime: Any, agent: str | None, member: str, cwd: str | None
+    ) -> None:
+        """Put a run's fresh session on the model and effort a chat on *agent* gets.
+
+        On Codex and KAS a new session on the run's process starts on the
+        harness's own model. Codex fails the start when a setting does not land.
+        KAS goes on with the model it has, as a chat does, and logs a warning:
+        a refused pin must not end an unattended run.
+        """
         from kiro_crew.agent_sdk.backends import ACP_BACKEND_CODEX
         from kiro_crew.agent_sdk.capabilities import capabilities_for
         from kiro_crew.agent_sdk.drivers.acp import (
@@ -892,22 +927,26 @@ class SessionAllocationService:
         )
         from kiro_crew.model_registry import split_effort_suffix
 
+        backend = runtime.acp_backend
+        strict = backend == ACP_BACKEND_CODEX
         cfg = self._owner._cfg
         model = await asyncio.to_thread(
-            self._deps.session_model, cfg, agent, member, backend_override=ACP_BACKEND_CODEX
+            self._deps.session_model, cfg, agent, member, backend_override=backend
         )
         configured = await asyncio.to_thread(
             cfg.acp_effective_model,
             agent,
             model,
-            namespace=capabilities_for(ACP_BACKEND_CODEX).model_id_namespace,
+            namespace=capabilities_for(backend).model_id_namespace,
         )
         base, embedded_effort = split_effort_suffix(configured)
         effort = cfg.resolve_session_effort(agent, member) or embedded_effort
         if base:
-            await apply_configured_model(
-                handle, base, backend=ACP_BACKEND_CODEX, raise_on_error=True
-            )
+            await apply_configured_model(handle, base, backend=backend, raise_on_error=strict)
+        else:
+            # On KAS an unpinned step starts on kiro-cli's chat.defaultModel.
+            await serve_kiro_cli_default_model(runtime, handle, cwd, lambda: "")
+        if base and strict:
             selected = next(
                 (
                     opt["currentValue"]
@@ -928,12 +967,23 @@ class SessionAllocationService:
                 )
         if not effort:
             return
+        if not strict:
+            # KAS offers its effort option only on a model that takes a level.
+            if not handle.get_valid_effort_levels():
+                return
+            try:
+                await apply_effort_config_option(handle, effort, backend=backend, advertised=None)
+            except Exception:
+                self._deps.logger.warning(
+                    "task-session: could not apply effort %s", effort, exc_info=True
+                )
+            return
         # The active model, including one selected by the adapter on Auto,
         # decides which effort levels can be verified.
         applied = await apply_effort_config_option(
             handle,
             effort,
-            backend=ACP_BACKEND_CODEX,
+            backend=backend,
             advertised=handle.get_valid_effort_levels(),
             require_exact=True,
         )
@@ -1061,9 +1111,7 @@ class SessionAllocationService:
 
             if getattr(runtime, "acp_backend", None) == ACP_BACKEND_KAS:
                 harness = getattr(runtime, "_harness", None)
-                engine = getattr(harness, "bundle_engine_version", "") or getattr(
-                    harness, "relay_engine_version", ""
-                )
+                engine = getattr(harness, "bundle_engine_version", "")
                 if host_is_registry_governed() or not engine_shares_chats(
                     engine if isinstance(engine, str) else None
                 ):
@@ -1152,14 +1200,17 @@ class SessionAllocationService:
                 if host_chosen
                 else self._deps.session_provider_type()(handle, runtime, agent=agent or "")
             )
-            from kiro_crew.agent_sdk.backends import ACP_BACKEND_CODEX
+            from kiro_crew.agent_sdk.backends import ACP_BACKEND_CODEX, ACP_BACKEND_KAS
 
-            if not host_chosen and getattr(runtime, "acp_backend", None) == ACP_BACKEND_CODEX:
-                # The bootstrap session's pin does not carry to a new Codex
-                # session. Apply it before registration so a joined caller
+            if not host_chosen and getattr(runtime, "acp_backend", None) in (
+                ACP_BACKEND_CODEX,
+                ACP_BACKEND_KAS,
+            ):
+                # The bootstrap session's pin does not carry to a new session on
+                # these harnesses. Apply it before registration so a joined caller
                 # cannot send a prompt while the options are being set.
                 try:
-                    await self._apply_codex_task_model(handle, agent, prepared.member)
+                    await self._apply_task_model(handle, runtime, agent, prepared.member, cwd)
                 except BaseException:
                     try:
                         await provider.shutdown()
@@ -1255,16 +1306,18 @@ class SessionAllocationService:
         session.turn_owner = asyncio.current_task()
         session.registering_task = None
         try:
-            # On KAS an unpinned step starts on kiro-cli's chat.defaultModel. Under
-            # the turn semaphore, so no other claimant runs a turn before it lands.
-            await serve_kiro_cli_default_model(
-                runtime,
-                handle,
-                cwd,
-                lambda: owner._cfg.acp_effective_model(
-                    agent or getattr(runtime, "_agent", "") or None, None
-                ),
-            )
+            if host_chosen:
+                # An unpinned workflow step on KAS starts on kiro-cli's
+                # chat.defaultModel; its caller applies a pin. Under the turn
+                # semaphore, so no other claimant runs a turn before it lands.
+                await serve_kiro_cli_default_model(
+                    runtime,
+                    handle,
+                    cwd,
+                    lambda: owner._cfg.acp_effective_model(
+                        agent or getattr(runtime, "_agent", "") or None, None
+                    ),
+                )
         except BaseException:
             # Gives the permit back unless a teardown during the call already did.
             self._release_reacquired(key, session)
@@ -1566,6 +1619,14 @@ class SessionAllocationService:
         """Read whether a folded session has queued entries without consuming them."""
         session = self._sessions.get(self._owner._fold_key(key))
         return bool(session and session.queue)
+
+    def turn_awaited(self, key: str) -> bool:
+        """Whether a message or another turn waits for the turn that holds *key* to end."""
+        session = self._sessions.get(self._owner._fold_key(key))
+        if session is None:
+            return False
+        # asyncio has no public way to ask a semaphore whether somebody waits on it.
+        return bool(session.queue or getattr(session.semaphore, "_waiters", None))
 
     def dequeue(self, key: str) -> tuple[str, str, dict[str, Any]] | None:
         key = self._owner._fold_key(key)

@@ -20,6 +20,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_app
 from chat_test_helpers import _make_state as _make_chat_state
 
+from kiro_crew.dashboard import chat_runner
 from kiro_crew.dashboard.chat_utils import effective_session_key
 from kiro_crew.dashboard.handlers.messaging import (
     _publishing_session_meta,
@@ -189,6 +190,66 @@ class TestAgentPushRoute:
 
         assert body["key"] == "chat-2-200"
         assert [message["content"] for message in body["messages"]] == ["question", "answer"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("tab", "linked"),
+    [
+        ("chat-9-9", ""),
+        # Its transcript is not named after the tab: reopened under that key's fold,
+        # Task Runner would not find the tab and would start another review.
+        ("task-review-rv1", "taskrunner:T1:chat:rv1"),
+    ],
+    ids=["chat", "task review"],
+)
+async def test_a_stopped_chats_note_reopens_the_archived_chat(monkeypatch, tmp_path, tab, linked):
+    """The dashboard's Resume chat sends the note's ``slot`` and ``history_key`` apart, and no title."""
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    monkeypatch.setattr("kiro_crew.notifications.settings.config_dir", lambda: tmp_path)
+    state = _make_chat_state(tmp_path)
+    session_key = _open(state, tab)
+    slot = state._slots[tab]
+    if linked:
+        slot.linked_session_key = session_key = linked
+    state.conversation_log.append(session_key, "user", "question")
+    state.conversation_log.append(session_key, "assistant", "answer")
+    if linked:
+        await asyncio.to_thread(
+            state.conversation_log.update_metadata, session_key, {"linked_session_key": linked}
+        )
+    chat_runner._notify_turn_died(
+        SimpleNamespace(slot=slot, state=state, session_key=session_key), "chat_stopped_error"
+    )
+    note = state._notification_log[-1]
+    assert note.get("history_key") == session_key
+    state._slots.pop(tab)
+
+    async with TestClient(TestServer(_make_app(state))) as client:
+        response = await client.post(
+            f"/api/chat/slots/{note['slot']}/resume",
+            json={"name": note["slot"], "key": note["history_key"], "title": ""},
+        )
+        assert response.status == 200
+        body = await response.json()
+
+    assert body["key"] == tab
+    assert body["history_key"] == session_key
+    assert [message["content"] for message in body["messages"]] == ["question", "answer"]
+    assert not state._slots[tab]._titled
+
+
+def test_a_gateway_note_that_names_an_open_tab_names_its_transcript(monkeypatch, tmp_path):
+    """A job's result note names only its tab, which is not named after its transcript."""
+    state = _make_state(monkeypatch, tmp_path)
+    _open_cron_tab(state, monkeypatch)
+
+    note = state.notify("cron", "Cron: nightly", "done", meta={"slot": "cron-abc"})
+    assert note.get("history_key") == "cron:abc"
+    # A tab that is not open names no transcript, and a key the producer gave stands.
+    assert "history_key" not in state.notify("agent", "t", "b", meta={"slot": "chat-9-9"})
+    given = state.notify("agent", "t", "b", meta={"slot": "cron-abc", "history_key": "cron:abc:r1"})
+    assert given["history_key"] == "cron:abc:r1"
 
 
 async def _send_message_fallback(

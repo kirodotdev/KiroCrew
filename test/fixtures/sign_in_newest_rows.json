@@ -191,6 +191,25 @@
       "expected": true
     },
     {
+      "name": "a sub-agent card the gateway wrote below the sign-in error",
+      "rows": [
+        { "role": "user", "content": "hello" },
+        { "role": "error", "content": "Not signed in to Kiro.", "meta": { "kind": "auth_required" } },
+        { "role": "assistant", "content": "[Subagent completion event]\nAgent `7c2e91ab` failed: lost to gateway restart" }
+      ],
+      "expected": true
+    },
+    {
+      "name": "a file-changes row below a sub-agent card below the sign-in error",
+      "rows": [
+        { "role": "user", "content": "hello" },
+        { "role": "error", "content": "Not signed in to Kiro.", "meta": { "kind": "auth_required" } },
+        { "role": "assistant", "content": "[Subagent completion event]\nAgent `7c2e91ab` failed: lost to gateway restart" },
+        { "role": "assistant", "content": "", "meta": { "file_changes": [] } }
+      ],
+      "expected": true
+    },
+    {
       "name": "no error at all",
       "rows": [
         { "role": "user", "content": "hello" },

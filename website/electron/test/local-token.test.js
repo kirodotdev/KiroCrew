@@ -18,6 +18,12 @@ const {
 const CANONICAL_HOME = path.resolve(path.sep, "canonical");
 const LEGACY_HOME = path.resolve(path.sep, "legacy");
 
+/** A host with IPv6, so a refusal never depends on the machine that runs the suite. */
+const withIPv6 = () => ({
+  lo: [{ address: "127.0.0.1", family: "IPv4" }, { address: "::1", family: "IPv6" }],
+});
+const withoutIPv6 = () => ({ lo: [{ address: "127.0.0.1", family: "IPv4" }] });
+
 /** The port-keyed name the gateway also publishes for port-only readers. */
 function portKeyedPath(home, port) {
   return path.join(home, "run", `gateway-${port}.secret`);
@@ -323,11 +329,31 @@ describe("mintLocalToken", () => {
             called = true;
           },
         },
+        networkInterfaces: withIPv6,
       });
 
       assert.equal(token, "", held);
       assert.equal(called, false, `no request is made while holding only ${held}`);
     }
+  });
+
+  it("mints for a name from the v4 entry alone when the host has no IPv6", async () => {
+    const files = new Map([
+      [listenerSecretPath(CANONICAL_HOME, "5476", "127.0.0.1", path), "v4-secret"],
+    ]);
+    const sent = [];
+    const urls = [];
+    const token = await mintLocalToken({
+      backendUrl: "http://localhost:5476",
+      resolveHome: () => CANONICAL_HOME,
+      path,
+      fs: fakeFsOver(files),
+      http: fakeHttpRecording({ sent, urls }),
+      networkInterfaces: withoutIPv6,
+    });
+    assert.equal(token, "minted-token");
+    assert.deepEqual(sent, ["v4-secret"]);
+    assert.deepEqual(urls, ["http://localhost:5476/api/token/local"]);
   });
 
   it("refuses a non-http scheme and an unparseable origin", async () => {
@@ -366,8 +392,8 @@ describe("listenerSecretPath", () => {
 });
 
 describe("internalSecretFor", () => {
-  const read = (gatewayUrl, files, reads = []) =>
-    internalSecretFor({ gatewayUrl, home: CANONICAL_HOME, path, fs: fakeFsOver(files, reads) });
+  const read = (gatewayUrl, files, reads = [], networkInterfaces = withIPv6) =>
+    internalSecretFor({ gatewayUrl, home: CANONICAL_HOME, path, fs: fakeFsOver(files, reads), networkInterfaces });
 
   it("returns the entry the dialed listener published", () => {
     const files = new Map([
@@ -391,6 +417,7 @@ describe("internalSecretFor", () => {
       [listenerSecretPath(CANONICAL_HOME, "5476", "127.0.0.1", path), "v4-only-secret"],
     ]);
     assert.equal(read("http://localhost:5476", files), "");
+    assert.equal(read("http://localhost:5476", files, [], withoutIPv6), "v4-only-secret");
   });
 
   it("picks the most recently written entry when a crashed generation's sits beside it", () => {

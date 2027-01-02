@@ -11,6 +11,7 @@ from typing import Any
 
 import aiohttp
 import pytest
+from stray_line_helpers import too_deep_to_decode
 
 from kiro_crew.messaging.split import chunk_utf8_bytes
 from kiro_crew.webex import client as webex_client
@@ -1440,10 +1441,9 @@ class TestReadLoopFrameDispatch:
             aiohttp.WSMessage(aiohttp.WSMsgType.TEXT, "not json", None),
             # Pathologically nested JSON: json.loads recurses per level and
             # converts the overflow to RecursionError via Py_EnterRecursiveCall
-            # (never a hard crash). Depth is deliberately large — the C scanner
-            # on modern CPython tolerates thousands of levels, so a small depth
+            # (never a hard crash). The depth is probed: one the scanner accepts
             # parses fine and tests nothing.
-            aiohttp.WSMessage(aiohttp.WSMsgType.BINARY, b"[" * 50000 + b"]" * 50000, None),
+            aiohttp.WSMessage(aiohttp.WSMsgType.BINARY, too_deep_to_decode().encode(), None),
         ]
         # An over-long integer literal is well-formed JSON syntax whose int()
         # conversion raises plain ValueError (digit limit, 3.10.7+/3.11+), NOT

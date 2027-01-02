@@ -21,16 +21,21 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from test_gh_pr_fetch import _check, _core
+from test_gh_pr_fetch import _Forge as _Gh
+from test_gh_pr_fetch import _msg
 
 from kiro_crew import autonudge as _an
 from kiro_crew.autonudge import AutoNudgeService, NudgeLoop
 from kiro_crew.autonudge_service import gate as _gate
+from kiro_crew.monitoring import gated_rules
 from kiro_crew.monitoring.models import (
     MonitorState,
     monitor_state_from_dict,
     monitor_state_to_dict,
 )
 from kiro_crew.probes import gh_pr
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 _LINT_RED = (gh_pr.CheckRow("CI / Lint", "Lint", "failing", "2026-09-25T01:00:00Z"),)
 _TYPE_RED = (gh_pr.CheckRow("CI / Types", "Types", "failing", "2026-09-25T02:00:00Z"),)
@@ -626,3 +631,270 @@ def test_reading_blockers_reads_the_published_facts():
     # An unreadable reading is no evidence of a blocker.
     assert _gate._reading_blockers(None) == ([], False)
     assert _gate._reading_blockers("not a mapping") == ([], False)
+
+
+def _run(name: str) -> dict[str, Any]:
+    return {"name": name, "status": "COMPLETED", "conclusion": ""}
+
+
+def _status(name: str) -> dict[str, str]:
+    return {"context": name, "state": ""}
+
+
+def _board(*rows: dict[str, Any], red: dict[str, Any] | None) -> Any:
+    read = []
+    for row in rows:
+        field = "state" if "context" in row else "conclusion"
+        read.append({**row, field: "FAILURE" if row is red else "SUCCESS"})
+    return _reading(checks=gh_pr._collapse(read)[0])
+
+
+_SHARED_LABEL = {
+    "folded-character": (_run("lint <a>"), _run("lint {a}")),
+    "credential": (
+        _run(f"deploy {github_classic(seed=1)}"),
+        _run(f"deploy {github_classic(seed=2)}"),
+    ),
+    "check-and-status": (_run("build"), _status("build")),
+    "name-spelled-like-a-mark": (_status("build"), _run("build |status")),
+    "job-named-like-app-and-check": (
+        {**_run("lint"), "app": {"slug": "ci"}},
+        _run("ci / lint"),
+    ),
+    "check-named-like-its-app": ({**_run("scan"), "app": {"slug": "scan"}}, _run("scan")),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("together", [True, False], ids=["one-board", "one-per-head"])
+@pytest.mark.parametrize("pair", _SHARED_LABEL.values(), ids=_SHARED_LABEL)
+async def test_the_second_of_two_checks_sharing_a_label_wakes_too(
+    tmp_path, monkeypatch, pair, together
+):
+    """One fails, recovers, then the other fails: both failures are announced."""
+    first, second = pair
+    readings = [
+        _board(*(pair if together else (first,)), red=first),
+        _board(*(pair if together else (first,)), red=None),
+        _board(*(pair if together else (second,)), red=second),
+    ]
+    harness = _Harness(tmp_path, monkeypatch, readings, judge_answer=True)
+    try:
+        assert await harness.tick() is False, "the first failure is delivered"
+        await harness.tick()
+        assert await harness.tick() is False, "the other check going red wakes the watch again"
+        assert len(harness.delivered) == 2
+    finally:
+        harness.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pair", _SHARED_LABEL.values(), ids=_SHARED_LABEL)
+async def test_a_namesake_appearing_later_does_not_announce_the_same_failure_twice(
+    tmp_path, monkeypatch, pair
+):
+    first, second = pair
+    readings = [_board(first, red=first), _board(first, second, red=first)]
+    harness = _Harness(tmp_path, monkeypatch, readings, judge_answer=True)
+    try:
+        assert await harness.tick() is False
+        assert await harness.tick() is True, "the failure the owner saw stays quiet"
+    finally:
+        harness.stop()
+
+
+def test_a_plainly_named_check_is_remembered_by_its_name_alone():
+    for name in ("lint", "lint (3.12, linux/x64)"):
+        red = _run(name)
+        assert "failed_identities" not in _board(red, red=red).as_facts()
+
+
+def _marks(*rows: dict[str, Any]) -> list[str]:
+    return [row.mark for row in gh_pr._collapse(rows)[0]]
+
+
+@pytest.mark.parametrize(
+    "row",
+    [_run("lint & test"), _run("lint \u2713"), _run("x" * 400)],
+    ids=["folded-ampersand", "folded-non-ascii", "clipped"],
+)
+def test_a_folded_credential_free_name_keeps_its_mark_across_a_restart(monkeypatch, row):
+    before = _marks(row)
+    monkeypatch.setattr(gh_pr, "_MARK_KEY", b"\x01" * 32)
+    assert before[0].startswith("|")
+    assert _marks(row) == before, "a restart does not re-announce a still-red check"
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        _run(f"deploy {github_classic(seed=3)}"),
+        {**_run("deploy"), "workflowName": f"release {github_classic(seed=4)}"},
+    ],
+    ids=["in-the-name", "in-the-workflow"],
+)
+def test_a_mark_near_a_credential_is_keyed_per_process(monkeypatch, row):
+    before = _marks(row)
+    monkeypatch.setattr(gh_pr, "_MARK_KEY", b"\x01" * 32)
+    assert before[0].startswith("|")
+    assert _marks(row) != before, "no published mark can be checked against a guess"
+
+
+def test_new_blocker_notice_uses_the_name_but_compares_the_marked_identity():
+    red = _status("build")
+    monitor = MonitorState(
+        kind="gh-pr",
+        target="acme/widgets#42",
+        objective="review_ready",
+        created_ts=1_000.0,
+        last_observation=_board(red, red=red).as_facts(),
+        delivered_failed_checks=["build"],
+    )
+    assert _gate._newly_blocked(monitor) == ["check failed: build"]
+    monitor.delivered_failed_checks = ["build|status"]
+    assert _gate._newly_blocked(monitor) == []
+
+
+def _heads(monkeypatch, *heads: tuple[list[dict[str, Any]], dict[str, str]]) -> list[Any]:
+    """What the fetcher reads for each ``(check runs, run id -> workflow)``, one commit each."""
+    readings = []
+    for index, (rows, workflows) in enumerate(heads):
+        forge = _Gh(_core(headRefOid=f"{index:040x}")).install(monkeypatch)
+        forge.runs = workflows
+        forge.paginate(rows)
+        readings.append(gh_pr.fetch(_msg()))
+    return readings
+
+
+_ALL_RUNS = {"1": "backend", "2": "frontend", "3": "backend"}
+
+
+@pytest.mark.asyncio
+async def test_one_job_name_in_two_workflows_wakes_once_for_each(tmp_path, monkeypatch):
+    """Path-filtered workflows: each commit runs one of them, and both define ``lint``."""
+    readings = _heads(
+        monkeypatch,
+        ([_check("lint", "FAILURE", run="1")], _ALL_RUNS),
+        ([_check("lint", "FAILURE", run="2")], _ALL_RUNS),
+        ([_check("lint", "FAILURE", run="2"), _check("lint", run="3")], _ALL_RUNS),
+    )
+    assert [r.bucket("failing") for r in readings[:2]] == [("lint",), ("lint",)]
+    harness = _Harness(tmp_path, monkeypatch, readings, judge_answer=True)
+    try:
+        assert await harness.tick() is False, "the first workflow's red is delivered"
+        assert await harness.tick() is False, "the second workflow's red is another failure"
+        assert harness.notices and "check failed: lint" in harness.notices[-1]
+        assert await harness.tick() is True, "a passing namesake is no new failure"
+        assert len(harness.delivered) == 2
+    finally:
+        harness.stop()
+
+
+@pytest.mark.asyncio
+async def test_one_workflows_job_red_on_the_next_commit_stays_quiet(tmp_path, monkeypatch):
+    readings = _heads(
+        monkeypatch,
+        ([_check("lint", "FAILURE", run="1")], _ALL_RUNS),
+        ([_check("lint", "FAILURE", run="3")], _ALL_RUNS),
+    )
+    harness = _Harness(tmp_path, monkeypatch, readings, judge_answer=True)
+    try:
+        assert await harness.tick() is False
+        assert await harness.tick() is True, "another run of the same workflow is the same job"
+    finally:
+        harness.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_workflow_github_cannot_name_for_a_tick_wakes_nobody(tmp_path, monkeypatch):
+    red = [_check("lint", "FAILURE", run="1")]
+    known = _heads(monkeypatch, (red, _ALL_RUNS))[0]
+    gh_pr._RUN_WORKFLOWS.clear()
+    unknown = _heads(monkeypatch, (red, {}))[0]
+    assert unknown.status == gh_pr.STATUS_OK, "every row was read"
+    harness = _Harness(tmp_path, monkeypatch, [known, unknown, known, unknown], judge_answer=True)
+    try:
+        assert await harness.tick() is False
+        assert [await harness.tick() for _ in range(3)] == [True, True, True]
+        assert gated_rules._pr_facts_digest(known.as_facts()) == gated_rules._pr_facts_digest(
+            unknown.as_facts()
+        ), "the digest a judge-less watch compares reads no change either"
+    finally:
+        harness.stop()
+
+
+@pytest.mark.parametrize(
+    ("identity", "seen", "same"),
+    [
+        ("lint|wJ-A", "ci.yml / lint|wJ-A", True),
+        ("lint|wJ-A", "lint|wJ-B", False),
+        ("lint|wJ-", "ci.yml / lint|wJ-A", True),
+        ("ci.yml / lint|wJ-A", "lint|wJ-", True),
+        ("build / lint|wK-", "lint|wJ-A", False),
+        ("lint|wJ-A", "lint", True),
+        ("build / lint|wK-A|12", "build / lint|12", True),
+        ("lint_x|wJ-A|0badc0de", "lint_x|0badc0de", True),
+        ("lint_x|wJ-A|0badc0de", "lint_x|5ca1ab1e", False),
+        ("lint_x|wJ-A|0badc0de", "lint_x|wJ-A|5ca1ab1e", True),
+        ("ci / lint|wK-A|9", "ci / lint", False),
+        ("scan|wJ-A", "scan|0", False),
+        ("lint|wJ-A", "lint|status", False),
+        ("lint|wJ-A", "app / lint", False),
+        ("lint|status", "lint", False),
+    ],
+)
+def test_when_a_failing_job_is_one_already_delivered(identity, seen, same):
+    assert gated_rules._was_delivered(identity, [seen]) is same
+
+
+def test_the_rules_and_the_probe_spell_one_lane_mark():
+    assert gated_rules._LANE_MARK == gh_pr._LANE_MARK
+
+
+@pytest.mark.parametrize("name", ["lint", "build / lint", "lint & test", "x" * 400])
+def test_a_job_delivered_before_the_digests_is_not_announced_again(monkeypatch, name):
+    row = _heads(monkeypatch, ([_check(name, "FAILURE", run="1")], _ALL_RUNS))[0].checks[0]
+    shown = gh_pr._bounded_check_identity(row.name)
+    before = shown + gh_pr._mark_of(("check", "", name), row.name)
+    assert gated_rules._was_delivered(shown + row.mark, [before])
+
+
+def test_a_status_that_links_to_a_run_is_not_that_runs_job(monkeypatch):
+    job = _check("lint", "FAILURE", run="1")
+    status = {"context": "lint", "state": "failure", "target_url": job["details_url"]}
+    marks = {row.mark for row in gh_pr._collapse([job, status], {"1": gh_pr._lane_of("ci.yml")})[0]}
+    assert len(marks) == 2 and "|status" in marks
+
+
+def test_a_run_github_does_not_name_is_not_asked_about_on_every_tick(monkeypatch, manual_clock):
+    forge = _Gh().install(monkeypatch)
+    forge.runs = {}
+    forge.paginate([_check("lint", "FAILURE", run="1")])
+    manual_clock.install(monkeypatch, gh_pr)
+    gh_pr.fetch(_msg())
+    first = len([argv for argv in forge.argv if "/actions/runs/" in argv[-1]])
+    gh_pr.fetch(_msg())
+    assert len([argv for argv in forge.argv if "/actions/runs/" in argv[-1]]) == first
+    manual_clock.advance(gh_pr._RUN_ASK_AGAIN_SECS)
+    forge.runs = {"1": "ci"}
+    marks = [row.mark for row in gh_pr.fetch(_msg()).checks]
+    asked = [argv for argv in forge.argv if "/actions/runs/" in argv[-1]]
+    assert len(asked) == first + 1
+    assert not marks[0].endswith("-"), "its workflow is known now"
+
+
+def test_a_run_the_tick_had_no_time_to_ask_about_is_asked_about_on_the_next(monkeypatch):
+    forge = _Gh().install(monkeypatch)
+    forge.runs = {"1": "ci"}
+    spent = gh_pr._Transport()
+    spent.deadline = 0.0
+    assert gh_pr._workflows_for_marks(spent, "o/r", {"1"}) == {}
+    assert list(gh_pr._workflows_for_marks(gh_pr._Transport(), "o/r", {"1"})) == ["1"]
+
+
+def test_a_run_another_watch_got_named_is_known_during_this_ones_pause(monkeypatch):
+    forge = _Gh().install(monkeypatch)
+    forge.runs = {}
+    assert gh_pr._workflows_for_marks(gh_pr._Transport(), "o/r", {"1"}) == {}
+    gh_pr._RUN_WORKFLOWS[("", "o/r", "1")] = gh_pr._lane_of("ci.yml")
+    assert list(gh_pr._workflows_for_marks(gh_pr._Transport(), "o/r", {"1"})) == ["1"]

@@ -11,11 +11,13 @@ Instance fields read: ``_dir``.
 
 from __future__ import annotations
 
+import contextlib
 import difflib
 import hashlib
 import json
 import logging
 import os
+import secrets
 import shutil
 import stat
 import tempfile
@@ -24,9 +26,15 @@ from itertools import islice
 from pathlib import Path
 
 from kiro_crew import pinned_fs, skill_trust
-from kiro_crew.atomic_write import atomic_write, rename_with_retry
+from kiro_crew.atomic_write import (
+    atomic_write,
+    on_event_loop,
+    rename_with_retry,
+    replace_with_retry,
+)
 from kiro_crew.bounded_read import bounded_read, bounded_read_fd
-from kiro_crew.platform_compat import pinned_directory
+from kiro_crew.frontmatter import invocation_disabled
+from kiro_crew.platform_compat import IS_WINDOWS, pinned_directory
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
 from kiro_crew.skills_auto_model import (
@@ -64,6 +72,26 @@ def _log_unreadable_pending(path: Path, step: str, exc: Exception) -> None:
         return
     _UNREADABLE_PENDING_LOGGED.add(path)
     logger.warning("pending skill unreadable; step=%s error=%s", step, type(exc).__name__)
+
+
+def _copy_script(src: Path, dst: Path) -> None:
+    """Copy an approved script to *dst*, executable, and on the disk before it has its name."""
+    staged = dst.with_name(f".{secrets.token_hex(8)}.tmp")
+    try:
+        shutil.copy2(str(src), str(staged))
+        if not on_event_loop():
+            # Windows syncs only through a handle that may write.
+            fd = os.open(staged, os.O_RDWR if IS_WINDOWS else os.O_RDONLY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        staged.chmod(staged.stat().st_mode | 0o111)
+        replace_with_retry(staged, dst)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            staged.unlink()
+        raise
 
 
 class PendingApprovalRefused(Exception):
@@ -997,6 +1025,7 @@ def preview_pending_update(
         version=current_version + 1,
         pinned=frontmatter_pinned(_live_fm),
         pointer_only=str(_live_fm.get("inject_on_trigger", "")).strip().lower() == "false",
+        user_only=invocation_disabled(_live_fm),
     )
     # Redact both sides: this feeds the dashboard API, and the candidate is
     # only redacted in place at approve time (so an un-approved draft may
@@ -1185,6 +1214,7 @@ def approve_pending_update_checked(self, slug: str, *, src: Path | None = None) 
         version=new_version,
         pinned=live_pinned,
         pointer_only=live_pointer_only,
+        user_only=invocation_disabled(live_fm),
     )
     # Snapshot the current live SKILL.md into .versions/ (point-of-no-return
     # is the live overwrite below; if the snapshot fails, live is untouched).
@@ -1193,7 +1223,7 @@ def approve_pending_update_checked(self, slug: str, *, src: Path | None = None) 
     try:
         versions_dir.mkdir(parents=True, exist_ok=True)
         live_prev = live_skill.read_text(encoding="utf-8")
-        atomic_write(snapshot, live_prev)
+        atomic_write(snapshot, live_prev, fsync=not on_event_loop())
     except OSError:
         _restore_redacted(redact_backup)
         logger.warning(
@@ -1202,7 +1232,7 @@ def approve_pending_update_checked(self, slug: str, *, src: Path | None = None) 
         raise PendingApprovalRefused("promotion_failed")
     # (f) Write candidate over live.
     try:
-        atomic_write(live_skill, new_live_content)
+        atomic_write(live_skill, new_live_content, fsync=not on_event_loop())
     except OSError:
         # atomic_write renames into place, so a failure leaves the live
         # SKILL.md untouched; drop the snapshot we just wrote and restore.
@@ -1248,8 +1278,7 @@ def approve_pending_update_checked(self, slug: str, *, src: Path | None = None) 
                         # Only track files WE created, so a rollback never
                         # deletes a script the live skill already shipped.
                         copied.append(dfp)
-                    shutil.copy2(str(sfp), str(dfp))
-                    dfp.chmod(dfp.stat().st_mode | 0o111)
+                    _copy_script(sfp, dfp)
         except OSError:
             for _p in copied:
                 try:
@@ -1258,8 +1287,7 @@ def approve_pending_update_checked(self, slug: str, *, src: Path | None = None) 
                     pass
             for _p, (_b, _mode) in overwritten.items():
                 try:
-                    _p.write_bytes(_b)
-                    _p.chmod(_mode)
+                    atomic_write(_p, _b, mode=stat.S_IMODE(_mode), fsync=not on_event_loop())
                 except OSError:
                     logger.error(
                         "Update %s rollback could not restore live script %s",
@@ -1267,7 +1295,7 @@ def approve_pending_update_checked(self, slug: str, *, src: Path | None = None) 
                         _p.name,
                     )
             try:
-                atomic_write(live_skill, live_prev)
+                atomic_write(live_skill, live_prev, fsync=not on_event_loop())
             except OSError:
                 logger.error(
                     "Update %s failed mid-promotion AND the live SKILL.md could "

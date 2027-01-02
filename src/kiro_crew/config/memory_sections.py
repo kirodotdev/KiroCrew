@@ -65,7 +65,7 @@ LESSON_FOLD_MODES = ("off", "enforce")
 PINNED_MEMORY_MODES = ("off", "enforce")
 
 #: ``memory.rule_authority_order`` values; :mod:`kiro_crew.memory_rule_authority` says what each does.
-RULE_AUTHORITY_ORDER_MODES = ("off", "enforce")
+RULE_AUTHORITY_ORDER_MODES = ("off", "enforce", "newest_first")
 #: ``memory.relevance_rule`` values; :mod:`kiro_crew.memory_relevance_rule` says what each does.
 #: Any other stored value, ``shadow`` included, reads as the default (``relevance_rule_mode_from``).
 RELEVANCE_RULE_MODES = ("off", "enforce")
@@ -357,9 +357,9 @@ class MemoryConfig:
             "so 4 cannot be pinned where the process may use 4 or fewer, or 12 or "
             "more CPUs (there a 4 runs 6; set 3 or 5 to stay low). Any other "
             "setting is honoured up to that count, which a CPU-set restriction "
-            "(--cpuset-cpus, taskset) narrows; a CFS quota (--cpus, cpu.max) sets "
-            "no mask and is not seen, while a limit a scheduler turns into an "
-            "exclusive cpuset is. All memory stores share one "
+            "(--cpuset-cpus, taskset) narrows; a CFS quota (--cpus, cpu.max) "
+            "lowers the default the same way but not a value you set. "
+            "All memory stores share one "
             "model and inference worker. "
             "V2 message context does not run an embedding search; V1 retains "
             "its session-start retrieval.",
@@ -600,7 +600,8 @@ class MemoryConfig:
         default=3.0,
         metadata=_meta(
             "History Idle Hours",
-            "Hours of inactivity before history consolidation.",
+            "Hours of inactivity before history consolidation. A chat that never goes "
+            "idle that long is consolidated once its oldest unread message is that old.",
         ),
     )
     history_max_days: int = field(
@@ -662,6 +663,15 @@ class MemoryConfig:
             "during the last seven days, the bell gets one note that links to the "
             "Repeated failures card on the Memory page. Off by default; nothing is "
             "written to memory either way.",
+        ),
+    )
+    show_lesson_sweep_notice: bool = field(
+        default=False,
+        metadata=_meta(
+            "Show Removed-Lesson Notice in Chat",
+            "On: when a new lesson makes the agent remove an older one that contradicts "
+            "it, the chat that saved the new lesson shows a line naming both. Off by "
+            "default; the agent is still told either way.",
         ),
     )
     kind_routing: str = field(
@@ -786,13 +796,13 @@ class MemoryConfig:
         ),
     )
     pinned_memory: str = field(
-        default="off",
+        default="enforce",
         metadata=_meta(
             "Pinned Memory",
             "Keeps the memories pinned to a chat in front of its agent for the "
-            "whole chat; ask the agent in a chat to pin one. 'off' (default) "
-            "sends and changes none; the pins already kept in each chat stay. "
-            "'enforce' keeps and sends them.",
+            "whole chat; ask the agent in a chat to pin one. 'enforce' (default) "
+            "keeps and sends them. 'off' sends and changes none; the pins "
+            "already kept in each chat stay.",
             enum=list(PINNED_MEMORY_MODES),
         ),
     )
@@ -817,7 +827,10 @@ class MemoryConfig:
             "How the session-start rule block orders its rules. 'enforce' (default) "
             "lists rules saved as yours (learn_add, dashboard, CLI) first, then rules "
             "inferred from sessions; inside each group the relevance order holds. "
-            "'off' keeps the relevance order. A stored 'shadow' reads as 'enforce'. "
+            "'off' keeps the relevance order. 'newest_first' is 'enforce' with your "
+            "5 most recently saved or changed standing rules at the head of the "
+            "block, newest first; the other rules keep their order. "
+            "A stored 'shadow' reads as 'enforce'. "
             "With memory.lesson_origin_gate at 'off', a learn_add an agent made "
             "on its own counts as yours. The rule "
             "budget is unchanged and no stored lesson is changed.",
@@ -1262,12 +1275,14 @@ class KnowledgeConfig:
         metadata=_meta(
             "Auto-Add Documents",
             "Let the agent add documents it comes across during normal work to the "
-            "Knowledge Library, so they become searchable later. The agent reads the "
+            "Global library, so every chat can search them later. The agent reads the "
             "document with its own tools, under your approval, and hands over the "
             "text -- Kiro Crew fetches nothing itself, so the doc-ingest host "
             "allowlist below does not apply. Added documents appear in a single "
             "aggregate 'Auto-added' source you can remove in one click. Off by "
-            "default: the Library should only hold what you asked it to hold. "
+            "default: the Global library should only hold what you asked it to hold. "
+            "This does not cover a bot's own library, which other bots' searches leave "
+            "out: a bot can add documents there even when this is off. "
             "Renamed from auto_ingest_doc_links, which is still accepted.",
         ),
     )
@@ -1397,9 +1412,9 @@ class KnowledgeConfig:
         metadata=_meta(
             "Extraction Effort",
             "Reasoning effort for the document-extraction LLM pool. Empty "
-            "runs the default high. Only applies on reasoning-capable models.",
+            "runs the default high. Only applies on reasoning-capable models. "
+            "A change applies at the pool's next idle boundary.",
             enum=["", *EFFORT_LEVELS],
-            restart=True,
         ),
     )
 

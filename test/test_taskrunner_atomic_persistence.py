@@ -27,14 +27,17 @@ from kiro_crew.config import paths
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.history import ConversationLog
 from kiro_crew.session_work_dir import data_home_id
+from kiro_crew.task_planner import update_plan_tasks
 from kiro_crew.taskrunner import Step, StepStatus, TaskRun, TaskRunner
 from kiro_crew.taskrunner_parts import run_registry
 from kiro_crew.testing.wait import await_until
 from kiro_crew.workflow_memory import TaskSnapshotError
 
 
-def _make_runner(work_dir: Path) -> TaskRunner:
-    return TaskRunner(sessions=MagicMock(), auto_test=False, work_dir=work_dir)
+def _make_runner(work_dir: Path, workspace_dir: str = "") -> TaskRunner:
+    return TaskRunner(
+        sessions=MagicMock(), auto_test=False, work_dir=work_dir, workspace_dir=workspace_dir
+    )
 
 
 def _make_run(task_id: str = "t1") -> TaskRun:
@@ -156,9 +159,7 @@ class TestGitWorkspaceIdentitySurvivesRestart:
             "short-circuits and never validates the workspace"
         )
 
-    def test_a_legacy_entry_does_not_enable_git_without_an_identity(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_legacy_entry_does_not_enable_git_without_an_identity(self, tmp_path: Path) -> None:
         """An entry written before these fields were persisted carries none of
         them. `git_enabled` must NOT come back at its `True` default there: git
         ops enabled while nothing records which worktree they target is the one
@@ -467,7 +468,7 @@ class TestRegistryPerDataHome:
         """Drive the real run-entry re-read with ``taskrunner.workspace_dir`` set."""
         cfg = KiroCrewConfig()
         cfg.taskrunner.workspace_dir = str(workspace_dir)
-        runner._config_baseline = (0, "")
+        runner._config_baseline = (0, "", (), False)
         with patch("kiro_crew.taskrunner.live.snapshot", return_value=cfg):
             runner._refresh_from_config()
         assert runner._work_dir == workspace_dir.resolve()
@@ -492,15 +493,15 @@ class TestRegistryPerDataHome:
         runner._persist_runs()
         assert shared.read_bytes() == before
         # A restart with that saved setting reads the same per-home file back.
-        restarted = TaskRunner(sessions=MagicMock(), auto_test=False, workspace_dir=str(work_dir))
+        restarted = _make_runner(work_dir, workspace_dir=str(work_dir))
         assert set(restarted._runs) == {"a1"}
         assert shared.read_bytes() == before
 
-    def test_a_live_move_to_a_new_folder_writes_what_a_restart_there_reads(
+    def test_a_live_move_to_a_new_folder_keeps_the_registry_where_it_is(
         self, tmp_path: Path, monkeypatch
     ) -> None:
-        """Moving to another folder while running writes the registry name a start
-        with that saved setting loads, so the run is still listed after a restart."""
+        """Moving the workspace while running leaves the registry in Kiro Crew's own
+        folder, so the run is listed after a restart with either setting."""
         monkeypatch.setattr(paths, "_default_workspace_base", lambda: tmp_path / "base")
         work_dir = tmp_path / "base" / "kirocrew-workspace" / "taskrunner_main"
         work_dir.mkdir(parents=True)
@@ -511,8 +512,9 @@ class TestRegistryPerDataHome:
         self._set_live_workspace(runner, chosen)
         runner._runs["a1"] = _make_run("a1")
         runner._persist_runs()
-        restarted = TaskRunner(sessions=MagicMock(), auto_test=False, workspace_dir=str(chosen))
-        assert set(restarted._runs) == {"a1"}
+        assert list(chosen.iterdir()) == []
+        for setting in (str(chosen), ""):
+            assert set(_make_runner(work_dir, workspace_dir=setting)._runs) == {"a1"}
 
     def test_a_volume_mounting_later_keeps_the_name_a_restart_reads(
         self, tmp_path: Path, monkeypatch
@@ -605,6 +607,16 @@ class TestRegistryPerDataHome:
         assert shared.read_bytes() == before
         assert "1 run(s)" in caplog.text and str(shared) in caplog.text
 
+    def test_a_configured_folder_with_only_the_shared_file_gives_this_homes_runs(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        workspace, shared = self._shared_registry_with(tmp_path, monkeypatch)
+        before = shared.read_bytes()
+        own = tmp_path / "own"
+        own.mkdir()
+        assert set(_make_runner(own, str(workspace))._runs) == {"mine"}
+        assert shared.read_bytes() == before
+
     def test_a_failed_copy_fences_writes_until_a_restart_copies_the_runs(
         self, tmp_path: Path, monkeypatch
     ) -> None:
@@ -656,6 +668,332 @@ class TestRegistryPerDataHome:
         assert shared.read_bytes() == shared_before
 
 
+class TestRegistryOutsideTheWorkspace:
+    """``taskrunner.workspace_dir`` is where runs work, never where their list is kept."""
+
+    @staticmethod
+    def _folders(tmp_path: Path) -> tuple[Path, Path]:
+        own, repo = tmp_path / "taskrunner_main", tmp_path / "repo"
+        own.mkdir()
+        repo.mkdir()
+        return own, repo
+
+    @staticmethod
+    def _save(folder: Path, *runs: TaskRun) -> None:
+        """Write *runs* as the registry of *folder*, where an earlier version kept it."""
+        writer = _make_runner(folder)
+        writer._runs.update({run.task_id: run for run in runs})
+        writer._persist_runs()
+
+    def test_a_run_writes_nothing_into_the_workspace(self, tmp_path: Path) -> None:
+        own, repo = self._folders(tmp_path)
+        runner = _make_runner(own, str(repo))
+        runner._runs["r1"] = _make_run("r1")
+        runner._persist_runs()
+        assert list(repo.iterdir()) == []
+        assert set(_make_runner(own)._runs) == {"r1"}
+
+    def test_the_runs_of_an_earlier_version_are_copied_once(self, tmp_path: Path, caplog) -> None:
+        own, repo = self._folders(tmp_path)
+        self._save(own, _make_run("both"), _make_run("old"))
+        self._save(repo, _make_run("both"), _make_run("new"))
+        before = (repo / "runs.json").read_bytes()
+
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.taskrunner"):
+            runner = _make_runner(own, str(repo))
+        assert set(runner._runs) == {"both", "old", "new"}
+        assert "1 copied from" in caplog.text and "different content" not in caplog.text
+        assert (repo / "runs.json").read_bytes() == before
+
+        del runner._runs["new"]
+        runner._persist_runs()
+        assert set(_make_runner(own, str(repo))._runs) == {"both", "old"}
+        assert set(_make_runner(own)._runs) == {"both", "old"}
+
+    def _both(self, tmp_path: Path, caplog, ours: dict, theirs: dict, newer: str) -> list[str]:
+        """Start twice with run r1 in both files; the titles of its steps in the list.
+
+        A side is the fields of its run; ``steps`` is the (start, end) times of its steps."""
+        folders = dict(zip(("own", "repo"), self._folders(tmp_path), strict=True))
+        for name, fields in (("own", dict(ours)), ("repo", dict(theirs))):
+            run = _make_run("r1")
+            run.tasks = [
+                Step(index=n, title=f"{name} {n}", description="", started_at=a, finished_at=b)
+                for n, (a, b) in enumerate(fields.pop("steps", [(0.0, 0.0)]), 1)
+            ]
+            vars(run).update(fields)
+            self._save(folders[name], _make_run(f"{name} first"), run, _make_run("last"))
+            written = 2_000 if name == newer else 1_000
+            os.utime(folders[name] / "runs.json", (written, written))
+        before = (folders["repo"] / "runs.json").read_bytes()
+        titles: list[list[str]] = []
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.taskrunner"):
+            for _start in range(2):
+                runs = _make_runner(folders["own"], str(folders["repo"]))._runs
+                order = [run_id for run_id in runs if run_id != "repo first"]
+                assert order == ["own first", "r1", "last"]
+                titles.append([step.title for step in runs["r1"].tasks])
+        assert titles[0] == titles[1]
+        assert (folders["repo"] / "runs.json").read_bytes() == before
+        texts = [r.getMessage() for r in caplog.records if r.name == "kiro_crew.taskrunner"]
+        (named,) = [text for text in texts if "r1" in text]
+        paths = {name: str(folder / "runs.json") for name, folder in folders.items()}
+        assert all(path in named for path in paths.values())
+        assert named.endswith(paths[titles[0][0].split()[0]])
+        return titles[0]
+
+    @pytest.mark.parametrize("newer", ["own", "repo"])
+    @pytest.mark.parametrize(
+        "ours, theirs",
+        [
+            pytest.param(
+                {"status": "running", "started_at": 100.0},
+                {"status": "completed", "started_at": 100.0, "finished_at": 150.0},
+                id="finished later",
+            ),
+            pytest.param(
+                {"status": "planned"},
+                {"status": "completed", "started_at": 100.0, "finished_at": 150.0},
+                id="planned then carried out",
+            ),
+            pytest.param(
+                {"status": "running", "started_at": 100.0, "steps": [(101.0, 0.0)]},
+                {"status": "running", "started_at": 100.0, "steps": [(101.0, 120.0)]},
+                id="still going with a step finished later",
+            ),
+        ],
+    )
+    def test_the_later_row_of_a_run_in_both_files_takes_our_place(
+        self, tmp_path: Path, caplog, ours: dict, theirs: dict, newer: str
+    ) -> None:
+        """Shown as unfinished, a finished run would be started again."""
+        assert self._both(tmp_path, caplog, ours, theirs, newer) == ["repo 1"]
+
+    @pytest.mark.parametrize("newer", ["own", "repo"])
+    def test_our_later_row_is_not_replaced(self, tmp_path: Path, caplog, newer: str) -> None:
+        ours = {"status": "completed", "started_at": 200.0, "finished_at": 250.0}
+        theirs = {"status": "failed", "started_at": 100.0, "finished_at": 150.0}
+        assert self._both(tmp_path, caplog, ours, theirs, newer) == ["own 1"]
+
+    @pytest.mark.parametrize("newer", ["own", "repo"])
+    @pytest.mark.parametrize(
+        "status, times",
+        [
+            ("planned", {}),
+            ("failed", {"started_at": 100.0, "finished_at": 150.0}),
+            ("cancelled", {"started_at": 100.0, "finished_at": 150.0}),
+            ("paused", {"started_at": 100.0}),
+        ],
+    )
+    def test_an_edit_of_a_step_keeps_our_row(
+        self, tmp_path: Path, caplog, status: str, times: dict, newer: str
+    ) -> None:
+        """An edit sets no time; the finished step keeps the ones it has."""
+        steps = [(0.0, 0.0)] * 2 if status == "planned" else [(101.0, 120.0), (0.0, 0.0)]
+        side = {"status": status, "steps": steps, **times}
+        assert self._both(tmp_path, caplog, side, side, newer) == ["own 1", "own 2"]
+
+    @pytest.mark.parametrize("newer", ["own", "repo"])
+    def test_a_full_edit_of_a_run_that_died_keeps_our_row(
+        self, tmp_path: Path, caplog, newer: str
+    ) -> None:
+        """The edit builds new steps without times, so the old step looks later."""
+        died = {"status": "failed", "started_at": 100.0, "steps": [(101.0, 120.0), (121.0, 0.0)]}
+        run = _make_run("r1")
+        run.status, run.started_at = "failed", 100.0
+        run.tasks = [
+            Step(index=1, title="old", description="", started_at=101.0, finished_at=120.0)
+        ]
+        update_plan_tasks(run, [{"title": "new"}])
+        assert (run.status, run.started_at, run.tasks[0].finished_at) == ("planned", 100.0, 0.0)
+        ours = {"status": run.status, "started_at": run.started_at}
+        assert self._both(tmp_path, caplog, ours, died, newer) == ["own 1"]
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            '{"scripts": 1}',
+            '[{"task_id": "x"}, 3]',
+            "[]",
+            '{"task_id": "x", "status": "completed", "spec_path": "a"}',
+        ],
+    )
+    def test_a_runs_json_of_the_project_itself_adds_no_run(self, tmp_path: Path, text) -> None:
+        own, repo = self._folders(tmp_path)
+        (repo / "runs.json").write_text(text, encoding="utf-8")
+        runner = _make_runner(own, str(repo))
+        assert runner._runs == {} and not runner._snapshot_recovery_incomplete
+        assert (repo / "runs.json").read_text(encoding="utf-8") == text
+
+    def test_two_homes_on_one_custom_root_keep_their_own_runs(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        """Each had its registry in its own workspace; Kiro Crew's own folder is shared,
+        and its old file also holds a run of home a."""
+        monkeypatch.setenv("KIROCREW_WORKSPACE", str(tmp_path / "root"))
+        own = tmp_path / "root" / "taskrunner_main"
+        own.mkdir(parents=True)
+        homes = {name: tmp_path / f"home_{name}" for name in "ab"}
+        for name, home in homes.items():
+            monkeypatch.setenv("KIROCREW_HOME", str(home))
+            for run_id in {"a": ("a0", "a1"), "b": ("b1",)}[name]:
+                ConversationLog().update_metadata(
+                    f"taskrunner:{run_id}:runtime", {"memory_mode": "persistent"}
+                )
+            repo = tmp_path / f"repo_{name}"
+            repo.mkdir()
+            self._save(repo, _make_run(f"{name}1"))
+        shared = _make_runner(own)
+        shared._runs_file = own / "runs.json"  # the name an earlier version used here
+        shared._runs.update({"a0": _make_run("a0"), "b0": _make_run("b0")})
+        shared._persist_runs()
+        os.utime(own / "runs.json", (1_000, 1_000))
+
+        for _start in range(2):
+            for name, home in homes.items():
+                monkeypatch.setenv("KIROCREW_HOME", str(home))
+                runner = _make_runner(own, str(tmp_path / f"repo_{name}"))
+                assert list(runner._runs) == {"a": ["a0", "a1"], "b": ["b1"]}[name]
+                runner._persist_runs()
+
+    @pytest.mark.parametrize("content", [b"\xff", b"{", b"[]"])
+    def test_a_broken_note_does_not_stop_the_start(self, tmp_path: Path, content: bytes) -> None:
+        own, repo = self._folders(tmp_path)
+        self._save(repo, _make_run("r1"))
+        note = own / "runs.json.adopted"
+        note.write_bytes(content)
+        assert set(_make_runner(own, str(repo))._runs) == {"r1"}
+        assert json.loads(note.read_text(encoding="utf-8")) == {str(repo): True}
+
+    def test_a_time_no_float_can_hold_does_not_stop_the_start(self, tmp_path: Path) -> None:
+        own, repo = self._folders(tmp_path)
+        self._save(repo, _make_run("good"), _make_run("bad"), _make_run("bad step"))
+        rows = json.loads((repo / "runs.json").read_text(encoding="utf-8"))
+        rows[1]["started_at"] = 10**400
+        rows[2]["task_details"] = [
+            {"index": 1, "title": "t", "status": "passed", "finished_at": 10**400}
+        ]
+        (repo / "runs.json").write_text(json.dumps(rows), encoding="utf-8")
+        assert set(_make_runner(own, str(repo))._runs) == {"good"}
+
+    def test_a_row_the_restore_cannot_read_is_left_out(self, tmp_path: Path) -> None:
+        """Taken, it would refuse every later save."""
+        own, repo = self._folders(tmp_path)
+        self._save(repo, _make_run("good"), _make_run("bad"))
+        rows = json.loads((repo / "runs.json").read_text(encoding="utf-8"))
+        rows[1]["task_details"] = [{"index": 1, "status": "passed"}]
+        (repo / "runs.json").write_text(json.dumps(rows), encoding="utf-8")
+        runner = _make_runner(own, str(repo))
+        assert set(runner._runs) == {"good"}
+        runner._runs["next"] = _make_run("next")
+        runner._persist_runs()
+        assert set(_make_runner(own)._runs) == {"good", "next"}
+
+    def test_the_latest_run_stays_the_last_one(self, tmp_path: Path) -> None:
+        own, repo = self._folders(tmp_path)
+        done, latest, older = _make_run("done"), _make_run("latest"), _make_run("older")
+        done.started_at, older.started_at = 200.0, 100.0  # the latest one is a plan
+        self._save(repo, older)
+        os.utime(repo / "runs.json", (1_000, 1_000))
+        self._save(own, done, latest)
+        assert list(_make_runner(own, str(repo))._runs) == ["older", "done", "latest"]
+
+    def test_a_deleted_run_does_not_come_back_when_the_copy_was_not_recorded(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        own, repo = self._folders(tmp_path)
+        self._save(repo, _make_run("r1"), _make_run("r2"))
+        real = taskrunner_facade.atomic_write
+
+        def no_marker(path, *args, **kwargs):  # type: ignore[no-untyped-def]
+            if str(path).endswith(".adopted"):
+                raise OSError("no space left on device")
+            return real(path, *args, **kwargs)
+
+        with monkeypatch.context() as patched:
+            patched.setattr(taskrunner_facade, "atomic_write", no_marker)
+            runner = _make_runner(own, str(repo))
+        del runner._runs["r1"]
+        runner._persist_runs()
+        assert runner._snapshot_recovery_incomplete, "the deletion must not look saved"
+
+        runner = _make_runner(own, str(repo))
+        assert set(runner._runs) == {"r1", "r2"}
+        del runner._runs["r1"]
+        runner._persist_runs()
+        assert set(_make_runner(own, str(repo))._runs) == {"r2"}
+
+    @pytest.mark.parametrize("fault", ["volume not mounted", "file unreadable"])
+    def test_a_run_deleted_before_the_folder_could_be_read_does_not_come_back(
+        self, tmp_path: Path, fault: str
+    ) -> None:
+        own, repo = self._folders(tmp_path)
+        self._save(own, _make_run("both"))
+        self._save(repo, _make_run("both"), _make_run("new"))
+        saved = (repo / "runs.json").read_bytes()
+        if fault == "volume not mounted":
+            (repo / "runs.json").unlink()
+        else:
+            (repo / "runs.json").write_bytes(saved[:-5])
+        runner = _make_runner(own, str(repo))
+        assert set(runner._runs) == {"both"}
+        del runner._runs["both"]
+        runner._persist_runs()
+        assert not runner._snapshot_recovery_incomplete
+
+        (repo / "runs.json").write_bytes(saved)
+        for _start in range(2):
+            assert set(_make_runner(own, str(repo))._runs) == {"new"}
+
+    def test_a_run_whose_record_cannot_be_read_now_is_copied_later(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        own, repo = self._folders(tmp_path)
+        self._save(repo, _make_run("good"), _make_run("named"), _make_run("dropped"))
+        rows = json.loads((repo / "runs.json").read_text(encoding="utf-8"))
+        rows[1].pop("execution_context", None)
+        rows[1]["memory_store"] = "default"  # restored from the session record only
+        (repo / "runs.json").write_text(json.dumps(rows), encoding="utf-8")
+        ConversationLog().update_metadata(
+            "taskrunner:named:runtime", {"memory_mode": "persistent", "memory_store": "default"}
+        )
+        real = ConversationLog.get_metadata_status
+
+        reads: list[str] = []
+
+        def fails(self, key):  # type: ignore[no-untyped-def]
+            if key == "taskrunner:named:runtime" and not reads:
+                reads.append(key)  # one read fails, the next one would not
+                raise OSError("temporarily unavailable")
+            return real(self, key)
+
+        with monkeypatch.context() as patched:
+            patched.setattr(ConversationLog, "get_metadata_status", fails)
+            runner = _make_runner(own, str(repo))
+        assert set(runner._runs) == {"good", "dropped"}
+        del runner._runs["dropped"]
+        runner._persist_runs()
+        for _start in range(2):
+            assert set(_make_runner(own, str(repo))._runs) == {"good", "named"}
+
+    @pytest.mark.parametrize("fault", ["read", "write"])
+    def test_a_failed_copy_is_tried_again_on_the_next_start(
+        self, tmp_path: Path, monkeypatch, fault
+    ) -> None:
+        own, repo = self._folders(tmp_path)
+        self._save(repo, _make_run("r1"))
+        saved = (repo / "runs.json").read_bytes()
+        with monkeypatch.context() as patched:
+            if fault == "read":
+                (repo / "runs.json").write_bytes(saved[:-5])
+            else:
+                write = MagicMock(side_effect=OSError("no space left on device"))
+                patched.setattr(taskrunner_facade, "atomic_write", write)
+            assert _make_runner(own, str(repo))._runs == {}
+        (repo / "runs.json").write_bytes(saved)
+        assert set(_make_runner(own, str(repo))._runs) == {"r1"}
+
+
 class TestConcurrentPersist:
     def test_persist_lock_serializes_writes(self, tmp_path: Path) -> None:
         """Overlapping persistence workers (dispatched via _apersist_runs ->
@@ -695,11 +1033,17 @@ class TestConcurrentPersist:
         older = json.dumps([{"task_id": "older"}])
 
         runner._commit_snapshot(5, newer)
-        assert json.loads((tmp_path / "runs.json").read_text(encoding="utf-8"))[0]["task_id"] == "newer"
+        assert (
+            json.loads((tmp_path / "runs.json").read_text(encoding="utf-8"))[0]["task_id"]
+            == "newer"
+        )
 
         # Older sequence arriving late is ignored.
         runner._commit_snapshot(3, older)
-        assert json.loads((tmp_path / "runs.json").read_text(encoding="utf-8"))[0]["task_id"] == "newer"
+        assert (
+            json.loads((tmp_path / "runs.json").read_text(encoding="utf-8"))[0]["task_id"]
+            == "newer"
+        )
 
     def test_apersist_snapshots_on_caller_thread(self, tmp_path: Path) -> None:
         """_apersist_runs must build the snapshot before offloading, so the
@@ -741,7 +1085,9 @@ class TestAsyncMutationPersistence:
 
 class TestBackgroundStartAdmission:
     def test_concurrent_starts_are_serialized_and_get_unique_ids(
-        self, tmp_path: Path, monkeypatch,
+        self,
+        tmp_path: Path,
+        monkeypatch,
     ) -> None:
         """Persistence yields must not let starts overwrite task/run tracking."""
         spec = tmp_path / "same-spec.md"

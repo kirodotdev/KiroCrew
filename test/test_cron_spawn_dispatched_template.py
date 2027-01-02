@@ -152,3 +152,12 @@ def test_a_bots_thread_cron_is_judged_as_the_worker_its_fire_runs(cron_spawn, mo
         capture.store,
         capture.memory_mode,
     )
+
+
+def test_the_execution_it_hands_the_gate_is_marked_as_the_parents(cron_spawn) -> None:
+    """The gate decides a named Bot worker from the parent's execution only, and a
+    supplied execution is a re-entry's child record unless the caller marks it."""
+    response, mgr = cron_spawn()
+
+    assert response.status == 200, _payload(response)
+    assert mgr.spawn.call_args.kwargs["_execution_is_parent"] is True

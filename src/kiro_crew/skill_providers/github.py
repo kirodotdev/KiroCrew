@@ -84,7 +84,6 @@ tree) are follow-up work, not a gap in the trust posture.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import logging
 import math
@@ -99,7 +98,12 @@ from typing import Any, Iterable
 
 from kiro_crew.frontmatter import SKILL_LOADER, parse_frontmatter
 from kiro_crew.skill_providers import _http
-from kiro_crew.skill_providers.base import SkillProviderError, SkillSearchResult
+from kiro_crew.skill_providers.base import (
+    INSTALL_RECORD,
+    SkillProviderError,
+    SkillSearchResult,
+    digest_install_key,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -197,12 +201,6 @@ _MAX_REF_CHARS = 256
 # bounding the length only addresses TRUNCATION, and ``foo-bar`` collides with
 # ``foo/bar`` at any length because ``_slugify`` folds ``/`` onto ``-``. A digest
 # is the only thing that closes both.
-#
-# 12 hex is 48 bits inside one user's own skills directory, and the label keeps
-# the key recognisable on disk. 32 + 1 + 12 = 45 characters, comfortably inside
-# the handler's 64-character budget, so the key is never truncated.
-_KEY_DIGEST_CHARS = 12
-_KEY_LABEL_CHARS = 32
 
 # Prefixes stripped so a pasted repository or tree URL parses as an address.
 _URL_PREFIXES = (
@@ -227,10 +225,9 @@ _MAX_BUNDLE_BYTES = _http.MAX_RESPONSE_BYTES
 # The same ceiling in the unit a refusal message shows the user.
 _BUNDLE_MB = _MAX_BUNDLE_BYTES // (1024 * 1024)
 
-# The pin record written into every imported skill directory. Dot-prefixed to
-# match the loader's other sidecar (``.builtin-skill-provenance``) and so it
-# never reads as part of the skill's own content.
-PIN_FILENAME = ".skill-import-source.json"
+# The pin record written into every imported skill directory, under the shared
+# install-record name ``is_install_of`` reads.
+PIN_FILENAME = INSTALL_RECORD
 
 # Git plumbing is not skill content, so these are dropped silently and by design.
 # PIN_FILENAME is deliberately NOT here: dropping a repository's own file of that
@@ -479,9 +476,22 @@ class GitHubRepoProvider:
         if spec is None:
             return ""
         identity = f"{spec.owner}/{spec.repo}:{spec.path}"
-        digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:_KEY_DIGEST_CHARS]
-        label = _key_label(posixpath.basename(spec.path) or spec.repo)
-        return f"{label}-{digest}" if label else digest
+        return digest_install_key(posixpath.basename(spec.path) or spec.repo, identity)
+
+    def is_install_of(self, record: dict[str, Any], skill_id: str) -> bool:
+        """Whether a folder's pin *record* names the skill *skill_id* addresses.
+
+        Optional protocol surface (see ``base.py``). It compares the repository and
+        path and leaves the ref out, as ``install_slug`` does, so a re-import at a
+        newer commit replaces the same skill.
+        """
+        spec = parse_repo_spec(skill_id)
+        return (
+            spec is not None
+            and record.get("provider") == "github"
+            and record.get("repo") == spec.repo_slug
+            and record.get("path") == spec.path
+        )
 
     def is_available(self) -> bool:
         """Always ready: it needs no credential, and the policy gate is the switch.
@@ -829,24 +839,6 @@ class GitHubRepoProvider:
             return raw.decode("utf-8-sig")
         except UnicodeDecodeError:
             return None
-
-
-def _key_label(raw: str) -> str:
-    """A short, readable prefix for an install key.
-
-    Cosmetic only -- the digest carries the uniqueness -- so it is reduced to the
-    characters ``_slugify`` keeps verbatim. That makes the handler's slugify a
-    no-op on the finished key, so it can neither shorten nor alter it.
-
-    The edges are stripped of ``.``, ``_`` and ``-`` as well, because the finished
-    key has to START with an alphanumeric to satisfy the install handler's
-    ``_SAFE_SLUG_RE``. A repository called ``.github`` would otherwise produce
-    ``.github-<digest>``, which that gate refuses -- a 400 on a skill that is
-    perfectly importable. When nothing survives, the caller falls back to the digest
-    alone, which is hex and therefore always starts with an alphanumeric.
-    """
-    lowered = re.sub(r"[^a-z0-9._-]+", "-", raw.strip().lower())
-    return lowered.strip("-._")[:_KEY_LABEL_CHARS].strip("-._")
 
 
 def _refuse(spec: RepoSpec, because: str) -> SkillProviderError:

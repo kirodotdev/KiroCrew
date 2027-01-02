@@ -135,3 +135,20 @@ def test_the_reset_has_no_timeout_and_moves_the_tree(checkout, installed, monkey
     assert resets[0].get("timeout") is None
     assert (checkout / "b.txt").read_text(encoding="utf-8") == "b\n"
     assert installed, "the install after the moved checkout was skipped"
+
+
+def test_kas_as_the_main_harness_still_updates_a_kiro_cli_a_role_runs(
+    checkout, installed, monkeypatch, capsys, tmp_path
+) -> None:
+    """A Bot pin or failover member on Kiro CLI runs kiro-cli even when KAS is the default."""
+    fake = tmp_path / "kiro-cli"
+    fake.write_bytes(b"")
+    fake.chmod(0o755)
+    monkeypatch.setattr(kiro_cli, "resolve_kiro_cli", lambda **kw: str(fake))
+    monkeypatch.setattr("kiro_crew.agent_sdk.kas_bundle.kas_bundle_route", lambda: True)
+
+    cli_server._update()
+
+    out = capsys.readouterr().out
+    assert "KAS runs Kiro Crew's own engine bundle" not in out
+    assert "kiro-cli update could not run" in out

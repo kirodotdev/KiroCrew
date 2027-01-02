@@ -592,9 +592,11 @@ class Relay(Protocol):
 #: Same-origin iframes are walked too, their boxes offset by the iframe's content
 #: box; ``frames`` holds the boxes of visible embedded documents that cannot be
 #: read or placed exactly (cross-origin, a scaled or transformed iframe, any
-#: ``object``/``embed``/``fencedframe``/``portal``), which the card leaves alone and
-#: the turn replay paints over. ``partial`` is set when nesting runs past the depth
-#: cap, and the replay treats that mask as unknown. ``sx``/``sy`` are the page's
+#: ``object``/``embed``/``fencedframe``/``portal``) or that a secret field holds, which
+#: the card leaves alone (it draws ``boxes``, those inside a held frame included) and the
+#: turn replay paints over. ``partial`` is set when nesting runs past the depth cap, or when
+#: such a field or frame is drawn once more outside its box (a reflection, an SVG filter), and
+#: the replay treats that mask as unknown. ``sx``/``sy`` are the page's
 #: scroll offset when the boxes were read: the replay keeps a frame only when they
 #: match the offset Chrome stamped on the frame (a scroll between the capture and
 #: the query would put every box in the wrong place, or off the frame).
@@ -604,8 +606,9 @@ MASK_WORLD = "kirocrew_mask"
 
 _MASK_JS = (
     "(()=>{const r=[],f=[],n=[];let partial=false;"
-    "const NAMED=/(^|[^a-z])(password|passwd|pwd|otp|totp|mfa|cvv|cvc|secret|token|apikey)([^a-z]|$)/i;"
+    "const NAMED=/(^|[^a-z])(pass[-_ ]?(word|wd|code|phrase)|pwd|otp|totp|mfa|cvv|cvc|secret|token|api[-_ ]?key|one[-_ ]?time[-_ ]?code)([^a-z]|$)/i;"
     "const AUTO=['current-password','new-password','one-time-code','cc-csc'];"
+    "const NOVAL=['checkbox','radio','submit','button','reset','image'];"
     "const SEL='input[type=password],input[autocomplete~=current-password],"
     "input[autocomplete~=new-password],input[autocomplete~=one-time-code],input[data-kc-asked]';"
     "const OPAQUE={OBJECT:1,EMBED:1,FENCEDFRAME:1,PORTAL:1};"
@@ -618,16 +621,47 @@ _MASK_JS = (
     "const v=t.slice(7,-1).split(',').map(Number);"
     "if(Math.abs(v[0]-1)>.001||Math.abs(v[1])>.001||Math.abs(v[2])>.001||Math.abs(v[3]-1)>.001)return false;}}"
     "return true;};"
+    # A reflection and some filters draw a field once more, outside its box.
+    # Up the page by the DOM's own getters: a form answers for `parentNode` with a field of that name.
+    "const G=(p,k)=>{const g=Object.getOwnPropertyDescriptor(p.prototype,k);"
+    "return n=>{try{return g.get.call(n)}catch(_){return null}}};"
+    "const UPS=[G(Element,'assignedSlot'),G(Text,'assignedSlot'),G(Node,'parentNode'),G(ShadowRoot,'host'),"
+    "(v=>n=>(v(n)||{}).frameElement)(G(Document,'defaultView'))],KIND=G(Node,'nodeType');"
+    "const up=n=>{for(const g of UPS){const o=g(n);if(o)return o;}return null;};"
+    "const again=(e,also)=>{for(let n=e,own=true;n;n=up(n)){if(KIND(n)===1){const c=getComputedStyle(n),s=(c.textShadow||'').match(/-?[0-9.]+px/g)||[];"
+    "if((c.webkitBoxReflect||'none')!=='none'||also.test(c.filter)||(own&&s.some(x=>Math.abs(parseFloat(x))>4)))return true;own=false;}}"
+    "return false;};"
+    "const DRAWN=/url[(]|drop-shadow/;"
     "const box=(b,ox,oy)=>[b.left+ox,b.top+oy,b.width,b.height];"
+    # The frames a secret field holds, the inputs that have its name from the element around them
+    # and the editable boxes, by the walker's own rule (`mask_rule`), read once and only on a page
+    # with a frame the walk could enter, a filled input or a box that is typed into. The replay
+    # paints each frame over whole, as one that cannot be read; the walk still enters it, since
+    # the live card draws the boxes alone. A world without the rule paints every one and asks for it.
+    "let H,ruled=true;const held=h=>{if(typeof kcHeldParts!=='function'){ruled=false;return true;}"
+    "return (H=H||kcHeldParts()).indexOf(h)!==-1;};"
     "const walk=(root,d,ox,oy)=>{"
-    "for(const e of root.querySelectorAll('input')){let s=e.matches(SEL);"
+    "for(const e of root.querySelectorAll('input')){let s=e.matches(SEL)&&(e.hasAttribute('data-kc-asked')||NOVAL.indexOf(e.type)===-1);"
     "if(!s){const t=getComputedStyle(e).webkitTextSecurity;s=!!t&&t!=='none';}"
-    "if(s){const b=e.getBoundingClientRect();if(vis(b))r.push(box(b,ox,oy));}}"
-    "for(const e of root.querySelectorAll('input,textarea')){if(e.matches(SEL)||!e.value)continue;"
-    "const a=(e.getAttribute('name')||'')+' '+(e.getAttribute('id')||'')+' '+(e.getAttribute('autocomplete')||'');"
+    "if(s){const b=e.getBoundingClientRect();if(vis(b)){r.push(box(b,ox,oy));"
+    "partial=partial||(e.type!=='password'&&!!e.value&&again(e,DRAWN));}}}"
+    "for(const e of root.querySelectorAll('input,textarea')){if(e.matches(SEL)||!e.value||NOVAL.indexOf(e.type)!==-1)continue;"
+    "const a=(e.getAttribute('name')||'')+'|'+(e.getAttribute('id')||'')+'|'+(e.getAttribute('autocomplete')||'');"
     "const c=a.replace(/([A-Z]+)([A-Z][a-z])/g,'$1 $2').replace(/([a-z0-9])([A-Z])/g,'$1 $2');"
     "const t=(e.getAttribute('autocomplete')||'').toLowerCase().replace(/[^a-z0-9-]+/g,' ').split(' ');"
-    "if(NAMED.test(a)||NAMED.test(c)||AUTO.some(w=>t.indexOf(w)!==-1)){const b=e.getBoundingClientRect();if(vis(b))n.push(box(b,ox,oy));}}"
+    "if(e.hasAttribute('data-kc-asked')||NAMED.test(a)||NAMED.test(c)||AUTO.some(w=>t.indexOf(w)!==-1)||held(e)){const b=e.getBoundingClientRect();if(vis(b)){n.push(box(b,ox,oy));partial=partial||again(e,DRAWN);}}}"
+    # The text of a box can be drawn outside it, or where it has no size of its own.
+    # By the DOM's own method: a form answers for `matches` with a field of that name.
+    "for(const e of root.querySelectorAll('[contenteditable],[role],html')){"
+    "const at=k=>Element.prototype.getAttribute.call(e,k),role=at('role'),edits=at('contenteditable')!==null;"
+    "if(/^(INPUT|TEXTAREA|SELECT)$/.test(e.tagName)||"
+    "!(edits||/textbox|searchbox|combobox|listbox|spinbutton/i.test(role)||"
+    "(e.tagName==='HTML'&&e.ownerDocument.designMode==='on'))||!held(e))continue;"
+    "const a=[e.getBoundingClientRect(),...((H&&H.texts.get(e))||[]).map(x=>{const g=x.ownerDocument.createRange();"
+    "g.selectNodeContents(x);return g.getBoundingClientRect();})].filter(vis);if(!a.length){partial=partial||ruled;continue;}"
+    "partial=partial||[e,...((H&&H.texts.get(e))||[])].some(x=>again(x,DRAWN));"
+    "const l=Math.min(...a.map(b=>b.left)),t=Math.min(...a.map(b=>b.top));"
+    "n.push(box({left:l,top:t,width:Math.max(...a.map(b=>b.right))-l,height:Math.max(...a.map(b=>b.bottom))-t},ox,oy));}"
     "for(const h of root.querySelectorAll('*')){const tag=h.tagName;"
     "const isF=tag==='IFRAME'||tag==='FRAME';"
     "if(!h.shadowRoot&&!isF&&!OPAQUE[tag])continue;"
@@ -637,12 +671,21 @@ _MASK_JS = (
     "if(!vis(b))continue;let doc=null;"
     "if(isF){try{doc=h.contentDocument;}catch(_){doc=null;}}"
     "const scaled=!plain(h)||Math.abs(b.width-h.offsetWidth)>1||Math.abs(b.height-h.offsetHeight)>1;"
-    "if(doc&&!scaled){const cs=getComputedStyle(h);"
+    "const read=doc&&!scaled;if(!read||held(h)){f.push(box(b,ox,oy));partial=partial||again(h,/url[(]/);}"
+    "if(read){const cs=getComputedStyle(h);"
     "walk(doc,d+1,ox+b.left+h.clientLeft+(parseFloat(cs.paddingLeft)||0),"
-    "oy+b.top+h.clientTop+(parseFloat(cs.paddingTop)||0));}"
-    "else{f.push(box(b,ox,oy));}}};"
-    "walk(document,0,0,0);return {boxes:r,frames:f,named:n,partial:partial,sx:scrollX,sy:scrollY};})()"
+    "oy+b.top+h.clientTop+(parseFloat(cs.paddingTop)||0));}}};"
+    "walk(document,0,0,0);return {boxes:r,frames:f,named:n,partial:partial,sx:scrollX,sy:scrollY,...(ruled?{}:{ruled})};})()"
 )
+
+
+def mask_rule() -> str:
+    """The expression that puts the walker's rule for what is part of a secret field into a
+    mask world, as ``kcHeldParts``. Run once in a world, when its page first needs it: the
+    walker is far too long to send with every frame's query."""
+    from kiro_crew.browser_harness.ops import WALKER_SOURCE  # deferred: ops loads this package
+
+    return f"void (globalThis.kcHeldParts = {WALKER_SOURCE}.heldParts)"
 
 
 def _is_box(b: Any) -> bool:
@@ -1357,7 +1400,6 @@ class LiveStream:
         # frame that held a code form and was removed after the capture leaves the
         # captured pixels unpainted, and only a changed list shows it.
         signature = (list(boxes), list(named) if named_ok else None, list(frames))
-        self._mask_prev = signature
         self._mask_boxes = boxes
         rects = clip_mask_rects(boxes, self.scale, width, height, limit=MASK_BOX_LIMIT)
         partial = isinstance(value, dict) and bool(value.get("partial"))
@@ -1368,6 +1410,8 @@ class LiveStream:
             if force
             else 0
         )
+        # What one query could not place may have been drawn in the frame, and gone by the next.
+        self._mask_prev = signature if not partial and closed == 0 else None
         if (
             named_ok
             and len(boxes) + len(frames) + len(named) <= MASK_BOX_LIMIT
@@ -1416,22 +1460,22 @@ class LiveStream:
         no secret field. The world is made once per session and reused: Chrome
         makes a new one for every ``Page.createIsolatedWorld``, kept until the frame
         navigates. A reused world that a navigation destroyed fails, and is made
-        again once. Returns the reply and whether this call made the world, per
-        call so a query running beside another never reports for it. Raises when no
-        world can be had: the caller then keeps the last boxes and records no frame
-        as masked.
+        again once. Returns the reply and whether this call made the world, or gave it the
+        walker's rule (:meth:`_mask_eval`), per call so a query running beside another
+        never reports for it. Raises when no world can be had: the caller then keeps the
+        last boxes and records no frame as masked.
         """
         ctx = self._mask_worlds.get(sid)
         if ctx is not None:
             try:
-                reply = await self._mask_eval(sid, ctx)
+                reply, ruled = await self._mask_eval(sid, ctx)
                 if isinstance(reply, dict) and not reply.get("exceptionDetails"):
-                    return reply, False
+                    return reply, not ruled
             except Exception:  # noqa: BLE001 - the world went with a navigation
                 pass
             self._mask_worlds.pop(sid, None)
         ctx = await self._make_mask_world(sid)
-        return await self._mask_eval(sid, ctx), True
+        return (await self._mask_eval(sid, ctx))[0], True
 
     async def _make_mask_world(self, sid: str) -> int:
         """Make *sid*'s mask world in its current document and keep it."""
@@ -1451,12 +1495,21 @@ class LiveStream:
         self._mask_worlds[sid] = ctx
         return ctx
 
-    async def _mask_eval(self, sid: str, ctx: int) -> Any:
-        return await self.relay.send(
-            "Runtime.evaluate",
-            {"expression": _MASK_JS, "contextId": ctx, "returnByValue": True},
-            sid,
-        )
+    async def _mask_eval(self, sid: str, ctx: int) -> tuple[Any, bool]:
+        """The query's reply, and whether the world had the walker's rule all along. One
+        that lacked it gets it and is asked again, once: that answer is late for the frame
+        it was asked for, like one from a world just made."""
+
+        async def run(expression: str) -> Any:
+            params = {"expression": expression, "contextId": ctx, "returnByValue": True}
+            return await self.relay.send("Runtime.evaluate", params, sid)
+
+        reply = await run(_MASK_JS)
+        value = (reply.get("result") or {}).get("value") if isinstance(reply, dict) else None
+        if not isinstance(value, dict) or value.get("ruled") is not False:
+            return reply, True
+        await run(mask_rule())
+        return await run(_MASK_JS), False
 
     async def _frame_boxes(self) -> list[Any]:
         """Secret-field boxes inside the tab's cross-origin iframes, in page CSS pixels.

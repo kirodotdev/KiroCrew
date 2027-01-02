@@ -111,3 +111,37 @@ test("gateway arm re-resolves a link token before the gateway's 300 s window ref
   assert.ok(seen.slice(0, 8).every((u) => u.endsWith("token=tok1")));
   assert.ok(seen.slice(8).every((u) => u.endsWith("token=tok2")), "the 240 s poll carries a fresh token");
 });
+
+test("gateway arm sends a borrowed session cookie over the session's transport for the switch read only, a link token over fetchImpl", async () => {
+  const viaFetch = [];
+  const viaSession = [];
+  const record = (seen) => async (url, init) => {
+    seen.push([url, init.headers.Cookie]);
+    return { status: 200, json: async () => ({ overnight_update: false, overnight_update_tz: "UTC" }) };
+  };
+  const borrowed = createGatewayArm({
+    backendUrl: "http://localhost:1",
+    fetchGatewayAuth: async () => ({ value: "s", viaCookie: true }),
+    cookieHeader: (_url, value) => `mc_token_1=${value}`,
+    fetchImpl: record(viaFetch),
+    cookieFetchImpl: record(viaSession),
+  });
+  assert.deepStrictEqual(await borrowed.overnightSetting(), { enabled: false, zone: "UTC" });
+  assert.deepStrictEqual(viaSession, [["http://localhost:1/api/update/auto", "mc_token_1=s"]]);
+  assert.deepStrictEqual(viaFetch, []);
+  // The arm requests keep fetchImpl, borrowed cookie or not.
+  await borrowed.armedRecord();
+  await borrowed.arm("9.9.9");
+  assert.strictEqual(viaSession.length, 1, "only the switch read takes the session's transport");
+  assert.ok(viaFetch.length >= 1 && viaFetch.every(([url]) => url.endsWith("/api/status") || url.endsWith("/api/update")));
+  viaFetch.length = 0;
+  const link = createGatewayArm({
+    backendUrl: "http://localhost:1",
+    fetchGatewayAuth: async () => ({ value: "tok" }),
+    fetchImpl: record(viaFetch),
+    cookieFetchImpl: record(viaSession),
+  });
+  await link.overnightSetting();
+  assert.deepStrictEqual(viaFetch, [["http://localhost:1/api/update/auto?token=tok", undefined]]);
+  assert.strictEqual(viaSession.length, 1, "a link token never takes the session's transport");
+});

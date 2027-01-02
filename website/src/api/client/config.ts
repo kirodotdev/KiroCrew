@@ -5,6 +5,7 @@
  */
 
 import type { ClientTransport } from './transport'
+import { setupRead } from '../setupRead'
 
 /**
  * Whether THIS MACHINE has an ACP backend's components installed.
@@ -101,8 +102,14 @@ export interface CrewmateHarnessReadout {
   settings_harness: string
   /** Bots with no pin that their own settings keep on KAS, by name. Absent from an older gateway. */
   kept_on_kas?: string[]
+  /** The Bots that "Default" keeps on KAS because of their own settings, pinned ones too, by name. Absent from an older gateway. */
+  inherits_kas?: string[]
   /** Whether the Bots on KAS cannot start for want of Kiro Crew's sign-in, as the gateway decides it: the stored one lapsed, or their route has none; false when unknown. Absent from an older gateway. */
   bots_need_sign_in?: boolean
+  /** Each Bot's own pick by Bot name, in the config spelling; a Bot with none is absent. Absent from an older gateway. */
+  pins?: Record<string, string>
+  /** The harnesses a Bot may be pinned to here, in the config spelling. Absent from an older gateway. */
+  harnesses?: string[]
 }
 
 /**
@@ -127,6 +134,12 @@ export interface AcpBackendProbe {
   missing_components: string[]
   install_command: string
   /**
+   * Set only on a `'missing'` row whose `install_command` needs a tool the gateway
+   * host lacks (goose's needs `bzip2`): the card names it first. OPTIONAL: a
+   * gateway that predates it sends none.
+   */
+  install_tool_missing?: string
+  /**
    * Install steps as text, set only on a `'missing'` row that no one command
    * installs (Google Antigravity's archive download). Shown as text, never in the
    * copy block. OPTIONAL: a gateway that predates it sends none.
@@ -140,6 +153,12 @@ export interface AcpBackendProbe {
    * because a gateway that predates this field sends none.
    */
   found_version?: string
+  /**
+   * Set only on an `'installed'` row whose release the gateway could not read, for a
+   * harness that starts on one release line only (OpenCode): that line, `1.x`. The
+   * card then says so instead of "ready to use". OPTIONAL: an older gateway sends none.
+   */
+  required_version?: string
   /**
    * Set only on a `'missing'` row whose ACP adapter is the missing component: the
    * harness's own CLI, which DOES resolve on the gateway host (`codex` beside a
@@ -155,6 +174,14 @@ export interface AcpBackendProbe {
    */
   restart_required: boolean
   /**
+   * Listed only as the placeholder of a deployment policy that denies every
+   * harness: the gateway keeps it so every reader gets an id, and its spawn
+   * refuses. Apart from `selectable`. OPTIONAL: an older gateway sends none.
+   */
+  policy_denied?: boolean
+  /** That refusal's sentence, rendered verbatim like `auth.sign_in_remedy`; `''` otherwise. */
+  policy_refusal?: string
+  /**
    * Set when every session start refuses this harness on this host: it is
    * enforced and its credential mask cannot apply here. `'host'` = the host has
    * no OS sandbox backend; `'setting'` = `agent.sandbox` leaves the one it has
@@ -168,15 +195,18 @@ export interface AcpBackendProbe {
    * no `auth` at all, and the panel already treats absent probe information as
    * "say nothing, gate nothing".
    *
-   * `sign_in_remedy` is a complete sentence rendered VERBATIM: the server owns
-   * the wording, so it carries no placeholder to interpolate and is not
-   * translated here. `signs_in_separately` is what decides whether the sentence
-   * is shown at all -- a harness authenticating through Crew's own identity
-   * store has no separate sign-in to finish.
+   * `sign_in_remedy` is a complete sentence rendered as sent: the server owns
+   * the wording, so it carries no placeholder to interpolate, and the dashboard
+   * translates it only by its exact English (`localizedServerCopy`).
+   * `signs_in_separately` decides whether the sentence is shown at all -- a
+   * harness authenticating through Crew's own identity store has no separate
+   * sign-in to finish.
    */
   auth?: {
     sign_in_remedy: string
     signs_in_separately: boolean
+    /** What a person types to sign in: the command, then what to type inside it. Absent from an older gateway. */
+    sign_in_steps?: string[]
   }
   /**
    * The capability card: what this harness can do, projected on the server from
@@ -307,10 +337,11 @@ export function createConfigEndpoints({ post, put, j, jfetch: fetch }: ClientTra
     saveAgentConfig: (config: object) => put('/api/agent/config', { config }).then(j),
     // One readout for both defaults: `default_agent` is the default crewmate,
     // `default_template` the template a session runs when nothing names one
-    // (the effective name, a deleted template's fallback included).
+    // (the effective name, a deleted template's fallback included), and
+    // `default_template_stamp` the name an agent-less slot is stamped with.
     // `overridden` says config.local.json pins the template, so a template
     // write is refused; `override_path` names that file (owner only).
-    defaultAgent: () => fetch('/api/config/default-agent').then(j) as Promise<{ default_agent: string; default_template: string; overridden: boolean; override_path?: string }>,
+    defaultAgent: () => fetch('/api/config/default-agent').then(j) as Promise<{ default_agent: string; default_template: string; default_template_stamp?: string; overridden: boolean; override_path?: string }>,
     /** The default for NEW SESSIONS is a template (`agent.default_agent`); a
      *  crewmate alias sets the roster's default crewmate instead. `agent_kind`
      *  names which the caller means when a template and a crewmate share a name. */
@@ -319,7 +350,7 @@ export function createConfigEndpoints({ post, put, j, jfetch: fetch }: ClientTra
     /** Pin which file a contested agent name runs (`agent.spec_pins`). Owner-only. */
     setAgentSpecPin: (agent: string, file: string) =>
       put('/api/agent-spec-pins/' + encodeURIComponent(agent), { file }).then(j) as Promise<{ ok: boolean; agent: string; file: string }>,
-    kirocrewConfig: () => fetch('/api/config/kirocrew').then(j),
+    kirocrewConfig: () => setupRead(() => fetch('/api/config/kirocrew')).then(j),
     saveKirocrewConfig: (agent: object) => put('/api/config/kirocrew', { agent }).then(j) as Promise<{ ok?: boolean; restart_required?: boolean; error?: string }>,
     /** Owner-only. */
     optimizerInstructions: () => fetch('/api/optimizer/instructions').then(j) as Promise<OptimizerInstructions>,
@@ -329,13 +360,11 @@ export function createConfigEndpoints({ post, put, j, jfetch: fetch }: ClientTra
     // caller as a rejection, which is the intended signal: "no probe information",
     // to be treated as fail-open rather than as a verdict.
     // `kiro_selection_runs_on_kas`: `agent.acp_backend` is stored as Kiro CLI and
-    // sessions run it on KAS, so the Agent Harness panel offers to save KAS.
-    // `kiro_cli_runs_on_kas`: a Kiro CLI pick would run on KAS here, whatever is saved.
+    // sessions run it on KAS, so the Agent Harness panel explains that.
     acpBackends: () =>
-      fetch('/api/acp-backends').then(j) as Promise<{
+      setupRead(() => fetch('/api/acp-backends')).then(j) as Promise<{
         backends: AcpBackendProbe[]
         kiro_selection_runs_on_kas?: boolean
-        kiro_cli_runs_on_kas?: boolean
         crewmate_harness?: CrewmateHarnessReadout
       }>,
     // Re-take ONE backend's verdict with this gateway's cached absence dropped first,

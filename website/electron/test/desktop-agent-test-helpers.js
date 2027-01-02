@@ -7,11 +7,13 @@
 
 const path = require("node:path");
 const Module = require("node:module");
+const { EventEmitter } = require("node:events");
 
 const { createShortcutReservations } = require("../shell-shortcut-reservations");
 const { parseRecordedHotkey } = require("../global-hotkey");
 const { watchRealInput } = require("../computer-use-grant");
 const { init } = require("../runtime/desktop-agent/index");
+const { createTrayFace } = require("../runtime/desktop-agent/tray-face");
 
 const BACKEND_URL = "http://localhost:5476";
 
@@ -34,6 +36,9 @@ function fakeWebContents({ url = `${BACKEND_URL}/chat` } = {}) {
     loads: [],
     fetches: [],
     destroyed: false,
+    /** The zoom Chromium keeps for the page's origin. */
+    zoom: 1,
+    getZoomFactor: () => wc.zoom,
     windowOpenHandler: null,
     mainFrame: { url },
     on(name, fn) {
@@ -58,6 +63,14 @@ function fakeWebContents({ url = `${BACKEND_URL}/chat` } = {}) {
     listenerCount: (name) => (listeners.get(name) || []).length,
     send(channel, ...args) {
       wc.sent.push([channel, ...args]);
+    },
+    /** The input this app sent the page, each as `type x,y`. */
+    input: [],
+    // As Electron does, it is heard before the page has it, as the person's own is.
+    sendInputEvent(one) {
+      let kept = true;
+      wc.emit("before-mouse-event", { preventDefault: () => { kept = false; } }, one);
+      if (kept) wc.input.push(`${one.type} ${one.x},${one.y}${one.clickCount > 1 ? ` click ${one.clickCount}` : ""}`);
     },
     ipc: {
       on(channel, fn) {
@@ -99,6 +112,7 @@ function fakeBrowserWindowClass() {
       this.options = options;
       this.calls = [];
       this.visible = false;
+      this.focused = false;
       this.destroyed = false;
       this.handlers = new Map();
       this.bounds = { x: options.x, y: options.y, width: options.width, height: options.height };
@@ -126,11 +140,42 @@ function fakeBrowserWindowClass() {
     }
     getBounds() { return { ...this.bounds }; }
     invalidateShadow() { this.record("invalidateShadow"); }
-    showInactive() { this.record("showInactive"); this.visible = true; }
+    setIgnoreMouseEvents(...args) { this.record("setIgnoreMouseEvents", ...args); }
+    // As Electron does, a window that shows emits `show`.
+    showInactive() {
+      this.record("showInactive");
+      const was = this.visible;
+      this.visible = true;
+      if (!was) this.emit("show");
+    }
     show() { this.record("show"); this.visible = true; }
-    focus() { this.record("focus"); }
-    hide() { this.record("hide"); this.visible = false; }
+    // As macOS does, a window that takes the keys says so within the call.
+    focus() {
+      this.record("focus");
+      const had = this.focused;
+      this.focused = true;
+      if (!had) this.keys(true);
+    }
+    // The keys go to the app in front. A window that has none says nothing.
+    blur() {
+      this.record("blur");
+      if (this.focused) this.keys(false);
+    }
+    /** The keys come by a click, or go. *tells*: which say so, both unless given. */
+    keys(on, tells = [this.webContents, this]) {
+      this.focused = on;
+      for (const from of tells) from.emit(on ? "focus" : "blur");
+    }
+    // As Electron does, a window that hides emits `hide`.
+    hide() {
+      this.record("hide");
+      const was = this.visible;
+      this.visible = false;
+      if (was) this.emit("hide");
+    }
     isVisible() { return this.visible; }
+    isFocused() { return this.focused; }
+    isFocusable() { return true; }
     isDestroyed() { return this.destroyed; }
     destroy() {
       if (this.destroyed) return;
@@ -169,25 +214,28 @@ function fakeGlobalShortcut({ taken = [], throws = [] } = {}) {
 
 /**
  * The gateway the shell's own requests reach (run-stop.js), as a `fetch`
- * double. Unheld, a stop answers with a stopped run and a state read with an
- * idle one. `hold()` makes every later request wait for the test: `next()`
+ * double. Unheld, a stop answers with a stopped run and a state read with a
+ * *run* one, idle unless the test says otherwise. `hold()` makes every later request wait for the test: `next()`
  * resolves with the next request, which the test answers with
  * `respond({ ok, status, body })` or `fail()`.
  */
-function fakeGatewayFetch() {
+function fakeGatewayFetch(run = "idle") {
   const calls = [];
   const unclaimed = [];
   const waiting = [];
   let held = false;
+  let read = run;
   const answer = (call) => (call.method === "POST"
     ? { body: { run: { state: "stopped", reason: "person", target_app: "" } } }
-    : { body: { run: { state: "idle", reason: "", target_app: "" } } });
+    : { body: { run: { state: read, reason: "", target_app: "" }, open: read === "running" } });
   function fetchFn(url, init = {}) {
-    const call = { url: new URL(url), method: init.method || "GET", signal: init.signal };
+    const call = { url: new URL(url), method: init.method || "GET", signal: init.signal, cookie: init.headers?.Cookie || "" };
     calls.push(call);
     const answered = new Promise((resolve, reject) => {
       call.respond = ({ ok = true, status = ok ? 200 : 500, body = {} } = {}) => {
-        resolve({ ok, status, json: async () => body });
+        // A token is exchanged for a session, as the gateway does it.
+        const set = ok && call.url.searchParams.has("token") ? ["mc_token_7788=session-1; HttpOnly; Path=/; SameSite=Lax"] : [];
+        resolve({ ok, status, headers: { getSetCookie: () => set }, json: async () => body });
       };
       call.fail = (err = new TypeError("fetch failed")) => reject(err);
     });
@@ -200,6 +248,8 @@ function fakeGatewayFetch() {
     fetchFn,
     calls,
     hold() { held = true; },
+    /** What a state read answers for the run from now on. */
+    reads(state) { read = state; },
     next: () => (unclaimed.length
       ? Promise.resolve(unclaimed.shift())
       : new Promise((resolve) => { waiting.push(resolve); })),
@@ -209,16 +259,25 @@ function fakeGatewayFetch() {
 }
 
 /**
- * Electron's `screen` double: the pointer and the work area of the display
- * under it, which a test moves, and its display events, which a test emits.
+ * Electron's `screen` double: the pointer and the display under it (its `id`,
+ * `internal`, `bounds` and `workArea`), which a test moves, any other
+ * displays (`others`, each in Electron's `Display` shape), and its display
+ * events, which a test emits.
  */
 function fakeScreen() {
   const listeners = new Map();
+  const copy = (display) => ({ ...display, bounds: { ...display.bounds }, workArea: { ...display.workArea } });
   const screen = {
     pointer: { x: 2000, y: 300 },
+    id: 2,
+    internal: false,
+    bounds: { x: 1440, y: 0, width: 1920, height: 1080 },
     workArea: { x: 1440, y: 25, width: 1920, height: 1055 },
+    others: [],
+    underPointer: () => copy({ id: screen.id, internal: screen.internal, bounds: screen.bounds, workArea: screen.workArea }),
     getCursorScreenPoint: () => ({ ...screen.pointer }),
-    getDisplayNearestPoint: () => ({ workArea: { ...screen.workArea } }),
+    getDisplayNearestPoint: () => screen.underPointer(),
+    getAllDisplays: () => [screen.underPointer(), ...screen.others.map(copy)],
     on(name, fn) {
       if (!listeners.has(name)) listeners.set(name, []);
       listeners.get(name).push(fn);
@@ -236,6 +295,37 @@ function fakeScreen() {
     listenerCount: (name) => (listeners.get(name) || []).length,
   };
   return screen;
+}
+
+/** Electron's `nativeImage` double: each image remembers the path it came from. */
+function fakeNativeImage({ empty = () => false } = {}) {
+  const loads = [];
+  return {
+    loads,
+    createFromPath(file) {
+      loads.push(file);
+      const image = {
+        path: file,
+        template: false,
+        setTemplateImage(on) { image.template = on; },
+        isEmpty: () => empty(file),
+      };
+      return image;
+    },
+  };
+}
+
+/** A menu bar item double: the images and tooltips put on it, in order. */
+function fakeTray() {
+  const tray = {
+    images: [],
+    tips: [],
+    destroyed: false,
+    setImage(image) { tray.images.push(image.path); },
+    setToolTip(tip) { tray.tips.push(tip); },
+    isDestroyed: () => tray.destroyed,
+  };
+  return tray;
 }
 
 function fakeStore(initial = {}) {
@@ -264,10 +354,18 @@ function harness({
   storeValues = {},
   taken = [],
   throws = [],
+  run,
+  openInApp,
   micStatus = "not-determined",
   askAnswer = true,
   openAskApp,
+  hasAskApp,
+  // Whether the gateway says the feature preview is on; null leaves the read
+  // to the owner's own request (run-stop.js).
+  preview = async () => true,
   frontApp = async () => FRONT_APP,
+  // The files of this app's gateway cover the listeners; given, the shell keeps a session.
+  holdsListener,
 } = {}) {
   const handlers = new Map();
   const listeners = new Map();
@@ -280,11 +378,17 @@ function harness({
   const asks = [];
   let clock = 1_000_000;
   let trayRebuilds = 0;
+  // The menu bar item, which a test can turn off (null) or make again, and the
+  // real face owner around it.
+  const menuBar = { tray: fakeTray() };
+  const images = fakeNativeImage();
   let frontReads = 0;
+  /** Bundles the shell opened, to bring their app to the front. */
+  const opened = [];
   // `probe`, when set, stands in for the port probe the registrar's gate awaits
   // after its other checks: a test holds a call at the gate with it.
-  const state = { ownership, listener, micStatus, askAnswer, token: "minted-token", probe: null };
-  const gateway = fakeGatewayFetch();
+  const state = { ownership, listener, micStatus, askAnswer, preview, token: "minted-token", probe: null };
+  const gateway = fakeGatewayFetch(run);
   let mints = 0;
   const { FakeBrowserWindow, made } = fakeBrowserWindowClass();
   const screen = fakeScreen();
@@ -296,14 +400,35 @@ function harness({
   const dock = [];
   const app = {
     on: (name, fn) => appListeners.push({ name, fn }),
+    // As macOS answers: also while the panel has the keys over another app, which stays in front.
+    isActive: () => state.inFront === true || made.some((one) => one.focused),
     setActivationPolicy: (policy) => dock.push(["setActivationPolicy", policy]),
     dock: { show: () => { dock.push(["dock.show"]); } },
   };
   const inputWatch = watchRealInput({ app, now: () => clock });
+  // Electron's `powerMonitor`: the panel listens for the screen lock on it.
+  const powerMonitor = new EventEmitter();
   const created = (wc) => {
     allContents.push(wc);
     for (const { name, fn } of appListeners) if (name === "web-contents-created") fn({}, wc);
   };
+  /** The main window, open and without the keys. */
+  class FakeMainWindow extends EventEmitter {
+    constructor() { super(); Object.assign(this, { focused: false, focusable: true, destroyed: false }); }
+    isFocused() { return this.focused; }
+    isVisible() { return true; }
+    isFocusable() { return this.focusable; }
+    isDestroyed() { return this.destroyed; }
+    setFocusable(on) { this.focusable = on; }
+    focus() {
+      this.focused = this.focusable;
+      if (this.focused) this.emit("focus");
+    }
+    show() { this.focus(); }
+  }
+  const main = new FakeMainWindow();
+  const windows = [main];
+  const BaseWindow = { getAllWindows: () => [...windows, ...made] };
   const OriginalWindow = FakeBrowserWindow;
   class TrackedWindow extends OriginalWindow {
     constructor(options) {
@@ -311,6 +436,8 @@ function harness({
       created(this.webContents);
     }
   }
+  /** The app in front, when it is another one: *state.behind*, unless this app is. */
+  const inFront = () => (state.behind && state.inFront !== true ? { bundle: state.behind } : null);
   const agent = init({
     electron: {
       app,
@@ -319,9 +446,11 @@ function harness({
         on: (channel, fn) => listeners.set(channel, fn),
       },
       globalShortcut,
+      BaseWindow,
       BrowserWindow: TrackedWindow,
       screen,
       webContents: { getAllWebContents: () => allContents.filter((wc) => !wc.destroyed) },
+      powerMonitor,
       systemPreferences: {
         getMediaAccessStatus: (kind) => {
           if (kind !== "microphone") throw new Error(`asked for ${kind}`);
@@ -343,7 +472,9 @@ function harness({
       mints += 1;
       return state.token;
     },
+    holdsListener,
     fetchFn: gateway.fetchFn,
+    previewOn: preview ? () => state.preview() : undefined,
     assertLocalDashboard: async (event, channel) => {
       gated.push(channel);
       const sender = event && event.sender;
@@ -362,8 +493,24 @@ function harness({
     inputWatch,
     parseRecordedHotkey,
     reservations,
+    openInApp,
     refreshTrayMenu: () => { trayRebuilds += 1; },
+    trayFace: createTrayFace({ getTray: () => menuBar.tray, nativeImage: images, dir: "/virtual/electron", platform }),
+    hasTray: () => menuBar.tray !== null,
     openAskApp,
+    hasAskApp,
+    openPath: async (target) => { opened.push(target); return ""; },
+    frontNow: () => {
+      state.keysAtRead = made.at(-1).focused;
+      return inFront();
+    },
+    readFront: async ({ behind = false } = {}) => {
+      state.looks = (state.looks || 0) + 1;
+      const app = behind ? { bundle: state.behind } : inFront();
+      await state.answered;
+      return app;
+    },
+    runs: async () => (await state.behindRuns) !== false,
     frontApp: () => {
       frontReads += 1;
       return frontApp();
@@ -385,6 +532,7 @@ function harness({
 
   return {
     agent,
+    powerMonitor,
     handlers,
     listeners,
     lines,
@@ -392,11 +540,17 @@ function harness({
     made,
     panel,
     dock,
+    main,
+    /** Another window of this app opens, with the keys. */
+    opens: () => { const one = new FakeMainWindow(); windows.push(one); one.focus(); },
     screen,
     store,
     globalShortcut,
     reservations,
     asks,
+    opened,
+    /** Electron's app tells *name*. */
+    appSays: (name) => { for (const one of appListeners) if (one.name === name) one.fn({}); },
     state,
     dashboard,
     eventFor,
@@ -407,8 +561,15 @@ function harness({
     advance: (ms) => { clock += ms; },
     trayRebuilds: () => trayRebuilds,
     frontReads: () => frontReads,
+    menuBar,
+    /** The faces the menu bar item took, by name, in order. */
+    trayFaces: () => (menuBar.tray ? menuBar.tray.images.map(faceOfImage) : []),
   };
 }
+
+/** The face an image path names (`.../agent-<face>Template.png`, or the
+ *  item's own `.../trayTemplate.png` for `rest`). */
+const faceOfImage = (file) => (String(file).endsWith("/trayTemplate.png") ? "rest" : String(file).split("/agent-").pop().split("Template.png")[0]);
 
 const PRELOAD = path.join(__dirname, "..", "preload.js");
 
@@ -416,7 +577,8 @@ const PRELOAD = path.join(__dirname, "..", "preload.js");
  * The dashboard preload, loaded against a fake `electron`: `exposed` holds every
  * bridge it exposed, `api` the desktop agent's. `emit(channel)` delivers a
  * main-process send with a payload; `listening(channel)` counts its listeners.
- * `options.invoke(channel, ...args)`, when given, is what main answers an invoke.
+ * `options.invoke(channel, ...args)`, when given, is what main answers an invoke, and
+ * `options.sync` what it answers each synchronous read, by channel.
  */
 function loadPreload(options = {}) {
   // `remote` is what the shell answers the preload's remote check; given as
@@ -430,7 +592,7 @@ function loadPreload(options = {}) {
     contextBridge: { exposeInMainWorld: (key, api) => { exposed[key] = api; } },
     ipcRenderer: {
       send: (channel, ...args) => calls.push(["send", channel, ...args]),
-      sendSync: (channel) => (channel === "dashboard:is-remote-gateway" ? remote : undefined),
+      sendSync: (channel) => (channel === "dashboard:is-remote-gateway" ? remote : options.sync?.[channel]),
       invoke: (channel, ...args) => {
         calls.push(["invoke", channel, ...args]);
         return Promise.resolve(options.invoke ? options.invoke(channel, ...args) : `answer:${channel}`);
@@ -473,6 +635,9 @@ module.exports = {
   fakeGatewayFetch,
   fakeGlobalShortcut,
   fakeStore,
+  fakeNativeImage,
+  fakeTray,
+  faceOfImage,
   harness,
   loadPreload,
 };

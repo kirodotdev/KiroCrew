@@ -28,7 +28,13 @@ from mcp_shared_helpers import (  # noqa: F401 -- the autouse fixture registers 
 from stray_line_helpers import STRAY_LINES
 
 import kiro_crew.mcp_shared as mcp_shared
+import kiro_crew.mcp_shared_dispatch as mcp_shared_dispatch
+from kiro_crew import mcp_session_once
+from kiro_crew.mcp_dashboard import TABLE
 from kiro_crew.mcp_shared import SKIP
+from kiro_crew.mcp_tools.dashboard_client import InMemoryDashboardClient
+from kiro_crew.mcp_tools.table import Caller, ToolContext
+from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import wait_until
 
 # --- run_mcp_stdio_loop busy-queue behavior ----------------------------------
@@ -59,6 +65,57 @@ class TestStdioLoopBusyQueue:
             assert harness.wait_for(lambda: len(harness.responses) >= 3)
             assert [r[0] for r in harness.responses] == [201, 202, 203]
             assert all(r[2] is None for r in harness.responses)
+        finally:
+            release.set()
+            harness.close()
+
+    def test_queued_session_send_spends_its_budget_while_waiting(self, monkeypatch):
+        clock = ManualClock()
+        clock.install(monkeypatch, mcp_shared_dispatch)
+        clock.install(monkeypatch, mcp_session_once)
+        started = threading.Event()
+        release = threading.Event()
+        dash = InMemoryDashboardClient(
+            {
+                "GET /api/chat/slots": [],
+                "POST /api/session-control/send": {
+                    "target": "chat-2",
+                    "started": True,
+                    "steered": False,
+                },
+            }
+        )
+        ctx = ToolContext(dash, Caller.strict("dashboard:chat-1-100"))
+
+        def call_tool(name, _args):
+            if name == "slow":
+                started.set()
+                assert release.wait(timeout=5.0), "the test never released the slow tool"
+                return "done:slow"
+            return TABLE.call(
+                "session_send",
+                {"target": "chat-2", "message": "go"},
+                ctx,
+            )
+
+        spy = _ReadSpy(monkeypatch)
+        harness = _LoopHarness(monkeypatch, call_tool)
+        try:
+            harness.send(_tools_call(211, "slow"))
+            assert started.wait(timeout=5.0)
+            harness.send(_tools_call(212, "send"))
+            spy.wait_read("the queued session_send", _request_frame(212))
+            # A ping behind it proves the loop stored the queued frame and its
+            # receive time before the manual clock moves.
+            harness.send(_PING)
+            assert harness.wait_for(_answered(harness, 7))
+            clock.advance(mcp_session_once.CALL_BUDGET_SECS - mcp_session_once.MIN_POST_SECS + 1.0)
+            release.set()
+            assert harness.wait_for(lambda: {211, 212} <= {r[0] for r in harness.responses})
+            answer = next(r[1] for r in harness.responses if r[0] == 212)
+            text = answer["content"][0]["text"]
+            assert "has no time left to wait for a reply, so nothing was sent" in text
+            assert dash.sent("POST /api/session-control/send") == []
         finally:
             release.set()
             harness.close()

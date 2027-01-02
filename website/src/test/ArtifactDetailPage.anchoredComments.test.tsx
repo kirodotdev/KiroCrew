@@ -301,12 +301,12 @@ describe('ArtifactDetailPage anchored comments', () => {
 
   it('anchors a comment on a text artifact', async () => {
     // text bodies render as a highlighted <pre> that carries previewRef, so a
-    // selection there has a root to map back to source. Without that ref the
-    // tip shows but the composer opens with a quote-only anchor — a dead affordance.
+    // selection there has a root to map back to source. A browser draws them in a
+    // shadow root instead, which a selection does not reach, so the page does
+    // not ask for one.
     vi.mocked(api).artifact = vi.fn().mockResolvedValue(mkArtifact({ kind: 'text' }))
     renderPage()
     await waitFor(() => expect(screen.getByLabelText('Toggle agent chat')).toBeInTheDocument())
-    expect(screen.getByText(/select text to anchor a comment/i)).toBeInTheDocument()
 
     expect(selectInBody('beta')).toBe(true)
     fireEvent.change(await screen.findByLabelText(COMPOSER_INPUT), { target: { value: 'tighten this' } })
@@ -315,6 +315,34 @@ describe('ArtifactDetailPage anchored comments', () => {
     await waitFor(() => expect(vi.mocked(api).postArtifactComment).toHaveBeenCalledTimes(1))
     const anchor = vi.mocked(api).postArtifactComment.mock.calls[0][1].anchor as { quote: string }
     expect(anchor.quote).toBe('beta')
+  })
+
+  it.each([
+    ['text', false],
+    ['markdown', true],
+  ] as const)('tells a reader of a %s artifact to select text: %s', async (kind, selects) => {
+    vi.mocked(api).artifact = vi.fn().mockResolvedValue(mkArtifact({ kind }))
+    renderPage()
+    await waitFor(() => expect(screen.getByLabelText('Toggle agent chat')).toBeInTheDocument())
+    const opener = screen.queryByRole('button', { name: 'Show comments' })
+    expect(opener === null).toBe(selects)
+    if (opener) fireEvent.click(opener)
+    else await chooseMore(/Show comments/)
+    expect(await screen.findByText(selects ? /^No comments yet\. Select text/ : /^No comments yet\.$/)).toBeInTheDocument()
+    expect(screen.queryAllByText(/select text to anchor a comment/i)).toHaveLength(selects ? 1 : 0)
+    if (opener) expect(opener).toHaveTextContent('Hide comments')
+  })
+
+  it('keeps an unsent comment when Hide comments closes the panel', async () => {
+    vi.mocked(api).artifact = vi.fn().mockResolvedValue(mkArtifact({ kind: 'text' }))
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'Show comments' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Add comment' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Add comment' }), { target: { value: 'half typed' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Hide comments' }))
+    expect(screen.queryByRole('textbox', { name: 'Add comment' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Show comments' }))
+    expect(screen.getByRole('textbox', { name: 'Add comment' })).toHaveValue('half typed')
   })
 
   it('anchors a comment on a selection made inside a widget iframe, by quote and context only', async () => {

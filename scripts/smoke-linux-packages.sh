@@ -18,7 +18,8 @@
 #   * the .desktop entry electron-builder generates, including the
 #     StartupWMClass that must equal Electron's app_id for a desktop
 #     environment to associate the running window with the launcher.
-#   * the maintainer scripts, which place the /usr/bin launcher and remove it.
+#   * the maintainer scripts, which place the /usr/bin launcher, keep it when the
+#     rpm is updated, and remove it.
 #   * the beacon distribution stamp, which must name THIS format. One backend
 #     tree is packaged three times, so a single stamp would label one artifact
 #     as another -- the exact mislabel scripts/stamp-distribution.sh exists to
@@ -163,12 +164,30 @@ docker run --rm -v "${ABS_DIST}:/dist:ro" -w /dist amazonlinux:2023 bash -euxc "
   dnf install -y './${RPM_NAME}'
 $(common_asserts 'rpm -ql "$pkg"')
   grep -q 'DISTRIBUTION = \"rpm\"' \"\$stamp\"
+  # The launcher outlives a downgrade to a released package and the update from one.
+  # A released package's removal script takes the launcher away without asking
+  # whether this is an update, and rpm runs it after the new package's
+  # post-install. The stand-in has those two scripts and no files, so this costs
+  # one more install of the package and no download of an older one.
+  bin=\$(printf '%s\\n' \"\$files\" | grep -E \"^/opt/[^/]+/\${exe}\\\$\" | head -1)
+  test -n \"\$bin\"
+  dnf install -y rpm-build
+  printf '%s\n' \"Name: \$pkg\" 'Version: 0' 'Release: 1' 'Summary: released package' 'License: none' \
+    '%description' 'released package' '%files' \
+    '%post' \"update-alternatives --install '\$launcher' '\$exe' '\$bin' 100\" \
+    '%postun' \"update-alternatives --remove '\$exe' '\$bin'\" > /tmp/released.spec
+  rpmbuild -bb --define '_rpmdir /tmp/released' /tmp/released.spec
+  rpm -U --oldpackage /tmp/released/*/*.rpm
+  test -L \"\$launcher\"
+  rpm -U './${RPM_NAME}'
+  test -x \"\$launcher\"
   # \`rpm -e\` rather than \`dnf remove\`: dnf also plans the removal of
   # now-unneeded DEPENDENCIES, and in a bare container several of ours are
   # reverse-depended on by protected packages (systemd-udev), so it refuses the
   # whole transaction.
   rpm -e \"\$pkg\"
+  test ! -L \"\$launcher\"
   test ! -e \"\$launcher\"
 "
 
-echo "✅ Both Linux packages install, register, and uninstall cleanly."
+echo "✅ Both Linux packages install, register, and uninstall cleanly, and the rpm updates."

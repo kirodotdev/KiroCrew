@@ -188,7 +188,7 @@ describe('WhatsAppPanel — the neonize dependency', () => {
     seed({ ...missing, sdk_install_supported: false, sdk_install_command: '' })
     renderWithProviders(<WhatsAppPanel />)
     await waitFor(() =>
-      expect(screen.getByText(/cannot install extra packages, so neonize cannot be added here/)).toBeInTheDocument(),
+      expect(screen.getByText(/where pip can install neonize/)).toBeInTheDocument(),
     )
     expect(screen.queryByTestId('sdk-install-command')).toBeNull()
     expect(document.body.textContent).not.toContain('pip install')
@@ -375,7 +375,7 @@ describe('WhatsAppPanel — pairing', () => {
     const button = await screen.findByRole('button', { name: /Show pairing code/ })
     await waitFor(() => expect(button).toBeDisabled())
     expect(screen.getByTestId('whatsapp-pairing-unavailable')).toHaveTextContent(
-      /pairing begins when the channel starts/i,
+      'Enable the channel below, then click Show pairing code. If it stays grey for a minute, restart the gateway.',
     )
     fireEvent.click(button)
     expect(start).not.toHaveBeenCalled()

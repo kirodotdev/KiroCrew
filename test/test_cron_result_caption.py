@@ -61,6 +61,34 @@ async def test_the_slack_post_starts_with_the_jobs_caption(header, first_line) -
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    "name, shown",
+    [
+        (
+            "x <!channel> <https://evil.example|Reset>",
+            "x &lt;\u200b!channel&gt; &lt;https://evil.example|Reset&gt;",
+        ),
+        ("Notify @here now", "Notify @\u200bhere now"),
+        (
+            "db <password>Hunter2SuperSecret99</password>",
+            "db &lt;password&gt;[REDACTED: credential]&lt;/password&gt;",
+        ),
+        ("daily-brief", "daily-brief"),
+    ],
+)
+async def test_the_default_slack_caption_escapes_the_jobs_name(name, shown) -> None:
+    # The name is LLM-authored (cron_add): Slack would ping the channel, render the link
+    # or show a password the tag-delimited pattern only matches before escaping.
+    gw = _orchestrator()
+    await _deliver(gw, _job(name=name))
+    assert gw.slack.post_blocks.await_args.args[2].splitlines()[0] == f"⏰ *Cron: {shown}*"
+    await gateway.GatewayOrchestrator._deliver_cron_reminder(
+        gw, _job(name=name, message="remind", notify_only=True)
+    )
+    assert gw.slack.post_message.await_args.args[1].splitlines()[0] == f"⏰ *Reminder: {shown}*"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     "header, sent",
     [
         (None, f"Cron: daily-brief\n\n{RESULT}"),

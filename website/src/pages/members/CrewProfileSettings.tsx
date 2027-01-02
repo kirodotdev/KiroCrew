@@ -20,11 +20,12 @@ import { useGuideRevealScope } from '../../guide/GuideRevealScope'
 import { cn } from '../../lib/utils'
 import { ProfilePagePushContext } from './CrewProfilePanel'
 import { harnessManagedNoteBackend } from '../../components/chat-input/autoCompact'
+import { useToolUseConfirm } from '../../components/agentHarness/useToolUseConfirm'
 import { Row, RowGroup, RowStatic, type TONE } from './profileRow'
 import CrewStartersGroup from './CrewStartersGroup'
-import { botChannelsQueryKey } from './BotChannelsSection'
+import { botChannelsQueryKey, canStartTurns } from './BotChannelsSection'
 import { usePreviewFlag } from '../../hooks/usePreviewFlag'
-import { PREVIEW_MCP_EVENTS, PREVIEW_SLACK_V2 } from '../../utils/previewFlags'
+import { PREVIEW_MCP_EVENTS, PREVIEW_SLACK_V2, PREVIEW_WECOM_V2 } from '../../utils/previewFlags'
 
 /** The approval modes a crewmate's record may pin, in label order; YOLO is process-global. */
 const MODES = ['normal', 'trust_reads', 'trust'] as const
@@ -38,9 +39,6 @@ const WORKER_AUTO = 'auto'
  *  picker offers it first, then a few steps up to the server's ceiling of 32. */
 const NO_WORKER_LIMIT = '0'
 const MAX_WORKERS_OPTIONS = [NO_WORKER_LIMIT, '1', '2', '3', '4', '6', '8', '12', '16', '24', '32']
-/** What that 0 holds the Bot to while Workers can conduct is on: the server's
- *  `BOT_MAX_WORKERS_CONDUCTING` (`config/sections_session.py`). */
-const CONDUCTING_WORKER_LIMIT = 4
 
 /** The record's "inherit the install's harness" spelling for `acp_backend`. */
 const INHERIT_HARNESS = ''
@@ -124,11 +122,15 @@ function withCurrent(options: string[], value: string): string[] {
  * notice shown, until the person goes back: a save can be refused (a stale
  * permission) and a page that popped would have carried that away.
  */
-export default function CrewProfileSettings({ member, slotKey, waiting = false, onStartersDraftChange }: {
+export default function CrewProfileSettings({ member, slotKey, waiting = false, onStartersDraftChange, openSetting, onSettingOpened }: {
   member: MemberRosterRow
   slotKey?: string | null
   /** The starters box's unsaved draft and in-flight save, for the host's leave guards. */
   onStartersDraftChange?: (dirty: boolean, busy: boolean) => void
+  /** Open the Settings page on this setting once, on mount (a refusal card's link). */
+  openSetting?: Setting
+  /** Called once `openSetting`'s picker is open, so the host can drop the ask and a later remount does not open it again. */
+  onSettingOpened?: () => void
   /** The crewmate has a thread the page has not confirmed yet (opening, or
    *  refused). A pick now would save the record but could not reach that
    *  thread, so the pickers wait. */
@@ -151,6 +153,7 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
   // the former for the card's exit slide, so the page does not blank mid-slide.
   const [page, setPage] = useState<Setting | null>(null)
   const [shown, setShown] = useState<Setting | null>(null)
+  const { accepts, toolUseDialog } = useToolUseConfirm()
   // The Settings page (the group) is open over the card.
   const [open, setOpen] = useState(false)
   const models = useAvailableModelsQuery({ enabled: true })
@@ -161,8 +164,9 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
   // A Bot connected to a chat app: the senders its owner listed follow this
   // permission too, so its page says so. The Channels group's own read, shared.
   const slackV2 = usePreviewFlag(PREVIEW_SLACK_V2)
+  const wecomV2 = usePreviewFlag(PREVIEW_WECOM_V2)
   const mcpEvents = usePreviewFlag(PREVIEW_MCP_EVENTS)
-  const channelsOn = slackV2 && mcpEvents
+  const channelsOn = (slackV2 || wecomV2) && mcpEvents
   const { data: channels } = useQuery({
     queryKey: botChannelsQueryKey(member.slug, member.name),
     queryFn: () => api.botChannels(member.slug, member.name),
@@ -170,6 +174,8 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
     retry: false,
   })
   const hasChannel = channelsOn && (channels?.connections.length ?? 0) > 0
+  // Each chat app's own note: Slack's also covers other Bots and *.
+  const connectedTo = (type: string) => hasChannel && !!channels?.connections.some((c) => c.channel_type === type && (type !== 'wecom' || (canStartTurns(c, wecomV2 && mcpEvents) && c.real !== false)))
   // The crewmate's own harness can be another harness's member route: its model is
   // `harness_model`, not the configured backend's `model`.
   const resolved = served?.harness_model === undefined ? served : { ...served, model: served.harness_model }
@@ -197,7 +203,7 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
   // and nothing else invalidates this key.
   const { data: threadCompact, error: threadCompactError, refetch: refetchThreadCompact } = useQuery({
     queryKey: ['chat-slot-autocompact', slotKey],
-    queryFn: () => api.chatSlotAutocompact(slotKey as string),
+    queryFn: ({ signal }) => api.chatSlotAutocompact(slotKey as string, signal),
     enabled: !!slotKey,
     refetchOnMount: 'always',
   })
@@ -387,6 +393,13 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
     }
   }
 
+  // A harness that may run tools unasked is confirmed first, as in Settings > Agent
+  // Harness. Inherited is not asked: it was accepted when it became the default.
+  const choose = async (key: Setting, next: string) => {
+    if (key === 'acp_backend' && !await accepts({ harness: next, name: acpBackendName({ id: next }), bot: name })) return
+    await save(key, next)
+  }
+
   const modeLabel = (m: string) => m === 'normal'
     ? t('components.approvalModePicker.normal_label')
     : m === 'trust_reads'
@@ -448,15 +461,12 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
     if (workerHarnesses && !workerHarnesses.includes(h)) return t('pages.membersPage.profile_harness_no_workers', { name })
     return undefined
   }
-  // The limit the server applies: while Workers can conduct is on, 0 is its bound.
   // Each number is a count in the reader's numerals, in the label only: the value
   // saved stays the plain string. A stored value that is not a whole number reads
   // as the record holds it.
   const workerCapLabel = (n: string) => (n !== NO_WORKER_LIMIT
     ? (/^\d+$/.test(n) ? fmtNumber(Number(n)) : n)
-    : conductsOn
-      ? t('pages.membersPage.profile_worker_cap_conducting', { limit: fmtNumber(CONDUCTING_WORKER_LIMIT) })
-      : t('pages.membersPage.profile_worker_cap_none'))
+    : t('pages.membersPage.profile_worker_cap_none'))
   const autocompact = value('autocompact_pct')
   // What Inherited leaves in force. On a harness that compacts on its own (KAS)
   // the global is not used, so the hint names the harness, as the chat
@@ -497,9 +507,10 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
             ? t('pages.membersPage.profile_mode_reads_desc', { name })
             : t('pages.membersPage.profile_mode_trust_desc', { name }),
       })),
-      caption: hasChannel
-        ? t('pages.membersPage.profile_permissions_channels_hint', { name, trust: modeLabel('trust') })
-        : undefined,
+      caption: joinSentences([
+        connectedTo('slack') && t('pages.membersPage.profile_permissions_channels_hint', { name, trust: modeLabel('trust') }),
+        channels?.proves_live === true && connectedTo('wecom') && t('pages.membersPage.profile_permissions_wecom_hint', { name, trust: modeLabel('trust') }),
+      ]) || undefined,
     },
     {
       key: 'acp_backend',
@@ -684,6 +695,17 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
     // The global the Inherited pick names may have moved since the card opened.
     if (key === 'autocompact_pct' && slotKey) void refetchThreadCompact()
   }
+  // A link that names a setting lands on its picker, not one push above it.
+  const openedFor = useRef<Setting | null>(null)
+  useEffect(() => {
+    if (!openSetting) { openedFor.current = null; return }
+    if (openedFor.current === openSetting) return
+    openedFor.current = openSetting
+    setOpen(true)
+    setPage(openSetting)
+    setShown(openSetting)
+    onSettingOpened?.()
+  }, [openSetting, onSettingOpened])
   const busy = saving || waiting || leaving
   // The Settings row's reading: the ceiling and what runs. Not the worker pick:
   // "Same as Kiro" beside Kiro's own name read as a riddle on the card.
@@ -799,7 +821,7 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
                   aria-disabled={busy || undefined}
                   tabIndex={tabStop ? 0 : -1}
                   onKeyDown={moveBetweenOptions}
-                  onClick={() => { if (!on && !busy) void save(p.key, o.value) }}
+                  onClick={() => { if (!on && !busy) void choose(p.key, o.value) }}
                   className={cn(
                     'flex items-center gap-3 w-full px-3.5 py-3 text-left border-t border-border first:border-t-0 transition-colors',
                     busy ? 'cursor-default' : 'hover:bg-bg-hover cursor-pointer',
@@ -895,9 +917,10 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
   )
 
   // Without a card to push onto (no provider) the group renders in place.
-  if (!push) return groupBody
+  if (!push) return <>{toolUseDialog}{groupBody}</>
   return (
     <>
+      {toolUseDialog}
       {/* The one row the Profile tab shows: a door reading the current picks.
           It is the guide's reveal control for the Settings page. */}
       <Row

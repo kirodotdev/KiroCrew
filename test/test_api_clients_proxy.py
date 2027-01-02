@@ -89,8 +89,10 @@ async def _connection_relay(monkeypatch: pytest.MonkeyPatch, session: _Session) 
     import kiro_crew.dashboard.origin as origin
     from kiro_crew.connections import crew_oauth as live
 
-    async def _token(slug: str, *, force: bool = False) -> str:
-        return "access-probe"
+    async def _token(
+        slug: str, *, force: bool = False, refused: str | None = None
+    ) -> tuple[str, str]:
+        return "access-probe", "rev-1"
 
     bridge = types.SimpleNamespace(
         slug="github", mcp_url="https://mcp.example/mcp", extra_headers=None
@@ -98,7 +100,7 @@ async def _connection_relay(monkeypatch: pytest.MonkeyPatch, session: _Session) 
     monkeypatch.setattr(origin, "request_is_unix_socket", lambda request: True)
     monkeypatch.setattr(crew_oauth_proxy, "admit_bridge", lambda *a: (bridge, ""))
     monkeypatch.setattr(live, "custody_on", lambda slug: True)
-    monkeypatch.setattr(live, "access_token", _token)
+    monkeypatch.setattr(live, "access_grant", _token)
     _use(monkeypatch, session)
     request = make_mocked_request("DELETE", crew_oauth_proxy.PROXY_PATH)
     request["internal_auth"] = True

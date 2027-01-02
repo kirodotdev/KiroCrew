@@ -1,5 +1,6 @@
 ---
 title: Agent AWS access from an owner's grant -- no forced named profile, credentials vended by Kiro Crew after the owner confirms
+summary: "Accepted as a whole on 2026-11-27 by maintainer bolichen97 in [the sign-off on #43318](https://github.com/kirodotdev/KiroCrew/pull/43318#pullrequestreview-6086476618): all three PRs may be built. PR 1 (remove the push to a named profile) is built by [#43560](https://github.com/kirodotdev/KiroCrew/pull/43560), with its `doctor` and doc part cut down to the two `refresh:` lines on the maintainer's lean ruling of the same day. Verified at `c48cd2bdcb`: `AWS_PROFILE_LINE`, `AWS_TIER_LINE` and `AWS_HIDDEN_LINE` in `deny_guidance.py` carry the AWS advice, and `SUGGESTED_COMMANDS[DENY_CLASS_AWS_CREDENTIAL]` no longer lists profiles; `context_assembly/aws_access.py` builds the `[AWS ACCESS]` note that `build_message` sends once per context window; `_SENSITIVE_ENV_PREFIXES` in `sandbox_tiers.py` drops `AWS_ACCESS_KEY_ID` and `AWS_SECURITY_TOKEN` beside `AWS_SECRET*` and `AWS_SESSION*`, and `_log_dropped_aws_keys` in `sandbox_spawn.py` names what was dropped; the `aws.project_profiles` help says it sets a name, not a credential. PR 2, the hand-out after a person's confirm, is built lean by [#44032](https://github.com/kirodotdev/KiroCrew/pull/44032), with the AWS route of [rfc-host-credential-vending.md](rfc-host-credential-vending.md): `ACCESS_TOOL` in `aws_vend/__init__.py` names the `aws_access` tool on `kirocrew-core`; `first_use` in `aws_vend/hold.py` holds the first call for an account and role for a person and `person_ask.py` asks it at every caller of the held check; `hand_out` in `aws_vend/handout.py` answers the `credential_process` helper only for an identity a person confirmed, in any chat, since the gateway started (the 2026-11-29 entry under `docs/decisions/` replaced \"in that chat\"); `apply` in `aws_vend/wiring.py` wires every local spawn. Not built from it: the \"always\" answer, a record of confirmed identities and a page that lists them. Nothing was run against a real account. PR 3, the guards, is partly built by [#43553](https://github.com/kirodotdev/KiroCrew/pull/43553): three of M10's four print rules (`credential-exfil-aws-configure-export-credentials`, `credential-exfil-aws-configure-get-secret`, `credential-exfil-ada-credentials-print` in `security/denied_rules_catalog.py`); the rule for the file `AWS_SHARED_CREDENTIALS_FILE` names and M9's three narrowed rules are not built. Passing the gateway's AWS key variables to agents is left as future work. Tracks [#43263](https://github.com/kirodotdev/KiroCrew/issues/43263), which stays open."
 status: partial
 author: iamwhatever
 created: 2026-11-27
@@ -13,6 +14,16 @@ superseded-by: []
 ---
 
 # RFC: Agent AWS access from an owner's grant
+
+> **Note, 2026-12-21.** Who may confirm an account and role is set by a later decision,
+> which replaces this RFC wherever it says that only a person confirms, or that no
+> approval mode answers the first ask: the Trust or YOLO of the session that asks
+> confirms it with no card, for that session alone, and each hand-out it serves is
+> logged with that mode
+> ([decision](../decisions/2026-12-21-trust-or-yolo-confirms-an-aws-account-and-role-for-its-own-session.md)).
+> A person's yes still covers every chat until Kiro Crew restarts. How the code works
+> is in [security](../system-specs/modules/security.md), "AWS hand-out after a person's
+> confirm".
 
 **Status:** partial. Maintainer bolichen97 accepted this document as a whole
 on 2026-11-27, in
@@ -425,10 +436,11 @@ from the design above and in §8 and §9.
 - **The text names the route once, after a failed lookup.** `AWS_HANDOUT_LINE`
   in `deny_guidance.py` follows `AWS_HIDDEN_LINE` in the refusal advice, the
   skill and the `[AWS ACCESS]` note; the prompt and the user doc name the tool
-  too. The note is the same for every chat and is not "run `aws` plainly after
-  asking" (step 1 above): a chat that can read the owner's files needs no
-  hand-out, so the note says to run `aws` first and to call the tool when that
-  finds nothing.
+  too. The note is not "run `aws` plainly after asking" (step 1 above): a chat
+  that can read the owner's files needs no hand-out, so the note says to run
+  `aws` first and to call the tool when that finds nothing. A chat whose agent
+  has the tool gets those first steps alone, and the tool's refusal quotes the
+  tier and hidden-files lines.
 - **The sentences about an outside tool are gone** (§3.2): the last sentence of
   the AWS refusal advice, the clause of the secret-file advice, and the skill's
   two sections. `credential_tool_hint` is still sent on the same condition (an

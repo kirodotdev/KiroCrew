@@ -36,7 +36,7 @@ from kiro_crew.shared_crew.contracts import (
     PrincipalKind,
     SessionAttribution,
 )
-from kiro_crew.testing.wait import await_until, wait_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, await_until, wait_until
 
 audit, clock, store = kit.audit, kit.clock, kit.store
 
@@ -60,6 +60,10 @@ TEAMMATE = Principal(id="p_" + "b" * 32, kind=PrincipalKind.HUMAN)
 
 @pytest.fixture
 def log(tmp_path, monkeypatch) -> InstanceLog:
+    # Its lines are read right after a revoke: wait for them however slow the disk is.
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.local_authorization_streams.WAIT_SECS", FALLBACK_TIMEOUT_SECS
+    )
     log = InstanceLog(directory=tmp_path / "instance")
     monkeypatch.setattr(instance_events, "gateway_instance_log", lambda: log)
     monkeypatch.setattr("kiro_crew.dashboard.token_secret._get_secret", lambda: SECRET)
@@ -120,7 +124,13 @@ def _started(*rows: dict[str, Any]) -> tuple[_World, Any]:
 
 def test_the_first_list_with_no_book_reports_every_listed_chat_after_an_earlier_cursor(log) -> None:
     cursor = log.events_after(OWNER_STREAM, 0, 0)["latest_seq"]
-    world = _World(_row("c1", 1), _row("c2", 2), _row("hidden", 3, memory_mode="incognito"))
+    world = _World(
+        _row("c1", 1),
+        _row("c2", 2),
+        _row("hidden", 3, memory_mode="incognito"),
+        # A chat an app made with chats:write (crew_api_app_chats) is not reported either.
+        _row("grant-chat", 4, app="local-grant:grt_AAAAAAAAAAAAAAAA"),
+    )
     book = list_events._Book()
     world.compare(book)
     assert book.rows is not None and set(book.rows) == {_chat("c1"), _chat("c2")}
@@ -212,9 +222,10 @@ def test_an_idle_chats_activity_time_is_a_change(log) -> None:
         ({"memory_mode": "incognito"}, None),
         ({}, _slot(_pending_memory_mode="temporary")),
         ({"app": "another-app"}, None),
+        ({"app": "local-grant:grt_AAAAAAAAAAAAAAAA"}, None),
         ({}, _slot(channel_origin=True)),
     ],
-    ids=["temporary", "incognito", "switching", "app-owned", "channel"],
+    ids=["temporary", "incognito", "switching", "app-owned", "grant-chat", "channel"],
 )
 def test_a_chat_leaving_and_rejoining_the_list_is_closed_and_created(log, left, slot) -> None:
     world, book = _started(_row("c1", 1))
@@ -312,9 +323,9 @@ async def test_no_entry_point_names_a_chat_the_list_leaves_out(
     judged: list[str] = []
     real = rows_mod.listed
 
-    def spy(row, slot_, is_owner, *, shared):
+    def spy(row, slot_, is_owner, **rules):
         judged.append(row["key"])
-        return real(row, slot_, is_owner, shared=shared)
+        return real(row, slot_, is_owner, **rules)
 
     monkeypatch.setattr(rows_mod, "listed", spy)
     list_events.observe(state, state.serialize_slots())
@@ -599,14 +610,15 @@ async def test_a_stuck_writer_caps_lists_and_reports_only_the_latest_diff(
     from kiro_crew.dashboard import crew_api_chat_turn_events as turn_events
 
     written = []
-    write = list_events._write
+    write_all = list_events._write_all
 
-    def record_write(kind, keys, **data):
+    def record_write(lines, keys):
         if OWNER_STREAM in keys:
-            written.append((kind, data))
-        write(kind, keys, **data)
+            written.extend(lines)
+        write_all(lines, keys)
 
-    monkeypatch.setattr(list_events, "_write", record_write)
+    # Every line goes through it, one alone or a list's opened chats together.
+    monkeypatch.setattr(list_events, "_write_all", record_write)
 
     world, book = _started(_row("c1", 1, title="Original"), _row("gone", 2))
     before = {chat: dict(row) for chat, row in book.rows.items()}

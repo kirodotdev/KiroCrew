@@ -1,5 +1,6 @@
 # An LTS build never asks the user to install kiro-cli or to sign in with it
 
+Summary: In an LTS build every sign-in text names only Kiro Crew's own sign-in and nothing asks the user to install kiro-cli; for KAS on Kiro Crew's own engine first-run setup shows the real reason KAS cannot start instead of the Get Kiro CLI card (supersedes, in part and only in LTS, the 2026-11-14 Get Kiro CLI card entry).
 Decided by: Joe Guo (maintainer, @iamwhatever)
 Date: 2026-12-17
 Supersedes: 2026-11-14-the-kiro-cli-setup-card-does-not-name-a-default-agent.md, in part: only in an LTS build, for KAS on Kiro Crew's own engine

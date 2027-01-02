@@ -96,6 +96,16 @@ def test_a_window_that_cannot_be_read_whole_has_no_identity(fakes: _Fakes, stage
     assert macos_ffi.window_identity(_WINDOW) is None
 
 
+@pytest.mark.parametrize(
+    "bounds, read, unread",
+    [(_BOUNDS, _BOUNDS, False), ((120.0, 80.5, 0.0, 600.0), None, False), (None, None, True)],
+)
+def test_a_window_of_no_size_is_not_one_that_cannot_be_read(fakes: _Fakes, bounds, read, unread):
+    _describe(fakes, bounds=bounds)
+    info = macos_ffi._window_info(fakes.cg.descriptions[_WINDOW], titles=False)
+    assert info is not None and (info.bounds, info.unread) == (read, unread)
+
+
 def test_a_closed_window_has_no_identity(fakes: _Fakes):
     """A closed window's id describes nothing, and the request array is still freed."""
     assert macos_ffi.window_identity(_WINDOW) is None

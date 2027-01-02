@@ -21,12 +21,12 @@ import secrets
 import struct
 import time
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Optional, Sequence, Tuple
 from urllib.parse import quote
 
 import aiohttp
 
-from kiro_crew.atomic_write import replace_with_retry
+from kiro_crew.atomic_write import atomic_write
 from kiro_crew.http_proxy import env_or_system_proxy, proxy_for_url
 
 logger = logging.getLogger(__name__)
@@ -121,17 +121,6 @@ def _headers(token: Optional[str], body: str) -> Dict[str, str]:
     return headers
 
 
-def _atomic_json_write(path: Path, payload: Dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    try:
-        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        replace_with_retry(tmp, path)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
-
-
 # Media: INBOUND, ``weixin/media.py`` downloads the CDN object and AES-128-ECB
 # decrypts it (the cipher mode is dictated by the remote protocol, not chosen by
 # us) and ``weixin/attachments.py`` feeds it to the shared ingest pipeline.
@@ -190,9 +179,90 @@ class ContextTokenStore:
         prefix = f"{account_id}:"
         payload = {k[len(prefix):]: v for k, v in self._cache.items() if k.startswith(prefix)}
         try:
-            _atomic_json_write(self._path(account_id), payload)
+            # The shared writer stages through a random O_EXCL temp name: an agent
+            # can write in the data home, so a fixed name could be a planted link.
+            atomic_write(self._path(account_id), json.dumps(payload, ensure_ascii=False, indent=2))
         except Exception as exc:
             logger.warning("weixin: failed to persist reply context for %s: %s", _safe_id(account_id), exc)
+
+
+#: Most answered-message ids a checkpoint holds. Past it the transport forgets the
+#: oldest ids and keeps the checkpoint before the running turn: a restart may then
+#: answer one of those again, but no unfinished message is passed.
+SYNC_ANSWERED_IDS_CAP = 500
+
+
+class SyncCursorStore:
+    """Disk-backed ``getupdates`` checkpoint, one file per account.
+
+    It holds the cursor (``get_updates_buf``) up to which every message has been
+    handled, plus the ids of later messages that were already answered. The first
+    poll after a gateway start sends the saved cursor instead of an empty one,
+    which would restart the sync and redeliver messages the last run already
+    answered, and the saved ids keep a redelivered answered message from running
+    again.
+
+    The file lives in the data home's ``routing`` folder, which the agent sandbox
+    masks (``sandbox_leaves._CREW_HIDDEN_LEAVES``) and the path keystone fences,
+    like Telegram's ``getUpdates`` cursor: an agent that could delete or rewrite
+    it could make the gateway replay or skip messages. Owner-only.
+    """
+
+    def __init__(self, home: str) -> None:
+        # No mkdir here: the store is built on the event loop, and save()'s
+        # atomic_write creates the folder off it.
+        self._root = Path(home) / "routing"
+
+    def _path(self, account_id: str) -> Path:
+        """The account's file, always one name directly inside the ``routing`` folder.
+
+        The account id comes from the iLink QR login, so it is encoded to a single
+        filename part (separators, drive colons and control bytes are
+        percent-encoded) and the resolved path must sit in the folder. Raises
+        ValueError otherwise; ``load`` and ``save`` treat that as no checkpoint.
+        """
+        name = "weixin-" + quote(account_id, safe="@") + ".sync.json"
+        path = self._root / name
+        if not account_id or path.resolve().parent != self._root.resolve():
+            raise ValueError("weixin: account id does not name a file in the routing folder")
+        return path
+
+    def load(self, account_id: str) -> tuple[str, list[str]]:
+        """``(cursor, answered ids)``; ``("", [])`` when none is saved or it is unreadable."""
+        try:
+            data = json.loads(self._path(account_id).read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return "", []
+        except Exception as exc:
+            logger.warning(
+                "weixin: failed to restore sync cursor for %s: %s", _safe_id(account_id), exc
+            )
+            return "", []
+        if not isinstance(data, dict):
+            return "", []
+        cursor = data.get("get_updates_buf")
+        ids = data.get("answered_ids")
+        return (
+            cursor if isinstance(cursor, str) else "",
+            [i for i in ids if isinstance(i, str)] if isinstance(ids, list) else [],
+        )
+
+    def save(self, account_id: str, cursor: str, answered_ids: Sequence[str] = ()) -> bool:
+        """Write the checkpoint; False (logged) when the write failed."""
+        payload = {
+            "get_updates_buf": cursor,
+            "answered_ids": list(answered_ids),
+        }
+        try:
+            # restrict_to_owner, not mode=0o600 alone: on Windows it also sets an
+            # owner-only DACL on the staged file before the cursor is written.
+            atomic_write(self._path(account_id), json.dumps(payload), restrict_to_owner=True)
+        except Exception as exc:
+            logger.warning(
+                "weixin: failed to persist sync cursor for %s: %s", _safe_id(account_id), exc
+            )
+            return False
+        return True
 
 
 class TypingTicketCache:

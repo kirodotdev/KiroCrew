@@ -26,9 +26,7 @@ from kiro_crew.config import loader
 
 
 @pytest.mark.parametrize("release", ["accepts", "refuses", "unknown"])
-def test_a_fork_writes_permissions_only_where_the_installed_cli_accepts_them(
-    editor, monkeypatch, release
-):
+def test_a_fork_writes_permissions_whatever_the_installed_cli_reports(editor, monkeypatch, release):
     """The fork funnel is a generated-spec writer and shares the one version gate.
 
     kiro-cli validates agent specs with serde ``deny_unknown_fields``, so a
@@ -53,10 +51,8 @@ def test_a_fork_writes_permissions_only_where_the_installed_cli_accepts_them(
 
     spec = spec_for(home, specs)
     assert spec["allowedTools"] == ["@search"], "the grant list is never withheld"
-    if release == "accepts":
-        assert spec["permissions"] == derived_agent_permissions(["@search"], spec["name"])
-    else:
-        assert "permissions" not in spec, f"a {release} CLI must get no block"
+    # No harness runs kiro-cli, so its release never withholds the block.
+    assert spec["permissions"] == derived_agent_permissions(["@search"], spec["name"])
 
 
 @pytest.mark.parametrize("release", ["refuses", "unknown"])

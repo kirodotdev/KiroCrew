@@ -37,28 +37,129 @@ replacement, and the fallback when `ResizeObserver` is unavailable.
 
 The main chat, split pane and crew window use `KeyboardChatViewport` on touch
 devices. Its outer slot follows native shell geometry; its inner height is the
-single keyboard boundary for BOTH transcript and composer. Lock that inner
-height on focus, before a native resize can clamp the transcript's scrollTop.
-An endpoint-only keyboard change of at least 80 CSS px gets a 200 ms
-non-bouncing Framer Motion tween. Small native animation steps continue directly;
-reduced motion and width changes apply the new height immediately. Round height
-to whole CSS pixels so it matches the scroller's clientHeight.
-With the keyboard open in portrait, reserve 20 CSS px below the shared viewport.
-Use screen orientation, not the keyboard-reduced viewport shape, to remove that
-clearance in landscape. Remove clearance on blur even if the page stays shorter
-after rotation; include that 20 px change in the closing tween so both composer
-and transcript stay aligned. Track viewport width changes separately from pane
-width changes, since rotation events can arrive in different frames. After blur,
-follow the page height and refresh the resting viewport height; an old landscape
-visual viewport must not keep a closed portrait chat half-height.
+single keyboard boundary for BOTH transcript and composer.
+
+**The inner box has a height of its own only while a field in it has focus or it
+is moving.** At rest the stylesheet sizes it, so a lost or late viewport event
+cannot leave a gap below the composer. While it is held above a keyboard, one
+250 ms check reads the viewport again, because iOS can close the keyboard with
+the field still focused and send no last event.
+
+**One layout per keyboard move.** A keyboard change of at least 80 CSS px lays the
+pane out once, at the taller of the two heights, and slides one box with
+`translate`: `[data-keyboard-slide]` (`KeyboardSlide`), which holds both
+`[data-keyboard-messages]` and `[data-keyboard-dock]`. Two boxes moved in one frame can
+reach the screen a frame apart. The two move on their own only where the messages do not
+go all of the way: a reader above the tail, or a chat too short to scroll. A list that
+counts its tail from another depth than 100 px gives it, as `data-keyboard-messages="48"`. The message
+box of an opening chat, `[data-keyboard-cover]`, lies over that box and makes the
+composer's move.
+When they arrive, the final height, the scroll offset and the end of the slide
+land in the same task. The curve is the iOS keyboard's own spring, and a change
+halfway carries on from the current position and speed. The outer box of
+`KeyboardSlide` stands still and clips the slide, so messages pass under the header
+and never over it; a new host must put it below its header. Small native
+animation steps continue directly; reduced motion and width changes apply the
+new height immediately.
+
+The slide follows what the scroller itself would do: a transcript at the bottom
+stays on the composer, a reader above the tail keeps their row still, and a chat
+too short to scroll moves only by what no longer fits. The hook writes
+`scrollTop` only where the height changes, to the offset the browser or the
+virtualizer would reach anyway.
+
+**A decision card's reply box moves on the same spring.** The open card stands on the
+keyboard, so the tray (`decisionCards/tray/DecisionTray.tsx`) moves it with the curve, the
+start time and the stored keyboard height of the hook above (`keyboardPace` in `tray/pace.ts`).
+The chat under the card keeps its full height meanwhile.
+
+**A tap on the composer must not pan the page.** iOS scrolls the page up to show a
+focused field before it reports the keyboard. `utils/focusWithoutPan.ts` focuses
+the field while it is placed above the screen, inside the tap. It does so for the
+chat composer and the reply box of a decision card only. If the field does not take focus, the same tap goes on to the
+phone. If no keyboard follows, the next tap does. Either way the phone handles
+every later tap itself until the page is loaded again.
+
+**The slide is handed to the phone at the tap, and sets off when the keyboard does.** The
+keyboard starts about 0.1 s after the tap. The height of the last keyboard at this width
+and the time it took to start are remembered (`mc-keyboard-size`), so the slide is ready
+before the page hears of the keyboard. On a phone with no record yet, the keyboard is taken
+to be a little lower than any that was measured, and the rest of the way is added once the
+page is laid out for it. A tablet gets no such guess, and neither does a phone where a tap
+brought no keyboard: there the slide starts when the page is laid out.
+
+The remembered time is only a start: the real one differs from tap to tap. iOS gives the
+page no frame from the tap until the keyboard is about to move, so the first frame after
+that pause sets the clock (`utils/keyboardStart.ts`). The page being laid out short a few
+frames later puts it right once more. A slide already in sight goes over to the new time
+bit by bit (`turnedOver`), never in one step and never back. After its first 60 ms the
+way up runs up to 10 ms behind the keyboard (`easing`), because on a phone it was seen
+ahead of it there.
+
+**iOS lays the page out short as the keyboard sets off.** With
+`interactive-widget=resizes-content` a recent WebKit gives the page its final height at
+once and sends the event later. Left alone, the `100dvh` app frame would cut the
+composer and the messages off above a keyboard that is still on its way. The hook holds
+`[data-testid="app-frame"]` at its resting height from the tap until the keyboard has
+gone, and reads the page's own height from a hidden `100dvh` probe. The frame's height
+must come from a class: the hook clears the inline one when it lets go. If no keyboard
+comes the frame is let go within a second.
+
+**The message list reaches down behind the keyboard.** So no bare page shows where the
+keyboard has yet to come or has already left. `utils/keyboardCover.ts` lets the list go
+that much further down and leaves the same room empty at its end, so its scroll offset
+and its distance from the end stay what they were. `KeyboardGround`, the first thing in
+the dock, carries the page's colour on from the composer's end, so no message shows between
+the composer and the keyboard. It is always there and hangs on no state: with no keyboard
+it is past the end of the chat, which cuts it off. Code that needs the part people can
+see must read `visibleHeight(scroller)`, not `clientHeight`.
+
+**Pictures and videos in the messages keep their size.** With a keyboard up iOS counts
+every `vh`, `svh`, `lvh` and `dvh` by the page it leaves. Their greatest height goes by
+`--rest-vh`, 1% of the page with no keyboard, which the hook sets. It is taken away when the
+page's width changes, until the new height is measured. A new height limit in a message uses
+`calc(60*var(--rest-vh,1vh))`, not `60vh`.
+
+**On the way down the composer is drawn frame by frame** (`Descent` in
+`utils/keyboardSpring.ts`). As its keyboard leaves, iOS shows none of the page's frames
+until the page has its full height back, and it may or may not run the page meanwhile. An
+animation on the page's clock would come back a long way down, in one jump. So the box
+waits where it is until then, for 100 ms at most, and goes after the keyboard on one short
+curve of about seven frames: most of the way at once, then less in each frame, never below
+the keyboard. The curve counts the frames drawn, not the time. A longer gap between two
+frames later on is made up for in the same way.
+
+**What follows the viewport must not draw while the box slides.** The side drawers read it
+only while they are there: `useVisualViewport(watch)`.
+
+iOS draws the caret itself and moves it only after a layout or a finished animation, so
+the caret is transparent while its field slides. The pinned message waits for the end
+of the slide (`markSlideSettling`).
+
+`useKeyboardViewportReset` must never undo a scroll at once
+while a field has focus: iOS adds that jump to its own running animation and the
+whole page drops, then slides back.
+
+A page that is laid out above its keyboard has nothing to scroll to. So once the keyboard
+is up, `useKeyboardChatViewport` puts back a page the phone has moved, and goes on looking
+after the page is turned, when the app frame is no longer held.
+
+iOS leaves as much room over its keys as under them. So with a keyboard up, the last
+thing the composer shows stands at the very end of the visible page, and the empty room
+below it (`utils/composerFoot.ts`) goes on behind the keyboard. At rest nothing changes.
+It is the same after a turn, when the frame is not held: a page much shorter than the
+screen tells of the keyboard then (`isShort`), and the frame goes on below
+the page by that much (`reachDown`) until the keyboard is away.
+The keyboard first travels past the browser's bottom bar, so the composer sets off when
+the keyboard reaches it (`below`). Track viewport width changes separately from pane width changes,
+since rotation events can arrive in different frames. After blur, follow the page
+height and refresh the resting viewport height; an old landscape visual viewport
+must not keep a closed portrait chat half-height.
 
 The context disables extra composer padding inside this viewport. A later shell
-resize cannot double-lift it or change the list's height independently. The virtualizer retains ownership of scrolling: following
-stays following, and a reader above the tail keeps their anchor. No row transforms
-or new scrollTop writes are involved. Pinch zoom releases the height override,
-and returning to normal scale restores keyboard sizing. Cleanup cancels the
-tween and releases the override. `useKeyboardChatViewport.test.tsx` covers these
-transitions; browser replay also mounts the real virtualizer and scroll shell.
+resize cannot double-lift it or change the list's height independently. Pinch zoom
+releases the height override, and returning to normal scale restores keyboard
+sizing. `useKeyboardChatViewport.test.tsx` covers these transitions.
 Standalone composers retain `useKeyboardLift` as their fallback, including the
 terminal's existing lift path.
 
@@ -176,8 +277,10 @@ sibling has to be that sibling's SIBLING, not its child.
 bar is showing and its bottom controls fall off screen. Use `svh` for app shells, since it
 does not reflow as the bar animates, and `dvh` only for surfaces that must track the exact
 visible area (a chat container, a modal). Safe area is **padding, not size**:
-`padding-bottom: env(safe-area-inset-bottom)`, which resolves to 0 without
-`viewport-fit=cover`.
+`padding-bottom: var(--safe-area-bottom)`, which resolves to 0 without
+`viewport-fit=cover`. Read the bottom inset through `--safe-area-bottom`, never bare
+`env(safe-area-inset-bottom)`: the token is zeroed for the AEA Android WebView, which
+reports a false bottom inset (`src/test/safeArea.guard.test.ts` enforces it).
 
 **Inset all four edges, not only top and bottom.** Side insets are real: the notch sits
 on one side in iOS landscape, and a foldable's outer display can move the system
@@ -190,6 +293,35 @@ a gutter (`w-[calc(100%-4rem)]`) subtracts twice the wider side inset as well,
 keeps the same gutter on both sides. Write the doubling as a sum, not `2*`. Every one of these is 0 where the platform reports no inset, so
 nothing moves on a desktop. `src/test/safeArea.guard.test.ts` enforces both rules and
 lists the surfaces that inset their content themselves.
+
+**In a portrait-shaped viewport a one-sided side inset is a rail: bars clear it,
+content runs under it.** The iPhone Duo outer display (and each of two windows side
+by side on its inner display) puts the status bar (camera, clock, Wi-Fi) in a rail on
+one side and reports it as that side's inset. On the 382 × 580 Duo outer display,
+the rail is about 69px wide, but its controls occupy only the top 122px or so.
+Reserving the whole edge costs the page about a sixth of its width. In portrait,
+the in-flow shell clears only the side inset both edges share (`p-safe-shell`,
+`--safe-area-shell-left` / `-right`), and content runs under the rest. The shell
+header and each page's first rows within that top band clear the rail with
+`pl-rail-offset-<n>` / `pr-rail-offset-<n>` in place of `pl-<n>` / `pr-<n>`.
+A drawer pinned at `left-safe` already clears the left inset, so it sets
+`--safe-area-rail-left` to 0 for its contents. In landscape the right side splits on
+iOS only (`html[data-side-inset-rail]`, set by `lib/sideInsetRail.ts`): the Duo inner
+display held sideways puts the rail on the right, while an iPhone held sideways reports
+the same inset on both sides. The left side stays whole there, because the wide
+layout's nav rail is controls from top to bottom. Elsewhere there is no rail split in landscape: an
+Android phone held sideways reports its camera cutout as one side's inset, halfway
+down the edge, and the shell clears it whole as `p-safe` does.
+
+The phone side-panel overlay covers the shell's content area (`inset-x-safe-shell`).
+The panel background and tab strip extend under the rail, but the strip's controls
+clear it. The panel body reserves the rail with side margins and resets both rail
+variables for its children. No tab body adds its own offsets, including history
+search when it hides the tab strip on a phone. Docked at the right in the wide
+layout, the panel sets `--safe-area-rail-left` to 0 since it never touches the
+left edge. Docked at the bottom, it sets both to 0. Every panel width,
+the phone fill width, the desktop fill width and the resize ceiling, subtracts the
+side insets the shell clears (`lib/safeAreaSideX.ts`), since the row never has them. Dialogs and sheets keep `p-safe`: their controls can sit anywhere.
 
 **A fold resizes the viewport live.** A book-style foldable reports widths from about
 380px (the outer display, and each of two side-by-side windows on the inner one) to
@@ -259,6 +391,36 @@ when its example obeys it. All three viewers share `hooks/usePinchZoom.ts`
 (contact tracking, focal anchoring, pan clamping), so a further such surface gets the
 gesture by using the hook rather than by re-deriving the math. `touch-none` on the
 transform target is what opts it out of the root's `pan-x pan-y`.
+
+**Zoom Level on a touch browser scales the page through the viewport meta.** With
+pinch off and no native zoom a page can drive, the person still needs a way to make the
+whole shell bigger. On a touch-first device with no desktop zoom bridge
+(`isTouchFirst()`, no `window.zoomAPI`, and the top-level window: a framed page, such
+as a remote Crew pane or a framed `/embed` page, keeps the hint, because browsers
+ignore an iframe's viewport meta), Settings > Display > Zoom Level (100% to
+200%) rewrites the viewport meta (`utils/viewportScale.ts`): `initial-scale`,
+`minimum-scale` and `maximum-scale` all set to the factor, `width=device-width`
+dropped, every other key kept. The browser then lays the page out on a viewport
+`1 / factor` as large and draws it `factor` times bigger, so `100dvh` and
+`innerHeight` read the smaller viewport with no compensation. The pinch stays off
+(`minimum-scale` equals `maximum-scale`, `user-scalable=no` kept).
+`scripts/capture-viewport-scale.mjs` measures it in mobile-emulated Chromium at
+390x844: at 150% and 200% a `100dvh` shell frame, the message box and an
+`innerHeight`-sized panel end at the screen bottom, nothing overflows sideways, and a
+two-finger spread leaves the scale where it was. The same run has two controls that
+must fail: keeping `width=device-width` leaves the layout at the device size, so the
+shell ends 844px down on a 563px visible screen; and CSS `zoom` on `#root` scales
+`100dvh` and `innerHeight` panels with it (a 1266px shell on an 844px screen). CSS
+`zoom` was the page-side `mc-zoom` path that #225 removed. Not measured: WebKit (the
+iOS engine) and focus zoom on small fields, both left to a check by hand on an iPhone.
+
+**Code that asks "did the person pinch?" divides the page scale out.**
+`visualViewport.scale` reads the Zoom Level factor when nobody pinched, so
+`pinchZoomed()` (`hooks/useVisualViewport.ts`), the keyboard lift
+(`hooks/useKeyboardLift.ts`) and the chat keyboard viewport
+(`hooks/useKeyboardChatViewport.ts`) read `userPinchScale()` from
+`utils/viewportScale.ts`, never the raw scale against 1. A new reader of the scale does the same.
+The desktop app keeps native zoom and never takes this path, so the two never stack.
 
 **A trackpad is a third input class, not a touchscreen.** A trackpad pinch emits no
 pointer events at all, so it reaches none of the contact-tracking code: Blink
@@ -352,10 +514,12 @@ every render, so `user-scalable=no` reports a critical WCAG 1.4.4 finding on eve
 Do not add a waiver for it. The argument for waiving is that a permanent finding nobody
 can action trains contributors to ignore the console —
 but the finding *is* actionable, because it is a decision, and a decision does not stop
-being owed because a scanner keeps asking for it. That recurring report is currently the
-only automated reminder that suppressing page zoom is an accessibility trade with no
-in-app text-size control substituting for it. Revisit the waiver only once that decision
-is recorded, and then record the decision rather than the silence.
+being owed because a scanner keeps asking for it. That recurring report is the
+automated reminder that suppressing page zoom is an accessibility trade. A touch browser
+now has an in-app control in its place: Settings > Display > Zoom Level scales the
+whole page through the viewport meta (see "Zoom Level on a touch browser" above). The
+decision is asked for on issue #49712. Revisit the waiver only once a maintainer has
+accepted it there, and then record the decision rather than the silence.
 
 **Use the line-length cap in reverse to tell "ugly" from "broken".** WCAG 1.4.8 caps a
 reading measure at 80 characters, 40 for CJK. Run it backwards and a squeezed pane stops

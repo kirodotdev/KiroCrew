@@ -28,6 +28,10 @@ export interface RunInTerminalRefs {
 export interface RunInTerminalBridgeOptions extends RunInTerminalRefs {
   queryClient: QueryClient
   showActionError: (message: string, title?: string) => void
+  /** Takes the errors in place of *showActionError*, each with the `reqId` of its run: one can come
+   *  long after the run, when another was asked for. *beside*: it is no reason for a run that was not
+   *  sent, since the run goes on after it. Must be stable. */
+  onRunError?: (reqId: string, message: string, beside?: boolean) => void
   /** The owning chat's working directory; the dock terminal starts there. */
   cwdRef: MutableRefObject<string | undefined>
   /** False while the owning chat's cwd is not known yet: a run then answers
@@ -42,6 +46,8 @@ export interface RunInTerminalBridgeOptions extends RunInTerminalRefs {
   /** The owning chat's slot, sent with the dock shell's socket so the gateway's
    *  own placement check also refuses it (this host's read may be stale). */
   slotRef?: MutableRefObject<string | null | undefined>
+  /** This host offers the command outside its own chat: an error then does not say "this chat". */
+  elsewhere?: boolean
   /** Also answer requests that carry no scope (an emitter outside every
    *  RunInTerminalScope). Only the chat page does: it is where every request
    *  went before scopes existed. */
@@ -100,10 +106,12 @@ export function useRunInTerminalRefs(): RunInTerminalRefs {
 export function useRunInTerminalBridge({
   queryClient,
   showActionError,
+  onRunError,
   cwdRef,
   readyRef,
   runsHereRef,
   slotRef,
+  elsewhere = false,
   acceptUnscoped = false,
   unscopedFallback = false,
   deleteTerminalSessionRef,
@@ -123,6 +131,7 @@ export function useRunInTerminalBridge({
       const detail = (e as CustomEvent).detail || {}
       const code: string = detail.code
       const reqId: string = detail.reqId
+      const fail = (message: string, beside?: boolean) => (onRunError ? onRunError(reqId, message, beside) : showActionError(message))
       const lang: string | undefined = typeof detail.lang === 'string' ? detail.lang : undefined
       // Another host's chat (or an emitter outside every scope that another
       // host answers, or that this host never answers): not ours to answer.
@@ -134,8 +143,8 @@ export function useRunInTerminalBridge({
         && typeof detail.originSlot === 'string' && detail.originSlot === slotRef?.current
         ? detail.originSlot : undefined
       const source: TerminalRunSource = detail.source === 'run_yourself' ? 'run_yourself' : 'code_block'
-      const report = (outcome: TerminalRunOutcome, reason?: TerminalRunReason) => {
-        if (ownerSlot) noteTerminalRun(ownerSlot, { command: code, outcome, reason, source })
+      const report = (outcome: TerminalRunOutcome, reason?: TerminalRunReason, sessionId?: string) => {
+        if (ownerSlot) noteTerminalRun(ownerSlot, { command: code, outcome, reason, source, sessionId })
       }
       // Opt-in reuse focuses the terminal tab the user selected and copies the
       // command for a manual paste. Sending raw bytes into a live terminal is
@@ -183,7 +192,7 @@ export function useRunInTerminalBridge({
           // route it through ErrorNotice (errors-use-error-notice) so the
           // command the user asked to run is not silently lost.
           if (!copied) {
-            showActionError(i18nT('pages.chatPage.run_in_terminal_copy_failed_error'))
+            fail(i18nT('pages.chatPage.run_in_terminal_copy_failed_error'))
           }
           window.dispatchEvent(new CustomEvent('mc:run-in-terminal-result', {
             detail: { reqId, ok: copied, copied },
@@ -198,16 +207,16 @@ export function useRunInTerminalBridge({
       // directory, so refuse at once, through ErrorNotice like every other
       // failed run, instead of leaving the button to time out.
       if (readyRef && !readyRef.current) {
-        showActionError(i18nT('pages.chatPage.run_in_terminal_cwd_pending_error'))
+        fail(i18nT(elsewhere ? 'pages.chatPage.run_in_terminal_cwd_pending_elsewhere_error' : 'pages.chatPage.run_in_terminal_cwd_pending_error'))
         window.dispatchEvent(new CustomEvent('mc:run-in-terminal-result', { detail: { reqId, ok: false } }))
         report('failed', 'not_ready')
         return
       }
       if (runsHereRef && runsHereRef.current !== true) {
         const remote = runsHereRef.current === false
-        showActionError(remote
-          ? i18nT('pages.chatPage.run_in_terminal_remote_chat_error')
-          : i18nT('pages.chatPage.run_in_terminal_placement_pending_error'))
+        fail(remote
+          ? i18nT(elsewhere ? 'pages.chatPage.run_in_terminal_remote_chat_elsewhere_error' : 'pages.chatPage.run_in_terminal_remote_chat_error')
+          : i18nT(elsewhere ? 'pages.chatPage.run_in_terminal_placement_pending_elsewhere_error' : 'pages.chatPage.run_in_terminal_placement_pending_error'))
         window.dispatchEvent(new CustomEvent('mc:run-in-terminal-result', { detail: { reqId, ok: false } }))
         report('failed', remote ? 'remote_chat' : 'not_ready')
         return
@@ -225,7 +234,7 @@ export function useRunInTerminalBridge({
       // (the query's isError reaching a user-facing notice), then still run in a
       // fresh tab so the command the user asked for is not dropped.
       if (terminalCfgReadFailedRef.current) {
-        showActionError(i18nT('pages.chatPage.run_in_terminal_config_read_failed_error'))
+        fail(i18nT('pages.chatPage.run_in_terminal_config_read_failed_error'), true)
       }
       const sessionId = addDockTerminal(cwdRef.current ?? undefined, slotRef?.current ?? undefined)
       if (isTouchDevice()) skipFocusOnNextShow(sessionId)
@@ -234,7 +243,8 @@ export function useRunInTerminalBridge({
         if (settled) return
         settled = true
         window.dispatchEvent(new CustomEvent('mc:run-in-terminal-result', { detail: { reqId, ok } }))
-        if (ok) report('ran')
+        // Naming the tab lets the gateway send what the command printed back.
+        if (ok) report('ran', undefined, sessionId)
         else report('failed', noTab ? 'no_tab' : 'not_sent')
       }
       // The shell is known only once `ready` has arrived, which is exactly when
@@ -251,7 +261,7 @@ export function useRunInTerminalBridge({
           // command is neither copied nor run, so say so through ErrorNotice
           // rather than leaving only the button's error glyph
           // (errors-use-error-notice).
-          showActionError(i18nT('pages.chatPage.run_in_terminal_no_tab_error'))
+          fail(i18nT('pages.chatPage.run_in_terminal_no_tab_error'))
           emit(false, true); return
         }
         // Local disposal removes the socket before notifying failure, but the
@@ -264,7 +274,7 @@ export function useRunInTerminalBridge({
         queueMicrotask(() => {
           // Let synchronous tab close / popout transfer finish before reporting.
           if (!hasDockTerminal(sessionId) || isTerminalPopoutOpen()) return
-          showActionError(i18nT('pages.chatPage.run_in_terminal_liveness_probe_failed_error'))
+          fail(i18nT('pages.chatPage.run_in_terminal_liveness_probe_failed_error'))
         })
       })
       // Give the PTY time to connect. A missing `ready` frame is not enough to
@@ -348,7 +358,7 @@ export function useRunInTerminalBridge({
             // The console keeps it for whoever debugs the probe.
             // eslint-disable-next-line no-console -- a failed liveness probe is invisible in dev otherwise
             console.warn('run-in-terminal: liveness probe failed:', errMessage(error))
-            showActionError(
+            fail(
               i18nT('pages.chatPage.run_in_terminal_liveness_probe_failed_error'),
             )
             return
@@ -363,7 +373,7 @@ export function useRunInTerminalBridge({
             // the terminal opens, the command never runs, and a 2s button flash
             // is too small to carry that. The shell is confirmed live, so the
             // tab is worth keeping and the silence is worth breaking.
-            showActionError(i18nT('pages.chatPage.run_in_terminal_shell_alive_error'))
+            fail(i18nT('pages.chatPage.run_in_terminal_shell_alive_error'))
             return
           }
 
@@ -377,7 +387,7 @@ export function useRunInTerminalBridge({
           removeDockTerminal(sessionId)
           // Closing a tab the user watched open is the ROUTINE outcome here, so
           // it cannot be the quiet one: say what happened to the command.
-          showActionError(i18nT('pages.chatPage.run_in_terminal_dispatch_rolled_back_error'))
+          fail(i18nT('pages.chatPage.run_in_terminal_dispatch_rolled_back_error'))
         })()
       }, RUN_IN_TERMINAL_READY_DEADLINE_MS)
     }
@@ -385,6 +395,6 @@ export function useRunInTerminalBridge({
     return () => window.removeEventListener('mc:run-in-terminal', handler)
     // All are stable for the host's lifetime (a context client, a []-dep
     // useCallback, refs and a useId), so the listener still installs once.
-  }, [scope, acceptUnscoped, unscopedFallback, queryClient, showActionError, cwdRef, readyRef, runsHereRef, slotRef, deleteTerminalSessionRef, terminalReuseRef, terminalCfgUnsettledRef, terminalCfgReadFailedRef])
+  }, [scope, acceptUnscoped, unscopedFallback, queryClient, showActionError, onRunError, cwdRef, readyRef, runsHereRef, slotRef, elsewhere, deleteTerminalSessionRef, terminalReuseRef, terminalCfgUnsettledRef, terminalCfgReadFailedRef])
   return scope
 }

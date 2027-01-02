@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, cast
 from aiohttp import web
 
 from kiro_crew.artifact_store.comments import thread_root
-from kiro_crew.artifact_store.model import CommentParentNotFoundError
+from kiro_crew.artifact_store.model import CommentParentNotFoundError, CommentsFullError
 from kiro_crew.artifacts import (
     ArtifactComment,
     ArtifactNotFoundError,
@@ -61,24 +61,70 @@ def _redact_anchor_context(value: Any) -> str | None:
     return _redact_text(value) if value else value
 
 
-def _comment_identity(request: web.Request, body: dict[str, Any], route: str) -> tuple[str, bool]:
-    """Return ``(author, is_agent)`` for a new comment or reply, read from the request.
+def _person_author(request: web.Request) -> tuple[str, str]:
+    """``(author, author_id)`` of the person behind *request*, from the server's sign-in.
 
-    Same rule as delete, resolve and mark-review (``_is_agent_call``): an
-    agent call is the internal-secret or agent-socket transport the auth
-    middleware verified, and a dashboard call is neither. An agent is shown as ``agent``; a person by the dashboard owner's
-    login, which is the only caller ``_non_owner_refusal`` lets through.
+    The label a shared chat's messages carry and the person's principal id
+    (``shared_crew.identity.actor_of``). In a Crew only its owner uses, the operating
+    system's login as before, with no id. A person a shared Crew could not identify has
+    no name, never the owner's.
+    """
+    from kiro_crew.shared_crew.attribution import person_label
+    from kiro_crew.shared_crew.contracts import Principal
+    from kiro_crew.shared_crew.identity import actor_of
+    from kiro_crew.shared_crew.memory_changes import crew_is_shared, display_name
+    from kiro_crew.shared_crew.owner import is_owner_principal
+
+    state = request.app.get("state")
+    who = actor_of(request).principal
+    owner_id = getattr(state, "owner_id", "")
+    owner = is_owner_principal(who, owner_id if isinstance(owner_id, str) else "")
+    if (who.is_unknown or owner) and not crew_is_shared(state, Principal.unknown()):
+        try:
+            return getpass.getuser(), ""
+        except Exception:
+            return "", ""
+    # An unknown person has no label, and the id that says so: a provider sync keeps both.
+    return person_label(who) or display_name(who), who.id
+
+
+def _comment_identity(
+    request: web.Request, body: dict[str, Any], route: str
+) -> tuple[str, str, bool, str]:
+    """Return ``(author, author_id, is_agent, created_by_grant)`` for a comment or reply.
+
+    All are read from the request, never from the body. Same rule as delete,
+    resolve and mark-review (``_is_agent_call``): an agent call is the internal-secret
+    or agent-socket transport the auth middleware verified, and a dashboard call is
+    neither. An agent is shown as ``agent``; a person as :func:`_person_author` names them.
+
+    ``_non_owner_refusal`` also admits an installed app's own app token. Its comment
+    is the app's, not the person's: the fixed author ``app`` and the grant
+    ``app:<name>``, from the app claim token auth verified, as the
+    Crew API's comment route stamps its caller's grant. A Crew API grant's id holds no
+    ``:``, so the two never meet. A comment with a grant is left out of the default
+    list, labelled as from an app in the full one, never sent to a chat as the person's
+    feedback, and never pushes out a comment it did not write. Post and reply keep it
+    private and never push it to a publish provider, as that route does, so no copy
+    comes back from one without its grant. The app token decides before the secret
+    header: the header beside it is not the transport the middleware marked.
+
     Older callers still send ``author`` / ``is_agent`` in the body; they are
     accepted and ignored, never refused.
     """
-    is_agent = _is_agent_call(request)
-    if is_agent:
+    # Any app claim the gate admitted on, whatever name the app was installed under;
+    # the internal transport's derived claim is the agent's.
+    claim = request.get("app")
+    app = claim if isinstance(claim, str) and request.get("internal_auth") is not True else ""
+    is_agent = not app and _is_agent_call(request)
+    author_id = ""
+    if app:
+        # The Crew API comment route's ``APP_AUTHOR``.
+        author = "app"
+    elif is_agent:
         author = "agent"
     else:
-        try:
-            author = getpass.getuser()
-        except Exception:
-            author = ""
+        author, author_id = _person_author(request)
     if "is_agent" in body and bool(body.get("is_agent")) != is_agent:
         logger.debug(
             "%s: ignoring body is_agent=%s; the request says is_agent=%s",
@@ -89,7 +135,19 @@ def _comment_identity(request: web.Request, body: dict[str, Any], route: str) ->
     claimed = body.get("author")
     if claimed not in (None, "") and str(claimed) != author:
         logger.debug("%s: ignoring body author; it differs from the request's author", route)
-    return author, is_agent
+    return author, author_id, is_agent, f"app:{app}" if app else ""
+
+
+def _comments_full(request: web.Request, tool: str, slug: str) -> web.Response:
+    """403 for an app's comment that would push out one that is not its own.
+
+    The store wrote nothing. The Crew API's comment route answers the same code.
+    """
+    _audit(
+        tool=tool, request=request, outcome="denied", error="comments full", extra={"slug": slug}
+    )
+    error = "the artifact holds the most comments it can, and none of this app's own can make room"
+    return _json_response({"error": error, "code": "comment_limit_reached"}, status=403)
 
 
 async def api_artifact_comments(request: web.Request) -> web.Response:
@@ -325,7 +383,10 @@ async def api_artifact_post_comment(request: web.Request) -> web.Response:
     now = datetime.now(timezone.utc).isoformat(timespec="microseconds")
     comment_id = str(uuid.uuid4())
 
-    author, is_agent = _comment_identity(request, body, "artifact_post_comment")
+    # Off the loop: who a person is can wait on the access list's lock or a directory.
+    author, author_id, is_agent, grant = await asyncio.to_thread(
+        _comment_identity, request, body, "artifact_post_comment"
+    )
 
     comment = ArtifactComment(
         id=comment_id,
@@ -333,6 +394,7 @@ async def api_artifact_post_comment(request: web.Request) -> web.Response:
         provider=None,
         scope=cast("CommentScope", scope),
         author=author,
+        author_id=author_id,
         is_agent=is_agent,
         body=text,
         anchor_quote=anchor_quote,
@@ -347,9 +409,14 @@ async def api_artifact_post_comment(request: web.Request) -> web.Response:
         target_provider=art.publication.provider if art.publication else None,
         target_external_id=art.publication.artifact_id if art.publication else None,
         sync_state="local_only",
+        created_by_grant=grant,
         created_at=now,
         updated_at=now,
     )
+    if grant:
+        # An app's comment stays local, whatever scope it asks for: nothing below pushes it.
+        comment.scope = scope = "private"
+        comment.target_provider = comment.target_external_id = None
 
     # If scope=shared and we have a target, post to provider — but only after
     # the same capabilities.publish governance gate that guards artifact publish.
@@ -397,7 +464,11 @@ async def api_artifact_post_comment(request: web.Request) -> web.Response:
             logger.warning("post_comment to provider failed: %s", exc)
             comment.sync_state = "push_failed"
 
-    await _run_off_loop(lambda: store.add_comment(slug, comment))
+    try:
+        await _run_off_loop(lambda: store.add_comment(slug, comment))
+    except CommentsFullError:
+        # Only an app's comment is refused here, and none was pushed above.
+        return _comments_full(request, "artifact_post_comment", slug)
     _audit(
         tool="artifact_post_comment",
         request=request,
@@ -461,7 +532,10 @@ async def api_artifact_reply_comment(request: web.Request) -> web.Response:
 
     now = datetime.now(timezone.utc).isoformat(timespec="microseconds")
     reply_id = str(uuid.uuid4())
-    author, is_agent = _comment_identity(request, body, "artifact_reply_comment")
+    # Off the loop: who a person is can wait on the access list's lock or a directory.
+    author, author_id, is_agent, grant = await asyncio.to_thread(
+        _comment_identity, request, body, "artifact_reply_comment"
+    )
 
     reply = ArtifactComment(
         id=reply_id,
@@ -469,6 +543,7 @@ async def api_artifact_reply_comment(request: web.Request) -> web.Response:
         provider=parent.provider,
         scope="shared" if parent.origin != "local" else "private",
         author=author,
+        author_id=author_id,
         is_agent=is_agent,
         body=text,
         thread_id=parent.thread_id or parent_id,
@@ -479,9 +554,14 @@ async def api_artifact_reply_comment(request: web.Request) -> web.Response:
         target_external_id=parent.target_external_id
         or (art.publication.artifact_id if art.publication else None),
         sync_state="local_only",
+        created_by_grant=grant,
         created_at=now,
         updated_at=now,
     )
+    if grant:
+        # An app's reply stays local too: with no target, nothing below pushes it.
+        reply.scope, reply.provider = "private", None
+        reply.target_provider = reply.target_external_id = None
 
     # If parent is provider-origin, reply back to provider — gated by the same
     # capabilities.publish chokepoint as artifact publish (the reply body is
@@ -536,6 +616,8 @@ async def api_artifact_reply_comment(request: web.Request) -> web.Response:
         return _err("parent comment not found", status=404)
     except (ArtifactNotFoundError, ArtifactReplacedError) as exc:
         return _err(str(exc), status=404)
+    except CommentsFullError:
+        return _comments_full(request, "artifact_reply_comment", slug)
     _audit(
         tool="artifact_reply_comment",
         request=request,

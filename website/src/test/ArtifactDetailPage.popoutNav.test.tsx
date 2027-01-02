@@ -11,7 +11,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { screen, waitFor, fireEvent } from '@testing-library/react'
 import { Routes, Route } from 'react-router-dom'
 import ArtifactDetailPage from '../pages/ArtifactDetailPage'
-import { renderWithProviders } from './helpers'
+import { createHttpOnlyTestStore, renderWithProviders } from './helpers'
 import { api } from '../api/client'
 import { forwardToMain } from '../utils/artifactPopout'
 import type { Artifact } from '../types'
@@ -59,7 +59,7 @@ function renderPage(popout: boolean) {
       <Route path="/artifacts" element={<div>library page target</div>} />
       <Route path="/chat" element={<div>chat page target</div>} />
     </Routes>,
-    { route: '/artifacts/cr-queue' },
+    { route: '/artifacts/cr-queue', store: createHttpOnlyTestStore() },
   )
 }
 

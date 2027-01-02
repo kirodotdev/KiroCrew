@@ -1,7 +1,6 @@
 """KAS machine mode: Crew's own engine reads a host-issued token file itself.
 
-``agent.kas_auth`` says who gives the engine on Crew's own bundle
-(``agent.kas_bundle``) its credential:
+``agent.kas_auth`` says who gives Crew's own engine its credential:
 
 - ``acp-callback``, the default: the engine asks Crew over ACP and Crew answers
   from its own sign-in.
@@ -18,8 +17,7 @@ Machine mode is honoured only while the ``crew_client`` feature preview is on
 It has no default service and no default token file. A missing or non-https
 endpoint or a missing region refuses the spawn (``machine_cell_missing``) instead of
 letting the engine choose its own default host, and an unset or unusable token path
-refuses it too (``machine_token_missing``). It runs on ``agent.kas_bundle`` only,
-because kiro-cli's relay has no machine mode (``machine_route_not_bundle``).
+refuses it too (``machine_token_missing``).
 
 The settings a spawn ran under travel on its spawn plan to the runtime
 (``SpawnPlan.machine_auth`` -> ``AcpRuntime._kas_machine_auth``), so a live session
@@ -28,6 +26,7 @@ is judged by the token file its process reads, not by the current configuration.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -46,13 +45,6 @@ CREW_CLIENT_PREVIEW = "crew_client"
 
 MACHINE_CELL_MISSING = "machine_cell_missing"
 MACHINE_TOKEN_MISSING = "machine_token_missing"
-MACHINE_ROUTE_NOT_BUNDLE = "machine_route_not_bundle"
-
-#: Why a machine-mode spawn is refused off ``agent.kas_bundle``.
-RELAY_REFUSAL = (
-    f"{MACHINE_ROUTE_NOT_BUNDLE}: machine mode runs only on Kiro Crew's own engine "
-    "bundle; set agent.kas_bundle to true"
-)
 
 #: The engine's own classes for a refused machine credential, as its errors name
 #: them (``data.errorType``, or the text).
@@ -291,10 +283,28 @@ def check_spawnable(machine: MachineAuth) -> None:
     """Raise the refusal a machine-mode spawn meets, if any. Blocking (stats a file)."""
     check_cell(machine)
     if not token_file_present(machine.token_path):
+        # The refusal text reaches HTTP callers (a 503 body), so it names the
+        # setting; the host's own log names the path, once per path.
+        key = hashlib.sha256(machine.token_path.encode("utf-8", "surrogatepass")).digest()[:16]
+        if key not in _MISSING_TOKEN_LOGGED:
+            # Only the last path is remembered: a changed setting is a new warning,
+            # and nothing grows with the paths the setting has named.
+            _MISSING_TOKEN_LOGGED.clear()
+            _MISSING_TOKEN_LOGGED.add(key)
+            logger.warning(
+                "machine mode: no readable, non-empty machine token file at %r",
+                machine.token_path or "<unset>",
+            )
         raise MachineAuthRefused(
             MACHINE_TOKEN_MISSING,
-            f"no readable, non-empty machine token file at {machine.token_path or '<unset>'}",
+            "no readable, non-empty machine token file at the path agent.kas_token_path "
+            + ("names" if machine.token_path else "should name (it is unset)"),
         )
+
+
+#: A digest of the last token path whose missing file was logged (one at most): a
+#: readiness poll checks every turn, and one warning per path says all there is.
+_MISSING_TOKEN_LOGGED: set[bytes] = set()
 
 
 def spawn_refusal(machine: MachineAuth) -> str:
@@ -378,7 +388,11 @@ def raise_turn_error(
     On a process started under machine mode (:func:`runs_machine_auth`) a rejected
     credential is the host token's: a personal sign-in cannot repair it. It is raised
     as that, terminal (a retry re-sends the same token) and with none of the sign-in
-    tags, so no sign-in card is offered. Every other error raises as it did.
+    tags, so no sign-in card is offered.
+
+    A signed-out answer that follows a renewal which failed without a refusal is
+    raised as that (``host_auth.renewal_failure``): the sign-in is still good. Terminal, so
+    the person reads it at once. Every other error raises as it did.
     """
     from kiro_crew.acp.client import AcpError, _raise_acp_error
     from kiro_crew.acp.error_frames import raw_error_detail
@@ -386,6 +400,17 @@ def raise_turn_error(
     try:
         _raise_acp_error(error, available_models, backend=backend)
     except AcpError as err:
+        if err.sign_in_needed and getattr(runtime, "_kas_sign_in_not_renewed", False) is True:
+            from kiro_crew.agent_sdk.host_auth import renewal_failure
+
+            text, tag = renewal_failure(
+                getattr(runtime, "_kas_organization_blocked", False) is True
+            )
+            later = AcpError(text, transient=False, user_worded=True)
+            setattr(later, tag, True)
+            later.raw_detail = raw_error_detail(error)
+            # No cause chain, as below.
+            raise later from None
         # A KAS model-gateway error is the gateway's, never the machine token's.
         if not runs_machine_auth(runtime) or err.kas_gateway_error:
             raise
@@ -401,15 +426,6 @@ def raise_turn_error(
         refused.raw_detail = raw_error_detail(error)
         # No cause chain: the sign-in tags on *err* must not reach any reader.
         raise refused from None
-
-
-def spawn_selects_bundle() -> bool:
-    """``agent.kas_bundle`` through the reader ``KasHarness.resolve_spawn`` uses
-    (``acp/harness/kas.py`` ``_bundle_route_selected``), for callers outside the ACP
-    layer, so the turn gate and the spawn cannot drift. Blocking; may raise."""
-    from kiro_crew.acp.harness.kas import _bundle_route_selected
-
-    return _bundle_route_selected()
 
 
 def person_vault_fenced() -> bool:

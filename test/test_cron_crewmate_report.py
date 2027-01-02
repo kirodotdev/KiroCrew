@@ -117,6 +117,8 @@ async def test_a_changed_crewmate_cron_result_wakes_the_conductor_once(monkeypat
     assert key == "member-alpha"
     assert prompt.startswith(wakes.WORKER_REPORT_PREFIX)
     assert "cron:hourly" in prompt and "3 new threads in #oncall" in prompt
+    # A scheduled run is no session of the Bot's, so its report links none.
+    assert "/members?" not in prompt
 
 
 @pytest.mark.asyncio

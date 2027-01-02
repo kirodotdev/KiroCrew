@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState, type MutableRefObject } from 'react'
 import { type MessageQuote, type MessageQuoteRole, prependQuote, quoteFromMessage } from './messageQuote'
 
 /**
@@ -8,7 +8,8 @@ import { type MessageQuote, type MessageQuoteRole, prependQuote, quoteFromMessag
  * one (the card in the composer shows which). The staged quote is scoped to the
  * slot it was taken from -- a slot switch drops it, since a quote of a message
  * in conversation A is meaningless as the opening of a send into B, and the
- * transcript it points at is no longer on screen to check.
+ * transcript it points at is no longer on screen to check. With `parked` the
+ * slot's own quote comes back with the slot.
  *
  * `consume()` is what `send()` calls: it hands back the record and the text to
  * send, and clears the stage in the same step so a failed send that restores
@@ -38,7 +39,7 @@ export interface UseMessageQuote {
   consume: (typed: string) => { quote: MessageQuote | null; text: string }
 }
 
-export function useMessageQuote({ slot, revealComposer, assistantName }: {
+export function useMessageQuote({ slot, revealComposer, assistantName, parked }: {
   /** The slot the surface shows; the stage is dropped when it changes. */
   slot?: string | null
   /** Bring the composer into view once the quote is staged. */
@@ -47,6 +48,9 @@ export function useMessageQuote({ slot, revealComposer, assistantName }: {
    *  its DM). Stamped on assistant quotes as `author`, so the card names the
    *  speaker the transcript names. Absent: the generic role label. */
   assistantName?: string
+  /** The quote the surface parks with its composer: kept up to date here, and
+   *  read back once the surface's own layout effect has taken a slot's park. */
+  parked?: MutableRefObject<MessageQuote | null>
 }): UseMessageQuote {
   const [pendingQuote, setPendingQuote] = useState<MessageQuote | null>(null)
   const pendingRef = useRef<MessageQuote | null>(null)
@@ -59,25 +63,29 @@ export function useMessageQuote({ slot, revealComposer, assistantName }: {
   const switched = lastSlot.current !== slot
   pendingRef.current = switched ? null : pendingQuote
   useLayoutEffect(() => {
-    if (!switched) return
+    const back = parked?.current ?? null
+    if (!switched && !back) return
     lastSlot.current = slot
-    setPendingQuote(null)
-  }, [switched, slot])
+    setPendingQuote(back)
+  }, [switched, slot, parked])
+  const hold = useCallback((q: MessageQuote | null) => {
+    pendingRef.current = q
+    if (parked) parked.current = q
+    setPendingQuote(q)
+  }, [parked])
 
   const quoteMessage = useCallback((role: MessageQuoteRole, content: string, ts?: string, mid?: string) => {
     const q = quoteFromMessage(role, content, ts, mid, role === 'assistant' ? assistantName : undefined)
     if (!q) return
-    pendingRef.current = q
-    setPendingQuote(q)
+    hold(q)
     revealComposer?.()
-  }, [revealComposer, assistantName])
-  const clearQuote = useCallback(() => { pendingRef.current = null; setPendingQuote(null) }, [])
+  }, [revealComposer, assistantName, hold])
+  const clearQuote = useCallback(() => hold(null), [hold])
   const restage = useCallback((q: MessageQuote | null) => {
     if (!q || pendingRef.current) return false
-    pendingRef.current = q
-    setPendingQuote(q)
+    hold(q)
     return true
-  }, [])
+  }, [hold])
   const recoverInto = useCallback((text: string, q: MessageQuote | null, live = true) => {
     if (!q) return text
     if (live && restage(q)) return text
@@ -86,10 +94,9 @@ export function useMessageQuote({ slot, revealComposer, assistantName }: {
   const consume = useCallback((typed: string) => {
     const q = pendingRef.current
     if (!q) return { quote: null, text: typed }
-    pendingRef.current = null
-    setPendingQuote(null)
+    hold(null)
     return { quote: q, text: prependQuote(typed, q) }
-  }, [])
+  }, [hold])
 
   return { pendingQuote, quoteMessage, clearQuote, restage, recoverInto, consume }
 }

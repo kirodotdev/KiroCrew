@@ -1,7 +1,7 @@
 // The Ask app's decisions (native/ask-app/handoff.h), driven without AppKit:
 // a small C harness reads one event per line and prints what the header
 // answers. main.m does what those answers say; when it hides, when it opens
-// the ask link and when it quits is decided here. ask-app-packaging.test.js
+// the ask link and the quit link, and when it quits is decided here. ask-app-packaging.test.js
 // pins how main.m wires each answer.
 const { describe, it, before, after } = require("node:test");
 const assert = require("node:assert/strict");
@@ -21,9 +21,10 @@ const HARNESS = String.raw`
 
 static void print(AskActions a, const AskHandOff *s) {
   printf("{\"hide\":%d,\"yieldTo\":%d,\"armHandOff\":%d,\"cancelHandOff\":%d,\"openAsk\":%d,"
-         "\"armWait\":%d,\"watch\":%d,\"quit\":%d,\"person\":%d,\"watched\":%d}\n",
+         "\"armWait\":%d,\"watch\":%d,\"quit\":%d,\"openQuit\":%d,\"replyQuit\":%d,"
+         "\"person\":%d,\"watched\":%d}\n",
          a.hide, a.yieldTo, a.armHandOff, a.cancelHandOff, a.openAsk, a.armWait, a.watch,
-         a.quit, s->person, s->watched);
+         a.quit, a.openQuit, a.replyQuit, s->person, s->watched);
 }
 
 int main(void) {
@@ -44,6 +45,8 @@ int main(void) {
     else if (!strcmp(ev, "running")) a = AskContainerRunning(&s, x);
     else if (!strcmp(ev, "ended")) a = AskContainerEnded(&s);
     else if (!strcmp(ev, "wait")) a = AskWaitOver(&s, x);
+    else if (!strcmp(ev, "quitAsked")) a = AskQuitAsked(&s, x);
+    else if (!strcmp(ev, "quitTold")) a = AskQuitTold(&s);
     else { printf("unknown event %s\n", ev); return 2; }
     print(a, &s);
   }
@@ -60,6 +63,8 @@ const NONE = {
   armWait: 0,
   watch: 0,
   quit: 0,
+  openQuit: 0,
+  replyQuit: 0,
 };
 
 describe("the Ask app's hand-off and end", { skip: CAN_COMPILE ? false : "needs a C compiler" }, () => {
@@ -235,14 +240,43 @@ describe("the Ask app's hand-off and end", { skip: CAN_COMPILE ? false : "needs 
       for (const step of out.slice(3)) assert.deepEqual(step.actions, NONE);
     });
 
-    it("has no say in the person's Quit, which only quits the Ask app", () => {
-      // AppKit's own Quit terminates the app; no link is opened on the way out.
-      const header = fs.readFileSync(path.join(ASK_APP_DIR, "handoff.h"), "utf8");
-      for (const gone of ["AskQuitAsked", "openCloseFirst", "close link"]) {
-        assert.equal(header.includes(gone), false, gone);
+  });
+
+  // "quitAsked P": applicationShouldTerminate:, with the containing app running as P (0 for none).
+  describe("the person's Quit", () => {
+    it("tells a running containing app with the quit link first, and quits once that open answered", () => {
+      const out = drive("launched 1", "running 7", "activated", "resigned", "quitAsked 7", "quitTold", "quitTold");
+      assert.deepEqual(out[4].actions, only({ cancelHandOff: 1, openQuit: 1 }), "the quit waits for the open");
+      assert.deepEqual(out[5].actions, only({ replyQuit: 1 }));
+      assert.deepEqual(out[6].actions, NONE, "the open's answer and the fallback let the quit go on once");
+    });
+
+    it("tells a containing app the hand-off started, once it runs, though it is not watched yet", () => {
+      const out = drive("launched 1", "activated", "resigned", "quitAsked 9");
+      assert.equal(out[3].watched, 0);
+      assert.deepEqual(out[3].actions, only({ cancelHandOff: 1, openQuit: 1 }));
+    });
+
+    it("opens nothing when no containing app runs, since the link would start it", () => {
+      for (const events of [
+        ["launched 1", "activated", "resigned", "quitAsked 0"],
+        ["launched 1", "running 7", "quitAsked 0"],
+      ]) {
+        const out = drive(...events);
+        assert.deepEqual(out[out.length - 1].actions, only({ cancelHandOff: 1 }), events.join(", "));
+        assert.deepEqual(drive(...events, "quitTold").pop().actions, NONE, "and has no quit to let go on");
       }
-      const main = fs.readFileSync(path.join(ASK_APP_DIR, "main.m"), "utf8");
-      assert.equal(main.includes("applicationShouldTerminate"), false, "main.m leaves Quit to AppKit");
+    });
+
+    it("asks nothing more on its own quit, once the containing app is gone or was never there", () => {
+      assert.deepEqual(drive("launched 1", "running 7", "ended", "quitAsked 7")[3].actions, NONE);
+      assert.deepEqual(drive("launched 0", "quitAsked 0")[1].actions, NONE);
+    });
+
+    it("hides, hands off and quits again for nothing once the Quit has begun", () => {
+      const out = drive("launched 1", "running 7", "activated", "quitAsked 7", "resigned", "fallback", "activated", "ended", "wait 7");
+      assert.equal(out[3].actions.cancelHandOff, 1, "an ask link still owed is dropped");
+      for (const step of out.slice(4)) assert.deepEqual(step.actions, NONE);
     });
   });
 });

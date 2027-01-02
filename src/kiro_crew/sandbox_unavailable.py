@@ -185,6 +185,28 @@ def _config_not_read() -> str:
         return CONFIG_UNREADABLE
 
 
+def _config_unread_cause() -> str:
+    """Why the config file does not parse and how to fix it, or ``""`` when it does.
+
+    For wording only, beside :func:`_config_not_read`. Names the first of
+    ``config.json`` and its overlay that is not UTF-8 text or not JSON, as the
+    gateway's own start report does. Blocking: reads both files.
+    """
+    try:
+        from kiro_crew.config.paths import data_home_display  # circular import, as above
+        from kiro_crew.config.syntax_report import find_config_syntax_errors
+
+        found = find_config_syntax_errors()
+        if not found:
+            return ""
+        shown = (
+            found[0].summary().replace(str(found[0].path), data_home_display(found[0].path.name))
+        )
+        return f"{shown} To fix it: {found[0].fix}, then save the file. "
+    except Exception:  # noqa: BLE001 - the refusal keeps its general wording
+        return ""
+
+
 #: Tiers whose sandbox leaves ``~/.ssh`` readable to the agent child. On these
 #: the forward is the default: a child that can already open the private key
 #: files gains nothing new from the agent socket except reach to keys that never
@@ -614,8 +636,9 @@ def agent_confinement_evidence(cgroup_path: str = "/proc/self/cgroup") -> str | 
     # The single name for the slice is sandbox_tiers (beside _IN_SANDBOX_MARKER),
     # a lower layer this module already depends on — never a literal.
     try:
-        with open(cgroup_path, encoding="utf-8") as fh:
-            if _CGROUP_AGENTS_SLICE in fh.read():
+        # Bytes: the kernel prints a group's path raw, so it need not be UTF-8.
+        with open(cgroup_path, "rb") as fh:
+            if _CGROUP_AGENTS_SLICE.encode() in fh.read():
                 return f"this process is in the {_CGROUP_AGENTS_SLICE} cgroup scope"
     except OSError:
         pass
@@ -644,8 +667,8 @@ def agent_confinement_is_kirocrew_own(cgroup_path: str = "/proc/self/cgroup") ->
     if os.environ.get(_IN_SANDBOX_MARKER):
         return True
     try:
-        with open(cgroup_path, encoding="utf-8") as fh:
-            return _CGROUP_AGENTS_SLICE in fh.read()
+        with open(cgroup_path, "rb") as fh:
+            return _CGROUP_AGENTS_SLICE.encode() in fh.read()
     except OSError:
         return False
 
@@ -911,8 +934,7 @@ SandboxUnavailableError.__module__ = "kiro_crew.sandbox"
 #: it is the ONE definition every consumer keys on — :func:`launcher_exit_line`
 #: (which :func:`launcher_refusal`, ``kiro_cli``'s probes and the sandboxed hook
 #: scan's runner in ``git_config_hooks.py`` read it through) and the clone
-#: probe's exit classifier in
-#: ``apps/builtins/auto_improvement/backend/clone_setup.py`` — and each prefix
+#: probe's exit classifier in the Auto-Improvement app — and each prefix
 #: is pinned against the generated launcher by a round-trip test so the tuple
 #: cannot drift from the script that emits it. ``sandbox: WARNING`` is
 #: deliberately absent: the launcher warns and then still runs the child.

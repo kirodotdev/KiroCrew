@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../api/client'
 import ErrorNotice from '../components/ErrorNotice'
+import StatusNotice from '../components/StatusNotice'
 import type { CronJob } from '../types'
 import { i18nT } from '../i18n/t'
 
@@ -30,7 +31,18 @@ export function JobRunText({ job }: { job: CronJob }) {
           `title=` tooltip alone -- invisible on touch, unreadable to a
           screen reader, and no hand-off. The failure decides the
           surface, never the shape of the job that produced it. */}
-      {lastError && (
+      {/* A run that met a spent usage limit waits for its reset: its text is no
+          error, so it reads muted under the usage-limit label, not as Last Error. */}
+      {lastError && job.usage_limit_held === true && (
+        <div className="flex flex-col gap-1.5" data-testid="schedule-job-usage-limit-held">
+          <div className="text-[12px] text-muted font-medium">{i18nT('components.executionsView.held')}</div>
+          <div className="text-[12px] text-muted whitespace-pre-wrap">{lastError}</div>
+        </div>
+      )}
+      {job.routine_ended === true && (
+        <StatusNotice tone="info" message={i18nT('pages.schedulePage.routine_ended', { ask: i18nT('desktopAgent.ask') })} className="shrink-0" testId="schedule-job-routine-ended" />
+      )}
+      {lastError && job.usage_limit_held !== true && (
         <>
           {/* No hand-off: JobForm draft */}
           {/* A `last_error` is often a multi-frame Python traceback. The

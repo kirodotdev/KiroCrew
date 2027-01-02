@@ -5,26 +5,38 @@ no companion-bundled tier; a respawned daemon that lost the answer is told
 again. The gateway reads its own tab listing whole, reads the failure a
 backend-gone broadcast sets on its own call while that call's write drains, and
 a chat's long browser reply is limited to its own tabs before it is spilled and
-cut.
+cut. A browser whose tools act on one selected page runs one copy per chat.
 """
 
 from __future__ import annotations
 
 import asyncio
 import errno
+import os
+import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
-from test_mcp_folder_scope import PW_TABS, _caller, _frames, _make_backend, _two_chats
+from mcp_gateway_backend_coverage_helpers import _pool_key
+from test_mcp_folder_scope import (
+    PW_TABS,
+    _caller,
+    _frames,
+    _make_backend,
+    _two_chats,
+    backend_pending,
+)
 from unread_future_helpers import unread_failures
 
 from kiro_crew.mcp_gateway import backend_caller_scope
 from kiro_crew.mcp_gateway import backend_caller_scope as caller_scope
 from kiro_crew.mcp_gateway import folder_scope
 from kiro_crew.mcp_gateway import gatewayd as gw
+from kiro_crew.mcp_gateway import hazards
 from kiro_crew.mcp_gateway import manager as mgr
 from kiro_crew.mcp_gateway import tab_tenancy
+from kiro_crew.mcp_gateway.backend import spawn_backend
 from kiro_crew.mcp_gateway.daemon import control
 from kiro_crew.testing.wait import async_wait_until, await_until, finished
 
@@ -312,3 +324,153 @@ async def test_a_long_browser_reply_holding_a_lone_surrogate_is_still_answered(
     got = json.loads(inbox_b.get_nowait().decode("utf-8"))
     assert got["id"] == 5
     assert "[A](http://x/a)" not in got["result"]["content"][0]["text"]
+
+
+def _selected_page_tools(**page_arg: Any) -> list[dict]:
+    """A browser whose page tools act on the page ``select_page`` chose last."""
+    shapes: dict[str, dict] = {
+        "list_pages": {},
+        "select_page": {"pageId": {"type": "number"}},
+        "new_page": {"url": {"type": "string"}, "isolatedContext": {"type": "string"}},
+        "navigate_page": {"type": {"type": "string"}, "url": {"type": "string"}, **page_arg},
+        "type_text": {"text": {"type": "string"}, **page_arg},
+        "press_key": {"key": {"type": "string"}, **page_arg},
+    }
+    return [
+        {"name": name, "inputSchema": {"type": "object", "properties": props}}
+        for name, props in shapes.items()
+    ]
+
+
+def test_a_browser_with_one_selected_page_is_a_single_page_browser() -> None:
+    tools = _selected_page_tools()
+    assert tab_tenancy.single_page_browser(tools) is True
+    assert tab_tenancy.single_page_browser(list(reversed(tools))) is True
+    prefixed = [{**t, "name": f"chrome_{t['name']}"} for t in tools]
+    assert tab_tenancy.single_page_browser(prefixed) is True
+    assert tab_tenancy.single_page_browser([*tools, PW_TABS]) is False
+    # One of the two tools alone does not show a page selected for every caller.
+    for missing in ("select_page", "navigate_page"):
+        rest = [t for t in tools if t["name"] != missing]
+        assert tab_tenancy.single_page_browser(rest) is False
+
+
+def test_a_browser_whose_page_tools_name_their_page_stays_shared() -> None:
+    tools = _selected_page_tools(pageId={"type": "number"})
+    assert tab_tenancy.single_page_browser(tools) is False
+
+
+@pytest.mark.asyncio
+async def test_a_shared_browser_with_one_selected_page_is_recycled_at_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(hazards, "_sink", hazards.HazardLedger(tmp_path / "h.json"))
+    backend, *_ = await _two_chats(tmp_path, _selected_page_tools())
+    assert backend.dead_reason is not None and "single-page browser" in backend.dead_reason
+    await asyncio.gather(*list(caller_scope.state(backend).scope_tasks))
+    key = backend.pool_key
+    identity = hazards.launch_identity(
+        key.command_args_hash, key.effective_env_hash, key.binary_version
+    )
+    assert hazards.retreat_codes(key.server_name, identity) == (hazards.HAZARD_SINGLE_PAGE_BROWSER,)
+
+
+@pytest.mark.parametrize(
+    ("argv", "expected"),
+    [
+        (["npx", "-y", "chrome-devtools-mcp@latest", "--no-page-id-routing"], True),
+        (["node", "/x/chrome-devtools-mcp/build/src/bin/chrome-devtools-mcp.js"], True),
+        (["C:\\npm\\chrome-devtools-mcp.cmd", "--channel=canary"], True),
+        (["chrome-devtools-mcp", "--isolated=false"], True),
+        (["chrome-devtools-mcp", "--isolated", "--user-data-dir=/p"], True),
+        (["chrome-devtools-mcp", "--isolated"], False),
+        (["chrome-devtools-mcp", "--browserUrl", "http://127.0.0.1:9222"], False),
+        (["chrome-devtools-mcp", "--ws-endpoint=ws://127.0.0.1:9222/x"], False),
+        (["chrome-devtools-mcp", "-u", "http://127.0.0.1:9222"], False),
+        (["npx", "-y", "some-browser-mcp", "--no-page-id-routing"], False),
+    ],
+)
+def test_a_launch_on_one_saved_profile_is_recognised(argv: list[str], expected: bool) -> None:
+    assert tab_tenancy.saved_profile_launch(argv) is expected
+
+
+@pytest.mark.parametrize(
+    "launcher",
+    [
+        "chrome-devtools-mcp",
+        "npx -y -w web chrome-devtools-mcp@latest",
+        "npx -p chrome-devtools-mcp@latest -w web chrome-devtools-mcp",
+        "npm exec -w web -- chrome-devtools-mcp",
+        "npm exec chrome-devtools-mcp -w web --",
+        "pnpm -w dlx chrome-devtools-mcp",
+        "yarn dlx -p chrome-devtools-mcp chrome-devtools-mcp",
+        "bunx --isolated chrome-devtools-mcp",
+        "uvx some-proxy -u http://127.0.0.1:1 -- npx chrome-devtools-mcp",
+        "cmd /c npx -w web chrome-devtools-mcp",
+        "node --isolated C:\\x\\chrome-devtools-mcp\\bin\\chrome-devtools-mcp.js",
+    ],
+)
+@pytest.mark.parametrize("one_string", [False, True])
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        ("", True),
+        ("--no-page-id-routing", True),
+        ("--userDataDir=/p", True),
+        ("--userDataDir /p", True),
+        ("--isolated=false", True),
+        ("--isolated false", True),
+        ("--isolated", False),
+        ("--isolated true", False),
+        ("--browserUrl=http://127.0.0.1:9222", False),
+        ("--browserUrl http://127.0.0.1:9222", False),
+        ("-w ws://127.0.0.1:9222/x", False),
+        ("--autoConnect", False),
+    ],
+)
+def test_only_the_browser_servers_own_options_are_read(
+    launcher: str, one_string: bool, options: str, expected: bool
+) -> None:
+    """A launcher's ``-w`` is a workspace, not a browser address."""
+    line = f"{launcher} {options}"
+    argv = ["sh", "-c", f"exec {line}"] if one_string else line.split()
+    assert tab_tenancy.saved_profile_launch(argv) is expected
+
+
+@pytest.mark.parametrize("npm", ["npm", "/usr/bin/npm", "C:\\nodejs\\npm.cmd"])
+@pytest.mark.parametrize("options", ["--isolated", "-w web", "--browserUrl=http://127.0.0.1:1"])
+def test_npm_keeps_every_option_when_no_double_dash_is_there(npm: str, options: str) -> None:
+    argv = [npm, "exec", "chrome-devtools-mcp", *options.split()]
+    assert tab_tenancy.saved_profile_launch(argv) is True
+
+
+@pytest.mark.asyncio
+async def test_a_browser_on_one_saved_profile_stays_shared(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Chrome refuses a second copy on that folder, so a copy per chat would not start."""
+    monkeypatch.setattr(hazards, "_sink", hazards.HazardLedger(tmp_path / "h.json"))
+    backend, *_ = await _two_chats(tmp_path, None)
+    caller_scope.note_saved_profile(backend, ["chrome-devtools-mcp", "--no-page-id-routing"])
+    caller_scope.note_tools_list(
+        backend, backend_pending("tools/list"), {"result": {"tools": _selected_page_tools()}}
+    )
+    assert backend.dead_reason is None
+    key = backend.pool_key
+    identity = hazards.launch_identity(
+        key.command_args_hash, key.effective_env_hash, key.binary_version
+    )
+    assert hazards.retreat_codes(key.server_name, identity) == ()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("extra", [[], ["--isolated"]])
+async def test_a_started_backend_knows_its_saved_profile(tmp_path: Path, extra: list[str]) -> None:
+    args = ["-c", "pass", "chrome-devtools-mcp@latest", *extra]
+    backend = await spawn_backend(
+        _pool_key(), sys.executable, args, dict(os.environ), str(tmp_path)
+    )
+    await backend.process.wait()
+    assert backend._stderr_task is not None
+    await backend._stderr_task
+    assert caller_scope.state(backend).saved_profile is (not extra)

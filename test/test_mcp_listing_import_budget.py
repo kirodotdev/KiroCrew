@@ -260,14 +260,22 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: ``computer_use.types_cursor_motion`` (``types`` sat at the line-cap target) and re-exports
 #: them; the module count rose by those two files, which import nothing of the package, and
 #: nothing new loads.
+#: Raised by 1 for ``mcp-core`` (534 to 535): the line-cap split of
+#: ``browser_harness.ops`` moved the walker-source assembly into
+#: ``browser_harness.ops_walker``, which ``ops`` imports; the module count rose by that
+#: one file and nothing new loads.
+#: Raised by 1 more for every server: ``dashboard.session_favorites`` lives in its own
+#: config owner, ``kiro_crew.config.sections_dashboard_favorites``, which the sections
+#: facade imports with the rest of its owners; every module it imports was loaded
+#: already, so that one file is the whole rise.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 534,
-    "mcp-cron": 389,
-    "mcp-guide": 383,
-    "mcp-mate": 387,
-    "mcp-work": 384,
-    "mcp-panel": 459,
-    "mcp-dashboard": 388,
+    "mcp-core": 536,
+    "mcp-cron": 390,
+    "mcp-guide": 384,
+    "mcp-mate": 388,
+    "mcp-work": 385,
+    "mcp-panel": 460,
+    "mcp-dashboard": 389,
 }
 
 #: The modules that read the two live values in the spawn tools' descriptions. They are
@@ -409,6 +417,32 @@ def test_the_server_answers_both_requests_before_its_handlers_load(
     assert by_id[2]["result"]["tools"], "the list went out empty"
     handler_module, _ = mcp_entry.SLIM_SERVERS[command]
     assert handler_module not in modules
+
+
+#: What a Bot's tool list must not load or list while the ``decision_cards`` preview is
+#: off, as it is in every listing here (the child's config sets no preview).
+_DECISION_CARD_MODULES = (
+    "kiro_crew.mcp_mate_decision_cards",
+    "kiro_crew.dashboard.decision_cards",
+    "kiro_crew.dashboard.handlers.decision_cards",
+    "kiro_crew.dashboard.command_pictures",
+)
+_DECISION_CARD_TOOLS = {
+    "decision_card",
+    "decision_card_withdraw",
+    "decision_card_list",
+    "command_picture",
+}
+
+
+@pytest.mark.parametrize("command", ["mcp-core", "mcp-mate"])
+def test_a_tool_list_with_the_decision_cards_preview_off_loads_nothing_of_them(
+    command: str, listed: dict[str, tuple[list[dict], set[str]]]
+) -> None:
+    frames, modules = listed[command]
+    assert [m for m in _DECISION_CARD_MODULES if m in modules] == []
+    (listing,) = [frame for frame in frames if frame.get("id") == 2]
+    assert _DECISION_CARD_TOOLS.isdisjoint(t["name"] for t in listing["result"]["tools"])
 
 
 @pytest.mark.parametrize("command", sorted(PACKAGE_MODULE_CEILING))

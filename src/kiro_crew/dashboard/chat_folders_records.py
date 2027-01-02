@@ -967,6 +967,8 @@ async def migrate_folder_member_labels(state: DashboardState, cfg: KiroCrewConfi
                 "Check a folder's Default agent",
                 body,
                 i18n={"id": note_id, "params": {"folders": folders}},
+                # Said once per install, and only the person knows which agent they meant.
+                waits_on_person=True,
             )
             # Read before any await: a later note replaces the state-wide future.
             persisted = state.last_notification_persist

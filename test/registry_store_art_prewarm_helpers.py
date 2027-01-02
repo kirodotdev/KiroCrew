@@ -174,3 +174,28 @@ async def _settled(aw: Any, what: str) -> Any:
             f"{what} still running after {loop.time() - started:.1f}s "
             f"(lost-run ceiling {_BARRIER_CEILING_SECS:.0f}s)"
         )
+
+
+def _spend_budget_at(monkeypatch, spent: Any) -> None:
+    """Let the batch budget run out when the test sets *spent*, never by a clock.
+
+    The budget also counts the row scan, whose thread hops take longer than any short
+    budget on a busy machine, so a short one can end a prewarm before its first row. A
+    batch that ends on its own needs no budget. *spent* is an ``asyncio.Event``.
+    """
+    import asyncio
+
+    finish = reg_mod._finish_prewarm_batch
+
+    async def _finish(registry_name: str, batch: Any, state: Any, total: int) -> int:
+        out = asyncio.ensure_future(spent.wait())
+        try:
+            await asyncio.wait({batch, out}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            out.cancel()
+        state.deadline = asyncio.get_running_loop().time()
+        return await finish(registry_name, batch, state, total)
+
+    monkeypatch.setattr(reg_mod, "_PREWARM_BATCH_BUDGET", 3600.0)
+    monkeypatch.setattr(reg_mod, "_PREWARM_LISTING_WAIT", 3600.0)
+    monkeypatch.setattr(reg_mod, "_finish_prewarm_batch", _finish)

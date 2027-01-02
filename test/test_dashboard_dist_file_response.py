@@ -174,6 +174,28 @@ async def test_a_byte_range_is_answered_as_file_response_does(tmp_path: Path) ->
 
 
 @pytest.mark.asyncio
+async def test_a_range_with_another_tag_gets_the_whole_file(tmp_path: Path) -> None:
+    """A download that resumes on a changed file must not join old and new bytes."""
+    dist = _with_fractional_mtime(_dist_with(tmp_path, "clip.mp4", b"abcdef"), "clip.mp4")
+    async with TestClient(TestServer(_app(dist))) as client:
+
+        async def resume(if_range: str) -> tuple[int, bytes]:
+            headers = {"Range": "bytes=2-", "If-Range": if_range}
+            resp = await client.get("/assets/clip.mp4", headers=headers)
+            return resp.status, await resp.read()
+
+        etag = (await client.get("/assets/clip.mp4")).headers["ETag"]
+        assert await resume(etag) == (206, b"cdef")
+        for other in (f"W/{etag}", '"another"', "no validator", ""):
+            assert await resume(other) == (200, b"abcdef"), other
+
+        clip = dist / "assets" / "clip.mp4"
+        clip.write_bytes(b"ABCDEF")
+        os.utime(clip, (1_700_000_100, 1_700_000_100))
+        assert await resume(etag) == (200, b"ABCDEF")
+
+
+@pytest.mark.asyncio
 async def test_brotli_is_preferred_and_the_type_is_the_original_files(tmp_path: Path) -> None:
     dist = _dist_with(tmp_path, "a.js", b"plain")
     (dist / "assets" / "a.js.br").write_bytes(b"br-bytes")

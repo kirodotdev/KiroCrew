@@ -354,7 +354,7 @@ describe('all session dashboards', () => {
     fireEvent.change(await within(inbox).findByPlaceholderText(/type a custom answer/i), { target: { value: 'eu-west-1' } })
     vi.mocked(api.pendingQuestions).mockResolvedValue([])
     await act(async () => { await queryClient.refetchQueries({ queryKey: ['command-center', 'questions'] }) })
-    expect(await screen.findByText(/The agent in "Session 1" stopped waiting for "Which release\?", so your answers weren't sent\. They're in that session's composer/)).toBeVisible()
+    expect(await screen.findByText(/The agent in "Session 1" stopped waiting for "Which release\?"\. Your answers are in that session's composer/)).toBeVisible()
     expect(screen.queryByText('Which release?')).not.toBeInTheDocument()
     // The notice is listed but not counted: nothing in it needs an answer.
     expect(screen.getByRole('button', { name: 'Needs you (0)' })).toBeInTheDocument()

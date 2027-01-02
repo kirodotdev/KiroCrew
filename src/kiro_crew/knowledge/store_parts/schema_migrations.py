@@ -28,8 +28,20 @@ if TYPE_CHECKING:
     from kiro_crew.knowledge.store import KnowledgeStore
 
 
+_ITEMS_FTS_TABLE = """CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
+                title, content, tags, content=items, content_rowid=rowid
+            )"""
+
+_ENTITY_TEXT_WRITERS_TABLE = """CREATE TABLE IF NOT EXISTS entity_text_writers (
+                entity_id TEXT NOT NULL,
+                audience TEXT NOT NULL,
+                PRIMARY KEY (entity_id, audience)
+            ) WITHOUT ROWID"""
+
+
 def _init_schema(self: KnowledgeStore):
-    self.db.executescript("""
+    self.db.executescript(
+        """
             CREATE TABLE IF NOT EXISTS sources (
                 id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
@@ -61,9 +73,9 @@ def _init_schema(self: KnowledgeStore):
             CREATE INDEX IF NOT EXISTS idx_items_source_id ON items(source_id);
             CREATE INDEX IF NOT EXISTS idx_items_status ON items(status);
 
-            CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
-                title, content, tags, content=items, content_rowid=rowid
-            );
+            """
+        + _ITEMS_FTS_TABLE
+        + """;
 
             CREATE TABLE IF NOT EXISTS entities (
                 id TEXT PRIMARY KEY,
@@ -95,6 +107,20 @@ def _init_schema(self: KnowledgeStore):
             CREATE TRIGGER IF NOT EXISTS entity_aliases_del AFTER DELETE ON entities
             FOR EACH ROW BEGIN
                 DELETE FROM entity_aliases WHERE entity_id = old.id;
+            END;
+
+            -- One row per (entity, audience of a document that wrote its
+            -- description or aliases; '' is Global): knowledge/audience.py
+            -- shows that text to a bot or an app only when it may read every
+            -- audience listed. A row outlives its document, so the text stays
+            -- hidden from readers that never could read the writer.
+            """
+        + _ENTITY_TEXT_WRITERS_TABLE
+        + """;
+
+            CREATE TRIGGER IF NOT EXISTS entity_text_writers_del AFTER DELETE ON entities
+            FOR EACH ROW BEGIN
+                DELETE FROM entity_text_writers WHERE entity_id = old.id;
             END;
 
             CREATE TABLE IF NOT EXISTS entity_relations (
@@ -258,7 +284,8 @@ def _init_schema(self: KnowledgeStore):
                 dismissed_at TEXT NOT NULL
             );
 
-        """)
+        """
+    )
     self.db.commit()
 
 
@@ -310,6 +337,10 @@ _SEARCH_INDEXES = (
     # relations table once per deleted chunk.
     "CREATE INDEX IF NOT EXISTS idx_entity_relations_source_item "
     "ON entity_relations(source_item_id)",
+    # The sources list asks which documents were cut (knowledge/partial_index.py)
+    # on every poll. Few or none are, so this keeps it off the items table.
+    "CREATE INDEX IF NOT EXISTS idx_items_partial ON items(source_id) "
+    "WHERE document_lines IS NOT NULL",
 )
 
 
@@ -389,6 +420,72 @@ def _ensure_entity_alias_index(self: KnowledgeStore) -> None:
 #: cached vector matrix valid.
 _VECTOR_ITEM_COLUMNS = "id, embedding, embedding_sig, status, source_id, namespace"
 
+_VECTOR_GENERATION_TABLE = (
+    "CREATE TABLE IF NOT EXISTS vector_generation ("
+    "id INTEGER PRIMARY KEY CHECK (id = 1), gen INTEGER NOT NULL)"
+)
+
+_VECTOR_GENERATION_TRIGGERS = tuple(
+    f"CREATE TRIGGER IF NOT EXISTS {name} {event} FOR EACH ROW "
+    "BEGIN UPDATE vector_generation SET gen = random() WHERE id = 1; END"
+    for name, event in (
+        ("vector_gen_items_ins", "AFTER INSERT ON items"),
+        ("vector_gen_items_del", "AFTER DELETE ON items"),
+        ("vector_gen_items_upd", f"AFTER UPDATE OF {_VECTOR_ITEM_COLUMNS} ON items"),
+        ("vector_gen_locations_ins", "AFTER INSERT ON source_locations"),
+        ("vector_gen_locations_del", "AFTER DELETE ON source_locations"),
+        ("vector_gen_locations_upd", "AFTER UPDATE OF item_id, source_id ON source_locations"),
+    )
+)
+
+
+def _is_as_made(db: sqlite3.Connection, table: str, made: str) -> bool:
+    """Whether *table* is stored as the library makes it, with nothing else defined on it."""
+    return [" ".join(row[0].split()) for row in _defined_on(db, table)] == [_as_stored(made)]
+
+
+def _defined_on(db: sqlite3.Connection, table: str) -> list[tuple[str]]:
+    return db.execute(
+        "SELECT sql FROM sqlite_schema WHERE tbl_name = ? COLLATE NOCASE AND sql IS NOT NULL",
+        (table,),
+    ).fetchall()
+
+
+def _as_stored(made: str) -> str:
+    return " ".join(made.replace(" IF NOT EXISTS", "", 1).split())
+
+
+def own_counter_triggers(db: sqlite3.Connection) -> frozenset[str]:
+    """The stored text of the counter triggers, or none when their table is not the library's.
+
+    The snapshot redactor lets a trigger with this text fire: it only puts a new random
+    number into the one row of ``vector_generation``.
+    """
+    if not _is_as_made(db, "vector_generation", _VECTOR_GENERATION_TABLE):
+        return frozenset()
+    return frozenset(_as_stored(trigger) for trigger in _VECTOR_GENERATION_TRIGGERS)
+
+
+def has_own_text_writers(db: sqlite3.Connection) -> bool:
+    """Whether ``entity_text_writers`` is the library's own table without row ids."""
+    return _is_as_made(db, "entity_text_writers", _ENTITY_TEXT_WRITERS_TABLE)
+
+
+def mark_items_fts_rebuilt_from_rows(db: sqlite3.Connection) -> bool:
+    """Say that SQLite's own ``'rebuild'`` filled the library's ``items_fts``.
+
+    That indexes the rows as they are, without the CJK segmenter, which is the format of
+    version 0, so the next search indexes them again. Another index keeps its number. False
+    when the library's index has a version this build does not know, whose meaning a rebuild
+    would change unseen.
+    """
+    if not _is_as_made(db, "items_fts", _ITEMS_FTS_TABLE):
+        return True
+    if db.execute("PRAGMA user_version").fetchone()[0] > FTS_INDEX_VERSION:
+        return False
+    db.execute("PRAGMA user_version = 0")
+    return True
+
 
 def _ensure_vector_generation(self: KnowledgeStore) -> None:
     """Keep ``vector_generation.gen`` changing with every vector-relevant write.
@@ -402,15 +499,6 @@ def _ensure_vector_generation(self: KnowledgeStore) -> None:
     repeat a value a cache already holds for different rows.
     """
     db = self.db
-    bump = "BEGIN UPDATE vector_generation SET gen = random() WHERE id = 1; END"
-    triggers = (
-        ("vector_gen_items_ins", "AFTER INSERT ON items"),
-        ("vector_gen_items_del", "AFTER DELETE ON items"),
-        ("vector_gen_items_upd", f"AFTER UPDATE OF {self._VECTOR_ITEM_COLUMNS} ON items"),
-        ("vector_gen_locations_ins", "AFTER INSERT ON source_locations"),
-        ("vector_gen_locations_del", "AFTER DELETE ON source_locations"),
-        ("vector_gen_locations_upd", "AFTER UPDATE OF item_id, source_id ON source_locations"),
-    )
     # Every open runs this, and a write here would make each open wait on
     # any writer in another process; once everything exists it only reads.
     present = {
@@ -421,17 +509,14 @@ def _ensure_vector_generation(self: KnowledgeStore) -> None:
         ).fetchall()
     }
     if (
-        len(present) == len(triggers) + 1
+        len(present) == len(_VECTOR_GENERATION_TRIGGERS) + 1
         and db.execute("SELECT 1 FROM vector_generation WHERE id = 1").fetchone()
     ):
         return
-    db.execute(
-        "CREATE TABLE IF NOT EXISTS vector_generation ("
-        "id INTEGER PRIMARY KEY CHECK (id = 1), gen INTEGER NOT NULL)"
-    )
+    db.execute(_VECTOR_GENERATION_TABLE)
     db.execute("INSERT OR IGNORE INTO vector_generation (id, gen) VALUES (1, random())")
-    for name, event in triggers:
-        db.execute(f"CREATE TRIGGER IF NOT EXISTS {name} {event} FOR EACH ROW {bump}")
+    for trigger in _VECTOR_GENERATION_TRIGGERS:
+        db.execute(trigger)
 
 
 def vector_generation(self: KnowledgeStore) -> int | None:
@@ -447,28 +532,48 @@ def vector_generation(self: KnowledgeStore) -> int | None:
     return None if row is None else int(row[0])
 
 
+def _add_column(db: sqlite3.Connection, alter: str) -> None:
+    """Run *alter*, an ``ALTER TABLE ... ADD COLUMN``; a column already there counts as added.
+
+    ``_migrate`` reads a table's columns and then adds the missing ones with no lock held in
+    between, so two stores opening one library at once both add each column it lacks. SQLite
+    has no ``ADD COLUMN IF NOT EXISTS``, and the second ``ALTER`` fails with ``duplicate column
+    name`` on the column the first one added. Any other error is raised.
+    """
+    try:
+        db.execute(alter)
+    except sqlite3.OperationalError as exc:
+        if "duplicate column" not in str(exc).lower():
+            raise
+
+
 def _migrate(self: KnowledgeStore):
     """Add columns that may be missing in older databases."""
     cols = {r[1] for r in self.db.execute("PRAGMA table_info(items)").fetchall()}
     if "namespace" not in cols:
-        self.db.execute("ALTER TABLE items ADD COLUMN namespace TEXT DEFAULT 'default'")
+        _add_column(self.db, "ALTER TABLE items ADD COLUMN namespace TEXT DEFAULT 'default'")
         self.db.execute("CREATE INDEX IF NOT EXISTS idx_items_namespace ON items(namespace)")
     # Embedding provenance: which embed setup produced the stored vector, and when.
     # NULL on existing rows -> treated as stale, re-embedded on the next sig-gated
     # rebuild (manual or watcher self-heal).
     if "embedding_sig" not in cols:
-        self.db.execute("ALTER TABLE items ADD COLUMN embedding_sig TEXT")
+        _add_column(self.db, "ALTER TABLE items ADD COLUMN embedding_sig TEXT")
     if "embedded_at" not in cols:
-        self.db.execute("ALTER TABLE items ADD COLUMN embedded_at TEXT")
+        _add_column(self.db, "ALTER TABLE items ADD COLUMN embedded_at TEXT")
     # Whole-doc extracted-text hash, the cross-source de-dup key (knowledge/dedup.py).
     # NULL on legacy rows -> they fall back to the fuzzy (embedding) dedup tier.
     if "content_hash" not in cols:
-        self.db.execute("ALTER TABLE items ADD COLUMN content_hash TEXT")
+        _add_column(self.db, "ALTER TABLE items ADD COLUMN content_hash TEXT")
     # When this chunk was stored from a failed extraction call (no entities, no
     # summary, through no fault of the text). NULL on legacy rows and on every
     # chunk whose call returned a reply, so a NULL claims what the row always did.
     if "extraction_failed_at" not in cols:
-        self.db.execute("ALTER TABLE items ADD COLUMN extraction_failed_at TEXT")
+        _add_column(self.db, "ALTER TABLE items ADD COLUMN extraction_failed_at TEXT")
+    # Line figures of a document the chunker cut (knowledge/partial_index.py). NULL
+    # on every chunk of a whole document, and on legacy rows, which never said.
+    for col in ("indexed_lines", "document_lines"):
+        if col not in cols:
+            _add_column(self.db, f"ALTER TABLE items ADD COLUMN {col} INTEGER")
     # Index created here (not in the CREATE TABLE DDL) so it runs only after the
     # column is guaranteed to exist: on a pre-existing DB the DDL block's
     # CREATE TABLE IF NOT EXISTS is a no-op and the column is added by the ALTER
@@ -503,11 +608,11 @@ def _migrate(self: KnowledgeStore):
     )
     job_cols = {r[1] for r in self.db.execute("PRAGMA table_info(ingestion_jobs)").fetchall()}
     if "items_failed" not in job_cols:
-        self.db.execute("ALTER TABLE ingestion_jobs ADD COLUMN items_failed INTEGER DEFAULT 0")
+        _add_column(self.db, "ALTER TABLE ingestion_jobs ADD COLUMN items_failed INTEGER DEFAULT 0")
     self._ensure_vector_generation()
     src_cols = {r[1] for r in self.db.execute("PRAGMA table_info(sources)").fetchall()}
     if "sync_status" not in src_cols:
-        self.db.execute("ALTER TABLE sources ADD COLUMN sync_status TEXT DEFAULT 'pending'")
+        _add_column(self.db, "ALTER TABLE sources ADD COLUMN sync_status TEXT DEFAULT 'pending'")
     # One pass over rows that still carry a blob copy of the status: repair
     # the column where it was never written, then retire the copy, so later
     # opens find nothing to do.
@@ -556,19 +661,25 @@ def _migrate(self: KnowledgeStore):
             (_without_sync_status(row["properties"]), row["id"], row["properties"]),
         )
     if "summary_topic" not in src_cols:
-        self.db.execute("ALTER TABLE sources ADD COLUMN summary_topic TEXT")
+        _add_column(self.db, "ALTER TABLE sources ADD COLUMN summary_topic TEXT")
     if "summary_themes" not in src_cols:
-        self.db.execute("ALTER TABLE sources ADD COLUMN summary_themes TEXT")
+        _add_column(self.db, "ALTER TABLE sources ADD COLUMN summary_themes TEXT")
+    # Who reads the source: NULL is Global (every bot, and every row made before
+    # this column), a member id is that one bot (``knowledge/audience.py``).
+    if "audience" not in src_cols:
+        _add_column(self.db, "ALTER TABLE sources ADD COLUMN audience TEXT")
     # Backfill columns on the document-state tables. Each table itself is
     # created by ``_init_schema``, which runs first on every construction, so
     # only the per-column ALTERs belong here.
     ffs_cols = {r[1] for r in self.db.execute("PRAGMA table_info(folder_file_state)").fetchall()}
     if "status" not in ffs_cols:
-        self.db.execute("ALTER TABLE folder_file_state ADD COLUMN status TEXT DEFAULT 'pending'")
+        _add_column(
+            self.db, "ALTER TABLE folder_file_state ADD COLUMN status TEXT DEFAULT 'pending'"
+        )
     if "error_message" not in ffs_cols:
-        self.db.execute("ALTER TABLE folder_file_state ADD COLUMN error_message TEXT")
+        _add_column(self.db, "ALTER TABLE folder_file_state ADD COLUMN error_message TEXT")
     if "merged_into_source_id" not in ffs_cols:
-        self.db.execute("ALTER TABLE folder_file_state ADD COLUMN merged_into_source_id TEXT")
+        _add_column(self.db, "ALTER TABLE folder_file_state ADD COLUMN merged_into_source_id TEXT")
     # The extracted-text hash, in the same domain as items.content_hash --
     # see _OWNERSHIP_HASH_COL. Deliberately NOT backfilled: it can only be
     # derived from a row's own items, and a legacy row that owns nothing has
@@ -577,7 +688,7 @@ def _migrate(self: KnowledgeStore):
     # next time the file is scanned. A backfill that guessed instead would be
     # the data-loss shape this feature already had to remove once.
     if "text_hash" not in ffs_cols:
-        self.db.execute("ALTER TABLE folder_file_state ADD COLUMN text_hash TEXT")
+        _add_column(self.db, "ALTER TABLE folder_file_state ADD COLUMN text_hash TEXT")
     # Consecutive non-terminal attempt count, the bound on crash recovery --
     # see the CREATE TABLE comment. Existing rows start at 0, including any
     # already stuck in 'scanning': that is deliberate, so a database carrying
@@ -586,18 +697,22 @@ def _migrate(self: KnowledgeStore):
     # paying for its extraction calls) on every sweep for as long as the
     # source exists.
     if "attempts" not in ffs_cols:
-        self.db.execute(
-            "ALTER TABLE folder_file_state ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0"
+        _add_column(
+            self.db, "ALTER TABLE folder_file_state ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0"
         )
     # artifact_item_state -- per-artifact item-group tracking for the
     # aggregate "Artifacts" KB source, keyed by artifact slug.
     ais_cols = {r[1] for r in self.db.execute("PRAGMA table_info(artifact_item_state)").fetchall()}
     if "name" not in ais_cols:
-        self.db.execute("ALTER TABLE artifact_item_state ADD COLUMN name TEXT")
+        _add_column(self.db, "ALTER TABLE artifact_item_state ADD COLUMN name TEXT")
     if "status" not in ais_cols:
-        self.db.execute("ALTER TABLE artifact_item_state ADD COLUMN status TEXT DEFAULT 'active'")
+        _add_column(
+            self.db, "ALTER TABLE artifact_item_state ADD COLUMN status TEXT DEFAULT 'active'"
+        )
     if "merged_into_source_id" not in ais_cols:
-        self.db.execute("ALTER TABLE artifact_item_state ADD COLUMN merged_into_source_id TEXT")
+        _add_column(
+            self.db, "ALTER TABLE artifact_item_state ADD COLUMN merged_into_source_id TEXT"
+        )
     # The artifact kind AS INGESTED. Reconcile needs it to tell an
     # artifact whose kind changed while sync was off (stale chunks, must
     # be reaped) from one the user merely excluded by narrowing
@@ -605,21 +720,21 @@ def _migrate(self: KnowledgeStore):
     # Legacy rows carry NULL, which reconcile treats as "cannot tell"
     # and leaves alone; the next ingest of that artifact backfills it.
     if "kind" not in ais_cols:
-        self.db.execute("ALTER TABLE artifact_item_state ADD COLUMN kind TEXT")
+        _add_column(self.db, "ALTER TABLE artifact_item_state ADD COLUMN kind TEXT")
     # agent_item_state -- per-document item-group tracking for the aggregate
     # "Auto-added" KB source the agent writes to.
     agent_cols = {r[1] for r in self.db.execute("PRAGMA table_info(agent_item_state)").fetchall()}
     if "status" not in agent_cols:
-        self.db.execute("ALTER TABLE agent_item_state ADD COLUMN status TEXT DEFAULT 'active'")
+        _add_column(self.db, "ALTER TABLE agent_item_state ADD COLUMN status TEXT DEFAULT 'active'")
     if "merged_into_source_id" not in agent_cols:
-        self.db.execute("ALTER TABLE agent_item_state ADD COLUMN merged_into_source_id TEXT")
+        _add_column(self.db, "ALTER TABLE agent_item_state ADD COLUMN merged_into_source_id TEXT")
     # The document's own REDACTED locator, attached to agent-source search
     # hits so a citation names where the document came from instead of the
     # aggregate's control uri. Legacy rows carry NULL, which citation
     # enrichment treats as "unknown" and falls back to agent://; the next
     # add of that document backfills it.
     if "source_uri" not in agent_cols:
-        self.db.execute("ALTER TABLE agent_item_state ADD COLUMN source_uri TEXT")
+        _add_column(self.db, "ALTER TABLE agent_item_state ADD COLUMN source_uri TEXT")
     # The orphan sweep is NOT here any more -- see `reclaim_orphans`. The
     # constructor runs on the event loop before the socket binds, and the
     # sweep is data-scaled and writer-locked, so on a large store it

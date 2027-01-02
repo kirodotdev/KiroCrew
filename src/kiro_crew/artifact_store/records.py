@@ -418,6 +418,7 @@ def decode_comments(raw_list: Any) -> _List[ArtifactComment]:
                 # store wrote them. Validate here if the file gets other writers.
                 scope=cast(CommentScope, str(raw.get("scope") or "private")),
                 author=str(raw.get("author") or ""),
+                author_id=str(raw.get("author_id") or ""),
                 is_agent=bool(raw.get("is_agent")),
                 body=str(raw.get("body") or ""),
                 anchor_quote=raw.get("anchor_quote"),
@@ -461,6 +462,8 @@ def encode_comments(comments: _List[ArtifactComment]) -> str:
             "created_at": c.created_at,
             "updated_at": c.updated_at,
         }
+        if c.author_id:
+            entry["author_id"] = c.author_id
         if c.provider:
             entry["provider"] = c.provider
         if c.parent_id:

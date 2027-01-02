@@ -56,6 +56,8 @@ vi.mock('../../api/client', () => ({
     listTrustedRegistries: vi.fn(),
     grantTrustedRegistry: vi.fn(),
     revokeTrustedRegistry: vi.fn(),
+    viewerOwnerOk: vi.fn(),
+    viewerOwnerOnlyActions: vi.fn(),
   },
 }))
 
@@ -144,6 +146,8 @@ const getRegRow = (repo: string) => screen.getByTestId(regRowMatcher(repo))
 describe('SecurityPanel — registries trusted with the git identity', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    vi.mocked(api.viewerOwnerOk).mockResolvedValue(true)
+    vi.mocked(api.viewerOwnerOnlyActions).mockResolvedValue(null)
     ;(api.deniedCommands as ReturnType<typeof vi.fn>).mockResolvedValue(snapshot())
     ;(api.governancePolicy as ReturnType<typeof vi.fn>).mockResolvedValue(govNoPolicy())
     ;(api.securityPosture as ReturnType<typeof vi.fn>).mockResolvedValue(posture())
@@ -185,6 +189,16 @@ describe('SecurityPanel — registries trusted with the git identity', () => {
 
     // With rows present, the empty state must NOT also be on screen.
     expect(screen.queryByText(R.empty(), { exact: false })).not.toBeInTheDocument()
+  })
+
+  it('lets a teammate read the registries and change none', async () => {
+    vi.mocked(api.viewerOwnerOk).mockResolvedValue(false)
+    vi.mocked(api.viewerOwnerOnlyActions).mockResolvedValue(['security_policy.write'])
+    renderWithProviders(<SecurityPanel />, { route: '/?section=registries' })
+
+    expect(await screen.findByTestId('owner-only-notice')).toBeInTheDocument()
+    expect(within(await findRegRow(PRIVATE_REPO)).getByRole('button', { name: R.grant() })).toBeDisabled()
+    expect(within(getRegRow(PUBLIC_REPO)).getByRole('button', { name: R.revoke() })).toBeDisabled()
   })
 
   it('renders both rows when two config rows track one repo at different names/branches', async () => {

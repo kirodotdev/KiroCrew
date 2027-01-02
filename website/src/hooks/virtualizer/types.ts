@@ -181,6 +181,9 @@ export interface VirtualItem<T> {
   key: string
   /** True when the item should render as a full React component. */
   mounted: boolean
+  /** Set on an `isSticky` item outside the window. The spacers already hold its
+   *  height, so the host draws it with none and does not measure it. */
+  offWindow?: true
   /** Measured (or estimated) height — placeholder size when !mounted. */
   height: number
 }

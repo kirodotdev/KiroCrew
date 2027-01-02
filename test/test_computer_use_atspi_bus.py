@@ -23,14 +23,14 @@ from computer_use_atspi_fake import FakeAccessible, FakeAtspiBus, make_app
 from computer_use_x11_fake import FakeDisplay, FakeXServer, connect_fake
 from desktop_peer_fake import PeerSocket
 
-from kiro_crew import platform_compat
+from kiro_crew import dbus_client, platform_compat
 from kiro_crew.computer_use import atspi_bus as ab
 from kiro_crew.computer_use import atspi_tree as at
 from kiro_crew.computer_use import desktop_peer
 from kiro_crew.computer_use import linux_session as ls
 from kiro_crew.computer_use import x11_wire as xw
 from kiro_crew.computer_use.atspi_tree import AtspiClient, Ref
-from kiro_crew.dbus_client import DBusConnectError, DBusPeerRefused, DBusTimeout
+from kiro_crew.dbus_client import DBusPeerRefused, DBusTimeout
 from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import default_timeout, wait_until
 
@@ -129,8 +129,15 @@ class Connector:
     before anything is sent, and a refused bus is closed and never called.
     """
 
-    def __init__(self, buses: dict[str, FakeAtspiBus] | None = None) -> None:
+    def __init__(
+        self,
+        buses: dict[str, FakeAtspiBus] | None = None,
+        *,
+        absent: str = "DBusConnectError",
+    ) -> None:
         self.buses = buses or {}
+        #: The ``dbus_client`` error a connect to any other address raises.
+        self.absent = absent
         self.asked: list[str] = []
 
     def __call__(
@@ -145,7 +152,7 @@ class Connector:
         self.asked.append(address)
         bus = self.buses.get(address)
         if bus is None:
-            raise DBusConnectError("nothing listens there")
+            raise getattr(dbus_client, self.absent)("nothing listens there")
         reason = "" if refusal is None else refusal(PeerSocket(bus.listener_credentials()))
         if reason:
             bus.close()
@@ -307,13 +314,28 @@ def test_an_explicit_address_is_used_without_the_session_bus(
     assert_tree(client, deadline)
 
 
+@pytest.mark.parametrize("absent", ["DBusConnectError", "DBusNoListener"])
 def test_an_explicit_address_that_does_not_connect_is_unavailable(
-    deadline: float, clock: ManualClock, proc: str
+    absent: str, deadline: float, clock: ManualClock, proc: str
 ) -> None:
-    connect = Connector()
+    # Whether the bus is proven absent or only could not be opened makes no difference here.
+    connect = Connector(absent=absent)
     with pytest.raises(ab.AtspiUnavailable):
         find({"AT_SPI_BUS_ADDRESS": A11Y, **ENV}, clock, connect, proc, deadline, uid=1000)
     assert connect.asked == [A11Y]
+
+
+@pytest.mark.parametrize("absent", ["DBusConnectError", "DBusNoListener"])
+def test_a_session_bus_that_does_not_connect_gives_way_to_the_next(
+    absent: str, deadline: float, clock: ManualClock, proc: str
+) -> None:
+    gone, per_user = "unix:path=/tmp/gone", "unix:path=/run/user/1000/bus"
+    session = FakeAtspiBus(clock=clock)
+    connect = Connector({per_user: session, A11Y: tree(clock)}, absent=absent)
+    env = {"DBUS_SESSION_BUS_ADDRESS": gone}
+    client = find(env, clock, connect, proc, deadline, uid=1000)
+    assert connect.asked == [gone, per_user, A11Y]
+    assert_tree(client, deadline)
 
 
 def test_the_address_comes_from_get_address_on_an_owned_bus(
@@ -783,6 +805,84 @@ def test_the_scan_stops_at_its_entry_cap(
         probe=functools.partial(ab.bus_state, connect=Connector(), proc_root=proc),
     )
     assert reason == ab.ERR_ATSPI_SEARCH_CUT
+
+
+def test_other_users_processes_do_not_use_up_the_scan_cap(
+    deadline: float, clock: ManualClock, me: int, proc: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    owners = {"700": me}
+    monkeypatch.setattr(ab, "_owner", lambda path: owners.get(os.path.basename(path), me + 1))
+    monkeypatch.setattr(ls, "MAX_PROC_SCAN", 1)
+    for pid in (600, 601, 602, 700, 701):
+        process(proc, pid)
+
+    def ranked(clock: Callable[[], float], deadline: float) -> tuple[list[int], bool]:
+        walk = ab._Walk()
+        pids = ab._ranked_pids(proc_root=proc, uid=me, deadline=deadline, clock=clock, walk=walk)
+        return pids, walk.cut
+
+    assert ranked(clock.monotonic, deadline) == ([700], False)
+    # The deadline covers their entries too.
+    ticks = iter(range(10))
+    del owners["700"]
+    assert ranked(lambda: next(ticks), 3) == ([], True)
+    assert next(ticks) == 4
+    # One more process of this user is past the cap.
+    owners.update({"700": me, "701": me})
+    pids, cut = ranked(clock.monotonic, deadline)
+    assert len(pids) == 1 and cut
+
+
+def test_a_ranked_process_is_still_tried_after_a_walk_that_ran_out_of_time(
+    deadline: float, clock: ManualClock, me: int, proc: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The user's process is listed first; each of the others then costs 30% of the time.
+    process(proc, 700, environ(DBUS_SESSION_BUS_ADDRESS=HIDDEN))
+    for pid in (800, 801, 802, 803):
+        process(proc, pid)
+    step = (deadline - clock.monotonic()) * 0.3
+    real_scandir = os.scandir
+
+    class Listed:
+        """The entries in a fixed order, as an iterator that is also a context manager."""
+
+        def __init__(self, entries: list[Any]) -> None:
+            self._left = iter(entries)
+
+        def __iter__(self) -> "Listed":
+            return self
+
+        def __next__(self) -> Any:
+            return next(self._left)
+
+        def __enter__(self) -> "Listed":
+            return self
+
+        def __exit__(self, *_exc: object) -> None:
+            return None
+
+        def close(self) -> None:
+            return None
+
+    def scandir(path: Any = ".") -> Any:
+        if path != proc:
+            return real_scandir(path)
+        with real_scandir(path) as entries:
+            return Listed(sorted(entries, key=lambda entry: entry.name))
+
+    def owner(path: str) -> int:
+        if os.path.basename(path) == "700":
+            return me
+        clock.advance(step)
+        return me + 1
+
+    monkeypatch.setattr(ab.os, "scandir", scandir)
+    monkeypatch.setattr(ab, "_owner", owner)
+    connect = Connector()
+    with pytest.raises(ab.AtspiUnavailable) as raised:
+        find({}, clock, connect, proc, deadline, uid=me)
+    assert connect.asked == [runtime_bus(me), HIDDEN]
+    assert str(raised.value) == ab.ERR_ATSPI_SEARCH_CUT
 
 
 def test_an_activatable_session_bus_keeps_its_reason_when_the_scan_did_not_finish(

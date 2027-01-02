@@ -171,6 +171,46 @@ describe('desktop About: Restart gateway', () => {
     }
   })
 
+  it('shows the gateway\u2019s refusal and never stops it while its policy file cannot be read', async () => {
+    const sentence = 'security policy at ~/security_policy.json is unreadable: it is not valid JSON'
+    vi.stubGlobal('fetch', vi.fn(async (input: unknown) => String(input) === '/api/restart'
+      ? Response.json({ ok: false, code: 'restart_policy_unusable', error: sentence }, { status: 409 })
+      : Response.json({})))
+    const bridge = bridgeAnswering(true)
+    mountDesktop({ bridge })
+    await screen.findByTestId('desktop-gateway-restart-row')
+    fireEvent.click(screen.getByTestId('gateway-restart-desktop'))
+    fireEvent.click(screen.getByTestId('gateway-restart-desktop'))
+
+    // Behind the click's GET /api/restart.
+    const error = await screen.findByTestId('desktop-gateway-restart-error', undefined, { timeout: 5000 })
+    expect(error.textContent).toContain(sentence)
+    expect(bridge.restart).not.toHaveBeenCalled()
+  })
+
+  it('never stops the gateway when its policy file breaks while the question is open', async () => {
+    const sentence = 'security policy at ~/security_policy.json is unreadable: it is not valid JSON'
+    const ask = stubAppConfirm(true)
+    // Work runs at the first read; the file is broken by the time the person says yes.
+    vi.stubGlobal('fetch', vi.fn(async (input: unknown) => {
+      if (String(input) !== '/api/restart') return Response.json({})
+      return ask.mock.calls.length
+        ? Response.json({ ok: false, code: 'restart_policy_unusable', error: sentence }, { status: 409 })
+        : Response.json({ ok: false, code: 'work_in_flight', busy: 1, background: 1, force_available: true, holders: [], holders_more: 0 })
+    }))
+    const bridge = bridgeAnswering(true)
+    mountDesktop({ bridge })
+    await screen.findByTestId('desktop-gateway-restart-row')
+    fireEvent.click(screen.getByTestId('gateway-restart-desktop'))
+    fireEvent.click(screen.getByTestId('gateway-restart-desktop'))
+
+    // Behind the click's two GET /api/restart reads and the question between them.
+    const error = await screen.findByTestId('desktop-gateway-restart-error', undefined, { timeout: 5000 })
+    expect(error.textContent).toContain(sentence)
+    expect(ask).toHaveBeenCalledTimes(1)
+    expect(bridge.restart).not.toHaveBeenCalled()
+  })
+
   it('arms with no extra line: About passes no armed note', async () => {
     stubFetch()
     mountDesktop({ bridge: bridgeAnswering(true) })

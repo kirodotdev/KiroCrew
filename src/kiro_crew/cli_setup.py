@@ -16,8 +16,7 @@ from zoneinfo import ZoneInfo
 from slack_sdk.errors import SlackApiError
 from slack_sdk.web import WebClient
 
-from kiro_crew import edition, platform_compat, slack_manifest
-from kiro_crew.acp.client import KIRO_CLI_BIN
+from kiro_crew import platform_compat, slack_manifest
 from kiro_crew.agent_sdk import kas_bundle
 from kiro_crew.cli_chat import _ensure_default_agent_in_config
 from kiro_crew.cli_setup_chat_folder import dashboard_chat_folder_lines
@@ -30,6 +29,7 @@ from kiro_crew.config.loader import (
     CRED_SLACK_BOT_TOKEN,
     ConfigReadError,
     EnvFileWideEncodingError,
+    _create_workspace_root,
     _default_workspace_base,
     _env_name_key,
     _read_saved_workspace_dir,
@@ -51,7 +51,9 @@ from kiro_crew.dashboard.urls import _resolve_hostname_bounded
 from kiro_crew.hidden_leaf_staging import EnvStagingRefused
 from kiro_crew.host_timezone import LOCAL_TIMEZONE, detect_host_timezone, is_local_timezone
 from kiro_crew.sandbox import (
+    CONTAINER_APPARMOR_GUIDE_URL,
     REMEDY_APPARMOR_USERNS,
+    REMEDY_CONTAINER_APPARMOR_USERNS,
     REMEDY_USERNS_CAP_ZERO,
     configured_sandbox_mode,
     effective_sandbox_mode,
@@ -68,8 +70,13 @@ from kiro_crew.validation import USER_ID_RE
 
 
 def _get_alias() -> str:
-    """Return the user's login name (used to name the Slack app)."""
-    alias = os.environ.get("USER") or ""
+    """Return the user's login name, which names the Slack app.
+
+    A ``domain\\user`` ``USER`` (Win32-OpenSSH, domain account) gives ``user``.
+    """
+    from kiro_crew.snapshot import plain_account_name
+
+    alias = plain_account_name(os.environ.get("USER") or "")
     if not alias:
         try:
             alias = os.getlogin()
@@ -210,7 +217,7 @@ def _ensure_prerequisites() -> bool:
     # calls a missing one not needed, and setup says the same.
     if not shutil.which("node"):
         _header()
-        if kas_bundle.kas_bundle_route():
+        if kas_bundle.kas_selected_for_every_role():
             engine = kas_bundle.installed_bundle()
             own = f"Node {engine.node_version}" if engine and engine.node_version else "Node"
             print(f"  ⏭  node not on PATH; not needed (KAS runs its engine bundle's own {own})\n")
@@ -219,17 +226,27 @@ def _ensure_prerequisites() -> bool:
                 f"  ⚠️  node not found on PATH — install Node.js >= v{format_node_version(MIN_NODE_VERSION)} from https://nodejs.org\n"
             )
 
-    # kiro-cli is the agent backend. Note its absence so the user can install it.
-    # An LTS build runs KAS on Crew's own engine and sign-in, so it never asks the
-    # user to install kiro-cli (RFC crew-lts-edition D4).
-    if not edition.is_lts() and not shutil.which(KIRO_CLI_BIN):
+    # Every KAS chat runs Crew's own engine on Crew's own sign-in, so setup names
+    # that sign-in, never kiro-cli, in every edition.
+    if not _crew_signed_in():
         _header()
         print(
-            "  ℹ️  kiro-cli not found on PATH — install it (the agent backend) "
-            "and run 'kiro-cli login'.\n"
+            "  ℹ️  Kiro is not signed in. Sign in on the dashboard's Kiro account page, "
+            "or run 'kirocrew kas login'.\n"
         )
 
     return True
+
+
+def _crew_signed_in() -> bool:
+    """Whether Kiro Crew's own sign-in serves the engine. True when unknown: a hint
+    that cannot be checked is not printed."""
+    try:
+        from kiro_crew.agent_sdk.engine_sign_in import NONE, engine_sign_in
+
+        return engine_sign_in(warn=False).kind != NONE
+    except Exception:  # noqa: BLE001 - an unreadable vault prints no hint
+        return True
 
 
 def _find_electron_dir() -> Path | None:
@@ -359,6 +376,9 @@ def _setup(
     whatsapp: bool = False,
 ) -> None:
     """Install agent config and optionally configure credentials."""
+    from kiro_crew.mcp_file_save import finish_interrupted
+
+    finish_interrupted()
     progress = SetupProgress()
     try:
         _setup_impl(
@@ -390,8 +410,13 @@ def _setup_impl(
     whatsapp: bool = False,
     _progress: SetupProgress | None = None,
 ) -> None:
-    from kiro_crew.agent import install_agent  # circular import: agent imports cli
+    from kiro_crew.agent import (  # circular import: agent imports cli
+        CrewConfigUnreadable,
+        install_agent,
+    )
     from kiro_crew.cli import _project_dir_file  # circular import: cli -> cli_setup -> cli
+    from kiro_crew.host_import_ledger import RecordFilesBlocked  # imports agent
+    from kiro_crew.unusable_agent_settings import unusable_settings_files
 
     if electron_only:
         print("── Desktop App ──\n")
@@ -437,7 +462,14 @@ def _setup_impl(
     progress.begin("agent config")
     print("Installing agent config...")
     wrote_out: list[bool] = []
-    agent_path = install_agent(clean=clean, _wrote_out=wrote_out)
+    try:
+        agent_path = install_agent(clean=clean, _wrote_out=wrote_out)
+    except RecordFilesBlocked as exc:
+        sys.exit(f"  ❌ Agent config not written: {exc}, then run this command again.")
+    except CrewConfigUnreadable as exc:
+        # No spec to keep: nothing is installed until the file is fixed.
+        print(f"  ❌ Agent config not installed: {exc}. Then run this command again.")
+        sys.exit(1)
     if wrote_out == [False]:
         # The rebuild left the spec as it was: this instance may not rewrite a
         # shared agent home, or the existing spec could not be read. The log
@@ -448,6 +480,10 @@ def _setup_impl(
         )
     else:
         print(f"  ✅ Agent installed: {agent_path}")
+    for problem in unusable_settings_files():
+        print(
+            f"  ⚠️  Some agents keep their last settings: {problem}. Then run this command again."
+        )
 
     # 2a. Ensure `kirocrew` is reachable on PATH (the packaged Electron app
     #     doesn't run install.sh) and purge stale predecessor MCP entries left
@@ -455,6 +491,7 @@ def _setup_impl(
     #     project. Both run only here, on the explicit setup/migration path.
     from kiro_crew.agent import ensure_kirocrew_on_path
     from kiro_crew.mcp_cleanup import clean_stale_managed_mcp
+    from kiro_crew.mcp_file_save import HalfSaved
 
     # `claim_existing`: this is the explicit setup path, so the user has named
     # THIS install as the one they want `kirocrew` to mean. Gateway startup
@@ -463,7 +500,11 @@ def _setup_impl(
     shim = ensure_kirocrew_on_path(claim_existing=True)
     if shim:
         print(f"  ✅ Linked kirocrew on PATH: {shim}")
-    removed_mcp = clean_stale_managed_mcp()
+    try:
+        removed_mcp = clean_stale_managed_mcp()
+    except (OSError, HalfSaved) as exc:
+        print(f"  ⚠️  Skipped the check for stale MCP entries: {exc}")
+        removed_mcp = []
     if removed_mcp:
         print(f"  ✅ Removed stale MCP entries: {', '.join(removed_mcp)}")
 
@@ -670,7 +711,7 @@ def _setup_workspace_dir() -> None:
         try:
             if not chosen.is_absolute():
                 raise OSError("not an absolute path")
-            chosen.mkdir(parents=True, exist_ok=True)
+            _create_workspace_root(chosen)
             _workspace_dir_file().parent.mkdir(parents=True, exist_ok=True)
             _workspace_dir_file().write_text(str(chosen) + "\n", encoding="utf-8")
             print(f"  ✅ Workspace: {chosen}\n")
@@ -1116,6 +1157,7 @@ def _setup_whatsapp() -> None:
     """
     from kiro_crew import extras
     from kiro_crew.config.paths import data_home
+    from kiro_crew.doctor_checks.render import _probe_file
     from kiro_crew.whatsapp.client import (
         default_db_path,
         neonize_available,
@@ -1142,9 +1184,34 @@ def _setup_whatsapp() -> None:
             print("     see Settings → Messaging Channels → WhatsApp")
 
     store = default_db_path(data_home())
+    # Doctor's WhatsApp row probes the store the same way, so the two cannot
+    # disagree about one store. ``_probe_file`` and not ``Path.exists()``, which
+    # raises a refused ``stat`` (the macOS agent sandbox's answer) on Python 3.12
+    # and 3.13. The Linux agent sandbox binds an empty stand-in over
+    # ``whatsapp/`` instead, so there an absent store proves nothing either.
+    present, refused = _probe_file(store)
+    masked = False
+    if not present and refused is None:
+        # Through the cron script facade, the import path its owner module names.
+        from kiro_crew.cron_script import _vault_is_masked
+
+        masked = _vault_is_masked(store.parent)
     # The gateway's own reading (`session_exists`): a store it cannot read counts.
-    if store.exists() and store_has_paired_device(store) is not False:
+    if present and store_has_paired_device(store) is not False:
         print(f"  ✅ A paired session store already exists: {store}")
+    elif refused is not None or masked:
+        reason = (
+            (refused.strerror or type(refused).__name__)
+            if refused is not None
+            else "hidden from this shell"
+        )
+        # Not "Not paired yet": that would send a paired operator to pair again.
+        print(f"  ⚠  Could not check the session store ({reason}): {store}")
+        print("     If this shell runs inside an agent sandbox, the sandbox hides it:")
+        print("     run 'kirocrew setup --whatsapp' from your own terminal to see")
+        print("     whether a device is paired.")
+        if refused is not None:
+            print("     Otherwise check the ownership and permissions of that folder.")
     else:
         print("  ℹ️  Not paired yet. Pairing is a QR scan from the dashboard:")
         print("     Settings → Messaging Channels → WhatsApp, with the gateway running.")
@@ -1464,7 +1531,13 @@ def _setup_sandbox_consent() -> bool:
     blocked = (
         not unconfined_by_default and effective_sandbox_mode(configured_sandbox_mode()) != "off"
     )
-    apparmor = not unconfined_by_default and unavailable_remedy() == REMEDY_APPARMOR_USERNS
+    remedy = "" if unconfined_by_default else unavailable_remedy()
+    apparmor = remedy == REMEDY_APPARMOR_USERNS
+    in_container = remedy == REMEDY_CONTAINER_APPARMOR_USERNS
+    fix = {
+        REMEDY_APPARMOR_USERNS: "run `kirocrew service install` (needs sudo).",
+        REMEDY_CONTAINER_APPARMOR_USERNS: f"see {CONTAINER_APPARMOR_GUIDE_URL}",
+    }.get(remedy)
     # A prompt nobody can see is a hang, not consent: `kirocrew update` runs
     # setup with its output captured and stdin on DEVNULL, so a question asked
     # there is invisible and reads EOF. This guard keeps the decision at a real
@@ -1483,8 +1556,8 @@ def _setup_sandbox_consent() -> bool:
         else:
             print("  ⚠️  The sandbox cannot run on this host, so agent subprocesses are")
             print("     refused, the chat agent included." if blocked else "     refused.")
-            if apparmor:
-                print("     To fix it, run `kirocrew service install` (needs sudo).")
+            if fix:
+                print(f"     To fix it, {fix}")
             print("     Run `kirocrew setup` from a terminal to decide, or set")
             print("     agent.sandbox_allow_unsandboxed_exec=true by hand to opt in.\n")
         return blocked
@@ -1530,7 +1603,7 @@ def _setup_sandbox_consent() -> bool:
         answer = _input_or_skip("  Refuse unsandboxed execution on this host? [y/N]: ")
         granting = False
     else:
-        if apparmor:
+        if fix:
             print("  This host restricts unprivileged user namespaces through AppArmor,")
             print("  which blocks Kiro Crew's sandbox, so Kiro Crew REFUSES to run agent")
         else:
@@ -1546,6 +1619,11 @@ def _setup_sandbox_consent() -> bool:
             print("  the gateway as a system service confined by Kiro Crew's AppArmor profile,")
             print("  so the sandbox can run in it. The other way out is to allow unsandboxed")
             print("  execution:")
+            print()
+        elif in_container:
+            print("  The fix is an AppArmor profile on the host of this container:")
+            print(f"  {CONTAINER_APPARMOR_GUIDE_URL}")
+            print("  The other way out is to allow unsandboxed execution:")
             print()
         print("  Allowing them to run unconfined means an agent-driven subprocess can")
         print("  read your home directory, including ~/.aws and ~/.ssh, with no OS")
@@ -1569,8 +1647,8 @@ def _setup_sandbox_consent() -> bool:
                 print("  ⏭  Left fail-closed — no agent can run on this host yet, chat included.")
             else:
                 print("  ⏭  Left fail-closed — MCP tooling stays disabled on this host.")
-            if apparmor:
-                print("     To fix it, run `kirocrew service install` (needs sudo).")
+            if fix:
+                print(f"     To fix it, {fix}")
             print("     To opt in later, set agent.sandbox_allow_unsandboxed_exec=true")
             print(f"     in {cfg_file}\n")
         return blocked
@@ -1872,7 +1950,8 @@ def _maybe_setup_custom_domain() -> None:
     """Inform user of the dashboard URL and clean up legacy mesh.claw from /etc/hosts."""
     port = _configured_port()
     print("\n── Dashboard URL ──\n")
-    print(f"  Dashboard available at http://localhost:{port}")
+    print(f"  The dashboard opens at http://localhost:{port} while Kiro Crew runs.")
+    print("  `kirocrew gateway` starts it and prints a sign-in link for your browser.")
     print(f"  Optional friendlier alias: http://{_CUSTOM_DOMAIN}:{port}")
     print(
         "  (the alias needs no /etc/hosts edit only on browsers that honor RFC 6761\n"

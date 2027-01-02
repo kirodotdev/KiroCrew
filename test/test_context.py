@@ -11,6 +11,7 @@ session start reads, with the ``build_message`` call-site ratchet, live in
 
 from __future__ import annotations
 
+import json
 from unittest.mock import Mock, patch
 
 import pytest
@@ -25,6 +26,15 @@ from kiro_crew.learn import LessonStore
 from kiro_crew.memory import MemoryStore
 from kiro_crew.memory_stores import memory_store_name_defect
 from kiro_crew.skills import SkillsLoader
+
+
+def _no_reply_style() -> None:
+    """Set ``dashboard.verbosity`` to ``default``: a plain follow-up then carries no
+    reply-style reminder, so the turn is the user's text alone."""
+    p = config_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps({"dashboard": {"verbosity": "default"}}), encoding="utf-8")
+
 
 # Each context-builder file keeps this xdist group; ``test_context_memory_lessons``'s ratchet
 # walks the package through the shared ``source_corpus`` (one memoised file list per
@@ -294,6 +304,8 @@ class TestContextBuilder:
         # actually blocks the work earns the interruption.
         assert "DEFAULT TO SILENCE" in dash
         assert "human-only decision" in dash
+        # The only trigger either card tool has: the contract names neither.
+        assert "one of the ask cases (a)-(e)" in dash
         assert "suggest_followup" in dash, "dashboard session must get the follow-up nudge"
 
         for sk in (None, "cron:job-1", "subagent:abc", "slack:C123"):
@@ -302,6 +314,29 @@ class TestContextBuilder:
             )
             assert "ask_question" not in other, f"{sk!r} must NOT get the question nudge"
             assert "suggest_followup" not in other, f"{sk!r} must NOT get the follow-up nudge"
+
+    @pytest.mark.parametrize(
+        "session_key", ["dashboard:chat-1", "slack:1790000000.000100", "cron:job-1", "subagent:s"]
+    )
+    def test_contract_names_no_dashboard_card_tool(self, tmp_path, session_key):
+        """The default contract leaves both card tools to the nudge above, which is
+        sent only where their card renders, so no other session is told to call one."""
+        builder = ContextBuilder(
+            memory=MemoryStore(workspace=tmp_path / "ws"),
+            skills=SkillsLoader(skills_path=tmp_path / "skills", install_builtins=False),
+            lessons=LessonStore(base_dir=tmp_path),
+        )
+        contract = builder._resolve_agent_prompt(
+            None,
+            project=None,
+            mode="",
+            session_key=session_key,
+            private_owner=False,
+            session_start=True,
+        )
+        assert "## KiroCrew Capabilities" in contract  # brand-ok: the heading in prompt.md
+        assert "ask_question" not in contract
+        assert "suggest_followup" not in contract
 
     @pytest.mark.parametrize("provider_type", ["acp", "claude_code"])
     @pytest.mark.parametrize(
@@ -1139,10 +1174,11 @@ class TestContextBuilder:
             memory=store,
             skills=SkillsLoader(skills_path=tmp_path / "skills", install_builtins=False),
         )
+        _no_reply_style()
         msg, hook = builder.build_message("hello", is_new_session=False)
         # No memory context on subsequent messages
         assert "lobsters" not in msg
-        assert msg.startswith("hello")
+        assert msg.endswith("[CURRENT USER REQUEST -- respond to this]\nhello")
 
     def test_hook_inject_context(self, tmp_path):
         hooks_cfg = HooksConfig(
@@ -1166,8 +1202,25 @@ class TestContextBuilder:
             skills=SkillsLoader(skills_path=tmp_path / "skills", install_builtins=False),
             hooks=HookManager(hooks_cfg),
         )
+        _no_reply_style()
         msg, hook = builder.build_message("deploy app", is_new_session=False)
-        assert msg.startswith("[DEPLOY]")
+        assert "[CURRENT USER REQUEST -- respond to this]\n[DEPLOY]" in msg
+
+    def test_message_hooks_off_adds_nothing(self, tmp_path):
+        from kiro_crew.hooks import HOOK_PASSTHROUGH, TransformHook
+
+        transform = TransformHook(pattern="deploy", prefix="[DEPLOY]", suffix="Be quick.")
+        rule = ContextRule(triggers=["app"], context="Use pipeline tool.")
+        for config in (HooksConfig(transforms=[transform]), HooksConfig(context_rules=[rule])):
+            builder = ContextBuilder(
+                memory=MemoryStore(workspace=tmp_path / "ws"),
+                skills=SkillsLoader(skills_path=tmp_path / "skills", install_builtins=False),
+                hooks=HookManager(config),
+            )
+            plain, hook = builder.build_message("deploy app", False, message_hooks=False)
+            assert hook.action == HOOK_PASSTHROUGH
+            assert plain != builder.build_message("deploy app", False)[0]
+            assert not [added for added in ("[DEPLOY]", "quick", "pipeline") if added in plain]
 
     def test_dashboard_cross_session_removed(self, tmp_path):
         """Cross-tab context injection is removed -- sibling sessions never leak."""
@@ -1624,6 +1677,9 @@ class TestRuntimeDisplayName:
             ("cron:daily", "KiroCrew cron job"),
             ("cron_076ab486", "KiroCrew cron job"),
             ("subagent:abc-123", "KiroCrew subagent"),
+            ("wf:run-1:0", "workflow"),
+            ("wf-author:run-1:a1", "workflow"),
+            ("wf_run-1_0", "Slack"),
             ("taskrunner:proj:task1", "KiroCrew task runner"),
             ("_bg", "KiroCrew background"),
             ("_hb", "KiroCrew heartbeat"),
@@ -1693,9 +1749,10 @@ class TestRuntimeDisplayName:
     def test_channel_turn_reasserts_diff_mandate_mid_session(self, tmp_path):
         """A dashboard-started session resumed from a channel carries the
         relaxed diff rule from session start, but a channel renders no tool
-        cards — the per-turn refresh re-asserts the hard mandate for THIS
-        turn. Asymmetric by design: a dashboard turn never injects anything
-        (worst case there is a cosmetic duplicate diff, never a missing one)."""
+        cards — the follow-up refresh re-asserts the hard mandate until
+        another interface is named. Asymmetric by design: a dashboard turn
+        never injects anything (worst case there is a cosmetic duplicate
+        diff, never a missing one)."""
         builder = ContextBuilder(
             memory=MemoryStore(workspace=tmp_path / "ws"),
             skills=SkillsLoader(skills_path=tmp_path / "skills", install_builtins=False),

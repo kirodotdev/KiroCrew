@@ -16,10 +16,15 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import contextlib
 import json
+import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any
+
+import pytest
 
 from kiro_crew.decisions.impl_systemone import _to_wire
 from kiro_crew.decisions.types import Choice
@@ -33,7 +38,14 @@ _LAUNCHER = (
     / "local_servers"
     / "strands_decider_cpu.py"
 )
-_NAMES = {"_blank_null_criteria", "_NullCriteriaToEmpty", "_OneAtATime"}
+_NAMES = {
+    "_blank_null_criteria",
+    "_NullCriteriaToEmpty",
+    "_OneAtATime",
+    "_SlotClock",
+    "_disk_waits",
+    "_log_disk_waits",
+}
 
 
 def _load() -> dict:
@@ -47,7 +59,16 @@ def _load() -> dict:
     # The launcher's own imports are not lifted, so the names its definitions
     # use are seeded here; compiling with dont_inherit keeps this module's
     # __future__ flags from deciding whether its annotations evaluate.
-    namespace: dict = {"json": json, "Any": Any, "asyncio": asyncio, "threading": threading}
+    namespace: dict = {
+        "json": json,
+        "Any": Any,
+        "asyncio": asyncio,
+        "threading": threading,
+        "contextlib": contextlib,
+        "sys": sys,
+        "time": time,
+        "_HOLDS_KEPT": 32,
+    }
     code = compile(
         ast.Module(body=defs, type_ignores=[]), str(_LAUNCHER), "exec", dont_inherit=True
     )
@@ -195,11 +216,13 @@ def test_a_decision_that_cannot_start_in_time_is_refused_with_503() -> None:
         app = _Inference()
         gate = _Gate(app, 0.01)
         first = asyncio.create_task(_call(gate, _DECIDE))
-        await app.entered.wait()
+        await await_until(app.entered, what="first inference entered")
         # The first decision holds the gate until both others have been refused.
-        refused = await asyncio.gather(_call(gate, _DECIDE), _call(gate, _DECIDE))
+        refused = await await_until(
+            asyncio.gather(_call(gate, _DECIDE), _call(gate, _DECIDE)), what="both refused"
+        )
         app.release.set()
-        return await first, list(refused), app.peak
+        return await await_until(first, what="first decision finished"), list(refused), app.peak
 
     first, refused, peak = asyncio.run(main())
 
@@ -213,12 +236,13 @@ def test_decisions_that_fit_in_the_wait_run_one_after_another() -> None:
         app = _Inference()
         gate = _Gate(app, _LOST_RUN_SECS)
         first = asyncio.create_task(_call(gate, _DECIDE))
-        await app.entered.wait()
+        await await_until(app.entered, what="first inference entered")
         second = asyncio.create_task(_call(gate, _DECIDE))
         await _yield_to_others()
         running_while_held = app.now
         app.release.set()
-        return list(await asyncio.gather(first, second)), running_while_held, app.peak
+        both = await await_until(asyncio.gather(first, second), what="both decisions finished")
+        return list(both), running_while_held, app.peak
 
     outcomes, running_while_held, peak = asyncio.run(main())
 
@@ -242,11 +266,11 @@ def test_other_routes_bypass_the_gate() -> None:
         app = _Inference()
         gate = _Gate(app, 0.01)
         held = asyncio.create_task(_call(gate, _DECIDE))
-        await app.entered.wait()
+        await await_until(app.entered, what="first inference entered")
         # The decision still holds the gate, so a gated health check could only 503.
         health = await _call(gate, "/health")
         app.release.set()
-        return await held, health, app.peak
+        return await await_until(held, what="held decision finished"), health, app.peak
 
     held, health, peak = asyncio.run(main())
 
@@ -333,6 +357,26 @@ def test_a_decision_whose_client_left_stops_at_its_next_layer_and_frees_the_gate
     assert not locked
 
 
+def test_a_decision_that_waited_for_disk_is_logged_and_other_routes_are_not(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The counters before and after the one decision; a second reading pair would
+    # raise, so the ungated route takes none.
+    readings = iter([(10, 0), (35_710, 5 << 30)])
+    monkeypatch.setitem(_NS, "_disk_waits", lambda: next(readings))
+
+    async def main() -> list:
+        app = _Inference()
+        app.release.set()
+        gate = _Gate(app, _LOST_RUN_SECS)
+        return [await _call(gate, "/health"), await _call(gate, _DECIDE)]
+
+    assert asyncio.run(main()) == [200, 200]
+    log = capsys.readouterr().err
+    assert log.startswith("strands-decider-2b: decision took ")
+    assert log.endswith(" s, 35700 major page faults, 5120 MiB read from disk\n")
+
+
 def test_the_launcher_hooks_every_base_layer_before_it_serves() -> None:
     source = _LAUNCHER.read_text(encoding="utf-8")
     gate = source.find("gate = _OneAtATime(_NullCriteriaToEmpty(app), QUEUE_WAIT_SECS)")
@@ -340,3 +384,41 @@ def test_the_launcher_hooks_every_base_layer_before_it_serves() -> None:
     hook = source.find("layer.register_forward_pre_hook(gate.stop_if_client_gone)")
     serve = source.find("uvicorn.run(gate,")
     assert -1 < gate < layers < hook < serve
+
+
+def test_the_slot_clock_times_the_admitted_decision_and_attest_is_not_gated() -> None:
+    async def main() -> tuple:
+        app = _Inference()
+        gate = _Gate(app, 0.01)
+        first = asyncio.create_task(_call(gate, _DECIDE))
+        await await_until(app.entered, what="first inference entered")
+        busy_while_held = gate.clock.since is not None
+        refused = await await_until(
+            asyncio.ensure_future(_call(gate, _DECIDE)), what="second decision refused"
+        )
+        attest = await _call(gate, "/kirocrew-attest")
+        holds_while_held = list(gate.clock.holds)
+        app.release.set()
+        await await_until(first, what="first decision finished")
+        return busy_while_held, refused, attest, holds_while_held, gate.clock
+
+    busy_while_held, refused, attest, holds_while_held, clock = asyncio.run(main())
+
+    assert busy_while_held
+    assert (refused, attest) == (503, 200)
+    assert holds_while_held == []
+    assert clock.since is None and len(clock.holds) == 1
+    assert clock.headers()["X-KiroCrew-Busy-Ms"] == "0"
+
+
+def test_the_slot_clock_stops_when_inference_fails() -> None:
+    async def main() -> Any:
+        app = _Inference(fail=True)
+        app.release.set()
+        gate = _Gate(app, _LOST_RUN_SECS)
+        await _call(gate, _DECIDE)
+        return gate.clock
+
+    clock = asyncio.run(main())
+
+    assert clock.since is None and len(clock.holds) == 1

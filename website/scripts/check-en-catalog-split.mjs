@@ -17,9 +17,9 @@
 // 5 = no `main` entry chunk.
 import { readFileSync } from 'fs'
 import path from 'path'
-import { pathToFileURL } from 'url'
 import { failGate, firstLoadFiles, loadSummaryOrExit } from './lib/bundleReport.mjs'
 import { SPLIT_REPORT_FILE, restKeyIndex, restKeysNamed } from './lib/enCatalogSplit.mjs'
+import { isMain } from './lib/isMain.mjs'
 
 export function main(argv = process.argv.slice(2)) {
   const dist = path.resolve(argv[0] ?? 'dist')
@@ -57,6 +57,6 @@ export function main(argv = process.argv.slice(2)) {
   )
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isMain(import.meta.url)) {
   main()
 }

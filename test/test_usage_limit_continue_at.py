@@ -111,6 +111,8 @@ class _Chat:
         self.messages = rows
         self._queue: list[dict] = []
         self._turns_started = 0
+        self._disk_older_count = self._disk_older_durable_count = 0
+        self._disk_tab_files = {}
         self.executor = ""
 
 
@@ -295,7 +297,7 @@ class TestTheWait:
         assert limit_continue.armed_resume_iso(slot) is None
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("held_by", ["pause", "relay_archive", "shutdown"])
+    @pytest.mark.parametrize("held_by", ["pause", "resume", "relay_archive", "shutdown"])
     async def test_a_paused_archived_or_stopping_chat_is_left_alone(
         self, clock, resume, _floor_monkeypatch, held_by
     ):
@@ -304,6 +306,8 @@ class TestTheWait:
         armed = limit_continue.arm(state, slot, START + 3600)
         if held_by == "pause":
             _floor_monkeypatch.setattr("kiro_crew.crew_pause.holds_slot", lambda s: s is slot)
+        elif held_by == "resume":
+            _floor_monkeypatch.setattr("kiro_crew.crew_pause.resume_owes", lambda s: s is slot)
         elif held_by == "relay_archive":
             slot.executor = "remote"
         else:
@@ -648,6 +652,16 @@ class TestTheRoutes:
         assert "s1" not in limit_continue._ARMED
 
     @pytest.mark.asyncio
+    async def test_a_pressed_time_past_year_9999_is_not_the_rows(self):
+        slot = _slot("s1", [_limit_row(START + 3600)])
+        status, body = await self._call(
+            _state(slot), "POST", "s1", {"reset_at": "9999-12-31T23:59:59+00:00"}
+        )
+        assert status == 200 and body["ok"] is False
+        assert "not the one" in body["warning"]
+        assert "s1" not in limit_continue._ARMED
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "sent, armed",
         [
@@ -764,3 +778,23 @@ class TestTheSlotSummary:
         limit_continue.arm(state, armed_slot, START + 3600)
         assert state.serialize_slot(armed_slot)["limit_continue_at"] == _iso(START + 3660)
         assert "limit_continue_at" not in state.serialize_slot(idle_slot)
+
+
+class TestAnInstantPastTheCalendar:
+    def test_a_reset_in_the_last_minute_of_year_9999_is_not_a_readable_time(self):
+        row = {
+            "role": "error",
+            "content": "limit",
+            "meta": {"kind": "usage_limit", "reset_at": "9999-12-31T23:59:59+00:00"},
+        }
+        assert limit_continue.limit_reset_of([row]) is None
+
+    def test_a_reset_past_year_3000_is_not_a_time_every_platform_can_print(self):
+        row = {
+            "role": "error",
+            "content": "limit",
+            "meta": {"kind": "usage_limit", "reset_at": "3001-01-01T00:00:00+00:00"},
+        }
+        assert limit_continue.limit_reset_of([row]) is None
+        row["meta"]["reset_at"] = "3000-12-30T00:00:00+00:00"
+        assert limit_continue.limit_reset_of([row]) is not None

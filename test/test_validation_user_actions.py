@@ -12,6 +12,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 from redaction_structured_cases import github_classic
 
+from kiro_crew.cron import CronJob, CronSchedule
+
 # ── MCP Core: simulate kiro-cli calling tools via JSON-RPC ──
 
 
@@ -243,13 +245,16 @@ class TestMcpCoreUserActions:
     @pytest.mark.parametrize(
         "task_id, spec",
         [
-            pytest.param("my-task_123", "/path/to/TASK.md", id="from_file"),
+            pytest.param("my-task_123", "TASK.md", id="from_file"),
             pytest.param(
                 "inline_123", "__inline__:# Goal\nRefactor the session module", id="inline"
             ),
         ],
     )
-    def test_task_run(self, task_id, spec):
+    def test_task_run(self, task_id, spec, tmp_path):
+        if spec == "TASK.md":
+            (tmp_path / spec).write_text("# Goal\n", encoding="utf-8")
+            spec = str(tmp_path / spec)
         with patch("kiro_crew.mcp_core._post") as mock_post:
             mock_post.return_value = {"task_id": task_id}
             result = self._simulate_tool_call("task_run", {"spec": spec})
@@ -329,15 +334,12 @@ class TestMcpCronUserActions:
     def test_add_cron_expression(self):
         with patch("kiro_crew.mcp_cron.CronService") as mock_svc:
             svc = mock_svc.return_value
-            job = MagicMock()
-            job.id = "def456"
-            job.name = "standup"
-            job.schedule = MagicMock()
-            job.schedule.kind = "cron"
-            job.schedule.cron_expr = "0 9 * * 1-5"
-            job.schedule.every_secs = None
-            job.schedule.at_ts = None
-            job.agent_id = ""
+            job = CronJob(
+                id="def456",
+                name="standup",
+                message="give me a standup summary",
+                schedule=CronSchedule(kind="cron", cron_expr="0 9 * * 1-5"),
+            )
             svc.add_job.return_value = job
             result = self._simulate_tool_call(
                 "cron_add",
@@ -411,7 +413,9 @@ class TestMcpCronUserActions:
             )
         # 'auto' passes validation but is the owner's switch (Schedule page),
         # so the tool refuses it before anything is written.
-        assert result.startswith("Error: approval_mode 'auto' can only be turned on by the owner")
+        assert result.startswith(
+            "Error: approval_mode 'trust' (or 'auto') and 'trust_reads' can only be turned on"
+        )
         svc.add_job.assert_not_called()
 
     def test_add_with_approval_mode_empty(self):

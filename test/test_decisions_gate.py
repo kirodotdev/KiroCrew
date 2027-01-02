@@ -23,6 +23,7 @@ import asyncio
 import json
 import logging
 import re
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -34,6 +35,7 @@ from kiro_crew.config.sections import (
     DecisionsConfig,
     NudgeWakeConfig,
 )
+from kiro_crew.decisions import calibration
 from kiro_crew.decisions import consent as consent_mod
 from kiro_crew.decisions import gate as gate_mod
 from kiro_crew.decisions import log as log_mod
@@ -596,13 +598,13 @@ class TestPointName:
         """
         assert DECISION_POINT_NAMES == (
             "skills.select",
-            "tool.risk",
             "message.steer",
             "model.route",
             "compaction.keep",
             "memory.recall",
             "nudge.wake",
             "browser.step",
+            "computer.task",
         )
 
     @pytest.mark.parametrize("unknown", ["skills.dedupe", "cron.novelty", "", "skills.Select"])
@@ -621,9 +623,9 @@ class TestPointName:
     def test_every_shipped_name_is_admitted(self, install_impl, monkeypatch):
         """Each shipped point, given the egress scope its own request needs.
 
-        ``tool.risk``, ``compaction.keep`` and ``memory.recall`` each need their own
-        keystone scope. Scopes are granted through the gate's own table, so a point
-        added with a new scope is covered without editing this test.
+        ``compaction.keep`` and ``memory.recall`` each need their own keystone scope.
+        Scopes are granted through the gate's own table, so a point added with a new
+        scope is covered without editing this test.
         """
         install_impl(_RecordingOracle())
         for reader_name, _category in gate_mod._POINT_SCOPES.values():
@@ -631,27 +633,33 @@ class TestPointName:
         for name in DECISION_POINT_NAMES:
             assert is_enabled(name, config=_config()) is True
 
-    def test_the_annotating_point_is_refused_without_its_egress_scope(self, install_impl):
-        """Consent to SEND is not consent to send tool arguments.
+    @pytest.mark.parametrize("retired", ["tool.risk", "voice.addressed"])
+    def test_a_retired_name_is_refused_like_any_unknown_one(
+        self, install_impl, log_home, monkeypatch, retired
+    ):
+        """A caller still naming the removed point sends nothing and writes no row.
 
-        The keystone this suite writes consents to the endpoint and records no scope,
-        which is the state every install consented before the scope existed is in.
-        ``skills.select`` is unaffected; ``tool.risk`` is inert.
+        The tool-argument scope is granted, so the refusal is the closed vocabulary's
+        and not a missing scope's. ``skills.select`` is unaffected.
         """
-        install_impl(_RecordingOracle())
+        oracle = install_impl(_ExplodingOracle())
+        monkeypatch.setattr(consent_mod, "consented_tool_args", lambda *_a, **_kw: True)
+        assert asyncio.run(decide(retired, "hi", QUESTIONS, config=_config())) is None
+        assert is_enabled(retired, config=_config()) is False
+        assert retired not in gate_mod.POINT_SCOPE_KEYS
+        assert oracle.entered is False
+        assert log_home() == []
         assert is_enabled("skills.select", config=_config()) is True
-        assert is_enabled("tool.risk", config=_config()) is False
 
     def test_the_compaction_point_is_refused_without_its_own_scope(self, install_impl, monkeypatch):
         """And the tool-argument scope does not grant the wider one.
 
-        ``tool_args`` was reviewed as the arguments of the one call about to run;
-        ``compaction.keep`` sends the conversation and every tool input the session
-        has accumulated. An install that granted the narrower yes must be inert here.
+        ``tool_args`` was reviewed as one tool-call argument; ``compaction.keep``
+        sends the conversation and every tool input the session has accumulated. An
+        install that granted the narrower yes must be inert here.
         """
         install_impl(_RecordingOracle())
         monkeypatch.setattr(consent_mod, "consented_tool_args", lambda *_a, **_kw: True)
-        assert is_enabled("tool.risk", config=_config()) is True
         assert is_enabled("compaction.keep", config=_config()) is False
 
     def test_the_memory_point_is_refused_without_its_own_scope(self, install_impl, monkeypatch):
@@ -664,7 +672,6 @@ class TestPointName:
         install_impl(_RecordingOracle())
         monkeypatch.setattr(consent_mod, "consented_tool_args", lambda *_a, **_kw: True)
         monkeypatch.setattr(consent_mod, "consented_compaction", lambda *_a, **_kw: True)
-        assert is_enabled("tool.risk", config=_config()) is True
         assert is_enabled("compaction.keep", config=_config()) is True
         assert is_enabled("memory.recall", config=_config()) is False
 
@@ -763,6 +770,7 @@ class TestScrub:
         assert row["scrubbed"] is True
         assert row["error"] in gate_mod.SCRUB_ERRORS
         assert row["answers"] is None
+        assert "model" not in row
 
     def test_a_host_holding_eyj_is_not_a_credential(self):
         """A JWT-shaped hit refuses only when its header decodes to a JSON object."""
@@ -784,6 +792,26 @@ class TestScrub:
         )
         assert oracle.entered is False
         assert log_home()[0]["error"] == gate_mod.ERROR_SCRUBBED_CREDENTIAL
+
+    def test_the_key_check_runs_off_the_event_loop(self, install_impl, log_home, monkeypatch):
+        """Its cost grows with the text, and the loop answers nothing else while it runs."""
+        threads: list[int] = []
+        real = gate_mod._text_scrub_reason
+
+        def scan(text: str) -> str | None:
+            threads.append(threading.get_ident())
+            return real(text)
+
+        async def run() -> tuple[object, int]:
+            answer = await decide(POINT, "token sk-" + "a" * 32, QUESTIONS, config=_config())
+            return answer, threading.get_ident()
+
+        monkeypatch.setattr(gate_mod, "_text_scrub_reason", scan)
+        install_impl(_ExplodingOracle())
+        answer, loop_thread = asyncio.run(run())
+        assert answer is None
+        assert log_home()[0]["error"] == gate_mod.ERROR_SCRUBBED_CREDENTIAL
+        assert threads and loop_thread not in threads
 
     def test_unclipped_text_past_the_scan_bound_refuses(self):
         """A JWT whose second dot falls past the bound is a fragment to any cut scan."""
@@ -896,6 +924,7 @@ class TestScrub:
         sees, the same credential-bearing question reaches the provider. So the
         green of the test above is load-bearing on the criteria line, not incidental
         to the prompt or options -- which are clean here."""
+        from kiro_crew.decisions import scan_text as scan_text_mod
         from kiro_crew.decisions import types as types_mod
 
         real_question_texts = types_mod.question_texts
@@ -907,8 +936,8 @@ class TestScrub:
                 return [t for t in texts if t not in dropped]
             return texts
 
-        # ``gate`` imports ``question_texts`` by name, so patch where it is bound.
-        monkeypatch.setattr(gate_mod, "question_texts", _without_criteria)
+        # ``scan_text`` imports ``question_texts`` by name, so patch where it is bound.
+        monkeypatch.setattr(scan_text_mod, "question_texts", _without_criteria)
         oracle = install_impl(_RecordingOracle(value="fine"))
         questions = [
             Choice(
@@ -974,6 +1003,42 @@ class TestScrub:
         assert row["error"] is None
         assert row["answers"]["verdict"]["value"] == "DUP"
 
+    def test_the_lane_model_survives_a_point_extra_past_the_key_cap(self, install_impl, log_home):
+        install_impl(_RecordingOracle())
+        extra = {f"k{index}": index for index in range(log_mod._MAX_EXTRA_KEYS + 5)}
+        asyncio.run(decide(POINT, "just words", QUESTIONS, config=_config(), extra=extra))
+        model = gate_mod.lane_model(_config(), lane=gate_mod.LANE_ENDPOINT)
+        assert model and log_home()[0]["model"] == model
+
+    def test_the_logged_distribution_joins_a_verdict_for_calibration(self, install_impl, log_home):
+        class _DistributionOracle:
+            async def ask(self, state, questions):
+                return {
+                    q.id: Answer(id=q.id, value="DUP", p=0.75, probabilities=(0.25, 0.75))
+                    for q in questions
+                }
+
+        install_impl(_DistributionOracle())
+        asyncio.run(
+            decide(
+                POINT,
+                "just words",
+                QUESTIONS,
+                config=_config(),
+                extra={"turn_id": "t1", "model": "not-the-lane"},
+            )
+        )
+        rows = log_home()
+        assert rows[0]["answers"]["verdict"]["probs"] == [0.25, 0.75]
+        model = gate_mod.lane_model(_config(), lane=gate_mod.LANE_ENDPOINT)
+        assert model and rows[0]["model"] == model
+        verdict = json.loads(
+            json.dumps(log_mod.build_feedback_row(turn_id="t1", verdict="wrong", side="jev"))
+        )
+        assert calibration.samples_from_rows([*rows, verdict]) == [
+            calibration.Sample(POINT, (0.25, 0.75), 1, False, model)
+        ]
+
     def test_state_and_questions_pass_through_unchanged(self, install_impl):
         oracle = install_impl(_RecordingOracle())
         state = {"candidate": "x", "existing": ["a", "b"]}
@@ -989,10 +1054,12 @@ class TestScrub:
 class TestTimeout:
     def test_a_slow_provider_returns_none_within_the_budget(self, install_impl, log_home):
         oracle = install_impl(_SlowOracle(5.0))
-        result = asyncio.run(decide(POINT, "hi", QUESTIONS, config=_config(timeout_ms=30)))
+        config = _config(timeout_ms=30)
+        result = asyncio.run(decide(POINT, "hi", QUESTIONS, config=config))
         assert result is None
         assert oracle.finished is False, "the call must be cancelled, not merely ignored"
         assert log_home()[0]["error"] == gate_mod.ERROR_TIMEOUT
+        assert log_home()[0]["model"] == gate_mod.lane_model(config, lane=gate_mod.LANE_ENDPOINT)
 
     @pytest.mark.parametrize("timeout_ms", [0, -1])
     def test_a_nonpositive_timeout_is_floored_not_disabled(self, install_impl, timeout_ms):
@@ -1037,6 +1104,7 @@ class TestErrors:
         row = log_home()[0]
         assert row["error"] == gate_mod.ERROR_PROVIDER
         assert row["scrubbed"] is False
+        assert row["model"] == gate_mod.lane_model(_config(), lane=gate_mod.LANE_ENDPOINT)
 
     def test_a_provider_message_never_reaches_the_row(self, install_impl, log_home):
         """A provider can quote the request back; the row is on disk, so: category only."""
@@ -1071,6 +1139,7 @@ class TestErrors:
         row = log_home()[0]
         assert row["error"] == gate_mod.ERROR_INVALID_RESULT
         assert row["answers"] is None
+        assert row["model"] == gate_mod.lane_model(_config(), lane=gate_mod.LANE_ENDPOINT)
 
     @pytest.mark.parametrize(
         "question,answer",
@@ -1612,7 +1681,7 @@ class TestDecisionLists:
     @pytest.mark.parametrize(
         "lists",
         [
-            {"points": ["tool.risk"]},
+            {"points": ["memory.recall"]},
             {"models": ["other-model"]},
             {"endpoints": ["jev.corp.example"]},
         ],

@@ -180,8 +180,9 @@ class GatewayLifecycleProvider(Protocol):
     def overnight_busy(self) -> str:
         """A reason the gateway is not idle that its own census cannot see, or "".
 
-        For work outside the gateway (a terminal chat, say); while it is non-empty
-        the overnight update keeps its short grace going, then restarts anyway.
+        For work outside the gateway (a terminal chat, say). The overnight update
+        asks it only when nothing the gateway tracks itself is busy; it restarts
+        anyway, and names a non-empty answer in its "work still running" log line.
         An error reads as "". It is called on the event loop, so it must not block.
         """
         ...
@@ -490,10 +491,17 @@ class SlackEnterpriseGate(Protocol):
         ``clean_text=""`` and ``msg_ts=""`` (nothing to replay as a prompt) and
         the thread the turn runs in (``None`` for a new one), so a refused action
         leaves nothing behind and can be repeated; a refused canvas comment is
-        marked read, so a poll does not ask again. Control actions (Stop, a tool
-        approval, resume, the other slash subcommands) never ask. The
-        public default returns ``InterceptDecision.PROCESS`` for every call, so
-        the OSS build is byte-identical — every allowed message is handled inline
+        marked read, so a poll does not ask again. A Slack channel server's event
+        (a Bot with its own Slack app) asks the same way through
+        ``channel_host/message_gate.py``, where ``orch.slack`` is the Bot's own
+        connection and offers ``post_message`` and ``post_ephemeral`` only, and
+        ``orch.channel_event`` says whether the owner wrote it and whether the Bot
+        was spoken to: such a Bot may hear everyone in a channel, so a gate gives a
+        sign-in link to the owner alone. A gate starts its line there and answers
+        without waiting for it: over the relay the gateway itself carries the line.
+        Control actions (Stop, a tool approval, resume, the other slash subcommands)
+        never ask. The public default returns ``InterceptDecision.PROCESS`` for every call,
+        so the OSS build is byte-identical — every allowed message is handled inline
         as today.
 
         A companion may return ``REDIRECTED`` (it handled the message out-of-band,
@@ -765,6 +773,20 @@ class McpToolingProvider(Protocol):
         """
         ...
 
+    def agent_owned_skill_roots(self) -> List[Path]:
+        """The ``extra_skills()`` roots whose skills came with an installed agent.
+
+        WIRED: a session that maps no skills (the whole catalog) leaves out the
+        skills under these roots, in its skill directory, ``skill_search``,
+        ``$skill`` reads, triggered and always-loaded skills
+        (``skills_discovery._agent_owned_keys``). The agent that maps them by ``skill://``
+        still gets them, and the Skills page still lists them. Return only roots
+        that hold an agent's own skills, never a skill install the person made for
+        every agent. A root not among the ``extra_skills()`` answer is ignored.
+        The public Default returns ``[]``.
+        """
+        ...
+
     def extra_mcp_scopes(self) -> List["McpScope"]:
         """Provider-specific global MCP config scopes the edition manages.
 
@@ -806,6 +828,53 @@ class McpToolingProvider(Protocol):
         The public Default returns ``()``.
         """
         ...
+
+    def mcp_call_meta(
+        self, server: str, session_key: str, command_args_hash: str, env_hash: str
+    ) -> Dict[str, Optional[str]]:
+        """``params._meta`` keys the gateway sets on a ``tools/call`` to *server* for *session_key*.
+
+        *command_args_hash* and *env_hash* are the receiving backend's launch
+        identity: ``hashing.hash_command`` of the command and args its spawn ran
+        (``Backend.launch_hash``) and ``launch_approval.env_fingerprint`` of the
+        declared env that spawn applied (``Backend.launch_env_hash``). Two
+        declarations may share a server name with a different command or env, so
+        an edition that binds a value to its own server compares these with its own
+        launch's.
+
+        WIRED: ``mcp_gateway.backend_stubs.forward_from_stub`` calls it for every
+        ``tools/call``, synchronously on gatewayd's loop, in the same step as the
+        caller block, right after the caller-identity strip
+        (``backend_wire._apply_edition_call_meta``); gatewayd composes the provider
+        once at start. Each key returned here belongs to the gateway alone: it is
+        first removed from what the stub sent, then set when its value is a
+        non-empty string, so a stub can never name its own value. Every key must
+        have the form ``prefix/name``; an answer with any other key is malformed
+        and, like a hook that raises, makes the gateway drop every ``prefix/name``
+        key the stub sent and set none (fail closed). Return the key with ``None``
+        to only remove it (for example while the caller's chat has no value yet).
+        *session_key* is the caller's session, ``""`` when the gateway cannot name
+        it. It runs on the loop: keep it cheap (no network, no subprocess) and never
+        raise. The public Default returns ``{}``.
+        """
+        ...
+
+    def mcp_share_now(self, server: str) -> str:
+        """``"share"`` when *server* may run in the gateway for a new chat now, else ``"per_chat"``.
+
+        WIRED: the gateway daemon calls it inline, on its loop, when a stub first
+        attaches to *server* and on a prewarm
+        (``mcp_gateway.backend_wire._edition_shares_now``), not on a running
+        stub's respawn or reconnect. It must answer at once from what
+        the edition already holds and never block: a probe, its age and its
+        refresh belong to the edition, off this call. On ``"per_chat"`` the attach
+        is refused as a fall-back, and that chat runs its own copy in its own
+        sandbox; chats already attached keep the shared one. A server whose
+        declaration holds ``secret://`` stays in the gateway, which alone resolves it. A
+        hook that raises or answers anything else runs the server per chat. The
+        default, here and in the public Default, is ``"share"``.
+        """
+        return "share"
 
     def launch_token_normalizer(self, token: str) -> str:
         """*token* (one argument of an MCP launch) with a known version folder folded.
@@ -1184,7 +1253,7 @@ class CapabilityManager(Protocol):
     gateway tasks, the same wedge class this prevents). Only the sync
     ``available()`` probe (no subprocess or network call; at most a cheap PATH
     lookup while a CLI is missing) and the optional, I/O-free
-    ``unavailable_reason()`` are unwrapped. That wrapper
+    ``unavailable_reason()`` and ``registry_name()`` are unwrapped. That wrapper
     (``platform.capability_bound.BoundedCapabilityManager``)
     is applied at CONTEXT COMPOSITION — ``PlatformContext.__post_init__`` binds
     every ``CapabilityManager`` once — so EVERY reader of
@@ -1210,6 +1279,11 @@ class CapabilityManager(Protocol):
         MCP discovery search shows it as the edition provider's ``unavailable``
         outcome; a manager without the op (the public Default) is left out of the
         search silently.
+
+        A manager MAY also offer an OPTIONAL synchronous, I/O-free
+        ``registry_name() -> str``: what its users call its MCP registry. The MCP
+        store shows it as the source's name; without it the source reads
+        "Packages".
         """
         ...
 
@@ -1355,6 +1429,12 @@ from kiro_crew.platform.interfaces_runtime import (  # noqa: E402,F401 - re-expo
     DECISION_MODEL_LAST,
     DECISION_MODEL_OFFERED,
     DECISION_MODEL_UNAVAILABLE,
+    DUPLEX_ACCOUNT_WAITS,
+    DUPLEX_NO_ANSWER,
+    DUPLEX_NO_PERMISSION,
+    DUPLEX_NOT_READY,
+    DUPLEX_TOO_MANY,
+    FRONT_ENTRY_TRUSTED_FRONT_PORT,
     PROVIDER_ACTION_LOGIN,
     AcceptanceCheckProvider,
     AudioChunk,
@@ -1368,7 +1448,12 @@ from kiro_crew.platform.interfaces_runtime import (  # noqa: E402,F401 - re-expo
     DecisionModelOffer,
     DecisionModelRegistry,
     DecisionRefused,
+    DuplexEvent,
+    DuplexProvider,
+    DuplexSession,
+    Ended,
     FeedbackTrackerProvider,
+    FrontVerifier,
     JailProvider,
     MobileConnectMethod,
     MobileConnectProvider,
@@ -1377,12 +1462,18 @@ from kiro_crew.platform.interfaces_runtime import (  # noqa: E402,F401 - re-expo
     ProviderStatus,
     RemoteProvisioner,
     RemoteProvisionerProvider,
+    RemoteSignInProvider,
+    Speech,
+    SpeechEnd,
     SpeechProviderRegistry,
     SttProvider,
     SttStreamSession,
     TelemetryProvider,
+    Transcript,
     TtsProvider,
     TunnelProvider,
+    UtteranceEnd,
+    VerifiedFront,
 )
 from kiro_crew.platform.interfaces_structural import (  # noqa: E402,F401 - re-exported
     AppRegistryPolicy,

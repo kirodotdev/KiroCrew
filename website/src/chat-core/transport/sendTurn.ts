@@ -1,4 +1,5 @@
 import { api } from '../../api/client'
+import { askInTurn, saysSessionLoading } from '../../api/sessionLoading'
 import type { LaunchOrigin, SendRaceFields } from '../../api/client/chat'
 import { noteUserChat } from '../../api/membersQuery'
 import { queryClient } from '../../api/queryClient'
@@ -102,8 +103,9 @@ export interface SendReceipt {
    *  is readable, or the caller's own when it refuses before sending (Side Chat
    *  holding a question until its restore read lands). */
   reason?: string
-  /** Set on a `response-late` that Stop caused before the POST went out:
-   *  nothing left the browser, so a caller that persists on delivery (a
+  /** Set on a `response-late` that Stop caused while no POST was out: before the
+   *  first one, or between two that the gateway refused because the chat was still
+   *  loading. Nothing was delivered, so a caller that persists on delivery (a
    *  comment batch marking itself sent) must treat the send as undelivered. */
   unsent?: true
 }
@@ -128,6 +130,20 @@ export interface SendWirePayload {
   /** See `SendTurnOptions.launchOrigin`. The dashboard wire and the app-sdk wire both
    *  forward it. */
   launchOrigin?: LaunchOrigin
+  /** See `SendTurnOptions.typed`. Dashboard wire only. */
+  typed?: string
+}
+
+/** How every local address begins that the gateway can read out of `typed`. A text with none of
+ *  these goes out once, not twice; what is an address, and what opens, the gateway decides. */
+const LOCAL_ADDRESS_STARTS = ['localhost', '127.0.0.1', '[::1]', '10.', '172.', '192.168.']
+/** A longer text names none (`named_addresses.MOST_CHARS`): it is a paste, not a request. */
+const MOST_TYPED_CHARS = 10_000
+
+function mayNameAnAddress(typed: string | undefined): boolean {
+  if (!typed || typed.length > MOST_TYPED_CHARS) return false
+  const text = typed.toLowerCase()
+  return LOCAL_ADDRESS_STARTS.some(start => text.includes(start))
 }
 
 /**
@@ -215,8 +231,8 @@ export function sideConversationWire(wire: SendWire): SendWire {
 
 /** The dashboard client's wire: `POST /api/chat?ws=1` with the session key. */
 const dashboardSendWire: SendWire = (payload, signal) =>
-  payload.launchOrigin
-    ? api.sendChat(payload.message, payload.slot, payload.colorTheme, signal, payload.meta, payload.steer, payload.responsive ? true : undefined, payload.race, undefined, payload.launchOrigin)
+  payload.launchOrigin || payload.typed
+    ? api.sendChat(payload.message, payload.slot, payload.colorTheme, signal, payload.meta, payload.steer, payload.responsive ? true : undefined, payload.race, undefined, payload.launchOrigin, payload.typed)
     : payload.race
       ? api.sendChat(payload.message, payload.slot, payload.colorTheme, signal, payload.meta, payload.steer, payload.responsive ? true : undefined, payload.race)
       : api.sendChat(payload.message, payload.slot, payload.colorTheme, signal, payload.meta, payload.steer, ...(payload.responsive ? [true] : []))
@@ -253,6 +269,11 @@ export interface SendTurnOptions {
    *  stays a path. A send the person typed leaves it unset. Every call site is
    *  classified in `launchOriginCallsites.test.ts`. */
   launchOrigin?: LaunchOrigin
+  /** The person's own text of this message: a composer's draft while every part of it is theirs
+   *  (`ownDraft`), or words they said. A local address in it is one the agent's browser may open
+   *  in this chat. Never an option, a card's answer or any other text of the page's. Sent with a
+   *  steer too: the gateway keeps what it names only when the message gets a turn of its own. */
+  typed?: string
   /** Which fetch seam carries the POST. Defaults to the dashboard client. */
   wire?: SendWire
   /** The `holdForStop` controller of a send that would start a turn on an
@@ -261,6 +282,11 @@ export interface SendTurnOptions {
    *  running slot leaves it unset, so Stop keeps the follow-up the gateway
    *  queues. */
   stopHold?: AbortController
+  /** Asked before each POST: once false, nothing (more) leaves and the receipt is `unsent`. */
+  wanted?: () => boolean
+  /** Told true as a POST leaves, and false once a refusal says that nothing of it was taken
+   *  and the same send waits to be made again. */
+  onOut?: (out: boolean) => void
 }
 
 /** Each slot's sends that would start a turn (`holdForStop`) and whose POST
@@ -331,12 +357,20 @@ export function holdForStop(slot: string): AbortController {
  * `receipt.status`; how to REACT (error rows, composer restore, optimistic
  * confirms, drafts) stays host policy at the surface.
  *
+ * A chat the gateway still has to rebuild after a start refuses the send with
+ * `session_loading`, having delivered nothing. The same payload, `sendId` included,
+ * is then sent again until the chat takes it or `SESSION_LOADING_WAIT_MS` is used up
+ * (`api/sessionLoading`), so the caller's bubble stays pending meanwhile and only the
+ * last refusal hands the text back. A later send to the chat waits for this one until then,
+ * so two messages arrive in the order they were sent.
+ *
  * Never rejects: every outcome, including transport failure, is a receipt.
  */
 export async function sendTurn(opts: SendTurnOptions): Promise<SendReceipt> {
   const { stopHold } = opts
   const controller = stopHold ?? new AbortController()
-  const timeout = setTimeout(() => controller.abort(), opts.steer ? STEER_SEND_ABORT_MS : SEND_ABORT_MS)
+  // One POST's deadline. The pause before the next one is not on it.
+  let timeout: ReturnType<typeof setTimeout> | undefined
   const wire = opts.wire ?? dashboardSendWire
   // The slot whose chat this send is a message in: none for a side question.
   const sideQuestion = sideConversationWires.has(wire)
@@ -350,11 +384,13 @@ export async function sendTurn(opts: SendTurnOptions): Promise<SendReceipt> {
     sends.delete(stopHold)
     if (sends.size === 0) pendingSends.delete(opts.slot)
   }
-  try {
-    // A Stop pressed before this call cancelled the send: nothing leaves the
-    // browser, and the receipt is the one an in-flight cancel gets, marked
-    // `unsent` so a caller can tell that nothing was delivered.
-    if (controller.signal.aborted) return { status: 'response-late', body: {}, unsent: true }
+  // Whether a POST is out, or was answered with anything but that refusal.
+  let left = false
+  const post = async (): Promise<SendReceipt & { loading?: true }> => {
+    if (opts.wanted?.() === false) throw new DOMException('No longer wanted', 'AbortError')
+    left = true
+    opts.onOut?.(true)
+    timeout = setTimeout(() => controller.abort(), opts.steer ? STEER_SEND_ABORT_MS : SEND_ABORT_MS)
     const r = await wire(
       {
         message: opts.message,
@@ -365,12 +401,23 @@ export async function sendTurn(opts: SendTurnOptions): Promise<SendReceipt> {
         colorTheme: opts.colorTheme,
         ...(opts.race ? { race: opts.race } : {}),
         ...(opts.launchOrigin ? { launchOrigin: opts.launchOrigin } : {}),
+        ...(mayNameAnAddress(opts.typed) ? { typed: opts.typed } : {}),
       },
       controller.signal,
     )
-    answered()
+    // A refusal keeps the send on Stop's list until its body says this was the last POST.
+    if (r.ok) answered()
     const { body, outcome } = await readSendReceipt(r)
-    if (outcome === 'refused') return { status: 'refused', body, reason: typeof body.error === 'string' ? body.error : undefined }
+    clearTimeout(timeout)
+    if (outcome === 'refused') {
+      const reason = typeof body.error === 'string' ? body.error : undefined
+      const loading = saysSessionLoading(body)
+      if (loading) {
+        left = false
+        opts.onOut?.(false)
+      }
+      return { status: 'refused', body, reason, ...(loading ? { loading: true as const } : {}) }
+    }
     // readSendReceipt deliberately converts an unreadable accepted body into
     // `unknown`, including an AbortError raised while response.json() is still
     // consuming a stalled body. Preserve the deadline signal here: callers
@@ -379,18 +426,33 @@ export async function sendTurn(opts: SendTurnOptions): Promise<SendReceipt> {
     if (outcome === 'unknown') {
       return { status: controller.signal.aborted ? 'response-late' : 'unknown', body }
     }
+    return { status: confirmedDelivered(body) ? 'dispatched' : 'queued', body }
+  }
+  try {
+    // A Stop pressed before this call cancelled the send: nothing leaves the
+    // browser, and the receipt is the one an in-flight cancel gets, marked
+    // `unsent` so a caller can tell that nothing was delivered.
+    if (controller.signal.aborted) return { status: 'response-late', body: {}, unsent: true }
+    // A side question keeps its order among the side questions of its chat only.
+    const line = opts.slot === undefined ? null : sideQuestion ? `side ${opts.slot}` : opts.slot
+    const { loading, ...receipt } = await askInTurn(line, post, answer => !!answer.loading, controller.signal)
+    // Stop ended the pause between two refused POSTs.
+    if (loading && controller.signal.aborted) return { status: 'response-late', body: {}, unsent: true }
     // Only an IMMEDIATE dispatch is a delivery receipt for an optimistic
     // bubble: the busy branch sets BOTH flags, so `ok` alone proves nothing.
     // Accepted either way: the send is the DM's newest message, which the
     // Crewmates list orders by.
-    if (!sideQuestion) noteUserChat(queryClient, opts.slot)
-    // A person's steer into a Crew Mode worker says whether it reached the
-    // worker's ledger; a delivered-but-unrecorded one is shown under its composer.
-    if (chatSlot) noteCrewSteerReceipt(chatSlot, body)
-    if (confirmedDelivered(body)) return { status: 'dispatched', body }
-    return { status: 'queued', body }
+    if (receipt.status === 'dispatched' || receipt.status === 'queued') {
+      if (!sideQuestion) noteUserChat(queryClient, opts.slot)
+      // A person's steer into a Crew Mode worker says whether it reached the
+      // worker's ledger; a delivered-but-unrecorded one is shown under its composer.
+      if (chatSlot) noteCrewSteerReceipt(chatSlot, receipt.body)
+    }
+    return receipt
   } catch (e: unknown) {
-    if (e instanceof DOMException && e.name === 'AbortError') return { status: 'response-late', body: {} }
+    if (e instanceof DOMException && e.name === 'AbortError') {
+      return { status: 'response-late', body: {}, ...(left ? {} : { unsent: true as const }) }
+    }
     return { status: 'transport-error', body: {} }
   } finally {
     answered()

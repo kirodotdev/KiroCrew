@@ -201,8 +201,8 @@ async def test_link_session_folder_without_steering_dirs_is_unaffected():
     async with TestClient(TestServer(_make_dashboard_app(state, LINK_USER))) as client:
         created = await client.post("/api/chat/folders", json={"name": "Notes"})
         assert created.status == 201, await created.text()
-        renamed = await client.patch("/api/chat/folders/f1", json={"name": "Org 2"})
-        assert renamed.status == 200, await renamed.text()
+        collapsed = await client.patch("/api/chat/folders/f1", json={"collapsed": True})
+        assert collapsed.status == 200, await collapsed.text()
 
 
 @pytest.mark.asyncio

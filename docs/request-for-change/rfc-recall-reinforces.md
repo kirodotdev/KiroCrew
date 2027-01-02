@@ -1,5 +1,6 @@
 ---
 title: A memory an agent found helpful or wrong, after using it, moves in recall
+summary: "Phase 1 (the `memory_rate` tool, the `memory_verdicts` table, the recall hint, the records API fields; no ranking change) is #54852. Before it: Verified at `9f02d2b313`: no tool lets an agent say a memory helped, and `memory_usage` (#45441) counts retrieval on V2 and ranks nothing (`memory_usage.py`). Revision 2 proposes `memory_rate(id, verdict, replaced_by?)`: after using a memory the agent marks it helped, or wrong or out of date; only those verdicts move ranking, by at most 2% of each scoring site's range, on V1 and V2, and retrieval counts for nothing; with no verdict every score stays as today, except that a V1 edit restarts the experience's fade. Revision 1 (counted recalls slow a V1 fade) was approved 2026-11-26 and is replaced by it. Tracks [#42180](https://github.com/kirodotdev/KiroCrew/issues/42180)"
 status: accepted
 author: buluoray
 created: 2026-11-26
@@ -67,7 +68,13 @@ memory_rate(id: str, verdict: "helped" | "wrong", replaced_by?: str)
 
 - `id`: a memory in the store this session's `memory_recall` reads, in any
   form the agent is shown: `[memory:<id>]`, `<id>`, `key:<key>`, or a pinned
-  label `<kind> <key>` (`pinned_memory._label`).
+  label `<kind> <key>` (`pinned_memory._label`). A recall line shows each Crew
+  row as `[memory:<id>@<version>]`: four hex characters of a hash of the value
+  that line shows (a fact's stored value, an episode's text). An id whose version
+  differs from the memory's value at rating time answers
+  `changed since you read it` and writes nothing, so a verdict on a value is not
+  stored against an edited value (a changed value keeps its version once in
+  65,536 edits). An id without a version is rated as is.
 - `verdict`: `helped` (the agent used it and it was right and useful) or
   `wrong` (the agent used it and found it false or out of date).
 - `replaced_by`: only with `wrong`; a memory in the same store that holds the
@@ -75,7 +82,8 @@ memory_rate(id: str, verdict: "helped" | "wrong", replaced_by?: str)
 - One memory per call. Rating two memories is two calls in the same step,
   which costs no extra model call (section 6).
 - Answer: one line: `rated`, `changed to wrong`, or why nothing was written
-  (`no such memory`, `already rated today`, or a refusal below).
+  (`no such memory`, `already rated today`, `changed since you read it`, or a
+  refusal below).
 
 **A rating is a memory write.** `memory_rate` is refused, with the same
 refusal the other memory write tools give, in three cases: where

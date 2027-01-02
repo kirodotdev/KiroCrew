@@ -346,6 +346,15 @@ class AppMemoryProvider(BlockingProvider):
                 pass
 
     def _exchange(self, op: str, payload: dict[str, Any], timeout: float) -> Any:
+        from kiro_crew.apps import boot_start
+
+        if boot_start.is_starting(self.app, backend=True):
+            # The app may not have started since the gateway did: this starts it. The wait is
+            # part of the call's own deadline, so a turn never waits longer for its memory.
+            asked = time.monotonic()
+            if not boot_start.block_until_started(self.app, timeout):
+                raise ProviderUnavailable("the provider's app is still starting")
+            timeout = max(0.0, timeout - (time.monotonic() - asked))
         port = _backend_port(self.app)
         if not port:
             raise ProviderUnavailable("the provider's app backend is not healthy")

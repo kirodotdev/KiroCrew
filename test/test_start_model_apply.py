@@ -69,6 +69,18 @@ CASES: dict[str, tuple[str, list[str], str | None, str]] = {
         "late-m",
         "",
     ),
+    "a 5.6 pin on an account without it is withheld and recorded": (
+        "claude-opus-5.6",
+        SERVED,
+        None,
+        "claude-opus-5.6",
+    ),
+    "a 5.6 pin newer than the session's first list is sent": (
+        "claude-sonnet-5.6",
+        [*SERVED, "claude-sonnet-5.6"],
+        "claude-sonnet-5.6",
+        "",
+    ),
     "a pin another harness owns is not sent and is no refusal": (FOREIGN, SERVED, None, ""),
 }
 

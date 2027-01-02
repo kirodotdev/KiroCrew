@@ -25,6 +25,27 @@ active, which cycle it is on, and the countdown to the next wake. Open it to set
 a goal, change the seconds between wakes, adjust the cycle cap, or stop the loop
 yourself.
 
+When the chat also holds a schedule its agent set with the `schedule` tool, the
+control opens on a list instead: the chat's goal loop or pull request watch,
+then each schedule. A watch on MCP events (`deliver: "events"`, below) is not
+in it; find it with `list(kind: "subscriptions")` and end it with `cancel`.
+Each row acts on itself only, with **More** holding the rest; Pause shows only
+while the row is running:
+
+| Row | Button | In **More** |
+|---|---|---|
+| Schedule | **Run now** while on and not running, **Resume** when paused | Pause, Stop and remove |
+| Goal loop | **Run now** while active (it also releases an approval hold), **Resume** when stopped before its goal; none once finished | Pause, Edit, Stop and remove |
+| Pull request watch | **Resume** when stopped and it can go on | Pause, Edit, Stop and remove |
+
+A schedule has no Edit: to change its time or text, remove it and ask the agent
+for a new one. **Stop and remove** asks you to confirm. While the chat holds
+neither a loop nor a watch, the list has an **Add a wake-up** line that offers
+both. An editor opened from the list has **All wake-ups**, which goes back to
+it. A chat with no schedule keeps the views above: you type a goal in the
+editor, and its **Add a wake-up** line offers the pull request watch. On a
+phone the views open as a sheet at the bottom.
+
 ## Timing
 
 The interval is the gap between wakes, and it is **deadline-preserving**: your
@@ -61,7 +82,7 @@ extends a deadline already set.
 A loop can carry a **wake judge**: two plain sentences saying what is worth
 waking for and what is not. Before each cycle, what the watched targets produced
 since the last one — a watched session's new assistant lines, a watched pull
-request's state — is read and answered against those sentences. A cycle the
+request's state, comments and reviews — is read and answered against those sentences. A cycle the
 judge calls quiet costs no turn; the session gets one short notice row instead.
 
 The agent sets it with `judge` on `monitor_start` or `monitor_update`
@@ -80,18 +101,24 @@ verdict.
 
 A gated loop that names no criteria of its own is screened under a built-in
 brief only once you grant the `nudge_evidence` scope on the Decisions card in
-Settings. That scope sends a watched session's transcript tail and a pull
-request's typed facts to the decision service, so it is off until you turn it
-on. With the scope off, such a loop runs as a plain timer. A loop whose
+Settings. That scope covers a watched session's newest assistant messages, and a
+pull request's state and checks with up to six of its newest comments and
+reviews: the text of each, who wrote it and each review's verdict. They go to
+the decision model, or to your model provider when that decides instead, so it
+is off until you turn it on. A loop with criteria of its own does not wait for
+that scope: without it, the same text goes to your model provider, which judges
+the loop, unless the decision model is chosen to decide, until the loop stops or
+drops its criteria. The scope you grant covers both destinations: if the judge
+changes later, the text goes to the other one with no new question. With the
+scope off, a loop with no criteria runs as a plain timer. A loop whose
 instruction names no session and no pull request, such as a conductor's patrol,
-gives the built-in brief nothing to read, so it runs as it does with the scope off.
-The built-in brief also leaves out a named session that has been closed or
+gives the built-in brief nothing to read, so it runs as it does with the scope
+off. The built-in brief also leaves out a named session that has been closed or
 deleted and judges the loop on what is still open. Once a session the judge has
 already read is closed, the next cycle still fires, because nothing that session
-wrote since the last read can be read; later cycles leave it out. A loop
-whose named sessions have all gone runs as it does with the scope off too. A
-session that is still open but cannot be read on a cycle still makes that cycle
-fire.
+wrote since the last read can be read; later cycles leave it out. A loop whose
+named sessions have all gone runs as it does with the scope off too. A session
+that is still open but cannot be read on a cycle still makes that cycle fire.
 
 A loop never switches its session to a cheaper model for a check. The judge is a
 separate small call, not a turn of the loop's own session, and every cycle that
@@ -101,7 +128,7 @@ work would need a second turn to hand it back, which can cost more than the
 cheaper model saves. The judge reads only watched dashboard sessions and
 github.com pull requests, so it does not screen a loop that watches anything
 else, such as a ticket or a build outside a pull request. To make the judge's own
-call cheaper, pick a model in **Model for the small-model judge**
+call cheaper, pick a model in **Model at your model provider**
 (`decisions.nudge_wake.llm_model`), in the **Quiet check-ins: wake or skip**
 panel of the Decisions card (Settings > Developer > Feature Previews). Empty, the
 default, uses the background agent's model (`agent.role_models.background`).
@@ -113,9 +140,13 @@ says when that model answers.
 A session holds one automation. Arming a new loop is refused while an active one
 exists, so a second request does not silently replace the first. A loop the
 system already stopped — an approval stall, a spent cap or budget, a finished
-subject, or a stand-down after repeated cycles that never got a model session
-(`session_start_failures`) — is replaced by the new one; a loop you paused or
-stopped yourself is preserved.
+subject, a stand-down after repeated cycles that never got a model session
+(`session_start_failures`), or a dashboard prompt loop's stand-down after
+repeated failed cycles, which one cycle that hits a spent usage limit reaches at
+once (`consecutive_failures`; a Slack loop or a structured pull-request watch
+never stands down this way)
+— is replaced by the new one; a loop you paused or stopped yourself is
+preserved.
 
 When a gated loop's watched pull request merges or closes, the session gets one
 last turn that opens with the result (`[monitor finished] PR owner/repo#N merged
@@ -143,6 +174,40 @@ this instead of a turn every interval. See
 matrix.
 
 You can ask what the current watch is doing, or stop it, at any time.
+
+In a dashboard chat, on GitHub, the agent can also pass `deliver: "events"` to
+`monitor_watch`. Then no loop is armed: the chat is subscribed to the pull
+request on the gateway's own `kirocrew-watch` MCP server, and the gateway
+applies the same watch rules to each check that server makes: it wakes the
+chat with the wake instructions when the watch above would, and stops it when
+the watch would. Its first check reads the pull request as it is now, so the
+first read that succeeds stops a watch on one already merged or closed (with
+`wake_on_terminal`, it wakes the chat once first). The answer to the call says
+the watch stopped only when that read came back in time; otherwise it says the
+watch is waiting for its first read. It needs
+`mcp_gateway.event_subscriptions.enabled` and `mcp_gateway.enabled` on, an
+inbox named in `channel_servers.wakes` (the local default does not count),
+then a restart, and the GitHub CLI (`gh`) signed in (see
+[Configuration](configuration.md)); otherwise the call is refused. A chat bound
+to Slack, Discord or another channel is refused too: there, leave `deliver`
+out.
+It takes the same arguments and defaults as a watch without `deliver`, budgets
+and `wake_on_terminal` included, except `also_wake_on`, which is refused with
+it. Arming it again on the same pull request and interval with other settings
+is refused while that watch still runs; once it has ended, a new arm with
+other settings starts a new watch.
+
+`monitor_start` takes the same `deliver: "events"` for a gated loop on ONE
+github.com pull request, named in the message by its URL (or as `PR <number>`
+when the session log names a single one). The Event service then runs the gated
+loop's own rules on that pull request: it wakes the chat with your message only
+when a tick needs you, charges the loop's cycles and budgets, and ends after the
+last turn of a merged or closed pull request. While the watch is held for an
+unanswered approval, a merge or close found then ends it with no last turn. It has the same needs and the same
+dashboard-chat limit as the `monitor_watch` form, and it refuses `gate: false`,
+`watch` and `banner`. `list(kind: "subscriptions")` shows it with its pull
+request and whether it is typed or gated, and `cancel` with
+its `evs_` id ends it; `monitor_stop` does not.
 
 ## Where loops work
 

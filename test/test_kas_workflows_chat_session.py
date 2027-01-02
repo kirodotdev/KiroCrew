@@ -241,7 +241,7 @@ class _State:
     def is_yolo_active(self):
         return self.yolo
 
-    def yolo_reaches(self, slot, *, channel_origin=False):
+    def yolo_reaches(self, slot, *, channel_origin=False, any_turn=False):
         return self.reaches
 
 

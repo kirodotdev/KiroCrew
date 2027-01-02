@@ -18,6 +18,10 @@ name: PR Size Override
 # their own unless they are an `admin`. The rules live in
 # `.github/scripts/pr_size.py`; this file only does the API reads and writes.
 #
+# An AI agent may post the approval from its owner's account as a labelled agent
+# sign-off that quotes the person's permission (.github/scripts/agent_signoff.py,
+# docs/ci/ci-and-reviews.md#agent-sign-off); the record then says so.
+#
 # The comment body is UNTRUSTED input. It reaches the script only through the
 # environment (COMMENT_BODY), never through a `${{ }}` expression inside a script,
 # and nothing here evaluates it.
@@ -140,9 +144,32 @@ jobs:
             exit 1
           fi
 
+          # An agent sign-off is judged with the same rules the AI-review
+          # override handler applies (agent_signoff.py): the label names the
+          # poster and quotes the person's permission. A malformed one is
+          # refused, never recorded as a person's approval.
+          signoff=base/.github/scripts/agent_signoff.py
+          if ! marker="$(env AUTHOR="$ACTOR" python3 "$signoff" marker)"; then
+            post_notice "PR Size approval not recorded: the agent sign-off reader failed. Re-issue the command."
+            exit 1
+          fi
+          agent_note=""
+          if [ "$(jq -r '.present' <<<"$marker")" = "true" ]; then
+            if [ "$(jq -r '.ok' <<<"$marker")" != "true" ]; then
+              post_notice "$(jq -r '.notice' <<<"$marker")"
+              exit 1
+            fi
+            if [ "$(printf '%s' "$pr_json" | jq -r '.head.repo.full_name // ""')" != "$REPO" ]; then
+              post_notice "Agent sign-off not recorded: an agent cannot sign off on a fork pull request. A maintainer approves in person."
+              exit 1
+            fi
+            printf -v agent_note '\n\n**Agent sign-off** on behalf of @%s, from that account. **Human permission** quoted by the agent:\n\n> %s' \
+              "$ACTOR" "$(jq -r '.permission' <<<"$marker")"
+          fi
+
           body="$(REASON="$reason" python3 "$script" render-comment \
             --actor "$ACTOR" --files "$files" --head "$head" --source "$COMMENT_ID")"
-          post_notice "$body"
+          post_notice "$body$agent_note"
           echo "::warning::PR size approved by @$ACTOR at $files files."
           echo "head=$head" >> "$GITHUB_OUTPUT"
 

@@ -399,7 +399,11 @@ def _venv_deps_ok(venv_py: Path) -> bool:
 
 
 def _report_node(
-    issues: list[str], *, bundle_route: bool = False, bundle_node_version: str | None = None
+    issues: list[str],
+    *,
+    bundle_route: bool = False,
+    bundle_node_version: str | None = None,
+    node_unused: bool = False,
 ) -> None:
     """Print the ``node:`` line, judging the full version against ``MIN_NODE_VERSION``.
 
@@ -415,15 +419,30 @@ def _report_node(
     PATH is not a gap and the install advice is not printed. A Node that IS on PATH
     is still judged against the floor, because other tools run on it, but one below
     the floor is a ``⚠`` there and not an issue: no selected role runs it.
+
+    *node_unused* gives the same verdict for a mix of harnesses, none of which runs
+    on PATH's Node (a native OpenCode binary, say), and names no bundle.
     """
+    floor = format_node_version(MIN_NODE_VERSION)
+    if bundle_route:
+        own = f"Node {bundle_node_version}" if bundle_node_version else "Node"
+        unused_because: str | None = f"KAS runs its engine bundle's own {own}"
+    elif node_unused:
+        unused_because = "no selected harness uses Node from PATH"
+    else:
+        unused_because = None
+    path_tools_note = (
+        "               Tools run from PATH (for example MCP servers started "
+        f"with npx) may still need v{floor} or newer."
+    )
     node = shutil.which("node")
     if node:
         try:
             try:
-                node_ver_result = platform_compat.run_killing_tree_on_timeout(
+                node_ver_result = platform_compat.run_stopping_own_tree_on_timeout(
                     # The RESOLVED path, as ``cli._node_ok`` does: on Windows ``which``
-                    # can answer ``node.CMD``, which a bare ``node`` cannot spawn, and
-                    # the timeout then also ends the .CMD's child.
+                    # can answer ``node.CMD``, which a bare ``node`` cannot spawn. The
+                    # timeout also ends what the shim started, on every OS.
                     [node, "-v"],
                     capture_output=True,
                     text=True,
@@ -441,12 +460,8 @@ def _report_node(
                 # not a working one; ``cli._node_ok`` reads that run the same way.
                 failure = "exits with error" if node_ver_result.returncode != 0 else ""
             if failure:
-                if bundle_route:
-                    own = f"Node {bundle_node_version}" if bundle_node_version else "Node"
-                    print(
-                        f"  node:        ⚠️  {node} {failure}; "
-                        f"KAS runs its engine bundle's own {own}"
-                    )
+                if unused_because:
+                    print(f"  node:        ⚠️  {node} {failure}; {unused_because}")
                 else:
                     print(f"  node:        ⚠️  {node} {failure}")
                 return
@@ -455,31 +470,23 @@ def _report_node(
                 print(f"  node:        ✅ {node}")
             elif node_version_meets_floor(version, MIN_NODE_VERSION):
                 print(f"  node:        ✅ {node} (v{format_node_version(version)})")
-            elif bundle_route:
-                own = f"Node {bundle_node_version}" if bundle_node_version else "Node"
-                floor = format_node_version(MIN_NODE_VERSION)
+            elif unused_because:
                 print(
                     f"  node:        ⚠  v{format_node_version(version)} on PATH < v{floor}; "
-                    f"KAS runs its engine bundle's own {own}"
+                    f"{unused_because}"
                 )
-                print(
-                    "               Tools run from PATH (for example MCP servers started "
-                    f"with npx) may still need v{floor} or newer."
-                )
+                print(path_tools_note)
             else:
-                print(
-                    f"  node:        ❌ v{format_node_version(version)} < "
-                    f"v{format_node_version(MIN_NODE_VERSION)}"
-                )
+                print(f"  node:        ❌ v{format_node_version(version)} < v{floor}")
                 print(f"               Fix: {node_too_old_message(version, MIN_NODE_VERSION)}")
                 issues.append("node")
         except Exception:
             print(f"  node:        ✅ {node}")
-    elif bundle_route:
-        own = f"Node {bundle_node_version}" if bundle_node_version else "Node"
-        print(f"  node:        ⏭  not on PATH; not needed (KAS runs its engine bundle's own {own})")
+    elif unused_because:
+        print(f"  node:        ⏭  not on PATH; not needed ({unused_because})")
+        if not bundle_route:
+            print(path_tools_note)
     else:
-        floor = format_node_version(MIN_NODE_VERSION)
         print(f"  node:        ⚠️  not found (Kiro Crew needs Node v{floor}+)")
         print(
             f"               Fix: install Node.js >= v{floor} (24 LTS recommended) from https://nodejs.org"

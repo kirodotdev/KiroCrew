@@ -4,8 +4,8 @@ Hides sensitive credential paths from the kiro-cli subprocess tree using
 platform-native isolation, per tier:
 
 - ``standard`` (what the default ``"auto"`` resolves to) masks ``~/.gnupg``,
-  ``~/.docker``, ``~/.azure``, ``~/.config/gcloud``, the crew vault and the
-  governance cache -- and DELIBERATELY leaves ``~/.aws``, ``~/.ssh`` and
+  ``~/.docker``, ``~/.azure``, ``~/.config/gcloud``, the crew vault, the
+  governance cache and the desktop app's cookie jar -- and DELIBERATELY leaves ``~/.aws``, ``~/.ssh`` and
   ``~/.kube`` visible so the aws CLI, ``credential_process``, git-over-SSH and
   kubectl keep working inside the agent (see ``_STANDARD_DIRS``). The file
   tools still refuse those paths through ``is_sensitive_path``; a spawned
@@ -86,6 +86,7 @@ from kiro_crew.constants import (  # noqa: F401
 from kiro_crew.identity_stores import AUTH_SQLITE_DB, AUTH_SQLITE_SIDECAR_SUFFIXES  # noqa: F401
 from kiro_crew.pinned_fs import fd_real_path  # noqa: F401
 from kiro_crew.platform import current_context  # noqa: F401
+from kiro_crew.security.paths_lists import _DESKTOP_COOKIE_DIRS  # noqa: F401
 from kiro_crew.terminal_safe import safe_terminal_line  # noqa: F401
 
 try:
@@ -138,9 +139,12 @@ _CARVED_OWNERS: tuple[str, ...] = (
     "kiro_crew.sandbox_tiers",
     "kiro_crew.sandbox_precreate",
     "kiro_crew.sandbox_seals",
+    "kiro_crew.sandbox_use_checks",
     "kiro_crew.sandbox_aliases",
     "kiro_crew.sandbox_staging",
     "kiro_crew.sandbox_workspace",
+    "kiro_crew.sandbox_run_dir",
+    "kiro_crew.sandbox_session_services",
     "kiro_crew.sandbox_argv",
     "kiro_crew.sandbox_artifact_sweep",
     "kiro_crew.sandbox_delegation",
@@ -266,14 +270,20 @@ __all__ = sorted(
 
 if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
     from kiro_crew.sandbox_aliases import (  # noqa: F401
+        _ALIAS_SCAN_DEADLINE_SECS,
+        _ALIAS_SCAN_SLOTS,
         _ALIAS_WALK_MAX_ENTRIES,
         _CREW_ALIAS_CHAIN_DEGRADE_LEAVES,
         _CREW_ALIAS_TOLERATED_LEAVES,
         _CREW_HARDLINK_REFUSED_LEAVES,
+        AliasCheckUnavailable,
+        _alias_scan,
         _AliasMask,
         _app_data_dir_settled,
         _app_declared_leaves,
         _app_declared_readonly_leaves,
+        _bounded_alias_scan,
+        _children_hold,
         _establish_app_readonly_dirs,
         _first_linked_component_below,
         _hardlink_refused_leaves,
@@ -284,53 +294,42 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _masked_leaf_alias_search_hint,
         _masked_leaf_multilink_detail,
         _masked_leaf_pathonly_alias_detail,
+        _matching_entries,
+        _may_have_another_name,
+        _name_check_targets,
         _referent_identity,
         _refuse_aliased_masked_leaves,
         _refuse_multilinked_credential_leaves,
+        _same_entry,
+        _spelling_memo,
+        _spellings_on_disk,
+        _SpellingsUnknown,
+        _tree_holds,
+        _with_resolved,
+        credential_alias_refused,
         masked_credential_leaf_aliases,
     )
     from kiro_crew.sandbox_argv import (  # noqa: F401
-        _BUS_ADDRESS_ENV_KEYS,
-        _DSH_GATE_ARTIFACT_PREFIX,
-        _DSH_GATE_ARTIFACT_SUFFIXES,
-        _DSH_PATCH_ARTIFACT_PREFIX,
         _ENV_BINARY_CANDIDATES,
         _LAUNCHER_INTERPRETER_FLAGS,
-        _LAUNCHER_MAX_AGE_SECONDS,
-        _LAUNCHER_SCRIPT_SUFFIX,
-        _LEGACY_LAUNCHER_DIR,
-        _PI_GATE_ARTIFACT_PREFIX,
-        _PI_GATE_ARTIFACT_SUFFIXES,
-        _PI_GATE_DIR_ARTIFACTS,
-        _RUN_DIR_ARTIFACTS,
-        _SANDBOX_ARTIFACT_PREFIX,
-        _SEATBELT_PROFILE_SUFFIX,
-        _SESSION_SERVICE_DIR_LEAVES,
-        _SESSION_SERVICES_KEPT,
-        _WINDOWS_MASK_PLAN_SUFFIX,
         _build_launcher_script,
         _build_seatbelt_profile,
+        _carveout_candidates,
         _carveout_probes,
-        _ensure_run_dir,
         _launcher_script_of,
         _live_plan_host,
         _log_refusals,
         _operator_layer_probes,
         _pinned_env_bin,
         _plan_cwd,
-        _precreate_service_dir,
         _resolve_agent_executable,
-        _runtime_dir_is_durable,
         _sandbox_env_scrub_keys,
         _sandbox_env_unset_args,
-        _session_service_endpoints,
         _spawn_plan,
         _ssh_supports_accept_new,
         _unset_env_argv,
         namespace_argv,
-        namespace_launcher_script_dir,
         sandbox_exec_argv,
-        session_services_kept,
     )
     from kiro_crew.sandbox_artifact_sweep import cleanup_stale_sandbox_profiles  # noqa: F401
     from kiro_crew.sandbox_cgroup import (  # noqa: F401
@@ -348,6 +347,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _CGROUP_SCOPE_PROBE_TTL_SECONDS,
         _CGROUP_WARNED,
         _CPU_DELEGATED,
+        _USER_MANAGER_CGROUP_BASE,
         _agents_slice_name,
         _cgroup_limits_from_config,
         _cgroup_scope_epoch,
@@ -366,6 +366,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _user_bus_socket_paths,
         _user_slice_controllers_path,
         _warn_cgroup_unavailable,
+        expire_cgroup_scope_probe,
     )
     from kiro_crew.sandbox_delegation import (  # noqa: F401
         _CONNECT_HELPER_WORKSPACE,
@@ -446,6 +447,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
     )
     from kiro_crew.sandbox_precreate import (  # noqa: F401
         _CEILING_TEMP_PREFIX,
+        _CREW_MASKED_PLACEHOLDER_LEAVES,
         _CREW_NOFOLLOW_READONLY_DIR_LEAVES,
         _CREW_NOFOLLOW_READONLY_FILE_LEAVES,
         _CREW_PRECREATE_HIDDEN_DIR_LEAVES,
@@ -455,6 +457,10 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _EMPTY_CEILING_DOCUMENT,
         _LIVE_TARGET_PRECREATE_CONTENT,
         _MD_NOTEBOOK_PRECREATE_CONTENT,
+        _ceiling_document,
+        _created_documents,
+        _make_nested_ceiling_parent,
+        _move_into_place,
     )
     from kiro_crew.sandbox_probe import (  # noqa: F401
         _CLONE_NEWNS,
@@ -477,12 +483,17 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _SANDBOX_BACKEND_PROBE_TIMEOUT_SECS,
         _TRANSIENT_PROBE_ERRNOS,
         _WARM_JOIN_TIMEOUT_SECS,
+        _WSL_DISTRO_NAME_RE,
+        _WSL_NAME_HINT,
+        CONTAINER_APPARMOR_GUIDE_URL,
         REMEDY_APPARMOR_USERNS,
+        REMEDY_CONTAINER_APPARMOR_USERNS,
         REMEDY_MAX_USER_NAMESPACES,
         REMEDY_MOUNT_DENIED,
         REMEDY_NO_USER_NS,
         REMEDY_USERNS_CAP_ZERO,
         REMEDY_USERNS_DENIED,
+        REMEDY_WSL_NO_USER_NS,
         _close_fd_ranges,
         _close_probe_fds,
         _fd_sweep_ranges,
@@ -517,6 +528,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         is_docker_container,
         is_wsl,
         sandbox_exec_failure_reason,
+        wsl_distro_name,
     )
     from kiro_crew.sandbox_rlimit import (  # noqa: F401
         _BUILD_NOFILE_CEILING,
@@ -539,9 +551,12 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _SHIM_CHDIR_FLAG,
         _SHIM_CLOSE_FDS_FLAG,
         _SHIM_CTTY_FD_FLAG,
+        _SHIM_GROUP_ANCHOR_FD_FLAG,
         _SHIM_NICE_FLAG,
         _SHIM_SETSID_FLAG,
+        _SHIM_START_FD_FLAG,
         _SHIM_UNAVAILABLE_LOGGED,
+        _SHIM_UNSEALED_MARKER_FLAG,
         _SPAWN_SHIM_CODE,
         _SPAWN_SHIM_SOURCE,
         _UNBOUNDED_SESSION_HOST_NICE,
@@ -576,6 +591,23 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         session_host_preexec,
         spawn_shim_argv,
     )
+    from kiro_crew.sandbox_run_dir import (  # noqa: F401
+        _DSH_GATE_ARTIFACT_PREFIX,
+        _DSH_GATE_ARTIFACT_SUFFIXES,
+        _DSH_PATCH_ARTIFACT_PREFIX,
+        _LAUNCHER_MAX_AGE_SECONDS,
+        _LAUNCHER_SCRIPT_SUFFIX,
+        _LEGACY_LAUNCHER_DIR,
+        _PI_GATE_ARTIFACT_PREFIX,
+        _PI_GATE_ARTIFACT_SUFFIXES,
+        _PI_GATE_DIR_ARTIFACTS,
+        _RUN_DIR_ARTIFACTS,
+        _SANDBOX_ARTIFACT_PREFIX,
+        _SEATBELT_PROFILE_SUFFIX,
+        _WINDOWS_MASK_PLAN_SUFFIX,
+        _ensure_run_dir,
+        namespace_launcher_script_dir,
+    )
     from kiro_crew.sandbox_seals import (  # noqa: F401
         _CREW_NO_ALIAS_LEAVES,
         _EMPTY_KIRO_MCP_REGISTRY,
@@ -583,10 +615,12 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _LINK_WARNED_MAX,
         _MAX_REGISTRY_LINK_HOPS,
         SandboxCeilingUnsealable,
+        _broken_hook_link_seals,
+        _configured_kiro_hooks_dirs,
         _default_kiro_hooks_dirs,
-        _delete_file_command,
         _is_link_or_junction,
         _linked_kiro_hook_files,
+        _materialize_configured_kiro_hooks_dir,
         _materialize_kiro_hooks_dirs,
         _materialize_kiro_mcp_registry,
         _materialize_mate_ledger,
@@ -613,11 +647,17 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _warn_unsealed_ceiling,
         _warn_unsealed_ceiling_parent_missing,
         require_real_model_path,
-        require_unaliased_cloud_config,
-        require_unaliased_launch_state,
-        require_unaliased_model_file,
     )
     from kiro_crew.sandbox_seatbelt import _SEATBELT_PROFILE  # noqa: F401
+    from kiro_crew.sandbox_session_services import (  # noqa: F401
+        _BUS_ADDRESS_ENV_KEYS,
+        _SESSION_SERVICE_DIR_LEAVES,
+        _SESSION_SERVICES_KEPT,
+        _precreate_service_dir,
+        _runtime_dir_is_durable,
+        _session_service_endpoints,
+        session_services_kept,
+    )
     from kiro_crew.sandbox_slice import (  # noqa: F401
         _CGROUP_DEFAULT_MAX_TOTAL_TASKS,
         _CGROUP_FALLBACK_MAX_TOTAL_MEMORY_MB,
@@ -658,7 +698,6 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _SLICE_THROTTLE_EDGE_AT,
         _SLICE_THROTTLE_EDGE_HOLD_SECS,
         _SLICE_THROTTLE_PROBE_SEEN,
-        _USER_MANAGER_CGROUP_BASE,
         _WINDOWS_INERT_LIMITS_WARNED,
         _WINDOWS_INERT_RESOURCE_LIMIT_KEYS,
         _agents_slice_cgroup_dir,
@@ -765,6 +804,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _CC_EXPOSE_FILES,
         _CC_FILES,
         _CGROUP_AGENTS_SLICE,
+        _CODER_AGENT_ENV_PREFIX,
         _IN_SANDBOX_LEVEL_VAR,
         _IN_SANDBOX_MARKER,
         _PACKAGED_INSTALL_DIR_NAMES,
@@ -819,7 +859,9 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         crew_home_visible_spellings,
         effective_sandbox_mode,
         enterprise_policy_cache_view,
+        has_coder_agent_env,
         install_root_targets_for,
+        scrub_prefixes_for,
         warn_readonly_layer_unenforced,
     )
     from kiro_crew.sandbox_unavailable import (  # noqa: F401
@@ -843,6 +885,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _bundled_cli_invocation,
         _classify_unavailable,
         _config_not_read,
+        _config_unread_cause,
         _first_party_no_backend_passthrough,
         _forward_for_effective_tier,
         _forward_ssh_auth_sock,
@@ -865,6 +908,12 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         refused_by_config_save,
         ssh_auth_sock_consent_notice,
         unsandboxed_exec_permitted_by,
+    )
+    from kiro_crew.sandbox_use_checks import (  # noqa: F401
+        _delete_file_command,
+        require_unaliased_cloud_config,
+        require_unaliased_launch_state,
+        require_unaliased_model_file,
     )
     from kiro_crew.sandbox_workspace import (  # noqa: F401
         _MAX_LINK_HOPS,
@@ -909,23 +958,33 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
     )
     from kiro_crew.sandbox_wrap import (  # noqa: F401
         _INHERITED_USERNS_FAILURE_ENV,
+        _UNSEALED_HELD,
+        UnsealedLaunch,
         _backend,
         _background_warm,
         _holds_inherited_unshare_failure,
         _inherited_unshare_failure,
         _kick_background_warm,
         _last_unshare_failure,
+        _note_unsealed_spawn,
         _probe_unshare,
         _read_inherited_userns_failure,
         _record_probe_failure,
+        _record_unsealed_spawn,
+        _seal_began,
+        _seal_record,
         _set_inherited_userns_failure,
+        _unsealed_spawn,
         _warm_thread,
         _warn_no_isolation,
         detect_backend,
+        held_unsealed_note,
+        held_wrap,
         prewarm_backend,
         remedy_guidance,
         remedy_recovery,
         reset_backend,
+        sealed_since,
         unavailable_kind,
         unavailable_reason,
         unavailable_remedy,

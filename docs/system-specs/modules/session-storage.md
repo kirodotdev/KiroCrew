@@ -51,7 +51,7 @@ A conversation's bytes live in two places, owned by two programs:
 
 | Store | Path | Read by |
 |---|---|---|
-| Transcript | `<data home>/sessions/<stem>.jsonl` + `sessions/archive/<stem>__<stamp>.jsonl`, with its attachments directory `sessions/<stem>.attachments/` and its reply-thread sidecar `sessions/.threads/<stem>.json` | Dashboard history, search, memory consolidation |
+| Transcript | `<data home>/sessions/<stem>.jsonl` + `sessions/archive/<stem>__<stamp>.jsonl`, with its attachments directory `sessions/<stem>.attachments/`, its reply-thread sidecar `sessions/.threads/<stem>.json` and its turn state `sessions/.turn-state/<stem>.json` | Dashboard history, search, memory consolidation |
 | Replay log | `<kiro home>/sessions/cli/<sid>.json` + `<sid>.jsonl` | kiro-cli, to resume a session |
 
 A third store rides along when the session recorded one: its crew logs,
@@ -131,7 +131,7 @@ line under its totals when `claude_code.sessions` is above 0
 
 ### Halves are always reclaimed together
 
-`_unit_paths()` is the single answer to "what files does staging move", including replay sidecars, transcript archive segments, the transcript's attachment files and its reply-thread sidecar; the same set is what a session is sized by and what restore puts back. A link where `.threads` should be refuses the move rather than following it. Restore instead consumes one manifest entry at a time and either returns every listed file in that session or leaves the entry staged; emptying calls `_unlisted_files()` before deletion. Those distinct seams keep a move, undo, or deletion from producing a half-session. `TestMoveTakesBothHalves` and `TestRestoreIsAllOrNothing` fail if either half is dropped.
+`_unit_paths()` is the single answer to "what files does staging move", including replay sidecars, transcript archive segments, the transcript's attachment files and its reply-thread sidecar; the same set is what a session is sized by and what restore puts back. A link where `.threads` should be refuses the move rather than following it. The turn state is not in the set: the move deletes it once the session is in the batch. An earlier release refuses to restore a session whose entry lists a file it does not know, and without that file a restored chat only shows an older time. Restore instead consumes one manifest entry at a time and either returns every listed file in that session or leaves the entry staged; emptying calls `_unlisted_files()` before deletion. Those distinct seams keep a move, undo, or deletion from producing a half-session. `TestMoveTakesBothHalves` and `TestRestoreIsAllOrNothing` fail if either half is dropped.
 
 Restore is all-or-nothing per session for the same reason. A file whose original
 path is occupied again blocks its whole session from being restored — the occupant
@@ -213,6 +213,8 @@ the legacy stem fails instead of agreeing with itself.
 `cotenant_sids()` handles discoverable pod candidates differently. A pod with its own replay store cannot own files in this store. A candidate that claims sessions but has no own store, or whose map cannot be read or parsed, makes `move_to_trash()` refuse because it can resume a session after the pre-move snapshot. A dev gateway at an arbitrary data home is not discoverable and remains a Known Limitation.
 
 The freshness floor narrows the window but does not establish ownership, so the report exposes `reclaim_blocked_reason` for a client to explain rather than offering an action that `move_to_trash()` must refuse. Tests that inspect this host state isolate `KIROCREW_POD_ROOT` with the homes.
+
+A session map that cannot be read or parsed names no session, which is not the same as no session being mapped. The re-read below then raises (`_MapBackedRefresh`), and `move_to_trash()` starts no batch; a batch already moving keeps the last view read, as for any failed re-read. The report and a dry run still count from the empty map.
 
 ### The index is re-read after the scan, and again per session
 
@@ -445,8 +447,11 @@ fails -- that unit stays live while its session stays in the batch. It is HELD: 
 `<uid>/held` beside the session's staging lists it, so the hold is released when that
 session is restored whole or its batch is emptied. Only emptying the batch the user selected removes its
 crew-log staging: the batch directory is agent-writable, so a batch missing from it
-approves nothing, and its staging is kept. `list_trash` adds the staged crew-log bytes
-to each batch.
+approves nothing, and its staging is kept. On Windows that removal is `_sweep_staged`: a file
+another process holds open does not keep the rest, and a junction is removed as a link, its
+target untouched. What stays is not retried; a last warning names its folder. `list_trash`
+adds the staged crew-log bytes to each batch. That size, the empty job's total and the bytes
+it reports as freed are one sum (`_tree_bytes`), without links and without what cannot be read.
 
 Staged batches live at `<data home>/trash/sessions/<batch id>/`, with each file
 kept under a `cli/` or `crew/` subdirectory. The two halves can share a filename,
@@ -588,7 +593,20 @@ path and the manifest already avoid this way.
 `test_a_directory_swapped_after_its_identity_check_is_not_removed` covers the
 interval, and `test_a_directory_is_removed_under_a_name_nothing_can_predict`
 covers the unguessable name; the first fails if the re-check goes, the second if
-the rename does.
+the rename does. A directory that already has a staging name is staged again under its
+original name with a new suffix, so a re-check that fails every time keeps one leftover of
+a fixed length instead of a longer name per retry.
+
+**On a Windows drive under WSL 2 (`/mnt/c`) the held descriptor is let go before the
+re-check.** There a directory renamed while it is open cannot be found until it is closed,
+so the re-check would fail every time. Callers pass their own descriptor as `held_fd`. Only
+when the mount table says `9p` with `aname=drvfs` and the descriptor itself answers `ENOENT`
+does `remove_dir_verified()` close it, by pointing the number at the null device, and ask
+for the identity again. Nothing is removed unless that answer matches; on every other file
+system the refusal stands as before. What is left on this mount: from the close to the
+`rmdir` the inode number is not held, so a swapped-in directory that also got the same
+number would pass. `rmdir` removes only an empty directory and follows no link.
+`test/test_removal_on_a_wsl_drive.py` covers each part.
 
 A REFUSAL leaves the object under the staging name; only a matched identity is renamed
 back. Renaming back on a mismatch writes to a name the refusal has just proved is not
@@ -1034,7 +1052,9 @@ and out-of-store cases.
 ## APIs
 
 Every route answers only the owner and an admitted Shared Crew teammate: any other
-dashboard session gets 403 `owner_only` (`require_owner_for_dashboard_caller`). All four
+dashboard session gets 403 `owner_only` (`require_owner_for_dashboard_caller`). Emptying
+the trash is the owner's alone (`teammate_rules`, `session_trash.empty`); a teammate moves
+sessions to the trash and restores them. All four
 mutations are also gated on `_is_restricted_session` and audited through the
 SEL. Every non-2xx body carries a machine-readable `code`.
 

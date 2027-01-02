@@ -9,16 +9,23 @@
  * through `unstable_HistoryRouter` and hold its listener notifications: the
  * held updates are exactly the router's pending transition. Releasing them in
  * order reproduces what React commits when Back lands before the push does.
+ *
+ * The same window opens when the person leaves the chat page: the address already
+ * names the next page while the chat page stays mounted until that page's code has
+ * loaded. The second half of this file pins that nothing the chat page does in it
+ * writes the address back.
  */
-import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, vi, afterEach, onTestFinished } from 'vitest'
 import { useLayoutEffect } from 'react'
-import { act, render, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import { Routes, Route, UNSAFE_createBrowserHistory, unstable_HistoryRouter as HistoryRouter, useLocation } from 'react-router-dom'
 import { createTestStore } from './helpers'
+import { captureMockDefaults } from './mockDefaults'
 import { switchSlot } from '../store/chatSlice'
 import { sseSlots } from '../store/dashboardSlice'
+import { api } from '../api/client'
 import { ThemeProvider } from '../hooks/useTheme'
 import type { RootState } from '../store'
 import type { ChatSlot } from '../types'
@@ -40,6 +47,9 @@ vi.mock('../pages/chat/SessionColorPicker', () => ({ default: () => null }))
 vi.mock('../pages/chat', () => ({ ChatFooter: () => null, AssistantMessage: () => null, McpInfoButton: () => null, UserMessage: () => null, CronAckBar: () => null, NotificationItem: () => null, PinnedPrompt: () => null }))
 vi.mock('../pages/ChatSidebar', () => ({ default: () => null, SIDEBAR_MIN: 200, SIDEBAR_MAX: 500 }))
 vi.mock('../pages/chat/ChatSettings', () => ({ loadChatConfig: () => ({ contentWidth: 'compact' }), CONTENT_WIDTH: { compact: { messages: '900px', input: '916px' }, comfortable: { messages: '84%', input: '85%' }, full: { messages: '92%', input: '93%' } } }))
+/** One test below is about the phone's sessions drawer; it sets this back itself. */
+const viewport = vi.hoisted(() => ({ isMobile: false }))
+vi.mock('../hooks/useIsMobile', () => ({ useIsMobile: () => viewport.isMobile }))
 vi.mock('../hooks/useBranding', () => ({ useBranding: () => ({ botName: 'Test', avatar: '' }) }))
 vi.mock('../hooks/useAgents', () => ({ useAgents: () => ({ agents: [], defaultAgent: null }) }))
 vi.mock('../hooks/useFilteredDropdown', () => ({ useFilteredDropdown: () => ({ filtered: [], query: '', setQuery: vi.fn(), selectedIndex: 0, setSelectedIndex: vi.fn(), onKeyDown: vi.fn() }) }))
@@ -69,6 +79,7 @@ Object.defineProperty(window, 'matchMedia', {
 globalThis.fetch = vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve({}) }) as unknown as typeof fetch
 
 import ChatPage from '../pages/ChatPage'
+import { landedNewChats } from '../pages/chat/useChatAddress'
 
 const slot = (key: string, title: string): ChatSlot => ({
   key, title, messages: 0, running: false, mode: '', created: '', last_ts: '',
@@ -111,11 +122,11 @@ function heldBrowserHistory() {
   }
 }
 
-function renderOnBrowserHistory() {
+function renderOnBrowserHistory({ listed = true } = {}) {
   const router = heldBrowserHistory()
   const store = createTestStore({
     dashboard: {
-      status: { platform: 'darwin' }, connected: true, slots: [ORIGIN, NEW, THIRD], slotsLoaded: true, approvalMode: 'normal',
+      status: { platform: 'darwin' }, connected: true, slots: listed ? [ORIGIN, NEW, THIRD] : [], slotsLoaded: listed, approvalMode: 'normal',
       channelTrusted: false, refreshTrigger: 0, unreadSlots: [], updateProgress: null,
       subagentRunning: {}, subagentDetails: {}, subagentText: {},
       sessionDefaultColor: null, sessionColorsMode: 'tint', sessionColorsPalette: 'horizon', sessionColorsIntensity: 'clear',
@@ -138,6 +149,7 @@ function renderOnBrowserHistory() {
             <CommittedLocation />
             <Routes>
               <Route path="/chat/:slug?" element={<ChatPage />} />
+              <Route path="/members" element={<div data-testid="members-page" />} />
             </Routes>
           </HistoryRouter>
         </ThemeProvider>
@@ -181,8 +193,13 @@ async function openOrigin() {
   return env
 }
 
+const restoreApiDefaults = captureMockDefaults(api)
+
 beforeEach(() => {
+  restoreApiDefaults()
   localStorage.clear()
+  // Every test starts on the tab's first entry, whose key is always the same.
+  landedNewChats.clear()
   committedPath = ''
   window.history.replaceState(null, '', `/chat?sid=${ORIGIN.key}`)
 })
@@ -277,5 +294,186 @@ describe('Back while a session switch push is uncommitted', () => {
     await waitFor(() => expect(store.getState().chat.activeSlot).toBe(NEW.key))
     await traverseTo(store, 'back', ORIGIN.key)
     expect(window.location.pathname).toBe('/chat/alpha-two')
+  })
+})
+
+describe('leaving the chat page while the next page is still loading', () => {
+  /** Go to another page and leave the router's commit pending. */
+  async function leaveFor(router: ReturnType<typeof heldBrowserHistory>, to = '/members') {
+    router.hold()
+    await act(async () => { router.history.push(to) })
+  }
+  /** Let the next page render, and check the person is on it. */
+  async function arriveOnMembers(router: ReturnType<typeof heldBrowserHistory>) {
+    expect(window.location.pathname).toBe('/members')
+    await act(async () => { router.release() })
+    expect(await screen.findByTestId('members-page')).toBeTruthy()
+    expect(window.location.pathname).toBe('/members')
+  }
+
+  it('stays on the other page when the session list and the open chat land late', async () => {
+    window.history.replaceState(null, '', '/chat')
+    localStorage.setItem('mc-active-slot', ORIGIN.key)
+    const { store, router } = renderOnBrowserHistory({ listed: false })
+    await leaveFor(router)
+    await act(async () => { store.dispatch(sseSlots([ORIGIN, NEW, THIRD])) })
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBeTruthy())
+    await arriveOnMembers(router)
+  })
+
+  it('stays on the other page when the open chat gets a new title', async () => {
+    const { store, router } = await openOrigin()
+    await leaveFor(router)
+    await act(async () => { store.dispatch(sseSlots([{ ...ORIGIN, title: 'Alpha Two' }, NEW, THIRD])) })
+    await arriveOnMembers(router)
+  })
+
+  it('stays on the other page when another session becomes the open one', async () => {
+    const { store, router } = await openOrigin()
+    await leaveFor(router)
+    await act(async () => { await store.dispatch(switchSlot(NEW.key)) })
+    await arriveOnMembers(router)
+  })
+
+  it('stays on the other page when a new=1 session is created late', async () => {
+    window.history.replaceState(null, '', '/chat?new=1')
+    let created: (row: ChatSlot) => void = () => {}
+    vi.mocked(api.createChatSlot).mockReturnValueOnce(new Promise(resolve => { created = resolve }) as never)
+    const { store, router } = renderOnBrowserHistory()
+    await waitFor(() => expect(api.createChatSlot).toHaveBeenCalled())
+    await leaveFor(router)
+    await act(async () => { created(THIRD) })
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe(THIRD.key))
+    await arriveOnMembers(router)
+  })
+
+  /** Leave a `?new=1` link while its chat is being created, and let it land. */
+  async function leaveWhileCreating() {
+    window.history.replaceState(null, '', '/chat?new=1')
+    let created: (row: ChatSlot) => void = () => {}
+    vi.mocked(api.createChatSlot).mockReturnValueOnce(new Promise(resolve => { created = resolve }) as never)
+    const env = renderOnBrowserHistory()
+    await waitFor(() => expect(api.createChatSlot).toHaveBeenCalled())
+    await leaveFor(env.router)
+    await act(async () => { created(THIRD) })
+    await waitFor(() => expect(env.store.getState().chat.activeSlot).toBe(THIRD.key))
+    return env
+  }
+  /** The entry names the created chat and no longer asks for a new one. */
+  async function expectCreatedOnce() {
+    await waitFor(() => expect(liveSid()).toBe(THIRD.key))
+    await waitFor(() => expect(committedPath).toBe('/chat/gamma'))
+    expect(new URLSearchParams(window.location.search).get('new')).toBeNull()
+    expect(api.createChatSlot).toHaveBeenCalledTimes(1)
+  }
+
+  it('Back from the other page opens the chat a new=1 link made, not a second one', async () => {
+    const { store, router } = await leaveWhileCreating()
+    await arriveOnMembers(router)
+    // Another chat became the open one meanwhile.
+    await act(async () => { await store.dispatch(switchSlot(NEW.key)) })
+    await traverse('back')
+    await expectCreatedOnce()
+    expect(store.getState().chat.activeSlot).toBe(THIRD.key)
+  })
+
+  it('Back before the other page rendered spends the new=1 of the address', async () => {
+    const { router } = await leaveWhileCreating()
+    await traverse('back')
+    await act(async () => { router.release() })
+    await expectCreatedOnce()
+  })
+
+  it('leaves the Forward entry alone while a session switch is being walked', async () => {
+    const { store, router } = await openOrigin()
+    await act(async () => { await store.dispatch(switchSlot(NEW.key)) })
+    await waitFor(() => expect(committedPath).toBe('/chat/beta'))
+    await traverseTo(store, 'back', ORIGIN.key)
+    await waitFor(() => expect(committedPath).toBe('/chat/alpha'))
+    router.hold()
+    await traverse('forward')
+    await act(async () => { store.dispatch(sseSlots([{ ...ORIGIN, title: 'Alpha Two' }, NEW, THIRD])) })
+    expect(liveSid()).toBe(NEW.key)
+    await act(async () => { router.release() })
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe(NEW.key))
+  })
+
+  it('opens a short-name link whose answer came while the person was away', async () => {
+    window.history.replaceState(null, '', '/chat?sid=chat-2')
+    let answer: (r: unknown) => void = () => {}
+    vi.mocked(api.sessionsNamed).mockReturnValueOnce(new Promise(resolve => { answer = resolve }) as never)
+    const { store, router } = renderOnBrowserHistory()
+    await waitFor(() => expect(api.sessionsNamed).toHaveBeenCalled())
+    await leaveFor(router)
+    await act(async () => { answer({ sessions: [] }) })
+    expect(window.location.pathname).toBe('/members')
+    await traverse('back')
+    await act(async () => { router.release() })
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe(NEW.key))
+    await waitFor(() => expect(liveSid()).toBe(NEW.key))
+  })
+
+  it('leaves the entry of a link to another chat alone', async () => {
+    const { store, router } = await openOrigin()
+    await leaveFor(router, `/chat?sid=${NEW.key}`)
+    await act(async () => { store.dispatch(sseSlots([{ ...ORIGIN, title: 'Alpha Two' }, NEW, THIRD])) })
+    expect(liveSid()).toBe(NEW.key)
+    await act(async () => { router.release() })
+  })
+
+  it('writes the held address once Back returns before the other page rendered', async () => {
+    const { store, router } = await openOrigin()
+    await leaveFor(router)
+    await act(async () => { store.dispatch(sseSlots([{ ...ORIGIN, title: 'Alpha Two' }, NEW, THIRD])) })
+    expect(window.location.pathname).toBe('/members')
+    await traverse('back')
+    await act(async () => { router.release() })
+    await waitFor(() => expect(window.location.pathname).toBe('/chat/alpha-two'))
+    expect(liveSid()).toBe(ORIGIN.key)
+  })
+
+  it('does not go Back for the phone drawer when a session lands late', async () => {
+    viewport.isMobile = true
+    onTestFinished(() => { viewport.isMobile = false })
+    const { store, router } = await openOrigin()
+    await act(async () => { fireEvent.click(screen.getAllByLabelText('Toggle sessions')[0]) })
+    const go = vi.spyOn(window.history, 'go')
+    await leaveFor(router)
+    await act(async () => { await store.dispatch(switchSlot({ key: NEW.key, gesture: true })) })
+    expect(go).not.toHaveBeenCalled()
+    await arriveOnMembers(router)
+  })
+
+  it('settles the phone drawer entry once Back returns before the other page rendered', async () => {
+    viewport.isMobile = true
+    onTestFinished(() => { viewport.isMobile = false })
+    const { store, router } = await openOrigin()
+    const toggle = () => fireEvent.click(screen.getAllByLabelText('Toggle sessions')[0])
+    // Opened while leaving: the entry is pushed on return.
+    const push = vi.spyOn(window.history, 'pushState')
+    await leaveFor(router)
+    push.mockClear()
+    await act(async () => { toggle() })
+    expect(push).not.toHaveBeenCalled()
+    await traverse('back')
+    await act(async () => { router.release() })
+    expect(push).toHaveBeenCalledTimes(1)
+    // Closed and opened again while leaving: the entry is still there.
+    const go = vi.spyOn(window.history, 'go')
+    await leaveFor(router)
+    push.mockClear()
+    await act(async () => { await store.dispatch(switchSlot({ key: THIRD.key, gesture: true })) })
+    await act(async () => { toggle() })
+    await traverse('back')
+    await act(async () => { router.release() })
+    expect(push).not.toHaveBeenCalled()
+    expect(go).not.toHaveBeenCalled()
+    // Closed while leaving: the entry is spent on return.
+    await leaveFor(router)
+    await act(async () => { await store.dispatch(switchSlot({ key: NEW.key, gesture: true })) })
+    expect(go).not.toHaveBeenCalled()
+    await traverse('back')
+    await act(async () => { router.release() })
+    await waitFor(() => expect(go).toHaveBeenCalledTimes(1))
   })
 })

@@ -1691,10 +1691,7 @@ class PersonalDriveProvider(PublishProvider):
         if conflict:
             return PushResult(
                 conflict=True,
-                error=(
-                    "The copy in the drive changed since Kiro Crew last pushed it, so "
-                    "it was left alone rather than overwritten."
-                ),
+                error=("The copy in the drive changed since the last push."),
             )
         return PushResult(version_number=0, concurrency_token=digest)
 

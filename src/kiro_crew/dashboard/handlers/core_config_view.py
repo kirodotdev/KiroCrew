@@ -64,6 +64,7 @@ _SENSITIVE_MASK = "••••••••"
 # arrives.
 _AGENT_UNTRUSTED_TEXT_FIELDS = (
     "member_id",
+    "bot_id",
     "display_name",
     "description",
     "triggers",
@@ -141,7 +142,7 @@ def _mask_strings(value: object) -> object:
 def _masked_config_dict(cfg: KiroCrewConfig) -> dict:
     """Return ``cfg.to_dict()`` with sensitive string values masked.
 
-    Applied ONLY to the GET /api/config/kirocrew response — never to the value
+    Applied to the GET and PATCH responses for /api/config/kirocrew — never to the value
     ``cfg.to_dict()`` / ``cfg.save()`` serialize, since masking there would
     persist the sentinel and destroy the real secret (e.g. ``telegram.bot_token``).
     Safe here because no config write endpoint accepts sensitive fields; if one
@@ -192,6 +193,11 @@ def _masked_config_dict(cfg: KiroCrewConfig) -> dict:
     # browser is not.
     _resolution.drop_extra_section_keys(masked, getattr(cfg, "_extra_keys", {}))
 
+    # The dedicated dashboard config read checks who may see saved favorites and their paths.
+    dashboard = masked.get("dashboard")
+    if isinstance(dashboard, dict):
+        dashboard.pop("session_favorites", None)
+
     # Walks the document alongside the schema, so a secret field inside a
     # map-shaped section (``additionalProperties``, e.g.
     # ``telegram.accounts.<name>.bot_token``) is found as well as one under
@@ -224,6 +230,14 @@ def _masked_config_dict(cfg: KiroCrewConfig) -> dict:
                     _walk(item, items)
 
     _walk(masked, JSON_SCHEMA)
+
+    # ``agents.<name>.self_apply`` is the owner's own grant, set in the config file:
+    # this view, which teammates and pane relays read too, leaves it out for every
+    # caller. No write path of this endpoint takes an ``agents.*`` key, so nothing
+    # echoes it back.
+    for record in (masked.get("agents") or {}).values():
+        if isinstance(record, dict):
+            record.pop("self_apply", None)
 
     # ``agent.strands_providers[].key`` and each ``headers`` value hold a
     # ``secret://`` reference, which the card reads to show the value as saved. A
@@ -318,14 +332,47 @@ def _changed_paths_need_restart(changed: Iterable[str]) -> bool:
     return any(requires_restart(p) for p in changed)
 
 
+def _persisted_subagent_cap(agent: dict) -> int:
+    """The cap on ``max_subagents`` that the stored *agent* section sets."""
+    # Imported here, not at module top: this module is mirrored by the
+    # ``core`` facade, and a new top-level name would have to join it.
+    from kiro_crew.config.fields import field_default
+    from kiro_crew.config.loader import AgentConfig
+
+    default_hard_cap = field_default(AgentConfig, "subagent_auto_max")
+    persisted_hard_cap = agent.get("subagent_auto_max", default_hard_cap)
+    if (
+        not isinstance(persisted_hard_cap, int)
+        or isinstance(persisted_hard_cap, bool)
+        or persisted_hard_cap < 3
+    ):
+        persisted_hard_cap = default_hard_cap
+    return min(persisted_hard_cap, SUBAGENT_AUTO_MAX_CEILING)
+
+
+def _max_subagents_problem(val: object, hard_cap: int) -> str:
+    """Why *val* cannot be ``agent.max_subagents`` under *hard_cap*, or ``""``."""
+    if (
+        isinstance(val, bool)
+        or not isinstance(val, int)
+        or (val != 0 and not (MAX_SUBAGENTS_FIXED_FLOOR <= val <= hard_cap))
+    ):
+        return (
+            f"max_subagents must be 0 (auto) or an integer between "
+            f"{MAX_SUBAGENTS_FIXED_FLOOR} and {hard_cap}"
+        )
+    return ""
+
+
 async def _hot_apply_after_write() -> None:
     """Run one watcher cycle so the handler answers after the cycle has dispatched.
 
     With the watcher started this is the same path a CLI or ``$EDITOR`` write
     takes, only synchronous. Every applier the cycle awaits has run when this
-    returns; the two that deliberately run off the cycle -- a channel reconnect
-    and a provider switch -- are scheduled by it and may still be in flight when
-    the handler answers. Before boot arms the watcher (or in a test that never
+    returns; the ones that deliberately run off the cycle -- a channel reconnect,
+    a provider switch, a channel server start and a part restart
+    (``config.component_restart``) -- are scheduled by it and may still be in
+    flight when the handler answers. Before boot arms the watcher (or in a test that never
     did) the loader's cache drop already makes the next ``load()`` see the
     write, so there is nothing further to do.
     """
@@ -413,20 +460,7 @@ async def api_kirocrew_config(request: web.Request) -> web.Response:
             # subagent_auto_max from this request — deny-by-default prevents a
             # same-request ceiling-raise+spend. An unset value is the loader's own
             # default, the cap the gateway really runs under and the page shows.
-            # Imported here, not at module top: this module is mirrored by the
-            # ``core`` facade, and a new top-level name would have to join it.
-            from kiro_crew.config.fields import field_default
-            from kiro_crew.config.loader import AgentConfig
-
-            default_hard_cap = field_default(AgentConfig, "subagent_auto_max")
-            persisted_hard_cap = agent.get("subagent_auto_max", default_hard_cap)
-            if (
-                not isinstance(persisted_hard_cap, int)
-                or isinstance(persisted_hard_cap, bool)
-                or persisted_hard_cap < 3
-            ):
-                persisted_hard_cap = default_hard_cap
-            persisted_hard_cap = min(persisted_hard_cap, SUBAGENT_AUTO_MAX_CEILING)
+            persisted_hard_cap = _persisted_subagent_cap(agent)
 
             if "subagent_auto_max" in agent_settings:
                 val = agent_settings["subagent_auto_max"]
@@ -449,19 +483,9 @@ async def api_kirocrew_config(request: web.Request) -> web.Response:
 
             if "max_subagents" in agent_settings:
                 val = agent_settings["max_subagents"]
-                hard_cap = persisted_hard_cap
-                if (
-                    isinstance(val, bool)
-                    or not isinstance(val, int)
-                    or (val != 0 and not (MAX_SUBAGENTS_FIXED_FLOOR <= val <= hard_cap))
-                ):
-                    _validation_error.append(
-                        (
-                            f"max_subagents must be 0 (auto) or an integer between "
-                            f"{MAX_SUBAGENTS_FIXED_FLOOR} and {hard_cap}",
-                            400,
-                        )
-                    )
+                problem = _max_subagents_problem(val, persisted_hard_cap)
+                if problem:
+                    _validation_error.append((problem, 400))
                     return None
                 agent["max_subagents"] = val
                 applied.append("max_subagents")
@@ -586,9 +610,11 @@ def _config_body(cfg: KiroCrewConfig, kas_in_use: bool | None = None) -> dict:
 
     Where the security policy turns MCP registry mode on, ``agent.mcp_registry_mode``
     reads ``true`` here, as every reader of the mode takes it; the stored value is
-    left as it is.
+    left as it is. ``memory.pinned_memory`` reads as :func:`pinned_memory.effective_mode`
+    gives it, so ``off`` on a half-read config.
     """
-    from kiro_crew.edition_locks import feature_previews, locked_controls
+    from kiro_crew import pinned_memory
+    from kiro_crew.edition_locks import effective_previews, locked_controls
     from kiro_crew.managed_env import settings as managed_env_settings
     from kiro_crew.platform.governance import registry_mode_set_by_policy
 
@@ -596,6 +622,10 @@ def _config_body(cfg: KiroCrewConfig, kas_in_use: bool | None = None) -> dict:
     agent = body.get("agent")
     if isinstance(agent, dict) and registry_mode_set_by_policy():
         agent["mcp_registry_mode"] = True
+    memory = body.get("memory")
+    if isinstance(memory, dict):
+        # The runtime's reading, so a half-read config shows off here too.
+        memory["pinned_memory"] = pinned_memory.effective_mode(cfg)
     if kas_in_use is not None:
         body["kas_in_use"] = kas_in_use
     # Whether Settings offers the Kiro Managed Environments preview: only the boolean,
@@ -603,8 +633,8 @@ def _config_body(cfg: KiroCrewConfig, kas_in_use: bool | None = None) -> dict:
     body["managed_env_available"] = managed_env_settings.available(cfg)
     dashboard = body.get("dashboard")
     if isinstance(dashboard, dict) and "feature_previews" in dashboard:
-        # Unchanged on oss; {} in LTS, whatever the Debug tools lock does.
-        dashboard["feature_previews"] = feature_previews(dashboard["feature_previews"])
+        # {} in LTS, whatever the Debug tools lock does; on oss what the gateway acts on.
+        dashboard["feature_previews"] = effective_previews(cfg, dashboard["feature_previews"])
     locked = [c for c in locked_controls() if c in _DASHBOARD_LOCKS]
     if locked:
         body["locked_controls"] = locked

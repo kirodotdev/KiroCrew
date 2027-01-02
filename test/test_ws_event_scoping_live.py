@@ -1070,13 +1070,16 @@ class TestExposeToCacheNeverBlocksTheLoop:
         """The reason this cache exists at all.
 
         If ``get_app_manifest`` ever gains its own cache this guard should be
-        revisited rather than silently keeping a redundant layer.
+        revisited rather than silently keeping a redundant layer. A pass over every
+        app keeps what it parsed until it ends (``build_reuse.reuse_file``); a request
+        is no pass, so each of its calls parses.
         """
         import inspect
 
-        from kiro_crew.apps import manager
+        from kiro_crew.apps import app_file_reads, manager
 
         src = inspect.getsource(manager.get_app_manifest)
+        src += inspect.getsource(app_file_reads.manifest_at)
         assert "from_json_file" in src and "cache" not in src.lower()
 
 

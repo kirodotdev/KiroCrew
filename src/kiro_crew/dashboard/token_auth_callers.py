@@ -529,6 +529,15 @@ async def _verify_unix_peer(
             f"peer identity mismatch (peer_pid={peer_pid})",
         )
         return _deny(request, "Forbidden", "peer_session_mismatch")
+    if tenancy.unverifiable:
+        # The declared key was admitted by an ANCESTOR's mapping, and a closer
+        # pid on the walk holds a mapping that would not verify. That closer pid
+        # may be a runtime of its own, hosting other sessions, with its record
+        # mid-republication -- so the ancestor's 1:1 answer does not say who is
+        # speaking on this socket. The token decides, as on the arm above.
+        return await _attest_shared(
+            "admitted by an ancestor past an unverifiable mapping", hosts=None
+        )
     if tenancy.shared:
         # Membership is NECESSARY but not SUFFICIENT here. The tenant list is
         # MAC-covered, so it cannot be forged — but it is published in a file

@@ -23,7 +23,7 @@ restart truth"):
   restart for it, or the panel trains people to restart for everything;
 * a ``restart=True`` channel field is one even a channel reconnect cannot adopt, so
   the UI promises a PROCESS restart. The documented exception is the whole list:
-  ``whatsapp.db_path`` (the device store the ``neonize`` client opens once).
+  ``slack.transport`` (socket or Kiro relay, chosen once at boot).
 
 So the relationship pinned here is disjointness plus each side's well-formedness,
 per channel so a failure names the channel:
@@ -64,7 +64,6 @@ from kiro_crew.messaging.registry import ChannelDescriptor
 #: they are the whole list." A channel absent here has NO restart-marked field.
 GATEWAY_RESTART_LEAVES: dict[str, frozenset[str]] = {
     "slack": frozenset({"slack.transport"}),
-    "whatsapp": frozenset({"whatsapp.db_path"}),
 }
 
 DESCRIPTORS: tuple[ChannelDescriptor, ...] = builtin_channel_descriptors()

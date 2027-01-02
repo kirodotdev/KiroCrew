@@ -18,11 +18,14 @@
  * it where the pane would cover it, so while it is up the pane starts below it.
  */
 import { useEffect, useState } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import RelayConnectingCover from './RelayConnectingCover'
+import { forgetRelayInbox } from './notifications/useRemoteInbox'
 import RelayPaneUnderOverlayCover from './RelayPaneUnderOverlayCover'
 import { useAppDispatch, useAppSelector } from '../store'
 import { relayPaneClosed, relayPaneHeader } from '../store/instancesSlice'
 import { RELAY_PANE_OVERLAY_SELECTOR, RELAY_PANE_WARM_CAP, relayPaneBridge, relayPaneRect } from '../lib/relayCrewPanes'
+import { notificationDndQueryOptions, type NotificationDnd } from '../hooks/useNotificationDnd'
 import { setThemeModeOverride } from '../hooks/themeModeOverride'
 import { isFullScreenExitHint } from '../utils/agentSwitchFeedback'
 
@@ -33,6 +36,7 @@ const overlayUp = () =>
   Array.from(document.querySelectorAll(RELAY_PANE_OVERLAY_SELECTOR)).some(el => !el.closest('#main-content'))
 
 export default function RelayCrewPaneHost() {
+  const queryClient = useQueryClient()
   const dispatch = useAppDispatch()
   const active = useAppSelector(s => s.instances.relayActive ?? null)
   const live = useAppSelector(s => s.instances.relayLive ?? NO_IDS)
@@ -49,8 +53,13 @@ export default function RelayCrewPaneHost() {
 
   // endpointId -> whether its page is dark, from the pane's own theme colour.
   const [dark, setDark] = useState<Record<string, boolean>>({})
+  // Every pane plays its sounds on this computer, so each is told this computer's Do Not Disturb.
+  const { data: dnd } = useQuery<NotificationDnd>(notificationDndQueryOptions)
+  useEffect(() => {
+    if (dnd) for (const id of live) void relayPaneBridge()?.setPaneDnd?.(id, dnd.until, dnd.manual)
+  }, [live, dnd])
   useEffect(() => relayPaneBridge()?.onPaneEvent(e => {
-    if (e.type === 'closed') dispatch(relayPaneClosed(e.endpointId))
+    if (e.type === 'closed') { dispatch(relayPaneClosed(e.endpointId)); forgetRelayInbox(queryClient, e.endpointId) }
     // Layout only, and only `true` counts: the page is another Crew's, so what it says
     // may hide this bar's own controls above its own pane and nothing more.
     if (e.type === 'header') dispatch(relayPaneHeader({ id: e.endpointId, drawn: e.header === true }))
@@ -62,7 +71,7 @@ export default function RelayCrewPaneHost() {
         return e.type === 'theme' && typeof e.dark === 'boolean' ? { ...rest, [e.endpointId]: e.dark } : rest
       })
     }
-  }), [dispatch])
+  }), [dispatch, queryClient])
 
   // Only a shell that sends `loaded` keeps a pane hidden until then; with an older one
   // the pane shows at once, and a cover waiting for the event would never go.

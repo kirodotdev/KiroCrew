@@ -262,23 +262,26 @@ def test_a_refused_write_does_not_break_the_next_good_write():
     assert [e["type"] for e in _body()][-2:] == ["write/dropped", "turn/completed"]
 
 
-def test_a_storage_layer_that_raises_never_breaks_a_caller(monkeypatch):
+def test_a_storage_layer_that_raises_never_breaks_a_caller():
     _open_session()
 
     class Exploding:
         def append(self, *args, **kwargs):
             raise RuntimeError("disk is on fire")
 
-    monkeypatch.setitem(emit._open, SESSION, Exploding())
-    emit.on_turn_started(SESSION, 1, "user")
-    emit.on_tool_called(SESSION, 1, name="fs_read", call_id="tc-1")
-    emit.on_tool_completed(SESSION, 1, name="fs_read", status="completed", call_id="tc-1")
-    emit.on_approval_requested(SESSION, 1, approval_id="ap-1")
-    emit.on_approval_decided(SESSION, 1, approval_id="ap-1", decision="approved")
-    emit.on_model_selected(SESSION, "m", "config")
-    emit.on_compaction_applied(SESSION, pct_before=0.9, pct_after=0.2)
-    emit.on_turn_completed(SESSION, 1, stop_reason="end_turn")
-    emit.on_session_closed(SESSION, "reset")
+    # Undone inside the test: the real handle holds the session's write lease, and one put
+    # back after the home fixture dropped its handles would hold it for the later tests too.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setitem(emit._open, SESSION, Exploding())
+        emit.on_turn_started(SESSION, 1, "user")
+        emit.on_tool_called(SESSION, 1, name="fs_read", call_id="tc-1")
+        emit.on_tool_completed(SESSION, 1, name="fs_read", status="completed", call_id="tc-1")
+        emit.on_approval_requested(SESSION, 1, approval_id="ap-1")
+        emit.on_approval_decided(SESSION, 1, approval_id="ap-1", decision="approved")
+        emit.on_model_selected(SESSION, "m", "config")
+        emit.on_compaction_applied(SESSION, pct_before=0.9, pct_after=0.2)
+        emit.on_turn_completed(SESSION, 1, stop_reason="end_turn")
+        emit.on_session_closed(SESSION, "reset")
 
 
 def test_a_failed_turn_start_leaves_later_entries_unthreaded(monkeypatch):

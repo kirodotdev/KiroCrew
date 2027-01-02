@@ -37,7 +37,7 @@ export function popoutWindowName(route: string): string {
  * build (`KIROCREW_BASE_PATH`) opens the window under its mount too.
  *
  * `initialPath` is the app-space path and query the window opens at (the page
- * the user is on, `/aws-control/usage?tab=x`); without it the window opens at
+ * the user is on, `/my-app/usage?tab=x`); without it the window opens at
  * the app's root. A hash is dropped, and a path the window would not pin to
  * `route` falls back to the root, so the window always registers under the
  * route the opener keyed it by.

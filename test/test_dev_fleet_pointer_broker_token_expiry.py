@@ -24,6 +24,7 @@ class _Req:
         self.headers = {"X-App-Secret": "ok"}
         # An empty body, as a request that sends none has.
         self.content_length = 0
+        self.body_exists = False
         self.content = SimpleNamespace(read=AsyncMock(return_value=b""))
 
 
@@ -35,6 +36,10 @@ async def test_the_exchange_answers_the_window_the_query_token_is_accepted_for(
     windows, so a caller renewing by it never presents an expired ``?token=``."""
     monkeypatch.setattr("kiro_crew.dashboard.token_auth.validate_app_secret", lambda *_a: True)
     monkeypatch.setattr("kiro_crew.sel.sel", MagicMock)
+    # The exchange checks the install again before it mints; this test is about expires_in.
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.app_crew_api_token.still_this_install", lambda *_a: True
+    )
     resp = await core_mod.api_app_token(_Req())
     assert resp.status == 200
     body = json.loads(resp.body)

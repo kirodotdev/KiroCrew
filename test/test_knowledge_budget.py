@@ -11,7 +11,6 @@ import asyncio
 import json
 import logging
 import os
-from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -558,27 +557,27 @@ class TestPoolSizeConfig:
 # Extraction model resolution
 
 class TestExtractionModelResolution:
-    def test_empty_extraction_model_uses_agent_model(self):
+    def test_empty_extraction_model_uses_agent_model(self, tmp_path):
         """When extraction_model is empty, _install_knowledge_agent uses agent.model."""
         with patch("kiro_crew.config.loader.KiroCrewConfig.load") as mock_load:
             mock_load.return_value.knowledge.extraction_model = ""
             mock_load.return_value.agent.model = "claude-sonnet-4.5"
             with patch("kiro_crew.agent._atomic_json_write") as mock_write:
                 with patch("kiro_crew.agent.kiro_agents_dir_path") as mock_path:
-                    mock_path.return_value = Path("/tmp/agents")
+                    mock_path.return_value = tmp_path / "agents"
                     from kiro_crew.agent import _install_knowledge_agent
                     _install_knowledge_agent()
                     written = mock_write.call_args[0][1]
                     assert written["model"] == "claude-sonnet-4.5"
 
-    def test_explicit_extraction_model_overrides(self):
+    def test_explicit_extraction_model_overrides(self, tmp_path):
         """When extraction_model is set, it overrides agent.model."""
         with patch("kiro_crew.config.loader.KiroCrewConfig.load") as mock_load:
             mock_load.return_value.knowledge.extraction_model = "claude-haiku-4.5"
             mock_load.return_value.agent.model = "claude-sonnet-4.5"
             with patch("kiro_crew.agent._atomic_json_write") as mock_write:
                 with patch("kiro_crew.agent.kiro_agents_dir_path") as mock_path:
-                    mock_path.return_value = Path("/tmp/agents")
+                    mock_path.return_value = tmp_path / "agents"
                     from kiro_crew.agent import _install_knowledge_agent
                     _install_knowledge_agent()
                     written = mock_write.call_args[0][1]
@@ -1018,7 +1017,8 @@ class TestBackgroundDeferralStaysRetryable:
             sid = exporter.add_source(name="a", source_type="url", uri=uri)
             # Deferred once, then synced: the synced stamp leaves the key behind.
             exporter.merge_source_properties(
-                sid, set_keys={"pending_reason": "import_budget", "kept": 1},
+                sid,
+                set_keys={"pending_reason": "import_budget", "mount_point": True, "kept": 1},
                 sync_status="pending")
             exporter.db.execute("UPDATE sources SET sync_status = 'synced' WHERE id = ?", (sid,))
             exporter.db.commit()
@@ -1029,7 +1029,7 @@ class TestBackgroundDeferralStaysRetryable:
                 "SELECT sync_status, properties FROM sources WHERE uri = ?", (uri,)).fetchone()
             props = json.loads(row["properties"] or "{}")
             assert row["sync_status"] == "pending"
-            assert "pending_reason" not in props and props.get("kept") == 1, props
+            assert props == {"kept": 1}
         finally:
             exporter.close()
             importer.close()

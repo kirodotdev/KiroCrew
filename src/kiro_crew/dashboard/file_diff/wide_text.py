@@ -144,7 +144,9 @@ def _patterns() -> tuple[tuple[re.Pattern[bytes], re.Pattern[bytes], str, int], 
         visible = _encoded_class(codec, shown)
         unseen = _encoded_class(codec, past)
         guard = _first_unit_guard(codec, width, shown)
-        run = re.compile(guard + visible + b"(?:" + unseen + b"*" + visible + b"){3,}")
+        # Four characters fix an alignment: the match stops there, so a run as long as
+        # the file costs no matching state per character.
+        run = re.compile(guard + visible + b"(?:" + unseen + b"*+" + visible + b"){3}")
         # A lookahead, so a code start at every byte offset is seen.
         code = re.compile(b"(?=" + _encoded_class(codec, _CODE_STARTS) + b")")
         found.append((run, code, codec, width))
@@ -155,7 +157,7 @@ def _patterns() -> tuple[tuple[re.Pattern[bytes], re.Pattern[bytes], str, int], 
 def _text_run() -> re.Pattern[str]:
     """The run of :func:`_patterns`, for text already decoded."""
     visible, unseen = _char_class(read_as_ascii()), _char_class(read_past())
-    return re.compile(visible + "(?:" + unseen + "*" + visible + "){3,}")
+    return re.compile(visible + "(?:" + unseen + "*+" + visible + "){3}")
 
 
 def left_by_a_control_reader(text: str) -> bool:

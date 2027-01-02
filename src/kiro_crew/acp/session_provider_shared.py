@@ -25,6 +25,7 @@ import logging
 from typing import TYPE_CHECKING, Any, cast
 
 from kiro_crew.acp.types import ACP_BACKEND_KAS
+from kiro_crew.agent_sdk import background_tasks
 from kiro_crew.runtime_ownership import RUNTIME_OWNERSHIP, claim_runtime_tenancy
 
 if TYPE_CHECKING:
@@ -200,9 +201,9 @@ class TreeSurvivors:
             return True  # the cleanup sweep drained the tree the kill left pending
         if not self.pids:
             return False
-        from kiro_crew.session_pid_tracking import _pid_gone_or_unmanaged
+        from kiro_crew.session_pid_tracking import _pid_has_exited
 
-        return await asyncio.to_thread(lambda: all(_pid_gone_or_unmanaged(p) for p in self.pids))
+        return await asyncio.to_thread(lambda: all(_pid_has_exited(p) for p in self.pids))
 
 
 def windows_receipt_retired(receipt: Any) -> bool:
@@ -295,6 +296,9 @@ async def shutdown_shared(self: AcpSessionProvider) -> None:
     (``RuntimeOwnership`` admits no second lease for one session key). Released
     first, a resume of this chat could join, register the same session id, and
     lose its queue to this eviction, so its answer would never arrive.
+
+    A process that lives on gives no exit that tells of this session's end, so the job
+    record is told here (``BackgroundTaskStore.session_closed``).
     """
     cancel_hooks = getattr(self._handle, "_cancel_hook_tasks", None)
     if callable(cancel_hooks):
@@ -303,7 +307,7 @@ async def shutdown_shared(self: AcpSessionProvider) -> None:
     try:
         try:
             if self._handle.is_turn_active:
-                await asyncio.wait_for(self._handle.cancel(), timeout=5.0)
+                await asyncio.wait_for(self._handle.cancel(recovery=True), timeout=5.0)
         except Exception:
             logger.debug("AcpSessionProvider.shutdown: shared cancel failed", exc_info=True)
     finally:
@@ -386,6 +390,8 @@ async def shutdown_shared(self: AcpSessionProvider) -> None:
                     )
             except Exception:
                 logger.debug("AcpSessionProvider.shutdown: kill settle failed", exc_info=True)
+        if sid and self._runtime.is_alive():  # another chat or a sub-agent holds it
+            background_tasks.STORE.session_closed(sid)
         if cancelled is not None:
             raise cancelled
 
@@ -430,18 +436,21 @@ async def close_own_session_left_on_process(self: AcpSessionProvider) -> bool:
     loads this session on a new process would have every turn refused until
     the child finishes. Closed here, with its record kept, only the children
     stay on the orphan. Returns whether the host confirmed the close; False
-    when nothing was sent (the kill went through, or another backend).
+    when nothing was sent (the kill went through, another backend, or a session
+    that keeps no record, which was closed with the kill).
     """
     on_kas = getattr(self._runtime, "acp_backend", None) == ACP_BACKEND_KAS
-    if self.memory_mode != "persistent" or not on_kas or not self._runtime.is_alive():
-        return False
     sid = getattr(self._handle, "session_id", None)
-    if not sid:
+    if not sid or not on_kas or not self._runtime.is_alive():
         return False
     try:
+        if self.memory_mode != "persistent":
+            return False
         with self._runtime.keep_record_on_teardown(sid):
             await self._handle.destroy()
     except Exception:
         logger.debug("AcpSessionProvider.shutdown: close on a held process failed", exc_info=True)
         return False
+    finally:
+        background_tasks.STORE.session_closed(sid)  # as in ``shutdown_shared``
     return teardown_confirmed(self._runtime, sid, killed=False)

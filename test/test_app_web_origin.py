@@ -74,6 +74,14 @@ def test_dashboard_loopback_origins_are_the_dashboard_names_only() -> None:
     )
 
 
+def test_a_pods_own_link_host_counts_on_its_own_port_only() -> None:
+    """A pod dashboard opened from its link (``pod_link_origin``) may frame an app web
+    origin; the same name on another port, or another ``*.localhost``, may not."""
+    pod = f"http://kc-pod-{_PORT}.localhost:{_PORT}"
+    other = {f"http://kc-pod-{int(_PORT) + 1}.localhost:{_PORT}", f"http://box.localhost:{_PORT}"}
+    assert awo.dashboard_loopback_origins({pod, *other}) == [pod]
+
+
 def test_every_header_the_api_proxy_strips_is_dropped_here_too() -> None:
     """One credential list: a header the API proxy learns to strip is dropped here too."""
     from kiro_crew.apps.routes import _PROXY_STRIP_HEADERS

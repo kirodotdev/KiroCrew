@@ -1,4 +1,5 @@
 _NSApp
+_NSRunLoopCommonModes
 _NSWorkspaceApplicationKey
 _NSWorkspaceDidActivateApplicationNotification
 _NSWorkspaceDidDeactivateApplicationNotification

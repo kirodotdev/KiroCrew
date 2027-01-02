@@ -54,8 +54,8 @@ from kiro_crew import edition
 from kiro_crew.dashboard.crew_api_errors import (
     REQUEST_ID_HEADER,
     VERSION_HEADER,
-    answers_refusals_in_contract_shape,
     contract_error,
+    is_crew_api_path,
     request_id_for,
 )
 from kiro_crew.dashboard.token_auth_paths import _is_spa_shell_request
@@ -317,7 +317,7 @@ def make_lts_gate_middleware(
             and _is_spa_shell_request(request)
         ):
             return await spa_shell_handler(request)
-        if answers_refusals_in_contract_shape(path):
+        if is_crew_api_path(path):
             # The same refusal, raised as the gate raises it, in the Crew API body.
             refused = contract_error(
                 403,

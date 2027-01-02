@@ -55,6 +55,7 @@ from kiro_crew.hooks import (
 from kiro_crew.messaging import APPROVAL_AUTO, APPROVAL_INTERACTIVE
 from kiro_crew.platform import context as ctx_mod
 from kiro_crew.platform import governance_profiles as gp
+from kiro_crew.providers.acp_turns import _to_llm_event
 from kiro_crew.security import paths_resolver
 from kiro_crew.tool_permission import Ask, settle
 
@@ -745,3 +746,19 @@ def test_each_transport_stamps_the_folder_the_host_started_the_session_in(tmp_pa
     assert from_client is not None and from_client.session_cwd == str(tmp_path / "project")
     assert from_handle is not None and from_handle.session_cwd == str(tmp_path / "bound")
     assert hooks.ToolCall.from_event(from_handle).session_cwd == str(tmp_path / "bound")
+
+
+def test_each_transport_names_the_session_that_asks():
+    """The session's own browser is found by the host's key, all the way to the consumer."""
+    client = AcpClient(session_key="dashboard:chat-1")
+    client._session_id = "client-session"
+    runtime = MagicMock(acp_backend="", pid=None, _remote_workspace=None)
+    handle = AcpSessionHandle(
+        "handle-session", asyncio.Queue(), runtime, session_key="dashboard:chat-2"
+    )
+    for asker, session, key in (
+        (client, "client-session", "dashboard:chat-1"),
+        (handle, "handle-session", "dashboard:chat-2"),
+    ):
+        event = asker._build_permission_event(_permission_request(session))
+        assert event is not None and _to_llm_event(event).asking_session == key

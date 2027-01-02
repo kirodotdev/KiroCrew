@@ -7,6 +7,9 @@ from types import SimpleNamespace
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
+from crew_api_published_credential import (  # noqa: F401 -- autouse fixture
+    published_credential_holds,
+)
 
 from kiro_crew.agent_discovery_parts.spec_fields import AgentInfo
 from kiro_crew.dashboard import crew_api_auth

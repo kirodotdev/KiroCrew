@@ -245,9 +245,9 @@ class _JobObjectExtendedLimitInformation(ctypes.Structure):
     """kernel32 ``JOBOBJECT_EXTENDED_LIMIT_INFORMATION`` — the ceiling payload.
 
     ``ActiveProcessLimit`` (in the basic block) bounds the process count where
-    ``TasksMax`` bounds tasks, and ``JobMemoryLimit`` is the ``MemoryMax``
-    equivalent. See :func:`apply_job_limits` for why the process row is not a
-    one-for-one mapping.
+    ``TasksMax`` bounds tasks, and ``JobMemoryLimit`` stands in for
+    ``MemoryMax`` but counts committed memory, not resident. See
+    :func:`apply_job_limits` for why neither row is a one-for-one mapping.
     """
 
     _fields_ = [

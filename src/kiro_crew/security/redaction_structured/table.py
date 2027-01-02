@@ -460,6 +460,8 @@ ROWS: tuple[Mapping[str, Any], ...] = (
      "key": "apikey"},  # fmt: skip
     {"id": "url.secret_param.private_token", "tier": SECRET, "detector": "url_param",
      "key": "private_token"},  # fmt: skip
+    {"id": "url.secret_param.auth_token", "tier": SECRET, "detector": "url_param",
+     "key": "auth_token", "examples": True},  # fmt: skip
     {"id": "url.signature_param.sig", "tier": SECRET, "detector": "url_param",
      "key": "sig"},  # fmt: skip
     {"id": "url.signature_param.signature", "tier": SECRET, "detector": "url_param",
@@ -553,7 +555,7 @@ ROWS: tuple[Mapping[str, Any], ...] = (
         "id": "slack.webhook_url",
         "tier": SECRET,
         "detector": "url_path_secret",
-        "hosts": ["hooks.slack.com"],
+        "hosts": ["hooks.slack.com", "hooks.slack-gov.com"],
         "path_prefix": "/services/",
         "segment": 3,
     },
@@ -564,6 +566,40 @@ ROWS: tuple[Mapping[str, Any], ...] = (
         "hosts": ["discord.com", "discordapp.com"],
         "path_prefix": "/api/webhooks/",
         "segment": 2,
+    },
+    # The same route under each API version Discord still serves; an interaction's reply
+    # goes to it with the interaction token in the token's place.
+    *(
+        {
+            "id": f"discord.webhook_url.v{version}",
+            "tier": SECRET,
+            "detector": "url_path_secret",
+            "hosts": ["discord.com", "discordapp.com"],
+            "path_prefix": f"/api/v{version}/webhooks/",
+            "segment": 2,
+            "examples": True,
+        }
+        for version in (10, 9, 8, 7, 6)
+    ),
+    # A Slack interaction's ``response_url``: ``/actions/<app or team>/<number>/<secret>``.
+    {
+        "id": "slack.response_url",
+        "tier": SECRET,
+        "detector": "url_path_secret",
+        "hosts": ["hooks.slack.com", "hooks.slack-gov.com"],
+        "path_prefix": "/actions/",
+        "segment": 3,
+        "examples": True,
+    },
+    # A Feishu or Lark custom bot's webhook: the segment after the prefix is its secret.
+    {
+        "id": "feishu.webhook_url",
+        "tier": SECRET,
+        "detector": "url_path_secret",
+        "hosts": ["open.feishu.cn", "open.larksuite.com"],
+        "path_prefix": "/open-apis/bot/v2/hook/",
+        "segment": 1,
+        "examples": True,
     },
     # Detector E: a base64 run whose decoded text holds a credential another row reads.
     {"id": "encoded_credential", "tier": SECRET, "detector": "encoded", "min_length": 24},
@@ -832,6 +868,8 @@ class UrlParamRow:
     id: str
     tier: str
     key: str
+    #: Whether a documented example under this key stays as written.
+    examples: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -860,6 +898,8 @@ class UrlPathSecretRow:
     hosts: frozenset[str]
     path_prefix: str
     segment: int
+    #: Whether a documented example in the secret's place stays as written.
+    examples: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -932,10 +972,10 @@ _FIELDS: dict[str, frozenset[str]] = {
     "armour": _COMMON
     | {"unterminated_id", "begin", "type_alphabet", "type_max", "suffix", "end", "max_block"},
     "known_key": _COMMON | {"keys", "inputs", "gate"},
-    "url_param": _COMMON | {"key"},
+    "url_param": _COMMON | {"key", "examples"},
     "url_userinfo": _COMMON,
     "encoded": _COMMON | {"min_length"},
-    "url_path_secret": _COMMON | {"hosts", "path_prefix", "segment"},
+    "url_path_secret": _COMMON | {"hosts", "path_prefix", "segment", "examples"},
     "header": _COMMON | {"reader", "names", "scheme", "min_length", "allow_values"},
     "structure": _COMMON
     | {
@@ -952,7 +992,9 @@ _FIELDS: dict[str, frozenset[str]] = {
 }
 #: The URL query and fragment keys whose values are replaced: each value grants access
 #: by itself (a secret, a token, a password, an API key, or the signature or session
-#: token of a signed link). A ``url_param`` row may name only one of these. Names whose
+#: token of a signed link). A ``url_param`` row may name only one of these; the URL reader
+#: also takes the camel-case and dashed spellings of a key written with ``_``
+#: (``accessToken``, ``access-token``: ``identifiers._snake_key``). Names whose
 #: value does not grant access alone stay readable and are refused here: ``code`` (an
 #: OAuth authorization code is single use and needs the client secret or the PKCE
 #: verifier), ``state``, ``client_id``, ``x-amz-credential`` (an access key ID and a
@@ -970,6 +1012,7 @@ URL_PARAM_KEYS = frozenset(
         "api_key",
         "apikey",
         "private_token",
+        "auth_token",
         "sig",
         "signature",
         "x-amz-signature",
@@ -1258,7 +1301,9 @@ def _build_url_param(row: Mapping[str, Any]) -> UrlParamRow:
         )
     if row["tier"] != SECRET:
         raise _fail(row, "a url_param row is Secret tier")
-    return UrlParamRow(id=row["id"], tier=row["tier"], key=key)
+    return UrlParamRow(
+        id=row["id"], tier=row["tier"], key=key, examples=row.get("examples") is True
+    )
 
 
 def _build_url_userinfo(row: Mapping[str, Any]) -> UrlUserinfoRow:
@@ -1318,6 +1363,7 @@ def _build_url_path_secret(row: Mapping[str, Any]) -> UrlPathSecretRow:
         hosts=hosts,
         path_prefix=prefix,
         segment=_int(row, "segment", 1),
+        examples=row.get("examples") is True,
     )
 
 

@@ -738,6 +738,12 @@ EVIDENCE_ERR_TRAP = (
     " $BASH_COMMAND\" >&2' ERR\n"
 )
 
+#: What ``bash.exe`` exits with when Git for Windows' runtime kills it on a busy machine:
+#: a child's exit signal finds the shell not scheduled for 10 ms, and the shell dies of
+#: STATUS_SINGLE_STEP with no message (git-for-windows/git#6595, open). No script exits so,
+#: and a test that expects the step to fail must not take it for that failure.
+GIT_BASH_SIGNAL_CRASH = 0x80000004
+
 
 class UxEvidenceGateHarness:
     """The evidence-gate harness the UX evidence classes inherit.
@@ -1010,6 +1016,10 @@ class UxEvidenceGateHarness:
         )
         detail = (
             f"exit {out.returncode}\n--- stdout ---\n{out.stdout}\n--- stderr ---\n{out.stderr}"
+        )
+        assert out.returncode != GIT_BASH_SIGNAL_CRASH, (
+            "Git Bash itself died (git-for-windows/git#6595), so this run says nothing about "
+            f"the evidence step. {detail}"
         )
         if expect_failure:
             assert out.returncode != 0, detail

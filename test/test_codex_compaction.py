@@ -63,6 +63,7 @@ from kiro_crew.acp_backends import (
     ACP_BACKEND_MIMOCODE,
     ACP_BACKEND_OPENCODE,
     ACP_BACKEND_PI,
+    ACP_BACKEND_STRANDS,
     ACP_BACKENDS_ACP_RUNTIME,
     ACP_BACKENDS_COMPACT,
     ACP_BACKENDS_INLINE_COMPACTION,
@@ -127,8 +128,8 @@ CAPTURED_HISTORY_REPLAY: dict[str, Any] = {
 }
 
 
-#: codex-acp's ``/compact`` turn on the lane pin (2.13.0; 2.2.2, 2.3.0 and 2.12.1 sent the same),
-#: captured in the Real Adapter Contract Tests lane: the same pair with NO
+#: codex-acp's ``/compact`` turn on the lane pin (2.15.0; 2.2.2, 2.3.0, 2.12.1 and 2.13.0 sent
+#: the same), captured in the Real Adapter Contract Tests lane: the same pair with NO
 #: ``_meta``, and a terminal with no title.
 FIXTURE_222 = (
     Path(__file__).resolve().parent / "fixtures" / "acp_frames" / "codex" / "compact-live.jsonl"
@@ -191,6 +192,7 @@ class TestMembership:
                 ACP_BACKEND_PI,
                 ACP_BACKEND_COPILOT,
                 ACP_BACKEND_MIMOCODE,
+                ACP_BACKEND_STRANDS,
             }
         )
         assert ACP_BACKENDS_INLINE_COMPACTION == frozenset(
@@ -202,6 +204,7 @@ class TestMembership:
                 ACP_BACKEND_PI,
                 ACP_BACKEND_COPILOT,
                 ACP_BACKEND_MIMOCODE,
+                ACP_BACKEND_STRANDS,
             }
         )
 
@@ -276,6 +279,7 @@ def _bare_client(backend: str = ACP_BACKEND_CODEX) -> AcpClient:
     """
     client = AcpClient.__new__(AcpClient)
     client._acp_backend = backend
+    client.memory_mode = "persistent"
     client._codex_compaction_pending = False
     client._native_compaction_states = _dispatch.NativeCompactionStates()
     client._compaction_summaries = CompactionSummaries()
@@ -565,7 +569,7 @@ def _bare_handle(backend: str = ACP_BACKEND_CODEX) -> Any:
     (``self._runtime.acp_backend``), which is the seam the method actually uses.
     """
     handle = bare_session_handle()
-    handle._runtime = SimpleNamespace(acp_backend=backend)
+    handle._runtime = SimpleNamespace(acp_backend=backend, recording_allowed=True)
     handle._session_id = "s-1"
     handle._codex_compaction_pending = False
     handle._native_compaction_states = _dispatch.NativeCompactionStates()

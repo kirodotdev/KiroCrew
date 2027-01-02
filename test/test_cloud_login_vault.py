@@ -337,6 +337,27 @@ class TestLocalIdentityOnTheBundleRoute:
         assert not target.is_identity_center
         assert "own sign-in on this computer has expired" in capsys.readouterr().out
 
+    def test_a_lapsed_work_account_is_still_named(self, tmp_path, monkeypatch):
+        """Read as nothing to inherit, it would launch the crew as Builder ID."""
+        from datetime import datetime, timezone
+
+        from kiro_crew.auth import bridge
+        from kiro_crew.auth.store import KasToken, TokenStore
+        from kiro_crew.cloud import login_target
+
+        store = TokenStore(tmp_path)
+        monkeypatch.setattr(bridge, "default_token_store", lambda: store)
+        store.save(
+            KasToken(
+                access_token="atk",
+                expires_at=datetime(2000, 1, 1, tzinfo=timezone.utc),
+                provider="ExternalIdp",
+                identity="external_idp",
+                profile_arn="arn:aws:codewhisperer:us-east-1:123456789012:profile/ABCDEFGHIJKL",
+            )
+        )
+        assert login_target.local_vault_identity() == {"account_type": "ExternalIdP"}
+
 
 # The scripts under bash, against stub programs, one HOME per route.
 

@@ -83,6 +83,7 @@ def record_tip_feedback_metric(
     tip_id: str = "",
     edition_tip_ids: frozenset[str] = frozenset(),
     pick: str = "other",
+    arm: str = "other",
 ) -> None:
     """Count one saved tip reaction and note a tip recommendation. Never raises.
 
@@ -95,7 +96,9 @@ def record_tip_feedback_metric(
     it ships in the public bank or is one the edition pool serves (*edition_tip_ids*
     holds those ids);
     its ``source`` is ``exploratory``, which is what splits it from card tips.
-    ``pick`` is how the tip was chosen (see ``feature_usage.TIP_PICK_VALUES``).
+    ``pick`` is how the tip was chosen (see ``feature_usage.TIP_PICK_VALUES``);
+    ``arm`` is the install's tip-rotation arm (``feature_usage.TIP_ARM_VALUES``),
+    ``other`` for an exploratory tip.
     A tip that was shown or acknowledged counts as a recommendation of its
     doc's feature for ``milestone.reached{recommended_by}``.
     """
@@ -108,7 +111,7 @@ def record_tip_feedback_metric(
         )
         named = tip_id in shipped_curated_tip_ids() or tip_id in edition_tip_ids
         curated = (source == "curated" and named) or exploratory
-        record_tip_feedback(action, source, tip_id if curated else doc, edition_tip_ids, pick)
+        record_tip_feedback(action, source, tip_id if curated else doc, edition_tip_ids, pick, arm)
         if action in ("shown", "ack") and doc:
             from kiro_crew import milestones
 

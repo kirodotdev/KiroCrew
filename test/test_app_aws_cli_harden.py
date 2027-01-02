@@ -20,7 +20,7 @@ from typing import Any
 
 import pytest
 
-from kiro_crew import aws_consent
+from kiro_crew import aws_consent, platform_compat
 from kiro_crew.apps import aws_cli_harden as harden
 from kiro_crew.apps import aws_cli_operations as ops
 from kiro_crew.apps import aws_cli_sdk as cli
@@ -292,7 +292,7 @@ def test_a_create_that_names_no_bucket_records_nothing(granted, calls, consent) 
 
 def test_a_create_older_than_the_window_is_refused(granted, calls, consent, monkeypatch) -> None:
     clock = ManualClock()
-    clock.install(monkeypatch, cli)
+    monkeypatch.setattr(platform_compat, "deadline_now", clock.monotonic)
     sdk, _ticket_ = _created()
     clock.advance(cli.HARDEN_WINDOW_SECS)
     with pytest.raises(cli.AwsCliRefused) as raised:
@@ -303,7 +303,7 @@ def test_a_create_older_than_the_window_is_refused(granted, calls, consent, monk
 
 def test_a_create_inside_the_window_is_hardened(granted, calls, consent, monkeypatch) -> None:
     clock = ManualClock()
-    clock.install(monkeypatch, cli)
+    monkeypatch.setattr(platform_compat, "deadline_now", clock.monotonic)
     sdk, _ticket_ = _created()
     clock.advance(cli.HARDEN_WINDOW_SECS - 1)
     assert sdk.harden_bucket(BUCKET) == STEPS

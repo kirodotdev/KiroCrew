@@ -236,6 +236,44 @@ class TestTheReread:
         assert (effect.REREAD_COUNT, effect.REREAD_INTERVAL_SECS) == (3, 0.1)
 
 
+class TestTheLateReread:
+    """What an app said yes to and does afterwards is asked again for a second at most."""
+
+    @pytest.fixture
+    def clock(self, monkeypatch) -> ManualClock:
+        clock = ManualClock()
+        clock.install(monkeypatch, effect)
+        return clock
+
+    def test_a_settled_first_answer_never_sleeps(self, clock: ManualClock):
+        assert effect.reread_late(lambda: "new", lambda a: a == "new") == "new"
+        assert clock.sleeps == ()
+
+    def test_it_stops_at_the_first_settled_answer(self, clock: ManualClock):
+        answers = iter(["old", "old", "new"])
+        assert effect.reread_late(lambda: next(answers), lambda a: a == "new") == "new"
+        assert clock.sleeps == (effect.LATE_POLL_SECS,) * 2
+
+    @pytest.mark.parametrize(
+        ("takes", "in_all"),
+        [(0.0, 1.0), (0.4, 1.26), (5.0, 5.02)],
+        ids=["quick reads", "slow reads", "a read that hangs"],
+    )
+    def test_no_read_starts_after_the_second(self, clock: ManualClock, takes: float, in_all: float):
+        """It gives the last answer, and a read that hangs is not made again."""
+        start = clock.monotonic()
+        began: list[float] = []
+
+        def read() -> int:
+            began.append(clock.monotonic() - start)
+            clock.advance(takes)
+            return len(began)
+
+        assert effect.reread_late(read, lambda a: False) == len(began)
+        assert max(began) < effect.LATE_SECS
+        assert clock.monotonic() - start == pytest.approx(in_all)
+
+
 class TestOnlyEffectWordsTheLine:
     """No other computer-use module, and no driver, phrases an Effect line.
 
@@ -267,7 +305,6 @@ class TestOnlyEffectWordsTheLine:
             "computer_use/windows_driver.py",
             "computer_use/linux_driver.py",
             "computer_use/set_value_macos.py",
-            "computer_use/driver_runtime/backend.py",
             "testing/fake_computer_use.py",
         ):
             assert driver in names
@@ -280,6 +317,17 @@ class TestOnlyEffectWordsTheLine:
             folded = text.casefold()
             hits.extend((name, p) for p in self._PHRASES if p.casefold() in folded)
         assert hits == []
+
+
+def test_a_value_set_in_a_document_window_is_to_be_typed_instead():
+    """A toolbar box takes a set value and drops it on return, and it changes the size of
+    the selected text only, so the line says both where the model has just set one."""
+    fact = EffectFact(readback=READBACK_MATCHED, same_handle=True, surface=SURFACE_DOCUMENT)
+    said = effect.line(fact)
+    assert "type it with computer_type_text" in said
+    assert "only text you selected first" in said
+    # Typing adds at the caret, so 32 would become 3232.
+    assert "select the old text first" in said
 
 
 def test_the_skill_explains_every_reason_the_line_can_carry():

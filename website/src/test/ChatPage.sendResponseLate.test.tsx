@@ -236,6 +236,22 @@ describe('a plain send whose POST hits the deadline (response-late)', { timeout:
     expect(messages().filter(m => m.role === 'user')).toHaveLength(0)
   })
 
+  it('a refresh whose page never got the send keeps the bubble, its strip and its copy, and ends the run', async () => {
+    const { store, messages, input, sendId } = await sendPastTheDeadline()
+    await screen.findByTestId('delivery-exit-dismiss')
+    const composerButton = (name: string) => document.querySelector(`[data-testid="input-wrapper"] button[aria-label="${name}"]`)
+    expect(composerButton('Stop generation')).not.toBeNull()
+    // The real refresh thunk, answered by a server that never got the POST (#53865).
+    await act(async () => { await store.dispatch(refreshSlot('slot-a')) })
+    expect(messages().filter(m => m.role === 'user' && m.content === SENT_TEXT)).toHaveLength(1)
+    await waitFor(() => expect(composerButton('Send')).not.toBeNull())
+    expect(composerButton('Stop generation')).toBeNull()
+    expect(loadSendRecoveries('slot-a').map(r => r.sendId)).toEqual([sendId])
+    fireEvent.click(screen.getByTestId('delivery-exit-dismiss'))
+    await waitFor(() => expect(input.value).toBe(SENT_TEXT))
+    expect(messages().some(m => m.role === 'user' && m.content === SENT_TEXT)).toBe(false)
+  })
+
   it('leaves a turn started while the removed send was in flight pending', async () => {
     const { store } = await sendPastTheDeadline({ midFlight: s => s.dispatch(startLocalTurn('slot-a')) })
     expect(store.getState().chat.pendingTurnSlot).toBe('slot-a')
@@ -334,8 +350,8 @@ describe('the footer running indicator while the trailing send is unconfirmed', 
 
 /* The composer is empty once the send is under way, so the pending bubble is
  * the prompt's only on-screen copy. A slot refresh that rebuilds the transcript
- * from a server that never received the POST drops that bubble; ↑ must still
- * return the prompt. */
+ * from a server that never received the POST drops that bubble when no page strip
+ * holds it (#53865 keeps one that does); ↑ must still return the prompt. */
 describe('↑ recall after the unconfirmed bubble leaves the transcript', { timeout: 20_000 }, () => {
   it('the first ↑ returns the lost prompt, the second the earlier one', async () => {
     const { store, input, messages, sendId } = await sendPastTheDeadline()
@@ -349,6 +365,8 @@ describe('↑ recall after the unconfirmed bubble leaves the transcript', { time
       ],
       running: false, has_more: false, total: 2,
     } as unknown as Awaited<ReturnType<typeof api.chatSlotDetail>>)
+    // No page strip holds it (a pane's or an isolated send), so the refresh drops it.
+    act(() => { __resetDeliveryWarningsForTests() })
     await act(async () => { await store.dispatch(refreshSlot('slot-a')) })
     expect(messages().map(m => m.content)).toEqual(['earlier prompt', 'hi'])
     input.focus()

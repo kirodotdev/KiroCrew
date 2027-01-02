@@ -318,11 +318,10 @@ export function SettingsTab() {
         label={i18nT('pages.knowledge.settings.extraction_effort_label')}
         description={effortRowHint}
       >
-        {/* Same restart badge as the pool-size row: the pools read the config
-            once at startup, so a new effort value applies to workers spawned
-            after a restart, not to the live ones. The pill sits under the
-            control so its label does not squeeze the row's text column on a
-            narrow window. */}
+        {/* The schema-driven restart badge, as on the pool-size row; neither
+            field is restart-marked, since the pool takes a new value at its
+            next idle boundary. The pill sits under the control so its label
+            does not squeeze the row's text column on a narrow window. */}
         <div className="flex flex-col items-end gap-1">
           <SimpleSelect
             options={effortOptions}

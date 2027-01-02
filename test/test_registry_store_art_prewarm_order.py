@@ -24,6 +24,7 @@ from registry_store_art_prewarm_helpers import (
     _fake_fetch,
     _pin_registry,
     _settled,
+    _spend_budget_at,
 )
 
 from kiro_crew.apps import registry as reg_mod
@@ -242,16 +243,20 @@ class TestBudgetCancelledRowsLast:
         mark."""
         reg = _pin_registry(monkeypatch, _TRUST_OWNER)
         monkeypatch.setattr(reg_mod, "_PREWARM_CONCURRENCY", 4)
-        monkeypatch.setattr(reg_mod, "_PREWARM_BATCH_BUDGET", 0.2)
         rows = _rows(8)
         slow = {"app-00", "app-01", "app-02", "app-03"}
         started: list[str] = []
         workers: set[Any] = set()
+        # The budget of a batch runs out once every slow row in it hangs.
+        spent = asyncio.Event()
+        _spend_budget_at(monkeypatch, spent)
 
         async def _fetch(entry, registry_name):
             started.append(entry["name"])
             workers.add(asyncio.current_task())
             if entry["name"] in slow:
+                if slow <= set(started):
+                    spent.set()
                 await asyncio.Event().wait()
             return True
 
@@ -261,6 +266,7 @@ class TestBudgetCancelledRowsLast:
         assert started == ["app-00", "app-01", "app-02", "app-03"]
 
         started.clear()
+        spent.clear()
         assert await _batch(reg, rows, workers, "batch 2") == 4
         assert started[:4] == ["app-04", "app-05", "app-06", "app-07"]
         assert all(reg_mod._read_prewarm_budget_mark(row) is not None for row in rows[:4])
@@ -271,12 +277,13 @@ class TestBudgetCancelledRowsLast:
             at = newest - 10 * step
             os.utime(reg_mod._prewarm_budget_mark_path(row), (at, at))
         started.clear()
+        spent.clear()
+        slow.discard("app-00")
         assert await _batch(reg, rows[1:4], workers, "batch 3") == 0
         assert started == ["app-03", "app-02", "app-01"]
 
         # No row hangs now, so no budget fires and the batch ends on its own.
-        monkeypatch.setattr(reg_mod, "_PREWARM_BATCH_BUDGET", 3600.0)
-        slow.discard("app-00")
+        spent.clear()
         assert await _batch(reg, [rows[0]], workers, "batch 4") == 1
         assert reg_mod._read_prewarm_budget_mark(rows[0]) is None
 
