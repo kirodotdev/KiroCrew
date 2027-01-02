@@ -270,6 +270,7 @@ def test_eviction_ranks_on_fold_order_not_on_a_stamp(monkeypatch):
     assert keys[1] not in value["owners"], "fold order did not decide the eviction"
 
 
+@pytest.mark.usefixtures("no_disk_sync")
 def test_a_file_rewrite_waits_for_the_unit_append_lock():
     """:func:`_rewrite_log` waits for the unit's append lock.
 
