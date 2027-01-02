@@ -211,6 +211,16 @@ _WINDOWS_ESCAPE_RE = re.compile(r"(`[`$\"])|\^(?:\r?\n|\Z)|[\^`]([^\r\n])")
 _PS_TOKEN_ENDS = ("", " ", "\t", "\r", "\n", ";", "|", "&", "(", ")", "{", "}")
 #: Windows only. PowerShell's other quotation marks, each as the ASCII quote of its family.
 _PS_QUOTE_FAMILY = str.maketrans("\u2018\u2019\u201a\u201b\u201c\u201d\u201e", "''''\"\"\"")
+#: Windows only. The PowerShell keywords that run the command after them.
+_PS_LEADS = frozenset({"return ", "throw ", "exit "})
+#: Windows only. The text of a PowerShell string as part of one bare word. Its ``\`` is a
+#: separator there, and bash would read one outside quotes as an escape.
+_PS_BARE = str.maketrans(
+    {
+        **dict.fromkeys([*" \t\r\n;|&(){}<>#,`'\"", *map(chr, _PS_QUOTE_FAMILY)], "_"),
+        "\\": "/",
+    }
+)
 #: Windows only. What ends a PowerShell parameter word before its ``:`` (a quote makes the
 #: word an argument), so a ``:`` after one of these is not a parameter's.
 _PS_PARAMETER_STOPS = frozenset(" \t\r\n;|&(){},.[:'\"").union(map(chr, _PS_QUOTE_FAMILY))
@@ -254,7 +264,25 @@ def _ps_token_start(out: "list[str]", before: str, glued: bool) -> bool:
     )
 
 
-def _ps_without_block_comments(text: str, glued: bool = False) -> str:
+class _PsStatement:
+    """The PowerShell statement :func:`_ps_without_block_comments` is in, with *starts*."""
+
+    def __init__(self, in_hash: bool = False, key: bool = False) -> None:
+        self.in_hash, self.key = in_hash, key  # in a hash table; a key may come next
+        self.head = ""  # its first word, cut at 7 characters, with a blank once it has ended
+        self.block = -1  # where in the output its first ``{ }`` or ``( )`` starts
+        self.words: list[str] = []  # its text from there on, each of those as ``_``
+        self.leads = True  # one of ``_PS_LEADS`` is a keyword: not in a plain ``( )``
+
+    def end(self, out: "list[str]", key: bool = False) -> "_PsStatement":
+        """The statement after it. What a block or group cut off is put before it too, so the
+        command around it is read with all its words (``… {x} ~ -WhatIf``)."""
+        if self.block >= 0:
+            out[self.block] = "".join(self.words) + " ;" + out[self.block]
+        return _PsStatement(self.in_hash, key and self.in_hash)
+
+
+def _ps_without_block_comments(text: str, glued: bool = False, starts: bool = False) -> str:
     """*text* with each PowerShell block comment ``<# … #>`` blanked (*glued*: any comment cut).
 
     Only a comment PowerShell reads counts: none inside ``'…'`` (literal, ``''`` is a
@@ -266,11 +294,18 @@ def _ps_without_block_comments(text: str, glued: bool = False) -> str:
     ``#`` line comment alike, and nothing replaces a comment of either kind (a line comment's
     newline stays), so it reads as the text without its comments: ``-WhatIf:<##>$true``
     as ``-WhatIf:$true``, as PowerShell binds it.
+
+    With *starts* (and *glued*) the text is also cut where PowerShell starts a command and
+    bash does not: after an assignment's ``=``, a hash key's ``=`` or one of ``_PS_LEADS``,
+    and in a ``{ }`` block. A ``#`` or ``<# #>`` glued to the text before it becomes ``_``:
+    whether it is a comment or part of a word, PowerShell reads the line on past it, where
+    bash's reader stops.
     """
     out: list[str] = []
     frames = [("code", 0)]  # code with its open ``(`` count, or an open ``'`` / ``"`` string
     plain = text.translate(_PS_QUOTE_FAMILY)  # read for quotes only; the output keeps text's
     i, n = 0, len(text)
+    now, around, close = _PsStatement(), [], 0  # *starts*: also those around it, the next ``#>``
     while i < n:
         ch, quote, (kind, depth) = text[i], plain[i], frames[-1]
         before = out[-1][-1:] if out else ""  # a removed comment's blank ends a token too
@@ -295,8 +330,7 @@ def _ps_without_block_comments(text: str, glued: bool = False) -> str:
             end = plain.find(mark, i + 1)
             step = (n if end < 0 else end + len(mark)) - i
             if glued and ch == "#":  # *glued*: a line comment goes too; its newline stays
-                out.append("\n" if end >= 0 else "")
-                i += step
+                i += step - (end >= 0)
                 continue
         elif quote in "'\"":
             frames.append((quote, 0))
@@ -308,8 +342,57 @@ def _ps_without_block_comments(text: str, glued: bool = False) -> str:
             frames[-1] = (kind, depth - 1)
         elif ch == ")" and len(frames) > 1:
             frames.pop()  # the end of a ``$( )`` body inside double quotes
-        out.append(text[i : i + step])
+        piece = text[i : i + step]
+        if starts:
+            inside = now
+            if kind != "'" and (fold := _PS_CONTINUATION_RE.match(text, i)):
+                ch, piece, step = " ", " ", fold.end() - i
+            elif ch == "@":  # in a here-string as well, where bash would open a backtick span
+                piece = _PS_CONTINUATION_RE.sub(" ", piece)
+            elif kind == '"' and ch == "`":  # the same for an escape in a string
+                piece = _windows_escapes_applied(piece).translate(_PS_BARE)
+            if kind != "code" and piece == "$(":
+                around.append(now)
+                now = _PsStatement()
+            elif kind != "code" or len(piece) > 1:
+                now.head = now.head or piece[:1]
+            elif ch == "#" or text.startswith("<#", i):
+                if ch == "<" and close < i + 2:  # looked up once per ``#>``
+                    close = text.find("#>", i + 2) % (n + 1)  # ``n`` when there is none
+                if ch == "#" or close < n:
+                    piece, step = "_", close + 2 - i if ch == "<" else 1
+            elif ch in "({":
+                if now.block < 0:
+                    now.block = len(out)
+                around.append(now)
+                now = _PsStatement(*[ch == "{" and before == "@"] * 2)
+                now.leads = ch == "{" or before in ("$", "@")
+                piece = ch if ch == "(" else "{;"
+            elif ch in ")}":
+                now.end(out)
+                now = around.pop() if around else _PsStatement()
+                now.words.append("_")
+                piece = ch if ch == ")" else ";}"
+            elif ch == "=" and (now.key or now.head[:1] in ("$", "[")):
+                now, piece = now.end(out), "=;"
+            elif ch in " \t" and now.leads and (now.head + " ").lower() in _PS_LEADS:
+                now, piece = now.end(out), ch + ";"
+            elif ch in ";|\n" or (ch == "&" and now.head and before != ">"):  # else a call
+                now = now.end(out, key=ch in ";\n")
+            elif now.head[-1:] != " " and (now.head or ch not in " \t\r"):
+                now.head = (now.head + (" " if ch in " \t\r" else ch))[:7]
+            if now is inside and now.block >= 0:
+                copied = _windows_escapes_applied(piece) if ch == "`" else piece
+                if kind != "code" or quote in "'\"" or ch in "`@":
+                    copied = copied.translate(_PS_BARE)
+                if quote in "'\"" and "code" in (kind, frames[-1][0]):
+                    # a string's own quotes go: bash's around the copy stay paired
+                    copied = "_" if kind != "code" and now.words[-1:] == [""] else ""
+                now.words.append(copied.replace("$", "\0") if kind == "'" else copied)
+        out.append(piece)
         i += step
+    for statement in (*around, now):
+        statement.end(out)
     return "".join(out)
 
 
@@ -606,8 +689,10 @@ _RUNS_NOTHING: dict[str, frozenset[str]] = {
 }
 
 
-def _rm_wipe_targets(command: str) -> "set[str]":
-    """The targets (``root`` / ``home``) a recursive-force ``rm`` in *command* wipes."""
+def _rm_wipe_targets(command: str, starts: bool = True) -> "set[str]":
+    """The targets (``root`` / ``home``) a recursive-force ``rm`` in *command* wipes. Without
+    *starts*, *command* is no PowerShell text: its ``$( )`` spans are read out, and a path that
+    held one (``"$x/$(y)"``) may be left as ``/``."""
     kinds: set[str] = set()
     # read with and without ``${…}`` tracking: the untracked reading is the
     # base one, so tracking can only add refusals
@@ -643,6 +728,9 @@ def _rm_wipe_targets(command: str) -> "set[str]":
         # spelling of rm (``rm.exe``), the rm reading: a bare ``rm`` is Git Bash's, which
         # keeps a ``^`` and runs a backtick span as a command (``rm -rf `find ~ -name x` ``)
         texts: "dict[str, bool | None]" = dict.fromkeys((command, joined, *uncommented), True)
+        # and once more cut where PowerShell starts a command (``$x=Remove-Item …``, ``%{ … }``)
+        if starts:
+            texts.setdefault(_ps_without_block_comments(command, glued=True, starts=True), None)
         for text in [_windows_escapes_applied(t) for t in texts]:
             texts.setdefault(text, None)
         for text, rm_reads in texts.items():
@@ -1088,7 +1176,7 @@ def _rm_wipe_targets_nested(command: str) -> "set[str]":
             read_out = _commands.substitutions_read_out(source)
         except Exception:  # incl. RecursionError: this reading only adds targets
             read_out = source
-        kinds |= _rm_wipe_targets(read_out) if read_out != source else set()
+        kinds |= _rm_wipe_targets(read_out, starts=False) if read_out != source else set()
         for payload in _heredoc_payloads(source) if "<<" in source else ():
             if len(payload) < len(source) and payload not in seen:
                 seen.add(payload)
