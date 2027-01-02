@@ -264,7 +264,10 @@ custom-rules:
       A test must have no side effects outside its own tmp dir. Never register a
       real cron job, write into the operator's real ~/.kiro/crew or HOME, start
       or reconfigure a gateway/service, or create files or directories in the
-      repo or anywhere else that outlive the run. These shapes have already
+      repo or anywhere else that outlive the run. Never run a real `pip`, `uv` or
+      `npm` install: FLAG a test that deletes an install skip switch (such as
+      `KIROCREW_SKIP_MEMORY_INDEX_INSTALL`) without standing in for the install
+      (testing-conventions.md § No test installs a package). These shapes have already
       bitten us: a unit test registered a live cron job, test runs accumulated
       stray directories under the developer's home, and an empty file a test
       left at the repository root was committed and shipped to main.

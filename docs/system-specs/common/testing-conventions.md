@@ -497,6 +497,29 @@ build CI installs (`actions/python-versions`), not on another one of the same ve
 there the parser takes 1.2 times as many nested objects as the encoder, on a Clang
 build 1.9 times.
 
+### No test installs a package
+A test never runs a real `pip`, `uv` or `npm` install. It changes the interpreter
+every later test runs on, needs the network, and leaves a child that teardown has to
+cancel. Cancelling every task while the child is still starting can hang the test
+for good (`test_quiet_queue.py`: 2 of 288 runs under 48 parallel copies).
+
+Product code that installs on demand has a switch or a seam, and the suite floor turns
+it off. The memory index install is off in every test
+(`KIROCREW_SKIP_MEMORY_INDEX_INSTALL=1`, set by `test/conftest_floor_home.py`,
+guarded by `test/test_memory_index_install_floor.py`).
+
+```python
+# WRONG: on a host without usearch this starts `pip install` into the test interpreter
+monkeypatch.delenv(mii.SKIP_INSTALL_ENV)
+await start_dashboard(...)
+
+# RIGHT: a test of the install turns it on and stands in for pip
+monkeypatch.delenv(mii.SKIP_INSTALL_ENV)
+monkeypatch.setattr(mii, "_installed", lambda: False)
+monkeypatch.setattr(mii, "_pip_install", AsyncMock(return_value=""))
+await mii.ensure(state, config)
+```
+
 ### Mocking kiro-cli
 Never spawn real `kiro-cli` in tests. Mock the subprocess:
 ```python

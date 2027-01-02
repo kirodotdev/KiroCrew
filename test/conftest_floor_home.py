@@ -449,7 +449,6 @@ _SHELL_OVERRIDES: tuple[str, ...] = (
     "KIROCREW_EMBED_MODEL_PATH",
     "KIROCREW_FEATURE_VIDEOS_MANIFEST_URL",
     "KIROCREW_SKIP_APP_STORE_FETCH",
-    "KIROCREW_SKIP_MEMORY_INDEX_INSTALL",
     "KIROCREW_NATIVE_SKILL_PROJECTION",
     "KIROCREW_HEARTBEAT_TASKS",
     "KIROCREW_BOOT_IMAGE",
@@ -478,6 +477,14 @@ _SHELL_OVERRIDES: tuple[str, ...] = (
 # builds. xdist workers inherit the drop.
 for _override in _SHELL_OVERRIDES:
     os.environ.pop(_override, None)
+
+#: Set to "1" for the run and for every test, so no gateway or dashboard a test starts
+#: installs usearch into the interpreter running the tests. The memory index is on by
+#: default, and a teardown that cancels every task while that install is starting its
+#: child can hang. A test of the install deletes it. Spelled literally
+#: (``dashboard.memory_index_install.SKIP_INSTALL_ENV``).
+_SKIP_INDEX_INSTALL_ENV = "KIROCREW_SKIP_MEMORY_INDEX_INSTALL"
+os.environ[_SKIP_INDEX_INSTALL_ENV] = "1"
 
 
 @floor_guard
@@ -622,6 +629,7 @@ def _isolate_kirocrew_home(request, _isolation_dirs, _floor_monkeypatch):
         else:
             monkeypatch.setenv(_name, "")  # the undo for this entry is "was absent"
             monkeypatch.delenv(_name)
+    monkeypatch.setenv(_SKIP_INDEX_INSTALL_ENV, "1")
     from kiro_crew.platform import update_capability
 
     monkeypatch.setattr(update_capability, "_source_checkout_root", lambda: None)
