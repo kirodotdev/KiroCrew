@@ -93,6 +93,7 @@ import hashlib
 import hmac
 import json
 import logging
+from collections.abc import Iterable
 from typing import Any, Final
 
 from aiohttp import web
@@ -179,8 +180,7 @@ def _is_chat_id(value: str) -> bool:
 
 
 def _find(
-    rows: list[dict[str, Any]],
-    slots: dict[str, Any],
+    rows: Iterable[tuple[dict[str, Any], Any]],
     wanted: str,
     owner_id: str,
     *,
@@ -201,8 +201,7 @@ def _find(
     is_owner = owner_test(owner_principal_ids(owner_id))
     shared = preview_enabled()
     found = None
-    for row in rows:
-        slot = slots.get(str(row.get("key") or ""))
+    for row, slot in rows:
         if not crew_api_chat_rows.listed(
             row, slot, is_owner, shared=shared, any_creator=any_creator
         ):
@@ -607,8 +606,6 @@ async def _list_items(request: web.Request) -> web.Response:
     try:
         if state is None:
             raise RuntimeError("no dashboard state")
-        from kiro_crew.dashboard.slot_list_pass import shared_slot_list
-
         owner_id = str(getattr(state, "owner_id", "") or "")
 
         async def _listed_chat() -> tuple[Any, bytes, str] | None:
@@ -617,11 +614,17 @@ async def _list_items(request: web.Request) -> web.Response:
 
                 own = await _own(state, wanted, grant)
                 return None if own is None else (own[1], own[2].key, own[0]["history_key"])
-            # The app audience's rows, as the chat list reads them.
-            source = await shared_slot_list(state, include_check_status=False, dashboard_user=False)
-            return await asyncio.to_thread(
-                _find, source, dict(state._slots), wanted, owner_id, any_creator=teammate
-            )
+            # The live slots' minimal rows: listed() judges the same fields
+            # the chat list's rows carry, without serializing every chat.
+            def _lookup() -> tuple[Any, bytes, str] | None:
+                return _find(
+                    list(crew_api_chat_rows.live_minimal_rows(state)),
+                    wanted,
+                    owner_id,
+                    any_creator=teammate,
+                )
+
+            return await asyncio.to_thread(_lookup)
 
         found, loading = await tab_waits.crew_api_find(request, _listed_chat)
         if loading is not None:
