@@ -23,7 +23,8 @@ def gateway(monkeypatch):
         return dict(state["answers"].pop(0))
 
     monkeypatch.setattr(learn.mcp_core, "_get", get)
-    monkeypatch.setattr(learn, "_sleep", state["pauses"].append)
+    # raising=False: without the retry the pause does not exist, and the tests say so.
+    monkeypatch.setattr(learn, "_sleep", state["pauses"].append, raising=False)
     return state
 
 
