@@ -8,6 +8,7 @@ import { ackNotification, ackNotificationByTs, approvalMarks, clearNotifications
 import { useSmartNotification } from '../../utils/smartNotification'
 import { useGuidePredicate } from '../../guide/guidePredicates'
 import useHeldWindow from '../../hooks/useHeldWindow'
+import { useWindowFocusRefetch } from '../../hooks/useWindowFocusRefetch'
 import { MOVE_UNDO_MS } from '../MoveUndoBar'
 import { registerModuleStateReset } from '../../lib/moduleStateReset'
 import { noDrafts, useCommandCenter, type CommandCenterDrafts, type DraftState } from '../../pages/chat/command-center/useCommandCenter'
@@ -135,6 +136,7 @@ export function useNotificationInbox(drafts?: CommandCenterDrafts) {
     // gateway that recovers gives each card its brief and its buttons again.
     refetchInterval: refetchWhileFailed,
   })
+  useWindowFocusRefetch(extrasRead.refetch, items.length > 0 && !configPending)
   // An item keyed by its own id keeps that key while its chat goes on, and a note can be
   // sent before its turn's reply is written: so the list is read again when a turn of its
   // chat ends, or when that chat is opened again. Invalidated rather than keyed, so a read that fails keeps the last one. An

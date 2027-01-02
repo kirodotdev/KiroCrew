@@ -12,7 +12,7 @@
  * Modes the `approval_modes` policy disables are not offered. A stored one shows
  * no value, with a note naming the blocked mode, so picking Normal stores `off`.
  */
-import { useEffect, useId, useState } from 'react'
+import { useId, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../api/client'
@@ -25,6 +25,7 @@ import { segmentLine } from '../../components/ApprovalModePicker'
 import { claimAllChatsPress, releaseAllChatsPress, useAllChatsPressInFlight } from '../../components/allChatsPress'
 import { useCanSetApprovalModes } from '../../components/approvalModeGate'
 import { GuideTrustRootRegion } from '../../guide/trustRoot'
+import { useWindowFocusRefetch } from '../../hooks/useWindowFocusRefetch'
 import { settingsPath } from '../../components/settingsPath'
 import { useAppSelector } from '../../store'
 import { i18nT } from '../../i18n/t'
@@ -67,15 +68,7 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
   const config = useQuery<DashboardConfig>({
     queryKey: ['dashboardConfig'], queryFn: fetchDashboardConfig, refetchOnMount: 'always', refetchOnWindowFocus: 'always',
   })
-  // TanStack's focus refetch listens to `visibilitychange` only, which two windows
-  // side by side never fire: the window's own `focus` reads it again too, as
-  // ChatPane's settings reload does.
-  const { refetch } = config
-  useEffect(() => {
-    const onFocus = () => { void refetch() }
-    window.addEventListener('focus', onFocus)
-    return () => window.removeEventListener('focus', onFocus)
-  }, [refetch])
+  useWindowFocusRefetch(config.refetch)
   // Until the first status frame the policy is unknown, not empty: no pick yet.
   const statusKnown = useAppSelector(s => s.dashboard.status != null)
   const policyDisabled = useAppSelector(s => s.dashboard.status?.disabled_approval_modes) ?? []

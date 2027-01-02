@@ -1071,6 +1071,10 @@ Query keys are arrays whose first element names the resource, kebab-case:
 `['mcp-servers']`, `['agents-installed']`, `['agent-detail', name]`. Append the
 parameters a fetch varies on, so a stale entry cannot serve a different subject.
 
+`refetchOnWindowFocus` follows `visibilitychange`, which two windows side by side never
+fire. A read that must show a change made in another window, and that no push refreshes,
+also calls `useWindowFocusRefetch` (`src/hooks/useWindowFocusRefetch.ts`).
+
 Reads take turns at the read gate (`src/api/readGate.ts`), so they cannot hold every
 connection a send needs. The read that fills what a person just opened goes ahead of
 the background re-reads: write the `queryFn` of a page's or a panel's own list as

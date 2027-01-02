@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { api, type SessionEnvironmentStartStage } from '../api/client'
 import { ApiError, apiErrorCode } from '../api/apiError'
+import { useWindowFocusRefetch } from '../hooks/useWindowFocusRefetch'
 import { fmtElapsed } from '../i18n/format'
 
 /* The slot-environment query and the hooks other surfaces read it through.
@@ -49,15 +50,16 @@ type RemoteEnvironment = { profile: string; name: string; workdir: string; provi
  *  Undefined means unread, loading or failed, including a failed refresh of a
  *  cached local record. Shares the chip's query. */
 export function useSlotEnvironmentPlacement(slot: string | null | undefined) {
-  const { data, isSuccess, error } = useQuery({
+  const { data, isSuccess, error, refetch } = useQuery({
     queryKey: slotEnvironmentQueryKey(slot ?? ''),
     queryFn: ({ signal }) => api.chatSlotEnvironment(slot ?? '', signal),
     enabled: !!slot,
     staleTime: 30_000,
-    // A chat bound from another tab must not keep reading as local here.
+    // A chat bound from another tab or window must not keep reading as local here.
     refetchOnWindowFocus: 'always',
     ...SLOT_ENVIRONMENT_RETRY,
   })
+  useWindowFocusRefetch(refetch, !!slot)
   const id = data?.profile
   const match = id ? data?.profiles?.find((p) => p.id === id) : undefined
   // A caller the read refuses as not the owner cannot bind chats, so for it every

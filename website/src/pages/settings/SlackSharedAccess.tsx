@@ -7,6 +7,7 @@ import { NativeSelect } from '../../components/ui/native-select'
 import ErrorNotice from '../../components/ErrorNotice'
 import { useConfirm } from '../../components/ConfirmDialog'
 import { useImeGuard } from '../../hooks/useImeGuard'
+import { useWindowFocusRefetch } from '../../hooks/useWindowFocusRefetch'
 import { api, type SlackSharedAccessData, type SlackSharedUser } from '../../api/client'
 import { ApiError } from '../../api/apiError'
 import { i18nT } from '../../i18n/t'
@@ -302,12 +303,13 @@ export function SlackSharedAccess() {
   // Re-read on every visit and window focus: the owner may change access from
   // another window, and this section must not show a grant that has changed.
   // shortcut: no push from the server; add a refresh frame if that proves too slow.
-  const { data, error: loadError } = useQuery({
+  const { data, error: loadError, refetch } = useQuery({
     queryKey: SLACK_SHARED_ACCESS_KEY,
     queryFn: api.getSlackSharedAccess,
     refetchOnMount: 'always',
     refetchOnWindowFocus: 'always',
   })
+  useWindowFocusRefetch(refetch)
   const refresh = () => qc.invalidateQueries({ queryKey: SLACK_SHARED_ACCESS_KEY })
   // A 409 not_applied: the change is saved but Slack still uses the earlier state, which
   // is what the switch and list show. Said under the switch, opening with that state
