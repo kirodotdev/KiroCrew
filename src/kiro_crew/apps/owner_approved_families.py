@@ -6,7 +6,7 @@ Kept apart from :mod:`kiro_crew.apps.manager_records`, which reads it as
 
 from __future__ import annotations
 
-from kiro_crew.apps.manifest_sections import BOT_GRANT_FAMILY
+from kiro_crew.apps.bot_scopes import BOT_GRANT_FAMILY
 
 #: Families an install or a first registration never approves on its own: the install
 #: prompt does not show them, so they wait for the owner on the app's page like an

@@ -227,7 +227,7 @@ register_permission_grants(
 )
 # ``permissions.bots`` (``apps.bot_grants``): the Bot scopes an app holds. Explicit-only,
 # so a stored set that never named a scope approves none, whatever the manifest declares.
-from kiro_crew.apps.manifest_sections import (  # noqa: E402
+from kiro_crew.apps.bot_scopes import (  # noqa: E402
     BOT_GRANT_FAMILIES,
     bot_grant_entries,
 )

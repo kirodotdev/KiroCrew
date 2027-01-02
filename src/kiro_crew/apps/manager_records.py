@@ -26,13 +26,12 @@ from collections import OrderedDict
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import Any, Callable, Iterator, NamedTuple, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Iterator, NamedTuple, Sequence
 
 from kiro_crew import member_records
 from kiro_crew.apps import protected_app_state
 from kiro_crew.apps.execution import APP_NAME_RE
 from kiro_crew.apps.host_exec_grants import revoke_host_exec
-from kiro_crew.apps.manifest import AppManifest, Permissions
 from kiro_crew.apps.owner_approved_families import (
     OWNER_APPROVED_FAMILIES as _OWNER_APPROVED_FAMILIES,
 )
@@ -47,6 +46,9 @@ from kiro_crew.atomic_write import atomic_write, fsync_dir
 from kiro_crew.config.loader import config_dir
 from kiro_crew.jsonl_util import open_regular_nofollow
 from kiro_crew.owner_only_files import ensure_directory
+
+if TYPE_CHECKING:
+    from kiro_crew.apps.manifest import AppManifest, Permissions
 
 logger = logging.getLogger("kiro_crew.apps.manager")
 

@@ -32,8 +32,8 @@ import logging
 from collections.abc import Iterable
 
 from kiro_crew.apps import bot_grant_store
+from kiro_crew.apps.bot_scopes import BOT_GRANT_FAMILY, BOT_SCOPE_NAMES
 from kiro_crew.apps.manager import hold_app_record_lock, holds_app_record_locks
-from kiro_crew.apps.manifest_sections import BOT_GRANT_FAMILY, BOT_SCOPE_NAMES
 
 logger = logging.getLogger(__name__)
 

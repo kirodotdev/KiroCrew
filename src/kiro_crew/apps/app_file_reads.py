@@ -14,10 +14,12 @@ import json
 import os
 import stat
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from kiro_crew.apps.manifest import AppManifest
 from kiro_crew.build_reuse import APP_MANIFEST, APP_RECORD, file_identity, reuse_file
+
+if TYPE_CHECKING:
+    from kiro_crew.apps.manifest import AppManifest
 
 
 def record_json(path: Path) -> Any:
@@ -32,6 +34,9 @@ def record_json(path: Path) -> Any:
 
 def manifest_at(path: Path) -> AppManifest:
     """The manifest at *path*, for a reader that changes nothing in it."""
+    # Deferred: each MCP helper loads this module, and most parse no manifest.
+    from kiro_crew.apps.manifest import AppManifest  # noqa: PLC0415
+
     return reuse_file(
         APP_MANIFEST, path, lambda: AppManifest.from_json_file(path), weight=lambda _: 4096
     )
@@ -43,15 +48,18 @@ def may_declare(app_name: str, key: str) -> bool:
     For a scan that looks for the few apps with one declaration: parsing a manifest whole
     is most of what such a scan costs. False only when the file's bytes hold neither the
     name nor a JSON escape that could spell it; a file that cannot be read may hold it.
+    Only a ``\\u00XX`` escape can spell an ASCII character, so a file that escapes only
+    other text (a dash, an accented letter) is not parsed for it.
     """
-    from kiro_crew.apps.manager import APP_MANIFEST_FILENAME, app_dir
+    # The owner, not the facade: a helper's config-key scan asks this of every app.
+    from kiro_crew.apps.manager_records import APP_MANIFEST_FILENAME, app_dir
     from kiro_crew.atomic_write import read_bytes_with_retry
 
     try:
         raw = read_bytes_with_retry(app_dir(app_name) / APP_MANIFEST_FILENAME)
     except (OSError, ValueError):
         return True
-    return key.encode("ascii") in raw or b"\\u" in raw
+    return key.encode("ascii") in raw or b"\\u00" in raw
 
 
 def installed_apps_state() -> dict[str, tuple[object, ...]]:
