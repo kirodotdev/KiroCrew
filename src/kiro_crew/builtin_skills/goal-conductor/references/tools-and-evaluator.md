@@ -57,3 +57,10 @@ reads no spec grant and its requests do not say which session sent them, so
 every verb above can prompt, own-child sends included.
 A prompt is a tool approval, never a reason to
 hand a worker's choice to the person: decide it as Patrol step 2 says.
+
+## Which server holds a deferred tool
+
+Read this when you load a deferred tool. The session tools are on server
+`kirocrew-dashboard`; `work_ledger_read`, `work_ledger_record`,
+`work_ledger_rebuild` and `accept_eval` on `kirocrew-work`; `monitor_start` on
+`kirocrew-core`.

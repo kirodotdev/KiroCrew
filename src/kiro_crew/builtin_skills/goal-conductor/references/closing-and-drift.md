@@ -52,3 +52,12 @@ Moved verbatim from the goal-conductor `SKILL.md` core; the core says when to re
    two reads per open item per patrol turn (the `since` read, plus the newest
    10 only on overflow), and patrol turns come
    only from a report, a flag or the quiet-run floor.
+
+## Ending the patrol
+
+On one of the two stop signals, end the patrol as your prompt's patrol rules
+say: ONE final report in the turn that closes the last item, and the gateway
+ends the loop once that turn is over (a user's stop with items open still needs
+`autonudge_stop` in a later step). Before that final report, `session_close`
+each one whose item is terminal, and leave open any child still holding a
+pending human question or driving an unmerged PR (the core's Patrol step 4).
