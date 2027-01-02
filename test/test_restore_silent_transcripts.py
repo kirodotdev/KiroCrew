@@ -553,6 +553,10 @@ async def test_a_merge_stuck_in_its_write_ends_with_its_limit(
     """The mount goes away under the locks. Its chat comes back without the turn of the copy, as
     after a merge that failed, and what the write leaves is whole. A first tab id is written
     behind the same lock, and neither the restore nor the other chats wait for it for good."""
+    # The merge is let go only after the restore ends, which is when the search of every
+    # transcript starts. That search can hold the copy open while the merge deletes it, and
+    # Windows refuses the delete, so the copy would stay for a reason this test is not about.
+    no_search_after_the_restore(monkeypatch)
     link = stem.replace("_", ":", 1)
     _write_rows(slack, stem, ("from slack", 10), linked_session_key=link, **line)
     on_screen = key != stem

@@ -540,6 +540,15 @@ class SessionMetadataProjection:
                     for stem in archive_stems:
                         forget_rotated_record(adir, stem, created_at)
                 except OSError:
+                    # Every other refusal above says why. This one covers the archive
+                    # staging and the transcript unlink itself -- Windows refuses to
+                    # delete a file another thread has open -- so it must not be silent.
+                    _HISTORY_LOGGER.warning(
+                        "delete_session: could not stage the archive or remove the "
+                        "transcript for key=%s, not deleting",
+                        key,
+                        exc_info=True,
+                    )
                     self._log._note_tab_delete(key, undo=True)
                     restore_staged_archive(archive_staged)
                     if staged is not None:

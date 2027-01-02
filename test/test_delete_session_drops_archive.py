@@ -84,7 +84,7 @@ def test_another_sessions_segments_are_left_alone(rotated, tmp_path):
     assert archive_segments_of(adir, "t1__more") == [other]
 
 
-def test_a_failed_transcript_unlink_keeps_the_segments(rotated, monkeypatch):
+def test_a_failed_transcript_unlink_keeps_the_segments(rotated, monkeypatch, caplog):
     log, adir = rotated
     before = sorted(p.name for p in archive_segments_of(adir, "t1"))
     transcript = log._path("t1")
@@ -99,6 +99,9 @@ def test_a_failed_transcript_unlink_keeps_the_segments(rotated, monkeypatch):
 
     assert log.delete_session("t1") is False
 
+    # The refusal is logged, as every other delete_session refusal is: a copy left
+    # on disk with no line saying why is what made the Windows flake undebuggable.
+    assert "could not stage the archive or remove the transcript for key=t1" in caplog.text
     assert transcript.exists()
     assert sorted(p.name for p in archive_segments_of(adir, "t1")) == before
     assert len(log.read_messages_chained_full("t1")) == 20
