@@ -477,10 +477,16 @@ class InstanceLog(EventLog):
             logger.warning("What old wakes used was not removed: %s", type(exc).__name__)
         return kept
 
-    def events_after(self, key: str, since: int | None, limit: int) -> dict[str, Any]:
+    def events_after(
+        self,
+        key: str,
+        since: int | None,
+        limit: int,
+        sent: Callable[[str], bool] | None = None,
+    ) -> dict[str, Any]:
         # One hold of the lock, so no line goes between an event's read and its own.
         with RETENTION_LOCK:
-            page = super().events_after(key, since, limit)
+            page = super().events_after(key, since, limit, sent)
             ends = {e["event_id"]: e for e in page["events"] if e["type"] == BOT_TURN_COMPLETED}
             try:
                 lines = self._used_lines(key) if ends else []
