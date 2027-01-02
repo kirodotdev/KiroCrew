@@ -280,6 +280,144 @@ def test_a_windows_escape_keeps_an_ordinary_delete_allowed(
     assert _first_line(command) is None
 
 
+#: PowerShell runs the delete in each of these. ``WIPE`` stands for the whole delete and
+#: ``TARGET`` for the folder it names.
+_POWERSHELL_COMMAND_STARTS = [
+    # bash's reader stops at the ``#`` of a comment glued to the text before it
+    "Remove-Item -Recurse ><##>$null -Force TARGET",
+    "Remove-Item -Recurse 2><##>$null -Force TARGET",
+    "Remove-Item -Recurse 2>&1<##> -Force TARGET",
+    "$x=1+<##>(WIPE )",
+    "!<##>(WIPE )",
+    "-not<##>(WIPE )",
+    "-not<# it's (a #>(WIPE )",
+    "[string]<##>(WIPE )",
+    "$a[<##>0]=(WIPE )",
+    "$a[0]<##>=(WIPE )",
+    "$h=@{a=<##>(WIPE )}",
+    "Write-Output a<# ; WIPE",  # part of the word ``a<#``, so nothing is a comment
+    # a command after an assignment, a hash key or a keyword
+    "$x=WIPE",
+    "$x=<##>WIPE",
+    "$x += WIPE",
+    "$x, $y = WIPE",
+    "[string]$x = WIPE",
+    "$a[(1)] = WIPE",
+    "$a[1,2] = WIPE",
+    "$a[1, (g 2)] = WIPE",
+    "${a b} = WIPE",
+    "$a, " * 20 + "$b = WIPE",
+    "@{a = 1; b = WIPE}",
+    "[ordered]@{'a b'=@{c=1}; d=WIPE}",
+    "@{'" + "a b " * 20 + "'=WIPE}",
+    "$x = WIPE -Filter {x}",
+    "$x = WIPE -Filter {x}; git diff -w",  # the later switch is another command's
+    "Get-Date # note\n$x = WIPE",
+    # the words after a block or a group are still the delete's own
+    "$x = Remove-Item -Recurse -Force -Exclude {x} 'TARGET'",
+    "1|%{ Remove-Item -Recurse -Exclude {x} -Filter (1) TARGET -Force }",
+    "$x = Remove-Item -Recurse -Force TARGET -Exclude {x}, -WhatIf",  # one more excluded name
+    "$x = WIPE -Exclude {x} -WarningAction Stop",
+    "$x = Remove-Item -Recurse -Force -Exclude {x} `TARGET",
+    "$x = Remove-Item -Recurse -Force -Exclude (1) -Filter '' TARGET",
+    "$x = Remove-Item -Recurse -Force -Exclude (1) -Filter 'a\\' TARGET",
+    "return `\n  WIPE",
+    '$x = "a`\nb"; $y = WIPE',  # bash would open a backtick span in that string
+    '$x = "a`\\"; $y = WIPE',
+    '$x = @"\na`\nb\n"@; $y = WIPE',
+    "return WIPE",
+    # a command in a block
+    "1|%{ WIPE }",
+    "1|%{<##>WIPE }",
+    "1 | ForEach-Object { WIPE }",
+    "Invoke-Command -ScriptBlock {WIPE}",
+    "try{WIPE}catch{}",
+    "& { WIPE } -WhatIf",  # the switch is the block's, not the delete's
+]
+
+
+@pytest.mark.parametrize(("target", "floor_id"), [("~", _HOME), ("C:\\", _ROOT)])
+@pytest.mark.parametrize("shape", _POWERSHELL_COMMAND_STARTS)
+def test_a_command_is_read_where_powershell_starts_it(
+    monkeypatch: pytest.MonkeyPatch, shape: str, target: str, floor_id: str
+) -> None:
+    from kiro_crew import platform_compat
+
+    wipe = f"Remove-Item -Recurse -Force {target} "
+    command = shape.replace("WIPE", wipe).replace("TARGET", target)
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    assert (_first_line(command) or "").endswith(floor_id)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "Get-ChildItem | ForEach-Object { Remove-Item -Recurse -Force $_.FullName }",
+        "if (Test-Path .\\dist) { Remove-Item -Recurse -Force .\\dist } else { Get-Date }; Get-Item ~",
+        "try{Remove-Item -Recurse -Force ~/.cache/pip}catch{}",
+        "$null = Remove-Item -Recurse -Force ~/project/dist",
+        "$x = Remove-Item -Recurse -Force ~ -WhatIf",  # still a preview
+        "1|%{ Remove-Item -Recurse -Force ~ -WhatIf }",
+        "Remove-Item -Recurse -Force ~ -Filter {x} -WhatIf",  # its own switch, past a block
+        # arguments of the command before them: a block ends no statement
+        "Write-Output =Remove-Item -Recurse -Force ~",
+        "& { $args } Remove-Item -Recurse -Force ~",
+        "Write-Output @{Mode='x'} Remove-Item -Recurse -Force ~",
+        "$p = 'echo.exe'; & $p a=Remove-Item -Recurse -Force ~",
+        "@{a=echo b=Remove-Item -Recurse -Force ~}",
+        "$PWD # note\nWrite-Output a=Remove-Item -Recurse -Force ~",
+        "$x = Remove-Item -Recurse -Force ~ -Filter {a} -Exclude {b} -WhatIf",
+        "$x = Remove-Item -Recurse -Force ~ -Filter ('*.log') 2>&1 -WhatIf",
+        "Get-ChildItem | Remove-Item -Recurse -Path { $_.FullName } -Force; Get-Item ~",
+        "Remove-Item -Recurse -Force -Filter ('*.tmp') '$HOME'",  # a folder named $HOME
+        "$x = Remove-Item -Recurse -Force ~ `\n  -WhatIf",
+        # a path with a ``$( )`` in it, past a ``( )``: what is left of it is no root
+        "Remove-Item -Recurse -Force -Exclude @('a','b') \"$dir/$($_.Name)\"",
+        'Remove-Item -Recurse -Force (Join-Path $a b), "$root/$(hostname)"',
+        "$x = 'Remove-Item -Recurse -Force ~'",
+        "Write-Output (throw Remove-Item -Recurse -Force ~)",  # a command named throw
+        '$x = Remove-Item -Recurse -Force ~ -Filter "a`tb" -WhatIf',
+        'git commit -m "docs: \\"1|%{ Remove-Item -Recurse -Force ~ }\\" is refused"',
+        "$o = @{ Path = './dist'; Recurse = $true }; Remove-Item @o; Get-Item ~",
+        "Remove-Item -Recurse -Force ~/{a,b}",
+        "rm -rf ~/{a,b}",  # Git Bash: two folders under home
+        "rm -rf $HOME/{a,b}",
+        "echo a=Remove-Item -Recurse -Force ~",  # an argument, not an assignment
+        "git log --pretty=format:%h; rm -rf ./x",
+        "git checkout fix#12; Remove-Item -Recurse -Force ./x; Get-Item ~",
+        "git commit -m '$x=Remove-Item -Recurse -Force ~'",
+        'git commit -m "1|%{ Remove-Item -Recurse -Force ~ }"',
+        "@'\n$x=Remove-Item -Recurse -Force ~\n'@ | Set-Content a.ps1",
+        "$x = 1 <# { Remove-Item -Recurse -Force ~ } #>",
+        "$x=1 # {Remove-Item -Recurse -Force ~}",
+        # a file's text that bash only writes or prints
+        "cat > a.ps1 <<'EOF'\n1|%{ Remove-Item -Recurse -Force ~ }\nEOF\n",
+        "git commit -F - <<'EOF'\ndocs: try{ Remove-Item -Recurse -Force ~ }catch{}\nEOF\n",
+        "Remove-Item -Recurse<# #>-Force ~",  # binds no -Recurse
+    ],
+)
+def test_reading_powershell_command_starts_keeps_ordinary_commands_allowed(
+    monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    from kiro_crew import platform_compat
+
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    assert _first_line(command) is None
+
+
+def test_a_block_is_read_as_run_whatever_command_takes_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An accepted limit: which commands run a block is not known here, so one that is only
+    printed is refused too, as a block standing alone is."""
+    from kiro_crew import platform_compat
+
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    block = "{ Remove-Item -Recurse -Force ~ }"
+    assert (_first_line(block) or "").endswith(_HOME)
+    assert (_first_line("Write-Output " + block) or "").endswith(_HOME)
+
+
 @pytest.mark.parametrize("wipe", ["Remove-Item -Recurse -Force ~;", "rd /s /q %USERPROFILE% &"])
 def test_an_unreadable_escaped_payload_leaves_a_windows_home_wipe_refused(
     wipe: str, monkeypatch: pytest.MonkeyPatch
