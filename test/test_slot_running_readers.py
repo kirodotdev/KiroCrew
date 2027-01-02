@@ -425,6 +425,9 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
         **{
             site: execution
             for site in {
+                # A picture is kept for the turn that runs and gave it. A message that only
+                # waits to start does not keep a stopped turn's picture welcome.
+                ("command_pictures.py", "hand"),
                 # A conductor's close asks whether the turn that runs answers the person.
                 ("person_message_open.py", "person_message_running"),
                 # Health tells whether a turn runs. A reservation alone has no turn to

@@ -13710,7 +13710,6 @@
         "crew_api_data": "Crew API से आर्टिफ़ैक्ट",
         "crew_api_data_desc": "आर्टिफ़ैक्ट लोड न हों तो इसे बंद करो।",
         "kas_subagents_permissions": "मंज़ूरी के बिना वे सिर्फ़ वही चलाते हैं जो चैट चला सकती है।",
-        "kas_background_jobs_cost": "हर ख़त्म होने वाला जॉब एक टर्न शुरू करता है, जिसमें क्रेडिट लगते हैं।",
         "kas_auto_background": "लंबे कमांड अपने-आप बैकग्राउंड में ले जाओ",
         "kas_auto_background_load_failed": "यह स्विच लोड नहीं हो सका।",
         "kas_auto_background_save_failed": "स्विच सेव नहीं हो सका। फिर से कोशिश करो।",
@@ -17552,6 +17551,7 @@
         "session_favorites_remove": "पसंदीदा हटाओ",
         "session_favorites_more": "{{favorite}} के लिए और कार्रवाइयाँ",
         "background_compaction": "लंबी चैट को बैकग्राउंड में कॉम्पैक्ट करो",
+        "auto_background_cost": "जब बैकग्राउंड में गया कमांड ख़त्म होता है या देर तक चलता है, तो एजेंट फिर से जवाब दे सकता है। हर बार की लागत लगभग एक जवाब जितनी है।",
         "background_compaction_cost": "हर सारांश क्रेडिट खर्च करता है।",
         "failed_to_save_background_compaction": "बैकग्राउंड कॉम्पैक्शन सहेजा नहीं जा सका",
         "optimize_before_sending_note": "ऑप्टिमाइज़ किए गए हर मैसेज पर एक और मॉडल कॉल होता है।",
@@ -17748,8 +17748,9 @@
         "needs_webhook_inbox": "\"दूसरे प्रोग्राम के संदेश व्यस्त चैट के लिए सुरक्षित इंतज़ार करते हैं\" चालू होना चाहिए: यह उसी स्विच के नीचे का एक विकल्प है।",
         "needs_webhook_inbox_saved_on": "चालू के रूप में सेव है, पर \"दूसरे प्रोग्राम के संदेश व्यस्त चैट के लिए सुरक्षित इंतज़ार करते हैं\" चालू होने तक बंद है।",
         "webhook_wake_inbox_not_local": "इस चैट इनबॉक्स के साथ नहीं: यह सिर्फ़ इस कंप्यूटर के इनबॉक्स के साथ काम करता है।",
-        "loops_on_schedule": "रीस्टार्ट के बाद भी चैट के Loop चेक-इन चलते रहने दो",
-        "loops_on_schedule_effect": "बंद करने से सिर्फ़ नए बदलते हैं।",
+        "loops_on_schedule": "रीस्टार्ट के बाद भी चैट के लूप चलते रहने दो",
+        "loops_on_schedule_effect": "बंद होने पर रीस्टार्ट नए लूप को तब तक रोक सकता है जब तक तुम लूप फिर शुरू करो न दबाओ।",
+        "loops_on_schedule_owner_only": "नीचे का लूप स्विच सिर्फ़ इस Crew का मालिक बदल सकता है।",
         "wake_policy_at_claim": "इंतज़ार कर रहे निर्धारित संदेश फिर से जाँचें",
         "wake_policy_at_claim_effect": "चालू होने पर, जिसकी अनुमति अब नहीं है, वह कभी नहीं चलता।",
         "missed_minute_at_start": "{{productName}} रुके रहने के दौरान छूटा दोहराने वाला संदेश भेजें",
@@ -22468,7 +22469,8 @@
       "dictation_panel": "डिक्टेशन पैनल",
       "max_tree_nodes": "वृक्ष के अधिकतम नोड",
       "slide_to_send": "भेजने के लिए ऊपर-दाएँ स्लाइड करो",
-      "streaming": "स्ट्रीमिंग"
+      "streaming": "स्ट्रीमिंग",
+      "loop_check_ins": "रीस्टार्ट के बाद भी चैट के Loop चेक-इन चलते रहने दो"
     }
   },
   "store": {
@@ -24230,6 +24232,24 @@
     "type_reply": "जवाब लिखो",
     "typed_placeholder": "तुम्हारा जवाब…",
     "viewing": "अभी देख रहे हो",
-    "your_reply": "तुम्हारा जवाब"
+    "your_reply": "तुम्हारा जवाब",
+    "command_allow_title": "यह कमांड चलने दो?",
+    "command_allowed": "अनुमति दी गई",
+    "command_hidden": "कमांड, सीक्रेट छिपे हैं",
+    "command_lines": "{{n}} लाइनें",
+    "command_locked": "हूबहू कमांड",
+    "command_more": "{{n}} और इंतज़ार में",
+    "command_more_below": "नीचे और है",
+    "command_open_chat": "चैट खोलो",
+    "command_reading": "यह अनुरोध पढ़ा जा रहा है",
+    "command_rejected": "अस्वीकृत",
+    "command_said": "{{name}} का कहना है: <words/>",
+    "command_trusted": "विश्वसनीय",
+    "tool_allow_title": "इस टूल कॉल की अनुमति दो?",
+    "tool_locked": "हूबहू अनुरोध",
+    "tool_request": "अनुरोध",
+    "command_asks": "{{name}} यह चलाना चाहता है",
+    "tool_asks": "{{name}} यह करना चाहता है",
+    "tool_hidden": "अनुरोध, सीक्रेट छिपे हैं"
   }
 }

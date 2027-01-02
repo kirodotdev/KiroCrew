@@ -477,8 +477,14 @@ _DECISION_CARD_MODULES = (
     "kiro_crew.mcp_mate_decision_cards",
     "kiro_crew.dashboard.decision_cards",
     "kiro_crew.dashboard.handlers.decision_cards",
+    "kiro_crew.dashboard.command_pictures",
 )
-_DECISION_CARD_TOOLS = {"decision_card", "decision_card_withdraw", "decision_card_list"}
+_DECISION_CARD_TOOLS = {
+    "decision_card",
+    "decision_card_withdraw",
+    "decision_card_list",
+    "command_picture",
+}
 
 
 @pytest.mark.parametrize("command", ["mcp-core", "mcp-mate"])

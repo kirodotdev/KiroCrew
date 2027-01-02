@@ -13710,7 +13710,6 @@
         "crew_api_data": "Crew API দিয়ে আর্টিফ্যাক্ট",
         "crew_api_data_desc": "আর্টিফ্যাক্ট লোড না হলে এটি বন্ধ করো।",
         "kas_subagents_permissions": "অনুমোদন ছাড়া তারা শুধু তা-ই চালায় যা চ্যাট চালাতে পারে।",
-        "kas_background_jobs_cost": "প্রতিটি জব শেষ হলে একটি টার্ন শুরু হয়, যাতে ক্রেডিট খরচ হয়।",
         "kas_auto_background": "দীর্ঘ কমান্ড স্বয়ংক্রিয়ভাবে ব্যাকগ্রাউন্ডে সরান",
         "kas_auto_background_load_failed": "এই সুইচ লোড করা যায়নি।",
         "kas_auto_background_save_failed": "সুইচ সেভ করা যায়নি। আবার চেষ্টা করো।",
@@ -17552,6 +17551,7 @@
         "session_favorites_remove": "প্রিয় সরাও",
         "session_favorites_more": "{{favorite}}-এর জন্য আরও কাজ",
         "background_compaction": "দীর্ঘ চ্যাট ব্যাকগ্রাউন্ডে কমপ্যাক্ট করো",
+        "auto_background_cost": "সরানো কোনো কমান্ড শেষ হলে বা অনেকক্ষণ চললে এজেন্ট আবার উত্তর দিতে পারে। প্রতিবার প্রায় একটি উত্তরের খরচ হয়।",
         "background_compaction_cost": "প্রতিটি সারাংশে ক্রেডিট খরচ হয়।",
         "failed_to_save_background_compaction": "ব্যাকগ্রাউন্ড কমপ্যাকশন সংরক্ষণ করা যায়নি",
         "optimize_before_sending_note": "অপ্টিমাইজ করা প্রতিটি মেসেজে একটি বাড়তি মডেল কল হয়।",
@@ -17748,8 +17748,9 @@
         "needs_webhook_inbox": "\"অন্য প্রোগ্রামের বার্তা ব্যস্ত চ্যাটের জন্য নিরাপদে অপেক্ষা করে\" চালু থাকা দরকার: এটি সেই সুইচের নিচের একটি পছন্দ।",
         "needs_webhook_inbox_saved_on": "চালু হিসেবে সেভ হয়েছে, কিন্তু \"অন্য প্রোগ্রামের বার্তা ব্যস্ত চ্যাটের জন্য নিরাপদে অপেক্ষা করে\" চালু না হওয়া পর্যন্ত বন্ধ।",
         "webhook_wake_inbox_not_local": "এই চ্যাট ইনবক্সে নয়: এটি শুধু এই কম্পিউটারের ইনবক্সে কাজ করে।",
-        "loops_on_schedule": "রিস্টার্টের পরেও চ্যাটের Loop চেক-ইন চালু রাখুন",
-        "loops_on_schedule_effect": "বন্ধ করলে শুধু নতুনগুলো বদলায়।",
+        "loops_on_schedule": "রিস্টার্টের পরেও চ্যাটের লুপ চালু রাখো",
+        "loops_on_schedule_effect": "বন্ধ থাকলে রিস্টার্ট একটি নতুন লুপ থামিয়ে রাখতে পারে, যতক্ষণ না তুমি লুপ আবার শুরু করো চাপো।",
+        "loops_on_schedule_owner_only": "শুধু এই Crew-এর মালিক নিচের লুপ সুইচটি বদলাতে পারে।",
         "wake_policy_at_claim": "অপেক্ষারত নির্ধারিত বার্তা আবার যাচাই করো",
         "wake_policy_at_claim_effect": "চালু থাকলে, যেটির আর অনুমতি নেই সেটি কখনো চলে না।",
         "missed_minute_at_start": "{{productName}} বন্ধ থাকার সময় মিস হওয়া পুনরাবৃত্ত বার্তা পাঠাও",
@@ -22468,7 +22469,8 @@
       "dictation_panel": "ডিক্টেশন প্যানেল",
       "max_tree_nodes": "গাছের সর্বোচ্চ নোড",
       "slide_to_send": "উপরে-ডানে সরিয়ে পাঠাও",
-      "streaming": "স্ট্রিমিং"
+      "streaming": "স্ট্রিমিং",
+      "loop_check_ins": "রিস্টার্টের পরেও চ্যাটের Loop চেক-ইন চালু রাখুন"
     }
   },
   "store": {
@@ -24230,6 +24232,24 @@
     "type_reply": "উত্তর লেখো",
     "typed_placeholder": "তোমার উত্তর…",
     "viewing": "এখন দেখছ",
-    "your_reply": "তোমার উত্তর"
+    "your_reply": "তোমার উত্তর",
+    "command_allow_title": "এই কমান্ডটি চালাতে দেবে?",
+    "command_allowed": "অনুমতি দেওয়া হয়েছে",
+    "command_hidden": "কমান্ড, গোপন তথ্য লুকানো",
+    "command_lines": "{{n}}টি লাইন",
+    "command_locked": "হুবহু কমান্ড",
+    "command_more": "আরও {{n}}টি অপেক্ষায়",
+    "command_more_below": "নিচে আরও আছে",
+    "command_open_chat": "চ্যাট খোলো",
+    "command_reading": "অনুরোধটি পড়া হচ্ছে",
+    "command_rejected": "প্রত্যাখ্যাত",
+    "command_said": "{{name}} বলছে: <words/>",
+    "command_trusted": "বিশ্বস্ত",
+    "tool_allow_title": "এই টুল কলের অনুমতি দেবে?",
+    "tool_locked": "হুবহু অনুরোধ",
+    "tool_request": "অনুরোধ",
+    "command_asks": "{{name}} এটি চালাতে চায়",
+    "tool_asks": "{{name}} এটি করতে চায়",
+    "tool_hidden": "অনুরোধ, গোপন তথ্য লুকানো"
   }
 }

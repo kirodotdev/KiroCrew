@@ -14059,7 +14059,6 @@
         "crew_api_data": "Artifact tramite la Crew API",
         "crew_api_data_desc": "Disattivalo se gli artefatti non si caricano.",
         "kas_subagents_permissions": "Senza approvazione eseguono solo ciò che può la chat.",
-        "kas_background_jobs_cost": "Ogni processo che finisce avvia un turno, che consuma crediti.",
         "kas_auto_background": "Sposta automaticamente i comandi lunghi in background",
         "kas_auto_background_load_failed": "Impossibile caricare questo interruttore.",
         "kas_auto_background_save_failed": "Impossibile salvare l’interruttore. Riprova.",
@@ -18007,6 +18006,7 @@
         "session_favorites_remove": "Rimuovi preferito",
         "session_favorites_more": "Altre azioni per {{favorite}}",
         "background_compaction": "Compatta le chat lunghe in background",
+        "auto_background_cost": "Quando un comando spostato finisce o dura a lungo, l'agente può rispondere di nuovo. Ogni volta costa circa una risposta.",
         "background_compaction_cost": "Ogni riassunto usa crediti.",
         "failed_to_save_background_compaction": "Impossibile salvare la compattazione in background",
         "optimize_before_sending_note": "Ogni messaggio ottimizzato usa una chiamata in più al modello.",
@@ -18203,8 +18203,9 @@
         "needs_webhook_inbox": "Richiede «Messaggi di altri programmi in attesa sicura per una chat occupata» attivo: è una scelta sotto quell’interruttore.",
         "needs_webhook_inbox_saved_on": "Salvato come attivo, ma spento finché «Messaggi di altri programmi in attesa sicura per una chat occupata» non è attivo.",
         "webhook_wake_inbox_not_local": "Non con questa casella delle chat: funziona solo con una su questo computer.",
-        "loops_on_schedule": "Mantieni attivi i controlli Loop di una chat dopo un riavvio",
-        "loops_on_schedule_effect": "Disattivarlo cambia solo quelli nuovi.",
+        "loops_on_schedule": "Mantieni attivi i cicli di una chat dopo un riavvio",
+        "loops_on_schedule_effect": "Disattivo, un riavvio può sospendere un nuovo ciclo finché non premi Riprendi il ciclo.",
+        "loops_on_schedule_owner_only": "Solo il proprietario di questa Crew può modificare l’interruttore dei cicli qui sotto.",
         "wake_policy_at_claim": "Ricontrolla i messaggi programmati in attesa",
         "wake_policy_at_claim_effect": "Attivo, quello non più consentito non viene mai eseguito.",
         "missed_minute_at_start": "Invia un messaggio ricorrente perso mentre {{productName}} era fermo",
@@ -23000,7 +23001,8 @@
       "dictation_panel": "Pannello di dettatura",
       "max_tree_nodes": "Nodi massimi dell'albero",
       "slide_to_send": "Scorri in alto a destra per inviare",
-      "streaming": "Streaming"
+      "streaming": "Streaming",
+      "loop_check_ins": "Mantieni attivi i controlli Loop di una chat dopo un riavvio"
     }
   },
   "store": {
@@ -24778,6 +24780,24 @@
     "type_reply": "Scrivi una risposta",
     "typed_placeholder": "La tua risposta…",
     "viewing": "Stai guardando",
-    "your_reply": "La tua risposta"
+    "your_reply": "La tua risposta",
+    "command_allow_title": "Consentire questo comando?",
+    "command_allowed": "Consentito",
+    "command_hidden": "Comando, segreti nascosti",
+    "command_lines": "{{n}} righe",
+    "command_locked": "Comando esatto",
+    "command_more": "Altri {{n}} in attesa",
+    "command_more_below": "Continua sotto",
+    "command_open_chat": "Apri chat",
+    "command_reading": "Lettura della richiesta",
+    "command_rejected": "Rifiutato",
+    "command_said": "{{name}} dice: <words/>",
+    "command_trusted": "Attendibile",
+    "tool_allow_title": "Consentire questa chiamata allo strumento?",
+    "tool_locked": "Richiesta esatta",
+    "tool_request": "Richiesta",
+    "command_asks": "{{name}} vuole eseguire",
+    "tool_asks": "{{name}} vuole fare",
+    "tool_hidden": "Richiesta, segreti nascosti"
   }
 }

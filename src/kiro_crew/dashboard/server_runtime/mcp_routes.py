@@ -1074,6 +1074,13 @@ def _register_mcp_routes(app: web.Application) -> None:
     app.router.add_post(
         "/api/agent-decision/list", _deferred("decision_cards", "api_agent_decision_list")
     )
+    app.router.add_post(
+        "/api/agent-decision/command-picture",
+        _deferred("command_pictures", "api_agent_command_picture"),
+    )
+    app.router.add_get(
+        "/api/command-cards/{slot}/face", _deferred("command_pictures", "api_command_card_face")
+    )
 
     # Artifacts — persistent, versioned LLM-generated UI
     app.router.add_get("/api/artifacts", api_artifacts_list)

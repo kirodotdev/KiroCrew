@@ -9956,7 +9956,8 @@
       "dictation_panel": "Dictation panel",
       "max_tree_nodes": "Max tree nodes",
       "slide_to_send": "Slide up and right to send",
-      "streaming": "Streaming"
+      "streaming": "Streaming",
+      "loop_check_ins": "Keep a chat's Loop check-ins running through a restart"
     }
   },
   "uiLocations": {
@@ -10459,6 +10460,21 @@
     }
   },
   "decisionCards": {
+    "command_allow_title": "Allow this command?",
+    "command_allowed": "Allowed",
+    "command_hidden": "Command, secrets hidden",
+    "command_lines": "{{n}} lines",
+    "command_locked": "Exact command",
+    "command_more": "{{n}} more waiting",
+    "command_more_below": "More below",
+    "command_open_chat": "Open chat",
+    "command_reading": "Reading this request",
+    "command_rejected": "Rejected",
+    "command_said": "{{name}} says: <words/>",
+    "command_trusted": "Trusted",
+    "tool_allow_title": "Allow this tool call?",
+    "tool_locked": "Exact request",
+    "tool_request": "Request",
     "all_answered": "All answered",
     "change_after": "After",
     "change_before": "Now",
@@ -10506,6 +10522,9 @@
     "type_reply": "Type a reply",
     "typed_placeholder": "Your reply…",
     "viewing": "Viewing",
-    "your_reply": "Your reply"
+    "your_reply": "Your reply",
+    "command_asks": "{{name}} wants to run",
+    "tool_asks": "{{name}} wants to do",
+    "tool_hidden": "Request, secrets hidden"
   }
 }

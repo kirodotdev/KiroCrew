@@ -13710,7 +13710,6 @@
         "crew_api_data": "Artifacts über die Crew API",
         "crew_api_data_desc": "Schalte dies aus, wenn Artefakte nicht laden.",
         "kas_subagents_permissions": "Sie führen ohne Freigabe nur aus, was der Chat darf.",
-        "kas_background_jobs_cost": "Jeder beendete Job startet einen Durchlauf, der Credits verbraucht.",
         "kas_auto_background": "Lange Befehle automatisch in den Hintergrund verschieben",
         "kas_auto_background_load_failed": "Dieser Schalter konnte nicht geladen werden.",
         "kas_auto_background_save_failed": "Der Schalter konnte nicht gespeichert werden. Versuche es erneut.",
@@ -17552,6 +17551,7 @@
         "session_favorites_remove": "Favorit entfernen",
         "session_favorites_more": "Weitere Aktionen für {{favorite}}",
         "background_compaction": "Lange Chats im Hintergrund komprimieren",
+        "auto_background_cost": "Wenn ein verschobener Befehl fertig ist oder lange läuft, kann der Agent noch einmal antworten. Das kostet jedes Mal etwa eine Antwort.",
         "background_compaction_cost": "Jede Zusammenfassung verbraucht Credits.",
         "failed_to_save_background_compaction": "Hintergrund-Komprimierung konnte nicht gespeichert werden",
         "optimize_before_sending_note": "Jede optimierte Nachricht braucht einen zusätzlichen Modellaufruf.",
@@ -17748,8 +17748,9 @@
         "needs_webhook_inbox": "Braucht „Nachrichten von anderen Programmen warten sicher auf einen beschäftigten Chat“ an: Es ist eine Wahl unter diesem Schalter.",
         "needs_webhook_inbox_saved_on": "Als an gespeichert, aber aus, bis „Nachrichten von anderen Programmen warten sicher auf einen beschäftigten Chat“ an ist.",
         "webhook_wake_inbox_not_local": "Nicht mit diesem Chat-Eingang: Es funktioniert nur mit einem auf diesem Computer.",
-        "loops_on_schedule": "Loop-Nachfragen eines Chats über einen Neustart hinweg weiterlaufen lassen",
-        "loops_on_schedule_effect": "Ausschalten ändert nur neue.",
+        "loops_on_schedule": "Schleifen eines Chats über einen Neustart hinweg weiterlaufen lassen",
+        "loops_on_schedule_effect": "Aus kann ein Neustart eine neue Schleife anhalten, bis du Schleife fortsetzen drückst.",
+        "loops_on_schedule_owner_only": "Nur der Besitzer dieser Crew kann den Schleifen-Schalter unten ändern.",
         "wake_policy_at_claim": "Wartende geplante Nachrichten erneut prüfen",
         "wake_policy_at_claim_effect": "Ein: Was nicht mehr erlaubt ist, läuft nie.",
         "missed_minute_at_start": "Eine wiederkehrende Nachricht senden, die verpasst wurde, während {{productName}} gestoppt war",
@@ -22468,7 +22469,8 @@
       "dictation_panel": "Diktierpanel",
       "max_tree_nodes": "Maximale Baumknoten",
       "slide_to_send": "Nach oben rechts wischen zum Senden",
-      "streaming": "Streaming"
+      "streaming": "Streaming",
+      "loop_check_ins": "Loop-Nachfragen eines Chats über einen Neustart hinweg weiterlaufen lassen"
     }
   },
   "store": {
@@ -24230,6 +24232,24 @@
     "type_reply": "Antwort schreiben",
     "typed_placeholder": "Deine Antwort …",
     "viewing": "Angezeigt wird",
-    "your_reply": "Deine Antwort"
+    "your_reply": "Deine Antwort",
+    "command_allow_title": "Diesen Befehl erlauben?",
+    "command_allowed": "Erlaubt",
+    "command_hidden": "Befehl, Geheimnisse verborgen",
+    "command_lines": "{{n}} Zeilen",
+    "command_locked": "Genauer Befehl",
+    "command_more": "{{n}} weitere warten",
+    "command_more_below": "Unten geht es weiter",
+    "command_open_chat": "Chat öffnen",
+    "command_reading": "Anfrage wird gelesen",
+    "command_rejected": "Abgelehnt",
+    "command_said": "{{name}} sagt: <words/>",
+    "command_trusted": "Vertraut",
+    "tool_allow_title": "Diesen Tool-Aufruf erlauben?",
+    "tool_locked": "Genaue Anfrage",
+    "tool_request": "Anfrage",
+    "command_asks": "{{name}} möchte ausführen",
+    "tool_asks": "{{name}} möchte Folgendes tun",
+    "tool_hidden": "Anfrage, Geheimnisse verborgen"
   }
 }

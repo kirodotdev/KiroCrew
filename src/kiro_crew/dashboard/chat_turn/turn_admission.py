@@ -944,6 +944,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
             person_projection=False,
             require_binding=functools.partial(_require_current_binding, turn),
             switch_background=not _workflow_turn,
+            reads_agent_turn=turn._agent_started,
         )
     ).default_model
     # The model this turn SELECTS for the session: the slot's own pin, then the

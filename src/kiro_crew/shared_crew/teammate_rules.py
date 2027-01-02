@@ -391,6 +391,16 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
         methods=ANY,
         held_in="kiro_crew.dashboard.crew_api_questions",
     ),
+    # An answer says what the Bot does next, as for the questions above. The Owner tier of the
+    # Crew API is the owner's alone (rfc-crew-api.md, section 2, rule 5), so a teammate gets
+    # 403 here and answers cards in the dashboard.
+    OwnerRule(
+        "decision_cards_api.answer",
+        Reason.SECURITY,
+        ("/v1/crew/owner/decision-cards/**",),
+        methods=ANY,
+        held_in="kiro_crew.dashboard.crew_api_decision_cards",
+    ),
     # The settings say which code and account the host runs with.
     OwnerRule(
         "gateway_settings.access",

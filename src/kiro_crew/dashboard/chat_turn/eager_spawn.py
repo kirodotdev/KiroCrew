@@ -1102,7 +1102,7 @@ async def _eager_spawn(
                 or app_agent_binding_applies(slot)
             ):
                 return
-            await _consume_pending_reset(state, slot)
+            await _consume_pending_reset(state, slot, holds_for_jobs=True)
             if slot._pending_reset_history_key:
                 # The deferred reset could not land (busy channel turn,
                 # attached children, cold-starting session): pre-warming now

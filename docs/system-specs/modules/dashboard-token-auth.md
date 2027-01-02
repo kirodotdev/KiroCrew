@@ -2986,8 +2986,13 @@ its answer and writes no row from this check. So a named call is still the perso
 backend cannot be matched: the two cases above, a lookup that fails, and a backend that
 closes its connection or exits before the gateway reads its owners. Over loopback TCP the
 lookup runs on `internal_caller_executor`; on Linux it first lists the processes under the
-backends (`apps.backend.backend_process_candidates`, one pass over `/proc/<pid>/stat`) and
-reads only their descriptors.
+backends (`apps.backend.backend_process_candidates`) and reads only their descriptors. That
+listing opens files of the backends' own processes only
+(`platform_compat_ancestry.child_map_below`); when these cannot be read steadily it is one
+pass over every `/proc/<pid>/stat`. Calls that wait together share one such list
+(`dashboard/app_backend_pass.py`), read by a pass that began after they came in, as a list
+of a call's own would be. The list only bounds whose descriptors are read: each call's
+owners are read for that call alone, and an empty list means no backend.
 A connection the gateway itself holds is its own call. A caller no process
 can be named for (no readable owner, owners in two apps, any owner that exited before it
 was matched, or no match while a backend's Job or the caller's chain of parents could not

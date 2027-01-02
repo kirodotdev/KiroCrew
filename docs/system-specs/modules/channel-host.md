@@ -35,20 +35,39 @@ Bot messaging keeps its own `guard.py` and `posture.py` for now.
 
 Part of [#51563](https://github.com/kirodotdev/KiroCrew/issues/51563). One process per
 WeCom AI bot (智能机器人), on the kit, under its own Feature Preview `wecom_v2`
-(off by default; needs `mcp_events`). One-to-one chats only: each Bot's own WeCom
-AI bot, delivered to the Bot's own chat. The built-in WeCom channel is unchanged.
+(off by default; needs `mcp_events`). Each Bot's own WeCom AI bot: its one-to-one
+chats and the groups it lists reach the Bot's own chat as events, as a Slack
+channel's do. The built-in WeCom channel is unchanged.
 
 - **Connection.** The built-in channel's own client (`kiro_crew.wecom.client.WeComClient`),
   unchanged: subscribe with the Bot ID and Secret, ping, back off 1 to 30 s on a
   drop, media upload and decrypt. The server imports it lazily, as the Slack server
   imports the scrub.
-- **Conversations.** A one-to-one chat is `u:<user id>` (`settings._DM_PREFIX`). A
-  group's message (or one of no known chat type) is refused in the server before
-  anything is fetched, kept or queued (`dropped_group`); a tool that names anything
-  but `u:<user id>` is refused.
+- **Conversations.** A one-to-one chat is `u:<user id>` (`settings._DM_PREFIX`); a
+  group is its WeCom `chatid`. The host hands the server the Bot's
+  `allow_conversations` as `CHANNEL_GROUP_LISTS`: a group it does not list is
+  refused before anything is fetched, kept or queued, and its id is logged once
+  (`dropped_unlisted_group`, `group`, never a text; capped at 200), which is how an
+  owner finds the id to list. An empty list is one-to-one chats only
+  (`settings.GROUPS_NEED_LIST`, `BotSpec.listens_in`), and the host asks the list
+  again at delivery (`boot.takes`), so a group delisted while a message waited
+  starts nothing. A message of no known chat type is refused (`dropped_chat_type`).
+  WeCom hands the bot a group's message only when it @mentions the bot, and only
+  text or text with pictures. It sends its AI assistant's calls and its channels'
+  (频道) posts as group messages too, with `compat_info` (`source` `ai_assistant` or
+  `channel`): a group message that carries `compat_info` is dropped before anything
+  is kept, even from a listed group under a listed id (`dropped_compat`, with the
+  source; `WeComInbound.compat_source`). A group's message reaches the Bot's own
+  chat naming its sender and group (`[<server>:<chatid>] <user id>: ...`); nothing
+  routes a reply: the Bot answers where it chooses with `send_message`, which takes
+  `u:<user id>` or a listed group (`chat_type` 2) and refuses anything else.
 - **Senders.** A one-to-one chat needs the sender's own id in the Bot's list; `*`
   never admits one, a DM restored from the inbox after a restart included (the
-  server drops `*` from every sender set), and the Bots page refuses `*` for WeCom. WeCom sends a plain
+  server keeps `*` apart from the ids), and the Bots page adds no `*` for WeCom (`bot_channels.build_entry`: a `*` the saved list did not already hold is refused, whether sent in a new list, a replacement list or `add_senders`, since the page lists no groups and cannot say whom it reaches; one written in `config.json` is kept on other edits and may be removed). In
+  a listed group a sender is heard by id, or by a `*` written in `config.json`, which
+  admits everyone in that group (`Inbox(hears=...)`, so a restored event is judged
+  the same way, and one kept from a group no longer listed is heard by no one). A group sender no rule hears is logged once and never shown on the
+  Bots page, whose **Add** would let them into one-to-one chats too. WeCom sends a plain
   user id only when the company's super admin created the AI bot, otherwise a
   coded one, so the server logs each sender it drops once (`dropped_sender`, with
   the id), capped at 200, and keeps the last `REFUSED_SHOWN` (5) distinct ones of
@@ -74,10 +93,13 @@ AI bot, delivered to the Bot's own chat. The built-in WeCom channel is unchanged
   - *From WeCom.* Only on an entry with `CHANNEL_REAL=1`, whose server dials
     `wss://openws.work.weixin.qq.com` and no other address over verified TLS and signs in
     with the AI bot's own secret. A proxy only tunnels that connection.
-  - *Who.* `from.userid`, which WeCom writes; the sender does not choose it. Only a
-    one-to-one message counts. A group's is refused before the queue, and so are the
-    calls that WeCom's AI assistant makes for a person and the posts of its channels
-    (频道), because WeCom sends both as `chattype: group`.
+  - *Who.* `from.userid`, which WeCom writes; the sender does not choose it. A
+    one-to-one message counts, and so does one in a listed group, as in a listed Slack
+    channel ([decision](../../decisions/2027-01-01-a-listed-senders-live-wecom-group-message-follows-the-chats-approval-settings-as-a-slack-channels.md)): a sender written in `allow_senders`, or under `*`
+    everyone in that group (`boot.admits`, `BotSpec.lists_channel`); a one-to-one chat
+    under `*` never. The calls that WeCom's AI assistant makes for a person and the
+    posts of its channels (频道) are refused before the queue, because WeCom sends both
+    as `chattype: group`.
   - *Live.* `PushQueue.add` marks what this process took off the socket, and
     `Inbox._live` keeps the mark in memory only, across a socket reconnect. A message
     read back from `inbox-<hash>.json` after the server or Kiro Crew restarts is not
@@ -2859,16 +2881,17 @@ the base on.
   (`mcp_gateway.resource_subscriptions.enabled`), "File and page updates wait safely
   for a busy chat" (`mcp_gateway.resource_subscriptions.event_service`, which needs the
   switch above) and "Messages from other programs wait safely for a busy chat"
-  (`channel_servers.webhook_inbox`), then "Keep a chat's Loop check-ins running through a restart"
-  (`channel_servers.loops_on_schedule`, `monitor-architecture.md`: new plain Loop check-ins
-  on the quiet-time schedule). Its line says that turning it off changes new ones only. The
-  guide says what a Loop check-in is (the chat waking itself when quiet), that moved ones run
-  on, that running ones move at the next restart and that only plain check-ins move (not PR,
+  (`channel_servers.webhook_inbox`), then "Keep a chat's loops running through a restart"
+  (`channel_servers.loops_on_schedule`, `monitor-architecture.md`: new plain loops on the
+  quiet-time schedule), named as the Loop popover names them (Start loop). Its line says what
+  off does: a restart can pause a new loop until the person presses Resume loop; the guide adds that loops that already switched keep running. The guide says what a
+  loop is (the chat waking itself when quiet), that running ones switch at the next restart
+  and that only plain loops switch (not PR,
   gated, judged, work-ledger, patrol or channel loops);
   the config description adds that a wake has the rights of the turn that set it. It is the
   owner's (`OwnerOnly`, the `config.security` owner rule): a teammate reads it held with
-  the owner-only notice. A change card for it asks for the widening acknowledgement either
-  way (`_EITHER_WAY_WIDENS_SETTINGS`): on keeps check-ins waking through restarts, off
+  an owner-only notice that names the loops switch below it. A change card for it asks for the widening acknowledgement either
+  way (`_EITHER_WAY_WIDENS_SETTINGS`): on keeps loops waking through restarts, off
   gives new ones the old engine's rights. No name says "restart", and rows 3 and 4 differ in their first words. While a
   switch shows a tag, the group says once "A tag on a switch says how it changes at the
   next restart. Restart in Settings › About.", the last two words a link to About, whose restart re-executes the

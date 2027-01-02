@@ -86,6 +86,9 @@ APPROVAL_DECIDED: Final = "approval.decided"
 #: Written to a chat's stream and the owner's instance stream, never a conversation's.
 QUESTION_REQUESTED: Final = "question.requested"
 QUESTION_RESOLVED: Final = "question.resolved"
+#: The owner's decision cards, on the owner's instance stream only.
+DECISION_CARD_REQUESTED: Final = "decision_card.requested"
+DECISION_CARD_RESOLVED: Final = "decision_card.resolved"
 TYPES: Final = (
     TURN_STARTED,
     MESSAGE_CREATED,

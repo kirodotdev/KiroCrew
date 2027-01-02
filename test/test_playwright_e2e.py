@@ -80,6 +80,10 @@ MAX_SKIPPED_SPECS = 0
 # SHRINK-ONLY: it cannot go lower, and raising it hides a flake.
 MAX_FLAKY_SPECS = 0
 
+# How many failed spec titles a failure message and the job summary name; the rest
+# are counted. pytest's short summary repeats the message, so it stays one line.
+MAX_NAMED_FAILURES = 5
+
 # A bound on the WHOLE Playwright run, taken from the CI job's budget so the run's
 # report survives. It is not a lost-run ceiling (that bounds one wait inside a test
 # at 10x its measured worst case), and it can stop a slow run that would have
@@ -457,11 +461,11 @@ def _assert_suite_not_darkened(report: Path, share: frozenset | None = None) -> 
     )
 
 
-def _flaky_titles(report: Path) -> list[str]:
-    """``file > describe > title`` for every test the JSON report marks flaky.
+def _titles(report: Path, status: str) -> list[str]:
+    """``file > describe > title`` for every test the JSON report marks *status*.
 
     A top-level suite is the spec file, so only nested suite titles (the
-    ``describe`` blocks) join the path. Duplicates stay: each is a flaky test.
+    ``describe`` blocks) join the path. Duplicates stay: each is a separate test.
     """
     try:
         data = json.loads(report.read_text())
@@ -472,7 +476,7 @@ def _flaky_titles(report: Path) -> list[str]:
     def walk(suite: dict, path: list[str]) -> None:
         for spec in suite.get("specs") or ():
             for test in spec.get("tests") or ():
-                if test.get("status") == "flaky":
+                if test.get("status") == status:
                     found.append(" > ".join([spec.get("file", "?"), *path, spec.get("title", "?")]))
         for child in suite.get("suites") or ():
             walk(child, path + [child["title"]] if child.get("title") else path)
@@ -480,6 +484,56 @@ def _flaky_titles(report: Path) -> list[str]:
     for suite in data.get("suites") or ():
         walk(suite, [])
     return sorted(found)
+
+
+def _flaky_titles(report: Path) -> list[str]:
+    return _titles(report, "flaky")
+
+
+def _failed_titles(report: Path) -> list[str]:
+    """Titles of the tests that failed every attempt.
+
+    Never fails: the names only annotate a failure, so a report of the wrong
+    shape yields none and the original failure stays the one reported.
+    """
+    try:
+        return _titles(report, "unexpected")
+    except (ValueError, TypeError, AttributeError, KeyError, RecursionError):
+        return []
+
+
+def _named(titles: list[str]) -> list[str]:
+    """The first MAX_NAMED_FAILURES titles, then how many are left out."""
+    named = [" ".join(title.split()) for title in titles[:MAX_NAMED_FAILURES]]
+    left = len(titles) - len(named)
+    return [*named, f"and {left} more not listed"] if left > 0 else named
+
+
+def _exit_message(rc: int | None, failed: list[str]) -> str:
+    line = f"playwright test exited {rc}"
+    if not failed:
+        return line
+    return f"{line}: {len(failed)} spec(s) failed: {'; '.join(_named(failed))}"
+
+
+@contextlib.contextmanager
+def _naming_failed(rc: int | None, failed: list[str]):
+    """Lead any verdict raised inside with the failed specs, keeping its reason.
+
+    A failed test in a serial group leaves the rest of the group skipped, so a
+    check other than the exit code can be the one that fails. The message stays on
+    the first line, which is the one pytest's short summary repeats.
+    """
+    try:
+        yield
+    except AssertionError as exc:
+        if failed:
+            exc.args = (f"{_exit_message(rc, failed)}. {exc}",)
+        raise
+    except pytest.fail.Exception as exc:
+        if failed:
+            exc.msg = f"{_exit_message(rc, failed)}. {exc.msg}"
+        raise
 
 
 def _salvaged_counts(report: Path) -> tuple[str, list[str]] | None:
@@ -495,8 +549,8 @@ def _salvaged_counts(report: Path) -> tuple[str, list[str]] | None:
         return None
 
 
-def _write_step_summary(line: str, flaky: list[str]) -> None:
-    """Append the run's counts, and any flaky spec titles, to the job summary.
+def _write_step_summary(line: str, flaky: list[str], failed: list[str] | None = None) -> None:
+    """Append the run's counts, and any failed or flaky spec titles, to the job summary.
 
     Best effort: a runner whose summary file this user cannot write (the CodeBuild
     fleet's) still gets both in the log and in the assertion message.
@@ -505,6 +559,10 @@ def _write_step_summary(line: str, flaky: list[str]) -> None:
     if not path:
         return
     body = [f"`{line}`", ""]
+    if failed:
+        body.append(f"**{len(failed)} failed spec(s)**:")
+        body.extend(f"- {title}" for title in _named(failed))
+        body.append("")
     if flaky:
         body.append(f"**{len(flaky)} flaky spec(s)** (passed only on a retry):")
         body.extend(f"- {title}" for title in flaky)
@@ -694,6 +752,29 @@ def _assert_no_usage_egress(egress: EgressRecord) -> None:
     print(f"[test:e2e:playwright] usage connections refused: {len(egress.refused)}", flush=True)
 
 
+def _judge_run(
+    report: Path,
+    share: frozenset | None,
+    rc: int | None,
+    stopped: str | None,
+    egress: EgressRecord,
+) -> None:
+    """Write the job summary, then pass or fail the finished run."""
+    salvaged = _salvaged_counts(report)
+    failed = _failed_titles(report)
+    if salvaged is not None:
+        _write_step_summary(*salvaged, failed)
+    # A stopped run fails with why it stopped, plus whatever counts its
+    # report salvaged. Otherwise assert the counts even on failure: a red run
+    # plus a collapsed spec count points at darkening, not at the failure.
+    with _naming_failed(rc, failed):
+        _assert_no_usage_egress(egress)
+        if stopped:
+            pytest.fail(f"{stopped}\n{salvaged[0] if salvaged else 'no readable report'}")
+        _assert_suite_not_darkened(report, share)
+    assert rc == 0, _exit_message(rc, failed)
+
+
 @_requires_e2e
 def test_dashboard_playwright_suite() -> None:
     """Boot a gateway and run the credential-less Playwright spec set against it."""
@@ -856,17 +937,7 @@ def test_dashboard_playwright_suite() -> None:
                     gateway=gw,
                 )
             _keep_report(report, shard)
-            salvaged = _salvaged_counts(report)
-            if salvaged is not None:
-                _write_step_summary(*salvaged)
-            # A stopped run fails with why it stopped, plus whatever counts its
-            # report salvaged. Otherwise assert the counts even on failure: a red run
-            # plus a collapsed spec count points at darkening, not at the failure.
-            _assert_no_usage_egress(egress)
-            if stopped:
-                pytest.fail(f"{stopped}\n{salvaged[0] if salvaged else 'no readable report'}")
-            _assert_suite_not_darkened(report, share)
-            assert rc == 0, f"playwright test exited {rc}"
+            _judge_run(report, share, rc, stopped, egress)
     finally:
         if prev_kiro_bin is None:
             os.environ.pop("KIROCREW_KIRO_BIN", None)
@@ -1245,6 +1316,125 @@ def test_the_floor_never_writes_the_job_summary(
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
     _assert_suite_not_darkened(_write_report(tmp_path, expected=MIN_EXECUTED_SPECS))
     assert not summary.exists()
+
+
+def test_the_exit_failure_and_the_step_summary_name_the_failed_specs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    report = _report_with(
+        tmp_path, [("opens", "unexpected"), ("closes", "expected"), ("retried", "flaky")]
+    )
+    failed = _failed_titles(report)
+    assert _exit_message(1, failed) == (
+        "playwright test exited 1: 1 spec(s) failed: a.spec.ts > opens"
+    )
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    _write_step_summary("[test:e2e:playwright] executed=3", [], failed)
+    assert "- a.spec.ts > opens" in summary.read_text(encoding="utf-8")
+
+
+def test_a_long_list_of_failed_specs_is_capped_and_counted(tmp_path: Path) -> None:
+    tests = [(f"spec {i}", "unexpected") for i in range(MAX_NAMED_FAILURES + 2)]
+    message = _exit_message(1, _failed_titles(_report_with(tmp_path, tests)))
+    assert f"{MAX_NAMED_FAILURES + 2} spec(s) failed" in message
+    assert message.count("a.spec.ts > ") == MAX_NAMED_FAILURES
+    assert message.endswith("and 2 more not listed")
+    assert "\n" not in message
+
+
+def _first_line_of_the_verdict(
+    report: Path, *, share: frozenset | None = None, stopped: str | None = None
+) -> str:
+    with pytest.raises((AssertionError, pytest.fail.Exception)) as caught:
+        _judge_run(report, share, 1, stopped, EgressRecord())
+    return str(caught.value).splitlines()[0]
+
+
+_NAMED = "playwright test exited 1: 1 spec(s) failed: a.spec.ts > opens"
+
+
+def test_the_verdict_names_the_failed_specs_and_writes_them_to_the_summary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    report = _report_with(tmp_path, [("opens", "unexpected")])
+    assert _first_line_of_the_verdict(report).startswith(_NAMED)
+    assert "- a.spec.ts > opens" in summary.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("other", "reason"),
+    [
+        ("skipped", "1 spec(s) skipped, ceiling is"),
+        ("flaky", "1 spec(s) passed only on a retry"),
+    ],
+)
+def test_a_check_that_fails_first_still_names_the_failed_specs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, other: str, reason: str
+) -> None:
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    report = _report_with(tmp_path, [("opens", "unexpected"), ("closes", other)])
+    if other == "skipped":
+        data = json.loads(report.read_text())
+        data["stats"]["skipped"] = 1
+        report.write_text(json.dumps(data))
+    line = _first_line_of_the_verdict(report)
+    assert line.startswith(_NAMED) and reason in line
+
+
+def test_a_shard_with_a_skipped_serial_test_names_the_failed_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    report = _shard_report(tmp_path, {"a": "unexpected", "b": "skipped"})
+    share = frozenset({("chromium", "a"), ("chromium", "b")})
+    line = _first_line_of_the_verdict(report, share=share)
+    assert line.startswith("playwright test exited 1: 1 spec(s) failed: a.spec.ts > a")
+    assert "1 of this shard's 2 listed test(s) did not run" in line
+
+
+def test_a_stopped_run_names_the_failed_specs_and_keeps_why_it_stopped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    report = _report_with(tmp_path, [("opens", "unexpected")])
+    line = _first_line_of_the_verdict(report, stopped="Playwright ran past the bound")
+    assert line == f"{_NAMED}. Playwright ran past the bound"
+
+
+def test_a_check_that_fails_with_no_failed_spec_keeps_its_own_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    report = _report_with(tmp_path, [("opens", "flaky")])
+    assert _first_line_of_the_verdict(report).startswith("1 spec(s) passed only on a retry")
+
+
+def test_a_newline_in_a_spec_title_stays_on_one_line() -> None:
+    assert _exit_message(1, ["a.spec.ts > opens\nand closes"]) == (
+        "playwright test exited 1: 1 spec(s) failed: a.spec.ts > opens and closes"
+    )
+
+
+def test_a_nonzero_exit_with_no_failed_spec_keeps_the_exit_code_message(tmp_path: Path) -> None:
+    report = _report_with(tmp_path, [("opens", "expected")])
+    assert _exit_message(1, _failed_titles(report)) == "playwright test exited 1"
+
+
+@pytest.mark.parametrize(
+    "content",
+    [None, '{"suites": [{"spe', '["not an object"]', '{"suites": ["not a suite"]}'],
+    ids=["missing", "truncated", "wrong-root", "wrong-suite"],
+)
+def test_an_unreadable_report_names_nothing_and_never_raises(
+    tmp_path: Path, content: str | None
+) -> None:
+    report = tmp_path / "results.json"
+    if content is not None:
+        report.write_text(content)
+    assert _failed_titles(report) == []
 
 
 # Unit-test bounds for _run_playwright: a stop is noticed within a few polls, and a
