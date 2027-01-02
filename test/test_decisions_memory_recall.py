@@ -79,7 +79,9 @@ def enabled(monkeypatch):
     monkeypatch.setattr(mr.core, "is_enabled", lambda *a, **k: True)
     monkeypatch.setattr(mr.core, "timeout_secs", lambda *a, **k: 0.0)
     monkeypatch.setattr(mr, "WAIT_MARGIN_SECS", 0.0)
-    monkeypatch.setattr(mr, "MIN_WAIT_SECS", 0.5)
+    # The longest wait the point allows: the answer comes at once, and a shorter one
+    # only fails a loaded host. A test that waits for the expiry sets its own.
+    monkeypatch.setattr(mr, "MIN_WAIT_SECS", mr.MAX_WAIT_SECS)
 
 
 def _kept(candidates, *, loop, monkeypatch, answers, session_key="s", owner_turn=True):

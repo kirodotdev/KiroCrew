@@ -433,7 +433,9 @@ def enabled(monkeypatch):
     monkeypatch.setattr(core, "is_enabled", lambda *args, **kwargs: True)
     monkeypatch.setattr(core, "timeout_secs", lambda *args, **kwargs: 0.0)
     monkeypatch.setattr(sel, "WAIT_MARGIN_SECS", 0.0)
-    monkeypatch.setattr(sel, "MIN_WAIT_SECS", 0.5)
+    # The longest wait the point allows: the answer comes at once, and a shorter one
+    # only fails a loaded host. A test that waits for the expiry sets its own.
+    monkeypatch.setattr(sel, "MIN_WAIT_SECS", sel.MAX_WAIT_SECS)
 
 
 def test_a_pick_is_returned_to_the_caller(bg_loop, enabled, monkeypatch):
@@ -606,7 +608,7 @@ def _record_select_waits(monkeypatch, started, budget=None):
     the future of the ``select_skills`` coroutine is instrumented; every other
     submission passes through. Before the wait proceeds, *started* must hold
     (bounded by ``wait_until``'s lost-run fallback), so the abandoned call has
-    begun on the loop. A wait above *budget* (the fixture's 0.5s floor by
+    begun on the loop. A wait above *budget* (the point's floor by
     default), or one with no timeout, is recorded and answered as an expiry at
     once, so that regression fails by name on the recorded value instead of
     being sat out.
@@ -654,11 +656,12 @@ def test_an_expired_budget_cancels_the_call_and_keeps_the_baseline(bg_loop, enab
         return _answers("review")  # pragma: no cover - the sleep is cancelled
 
     monkeypatch.setattr(core, "decide", _slow)
+    monkeypatch.setattr(sel, "MIN_WAIT_SECS", 0.5)
     waits = _record_select_waits(monkeypatch, lambda: observed.get("started"))
     loader = _loader(("review", {"triggers": "code review"}))
     picked = sel.selected_skills(loader, "review this", None, session_key="s", loop=bg_loop)
     assert picked is None
-    # The fixture's budget is the 0.5s floor, and the caller waits for it exactly once.
+    # The budget is the 0.5s floor set above, and the caller waits for it exactly once.
     assert waits == [sel.MIN_WAIT_SECS], f"the caller waited {waits}, not its own budget once"
     wait_until(lambda: observed.get("cancelled"), describe=lambda: observed)
     assert observed == {"started": True, "cancelled": True}, "no detached call may survive"

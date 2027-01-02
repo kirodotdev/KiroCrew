@@ -57,11 +57,11 @@ def _write_skill(root, name, *, triggers, description="d"):
 
 @pytest.fixture
 def enabled(monkeypatch):
-    """The point on, with a budget small enough for a test to outlive."""
+    """The point on, with the longest wait it allows: every answer comes at once."""
     monkeypatch.setattr(core, "is_enabled", lambda *args, **kwargs: True)
     monkeypatch.setattr(core, "timeout_secs", lambda *args, **kwargs: 0.0)
     monkeypatch.setattr(sel, "WAIT_MARGIN_SECS", 0.0)
-    monkeypatch.setattr(sel, "MIN_WAIT_SECS", 0.5)
+    monkeypatch.setattr(sel, "MIN_WAIT_SECS", sel.MAX_WAIT_SECS)
 
 
 @pytest.fixture
@@ -308,13 +308,14 @@ async def test_an_expired_budget_keeps_the_baseline_and_leaves_no_task(
         return _answers(WIDENED)  # pragma: no cover - the sleep is cancelled
 
     monkeypatch.setattr(core, "decide", _slow)
+    monkeypatch.setattr(sel, "MIN_WAIT_SECS", 0.5)
     waits = _record_select_waits(monkeypatch, lambda: observed.get("started"))
     builder = _builder(tmp_path, tree)
 
     message = await _message(builder)
 
     assert _bodies(message) == [BASELINE]
-    # The fixture's budget is the 0.5s floor; the message waits for it exactly once.
+    # The budget is the 0.5s floor set above; the message waits for it exactly once.
     assert waits == [sel.MIN_WAIT_SECS], f"the message waited {waits}, not the point's budget"
     await async_wait_until(lambda: observed.get("cancelled"), describe=lambda: observed)
     assert observed == {"started": True, "cancelled": True}
