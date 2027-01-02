@@ -7,6 +7,7 @@ runs and symlinks are the whole risk surface and each has its own test.
 
 from __future__ import annotations
 
+import ntpath
 import os
 from unittest.mock import MagicMock, patch
 
@@ -212,6 +213,40 @@ class TestPathComplete:
         assert files_mod._completion_segments(root, "../../work/proj/src/") == ["src"]
         # And one that cannot pop any further is out, not an exception.
         assert files_mod._completion_segments("/", "../") is None
+
+    def test_windows_matches_the_project_root_in_any_letter_case(self, monkeypatch):
+        from kiro_crew.dashboard.handlers import files as files_mod
+
+        monkeypatch.setattr(files_mod.platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(files_mod.os.path, "normcase", ntpath.normcase)
+        monkeypatch.setattr(files_mod.platform_compat, "folder_folds_case", lambda folder: True)
+        root = "C:\\Users\\u\\proj"
+        assert files_mod._completion_segments(root, "..\\PROJ\\src\\") == ["src"]
+        assert files_mod._completion_segments(root, "../../U/Proj/") == []
+        assert files_mod._completion_segments(root, "..\\other\\") is None
+
+    def test_windows_keeps_the_root_spelling_in_a_case_sensitive_folder(self, monkeypatch):
+        from kiro_crew.dashboard.handlers import files as files_mod
+
+        monkeypatch.setattr(files_mod.platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(files_mod.os.path, "normcase", ntpath.normcase)
+        monkeypatch.setattr(files_mod.os.path, "dirname", ntpath.dirname)
+        folds = {"C:\\Users": True, "C:\\Users\\u": False}
+        asked: list[str] = []
+
+        def folder_folds_case(folder):
+            asked.append(folder)
+            return folds.get(folder, False)
+
+        monkeypatch.setattr(files_mod.platform_compat, "folder_folds_case", folder_folds_case)
+        root = "C:\\Users\\u\\proj"
+        assert files_mod._completion_segments(root, "..\\PROJ\\src\\") is None
+        assert files_mod._completion_segments(root, "..\\proj\\src\\") == ["src"]
+        assert files_mod._completion_segments(root, "../../U/Proj/") is None
+        assert files_mod._completion_segments(root, "../../U/proj/") == []
+        assert asked == ["C:\\Users\\u", "C:\\Users\\u", "C:\\Users"]
+        folds["C:\\Users\\u"] = True
+        assert files_mod._completion_segments(root, "..\\PROJ\\src\\") == ["src"]
 
     def test_a_windows_padded_parent_segment_is_refused(self, monkeypatch):
         """`".. "` is not `".."` to this function but IS to Win32.

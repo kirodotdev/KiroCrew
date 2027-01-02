@@ -30,6 +30,8 @@ from typing import Any
 
 from kiro_crew import windows_acl
 from kiro_crew.platform_compat_links import (
+    _WIN_FILE_FLAG_BACKUP_SEMANTICS,
+    _WIN_FILE_READ_ATTRIBUTES,
     _WIN_FILE_SHARE_READ_WRITE,
     _WIN_GENERIC_READ,
     _WIN_GENERIC_WRITE,
@@ -1056,6 +1058,58 @@ def path_volume_is_remote(path: str | os.PathLike) -> bool | None:
     except (windows_acl.AclUnavailable, OSError, ValueError):
         logger.debug("could not classify the volume holding a path", exc_info=True)
         return None
+
+
+_WIN_FILE_CASE_SENSITIVE_INFO = 23
+_WIN_FILE_CS_FLAG_CASE_SENSITIVE_DIR = 0x00000001
+
+
+def folder_folds_case(path: str | os.PathLike) -> bool:
+    if not IS_WINDOWS:
+        return False
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        kernel32.CreateFileW.argtypes = [
+            wintypes.LPCWSTR,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            wintypes.LPVOID,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            wintypes.HANDLE,
+        ]
+        kernel32.CreateFileW.restype = wintypes.HANDLE
+        kernel32.GetFileInformationByHandleEx.argtypes = [
+            wintypes.HANDLE,
+            ctypes.c_int,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+        ]
+        kernel32.GetFileInformationByHandleEx.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        handle = kernel32.CreateFileW(
+            os.fspath(path),
+            _WIN_FILE_READ_ATTRIBUTES,
+            _WIN_FILE_SHARE_READ_WRITE_DELETE,
+            None,
+            _WIN_OPEN_EXISTING,
+            _WIN_FILE_FLAG_BACKUP_SEMANTICS,
+            None,
+        )
+        if handle is None or handle == wintypes.HANDLE(-1).value:
+            return False
+        try:
+            flags = ctypes.c_uint32()
+            if not kernel32.GetFileInformationByHandleEx(
+                handle, _WIN_FILE_CASE_SENSITIVE_INFO, ctypes.byref(flags), ctypes.sizeof(flags)
+            ):
+                return False
+        finally:
+            kernel32.CloseHandle(handle)
+    except (AttributeError, OSError, TypeError, ValueError, ctypes.ArgumentError):
+        return False
+    return not flags.value & _WIN_FILE_CS_FLAG_CASE_SENSITIVE_DIR
 
 
 # Hook-script extensions treated as runnable on Windows (where there is no

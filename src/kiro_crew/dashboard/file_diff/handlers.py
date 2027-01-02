@@ -193,8 +193,19 @@ def _same_file(target: str) -> Callable[[str], bool]:
             text = ntpath.normpath(path)
         except ValueError:  # a NUL byte in the path
             return path
+        if _files().platform_compat.names_a_verbatim_only_file(text):
+            if text[:8].upper() == "\\\\?\\UNC\\":
+                text = "\\\\" + text[8:]
+            else:
+                root = roots.get(text[4:6].upper()) if text[5:7] == ":\\" else None
+                if not root:
+                    return ntpath.normcase(text)
+                text = root + text[6:]
+            return "\\\\?\\UNC" + "\\".join(_comparable(text.split("\\")))[1:]
         if text[:8].upper() == "\\\\?\\UNC\\":
             text = "\\\\" + text[8:]
+        elif text[:4] == "\\\\?\\" and text[5:7] == ":\\":
+            text = text[4:]
         root = roots.get(text[:2].upper()) if text[1:2] == ":" else None
         if root:
             text = root + text[2:]

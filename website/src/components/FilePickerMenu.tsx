@@ -158,8 +158,8 @@ export function selectionFor(f: FileResult, root: string, dirPrefix?: string): {
   return {
     path: f.path,
     // `endsWith` covers either separator so a Windows path is not given a second
-    // trailing one; the inserted token then always ends in a slash.
-    relativePath: kind === 'dir' && !/[/\\]$/.test(rel) ? rel + '/' : rel,
+    // trailing one; the inserted token then always ends in the separator typed.
+    relativePath: kind === 'dir' && !/[/\\]$/.test(rel) ? rel + (dirPrefix?.endsWith('\\') ? '\\' : '/') : rel,
     kind,
   }
 }

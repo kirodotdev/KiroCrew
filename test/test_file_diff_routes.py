@@ -446,7 +446,7 @@ _DRIVES = {"Y:": "\\\\fs\\Team\\sub", "Z:": "\\\\FS\\team", "W:": "\\\\other\\Te
 _ADMITTED = "Y:\\proj\\README.md"
 
 
-def _recorded(monkeypatch, changes):
+def _recorded(monkeypatch, changes, target=_ADMITTED):
     """``routes._recorded_change`` over a transcript of *changes*, on a stood-in Windows."""
     from types import SimpleNamespace
 
@@ -461,7 +461,7 @@ def _recorded(monkeypatch, changes):
     monkeypatch.setattr(session_files, "_resolve", lambda path, project: path)
     monkeypatch.setattr("kiro_crew.dashboard.chat_utils_slots.slot_history_key", lambda s: "k")
     state = SimpleNamespace(conversation_log=object())
-    return routes._recorded_change(state, SimpleNamespace(project=""), _ADMITTED)
+    return routes._recorded_change(state, SimpleNamespace(project=""), target)
 
 
 @pytest.mark.parametrize(
@@ -473,6 +473,8 @@ def _recorded(monkeypatch, changes):
         "Y:\\proj\\README.md",  # the drive the route admits
         "y:/proj/README.md",  # lower case, forward slashes
         "Z:\\sub\\proj\\README.md",  # a letter mapped to the folder above
+        "\\\\?\\Y:\\proj\\README.md",
+        "\\\\?\\y:/proj/README.md",
     ],
 )
 def test_a_recorded_change_is_found_under_every_spelling_of_a_mapped_drives_file(
@@ -499,6 +501,16 @@ def test_a_recorded_change_to_another_file_is_never_matched(monkeypatch, recorde
     change = {"path": recorded, "before": "a\n", "after": "b\n"}
 
     assert _recorded(monkeypatch, [change])[:2] == ("not_edited", None)
+
+
+@pytest.mark.parametrize(
+    "recorded", ["\\\\?\\Y:\\proj\\README.md.", "\\\\?\\UNC\\fs\\Team\\sub\\proj\\README.md."]
+)
+def test_a_verbatim_only_name_never_matches_its_plain_spelling(monkeypatch, recorded):
+    change = {"path": recorded, "before": "a\n", "after": "b\n"}
+
+    assert _recorded(monkeypatch, [change], "Y:\\proj\\README.md.")[:2] == ("not_edited", None)
+    assert _recorded(monkeypatch, [change], recorded) == ("", change, recorded)
 
 
 def test_the_newest_recorded_change_wins_whichever_spelling_it_was_written_under(monkeypatch):

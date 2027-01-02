@@ -75,6 +75,11 @@ describe('selectionFor', () => {
     expect(selectionFor(withSlash, ROOT).relativePath).toBe('src/widgets/')
   })
 
+  it('ends a completed directory in the separator the typed prefix uses', () => {
+    expect(selectionFor(RESULTS[0], ROOT, '..\\PROJ\\src\\').relativePath).toBe('..\\PROJ\\src\\widgets\\')
+    expect(selectionFor(RESULTS[0], ROOT, '../PROJ/src/').relativePath).toBe('../PROJ/src/widgets/')
+  })
+
   it('falls back to the absolute path when no root is known', () => {
     expect(selectionFor(RESULTS[0], '').relativePath).toBe('/repo/src/widgets/')
   })

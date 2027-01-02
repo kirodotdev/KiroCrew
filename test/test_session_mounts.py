@@ -1619,3 +1619,10 @@ def test_a_work_folder_that_cannot_be_made_is_refused_not_a_crash(workspace_base
     with pytest.raises(WorkspaceRefused) as caught:
         crew_api_conversations.workspace_roots(SimpleNamespace(kind=KIND_INSTALLED, app=APP))
     assert caught.value.code == "workspace_not_granted"
+
+
+@pytest.mark.parametrize("suffix", ["/", "//x"])
+def test_the_refusal_of_an_unnormal_path_names_separators(root, suffix) -> None:
+    for workdir, roots in ((root + suffix, [root]), (root, [root + suffix])):
+        with pytest.raises(session_mounts.WorkspaceRefused, match="no redundant separator"):
+            session_mounts.check_workspace(workdir, roots)

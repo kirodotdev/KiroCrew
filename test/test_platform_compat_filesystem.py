@@ -1366,3 +1366,82 @@ class TestUnlinkPathIfIdentity:
 
         assert pc.unlink_path_if_identity(path, _native_identity(path), directory=False)
         assert not os.path.lexists(path)
+
+
+class TestFolderFoldsCase:
+    @pytest.mark.skipif(pc.IS_WINDOWS, reason="the answer off Windows")
+    def test_off_windows_no_folder_folds_case(self, tmp_path):
+        assert pc.folder_folds_case(tmp_path) is False
+
+    @pytest.mark.skipif(pc.IS_WINDOWS, reason="a host whose kernel32 is missing")
+    def test_a_failed_query_reads_as_case_sensitive(self, tmp_path, monkeypatch):
+        from kiro_crew import platform_compat_files
+
+        monkeypatch.setattr(platform_compat_files, "IS_WINDOWS", True)
+        assert pc.folder_folds_case(tmp_path) is False
+
+    @pytest.mark.parametrize(
+        ("opened", "queried", "flags", "expected"),
+        [
+            (True, True, 0, True),
+            (True, True, 1, False),
+            (True, False, 0, False),
+            (False, True, 0, False),
+        ],
+    )
+    def test_the_answer_follows_the_folders_flag(
+        self, tmp_path, monkeypatch, opened, queried, flags, expected
+    ):
+        import ctypes
+        from ctypes import wintypes
+
+        from kiro_crew import platform_compat_files
+
+        calls: list[tuple] = []
+
+        def create(path, access, share, security, disposition, attributes, template):
+            calls.append(("open", path, access, share, disposition, attributes))
+            return 7 if opened else wintypes.HANDLE(-1).value
+
+        def query(handle, info_class, buffer, size):
+            calls.append(("query", handle, info_class, size))
+            buffer._obj.value = flags
+            return queried
+
+        kernel32 = types.SimpleNamespace(
+            CreateFileW=create,
+            GetFileInformationByHandleEx=query,
+            CloseHandle=lambda handle: calls.append(("close", handle)) or True,
+        )
+        monkeypatch.setattr(platform_compat_files, "IS_WINDOWS", True)
+        monkeypatch.setattr(ctypes, "WinDLL", lambda name, **kw: kernel32, raising=False)
+        assert pc.folder_folds_case(tmp_path) is expected
+        opening = ("open", str(tmp_path), 0x0080, 0x0007, 3, 0x02000000)
+        if opened:
+            assert calls == [opening, ("query", 7, 23, 4), ("close", 7)]
+        else:
+            assert calls == [opening]
+
+    @pytest.mark.skipif(not pc.IS_WINDOWS, reason="native Windows case-sensitivity flag")
+    def test_native_windows_folder_folds_case_by_default(self, tmp_path):
+        assert pc.folder_folds_case(tmp_path) is True
+        assert pc.folder_folds_case(tmp_path / "missing") is False
+
+    @pytest.mark.skipif(not pc.IS_WINDOWS, reason="native Windows case-sensitivity flag")
+    def test_native_windows_case_sensitive_folder_keeps_case(self, tmp_path):
+        import subprocess
+
+        from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
+        folder = tmp_path / "exact"
+        folder.mkdir()
+        marked = subprocess.run(
+            ["fsutil", "file", "setCaseSensitiveInfo", str(folder), "enable"],
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=FALLBACK_TIMEOUT_SECS,
+        )
+        if marked.returncode != 0:
+            pytest.skip("this host cannot mark a folder case-sensitive")
+        assert pc.folder_folds_case(folder) is False

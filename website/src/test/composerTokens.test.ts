@@ -102,6 +102,12 @@ describe('matchPathToken (caret-relative ./ detection)', () => {
     expect(matchPathToken('a/../b')).toBeNull()
   })
 
+  it('opens on a Windows-style .\\ or ..\\ run as well', () => {
+    expect(matchPathToken('.\\')).toBe('.\\')
+    expect(matchPathToken('read ..\\PROJ\\src\\a')).toBe('..\\PROJ\\src\\a')
+    expect(matchPathToken('done.\\')).toBeNull()
+  })
+
   it('leaves ~/ alone — home is not a completion root', () => {
     expect(matchPathToken('~/')).toBeNull()
     expect(matchPathToken('~/src/a')).toBeNull()
@@ -113,6 +119,7 @@ describe('splitPathToken (directory prefix vs partial name)', () => {
     expect(splitPathToken('./')).toEqual({ dir: './', partial: '' })
     expect(splitPathToken('./src/comp')).toEqual({ dir: './src/', partial: 'comp' })
     expect(splitPathToken('../../a/b')).toEqual({ dir: '../../a/', partial: 'b' })
+    expect(splitPathToken('..\\PROJ\\src\\ma')).toEqual({ dir: '..\\PROJ\\src\\', partial: 'ma' })
   })
 })
 
@@ -179,6 +186,12 @@ describe('caret-relative detection across newlines + detection↔insertion agree
     const value = 'read ../../src/a'
     const next = replaceTokenAtCaret(value, value.length, PATH_TOKEN_RE, '../../src/app.ts ')
     expect(next.value).toBe('read ../../src/app.ts ')
+  })
+
+  it('path insertion replaces a ..\\ run as one span', () => {
+    const value = 'read ..\\PROJ\\sr'
+    const next = replaceTokenAtCaret(value, value.length, PATH_TOKEN_RE, '..\\PROJ\\src\\')
+    expect(next.value).toBe('read ..\\PROJ\\src\\')
   })
 
   it('@ insertion preserves after-caret content across a newline', () => {
