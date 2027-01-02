@@ -253,21 +253,28 @@ def _forget_crew_api_stops_in_memory():
 
 @per_test_guard
 def _forget_hook_reconciler_stop():
-    """Give every test an app hook reconciler that no gateway stop has ended.
+    """Give every test an app hook reconciler that no gateway stop has ended, with no
+    loop's kept parses.
 
     ``hook_reconcile._stopping`` stays set after a gateway stop until the next start, so
     that no app's hooks load once the stop has begun. Left set, a later test on the same
     worker that reconciles an app without starting a gateway would never see its hooks
-    load. Cleared before and after, so a test that never imported the module pays one dict
-    lookup.
+    load. ``_tick_reads`` holds what a running loop's ticks parsed of the apps' files, and
+    the loop clears it only when its task ends: left set by a loop whose event loop went
+    away with the task pending, a later test's reconcile would answer from it, and tests
+    reuse temporary paths. Both are cleared before and after, so a test that never
+    imported the module pays one dict lookup.
     """
-    reconciler = sys.modules.get("kiro_crew.apps.hook_reconcile")
-    if reconciler is not None:
-        reconciler._stopping = False
+
+    def clear() -> None:
+        reconciler = sys.modules.get("kiro_crew.apps.hook_reconcile")
+        if reconciler is not None:
+            reconciler._stopping = False
+            reconciler._tick_reads = None
+
+    clear()
     yield
-    reconciler = sys.modules.get("kiro_crew.apps.hook_reconcile")
-    if reconciler is not None:
-        reconciler._stopping = False
+    clear()
 
 
 @per_test_guard
