@@ -465,8 +465,7 @@ async def test_a_post_replace_sync_failure_forgets_the_writer_cache(woken, monke
         real_fsync(path)
 
     monkeypatch.setattr(store, "fsync_dir", sync)
-    # Not zero: the disk stays broken for several retries, and the loop must stay free.
-    monkeypatch.setattr(wakes, "PENDING_WRITE_RETRY_SECS", 0.01)  # flake-ok: interval, no deadline
+    monkeypatch.setattr(wakes, "PENDING_WRITE_RETRY_SECS", 0)
     state.thread.running = False
     wakes.schedule_flush(state, THREAD)
     await async_wait_until(lambda: failures > 0 and not wakes._tasks(state))

@@ -1439,6 +1439,20 @@ violates the isolation rules below and costs seconds per test (an unstubbed
 `find_orphan_mcp_candidates` alone added ~9s to every `TestCleanupLoop`
 test). The sweep's own behavior belongs in its own module's tests.
 
+### A fault that fires once is healed by the next write
+
+A test injects a failing call to prove the product holds its work and tries again. A
+fault that raises only the first time proves neither when the product writes again at
+once: the write `take_for_delivery` asks for fails, `return_from_delivery` asks for a
+repair write, and that one lands before any retry timer. The test then passes with the
+retry deleted or with the failed write reported as landed. Bad: `if not failed:
+failed = True; raise`, then wait for the final state only. Good: keep the fault on
+behind a flag, assert the held state (`woken == []`) while it is on, then clear the flag
+and let only the product's own retry finish. To prove a timed retry, set its interval to
+0, so that it runs while the fault is still on. The model is
+`test_a_post_replace_sync_failure_forgets_the_writer_cache` in
+`test/test_mate_pending_reports_restart.py`.
+
 ### Golden payload tests: the mechanism that makes "unchanged" checkable
 
 Some subsystems assemble one large output from many contributors. The first-turn
@@ -7194,19 +7208,6 @@ Never turn the wait into a pass: the barrier still fails closed. The model is
 transient download error inside a third-party action (`Unexpected HTTP response:
 504` from `setup-python`) is already retried by that action; a red after its
 retries is an upstream outage, so re-run the job once.
-
-### A fault that fires once is healed by the next write
-
-A test injects a failing call to prove the product holds its work and tries again. A
-fault that raises only the first time proves neither when the product writes again at
-once: `take_for_delivery` fails, `return_from_delivery` writes the repair, and the
-second write lands before any retry timer. The test then passes with the retry deleted
-or with the failed write reported as landed. Bad: `if not failed: failed = True;
-raise`, then wait for the final state only. Good: keep the fault on behind a flag,
-assert the held state (`woken == []`) while it is on, then clear the flag and let only
-the product's own retry finish. The model is
-`test_a_post_replace_sync_failure_forgets_the_writer_cache` in
-`test/test_mate_pending_reports_restart.py`.
 
 ## Keeping the suite fast
 
