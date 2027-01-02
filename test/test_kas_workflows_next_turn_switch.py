@@ -1301,6 +1301,41 @@ async def test_a_chat_started_while_off_shows_no_workflow_tools_and_gets_them_at
     assert _off_sets(agent) == [("acp-1", "on")]
 
 
+async def test_a_switch_turned_on_during_a_turn_counts_from_the_next_turn(
+    tmp_path, monkeypatch, switch, router
+):
+    # Given: a chat whose session started with the switch off
+    switch.on = False
+    agent = _KiroAgent(monkeypatch)
+    state = _state(tmp_path, agent)
+    slot = _open(state)
+    has_tools: list[bool] = []
+
+    def record() -> None:
+        provider = state.sessions.get_provider("dashboard:chat-cov-1")
+        has_tools.append(kas_chat.has_kas_workflows("dashboard:chat-cov-1", provider))
+
+    async def turn_on() -> None:
+        await _flip(state, switch, True)
+        record()
+
+    try:
+        # When: the switch goes on while the chat's turn runs, and the person then
+        # sends a message
+        agent.during_turn = turn_on
+        await _turn(state, slot, "start")
+        await _turn(state, slot, "next")
+        record()
+    finally:
+        await state.sessions.close_all()
+
+    # Then: the running turn, which has no workflow tool, is not taken for one that has
+    # (its new Crew workflow would be sent to a tool it lacks); the next turn is
+    assert has_tools == [False, True]
+    assert agent.had_tools() == [False, True]
+    assert _off_sets(agent) == [("acp-1", "on"), ("acp-1", "on")]
+
+
 async def test_a_failed_switch_call_is_sent_again_at_the_chats_next_turn_and_a_second_failure_runs_the_turn_with_the_old_value(  # noqa: E501
     tmp_path, monkeypatch, switch, router, caplog
 ):

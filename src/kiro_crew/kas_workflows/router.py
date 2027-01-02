@@ -905,6 +905,7 @@ class KasWorkflowRouter:
             gate_event=_r_gate._retained_event(gate_event),
             session_limits=_r_gate._session_limits(self, owner[0], gate.limits),
             **_r_gate._covered_services(self, owner[0], gate.services),
+            irreversible=gate.irreversible,
             claim=claim,
         )
         self._pending[approval.key] = approval

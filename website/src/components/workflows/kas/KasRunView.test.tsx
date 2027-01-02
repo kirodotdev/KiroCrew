@@ -478,23 +478,24 @@ describe('KasRunCard: an allow names what it covers past the call', () => {
     expect((await screen.findAllByRole('menuitem')).map(item => item.textContent)).toEqual(['Always allow · Allow for this session: ask before a write', 'Deny'])
   })
 
-  const CLOUD: [string, KasOptionGrant][] = [
-    ['the session', { scope: 'session', match: null, sessionServices: ['aws ec2'] }],
-    ['this run', { scope: 'run', match: null, runServices: ['aws ec2'] }],
+  const CLOUD: [string, KasOptionGrant, string][] = [
+    ['the session', { scope: 'session', match: null, sessionServices: ['aws ec2'] }, `Allow for this session: ${EC2}`],
+    ['this run', { scope: 'run', match: null, runServices: ['aws ec2'] }, `Allow for this run: ${EC2}`],
+    ['this call alone, as in Normal', { scope: 'once', match: null }, 'Allow once'],
   ]
   const cloudCard = (grant: KasOptionGrant) => {
-    const approval = allowOnce(grant)
+    const approval = { ...allowOnce(grant), irreversible: true }
     approval.options.splice(1, 0, { optionId: 'o-always', kind: 'allow_always', name: 'Always allow', grant: { ...grant, scope: 'step', match: 'command' } })
     approval.options.push({ optionId: 'o-never', kind: 'reject_always', name: 'Always deny', grant: { scope: 'step', match: null } })
     return approval
   }
 
-  it.each(CLOUD)('warns before a cloud command that cannot be undone, allowed for %s', async (_what, grant) => {
+  it.each(CLOUD)('warns before a cloud command that cannot be undone, allowed for %s', async (_what, grant, allow) => {
     renderWithProviders(<KasRunCard row={kasRow()} approvals={[cloudCard(grant)]} />)
     // The warning, an allow that is not the filled button, and a Deny in sight.
     expect(screen.getByTestId('high-risk-line')).toHaveTextContent(RISK)
-    expect(labels()).toEqual([expect.stringContaining(EC2), 'Deny'])
-    expect(button(/^allow for/i).className).not.toMatch(/\bbg-accent\b/)
+    expect(labels()).toEqual([allow, 'Deny'])
+    expect(button(/^allow/i).className).not.toMatch(/\bbg-accent\b/)
 
     // Both refusals, and no second allow.
     fireEvent.pointerDown(button(/^deny$/i), { button: 0, ctrlKey: false, pointerType: 'mouse' })

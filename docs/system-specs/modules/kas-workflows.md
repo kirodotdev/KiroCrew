@@ -282,7 +282,10 @@ nobody watches.
   can still start a run, and the next user, channel or background job turn runs
   with the new value. Each change costs one cold prompt-cache start; switching back
   reuses the earlier message 0. On KAS's answer the record follows
-  (`note_workflow_chat` for on, `note_switchable_chat` for off). A call that fails
+  (`note_workflow_chat` for on, `note_switchable_chat` for off), except an `on` taken
+  while the chat's turn holds the session (`SessionManager.is_busy`): that turn has no
+  workflow tool, so the record stays off and unsettled until the next turn's own set, and
+  the turn can still start a workflow of Kiro Crew's own. A call that fails
   is logged with the chat's key and changes no record; the chat's next turn sends it
   again before its claim whenever the record and the switch disagree (row 4 of "On
   the live session before the claim", below), and when that fails too the turn runs
@@ -469,9 +472,11 @@ Every run has a visible parent, the chat it belongs to:
   The observe turn for a waking note of a card run's step is a card's turn as well.
   A card run's end or note that arrives while the chat runs a turn gets no observe
   turn: Kiro Agent folds it into that turn, which keeps its own origin.
-  A person's Run again, Retry or Resume of a run stopped as a card's keeps every
-  request of its steps refused, with no second stop sent, and its next end is read
-  by a card's turn as well.
+  Once the machine's owner presses Run again, Retry or Resume on a run stopped as a
+  card's, it is no longer one (`router_gate._note_directed`): its origin is `OUTSIDE`, so
+  each call of its steps waits for a person, and its next end writes the plain row. The
+  same press by anyone else keeps every request of its steps refused, with no second stop
+  sent, and its next end is read by a card's turn as well.
   A local app grant's turn holds the same mark as a Dashboard card's
   (`chat_runner`'s card mark), so a run it starts is stopped with the same row.
   An untrusted sender's turn (`session_deliver.Origin.untrusted`: a chat app message from
@@ -636,8 +641,10 @@ no-answer reply (`router_gate._run_refusal`).
    record goes when the run's origin is noted again. YOLO asks nothing here, and neither
    does an app's chat no person has opened (`slot.unattended`), whose own turn does not ask
    (`router_gate._asks_cloud`).
-   In every other mode the step's own request is the question, so an "Always" (step 7)
-   answers the next one. The audit row is written at admission in every case.
+   In every other mode the step's own request is the question. In each mode its card says
+   that the command cannot be undone (`irreversible` of the approval,
+   `policy.StepGate.irreversible`) and offers no "always"; the route takes one (step 7)
+   from a client that sends it. The audit row is written at admission in every case.
    Held too is a call no rule may approve
    (`person_ask`, as the chat turn asks it: an organization's `ask` on a Kiro Agent web
    term, and in a chat on neither Trust nor YOLO a first use of the AWS access tool). An
@@ -1704,10 +1711,10 @@ except an allow that covers more: "Allow for this session" with the cloud servic
 `grant.sessionLimits`, the chat card's own words, or "Allow for this run" with the
 services of `grant.runServices`, each after an always allow's own name
 (`approvalOptionLabel`), but not in a relayed pane, where a yes covers one call.
-A card that names a cloud service asks about a command that cannot be undone, so it
-follows the chat card's rule: the same warning line stands above the buttons
-(`SessionRiskLine`), its allow is never the filled button, and it offers no "always"
-beside a single allow. A menu that holds only refusals has the first one's name on its
+A card whose approval is `irreversible` asks about a cloud command that cannot be undone,
+in any mode, so it follows the chat card's rule: the same warning line stands above the
+buttons (`SessionRiskLine`), its allow is never the filled button and reads "Allow once"
+where it covers that call alone, and it offers no "always" beside a single allow. A menu that holds only refusals has the first one's name on its
 button, in the danger colour, in place of the "..." icon.
 A run card's controls sit at its top right, and its Stop run under its "..."
 menu ("More actions for {{name}}"); no row of the steps tree has a Stop,

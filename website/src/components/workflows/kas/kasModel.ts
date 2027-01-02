@@ -23,7 +23,7 @@ import type { ChatMessage } from '../../../types'
 import { i18nT } from '../../../i18n/t'
 import { fmtList } from '../../../i18n/format'
 import { isRelayedPane } from '../../../lib/basePath'
-import { coversIrreversible, sessionAllowLabel } from '../../chat-input/sessionAllow'
+import { sessionAllowLabel } from '../../chat-input/sessionAllow'
 
 /** True when the gateway's trusted tool identity (`meta.mcp_server`, from the
  *  harness's own `_meta` channel, never the title) says an MCP server served
@@ -229,8 +229,7 @@ function grantScopes(grant: KasOptionGrant | null | undefined): string {
   ].join('\n')
 }
 
-/** What the allows of a request cover (`grantScopes`). Only a cloud command that cannot
- *  be undone is asked about by its service, so a service here says the command is one. */
+/** What the allows of a request cover (`grantScopes`). */
 export function approvalScopes(options: readonly Pick<KasApprovalOption, 'kind' | 'grant'>[]): string {
   return grantScopes(options.find(o => !isRejectOption(o))?.grant)
 }
@@ -238,11 +237,11 @@ export function approvalScopes(options: readonly Pick<KasApprovalOption, 'kind' 
 /**
  * An approval's options split into its buttons and the rest, which go under a
  * menu (`splitRow`): both of two options, else the first allow alone, each list
- * in the offered order. A cloud command that cannot be undone is offered no
- * "always" beside its allow, as on the chat's card.
+ * in the offered order. A cloud command that cannot be undone (*irreversible*) is
+ * offered no "always" beside its allow, in any mode.
  */
-export function approvalButtonOptions<T extends Pick<KasApprovalOption, 'kind' | 'grant'>>(options: readonly T[]): { shown: T[]; more: T[] } {
-  const once = coversIrreversible(approvalScopes(options)) && options.some(o => o.kind === 'allow_once')
+export function approvalButtonOptions<T extends Pick<KasApprovalOption, 'kind' | 'grant'>>(options: readonly T[], irreversible = false): { shown: T[]; more: T[] } {
+  const once = irreversible && options.some(o => o.kind === 'allow_once')
   const offered = once ? options.filter(o => o.kind !== 'allow_always') : options
   return splitRow(offered, offered.find(o => !isRejectOption(o)))
 }
@@ -253,14 +252,15 @@ export function approvalButtonOptions<T extends Pick<KasApprovalOption, 'kind' |
  * session (`grant.scope`). `sessionAllowLabel` is empty in a relayed pane, where
  * a yes covers one call. A yes kept for this run alone names the cloud services it
  * covers. An "always" for the step that covers any of these as well keeps its own
- * name in front.
+ * name in front. A yes to this one call reads "Allow once" where the command cannot be
+ * undone (*irreversible*), as the warning above it says.
  */
-export function approvalOptionLabel({ name, grant }: Pick<KasApprovalOption, 'name' | 'grant'>): string {
+export function approvalOptionLabel({ name, grant, kind }: Pick<KasApprovalOption, 'name' | 'grant' | 'kind'>, irreversible = false): string {
   const scopes = grantScopes(grant)
   const covers = grant?.runServices?.length && !isRelayedPane()
     ? i18nT('apps.workflows.kas.allow_run_for', { scopes: fmtList(grant.runServices.map(command => i18nT('components.chatInput.scope_commands', { command }))) })
     : grant?.scope === 'session' || scopes ? sessionAllowLabel(['1', scopes].join('\n')) : ''
-  if (!covers) return name
+  if (!covers) return irreversible && kind === 'allow_once' ? i18nT('components.chatInput.allow_once') : name
   return grant?.scope === 'step' ? `${name} · ${covers}` : covers
 }
 

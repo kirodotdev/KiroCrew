@@ -18,7 +18,6 @@ import ErrorNotice from '../../../components/ErrorNotice'
 import { useGuardedLeave } from '../../../components/NavigationLeaveGuard'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../../../components/ui/dropdown-menu'
 import { COMMAND_WRAP } from '../../../components/chat-input/commandWrap'
-import { coversIrreversible } from '../../../components/chat-input/sessionAllow'
 import { SessionRiskLine } from '../../../components/HighRiskLine'
 import { useAppDispatch } from '../../../store'
 import { openActivityToTab, switchSlot } from '../../../store/chatSlice'
@@ -249,10 +248,9 @@ export function KasApprovalCard({
   const planNodes = approval.isPlan ? planTreeNodes(approval.plan) : []
   const planText = approval.planText ?? (typeof approval.plan?.text === 'string' ? approval.plan.text : null)
   const firstAllow = approval.options.find(o => !isRejectOption(o))
-  const answers = approvalButtonOptions(approval.options)
   // A cloud command that cannot be undone: the chat card's warning, and no filled allow.
-  const scopes = approvalScopes(approval.options)
-  const risky = coversIrreversible(scopes)
+  const risky = !!approval.irreversible
+  const answers = approvalButtonOptions(approval.options, risky)
   // A menu that holds only refusals says so on its button.
   const denies = answers.more.length > 0 && answers.more.every(isRejectOption)
   // A plan handoff titles itself and shows KAS's plain-text plan verbatim; the
@@ -309,7 +307,7 @@ export function KasApprovalCard({
           </ol>
         </div>
       ) : null}
-      <SessionRiskLine sessionAllow={scopes} />
+      {risky && <SessionRiskLine softConfirm sessionAllow={approvalScopes(approval.options)} />}
       <div className="flex flex-wrap items-center gap-1.5">
         {answers.shown.map(option => (
           <Btn
@@ -321,7 +319,7 @@ export function KasApprovalCard({
             className={`text-left ${COMMAND_WRAP}`}
             data-option-kind={option.kind}
           >
-            {approvalOptionLabel(option)}
+            {approvalOptionLabel(option, risky)}
           </Btn>
         ))}
         {answers.more.length > 0 ? (

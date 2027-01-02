@@ -249,6 +249,9 @@ class StepGate:
     #: The cloud services (``aws ec2``) whose command that cannot be undone holds it
     #: (``security.soft_confirm``), each covered the same way.
     services: tuple[str, ...] = ()
+    #: The call runs such a command that no yes covers yet, whether or not it holds the
+    #: call: a card that asks about it says so.
+    irreversible: bool = False
 
 
 #: Why a step whose chat's ``(agent, app)`` cannot be read is refused: the
@@ -422,16 +425,19 @@ async def step_gate(
         await soft_confirm.audit_unattended(
             event, session_key=session_key, agent=agent, surface="workflow"
         )
-    services: tuple[str, ...] = ()
-    if cloud_allowed is not None:
-        services = await soft_confirm.held_services(event, cloud_allowed())
+    allowed = cloud_allowed() if cloud_allowed is not None else frozenset()
+    found = await soft_confirm.held_services(event, allowed)
+    services = found if cloud_allowed is not None else ()
     phrases = await person_ask.held_phrases(copy.copy(event))
     if answer is not None and answer.mode:
         kept = {*person_ask.held_past_trust(phrases), person_ask.PLAN_HELD_PHRASE}
         phrases = [phrase for phrase in phrases if phrase in kept]
         person_ask.answered_by_mode(event, answer.mode)
     return StepGate(
-        held=bool(limits or services or phrases), limits=tuple(limits), services=services
+        held=bool(limits or services or phrases),
+        limits=tuple(limits),
+        services=services,
+        irreversible=bool(found),
     )
 
 

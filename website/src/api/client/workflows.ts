@@ -332,6 +332,8 @@ export interface KasApproval {
    *  other request. */
   path?: string | null
   options: KasApprovalOption[]
+  /** The command is a cloud command that cannot be undone, whatever the chat's mode. */
+  irreversible?: boolean
   /** KAS's plan payload; on a plan approval it may carry `text` and the
    *  structured plan as `nodes` (run-node shaped), drawn as a step tree. */
   plan: (Record<string, unknown> & { text?: string; nodes?: unknown }) | null

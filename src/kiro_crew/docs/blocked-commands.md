@@ -490,7 +490,8 @@ project, terminating an instance, releasing an address, and similar commands for
 - A step of a Kiro Agent workflow run, which `agent.kas_workflows` turns on, follows
   the chat that started the run, whether you or a monitor's wake-up in that chat started
   it. On Trust it asks once per service, and what you allowed there counts for the chat
-  and all its steps. On YOLO it never asks. In Normal the step's own approval card asks.
+  and all its steps. On YOLO it never asks. In Normal the step's own approval card asks each
+  time, with the same warning.
   A run that a channel message started, or one that goes on after Kiro Crew restarted,
   asks once per service too, but what you allow there counts for that run only. A step of
   Kiro Crew's own workflows runs the command as the line above says.

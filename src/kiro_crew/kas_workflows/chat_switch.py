@@ -15,7 +15,9 @@ minimum, whose agent list was sent the workflow tool names
 one call. A chat with no running process gets nothing: its next ``session/load``
 states the switch. A failed call is logged and sent again by
 :func:`follow_switch_for_turn`, which the chat's next turn runs before its claim.
-The record (``chat.has_kas_workflows``) changes only on Kiro Agent's answer; a
+The record (``chat.has_kas_workflows``) changes only on Kiro Agent's answer. An "on"
+taken while the chat's turn runs leaves it off and unsettled, since that turn has no
+workflow tool: the next turn sends it again and records it. A
 failed call marks the session unsettled (``chat.note_unsettled_switch``), since a
 set whose answer never came may have been applied, and an unsettled session is
 sent the switch at the next flip or turn even where its record agrees. A
@@ -58,7 +60,8 @@ async def _follow_one(state: Any, session_key: str) -> None:
     async with slot_switch_session_lock(session_key):
         # The switch's fallback reads config.json: off the loop.
         enabled = await asyncio.to_thread(chat_workflows_enabled)
-        failure = await _send_switch(state, session_key, enabled)
+        in_turn = state.sessions.is_busy(session_key)
+        failure = await _send_switch(state, session_key, enabled, in_turn=in_turn)
     if failure is not None:
         logger.warning(
             "%s: Kiro Workflows %s did not reach the chat's session (%s: %s); "
@@ -102,11 +105,14 @@ async def follow_switch_for_turn(state: Any, session_key: str) -> None:
         )
 
 
-async def _send_switch(state: Any, session_key: str, enabled: bool) -> Exception | None:
+async def _send_switch(
+    state: Any, session_key: str, enabled: bool, *, in_turn: bool = False
+) -> Exception | None:
     """Set ``workflows`` to *enabled* on *session_key*'s live session when it needs it.
 
     Returns the error of a call that failed, else None (sent, or nothing to send).
-    On Kiro Agent's answer the chat's record follows it.
+    On Kiro Agent's answer the chat's record follows it, except an "on" *in_turn*: the
+    running turn keeps its tools, so the record waits for the next turn's own set.
     """
     from kiro_crew.kas_workflows import chat
 
@@ -121,7 +127,9 @@ async def _send_switch(state: Any, session_key: str, enabled: bool) -> Exception
         # turn sends the switch even where the record agrees with it.
         chat.note_unsettled_switch(session_key, session_id)
         return exc
-    if enabled:
+    if enabled and in_turn:
+        chat.note_unsettled_switch(session_key, session_id)
+    elif enabled:
         chat.note_workflow_chat(session_key, session_id)
     else:
         chat.note_switchable_chat(session_key, session_id)

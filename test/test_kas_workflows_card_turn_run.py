@@ -131,6 +131,40 @@ async def test_a_run_a_card_turn_starts_is_stopped_its_step_refused_and_one_row_
     assert meta["kas_event"]["type"] == "card_turn_stopped"
 
 
+@pytest.mark.parametrize("press", ["retry", "restart"])
+@pytest.mark.parametrize("owners", [True, False], ids=["owner", "someone-else"])
+async def test_a_stopped_card_run_goes_on_once_the_owner_runs_it_again(press, owners):
+    # Given: a run stopped as a Dashboard card's, its step refused
+    rows: list = []
+    router = _router(rows)
+    rt = FakeRuntime()
+    sink = router.sink_for(rt)
+    with card_send.card_turn("dashboard:chat-1"):
+        sink.on_notification(wire.NOTIFY_RUN_START, dict(_RUN_START))
+        await _step_asks(router, rt, sink)
+    done = {"workflowId": "w0", "status": "aborted", "finalState": {}}
+    sink.on_notification(wire.NOTIFY_RUN_COMPLETE, done)
+    assert _sent(rt) == ["no"]
+
+    # When: somebody presses Retry or Run again, and its step asks again
+    await getattr(router, press)("w0", owners=owners)
+    sink.on_notification(wire.NOTIFY_RUN_START, dict(_RUN_START))
+    sink.on_notification(wire.NOTIFY_NODE_START, dict(_STEP_START))
+    sink.on_step_request(2, "s0", PERM, _shell())
+    await async_wait_until(lambda: router.approvals() or len(_sent(rt)) == 2)
+
+    # Then: the owner's press leaves the call to a person, Trust included, and anyone
+    # else's leaves the run refused; no second stop is sent
+    assert _sent(rt) == (["no"] if owners else ["no", "no"])
+    assert len(router.approvals()) == (1 if owners else 0)
+    assert _cancels(rt) == [wire.METHOD_CANCEL]
+
+    # And: its next stop is the owner's own, so the row does not name a card
+    sink.on_notification(wire.NOTIFY_RUN_COMPLETE, done)
+    told = [meta["kas_event"]["type"] for _content, meta in rows]
+    assert told == ["card_turn_stopped", "outcome" if owners else "card_turn_stopped"]
+
+
 async def test_a_run_a_persons_turn_starts_in_the_same_chat_runs():
     # Given: the same chat, with a person's turn running on it
     rows: list = []

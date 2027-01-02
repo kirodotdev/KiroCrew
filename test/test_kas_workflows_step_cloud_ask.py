@@ -357,7 +357,9 @@ async def test_in_normal_the_steps_own_permission_request_is_the_question():
     await run.asks(_VM)
     [card] = run.cards
 
-    # Then: it offers what any command's request does, and names no session
+    # Then: it says that the command cannot be undone, and its options are any command's,
+    # with no session named
+    assert card["irreversible"] is True
     grants = {option["kind"]: option["grant"] for option in card["options"]}
     assert grants["allow_once"] == {"scope": "once", "match": None}
     assert grants["allow_always"] == {"scope": "step", "match": "command"}

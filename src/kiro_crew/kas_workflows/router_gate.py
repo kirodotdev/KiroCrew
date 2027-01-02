@@ -729,6 +729,17 @@ def _note_outside(self: KasWorkflowRouter, workflow_id: str) -> None:
             self._step_grants.pop(session_id)
 
 
+def _note_directed(self: KasWorkflowRouter, workflow_id: str, owners: bool) -> None:
+    """Someone drives *workflow_id* from here on: the machine's owner (*owners*) or not.
+
+    Not the owner: :func:`_note_outside`. The owner: a run stopped as a Dashboard card's
+    loses that mark, so its steps are not refused; what it does is still the card's
+    idea, so each call waits for a person. Any other run keeps its marks.
+    """
+    if not owners or self._card_runs.pop(workflow_id, None) is not None:
+        _note_outside(self, workflow_id)
+
+
 def _note_first_sight(self: KasWorkflowRouter, workflow_id: str) -> None:
     """Keep whose work the turn does that ran when a run the mirror did not hold was first seen.
 
@@ -839,9 +850,9 @@ def _stop_card_run(self: KasWorkflowRouter, workflow_id: str) -> None:
 
     A card's turn may not start work elsewhere (``card_send``), and Kiro Agent asks
     no permission for ``run_workflow``, so the run is stopped with the Stop button's
-    cancel once a notification has routed it (:func:`_send_card_stop`). Kept for the
-    run's whole life, bounded like the run routes: every request of its steps is
-    refused, and its end writes the row that says why.
+    cancel once a notification has routed it (:func:`_send_card_stop`). Kept until the
+    machine's owner drives the run on (:func:`_note_directed`), bounded like the run
+    routes: every request of its steps is refused, and its end writes the row that says why.
     """
     from kiro_crew.kas_workflows.router import MAX_ROUTED_RUNS
 

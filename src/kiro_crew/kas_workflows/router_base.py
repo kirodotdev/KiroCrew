@@ -262,6 +262,9 @@ class PendingApproval:
     session_services: tuple[str, ...] = ()
     #: The same for this run alone, where the run may not use the session's yeses.
     run_services: tuple[str, ...] = ()
+    #: It runs a cloud command that cannot be undone (``policy.StepGate.irreversible``),
+    #: which the card says in every mode.
+    irreversible: bool = False
     #: Its ``router_answers.AnswerClaim``: the only authority for answering it.
     claim: Any = field(default=None, compare=False, repr=False)
 
@@ -309,6 +312,7 @@ class PendingApproval:
             "path": self.path,
             "command": self.command,
             "options": [{**dict(o), "grant": self._card_grant(o)} for o in self.options],
+            "irreversible": self.irreversible,
             # A plan handoff carries KAS's text and, when KAS sent it, the steps
             # to add as a tree (``_meta.kiro.workflowPlan``), already neutralized.
             "plan": {"text": self.plan_text or "", **(self.plan or {})} if self.is_plan else None,
