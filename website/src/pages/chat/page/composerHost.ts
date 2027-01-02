@@ -6,7 +6,7 @@ import { takeHeldText, useHeldText } from '../../../utils/composerRestore'
 import type { ComposerHandle, ComposerVoiceOptions } from '../../../chat-core/composer/Composer'
 import { createComposerDraftStore, type ComposerDraftStore, useComposerDraft } from '../../../chat-core/composer/draftStore'
 import { mergeIntoDraft, mergeReplyIntoDraft, chatPageShouldConsumeHandoff, setDraft } from '../../../utils/chatDrafts'
-import { focusComposer } from '../composerFocus'
+import { focusComposer, requestComposerExpand } from '../composerFocus'
 import { deliverCrewWindowTranscript } from '../crew-window/crewWindowStore'
 import { hasUrlToken } from '../../../lib/urlToken'
 
@@ -109,7 +109,8 @@ export function useComposerIntakeRefs() {
   // at the seed collapsed the box from the prefill cap to the six-line typing
   // cap under them mid-read, taking the "pre-filled" explanation with it.
   const [prefillEdited, setPrefillEdited] = useState(false)
-  const raisePrefillHint = useCallback(() => { setPrefillHint(true); setPrefillEdited(false) }, [])
+  // Each arrival opens a collapsed box, also while the hint of an earlier one still stands.
+  const raisePrefillHint = useCallback(() => { setPrefillHint(true); setPrefillEdited(false); requestComposerExpand() }, [])
   const autoSendRef = useRef<string | null>(null)
   const appLaunchSendRef = useRef<{ slotKey?: string } | null>(null)
   const [autoSendTick, setAutoSendTick] = useState(0)

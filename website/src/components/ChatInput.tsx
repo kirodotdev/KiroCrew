@@ -635,7 +635,7 @@ function ChatInput({
   const compactControl = useMemo(() => (onCompact && activeSlot && !sessionOnPeer
     ? { slot: activeSlot, run: runCompact, stopping: !!stopState && stopState !== 'idle', unavailable: compactUnavailable }
     : null), [onCompact, runCompact, activeSlot, sessionOnPeer, stopState, compactUnavailable])
-  const { composerCollapsed, collapsedBarRef, collapseComposer, expandComposer, collapsedDraftLine } = useComposerCollapse({ collapsible, composerControl, value })
+  const { composerCollapsed, collapsedBarRef, collapseComposer, expandComposer, collapsedDraftLine } = useComposerCollapse({ collapsible, prefillHint, composerControl, value })
   // The message box's guide scope (`composer.box`): a step through the
   // collapsed bar completes the moment the box reads open again.
   useGuideRevealScope('composer.box', !composerCollapsed)

@@ -77,6 +77,7 @@ import { useNativeHistoryStep } from './platform/nativeHistoryStep'
 import { useFullScreenExitHint } from './platform/fullScreenExitHint'
 import { useCrewAddressLink, usePaneOpenSlot } from '../lib/crewDeepLink'
 import { labelCurrentRouteEntry } from '../lib/routeHistoryLabels'
+import { activeSlotOnScreen } from '../pages/chat/composerFocus'
 import { isUntitledSession } from '../utils/sessionDisplayTitle'
 import AppIcon from '../components/AppIcon'
 import AppNavStateIcon from './nav/AppNavStateIcon'
@@ -478,6 +479,7 @@ export function useAppShell() {
   // leave the page keeps refusing keeps the guide and its notice on screen.
   useEffect(() => {
     if (isPopout || isEmbed) return
+    const openSlot = (key: string, leaveSplit?: boolean) => { dispatch(switchSlot({ key, announceOnMissing: true, pick: true, leaveSplit })) }
     const apply = (intent: NavIntent, mayLeave: () => boolean) =>
       applyNavIntentInMain(intent, {
         // The page is the local Crew's: once the one on screen may be left, a Remote Crew in front makes way.
@@ -487,7 +489,7 @@ export function useAppShell() {
         },
         switchSlot: (slotKey) => {
           if (intent.slotIdentity) switchOrResumeLinkedSession(slotKey, dispatch, appStore.getState, { identity: intent.slotIdentity })
-          else dispatch(switchSlot({ key: slotKey, announceOnMissing: true, pick: true, leaveSplit: intent.leaveSplit }))
+          else openSlot(slotKey, intent.leaveSplit)
         },
         mayLeave,
         appendToOpenComposer: (slotKey, text) => {
@@ -495,6 +497,8 @@ export function useAppShell() {
           const onChat = path === '/chat' || path.startsWith('/chat/')
           if (!onChat || appStore.getState().chat.activeSlot !== slotKey) return false
           dispatch(stageToMainComposer({ slot: slotKey, text }))
+          // Split View may hold no pane for the open chat, and then nothing on the screen takes the text.
+          if (intent.leaveSplit && !activeSlotOnScreen(slotKey)) openSlot(slotKey, true)
           return true
         },
         setPendingInput: (text, to, slotKey) => {

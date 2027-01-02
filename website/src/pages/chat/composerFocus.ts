@@ -531,6 +531,17 @@ function queryComposerForSlot(key: string | undefined): HTMLElement | null {
 }
 
 /**
+ * Whether the chat page shows `key`, its active session, so that text staged
+ * for it is taken: by the pane that holds it, or by the one message box when no
+ * pane is mounted. A pane counts without its box, which an approval card puts
+ * away for a while: the pane takes the text all the same.
+ */
+export function activeSlotOnScreen(key: string): boolean {
+  const panes = chromeQueryAll(document, '[data-chat-pane]')
+  return panes.length === 0 ? queryComposer() !== null : panes.some(pane => pane.getAttribute('data-pane-slot') === key)
+}
+
+/**
  * The same, once `resumed` -- an unwrapped `resumeFromHistory` dispatch -- has
  * actually entered the session.
  *

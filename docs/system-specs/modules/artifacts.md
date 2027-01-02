@@ -3510,7 +3510,10 @@ write does not re-render the page.
 Picking one navigates there through the page's `sendNav` and appends a one-line
 reference (`Reference artifact "<name>" (slug \`<slug>\`; load it with
 artifact_get).`) to that session's composer draft with `mergeIntoDraft`, so an
-unsent draft is kept. Nothing is sent: the user reviews and submits. The menu is
+unsent draft is kept. A main window in Split View leaves it for that session, unless it
+is the active one and a pane shows it, which then takes the reference. A collapsed
+message box opens for the reference, as for any text the page puts in it.
+Nothing is sent: the user reviews and submits. The menu is
 hidden while editing, because navigating away would drop unsaved edits. The
 unsaved-comment-draft prompt runs before anything else, including creating the
 new session, so cancelling it never leaves an empty session behind. It covers the

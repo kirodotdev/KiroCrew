@@ -814,6 +814,23 @@ describe('popout hand-off to the session already on screen', () => {
     expect(sessionStorage.getItem(PREFILL_STORAGE_KEY)).toContain('"prompt":"ref"')
   })
 
+  const messageBox = <textarea aria-label="Message" data-composer-input="" />
+  it.each([
+    ['a pane of another session', <div data-chat-pane="" data-pane-slot="chat-2">{messageBox}</div>, 1],
+    ['its own pane', <div data-chat-pane="" data-pane-slot="chat-1">{messageBox}</div>, 0],
+    ['its own pane, whose box an approval card put away', <div data-chat-pane="" data-pane-slot="chat-1" />, 0],
+    ['no pane and no box', null, 1],
+    ['the single chat', messageBox, 0],
+  ])('leaves Split View for the open session only when nothing shows it: %s', async (_what, shown, times) => {
+    const store = createTestStore()
+    renderWithProviders(<NavigationLeaveGuardProvider><App />{shown}</NavigationLeaveGuardProvider>, { route: '/chat', store })
+    await waitFor(() => expect(navIntent.artifactHandler).not.toBeNull())
+    act(() => { store.dispatch(setActiveSlot('chat-1')) })
+    act(() => { navIntent.artifactHandler!({ path: '/chat', slotKey: 'chat-1', leaveSplit: true, prefill: { slotKey: 'chat-1', prompt: 'ref', append: 'ref' } }) })
+    expect(store.getState().chat.mainComposerAppend).toEqual({ slot: 'chat-1', text: 'ref' })
+    expect(store.getState().chat.leaveSplitSeq ?? 0).toBe(times)
+  })
+
   it.each([[true, 1], [undefined, 0]])('leaves Split View only when the hand-off says so: %s', async (leaveSplit, times) => {
     const store = createTestStore()
     renderWithProviders(<NavigationLeaveGuardProvider><App /></NavigationLeaveGuardProvider>, { route: '/chat', store })

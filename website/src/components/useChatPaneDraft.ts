@@ -109,11 +109,12 @@ export function useChatPaneDraft(slotKey: string, host?: PaneDraftHost) {
   // the host parks here itself.
   const parkLive = useCallback((slot: string, done = true) => {
     const kept = hostedRef.current === slot ? keepLent(done, true) : null
+    const quote = quoteRef.current ?? undefined
+    // The host has no place for a quote: it parks here beside the draft handed back, for the chat's next pane.
+    if (kept !== null && quote) writePaneDraft(slot, { ...readPaneDraft(slot), quote })
     if (kept !== null && !shownRef.current) return
     if (kept === null) {
       const held = [...appliedRef.current]
-      // A Split View pane (one with a host) parks no quote, lent a draft or not: a quote there ends with the visit.
-      const quote = hostRef.current ? undefined : quoteRef.current ?? undefined
       if (!writePaneDraft(slot, { text: inputRef.current, files: pendingFilesRef.current, pastes: readPastes(), quote, applied: inputRef.current ? held : [], over: overRef.current })) return
       for (const id of held) forgetSendRecovery(slot, id)
     }
