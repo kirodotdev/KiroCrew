@@ -16,6 +16,14 @@ from crew_log_fold_eager_helpers import (  # noqa: F401 -- the autouse fixture r
     _slot_log,
     _work_entry,
 )
+from guide_route_helpers import FakeState, run_guide_app
+from member_goals_helpers import (  # noqa: F401 -- the autouse fixtures register by import
+    ORDINARY,
+    _owner_ok,
+    _quiet_sel,
+    _seed,
+    _slug,
+)
 from test_fold_watch_routing import (  # noqa: F401 -- rig and _tree register by import
     WILDCARD,
     _cells,
@@ -25,6 +33,8 @@ from test_fold_watch_routing import (  # noqa: F401 -- rig and _tree register by
     rig,
 )
 
+from kiro_crew import members
+from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.crew_log import (
     CrewLog,
     bus,
@@ -39,9 +49,11 @@ from kiro_crew.crew_log import (
     unwatched_folds_fabric,
 )
 from kiro_crew.crew_log.read_budget import K
+from kiro_crew.dashboard.handlers import member_goals, member_usage
+from kiro_crew.dashboard.handlers.members_thread import _member_thread_slot
 from kiro_crew.testing.wait import default_timeout
 
-#: Slots of the routing suite's tree: A created A1.
+#: Slots of the routing suite's tree: A created A1, and nobody created A.
 LEAD, WORKER = "A", "A1"
 
 
@@ -186,8 +198,8 @@ def _decoded(monkeypatch, slot: str, name: str) -> int:
 def test_what_every_opener_moves_is_folded_once_the_log_has_half_a_budget_of_records(
     nobody_subscribes, folded, monkeypatch
 ):
-    log = _slot_log("s-long", LEAD)
-    cell = (LEAD, "workstreams")
+    log = _slot_log("s-long", WORKER)
+    cell = (WORKER, "workstreams")
     _turns(log, K // 2 - 1)
     assert folded[cell] == 0
     _steps(log, 1)
@@ -231,13 +243,21 @@ def test_an_entry_that_moves_no_board_asks_for_its_slot_only_while_a_first_fold_
 def test_a_board_a_session_moves_by_an_entry_of_its_own_is_folded_at_that_entry(
     nobody_subscribes, folded
 ):
-    log = _slot_log("s-board", LEAD)
+    log = _slot_log("s-board", WORKER)
     for at in range(3):
-        seq = _work_entry(log, f"it-{at}", slot=LEAD)
-        eager.note_commit(log.id, "work/recorded", seq, board=LEAD)
+        seq = _work_entry(log, f"it-{at}", slot=WORKER)
+        eager.note_commit(log.id, "work/recorded", seq, board=WORKER)
         assert eager.drain(default_timeout())
-    assert folded[LEAD, "work"] == 1
-    assert folded[LEAD, "workstreams"] == 0
+    assert folded[WORKER, "work"] == 1
+    assert folded[WORKER, "workstreams"] == 0
+
+
+def test_a_chat_no_session_created_is_folded_at_its_first_entry(nobody_subscribes, folded):
+    """A Bot's own chat is one, and its cards read only what is held."""
+    log = _slot_log("s-plain", LEAD)
+    _turns(log, 1)
+    _turns(log, 1)
+    assert folded[LEAD, "workstreams"] == 1
 
 
 def test_a_restart_finds_the_savepoint_where_a_watched_fold_writes_it(
@@ -292,10 +312,10 @@ def test_a_log_that_grows_while_nobody_looks_costs_no_child_process(nobody_subsc
 
 
 def test_a_later_log_of_the_slot_is_folded_at_its_first_entry(nobody_subscribes, folded):
-    cell = (LEAD, "workstreams")
-    _finished_logs(LEAD, 1, 5)
+    cell = (WORKER, "workstreams")
+    _finished_logs(WORKER, 1, 5)
     assert folded[cell] == 0
-    log = _slot_log("s-second", LEAD)
+    log = _slot_log("s-second", WORKER)
     _turns(log, 1)
     assert folded[cell] == 1, "the history before it is not left to a reader"
     _turns(log, 1)
@@ -392,3 +412,38 @@ def test_a_worker_let_go_is_read_whole_so_each_of_its_entries_is_folded(
     _turns(log, 1)
     _turns(log, 1)
     assert folded[WORKER, "worker"] == 2
+
+
+@pytest.mark.parametrize(
+    ("page", "handler", "card"),
+    [
+        ("goals", member_goals.api_member_goals_get, "spend"),
+        ("usage", member_usage.api_member_usage, "usage"),
+    ],
+)
+def test_a_bots_cards_answer_after_a_run_nobody_watched(nobody_subscribes, page, handler, card):
+    """Their requests never fold cold: they say ``pending``, and the page asks once."""
+    _seed()
+    slug = _slug(ORDINARY)
+    slot, store = _member_thread_slot(KiroCrewConfig.load(), ORDINARY, slug)
+    members.write_dm_binding(slug, member=ORDINARY, slot_key=slot, memory_store=store)
+    log = _slot_log("s-bot", slot)
+    conductor = {"slot": slot, "actor": "conductor", "by": slot, "item_id": "it-1"}
+    _wake(log, "work/recorded", {**conductor, "action": "create", "title": "one"})
+    _wake(log, "work/recorded", {**conductor, "action": "bind", "worker_session_key": "chat-7"})
+    charge = {"slot": slot, "by": "chat-7", "source": "turn", "closer": "s-worker:9"}
+    _wake(log, "work/charged", {**charge, "credits": 2.5})
+
+    def answer() -> dict:
+        async def ask(client):
+            path = f"/api/members/{slug}/{page}?member={ORDINARY}"
+            reply = await client.get(path, headers={"X-Test-Auth": "owner"})
+            return (await reply.json())[card]
+
+        routes = [("GET", f"/api/members/{{slug}}/{page}", handler)]
+        return run_guide_app(ask, FakeState(), extra_routes=routes)
+
+    assert answer()["status"] == "reported"
+    _wake(log, "session/closed", {"reason": "retired"})
+    _restart()
+    assert answer()["status"] == "reported"

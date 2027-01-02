@@ -1546,8 +1546,10 @@ cell nobody subscribes to:
 - with nothing to go on from, at the first entry that moves it. A first fold reads the
   whole log, and a gateway starts a child process for it once the log has
   `checkpoint.MIN_ADVANCE_ENTRIES` records. `workstreams` and a worker's own cell, which
-  every session's opener moves, wait until the slot's one log has K/2 records, so a shorter
-  session costs neither, and then any entry folds them;
+  every session's opener moves, wait in a session that another one created until the slot's
+  one log has K/2 records, so a shorter one costs neither, and then any entry folds them. A
+  chat nobody created does not wait. A Bot's own chat is one, and its Credits used line and
+  its Usage card answer `pending` when nothing is held;
 - held, when its next savepoint is due, and at the first entry of every later log of the
   slot, so what a reader decodes does not grow with the logs the slot has had.
 

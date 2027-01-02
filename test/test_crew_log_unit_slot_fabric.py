@@ -21,6 +21,7 @@ from kiro_crew.crew_log import (
     CrewLog,
     bus,
     eager,
+    session_tree_projection,
     store,
     store_removal,
     store_units,
@@ -119,10 +120,12 @@ def test_an_index_that_was_dropped_answers_nothing(headers_read, monkeypatch):
 
 @pytest.fixture
 def slots_listed(monkeypatch) -> "Iterator[list[str]]":
-    """The slots whose units the check for a fold nobody subscribes to had to list."""
+    """The slots whose units the check for a fold nobody subscribes to had to list. Every
+    chat here is one that a session created: no other waits for its first fold."""
     bus.reset_for_tests()
     bus.set_slot_folds_on_demand(True)
     unwatched_folds_fabric.set_unwatched(True)
+    monkeypatch.setattr(session_tree_projection, "creator_of", lambda slot: "chat-lead")
     asked: "list[str]" = []
     real = unwatched_folds_fabric.session_units_for_slot
 

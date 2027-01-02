@@ -34,8 +34,9 @@ if TYPE_CHECKING:
 #: What every session's opener moves: ``workstreams``, and a worker's own cell, which its
 #: creator's ``workers`` board reads.
 _OPENED: Final[frozenset[str]] = frozenset({WORKSTREAMS_FOLD_NAME, WORKER_FOLD_NAME})
-#: How long the one log of a slot gets before the first fold of those two: a shorter
-#: session costs neither.
+#: How long the one log of a session that another one created gets before the first fold of
+#: those two: a shorter one costs neither. A chat nobody created does not wait. A Bot's own
+#: chat is one, and its cards read only what is held.
 _SHORT: Final[int] = K // 2
 
 #: Whether no open tab watches a board, as the exporter last said. Beside a tab that does, a
@@ -89,6 +90,8 @@ def _skipped(slot: str, name: str) -> bool:
 
 def _is_owed(slot: str, name: str, woken: "Collection[tuple[str, int]]") -> bool:
     """Whether *slot*'s *name* is folded now, *woken* being the slot's own units that grew."""
+    from kiro_crew.crew_log import eager
+
     if not woken:
         return False
     if name == WORKER_FOLD_NAME and projection_workers._let_go(slot):
@@ -101,7 +104,12 @@ def _is_owed(slot: str, name: str, woken: "Collection[tuple[str, int]]") -> bool
             # A held cell goes on in its newest unit only.
             if held.units[-1:] != (unit,) or seq >= _due(held):
                 return True
-        elif name not in _OPENED or seq >= _SHORT or _units_of(slot, unit) != (unit,):
+        elif (
+            name not in _OPENED
+            or seq >= _SHORT
+            or not eager._creator_slot(slot)
+            or _units_of(slot, unit) != (unit,)
+        ):
             return True
     return False
 
