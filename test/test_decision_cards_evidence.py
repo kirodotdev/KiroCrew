@@ -323,7 +323,8 @@ async def test_a_save_that_copied_the_window_before_the_answer_was_written_keeps
     monkeypatch.setattr(write_guards, "read_line_for_save", read_line)
     async with TestClient(TestServer(app)) as client:
         assert (await client.post("/api/chat?ws=1", json=_answer(slot, rec))).status == 200
-    flush_thread[0].join(LOST_RUN_SECS)
+    # Off the loop: the save copies the chat again once the loop has ended its step.
+    await asyncio.to_thread(flush_thread[0].join, LOST_RUN_SECS)
     assert not flush_thread[0].is_alive()
     assert results == [True]  # the save wrote, after the answer's
     assert len(turns) == 1

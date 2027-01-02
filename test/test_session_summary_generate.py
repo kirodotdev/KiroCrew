@@ -56,6 +56,7 @@ class _FakeState:
     def __init__(self, log):
         self.conversation_log = log
         self.sessions = object()
+        self._slots: dict[str, object] = {}
         self.pushed: list[str] = []
         self.hkey = ""
 

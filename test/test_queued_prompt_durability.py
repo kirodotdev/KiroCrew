@@ -24,6 +24,7 @@ Pinned here, per layer:
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import logging
 from unittest.mock import AsyncMock, MagicMock
@@ -1854,7 +1855,9 @@ class TestAStaleQueueSnapshotIsNotCommitted:
     the older queue can acquire the lock second. The drift check leaves the
     newer value owed, so the next pass repairs disk — but a restart inside that
     interval loses an acknowledged prompt, which is the whole window the durable
-    queue exists to close.
+    queue exists to close. So such a writer takes its snapshot again under the
+    lock; one that carries a caller's own window cannot, and is refused. The same
+    race with a real lock is ``test_save_overtaken_by_a_queue_save.py``.
     """
 
     def _during_the_locked_write(self, state, hook) -> None:
@@ -1876,7 +1879,9 @@ class TestAStaleQueueSnapshotIsNotCommitted:
 
         conv_log.get_metadata_status = _patched
 
-    def test_a_concurrent_writers_commit_refuses_the_older_snapshot(self, tmp_path) -> None:
+    def test_a_concurrent_writers_commit_makes_the_save_read_the_queue_again(
+        self, tmp_path
+    ) -> None:
         state = _make_state(tmp_path)
         slot = _busy_slot(state)
         slot.queue_append("first")
@@ -1884,14 +1889,32 @@ class TestAStaleQueueSnapshotIsNotCommitted:
 
         # A second writer commits a queue value this save never read, so the
         # value this one holds is older than what is already durable.
+        def _queued_and_committed() -> None:
+            slot.queue_append("second")
+            slot._queue_persisted_sig = "another-writers-value"
+
+        self._during_the_locked_write(state, _queued_and_committed)
+
+        assert _save_slot_to_history(state, slot, closed=False) is True
+        assert [e["content"] for e in _meta(state)["queued_prompts"]] == ["first", "second"]
+        assert slot.queue_persist_pending is False
+
+    def test_a_concurrent_writers_commit_refuses_a_callers_older_window(self, tmp_path) -> None:
+        state = _make_state(tmp_path)
+        slot = _busy_slot(state)
+        slot.queue_append("first")
+        assert _save_slot_to_history(state, slot, closed=False) is True
+
         slot.queue_append("second")
-        slot.append("user", "a row this save would have carried")
         self._during_the_locked_write(
             state, lambda: setattr(slot, "_queue_persisted_sig", "another-writers-value")
         )
 
-        assert _save_slot_to_history(state, slot, closed=False) is False
+        assert _save_slot_to_history(state, slot, list(slot.messages)) is False
         assert [e["content"] for e in _meta(state)["queued_prompts"]] == ["first"]
+        # Owed, not dropped: the drift check still reports it, so the next pass
+        # writes it against the state that actually exists.
+        assert slot.queue_persist_pending is True
 
     def test_a_queue_that_merely_moved_still_commits(self, tmp_path) -> None:
         state = _make_state(tmp_path)
@@ -1928,20 +1951,9 @@ class TestAStaleQueueSnapshotIsNotCommitted:
         assert _save_slot_to_history(state, popped, rows_only=True) is True
         assert [e["content"] for e in _meta(state)["queued_prompts"]] == ["the holder's prompt"]
 
-    def test_the_refused_pass_leaves_the_prompt_owed(self, tmp_path) -> None:
-        state = _make_state(tmp_path)
-        slot = _busy_slot(state)
-        slot.queue_append("first")
-        self._during_the_locked_write(
-            state, lambda: setattr(slot, "_queue_persisted_sig", "another-writers-value")
-        )
-
-        assert _save_slot_to_history(state, slot, closed=False) is False
-        # Owed, not dropped: the drift check still reports it, so the next pass
-        # writes it against the state that actually exists.
-        assert slot.queue_persist_pending is True
-
-    def test_a_refused_pass_does_not_clear_the_window_dirty_bit(self, tmp_path) -> None:
+    def test_a_refused_pass_does_not_clear_the_window_dirty_bit(
+        self, tmp_path, monkeypatch
+    ) -> None:
         state = _make_state(tmp_path)
         slot = _busy_slot(state)
         slot.queue_append("first")
@@ -1951,11 +1963,17 @@ class TestAStaleQueueSnapshotIsNotCommitted:
         # writer has already satisfied — so ``_dirty`` is the ONLY thing that can
         # bring the next pass back.
         slot.append("assistant", "a reply that has never reached disk")
-        self._during_the_locked_write(
-            state, lambda: setattr(slot, "_queue_persisted_sig", "another-writers-value")
-        )
+        reads = itertools.count()
+        with monkeypatch.context() as patch:
 
-        state.flush_slot_now(slot)
+            def _overtaken_by_a_queue_that_never_settles() -> None:
+                slot._queue_persisted_sig = "another-writers-value"
+                patch.setattr(
+                    type(slot), "durable_queue_view", lambda _slot: ([{"id": next(reads)}], 1)
+                )
+
+            self._during_the_locked_write(state, _overtaken_by_a_queue_that_never_settles)
+            assert state.flush_slot_now(slot) is False
 
         assert slot._dirty is True
         # And the next pass actually writes the rows the refusal did not.

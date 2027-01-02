@@ -294,7 +294,7 @@ async def _save_local_turn_marker(
     required = required or _took_a_delivery(opener or row)
     saved = False
     try:
-        # A save that a newer queue save overtook writes nothing and says so: try again.
+        # A save that a newer queue save overtook may write nothing, and says so: try again.
         for _attempt in range(3 if required else 1):
             saved = saved or await run_to_completion(
                 save_slot_off_loop(

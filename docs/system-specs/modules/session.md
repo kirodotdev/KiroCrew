@@ -6688,18 +6688,47 @@ so absence clears it.
   A send arriving mid-write records the debt (`_queue_persist_owed`) and the
   finishing writer runs one follow-up pass when the queue still differs from disk.
   That flag gates only the writers it starts, so the save closes the rest: inside
-  the history lock it compares the slot's committed-queue witness
-  (`_queue_persisted_sig`) against the value held when it read the queue, and
-  refuses the pass when another writer committed in between. Only a committed
-  value refuses — a queue that merely moved is an ordinary consistent past state —
-  and a refused pass leaves the queue owed rather than dropped, so losing the race
-  costs one flush interval of lag instead of an acknowledged prompt. A rows-only
-  write over another holder's line is exempt, since it defers the key instead of
-  deciding it. Both refusals this adds mark the slot dirty on the way out, because
-  `flush_slot_now` clears `_dirty` on any return that did not raise and compares
-  `_dirty_gen` to spot a concurrent mark: without it a refused pass would drop
-  window rows it never wrote, and the queue signal cannot cover them once the
-  overtaking writer has satisfied it.
+  the history lock it compares two counts of the slot against what they were when it
+  read the chat: the changes of the committed queue value (`_queue_commits`, counted
+  wherever `_queue_persisted_sig` is set) and the full saves that wrote the file
+  (`_disk_commits`). The value itself does not tell: two commits can bring the queue back
+  to what an older copy has, and rows change while the queue stays the same. When another
+  save committed in between, a save that copied the chat itself copies it again under the
+  lock (`write_guards.snapshot_under_lock`) and goes on. It is not refused, for two reasons.
+  The turn's last save holds the finished answer, and a process that dies before the next
+  save would lose it. And the other writer built the line from the live slot, so a pin,
+  folder or tag whose own save is the one that waits can be in the file already: a refusal
+  would answer 409 `session_gone` for an edit that a restart then shows. The new copy waits
+  until the event loop ends the step it is in. The drain takes a message from the queue and
+  adds its row in one step, and a copy from the middle of it would take the message out of a
+  file that has it. The save is refused when the queue moves during every new copy, or when
+  it waits for the loop longer than five seconds in all. No flush follows the last save of a
+  closed chat's turn, so that one then only adds the rows that it has not saved yet
+  (`write_guards.add_unsaved_rows`). It knows them by the ids that the slot's last save wrote
+  (`_disk_row_ids`), not by their place: while an answer streams each piece of it is a row
+  that no save writes, and when it ends its one row takes their place, in front of a Stop's
+  row that can be saved already. Three saves cannot copy the chat again:
+  one that carries a caller's own window; one that the save of an edit or a Regenerate
+  overtook, because an edit is in the file before memory shows it and a new copy could undo
+  it (`_disk_edits`, which such a save counts after all its other marks); and one whose slot
+  was bound to another transcript while the save waited. They
+  are refused when another queue value was committed in between, and go on with the copy
+  they have when none was. Only a committed value counts — a queue that
+  merely moved is an ordinary consistent past state — and a refused pass leaves the queue
+  owed rather than dropped, so it costs one flush interval of lag instead of an
+  acknowledged prompt. A rows-only write over another holder's line is exempt, since it
+  defers the key instead of deciding it. So is the save of a turn that ends after its chat
+  was closed and opened again. The opened slot went on from the file, so the queue, pin and
+  name on the first line are its own, and so are the rows that an edit left there: the save
+  only adds its unsaved rows (`write_guards.went_on_without`). It asks who has the chat's
+  name, and when nobody has (the chat was closed again, or renamed in the history) whether
+  the file is still the one that the slot's last save left (`_disk_left`). Only what a memory
+  pass notes on the first line counts as no change. A closed file that a channel or job shares
+  keeps its time, since a newer one brings the tab back. Each of these refusals marks
+  the slot dirty on the way out, because `flush_slot_now` clears `_dirty` on any return that
+  did not raise and compares `_dirty_gen` to spot a concurrent mark: without it a refused
+  pass would drop window rows it never wrote, and the queue signal cannot cover them once
+  the overtaking writer has satisfied it.
   The empty-window merge of a message-less slot takes the stale-queue and the
   replaced-slot refusals only when the caller passes `refuse_stale_empty_merge`,
   which the periodic flush alone does because it re-runs a refused pass on its next
@@ -6717,11 +6746,12 @@ so absence clears it.
   close cuts off therefore writes no row for the next message and starts no turn for
   it: the archive save carries the entry in `queued_prompts`, and a reopen shows it
   waiting under the same rule as a gateway restart. The queue's own save for a message
-  queued right before the close can commit while the archive runs, and the archive is
-  then refused; `slot_close_handoff.close_archive` runs it again, at most three times in
-  all, and only when that is why it was refused. That save keeps no cron result,
-  webhook message or app message, and no typed or Bot's message past its size and count
-  bounds. Each message still queued that the saved queue does not hold rings the bell
+  queued right before the close can commit while the archive runs, and the archive then
+  reads the queue again before it commits. When the queue moves at every read the archive
+  is refused; `slot_close_handoff.close_archive` runs it again, at most three times in
+  all, and only when another save committed the queue meanwhile. That save keeps no cron
+  result, webhook message or app message, and no typed or Bot's message past its size and
+  count bounds. Each message still queued that the saved queue does not hold rings the bell
   once, with its whole text, cut into several notes when it is longer than one note
   takes (`slot_close_handoff._notify_unsaved_messages`). These rules bound it:
   - A message of a webhook connection that ended is dropped, as the drain drops it.

@@ -2817,7 +2817,9 @@ no longer destroy older turns.
   save has none of that evidence and creates the file normally. The abort
   returns `False`, as do the save's other refusals (frozen-prefix drift, an
   unproven window/queue pairing, routing moved off `expected_history_key`, a
-  stale queue snapshot, recreate-won); every other completion returns `True`, and
+  copy older than the file that the save cannot make again (see
+  [session](session.md), "Queued prompt durability"), recreate-won); every other
+  completion returns `True`, and
   `save_slot_off_loop` forwards it — for BOTH `best_effort` modes the skip
   raises nothing, so a clean return does not prove a committed write.
   Callers that republish the slot's content elsewhere check it: the fork
@@ -3088,7 +3090,11 @@ no longer destroy older turns.
   with the swap record read before the re-copy, since the event loop may
   apply and clear it meanwhile);
   a caller's own `messages` snapshot cannot be re-taken, so that save is refused
-  and the caller re-decides. A decision card's answer row uses the same guard: it
+  and the caller re-decides. A save that any other save of the slot overtook re-takes
+  its copy through the same function (`snapshot_under_lock`). When it can, and when it is
+  refused, is in [session](session.md), "Queued prompt durability". A decision card's
+  answer row uses
+  the same guard: it
   is written as a private snapshot before memory holds it, and its commit
   publishes a swap that adds the row (`AppliedSwap.added`), so a save that copied
   the window before that write re-takes it with the row (matched by `meta.mid`,
