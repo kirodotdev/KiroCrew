@@ -150,8 +150,12 @@ async def api_token_local(request: web.Request) -> web.Response:
     ttl_param = request.query.get("ttl", "")
     if ttl_param:
         parsed = parse_duration(ttl_param)
-        if parsed:
-            ttl = parsed
+        if parsed is not None:
+            # An explicit zero parses to 0, not None: reading it as "no ttl
+            # given" would mint the maximum lifetime for the shortest
+            # request. Clamp to the same one-minute floor the chat-channel
+            # dashboard links use.
+            ttl = max(parsed, 60)
     state = request.app.get("state")
     owner_id = str(getattr(state, "owner_id", "") or "")
     # Optional multi-instance embed claim: the parent (embedding) dashboard's
