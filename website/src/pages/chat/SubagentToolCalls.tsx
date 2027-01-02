@@ -41,6 +41,8 @@ const didNotComplete = (c: ToolCall) => !!c.status && c.status !== 'completed'
 function statusLabel(status: string): string {
   if (status === 'cancelled' || status === 'canceled') return i18nT('components.logEntry.cancelled')
   if (status === 'refused') return i18nT('pages.chat.noticeCard.blocked')
+  // The run ended before the call did.
+  if (status === 'unknown') return i18nT('pages.chat.activityViewer.call_not_finished')
   return i18nT('pages.chat.engineSubagentRecord.end_failed')
 }
 

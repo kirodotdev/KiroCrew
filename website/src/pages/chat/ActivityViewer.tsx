@@ -178,6 +178,8 @@ function SubagentPane({ a, slot, onClick, selected }: { a: SubagentActivity; slo
   // Native cards have no SubagentManager record to lazy-load from disk; their
   // output arrives inline on the done event (a.result).
   const isNative = a.id.startsWith('native:')
+  // A run Crew itself spawned, the way SubagentToolCalls tells one.
+  const managed = !isNative && !a.engine
   const [collapsed, setCollapsed] = useState(isDone)
   // Auto-collapse when transitioning to done (not on mount)
   const wasDone = useRef(isDone)
@@ -346,6 +348,10 @@ function SubagentPane({ a, slot, onClick, selected }: { a: SubagentActivity; slo
               // the way out its notice names.
               : isNeverStarted(a.error) ? i18nT('pages.chat.activityViewer.never_started')
                 : i18nT('pages.chat.activityViewer.error')
+
+  // A managed card restored by a reload holds no `lastTool`; its newest row names it.
+  const lastTool = a.lastTool || (managed && a.toolCalls?.[a.toolCalls.length - 1]?.tool) || ''
+  const lastToolLine = lastTool && <div className="text-muted">{i18nT('pages.chat.activityViewer.last_tool')} {sanitizeLlmOutput(lastTool)}</div>
 
   // The gate's terminal for a run that never started is written for every
   // reader (the parent agent, Slack, the CLI), none of which has this panel's
@@ -535,9 +541,11 @@ function SubagentPane({ a, slot, onClick, selected }: { a: SubagentActivity; slo
       {a.error && (
         <div className="px-3 py-1.5 text-[12px] border-t border-border/20 space-y-0.5">
           <ErrorNotice variant="inline" message={errorMessage ?? a.error} report={errorReport} askAgent />
-          {a.lastTool && <div className="text-muted/40">{i18nT('pages.chat.activityViewer.last_tool')} {a.lastTool}</div>}
+          {lastToolLine}
         </div>
       )}
+      {/* A stopped card carries no error to name it under. */}
+      {managed && a.status === 'stopped' && !a.error && lastToolLine && <div className="px-3 py-1.5 text-[12px] border-t border-border/20">{lastToolLine}</div>}
       </>
       )}
     </Clickable>

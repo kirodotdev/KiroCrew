@@ -531,7 +531,7 @@ async def _run_inner_impl(
     _pending_tool_ids: dict[str, PostToolIdentity] = {}
     _pending_tool_inputs: dict[str, dict | None] = {}  # its PostToolUse tool_input
     # The card rows a call's ``tool_call_update`` renames, and what each finished call did.
-    _card = CardCalls(client)
+    _card = info._card_calls = CardCalls(client)
     # The subagent's OWN spec hooks, when its OWN backend never receives them:
     # keyed on this run's agent and provider, never the parent's, so a
     # kiro-cli subagent (whose harness runs the field) gets none from Crew.

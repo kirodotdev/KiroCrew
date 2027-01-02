@@ -4135,6 +4135,7 @@
         "approved": "Approved",
         "artifacts_this_session": "This session",
         "ask_me_to_use_a_dynamic_workflow_to_runs_from_th": "Ask me to \"use a dynamic workflow to …\" — runs from this chat appear here live.",
+        "call_not_finished": "Not finished",
         "cancel": "Cancel",
         "input": "Input",
         "last_tool": "Last tool:",
