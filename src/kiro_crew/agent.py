@@ -188,6 +188,7 @@ from kiro_crew.agent_parts.spec_lookup import (
     _pinned_spec_path,
     _project_shadow_of,
     _read_spec_capped,
+    _remembered_name,
     _resolve_spec_path,
     _scanned_name,
     _spec_path_is_safe,

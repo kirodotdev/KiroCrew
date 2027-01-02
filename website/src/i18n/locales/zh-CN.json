@@ -13393,6 +13393,8 @@
         "decisions_browser_images_desc": "每一步前后各发一张截图用于核对，并在需要找画布上的目标（大纲看不到）时发一张。智能体要求查看页面的快速模式运行，每一步也会发一张；如果开启了浏览器运行检查，结束时再发一张。截图会包含屏幕上显示的任何内容。页面上显示密码框时，或你接管浏览器期间，不发送截图。System One 端点接受截图，无论是托管端点、你自己的 SageMaker 端点，还是你设置的地址；由 {{productName}} 替你运行的本地模型一张也收不到。决策模型开启后默认打开，但 SageMaker 端点除外：要往那里发截图，需要你自己打开。",
         "decisions_browser_images_no_effect": "这个模型不接受截图，所以无论这一项是开是关，都不会向它发送截图。",
         "decisions_browser_images_desc_summary": "截图会包含屏幕上显示的任何内容。关闭后，截图只保留在本机。",
+        "decisions_point_work_size": "一件事还是几个部分",
+        "decisions_what_work_size": "提示智能体何时可以同时启动多个子代理。",
         "decisions_point_computer_task": "桌面：快速完成短任务",
         "decisions_what_computer_task": "为你 Mac 上的简短任务挑选每一步。",
         "decisions_desktop_app_text": "快速完成桌面上的短任务，不逐步询问",

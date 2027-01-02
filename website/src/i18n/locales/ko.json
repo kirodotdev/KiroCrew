@@ -13393,6 +13393,8 @@
         "decisions_browser_images_desc": "단계 전후의 스크린샷을 보내 그 단계를 확인하고, 구조로는 보이지 않는 캔버스에 그려진 대상을 찾기 위해 한 장을 보냅니다. 에이전트가 페이지를 보겠다고 한 빠른 모드 실행은 각 단계마다 한 장씩도 보내고, 브라우저의 실행 점검이 켜져 있으면 끝에 한 장을 더 보냅니다. 스크린샷에는 화면에 있는 모든 것이 보입니다. 페이지에 비밀번호 입력란이 보이는 동안이나 브라우저 제어를 넘겨받은 동안에는 스크린샷을 보내지 않습니다. System One 엔드포인트는 호스팅된 것이든, 직접 운영하는 SageMaker 엔드포인트에 있는 것이든, 직접 설정한 주소에 있는 것이든 스크린샷을 받으며, {{productName}}이(가) 대신 실행하는 로컬 모델은 하나도 받지 않습니다. SageMaker 엔드포인트가 아니면 판단 모델을 켤 때 기본으로 켜집니다. SageMaker 엔드포인트로 스크린샷을 보내려면 직접 켜세요.",
         "decisions_browser_images_no_effect": "이 모델은 스크린샷을 받지 않으므로, 이것이 켜져 있든 꺼져 있든 한 장도 보내지 않습니다.",
         "decisions_browser_images_desc_summary": "스크린샷에는 화면에 있는 모든 것이 보입니다. 스크린샷을 이 컴퓨터에 두려면 끄세요.",
+        "decisions_point_work_size": "작업 하나인지 여러 부분인지",
+        "decisions_what_work_size": "여러 서브에이전트를 언제 한꺼번에 시작할지 에이전트에게 힌트를 줍니다.",
         "decisions_point_computer_task": "데스크톱: 짧은 작업을 빠르게",
         "decisions_what_computer_task": "Mac에서 짧은 작업의 각 단계를 고릅니다.",
         "decisions_desktop_app_text": "데스크톱의 짧은 작업을 단계마다 묻지 않고 하기",

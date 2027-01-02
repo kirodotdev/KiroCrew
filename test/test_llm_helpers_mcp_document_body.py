@@ -114,10 +114,10 @@ class TestTheListIsExplicit:
     def test_only_the_reviewed_prose_fields_are_listed(self) -> None:
         assert dict(MCP_DOCUMENT_BODY_FIELDS) == {
             (_CORE, _TOOL): frozenset({"content"}),
-            (_CORE, "spawn_run"): frozenset({"task", "tasks[]", "tasks[].task"}),
+            (_CORE, "spawn_run"): frozenset({"task", "tasks[]", "tasks[].task", "shared_brief"}),
             (_CORE, "spawn_continue"): frozenset({"task"}),
             (_CORE, "spawn_steer"): frozenset({"message"}),
-            (_CORE, "spawn_sub_agents"): frozenset({"agents[].prompt"}),
+            (_CORE, "spawn_sub_agents"): frozenset({"agents[].prompt", "shared_brief"}),
             ("kirocrew-cron", "cron_add"): frozenset({"message"}),
             (_CORE, "send_message"): frozenset({"text", "title"}),
             (_CORE, "update_message"): frozenset({"text"}),

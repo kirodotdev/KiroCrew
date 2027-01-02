@@ -51,8 +51,8 @@ async def run_admitted(
 
     async def _run() -> TurnOutcome:
         if generated:
-            # Declared for the session release's idle timeout only: admission
-            # still charges a plain nudge as it did before.
+            # Declared for who asks what started the turn (the session's idle timeout,
+            # the size estimate): admission charges a plain nudge as a person's message.
             set_current_trigger(TRIGGER_MONITOR)
         # The gateway wrote a generated turn's text, so it goes out as context, not
         # as the person's words.

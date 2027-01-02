@@ -13,6 +13,7 @@ from aiohttp import web
 
 from kiro_crew import members as members_mod
 from kiro_crew.agent_discovery import list_agents
+from kiro_crew.config import load_memo
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard import crew_api_grant_turn
 from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
@@ -23,6 +24,11 @@ from kiro_crew.dashboard.handlers.agent_templates import _masked_row
 from kiro_crew.dashboard.handlers.agents import _roster_mask
 from kiro_crew.dashboard.local_authorization import LocalCredential
 from kiro_crew.executors import discovery_executor
+from kiro_crew.platform import context
+
+#: The rows of the last :func:`usable_models`, after all they were made of. Judging the texts
+#: of 200 agents takes 80 ms, and every change in the sidebar asks for this list.
+_LAST: tuple[tuple[object, ...], tuple[tuple[str, str, str], ...]] | None = None
 
 
 def _row(model_id: str, kind: str, description: str) -> dict[str, Any]:
@@ -44,17 +50,32 @@ def usable_models() -> list[dict[str, Any]]:
     (the same detector), and a template row is ``agent_templates._masked_row``,
     which leaves out a row whose name or filename it would mask and masks the
     description.
+
+    The texts are read on each call and judged again only when one of them, or a rule
+    they are judged by, has changed (``platform.context.judging_state``).
     """
-    rows = {
-        name: _row(name, "bot", "")
-        for name in KiroCrewConfig.load().agents
-        if members_mod.is_dispatchable_member_name(name)
-    }
-    for info in list_agents():
-        masked = _masked_row(info, _roster_mask)
-        if masked is not None:
-            rows.setdefault(info.name, _row(info.name, "agent", masked["description"]))
-    return list(rows.values())
+    global _LAST
+    bots = load_memo.memoized(
+        "crew_api.bot_names", KiroCrewConfig.load, lambda config: tuple(config.agents)
+    )
+    agents = list_agents()
+    rules = context.judging_state()
+    made_of = (
+        bots,
+        tuple((info.name, info.filename, info.description) for info in agents),
+        rules,
+    )
+    last = _LAST
+    if last is None or last[0] != made_of:
+        rows = {name: ("bot", "") for name in bots if members_mod.is_dispatchable_member_name(name)}
+        for info in agents:
+            masked = _masked_row(info, _roster_mask)
+            if masked is not None:
+                rows.setdefault(info.name, ("agent", masked["description"]))
+        last = (made_of, tuple((name, *row) for name, row in rows.items()))
+        if context.judging_state() == rules:
+            _LAST = last
+    return [_row(*row) for row in last[1]]
 
 
 async def usable_models_off_loop() -> list[dict[str, Any]]:

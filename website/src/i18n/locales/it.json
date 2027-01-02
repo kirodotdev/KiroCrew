@@ -14099,6 +14099,8 @@
         "decisions_browser_images_desc": "Invia uno screenshot prima e dopo un passaggio per verificarlo, e uno per trovare un obiettivo disegnato su un canvas, che la struttura non vede. Un’esecuzione in modalità rapida in cui l’agente chiede di vedere la pagina ne invia anche uno a ogni passaggio, e uno alla fine se la verifica delle esecuzioni del browser è accesa. Uno screenshot mostra tutto ciò che c’è sullo schermo. Nessuno screenshot viene inviato mentre sulla pagina è visibile un campo password o mentre hai preso il controllo del browser. Un endpoint System One accetta screenshot, che sia ospitato, sul tuo endpoint SageMaker o a un indirizzo che imposti tu; un modello locale che {{productName}} esegue per te non ne riceve nessuno. Attivo per impostazione predefinita non appena un modello decisionale è attivo, tranne che su un endpoint SageMaker: attivalo tu per inviare lì gli screenshot.",
         "decisions_browser_images_no_effect": "Questo modello non accetta screenshot, quindi non gliene viene inviato nessuno, che questo sia acceso o spento.",
         "decisions_browser_images_desc_summary": "Uno screenshot mostra tutto ciò che c’è sullo schermo. Disattivalo per tenere gli screenshot su questa macchina.",
+        "decisions_point_work_size": "Un lavoro o più parti",
+        "decisions_what_work_size": "Dà all’agente un suggerimento su quando avviare più subagenti insieme.",
         "decisions_point_computer_task": "Scrivania: attività brevi, subito fatte",
         "decisions_what_computer_task": "Sceglie ogni passo di una breve attività sul tuo Mac.",
         "decisions_desktop_app_text": "Svolgi le attività brevi sulla scrivania senza chiedere a ogni passo",

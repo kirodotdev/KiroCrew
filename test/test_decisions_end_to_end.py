@@ -19,7 +19,7 @@ from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.sections import DecisionProviderConfig, DecisionsConfig
 from kiro_crew.context import ContextBuilder
 from kiro_crew.decisions import gate, log
-from kiro_crew.decisions.points import skills_select
+from kiro_crew.decisions.points import skills_select, work_size
 from kiro_crew.learn import LessonStore
 from kiro_crew.memory import MemoryStore
 from kiro_crew.skills import SkillsLoader
@@ -71,6 +71,12 @@ def _generous_append_deadline(_floor_monkeypatch):
     _floor_monkeypatch.setattr(platform_log_append, "_APPEND_TIMEOUT_SECONDS", 10.0)
     _floor_monkeypatch.setattr(gate, "_LOG_BUDGET_SECS", 20.0)
     _floor_monkeypatch.setattr(skills_select, "MAX_WAIT_SECS", _TEST_TIMEOUT_S)
+
+
+@pytest.fixture(autouse=True)
+def _only_skills_select(_floor_monkeypatch):
+    """The same message asks ``work.size`` too: off here, so every request is this point's."""
+    _floor_monkeypatch.setattr(work_size, "estimate", lambda *_args, **_kwargs: None)
 
 
 @pytest.fixture(autouse=True)

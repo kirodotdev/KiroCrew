@@ -11,13 +11,17 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 import kiro_crew.config.paths as paths_mod
+from kiro_crew import agent as agent_mod
+from kiro_crew import agent_discovery, agent_spec_names
 from kiro_crew.acp import kas_agents
 from kiro_crew.dashboard import agent_no_tools_notice as notice
 from kiro_crew.dashboard import gateway_notice as gn
@@ -113,6 +117,40 @@ def test_the_users_own_agent_file_with_no_tools_is_the_one_told_about(
     assert not notice.editable_agent_without_tools("open")
     assert not notice.editable_agent_without_tools("reader")
     assert not notice.editable_agent_without_tools("nobody")
+
+
+def test_a_chat_opens_its_own_agents_file_only_and_reads_what_it_says_now(
+    home: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A package may replace a file under the same modification time."""
+
+    def write(name: str, file: str, **keys: Any) -> None:
+        path = home["agents"] / f"{file}.json"
+        path.write_text(json.dumps({"name": name, **keys}), encoding="utf-8")
+        os.utime(path, ns=(1, 1))
+
+    write("bare", "bare")
+    write("other", "other", tools=["*"])
+    monkeypatch.setattr(agent_spec_names, "time", SimpleNamespace(time=lambda: 4_000_000_000.0))
+    agent_mod.claimed_agent_names(home["agents"])  # what a session start remembers
+    opened: list[str] = []
+    read = agent_discovery._read_agent_spec
+
+    def counted(path: Path, **kwargs: Any) -> Any:
+        opened.append(path.name)
+        return read(path, **kwargs)
+
+    monkeypatch.setattr(agent_discovery, "_read_agent_spec", counted)
+    monkeypatch.setattr(agent_handlers, "_read_agent_spec", counted)
+    assert notice.editable_agent_without_tools("bare")
+    assert opened == ["bare.json"]
+
+    write("bare", "bare", tools=["fs_read", "shell"])
+    assert not notice.editable_agent_without_tools("bare")
+    write("bare", "bare")
+    assert notice.editable_agent_without_tools("bare")
+    write("bare", "other")  # a second file that claims the name: no page can tell them apart
+    assert not notice.editable_agent_without_tools("bare")
 
 
 def test_an_empty_tool_list_with_an_approved_mcp_addition_is_not_told_about(

@@ -64,8 +64,9 @@ item, for its own worker, when **all three** hold:
    deliberately no "run this command" kind; never invent a condition. Read
    `<this skill's dir>/references/work-items.md` before you write an
    acceptance, and `references/acceptance-kinds.md` before a kind new to this goal.
-3. **Long-running** — judged per line, after the count: long enough that
-   running it in parallel saves more than a worker costs. A shorter
+3. **Long-running** — judged per line, after the count: long as "Size first"
+   above your request means it, so that running it in parallel saves more
+   than a worker costs. A shorter
    line rides in its closest line's seed, except a check (your prompt's
    check-item rule); two long lines never merge.
 
@@ -75,8 +76,9 @@ This session cannot write the work itself.
 **One item, short path.** Record `action=goal` (Outcome, Done when, one Plan
 line with `budget: <N>m`) unless your first step already did, then
 `work_dispatch` the seed: the budget line, the person's words,
-`already read: <paths>`, the outcome that makes the work correct, the
-acceptance and "report with `work_report`". **A seed is a short summary.**
+`already read: <paths>`, the outcome that makes the work correct, its parts
+that can run side by side when it has any, the acceptance and "report with
+`work_report`". **A seed is a short summary.**
 Details that exist as a file (a report, a plan, the person's saved ask) go in
 by path, never typed again. Write only what you alone know, kept short, and
 nothing the worker's prompt, memory and lessons carry

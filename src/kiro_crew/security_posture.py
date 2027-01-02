@@ -118,9 +118,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # leaves through its callers. decisions/points/message_steer.py,
         # compaction_keep.py, memory_recall.py and browser_harness/judge.py are
         # registered sinks, whose rows say which scanners run. The others (chat history,
-        # skills_select.py, nudge_wake.py, irq.py, probes/gh_pr.py and the browser's
-        # decide.py, reflex.py and frames.py) run no redactor of their own for a request:
-        # decisions/gate.py (below) refuses one with a key it reads.
+        # skills_select.py, work_size.py, nudge_wake.py, irq.py, probes/gh_pr.py and the
+        # browser's decide.py, reflex.py and frames.py) run no redactor of their own for a
+        # request: decisions/gate.py (below) refuses one with a key it reads.
         "credential_cut.py",
         # Gate-side: the .crewmate reader runs `needs_redaction` on bundle text
         # only to REFUSE a file whose rules, crons or carried files hold a

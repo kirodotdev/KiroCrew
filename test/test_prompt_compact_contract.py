@@ -174,7 +174,7 @@ def test_single_task_default_survives_prompt_compaction() -> None:
                 r"language, or tells you to delegate: start one with `spawn_run`, however "
                 r"small the task",
                 r"Otherwise do the task yourself by default",
-                r"TWO OR MORE independent tasks",
+                r"TWO OR MORE long parts that can run at the same time",
                 r"flood your context with bulk output",
                 r"Unless the user asks for a helper, never hand the whole request to one worker just",
                 r"ONE `spawn_run\(tasks=\[…\]\)` batch",

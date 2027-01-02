@@ -27,8 +27,10 @@ from kiro_crew.config import paths
 from kiro_crew.context import ContextBuilder
 from kiro_crew.context_assembly import aws_access
 from kiro_crew.context_assembly import output_contract as oc
+from kiro_crew.context_assembly import sizing
 from kiro_crew.memory import MemoryStore
 from kiro_crew.skills import SkillsLoader
+from kiro_crew.subagent_manager.admission import start_rungs
 
 #: The stray-output rule, verbatim in every variant a person reads.
 _STRAY_OUTPUT = (
@@ -206,6 +208,55 @@ def test_the_options_reminder_keeps_every_constraint(phrase):
     assert turn.OPTIONS_REMINDER.count(phrase) == 1
 
 
+#: What both wordings of the size paragraph must still say, in the words they say it.
+_SIZE_FIRST_CONSTRAINTS = (
+    "before you start a request, judge its size in your own tool calls, not a person's hours",
+    "If its words do not show it, look at the files, issue or failing run",
+    "Count the parts that can run at the same time",
+    "none needs another's result or writes the same file",
+    "each is long: about ten tool calls, or hundreds of lines to write",
+    "Join shorter ones",
+    "Fewer than two: do not split",
+    "Two or more: start them all together, one sub-agent or worker per part",
+    "told all it needs",
+    "as many as the host has room for",
+)
+
+
+def _size_paragraphs() -> dict[str, str]:
+    return {"chat": sizing.SIZE_FIRST_GUIDANCE, "unattended": sizing.SIZE_FIRST_UNATTENDED}
+
+
+@pytest.mark.parametrize("reader", ["chat", "unattended"])
+def test_the_size_paragraph_stays_within_budget(reader):
+    """It goes out beside the slow-work paragraph, so as often as that one."""
+    paragraph = _size_paragraphs()[reader]
+    assert len(paragraph) <= 600
+    assert paragraph.startswith("\n\n(Size first: ")
+
+
+@pytest.mark.parametrize("reader", ["chat", "unattended"])
+@pytest.mark.parametrize("phrase", _SIZE_FIRST_CONSTRAINTS)
+def test_the_size_paragraph_keeps_every_constraint(phrase, reader):
+    assert _size_paragraphs()[reader].count(phrase) == 1
+
+
+def test_the_size_paragraph_fits_who_reads_the_reply():
+    """A session that goes on does one part itself while its sub-agents run: with one for
+    every part it only waits. Nothing follows that in its paragraph, such as a word to the
+    person on the split: a Bot carries it too, and its prompt keeps the split to itself. A
+    run no person reads gives out every part and waits in the same turn: one that ended it
+    to wait would post its first words as the result. Neither names a tool: under the
+    ``kas_subagents`` preview a chat's spawn tools give way to the engine's own."""
+    paragraphs = _size_paragraphs()
+    assert paragraphs["chat"].endswith("; with sub-agents, do one part yourself meanwhile.)")
+    for tool in ("spawn_run", "spawn_sub_agents", "invoke_sub_agent", "work_dispatch"):
+        assert tool not in paragraphs["chat"] and tool not in paragraphs["unattended"], tool
+    waits = "with the sub-agent tool that waits for the results, so this turn has them"
+    assert waits in paragraphs["unattended"]
+    assert "yourself" not in paragraphs["unattended"]
+
+
 #: What the slow-work paragraph must still say, in the words it says it.
 _SLOW_WORK_CONSTRAINTS = (
     "before you start something that takes minutes or wait for it",
@@ -236,14 +287,16 @@ def test_the_slow_work_paragraph_keeps_every_constraint(phrase):
 
 @pytest.mark.parametrize("interactive", [True, False], ids=["a chat", "a run no person reads"])
 @pytest.mark.parametrize("first", [True, False], ids=["first message", "later message"])
-def test_every_session_reads_the_slow_work_paragraph_once(
-    interactive: bool, first: bool, tmp_path: Path
+def test_every_session_reads_how_to_plan_its_work_once(
+    interactive: bool, first: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A cron job, a sub-agent or a task step waits for slow things as a chat does. It has
-    no reply rules, so the paragraph stands alone, next to the request."""
+    """A cron job, a sub-agent or a task step that may start sub-agents sizes its work and
+    waits for slow things as a chat does. It has no reply rules, so the paragraphs stand
+    alone, next to the request."""
     from kiro_crew import context as ctx
     from kiro_crew.context_assembly import turn
 
+    monkeypatch.setattr(start_rungs, "starts_unasked", lambda *_args: True)
     builder = ContextBuilder(
         memory=MemoryStore(workspace=tmp_path / "ws"),
         skills=SkillsLoader(skills_path=tmp_path / "skills", install_builtins=False),
@@ -251,29 +304,50 @@ def test_every_session_reads_the_slow_work_paragraph_once(
 
     message, _ = builder.build_message("the task", first, "cron:job-1", interactive=interactive)
 
-    paragraph = turn.SLOW_WORK_GUIDANCE.strip()
-    assert message.count(paragraph) == 1
+    size = sizing.SIZE_FIRST_GUIDANCE if interactive else sizing.SIZE_FIRST_UNATTENDED
+    plan = f"{size.strip()}\n\n{turn.SLOW_WORK_GUIDANCE.strip()}"
+    assert message.count(plan) == 1
+    assert message.count("(Size first: ") == message.count("(Slow work: ") == 1
     assert (ctx._REPLY_FORMAT_RULES_MARKER in message) is interactive
     if not interactive:
         request = "[CURRENT USER REQUEST -- respond to this]\nthe task"
-        assert message.endswith(f"\n\n{paragraph}\n\n{request}")
+        assert message.endswith(f"\n\n{plan}\n\n{request}")
+
+
+@pytest.mark.parametrize("first", [True, False], ids=["first message", "later message"])
+def test_a_sub_agent_told_not_to_create_agents_is_not_told_to_split(
+    first: bool, tmp_path: Path
+) -> None:
+    from kiro_crew.context_assembly import turn
+
+    builder = ContextBuilder(
+        memory=MemoryStore(workspace=tmp_path / "ws"),
+        skills=SkillsLoader(skills_path=tmp_path / "skills", install_builtins=False),
+    )
+
+    message, _ = builder.build_message(
+        "the task", first, "subagent:run-1", interactive=False, spawns_forbidden=True
+    )
+
+    assert "(Size first: " not in message
+    assert message.count(turn.SLOW_WORK_GUIDANCE.strip()) == 1
 
 
 #: Each reader's session key, how its turn is built, and the ceiling of its whole first
 #: message: the size measured on Linux plus about 500 bytes. On Windows it is 55 bytes longer.
 _FIRST_MESSAGES: dict[str, tuple[str | None, dict[str, Any], int]] = {
-    "dashboard chat": ("dashboard:chat-1", {"runtime_source": "dashboard"}, 45_700),
-    "slack thread": ("slack:C1:1790000000.0001", {"runtime_source": "slack"}, 43_080),
-    "cron job": ("cron:job-1", {"interactive": False}, 42_600),
-    "minimal cron job": ("cron:job-2", {"interactive": False, "minimal_context": True}, 35_610),
-    "run with no session key": (None, {"interactive": False}, 41_210),
-    "named sub-agent": ("subagent:run-1", {"interactive": False, "agent": "kirocrew"}, 32_400),
+    "dashboard chat": ("dashboard:chat-1", {"runtime_source": "dashboard"}, 46_270),
+    "slack thread": ("slack:C1:1790000000.0001", {"runtime_source": "slack"}, 43_650),
+    "cron job": ("cron:job-1", {"interactive": False}, 43_180),
+    "minimal cron job": ("cron:job-2", {"interactive": False, "minimal_context": True}, 36_190),
+    "run with no session key": (None, {"interactive": False}, 41_790),
+    "named sub-agent": ("subagent:run-1", {"interactive": False, "agent": "kirocrew"}, 32_980),
     "unnamed sub-agent": (
         "subagent:run-2",
         {"interactive": False, "spawns_forbidden": True},
         28_940,
     ),
-    "workflow step": ("wf:run-1:0", {"interactive": False, "runtime_source": "workflow"}, 32_420),
+    "workflow step": ("wf:run-1:0", {"interactive": False, "runtime_source": "workflow"}, 33_000),
 }
 
 
@@ -283,8 +357,10 @@ def test_a_readers_first_message_stays_within_budget(
     reader: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """On KAS, with the browser set up, an agent that mounts Kiro Crew's core server,
-    an empty memory, no skills and no bound AWS folder. The two host paths are left out."""
+    an empty memory, no skills and no bound AWS folder. The two host paths are left out.
+    Sub-agents start without asking, so a run no person reads carries the size paragraph."""
     key, turn, ceiling = _FIRST_MESSAGES[reader]
+    monkeypatch.setattr(start_rungs, "starts_unasked", lambda *_args: True)
     prompt = Path(oc.__file__).resolve().parents[1] / "config" / "prompt.md"
     monkeypatch.setattr("kiro_crew.context._prompt_path", lambda **_kw: prompt)
     monkeypatch.setattr("kiro_crew.browser_harness.ops.browsing_available", lambda *_a: True)

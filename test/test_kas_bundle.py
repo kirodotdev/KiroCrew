@@ -26,9 +26,10 @@ from unittest.mock import patch
 
 import pytest
 
-from kiro_crew.acp import kas_bundle
+from kiro_crew.acp import kas_bundle, kas_engine_output
 from kiro_crew.acp.harness.base import SpawnContext
 from kiro_crew.acp.harness.kas import KAS_BUNDLE_SPAWN_LABEL, KasHarness
+from kiro_crew.acp.kas_key_preload import with_preload
 from kiro_crew.acp.kas_transport import (
     KAS_BUNDLE_AUTH_ARG,
     KAS_BUNDLE_NODE_FLAG,
@@ -788,6 +789,12 @@ def _ctx(tmp_path: Path) -> SpawnContext:
     return SpawnContext(agent="kirocrew", work_dir=tmp_path, model=None, environ={}, home=tmp_path)
 
 
+def _engine_argv(installed: kas_bundle.InstalledKasBundle) -> list[str]:
+    """The whole argv of a start of *installed*, its output preload included."""
+    argv = build_kas_bundle_argv(str(installed.node_bin), str(installed.acp_server), environ={})
+    return with_preload(argv, str(kas_engine_output.preload_path()))
+
+
 class TestSpawnRoute:
     @pytest.mark.asyncio
     async def test_bundle_on_spawns_the_installed_engine_with_crew_as_auth_owner(
@@ -806,9 +813,7 @@ class TestSpawnRoute:
             ),
         ):
             plan = await KasHarness().resolve_spawn(_ctx(tmp_path))
-        assert plan.argv == build_kas_bundle_argv(
-            str(installed.node_bin), str(installed.acp_server), environ={}
-        )
+        assert plan.argv == _engine_argv(installed)
         assert plan.host_auth is True
         assert plan.spawn_label == KAS_BUNDLE_SPAWN_LABEL
         assert plan.stderr_label == KAS_BUNDLE_SPAWN_LABEL
@@ -834,9 +839,7 @@ class TestSpawnRoute:
         ):
             plan = await KasHarness().resolve_spawn(_ctx(tmp_path))
         assert len(calls) == 1
-        assert plan.argv == build_kas_bundle_argv(
-            str(installed.node_bin), str(installed.acp_server), environ={}
-        )
+        assert plan.argv == _engine_argv(installed)
         assert plan.host_auth is True
 
     @pytest.mark.asyncio
@@ -881,9 +884,7 @@ class TestSpawnRoute:
             patch.object(client_mod, "_resolve_kiro_bin_for_spawn", _no_kiro_cli),
         ):
             plan = await KasHarness().resolve_spawn(_ctx(tmp_path))
-        assert plan.argv == build_kas_bundle_argv(
-            str(installed.node_bin), str(installed.acp_server), environ={}
-        )
+        assert plan.argv == _engine_argv(installed)
         assert plan.engine_bundle is True
         assert plan.host_auth is True
 

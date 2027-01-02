@@ -12388,6 +12388,8 @@
         "decisions_browser_images_desc": "Sends a screenshot before and after a step to check it, and one to find a target drawn on a canvas, which the outline cannot see. A Fast mode run the agent asks to see also sends one with each step, and one at its end if the browser's run check is on. A screenshot shows whatever is on screen. No screenshot is sent while a password field shows on the page or while you have taken over the browser. A System One endpoint accepts screenshots, whether it is hosted, on your own SageMaker endpoint or at an address you set; a local model that {{productName}} runs for you gets none. On by default once a decision model is on, except on a SageMaker endpoint: turn it on yourself to send screenshots there.",
         "decisions_browser_images_no_effect": "This model takes no screenshots, so none is sent to it whether this is on or off.",
         "decisions_browser_images_desc_summary": "A screenshot shows whatever is on screen. Turn this off to keep screenshots on this machine.",
+        "decisions_point_work_size": "One job or several parts",
+        "decisions_what_work_size": "Gives the agent a hint on when to start several sub-agents at once.",
         "decisions_point_computer_task": "Desktop: short tasks done fast",
         "decisions_what_computer_task": "Picks each step of a short task on your Mac.",
         "decisions_desktop_app_text": "Do short desktop tasks without asking at each step",

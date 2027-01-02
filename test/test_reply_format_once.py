@@ -40,7 +40,9 @@ from kiro_crew.acp.types import (
 )
 from kiro_crew.acp_backends import BASELINE_SELECTABLE_BACKENDS
 from kiro_crew.context import ContextBuilder
+from kiro_crew.context_assembly import sizing
 from kiro_crew.context_assembly import turn as turn_owner
+from kiro_crew.decisions.points import work_size
 from kiro_crew.essential_delivery import RULES_SLOT
 from kiro_crew.hooks import HookResult
 from kiro_crew.memory import MemoryStore
@@ -235,6 +237,16 @@ class TestSentOncePerEngineConversation:
         # The [PROJECT] line has its own slot (test_context_lines_once.py).
         project = first[first.index("[PROJECT]") :].split("\n\n", 1)[0] + "\n\n"
         assert first.replace(block, "").replace(project, "") == second
+
+    @BOTH
+    @pytest.mark.asyncio
+    async def test_a_size_line_goes_out_with_every_request(self, chat: _Chat, monkeypatch) -> None:
+        """It is about one request, so it is not in the block a conversation is sent once."""
+        monkeypatch.setattr(work_size, "estimate", lambda *_a, **_kw: work_size.SPLIT)
+
+        for carries_rules in (True, False):
+            assert await chat.turn() is carries_rules
+            assert sizing.SPLIT_LINE + REQUEST in chat.wire.sent[-1]
 
     @pytest.mark.asyncio
     async def test_the_built_message_does_not_change_with_the_acknowledgment(

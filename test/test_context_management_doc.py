@@ -343,6 +343,7 @@ _BLOCK_ORDER_OMITTED = {
     "slack_sender": "§2 per-turn table",
     "user_display": "§2 per-turn table",
     "reply_format_rules": "§2 per-turn table",
+    "size_estimate": "§2 per-turn table",
     "request_header": "§2 per-turn table",
     # Prefixed onto the message by a caller outside build_session_context.
     "history_prefix": "dashboard chat_persistence, after a stop reset",

@@ -81,8 +81,9 @@ _MARKERS: Final[tuple[tuple[str, str], ...]] = (
     ("interrupted_turn", r"\[INTERRUPTED TURN"),
     ("change_card_results", r"\[CHANGE CARD RESULTS"),
     ("memory_received", r"\[MEMORY RECEIVED"),
-    # A run no person reads carries the slow-work paragraph of these rules alone.
-    (REPLY_FORMAT_LABEL, r"(?:\[REPLY FORMAT RULES\]|\(Slow work: )"),
+    # A run no person reads carries the size and slow-work paragraphs of these rules alone.
+    (REPLY_FORMAT_LABEL, r"(?:\[REPLY FORMAT RULES\]|\(Size first: |\(Slow work: )"),
+    ("size_estimate", r"\[Size estimate from the decision model: "),
     ("request_header", r"\[CURRENT USER REQUEST"),
 )
 
@@ -197,7 +198,9 @@ _CLOSERS: Final[dict[str, re.Pattern[str]]] = {
 # The reply-format / tool-contract paragraphs the assembly appends after the
 # user's text. They open with a parenthesis at the start of a line and are the
 # only trailing blocks, so one anchored pattern covers all of them.
-_TRAILING_CONTRACTS: Final = re.compile(r"\n\n\((?:If |When |Slow work: )", re.MULTILINE)
+_TRAILING_CONTRACTS: Final = re.compile(
+    r"\n\n\((?:If |When |Size first: |Slow work: )", re.MULTILINE
+)
 
 # Blocks that ride along on EVERY turn rather than once at session start.
 # Grouped under one display label because individually they are a few hundred
